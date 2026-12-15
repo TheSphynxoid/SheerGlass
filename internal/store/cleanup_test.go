@@ -105,7 +105,7 @@ func TestNodeDeploymentsOnlyGrantedOrgs(t *testing.T) {
 	}
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.q.ExecContext(ctx, q, args...); err != nil {
+		if err := execPlain(s, q, args...); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -32,7 +32,7 @@ func seedRehome(t *testing.T) *Store {
 	ctx := context.Background()
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.q.ExecContext(ctx, q, args...); err != nil {
+		if err := execPlain(s, q, args...); err != nil {
 			t.Fatalf("seed %q: %v", q, err)
 		}
 	}
@@ -124,8 +124,10 @@ func (rawSecrets) Rehome(ctx context.Context, from, to *Scoped, app, newName str
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	_, err = from.st.q.ExecContext(ctx, `UPDATE secrets SET org_id=?, app=? WHERE org_id=? AND app=?`, to.scope.org, newName, from.scope.org, app)
-	return names, err
+	return names, from.st.resealMoved(ctx, "secrets", from.scope.org, app, to.scope.org, newName, func() error {
+		_, err := from.st.q.ExecContext(ctx, `UPDATE secrets SET org_id=?, app=? WHERE org_id=? AND app=?`, to.scope.org, newName, from.scope.org, app)
+		return err
+	})
 }
 
 // rehomeRows is what a move of one app of the world changes: every row,
@@ -158,6 +160,8 @@ func rowsWhere(t *testing.T, s *Store, table, where string) []map[string]any {
 		if err := rows.Scan(ptrs...); err != nil {
 			t.Fatal(err)
 		}
+		cols := slices.Clone(cols)
+		openRow(t, s, table, cols, vals)
 		m := map[string]any{}
 		for i, c := range cols {
 			v := vals[i]
@@ -399,7 +403,7 @@ func TestRehomeRefusals(t *testing.T) {
 				"secrets":     `INSERT INTO secrets(org_id,app,name,ciphertext,source,set_by,set_at) VALUES(?,?,'S','c','set','x',1)`,
 			}
 			if c.left != "" {
-				if _, err := s.q.ExecContext(context.Background(), seed[c.left], c.to, c.new); err != nil {
+				if err := execPlain(s, seed[c.left], c.to, c.new); err != nil {
 					t.Fatal(err)
 				}
 			}

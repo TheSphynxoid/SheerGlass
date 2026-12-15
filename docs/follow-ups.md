@@ -1833,13 +1833,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   watcher reads an app's containers and then its id; a rename between the two
   closes an open `service.down`, which is raised again about 2 minutes later.
   Fix: read both in one statement.
-- **The hourly clean-up of notifications reads whole tables while it holds
-  the write lock.** `SweepNotify` deletes by `at` and `created_at`, which have
-  no index of their own. With 100,000 events and 300,000 inbox rows kept,
-  removing 1,000 events took 0.6 s in memory and 5 to 7 s on a busy Windows
-  disk; other writers give up after 5 s. A small box stays far below that
-  (about 1,100 events a day). Fix: indexes on those columns, in migration
-  0024.
 - **The server guesses whether an agent reports restart counts.** It takes a
   report with disks as one that does, so on a node whose disks cannot be
   measured a crash loop alerts one restart later. Fix: a field in the report

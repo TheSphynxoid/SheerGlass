@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
 
@@ -77,23 +78,26 @@ func (s *Store) PutCleanupRun(ctx context.Context, nodeID string, r model.Cleanu
 	if r.OK {
 		ok = 1
 	}
-	res, err := s.q.ExecContext(ctx, `INSERT INTO cleanup_runs(id,node_id,request_id,ok,error,removed,freed_bytes,started_at,finished_at)
-		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
-		r.RunID, nodeID, r.RequestID, ok, r.Error, string(b), r.FreedBytes, ts(r.Started), ts(r.Finished))
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n > 0 {
-		return err
-	}
-	var owner string
-	if err := s.q.QueryRowContext(ctx, `SELECT node_id FROM cleanup_runs WHERE id=?`, r.RunID).Scan(&owner); err != nil {
-		return err
-	}
-	if owner != nodeID {
-		return ErrNotFound
-	}
-	return ErrExists
+	return s.Tx(ctx, func(tx *Store) error {
+		errText, err := tx.sealText(ctx, "cleanup_runs", "error_enc", "", r.Error, r.RunID)
+		if err != nil {
+			return err
+		}
+		n, err := rowsAffected(tx.q.ExecContext(ctx, `INSERT INTO cleanup_runs(id,node_id,request_id,ok,error_enc,removed,freed_bytes,started_at,finished_at)
+			VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+			r.RunID, nodeID, r.RequestID, ok, errText, string(b), r.FreedBytes, ts(r.Started), ts(r.Finished)))
+		if err != nil || n > 0 {
+			return err
+		}
+		var owner string
+		if err := tx.q.QueryRowContext(ctx, `SELECT node_id FROM cleanup_runs WHERE id=?`, r.RunID).Scan(&owner); err != nil {
+			return err
+		}
+		if owner != nodeID {
+			return ErrNotFound
+		}
+		return ErrExists
+	})
 }
 
 // CleanupRuns lists nodeID's newest runs, at most limit (0: all), newest
@@ -102,7 +106,7 @@ func (s *Store) CleanupRuns(ctx context.Context, nodeID string, limit int) ([]mo
 	if limit <= 0 {
 		limit = -1
 	}
-	rows, err := s.q.QueryContext(ctx, `SELECT id,request_id,ok,error,removed,freed_bytes,started_at,finished_at FROM cleanup_runs
+	rows, err := s.q.QueryContext(ctx, `SELECT id,request_id,ok,error_enc,removed,freed_bytes,started_at,finished_at FROM cleanup_runs
 		WHERE node_id=? ORDER BY finished_at DESC, rowid DESC LIMIT ?`, nodeID, limit)
 	if err != nil {
 		return nil, err
@@ -112,9 +116,13 @@ func (s *Store) CleanupRuns(ctx context.Context, nodeID string, limit int) ([]mo
 	for rows.Next() {
 		var r model.CleanupResult
 		var ok int
+		var errText atrest.Sealed
 		var removed string
 		var st, fin int64
-		if err := rows.Scan(&r.RunID, &r.RequestID, &ok, &r.Error, &removed, &r.FreedBytes, &st, &fin); err != nil {
+		if err := rows.Scan(&r.RunID, &r.RequestID, &ok, &errText, &removed, &r.FreedBytes, &st, &fin); err != nil {
+			return nil, err
+		}
+		if r.Error, err = s.openText(ctx, "cleanup_runs", "error_enc", "", errText, r.RunID); err != nil {
 			return nil, err
 		}
 		r.OK = ok != 0
@@ -148,8 +156,8 @@ func (nc *NodeScoped) NodeDeployments(ctx context.Context, perApp int) ([]NodeDe
 	if perApp <= 0 {
 		return nil, fmt.Errorf("store: node deployments: perApp %d", perApp)
 	}
-	rows, err := nc.Q().QueryContext(ctx, `SELECT org_id, app, id, spec_version, images, started_at, raw, state FROM (
-		SELECT d.org_id AS org_id, d.app AS app, d.id AS id, d.spec_version AS spec_version, d.images AS images, d.started_at AS started_at, s.raw AS raw, d.state AS state,
+	rows, err := nc.Q().QueryContext(ctx, `SELECT org_id, app, id, spec_version, images, started_at, raw_enc, found, state FROM (
+		SELECT d.org_id AS org_id, d.app AS app, d.id AS id, d.spec_version AS spec_version, d.images AS images, d.started_at AS started_at, s.raw_enc AS raw_enc, s.version AS found, d.state AS state,
 			ROW_NUMBER() OVER (PARTITION BY d.org_id, d.app, d.state ORDER BY d.started_at DESC, d.id DESC) AS n
 		FROM deployments d
 		JOIN app_fragments f ON f.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND f.org_id=d.org_id AND f.app=d.app AND f.node_id=@sg_node
@@ -164,9 +172,18 @@ func (nc *NodeScoped) NodeDeployments(ctx context.Context, perApp int) ([]NodeDe
 	for rows.Next() {
 		var d NodeDeployment
 		var images, state string
+		var raw atrest.Sealed
+		var found sql.NullInt64
 		var st int64
-		if err := rows.Scan(&d.Org, &d.App, &d.ID, &d.SpecVersion, &images, &st, &d.Spec, &state); err != nil {
+		if err := rows.Scan(&d.Org, &d.App, &d.ID, &d.SpecVersion, &images, &st, &raw, &found, &state); err != nil {
 			return nil, err
+		}
+		if found.Valid {
+			spec, err := nc.st.openText(ctx, "specs", "raw_enc", d.Org, raw, d.App, d.SpecVersion)
+			if err != nil {
+				return nil, err
+			}
+			d.Spec = []byte(spec)
 		}
 		if err := json.Unmarshal([]byte(images), &d.Images); err != nil {
 			return nil, fmt.Errorf("store: deployment %s: images: %w", d.ID, err)

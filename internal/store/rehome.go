@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 // ErrAppExists refuses a rename or a move onto a name the target
@@ -251,7 +253,9 @@ func rehomeWrites(ctx context.Context, from, to *Scoped, q Querier, src, dst, id
 		return Rehomed{}, err
 	}
 	for _, table := range rehomeByName {
-		if err := exec(table, `UPDATE `+table+` SET org_id=?, app=? WHERE org_id=? AND app=?`, dst, newName, src, app); err != nil {
+		if err := from.st.resealMoved(ctx, table, src, app, dst, newName, func() error {
+			return exec(table, `UPDATE `+table+` SET org_id=?, app=? WHERE org_id=? AND app=?`, dst, newName, src, app)
+		}); err != nil {
 			return Rehomed{}, err
 		}
 	}
@@ -263,8 +267,11 @@ func rehomeWrites(ctx context.Context, from, to *Scoped, q Querier, src, dst, id
 	} else if err := exec(RowsDroppedCommands, `DELETE FROM `+knownCommands+` WHERE org_id=? AND app=?`, src, app); err != nil {
 		return Rehomed{}, err
 	}
-	moved, err := rehomeRuns(ctx, q, src, dst, app, newName)
-	if err != nil {
+	var moved int
+	if err := from.st.resealMoved(ctx, "backup_runs", src, app, dst, newName, func() (err error) {
+		moved, err = rehomeRuns(ctx, q, src, dst, app, newName)
+		return err
+	}); err != nil {
 		return Rehomed{}, err
 	}
 	out.Rows["backup_runs"] = moved
@@ -304,6 +311,85 @@ func rehomeWrites(ctx context.Context, from, to *Scoped, q Querier, src, dst, id
 	out.Secrets = slices.Clone(names)
 	slices.Sort(out.Secrets)
 	return out, nil
+}
+
+// resealMoved runs move, which gives table's rows of src's app to dst's
+// newName, and encrypts their values again for their new place: a value
+// opens only in the row it was encrypted for. Values whose place stays as it
+// is (a run's, on a rename) are left alone.
+func (s *Store) resealMoved(ctx context.Context, table, src, app, dst, newName string, move func() error) error {
+	var cols []SealedColumn
+	for _, c := range SealedColumns {
+		if c.Table == table && (src != dst || slices.Contains(c.Row, "app")) {
+			cols = append(cols, c)
+		}
+	}
+	if len(cols) == 0 {
+		return move()
+	}
+	type movedRow struct {
+		id  int64
+		key []string
+	}
+	keyOf := func(where string, args ...any) ([]movedRow, error) {
+		rows, err := s.q.QueryContext(ctx, `SELECT rowid, `+strings.Join(cols[0].Row, ", ")+` FROM `+table+` WHERE `+where, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []movedRow
+		for rows.Next() {
+			var r movedRow
+			key := make([]any, len(cols[0].Row))
+			dest := []any{&r.id}
+			for i := range key {
+				dest = append(dest, &key[i])
+			}
+			if err := rows.Scan(dest...); err != nil {
+				return nil, err
+			}
+			if r.key, err = RowKey(key...); err != nil {
+				return nil, err
+			}
+			out = append(out, r)
+		}
+		return out, rows.Err()
+	}
+	fail := func(err error) error { return fmt.Errorf("store: rehome app: %s: %w", table, err) }
+	before, err := keyOf(`org_id=? AND app=? ORDER BY rowid`, src, app)
+	if err != nil {
+		return fail(err)
+	}
+	if err := move(); err != nil {
+		return err
+	}
+	for _, r := range before {
+		// A row keeps its rowid when its key changes.
+		now, err := keyOf(`rowid=? AND org_id=? AND app=?`, r.id, dst, newName)
+		if err != nil {
+			return fail(err)
+		}
+		if len(now) != 1 {
+			return fail(fmt.Errorf("row %q is not at its new place", r.key))
+		}
+		for _, c := range cols {
+			var v atrest.Sealed
+			if err := s.q.QueryRowContext(ctx, `SELECT `+c.New+` FROM `+table+` WHERE rowid=?`, r.id).Scan(&v); err != nil {
+				return fail(err)
+			}
+			plain, err := s.unseal(ctx, table, c.New, src, r.key, v)
+			if err != nil {
+				return fail(err)
+			}
+			if v, err = s.seal(ctx, table, c.New, dst, now[0].key, plain); err != nil {
+				return fail(err)
+			}
+			if _, err := s.q.ExecContext(ctx, `UPDATE `+table+` SET `+c.New+`=? WHERE rowid=?`, v, r.id); err != nil {
+				return fail(err)
+			}
+		}
+	}
+	return nil
 }
 
 // rehomeRuns gives the backup runs of src's app to dst's newName and

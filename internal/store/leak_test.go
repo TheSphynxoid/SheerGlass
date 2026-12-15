@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 // The leak test: every exported method of the scoped handle and of the
@@ -93,11 +95,56 @@ func appRow(sc *Scoped, err error, id string) result {
 
 const leakFar = int64(1) << 62 // an expiry far ahead
 
+// storedSpec is the stored encrypted spec of org's app, read past every
+// handle.
+func storedSpec(ctx context.Context, s *Store, org, app string) (atrest.Sealed, []string, error) {
+	var v atrest.Sealed
+	if err := s.q.QueryRowContext(ctx, `SELECT raw_enc FROM specs WHERE org_id=? AND app=? AND version=1`, org, app).Scan(&v); err != nil {
+		return v, nil, err
+	}
+	row, err := RowKey(app, 1)
+	return v, row, err
+}
+
 // scopedFixtures call each exported *Scoped method; ctx is background.
 func scopedFixtures() map[string]func(*Scoped) []result {
 	ctx := context.Background()
 	at := time.Unix(0, 5)
 	fixtures := map[string]func(*Scoped) []result{
+		"Seal": func(sc *Scoped) []result {
+			// The value is never in the answer, and an app outside the handle
+			// gets none.
+			row, err := RowKey("a2", 1)
+			if err != nil {
+				return []result{res(err)}
+			}
+			v, err := sc.Seal(ctx, "specs", "raw_enc", row, []byte("canary-o2-plain"))
+			out := []result{res(err, v)}
+			if err := sc.Tx(ctx, func(tx *Scoped) error {
+				v, err := tx.Seal(ctx, "specs", "raw_enc", row, []byte("canary-o2-plain"))
+				if err == nil && !sc.AppSet().All {
+					out = append(out, res(nil, leak("Seal for an app outside the handle")))
+				}
+				out = append(out, res(err, v))
+				return nil
+			}); err != nil {
+				out = append(out, res(err))
+			}
+			return out
+		},
+		"Unseal": func(sc *Scoped) []result {
+			// Even with another's encrypted value in hand.
+			var out []result
+			for _, w := range [][2]string{{"o1", "a1"}, {"o1", "a2"}, {"o2", "a1"}} {
+				v, row, err := storedSpec(ctx, sc.st, w[0], w[1])
+				if err != nil {
+					return []result{res(err)}
+				}
+				b, err := sc.Unseal(ctx, "specs", "raw_enc", row, v)
+				out = append(out, res(err, string(b)))
+			}
+			return out
+		},
 		"EnsureApp": func(sc *Scoped) []result {
 			a2, err2 := sc.EnsureApp(ctx, "a2")
 			a3, err3 := sc.EnsureApp(ctx, "a3")
@@ -738,6 +785,18 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 		return "n1"
 	}
 	return map[string]func(*NodeScoped) []result{
+		"Unseal": func(nc *NodeScoped) []result {
+			var out []result
+			for _, org := range []string{"o1", "o2"} {
+				v, row, err := storedSpec(ctx, nc.st, org, "a1")
+				if err != nil {
+					return []result{res(err)}
+				}
+				b, err := nc.Unseal(ctx, org, "specs", "raw_enc", row, v)
+				out = append(out, res(err, string(b)))
+			}
+			return out
+		},
 		"Rolling": func(nc *NodeScoped) []result {
 			on, err := nc.Rolling(ctx)
 			if on && nc.Node() != "n2" { // only n2 rolls
@@ -895,7 +954,7 @@ func seedLeakWorld(t *testing.T) *Store {
 	ctx := context.Background()
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.q.ExecContext(ctx, q, args...); err != nil {
+		if err := execPlain(s, q, args...); err != nil {
 			t.Fatalf("seed %q: %v", q, err)
 		}
 	}
@@ -937,7 +996,6 @@ func seedLeakWorld(t *testing.T) *Store {
 		}
 		org := mk("org")
 		exec(`INSERT INTO audit(org_id,seq,actor,action,target,data,at,prev_hash,hash,app_id) VALUES(?,?,'x','org.x',?,'{}',1,'','','')`, o, seq, org)
-		exec(`INSERT INTO secret_data_keys(org_id,wrapped,created_at) VALUES(?,?,1)`, o, []byte(org))
 		exec(`INSERT INTO host_assignments(host,subtree,org_id,created_at,created_by) VALUES(?,1,?,1,?)`, org+"-host", o, org+"-host-by")
 		exec(`INSERT INTO settings(org_id,key,value,updated_at,updated_by) VALUES(?,'k',?,1,'x')`, o, `"`+org+`"`)
 		exec(`INSERT INTO members(org_id,account_id,role) VALUES(?,'shared',?)`, o, org+"-role")
@@ -1064,6 +1122,8 @@ func protectedRows(t *testing.T, s *Store, where func(table string) string) map[
 			if err := rows.Scan(ptrs...); err != nil {
 				t.Fatal(err)
 			}
+			cols := slices.Clone(cols)
+			openRow(t, s, table, cols, vals)
 			var b strings.Builder
 			for i, v := range vals {
 				if bs, ok := v.([]byte); ok {

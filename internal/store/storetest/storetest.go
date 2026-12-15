@@ -14,7 +14,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest/plainsql"
 )
 
 // Master is the master key of every test database that has none of its
@@ -60,4 +62,54 @@ func Open(t testing.TB, path string) (*store.Store, error) {
 		return nil, err
 	}
 	return store.Open(path, store.Options{Master: Master})
+}
+
+func plain(ctx context.Context, tx *store.Store) plainsql.DB {
+	// Scoped.Seal wants a handle, SealBox the box's rows.
+	handle := func(org string) *store.Scoped { return tx.For(store.NewScope(org, store.AppSet{All: true})) }
+	d := plainsql.DB{Q: store.Unscoped(tx, "a test plants or reads rows"),
+		Seal: func(c plainsql.Column, org string, key []any, text []byte) (any, error) {
+			row, err := store.RowKey(key...)
+			if err != nil {
+				return nil, err
+			}
+			if org == "" {
+				return tx.SealBox(ctx, c.Table, c.New, row, text)
+			}
+			return handle(org).Seal(ctx, c.Table, c.New, row, text)
+		},
+		Open: func(c plainsql.Column, org string, key []any, sealed []byte) ([]byte, error) {
+			row, err := store.RowKey(key...)
+			if err != nil {
+				return nil, err
+			}
+			var v atrest.Sealed
+			if len(sealed) > 0 {
+				if err := v.Scan(sealed); err != nil {
+					return nil, err
+				}
+			}
+			if org == "" {
+				return tx.UnsealBox(ctx, c.Table, c.New, row, v)
+			}
+			return handle(org).Unseal(ctx, c.Table, c.New, row, v)
+		},
+	}
+	for _, c := range store.SealedColumns {
+		d.Columns = append(d.Columns, plainsql.Column{Table: c.Table, Old: c.Old, New: c.New, Org: c.Org, Row: c.Row})
+	}
+	return d
+}
+
+// Exec runs q on s raw. An INSERT or UPDATE may name an encrypted column by
+// its plain name from before migration 0024 (specs.raw): the value is
+// encrypted for its row.
+func Exec(ctx context.Context, s *store.Store, q string, args ...any) error {
+	return s.Tx(ctx, func(tx *store.Store) error { return plain(ctx, tx).Exec(ctx, q, args...) })
+}
+
+// Plain is the opened values of an encrypted column, by its plain name, in
+// the rows of table where selects, by rowid.
+func Plain(ctx context.Context, s *store.Store, table, column, where string, args ...any) ([]string, error) {
+	return plain(ctx, s).Get(ctx, table, column, where, args...)
 }

@@ -1,0 +1,297 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+)
+
+// ErrWrongMasterKey refuses a master key that doesn't open the database's
+// own keys.
+var ErrWrongMasterKey = errors.New("the master key is not this database's")
+
+// keyring is a store's keys: the master key, and the data keys opened with
+// it so far, by id. A key's id and secret never change, so an opened one
+// stays right.
+type keyring struct {
+	masters []atrest.Key // the first one wraps new keys
+	hash    atrest.Key   // set once, by openKeys
+
+	mu   sync.RWMutex
+	byID map[atrest.KeyID]dataKey
+}
+
+// dataKey is an opened row of data_keys.
+type dataKey struct {
+	key          atrest.Key
+	org, purpose string
+}
+
+func newKeyring(o Options) (*keyring, error) {
+	if err := o.check(); err != nil {
+		return nil, err
+	}
+	r := &keyring{byID: map[atrest.KeyID]dataKey{}}
+	for _, m := range [][]byte{o.Master, o.MasterNext} {
+		if m == nil {
+			continue
+		}
+		k, err := atrest.MasterKey(m)
+		if err != nil {
+			return nil, err
+		}
+		r.masters = append(r.masters, k)
+	}
+	return r, nil
+}
+
+// wrappedPlace binds a wrapped key to its row, so that no key passes for
+// another, or for one of another purpose or organisation.
+func wrappedPlace(id atrest.KeyID, org, purpose string) (atrest.Place, error) {
+	row, err := RowKey(id.String(), purpose)
+	return atrest.Place{Table: "data_keys", Column: "wrapped", Org: org, Row: row}, err
+}
+
+// keyName names a key for an error.
+func keyName(org, purpose string) string {
+	if org == "" {
+		return "the " + purpose + " key"
+	}
+	return fmt.Sprintf("the %s key of organisation %q", purpose, org)
+}
+
+// unwrap opens one row of data_keys.
+func (r *keyring) unwrap(rawID, org, purpose string, wrapped atrest.Sealed) (atrest.KeyID, dataKey, error) {
+	id, err := atrest.ParseKeyID(rawID)
+	if err != nil {
+		return id, dataKey{}, fmt.Errorf("%s: %w", keyName(org, purpose), err)
+	}
+	p, err := wrappedPlace(id, org, purpose)
+	if err != nil {
+		return id, dataKey{}, err
+	}
+	by, _ := wrapped.KeyID()
+	for _, m := range r.masters {
+		if m.ID() != by {
+			continue
+		}
+		secret, err := m.Open(p, wrapped)
+		if err != nil {
+			return id, dataKey{}, fmt.Errorf("%s: %w", keyName(org, purpose), err)
+		}
+		k, err := atrest.NewKey(id, secret)
+		clear(secret)
+		return id, dataKey{k, org, purpose}, err
+	}
+	return id, dataKey{}, fmt.Errorf("%s: %w", keyName(org, purpose), ErrWrongMasterKey)
+}
+
+func (r *keyring) cached(id atrest.KeyID) (dataKey, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	k, ok := r.byID[id]
+	return k, ok
+}
+
+func (r *keyring) keep(id atrest.KeyID, k dataKey) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byID[id] = k
+}
+
+// activeKey is the key new values of org and purpose are sealed with, read in
+// the transaction s is bound to. An organisation's first value makes its key;
+// the box's and the hash key are made by migration 0024 alone.
+func (s *Store) activeKey(ctx context.Context, org, purpose string) (atrest.Key, error) {
+	if s.ring == nil {
+		return atrest.Key{}, errors.New("the store has no keys")
+	}
+	var rawID string
+	var wrapped atrest.Sealed
+	err := s.q.QueryRowContext(ctx, `SELECT id, wrapped FROM data_keys WHERE org_id=? AND purpose=? AND active=1`, org, purpose).Scan(&rawID, &wrapped)
+	if errors.Is(err, sql.ErrNoRows) {
+		if org == "" {
+			return atrest.Key{}, fmt.Errorf("%s is missing from the database", keyName(org, purpose))
+		}
+		return s.addKey(ctx, org, purpose)
+	}
+	if err != nil {
+		return atrest.Key{}, fmt.Errorf("read %s: %w", keyName(org, purpose), err)
+	}
+	if id, err := atrest.ParseKeyID(rawID); err == nil {
+		// Of another organisation or purpose: the row was changed, and
+		// unwrap says so.
+		if k, ok := s.ring.cached(id); ok && k.org == org && k.purpose == purpose {
+			return k.key, nil
+		}
+	}
+	id, k, err := s.ring.unwrap(rawID, org, purpose, wrapped)
+	if err != nil {
+		return atrest.Key{}, err
+	}
+	s.ring.keep(id, k)
+	return k.key, nil
+}
+
+// addKey makes and stores a new active key.
+func (s *Store) addKey(ctx context.Context, org, purpose string) (atrest.Key, error) {
+	_, secret, err := atrest.RandomKey()
+	if err != nil {
+		return atrest.Key{}, err
+	}
+	defer clear(secret)
+	return s.putKey(ctx, org, purpose, secret, time.Now().UnixNano())
+}
+
+// putKey stores secret as the active key of org and purpose, under a new id,
+// wrapped by the master key.
+func (s *Store) putKey(ctx context.Context, org, purpose string, secret []byte, at int64) (atrest.Key, error) {
+	var id atrest.KeyID
+	if _, err := rand.Read(id[:]); err != nil {
+		return atrest.Key{}, err
+	}
+	k, err := atrest.NewKey(id, secret)
+	if err != nil {
+		return atrest.Key{}, fmt.Errorf("%s: %w", keyName(org, purpose), err)
+	}
+	p, err := wrappedPlace(id, org, purpose)
+	if err != nil {
+		return atrest.Key{}, err
+	}
+	wrapped, err := s.ring.masters[0].Seal(p, secret)
+	if err != nil {
+		return atrest.Key{}, fmt.Errorf("%s: %w", keyName(org, purpose), err)
+	}
+	if _, err := s.q.ExecContext(ctx, `INSERT INTO data_keys(id,org_id,purpose,wrapped,active,created_at) VALUES(?,?,?,?,1,?)`,
+		id.String(), org, purpose, wrapped, at); err != nil {
+		return atrest.Key{}, fmt.Errorf("store %s: %w", keyName(org, purpose), err)
+	}
+	s.ring.keep(id, dataKey{k, org, purpose})
+	return k, nil
+}
+
+// keyByID is the key a stored value names, active or not. One that isn't in
+// the database, or is another organisation's or purpose's, doesn't open the
+// value: that is atrest.ErrCannotOpen.
+func (s *Store) keyByID(ctx context.Context, id atrest.KeyID, org, purpose string) (atrest.Key, error) {
+	if s.ring == nil {
+		return atrest.Key{}, errors.New("the store has no keys")
+	}
+	k, ok := s.ring.cached(id)
+	if !ok {
+		var rowOrg, rowPurpose string
+		var wrapped atrest.Sealed
+		err := s.q.QueryRowContext(ctx, `SELECT org_id, purpose, wrapped FROM data_keys WHERE id=?`, id.String()).Scan(&rowOrg, &rowPurpose, &wrapped)
+		if errors.Is(err, sql.ErrNoRows) {
+			return atrest.Key{}, fmt.Errorf("%w: its key %v is not in the database", atrest.ErrCannotOpen, id)
+		}
+		if err != nil {
+			return atrest.Key{}, fmt.Errorf("read the key %v: %w", id, err)
+		}
+		if _, k, err = s.ring.unwrap(id.String(), rowOrg, rowPurpose, wrapped); err != nil {
+			return atrest.Key{}, err
+		}
+		s.ring.keep(id, k)
+	}
+	if k.org != org || k.purpose != purpose {
+		return atrest.Key{}, fmt.Errorf("%w: the key %v is not %s", atrest.ErrCannotOpen, id, keyName(org, purpose))
+	}
+	return k.key, nil
+}
+
+// openKeys opens the box's and the hash key of an up-to-date database, so
+// that a wrong master key or a missing key stops the open and not a later
+// background job. schema is the database's schema version.
+func (s *Store) openKeys(ctx context.Context, schema int) error {
+	if schema < encryptMigration {
+		return nil // only a test's own, shorter list of migrations
+	}
+	keys, err := boxKeys(ctx, s.q, s.ring)
+	if err != nil {
+		return err
+	}
+	for id, k := range keys {
+		s.ring.keep(id, k)
+		if k.purpose == purposeHash {
+			s.ring.hash = k.key
+		}
+	}
+	return nil
+}
+
+// boxKeys opens the active box and hash keys in q's data_keys.
+func boxKeys(ctx context.Context, q Querier, r *keyring) (map[atrest.KeyID]dataKey, error) {
+	out := map[atrest.KeyID]dataKey{}
+	for _, purpose := range []string{purposeHash, purposeBox} {
+		var rawID string
+		var wrapped atrest.Sealed
+		err := q.QueryRowContext(ctx, `SELECT id, wrapped FROM data_keys WHERE org_id='' AND purpose=? AND active=1`, purpose).Scan(&rawID, &wrapped)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("store: %s is missing from the database: it is damaged", keyName("", purpose))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("store: read %s: %w", keyName("", purpose), err)
+		}
+		id, k, err := r.unwrap(rawID, "", purpose, wrapped)
+		if err != nil {
+			return nil, fmt.Errorf("store: open %w", err)
+		}
+		out[id] = k
+	}
+	return out, nil
+}
+
+// HashKey is the key of every keyed hash. Opening the store opened it, so it
+// is never the zero Key without an error.
+func (s *Store) HashKey(context.Context) (atrest.Key, error) {
+	if s.ring == nil || s.ring.hash.ID() == (atrest.KeyID{}) {
+		return atrest.Key{}, errors.New("store: the hash key is not open")
+	}
+	return s.ring.hash, nil
+}
+
+// CheckKey refuses a master key that isn't the database's at path
+// (ErrWrongMasterKey), or a database without its keys, and changes nothing.
+// A database from before migration 0024 is checked with its vault keys; one
+// that has none yet takes any key.
+func CheckKey(ctx context.Context, path string, o Options) error {
+	r, err := newKeyring(o)
+	if err != nil {
+		return err
+	}
+	path, err = resolvePath(path)
+	if err != nil {
+		return err
+	}
+	return readUnchanged(path, func(db *sql.DB) error { return checkKeys(ctx, db, r, o) })
+}
+
+func checkKeys(ctx context.Context, db Querier, r *keyring, o Options) error {
+	has := func(table string) (bool, error) {
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n); err != nil {
+			return false, fmt.Errorf("store: read the database's keys: %w", err)
+		}
+		return n > 0, nil
+	}
+	if ok, err := has("data_keys"); err != nil {
+		return err
+	} else if ok {
+		_, err := boxKeys(ctx, db, r)
+		return err
+	}
+	if ok, err := has("secret_data_keys"); err != nil || !ok {
+		return err
+	}
+	keys, err := oldVaultKeys(ctx, db, o)
+	for _, k := range keys {
+		clear(k.secret)
+	}
+	return err
+}

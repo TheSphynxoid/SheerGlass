@@ -390,7 +390,7 @@ func TestMigrateRefusesAVersionThatLandsMeanwhile(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := dirBytes(t, filepath.Dir(path))
-		_, err = s.migrate(ctx, migs, testOptions)
+		err = s.migrate(ctx, migs, testOptions)
 		newer(t, err)
 		sameFiles(t, before, dirBytes(t, filepath.Dir(path)))
 	})

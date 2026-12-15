@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 // Run states.
@@ -58,8 +60,8 @@ type Run struct {
 	CreatedAt, FetchedAt, StartedAt, FinishedAt               time.Time
 }
 
-const runCols = `org_id,id,app,service,job,trigger,actor,node_id,image,command,env_names,secret_names,
-	pending_env,timeout_ns,state,exit_code,error,stop_requested,output_len,created_at,fetched_at,started_at,finished_at`
+const runCols = `org_id,id,app,service,job,trigger,actor,node_id,image,command_enc,env_names,secret_names,
+	pending_env_enc,timeout_ns,state,exit_code,error_enc,stop_requested,output_len,created_at,fetched_at,started_at,finished_at`
 
 func jsonText(v any) (string, error) {
 	b, err := json.Marshal(v)
@@ -73,19 +75,29 @@ func jsonStrings(v []string) (string, error) {
 	return jsonText(v)
 }
 
-func scanRun(r rowScanner) (Run, error) {
+func (s *Store) scanRun(ctx context.Context, r rowScanner) (Run, error) {
 	var x Run
-	var cmd, envN, secN string
-	var pend sql.NullString
+	var envN, secN string
+	var cmdEnc, pendEnc, errEnc atrest.Sealed
 	var timeout int64
 	var exit, fetched, started, finished sql.NullInt64
 	var stop int
 	var created int64
 	err := r.Scan(&x.Org, &x.ID, &x.App, &x.Service, &x.Job, &x.Trigger, &x.Actor, &x.NodeID, &x.Image,
-		&cmd, &envN, &secN, &pend, &timeout, &x.State, &exit, &x.Error, &stop, &x.OutputLen,
+		&cmdEnc, &envN, &secN, &pendEnc, &timeout, &x.State, &exit, &errEnc, &stop, &x.OutputLen,
 		&created, &fetched, &started, &finished)
 	if err != nil {
 		return Run{}, err
+	}
+	var cmd, pend string
+	for _, p := range []struct {
+		col string
+		v   atrest.Sealed
+		d   *string
+	}{{"command_enc", cmdEnc, &cmd}, {"pending_env_enc", pendEnc, &pend}, {"error_enc", errEnc, &x.Error}} {
+		if *p.d, err = s.openText(ctx, "runs", p.col, x.Org, p.v, x.ID); err != nil {
+			return Run{}, err
+		}
 	}
 	for _, p := range []struct {
 		s string
@@ -95,8 +107,8 @@ func scanRun(r rowScanner) (Run, error) {
 			return Run{}, err
 		}
 	}
-	if pend.Valid {
-		if err := json.Unmarshal([]byte(pend.String), &x.PendingEnv); err != nil {
+	if pend != "" {
+		if err := json.Unmarshal([]byte(pend), &x.PendingEnv); err != nil {
 			return Run{}, err
 		}
 	}
@@ -141,28 +153,38 @@ func (sc *Scoped) InsertRun(ctx context.Context, r Run) error {
 	if err != nil {
 		return err
 	}
-	var pend any
+	var pend string
 	if len(r.PendingEnv) > 0 {
-		p, err := jsonText(r.PendingEnv)
-		if err != nil {
+		if pend, err = jsonText(r.PendingEnv); err != nil {
 			return err
 		}
-		pend = p
 	}
 	var exit any
 	if r.ExitCode != nil {
 		exit = *r.ExitCode
 	}
 	return sc.Tx(ctx, func(tx *Scoped) error {
-		_, err := tx.Q().ExecContext(ctx, `INSERT INTO runs(org_id,id,app,service,job,trigger,actor,node_id,image,command,env_names,secret_names,
-			pending_env,timeout_ns,state,exit_code,error,stop_requested,output_len,created_at,fetched_at,started_at,finished_at)
+		cmdEnc, err := tx.st.sealText(ctx, "runs", "command_enc", tx.Org(), cmd, r.ID)
+		if err != nil {
+			return err
+		}
+		pendEnc, err := tx.st.sealText(ctx, "runs", "pending_env_enc", tx.Org(), pend, r.ID)
+		if err != nil {
+			return err
+		}
+		errEnc, err := tx.st.sealText(ctx, "runs", "error_enc", tx.Org(), r.Error, r.ID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO runs(org_id,id,app,service,job,trigger,actor,node_id,image,command_enc,env_names,secret_names,
+			pending_env_enc,timeout_ns,state,exit_code,error_enc,stop_requested,output_len,created_at,fetched_at,started_at,finished_at)
 			VALUES(@sg_org,@id,@app,@service,@job,@trigger,@actor,@node_id,@image,@command,@env_names,@secret_names,
 			@pending_env,@timeout_ns,@state,@exit_code,@error,@stop_requested,@output_len,@created_at,@fetched_at,@started_at,@finished_at)`,
 			sql.Named("id", r.ID), sql.Named("app", r.App), sql.Named("service", r.Service), sql.Named("job", r.Job),
 			sql.Named("trigger", r.Trigger), sql.Named("actor", r.Actor), sql.Named("node_id", r.NodeID), sql.Named("image", r.Image),
-			sql.Named("command", cmd), sql.Named("env_names", envN), sql.Named("secret_names", secN),
-			sql.Named("pending_env", pend), sql.Named("timeout_ns", int64(r.Timeout)), sql.Named("state", r.State),
-			sql.Named("exit_code", exit), sql.Named("error", r.Error), sql.Named("stop_requested", boolInt(r.StopRequested)),
+			sql.Named("command", cmdEnc), sql.Named("env_names", envN), sql.Named("secret_names", secN),
+			sql.Named("pending_env", pendEnc), sql.Named("timeout_ns", int64(r.Timeout)), sql.Named("state", r.State),
+			sql.Named("exit_code", exit), sql.Named("error", errEnc), sql.Named("stop_requested", boolInt(r.StopRequested)),
 			sql.Named("output_len", r.OutputLen), sql.Named("created_at", ts(r.CreatedAt)), sql.Named("fetched_at", nullTS(r.FetchedAt)),
 			sql.Named("started_at", nullTS(r.StartedAt)), sql.Named("finished_at", nullTS(r.FinishedAt)))
 		if err != nil {
@@ -204,7 +226,7 @@ func boolInt(b bool) int {
 
 // Run returns one run; ErrNotFound if there is none.
 func (sc *Scoped) Run(ctx context.Context, id string) (Run, error) {
-	r, err := scanRun(sc.Q().QueryRowContext(ctx, `SELECT `+runCols+` FROM runs
+	r, err := sc.st.scanRun(ctx, sc.Q().QueryRowContext(ctx, `SELECT `+runCols+` FROM runs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`, sql.Named("id", id)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, ErrNotFound
@@ -212,20 +234,22 @@ func (sc *Scoped) Run(ctx context.Context, id string) (Run, error) {
 	return r, err
 }
 
-func scanRuns(rows *sql.Rows, err error) ([]Run, error) {
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Run
-	for rows.Next() {
-		r, err := scanRun(rows)
+func (s *Store) scanRuns(ctx context.Context) func(*sql.Rows, error) ([]Run, error) {
+	return func(rows *sql.Rows, err error) ([]Run, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, r)
+		defer rows.Close()
+		var out []Run
+		for rows.Next() {
+			r, err := s.scanRun(ctx, rows)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, r)
+		}
+		return out, rows.Err()
 	}
-	return out, rows.Err()
 }
 
 // Runs lists an app's runs, newest first. A non-empty job limits the list to
@@ -234,7 +258,7 @@ func (sc *Scoped) Runs(ctx context.Context, app, job string, limit int) ([]Run, 
 	if limit <= 0 {
 		limit = -1
 	}
-	return scanRuns(sc.Q().QueryContext(ctx, `SELECT `+runCols+` FROM runs
+	return sc.st.scanRuns(ctx)(sc.Q().QueryContext(ctx, `SELECT `+runCols+` FROM runs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
 		AND (@job='' OR job=@job) ORDER BY created_at DESC, id DESC LIMIT @limit`,
 		sql.Named("app", app), sql.Named("job", job), sql.Named("limit", limit)))
@@ -243,7 +267,7 @@ func (sc *Scoped) Runs(ctx context.Context, app, job string, limit int) ([]Run, 
 // Run returns one of the node's runs; ErrNotFound if there is none, or it
 // is another node's.
 func (nc *NodeScoped) Run(ctx context.Context, id string) (Run, error) {
-	r, err := scanRun(nc.Q().QueryRowContext(ctx, `SELECT `+runCols+` FROM runs
+	r, err := nc.st.scanRun(ctx, nc.Q().QueryRowContext(ctx, `SELECT `+runCols+` FROM runs
 		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, ErrNotFound
@@ -254,7 +278,7 @@ func (nc *NodeScoped) Run(ctx context.Context, id string) (Run, error) {
 // PendingRuns lists the node's runs the agent must act on: queued ones,
 // and running ones with a stop requested.
 func (nc *NodeScoped) PendingRuns(ctx context.Context) ([]Run, error) {
-	return scanRuns(nc.Q().QueryContext(ctx, `SELECT `+runCols+` FROM runs
+	return nc.st.scanRuns(ctx)(nc.Q().QueryContext(ctx, `SELECT `+runCols+` FROM runs
 		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node
 		AND (state='queued' OR (state='running' AND stop_requested=1)) ORDER BY created_at, id`))
 }
@@ -306,7 +330,7 @@ func (sc *Scoped) runExists(ctx context.Context, id string) func() *sql.Row {
 // already fetched (another fetch claimed it first) or is not the node's,
 // so a run is delivered once.
 func (nc *NodeScoped) ClaimRun(ctx context.Context, id string, at time.Time) (bool, error) {
-	res, err := nc.Q().ExecContext(ctx, `UPDATE runs SET pending_env=NULL, fetched_at=@at
+	res, err := nc.Q().ExecContext(ctx, `UPDATE runs SET pending_env_enc=NULL, fetched_at=@at
 		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id AND state='queued' AND fetched_at IS NULL`,
 		sql.Named("at", ts(at)), sql.Named("id", id))
 	if err != nil {
@@ -323,9 +347,10 @@ func (nc *NodeScoped) ClaimRun(ctx context.Context, id string, at time.Time) (bo
 func (nc *NodeScoped) AppendRunOutput(ctx context.Context, id string, offset int64, b []byte) (int64, error) {
 	var total int64
 	err := nc.Tx(ctx, func(tx *NodeScoped) error {
-		var cur []byte
-		err := tx.Q().QueryRowContext(ctx, `SELECT output,output_len FROM runs
-			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)).Scan(&cur, &total)
+		var org string
+		var kept atrest.Sealed
+		err := tx.Q().QueryRowContext(ctx, `SELECT org_id,output_enc,output_len FROM runs
+			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)).Scan(&org, &kept, &total)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -335,14 +360,22 @@ func (nc *NodeScoped) AppendRunOutput(ctx context.Context, id string, offset int
 		if offset != total || len(b) == 0 {
 			return nil
 		}
-		next := append(append(make([]byte, 0, len(cur)+len(b)), cur...), b...)
+		cur, err := tx.st.openText(ctx, "runs", "output_enc", org, kept, id)
+		if err != nil {
+			return err
+		}
+		next := append([]byte(cur), b...)
 		if len(next) > MaxRunOutput {
 			next = next[len(next)-MaxRunOutput:]
 		}
+		sealed, err := tx.st.sealText(ctx, "runs", "output_enc", org, string(next), id)
+		if err != nil {
+			return err
+		}
 		total += int64(len(b))
-		_, err = tx.Q().ExecContext(ctx, `UPDATE runs SET output=@output, output_len=@len
+		_, err = tx.Q().ExecContext(ctx, `UPDATE runs SET output_enc=@output, output_len=@len
 			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`,
-			sql.Named("output", next), sql.Named("len", total), sql.Named("id", id))
+			sql.Named("output", sealed), sql.Named("len", total), sql.Named("id", id))
 		return err
 	})
 	return total, err
@@ -353,16 +386,21 @@ func (nc *NodeScoped) AppendRunOutput(ctx context.Context, id string, offset int
 // byte of data's window; total is every byte ever accepted. A run of an
 // app outside the handle is ErrNotFound.
 func (sc *Scoped) RunOutput(ctx context.Context, id string, from int64) (data []byte, start, total int64, err error) {
-	var kept []byte
-	err = sc.Q().QueryRowContext(ctx, `SELECT output,output_len FROM runs
+	var sealed atrest.Sealed
+	err = sc.Q().QueryRowContext(ctx, `SELECT output_enc,output_len FROM runs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
-		sql.Named("id", id)).Scan(&kept, &total)
+		sql.Named("id", id)).Scan(&sealed, &total)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, 0, ErrNotFound
 	}
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	text, err := sc.st.openText(ctx, "runs", "output_enc", sc.Org(), sealed, id)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	kept := []byte(text)
 	first := total - int64(len(kept))
 	if from < first {
 		from = first
@@ -393,22 +431,43 @@ func exitArg(exitCode *int) any {
 // FinishRun records the outcome of one of the node's queued or running
 // runs, once. Another node's run is ErrNotFound.
 func (nc *NodeScoped) FinishRun(ctx context.Context, id, state string, exitCode *int, errMsg string, at time.Time) error {
-	res, err := nc.Q().ExecContext(ctx, `UPDATE runs SET state=@state, exit_code=@exit, error=@error, finished_at=@at, pending_env=NULL
-		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id AND state IN ('queued','running')`,
-		sql.Named("state", state), sql.Named("exit", exitArg(exitCode)), sql.Named("error", errMsg),
-		sql.Named("at", ts(at)), sql.Named("id", id))
-	return runChanged(res, err, nc.runExists(ctx, id))
+	return nc.Tx(ctx, func(tx *NodeScoped) error {
+		var org string
+		err := tx.Q().QueryRowContext(ctx, `SELECT org_id FROM runs
+			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)).Scan(&org)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		errEnc, err := tx.st.sealText(ctx, "runs", "error_enc", org, errMsg, id)
+		if err != nil {
+			return err
+		}
+		res, err := tx.Q().ExecContext(ctx, `UPDATE runs SET state=@state, exit_code=@exit, error_enc=@error, finished_at=@at, pending_env_enc=NULL
+			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND org_id=@org AND node_id=@sg_node AND id=@id AND state IN ('queued','running')`,
+			sql.Named("state", state), sql.Named("exit", exitArg(exitCode)), sql.Named("error", errEnc),
+			sql.Named("at", ts(at)), sql.Named("org", org), sql.Named("id", id))
+		return runChanged(res, err, tx.runExists(ctx, id))
+	})
 }
 
 // FinishRun records the outcome of a queued or running run of the
 // handle's apps, once: SheerGlass's own (a lost run swept, a run stopped
 // before any node took it). A run of another app is ErrNotFound.
 func (sc *Scoped) FinishRun(ctx context.Context, id, state string, exitCode *int, errMsg string, at time.Time) error {
-	res, err := sc.Q().ExecContext(ctx, `UPDATE runs SET state=@state, exit_code=@exit, error=@error, finished_at=@at, pending_env=NULL
-		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND state IN ('queued','running')`,
-		sql.Named("state", state), sql.Named("exit", exitArg(exitCode)), sql.Named("error", errMsg),
-		sql.Named("at", ts(at)), sql.Named("id", id))
-	return runChanged(res, err, sc.runExists(ctx, id))
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		errEnc, err := tx.st.sealText(ctx, "runs", "error_enc", tx.Org(), errMsg, id)
+		if err != nil {
+			return err
+		}
+		res, err := tx.Q().ExecContext(ctx, `UPDATE runs SET state=@state, exit_code=@exit, error_enc=@error, finished_at=@at, pending_env_enc=NULL
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND state IN ('queued','running')`,
+			sql.Named("state", state), sql.Named("exit", exitArg(exitCode)), sql.Named("error", errEnc),
+			sql.Named("at", ts(at)), sql.Named("id", id))
+		return runChanged(res, err, tx.runExists(ctx, id))
+	})
 }
 
 // RequestStop asks the agent to stop a run.

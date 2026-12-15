@@ -197,6 +197,21 @@ code:
   store (the vault, settings, the audit log) needs its own test with two
   organisations of two apps each, aimed at the other organisation and the
   other app.
+- `internal/store` keeps secrets encrypted at rest. `SealedColumns`
+  (`internal/store/sealed.go`) is the one list of encrypted columns; they end
+  in `_enc`, and the schema refuses plain text in them. A secret, or text from
+  outside (a program's output, an error that may quote it), goes only in such
+  a column. `TestEveryTextColumnDecided` fails on a new column that can hold
+  text until it is in `SealedColumns`, or in `plainColumns`
+  (`columns_test.go`) with the reason it stays readable. A value is sealed and
+  opened with a handle's `Seal` and `Unseal` (a node's row: `SealBox`,
+  `UnsealBox`), in the transaction that stores it, and its row's key comes
+  from `store.RowKey` (`TestRowKeysSpelledOnce`). A value that doesn't open is
+  an error, never an empty text or a default. A test that plants or reads such
+  a row with SQL uses `storetest.Exec` and `storetest.Plain`.
+  `TestMigrationOpensEveryValue`, `TestMigrationFailsWhole` and
+  `TestMigrationKilled` take databases of v0.15.3, v0.17.4 and v0.18.0 through
+  migration 0024 and stop it at each stage.
 - `internal/names`, `internal/api` and `internal/runtime/docker` guard
   names and shared nodes. A Docker object's name is read from its record
   (`objects`) and built only by `internal/names`

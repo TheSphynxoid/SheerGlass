@@ -33,8 +33,8 @@ func (e *SchemaMismatchError) Error() string {
 // OpenCurrent opens the existing database at path without migrating it or
 // changing it: it refuses a database whose schema is newer than this
 // build's (a *NewerDatabaseError) or older than LatestMigration (a
-// *SchemaMismatchError), whatever the key, and then a key that can't be
-// one. Every command but the server's uses it, so none moves a restored
+// *SchemaMismatchError), whatever the key, and then a key that isn't this
+// database's (ErrWrongMasterKey). Every command but the server's uses it, so none moves a restored
 // database forward.
 func OpenCurrent(ctx context.Context, path string, o Options) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
@@ -55,7 +55,11 @@ func OpenCurrent(ctx context.Context, path string, o Options) (*Store, error) {
 	if have != latest {
 		return nil, &SchemaMismatchError{Have: have, Want: latest}
 	}
-	if err := o.check(); err != nil {
+	if err := CheckKey(ctx, path, o); err != nil {
+		return nil, err
+	}
+	ring, err := newKeyring(o)
+	if err != nil {
 		return nil, err
 	}
 	db, err := openDB(path)
@@ -72,7 +76,12 @@ func OpenCurrent(ctx context.Context, path string, o Options) (*Store, error) {
 		db.Close()
 		return nil, &SchemaMismatchError{Have: int(v.Int64), Want: latest}
 	}
-	return &Store{db: db, q: db}, nil
+	s := &Store{db: db, q: db, ring: ring}
+	if err := s.openKeys(ctx, latest); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 // openReadOnly opens path without creating it or applying migrations.

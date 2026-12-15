@@ -97,10 +97,6 @@ func TestOpenRefusesANewerDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	upgraded := func(to string, at int) string {
-		return fmt.Sprintf(`INSERT INTO audit(org_id,seq,actor,action,target,data,at,prev_hash,hash)
-			VALUES('default',%d,'box','upgrade.completed','sheerglass','{"from":"v0.18.0","to":"%s"}',%d,'','')`, at, to, at)
-	}
 	next, after := fmt.Sprintf("%04d_next.sql", latest+1), fmt.Sprintf("%04d_after.sql", latest+2)
 	for _, c := range []struct {
 		name   string
@@ -118,10 +114,6 @@ func TestOpenRefusesANewerDatabase(t *testing.T) {
 			[]string{fmt.Sprintf("%04d_other.sql", latest), fmt.Sprintf("schema %d", latest)}, ""},
 		{"an unknown name below the newest", []string{`UPDATE schema_migrations SET name='0003_other.sql' WHERE version=3`},
 			[]string{"0003_other.sql", "schema 3"}, ""},
-		{"its release recorded", []string{insertMigration(latest+1, next), upgraded("v0.18.4", 900), upgraded("v0.19.1", 1100)},
-			[]string{"v0.19.1"}, "v0.18.4"},
-		{"only an older release recorded", []string{insertMigration(latest+1, next), upgraded("v0.18.4", 900)}, []string{next}, "v0.18.4"},
-		{"a recorded release that is not a version", []string{insertMigration(latest+1, next), upgraded("<b>x", 1100)}, []string{next}, "<b>"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			newerDB(t, c.stmts, func(t *testing.T, dir, path string) {

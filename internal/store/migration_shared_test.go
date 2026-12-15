@@ -92,7 +92,7 @@ func TestMigration0021(t *testing.T) {
 	if got, want := strs(`SELECT node_id||'/'||hash FROM node_tokens ORDER BY node_id`), []string{"n-box/th1", "n-box2/th2"}; !slices.Equal(got, want) {
 		t.Errorf("node_tokens = %v, want %v", got, want)
 	}
-	if got, want := strs(`SELECT node_id||'/'||body||'/'||at FROM node_reports`), []string{`n-box/{"r":1}/4`}; !slices.Equal(got, want) {
+	if got, want := plainOf(t, s, "node_reports", "body", `node_id='n-box' AND at=4`), []string{`{"r":1}`}; !slices.Equal(got, want) {
 		t.Errorf("node_reports = %v, want %v", got, want)
 	}
 

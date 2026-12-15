@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -48,9 +47,10 @@ type Querier interface {
 // Store is the state store. A Store passed to a Tx callback is bound to the
 // transaction; repository methods behave identically on both.
 type Store struct {
-	db *sql.DB
-	q  Querier
-	tx bool
+	db   *sql.DB
+	q    Querier
+	tx   bool
+	ring *keyring // shared with every copy bound to a transaction
 }
 
 // Options is what opening a database needs.
@@ -82,7 +82,8 @@ func (o Options) check() error {
 // migrations. Only the server (serve, init and restore) uses it; every
 // other command uses OpenCurrent. It refuses a database that holds a
 // migration this build does not know (a *NewerDatabaseError), whatever the
-// key, and then a key that can't be one, before it changes anything.
+// key, and then a key that isn't this database's (ErrWrongMasterKey), before
+// it changes anything.
 func Open(path string, o Options) (*Store, error) {
 	path, err := resolvePath(path)
 	if err != nil {
@@ -91,7 +92,11 @@ func Open(path string, o Options) (*Store, error) {
 	if _, err := checkSchema(context.Background(), path); err != nil {
 		return nil, err
 	}
-	if err := o.check(); err != nil {
+	if err := CheckKey(context.Background(), path, o); err != nil {
+		return nil, err
+	}
+	ring, err := newKeyring(o)
+	if err != nil {
 		return nil, err
 	}
 	migs, err := loadMigrations()
@@ -102,18 +107,18 @@ func Open(path string, o Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, q: db}
-	applied, err := s.migrate(context.Background(), migs, o)
-	if err != nil {
+	s := &Store{db: db, q: db, ring: ring}
+	if err := s.migrate(context.Background(), migs, o); err != nil {
 		db.Close()
 		return nil, err
 	}
-	if slices.Contains(applied, sharedNodesMigration) {
-		// Best effort: the migration is committed; a failed report must not
-		// keep the store from opening (and would not run again).
-		if err := s.logSkippedObjects(context.Background()); err != nil {
-			log.Printf("sheerglassd: store: migration 0021's report of unrecorded object names failed: %v", err)
-		}
+	latest, err := LatestMigration()
+	if err == nil {
+		err = s.openKeys(context.Background(), latest)
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
 	}
 	if err := s.FillOrgPrefixes(context.Background()); err != nil {
 		db.Close()
@@ -173,11 +178,10 @@ func openDB(path string) (*sql.DB, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// migrate applies those of migs not yet applied and returns their
-// versions. Each is one transaction, its Go step included. Every
+// migrate applies those of migs not yet applied. Each is one transaction, its Go step included. Every
 // transaction first looks for a migration this build does not know, which
 // another server may have applied since the file was checked.
-func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) ([]int, error) {
+func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) error {
 	if err := s.Tx(ctx, func(tx *Store) error {
 		if _, err := checkVersions(ctx, tx.q); err != nil {
 			return err
@@ -186,9 +190,8 @@ func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) 
 			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`)
 		return err
 	}); err != nil {
-		return nil, err
+		return err
 	}
-	var applied []int
 	for _, m := range migs {
 		ran := false
 		err := s.Tx(ctx, func(tx *Store) error {
@@ -212,16 +215,21 @@ func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) 
 		})
 		var newer *NewerDatabaseError
 		if errors.As(err, &newer) {
-			return nil, newer // no fault of this migration's
+			return newer // no fault of this migration's
 		}
 		if err != nil {
-			return nil, fmt.Errorf("store: migration %s: %w", m.name, err)
+			return fmt.Errorf("store: migration %s: %w", m.name, err)
 		}
-		if ran {
-			applied = append(applied, m.version)
+		if ran && m.version == sharedNodesMigration {
+			// Now, because migration 0024 encrypts the fragments it reads.
+			// Best effort: the migration is committed; a failed report must
+			// not keep the store from opening (and would not run again).
+			if err := s.logSkippedObjects(ctx); err != nil {
+				log.Printf("sheerglassd: store: migration 0021's report of unrecorded object names failed: %v", err)
+			}
 		}
 	}
-	return applied, nil
+	return nil
 }
 
 // sharedNodesMigration is 0021_shared_nodes.sql, which records every
@@ -283,7 +291,7 @@ func (s *Store) Tx(ctx context.Context, fn func(*Store) error) error {
 	if err != nil {
 		return err
 	}
-	if err := fn(&Store{db: s.db, q: tx, tx: true}); err != nil {
+	if err := fn(&Store{db: s.db, q: tx, tx: true, ring: s.ring}); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
@@ -325,9 +333,13 @@ func (sc *Scoped) PutSpec(ctx context.Context, app string, raw []byte, digest st
 			sql.Named("app", app)).Scan(&v); err != nil {
 			return err
 		}
-		_, err := tx.Q().ExecContext(ctx, `INSERT INTO specs(org_id,app,version,raw,digest,created_at)
+		sealed, err := tx.st.sealText(ctx, "specs", "raw_enc", tx.Org(), string(raw), app, v)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO specs(org_id,app,version,raw_enc,digest,created_at)
 			VALUES(@sg_org,@app,@version,@raw,@digest,@at)`,
-			sql.Named("app", app), sql.Named("version", v), sql.Named("raw", raw), sql.Named("digest", digest),
+			sql.Named("app", app), sql.Named("version", v), sql.Named("raw", sealed), sql.Named("digest", digest),
 			sql.Named("at", time.Now().UnixNano()))
 		return err
 	})
@@ -339,27 +351,43 @@ func (sc *Scoped) PutSpec(ctx context.Context, app string, raw []byte, digest st
 
 // LatestSpec returns the newest spec for an app.
 func (sc *Scoped) LatestSpec(ctx context.Context, app string) ([]byte, int, error) {
-	var raw []byte
+	var raw atrest.Sealed
 	var v int
-	err := sc.Q().QueryRowContext(ctx, `SELECT raw,version FROM specs
+	err := sc.Q().QueryRowContext(ctx, `SELECT raw_enc,version FROM specs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
 		ORDER BY version DESC LIMIT 1`, sql.Named("app", app)).Scan(&raw, &v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, ErrNotFound
 	}
-	return raw, v, err
+	if err != nil {
+		return nil, 0, err
+	}
+	b, err := sc.openSpec(ctx, app, v, raw)
+	return b, v, err
+}
+
+// openSpec opens the raw_enc of version v of app's spec.
+func (sc *Scoped) openSpec(ctx context.Context, app string, v int, raw atrest.Sealed) ([]byte, error) {
+	s, err := sc.st.openText(ctx, "specs", "raw_enc", sc.Org(), raw, app, v)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(s), nil
 }
 
 // Spec returns one version of an app's spec; ErrNotFound if there is none.
 func (sc *Scoped) Spec(ctx context.Context, app string, version int) ([]byte, error) {
-	var raw []byte
-	err := sc.Q().QueryRowContext(ctx, `SELECT raw FROM specs
+	var raw atrest.Sealed
+	err := sc.Q().QueryRowContext(ctx, `SELECT raw_enc FROM specs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND version=@version`,
 		sql.Named("app", app), sql.Named("version", version)).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return raw, err
+	if err != nil {
+		return nil, err
+	}
+	return sc.openSpec(ctx, app, version, raw)
 }
 
 // RewriteSpecs replaces every stored version of the handle's app app with
@@ -376,7 +404,7 @@ func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []by
 		return err
 	}
 	return sc.Tx(ctx, func(tx *Scoped) error {
-		rows, err := tx.Q().QueryContext(ctx, `SELECT version, raw FROM specs
+		rows, err := tx.Q().QueryContext(ctx, `SELECT version, raw_enc FROM specs
 			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
 			ORDER BY version`, sql.Named("app", app))
 		if err != nil {
@@ -384,7 +412,7 @@ func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []by
 		}
 		type version struct {
 			n   int
-			raw []byte
+			raw atrest.Sealed
 		}
 		var vs []version
 		for rows.Next() {
@@ -402,14 +430,22 @@ func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []by
 			return err
 		}
 		for _, v := range vs {
-			raw, err := fn(v.raw)
+			old, err := tx.openSpec(ctx, app, v.n, v.raw)
+			if err != nil {
+				return err
+			}
+			raw, err := fn(old)
 			if err != nil {
 				return fmt.Errorf("store: rewrite spec version %d: %w", v.n, err)
 			}
+			sealed, err := tx.st.sealText(ctx, "specs", "raw_enc", tx.Org(), string(raw), app, v.n)
+			if err != nil {
+				return err
+			}
 			sum := sha256.Sum256(raw)
-			if _, err := tx.Q().ExecContext(ctx, `UPDATE specs SET raw=@raw, digest=@digest
+			if _, err := tx.Q().ExecContext(ctx, `UPDATE specs SET raw_enc=@raw, digest=@digest
 				WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND version=@version`,
-				sql.Named("raw", raw), sql.Named("digest", "sha256:"+hex.EncodeToString(sum[:])),
+				sql.Named("raw", sealed), sql.Named("digest", "sha256:"+hex.EncodeToString(sum[:])),
 				sql.Named("app", app), sql.Named("version", v.n)); err != nil {
 				return err
 			}
@@ -431,18 +467,22 @@ func (sc *Scoped) PutOverride(ctx context.Context, app, path, value, actor strin
 		if _, err := tx.EnsureApp(ctx, app); err != nil {
 			return err
 		}
+		sealed, err := tx.st.sealText(ctx, "overrides", "value_enc", tx.Org(), value, app, path)
+		if err != nil {
+			return err
+		}
 		at := time.Now().UnixNano()
-		res, err := tx.Q().ExecContext(ctx, `UPDATE overrides SET value=@value, actor=@actor, at=@at
+		res, err := tx.Q().ExecContext(ctx, `UPDATE overrides SET value_enc=@value, actor=@actor, at=@at
 			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND path=@path`,
-			sql.Named("value", value), sql.Named("actor", actor), sql.Named("at", at), sql.Named("app", app), sql.Named("path", path))
+			sql.Named("value", sealed), sql.Named("actor", actor), sql.Named("at", at), sql.Named("app", app), sql.Named("path", path))
 		if err != nil {
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n > 0 {
 			return err
 		}
-		_, err = tx.Q().ExecContext(ctx, `INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(@sg_org,@app,@path,@value,@actor,@at)`,
-			sql.Named("app", app), sql.Named("path", path), sql.Named("value", value), sql.Named("actor", actor), sql.Named("at", at))
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO overrides(org_id,app,path,value_enc,actor,at) VALUES(@sg_org,@app,@path,@value,@actor,@at)`,
+			sql.Named("app", app), sql.Named("path", path), sql.Named("value", sealed), sql.Named("actor", actor), sql.Named("at", at))
 		return err
 	})
 }
@@ -465,7 +505,7 @@ func (sc *Scoped) DeleteOverride(ctx context.Context, app, path string) error {
 
 // Overrides lists an app's overrides ordered by path.
 func (sc *Scoped) Overrides(ctx context.Context, app string) ([]Override, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT path,value,actor,at FROM overrides
+	rows, err := sc.Q().QueryContext(ctx, `SELECT path,value_enc,actor,at FROM overrides
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app ORDER BY path`,
 		sql.Named("app", app))
 	if err != nil {
@@ -475,8 +515,12 @@ func (sc *Scoped) Overrides(ctx context.Context, app string) ([]Override, error)
 	var out []Override
 	for rows.Next() {
 		var o Override
+		var value atrest.Sealed
 		var at int64
-		if err := rows.Scan(&o.Path, &o.Value, &o.Actor, &at); err != nil {
+		if err := rows.Scan(&o.Path, &value, &o.Actor, &at); err != nil {
+			return nil, err
+		}
+		if o.Value, err = sc.st.openText(ctx, "overrides", "value_enc", sc.Org(), value, app, o.Path); err != nil {
 			return nil, err
 		}
 		o.At = fromTS(at)
@@ -671,10 +715,19 @@ func scanNodes(rows *sql.Rows, err error) ([]Node, error) {
 // which strictly increases per node.
 func (s *Store) PutAssignment(ctx context.Context, nodeID string, a []byte) (int64, error) {
 	var g int64
-	err := s.q.QueryRowContext(ctx, `INSERT INTO assignments(node_id,generation,body) VALUES(?,1,?)
-		ON CONFLICT(node_id) DO UPDATE SET generation=generation+1, body=excluded.body
-		RETURNING generation`, nodeID, a).Scan(&g)
-	return g, err
+	err := s.Tx(ctx, func(tx *Store) error {
+		body, err := tx.sealText(ctx, "assignments", "body_enc", "", string(a), nodeID)
+		if err != nil {
+			return err
+		}
+		return tx.q.QueryRowContext(ctx, `INSERT INTO assignments(node_id,generation,body_enc) VALUES(?,1,?)
+			ON CONFLICT(node_id) DO UPDATE SET generation=generation+1, body_enc=excluded.body_enc
+			RETURNING generation`, nodeID, body).Scan(&g)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return g, nil
 }
 
 // RaiseGeneration lifts a node's generation counter to gen when it is lower,
@@ -685,31 +738,46 @@ func (s *Store) PutAssignment(ctx context.Context, nodeID string, a []byte) (int
 // so the next PutAssignment hands out a generation the agent accepts.
 func (s *Store) RaiseGeneration(ctx context.Context, nodeID string, gen int64) (int64, bool, error) {
 	var old int64
-	err := s.q.QueryRowContext(ctx, `SELECT generation FROM assignments WHERE node_id=?`, nodeID).Scan(&old)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, false, err
-	}
-	if gen <= old {
-		return old, false, nil
-	}
-	_, err = s.q.ExecContext(ctx, `INSERT INTO assignments(node_id,generation,body) VALUES(?,?,'{}')
-		ON CONFLICT(node_id) DO UPDATE SET generation=excluded.generation
-		WHERE assignments.generation < excluded.generation`, nodeID, gen)
+	raised := false
+	err := s.Tx(ctx, func(tx *Store) error {
+		err := tx.q.QueryRowContext(ctx, `SELECT generation FROM assignments WHERE node_id=?`, nodeID).Scan(&old)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if gen <= old {
+			return nil
+		}
+		empty, err := tx.sealText(ctx, "assignments", "body_enc", "", "{}", nodeID)
+		if err != nil {
+			return err
+		}
+		raised = true
+		_, err = tx.q.ExecContext(ctx, `INSERT INTO assignments(node_id,generation,body_enc) VALUES(?,?,?)
+			ON CONFLICT(node_id) DO UPDATE SET generation=excluded.generation`, nodeID, gen, empty)
+		return err
+	})
 	if err != nil {
 		return 0, false, err
 	}
-	return old, true, nil
+	return old, raised, nil
 }
 
 // Assignment returns a node's current assignment and generation.
 func (s *Store) Assignment(ctx context.Context, nodeID string) ([]byte, int64, error) {
-	var b []byte
+	var body atrest.Sealed
 	var g int64
-	err := s.q.QueryRowContext(ctx, `SELECT body,generation FROM assignments WHERE node_id=?`, nodeID).Scan(&b, &g)
+	err := s.q.QueryRowContext(ctx, `SELECT body_enc,generation FROM assignments WHERE node_id=?`, nodeID).Scan(&body, &g)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, ErrNotFound
 	}
-	return b, g, err
+	if err != nil {
+		return nil, 0, err
+	}
+	b, err := s.openText(ctx, "assignments", "body_enc", "", body, nodeID)
+	if err != nil {
+		return nil, 0, err
+	}
+	return []byte(b), g, nil
 }
 
 // Deployment records one rollout of an app. State is "pending", "running",
@@ -745,12 +813,21 @@ func (sc *Scoped) PutDeployment(ctx context.Context, d Deployment) error {
 		return err
 	}
 	args := []any{sql.Named("id", d.ID), sql.Named("app", d.App), sql.Named("spec_version", d.SpecVersion),
-		sql.Named("images", string(images)), sql.Named("state", d.State), sql.Named("error", d.Error), sql.Named("actor", d.Actor),
-		sql.Named("started_at", ts(d.StartedAt)), sql.Named("finished_at", ts(d.FinishedAt)), sql.Named("warnings", warnings),
+		sql.Named("images", string(images)), sql.Named("state", d.State), sql.Named("actor", d.Actor),
+		sql.Named("started_at", ts(d.StartedAt)), sql.Named("finished_at", ts(d.FinishedAt)),
 		sql.Named("commit_sha", d.Commit)}
 	return sc.Tx(ctx, func(tx *Scoped) error {
+		errText, err := tx.st.sealText(ctx, "deployments", "error_enc", tx.Org(), d.Error, d.ID)
+		if err != nil {
+			return err
+		}
+		warned, err := tx.st.sealText(ctx, "deployments", "warnings_enc", tx.Org(), warnings, d.ID)
+		if err != nil {
+			return err
+		}
+		args := append(args, sql.Named("error", errText), sql.Named("warnings", warned))
 		res, err := tx.Q().ExecContext(ctx, `UPDATE deployments SET spec_version=@spec_version, images=@images, state=@state,
-			error=@error, actor=@actor, started_at=@started_at, finished_at=@finished_at, warnings=@warnings, commit_sha=@commit_sha
+			error_enc=@error, actor=@actor, started_at=@started_at, finished_at=@finished_at, warnings_enc=@warnings, commit_sha=@commit_sha
 			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND app=@app`, args...)
 		if err != nil {
 			return err
@@ -758,7 +835,7 @@ func (sc *Scoped) PutDeployment(ctx context.Context, d Deployment) error {
 		if n, err := res.RowsAffected(); err != nil || n > 0 {
 			return err
 		}
-		_, err = tx.Q().ExecContext(ctx, `INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at,warnings,commit_sha)
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO deployments(org_id,id,app,spec_version,images,state,error_enc,actor,started_at,finished_at,warnings_enc,commit_sha)
 			VALUES(@sg_org,@id,@app,@spec_version,@images,@state,@error,@actor,@started_at,@finished_at,@warnings,@commit_sha)`, args...)
 		return err
 	})
@@ -770,16 +847,15 @@ func (sc *Scoped) SetDeploymentWarnings(ctx context.Context, id string, warnings
 	if err != nil {
 		return err
 	}
-	res, err := sc.Q().ExecContext(ctx, `UPDATE deployments SET warnings=@warnings
-		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
-		sql.Named("warnings", w), sql.Named("id", id))
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return ErrNotFound
-	}
-	return err
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		sealed, err := tx.st.sealText(ctx, "deployments", "warnings_enc", tx.Org(), w, id)
+		if err != nil {
+			return err
+		}
+		return found(tx.Q().ExecContext(ctx, `UPDATE deployments SET warnings_enc=@warnings
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
+			sql.Named("warnings", sealed), sql.Named("id", id)))
+	})
 }
 
 func marshalWarnings(w []string) (string, error) {
@@ -790,15 +866,24 @@ func marshalWarnings(w []string) (string, error) {
 	return string(b), err
 }
 
-const deploymentCols = `id,org_id,app,spec_version,images,state,error,actor,started_at,finished_at,warnings,commit_sha`
+const deploymentCols = `id,org_id,app,spec_version,images,state,error_enc,actor,started_at,finished_at,warnings_enc,commit_sha`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
-func scanDeployment(r rowScanner) (Deployment, error) {
+func (s *Store) scanDeployment(ctx context.Context, r rowScanner) (Deployment, error) {
 	var d Deployment
-	var images, warnings string
+	var images string
+	var errText, warned atrest.Sealed
 	var st, fin int64
-	if err := r.Scan(&d.ID, &d.OrgID, &d.App, &d.SpecVersion, &images, &d.State, &d.Error, &d.Actor, &st, &fin, &warnings, &d.Commit); err != nil {
+	if err := r.Scan(&d.ID, &d.OrgID, &d.App, &d.SpecVersion, &images, &d.State, &errText, &d.Actor, &st, &fin, &warned, &d.Commit); err != nil {
+		return d, err
+	}
+	var err error
+	if d.Error, err = s.openText(ctx, "deployments", "error_enc", d.OrgID, errText, d.ID); err != nil {
+		return d, err
+	}
+	warnings, err := s.openText(ctx, "deployments", "warnings_enc", d.OrgID, warned, d.ID)
+	if err != nil {
 		return d, err
 	}
 	if err := json.Unmarshal([]byte(images), &d.Images); err != nil {
@@ -816,7 +901,7 @@ func scanDeployment(r rowScanner) (Deployment, error) {
 
 // Deployment returns one deployment by id; ErrNotFound if there is none.
 func (sc *Scoped) Deployment(ctx context.Context, id string) (Deployment, error) {
-	d, err := scanDeployment(sc.Q().QueryRowContext(ctx, `SELECT `+deploymentCols+` FROM deployments
+	d, err := sc.st.scanDeployment(ctx, sc.Q().QueryRowContext(ctx, `SELECT `+deploymentCols+` FROM deployments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`, sql.Named("id", id)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Deployment{}, ErrNotFound
@@ -844,7 +929,7 @@ func (sc *Scoped) DeploymentsLimit(ctx context.Context, app string, limit int) (
 	defer rows.Close()
 	var out []Deployment
 	for rows.Next() {
-		d, err := scanDeployment(rows)
+		d, err := sc.st.scanDeployment(ctx, rows)
 		if err != nil {
 			return nil, err
 		}

@@ -133,7 +133,7 @@ func TestNodeHandleSeesOnlyGrantedOrgs(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, node := range []string{"n1", "n2"} {
-			if _, err := s.q.ExecContext(ctx, `INSERT OR REPLACE INTO app_fragments(org_id,app,node_id,fragment,deployment,generation) VALUES(?,'a',?,'{}','x',1)`, org, node); err != nil {
+			if err := execPlain(s, `INSERT OR REPLACE INTO app_fragments(org_id,app,node_id,fragment,deployment,generation) VALUES(?,'a',?,'{}','x',1)`, org, node); err != nil {
 				t.Fatal(err)
 			}
 		}

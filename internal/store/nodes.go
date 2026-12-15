@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 // The node ring's own rows. nodes, node_tokens, join_tokens, node_reports,
@@ -124,20 +126,30 @@ func (s *Store) TouchNode(ctx context.Context, nodeID string, at time.Time) erro
 
 // PutNodeReport stores body as node nodeID's latest report, made at at.
 func (s *Store) PutNodeReport(ctx context.Context, nodeID, body string, at time.Time) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO node_reports(node_id, body, at) VALUES(?,?,?)
-		ON CONFLICT(node_id) DO UPDATE SET body=excluded.body, at=excluded.at`, nodeID, body, ts(at))
-	return err
+	return s.Tx(ctx, func(tx *Store) error {
+		sealed, err := tx.sealText(ctx, "node_reports", "body_enc", "", body, nodeID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.q.ExecContext(ctx, `INSERT INTO node_reports(node_id, body_enc, at) VALUES(?,?,?)
+			ON CONFLICT(node_id) DO UPDATE SET body_enc=excluded.body_enc, at=excluded.at`, nodeID, sealed, ts(at))
+		return err
+	})
 }
 
 // NodeReportOf returns node nodeID's latest stored report and when it was
 // made; ErrNotFound when it has none.
 func (s *Store) NodeReportOf(ctx context.Context, nodeID string) (string, time.Time, error) {
-	var body string
+	var sealed atrest.Sealed
 	var at int64
-	err := s.q.QueryRowContext(ctx, `SELECT body, at FROM node_reports WHERE node_id=?`, nodeID).Scan(&body, &at)
+	err := s.q.QueryRowContext(ctx, `SELECT body_enc, at FROM node_reports WHERE node_id=?`, nodeID).Scan(&sealed, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", time.Time{}, ErrNotFound
 	}
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	body, err := s.openText(ctx, "node_reports", "body_enc", "", sealed, nodeID)
 	return body, fromTS(at), err
 }
 
@@ -163,7 +175,7 @@ type NodeReport struct {
 // ordered by node id. A report is the node's whole: it may describe
 // another organisation's containers on a shared node.
 func (s *Store) NodeReports(ctx context.Context, org string) ([]NodeReport, error) {
-	return scanNodeReports(s.q.QueryContext(ctx, `SELECT r.node_id, r.body, r.at FROM node_reports r
+	return s.scanNodeReports(ctx)(s.q.QueryContext(ctx, `SELECT r.node_id, r.body_enc, r.at FROM node_reports r
 		JOIN node_grants g ON g.node_id=r.node_id AND g.org_id=?
 		ORDER BY r.node_id`, org))
 }
@@ -171,28 +183,34 @@ func (s *Store) NodeReports(ctx context.Context, org string) ([]NodeReport, erro
 // RollingNodeReports is NodeReports of org's granted nodes whose agent said
 // it can roll a container (nodes.rolling), ordered by node id.
 func (s *Store) RollingNodeReports(ctx context.Context, org string) ([]NodeReport, error) {
-	return scanNodeReports(s.q.QueryContext(ctx, `SELECT r.node_id, r.body, r.at FROM node_reports r
+	return s.scanNodeReports(ctx)(s.q.QueryContext(ctx, `SELECT r.node_id, r.body_enc, r.at FROM node_reports r
 		JOIN node_grants g ON g.node_id=r.node_id AND g.org_id=?
 		JOIN nodes n ON n.id=r.node_id
 		WHERE n.rolling<>0 ORDER BY r.node_id`, org))
 }
 
-func scanNodeReports(rows *sql.Rows, err error) ([]NodeReport, error) {
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []NodeReport
-	for rows.Next() {
-		var r NodeReport
-		var at int64
-		if err := rows.Scan(&r.NodeID, &r.Body, &at); err != nil {
+func (s *Store) scanNodeReports(ctx context.Context) func(*sql.Rows, error) ([]NodeReport, error) {
+	return func(rows *sql.Rows, err error) ([]NodeReport, error) {
+		if err != nil {
 			return nil, err
 		}
-		r.At = fromTS(at)
-		out = append(out, r)
+		defer rows.Close()
+		var out []NodeReport
+		for rows.Next() {
+			var r NodeReport
+			var body atrest.Sealed
+			var at int64
+			if err := rows.Scan(&r.NodeID, &body, &at); err != nil {
+				return nil, err
+			}
+			if r.Body, err = s.openText(ctx, "node_reports", "body_enc", "", body, r.NodeID); err != nil {
+				return nil, err
+			}
+			r.At = fromTS(at)
+			out = append(out, r)
+		}
+		return out, rows.Err()
 	}
-	return out, rows.Err()
 }
 
 // The node's own rows of the node ring, through its handle: each reads or
@@ -319,13 +337,27 @@ type BackupRun struct {
 // PutBackupRun stores a run the node reported for org, next in org's
 // sequence. org must be one the node is granted to (else ErrOutOfScope).
 func (nc *NodeScoped) PutBackupRun(ctx context.Context, org string, r BackupRun) error {
-	_, err := nc.Q().ExecContext(ctx, `INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error, size_bytes, at)
-		VALUES(@org, (SELECT COALESCE(MAX(seq), 0) + 1 FROM backup_runs
-			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND org_id=@org), @sg_node,
-		@app, @resource, @target, @kind, @ok, @error, @size, @at)`,
-		sql.Named("org", org), sql.Named("app", r.App), sql.Named("resource", r.Resource), sql.Named("target", r.Target), sql.Named("kind", r.Kind),
-		sql.Named("ok", r.OK), sql.Named("error", r.Error), sql.Named("size", r.SizeBytes), sql.Named("at", r.At.UnixNano()))
-	return err
+	return nc.Tx(ctx, func(tx *NodeScoped) error {
+		if err := tx.checkOrg(ctx, org); err != nil {
+			return err
+		}
+		var seq int64
+		if err := tx.Q().QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM backup_runs
+			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND org_id=@org AND @sg_node<>''`, // every node's runs
+			sql.Named("org", org)).Scan(&seq); err != nil {
+			return err
+		}
+		errText, err := tx.st.sealText(ctx, "backup_runs", "error_enc", org, r.Error, seq)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error_enc, size_bytes, at)
+			VALUES(@org, @seq, @sg_node, @app, @resource, @target, @kind, @ok, @error, @size, @at)`,
+			sql.Named("org", org), sql.Named("seq", seq), sql.Named("app", r.App), sql.Named("resource", r.Resource),
+			sql.Named("target", r.Target), sql.Named("kind", r.Kind), sql.Named("ok", r.OK), sql.Named("error", errText),
+			sql.Named("size", r.SizeBytes), sql.Named("at", r.At.UnixNano()))
+		return err
+	})
 }
 
 // PutBackupRun stores a run of the control plane's own (no node), next in
@@ -335,19 +367,29 @@ func (sc *Scoped) PutBackupRun(ctx context.Context, r BackupRun) error {
 	if !sc.scope.apps.All {
 		return fmt.Errorf("%w: a backup run's sequence spans every app", ErrOutOfScope)
 	}
-	_, err := sc.Q().ExecContext(ctx, `INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error, size_bytes, at)
-		VALUES(@sg_org, (SELECT COALESCE(MAX(seq), 0) + 1 FROM backup_runs
-			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))), '',
-		@app, @resource, @target, @kind, @ok, @error, @size, @at)`,
-		sql.Named("app", r.App), sql.Named("resource", r.Resource), sql.Named("target", r.Target), sql.Named("kind", r.Kind),
-		sql.Named("ok", r.OK), sql.Named("error", r.Error), sql.Named("size", r.SizeBytes), sql.Named("at", r.At.UnixNano()))
-	return err
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		var seq int64
+		if err := tx.Q().QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM backup_runs
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))`).Scan(&seq); err != nil {
+			return err
+		}
+		errText, err := tx.st.sealText(ctx, "backup_runs", "error_enc", tx.Org(), r.Error, seq)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO backup_runs(org_id, seq, node_id, app, resource, target, kind, ok, error_enc, size_bytes, at)
+			VALUES(@sg_org, @seq, '', @app, @resource, @target, @kind, @ok, @error, @size, @at)`,
+			sql.Named("seq", seq), sql.Named("app", r.App), sql.Named("resource", r.Resource), sql.Named("target", r.Target),
+			sql.Named("kind", r.Kind), sql.Named("ok", r.OK), sql.Named("error", errText), sql.Named("size", r.SizeBytes),
+			sql.Named("at", r.At.UnixNano()))
+		return err
+	})
 }
 
 // PendingImports lists the node's imports not yet reported and asked for
 // after since, oldest first.
 func (nc *NodeScoped) PendingImports(ctx context.Context, since time.Time) ([]NodeRequest, error) {
-	rows, err := nc.Q().QueryContext(ctx, `SELECT id, org_id, app, resource, spec FROM imports
+	rows, err := nc.Q().QueryContext(ctx, `SELECT id, org_id, app, resource, spec_enc FROM imports
 		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND done_at=0 AND created_at>@since ORDER BY created_at, rowid`,
 		sql.Named("since", since.UnixNano()))
 	if err != nil {
@@ -357,7 +399,11 @@ func (nc *NodeScoped) PendingImports(ctx context.Context, since time.Time) ([]No
 	var out []NodeRequest
 	for rows.Next() {
 		var r NodeRequest
-		if err := rows.Scan(&r.ID, &r.Org, &r.App, &r.Resource, &r.Spec); err != nil {
+		var spec atrest.Sealed
+		if err := rows.Scan(&r.ID, &r.Org, &r.App, &r.Resource, &spec); err != nil {
+			return nil, err
+		}
+		if r.Spec, err = nc.st.openText(ctx, "imports", "spec_enc", r.Org, spec, r.ID); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -369,19 +415,29 @@ func (nc *NodeScoped) PendingImports(ctx context.Context, since time.Time) ([]No
 // whether it went well, its error and its result (JSON). It is ErrNotFound
 // for an import that is unknown or another node's.
 func (nc *NodeScoped) FinishImport(ctx context.Context, id string, ok bool, errText, result string, at time.Time) error {
-	res, err := nc.Q().ExecContext(ctx, `UPDATE imports SET done_at=@at, ok=@ok, error=@error, result=@result
-		WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`,
-		sql.Named("at", at.UnixNano()), sql.Named("ok", ok), sql.Named("error", errText), sql.Named("result", result),
-		sql.Named("id", id))
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return nc.Tx(ctx, func(tx *NodeScoped) error {
+		var org string
+		err := tx.Q().QueryRowContext(ctx, `SELECT org_id FROM imports
+			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)).Scan(&org)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		errSealed, err := tx.st.sealText(ctx, "imports", "error_enc", org, errText, id)
+		if err != nil {
+			return err
+		}
+		resSealed, err := tx.st.sealText(ctx, "imports", "result_enc", org, result, id)
+		if err != nil {
+			return err
+		}
+		return found(tx.Q().ExecContext(ctx, `UPDATE imports SET done_at=@at, ok=@ok, error_enc=@error, result_enc=@result
+			WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND org_id=@org AND node_id=@sg_node AND id=@id`,
+			sql.Named("at", at.UnixNano()), sql.Named("ok", ok), sql.Named("error", errSealed), sql.Named("result", resSealed),
+			sql.Named("org", org), sql.Named("id", id)))
+	})
 }
 
 // VolumeUsage is one volume's measured use on a node.

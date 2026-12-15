@@ -700,13 +700,13 @@ func (sc *Scoped) RevokeIntegrationTokens(ctx context.Context, createdBy string)
 }
 
 // DeleteOrg deletes an organisation with its settings, vault secrets and
-// data key, members, invites, API tokens, join tokens, UI sessions, agent
+// vault key, members, invites, API tokens, join tokens, UI sessions, agent
 // access records (grants, codes, refresh tokens, holds, known commands),
 // apps, custom roles with their permissions and role bindings, its node
 // grants, assigned hosts, recorded objects and its notifications (channels,
 // rules, events, inbox, deliveries, mutes, state), in one transaction;
-// ErrNotFound if there is none. Its audit log stays. The caller checks it
-// has no apps and no nodes.
+// ErrNotFound if there is none. Its audit log stays, and with it the
+// records key that opens it. The caller checks it has no apps and no nodes.
 func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 	return s.Tx(ctx, func(tx *Store) error {
 		res, err := tx.q.ExecContext(ctx, `DELETE FROM orgs WHERE id=?`, id)
@@ -725,7 +725,7 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 		if _, err := tx.q.ExecContext(ctx, `DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE org_id=?)`, id); err != nil {
 			return err
 		}
-		for _, table := range []string{"settings", "secrets", "secret_data_keys", "members", "invites", "api_tokens",
+		for _, table := range []string{"settings", "secrets", "members", "invites", "api_tokens",
 			"sessions", "agent_grants", "oauth_codes", "approval_holds", "approved_commands",
 			"apps", "roles", "role_bindings", "node_grants", "host_assignments", "objects",
 			"notify_channels", "notify_rules", "notify_events", "notify_inbox", "notify_deliveries", "notify_mutes",
@@ -734,9 +734,32 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 				return err
 			}
 		}
-		_, err = tx.q.ExecContext(ctx, `DELETE FROM join_tokens WHERE grant_org=?`, id)
-		return err
+		if _, err := tx.q.ExecContext(ctx, `DELETE FROM join_tokens WHERE grant_org=?`, id); err != nil {
+			return err
+		}
+		return tx.deleteOrgKeys(ctx, id)
 	})
+}
+
+// deleteOrgKeys deletes the keys of a deleted organisation that no value
+// needs any more: its vault key, and its records key unless a row is left
+// (the audit log, or a deleted app's history).
+func (s *Store) deleteOrgKeys(ctx context.Context, org string) error {
+	if _, err := s.q.ExecContext(ctx, `DELETE FROM data_keys WHERE org_id=? AND purpose=?`, org, purposeVault); err != nil {
+		return err
+	}
+	for _, c := range SealedColumns {
+		if c.Purpose != purposeRecords {
+			continue
+		}
+		var used bool
+		if err := s.q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+c.Table+` WHERE `+c.Org+`=? AND `+c.New+` IS NOT NULL)`,
+			org).Scan(&used); err != nil || used {
+			return err
+		}
+	}
+	_, err := s.q.ExecContext(ctx, `DELETE FROM data_keys WHERE org_id=? AND purpose=?`, org, purposeRecords)
+	return err
 }
 
 // RecordLoginFailure counts a failed sign-in under key and returns the

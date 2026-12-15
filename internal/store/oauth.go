@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 // ErrTicketRefused is returned by UseTicket when the hold cannot be used:
@@ -566,12 +568,23 @@ func (sc *Scoped) PutHold(ctx context.Context, h ApprovalHold) error {
 	if len(masked) == 0 {
 		masked = json.RawMessage(`{}`)
 	}
-	_, err := sc.Q().ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
-		VALUES(@id,@sg_org,@grant,@account,@method,@pattern,@summary,@hash,@masked,@gen,@state,@created,@expires,@decided,@ticket,@app)`,
-		sql.Named("id", h.ID), sql.Named("grant", h.GrantID), sql.Named("account", h.AccountID), sql.Named("method", h.Method),
-		sql.Named("pattern", h.Pattern), sql.Named("summary", h.Summary), sql.Named("hash", h.RequestHash), sql.Named("masked", string(masked)),
-		sql.Named("gen", h.TargetGen), sql.Named("state", h.State), sql.Named("created", ts(h.CreatedAt)), sql.Named("expires", ts(h.ExpiresAt)),
-		sql.Named("decided", ts(h.DecidedAt)), sql.Named("ticket", ts(h.TicketUntil)), sql.Named("app", h.AppID))
+	err := sc.Tx(ctx, func(tx *Scoped) error {
+		summary, err := tx.st.sealText(ctx, "approval_holds", "summary_enc", tx.Org(), h.Summary, h.ID)
+		if err != nil {
+			return err
+		}
+		request, err := tx.st.sealText(ctx, "approval_holds", "masked_request_enc", tx.Org(), string(masked), h.ID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary_enc,request_hash,masked_request_enc,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
+			VALUES(@id,@sg_org,@grant,@account,@method,@pattern,@summary,@hash,@masked,@gen,@state,@created,@expires,@decided,@ticket,@app)`,
+			sql.Named("id", h.ID), sql.Named("grant", h.GrantID), sql.Named("account", h.AccountID), sql.Named("method", h.Method),
+			sql.Named("pattern", h.Pattern), sql.Named("summary", summary), sql.Named("hash", h.RequestHash), sql.Named("masked", request),
+			sql.Named("gen", h.TargetGen), sql.Named("state", h.State), sql.Named("created", ts(h.CreatedAt)), sql.Named("expires", ts(h.ExpiresAt)),
+			sql.Named("decided", ts(h.DecidedAt)), sql.Named("ticket", ts(h.TicketUntil)), sql.Named("app", h.AppID))
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("store: put hold: %w", err)
 	}
@@ -604,14 +617,22 @@ func (sc *Scoped) PutHoldCapped(ctx context.Context, h ApprovalHold, max int) (b
 	return stored, nil
 }
 
-const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id`
+const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary_enc,request_hash,masked_request_enc,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id`
 
-func scanHold(r rowScanner) (ApprovalHold, error) {
+func (s *Store) scanHold(ctx context.Context, r rowScanner) (ApprovalHold, error) {
 	var h ApprovalHold
-	var masked string
+	var summary, request atrest.Sealed
 	var created, exp, decided, ticket int64
-	if err := r.Scan(&h.ID, &h.OrgID, &h.GrantID, &h.AccountID, &h.Method, &h.Pattern, &h.Summary, &h.RequestHash, &masked,
+	if err := r.Scan(&h.ID, &h.OrgID, &h.GrantID, &h.AccountID, &h.Method, &h.Pattern, &summary, &h.RequestHash, &request,
 		&h.TargetGen, &h.State, &created, &exp, &decided, &ticket, &h.AppID); err != nil {
+		return ApprovalHold{}, err
+	}
+	var err error
+	if h.Summary, err = s.openText(ctx, "approval_holds", "summary_enc", h.OrgID, summary, h.ID); err != nil {
+		return ApprovalHold{}, err
+	}
+	masked, err := s.openText(ctx, "approval_holds", "masked_request_enc", h.OrgID, request, h.ID)
+	if err != nil {
 		return ApprovalHold{}, err
 	}
 	h.MaskedRequest = json.RawMessage(masked)
@@ -621,7 +642,7 @@ func scanHold(r rowScanner) (ApprovalHold, error) {
 
 // Hold returns a hold by id; ErrNotFound if there is none.
 func (s *Store) Hold(ctx context.Context, id string) (ApprovalHold, error) {
-	h, err := scanHold(s.q.QueryRowContext(ctx, `SELECT `+holdCols+` FROM approval_holds WHERE id=?`, id))
+	h, err := s.scanHold(ctx, s.q.QueryRowContext(ctx, `SELECT `+holdCols+` FROM approval_holds WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ApprovalHold{}, ErrNotFound
 	}
@@ -645,7 +666,7 @@ func (sc *Scoped) Holds(ctx context.Context, account string, states ...string) (
 	defer rows.Close()
 	var out []ApprovalHold
 	for rows.Next() {
-		h, err := scanHold(rows)
+		h, err := sc.st.scanHold(ctx, rows)
 		if err != nil {
 			return nil, err
 		}
@@ -696,9 +717,13 @@ func (sc *Scoped) updatePendingHold(ctx context.Context, q string, args ...any) 
 // time. It sets the hold used (once) and returns it; otherwise
 // ErrTicketRefused and nothing changes.
 func (s *Store) UseTicket(ctx context.Context, id, requestHash string, now time.Time) (ApprovalHold, error) {
-	h, err := scanHold(s.q.QueryRowContext(ctx, `UPDATE approval_holds SET state='used'
-		WHERE id=? AND state='approved' AND request_hash=? AND ticket_until>? RETURNING `+holdCols,
-		id, requestHash, now.UnixNano()))
+	var h ApprovalHold
+	err := s.Tx(ctx, func(tx *Store) (err error) {
+		h, err = tx.scanHold(ctx, tx.q.QueryRowContext(ctx, `UPDATE approval_holds SET state='used'
+			WHERE id=? AND state='approved' AND request_hash=? AND ticket_until>? RETURNING `+holdCols,
+			id, requestHash, now.UnixNano()))
+		return err
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return ApprovalHold{}, ErrTicketRefused
 	}

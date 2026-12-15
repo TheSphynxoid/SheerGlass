@@ -2,10 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,14 +47,10 @@ type NewerDatabaseError struct {
 	Version int    // the newest migration it holds that this build does not know
 	Name    string // that migration's file name
 	Known   int    // the newest migration this build knows
-	Release string // the release that last upgraded it, "" when its records do not say
 }
 
 func (e *NewerDatabaseError) Error() string {
 	from := "a newer SheerGlass"
-	if e.Release != "" {
-		from += " (" + e.Release + ")"
-	}
 	holds := fmt.Sprintf("it is at schema %d (%q), and this program knows up to schema %d", e.Version, e.Name, e.Known)
 	if e.Version <= e.Known {
 		from = "a newer or another build of SheerGlass"
@@ -72,33 +68,43 @@ func (e *NewerDatabaseError) Error() string {
 // mode, a checkpoint at close). A path with no file is fine; one that is a
 // link isn't: resolvePath first.
 func checkSchema(ctx context.Context, path string) (int, error) {
+	var have int
+	err := readUnchanged(path, func(db *sql.DB) (err error) {
+		have, err = checkVersions(ctx, db)
+		return err
+	})
+	return have, err
+}
+
+// readUnchanged runs fn on the database at path, opened so that nothing of
+// it changes. fn may run twice. It doesn't run for a path with no file.
+func readUnchanged(path string, fn func(*sql.DB) error) error {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return nil
 	} else if err != nil {
-		return 0, err
+		return err
+	}
+	read := func(immutable bool) error {
+		db, err := openReadOnly(path, immutable)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		return fn(db)
 	}
 	// With nothing in the WAL the file is complete on its own, and reading
 	// it as immutable leaves no empty -wal and -shm behind, which a command
 	// run as root would own.
 	if fi, err := os.Stat(path + "-wal"); errors.Is(err, os.ErrNotExist) || err == nil && fi.Size() == 0 {
-		have, err := checkSchemaIn(ctx, path, true)
+		err := read(true)
 		var newer *NewerDatabaseError
-		if err == nil || errors.As(err, &newer) {
-			return have, err
+		if err == nil || errors.As(err, &newer) || errors.Is(err, ErrWrongMasterKey) {
+			return err
 		}
 		// Another process may have started writing meanwhile: read again,
 		// with its locks.
 	}
-	return checkSchemaIn(ctx, path, false)
-}
-
-func checkSchemaIn(ctx context.Context, path string, immutable bool) (int, error) {
-	db, err := openReadOnly(path, immutable)
-	if err != nil {
-		return 0, err
-	}
-	defer db.Close()
-	return checkVersions(ctx, db)
+	return read(false)
 }
 
 // checkVersions is checkSchema for an open database or a transaction.
@@ -119,23 +125,21 @@ func checkVersions(ctx context.Context, db Querier) (int, error) {
 	if exists == 0 {
 		return 0, nil
 	}
-	rows, err := db.QueryContext(ctx, `SELECT version, name, applied_at FROM schema_migrations ORDER BY version`)
+	rows, err := db.QueryContext(ctx, `SELECT version, name FROM schema_migrations ORDER BY version`)
 	if err != nil {
 		return 0, fmt.Errorf("store: read the database's schema version: %w", err)
 	}
 	defer rows.Close()
 	var newer *NewerDatabaseError
-	var applied int64
 	have := 0
 	for rows.Next() {
 		var m migration
-		var at int64
-		if err := rows.Scan(&m.version, &m.name, &at); err != nil {
+		if err := rows.Scan(&m.version, &m.name); err != nil {
 			return 0, fmt.Errorf("store: read the database's schema version: %w", err)
 		}
 		have = m.version
 		if known[m.version] != m.name {
-			newer, applied = &NewerDatabaseError{Version: m.version, Name: m.name, Known: latest}, at
+			newer = &NewerDatabaseError{Version: m.version, Name: m.name, Known: latest}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -144,21 +148,5 @@ func checkVersions(ctx context.Context, db Querier) (int, error) {
 	if newer == nil {
 		return have, nil // not a nil *NewerDatabaseError in an error
 	}
-	newer.Release = upgradedTo(ctx, db, applied)
 	return have, newer
-}
-
-var releaseRe = regexp.MustCompile(`^v\d{1,9}\.\d{1,9}\.\d{1,9}$`)
-
-// upgradedTo is the release the last upgrade.completed since at names, ""
-// when there is none: the server died before it was recorded, or the newer
-// schema keeps its audit log another way. An earlier record names a
-// release from before the migration applied at at.
-func upgradedTo(ctx context.Context, db Querier, at int64) string {
-	var to string
-	if err := db.QueryRowContext(ctx, `SELECT json_extract(data, '$.to') FROM audit
-		WHERE action='upgrade.completed' AND at>=? ORDER BY at DESC LIMIT 1`, at).Scan(&to); err != nil || !releaseRe.MatchString(to) {
-		return ""
-	}
-	return to
 }

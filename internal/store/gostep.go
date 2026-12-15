@@ -24,7 +24,9 @@ type goStep func(ctx context.Context, tx *sql.Tx, o Options) error
 //	-- sheerglass:go <name>
 //
 // and each step here belongs to a file.
-var goSteps = map[string]goStep{}
+var goSteps = map[string]goStep{
+	"encrypt_at_rest": encryptAtRest,
+}
 
 var (
 	goStepLine = regexp.MustCompile(`(?m)^-- sheerglass:go ([a-z0-9_]+)\r?$`)

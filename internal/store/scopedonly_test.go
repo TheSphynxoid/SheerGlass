@@ -60,7 +60,12 @@ var rescopeAllowlist = []allowed{
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{
 	{"internal/store/store.go", "Store.logSkippedObjects", "box: once at start, after migration 0021, the operator's log names the object names in every organisation's stored fragments that the migration could not record (names only)"},
-	{"internal/store/newer.go", "upgradedTo", "box: before a database from a newer release is refused, the release its last upgrade.completed names; only a vX.Y.Z is taken, for the operator's error"},
+	{"internal/store/encrypt.go", "encryptAtRest", "migration 0024: empties every audit entry's plain hashes once they are encrypted"},
+	{"internal/store/keyring.go", "Store.activeKey", "the key an organisation's values are sealed with, by the organisation the handle (or the box) names; a key leaves the store only inside atrest.Key"},
+	{"internal/store/keyring.go", "Store.keyByID", "the key a stored value names; one of another organisation or purpose than the value's is refused"},
+	{"internal/store/keyring.go", "Store.putKey", "stores a new key, wrapped, for the organisation activeKey or migration 0024 names"},
+	{"internal/store/keyring.go", "boxKeys", "box: the box's own keys (org_id ''), opened before anything else is read"},
+	{"internal/store/accounts.go", "Store.deleteOrgKeys", "DeleteOrg's keys (called only by it): the vault key, and the records key once no row needs it"},
 	{"internal/store/objects.go", "Store.objectNameHeld", "box: a Docker name is one object's box-wide, so a name recorded or a rename's target set (RecordObjects, SetNextNames) is refused while any organisation's object holds it, as its name or its pending target; it reads only a count"},
 	{"internal/store/appstate.go", "Store.dataNameHeld", "box: an app's data path (<data_org>/<data_name>) is one app's box-wide, and an app moved away keeps its path in the organisation it left, so a new app (EnsureApp) takes another data name while any organisation's app holds the name's path or its data name; it reads only a count"},
 	{"internal/store/rehome.go", "RehomeApp", "move: one app's rows between organisations (or to a new name), in the caller's transaction; both handles all-apps; the caller checks the actor in both"},
@@ -359,6 +364,10 @@ func scanModule(root string) ([]violation, error) {
 		}
 		if d.IsDir() {
 			n := d.Name()
+			// Only tests import it (TestStoretestOnlyInTests).
+			if rel, _ := filepath.Rel(root, p); filepath.ToSlash(rel) == "internal/store/storetest" {
+				return filepath.SkipDir
+			}
 			if p != root && (strings.HasPrefix(n, ".") || strings.HasPrefix(n, "_") || n == "testdata" || n == "vendor" || n == "node_modules" || n == "bin") {
 				return filepath.SkipDir
 			}
@@ -800,4 +809,44 @@ func TestUnscopedNeedsAReason(t *testing.T) {
 		}
 	}()
 	Unscoped(s, "")
+}
+
+// TestStoretestOnlyInTests: storetest reads and writes rows past every
+// handle, so nothing a binary is built from may import it.
+func TestStoretestOnlyInTests(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && p != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" || d.Name() == "storetest") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(p, ".go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, im := range f.Imports {
+			if !strings.Contains(im.Path.Value, "/internal/store/storetest") {
+				continue
+			}
+			seen = true
+			if !strings.HasSuffix(p, "_test.go") {
+				t.Errorf("%s imports %s", p, im.Path.Value)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !seen {
+		t.Error("no file imports storetest: this test looks in the wrong place")
+	}
 }
