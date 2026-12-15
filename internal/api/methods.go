@@ -235,6 +235,7 @@ var methodTable = map[string]methodDecl{
 	// current authenticator code, never by an agent.
 	"CIRules":      {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"CIRule":       {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
+	"CIWorkflow":   {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"CreateCIRule": {check: orgCheck(authz.CIManage), risk: always("create a CI trust rule"), notForAgents: "manage CI trust rules"},
 	"UpdateCIRule": {check: orgCheck(authz.CIManage), risk: always("change a CI trust rule"), notForAgents: "manage CI trust rules"},
 	"DeleteCIRule": {check: orgCheck(authz.CIManage), risk: always("delete a CI trust rule"), notForAgents: "manage CI trust rules"},

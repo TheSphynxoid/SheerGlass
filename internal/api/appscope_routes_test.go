@@ -254,6 +254,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		// at organisation scope.
 		"GET /v1/ci/rules":                                org403,
 		"GET /v1/ci/rules/{id}":                           {kind: scopeOrg, vars: map[string]string{"id": "cr-1"}},
+		"GET /v1/ci/rules/{id}/workflow":                  {kind: scopeOrg, vars: map[string]string{"id": "cr-1"}},
 		"POST /v1/ci/rules":                               org403,
 		"PUT /v1/ci/rules/{id}":                           {kind: scopeOrg, vars: map[string]string{"id": "cr-1"}},
 		"DELETE /v1/ci/rules/{id}":                        {kind: scopeOrg, vars: map[string]string{"id": "cr-1"}},

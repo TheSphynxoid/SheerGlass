@@ -1,0 +1,96 @@
+# The SheerGlass Action: deploys images a workflow built to a SheerGlass
+# app, proved by the job's GitHub OIDC token against one of the
+# organisation's CI trust rules. Nothing long-lived is stored in GitHub.
+#
+# It downloads the SheerGlass CLI of a pinned version and runs it only
+# once the release's signature chain verifies (verify.sh). Pin this Action
+# by commit SHA, as the workflow template does. Linux runners only.
+name: SheerGlass deploy
+description: Deploy images built in this workflow to a SheerGlass app, by digest, with the job's OIDC token.
+author: TheSphynxoid
+branding:
+  icon: upload-cloud
+  color: gray-dark
+inputs:
+  server:
+    description: The SheerGlass server's public address, https://<public.hostname>.
+    required: true
+  org:
+    description: The organisation's id.
+    required: true
+  app:
+    description: The app to deploy.
+    required: true
+  images:
+    description: >-
+      The images to deploy, one per line as service=ref, each ref pinned by
+      digest (<ref>@sha256:<64 hex>).
+    required: false
+    default: ""
+  spec:
+    description: The path of a sheerglass.yaml to deploy (for a rule of mode spec).
+    required: false
+    default: ""
+  timeout:
+    description: How long to wait for the deploy to finish, as a duration.
+    required: false
+    default: 10m
+  version:
+    description: >-
+      The SheerGlass CLI version to download, vMAJOR.MINOR.PATCH. Empty: the
+      version this Action pins (SHEERGLASS_VERSION below).
+    required: false
+    default: ""
+  cli-sha256:
+    description: The CLI binary's SHA-256, to pin it beyond its signatures.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Verify the SheerGlass CLI
+      shell: bash
+      env:
+        # Set to the release's tag at each release (docs/releasing.md).
+        SHEERGLASS_VERSION: v0.19.0
+        SG_VERSION: ${{ inputs.version }}
+        SHEERGLASS_CLI_SHA256: ${{ inputs.cli-sha256 }}
+      run: |
+        set -euo pipefail
+        if [ "${RUNNER_OS:-}" != Linux ]; then
+          echo "sheerglass action: runner check (${RUNNER_OS:-unknown}: the SheerGlass Action runs on Linux runners only) failed" >&2
+          exit 1
+        fi
+        case "${RUNNER_ARCH:-}" in
+          X64) arch=amd64 ;;
+          ARM64) arch=arm64 ;;
+          *) echo "sheerglass action: architecture check (${RUNNER_ARCH:-unknown}) failed" >&2; exit 1 ;;
+        esac
+        dir="$RUNNER_TEMP/sheerglass-cli"
+        mkdir -p "$dir"
+        bash "$GITHUB_ACTION_PATH/verify.sh" "${SG_VERSION:-$SHEERGLASS_VERSION}" "$arch" "$dir"
+    - name: Deploy
+      shell: bash
+      env:
+        SG_SERVER: ${{ inputs.server }}
+        SG_ORG: ${{ inputs.org }}
+        SG_APP: ${{ inputs.app }}
+        SG_IMAGES: ${{ inputs.images }}
+        SG_SPEC: ${{ inputs.spec }}
+        SG_TIMEOUT: ${{ inputs.timeout }}
+      run: |
+        set -euo pipefail
+        args=(deploy --oidc --server "$SG_SERVER" --org "$SG_ORG" --app "$SG_APP")
+        while IFS= read -r line || [ -n "$line" ]; do
+          line="${line#"${line%%[![:space:]]*}"}"
+          line="${line%"${line##*[![:space:]]}"}"
+          if [ -z "$line" ] || [ "${line:0:1}" = "#" ]; then
+            continue
+          fi
+          args+=(--image "$line")
+        done <<<"$SG_IMAGES"
+        if [ -n "$SG_SPEC" ]; then
+          args+=(--spec "$SG_SPEC")
+        fi
+        args+=(--timeout "$SG_TIMEOUT")
+        "$RUNNER_TEMP/sheerglass-cli/sheerglass" "${args[@]}"

@@ -1688,3 +1688,16 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   (`ciQueueMu`), so a slow start in one organisation (a Cloudflare
   publish, say) delays the queued deploys of the others until it ends.
   Fix, if it shows: a lock per organisation, or per app.
+- **The SheerGlass Action runs on Linux runners only.** Windows and macOS
+  runners are refused with the runner's name (Ruling 15). Fix: verify and
+  run the CLI's Windows and macOS builds, which the release already signs.
+- **The workflow template builds for the runner's platform alone.** Its
+  `docker/build-push-action` steps build linux/amd64 on `ubuntu-latest`,
+  while a spec's builds default to amd64 and arm64; an arm64 node cannot
+  run the image. The template says so in a comment. Fix: write
+  `docker/setup-qemu-action`, `docker/setup-buildx-action` and each build
+  service's `platforms` into the template.
+- **The workflow template is for a rule's first branch and first app.** A
+  rule of tags alone is refused, and an all-apps rule's template names the
+  organisation's first app by name. Fix, if asked: a template for a tag
+  rule (`on: push: tags`) and a choice of app.

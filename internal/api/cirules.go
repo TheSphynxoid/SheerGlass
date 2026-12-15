@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ciauth"
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -314,6 +316,93 @@ func (s *Service) CIRule(ctx context.Context, a Actor, id string) (CIRuleView, e
 	return vs[0], nil
 }
 
+// CIWorkflow is the GitHub Actions workflow template of a's
+// organisation's trust rule id (Ruling 16): on a push to the rule's first
+// branch, in its environment, it builds each build service of the rule's
+// first app (by name; an all-apps rule's first app of the organisation)
+// as the stored spec has it, pushes it to the organisation's registry and
+// deploys it by digest with the SheerGlass Action, pinned by this
+// server's commit. It reads like CIRule (org.read); a rule the template
+// cannot be written for is refused, saying why.
+func (s *Service) CIWorkflow(ctx context.Context, a Actor, id string) (string, error) {
+	sc, err := s.ciRulesScope(ctx, a, authz.OrgRead)
+	if err != nil {
+		return "", err
+	}
+	r, err := sc.CIRule(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", ciRuleNotFound(id)
+	}
+	if err != nil {
+		return "", fmt.Errorf("api: CI rule: %w", err)
+	}
+	var branch string
+	for _, ref := range r.Refs {
+		if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+			branch = b
+			break
+		}
+	}
+	if branch == "" {
+		return "", serviceErr(KindInvalid, "rule %s allows no branch: the workflow template deploys on a push to a branch", r.Name)
+	}
+	names, err := ciAppNames(ctx, sc)
+	if err != nil {
+		return "", err
+	}
+	apps := ruleAppNames(r, names)
+	if r.AllApps {
+		apps = slices.Sorted(maps.Values(names))
+	}
+	if len(apps) == 0 {
+		return "", serviceErr(KindInvalid, "rule %s names no app that exists", r.Name)
+	}
+	app := apps[0]
+	raw, _, err := sc.LatestSpec(ctx, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", serviceErr(KindInvalid, "app %s has no spec yet: deploy it once, then ask for the template", app)
+	}
+	if err != nil {
+		return "", fmt.Errorf("api: the spec of app %s: %w", app, err)
+	}
+	sp, err := spec.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("api: the stored spec of app %s: %w", app, err)
+	}
+	var builds []ciauth.WorkflowBuild
+	for _, name := range slices.Sorted(maps.Keys(sp.Services)) {
+		if b := sp.Services[name].Build; b != nil {
+			dockerfile := b.Dockerfile
+			if b.DockerfileInline != "" {
+				dockerfile = ""
+			}
+			builds = append(builds, ciauth.WorkflowBuild{Service: name, Context: b.Context, Dockerfile: dockerfile})
+		}
+	}
+	if len(builds) == 0 {
+		return "", serviceErr(KindInvalid, "app %s has no build service: the workflow template builds images", app)
+	}
+	aud, err := s.ciAudience(ctx)
+	if err != nil {
+		return "", err
+	}
+	if aud == "" {
+		return "", serviceErr(KindInvalid, "CI deploys need the public entry: set public.mode and public.hostname")
+	}
+	snap, err := s.snapshot(ctx, sc.Org())
+	if err != nil {
+		return "", err
+	}
+	if snap.Registry == "" {
+		return "", serviceErr(KindInvalid, "the organisation has no registry setting: set registry first")
+	}
+	ref, _ := ciauth.ActionRef()
+	return ciauth.Workflow(ciauth.WorkflowInput{
+		Server: strings.TrimSuffix(aud, "/ci"), OrgID: sc.Org(), App: app, Branch: branch, Environment: r.Environment,
+		Registry: snap.Registry, WorkflowPath: r.Workflow, Builds: builds, ActionRef: ref, Version: s.version,
+	}), nil
+}
+
 // ciRuleNameTaken refuses name when another rule of sc's organisation
 // than id holds it: before the code is spent (the store checks again).
 func ciRuleNameTaken(ctx context.Context, sc *store.Scoped, name, id string) error {
@@ -553,6 +642,18 @@ func (s *Server) handleCIRule(w http.ResponseWriter, r *http.Request, p principa
 		return
 	}
 	writeJSON(w, http.StatusOK, rule)
+}
+
+// handleCIWorkflow answers GET /v1/ci/rules/{id}/workflow
+// (Service.CIWorkflow), as YAML text.
+func (s *Server) handleCIWorkflow(w http.ResponseWriter, r *http.Request, p principal) {
+	text, err := s.CIWorkflow(r.Context(), p.as(r.Context()), r.PathValue("id"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+	io.WriteString(w, text)
 }
 
 // handleCreateCIRule answers POST /v1/ci/rules (Service.CreateCIRule).

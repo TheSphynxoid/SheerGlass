@@ -1,0 +1,5 @@
+# The SheerGlass release root public keys, one per line (standard base64 of
+# the 32-byte ed25519 key): verify.sh trusts these to sign the release's
+# signing keys. A copy of internal/release/rootkeys.txt, kept equal by
+# TestActionRootKeysMatch; never put a test key here.
+mX8iNARPds2Kb0JRhCNAF1FYTaLgajhIeNLehVPNS/U=

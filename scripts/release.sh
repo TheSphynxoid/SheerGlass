@@ -70,6 +70,8 @@ $sign dist --version "$tag" --commit "$commit" --schema "$schema" --dir dist
 # matched as a fixed string at the start of a table row.
 notes=$(grep -F "| $tag " docs/releasing.md | awk -v p="| $tag " 'index($0, p) == 1 { print; exit }' | sed 's/^[^|]*|[^|]*| *//; s/ *|$//')
 [ -n "$notes" ] || notes="Release $tag"
-printf '%s\n' "$notes" >release-notes.md
+# The SheerGlass Action of this release, pinned by the tag's commit: what a
+# workflow names (action/README.md).
+printf '%s\n\nAction: TheSphynxoid/SheerGlass/action@%s\n' "$notes" "$commit" >release-notes.md
 
 echo "release.sh: $tag staged in dist/ ($mode)"

@@ -5805,6 +5805,54 @@
         ]
       }
     },
+    "/v1/ci/rules/{id}/workflow": {
+      "get": {
+        "description": "The Action is pinned by this server's commit; GitHub's and Docker's actions by their major tags.",
+        "operationId": "CIWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "A GitHub Actions workflow for a CI trust rule: it builds the rule's first app and deploys it with the SheerGlass Action.",
+        "tags": [
+          "ci"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "org.read"
+        ]
+      }
+    },
     "/v1/deployments/{id}": {
       "get": {
         "operationId": "Deployment",
