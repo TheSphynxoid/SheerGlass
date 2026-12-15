@@ -301,8 +301,9 @@ so the agent trusts exactly that key; `http://` still works and is what an
 agent from before pinning uses (a pinned token joins over https on the same host and port even then); for a token without a pin, list the server's
 pin under `server_pins`, see `sheerglassd tls fingerprint`), `data_root: /srv/sheerglass` (required, an
 absolute path), `location: datacenter`, `availability: always-on`.
-A node that stops polling for 3 minutes raises a critical `node.down` alert;
-a node set to `availability: best-effort` (one that may sleep, such as a
+A node that stops polling for 3 minutes raises a critical `node.down` alert
+(a deploy that takes longer does not, nor does SheerGlass having been
+stopped); a node set to `availability: best-effort` (one that may sleep, such as a
 laptop) raises it as a warning instead.
 
 Leave `import_roots: []` for now. With it empty the agent refuses every
@@ -970,8 +971,16 @@ SheerGlass runs itself among them), and sends a full report with its disks
 every 10 minutes. That minute's look costs one inspection per container and
 one request per such health check. The server checks every 30 seconds and
 sends within about 5 seconds; a service must be down or unhealthy for 2
-minutes first, and a node silent for 3. A report older than 25 minutes is not
-used.
+minutes first, and a node silent for 3. A report older than 25 minutes, or
+than SheerGlass's last start, is not used.
+
+**During a deploy.** In the first 15 minutes of a deployment, a rename or a
+move, what happens to the app's containers raises nothing. After that it is
+watched as usual, though the work still runs: a bad deploy that never settles
+raises `service.down` or `service.unhealthy` then. A node that pulls a large
+image for longer raises nothing while the old container serves, and is not
+taken for down: its agent says it is alive. One older than v0.18.0 cannot,
+so a node with such an agent gets 30 minutes from when it was given work.
 
 **What cleanup removes, and when.** At `cleanup.time` each node's agent looks
 at its Docker disk. Only if it is fuller than `cleanup.threshold` percent does
@@ -1833,6 +1842,10 @@ In short:
 - **Upgrade every node's agent.** An older one reports no disk use and no
   restarts, and cleans up nothing.
 - **A failed upgrade of an agent that rolls back** starts its 7 days again.
+- **If `sheerglassd` alone was rolled back and upgraded again,** restart each
+  node's agent that stayed on v0.18.0 (`systemctl restart sheerglass-agent`).
+  It left out its disk use and restart counts for the older server, and does
+  so until it restarts.
 - **Errors are in SheerGlass's own words from now on.** What Docker says of a
   failed container, run or cleanup is no longer stored, audited or shown; an
   operator reads it on the node with `journalctl -u sheerglass-agent`. This

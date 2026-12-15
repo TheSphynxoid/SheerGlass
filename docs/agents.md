@@ -1514,7 +1514,7 @@ the platform").
 | `backup.missed` | warning | app | No backup to a target for the schedule's period and 26 hours more. |
 | `backup.recovered` | info | app | The first backup that works after either (a check that passes does not count). |
 | `job.failed` | warning | app | A scheduled job's run failed or timed out. A run a person started raises nothing. |
-| `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. A warning for an `availability: best-effort` node. |
+| `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. The time SheerGlass itself was stopped does not count, and an agent older than v0.18.0 that is applying a deployment gets 30 minutes. A warning for an `availability: best-effort` node. |
 | `node.recovered` | info | organisation | It polls again. |
 | `token.expiring` | info | organisation | An API token expires within 7 days. Agents' tokens, and tokens made for 7 days or less (a sign-in's), are left out. |
 | `notify.channel_disabled` | warning | organisation | SheerGlass turned a channel off. It also goes to every other channel of the organisation, with no rule. For a box channel it is the box's. |
@@ -1523,8 +1523,10 @@ the platform").
 | `cert.expiring` | warning | box | The public entry's certificate (`public.mode: direct`) expires within 14 days. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 
-No service event is raised while a deployment, a rename or a move of the
-app runs, nor for a node that is down (`node.down` says it). After a failed
+No service event is raised in the first 15 minutes of a deployment, a rename
+or a move of the app, nor for a node that is down (`node.down` says it). After
+15 minutes the app is watched as usual, though the work still runs; pulling an
+image for longer raises nothing while the old container serves. After a failed
 deployment its container raises no `service.down` until it has run:
 `deploy.failed` said it. An alert about a service that was removed is closed
 with no recovery. A token is named `<name> (<id>)`. `disk.low`,
@@ -1691,9 +1693,10 @@ sheerglass platform cleanup [--json]            # each node's image cleanup: pen
 sheerglass platform cleanup run box             # clean up node box's images now, whatever its disk; queued until its agent runs it
 ```
 
-- **The box's channels** are where the box's own events go: a node down, a
-  disk filling, a control plane backup failed, a certificate expiring, a
-  release out. Every box event goes to every enabled box channel (no rule
+- **The box's channels** are where the box's own events go: a disk filling, a
+  cleanup or a control plane backup failed, a certificate expiring, a release
+  out. A node down is not among them: it goes to the organisations granted
+  that node, by their rules. Every box event goes to every enabled box channel (no rule
   applies), and to every operator's inbox. They take the same services,
   URLs and webhook signature as an organisation's channels (see
   "Notifications" above), and are apart from them: the default
