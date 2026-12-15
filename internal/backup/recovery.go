@@ -162,8 +162,12 @@ const sqliteHeader = "SQLite format 3\x00"
 // password when it is set (the self target's own password, for a
 // repository that predates the recovery key), else with the recovery
 // password derived from master. It returns the snapshot restored. It never
-// creates a repository, and its errors never carry either password. On
-// error dst is removed.
+// creates a repository, and its errors never carry either password.
+//
+// The database is written to a temporary file beside dst, flushed and then
+// renamed, so dst is never half a database: until then it is an empty file,
+// which the server refuses. The caller flushes the folder. On error both
+// files are removed.
 func RestoreSelf(ctx context.Context, r *Restic, repo string, master []byte, password, org, snapshot, dst string) (Snapshot, error) {
 	pw := password
 	if pw == "" {
@@ -180,22 +184,46 @@ func RestoreSelf(ctx context.Context, r *Restic, repo string, master []byte, pas
 		}
 		return Snapshot{}, err
 	}
-	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	claim, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	err = r.run(ctx, t, []string{"dump", snap.ID, selfFile}, nil, f)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = checkSQLite(dst)
+	if err = claim.Close(); err == nil {
+		err = r.dumpTo(ctx, t, snap, dst)
 	}
 	if err != nil {
 		os.Remove(dst)
 		return Snapshot{}, fmt.Errorf("restore snapshot %s: %w", snap.Short, err)
 	}
 	return snap, nil
+}
+
+// dumpTo writes the state database in snap over dst, through a temporary
+// file (mode 0600) beside it.
+func (r *Restic) dumpTo(ctx context.Context, t model.BackupTarget, snap Snapshot, dst string) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".restore-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			os.Remove(f.Name())
+		}
+	}()
+	err = r.run(ctx, t, []string{"dump", snap.ID, selfFile}, nil, f)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = checkSQLite(f.Name())
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), dst)
 }
 
 // checkSQLite refuses a file that is not a SQLite database.

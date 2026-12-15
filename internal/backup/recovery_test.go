@@ -158,6 +158,39 @@ func TestRestoreSelfWritesTheNewestStateSnapshot(t *testing.T) {
 	}
 }
 
+// Until the whole database is there, its own name is an empty file, which no
+// server opens; another restore meanwhile is refused.
+func TestRestoreSelfWritesBesideAndRenames(t *testing.T) {
+	r := restoreRunner(t)
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "state.db")
+	dumped := false
+	probe := runnerFunc(func(ctx context.Context, c Cmd) error {
+		if len(c.Args) > 0 && c.Args[0] == "dump" {
+			dumped = true
+			if fi, err := os.Stat(dst); err != nil || fi.Size() != 0 {
+				t.Errorf("during the dump, state.db: %v", err)
+			}
+			if es, _ := os.ReadDir(dir); len(es) != 2 {
+				t.Errorf("files during the dump: %v", es)
+			}
+			if _, err := RestoreSelf(ctx, &Restic{Runner: r}, offboxTarget.Repo, testMaster, "", "default", "", dst); err == nil {
+				t.Error("a second restore ran over the first")
+			}
+		}
+		return r.Run(ctx, c)
+	})
+	if _, err := RestoreSelf(context.Background(), &Restic{Runner: probe}, offboxTarget.Repo, testMaster, "", "default", "", dst); err != nil || !dumped {
+		t.Fatalf("dumped %v, %v", dumped, err)
+	}
+	if es, _ := os.ReadDir(dir); len(es) != 1 {
+		t.Errorf("files after the restore: %v", es)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != sqliteHeader+"restored state" {
+		t.Error("state.db is not the snapshot's")
+	}
+}
+
 func TestRestoreSelfBySnapshotAndOwnPassword(t *testing.T) {
 	r := restoreRunner(t)
 	dst := filepath.Join(t.TempDir(), "state.db")
@@ -199,8 +232,8 @@ func TestRestoreSelfRefusesWhatIsNotADatabase(t *testing.T) {
 	if _, err := RestoreSelf(context.Background(), &Restic{Runner: r}, offboxTarget.Repo, testMaster, "", "default", "", dst); err == nil {
 		t.Fatal("restored a file that is not SQLite")
 	}
-	if _, err := os.Stat(dst); err == nil {
-		t.Error("the bad file was left")
+	if es, _ := os.ReadDir(filepath.Dir(dst)); len(es) != 0 {
+		t.Errorf("files left: %v", es)
 	}
 	// An existing file is never overwritten.
 	os.WriteFile(dst, []byte("keep"), 0o600)
