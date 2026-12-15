@@ -425,6 +425,59 @@ func TestNoticeRuleFollowsCherryPicks(t *testing.T) {
 	}
 }
 
+// The older minor took the faulty commit and its correction together, so it
+// never had the flaw. Nothing can prove that, so the approver is told, as
+// also when it isn't true.
+func TestNoticeRuleTakesAHarmlessCopy(t *testing.T) {
+	t.Parallel()
+	r := newTestRepo(t)
+	r.release("v0.18.1")
+	r.release("v0.19.0")
+	r.flaw("SG-2026-001")
+	faulty := r.commit("HEAD")
+	r.release("v0.19.1")
+	gitIn(t, r.dir, "commit", "-q", "--allow-empty", "-m", "the correction")
+	correction := r.commit("HEAD")
+	r.branch("release/v0.18", "v0.18.1")
+	gitIn(t, r.dir, "cherry-pick", "-x", "--allow-empty", faulty)
+	theCopy := r.commit("HEAD")
+	gitIn(t, r.dir, "branch", "without", "HEAD")
+	gitIn(t, r.dir, "cherry-pick", "-x", "--allow-empty", correction)
+
+	both := func(older, origins string) {
+		r.origins = origins
+		for branch, tag := range map[string]string{older: "v0.18.2", "main": "v0.19.2"} {
+			r.checkout(branch)
+			r.put("docs/releasing.md", row(tag, "SG-2026-001"))
+			r.put("release/security.json", list(1, entry("SG-2026-001", span("v0.19.1", "v0.19.1"), `"v0.19.2"`)))
+			r.release(tag)
+		}
+	}
+	undo := func() { gitIn(t, r.dir, "tag", "-d", "v0.18.2", "v0.19.2") }
+	mark := "SG-2026-001 " + theCopy + " harmless"
+	for _, older := range []string{"release/v0.18", "without"} { // the second mark is false
+		both(older, mark+" v0.18.2 has the *correction* too\n")
+		for _, tag := range []string{"v0.18.2", "v0.19.2"} {
+			r.warns("notice-rule", tag, "SG-2026-001: commit "+theCopy[:12]+" is a copy of "+faulty[:12])
+			r.warns("notice-rule", tag, `harmless: "v0.18.2 has the \*correction\* too". It is in v0.18.2.`)
+		}
+		undo()
+	}
+	for origins, want := range map[string]string{
+		"":          "is a cherry-pick of",
+		mark + "\n": "line 3 is not",
+		"SG-2026-001 " + theCopy + " safe because I say so\n":    "line 3 is not",
+		mark + " x\nSG-2026-001 " + theCopy + "\n":               "brought the flaw in, and that it is harmless",
+		mark + " x\nSG-2026-001 " + correction + " harmless x\n": "no release has it as a cherry-pick",
+		mark + " x\nSG-2026-002 " + theCopy + " harmless x\n":    "not in the list",
+	} {
+		both("release/v0.18", origins)
+		r.refuses("notice-rule", "v0.18.2", want)
+		r.refuses("notice-rule", "v0.19.2", want)
+		undo()
+	}
+}
+
 // What nobody can prove is shown to whoever approves the release.
 func TestNoticeRuleWarnsOfClaims(t *testing.T) {
 	t.Parallel()
@@ -497,6 +550,25 @@ func TestNoticeRuleKeepsAnIDToItsFlaw(t *testing.T) {
 		gitIn(t, r.dir, "tag", "-d", "v0.18.1")
 		gitIn(t, r.dir, "reset", "-q", "--hard", "v0.18.0")
 	}
+}
+
+// Two corrections in a row, of the title and then of the commit.
+func TestNoticeRuleTakesTwoCorrections(t *testing.T) {
+	t.Parallel()
+	r := newTestRepo(t)
+	r.flaw("SG-2026-001")
+	r.release("v0.17.3")
+	r.release("v0.17.4")
+	r.put("release/security.json", list(1, first))
+	r.release("v0.18.0")
+	retitled := strings.Replace(first, `"title":"T"`, `"title":"Better"`, 1)
+	r.put("release/security.json", list(2, retitled))
+	r.release("v0.18.1")
+	r.passes("notice-rule", "v0.18.1")
+	r.flaws = []string{"SG-2026-001 " + r.commit("v0.17.3") + "\n"}
+	r.put("release/security.json", list(3, strings.Replace(retitled, `"allows":"A."`, `"allows":"B."`, 1)))
+	r.release("v0.18.2")
+	r.passes("notice-rule", "v0.18.2")
 }
 
 // A maintenance branch that did not get the notice made a release.
