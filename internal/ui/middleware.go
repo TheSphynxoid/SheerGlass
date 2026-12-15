@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -46,6 +47,8 @@ var sessionOnly = map[string]bool{
 	// session's organisation.
 	"POST /account/email": true, "POST /account/email/verify": true, "GET /account/email/verify": true,
 	"POST /account/email/prompt/dismiss": true,
+	// The theme: this browser's, whoever is signed in.
+	"POST /theme": true,
 }
 
 // platformPath is the operator's overview, where an operator of no
@@ -190,7 +193,7 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 		panic("ui: route " + rt.Method + " " + rt.Pattern + ": need does not fit its guard")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(api.ContextWithSource(r.Context(), api.SourceUI))
+		r = r.WithContext(components.WithView(api.ContextWithSource(r.Context(), api.SourceUI), u.viewOf(rt, r)))
 		q := &request{}
 		switch g {
 		case public:

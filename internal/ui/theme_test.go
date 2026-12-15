@@ -1,0 +1,252 @@
+package ui
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
+)
+
+// themeSet is the theme cookie res sets, nil if none.
+func themeSet(res *http.Response) *http.Cookie {
+	for _, c := range res.Cookies() {
+		if c.Name == "sg_theme" {
+			return c
+		}
+	}
+	return nil
+}
+
+// htmlTag is the page's <html> tag.
+func htmlTag(t *testing.T, page string) string {
+	t.Helper()
+	i := strings.Index(page, "<html")
+	if i < 0 {
+		t.Fatalf("no <html> in %.200q", page)
+	}
+	tag, _, _ := strings.Cut(page[i:], ">")
+	return tag + ">"
+}
+
+// A theme is chosen with a form: a cookie holds it, the page is shown again
+// in it, and System leaves the choice to the computer.
+func TestThemeCookie(t *testing.T) {
+	f := newUIFixture(t)
+	c := f.signIn(t)
+	pressed := func(page string) string {
+		var on []string
+		for _, v := range []string{"system", "dark", "light"} {
+			switch {
+			case strings.Contains(page, `name="theme" value="`+v+`" aria-pressed="true"`):
+				on = append(on, v)
+			case !strings.Contains(page, `name="theme" value="`+v+`" aria-pressed="false"`):
+				t.Errorf("the page offers no theme %s", v)
+			}
+		}
+		return strings.Join(on, " ")
+	}
+
+	page := body(t, f.get(t, c, "/apps", nil))
+	if got := htmlTag(t, page); got != `<html lang="en">` {
+		t.Errorf("before a choice: %s", got)
+	}
+	if got := pressed(page); got != "system" {
+		t.Errorf("before a choice, pressed: %q", got)
+	}
+	for _, want := range []string{`action="/theme"`, `<legend class="label">Theme</legend>`, `name="back" value="/apps"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+
+	for _, tc := range []struct{ theme, tag string }{
+		{"light", `<html lang="en" data-theme="light">`},
+		{"dark", `<html lang="en" data-theme="dark">`},
+		{"system", `<html lang="en">`},
+	} {
+		res := f.post(t, "/theme", url.Values{"theme": {tc.theme}, "back": {"/apps"}})
+		if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/apps" {
+			t.Errorf("%s: status %d, Location %q; want 303 to /apps", tc.theme, res.StatusCode, res.Header.Get("Location"))
+		}
+		ck := themeSet(res)
+		if ck == nil {
+			t.Fatalf("%s: no cookie set", tc.theme)
+		}
+		if ck.Value != tc.theme || ck.Path != "/" || ck.MaxAge != 365*24*60*60 || !ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode || ck.Secure {
+			t.Errorf("%s: cookie %s", tc.theme, ck.Raw)
+		}
+		page := body(t, f.get(t, c, "/apps", nil))
+		if got := htmlTag(t, page); got != tc.tag {
+			t.Errorf("%s: %s, want %s", tc.theme, got, tc.tag)
+		}
+		if got := pressed(page); got != tc.theme {
+			t.Errorf("%s: pressed %q", tc.theme, got)
+		}
+	}
+
+	for _, form := range []url.Values{{"theme": {"pink"}, "back": {"/apps"}}, {"theme": {""}}, {}} {
+		res := f.post(t, "/theme", form)
+		if res.StatusCode != http.StatusBadRequest || themeSet(res) != nil {
+			t.Errorf("%v: status %d, cookie %v; want 400 and none", form, res.StatusCode, themeSet(res))
+		}
+		if b := body(t, res); strings.Contains(b, "pink") {
+			t.Errorf("the refusal repeats what was sent: %q", b)
+		}
+	}
+}
+
+// The sign-in page has no session and still follows the browser's choice.
+func TestThemeOnSignInPage(t *testing.T) {
+	f := newUIFixture(t)
+	res := f.get(t, newClient(t), "/sign-in", map[string]string{"Cookie": "sg_theme=light"})
+	page := body(t, res)
+	if got := htmlTag(t, page); res.StatusCode != http.StatusOK || got != `<html lang="en" data-theme="light">` {
+		t.Errorf("status %d, %s", res.StatusCode, got)
+	}
+}
+
+// A cookie that is not one of the three choices, or is sent twice, is no
+// choice at all, and its value reaches no page.
+func TestThemeCookieMangled(t *testing.T) {
+	f := newUIFixture(t)
+	c := f.signIn(t)
+	long := strings.Repeat("x", 4096)
+	for _, tc := range []struct{ name, cookie, value string }{
+		{"markup", "sg_theme=<script>", "<script>"},
+		{"long", "sg_theme=" + long, long},
+		{"twice", "sg_theme=light; sg_theme=dark", ""},
+	} {
+		for _, path := range []string{"/apps", "/sign-in"} {
+			who := c
+			if path == "/sign-in" {
+				who = newClient(t)
+			}
+			res := f.get(t, who, path, map[string]string{"Cookie": tc.cookie})
+			page := body(t, res)
+			if got := htmlTag(t, page); res.StatusCode != http.StatusOK || got != `<html lang="en">` {
+				t.Errorf("%s, %s: status %d, %s", tc.name, path, res.StatusCode, got)
+			}
+			if tc.value != "" && (strings.Contains(page, tc.value) || strings.Contains(page, "&lt;script&gt;")) {
+				t.Errorf("%s, %s: the page carries the cookie's value", tc.name, path)
+			}
+		}
+	}
+}
+
+// The form goes back to a page this server has, never anywhere else.
+func TestThemeBack(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	for back, want := range map[string]string{
+		"/":                           "/",
+		"/apps":                       "/apps",
+		"/apps/shop?x=1":              "/apps/shop",
+		"/apps/shop#env":              "/apps/shop",
+		"/settings/updates":           "/settings/updates",
+		"":                            "/",
+		"apps":                        "/",
+		"//evil.example":              "/",
+		"///evil.example":             "/",
+		"//evil.example/apps":         "/",
+		`/\evil.example`:              "/",
+		`\\evil.example`:              "/",
+		"/%5cevil.example":            "/",
+		"https://evil.example":        "/",
+		"https://evil.example/apps":   "/",
+		"https:/apps":                 "/",
+		"javascript:alert(1)":         "/",
+		"/%2f/evil.example":           "/",
+		"/%2fevil.example":            "/",
+		"/%2e%2e//evil.example":       "/",
+		"/apps/..//evil.example":      "/",
+		"/\t/evil.example":            "/",
+		"/apps\r\nX-Injected: 1":      "/",
+		"/apps/%0d%0aX-Injected:%201": "/",
+		"/%zz":                        "/",
+		"/apps/":                      "/",
+		"/no-such-page":               "/",
+		"/sign-out":                   "/", // no GET
+		"/theme":                      "/", // no GET
+		"/apps/shop/env/reset":        "/", // no GET
+		"/apps/shop/events":           "/", // an event stream
+		"/sign-in":                    "/", // not a signed-in page
+		"/invite/abc":                 "/", // its path holds a code
+		"/v1/apps":                    "/", // the API
+		"/device":                     "/", // the public listener's
+	} {
+		res := f.post(t, "/theme", url.Values{"theme": {"light"}, "back": {back}})
+		if got := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || got != want {
+			t.Errorf("back %q: status %d, Location %q; want 303 to %q", back, res.StatusCode, got, want)
+		}
+		if res.Header.Get("X-Injected") != "" {
+			t.Errorf("back %q set a header", back)
+		}
+	}
+}
+
+// A page that answers an action has a form that comes back to the page at
+// the same path, or to the Overview when there is none: the path of an
+// action is not repeated.
+func TestThemeBackAfterAction(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	for _, tc := range []struct {
+		path string
+		form url.Values
+		want string
+	}{
+		{"/tokens", url.Values{"name": {""}, "scope": {"read"}, "expires": {"2592000"}}, "/tokens"},
+		{"/notifications/mutes/typed-here/delete", nil, "/"},
+	} {
+		page := body(t, f.post(t, tc.path, tc.form))
+		if !strings.Contains(page, `name="back" value="`+tc.want+`"`) {
+			t.Errorf("%s: no theme form that comes back to %s", tc.path, tc.want)
+		}
+	}
+}
+
+// On the public listener the cookie is Secure, and the form never goes back
+// to a page that listener does not serve.
+func TestThemePublic(t *testing.T) {
+	p := newPublicFixture(t)
+	p.signInPublic(t)
+	var cookie string
+	u, _ := url.Parse(p.pub.URL)
+	for _, ck := range p.client.Jar.Cookies(u) {
+		if ck.Name == session.PublicCookieName {
+			cookie = ck.Value
+		}
+	}
+	for back, want := range map[string]string{"/apps": "/apps", "/settings/updates": "/", "/platform": "/", "/nodes": "/"} {
+		res := p.do(t, http.MethodPost, "/theme", p.origin(), "",
+			url.Values{"csrf": {session.CSRFToken(cookie)}, "theme": {"light"}, "back": {back}})
+		if got := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || got != want {
+			t.Errorf("back %s: status %d, Location %q; want 303 to %s", back, res.StatusCode, got, want)
+		}
+		if ck := themeSet(res); ck == nil || !ck.Secure {
+			t.Errorf("back %s: cookie %v, want a Secure one", back, ck)
+		}
+	}
+}
+
+// An operator of no organisation chooses a theme too.
+func TestThemePlatformSession(t *testing.T) {
+	f := newUIFixture(t)
+	f.defaultAccount(t)
+	c := f.signInAs(t, f.bareOperator(t, "opie"))
+	page := body(t, f.get(t, c, "/platform", nil))
+	if !strings.Contains(page, `action="/theme"`) || !strings.Contains(page, `name="back" value="/platform"`) {
+		t.Error("/platform has no theme form that comes back to it")
+	}
+	res := f.post(t, "/theme", url.Values{"theme": {"light"}, "back": {"/platform"}})
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/platform" {
+		t.Fatalf("status %d, Location %q; want 303 to /platform", res.StatusCode, res.Header.Get("Location"))
+	}
+	want := fmt.Sprintf("<html lang=%q data-theme=%q>", "en", "light")
+	if got := htmlTag(t, body(t, f.get(t, c, "/platform", nil))); got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+}

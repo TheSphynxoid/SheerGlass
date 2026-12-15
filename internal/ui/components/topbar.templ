@@ -2,7 +2,7 @@ package components
 
 // Topbar is the darkened-glass bar over the page: the org / node
 // breadcrumb, the live indicator, the page's actions, the inbox's bell and
-// the sign-out menu.
+// the sign-out menu, which holds the theme switch.
 templ Topbar(p LayoutProps) {
 	<header class="topbar">
 		<span class="crumb">
@@ -63,6 +63,7 @@ templ Topbar(p LayoutProps) {
 				if p.Account != "" && !p.PlatformOnly {
 					<a class="menu-item" href="/account">{ "Signed in as " + p.Account }</a>
 				}
+				@ThemeForm(p.CSRF)
 				<form method="post" action="/sign-out">
 					<input type="hidden" name="csrf" value={ p.CSRF }/>
 					<button type="submit" class="menu-item">This browser</button>

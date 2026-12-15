@@ -195,6 +195,7 @@ const (
 	lightForced = `:root[data-theme="light"]`
 	lightSystem = `:root:not([data-theme="dark"])`
 	lightMedia  = "@media (prefers-color-scheme: light)"
+	lightPrint  = `:root:not([data-theme="light"])`
 )
 
 // mixed is a over b at the given strength, as color-mix with transparent
@@ -278,10 +279,21 @@ func TestLightThemesAgree(t *testing.T) {
 	}
 }
 
+// TestPrintIsLight keeps the dark theme, chosen or the computer's, on the
+// screen: printed without its backgrounds, its pale text could not be read.
+func TestPrintIsLight(t *testing.T) {
+	if forced, printed := cssBlock(t, lightForced), cssBlock(t, lightPrint); !maps.Equal(forced, printed) {
+		t.Errorf("printed: %v\nwant the light theme: %v", printed, forced)
+	}
+	if in := cssRuleOf(t, lightPrint).within; len(in) == 0 || in[len(in)-1] != "@media print" {
+		t.Errorf("%s sits in %q, want it inside @media print", lightPrint, in)
+	}
+}
+
 // TestColorScheme keeps the browser's own parts (scrollbars, date pickers)
 // in the theme of the page.
 func TestColorScheme(t *testing.T) {
-	want := map[string]string{":root": "dark", lightForced: "light", lightSystem: "light"}
+	want := map[string]string{":root": "dark", lightForced: "light", lightSystem: "light", lightPrint: "light"}
 	for _, r := range cssRules(t) {
 		for _, d := range r.decls {
 			if d[0] != "color-scheme" {

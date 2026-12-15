@@ -390,15 +390,19 @@
     if (!el || !el.hasAttribute || !el.hasAttribute("data-metrics")) return;
     dropChart(el);
   });
-  // A page that follows the computer's theme changes with it: the rest by
-  // CSS, the charts (drawn on a canvas) by drawing them again.
-  window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", function () {
+  // When the theme changes under a page, CSS changes the rest; the charts,
+  // drawn on a canvas, are drawn again. It changes with the computer's, with
+  // data-theme on <html>, and for print, which is always light.
+  function redrawCharts() {
     document.querySelectorAll("[data-metrics]").forEach(function (el) {
       if (!el._plot) return;
       dropChart(el);
       drawChart(el, el._doc);
     });
-  });
+  }
+  window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", redrawCharts);
+  window.matchMedia("print").addEventListener("change", redrawCharts);
+  new MutationObserver(redrawCharts).observe(document.documentElement, { attributeFilter: ["data-theme"] });
 
   // Log tail: <div data-log> receives one line per event (htmx-ext-sse
   // appends it). Keep the last 500 lines, and follow the tail unless the

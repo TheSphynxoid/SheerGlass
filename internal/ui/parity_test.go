@@ -209,6 +209,7 @@ var parityExempt = map[string]string{
 	"POST /approvals/{id}/deny":          "a person's denial of their agent's held request: given in the browser only, like approving",
 	"POST /oauth/authorize":              "a person's consent to a browser or MCP client: the OAuth authorization endpoint, browser only by its nature (a token never grants consent)",
 	"POST /account/email/prompt/dismiss": "a UI card's own state",
+	"POST /theme":                        "this browser's preference: a cookie, nothing stored",
 }
 
 // parityForm is the valid input of a parity route for the no-secrets
@@ -308,6 +309,7 @@ var parityForm = map[string]url.Values{
 	"POST /notifications/read":            {"all": {"yes"}},
 	"POST /account/email":                 {"email": {"ada@example.net"}, "code": {"123456"}},
 	"POST /account/email/verify":          {"code": {"123456"}},
+	"POST /theme":                         {"theme": {"light"}, "back": {"/apps"}},
 	"POST /notifications/mutes":           {"kind": {"service.down"}, "for": {"2h"}},
 }
 

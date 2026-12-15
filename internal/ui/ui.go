@@ -80,6 +80,9 @@ type UI struct {
 	// path is never hidden.
 	unserved    map[string]map[string]bool
 	servedPaths map[string]bool
+	// pages are the mux patterns ("GET /apps/{app}") of the signed-in pages
+	// this surface serves: where localPage may send a browser.
+	pages map[string]bool
 }
 
 // Route is one UI route: an HTTP method and a ServeMux pattern.
@@ -272,6 +275,8 @@ var routes = []struct {
 	{Route{http.MethodPost, "/notifications/mutes/{id}/delete", api.ClassPublic}, action, needMember, (*UI).deleteMute},
 	{Route{http.MethodPost, "/sign-out", api.ClassPublic}, action, needSession, (*UI).signOut},
 	{Route{http.MethodPost, "/sign-out-everywhere", api.ClassPublic}, action, needSession, (*UI).signOutEverywhere},
+	// This browser's theme, a cookie: any session's.
+	{Route{http.MethodPost, "/theme", api.ClassPublic}, action, needSession, (*UI).setTheme},
 	{Route{http.MethodGet, "/platform", api.ClassPrivate}, platform, needPlatform, (*UI).platformOverview},
 	{Route{http.MethodGet, "/platform/orgs", api.ClassPrivate}, platform, needPlatform, (*UI).platformOrgsPage},
 	{Route{http.MethodGet, "/platform/orgs/{slug}", api.ClassPrivate}, platform, needPlatform, (*UI).platformOrgPage},
@@ -386,7 +391,7 @@ var routes = []struct {
 
 // New builds the UI over o.
 func New(o Options) *UI {
-	u := &UI{svc: o.Service, sessions: o.Sessions, assets: o.Assets, version: o.Version, listen: o.Listen, mux: http.NewServeMux(), surface: o.Surface, publicHost: o.PublicHost,
+	u := &UI{svc: o.Service, sessions: o.Sessions, assets: o.Assets, version: o.Version, listen: o.Listen, mux: http.NewServeMux(), pages: map[string]bool{}, surface: o.Surface, publicHost: o.PublicHost,
 		every: o.StreamEvery, heartbeat: o.Heartbeat, zonesTimeout: o.ZonesTimeout, actorOf: nil}
 	u.actorOf = u.sessionActor
 	if o.Shutdown != nil {
@@ -429,6 +434,9 @@ func New(o Options) *UI {
 				u.servedPaths = map[string]bool{}
 			}
 			u.servedPaths[rt.Pattern] = true
+		}
+		if rt.Method == http.MethodGet && (rt.guard == page || rt.guard == platform) {
+			u.pages[rt.Method+" "+rt.Pattern] = true
 		}
 		u.mux.Handle(rt.Method+" "+rt.Pattern, u.wrap(rt.Route, rt.guard, rt.need, rt.h))
 	}

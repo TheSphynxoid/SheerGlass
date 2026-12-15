@@ -1,0 +1,39 @@
+package components
+
+import "strconv"
+
+// themeChoices are the themes a browser can choose, as the form posts them
+// and as they read.
+var themeChoices = []struct{ value, label string }{
+	{"system", "System"},
+	{"dark", "Dark"},
+	{"light", "Light"},
+}
+
+// ValidTheme reports whether s is a theme a browser can choose.
+func ValidTheme(s string) bool {
+	for _, c := range themeChoices {
+		if c.value == s {
+			return true
+		}
+	}
+	return false
+}
+
+// ThemeForm chooses the theme: one button per choice, the current one
+// pressed. It posts, and the server shows the page again (its path only) in
+// the new theme.
+templ ThemeForm(csrf string) {
+	<form method="post" action="/theme" class="seg">
+		<input type="hidden" name="csrf" value={ csrf }/>
+		<input type="hidden" name="back" value={ ViewOf(ctx).Path }/>
+		<fieldset>
+			<legend class="label">Theme</legend>
+			<div class="seg-choices">
+				for _, c := range themeChoices {
+					<button type="submit" name="theme" value={ c.value } aria-pressed={ strconv.FormatBool(c.value == ViewOf(ctx).Theme) }>{ c.label }</button>
+				}
+			</div>
+		</fieldset>
+	</form>
+}

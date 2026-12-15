@@ -478,6 +478,18 @@ func TestNoSecretsInPages(t *testing.T) {
 		}
 	}
 
+	// The theme form has no parity row: a secret typed in either field is
+	// refused or dropped, never answered.
+	for kind, v := range f.secretValues {
+		for _, form := range []url.Values{{"theme": {v}}, {"theme": {"light"}, "back": {v}}, {"theme": {"light"}, "back": {"/apps?q=" + url.QueryEscape(v)}}} {
+			res := f.post(t, "/theme", form)
+			b, _ := io.ReadAll(res.Body)
+			for _, l := range f.leaks(served{status: res.StatusCode, header: res.Header, body: string(b)}) {
+				t.Errorf("POST /theme with the %s typed in: %s", kind, l)
+			}
+		}
+	}
+
 	// With telemetry on the log and metrics routes answer real content.
 	saveSettings(t, f, fakeTelemetry(t, []string{"started", "request served"}))
 	sweep("telemetry on")

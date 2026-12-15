@@ -67,10 +67,16 @@ type OrgChoice struct {
 // Document is the HTML document: the head with the embedded assets, and
 // the page (children) in the body. csrf, when set, goes into a meta tag
 // app.js reads; the CSP forbids inline script, so there is no other way
-// to hand it over.
+// to hand it over. A theme the browser chose is set on <html>; for System
+// there is no attribute and the stylesheet follows the computer.
 templ Document(title string, assets AssetPaths, csrf string) {
 	<!DOCTYPE html>
-	<html lang="en">
+	<html
+		lang="en"
+		if theme := ViewOf(ctx).Theme; theme != "system" {
+			data-theme={ theme }
+		}
+	>
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>

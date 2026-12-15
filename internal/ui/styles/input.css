@@ -96,10 +96,10 @@
   }
   /* The light theme. data-theme on <html> forces a theme; with no
      attribute the page follows the computer. The values stand twice, for
-     the two ways in: light-dark() would be compiled into something the
-     charts cannot read from a token. TestLightThemesAgree keeps the two
-     the same. The glows keep dark's brighter oranges, at about half their
-     strength. */
+     the two ways in, and once more for print: light-dark() would be
+     compiled into something the charts cannot read from a token.
+     TestLightThemesAgree keeps the two the same. The glows keep dark's
+     brighter oranges, at about half their strength. */
   :root[data-theme="light"] {
     color-scheme: light;
     --color-bg: #fafafa;
@@ -142,6 +142,51 @@
   }
   @media (prefers-color-scheme: light) {
     :root:not([data-theme="dark"]) {
+      color-scheme: light;
+      --color-bg: #fafafa;
+      --color-surface-1: #ffffff;
+      --color-surface-2: #f4f4f5;
+      --color-line: #e4e4e7;
+      --color-line-2: #d4d4d8;
+      --color-field: #8b8b94;
+      --color-fg: #09090b;
+      --color-muted: #52525b;
+      --color-dim: #6b6b74;
+      --color-ok: #166534;
+      --color-warn: #854d0e;
+      --color-err: #be123c;
+      --color-accent: #b93c0a;
+      --color-accent-2: #9a3412;
+      --color-accent-3: #fbe3d6;
+      --color-on-err: #ffffff;
+      --color-on-accent: #ffffff;
+      --color-series-blue: #0369a1;
+      --color-series-violet: #6d28d9;
+      --color-glass: rgba(255, 255, 255, 0.62);
+      --color-glass-2: rgba(255, 255, 255, 0.75);
+      --color-edge: rgba(9, 9, 11, 0.13);
+      --color-highlight: rgba(255, 255, 255, 0.9);
+      --color-shade: rgba(255, 255, 255, 0.62);
+      --color-btn: rgba(255, 255, 255, 0.75);
+      --color-btn-hover: #ececef;
+      --color-primary: #b93c0a;
+      --color-primary-hover: #9a3412;
+      --color-primary-line: #b93c0a;
+      --color-menu: #ffffff;
+      --color-hover: rgba(9, 9, 11, 0.045);
+      --color-grid: rgba(9, 9, 11, 0.035);
+      --color-glow-1: rgba(255, 138, 61, 0.15);
+      --color-glow-2: rgba(194, 87, 27, 0.12);
+      --color-shadow: rgba(9, 9, 11, 0.08);
+      --color-scrim: rgba(9, 9, 11, 0.38);
+      --wordmark: url("/assets/brand/wordmark-light.svg");
+    }
+  }
+  /* Dark, chosen or the computer's, is for the screen: paper is white, and
+     dark's pale text would hardly show on it. TestPrintIsLight keeps the
+     values the light theme's. */
+  @media print {
+    :root:not([data-theme="light"]) {
       color-scheme: light;
       --color-bg: #fafafa;
       --color-surface-1: #ffffff;
@@ -614,6 +659,47 @@
   }
   .menu-item:focus-visible {
     outline-offset: -2px;
+  }
+  /* A row of buttons of which one is pressed: the theme switch. */
+  .seg {
+    margin: 10px 14px;
+  }
+  .seg fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .seg legend {
+    padding: 0 0 6px;
+  }
+  .seg-choices {
+    display: flex;
+    border: 1px solid var(--color-field);
+  }
+  .seg button {
+    flex: 1;
+    min-height: 30px;
+    padding: 0 6px;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    color: var(--color-muted);
+    cursor: pointer;
+  }
+  .seg button + button {
+    border-left: 1px solid var(--color-field);
+  }
+  .seg button:hover {
+    color: var(--color-fg);
+  }
+  .seg button:focus-visible {
+    outline-offset: -2px;
+  }
+  .seg button[aria-pressed="true"] {
+    font-weight: 600;
+    color: var(--color-fg);
+    background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+    box-shadow: inset 0 -2px 0 var(--color-accent);
   }
 
   /* ---------- panels ---------- */
