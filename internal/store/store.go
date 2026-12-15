@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"log"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -83,6 +84,10 @@ func (o Options) check() error {
 // migration this build does not know (a *NewerDatabaseError), whatever the
 // key, and then a key that can't be one, before it changes anything.
 func Open(path string, o Options) (*Store, error) {
+	path, err := resolvePath(path)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := checkSchema(context.Background(), path); err != nil {
 		return nil, err
 	}
@@ -117,6 +122,31 @@ func Open(path string, o Options) (*Store, error) {
 	return s, nil
 }
 
+// resolvePath is path with its links followed, so that the check of a
+// database and SQLite use the same file and the same WAL: SQLite keeps the
+// WAL beside the file a link leads to. A link to nothing is refused: a new
+// database would hide the one that should be there.
+func resolvePath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	target, err := filepath.EvalSymlinks(abs)
+	if err == nil {
+		return target, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("store: %w", err)
+	}
+	if _, err := os.Lstat(abs); err == nil {
+		return "", fmt.Errorf("store: the database %s is a link to a file that isn't there", abs)
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		return filepath.Join(dir, filepath.Base(abs)), nil
+	}
+	return abs, nil // without its folder, opening it says what is wrong
+}
+
 // openDB opens the database at path read-write with the store's pragmas,
 // changing nothing in it.
 func openDB(path string) (*sql.DB, error) {
@@ -144,16 +174,27 @@ func openDB(path string) (*sql.DB, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 // migrate applies those of migs not yet applied and returns their
-// versions. Each is one transaction, its Go step included.
+// versions. Each is one transaction, its Go step included. Every
+// transaction first looks for a migration this build does not know, which
+// another server may have applied since the file was checked.
 func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) ([]int, error) {
-	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {
+	if err := s.Tx(ctx, func(tx *Store) error {
+		if _, err := checkVersions(ctx, tx.q); err != nil {
+			return err
+		}
+		_, err := tx.q.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+			version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	var applied []int
 	for _, m := range migs {
 		ran := false
 		err := s.Tx(ctx, func(tx *Store) error {
+			if _, err := checkVersions(ctx, tx.q); err != nil {
+				return err
+			}
 			var n int
 			if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&n); err != nil {
 				return err
@@ -169,6 +210,10 @@ func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) 
 			ran = err == nil
 			return err
 		})
+		var newer *NewerDatabaseError
+		if errors.As(err, &newer) {
+			return nil, newer // no fault of this migration's
+		}
 		if err != nil {
 			return nil, fmt.Errorf("store: migration %s: %w", m.name, err)
 		}

@@ -288,3 +288,179 @@ func TestDeletedContentIsOverwritten(t *testing.T) {
 		t.Errorf("the deleted value is still in the file (%v)", err)
 	}
 }
+
+// symlink links to target at path, or skips the test where links can't be
+// made (Windows without the right).
+func symlink(t *testing.T, target, path string) {
+	t.Helper()
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+}
+
+// SQLite keeps the WAL beside the file a link leads to. The check reads it
+// there too: a killed newer server's migration may be nowhere else.
+func TestOpenSeesANewerDatabaseThroughALink(t *testing.T) {
+	ctx := context.Background()
+	newerDB(t, []string{insertMigration(9999, "9999_far.sql")}, func(t *testing.T, dir, path string) {
+		links := t.TempDir()
+		file, folder, both := filepath.Join(links, "file.db"), filepath.Join(links, "folder"), filepath.Join(links, "both.db")
+		symlink(t, path, file)
+		symlink(t, dir, folder)
+		symlink(t, filepath.Join(folder, "state.db"), both)
+		before := dirBytes(t, dir)
+		for _, p := range []string{file, filepath.Join(folder, "state.db"), both} {
+			for name, open := range map[string]func() (*Store, error){
+				"Open":        func() (*Store, error) { return Open(p, testOptions) },
+				"OpenCurrent": func() (*Store, error) { return OpenCurrent(ctx, p, testOptions) },
+			} {
+				s, err := open()
+				if err == nil {
+					s.Close()
+				}
+				var ne *NewerDatabaseError
+				if !errors.As(err, &ne) {
+					t.Errorf("%s through %s: %v", name, filepath.Base(p), err)
+				}
+			}
+		}
+		sameFiles(t, before, dirBytes(t, dir))
+		if es, _ := os.ReadDir(links); len(es) != 3 {
+			t.Errorf("files made beside the links: %v", es)
+		}
+	})
+}
+
+// A link is opened as the file it leads to; one that leads nowhere (a disk
+// that isn't mounted) is refused, not filled with a new database.
+func TestOpenThroughALink(t *testing.T) {
+	real, links := t.TempDir(), t.TempDir()
+	link := filepath.Join(links, "state.db")
+	symlink(t, filepath.Join(real, "data.db"), link)
+	if s, err := Open(link, testOptions); err == nil {
+		s.Close()
+		t.Error("a link to nothing opened")
+	}
+	if es, _ := os.ReadDir(real); len(es) != 0 {
+		t.Fatalf("files made: %v", es)
+	}
+	s, err := Open(filepath.Join(real, "data.db"), testOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = Open(link, testOptions); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+}
+
+// A migration this build doesn't know can land after the check of the file:
+// another server's, at the same moment. migrate looks again, in each
+// transaction, before it changes anything.
+func TestMigrateRefusesAVersionThatLandsMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	newer := func(t *testing.T, err error) {
+		t.Helper()
+		var ne *NewerDatabaseError
+		if !errors.As(err, &ne) || ne.Version != 9999 || ne.Name != "9999_far.sql" {
+			t.Errorf("migrate = %v", err)
+		}
+	}
+
+	t.Run("after the check", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "state.db")
+		s, err := Open(path, testOptions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		latest, err := LatestMigration()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Had migrate gone on, it would have run the newest again.
+		for _, q := range []string{insertMigration(9999, "9999_far.sql"), fmt.Sprintf(`DELETE FROM schema_migrations WHERE version=%d`, latest)} {
+			if _, err := s.db.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		migs, err := loadMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := dirBytes(t, filepath.Dir(path))
+		_, err = s.migrate(ctx, migs, testOptions)
+		newer(t, err)
+		sameFiles(t, before, dirBytes(t, filepath.Dir(path)))
+	})
+
+	t.Run("between two migrations", func(t *testing.T) {
+		useMigrations(t, map[string]string{
+			"0001_base.sql": "CREATE TABLE a (v TEXT);\n-- sheerglass:go land\n",
+			"0002_next.sql": "CREATE TABLE b (v TEXT);",
+		}, map[string]goStep{"land": func(ctx context.Context, tx *sql.Tx, _ Options) error {
+			_, err := tx.ExecContext(ctx, insertMigration(9999, "9999_far.sql"))
+			return err
+		}})
+		path := filepath.Join(t.TempDir(), "state.db")
+		s, err := Open(path, testOptions)
+		if err == nil {
+			s.Close()
+		}
+		newer(t, err)
+		if got := schemaOf(t, path); got != "a schema_migrations" {
+			t.Errorf("tables: %s", got)
+		}
+	})
+}
+
+// A file that ends its own transaction would leave half of itself behind
+// when the rest fails.
+func TestMigrationCannotControlItsTransaction(t *testing.T) {
+	const trigger = `CREATE TRIGGER tr AFTER INSERT ON t BEGIN
+		UPDATE t SET v = CASE WHEN v = 1 THEN 2 ELSE 3 END;
+		DELETE FROM t WHERE v = 'COMMIT; END;'; -- ; END;
+	END;`
+	step := map[string]goStep{"code_it": func(context.Context, *sql.Tx, Options) error { return nil }}
+	const mark = "\n-- sheerglass:go code_it\n"
+	for name, sql := range map[string]string{
+		"begin":                     "BEGIN; SELECT 1;",
+		"commit":                    "SELECT 1; COMMIT;",
+		"end":                       "SELECT 1; END;",
+		"rollback":                  "SELECT 1; ROLLBACK;",
+		"lower case, no semicolon":  "SELECT 1; commit",
+		"end transaction":           "SELECT 1;\nEnd Transaction;",
+		"after comments":            "SELECT 1; -- it's\n/* ; */ COMMIT;",
+		"after an empty statement":  "SELECT 1;;COMMIT;",
+		"after a byte order mark":   "\ufeffCOMMIT;",
+		"after a quoted semicolon":  `SELECT ';', "a;""b", [c;], x'00' FROM t; COMMIT;`,
+		"after a trigger":           trigger + " COMMIT;",
+		"after a temporary trigger": strings.Replace(trigger, "CREATE", "CREATE /* x */ TEMP", 1) + " COMMIT;",
+		"before the marker":         "COMMIT;" + mark,
+		"after the marker":          "SELECT 1" + mark + "COMMIT;",
+	} {
+		steps := step
+		if !strings.Contains(sql, mark) {
+			steps = nil
+		}
+		useMigrations(t, nil, steps)
+		if _, err := parseMigration("0001_x.sql", sql); err == nil || !strings.Contains(err.Error(), "0001_x.sql") || !strings.Contains(err.Error(), "transaction") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	useMigrations(t, nil, step)
+	for name, sql := range map[string]string{
+		"a trigger":              trigger,
+		"two triggers":           trigger + "\n" + trigger + mark + trigger,
+		"if not exists":          strings.Replace(trigger, "TRIGGER", "TRIGGER IF NOT EXISTS", 1),
+		"a conflict clause":      "CREATE TABLE t (v INT UNIQUE ON CONFLICT ROLLBACK); INSERT OR ROLLBACK INTO t VALUES (1);",
+		"a case":                 "SELECT CASE WHEN 1 THEN 2\nEND;",
+		"names that start alike": "SELECT 1; /* COMMIT; */ -- ; COMMIT;\n",
+		"in text":                "SELECT '; COMMIT; it''s';",
+	} {
+		if _, err := parseMigration("0001_x.sql", sql); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

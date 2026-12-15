@@ -42,6 +42,60 @@ type migrationBody struct {
 }
 
 func parseMigration(name, body string) (migrationBody, error) {
+	b, err := splitMigration(name, body)
+	if err != nil {
+		return migrationBody{}, err
+	}
+	for _, sql := range []string{b.before, b.after} {
+		if word := transactionControl(sql); word != "" {
+			return migrationBody{}, fmt.Errorf("store: migration %s: it has its own %s: a migration runs in one transaction, which it can't begin or end", name, word)
+		}
+	}
+	return b, nil
+}
+
+// sqlToken is what transactionControl tells apart: a comment, a quoted text
+// or name, a word, or any other character. An unfinished comment or quote
+// runs to the end.
+var sqlToken = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?(?:\*/|$)|'[^']*(?:'|$)|"[^"]*(?:"|$)|` + "`[^`]*(?:`|$)" + `|\[[^\]]*(?:\]|$)|[\pL\pN_$]+|[^\s\x{FEFF}]`)
+
+// transactionControl is the first BEGIN, COMMIT, END or ROLLBACK in sql that
+// is a statement of its own, "" for none. A trigger's BEGIN and END are part
+// of its statement, which ends with "; END;", as in SQLite's own
+// sqlite3_complete.
+func transactionControl(sql string) string {
+	var stmt []string // the statement's first words
+	trigger := false
+	for _, tok := range sqlToken.FindAllString(sql, -1) {
+		if strings.HasPrefix(tok, "--") || strings.HasPrefix(tok, "/*") {
+			continue
+		}
+		word := strings.ToUpper(tok)
+		if word == ";" {
+			if len(stmt) == 1 && stmt[0] == "END" {
+				trigger = false
+			}
+			stmt = nil
+			continue
+		}
+		if len(stmt) < 3 {
+			stmt = append(stmt, word)
+		}
+		if trigger {
+			continue
+		}
+		switch stmt[0] {
+		case "BEGIN", "COMMIT", "END", "ROLLBACK":
+			return stmt[0]
+		case "CREATE":
+			trigger = len(stmt) == 2 && word == "TRIGGER" ||
+				len(stmt) == 3 && word == "TRIGGER" && (stmt[1] == "TEMP" || stmt[1] == "TEMPORARY")
+		}
+	}
+	return ""
+}
+
+func splitMigration(name, body string) (migrationBody, error) {
 	hints := len(goStepHint.FindAllStringIndex(body, -1))
 	if hints == 0 {
 		return migrationBody{before: body}, nil

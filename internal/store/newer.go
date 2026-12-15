@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -70,7 +69,8 @@ func (e *NewerDatabaseError) Error() string {
 // migration this build does not know, by number or by name. It writes
 // nothing to the database or its WAL, so it runs before the database is
 // opened for writing: opening alone already changes a file (its journal
-// mode, a checkpoint at close). A path with no file is fine.
+// mode, a checkpoint at close). A path with no file is fine; one that is a
+// link isn't: resolvePath first.
 func checkSchema(ctx context.Context, path string) (int, error) {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -98,6 +98,11 @@ func checkSchemaIn(ctx context.Context, path string, immutable bool) (int, error
 		return 0, err
 	}
 	defer db.Close()
+	return checkVersions(ctx, db)
+}
+
+// checkVersions is checkSchema for an open database or a transaction.
+func checkVersions(ctx context.Context, db Querier) (int, error) {
 	migs, err := migrationFiles()
 	if err != nil {
 		return 0, err
@@ -149,7 +154,7 @@ var releaseRe = regexp.MustCompile(`^v\d{1,9}\.\d{1,9}\.\d{1,9}$`)
 // when there is none: the server died before it was recorded, or the newer
 // schema keeps its audit log another way. An earlier record names a
 // release from before the migration applied at at.
-func upgradedTo(ctx context.Context, db *sql.DB, at int64) string {
+func upgradedTo(ctx context.Context, db Querier, at int64) string {
 	var to string
 	if err := db.QueryRowContext(ctx, `SELECT json_extract(data, '$.to') FROM audit
 		WHERE action='upgrade.completed' AND at>=? ORDER BY at DESC LIMIT 1`, at).Scan(&to); err != nil || !releaseRe.MatchString(to) {

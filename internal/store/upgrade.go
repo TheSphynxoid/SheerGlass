@@ -40,6 +40,10 @@ func OpenCurrent(ctx context.Context, path string, o Options) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
+	path, err := resolvePath(path)
+	if err != nil {
+		return nil, err
+	}
 	have, err := checkSchema(ctx, path)
 	if err != nil {
 		return nil, err
