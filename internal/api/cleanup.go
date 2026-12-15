@@ -44,6 +44,7 @@ const (
 	cleanupMaxRemoved  = 10000
 	cleanupMaxErrorLen = 2000
 	cleanupMaxRefLen   = 512
+	cleanupMaxKept     = 32 // reasons an image was kept
 	// cleanupRunsKept is how many of a node's latest runs are kept, none
 	// older than cleanupKept; its finished requests are kept as long.
 	cleanupRunsKept = 100
@@ -55,6 +56,9 @@ const (
 
 // cleanupIDRe is the form of a run's or request's id.
 var cleanupIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// cleanupReasonRe is the form of a reason in CleanupResult.Kept.
+var cleanupReasonRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 // NodeCleanupView is one node's cleanup state for operators: its name, the
 // "clean up now" requests still pending, and its latest runs, newest
@@ -250,6 +254,14 @@ func checkCleanupResult(r *model.CleanupResult) error {
 			return errors.New("each removed image needs a ref and an id of at most 512 bytes and a size not negative")
 		}
 	}
+	if len(r.Kept) > cleanupMaxKept {
+		return fmt.Errorf("kept has at most %d reasons", cleanupMaxKept)
+	}
+	for reason, n := range r.Kept {
+		if !cleanupReasonRe.MatchString(reason) || n < 0 {
+			return errors.New("each reason in kept must be lower case letters, digits or underscores, with a count not negative")
+		}
+	}
 	if r.OK {
 		r.Error = ""
 	}
@@ -303,6 +315,9 @@ func (s *Service) recordCleanup(ctx context.Context, nodeID, nodeName, actor str
 		data := map[string]any{"node": nodeName, "run": r.RunID, "ok": r.OK, "removed": removed, "freed_bytes": r.FreedBytes}
 		if more := len(r.Removed) - len(removed); more > 0 {
 			data["removed_more"] = more
+		}
+		if len(r.Kept) > 0 {
+			data["kept"] = r.Kept
 		}
 		if r.RequestID != "" {
 			data["request"] = r.RequestID

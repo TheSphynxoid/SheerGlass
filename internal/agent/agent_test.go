@@ -50,6 +50,22 @@ type fakeRuntime struct {
 	disks []runtime.Disk
 	// wedged makes Running wait for its ctx, as a hung engine does.
 	wedged bool
+	// images is what Images returns; untag, when set, is UntagImage.
+	images []runtime.Image
+	untag  func(ctx context.Context, id, ref string) (bool, error)
+}
+
+func (f *fakeRuntime) Images(context.Context) ([]runtime.Image, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]runtime.Image(nil), f.images...), nil
+}
+
+func (f *fakeRuntime) UntagImage(ctx context.Context, id, ref string) (bool, error) {
+	if f.untag != nil {
+		return f.untag(ctx, id, ref)
+	}
+	return false, runtime.ErrImageKept
 }
 
 func (f *fakeRuntime) Watch(ctx context.Context, changed func()) error {

@@ -286,7 +286,7 @@ func TestCleanupFailedRaised(t *testing.T) {
 func TestCleanupAudit(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	res := model.CleanupResult{RunID: "run-1", OK: true, FreedBytes: 300,
+	res := model.CleanupResult{RunID: "run-1", OK: true, FreedBytes: 300, Kept: map[string]int{"in_use": 4},
 		Removed: []model.RemovedImage{
 			{Ref: "registry.example.net/shop/web:v1", ID: "sha256:aa", SizeBytes: 100},
 			{Ref: "registry.example.net/shop/web@sha256:bb", ID: "sha256:bb", SizeBytes: 200},
@@ -301,7 +301,7 @@ func TestCleanupAudit(t *testing.T) {
 	e := es[0]
 	data := toJSON(t, e.Data)
 	for _, want := range []string{`"ref":"registry.example.net/shop/web:v1"`, `"size_bytes":100`,
-		`"ref":"registry.example.net/shop/web@sha256:bb"`, `"size_bytes":200`, `"freed_bytes":300`, `"node":"box"`, `"ok":true`} {
+		`"ref":"registry.example.net/shop/web@sha256:bb"`, `"size_bytes":200`, `"freed_bytes":300`, `"node":"box"`, `"ok":true`, `"kept":{"in_use":4}`} {
 		if !strings.Contains(data, want) {
 			t.Errorf("cleanup.run data %s lacks %s", data, want)
 		}
@@ -331,6 +331,8 @@ func TestCleanupResultChecked(t *testing.T) {
 		"no run id":      {OK: true},
 		"bad run id":     {RunID: "a b", OK: true},
 		"bad request id": {RunID: "r", RequestID: "../x", OK: true},
+		"bad reason":     {RunID: "r", OK: true, Kept: map[string]int{"a <b>": 1}},
+		"negative kept":  {RunID: "r", OK: true, Kept: map[string]int{"in_use": -1}},
 		"negative bytes": {RunID: "r", OK: true, FreedBytes: -1},
 		"empty ref":      {RunID: "r", OK: true, Removed: []model.RemovedImage{{ID: "sha256:aa"}}},
 	} {

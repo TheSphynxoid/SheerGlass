@@ -2,6 +2,11 @@ package agent
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,7 +30,7 @@ func TestSharedHoldsRunTogether(t *testing.T) {
 	var l workLock
 	first := l.shared()
 	defer first()
-	got := make(chan func())
+	got := make(chan func(), 1) // never blocks its sender, also when the test failed
 	go func() { got <- l.shared() }()
 	select {
 	case second := <-got:
@@ -217,4 +222,48 @@ func TestRunHoldsShared(t *testing.T) {
 			t.Errorf("removes %d, %d of them with the work lock free; want every removal held", rt.removes.Load(), rt.removeFree.Load())
 		}
 	})
+}
+
+// The work lock is safe because nothing calls Lock on it: a pending writer
+// would make work wait for other work (workLock's comment). Its mutex is
+// used only in worklock.go, and there only through these methods.
+func TestWorkLockNeverLocks(t *testing.T) {
+	allowed := map[string]bool{"RLock": true, "RUnlock": true, "TryLock": true, "Unlock": true}
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]int{}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			inner, ok := sel.X.(*ast.SelectorExpr)
+			switch {
+			case !ok:
+			case inner.Sel.Name == "work" && sel.Sel.Name != "shared" && sel.Sel.Name != "tryExclusive":
+				t.Errorf("%s: the work lock's %s is used; only shared and tryExclusive may be", fset.Position(n.Pos()), sel.Sel.Name)
+			case inner.Sel.Name == "mu" && name == "worklock.go":
+				calls[sel.Sel.Name]++
+				if !allowed[sel.Sel.Name] {
+					t.Errorf("%s: the work lock calls %s", fset.Position(n.Pos()), sel.Sel.Name)
+				}
+			}
+			return true
+		})
+	}
+	if calls["TryLock"] != 1 || calls["RLock"] != 1 {
+		t.Errorf("worklock.go's mutex calls = %v; this test no longer sees them", calls)
+	}
 }

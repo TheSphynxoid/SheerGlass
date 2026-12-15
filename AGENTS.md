@@ -268,6 +268,14 @@ code:
   tunnel's routes; `TestAssignedOrgNeverSeesBoxCredentials` keeps the
   box's token, account id and zone ids from the assigned organisation.
 
+- `internal/agent` and `internal/runtime/docker` guard image cleanup, which
+  deletes images as root: when unsure, it keeps. `TestCleanupRetention` has
+  a case for each rule of what is kept and removed;
+  `TestCleanupFetchesBeforeTheLock`, `TestCleanupHoldIsBoundedAndReleased`
+  and `TestWorkLockNeverLocks` keep work from waiting behind it;
+  `TestUntagImageKeeps` and `TestCleanupNeverForces` keep a removal to one
+  exact ref, checked again right before, never forced, never pruning.
+
 ## Rules
 
 - **Secrets never reach output.** Errors, logs, audit entries and reports
@@ -276,7 +284,9 @@ code:
 - **SheerGlass touches only its own Docker objects**, the ones labelled
   `sheerglass.managed=true`. A Docker object's name is read from
   `objects`, built only by `internal/names`; a service is reached by its
-  alias, never its container's name.
+  alias, never its container's name. An image has no label: cleanup
+  removes only one the agent recorded as pulled, or that a deployment in
+  the node's history names.
 - **A rename or a move changes records only.** It touches no Docker
   object, and computes no hash.
 - **An app's data is found by its recorded identity, never its current

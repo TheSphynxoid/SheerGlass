@@ -106,6 +106,9 @@ type imageBook struct {
 	unread bool
 	// write replaces the file (WriteFileAtomic when nil; tests fail it).
 	write func(path string, data []byte) error
+	// logf, when set, is told once that a file save read again (unread)
+	// was corrupt and set aside.
+	logf func(format string, args ...any)
 }
 
 // errImageFileUnread wraps a read of the record that failed for a reason
@@ -329,6 +332,33 @@ func (b *imageBook) records() []imageRecord {
 	return out
 }
 
+// complete says whether the record holds what its file does: false while
+// the file could not be read. It takes mu only.
+func (b *imageBook) complete() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.unread
+}
+
+// prune drops the records of images not in listed, the IDs the engine
+// lists now. It does nothing while the file is unread: the next read's
+// merge would bring the dropped ones back. The caller holds the work lock
+// exclusively, so no image is noted between the listing and this; it takes
+// mu only and writes nothing (save does, later).
+func (b *imageBook) prune(listed map[string]bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.unread {
+		return
+	}
+	for id := range b.byID {
+		if !listed[id] {
+			delete(b.byID, id)
+			b.dirty = true
+		}
+	}
+}
+
 // save writes the record when it changed since the last write. While the
 // file could not be read (unread) it writes nothing, and returns nil,
 // until a read of it succeeds: what was read is merged in first. Writes
@@ -349,6 +379,10 @@ func (b *imageBook) save() error {
 		var still errImageFileUnread
 		if errors.As(err, &still) {
 			return nil
+		}
+		if err != nil && b.logf != nil {
+			// Once: the file is not read again after this.
+			b.logf("sheerglass-agent: image record: %v", err)
 		}
 		b.mu.Lock()
 		b.merge(recs)
@@ -398,6 +432,7 @@ func (a *Agent) imageRecordBook() *imageBook {
 		if err != nil {
 			a.logf("sheerglass-agent: image record: %v", err)
 		}
+		b.logf = a.logf
 		a.images = b
 	})
 	return a.images

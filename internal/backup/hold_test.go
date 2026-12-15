@@ -5,8 +5,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // holdCounter is a Scheduler's Hold that counts the holds taken and held.
@@ -79,9 +81,18 @@ func TestSchedulerHolds(t *testing.T) {
 		heldAtReport.Store(c.held.Load())
 		return inner(ctx, res)
 	}
-	done := make(chan []Result)
+	done := make(chan []Result, 1)
 	go func() { done <- h.s.Backup(context.Background(), pgJob()) }()
-	<-r.entered
+	select {
+	case <-r.entered:
+	case rs := <-done:
+		t.Fatalf("the backup ended before restic's backup step: %+v", rs)
+	case <-time.After(testwait.Ceiling):
+		t.Fatal("restic's backup step never started")
+	}
+	var unblockOnce sync.Once
+	letGo := func() { unblockOnce.Do(func() { close(r.unblock) }) }
+	defer letGo() // a failure below never leaves the backup blocked
 	if got := c.held.Load(); got != 1 {
 		t.Fatalf("held %d during the backup, want 1", got)
 	}
@@ -94,7 +105,7 @@ func TestSchedulerHolds(t *testing.T) {
 	if got := c.held.Load(); got != 1 {
 		t.Fatalf("held %d while restic blocked, want 1", got)
 	}
-	close(r.unblock)
+	letGo()
 	rs := <-done
 	if len(rs) != 1 || !rs[0].OK {
 		t.Fatalf("results %+v", rs)
@@ -163,10 +174,14 @@ func TestSchedulerHoldsEveryKind(t *testing.T) {
 	t.Run("panic", func(t *testing.T) {
 		h, r, c := newHeldHarness(t)
 		r.panicOn = "init" // Ensure runs in the scheduler's goroutine
+		var panicked any
 		func() {
-			defer func() { _ = recover() }()
+			defer func() { panicked = recover() }()
 			h.s.Backup(ctx, pgJob())
 		}()
+		if panicked == nil {
+			t.Error("the backup did not panic: the test proves nothing")
+		}
 		if c.taken.Load() != 1 || c.held.Load() != 0 {
 			t.Errorf("after a panic: taken %d, held %d", c.taken.Load(), c.held.Load())
 		}

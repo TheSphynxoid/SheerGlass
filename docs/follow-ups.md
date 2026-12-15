@@ -1632,8 +1632,11 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **Old images of an app that left a node stay there.** A node's cleanup
   history (`/v1/nodes/{id}/cleanup/images`) lists only the apps with a
   container, volume or network on the node, so the images of an app moved
-  to another node, or deleted, are never named by it: they stay until an
-  operator removes them by hand. Fix: keep the history of apps that left
+  to another node, or deleted, are never named by it. The agent removes
+  those it recorded as pulled, but for each service's newest
+  `cleanup.keep` deployments in its record (an app's old name after a
+  rename keeps its newest the same way); images from before v0.18.0 stay
+  until an operator removes them by hand. Fix: keep the history of apps that left
   the node for a while, or let the agent treat an image no current app's
   history names as removable after the 7-day rule.
 - **A deployment's images are worked out again from its spec.** The
@@ -1646,6 +1649,15 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   past its newest 20.
   Fix: record each deployment's resolved image per service when it is
   made.
+- **An image left with no tag and no digest is not cleaned up.** Cleanup
+  removes an image only by a tag or repo digest the engine lists for it.
+  An engine that lists neither for an image whose tag moved (one with the
+  containerd image store may) keeps that image until an operator prunes it.
+  Fix: remove such an image by its ID, once that is shown to be safe on
+  both image stores.
+- **A cleanup's freed space is an upper bound.** It adds up the sizes of
+  the images deleted, shared layers included. Fix: measure the Docker disk
+  before and after the pass.
 - **The cleanup time is the node's local time,** like backup schedules,
   not the box's as the design says: the server does not know a node's
   time zone.

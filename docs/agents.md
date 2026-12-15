@@ -1587,9 +1587,14 @@ sheerglass platform cleanup run box             # clean up node box's images now
   stopped), the images of each service's latest `cleanup.keep`
   deployments, and every image used in the last 7 days; it only untags
   SheerGlass's own refs, never forces, and never touches build cache,
-  volumes or networks. The three settings are server settings (`settings
+  volumes or networks. An image only another tool pulled stays, and so
+  does everything while the node's image record or its history cannot be
+  read. One run removes for about 20 seconds at most (a deploy that starts
+  meanwhile waits for it) and leaves the rest for the next. The three settings are server settings (`settings
   set cleanup.keep=5`, operators). Each run is written to the `_platform`
-  log as `cleanup.run` (the refs and sizes it removed, the space freed),
+  log as `cleanup.run` (the refs and sizes it removed, the space freed at
+  most: layers shared with other images stay, and how many images it kept,
+  by reason),
   each request as `cleanup.request`; a failed run raises `cleanup.failed`
   to the operators. In the web UI it is the platform's Cleanup page.
 

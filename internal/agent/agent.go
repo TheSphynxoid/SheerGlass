@@ -143,6 +143,9 @@ type Agent struct {
 	// save that worked), so a failing save is not logged every reconcile.
 	imageErrMu   sync.Mutex
 	imageErrKind string
+	// cleanupClock is the image cleaner's clock (cleanup.go; clock.Real
+	// when nil).
+	cleanupClock clock.Clock
 
 	runs      *runWorker    // set by Run
 	runClock  clock.Clock   // the run worker's clock (clock.Real when nil); a fake in tests
@@ -262,6 +265,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// runs before the watcher is stopped, so a watcher waiting for the lock
 	// is never left waiting.
 	defer a.runWatch(ctx)()
+	defer a.runCleanup(ctx)()
 	a.mu.Lock()
 	a.locked = true
 	defer func() { a.locked = false; a.mu.Unlock() }()

@@ -245,6 +245,37 @@ func TestImageBookUnreadableNeverOverwritten(t *testing.T) {
 	}
 }
 
+// An unreadable record that turns out corrupt when a save reads it again is
+// set aside, and that is logged once.
+func TestImageBookCorruptOnRetryLoggedOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ImagesFile)
+	if err := os.Mkdir(path, 0o700); err != nil { // a directory: the read fails
+		t.Fatal(err)
+	}
+	logs := &logLines{}
+	a := &Agent{StateDir: dir, Logf: logs.logf}
+	b := a.imageRecordBook()
+	if b.complete() {
+		t.Fatal("the record is not unread")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		b.note(webUse("sha256:one", fmt.Sprintf("dp-%d", i)), imageT0)
+		if err := b.save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := logs.count("set aside as " + ImagesFile + ".corrupt"); n != 1 {
+		t.Errorf("logged %d times, want once: %v", n, logs.l)
+	}
+}
+
 // A file that breaks note's rules (a hand edit, or one that still parses
 // after damage) loads with them restored: a ref on two images is on
 // neither, and a group keeps its newest 10 uses, one per deployment.

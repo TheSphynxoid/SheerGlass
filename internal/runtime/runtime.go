@@ -83,7 +83,32 @@ type Runtime interface {
 	// and of the data root ("data"). A runtime that cannot measure them
 	// returns nil.
 	Disks(ctx context.Context) ([]Disk, error)
+
+	// Images lists the images on the node, each with whether any container
+	// uses it: running or stopped, SheerGlass's or not. It is an error,
+	// never a partial list, when the engine does not give both lists whole.
+	Images(ctx context.Context) ([]Image, error)
+	// UntagImage removes ref, one of image id's tags or repo digests as
+	// Images gave it, and the image with it when that was its last
+	// reference. It never forces and never prunes parents. It removes
+	// nothing and wraps ErrImageKept when ref does not name image id now, a
+	// container uses the image, ref is a digest and the image has a tag, or
+	// the engine refuses. deleted says the image itself is gone.
+	UntagImage(ctx context.Context, id, ref string) (deleted bool, err error)
 }
+
+// Image is one image on the node, as the engine lists it: its ID, its tags
+// and repo digests in the engine's own spelling, its size (layers it shares
+// with other images included), and whether any container uses it.
+type Image struct {
+	ID            string
+	Tags, Digests []string
+	Size          int64
+	InUse         bool
+}
+
+// ErrImageKept is wrapped by an UntagImage that left the image as it was.
+var ErrImageKept = errors.New("the image is kept")
 
 // Disk is one filesystem's use, in bytes.
 type Disk struct {

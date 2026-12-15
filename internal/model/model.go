@@ -282,7 +282,9 @@ type RemovedImage struct {
 
 // CleanupResult is one cleanup run on a node, as its agent reports it.
 // RequestID names the "clean up now" request it answers ("" for a timed
-// run). Error is the agent's, when OK is false.
+// run). Error is the agent's, when OK is false. FreedBytes is the size of
+// the images deleted, an upper bound: layers they share with other images
+// stay. Kept counts the images (or refs) the run left, by reason.
 type CleanupResult struct {
 	RunID      string         `json:"run_id"`
 	RequestID  string         `json:"request_id,omitempty"`
@@ -290,6 +292,7 @@ type CleanupResult struct {
 	Error      string         `json:"error,omitempty"`
 	Removed    []RemovedImage `json:"removed"`
 	FreedBytes int64          `json:"freed_bytes"`
+	Kept       map[string]int `json:"kept,omitempty"`
 	Started    time.Time      `json:"started"`
 	Finished   time.Time      `json:"finished"`
 }

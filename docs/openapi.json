@@ -3233,7 +3233,7 @@
         "type": "object"
       },
       "model.CleanupResult": {
-        "description": "CleanupResult is one cleanup run on a node, as its agent reports it. RequestID names the \"clean up now\" request it answers (\"\" for a timed run). Error is the agent's, when OK is false.",
+        "description": "CleanupResult is one cleanup run on a node, as its agent reports it. RequestID names the \"clean up now\" request it answers (\"\" for a timed run). Error is the agent's, when OK is false. FreedBytes is the size of the images deleted, an upper bound: layers they share with other images stay. Kept counts the images (or refs) the run left, by reason.",
         "properties": {
           "error": {
             "type": "string"
@@ -3244,6 +3244,12 @@
           },
           "freed_bytes": {
             "type": "integer"
+          },
+          "kept": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
           },
           "ok": {
             "type": "boolean"
