@@ -23,6 +23,7 @@ var reviewedPrivate = []string{
 	"GET /v1/platform/notify/channels", "POST /v1/platform/notify/channels", "PATCH /v1/platform/notify/channels/{name}",
 	"DELETE /v1/platform/notify/channels/{name}", "POST /v1/platform/notify/channels/{name}/test",
 	"POST /v1/platform/notify/channels/{name}/secret",
+	"GET /v1/platform/cleanup", "POST /v1/platform/cleanup/{node}",
 	"GET /v1/platform/ps",
 }
 

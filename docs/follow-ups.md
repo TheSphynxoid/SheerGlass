@@ -1629,3 +1629,21 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   with a working sign-in and authenticator can send a few mails a minute
   to an address that is not theirs, from the box's mail server. Fix: a
   per-account daily cap on verification mails, or a cool-down per address.
+- **Old images of an app that left a node stay there.** A node's cleanup
+  history (`/v1/nodes/{id}/cleanup/images`) lists only the apps with a
+  container, volume or network on the node, so the images of an app moved
+  to another node, or deleted, are never named by it: they stay until an
+  operator removes them by hand. Fix: keep the history of apps that left
+  the node for a while, or let the agent treat an image no current app's
+  history names as removable after the 7-day rule.
+- **A deployment's images are worked out again from its spec.** The
+  history names a service's image by the image the deployment was given
+  (a build's) or else the spec's `image:` at that deployment's version,
+  and a postgres resource's by its version's image. An override or a
+  future way of choosing an image outside the spec would be missed, and a
+  spec version removed or no longer parsing gives only the built images.
+  Fix: record each deployment's resolved image per service when it is
+  made.
+- **The cleanup time is the node's local time,** like backup schedules,
+  not the box's as the design says: the server does not know a node's
+  time zone.

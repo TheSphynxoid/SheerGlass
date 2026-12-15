@@ -448,3 +448,27 @@ func validAllowedHosts(hs []string) error {
 	}
 	return nil
 }
+
+// cleanupTimeRe is cleanup.time's form: HH:MM, 00:00 to 23:59.
+var cleanupTimeRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+func validCleanupTime(s string) error {
+	if !cleanupTimeRe.MatchString(s) {
+		return fmt.Errorf("%q must be a time of day as HH:MM, from 00:00 to 23:59", s)
+	}
+	return nil
+}
+
+func validCleanupThreshold(p int) error {
+	if p < 50 || p > 99 {
+		return fmt.Errorf("%d is out of range (50-99)", p)
+	}
+	return nil
+}
+
+func validCleanupKeep(n int) error {
+	if n < 1 || n > 20 {
+		return fmt.Errorf("%d is out of range (1-20)", n)
+	}
+	return nil
+}

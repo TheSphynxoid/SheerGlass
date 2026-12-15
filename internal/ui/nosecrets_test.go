@@ -86,6 +86,7 @@ var readRoutes = map[string]string{
 	"GET /platform/nodes":          "/platform/nodes",
 	"GET /platform/hosts":          "/platform/hosts",
 	"GET /platform/notify":         "/platform/notify",
+	"GET /platform/cleanup":        "/platform/cleanup",
 }
 
 // moreReadPaths are further samples of routes in readRoutes that the sweep
@@ -548,6 +549,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /platform/nodes/{node}/revoke":   {path: "/platform/nodes/no-such-node/revoke", form: url.Values{"org": {app}, "confirm": {"yes"}}},
 		"POST /platform/hosts":                 {form: url.Values{"host": {"Not A Host!"}, "org": {app}}},
 		"POST /platform/hosts/{host}/unassign": {path: "/platform/hosts/no-such.example.com/unassign", form: url.Values{"confirm": {"yes"}}},
+		"POST /platform/cleanup/{node}":        {path: "/platform/cleanup/no-such-node"},
 		// A bad name: the value typed is not echoed.
 		"POST /platform/secrets": {form: url.Values{"name": {"bad name!"}, "value": {app}}},
 		// A URL with a token, to a private host: refused, naming the host

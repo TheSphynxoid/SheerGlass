@@ -289,6 +289,8 @@ var routes = []struct {
 	{Route{http.MethodPost, "/platform/notify/channels/{name}/delete", api.ClassPrivate}, platform, needPlatform, (*UI).platformDeleteChannel},
 	{Route{http.MethodPost, "/platform/notify/channels/{name}/test", api.ClassPrivate}, platform, needPlatform, (*UI).platformTestChannel},
 	{Route{http.MethodPost, "/platform/notify/channels/{name}/secret", api.ClassPrivate}, platform, needPlatform, (*UI).platformRotateWebhookSecret},
+	{Route{http.MethodGet, "/platform/cleanup", api.ClassPrivate}, platform, needPlatform, (*UI).platformCleanupPage},
+	{Route{http.MethodPost, "/platform/cleanup/{node}", api.ClassPrivate}, platform, needPlatform, (*UI).platformRequestCleanup},
 	{Route{http.MethodPost, "/platform/secrets", api.ClassPrivate}, platform, needPlatform, (*UI).platformSetSecret},
 	{Route{http.MethodPost, "/platform/invites", api.ClassPrivate}, platform, needPlatform, (*UI).platformInvite},
 	{Route{http.MethodPost, "/platform/accounts/{account}/operator", api.ClassPrivate}, platform, needPlatform, (*UI).platformOperator},

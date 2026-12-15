@@ -116,7 +116,7 @@ func TestRegistryComplete(t *testing.T) {
 	if len(inGroups) != len(seen) {
 		t.Errorf("GroupKeys lists %d keys, All has %d", len(inGroups), len(seen))
 	}
-	want := []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupNotify, GroupTelemetry, GroupSizes}
+	want := []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupNotify, GroupCleanup, GroupTelemetry, GroupSizes}
 	if !reflect.DeepEqual(groups, want) {
 		t.Errorf("Groups() = %v, want %v", groups, want)
 	}
@@ -219,6 +219,9 @@ func TestRegistryShape(t *testing.T) {
 		"smtp.from":                     {"string", GroupNotify, ScopeOrg, ApplyLive},
 		"smtp.tls":                      {"string", GroupNotify, ScopeOrg, ApplyLive},
 		"notify.allowed_private_hosts":  {"list", GroupNotify, ScopeServer, ApplyLive},
+		"cleanup.time":                  {"string", GroupCleanup, ScopeServer, ApplyLive},
+		"cleanup.threshold":             {"int", GroupCleanup, ScopeServer, ApplyLive},
+		"cleanup.keep":                  {"int", GroupCleanup, ScopeServer, ApplyLive},
 	}
 	all := All()
 	if len(all) != len(want) {

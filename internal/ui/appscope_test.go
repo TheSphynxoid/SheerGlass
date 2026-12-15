@@ -74,7 +74,7 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		"GET /device":         hidden, "GET /oauth/authorize": hidden,
 		"GET /platform": hidden, "GET /platform/orgs": hidden, "GET /platform/orgs/{slug}": hidden,
 		"GET /platform/accounts": hidden, "GET /platform/audit": hidden,
-		"GET /platform/nodes": hidden, "GET /platform/hosts": hidden, "GET /platform/notify": hidden,
+		"GET /platform/nodes": hidden, "GET /platform/hosts": hidden, "GET /platform/notify": hidden, "GET /platform/cleanup": hidden,
 		"GET /{$}": served, "GET /apps": served, "GET /audit": served, "GET /logs": served,
 		"GET /backups": served, "GET /secrets": served,
 		// Streams and chart data: TestAppScopedMemberUIRoutesHideOtherApps

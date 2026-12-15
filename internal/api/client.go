@@ -674,6 +674,28 @@ func (c *Client) ReportImport(ctx context.Context, nodeID string, r ImportResult
 	return err
 }
 
+// CleanupOrders reads the node's cleanup policy and its pending "clean up
+// now" requests.
+func (c *Client) CleanupOrders(ctx context.Context, nodeID string) (model.CleanupOrders, error) {
+	var out model.CleanupOrders
+	_, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/cleanup", c.Token, nil, &out)
+	return out, err
+}
+
+// CleanupImages reads the deployment history of the apps on the node: the
+// image refs of each service's latest deployments, newest first.
+func (c *Client) CleanupImages(ctx context.Context, nodeID string) (model.CleanupPlanInput, error) {
+	var out model.CleanupPlanInput
+	_, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/cleanup/images", c.Token, nil, &out)
+	return out, err
+}
+
+// ReportCleanup reports one cleanup run of the node.
+func (c *Client) ReportCleanup(ctx context.Context, nodeID string, r model.CleanupResult) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/cleanup", c.Token, r, nil)
+	return err
+}
+
 // Settings lists every platform setting with its source, default and value.
 func (c *Client) Settings(ctx context.Context) (*SettingsResponse, error) {
 	var out SettingsResponse
@@ -1235,6 +1257,22 @@ func (c *Client) PlatformNodes(ctx context.Context) ([]PlatformNode, error) {
 func (c *Client) GrantNode(ctx context.Context, node, org string) error {
 	_, err := c.do(ctx, http.MethodPut, "/v1/platform/nodes/"+seg(node)+"/grants/"+seg(org), c.Token, nil, nil)
 	return err
+}
+
+// PlatformCleanup lists each node's image cleanup: its pending requests
+// and latest runs (operators only).
+func (c *Client) PlatformCleanup(ctx context.Context) ([]NodeCleanupView, error) {
+	var out []NodeCleanupView
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/cleanup", c.Token, nil, &out)
+	return out, err
+}
+
+// RequestCleanup asks node (by name) to clean up its images now and
+// returns the request's id (operators only).
+func (c *Client) RequestCleanup(ctx context.Context, node string) (string, error) {
+	var out CleanupRequested
+	_, err := c.do(ctx, http.MethodPost, "/v1/platform/cleanup/"+seg(node), c.Token, nil, &out)
+	return out.Request, err
 }
 
 // PlatformHosts lists every assigned host with its organisation

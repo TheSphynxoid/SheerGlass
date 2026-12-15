@@ -25,6 +25,7 @@ const (
 	GroupPublic     Group = "public"
 	GroupBackups    Group = "backups"
 	GroupNotify     Group = "notifications"
+	GroupCleanup    Group = "cleanup"
 	GroupTelemetry  Group = "telemetry"
 	GroupSizes      Group = "sizes"
 )
@@ -36,6 +37,7 @@ var groupTitles = map[Group]string{
 	GroupPublic:     "Public entry",
 	GroupBackups:    "Backups",
 	GroupNotify:     "Notifications",
+	GroupCleanup:    "Cleanup",
 	GroupTelemetry:  "Telemetry",
 	GroupSizes:      "Sizes",
 }
@@ -423,6 +425,26 @@ var registry = []Entry{
 			"Only operators see the list; others see whether it is set.",
 	}, "a list of host names", validAllowedHosts, func(s *Snapshot, v []string) { s.NotifyAllowedPrivateHosts = v }),
 
+	// Cleanup.
+	def(Entry{
+		Key: "cleanup.time", Title: "Daily cleanup check", Group: GroupCleanup, Scope: ScopeServer, Apply: ApplyLive,
+		Type: "string", Default: "04:00", Example: "03:30",
+		Explain: "When each node checks, once a day, whether to remove the images SheerGlass left behind, as HH:MM in the node's own time. " +
+			"It removes them only while the node's Docker disk is fuller than the cleanup threshold, and then checks again at most hourly while it stays so. " +
+			"Clean up now (on the Cleanup page, or sheerglass platform cleanup run) runs at once whatever the disk.",
+	}, "", validCleanupTime, func(s *Snapshot, v string) { s.Cleanup.Time = v }),
+	def(Entry{
+		Key: "cleanup.threshold", Title: "Cleanup threshold", Group: GroupCleanup, Scope: ScopeServer, Apply: ApplyLive,
+		Type: "int", Default: 80, Example: "85",
+		Explain: "How full a node's Docker disk must be, in percent (50 to 99), before the daily check removes old images.",
+	}, "", validCleanupThreshold, func(s *Snapshot, v int) { s.Cleanup.Threshold = v }),
+	def(Entry{
+		Key: "cleanup.keep", Title: "Deployments kept", Group: GroupCleanup, Scope: ScopeServer, Apply: ApplyLive,
+		Type: "int", Default: 3, Example: "5",
+		Explain: "How many of each service's latest deployments keep their images on a node (1 to 20), so a rollback needs no pull. " +
+			"A cleanup also keeps every image a container uses, running or stopped, and every image used in the last 7 days.",
+	}, "", validCleanupKeep, func(s *Snapshot, v int) { s.Cleanup.Keep = v }),
+
 	// Telemetry.
 	def(Entry{
 		Key: "telemetry.enabled", Title: "Collect telemetry", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
@@ -517,7 +539,7 @@ func GroupKeys(g Group) []string {
 
 // Groups returns every group in display order.
 func Groups() []Group {
-	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupNotify, GroupTelemetry, GroupSizes}
+	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupNotify, GroupCleanup, GroupTelemetry, GroupSizes}
 }
 
 // defaultJSON is e's default as JSON, decoded afresh for each snapshot so

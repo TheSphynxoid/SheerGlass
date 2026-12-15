@@ -1,0 +1,108 @@
+package pages
+
+import (
+	"net/url"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// CleanupRun is one cleanup run of a node: when it finished, whether it
+// succeeded (else its error), the space it freed and each image it
+// removed ("ref (size)").
+type CleanupRun struct {
+	Finished string
+	OK       bool
+	Error    string
+	Freed    string
+	Removed  []string
+}
+
+// CleanupNode is one node's cleanup: its pending requests and latest
+// runs, newest first.
+type CleanupNode struct {
+	Name    string
+	Pending int
+	Runs    []CleanupRun
+}
+
+// PlatformCleanupProps is /platform/cleanup and the answers of its action.
+type PlatformCleanupProps struct {
+	Layout components.LayoutProps
+	CSRF   string
+	Nodes  []CleanupNode
+	Notice *Notice
+}
+
+// CleanupNote is the cleanup page's text.
+const CleanupNote = "Each node's agent removes the images SheerGlass left behind: once a day at the cleanup time (the node's own time), and then at most hourly, while its Docker disk is fuller than the cleanup threshold. Clean up now runs at once, whatever the disk. A run keeps every image a container uses, running or stopped, the images of each service's latest deployments, and every image used in the last 7 days; it never touches build cache, volumes or networks. The times and limits are on Settings, Cleanup."
+
+func cleanupPath(node string) string {
+	return "/platform/cleanup/" + url.PathEscape(node)
+}
+
+// PlatformCleanup lists every node's latest cleanup runs, each with what
+// it removed, and a button that asks the node to clean up now.
+templ PlatformCleanup(p PlatformCleanupProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Cleanup", itoa(len(p.Nodes)))
+		@SectionNotice(p.Notice, "platform")
+		<p class="panel-note">{ CleanupNote }</p>
+		if len(p.Nodes) == 0 {
+			<p class="panel-note">No node has joined.</p>
+		}
+		for i, n := range p.Nodes {
+			<section class="panel" aria-labelledby={ "cleanup-node-" + itoa(i) }>
+				<h2 id={ "cleanup-node-" + itoa(i) } class="section-title">{ n.Name }</h2>
+				if n.Pending > 0 {
+					<p class="panel-note">{ itoa(n.Pending) } clean-up-now request(s) waiting for the node.</p>
+				}
+				<form method="post" action={ templ.SafeURL(cleanupPath(n.Name)) }>
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<button type="submit" class="btn">Clean up now</button>
+				</form>
+				if len(n.Runs) == 0 {
+					<p class="panel-note">No cleanup has run on this node.</p>
+				} else {
+					<div class="table-wrap">
+						<table class="tbl">
+							<thead>
+								<tr>
+									<th scope="col">Finished</th>
+									<th scope="col">Result</th>
+									<th scope="col">Freed</th>
+									<th scope="col">Removed images</th>
+								</tr>
+							</thead>
+							<tbody>
+								for _, r := range n.Runs {
+									<tr>
+										<td class="cell-muted">{ r.Finished }</td>
+										<td>
+											if r.OK {
+												ok
+											} else {
+												{ "failed: " + r.Error }
+											}
+										</td>
+										<td>{ r.Freed }</td>
+										<td>
+											if len(r.Removed) == 0 {
+												<span class="cell-muted">none</span>
+											} else {
+												<ul>
+													for _, img := range r.Removed {
+														<li>{ img }</li>
+													}
+												</ul>
+											}
+										</td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					</div>
+				}
+			</section>
+		}
+	}
+}

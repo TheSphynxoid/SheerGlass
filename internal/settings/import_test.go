@@ -88,6 +88,7 @@ func TestImportLegacyYAML(t *testing.T) {
 		AgentExtraRisky:           []string{},
 		SMTP:                      SMTP{Port: DefaultSMTPPort, TLS: SMTPStartTLS},
 		NotifyAllowedPrivateHosts: []string{},
+		Cleanup:                   Cleanup{Time: "04:00", Threshold: 80, Keep: 3},
 	}
 	if !reflect.DeepEqual(snap, want) {
 		t.Errorf("snapshot =\n%+v\nwant\n%+v", snap, want)

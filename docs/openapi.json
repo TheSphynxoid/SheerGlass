@@ -519,6 +519,15 @@
         },
         "type": "object"
       },
+      "CleanupRequested": {
+        "description": "CleanupRequested answers a \"clean up now\": the request's id.",
+        "properties": {
+          "request": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ConfirmRotateBody": {
         "description": "ConfirmRotateBody is the body of POST /v1/account/totp/rotate/confirm.",
         "properties": {
@@ -1410,6 +1419,24 @@
           "until": {
             "format": "date-time",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "NodeCleanupView": {
+        "description": "NodeCleanupView is one node's cleanup state for operators: its name, the \"clean up now\" requests still pending, and its latest runs, newest first.",
+        "properties": {
+          "node": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "integer"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/model.CleanupResult"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -3145,6 +3172,83 @@
         },
         "type": "object"
       },
+      "model.CleanupOrders": {
+        "description": "CleanupOrders is what a node's agent reads before it cleans up: the policy and the \"clean up now\" requests still pending, by id, oldest first.",
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/model.CleanupPolicy"
+          },
+          "requests": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "model.CleanupPlanInput": {
+        "description": "CleanupPlanInput is the deployment history of every app with a container on the node, in the organisations the node is granted to.",
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/model.ImageHistory"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "model.CleanupPolicy": {
+        "description": "CleanupPolicy is the box's image cleanup settings, as a node reads them (cleanup.time, cleanup.threshold, cleanup.keep): the timed run's time, HH:MM in the node's local time; the Docker disk use, in percent, above which a timed run removes anything; and how many recorded deployments' images each (organisation, app, service) keeps.",
+        "properties": {
+          "keep": {
+            "type": "integer"
+          },
+          "threshold": {
+            "type": "integer"
+          },
+          "time": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "model.CleanupResult": {
+        "description": "CleanupResult is one cleanup run on a node, as its agent reports it. RequestID names the \"clean up now\" request it answers (\"\" for a timed run). Error is the agent's, when OK is false.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "finished": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "freed_bytes": {
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "removed": {
+            "items": {
+              "$ref": "#/components/schemas/model.RemovedImage"
+            },
+            "type": "array"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "started": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "model.Container": {
         "description": "Container is one container to run. Env holds resolved values, including secret values; it is never shown to users (see resolve.EnvView).",
         "properties": {
@@ -3329,6 +3433,27 @@
         },
         "type": "object"
       },
+      "model.ImageHistory": {
+        "description": "ImageHistory is one service's images on a node, by the image refs its recorded deployments named, newest deployment first (one ref per deployment, so a ref repeats while it stays the same). Org is the organisation's id and App the app's name, as the containers' labels carry them; Service is the service's name, or \"resource:<name>\" for a managed resource. A ref is as the deployment named it: a tag, or a repo@sha256 digest ref.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "model.LogConfig": {
         "description": "LogConfig is a Docker log driver and its options. It is part of the config hash; options never hold secret values.",
         "properties": {
@@ -3416,6 +3541,21 @@
           },
           "username": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "model.RemovedImage": {
+        "description": "RemovedImage is one image ref a cleanup removed: the ref untagged, the image's ID and its size.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -6269,6 +6409,137 @@
         "x-sheerglass-class": "node"
       }
     },
+    "/v1/nodes/{id}/cleanup": {
+      "get": {
+        "operationId": "CleanupOrders",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/model.CleanupOrders"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The node's cleanup policy and its pending clean-up-now requests.",
+        "tags": [
+          "node protocol"
+        ],
+        "x-sheerglass-check": "node",
+        "x-sheerglass-class": "node"
+      },
+      "post": {
+        "description": "404: the request it answers is not this node's.",
+        "operationId": "CleanupResult",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/model.CleanupResult"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Report a cleanup run: what it removed, or why it failed.",
+        "tags": [
+          "node protocol"
+        ],
+        "x-sheerglass-check": "node",
+        "x-sheerglass-class": "node"
+      }
+    },
+    "/v1/nodes/{id}/cleanup/images": {
+      "get": {
+        "operationId": "CleanupImages",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/model.CleanupPlanInput"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The image refs of the latest deployments of each app on the node, newest first.",
+        "tags": [
+          "node protocol"
+        ],
+        "x-sheerglass-check": "node",
+        "x-sheerglass-class": "node"
+      }
+    },
     "/v1/nodes/{id}/copies/{copy}": {
       "post": {
         "description": "X-SheerGlass-Kind (file or tar) says what the body is; X-SheerGlass-Error refuses the copy instead.",
@@ -8086,6 +8357,85 @@
           }
         },
         "summary": "The platform's audit log.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/cleanup": {
+      "get": {
+        "operationId": "PlatformCleanup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NodeCleanupView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Each node's image cleanup: pending requests and the latest runs, with what they removed.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/cleanup/{node}": {
+      "post": {
+        "operationId": "RequestCleanup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupRequested"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Ask a node to clean up its images now; the request waits until a run answers it.",
         "tags": [
           "platform"
         ],

@@ -2444,6 +2444,38 @@ System setting: an operator saves it.
 
 Example: `["ntfy.lan.example.net", "10.0.0.25"]`
 
+### Cleanup
+
+#### `cleanup.time`
+
+Daily cleanup check. Type: string. Default: `"04:00"`. Scope: server. Applies: live.
+
+When each node checks, once a day, whether to remove the images SheerGlass left behind, as HH:MM in the node's own time. It removes them only while the node's Docker disk is fuller than the cleanup threshold, and then checks again at most hourly while it stays so. Clean up now (on the Cleanup page, or sheerglass platform cleanup run) runs at once whatever the disk.
+
+System setting: an operator saves it.
+
+Example: `03:30`
+
+#### `cleanup.threshold`
+
+Cleanup threshold. Type: int. Default: `80`. Scope: server. Applies: live.
+
+How full a node's Docker disk must be, in percent (50 to 99), before the daily check removes old images.
+
+System setting: an operator saves it.
+
+Example: `85`
+
+#### `cleanup.keep`
+
+Deployments kept. Type: int. Default: `3`. Scope: server. Applies: live.
+
+How many of each service's latest deployments keep their images on a node (1 to 20), so a rollback needs no pull. A cleanup also keeps every image a container uses, running or stopped, and every image used in the last 7 days.
+
+System setting: an operator saves it.
+
+Example: `5`
+
 ### Telemetry
 
 #### `telemetry.enabled`

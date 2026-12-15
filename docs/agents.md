@@ -1562,6 +1562,8 @@ sheerglass platform notify channels set pager [--rename ops] [--enable|--disable
 sheerglass platform notify channels remove pager [--yes]
 sheerglass platform notify channels test pager  # sends a test message, prints the provider's answer
 sheerglass platform notify channels rotate-secret hook   # a webhook's new signing secret, shown once
+sheerglass platform cleanup [--json]            # each node's image cleanup: pending requests, latest runs, what they removed and freed
+sheerglass platform cleanup run box             # clean up node box's images now, whatever its disk; queued until its agent runs it
 ```
 
 - **The box's channels** are where the box's own events go: a node down, a
@@ -1575,6 +1577,21 @@ sheerglass platform notify channels rotate-secret hook   # a webhook's new signi
   `_platform` log as `platform.notify_channel_add`, `_change`, `_remove`,
   `_secret` and `_test`. In the web UI they are on the platform's
   Notifications page.
+
+- **Image cleanup.** Each node's agent removes the images SheerGlass left
+  behind: once a day at `cleanup.time` (the node's own time), and then at
+  most hourly, while its Docker disk is fuller than `cleanup.threshold`
+  percent; `platform cleanup run <node>` runs one at once, whatever the
+  disk (a request waits until the node runs it, never refused because a
+  run is busy). A run keeps every image a container uses (running or
+  stopped), the images of each service's latest `cleanup.keep`
+  deployments, and every image used in the last 7 days; it only untags
+  SheerGlass's own refs, never forces, and never touches build cache,
+  volumes or networks. The three settings are server settings (`settings
+  set cleanup.keep=5`, operators). Each run is written to the `_platform`
+  log as `cleanup.run` (the refs and sizes it removed, the space freed),
+  each request as `cleanup.request`; a failed run raises `cleanup.failed`
+  to the operators. In the web UI it is the platform's Cleanup page.
 
 - All need the operator permission: an operator account's token scoped
   `admin` (a sign-in token of an operator always is; the role still bounds

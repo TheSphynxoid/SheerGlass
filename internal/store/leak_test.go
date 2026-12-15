@@ -811,6 +811,16 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 			}
 			return out
 		},
+		"NodeDeployments": func(nc *NodeScoped) []result {
+			ds, err := nc.NodeDeployments(ctx, 20)
+			// The spec as text, so a canary in it is seen (bytes marshal
+			// as base64).
+			var out []string
+			for _, d := range ds {
+				out = append(out, d.Org+"/"+d.App+"/"+d.ID+"/"+string(d.Spec))
+			}
+			return []result{res(err, out)}
+		},
 		"PendingImports": func(nc *NodeScoped) []result {
 			v, err := nc.PendingImports(ctx, time.Unix(0, 0))
 			return []result{res(err, v)}

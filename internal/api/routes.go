@@ -181,6 +181,14 @@ var routeTable = []route{
 	{pattern: "POST /v1/nodes/{id}/logs/{req}", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleLogsAnswer,
 		doc: routeDoc{Summary: "Upload the logs a log read asked for.", RawIn: "text/plain",
 			Note: "X-SheerGlass-Error refuses the read instead."}},
+	// Image cleanup: the node's orders, the history it keeps by, its runs.
+	{pattern: "GET /v1/nodes/{id}/cleanup", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleCleanupOrders,
+		doc: routeDoc{Summary: "The node's cleanup policy and its pending clean-up-now requests.", Out: []any{model.CleanupOrders{}}}},
+	{pattern: "GET /v1/nodes/{id}/cleanup/images", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleCleanupImages,
+		doc: routeDoc{Summary: "The image refs of the latest deployments of each app on the node, newest first.", Out: []any{model.CleanupPlanInput{}}}},
+	{pattern: "POST /v1/nodes/{id}/cleanup", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleCleanupResult,
+		doc: routeDoc{Summary: "Report a cleanup run: what it removed, or why it failed.", In: model.CleanupResult{},
+			Status: http.StatusNoContent, Note: "404: the request it answers is not this node's."}},
 	// Settings and DNS.
 	{pattern: "GET /v1/settings", access: needsOrg(authz.SettingsRead), class: ClassPublic, method: "Settings", h: (*Server).handleSettings,
 		doc: routeDoc{Summary: "Every setting and its value.", Out: []any{SettingsResponse{}}}},
@@ -262,6 +270,12 @@ var routeTable = []route{
 		doc: routeDoc{Summary: "Send a test message through a box channel; the answer is the provider's, redacted.", Out: []any{ChannelTestResult{}}}},
 	{pattern: "POST /v1/platform/notify/channels/{name}/secret", access: operatorOnly, class: ClassPrivate, method: "", h: (*Server).handleRotateBoxWebhookSecret,
 		doc: routeDoc{Summary: "Replace a box webhook channel's signing secret; the new one is shown once.", Out: []any{WebhookSecretResponse{}}}},
+	// Image cleanup on the nodes.
+	{pattern: "GET /v1/platform/cleanup", access: operatorOnly, class: ClassPrivate, method: "", h: (*Server).handlePlatformCleanup,
+		doc: routeDoc{Summary: "Each node's image cleanup: pending requests and the latest runs, with what they removed.", Out: []any{[]NodeCleanupView{}}}},
+	{pattern: "POST /v1/platform/cleanup/{node}", access: operatorOnly, class: ClassPrivate, method: "", h: (*Server).handleRequestCleanup,
+		doc: routeDoc{Summary: "Ask a node to clean up its images now; the request waits until a run answers it.", Out: []any{CleanupRequested{}},
+			Status: http.StatusAccepted}},
 	{pattern: "PUT /v1/backups/secrets/{name}", access: needsOrg(authz.SecretsWrite), class: ClassPublic, method: "SetBackupSecret", h: (*Server).handleSetBackupSecret,
 		doc: routeDoc{Summary: "Set a backup target's secret.", In: SecretValueRequest{}}},
 	{pattern: "GET /v1/tokens", access: member, class: ClassPublic, method: "Tokens", h: (*Server).handleTokens,

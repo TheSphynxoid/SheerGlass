@@ -110,6 +110,18 @@ type Snapshot struct {
 	// NotifyAllowedPrivateHosts are the hosts notifications may reach
 	// though they are private (notify.allowed_private_hosts, server).
 	NotifyAllowedPrivateHosts []string
+	// Cleanup is the nodes' image cleanup (cleanup.*, server).
+	Cleanup Cleanup
+}
+
+// Cleanup is when and how much each node's agent cleans up: Time is HH:MM
+// in the node's own time, Threshold the Docker disk use in percent above
+// which a timed run removes images, Keep the deployments whose images each
+// service keeps.
+type Cleanup struct {
+	Time      string
+	Threshold int
+	Keep      int
 }
 
 // Build makes a snapshot from stored values (setting key to JSON). An

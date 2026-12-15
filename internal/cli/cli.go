@@ -140,6 +140,8 @@ commands:
   platform notify channels remove <name> [--yes]
   platform notify channels test <name>
   platform notify channels rotate-secret <name>
+  platform cleanup [--json]      (operators: each node's image cleanup: pending requests, latest runs, what they removed)
+  platform cleanup run <node>    (clean up the node's images now, whatever its disk; queued until it runs)
   backup list [--json]
   backup secret set <NAME>       (an organisation's own backup password; the value is read from stdin)
   backup run <app>/<resource>

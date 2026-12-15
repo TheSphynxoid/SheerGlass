@@ -584,6 +584,9 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 	case settings.GroupNotify:
 		// Read at each delivery.
 		return applied{effects: []string{effectLive}}, nil
+	case settings.GroupCleanup:
+		// Each node's agent reads the policy before each cleanup.
+		return applied{effects: []string{effectLive}}, nil
 	case settings.GroupCloudflare:
 		// The client is built from the snapshot at its next use
 		// (clientsFor), so the swap is the whole apply.
