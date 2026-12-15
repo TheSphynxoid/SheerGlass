@@ -828,6 +828,13 @@ func (c *Client) RestartService(ctx context.Context, app, service string) (Resta
 	return out, err
 }
 
+// Propose stores an agent's proposal on app for its person to decide.
+func (c *Client) Propose(ctx context.Context, app string, req ProposalRequest) (ProposalView, error) {
+	var out ProposalView
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/proposals", c.Token, req, &out)
+	return out, err
+}
+
 // Runs lists app's runs, newest first; a non-empty job keeps that job's.
 func (c *Client) Runs(ctx context.Context, app, job string) ([]RunInfo, error) {
 	path := "/v1/apps/" + seg(app) + "/runs"

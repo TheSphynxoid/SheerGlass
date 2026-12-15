@@ -1701,6 +1701,133 @@
         },
         "type": "object"
       },
+      "ProposalActionView": {
+        "description": "ProposalActionView is one action of a proposal: its route, the request as stored (it carries no secret value), why, and the gate's verdict: Tag is \"safe\" or \"risky\", Reason what the request does (a risk rule's summary for a risky one), Auto whether it runs on its own and AutoWhyNot why not. Plan is what it would do, where the server can tell ahead.",
+        "properties": {
+          "auto": {
+            "type": "boolean"
+          },
+          "auto_why_not": {
+            "type": "string"
+          },
+          "idx": {
+            "type": "integer"
+          },
+          "made_id": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "plan": {},
+          "reason": {
+            "type": "string"
+          },
+          "request": {},
+          "result": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProposalRequest": {
+        "description": "ProposalRequest is an agent's proposal: what it found and what it would do, in order.",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ProposedAction"
+            },
+            "type": "array"
+          },
+          "diagnosis": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProposalView": {
+        "description": "ProposalView is a stored proposal as its agent and its person see it.",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalActionView"
+            },
+            "type": "array"
+          },
+          "app": {
+            "type": "string"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decided_by": {
+            "type": "string"
+          },
+          "diagnosis": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "grant_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ProposedAction": {
+        "description": "ProposedAction is one request a proposal would make: an HTTP method, a request path on /v1/ (with its query) and a JSON body, and why.",
+        "properties": {
+          "body": {},
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RedeployPlan": {
         "description": "RedeployPlan is what a redeploy changes: From is the deployment whose images are reused, Changes the services whose image differs from the latest deployment's, Ignored the services of From the current spec no longer has. Services that use `image:` (no build) are not in Changes: they follow the current spec.",
         "properties": {
@@ -4539,6 +4666,63 @@
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "app.move"
+        ]
+      }
+    },
+    "/v1/apps/{app}/proposals": {
+      "post": {
+        "description": "Agents only. Each action is a request to a proposable route of this app, judged as the agent's own request would be; one the agent could not make, or one carrying a secret value, refuses the whole proposal, naming the action. A new proposal replaces the agent's open one on the app; it waits 24 hours.",
+        "operationId": "Propose",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "An agent proposes a diagnosis and ordered actions on an app, for its person to decide.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "app.read"
         ]
       }
     },

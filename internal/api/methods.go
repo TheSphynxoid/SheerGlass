@@ -68,6 +68,12 @@ type methodDecl struct {
 	// agent. AcceptInvite takes no Actor, so no agent can reach it as a
 	// principal.
 	notForAgents string
+
+	// proposable marks a method an agent may put in a proposal
+	// (proposals.go): an app's own write that a person decides and the
+	// server runs, carrying no secret value. TestProposableOnlyAppWrites
+	// keeps the set to app writes that agents may make.
+	proposable bool
 }
 
 // methodTable declares every exported *Service method.
@@ -183,26 +189,30 @@ var methodTable = map[string]methodDecl{
 	// app in the body, not the path: their route admits deploy anywhere,
 	// and the method checks it on the app (at organisation scope when the
 	// request names none), as a record's method checks the record's.
-	"Deploy":         {check: appCheck(authz.Deploy), risk: deployRule},
-	"Redeploy":       {check: appCheck(authz.Deploy), risk: redeployRule},
+	"Deploy":         {check: appCheck(authz.Deploy), risk: deployRule, proposable: true},
+	"Redeploy":       {check: appCheck(authz.Deploy), risk: redeployRule, proposable: true},
 	"PlanRedeploy":   {check: appCheck(authz.Deploy), risk: notRisky},
-	"StartRun":       {check: appCheck(authz.Deploy), risk: startRunRule},
-	"RunJob":         {check: appCheck(authz.Deploy), risk: notRisky},
-	"RestartService": {check: appCheck(authz.Deploy), risk: restartRule},
-	"RunBackup":      {check: recordCheck(authz.Deploy), risk: notRisky},
-	"CheckBackup":    {check: recordCheck(authz.Deploy), risk: notRisky},
-	"StopRun":        {check: recordCheck(authz.Deploy), risk: notRisky},
-	"SetEnv":         {check: appCheck(authz.EnvWrite), risk: envRule("set")},
-	"ResetEnv":       {check: appCheck(authz.EnvWrite), risk: envRule("reset")},
+	"StartRun":       {check: appCheck(authz.Deploy), risk: startRunRule, proposable: true},
+	"RunJob":         {check: appCheck(authz.Deploy), risk: notRisky, proposable: true},
+	"RestartService": {check: appCheck(authz.Deploy), risk: restartRule, proposable: true},
+	"RunBackup":      {check: recordCheck(authz.Deploy), risk: notRisky, proposable: true},
+	"CheckBackup":    {check: recordCheck(authz.Deploy), risk: notRisky, proposable: true},
+	"StopRun":        {check: recordCheck(authz.Deploy), risk: notRisky, proposable: true},
+	"SetEnv":         {check: appCheck(authz.EnvWrite), risk: envRule("set"), proposable: true},
+	"ResetEnv":       {check: appCheck(authz.EnvWrite), risk: envRule("reset"), proposable: true},
 	"SetDomain":      {check: appCheck(authz.DomainWrite), risk: always("change the domain an app is served on")},
 	"ResetDomain":    {check: appCheck(authz.DomainWrite), risk: always("reset the domain an app is served on to the one in its spec")},
+
+	// An agent's proposal on an app (proposals.go): it changes nothing until
+	// its person decides it. Only an agent proposes.
+	"Propose": {check: appCheck(authz.AppRead), risk: notRisky},
 
 	// Secret values, and what may hold them. A person types the value an
 	// agent asked for (FillSecret), as setting one does; RequestSecretFill
 	// is the agent's route, which only ever holds.
 	"RevealSecret":      {check: appCheck(authz.SecretsRead), risk: always("reveal a secret's value"), member: true, notForAgents: secretValuesWhat},
 	"CopyOut":           {check: appCheck(authz.SecretsRead), risk: always("copy files out of an app's volume"), member: true, notForAgents: secretValuesWhat}, // a volume may hold keys and credentials
-	"SetSecret":         {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
+	"SetSecret":         {check: appCheck(authz.SecretsWrite), risk: setSecretRule, proposable: true},
 	"FillSecret":        {check: appCheck(authz.SecretsWrite), risk: always("type the value of a requested secret"), notForAgents: "type the value of a requested secret"},
 	"RequestSecretFill": {check: appCheck(authz.SecretsWrite), risk: fillRule},
 	// An organisation's own backup passwords; the box's own are the
@@ -300,6 +310,10 @@ var RiskRules = methodsWhere(func(m methodDecl) (RiskRule, bool) { return m.risk
 // MethodReads are the exported *Service methods that change nothing
 // (methodDecl.reads).
 var MethodReads = methodsWhere(func(m methodDecl) (bool, bool) { return true, m.reads })
+
+// proposableMethods are the methods an agent may propose
+// (methodDecl.proposable).
+var proposableMethods = methodsWhere(func(m methodDecl) (bool, bool) { return true, m.proposable })
 
 // memberOnly are the methods that need membership of the org
 // (methodDecl.member).

@@ -1214,6 +1214,38 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `secret.pipe` (the source's name) and `approval.reauth[.refused]`, all
   without values or codes.
 
+### Proposals
+
+An agent can put what it found and what it would do in one proposal,
+for its person to decide in one place, instead of one held request at a
+time. A proposal changes nothing until the person decides it.
+
+```sh
+sheerglass propose <app> --file plan.json   # POST /v1/apps/{app}/proposals; - reads stdin
+```
+
+`plan.json` is `{"diagnosis": "…", "actions": [{"method": "POST", "path":
+"/v1/apps/<app>/jobs/<job>/run", "body": {…}, "why": "…"}]}`: up to 10
+actions, in the order they would run, each an API request you could make
+yourself. The diagnosis is at most 16 KiB and each `why` at most 1 KiB;
+the app's secret values in either are stored as `[redacted]`.
+
+- **What a proposal may hold.** Requests on the proposal's app only, to
+  these routes: deploy, redeploy (a rollback included), restart a
+  service, start or stop a run, run a job, run or check a backup, set or
+  reset an env value, and set a secret by pipe (`{"from":"<app>/<NAME>"}`,
+  never a value). Anything else, a request you could not make yourself,
+  or one carrying a secret value (a run's `env` included) refuses the
+  whole proposal, and the answer names the action (`action 2: …`).
+- **What you get back** (`201`): the stored proposal, each action with its
+  `tag` (`safe` or `risky`, as the same request would be judged directly),
+  `reason` (what it does: a risky one's summary names what changes) and
+  `auto_why_not` (in careful mode every action waits for the person).
+- **One open proposal per app.** A new proposal of yours on the same app
+  replaces your open one (it reads `superseded`); another agent's stays.
+  A proposal waits 24 hours, then expires.
+- Reads (logs, `ps`, `app`) are not proposed: make them directly.
+
 ### Organisations, members and tokens
 
 ```sh

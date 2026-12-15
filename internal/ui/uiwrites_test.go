@@ -43,6 +43,7 @@ var uiExempt = map[string]string{
 	"StartDevice":       exemptMachinery, // the OAuth device flow: the client asks for a code
 	"SweepOAuth":        exemptMachinery, // the server sweeps expired OAuth codes and grants
 	"RevealSecret":      exemptCredential,
+	"Propose":           exemptAgentOnly, // an agent proposes; the person decides each action
 	"RequestSecretFill": exemptAgentOnly, // an agent asks; the person types the value at POST /approvals/{id}/fill
 }
 
