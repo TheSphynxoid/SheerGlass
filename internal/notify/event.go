@@ -74,7 +74,8 @@ type kindInfo struct {
 // re-opens: at most one message per key per 15 minutes.
 const window15 = 15 * time.Minute
 
-// daily is the repeat of disk.low and backup.missed while they hold.
+// daily is the repeat of backup.failed, backup.missed, disk.low and
+// cert.expiring while they hold.
 const daily = 24 * time.Hour
 
 var kinds = []Kind{
@@ -94,7 +95,7 @@ var kindTable = map[Kind]kindInfo{
 	ServiceRestarting: {severity: Warning, scope: ScopeApp, incident: true},
 	ServiceUnhealthy:  {severity: Warning, scope: ScopeApp, incident: true},
 	ServiceRecovered:  {severity: Info, scope: ScopeApp, recovers: []Kind{ServiceDown, ServiceRestarting, ServiceUnhealthy}},
-	BackupFailed:      {severity: Critical, scope: ScopeApp, incident: true},
+	BackupFailed:      {severity: Critical, scope: ScopeApp, incident: true, window: daily},
 	BackupMissed:      {severity: Warning, scope: ScopeApp, incident: true, window: daily},
 	BackupRecovered:   {severity: Info, scope: ScopeApp, recovers: []Kind{BackupFailed, BackupMissed}},
 	JobFailed:         {severity: Warning, scope: ScopeApp, window: window15},
@@ -102,7 +103,7 @@ var kindTable = map[Kind]kindInfo{
 	NodeRecovered:     {severity: Info, scope: ScopeOrg, recovers: []Kind{NodeDown}},
 	DiskLow:           {severity: Warning, scope: ScopeBox, incident: true, window: daily},
 	CleanupFailed:     {severity: Warning, scope: ScopeBox, window: window15},
-	CertExpiring:      {severity: Warning, scope: ScopeBox, incident: true},
+	CertExpiring:      {severity: Warning, scope: ScopeBox, incident: true, window: daily},
 	TokenExpiring:     {severity: Info, scope: ScopeOrg, incident: true},
 	ChannelDisabled:   {severity: Warning, scope: ScopeOrg, window: window15},
 	UpgradeAvailable:  {severity: Info, scope: ScopeBox, incident: true},
@@ -138,7 +139,8 @@ func (k Kind) Incident() bool { return kindTable[k].incident }
 
 // Window is, for a kind that is not an incident, the least time between
 // two messages of one key (15 minutes). For an incident it is how often an
-// open key is sent again: a day for disk.low and backup.missed, 0 (never,
+// open key is sent again: a day for backup.failed, backup.missed,
+// disk.low and cert.expiring, 0 (never,
 // until it closes and re-opens) for the others. A recovery has none.
 func (k Kind) Window() time.Duration { return kindTable[k].window }
 

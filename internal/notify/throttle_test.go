@@ -23,12 +23,12 @@ func TestDecideWindows(t *testing.T) {
 		// Fix round 2: an open incident is sent once until it closes.
 		{"service.down", ServiceDown, 15 * time.Minute, 0},
 		{"node.down", NodeDown, 24 * time.Hour, 0},
-		{"backup.failed", BackupFailed, 24 * time.Hour, 0},
-		{"cert.expiring", CertExpiring, 24 * time.Hour, 0},
 		{"token.expiring", TokenExpiring, 365 * 24 * time.Hour, 0},
 		{"upgrade.available", UpgradeAvailable, 365 * 24 * time.Hour, 0},
 		// Only these repeat while they hold, daily.
+		{"backup.failed", BackupFailed, 23 * time.Hour, 24 * time.Hour},
 		{"backup.missed", BackupMissed, 23 * time.Hour, 24 * time.Hour},
+		{"cert.expiring", CertExpiring, 23 * time.Hour, 24 * time.Hour},
 		{"disk.low", DiskLow, 23 * time.Hour, 24 * time.Hour},
 		// F4: happenings are throttled on LastSentAt alone.
 		{"deploy.failed", DeployFailed, 15*time.Minute - time.Second, 15 * time.Minute},
@@ -175,7 +175,7 @@ func TestKindTable(t *testing.T) {
 		default:
 			t.Errorf("%s: scope %q", k, k.Scope())
 		}
-		repeats := k == DiskLow || k == BackupMissed
+		repeats := k == DiskLow || k == BackupMissed || k == BackupFailed || k == CertExpiring
 		switch {
 		case k.IsRecovery() || (k.Incident() && !repeats):
 			if k.Window() != 0 {
@@ -244,7 +244,8 @@ func TestDecideFlappingHeld(t *testing.T) {
 
 // Fix round 2: raisers raise on every check while a condition holds.
 // Raised every 2 minutes for 2 hours, a non-daily incident sends once;
-// disk.low sends once, then once more at 24h, and backup.missed likewise.
+// disk.low, backup.missed, backup.failed and cert.expiring send once, then
+// once more at 24h.
 func TestDecideRepeatedRaiseSendsOnce(t *testing.T) {
 	raise := func(e Event, from, to time.Duration, st State, found bool) (int, State, bool) {
 		sent := 0
@@ -258,13 +259,13 @@ func TestDecideRepeatedRaiseSendsOnce(t *testing.T) {
 		}
 		return sent, st, found
 	}
-	for _, k := range []Kind{ServiceDown, ServiceRestarting, ServiceUnhealthy, BackupFailed, NodeDown, CertExpiring, TokenExpiring, UpgradeAvailable} {
+	for _, k := range []Kind{ServiceDown, ServiceRestarting, ServiceUnhealthy, NodeDown, TokenExpiring, UpgradeAvailable} {
 		e := Event{Kind: k, AppID: "id-a1", Node: "n1", Subject: "web"}
 		if n, st, _ := raise(e, 0, 2*time.Hour, State{}, false); n != 1 || !st.Open {
 			t.Errorf("%s: %d messages in 2h of raises (open %v); want 1", k, n, st.Open)
 		}
 	}
-	for _, k := range []Kind{DiskLow, BackupMissed} {
+	for _, k := range []Kind{DiskLow, BackupMissed, BackupFailed, CertExpiring} {
 		e := Event{Kind: k, AppID: "id-a1", Node: "n1", Subject: "docker", Percent: 90}
 		n, st, found := raise(e, 0, 2*time.Hour, State{}, false)
 		if n != 1 {

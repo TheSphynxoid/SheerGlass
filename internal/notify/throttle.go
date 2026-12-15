@@ -23,7 +23,7 @@ type State struct {
 //     flap is held, the key stays closed, and a later raise sends it once
 //     the 15 minutes have passed.
 //   - An open key that was sent sends nothing more, except the daily repeat
-//     of disk.low and backup.missed (Window).
+//     of backup.failed, backup.missed, disk.low and cert.expiring (Window).
 //   - A happening (deploy, job, cleanup and channel kinds) is not an
 //     incident: it is sent unless its key was sent less than 15 minutes ago,
 //     and never opens the key.
