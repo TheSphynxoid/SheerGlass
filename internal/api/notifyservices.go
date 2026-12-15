@@ -151,10 +151,7 @@ func (d svcData) downSince(dep store.Deployment, cs ContainerState) bool {
 	if !cs.FinishedAt.IsZero() {
 		return !cs.FinishedAt.Before(dep.StartedAt) && !cs.FinishedAt.After(dep.FinishedAt)
 	}
-	if d.DownSeen == 0 {
-		return false
-	}
-	seen := time.Unix(0, d.DownSeen)
+	seen := time.Unix(0, d.DownSeen) // long before dep when it is 0
 	return !seen.Before(dep.StartedAt) && seen.Sub(dep.FinishedAt) <= downSinceSlack
 }
 

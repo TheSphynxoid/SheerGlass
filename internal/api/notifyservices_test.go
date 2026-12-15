@@ -619,7 +619,9 @@ func TestServiceDownNamesTheFailedDeployOnlyWhenKnown(t *testing.T) {
 		{name: "it was down before", down: 5 * time.Minute, exited: 5 * time.Minute},
 		{name: "it exited just before", down: failed, exited: began - 10*time.Second},
 		{name: "its container was gone before", down: 5 * time.Minute},
+		{name: "its container was gone just before", down: began - 30*time.Second},
 		{name: "it exits after the failure", down: failed + 30*time.Second, exited: failed + 20*time.Second},
+		{name: "it exits after the failure, before any check", down: failed, exited: failed + 10*time.Second},
 		{name: "it ran again since", down: failed, exited: began + 30*time.Second, back: 20 * time.Minute},
 		{name: "another deployment failed since", down: failed, exited: began + 30*time.Second, next: 14 * time.Minute},
 	} {
