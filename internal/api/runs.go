@@ -1148,6 +1148,7 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, 
 	default:
 		return serviceErr(KindInvalid, "state %q must be succeeded, failed, timed_out or stopped", f.State)
 	}
+	why := f.Error // uncut, for job.failed's body: it is redacted before it is cut
 	f.Error = truncateText(f.Error, maxRunError)
 	r, err := s.nodeRun(ctx, nc, id)
 	if err != nil {
@@ -1160,7 +1161,6 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, 
 		}
 		failed := f.State == store.RunFailed || f.State == store.RunTimedOut
 		if r.Trigger == store.TriggerSchedule && failed {
-			why := f.Error
 			if why == "" && f.State == store.RunTimedOut {
 				why = "timed out"
 			}

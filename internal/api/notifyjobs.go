@@ -57,33 +57,37 @@ func dropOnPanic(k *notify.Kind) {
 
 // redactedBody is text, a job's error, fit for a message body: cut to
 // maxRunError, with every secret value of app and of the organisation's
-// _platform removed. It is "" when those values cannot be read.
+// _platform removed (a secret pipe's copy and a resource's password are
+// the app's own secrets, so they are among them). It is "" when those
+// values cannot be read, or there is no vault to read them from. text
+// must be the uncut error: it is cut only after it is redacted, so a cut
+// never leaves a secret's prefix that no longer matches.
 func (s *Service) redactedBody(ctx context.Context, sc *store.Scoped, app, text string) string {
 	if text == "" {
 		return ""
 	}
-	if s.vault != nil {
-		ctx = context.WithoutCancel(ctx)
-		var vals []string
-		for _, a := range []string{app, backup.PlatformApp} {
-			if a == "" {
-				continue
-			}
-			list, err := s.vault.List(ctx, sc, a)
+	if s.vault == nil {
+		return ""
+	}
+	ctx = context.WithoutCancel(ctx)
+	var vals []string
+	for _, a := range []string{app, backup.PlatformApp} {
+		if a == "" {
+			continue
+		}
+		list, err := s.vault.List(ctx, sc, a)
+		if err != nil {
+			return ""
+		}
+		for _, m := range list {
+			v, err := s.vault.Resolve(ctx, sc, a, m.Name)
 			if err != nil {
 				return ""
 			}
-			for _, m := range list {
-				v, err := s.vault.Resolve(ctx, sc, a, m.Name)
-				if err != nil {
-					return ""
-				}
-				vals = append(vals, v)
-			}
+			vals = append(vals, v)
 		}
-		text = redact.Values(text, vals...)
 	}
-	return truncateText(text, maxRunError)
+	return truncateText(redact.Values(text, vals...), maxRunError)
 }
 
 // raiseDeploy raises deploy.failed or deploy.succeeded for d, a deployment
@@ -110,8 +114,9 @@ func (s *Service) raiseDeploy(ctx context.Context, tx *store.Store, sc *store.Sc
 // backup that succeeded (the throttle sends it only after an alert), none
 // for a check that passed. The subject is <resource>@<target>, as
 // backup.missed's, so a recovery closes either. The control plane's own
-// run (self) is the box's, to its operators, never an app's.
-func (s *Service) raiseBackup(ctx context.Context, tx *store.Store, org string, r BackupResult, self bool) {
+// run (self) is the box's, to its operators, never an app's. why is the
+// run's uncut error (r.Error may be cut).
+func (s *Service) raiseBackup(ctx context.Context, tx *store.Store, org string, r BackupResult, why string, self bool) {
 	e := notify.Event{Subject: r.Resource + "@" + r.Target, Link: "/backups"}
 	defer dropOnPanic(&e.Kind)
 	switch {
@@ -126,13 +131,13 @@ func (s *Service) raiseBackup(ctx context.Context, tx *store.Store, org string, 
 	if self {
 		e.Box, e.Subject = true, "control plane@"+r.Target
 		if !r.OK {
-			e.Body = s.redactedBody(ctx, sc, "", r.Error)
+			e.Body = s.redactedBody(ctx, sc, "", why)
 		}
 		s.raise(ctx, tx, e)
 		return
 	}
 	if !r.OK {
-		e.Body = s.redactedBody(ctx, sc, r.App, r.Error)
+		e.Body = s.redactedBody(ctx, sc, r.App, why)
 	}
 	s.raiseApp(ctx, tx, sc, r.App, e)
 }

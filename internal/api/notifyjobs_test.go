@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -150,6 +151,113 @@ func TestRaiseNeverFailsTheJob(t *testing.T) {
 		if !strings.Contains(buf.String(), "notify: event dropped: job.failed") {
 			t.Errorf("log = %q", buf.String())
 		}
+	})
+	t.Run("job record", func(t *testing.T) {
+		f := deployedGalerie(t)
+		breakOutbox(t, f)
+		buf := captureLog(t)
+		j := spec.Job{Service: "api", Command: []string{"true"}}
+		if err := f.srv.Service().recordJobRun(ctx, allApps(f.st, org), "galerie", "nightly", j, store.RunFailed,
+			"could not start: no node", time.Now(), func(*store.Store) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		runs, err := allApps(f.st, org).Runs(ctx, "galerie", "nightly", 0)
+		if err != nil || len(runs) != 1 || runs[0].State != store.RunFailed {
+			t.Errorf("runs = %+v, %v", runs, err)
+		}
+		if e, ok := findEntry(f.auditActions(t), "run.finished"); !ok || e.Data["job"] != "nightly" {
+			t.Errorf("run.finished = %+v (found %v)", e, ok)
+		}
+		if !strings.Contains(buf.String(), "notify: event dropped: job.failed") {
+			t.Errorf("log = %q", buf.String())
+		}
+	})
+	t.Run("self backup", func(t *testing.T) {
+		conf := b2Conf
+		conf.SelfTarget = "b2"
+		f := newBackupFixture(t, conf)
+		breakOutbox(t, f)
+		buf := captureLog(t)
+		if err := f.srv.RecordSelfBackup(ctx, org, backup.Result{App: backup.SelfApp, Resource: backup.SelfResource,
+			Target: "b2", Kind: backup.KindBackup, OK: false, Error: "restic backup: exit status 1", At: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := store.Unscoped(f.st, "test: the recorded self backup run").QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM backup_runs WHERE app=? AND ok=0`, backup.SelfApp).Scan(&n); err != nil || n != 1 {
+			t.Errorf("failed self backup runs = %d, %v", n, err)
+		}
+		if _, ok := findEntry(f.auditActions(t), "backup.failed"); !ok {
+			t.Error("no backup.failed entry")
+		}
+		if !strings.Contains(buf.String(), "notify: event dropped: backup.failed") {
+			t.Errorf("log = %q", buf.String())
+		}
+	})
+}
+
+// straddle is a secret value that an error carries across byte
+// maxRunError, where the stored error is cut.
+const straddle = "Q7straddl3-s3cret-acr0ss-the-cut"
+
+// straddling is an error whose secret value starts 10 bytes before the
+// cut of a stored error.
+func straddling() string {
+	return strings.Repeat("x", maxRunError-10) + straddle + " and more"
+}
+
+// noPrefixOf fails if body holds any prefix (two bytes or more) of
+// straddle.
+func noPrefixOf(t *testing.T, what, body string) {
+	t.Helper()
+	if body == "" {
+		t.Errorf("%s: no body", what)
+	}
+	for k := 2; k <= len(straddle); k++ {
+		if strings.Contains(body, straddle[:k]) {
+			t.Errorf("%s: body holds %q of the secret", what, straddle[:k])
+			return
+		}
+	}
+}
+
+// An error is redacted before it is cut: a secret across the stored
+// error's cut leaves no prefix of itself in the event's body, for a
+// backup result and for a scheduled run's end.
+func TestBodyRedactedBeforeCut(t *testing.T) {
+	ctx := context.Background()
+	t.Run("backup", func(t *testing.T) {
+		f := newBackupFixture(t, b2Conf)
+		if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "STRADDLE", straddle, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.node.BackupResult(ctx, f.nodeID, BackupResult{App: "galerie", Resource: "db", Target: "local",
+			Kind: backup.KindBackup, OK: false, Error: straddling(), At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		es := ofKind(outbox(t, f, org, false), "backup.failed")
+		if len(es) != 1 {
+			t.Fatalf("backup.failed = %+v", es)
+		}
+		noPrefixOf(t, "backup.failed", es[0].Body)
+	})
+	t.Run("run", func(t *testing.T) {
+		f := runnableGalerie(t)
+		if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "STRADDLE", straddle, "owner"); err != nil {
+			t.Fatal(err)
+		}
+		scheduledRun(t, f, "rn-00000000000000e1")
+		if err := f.node.FinishRun(ctx, f.nodeID, "rn-00000000000000e1", RunFinish{State: store.RunFailed, Error: straddling()}); err != nil {
+			t.Fatal(err)
+		}
+		es := ofKind(outbox(t, f, org, false), "job.failed")
+		if len(es) != 1 {
+			t.Fatalf("job.failed = %+v", es)
+		}
+		noPrefixOf(t, "job.failed", es[0].Body)
 	})
 }
 

@@ -43,6 +43,7 @@ const auditSelfActor = "sheerglass"
 // event is the box's.
 func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResult, self bool,
 	put func(tx *store.Store, run store.BackupRun, requestID string) error) error {
+	why := r.Error // uncut, for the event's body: it is redacted before it is cut
 	if len(r.Error) > maxRunError {
 		r.Error = r.Error[:maxRunError] + "..."
 	}
@@ -73,7 +74,7 @@ func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResu
 			Target: r.App + "/" + r.Resource, App: r.App, Data: data}); err != nil {
 			return err
 		}
-		s.raiseBackup(ctx, tx, org, r, self)
+		s.raiseBackup(ctx, tx, org, r, why, self)
 		return nil
 	})
 }
