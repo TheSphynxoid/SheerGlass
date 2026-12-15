@@ -2,6 +2,31 @@
 // ed25519 key and signature handling, the SHA256SUMS format and release.json.
 // Offline root keys sign a bundle of signing keys; a CI signing key signs
 // SHA256SUMS.
+//
+// # The security notice
+//
+// It also reads the security notice (ParseNotice, Notice.Check), the list of
+// security fixes that comes with each release. A server reads the lists of
+// releases made years after it, and can't be corrected, so whoever changes
+// the list or its format keeps to this:
+//
+//   - Within format 1, keys may be added anywhere, and nothing else changes.
+//     Servers ignore a key they don't know, so a new one may only inform. One
+//     that changed whether a version is affected, another severity, or
+//     another meaning of a key needs a new format.
+//   - A new format is published beside format 1, as another release asset,
+//     and format 1 is kept up to date. A server that finds only a newer
+//     format answers "unknown" for good.
+//   - No object holds two keys that are equal, or differ only in case, not
+//     even under a key that servers don't know: the whole list is refused.
+//     Data such as a person's name is therefore a value, never a key.
+//   - The limits stay: 256 KiB, 500 fixes, 32 levels, "format" and "serial"
+//     as whole numbers without an exponent, and the characters that texts may
+//     hold (accented letters as one character, no links, no "@").
+//   - Ranges follow the tags, also one that was never released: someone may
+//     have built it. Where no range covers a version, it counts as safe only
+//     before the first range, or from a listed fix on. So each minor that got
+//     the fix names its own fixed version.
 package release
 
 import (

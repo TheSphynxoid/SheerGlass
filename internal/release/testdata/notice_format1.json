@@ -2,6 +2,7 @@
   "format": 1,
   "serial": 7,
   "issued": "2027-02-28",
+  "later": {"note": [1, null, true, 2.5e3]},
   "fixes": [
     {
       "id": "SG-2026-001",
@@ -19,7 +20,8 @@
       "title": "A fix in two minors",
       "allows": "Someone could read a file.",
       "do": "Upgrade.",
-      "affected": [{"from": "v0.13.1", "to": "v0.18.4"}, {"from": "v0.19.0", "to": "v0.19.0"}],
+      "credits": [{"name": "Zoë"}],
+      "affected": [{"from": "v0.13.1", "to": "v0.18.4"}, {"from": "v0.19.0", "to": "v0.19.0", "note": "x"}],
       "fixed": ["v0.18.5", "v0.19.1"]
     },
     {

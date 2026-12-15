@@ -1,10 +1,14 @@
 package release
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,50 +40,180 @@ func mustParse(t *testing.T, s string) *Notice {
 	return n
 }
 
-func TestAffecting(t *testing.T) {
+func parseFix(t *testing.T, affected, fixed string) *Notice {
+	t.Helper()
+	f := swap(t, goodFix, `[{"from":"v0.13.1","to":"v0.17.3"}]`, affected)
+	return mustParse(t, noticeOf(swap(t, f, `["v0.17.4"]`, fixed)))
+}
+
+// wantAnswers takes lines of "version state, the ids or the reason".
+func wantAnswers(t *testing.T, name string, n *Notice, lines ...string) {
+	t.Helper()
+	for _, line := range lines {
+		version, want, _ := strings.Cut(line, " ")
+		a := n.Check(version)
+		got := a.State.String()
+		for _, f := range a.Fixes {
+			got += " " + f.ID
+		}
+		if a.Reason != "" {
+			got += " " + string(a.Reason)
+		}
+		if got != want {
+			t.Errorf("%s: Check(%q) = %s; want %s", name, version, got, want)
+		}
+	}
+}
+
+func TestCheck(t *testing.T) {
 	twoMinors := swap(t, goodFix, `[{"from":"v0.13.1","to":"v0.17.3"}],"fixed":["v0.17.4"]`,
 		`[{"from":"v0.13.1","to":"v0.18.9"},{"from":"v0.19.0","to":"v0.19.0"}],"fixed":["v0.18.10","v0.19.1"]`)
 	twoMinors = swap(t, twoMinors, "SG-2026-001", "SG-2026-002")
-	n := mustParse(t, noticeOf(goodFix, twoMinors))
-	for _, c := range []struct {
-		version string
-		ids     string
-		exact   bool
-	}{
-		{"v0.13.0", "", true},
-		{"v0.13.1", "SG-2026-001 SG-2026-002", true},
-		{"v0.17.3", "SG-2026-001 SG-2026-002", true},
-		{"v0.17.4", "SG-2026-002", true},
-		{"v0.18.2", "SG-2026-002", true},
-		{"v0.18.9", "SG-2026-002", true},
-		{"v0.18.10", "", true},
-		{"v0.19.0", "SG-2026-002", true},
-		{"v0.19.1", "", true},
-		{"v1.0.0", "", true},
-		// A build counts as the release it was made after, and is never exact.
-		{"v0.17.3+3.gabc1234", "SG-2026-001 SG-2026-002", false},
-		{"v0.18.10+1.gabc1234.dirty", "", false},
-		{"v0.0.0+gabc1234", "", false},
+	wantAnswers(t, "two fixes", mustParse(t, noticeOf(goodFix, twoMinors)),
+		"v0.12.0 not_affected",
+		"v0.13.0 not_affected",
+		"v0.13.1 affected SG-2026-001 SG-2026-002",
+		"v0.17.3 affected SG-2026-001 SG-2026-002",
+		"v0.17.4 affected SG-2026-002",
+		"v0.18.2 affected SG-2026-002",
+		"v0.18.9 affected SG-2026-002",
+		"v0.18.10 not_affected",
+		"v0.19.0 affected SG-2026-002",
+		"v0.19.1 not_affected",
+		"v1.0.0 not_affected",
+		// A build counts as the release it was made after, but never as safe.
+		"v0.17.3+3.gabc1234 affected SG-2026-001 SG-2026-002",
+		"v0.18.10+1.gabc1234.dirty unknown development_build",
+		"v0.0.0+gabc1234 unknown development_build",
+	)
+	n := mustParse(t, noticeOf(goodFix))
+	for _, v := range []string{"", "dev", "0.17.3", "V0.17.3", "v0.17", "v0.17.03", "v0.17.3-rc1", "v0.17.3-rc1+1.gabc", "v0.17.3+", "v0.17.3+a b", "v0.17.3\n"} {
+		if a := n.Check(v); !reflect.DeepEqual(a, Answer{Reason: ReasonNoVersion}) {
+			t.Errorf("Check(%q) = %+v", v, a)
+		}
+	}
+}
+
+// What no range covers is safe only for a reason the list gives.
+func TestUncoveredIsNotSafe(t *testing.T) {
+	// The next release of any kind must not end the alert.
+	wantAnswers(t, "no fix yet", parseFix(t, `[{"from":"v0.19.0","to":"v0.19.2"}]`, `[],"limited":["v0.19.2"]`),
+		"v0.18.9 not_affected", "v0.19.2 affected SG-2026-001", "v0.19.3 affected SG-2026-001", "v0.20.0 affected SG-2026-001",
+		"v0.20.0+1.gabc affected SG-2026-001")
+	wantAnswers(t, "one minor without a fix", parseFix(t, `[{"from":"v0.13.1","to":"v0.18.4"},{"from":"v0.19.0","to":"v0.19.0"}]`, `["v0.19.1"]`),
+		"v0.18.4 affected SG-2026-001", "v0.18.5 unknown not_covered", "v0.19.0 affected SG-2026-001", "v0.19.1 not_affected")
+	wantAnswers(t, "a gap before a new minor", parseFix(t, `[{"from":"v0.13.1","to":"v0.17.2"}]`, `["v0.18.0"]`),
+		"v0.17.2 affected SG-2026-001", "v0.17.3 unknown not_covered", "v0.18.0 not_affected")
+	wantAnswers(t, "the flaw came back", parseFix(t, `[{"from":"v0.18.4","to":"v0.18.4"},{"from":"v0.13.1","to":"v0.17.3"}]`, `["v0.17.4"]`),
+		"v0.18.0 not_affected", "v0.18.4 affected SG-2026-001", "v0.18.5 unknown not_covered")
+
+	// A flaw that is certain outweighs one that is not.
+	unclear := swap(t, swap(t, goodFix, "SG-2026-001", "SG-2026-002"), `"to":"v0.17.3"}],"fixed":["v0.17.4"]`, `"to":"v0.15.0"}],"fixed":["v0.18.0"]`)
+	wantAnswers(t, "both", mustParse(t, noticeOf(unclear, goodFix)),
+		"v0.17.3 affected SG-2026-001", "v0.17.4 unknown not_covered", "v0.18.0 not_affected")
+}
+
+// For lists made at random: a version at or after the start of a range is
+// safe exactly when a fix lies after that range and at or before it.
+func TestSafeNeedsAFix(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	version := func(i int) string { return fmt.Sprintf("v0.%d.%d", 8+i/4, 8+i%4) } // v0.8.8 to v0.11.11
+	zero := func(i int) string { return fmt.Sprintf("v0.%d.%d", 9+i/3, i%3) }
+	parsed, safe, unknown := 0, 0, 0
+	for range 15000 {
+		name := version
+		if rnd.IntN(2) == 0 {
+			name = zero
+		}
+		type span struct{ from, to int }
+		var spans []span
+		var ranges, fixed []string
+		for range 1 + rnd.IntN(3) {
+			from := rnd.IntN(12)
+			to := min(11, from+rnd.IntN(4))
+			spans = append(spans, span{from, to})
+			ranges = append(ranges, fmt.Sprintf(`{"from":%q,"to":%q}`, name(from), name(to)))
+		}
+		var fixes []int
+		for range rnd.IntN(4) {
+			i := rnd.IntN(12)
+			fixes = append(fixes, i)
+			fixed = append(fixed, fmt.Sprintf("%q", name(i)))
+		}
+		f := strings.NewReplacer(`{"from":"v0.13.1","to":"v0.17.3"}`, strings.Join(ranges, ","), `"v0.17.4"`, strings.Join(fixed, ",")).Replace(goodFix)
+		n, err := ParseNotice([]byte(noticeOf(f)))
+		if err != nil {
+			continue
+		}
+		parsed++
+		for v := range 12 {
+			started, covered, want := false, false, true
+			for _, s := range spans {
+				if s.from > v {
+					continue
+				}
+				started = true
+				covered = covered || v <= s.to
+				want = want && slices.ContainsFunc(fixes, func(i int) bool { return s.to < i && i <= v })
+			}
+			a := n.Check(name(v))
+			if (a.State == NotAffected) != want || (covered || started && len(fixes) == 0) != (a.State == Affected) {
+				t.Fatalf("Check(%s) = %+v for %s", name(v), a, f)
+			}
+			if started && want {
+				safe++
+			}
+			if a.State == Unknown {
+				unknown++
+			}
+		}
+	}
+	if parsed < 1000 || safe < 300 || unknown < 300 {
+		t.Errorf("too few cases tell anything: %d lists, %d safe, %d unknown", parsed, safe, unknown)
+	}
+}
+
+// No list is no answer, and nor is one that another parser read.
+func TestOnlyAParsedNoticeAnswers(t *testing.T) {
+	if (Answer{}).State != Unknown {
+		t.Error("an empty answer is not unknown")
+	}
+	emptied := mustParse(t, noticeOf(goodFix))
+	emptied.Fixes = nil
+	byHand := *mustParse(t, noticeOf(goodFix))
+	for name, n := range map[string]*Notice{
+		"nil": nil, "empty": {}, "only a format": {Format: 1}, "emptied": emptied,
+		"made by hand": {Format: byHand.Format, Serial: byHand.Serial, Issued: byHand.Issued, Fixes: byHand.Fixes},
 	} {
-		fixes, exact, err := n.Affecting(c.version)
-		var ids []string
-		for _, f := range fixes {
-			ids = append(ids, f.ID)
-		}
-		if got := strings.Join(ids, " "); err != nil || got != c.ids || exact != c.exact {
-			t.Errorf("Affecting(%s) = %q, %v, %v; want %q, %v", c.version, got, exact, err, c.ids, c.exact)
+		for _, v := range []string{"v0.17.4", "v0.17.3", "v0.12.0", "dev"} {
+			if a := n.Check(v); !reflect.DeepEqual(a, Answer{Reason: ReasonNoNotice}) {
+				t.Errorf("%s: Check(%s) = %+v", name, v, a)
+			}
 		}
 	}
-	for _, v := range []string{"", "dev", "0.17.3", "v0.17", "v0.17.3-rc1", "v0.17.3-rc1+1.gabc", "v0.17.3+", "v0.17.3+a b", "v0.17.3\n"} {
-		if fixes, exact, err := n.Affecting(v); err == nil || fixes != nil || exact {
-			t.Errorf("Affecting(%q) = %v, %v, %v; want an error alone", v, fixes, exact, err)
+}
+
+// encoding/json would take the last of two keys, in any case, and so drop
+// every fix. It is sent through ParseNotice.
+func TestUnmarshalIsParseNotice(t *testing.T) {
+	good := noticeOf(goodFix)
+	var n Notice
+	if err := json.Unmarshal([]byte(good), &n); err != nil || !reflect.DeepEqual(&n, mustParse(t, good)) {
+		t.Fatalf("%+v, %v", n, err)
+	}
+	var file struct{ Notice *Notice }
+	if err := json.Unmarshal([]byte(`{"notice":`+good+`}`), &file); err != nil || file.Notice.Check("v0.17.3").State != Affected {
+		t.Fatalf("inside a file: %v", err)
+	}
+	// A refused list also clears what was there before.
+	for _, bad := range []string{swap(t, good, `}]}`, `}],"Fixes":[]}`), swap(t, good, `"high"`, `"x"`), `null`} {
+		n := *mustParse(t, good)
+		if err := json.Unmarshal([]byte(bad), &n); err == nil || !reflect.DeepEqual(n, Notice{}) {
+			t.Errorf("%s: %v, %+v", bad, err, n)
 		}
 	}
-	// No list is no answer, never "no fix covers it".
-	for name, none := range map[string]*Notice{"nil": nil, "never parsed": {}} {
-		if _, exact, err := none.Affecting("v0.17.4"); err == nil || exact {
-			t.Errorf("a %s notice answered", name)
-		}
+	if err := json.Unmarshal([]byte(`{"format":2}`), &n); !errors.Is(err, ErrNoticeFormat) {
+		t.Errorf("a newer format: %v", err)
 	}
 }
 
@@ -161,25 +295,46 @@ func TestNoticeRefuses(t *testing.T) {
 		// It would be told it is not affected, though it is.
 		"limited outside every range": swap(t, good, `"fixed"`, `"limited":["v0.17.4"],"fixed"`),
 
-		"no title":            swap(t, good, `"title":"T",`, ``),
-		"an empty title":      title(""),
-		"a blank title":       title("  "),
-		"a title too long":    title(strings.Repeat("é", 121)),
-		"allows too long":     swap(t, good, `"allows":"A"`, `"allows":"`+strings.Repeat("a", 501)+`"`),
-		"do too long":         swap(t, good, `"do":"D"`, `"do":"`+strings.Repeat("a", 501)+`"`),
-		"a line break":        title(`a\nb`),
-		"a line separator":    title(`a\u2028b`),
-		"an escape character": title(`a\u001b[31mb`),
-		"a C1 control":        title(`a\u009bb`),
-		"a direction mark":    title(`a\u202eb`),
-		"a direction isolate": title(`a\u2066b`),
-		"a zero width space":  title(`a\u200bb`),
-		"a link":              title(`see https://example.net`),
-		"http alone":          title(`see http`),
-		"a link in capitals":  title(`see HTTPS://example.net`),
-		"a www address":       title(`see WWW.example.net`),
-		"a link in allows":    swap(t, good, `"allows":"A"`, `"allows":"http://x"`),
-		"a link in do":        swap(t, good, `"do":"D"`, `"do":"http://x"`),
+		// A version between a range and the fix would be in neither.
+		"a gap before the fix":    affected(`[{"from":"v0.13.1","to":"v0.17.2"}]`),
+		"a minor forgotten":       fixed(`["v0.17.4","v0.18.1"]`),
+		"fixed before the flaw":   fixed(`["v0.1.0"]`),
+		"fixed before, and after": fixed(`["v0.17.4","v0.1.0"]`),
+		"a fixed number too long": fixed(`["v0.17.99999999999999999999999"]`),
+
+		"no title":             swap(t, good, `"title":"T",`, ``),
+		"an empty title":       title(""),
+		"a blank title":        title("  "),
+		"a title too long":     title(strings.Repeat("é", 121)),
+		"allows too long":      swap(t, good, `"allows":"A"`, `"allows":"`+strings.Repeat("a", 501)+`"`),
+		"do too long":          swap(t, good, `"do":"D"`, `"do":"`+strings.Repeat("a", 501)+`"`),
+		"a line break":         title(`a\nb`),
+		"a line separator":     title(`a\u2028b`),
+		"an escape character":  title(`a\u001b[31mb`),
+		"a C1 control":         title(`a\u009bb`),
+		"a direction mark":     title(`a\u202eb`),
+		"a direction isolate":  title(`a\u2066b`),
+		"a zero width space":   title(`a\u200bb`),
+		"a blank letter":       title(`a\u3164b`),
+		"a blank Braille cell": title(`\u2800`),
+		"a joiner":             title(`a\u034fb`),
+		"a variation mark":     title(`a\ufe0fb`),
+		"a combining mark":     title(`e\u0301`),
+		"a no-break space":     title(`a\u00a0b`),
+		"a soft hyphen":        title(`a\u00adb`),
+		"a look-alike":         title(`\u0430gent`),
+		"a newer letter":       title(`a\ua7dcb`),
+		"a mention":            title(`@everyone`),
+		"a Slack mention":      title(`<!channel>`),
+		"a markdown link":      title(`[Upgrade](x)`),
+		"a link, no scheme":    title(`see //example.net/x`),
+		"a mail link":          title(`see MailTo:x`),
+		"a link":               title(`see https://example.net`),
+		"http alone":           title(`see http`),
+		"a link in capitals":   title(`see HTTPS://example.net`),
+		"a www address":        title(`see WWW.example.net`),
+		"a link in allows":     swap(t, good, `"allows":"A"`, `"allows":"http://x"`),
+		"a link in do":         swap(t, good, `"do":"D"`, `"do":"http://x"`),
 	} {
 		n, err := ParseNotice([]byte(bad))
 		if err == nil || n != nil {
@@ -192,6 +347,9 @@ func TestNoticeRefuses(t *testing.T) {
 	// The limits count characters, and the protocol's name is not a link.
 	mustParse(t, title(strings.Repeat("é", 120)))
 	mustParse(t, title("An HTTP header could be forged"))
+	mustParse(t, title("Zoë, Łukasz, Đặng & “İpek” – it’s 50 € … [a] (b) <c>"))
+	// A fix may be the first of its minor, and may be listed in each release.
+	mustParse(t, fixed(`["v0.17.4","v0.17.5","v0.18.0","v0.18.1","v1.0.0"]`))
 	mustParse(t, swap(t, good, `"allows":"A"`, `"allows":"`+strings.Repeat("é", 500)+`"`))
 }
 
@@ -244,7 +402,10 @@ func TestFormat1StillReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Notice{Format: 1, Serial: 7, Issued: "2027-02-28", Fixes: []Fix{
+	if sum := fmt.Sprintf("%x", sha256.Sum256(b)); sum != "a21233461f14546f96d4426c39db364c537f6f9fa05f6334000aa497fb7e37c5" {
+		t.Fatalf("testdata/notice_format1.json was changed (%s): put it back", sum)
+	}
+	want := &Notice{parsed: true, Format: 1, Serial: 7, Issued: "2027-02-28", Fixes: []Fix{
 		{ID: "SG-2026-001", Severity: "high", Title: "A fix without an advisory",
 			Allows: `An agent could do one thing & show another: "a" <b>.`, Do: "Upgrade – at once.",
 			Affected: []Range{{"v0.13.1", "v0.17.3"}}, Fixed: []string{"v0.17.4"}},
@@ -255,9 +416,20 @@ func TestFormat1StillReads(t *testing.T) {
 			Allows: "Someone could slow a page down.", Do: "Turn the page off.",
 			Affected: []Range{{"v0.19.0", "v0.19.2"}}, Fixed: []string{}, Limited: []string{"v0.19.2"}},
 	}}
-	if got := mustParse(t, string(b)); !reflect.DeepEqual(got, want) {
+	got := mustParse(t, string(b))
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
+	wantAnswers(t, "the kept example", got,
+		"v0.13.0 not_affected",
+		"v0.13.1 affected SG-2026-001 SG-2027-001",
+		"v0.17.4 affected SG-2027-001",
+		"v0.18.5 not_affected",
+		"v0.19.0 affected SG-2027-001 SG-2027-002",
+		"v0.19.2 affected SG-2027-002",
+		"v0.20.0 affected SG-2027-002",
+		"v0.18.5+2.gabc unknown development_build",
+	)
 }
 
 func TestFirstEntryWording(t *testing.T) {
@@ -266,7 +438,7 @@ func TestFirstEntryWording(t *testing.T) {
 		Title:    "Agent approvals could show a different value from the one that ran",
 		Allows:   "An agent could word a request so that the approved action ran with a different value from the one shown.",
 		Do:       "Upgrade if agents use your organisation.",
-		Affected: []Range{{"v0.13.1", "v0.17.3"}}, Fixed: []string{"v0.17.4"}}
+		Affected: []Range{{"v0.13.0", "v0.17.3"}}, Fixed: []string{"v0.17.4"}}
 	var first *Fix
 	for i := range n.Fixes {
 		if n.Fixes[i].ID == want.ID {
@@ -276,6 +448,9 @@ func TestFirstEntryWording(t *testing.T) {
 	if first == nil || !reflect.DeepEqual(*first, want) {
 		t.Fatalf("the first entry is %+v", first)
 	}
+	// v0.13.0 was tagged, not released, with the same flaw.
+	wantAnswers(t, "the built-in list", mustParse(t, string(sheerglass.SecurityNotice)), "v0.12.0 not_affected",
+		"v0.13.0 affected SG-2026-001", "v0.17.3 affected SG-2026-001", "v0.17.4 not_affected", "v0.18.0 not_affected")
 	doc, err := sheerglass.Docs.ReadFile("docs/releasing.md")
 	if err != nil {
 		t.Fatal(err)
