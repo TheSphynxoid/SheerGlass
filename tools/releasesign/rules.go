@@ -784,6 +784,11 @@ func noticeNotes(dir, tag string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return notesOf(n, tag), nil
+}
+
+// notesOf is n's part in the release notes of tag.
+func notesOf(n *release.Notice, tag string) string {
 	var s strings.Builder
 	for _, f := range n.Fixes {
 		fixed := slices.Contains(f.Fixed, tag)
@@ -793,28 +798,45 @@ func noticeNotes(dir, tag string) (string, error) {
 		if s.Len() == 0 {
 			s.WriteString("## Security\n")
 		}
-		fmt.Fprintf(&s, "\n### %s (%s): %s\n\n%s\n\n", f.ID, f.Severity, plain(f.Title), plain(f.Allows))
+		limits := ""
 		if !fixed {
-			fmt.Fprintf(&s, "%s limits this problem and is still affected.\n\n", tag)
+			limits = tag
 		}
-		fmt.Fprintf(&s, "What to do: %s\n\n", plain(f.Do))
-		var ranges []string
-		for _, r := range f.Affected {
-			if r.From == r.To {
-				ranges = append(ranges, r.From)
-			} else {
-				ranges = append(ranges, r.From+" to "+r.To)
-			}
-		}
-		fmt.Fprintf(&s, "- Affected: %s\n", strings.Join(ranges, ", "))
-		if len(f.Fixed) > 0 {
-			fmt.Fprintf(&s, "- Fixed in: %s\n", strings.Join(f.Fixed, ", "))
-		}
+		fmt.Fprintf(&s, "\n### %s (%s): %s\n\n%s", f.ID, f.Severity, plain(f.Title), fixText(f, limits))
 		if f.Advisory != "" {
 			fmt.Fprintf(&s, "- Advisory: https://github.com/%s/security/advisories/%s\n", release.DefaultRepo, f.Advisory)
 		}
 	}
-	return s.String(), nil
+	return s.String()
+}
+
+// fixText is the Markdown that the release notes and the advisory share.
+// limits is the release the notes are for, if it only limits the problem.
+func fixText(f release.Fix, limits string) string {
+	var s strings.Builder
+	fmt.Fprintf(&s, "%s\n\n", plain(f.Allows))
+	if limits != "" {
+		fmt.Fprintf(&s, "%s limits this problem and is still affected.\n\n", limits)
+	}
+	fmt.Fprintf(&s, "What to do: %s\n\n", plain(f.Do))
+	var ranges []string
+	for _, r := range f.Affected {
+		if r.From == r.To {
+			ranges = append(ranges, r.From)
+		} else {
+			ranges = append(ranges, r.From+" to "+r.To)
+		}
+	}
+	fmt.Fprintf(&s, "- Affected: %s\n", strings.Join(ranges, ", "))
+	if len(f.Limited) > 0 {
+		fmt.Fprintf(&s, "- Limited, but still affected: %s\n", strings.Join(f.Limited, ", "))
+	}
+	if len(f.Fixed) > 0 {
+		fmt.Fprintf(&s, "- Fixed in: %s\n", strings.Join(f.Fixed, ", "))
+	} else {
+		s.WriteString("- No release fixes it yet\n")
+	}
+	return s.String()
 }
 
 var commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)

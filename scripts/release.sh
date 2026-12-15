@@ -71,10 +71,13 @@ commit=$(git rev-parse HEAD)
 $sign dist --version "$tag" --commit "$commit" --schema "$schema" --dir dist
 [ "$mode" = build ] || $sign sign --key-env RELEASE_SIGNING_KEY dist/SHA256SUMS
 
-# Release notes: the tag's row of the table in docs/releasing.md. The tag is
-# matched as a fixed string at the start of a table row.
+# Release notes: the tag's row of the table in docs/releasing.md, then the
+# security notice's entries for this tag. The tag is matched as a fixed
+# string at the start of a table row.
 notes=$(grep -F "| $tag " docs/releasing.md | awk -v p="| $tag " 'index($0, p) == 1 { print; exit }' | sed 's/^[^|]*|[^|]*| *//; s/ *|$//')
 [ -n "$notes" ] || notes="Release $tag"
+security=$($sign notice-notes --tag "$tag")
 printf '%s\n' "$notes" >release-notes.md
+[ -z "$security" ] || printf '\n%s\n' "$security" >>release-notes.md
 
 echo "release.sh: $tag staged in dist/ ($mode)"

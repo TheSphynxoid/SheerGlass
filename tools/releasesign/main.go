@@ -31,7 +31,7 @@ func main() {
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: releasesign keygen|sign-keys|dist|sign|verify|patch-rule|branch-rule|notice-rule|notice-notes|is-latest ...")
+		return errors.New("usage: releasesign keygen|sign-keys|dist|sign|verify|patch-rule|branch-rule|notice-rule|notice-notes|is-latest|advisory|advisory-check ...")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -98,6 +98,27 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 			return errors.New("no root keys are built in (internal/release/rootkeys.txt is empty)")
 		}
 		return verifyDir(*dir, roots, *version, *commit, *old)
+	case "advisory", "advisory-check":
+		id := fs.String("id", "", "the fix's id in "+noticeFile)
+		dir := fs.String("dir", ".", "git checkout whose "+noticeFile+" to read")
+		var what, step, github, releases *string
+		if args[0] == "advisory" {
+			what = fs.String("print", "request", "request, publish, text, repo, ghsa or fixed")
+		} else {
+			step = fs.String("for", "", "new, draft, publish or check")
+			github = fs.String("github", "", "file with GitHub's answer")
+			releases = fs.String("releases", "", "folder with the fixed releases")
+		}
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || *id == "" {
+			return fmt.Errorf("usage: %s --id SG-YYYY-NNN [--dir <repo>] ... (see scripts/advisory.sh)", args[0])
+		}
+		if args[0] == "advisory" {
+			return printAdvisory(*dir, *id, *what, stdout)
+		}
+		return checkAdvisory(*dir, *id, *step, *github, *releases, stdout, stderr)
 	case "patch-rule", "branch-rule", "notice-rule", "notice-notes", "is-latest":
 		tag := fs.String("tag", "", "release tag vX.Y.Z")
 		dir := fs.String("dir", ".", "git checkout to inspect")
