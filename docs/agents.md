@@ -1556,7 +1556,10 @@ stored, audited, shown or sent. A failed container, deployment, run or image
 cleanup, and a node's events, carry a sentence of SheerGlass's instead ("The
 node's disk is full.", "A host port it needs is already in use on the node
 (8080)."), which names only what SheerGlass knows itself. When it does not
-recognise Docker's reason it says so. An operator reads the original on that
+recognise Docker's reason, or the message fits more than one, it says so. A
+failure of the node's whole assignment ("The node could not apply its
+assignment: ...") is told to every container of the node in the same words,
+whoever's network or port it was. An operator reads the original on that
 node with `journalctl -u sheerglass-agent`, except for what the agent does not
 log: an old network, files directory or container name it could not remove or
 change. The errors of other tools (restic, the Postgres tools, rsync) are kept,

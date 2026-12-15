@@ -218,7 +218,7 @@ func (l *liveLogs) read(n *liveNode, pl *pendingLogs, name string) string {
 		}
 		refusal = <-pl.answer
 	}
-	if refusal != "" {
+	if refusal.given() {
 		return ": " + l.s.takeRefusal(l.ctx, l.org, l.app, refusal)
 	}
 	br := bufio.NewReaderSize(pl.pr, logsLineBuf)

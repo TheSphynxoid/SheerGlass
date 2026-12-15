@@ -286,19 +286,31 @@ code:
   `TestNotifyEndToEndTwoOrgs` runs it all for two organisations on one node.
 - `internal/api` guards text from outside. A message of Docker's is never
   carried: `internal/api/nodetext.go`, the intake, replaces it with one of
-  SheerGlass's own sentences (`dockerReasons`, `eventForms`), and redacts the
-  text of other tools before it is cut. A field a node sends that may hold
-  such text is an `outsideText`, in the body type its handler decodes.
-  `TestOutsideTextReadOnlyAtIntake` keeps the intake the only file that turns
-  one into a string; `TestNodeBodiesHoldNoFreeText` fails on any other string
-  a node sends until it is listed with the reason it is no free text.
-  `TestEveryDockerReason` and `TestEveryRuntimeEvent` need a sample message
-  for each reason and event. `TestUnrecognisedMessageAppearsNowhere`,
-  `TestOldAgentReportClassified`, `TestRunAndCleanupErrorsClassified` and
-  `TestSharedNodeGuessTellsNothing` keep the message out of the database,
-  the log, the answers and the notifications;
-  `TestWorkErrorsRedactedAtTheSource`, `TestToolTextQuotingDocker` and
-  `TestRefusalRedacted` cover the other tools.
+  SheerGlass's own sentences (`dockerReasons` in `nodereasons.go`,
+  `eventForms`), and redacts the text of other tools before it is cut. A
+  field a node sends that may hold such text is an `outsideText`, in the
+  body type its handler decodes; the type is opaque, so it cannot be
+  converted, printed, encoded or stored (`TestOutsideTextIsOpaque`,
+  `TestOutsideTextNeverPrints`, `TestOutsideTextNotStored`).
+  `TestOutsideTextReadOnlyAtIntake` keeps the intake the only file that
+  reads one, or the header a refusal comes in.
+  `TestNodeBodiesHoldNoFreeText` follows the node handlers to what they
+  decode and fails on any other text a node sends, or any other read of its
+  request, until it is listed with the reason it is no free text;
+  `TestNodeBodiesMatchTheWire` keeps the decoded types equal to the wire's.
+  A wrong reason is worse than the general sentence: `TestEveryDockerReason`
+  and `TestEveryRuntimeEvent` need a sample message for each reason and
+  event and refuse one that fits two, `TestNamesAreNoReason` keeps an
+  image's name from being read as a reason, and `TestPortsNamed` names a
+  port only from the container's own record. `TestWhoseErrorItIs` and
+  `TestSharedNodeAssignmentErrors` word an error of the node's whole
+  assignment alike for every organisation on it.
+  `TestUnrecognisedMessageAppearsNowhere`, `TestOldAgentReportClassified`,
+  `TestRunAndCleanupErrorsClassified` and `TestSharedNodeGuessTellsNothing`
+  keep the message out of the database, the log, the answers and the
+  notifications; `TestWorkErrorsRedactedAtTheSource`,
+  `TestToolTextQuotingDocker` and `TestRefusalRedacted` cover the other
+  tools.
 - `internal/agent` and `internal/runtime/docker` guard image cleanup, which
   deletes images as root: when unsure, it keeps. `TestCleanupRetention` has
   a case for each rule of what is kept and removed;

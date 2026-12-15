@@ -523,7 +523,7 @@ func (n *nodeLogSource) await() error {
 		}
 		refusal = <-n.pl.answer
 	}
-	if refusal != "" {
+	if refusal.given() {
 		n.marker(n.says(refusal))
 	}
 	return nil
@@ -677,7 +677,7 @@ func (s *Server) handleLogsAnswer(w http.ResponseWriter, r *http.Request, p prin
 		writeError(w, http.StatusNotFound, "no such log read")
 		return
 	}
-	if refusal != "" {
+	if refusal.given() {
 		pl.pw.Close()
 		w.WriteHeader(http.StatusNoContent)
 		return

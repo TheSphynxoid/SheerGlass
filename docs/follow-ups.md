@@ -1785,8 +1785,8 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   a run it could not open. Fix, in root-run code: log each event, and the
   error of a run that ends before it starts.
 - **An unusual message of Docker's is not explained.** The reasons are
-  matched by the words Docker and the agent use today; a new wording gets the
-  general sentence. Fix: add it to `dockerReasons`, with a sample in its
+  matched by the words Docker and the agent use today; a new wording, or a
+  message that fits two reasons, gets the general sentence. Fix: add it to `dockerReasons`, with a sample in its
   test. A later agent could send a reason's code instead of text.
 - **`notify_deliveries.last_error` can hold another organisation's view of
   the box's mail server.** An organisation's mail goes through the box's, and

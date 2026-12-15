@@ -130,3 +130,45 @@ resources:
 		t.Errorf("deploy raising the cap: %v", err)
 	}
 }
+
+// A volume's usage is its own organisation's though a container and a
+// network of other apps, one of another organisation, have its name: the
+// usage is kept and its cap holds.
+func TestVolumeUsageWithANameClash(t *testing.T) {
+	f, acme := twoOrgsDeployed(t)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "files", volumeApp("files", "media"), nil); err != nil {
+		t.Fatal(err)
+	}
+	vol := objName(t, f.st, org, "files", "media")
+	if err := allApps(f.st, acme.ID).RecordObjects(ctx, "shop", []store.Object{{Kind: "container", Ref: "clash", Name: vol}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := allApps(f.st, org).RecordObjects(ctx, "shop", []store.Object{{Kind: "network", Ref: "clash", Name: vol}}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := nodeAssignment(t, f, f.nodeID)
+	reportVolumes(t, f, a.Generation, VolumeUsage{Name: vol, UsedBytes: 1_000_000_000, CapBytes: 1_000_000_000})
+	rows, err := store.Unscoped(f.st, "test: whose usage it is").QueryContext(ctx, `SELECT org_id FROM volume_usage WHERE name=?`, vol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var orgs []string
+	for rows.Next() {
+		var o string
+		if err := rows.Scan(&o); err != nil {
+			t.Fatal(err)
+		}
+		orgs = append(orgs, o)
+	}
+	if len(orgs) != 1 || orgs[0] != org {
+		t.Errorf("the usage is of %v, want %s alone", orgs, org)
+	}
+	if v := appVolumes(t, f, "files")[vol]; v.Level != "full" {
+		t.Errorf("the volume = %+v, want full", v)
+	}
+	if _, err := f.owner.Deploy(ctx, "files", strings.Replace(volumeApp("files", "media"), "1.27", "1.28", 1), nil); err == nil || !strings.Contains(err.Error(), "is full") {
+		t.Errorf("a deploy with the volume full: %v", err)
+	}
+}

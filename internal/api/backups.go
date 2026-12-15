@@ -197,7 +197,7 @@ func resultJob(a *model.Assignment, orgs []string, res BackupResult) (job *model
 // and a backup that succeeds again its recovery; no app's event.
 func (s *Service) RecordSelfBackup(ctx context.Context, org string, r backup.Result) error {
 	all := s.systemScope(org)
-	return s.recordRun(ctx, org, auditSelfActor, r, outsideText(r.Error), true, func(tx *store.Store, run store.BackupRun, _ string) error {
+	return s.recordRun(ctx, org, auditSelfActor, r, fromOutside(r.Error), true, func(tx *store.Store, run store.BackupRun, _ string) error {
 		return all.In(tx).PutBackupRun(ctx, run)
 	})
 }

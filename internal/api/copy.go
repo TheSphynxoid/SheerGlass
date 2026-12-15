@@ -242,7 +242,7 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 		}
 		ans = <-pc.answer
 	}
-	if ans.refusal != "" {
+	if ans.refusal.given() {
 		return serviceErr(KindConflict, "the node could not read %s:%s/%s: %s", app, volume, clean,
 			s.takeRefusal(ctx, a.Org, app, ans.refusal))
 	}
@@ -318,7 +318,7 @@ func (s *Service) copyVolume(ctx context.Context, sc *store.Scoped, app, volume 
 // when the owner stopped reading; 413 past the limit.
 func (s *Server) handleCopyAnswer(w http.ResponseWriter, r *http.Request, p principal) {
 	ans := copyAnswer{kind: r.Header.Get(HeaderCopyKind), refusal: refusalHeader(r)}
-	if ans.refusal == "" && ans.kind != CopyFile && ans.kind != CopyTar {
+	if !ans.refusal.given() && ans.kind != CopyFile && ans.kind != CopyTar {
 		writeError(w, http.StatusBadRequest, "X-SheerGlass-Kind must be file or tar, or X-SheerGlass-Error set")
 		return
 	}
@@ -332,7 +332,7 @@ func (s *Server) handleCopyAnswer(w http.ResponseWriter, r *http.Request, p prin
 		writeError(w, http.StatusNotFound, "no such copy")
 		return
 	}
-	if ans.refusal != "" {
+	if ans.refusal.given() {
 		pc.pw.Close()
 		w.WriteHeader(http.StatusNoContent)
 		return

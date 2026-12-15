@@ -53,12 +53,13 @@ func (s *Service) secretValues(ctx context.Context, sc *store.Scoped, apps ...st
 // ("{", "}", "port: 8080") is too often ordinary text.
 const minSecretLine = 16
 
-// secretForms is what is removed for the secret value v: v itself and,
-// for one of several lines (a PEM key), each line of at least
+// secretForms is what is removed for the secret value v: v itself, v
+// without the space around it (a value is often stored with the newline that
+// ends its file, which a tool drops) and, for one of several lines (a PEM key), each line of at least
 // minSecretLine bytes without the space around it, since a tool may quote
 // one line or join them another way.
 func secretForms(v string) []string {
-	out := []string{v}
+	out := []string{v, strings.TrimRight(v, "\r\n"), strings.TrimSpace(v)} // an empty one removes nothing
 	if !strings.Contains(v, "\n") {
 		return out
 	}
