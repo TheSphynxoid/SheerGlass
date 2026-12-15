@@ -522,14 +522,24 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 			return serviceErrCode(KindConflict, CodeRetry, "organisation %s changed while the move was being prepared; run it again", dstOrg.Slug)
 		}
 		dst := dstOrg.ID
-		if dst == src {
-			return serviceErr(KindInvalid, "app %q is already in organisation %s", app, dstOrg.Slug)
-		}
 		srcOrg, err := tx.Org(ctx, src)
 		if err != nil {
 			return err
 		}
 		from, to := s.systemScope(src).In(tx), s.systemScope(dst).In(tx)
+		if dst == src {
+			// A move runs in the organisation the app is in. Named as its
+			// own target, it is either already there or the caller
+			// switched to the target first: say which, and what to do.
+			id, err := readAppID(ctx, from, app)
+			if err != nil {
+				return err
+			}
+			if id == "" {
+				return serviceErr(KindInvalid, "%s", moveFromElsewhere(app, srcOrg.Slug))
+			}
+			return serviceErr(KindInvalid, "app %q is already in organisation %s", app, dstOrg.Slug)
+		}
 
 		// 2. The name.
 		if taken, err := readAppID(ctx, to, name); err != nil {
@@ -544,7 +554,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 			return err
 		}
 		if id == "" {
-			return appNotFound(app)
+			// Not found, as an unknown app is, with what to do: the
+			// text is the same whether the app is anywhere else or not.
+			return serviceErr(KindNotFound, "app %q not found: %s", app, moveFromElsewhere(app, srcOrg.Slug))
 		}
 		if err := s.refuseChanging(ctx, from, app, id); err != nil {
 			return err
@@ -760,6 +772,14 @@ func (s *Service) auditMove(ctx context.Context, tx *store.Store, to *store.Scop
 	_, err := l.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: appMoveAction, Target: p.Name,
 		Data: map[string]any{"app_id": id, "from": src.Slug, "to": dst.Slug}})
 	return err
+}
+
+// moveFromElsewhere says that app is not in org, the organisation the
+// caller is signed in to, and what to do: a move starts from the
+// organisation the app is in. It names no other organisation.
+func moveFromElsewhere(app, org string) string {
+	return fmt.Sprintf("%s is not in organisation %s, the one you are signed in to: "+
+		"switch to the organisation the app is in (sheerglass org use <org>), then move it", app, org)
 }
 
 // moveTarget is the organisation slug a's move goes to, read through st:
