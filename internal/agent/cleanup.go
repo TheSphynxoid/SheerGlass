@@ -190,6 +190,7 @@ func planCleanup(in cleanupInput) (items []cleanupItem, kept map[string]int) {
 			for _, ref := range rec.Refs {
 				recTags[runtime.ParseImageRef(ref).Tag] = true
 			}
+			delete(recTags, "") // a digest ref's
 			for _, tag := range im.Tags {
 				form := runtime.ParseImageRef(tag).Tag
 				// A tag the record has on another image was moved here by

@@ -31,7 +31,8 @@ func (d *Driver) Images(ctx context.Context) ([]runtime.Image, error) {
 		if s.ID == "" {
 			return nil, errors.New("list images: the engine listed an image without an ID")
 		}
-		im := runtime.Image{ID: s.ID, Tags: realRefs(s.RepoTags), Digests: realRefs(s.RepoDigests), Size: s.Size}
+		im := runtime.Image{ID: s.ID, Size: s.Size}
+		im.Tags, im.Digests = splitRefs(s.RepoTags, s.RepoDigests)
 		im.InUse = used.uses(im.ID, im.Tags, im.Digests)
 		out = append(out, im)
 	}
@@ -77,15 +78,21 @@ func (u imagesUsed) uses(id string, tags, digests []string) bool {
 	return false
 }
 
-// realRefs is refs without the "<none>" placeholders older engines list.
-func realRefs(refs []string) []string {
-	var out []string
-	for _, r := range refs {
-		if r != "" && !strings.Contains(r, "<none>") {
-			out = append(out, r)
+// splitRefs is the tags and the digest refs an engine lists for an image,
+// without the "<none>" placeholders of older engines. The containerd image
+// store lists an image pulled by digest with its digest ref among the tags
+// too: that one is a digest, not a tag.
+func splitRefs(repoTags, repoDigests []string) (tags, digests []string) {
+	for _, r := range slices.Concat(repoTags, repoDigests) {
+		switch {
+		case r == "" || strings.Contains(r, "<none>"):
+		case !strings.Contains(r, "@"):
+			tags = append(tags, r)
+		case !slices.Contains(digests, r):
+			digests = append(digests, r)
 		}
 	}
-	return out
+	return tags, digests
 }
 
 // UntagImage removes ref from image id, after checking again, right
@@ -107,20 +114,21 @@ func (d *Driver) UntagImage(ctx context.Context, id, ref string) (deleted bool, 
 	if err != nil {
 		return false, fmt.Errorf("untag %s: inspect: %w", ref, err)
 	}
-	isTag := slices.Contains(r.RepoTags, ref)
+	tags, digests := splitRefs(r.RepoTags, r.RepoDigests)
+	isTag := slices.Contains(tags, ref)
 	switch {
 	case id == "" || r.ID != id:
 		return kept("it names another image now")
-	case !isTag && !slices.Contains(r.RepoDigests, ref):
+	case !isTag && !slices.Contains(digests, ref):
 		return kept("the image does not list it")
-	case !isTag && len(realRefs(r.RepoTags)) > 0:
+	case !isTag && len(tags) > 0:
 		return kept("the image has a tag")
 	}
 	used, err := d.imagesInUse(ctx)
 	if err != nil {
 		return false, fmt.Errorf("untag %s: %w", ref, err)
 	}
-	if used.uses(id, r.RepoTags, r.RepoDigests) {
+	if used.uses(id, tags, digests) {
 		return kept("a container uses the image")
 	}
 	res, err := d.cli.ImageRemove(ctx, ref, client.ImageRemoveOptions{Force: false, PruneChildren: false})

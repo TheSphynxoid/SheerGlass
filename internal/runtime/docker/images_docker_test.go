@@ -7,14 +7,12 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"net/http"
-	"net/netip"
+	"regexp"
 	"slices"
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -125,17 +123,21 @@ func TestCleanupKeepsForeignTag(t *testing.T) {
 
 const registryImage = "registry:2"
 
+var registryListens = regexp.MustCompile(`listening on (127\.0\.0\.1:\d+)`)
+
 // registry starts a throwaway registry for this test and returns its
-// address, which the engine takes as a local one (no TLS).
+// address, which the engine takes as a local one (no TLS). It listens on
+// the engine's own loopback, on a port the kernel picks: a published port
+// would be out of reach of an engine in another VM (Docker Desktop).
 func (e *env) registry() string {
 	e.t.Helper()
 	if _, err := e.d.ensureImage(e.ctx, registryImage, ""); err != nil {
 		e.t.Fatal(err)
 	}
-	port := network.MustParsePort("5000/tcp")
 	c, err := e.d.cli.ContainerCreate(e.ctx, client.ContainerCreateOptions{Name: e.name("registry"),
-		Config:     &container.Config{Image: registryImage, Labels: map[string]string{testLabel: e.id}, ExposedPorts: network.PortSet{port: {}}},
-		HostConfig: &container.HostConfig{PortBindings: network.PortMap{port: {{HostIP: netip.MustParseAddr("127.0.0.1")}}}}})
+		Config: &container.Config{Image: registryImage, Env: []string{"REGISTRY_HTTP_ADDR=127.0.0.1:0"},
+			Labels: map[string]string{testLabel: e.id}},
+		HostConfig: &container.HostConfig{NetworkMode: "host"}})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -143,18 +145,11 @@ func (e *env) registry() string {
 		e.t.Fatal(err)
 	}
 	addr := ""
-	testwait.For(e.t, "the registry to answer", func() bool {
-		b := e.inspect(c.ID).NetworkSettings.Ports[port]
-		if len(b) == 0 {
-			return false
+	testwait.For(e.t, "the registry to listen", func() bool {
+		if m := registryListens.FindStringSubmatch(e.logs(c.ID)); m != nil {
+			addr = m[1]
 		}
-		addr = "127.0.0.1:" + b[0].HostPort
-		r, err := http.Get("http://" + addr + "/v2/")
-		if err != nil {
-			return false
-		}
-		r.Body.Close()
-		return r.StatusCode == http.StatusOK
+		return addr != ""
 	})
 	return addr
 }

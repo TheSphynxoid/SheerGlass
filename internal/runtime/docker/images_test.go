@@ -119,6 +119,8 @@ func TestImagesSeesEveryContainer(t *testing.T) {
 			{ID: "sha256:a", RepoTags: []string{"a:1"}, RepoDigests: []string{"a@sha256:" + strings.Repeat("1", 64)}, Size: 7},
 			{ID: "sha256:b", RepoTags: []string{"b:latest"}},
 			{ID: "sha256:c", RepoTags: []string{"<none>:<none>"}, RepoDigests: []string{"<none>@<none>"}},
+			// As the containerd image store lists one pulled by digest.
+			{ID: "sha256:d", RepoTags: []string{"d@sha256:" + strings.Repeat("4", 64)}, RepoDigests: []string{"d@sha256:" + strings.Repeat("4", 64)}},
 		},
 		containers: []map[string]any{
 			{"Id": "c1", "ImageID": "sha256:a", "Image": "sha256:a", "State": "exited"},
@@ -133,6 +135,7 @@ func TestImagesSeesEveryContainer(t *testing.T) {
 		{ID: "sha256:a", Tags: []string{"a:1"}, Digests: []string{"a@sha256:" + strings.Repeat("1", 64)}, Size: 7, InUse: true},
 		{ID: "sha256:b", Tags: []string{"b:latest"}, InUse: true},
 		{ID: "sha256:c"},
+		{ID: "sha256:d", Digests: []string{"d@sha256:" + strings.Repeat("4", 64)}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("images %+v\nwant   %+v", got, want)
@@ -194,6 +197,9 @@ func TestUntagImageKeeps(t *testing.T) {
 		{"no image is named", "", "example.net/a:1", nil, 0},
 		{"the ref is gone", "sha256:a", "example.net/a:2", nil, 0},
 		{"a digest of a tagged image", "sha256:a", digest, nil, 0},
+		{"a digest listed among the tags of a tagged image", "sha256:a", digest, func(f *imageStore) {
+			f.images[0].RepoTags = []string{"example.net/a:1", digest}
+		}, 0},
 		{"a stopped container uses it", "sha256:a", "example.net/a:1", func(f *imageStore) {
 			f.containers = []map[string]any{{"Id": "c", "ImageID": "sha256:a", "State": "exited"}}
 		}, 0},
@@ -208,7 +214,7 @@ func TestUntagImageKeeps(t *testing.T) {
 			if deleted || !errors.Is(err, runtime.ErrImageKept) {
 				t.Errorf("UntagImage = %v, %v; want ErrImageKept", deleted, err)
 			}
-			if len(f.writes) != tc.sent || len(f.images) != 1 || len(f.images[0].RepoTags) != 1 {
+			if len(f.writes) != tc.sent || len(f.images) != 1 || !slices.Contains(f.images[0].RepoTags, "example.net/a:1") {
 				t.Errorf("writes %q, images %+v", f.writes, f.images)
 			}
 		})
