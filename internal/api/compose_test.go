@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
 )
 
@@ -489,8 +490,7 @@ func TestSharedNodeKeepsOldNamesWithoutRename(t *testing.T) {
 	before, _ := nodeAssignment(t, f, f.nodeID)
 	web0, _ := container(before, old)
 	var raw string
-	db := store.Unscoped(f.st, "test")
-	if err := db.QueryRowContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND app='shop' AND node_id=?`, acme.ID, f.nodeID).Scan(&raw); err != nil {
+	if err := storetest.Read(t, f.st).QueryRowContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND app='shop' AND node_id=?`, acme.ID, f.nodeID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var frag model.Assignment
@@ -503,7 +503,7 @@ func TestSharedNodeKeepsOldNamesWithoutRename(t *testing.T) {
 		}
 	}
 	b, _ := json.Marshal(frag)
-	if _, err := db.ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app='shop' AND node_id=?`, string(b), acme.ID, f.nodeID); err != nil {
+	if err := storetest.Exec(ctx, f.st, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app='shop' AND node_id=?`, string(b), acme.ID, f.nodeID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.srv.recompose(ctx, []string{f.nodeID}, nil, false); err != nil {

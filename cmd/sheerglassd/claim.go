@@ -48,30 +48,30 @@ func upgradeTokenFile(box, owner string) string {
 }
 
 // openState opens the state database in cfgPath's state_dir, which must
-// exist (init made it), with its master key, which it returns too. It never
+// exist (init made it), with its master key. It never
 // migrates it: a database whose schema is not this binary's (one the server
 // hasn't brought up to date, or one newer than this binary) is refused and
 // left untouched, so no command moves a restored database forward under the
 // release that runs it. The caller closes it.
-func openState(cfgPath string) (*config.Server, []byte, *store.Store, error) {
+func openState(cfgPath string) (*config.Server, *store.Store, error) {
 	cfg, err := config.LoadServer(cfgPath)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	if _, err := os.Stat(dbPath); err != nil {
-		return nil, nil, nil, fmt.Errorf("no state database at %s. If SheerGlass ran on this box, see \"The state database is missing\" in docs/install.md; "+
+		return nil, nil, fmt.Errorf("no state database at %s. If SheerGlass ran on this box, see \"The state database is missing\" in docs/install.md; "+
 			"on a new box, run `sheerglassd init` first: %w", dbPath, err)
 	}
 	master, err := loadMaster(cfg.StateDir)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	st, err := store.OpenCurrent(context.Background(), dbPath, store.Options{Master: master})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, wrongKey(err, cfg.StateDir)
 	}
-	return cfg, master, st, nil
+	return cfg, st, nil
 }
 
 // readPassword reads a new password: on a terminal twice, without echo;
@@ -125,7 +125,7 @@ func runClaimOwner(args []string, out io.Writer) error {
 	if *name == "" {
 		return errors.New("claim-owner: --name is required")
 	}
-	cfg, master, st, err := openState(*cfgPath)
+	cfg, st, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("claim-owner: %w", err)
 	}
@@ -141,7 +141,7 @@ func runClaimOwner(args []string, out io.Writer) error {
 		return err
 	}
 	log := audit.New(st)
-	res, err := api.ClaimOwner(ctx, st, log, secrets.New(log, master), cfg.OrgDefault, *name, pw)
+	res, err := api.ClaimOwner(ctx, st, log, secrets.New(log), cfg.OrgDefault, *name, pw)
 	if err != nil {
 		return fmt.Errorf("claim-owner: %w", err)
 	}
@@ -182,7 +182,7 @@ func runBoxToken(args []string, out io.Writer) error {
 	if !isRoot() {
 		return errors.New("box-token runs as root on the box (sudo sheerglassd box-token)")
 	}
-	cfg, _, st, err := openState(*cfgPath)
+	cfg, st, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("box-token: %w", err)
 	}
@@ -261,7 +261,7 @@ func runRevokeLegacyTokens(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("revoke-legacy-tokens: read the box token (run as root): %w", err)
 	}
-	_, _, st, err := openState(*cfgPath)
+	_, st, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("revoke-legacy-tokens: %w", err)
 	}

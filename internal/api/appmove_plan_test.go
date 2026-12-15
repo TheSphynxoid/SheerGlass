@@ -21,6 +21,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // PlanMove (Task 9): what moving the default organisation's galerie into
@@ -575,7 +576,7 @@ func putFragment(t *testing.T, st *store.Store, orgID, app, node string, a model
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(st, "test: a fragment as an older deploy left it").ExecContext(context.Background(),
+	if err := storetest.Exec(context.Background(), st,
 		`INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation) VALUES(?,?,?,?,?,1)`,
 		orgID, app, node, string(b), "dep-"+app); err != nil {
 		t.Fatal(err)
@@ -1011,7 +1012,7 @@ func TestPreMoveQueriesStayInScope(t *testing.T) {
 	}{{org, "galerie", 1}, {org, "blog", 2}, {r.acme.ID, "galerie", 4}, {r.acme.ID, "blog", 8}} {
 		for range c.n {
 			seq++
-			if _, err := raw.ExecContext(ctx, `INSERT INTO backup_runs(org_id,seq,node_id,app,resource,target,kind,ok,error,size_bytes,at,repo_org)
+			if err := storetest.Exec(ctx, r.st, `INSERT INTO backup_runs(org_id,seq,node_id,app,resource,target,kind,ok,error,size_bytes,at,repo_org)
 				VALUES(?,?,?,?,'db','b2',?,1,'',0,?,'o-source')`, c.org, seq, r.nodeID, c.app, backup.KindBackup, time.Now().UnixNano()); err != nil {
 				t.Fatal(err)
 			}

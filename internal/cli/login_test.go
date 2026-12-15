@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base32"
 	"encoding/binary"
@@ -93,12 +92,8 @@ func newSignInServer(t *testing.T, opts ...func(*api.Options)) *signInServer {
 	}
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
-	master := make([]byte, secrets.KeySize)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
 	clock := &fakeClock{t: time.Now().UTC().Truncate(time.Second)} // tokens expire by the real clock
-	o := api.Options{Store: st, Audit: log, Vault: secrets.New(log, master), Now: clock.Now}
+	o := api.Options{Store: st, Audit: log, Vault: secrets.New(log), Now: clock.Now}
 	for _, opt := range opts {
 		opt(&o)
 	}

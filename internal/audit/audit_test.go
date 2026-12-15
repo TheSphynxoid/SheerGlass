@@ -75,7 +75,7 @@ func TestVerifyDetectsEditedEntry(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		add(t, l, "default", "spec.put")
 	}
-	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET data='{"n":2}' WHERE org_id='default' AND seq=2`); err != nil {
+	if err := storetest.Exec(context.Background(), st, `UPDATE audit SET data='{"n":2}' WHERE org_id='default' AND seq=2`); err != nil {
 		t.Fatal(err)
 	}
 	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 2 {
@@ -167,7 +167,7 @@ func insertV1(t *testing.T, st *store.Store, prev string, seq int64, actor, targ
 	t.Helper()
 	at := time.Unix(1700000000+seq, 0)
 	h := v1Digest(t, prev, seq, "default", actor, "spec.put", target, `{}`, at)
-	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO audit(org_id, seq, actor, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?)`,
+	if err := storetest.Exec(context.Background(), st, `INSERT INTO audit(org_id, seq, actor, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?)`,
 		"default", seq, actor, "spec.put", target, `{}`, at.UnixNano(), prev, h); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func insertV2(t *testing.T, st *store.Store, prev string, seq int64, target stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	if err := storetest.Exec(context.Background(), st, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		"default", seq, "owner", SourceCLI, DigestV2, "spec.put", target, `{}`, at.UnixNano(), prev, h); err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +466,7 @@ func insertOld(t *testing.T, st *store.Store, org string, ver int, prev string, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	if err := storetest.Exec(context.Background(), st, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		org, seq, "owner", source, ver, action, target, `{}`, at.UnixNano(), prev, h); err != nil {
 		t.Fatal(err)
 	}
@@ -874,4 +874,93 @@ func TestNewAppOnFreedNameAuditClean(t *testing.T) {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
 	}
+}
+
+// Entries written by v0.18.0 and by this version verify as one chain. What
+// is encrypted can't be changed, moved to another entry or put back in the
+// clear unseen: Verify reports the entry.
+func TestAuditChainOverEncryptedData(t *testing.T) {
+	master := make([]byte, 32) // the fixture's: bytes 1 to 32
+	for i := range master {
+		master[i] = byte(i + 1)
+	}
+	b, err := os.ReadFile(filepath.Join("..", "api", "testdata", "v0_18_0", "sheerglass.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "state.db")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(p, store.Options{Master: master})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	l, ctx := New(st), context.Background()
+	q := store.Unscoped(st, "test")
+	old, err := l.List(ctx, every(st, "default"), Filter{})
+	if err != nil || len(old) < 4 {
+		t.Fatalf("%d old entries, %v", len(old), err)
+	}
+	last := old[len(old)-1]
+	var first Entry
+	for i := range 3 {
+		e := add(t, l, "default", "spec.put")
+		if i == 0 {
+			first = e
+		}
+	}
+	if first.Seq != last.Seq+1 || first.PrevHash != last.Hash {
+		t.Fatalf("entry %d doesn't follow entry %d", first.Seq, last.Seq)
+	}
+	check := func(what string, want int64) {
+		t.Helper()
+		if bad, err := l.Verify(ctx, every(st, "default")); err != nil || bad != want {
+			t.Errorf("%s: Verify = %d, %v; want %d", what, bad, err, want)
+		}
+	}
+	check("old and new entries", 0)
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE hash<>'' OR prev_hash<>'' OR old_hashes_enc IS NULL`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d entries have a hash in the clear, %v", n, err)
+	}
+
+	boom := errors.New("rolled back")
+	const flip = `CAST(substr(%[1]s,1,length(%[1]s)-1)||CASE WHEN substr(%[1]s,-1)=x'00' THEN x'01' ELSE x'00' END AS BLOB)`
+	for _, at := range []int64{2, first.Seq + 1} { // an old entry and a new one
+		for _, col := range []string{"data_enc", "old_hashes_enc"} {
+			for what, set := range map[string]string{
+				"altered": col + `=` + fmt.Sprintf(flip, col),
+				"moved":   col + `=(SELECT ` + col + ` FROM audit WHERE org_id='default' AND seq=` + fmt.Sprint(at-1) + `)`,
+			} {
+				err := st.Tx(ctx, func(tx *store.Store) error {
+					if _, err := store.Unscoped(tx, "test").ExecContext(ctx, `UPDATE audit SET `+set+` WHERE org_id='default' AND seq=?`, at); err != nil {
+						return err
+					}
+					sc := every(st, "default").In(tx)
+					if bad, err := l.With(sc).Verify(ctx, sc); err != nil || bad != at {
+						t.Errorf("%s %s of entry %d: Verify = %d, %v", what, col, at, bad, err)
+					}
+					if _, err := l.With(sc).List(ctx, sc, Filter{}); err == nil {
+						t.Errorf("%s %s of entry %d is listed", what, col, at)
+					}
+					return boom
+				})
+				if !errors.Is(err, boom) {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	check("after the roll-backs", 0)
+
+	// The last entry damaged: work goes on, and Verify names the entry.
+	if _, err := q.ExecContext(ctx, `UPDATE audit SET old_hashes_enc=`+fmt.Sprintf(flip, "old_hashes_enc")+` WHERE org_id='default' AND seq=?`, first.Seq+2); err != nil {
+		t.Fatal(err)
+	}
+	if e := add(t, l, "default", "spec.put"); e.Seq != first.Seq+3 {
+		t.Errorf("the entry after a damaged one is %d", e.Seq)
+	}
+	check("a damaged last entry", first.Seq+2)
 }

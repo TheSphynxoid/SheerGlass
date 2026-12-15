@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // dumpRows is the rows of query as text, one line per row and its columns
@@ -79,8 +80,6 @@ func TestDeployPathStaysInScope(t *testing.T) {
 	r := newScopedReads(t)
 	ctx := context.Background()
 	f := r.f
-	db := store.Unscoped(f.st, "test")
-
 	yFrags := `SELECT node_id, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app='y' ORDER BY node_id`
 	yDeps := `SELECT id, state, error, finished_at FROM deployments WHERE org_id=? AND app='y' ORDER BY id`
 	elsewhere := []string{
@@ -93,9 +92,9 @@ func TestDeployPathStaysInScope(t *testing.T) {
 		`SELECT org_id, app, version FROM specs WHERE org_id<>? ORDER BY 1, 2, 3`,
 	}
 	snapshot := func() []string {
-		out := []string{dumpRows(t, db, yFrags, org), dumpRows(t, db, yDeps, org)}
+		out := []string{dumpRows(t, storetest.Read(t, f.st), yFrags, org), dumpRows(t, storetest.Read(t, f.st), yDeps, org)}
 		for _, q := range elsewhere {
-			out = append(out, dumpRows(t, db, q, org))
+			out = append(out, dumpRows(t, storetest.Read(t, f.st), q, org))
 		}
 		return out
 	}
@@ -112,7 +111,7 @@ func TestDeployPathStaysInScope(t *testing.T) {
 		t.Fatal("the node runs none of y's containers")
 	}
 	var lastSeq int64
-	if err := db.QueryRowContext(context.Background(), `SELECT MAX(seq) FROM audit WHERE org_id=?`, org).Scan(&lastSeq); err != nil {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT MAX(seq) FROM audit WHERE org_id=?`, org).Scan(&lastSeq); err != nil {
 		t.Fatal(err)
 	}
 
@@ -135,11 +134,11 @@ func TestDeployPathStaysInScope(t *testing.T) {
 	if !strings.Contains(containersOf(t, after, r.xPre+"web"), "nginx:1.28") {
 		t.Errorf("x's web is not the deployed image: %s", containersOf(t, after, r.xPre))
 	}
-	if got := dumpRows(t, db, `SELECT DISTINCT app FROM app_fragments WHERE deployment=?`, res.DeploymentID); got != "x\n" {
+	if got := dumpRows(t, storetest.Read(t, f.st), `SELECT DISTINCT app FROM app_fragments WHERE deployment=?`, res.DeploymentID); got != "x\n" {
 		t.Errorf("the deploy's fragment rows are of %q, want x alone", got)
 	}
 	xID := appIDOf(t, f.st, org, "x")
-	entries := dumpRows(t, db, `SELECT action, target, app_id FROM audit WHERE org_id=? AND seq>? ORDER BY seq`, org, lastSeq)
+	entries := dumpRows(t, storetest.Read(t, f.st), `SELECT action, target, app_id FROM audit WHERE org_id=? AND seq>? ORDER BY seq`, org, lastSeq)
 	if !strings.Contains(entries, "deploy.start|x|"+xID+"\n") {
 		t.Errorf("no deploy.start of x among the deploy's entries:\n%s", entries)
 	}
@@ -162,10 +161,10 @@ func TestDeployPathStaysInScope(t *testing.T) {
 	if err != nil || d.State != DeployDone {
 		t.Errorf("x's deployment after the report = %+v, %v; want done", d, err)
 	}
-	if got := dumpRows(t, db, `SELECT COUNT(*) FROM app_fragments WHERE org_id=? AND app='x' AND settled=0`, org); got != "0\n" {
+	if got := dumpRows(t, storetest.Read(t, f.st), `SELECT COUNT(*) FROM app_fragments WHERE org_id=? AND app='x' AND settled=0`, org); got != "0\n" {
 		t.Errorf("x's fragments left unsettled: %s", got)
 	}
-	tracked := dumpRows(t, db, `SELECT action, target, app_id FROM audit WHERE org_id=? AND seq>? AND action LIKE 'deploy.%' ORDER BY seq`, org, lastSeq)
+	tracked := dumpRows(t, storetest.Read(t, f.st), `SELECT action, target, app_id FROM audit WHERE org_id=? AND seq>? AND action LIKE 'deploy.%' ORDER BY seq`, org, lastSeq)
 	if !strings.Contains(tracked, "deploy.done|x|"+xID+"\n") {
 		t.Errorf("no deploy.done of x:\n%s", tracked)
 	}
@@ -186,14 +185,14 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	r := newScopedReads(t)
 	ctx := context.Background()
 	f, svc := r.f, r.svc
-	st, db := f.st, store.Unscoped(f.st, "test")
+	st := f.st
 	node := f.nodeID
 	dee, err := svc.scope(ctx, r.dee, authz.Deploy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	all := allApps(st, org)
-	shopOrg := dumpRows(t, db, `SELECT id FROM orgs WHERE slug='shop'`)
+	shopOrg := dumpRows(t, storetest.Read(t, f.st), `SELECT id FROM orgs WHERE slug='shop'`)
 	shopOrg = strings.TrimSpace(shopOrg)
 
 	// shop's x runs a sg-x-web of its own on shopnet that names SHOPENV
@@ -202,16 +201,16 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 		"x": `{"containers":[{"name":"sg-x-web","image":"shop","env":{"SHOPENV":"v"},"networks":["shopnet"],"secret_env":["SHOPENV"]}],"volumes":[{"name":"sg-x-media"}]}`,
 		"y": `{"containers":[{"name":"sg-y-web","image":"shop","env":{"A":"b"},"networks":["shopnet"]}],"volumes":[{"name":"sg-y-media"}]}`,
 	} {
-		if _, err := db.ExecContext(context.Background(), `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, frag, shopOrg, app); err != nil {
+		if err := storetest.Exec(context.Background(), f.st, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=?`, frag, shopOrg, app); err != nil {
 			t.Fatal(err)
 		}
 	}
 	shopRows := func() string {
-		return dumpRows(t, db, `SELECT app, node_id, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? ORDER BY app`, shopOrg)
+		return dumpRows(t, storetest.Read(t, f.st), `SELECT app, node_id, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? ORDER BY app`, shopOrg)
 	}
 	shopBefore := shopRows()
 	yRows := func() string {
-		return dumpRows(t, db, `SELECT node_id, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app='y'`, org)
+		return dumpRows(t, storetest.Read(t, f.st), `SELECT node_id, fragment, deployment, generation, settled FROM app_fragments WHERE org_id=? AND app='y'`, org)
 	}
 	yBefore := yRows()
 
@@ -345,7 +344,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	if err != nil || !slices.Equal(affected, []string{node}) {
 		t.Errorf("dee writes x's fragments: %v, %v; want [%s]", affected, err, node)
 	}
-	if got := dumpRows(t, db, `SELECT COUNT(*) FROM app_fragments WHERE org_id=? AND app='x' AND deployment='dep-dee'`, org); got != "1\n" {
+	if got := dumpRows(t, storetest.Read(t, f.st), `SELECT COUNT(*) FROM app_fragments WHERE org_id=? AND app='x' AND deployment='dep-dee'`, org); got != "1\n" {
 		t.Errorf("x's fragment rows of dep-dee: %s, want 1", got)
 	}
 
@@ -422,7 +421,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	if _, err := st.SetNodeRolling(ctx, node, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(context.Background(), `UPDATE node_reports SET body=? WHERE node_id=?`,
+	if err := storetest.Exec(context.Background(), st, `UPDATE node_reports SET body=? WHERE node_id=?`,
 		`{"containers":[{"name":"`+r.xPre+`web","state":"running"},{"name":"`+r.yPre+`web","state":"running"}]}`, node); err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +475,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	runState := func(o, id string) string {
-		return strings.TrimSpace(dumpRows(t, db, `SELECT state FROM runs WHERE org_id=? AND id=?`, o, id))
+		return strings.TrimSpace(dumpRows(t, storetest.Read(t, f.st), `SELECT state FROM runs WHERE org_id=? AND id=?`, o, id))
 	}
 	later := time.Now().Add(48 * time.Hour)
 	if err := svc.sweepLostRuns(ctx, dee, later); err != nil {

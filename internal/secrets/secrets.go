@@ -1,7 +1,7 @@
-// Package secrets stores application secrets encrypted at rest. Each
-// organisation has a random data key, wrapped by the master key; secret values
-// are encrypted with the data key and bound to their org, app and name. Values
-// are never logged, audited or included in errors; reveals are audited.
+// Package secrets stores application secrets encrypted at rest. The store
+// encrypts each value with its organisation's vault key, bound to its org, app
+// and name (store.Scoped's Seal and Unseal). Values are never logged, audited
+// or included in errors; reveals are audited.
 package secrets
 
 import (
@@ -15,12 +15,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
-// ErrDecrypt is returned (wrapped with names only) when a data key or secret
-// cannot be decrypted: wrong master key, tampering, or a moved ciphertext.
+// ErrDecrypt is returned (wrapped with names only) when a secret cannot be
+// decrypted: its key is gone, it was tampered with or moved, or a newer
+// version of SheerGlass wrote it.
 var ErrDecrypt = errors.New("secrets: decryption failed")
 
 // MaskedDisplay is what is shown in place of every secret value.
@@ -48,18 +50,46 @@ type Masked struct {
 type Vault struct {
 	// log appends through the handle, in its transaction (log.With(tx)),
 	// so a record and its audit entry commit together.
-	log    *audit.Log
-	master []byte
+	log *audit.Log
 }
 
-// New returns a Vault auditing to log, using master to wrap data keys.
-func New(log *audit.Log, master []byte) *Vault {
-	return &Vault{log: log, master: append([]byte(nil), master...)}
+// New returns a Vault auditing to log. The keys are those of the store whose
+// handle each call passes.
+func New(log *audit.Log) *Vault { return &Vault{log: log} }
+
+// seal encrypts value for app/name, through tx, a handle in a transaction.
+func seal(ctx context.Context, tx *store.Scoped, app, name string, value []byte) (atrest.Sealed, error) {
+	row, err := store.RowKey(app, name)
+	if err != nil {
+		return atrest.Sealed{}, err
+	}
+	v, err := tx.Seal(ctx, "secrets", "value_enc", row, value)
+	if err != nil {
+		return atrest.Sealed{}, fmt.Errorf("secrets: encrypt %s/%s/%s: %w", tx.Org(), app, name, err)
+	}
+	return v, nil
 }
 
-func dataKeyAAD(org string) []byte { return []byte("sheerglass:datakey:" + org) }
+// open reverses seal. A value that doesn't open is ErrDecrypt.
+func open(ctx context.Context, sc *store.Scoped, app, name string, v atrest.Sealed) ([]byte, error) {
+	row, err := store.RowKey(app, name)
+	if err != nil {
+		return nil, err
+	}
+	b, err := sc.Unseal(ctx, "secrets", "value_enc", row, v)
+	if unreadable(err) {
+		return nil, fmt.Errorf("secrets: %s/%s/%s: %w: %w", sc.Org(), app, name, ErrDecrypt, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("secrets: load %s/%s/%s: %w", sc.Org(), app, name, err)
+	}
+	return b, nil
+}
 
-func secretAAD(org, app, name string) []byte { return []byte(org + "/" + app + "/" + name) }
+// unreadable reports a value that is stored and can't be opened.
+func unreadable(err error) bool {
+	return errors.Is(err, atrest.ErrCannotOpen) || errors.Is(err, atrest.ErrNewerVersion)
+}
 
 func target(app, name string) string { return app + "/" + name }
 
@@ -71,41 +101,6 @@ func inScope(sc *store.Scoped, app, name string) error {
 		return fmt.Errorf("secrets: %s/%s/%s: %w", sc.Org(), app, name, err)
 	}
 	return nil
-}
-
-// dataKey returns the handle's organisation's data key, creating and
-// storing it if create is set. Must be called inside a transaction when
-// create is true. secret_data_keys is the organisation's alone: any handle
-// on it reaches the key, and the key alone reveals nothing.
-func (v *Vault) dataKey(ctx context.Context, sc *store.Scoped, create bool) ([]byte, error) {
-	org := sc.Org()
-	var wrapped []byte
-	err := sc.Q().QueryRowContext(ctx, `SELECT wrapped FROM secret_data_keys WHERE org_id=@sg_org`).Scan(&wrapped)
-	switch {
-	case err == nil:
-		k, err := open(v.master, wrapped, dataKeyAAD(org))
-		if err != nil {
-			return nil, fmt.Errorf("secrets: unwrap data key for org %q: %w", org, err)
-		}
-		return k, nil
-	case !errors.Is(err, sql.ErrNoRows):
-		return nil, fmt.Errorf("secrets: load data key for org %q: %w", org, err)
-	case !create:
-		return nil, fmt.Errorf("secrets: no data key for org %q: %w", org, store.ErrNotFound)
-	}
-	k := make([]byte, KeySize)
-	if _, err := io.ReadFull(rand.Reader, k); err != nil {
-		return nil, fmt.Errorf("secrets: generate data key for org %q: %w", org, err)
-	}
-	wrapped, err = seal(v.master, k, dataKeyAAD(org))
-	if err != nil {
-		return nil, fmt.Errorf("secrets: wrap data key for org %q: %w", org, err)
-	}
-	if _, err := sc.Q().ExecContext(ctx, `INSERT INTO secret_data_keys(org_id, wrapped, created_at) VALUES(@sg_org, @wrapped, @at)`,
-		sql.Named("wrapped", wrapped), sql.Named("at", time.Now().UnixNano())); err != nil {
-		return nil, fmt.Errorf("secrets: store data key for org %q: %w", org, err)
-	}
-	return k, nil
 }
 
 // audit appends e, about app, to the handle's organisation's chain inside
@@ -144,16 +139,12 @@ func AuditTo(ctx context.Context, l *audit.Log, org string) context.Context {
 // put writes a secret through tx, a handle in a transaction, and audits it.
 func (v *Vault) put(ctx context.Context, tx *store.Scoped, app, name, value, source, actor string) error {
 	org := tx.Org()
-	k, err := v.dataKey(ctx, tx, true)
+	ct, err := seal(ctx, tx, app, name, []byte(value))
 	if err != nil {
 		return err
 	}
-	ct, err := seal(k, []byte(value), secretAAD(org, app, name))
-	if err != nil {
-		return fmt.Errorf("secrets: encrypt %s/%s/%s: %w", org, app, name, err)
-	}
 	at := time.Now().UnixNano()
-	res, err := tx.Q().ExecContext(ctx, `UPDATE secrets SET ciphertext=@ct, source=@source, set_by=@by, set_at=@at
+	res, err := tx.Q().ExecContext(ctx, `UPDATE secrets SET value_enc=@ct, source=@source, set_by=@by, set_at=@at
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND name=@name`,
 		sql.Named("ct", ct), sql.Named("source", source), sql.Named("by", actor), sql.Named("at", at),
 		sql.Named("app", app), sql.Named("name", name))
@@ -165,7 +156,7 @@ func (v *Vault) put(ctx context.Context, tx *store.Scoped, app, name, value, sou
 		return fmt.Errorf("secrets: store %s/%s/%s: %w", org, app, name, err)
 	}
 	if n == 0 {
-		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at)
+		if _, err := tx.Q().ExecContext(ctx, `INSERT INTO secrets(org_id, app, name, value_enc, source, set_by, set_at)
 			VALUES(@sg_org, @app, @name, @ct, @source, @by, @at)`,
 			sql.Named("app", app), sql.Named("name", name), sql.Named("ct", ct),
 			sql.Named("source", source), sql.Named("by", actor), sql.Named("at", at)); err != nil {
@@ -185,25 +176,21 @@ func (v *Vault) put(ctx context.Context, tx *store.Scoped, app, name, value, sou
 // get decrypts a secret. It returns store.ErrNotFound (wrapped) if absent.
 func (v *Vault) get(ctx context.Context, sc *store.Scoped, app, name string) (string, error) {
 	org := sc.Org()
-	var ct []byte
-	err := sc.Q().QueryRowContext(ctx, `SELECT ciphertext FROM secrets
+	var ct atrest.Sealed
+	err := sc.Q().QueryRowContext(ctx, `SELECT value_enc FROM secrets
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND name=@name`,
 		sql.Named("app", app), sql.Named("name", name)).Scan(&ct)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("secrets: %s/%s/%s: %w", org, app, name, store.ErrNotFound)
 	}
+	if unreadable(err) {
+		return "", fmt.Errorf("secrets: %s/%s/%s: %w: %w", org, app, name, ErrDecrypt, err)
+	}
 	if err != nil {
 		return "", fmt.Errorf("secrets: load %s/%s/%s: %w", org, app, name, err)
 	}
-	k, err := v.dataKey(ctx, sc, false)
-	if err != nil {
-		return "", err
-	}
-	pt, err := open(k, ct, secretAAD(org, app, name))
-	if err != nil {
-		return "", fmt.Errorf("secrets: decrypt %s/%s/%s: %w", org, app, name, err)
-	}
-	return string(pt), nil
+	b, err := open(ctx, sc, app, name, ct)
+	return string(b), err
 }
 
 // Set stores (or rotates) a secret and audits secret.set with its name
@@ -372,8 +359,8 @@ func (v *Vault) Apps(ctx context.Context, sc *store.Scoped) ([]string, error) {
 }
 
 // Rehome moves every secret of from's app to to's newName, re-encrypting
-// each with to's data key (made if missing) and its new AAD
-// (<to's org>/<newName>/<name>), keeping its source, set_by and set_at, and
+// each for its new place
+// (to's organisation, newName, its name), keeping its source, set_by and set_at, and
 // deletes the source rows. It returns the names moved, sorted, and audits
 // nothing.
 //
@@ -414,9 +401,9 @@ func (v *Vault) Rehome(ctx context.Context, from, to *store.Scoped, app, newName
 	type row struct {
 		name, source, by string
 		at               int64
-		ct               []byte
+		ct               atrest.Sealed
 	}
-	rows, err := from.Q().QueryContext(ctx, `SELECT name, ciphertext, source, set_by, set_at FROM secrets
+	rows, err := from.Q().QueryContext(ctx, `SELECT name, value_enc, source, set_by, set_at FROM secrets
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app ORDER BY name`,
 		sql.Named("app", app))
 	if err != nil {
@@ -441,29 +428,19 @@ func (v *Vault) Rehome(ctx context.Context, from, to *store.Scoped, app, newName
 		return nil, nil
 	}
 
-	srcKey, err := v.dataKey(ctx, from, false)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(srcKey)
-	dstKey, err := v.dataKey(ctx, to, true)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(dstKey)
 	names := make([]string, 0, len(all))
 	for _, r := range all {
 		// One plaintext at a time, as bytes, wiped once sealed again.
-		pt, err := open(srcKey, r.ct, secretAAD(src, app, r.name))
+		pt, err := open(ctx, from, app, r.name, r.ct)
 		if err != nil {
-			return nil, fmt.Errorf("secrets: rehome: decrypt %s/%s/%s: %w", src, app, r.name, err)
+			return nil, fmt.Errorf("secrets: rehome: %w", err)
 		}
-		ct, err := seal(dstKey, pt, secretAAD(dst, newName, r.name))
+		ct, err := seal(ctx, to, newName, r.name, pt)
 		clear(pt)
 		if err != nil {
-			return nil, fmt.Errorf("secrets: rehome: encrypt %s/%s/%s: %w", dst, newName, r.name, err)
+			return nil, fmt.Errorf("secrets: rehome: %w", err)
 		}
-		if _, err := to.Q().ExecContext(ctx, `INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at)
+		if _, err := to.Q().ExecContext(ctx, `INSERT INTO secrets(org_id, app, name, value_enc, source, set_by, set_at)
 			VALUES(@sg_org, @app, @name, @ct, @source, @by, @at)`,
 			sql.Named("app", newName), sql.Named("name", r.name), sql.Named("ct", ct),
 			sql.Named("source", r.source), sql.Named("by", r.by), sql.Named("at", r.at)); err != nil {

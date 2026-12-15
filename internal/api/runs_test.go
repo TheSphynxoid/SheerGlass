@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
@@ -178,7 +179,7 @@ func TestStartRunRefusals(t *testing.T) {
 	wantStatus(t, err, http.StatusForbidden)
 
 	// The placement changed since the last deploy.
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE app_fragments SET node_id='n-elsewhere' WHERE org_id=? AND app=?`, org, "galerie"); err != nil {
+	if err := storetest.Exec(ctx, f.st, `UPDATE app_fragments SET node_id='n-elsewhere' WHERE org_id=? AND app=?`, org, "galerie"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.owner.StartRun(ctx, "galerie", migrateReq())

@@ -33,7 +33,8 @@ var restoreSelf = backup.RestoreSelf
 // backup: on a box where init never ran, it reads the recovery key on
 // stdin, restores the newest state snapshot (or --snapshot) of the default
 // organisation from --repo into the state directory, writes the master key
-// back from the recovery key, and checks the key opens the restored vault.
+// back from the recovery key, and checks the key opens the restored vault
+// (before anything is migrated).
 // Nothing is left behind when a step fails.
 func runRestore(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
@@ -124,7 +125,14 @@ func runRestore(args []string, out io.Writer) error {
 	if made, err = ownedFiles(dbFiles); err != nil {
 		return fmt.Errorf("restore: %w", err)
 	}
-	if err := secrets.WriteMasterKey(keyPath, master); err != nil {
+	// Before a migration, which would fail on the wrong key later and less
+	// clearly.
+	if err := store.CheckKey(ctx, dbPath, store.Options{Master: master}); errors.Is(err, store.ErrWrongMasterKey) {
+		return errors.New("restore: the recovery key does not decrypt the restored database: is it this box's recovery key?")
+	} else if err != nil {
+		return fmt.Errorf("restore: %w", err)
+	}
+	if err := secrets.WriteMasterKey(keyPath, master); err != nil { // it flushes the folder, the database's name too
 		return fmt.Errorf("restore: %w", err)
 	}
 	made = append(made, keyPath)
@@ -161,7 +169,7 @@ func checkRestoredVault(ctx context.Context, dbPath string, master []byte, org s
 	}
 	defer st.Close()
 	log := audit.New(st)
-	vault := secrets.New(log, master)
+	vault := secrets.New(log)
 	snap, err := settings.NewStore(vault, log).Snapshot(ctx, systemSettings(st, org))
 	if err != nil {
 		return "", fmt.Errorf("read the restored settings: %w", err)

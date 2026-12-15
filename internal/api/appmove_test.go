@@ -19,6 +19,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // MoveApp (Task 10): the move of the default organisation's galerie into
@@ -217,7 +218,7 @@ func TestMoveStopsNoContainer(t *testing.T) {
 // movedFragments is app's stored fragments in acme, by node.
 func movedFragments(t *testing.T, r *moveRig, app string) map[string]string {
 	t.Helper()
-	rows, err := store.Unscoped(r.st, "test: a moved app's stored fragments, as stored").QueryContext(context.Background(),
+	rows, err := storetest.Read(t, r.st).QueryContext(context.Background(),
 		`SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=?`, r.acme.ID, app)
 	if err != nil {
 		t.Fatal(err)
@@ -398,7 +399,7 @@ func TestMoveRecordsFollow(t *testing.T) {
 		`INSERT INTO imports (org_id, id, node_id, app, resource, spec, actor, created_at, done_at, ok) VALUES ('` + org + `', 'im-1', 'n', 'galerie', 'db', '{}', 'owner', 1, 2, 1)`,
 		`INSERT INTO job_state (org_id, app, job, last_fire) VALUES ('` + org + `', 'galerie', 'nightly', 1)`,
 	} {
-		if _, err := db.ExecContext(ctx, q); err != nil {
+		if err := storetest.Exec(ctx, r.st, q); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -525,7 +526,7 @@ func TestMoveNeverLogsSecrets(t *testing.T) {
 	r := newMoveRig(t, nil)
 	ctx := context.Background()
 	var ciphers []string
-	rows, err := store.Unscoped(r.st, "test: the app's ciphertexts").QueryContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app='galerie'`, org)
+	rows, err := storetest.Read(t, r.st).QueryContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app='galerie'`, org)
 	if err != nil {
 		t.Fatal(err)
 	}

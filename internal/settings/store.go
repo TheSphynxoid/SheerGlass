@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -361,18 +362,26 @@ func write(ctx context.Context, sc *store.Scoped, v *secrets.Vault, actor string
 // A handle refuses an upsert, so it updates the row and inserts it when
 // there was none.
 func putRow(ctx context.Context, sc *store.Scoped, key, value string, at int64, by string) error {
-	res, err := sc.Q().ExecContext(ctx, `UPDATE settings SET value=@value, updated_at=@at, updated_by=@by
+	row, err := store.RowKey(key)
+	if err != nil {
+		return err
+	}
+	sealed, err := sc.Seal(ctx, "settings", "value_enc", row, []byte(value))
+	if err != nil {
+		return err
+	}
+	res, err := sc.Q().ExecContext(ctx, `UPDATE settings SET value_enc=@value, updated_at=@at, updated_by=@by
 		WHERE org_id=@sg_org AND key=@key`,
-		sql.Named("value", value), sql.Named("at", at), sql.Named("by", by), sql.Named("key", key))
+		sql.Named("value", sealed), sql.Named("at", at), sql.Named("by", by), sql.Named("key", key))
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil || n > 0 {
 		return err
 	}
-	_, err = sc.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by)
+	_, err = sc.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value_enc, updated_at, updated_by)
 		VALUES(@sg_org, @key, @value, @at, @by)`,
-		sql.Named("key", key), sql.Named("value", value), sql.Named("at", at), sql.Named("by", by))
+		sql.Named("key", key), sql.Named("value", sealed), sql.Named("at", at), sql.Named("by", by))
 	return err
 }
 
@@ -543,21 +552,31 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 // keys no longer in the registry, and any secret key, are skipped.
 func readRows(ctx context.Context, sc *store.Scoped) (map[string]Row, error) {
 	org := sc.Org()
-	rs, err := sc.Q().QueryContext(ctx, `SELECT key, value, updated_at, updated_by FROM settings WHERE org_id=@sg_org`)
+	rs, err := sc.Q().QueryContext(ctx, `SELECT key, value_enc, updated_at, updated_by FROM settings WHERE org_id=@sg_org`)
 	if err != nil {
 		return nil, fmt.Errorf("settings: read org %q: %w", org, err)
 	}
 	defer rs.Close()
 	out := map[string]Row{}
 	for rs.Next() {
-		var k, v string
+		var k string
+		var sealed atrest.Sealed
 		var at int64
 		var r Row
-		if err := rs.Scan(&k, &v, &at, &r.UpdatedBy); err != nil {
+		if err := rs.Scan(&k, &sealed, &at, &r.UpdatedBy); err != nil {
 			return nil, fmt.Errorf("settings: read org %q: %w", org, err)
 		}
 		if e, ok := Lookup(k); !ok || e.Secret {
 			continue
+		}
+		row, err := store.RowKey(k)
+		if err != nil {
+			return nil, fmt.Errorf("settings: read org %q: %w", org, err)
+		}
+		v, err := sc.Unseal(ctx, "settings", "value_enc", row, sealed)
+		if err != nil {
+			// Never the default in its place: the setting is there.
+			return nil, fmt.Errorf("settings: read %s of org %q: %w", k, org, err)
 		}
 		r.Value = json.RawMessage(v)
 		r.UpdatedAt = time.Unix(0, at).UTC()

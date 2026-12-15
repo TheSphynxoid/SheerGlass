@@ -110,7 +110,7 @@ func lostBox(t *testing.T, restic, repo, ownerPassword string) string {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	vault := secrets.New(audit.New(st), master)
+	vault := secrets.New(audit.New(st))
 	if err := vault.Set(ctx, systemSettings(st, "default"), backup.PlatformApp, backup.LocalPasswordSecret, localSecret, "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestRestoreRebuildsALostBoxFromItsStateBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	got, err := secrets.New(audit.New(st), master).Resolve(context.Background(), systemSettings(st, "default"), backup.PlatformApp, backup.LocalPasswordSecret)
+	got, err := secrets.New(audit.New(st)).Resolve(context.Background(), systemSettings(st, "default"), backup.PlatformApp, backup.LocalPasswordSecret)
 	if err != nil || got != localSecret {
 		t.Fatalf("restored vault: %q, %v", got, err)
 	}

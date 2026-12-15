@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // appIDOf is the id of app in org.
@@ -163,7 +164,7 @@ func insertOldAudit(t *testing.T, st *store.Store, org string, ver int, prev str
 	}
 	sum := sha256.Sum256(append([]byte(prev), b...))
 	h := hex.EncodeToString(sum[:])
-	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+	if err := storetest.Exec(context.Background(), st, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		org, seq, "owner", source, ver, action, target, `{}`, at.UnixNano(), prev, h); err != nil {
 		t.Fatal(err)
 	}

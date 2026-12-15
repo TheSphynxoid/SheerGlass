@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha1"
 	"encoding/base32"
 	"encoding/binary"
@@ -125,11 +124,7 @@ func newUIFixtureUI(t *testing.T, opt func(o *api.Options), uiOpt func(o *Option
 	}
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
-	master := make([]byte, secrets.KeySize)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
-	vault := secrets.New(log, master)
+	vault := secrets.New(log)
 	clock := &fixClock{t: time.Now().UTC().Truncate(time.Second)}
 	o := api.Options{Store: st, Audit: log, Vault: vault, Version: "test", Now: clock.Now, NotifyResolver: uiNotifyResolver{}}
 	if opt != nil {

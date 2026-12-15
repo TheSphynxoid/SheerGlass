@@ -41,7 +41,7 @@ type DB struct {
 var defaults = map[string]string{"deployments.warnings": "[]", "approval_holds.masked_request": "{}"}
 
 var (
-	insertRe = regexp.MustCompile(`(?is)^\s*(INSERT(?:\s+OR\s+\w+)?\s+INTO)\s+(\w+)\s*\(([^)]*)\)\s*(VALUES.*)$`)
+	insertRe = regexp.MustCompile(`(?is)^\s*(INSERT(?:\s+OR\s+\w+)?\s+INTO)\s+(\w+)\s*\(([^)]*)\)\s*((?:VALUES|SELECT)\b.*)$`)
 	updateRe = regexp.MustCompile(`(?is)^\s*UPDATE\s+(\w+)\s+SET\s+(.*)$`)
 	setRe    = regexp.MustCompile(`(?s)^\s*(\w+)\s*=(.*)$`)
 )
@@ -56,9 +56,8 @@ func (d DB) columns(table string) []Column {
 	return out
 }
 
-// Exec runs q, an INSERT with VALUES or an UPDATE that may name plain
-// columns; anything else runs as it is. A WHERE, or a new value, can't use
-// one.
+// Exec runs q, an INSERT or an UPDATE that may name plain columns; anything
+// else runs as it is. A WHERE, a SELECT or a new value can't use one.
 func (d DB) Exec(ctx context.Context, q string, args ...any) error {
 	if m := insertRe.FindStringSubmatch(q); m != nil && len(d.columns(m[2])) > 0 {
 		return d.insert(ctx, m[1], m[2], m[3], m[4], args)
@@ -105,11 +104,31 @@ func (d DB) insert(ctx context.Context, verb, table, names, values string, args 
 				names, r = append(names, c.New), append(r, sealed)
 			}
 		}
+		if err := d.sealHashes(table, cols, get, &names, &r); err != nil {
+			return err
+		}
 		marks := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
 		if _, err := d.Q.ExecContext(ctx, verb+` `+table+`(`+strings.Join(names, ",")+`) VALUES(`+marks+`)`, r...); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+// sealHashes moves an audit entry's hashes to old_hashes_enc, where migration
+// 0024 and the audit log keep them (store.JoinHashes).
+func (d DB) sealHashes(table string, cols []string, get func(string) any, names *[]string, r *[]any) error {
+	h, p := slices.Index(cols, "hash"), slices.Index(cols, "prev_hash")
+	if table != "audit" || h < 0 || p < 0 || len(toBytes((*r)[h])) == 0 {
+		return nil
+	}
+	i := slices.IndexFunc(d.Columns, func(c Column) bool { return c.New == "old_hashes_enc" })
+	sealed, err := d.seal(d.Columns[i], get, slices.Concat(toBytes((*r)[h]), []byte{0}, toBytes((*r)[p])))
+	if err != nil {
+		return err
+	}
+	(*r)[h], (*r)[p] = "", ""
+	*names, *r = append(*names, "old_hashes_enc"), append(*r, sealed)
 	return nil
 }
 
@@ -151,7 +170,21 @@ func (d DB) update(ctx context.Context, table, rest string, args []any) error {
 	if err != nil {
 		return err
 	}
+	// A row that gets another key is encrypted again for it.
+	rekeyed := slices.ContainsFunc(other, func(it item) bool {
+		return slices.ContainsFunc(d.columns(table), func(c Column) bool { return c.Org == it.name || slices.Contains(c.Row, it.name) })
+	})
 	for _, r := range rows {
+		var opened [][]byte
+		if rekeyed {
+			for _, c := range d.columns(table) {
+				b, err := d.open(ctx, c, r[0])
+				if err != nil {
+					return err
+				}
+				opened = append(opened, b)
+			}
+		}
 		var sets []string
 		var sargs []any
 		for _, it := range other {
@@ -163,22 +196,105 @@ func (d DB) update(ctx context.Context, table, rest string, args []any) error {
 				return err
 			}
 		}
-		for i, it := range plain {
-			for _, c := range d.columns(table) {
-				if c.Old != it.name {
-					continue
+		for i, c := range d.columns(table) {
+			at := slices.IndexFunc(plain, func(it item) bool { return it.name == c.Old })
+			var text []byte
+			switch {
+			case at >= 0:
+				text = toBytes(r[at+1])
+			case rekeyed:
+				text = opened[i]
+			default:
+				continue
+			}
+			key, err := d.key(ctx, c, r[0])
+			if err != nil {
+				return err
+			}
+			sealed, err := d.seal(c, key, text)
+			if err != nil {
+				return err
+			}
+			if _, err := d.Q.ExecContext(ctx, `UPDATE `+table+` SET `+c.New+`=? WHERE rowid=?`, sealed, r[0]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// open is the opened value of c in row rowid.
+func (d DB) open(ctx context.Context, c Column, rowid any) ([]byte, error) {
+	rows, err := d.read(ctx, `SELECT `+c.New+` FROM `+c.Table+` WHERE rowid=?`, []any{rowid})
+	if err != nil {
+		return nil, err
+	}
+	get, err := d.key(ctx, c, rowid)
+	if err != nil {
+		return nil, err
+	}
+	org, row := place(c, get)
+	return d.Open(c, org, row, toBytes(rows[0][0]))
+}
+
+// Copy copies every table into dst, an empty database, with each plain column
+// back under its old name and opened.
+func (d DB) Copy(ctx context.Context, dst Querier) error {
+	tables, err := d.read(ctx, `SELECT name FROM sqlite_master WHERE type='table' ORDER BY name`, nil)
+	if err != nil {
+		return err
+	}
+	for _, t := range tables {
+		table := fmt.Sprint(t[0])
+		info, err := d.read(ctx, `SELECT name, type FROM pragma_table_info(?)`, []any{table})
+		if err != nil {
+			return err
+		}
+		var names, defs []string
+		for _, c := range info {
+			names = append(names, fmt.Sprint(c[0]))
+			defs = append(defs, fmt.Sprintf("%s %s", c[0], c[1]))
+		}
+		plain := d.columns(table)
+		for _, c := range plain {
+			defs = append(defs, c.Old) // no type: the bytes as they are
+		}
+		if _, err := dst.ExecContext(ctx, `CREATE TABLE `+table+`(`+strings.Join(defs, ", ")+`)`); err != nil {
+			return err
+		}
+		rows, err := d.read(ctx, `SELECT `+strings.Join(names, ", ")+` FROM `+table, nil)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			get := func(name string) any { return r[slices.Index(names, name)] }
+			all := slices.Clone(r)
+			for _, c := range plain {
+				org, row := place(c, get)
+				b, err := d.Open(c, org, row, toBytes(get(c.New)))
+				switch {
+				case err == nil:
+				case table == "secrets": // a test may have damaged one on purpose
+					b = []byte("(does not open)")
+				default:
+					return err
 				}
-				key, err := d.key(ctx, c, r[0])
+				all = append(all, string(b))
+			}
+			if i := slices.Index(names, "old_hashes_enc"); table == "audit" && i >= 0 && r[i] != nil {
+				// Where the hashes were before migration 0024.
+				c := d.Columns[slices.IndexFunc(d.Columns, func(c Column) bool { return c.New == "old_hashes_enc" })]
+				org, row := place(c, get)
+				b, err := d.Open(c, org, row, toBytes(r[i]))
 				if err != nil {
 					return err
 				}
-				sealed, err := d.seal(c, key, toBytes(r[i+1]))
-				if err != nil {
-					return err
-				}
-				if _, err := d.Q.ExecContext(ctx, `UPDATE `+table+` SET `+c.New+`=? WHERE rowid=?`, sealed, r[0]); err != nil {
-					return err
-				}
+				hash, prev, _ := strings.Cut(string(b), "\x00")
+				all[slices.Index(names, "hash")], all[slices.Index(names, "prev_hash")] = hash, prev
+			}
+			marks := strings.TrimSuffix(strings.Repeat("?,", len(all)), ",")
+			if _, err := dst.ExecContext(ctx, `INSERT INTO `+table+` VALUES(`+marks+`)`, all...); err != nil {
+				return err
 			}
 		}
 	}

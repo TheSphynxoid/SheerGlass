@@ -13,7 +13,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
-	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // pollCaps polls the node's assignment after generation after with the
@@ -41,9 +41,8 @@ func (f *fixture) pollCaps(t *testing.T, after int64, rename bool) (int, *model.
 func renameInFragment(t *testing.T, f *fixture, app, from, to string) {
 	t.Helper()
 	ctx := context.Background()
-	db := store.Unscoped(f.st, "test")
 	var raw string
-	if err := db.QueryRowContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`, org, app, f.nodeID).Scan(&raw); err != nil {
+	if err := storetest.Read(t, f.st).QueryRowContext(ctx, `SELECT fragment FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`, org, app, f.nodeID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var frag model.Assignment
@@ -63,7 +62,7 @@ func renameInFragment(t *testing.T, f *fixture, app, from, to string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`, string(b), org, app, f.nodeID); err != nil {
+	if err := storetest.Exec(ctx, f.st, `UPDATE app_fragments SET fragment=? WHERE org_id=? AND app=? AND node_id=?`, string(b), org, app, f.nodeID); err != nil {
 		t.Fatal(err)
 	}
 }

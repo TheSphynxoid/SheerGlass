@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // memberActor creates account name with role in org and returns it acting
@@ -516,7 +517,7 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if err := f.vault.Set(ctx, allApps(f.st, o.ID), "web", "KEY", "s3cret-value", "ann"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO settings(org_id, key, value, updated_at, updated_by) VALUES(?, 'domain', '"acme.test"', 1, 'ann')`, o.ID); err != nil {
+	if err := storetest.Exec(ctx, f.st, `INSERT INTO settings(org_id, key, value, updated_at, updated_by) VALUES(?, 'domain', '"acme.test"', 1, 'ann')`, o.ID); err != nil {
 		t.Fatal(err)
 	}
 	atok := putToken(t, f.st, o.ID, ann.Account, kindPersonal, "t", []string{"read"}, time.Time{})
@@ -532,10 +533,10 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if _, err := allApps(f.st, o.ID).Member(ctx, ann.Account); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("membership stays: %v", err)
 	}
-	for _, table := range []string{"secrets", "secret_data_keys", "settings"} {
+	for _, from := range []string{"secrets WHERE", "settings WHERE", "data_keys WHERE purpose='vault' AND"} {
 		var n int
-		if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID).Scan(&n); err != nil || n != 0 {
-			t.Errorf("%s rows left = %d, %v", table, n, err)
+		if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+` org_id=?`, o.ID).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s org_id=...: %d rows left, %v", from, n, err)
 		}
 	}
 	if code, _ := postAs(t, f, http.MethodGet, "/v1/apps", atok, ""); code != http.StatusUnauthorized {

@@ -71,7 +71,7 @@ func openV0153With(t *testing.T, opt func(*Options)) (*store.Store, *Server, *se
 	}
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
-	vault := secrets.New(log, fixtureMaster())
+	vault := secrets.New(log)
 	ss := settings.NewStore(vault, log)
 	holder := settings.NewHolder(org, settingsLoad(ss, st))
 	opts := Options{Store: st, Audit: log, Vault: vault, Data: fakeDriver{}, PollTimeout: time.Second,

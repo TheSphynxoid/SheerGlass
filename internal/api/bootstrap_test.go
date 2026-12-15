@@ -11,6 +11,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // newBoxToken mints a box token for org and returns it.
@@ -31,7 +32,7 @@ func newBoxToken(t *testing.T, f *fixture) string {
 func auditText(t *testing.T, st *store.Store) string {
 	t.Helper()
 	var s string
-	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(),
+	if err := storetest.Read(t, st).QueryRowContext(context.Background(),
 		`SELECT COALESCE(group_concat(actor||' '||action||' '||target||' '||data, char(10)), '') FROM audit`).Scan(&s); err != nil {
 		t.Fatal(err)
 	}

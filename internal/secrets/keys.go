@@ -1,8 +1,6 @@
 package secrets
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base32"
 	"errors"
@@ -14,7 +12,7 @@ import (
 	"strings"
 )
 
-// KeySize is the length in bytes of the master key and of data keys.
+// KeySize is the length in bytes of the master key.
 const KeySize = 32
 
 // syncDir flushes a folder's entries, so that a new file's name survives a
@@ -119,45 +117,4 @@ func MasterKeyFromRecovery(s string) ([]byte, error) {
 		return nil, fmt.Errorf("secrets: recovery key decodes to %d bytes, want %d", len(key), KeySize)
 	}
 	return key, nil
-}
-
-// seal encrypts plaintext with AES-256-GCM under key, binding aad. The output
-// is nonce || ciphertext.
-func seal(key, plaintext, aad []byte) ([]byte, error) {
-	g, err := newGCM(key)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, g.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, err
-	}
-	return g.Seal(nonce, nonce, plaintext, aad), nil
-}
-
-// open reverses seal. Any failure is reported as ErrDecrypt without detail.
-func open(key, sealed, aad []byte) ([]byte, error) {
-	g, err := newGCM(key)
-	if err != nil {
-		return nil, ErrDecrypt
-	}
-	if len(sealed) < g.NonceSize() {
-		return nil, ErrDecrypt
-	}
-	pt, err := g.Open(nil, sealed[:g.NonceSize()], sealed[g.NonceSize():], aad)
-	if err != nil {
-		return nil, ErrDecrypt
-	}
-	return pt, nil
-}
-
-func newGCM(key []byte) (cipher.AEAD, error) {
-	if len(key) != KeySize {
-		return nil, fmt.Errorf("secrets: key has %d bytes, want %d", len(key), KeySize)
-	}
-	b, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCM(b)
 }

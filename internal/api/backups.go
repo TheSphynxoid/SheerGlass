@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -234,7 +235,7 @@ const ownRepo = `(repo_org='' OR repo_org=org_id)`
 // of sc's. The runs of a moved app from before its move are not among
 // them (preMoveRuns).
 func runs(ctx context.Context, sc *store.Scoped, app, resource string) ([]backup.Result, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT target, kind, ok, error, size_bytes, at FROM backup_runs
+	rows, err := sc.Q().QueryContext(ctx, `SELECT seq, target, kind, ok, error_enc, size_bytes, at FROM backup_runs
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
 		AND app=@app AND resource=@resource AND `+ownRepo+` ORDER BY at, seq`, sql.Named("app", app), sql.Named("resource", resource))
 	if err != nil {
@@ -244,10 +245,20 @@ func runs(ctx context.Context, sc *store.Scoped, app, resource string) ([]backup
 	var out []backup.Result
 	for rows.Next() {
 		r := backup.Result{App: app, Resource: resource}
-		var at int64
-		if err := rows.Scan(&r.Target, &r.Kind, &r.OK, &r.Error, &r.SizeBytes, &at); err != nil {
+		var seq, at int64
+		var sealed atrest.Sealed
+		if err := rows.Scan(&seq, &r.Target, &r.Kind, &r.OK, &sealed, &r.SizeBytes, &at); err != nil {
 			return nil, err
 		}
+		row, err := store.RowKey(seq)
+		if err != nil {
+			return nil, err
+		}
+		text, err := sc.Unseal(ctx, "backup_runs", "error_enc", row, sealed)
+		if err != nil {
+			return nil, err
+		}
+		r.Error = string(text)
 		r.At = time.Unix(0, at).UTC()
 		out = append(out, r)
 	}

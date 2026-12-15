@@ -403,9 +403,13 @@ func writeFragments(ctx context.Context, sc *store.Scoped, app, deployment strin
 		if err != nil {
 			return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, err)
 		}
-		if _, err := sc.Q().ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation, settled)
+		sealed, err := sealFragment(ctx, sc, app, nodeID, b)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := sc.Q().ExecContext(ctx, `INSERT INTO app_fragments(org_id, app, node_id, fragment_enc, deployment, generation, settled)
 			VALUES(@sg_org, @app, @node, @fragment, @deployment, 0, 0)`,
-			sql.Named("app", app), sql.Named("node", nodeID), sql.Named("fragment", string(b)),
+			sql.Named("app", app), sql.Named("node", nodeID), sql.Named("fragment", sealed),
 			sql.Named("deployment", deployment)); err != nil {
 			return nil, err
 		}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -164,10 +165,18 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err := txs.Q().ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+		row, err := store.RowKey(id)
+		if err != nil {
+			return err
+		}
+		sealed, err := txs.Seal(ctx, "imports", "spec_enc", row, spec)
+		if err != nil {
+			return err
+		}
+		if _, err := txs.Q().ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec_enc, actor, created_at)
 			VALUES(@sg_org, @id, @node, @app, @resource, @spec, @actor, @at)`,
 			sql.Named("id", id), sql.Named("node", nodeID), sql.Named("app", app), sql.Named("resource", resource),
-			sql.Named("spec", string(spec)), sql.Named("actor", a.Name), sql.Named("at", now.UnixNano())); err != nil {
+			sql.Named("spec", sealed), sql.Named("actor", a.Name), sql.Named("at", now.UnixNano())); err != nil {
 			return err
 		}
 		data := map[string]any{"request": id, "kind": req.Kind, "node": nodeID, "from": importFrom(req), "replace": req.Replace}
@@ -263,33 +272,60 @@ type importRow struct {
 // nodeImportRow is import id of nc's node: another node's import is
 // store.ErrNotFound, as an unknown one is.
 func nodeImportRow(ctx context.Context, nc *store.NodeScoped, id string) (*importRow, error) {
-	return scanImportRow(nc.Q().QueryRowContext(ctx, `SELECT org_id, id, node_id, app, resource, spec, created_at, done_at, ok, error, result
-		FROM imports WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)), id)
+	return scanImportRow(nc.Q().QueryRowContext(ctx, `SELECT org_id, id, node_id, app, resource, spec_enc, created_at, done_at, ok, error_enc, result_enc
+		FROM imports WHERE org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND node_id=@sg_node AND id=@id`, sql.Named("id", id)), id,
+		func(org, column string, v atrest.Sealed) ([]byte, error) {
+			row, err := store.RowKey(id)
+			if err != nil {
+				return nil, err
+			}
+			return nc.Unseal(ctx, org, "imports", column, row, v)
+		})
 }
 
 // scopedImportRow is importRow through sc: an import of an app outside sc
 // is store.ErrNotFound, as an unknown one is.
 func scopedImportRow(ctx context.Context, sc *store.Scoped, id string) (*importRow, error) {
-	return scanImportRow(sc.Q().QueryRowContext(ctx, `SELECT org_id, id, node_id, app, resource, spec, created_at, done_at, ok, error, result
+	return scanImportRow(sc.Q().QueryRowContext(ctx, `SELECT org_id, id, node_id, app, resource, spec_enc, created_at, done_at, ok, error_enc, result_enc
 		FROM imports WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id`,
-		sql.Named("id", id)), id)
+		sql.Named("id", id)), id,
+		func(_, column string, v atrest.Sealed) ([]byte, error) {
+			row, err := store.RowKey(id)
+			if err != nil {
+				return nil, err
+			}
+			return sc.Unseal(ctx, "imports", column, row, v)
+		})
 }
 
-// scanImportRow scans import id's row; sql.ErrNoRows is store.ErrNotFound.
-func scanImportRow(row *sql.Row, id string) (*importRow, error) {
+// scanImportRow scans import id's row, whose encrypted columns unseal opens
+// (the row's organisation is org); sql.ErrNoRows is store.ErrNotFound.
+func scanImportRow(row *sql.Row, id string, unseal func(org, column string, v atrest.Sealed) ([]byte, error)) (*importRow, error) {
 	var ir importRow
-	var spec string
+	var spec, errText, result atrest.Sealed
 	err := row.Scan(&ir.org, &ir.id, &ir.node, &ir.app, &ir.resource, &spec,
-		&ir.created, &ir.done, &ir.ok, &ir.errText, &ir.result)
+		&ir.created, &ir.done, &ir.ok, &errText, &result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, store.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal([]byte(spec), &ir.spec); err != nil {
+	text, err := unseal(ir.org, "spec_enc", spec)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(text, &ir.spec); err != nil {
 		return nil, fmt.Errorf("import %s: spec: %w", id, err)
 	}
+	if text, err = unseal(ir.org, "error_enc", errText); err != nil {
+		return nil, err
+	}
+	ir.errText = string(text)
+	if text, err = unseal(ir.org, "result_enc", result); err != nil {
+		return nil, err
+	}
+	ir.result = string(text)
 	return &ir, nil
 }
 

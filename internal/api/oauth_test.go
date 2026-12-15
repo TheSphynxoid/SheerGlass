@@ -24,6 +24,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 const testIssuer = "https://sheerglass.example.net"
@@ -659,7 +660,7 @@ func TestOAuthNeverLogsSecrets(t *testing.T) {
 		}
 	}
 	var trail strings.Builder
-	rows, err := store.Unscoped(e.f.st, "test").QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
+	rows, err := storetest.Read(t, e.f.st).QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
 	if err != nil {
 		t.Fatal(err)
 	}

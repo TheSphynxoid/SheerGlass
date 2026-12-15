@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -54,7 +55,7 @@ func TestDataDriverIsPostgres(t *testing.T) {
 	}
 	defer st.Close()
 	log := audit.New(st)
-	vault := secrets.New(log, make([]byte, secrets.KeySize))
+	vault := secrets.New(log)
 	ctx := context.Background()
 	sizes := config.DefaultSizes()
 	cs, _, err := newDataDriver(systemVault(st, vault), defaultHolder()).Containers(ctx, names.NewLegacyTable("a", nil), store.DataIdentity{Org: "default", Name: "a"}, "default", "a", "db", spec.Resource{Postgres: "17"})
@@ -79,7 +80,7 @@ func TestDataDriverNeedsSmallSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	vault := secrets.New(audit.New(st), make([]byte, secrets.KeySize))
+	vault := secrets.New(audit.New(st))
 	h := settings.NewHolder("default", func(context.Context, string) (*settings.Snapshot, error) {
 		return &settings.Snapshot{Sizes: map[string]config.Size{"medium": {CPUs: 1, MemoryMB: 1024}}}, nil
 	})
@@ -314,6 +315,58 @@ func TestServeRefusesInvalidLegacyValue(t *testing.T) {
 	}
 }
 
+// With a key that isn't the database's, serve and every command on the box
+// stop, say what to do, and change nothing.
+func TestAnotherMasterKeyIsRefused(t *testing.T) {
+	b := newBox(t)
+	if err := b.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadServer(b.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath, dbPath := filepath.Join(cfg.StateDir, masterKeyFile), filepath.Join(cfg.StateDir, stateDB)
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.InitMasterKey(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := b.readFile(t, b.boxToken)
+	asRoot(t, true)
+	for _, args := range [][]string{
+		{"serve", "-config", b.cfg},
+		{"box-token", "-config", b.cfg, "-box-token-file", b.boxToken},
+		{"revoke-legacy-tokens", "-config", b.cfg, "-box-token-file", b.boxToken},
+		{"join-token", "-config", b.cfg},
+	} {
+		err := run(args, &bytes.Buffer{})
+		if !errors.Is(err, store.ErrWrongMasterKey) {
+			t.Errorf("%s with another key: %v", args[0], err)
+			continue
+		}
+		for _, want := range []string{keyPath, "nothing was changed", "The master key is missing"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: the error lacks %q: %v", args[0], want, err)
+			}
+		}
+	}
+	if after, err := os.ReadFile(dbPath); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the database changed (%v)", err)
+	}
+	if fi, err := os.Stat(dbPath + "-wal"); err == nil && fi.Size() > 0 {
+		t.Error("something was written to the write-ahead log")
+	}
+	if b.readFile(t, b.boxToken) != box {
+		t.Error("box.token changed")
+	}
+}
+
 // The self-backup loop takes a new schedule without a restart, refuses an
 // invalid one and keeps the running schedule, and reads the self target at
 // each run. It runs on a fake clock, stepped to each due time.
@@ -450,7 +503,7 @@ func TestServeStartsWhenStartupRecomposeFails(t *testing.T) {
 		`INSERT INTO specs(org_id, app, version, raw, digest, created_at) VALUES('default', 'blog', 1, 'name: [broken', 'x', 0)`,
 		`INSERT INTO app_fragments(org_id, app, node_id, fragment, deployment, generation) VALUES('default', 'blog', 'n-1', '{}', 'd-1', 1)`,
 	} {
-		if _, err := store.Unscoped(s.st, "test").ExecContext(ctx, q); err != nil {
+		if err := storetest.Exec(ctx, s.st, q); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -140,7 +141,7 @@ func (s *Server) finish(ctx context.Context, tx *store.Store, sc *store.Scoped, 
 // unsettled lists the fragments of sc's apps on nodeID that no report has
 // settled yet, by app.
 func unsettled(ctx context.Context, sc *store.Scoped, nodeID string) ([]pendingFragment, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT app, deployment, generation, fragment FROM app_fragments
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, deployment, generation, fragment_enc FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
 		AND node_id=@node AND settled=0 ORDER BY app`, sql.Named("node", nodeID))
 	if err != nil {
@@ -150,8 +151,12 @@ func unsettled(ctx context.Context, sc *store.Scoped, nodeID string) ([]pendingF
 	var out []pendingFragment
 	for rows.Next() {
 		var pf pendingFragment
-		var raw string
-		if err := rows.Scan(&pf.app, &pf.deployment, &pf.generation, &raw); err != nil {
+		var sealed atrest.Sealed
+		if err := rows.Scan(&pf.app, &pf.deployment, &pf.generation, &sealed); err != nil {
+			return nil, err
+		}
+		raw, err := openFragment(ctx, sc, pf.app, nodeID, sealed)
+		if err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &pf.frag); err != nil {

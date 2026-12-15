@@ -23,6 +23,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // A rename (RenameApp) changes records only: galerie, deployed on the
@@ -65,7 +66,7 @@ func deployGalerie(t *testing.T, f *fixture) {
 // node.
 func rawFragments(t *testing.T, f *fixture, app string) map[string]string {
 	t.Helper()
-	rows, err := store.Unscoped(f.st, "test: an app's stored fragments, as stored").QueryContext(context.Background(),
+	rows, err := storetest.Read(t, f.st).QueryContext(context.Background(),
 		`SELECT node_id, fragment FROM app_fragments WHERE org_id=? AND app=?`, org, app)
 	if err != nil {
 		t.Fatal(err)
@@ -613,7 +614,7 @@ func TestRenameNeverLogsSecrets(t *testing.T) {
 	f := galerieToRename(t, false, nil)
 	ctx := context.Background()
 	var ciphers []string
-	rows, err := store.Unscoped(f.st, "test: the app's ciphertexts").QueryContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app='galerie'`, org)
+	rows, err := storetest.Read(t, f.st).QueryContext(ctx, `SELECT ciphertext FROM secrets WHERE org_id=? AND app='galerie'`, org)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -957,7 +958,7 @@ func insertPreIDAudit(t *testing.T, st *store.Store, orgID, action, target strin
 	ctx := context.Background()
 	var seq int64
 	var prev string
-	if err := store.Unscoped(st, "test").QueryRowContext(ctx, `SELECT seq, hash FROM audit WHERE org_id=? ORDER BY seq DESC LIMIT 1`, orgID).Scan(&seq, &prev); err != nil {
+	if err := storetest.Read(t, st).QueryRowContext(ctx, `SELECT seq, hash FROM audit WHERE org_id=? ORDER BY seq DESC LIMIT 1`, orgID).Scan(&seq, &prev); err != nil {
 		t.Fatal(err)
 	}
 	seq++
@@ -973,7 +974,7 @@ func insertPreIDAudit(t *testing.T, st *store.Store, orgID, action, target strin
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(append([]byte(prev), b...))
-	if _, err := store.Unscoped(st, "test").ExecContext(ctx, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash)
+	if err := storetest.Exec(ctx, st, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, orgID, seq, ActorSystem, audit.SourceCLI, audit.DigestV2, action, target, string(raw), at.UnixNano(), prev, hex.EncodeToString(sum[:])); err != nil {
 		t.Fatal(err)
 	}

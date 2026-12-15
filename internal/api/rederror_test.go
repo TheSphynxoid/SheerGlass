@@ -10,10 +10,11 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
-// wholeDB is every byte of f's database, as a snapshot of it holds them:
-// every stored row and audit entry.
+// wholeDB is every byte of f's database, as a snapshot of it holds them, and
+// what its encrypted columns hold: every stored row and audit entry.
 func wholeDB(t *testing.T, f *fixture) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "snapshot.db")
@@ -24,14 +25,14 @@ func wholeDB(t *testing.T, f *fixture) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	return string(b) + storetest.Text(t, f.st)
 }
 
 // spoilSecret makes the stored secret name of org's app unreadable.
 func spoilSecret(t *testing.T, f *fixture, org, app, name string) {
 	t.Helper()
 	res, err := store.Unscoped(f.st, "test: a secret that cannot be opened").ExecContext(context.Background(),
-		`UPDATE secrets SET ciphertext=x'00' WHERE org_id=? AND app=? AND name=?`, org, app, name)
+		`UPDATE secrets SET value_enc=CAST(x'5347'||x'01'||zeroblob(40) AS BLOB) WHERE org_id=? AND app=? AND name=?`, org, app, name)
 	if err != nil {
 		t.Fatal(err)
 	}

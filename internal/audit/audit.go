@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -235,12 +236,20 @@ func appendIn(ctx context.Context, w, chain *store.Scoped, e *Entry, raw string)
 	}
 	e.Seq, e.PrevHash = 1, GenesisHash
 	var seq int64
-	var hash string
-	row := chain.Q().QueryRowContext(ctx, `SELECT seq, hash FROM audit WHERE org_id=@sg_org
+	var head storedHashes
+	row := chain.Q().QueryRowContext(ctx, `SELECT seq, prev_hash, hash, old_hashes_enc FROM audit WHERE org_id=@sg_org
 		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) ORDER BY seq DESC LIMIT 1`)
-	switch err := row.Scan(&seq, &hash); {
+	switch err := row.Scan(&seq, &head.prev, &head.hash, &head.sealed); {
 	case err == nil:
-		e.Seq, e.PrevHash = seq+1, hash
+		e.Seq = seq + 1
+		switch _, hash, err := head.open(ctx, chain, seq); {
+		case err == nil:
+			e.PrevHash = hash
+		case !unreadable(err):
+			return err
+		}
+		// A head that can't be opened stops no work: the entry starts from
+		// GenesisHash again, and Verify reports the head.
 	case !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
@@ -249,18 +258,81 @@ func appendIn(ctx context.Context, w, chain *store.Scoped, e *Entry, raw string)
 		return err
 	}
 	e.Hash = h
+	key, err := store.RowKey(e.Seq)
+	if err != nil {
+		return err
+	}
+	data, err := w.Seal(ctx, "audit", "data_enc", key, []byte(raw))
+	if err != nil {
+		return err
+	}
+	// The digest has no key: in the clear, it would let anyone with the file
+	// test a guess of the entry.
+	hashes, err := w.Seal(ctx, "audit", "old_hashes_enc", key, store.JoinHashes(e.Hash, e.PrevHash))
+	if err != nil {
+		return err
+	}
 	_, err = w.Q().ExecContext(ctx,
-		`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash)
-		VALUES (@sg_org, @seq, @actor, @source, @v, @action, @target, @app_id, @data, @at, @prev, @hash)`,
+		`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, app_id, data_enc, at, prev_hash, hash, old_hashes_enc)
+		VALUES (@sg_org, @seq, @actor, @source, @v, @action, @target, @app_id, @data, @at, '', '', @hashes)`,
 		sql.Named("seq", e.Seq), sql.Named("actor", e.Actor), sql.Named("source", e.Source), sql.Named("v", e.DigestVersion),
-		sql.Named("action", e.Action), sql.Named("target", e.Target), sql.Named("app_id", e.AppID), sql.Named("data", raw),
-		sql.Named("at", e.At.UnixNano()), sql.Named("prev", e.PrevHash), sql.Named("hash", e.Hash))
+		sql.Named("action", e.Action), sql.Named("target", e.Target), sql.Named("app_id", e.AppID), sql.Named("data", data),
+		sql.Named("at", e.At.UnixNano()), sql.Named("hashes", hashes))
 	return err
+}
+
+// storedHashes is an entry's hash columns as stored: the plain ones are empty
+// and sealed (old_hashes_enc) holds both.
+type storedHashes struct {
+	prev, hash string
+	sealed     []byte // scanned by open, so that a damaged one is the entry's fault
+}
+
+// errHashes is an entry whose hashes are not sealed: whoever can write to the
+// file could make such ones.
+var errHashes = fmt.Errorf("audit: the entry's hashes are not as they were stored: %w", atrest.ErrCannotOpen)
+
+func (h storedHashes) open(ctx context.Context, sc *store.Scoped, seq int64) (prev, hash string, err error) {
+	if h.sealed == nil || h.prev != "" || h.hash != "" {
+		return "", "", errHashes
+	}
+	b, err := openCell(ctx, sc, "old_hashes_enc", seq, h.sealed)
+	if err != nil {
+		return "", "", err
+	}
+	if hash, prev = store.SplitHashes(b); hash == "" {
+		return "", "", errHashes
+	}
+	return prev, hash, nil
+}
+
+// openCell opens raw, the entry seq's value of column.
+func openCell(ctx context.Context, sc *store.Scoped, column string, seq int64, raw []byte) ([]byte, error) {
+	row, err := store.RowKey(seq)
+	if err != nil {
+		return nil, err
+	}
+	var v atrest.Sealed
+	if raw != nil {
+		if err := v.Scan(raw); errors.Is(err, atrest.ErrNewerVersion) {
+			return nil, fmt.Errorf("audit: entry %d: %w", seq, err)
+		} else if err != nil {
+			return nil, fmt.Errorf("audit: entry %d: %w: %w", seq, atrest.ErrCannotOpen, err)
+		}
+	}
+	return sc.Unseal(ctx, "audit", column, row, v)
+}
+
+// unreadable reports an entry that is stored and can't be opened, as against
+// a database that can't be read now.
+func unreadable(err error) bool {
+	return errors.Is(err, atrest.ErrCannotOpen) || errors.Is(err, atrest.ErrNewerVersion)
 }
 
 // Verify walks the chain of the handle's organisation and returns the seq
 // of the first entry that is altered, out of sequence (including a deleted
-// one) or mislinked. Also reported: an unknown digest version; an entry of
+// one), mislinked, or whose encrypted data or hashes don't open (also one
+// moved from another entry). Also reported: an unknown digest version; an entry of
 // a lower version than one before it (a downgrade); a v1 entry with a
 // stored source; and an entry before v3 with an app id, which its digest
 // does not cover. 0 means intact. The walk needs the whole chain: a handle
@@ -272,7 +344,7 @@ func (l *Log) Verify(ctx context.Context, sc *store.Scoped) (int64, error) {
 	}
 	org := sc.Org()
 	rows, err := sc.Q().QueryContext(ctx,
-		`SELECT seq, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash FROM audit
+		`SELECT seq, actor, source, digest_version, action, target, app_id, data_enc, at, prev_hash, hash, old_hashes_enc FROM audit
 		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) ORDER BY seq`)
 	if err != nil {
 		return 0, err
@@ -282,12 +354,28 @@ func (l *Log) Verify(ctx context.Context, sc *store.Scoped) (int64, error) {
 	for rows.Next() {
 		var seq, at int64
 		var ver int
-		var actor, source, action, target, appID, data, ph, h string
-		if err := rows.Scan(&seq, &actor, &source, &ver, &action, &target, &appID, &data, &at, &ph, &h); err != nil {
+		var actor, source, action, target, appID string
+		var sealed []byte
+		var hashes storedHashes
+		if err := rows.Scan(&seq, &actor, &source, &ver, &action, &target, &appID, &sealed, &at, &hashes.prev, &hashes.hash, &hashes.sealed); err != nil {
 			return 0, err
 		}
-		if seq != want || ph != prev {
+		if seq != want {
 			return want, nil
+		}
+		ph, h, err := hashes.open(ctx, sc, seq)
+		if unreadable(err) || err == nil && ph != prev {
+			return seq, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		data, err := openCell(ctx, sc, "data_enc", seq, sealed)
+		if unreadable(err) {
+			return seq, nil
+		}
+		if err != nil {
+			return 0, err
 		}
 		switch {
 		case ver < DigestV1 || ver > DigestV3, ver < top,
@@ -295,7 +383,7 @@ func (l *Log) Verify(ctx context.Context, sc *store.Scoped) (int64, error) {
 			return seq, nil
 		}
 		top = ver
-		calc, err := digest(ver, prev, seq, org, actor, source, action, target, appID, data, time.Unix(0, at))
+		calc, err := digest(ver, prev, seq, org, actor, source, action, target, appID, string(data), time.Unix(0, at))
 		if err != nil || calc != h {
 			return seq, nil
 		}
@@ -417,7 +505,7 @@ func appIDs(ctx context.Context, sc *store.Scoped) ([]string, error) {
 	return ids, rows.Err()
 }
 
-const entryCols = `seq, org_id, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash`
+const entryCols = `seq, org_id, actor, source, digest_version, action, target, app_id, data_enc, at, prev_hash, hash, old_hashes_enc`
 
 // where is f's conditions, appended to a WHERE, and the ORDER BY and
 // LIMIT, with their named arguments.
@@ -491,17 +579,25 @@ func listRows(ctx context.Context, sc *store.Scoped, q string, args []any, f Fil
 	var out []Entry
 	for rows.Next() {
 		var e Entry
-		var data string
+		var sealed []byte
+		var hashes storedHashes
 		var at int64
 		if err := rows.Scan(&e.Seq, &e.OrgID, &e.Actor, &e.Source, &e.DigestVersion, &e.Action, &e.Target, &e.AppID,
-			&data, &at, &e.PrevHash, &e.Hash); err != nil {
+			&sealed, &at, &hashes.prev, &hashes.hash, &hashes.sealed); err != nil {
+			return nil, err
+		}
+		if e.PrevHash, e.Hash, err = hashes.open(ctx, sc, e.Seq); err != nil {
+			return nil, err
+		}
+		data, err := openCell(ctx, sc, "data_enc", e.Seq, sealed)
+		if err != nil {
 			return nil, err
 		}
 		e.At = time.Unix(0, at).UTC()
 		if e.Source == "" {
 			e.Source = DerivedSource(e.Actor)
 		}
-		if err := json.Unmarshal([]byte(data), &e.Data); err != nil {
+		if err := json.Unmarshal(data, &e.Data); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

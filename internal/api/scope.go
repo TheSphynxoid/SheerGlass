@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -201,41 +202,51 @@ type fragmentRow struct {
 
 // fragments lists sc's apps' stored fragments, by app then node.
 func fragments(ctx context.Context, sc *store.Scoped) ([]fragmentRow, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment_enc FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) ORDER BY app, node_id`)
+	return scanFragments(ctx, sc, rows, err)
+}
+
+// sealFragment encrypts fragment for app's row on nodeID, through sc (a
+// handle in a transaction).
+func sealFragment(ctx context.Context, sc *store.Scoped, app, nodeID string, fragment []byte) (atrest.Sealed, error) {
+	row, err := store.RowKey(app, nodeID)
 	if err != nil {
-		return nil, err
+		return atrest.Sealed{}, err
 	}
-	defer rows.Close()
-	var out []fragmentRow
-	for rows.Next() {
-		var f fragmentRow
-		if err := rows.Scan(&f.app, &f.node, &f.fragment); err != nil {
-			return nil, err
-		}
-		out = append(out, f)
+	return sc.Seal(ctx, "app_fragments", "fragment_enc", row, fragment)
+}
+
+// openFragment reverses sealFragment.
+func openFragment(ctx context.Context, sc *store.Scoped, app, nodeID string, v atrest.Sealed) (string, error) {
+	row, err := store.RowKey(app, nodeID)
+	if err != nil {
+		return "", err
 	}
-	return out, rows.Err()
+	b, err := sc.Unseal(ctx, "app_fragments", "fragment_enc", row, v)
+	return string(b), err
 }
 
 // appFragments lists app's stored fragments through sc, by node: none
 // for an app outside sc's apps.
 func appFragments(ctx context.Context, sc *store.Scoped, app string) ([]fragmentRow, error) {
-	return scanFragments(sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment_enc FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app
-		ORDER BY node_id`, sql.Named("app", app)))
+		ORDER BY node_id`, sql.Named("app", app))
+	return scanFragments(ctx, sc, rows, err)
 }
 
 // nodeFragments lists the stored fragments of sc's apps on nodeID, by
 // app. Composition reads them through a handle on every app (a node's
 // assignment carries every app placed on it).
 func nodeFragments(ctx context.Context, sc *store.Scoped, nodeID string) ([]fragmentRow, error) {
-	return scanFragments(sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment FROM app_fragments
+	rows, err := sc.Q().QueryContext(ctx, `SELECT app, node_id, fragment_enc FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND node_id=@node
-		ORDER BY app`, sql.Named("node", nodeID)))
+		ORDER BY app`, sql.Named("node", nodeID))
+	return scanFragments(ctx, sc, rows, err)
 }
 
-func scanFragments(rows *sql.Rows, err error) ([]fragmentRow, error) {
+func scanFragments(ctx context.Context, sc *store.Scoped, rows *sql.Rows, err error) ([]fragmentRow, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +254,11 @@ func scanFragments(rows *sql.Rows, err error) ([]fragmentRow, error) {
 	var out []fragmentRow
 	for rows.Next() {
 		var f fragmentRow
-		if err := rows.Scan(&f.app, &f.node, &f.fragment); err != nil {
+		var sealed atrest.Sealed
+		if err := rows.Scan(&f.app, &f.node, &sealed); err != nil {
+			return nil, err
+		}
+		if f.fragment, err = openFragment(ctx, sc, f.app, f.node, sealed); err != nil {
 			return nil, err
 		}
 		out = append(out, f)

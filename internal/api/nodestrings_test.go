@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // plant sets what path (as TypeOf's shape writes one, without the type's
@@ -83,7 +84,7 @@ func TestPlainNodeStringsAreChecked(t *testing.T) {
 		},
 		"importResultIn": func(t *testing.T) (string, string, string) {
 			id := next("imp-")
-			if _, err := store.Unscoped(f.st, "test: an import").ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
+			if err := storetest.Exec(ctx, f.st, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at)
 				VALUES(?,?,?,'galerie','db','{"kind":"postgres","from_backup":"b2"}','owner',?)`, org, id, f.nodeID, time.Now().UnixNano()); err != nil {
 				t.Fatal(err)
 			}

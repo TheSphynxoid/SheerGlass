@@ -14,6 +14,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // scopedSpec is app's spec for the scope tests: a service exposed on
@@ -170,7 +171,6 @@ func newScopedReads(t *testing.T) *scopedReads {
 			t.Fatal(err)
 		}
 		// The node is shared: shop's rows on it must stay shop's.
-		db := store.Unscoped(f.st, "test")
 		for _, q := range []struct {
 			sql  string
 			args []any
@@ -185,7 +185,7 @@ func newScopedReads(t *testing.T) *scopedReads {
 			{`INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at) VALUES(?,?,?,?,?,?,?,?)`,
 				[]any{o.ID, "imp-shop-" + app, f.nodeID, app, "db", `{"kind":"postgres"}`, "shop", now.UnixNano()}},
 		} {
-			if _, err := db.ExecContext(context.Background(), q.sql, q.args...); err != nil {
+			if err := storetest.Exec(context.Background(), f.st, q.sql, q.args...); err != nil {
 				t.Fatal(err)
 			}
 		}

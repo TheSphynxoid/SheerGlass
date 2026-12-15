@@ -238,16 +238,15 @@ func runInit(args []string, out io.Writer) error {
 	_, err = fmt.Fprintf(out, `SheerGlass initialised in %s.
 
 Recovery key (shown once; store it OUTSIDE this box, e.g. in a password manager.
-It is the only way to decrypt the secret vault and backups if this machine is lost):
+It is the only way to decrypt the state database and backups if this machine is lost):
 
     %s
 
-The master key alone does not protect secrets: the state database
-(%s) also holds resolved secret values in plaintext, in its app fragments
-and in the assignments of nodes that have no key yet. Treat it and every copy of it as secret: keep it mode
-0600, readable only by the sheerglass user (chown -R sheerglass:sheerglass
-and chmod -R go= the state directory now), and back it up only to restic
-repositories, which encrypt.
+The secrets in the state database (%s) are encrypted
+with the master key beside it, so whoever has both can read them. Keep both
+mode 0600, readable only by the sheerglass user (chown -R sheerglass:sheerglass
+and chmod -R go= the state directory now), and back the database up only to
+restic repositories, which encrypt.
 
 Your invite (also written to %s, mode 0600; single use, valid for %d hours).
 It makes your account an operator and the owner of organisation %s. Once the
@@ -321,7 +320,7 @@ func runJoinToken(args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("join-token: unexpected argument %q\n%s", fs.Arg(0), usage)
 	}
-	cfg, _, st, err := openState(*cfgPath)
+	cfg, st, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("join-token: %w", err)
 	}
@@ -680,6 +679,17 @@ func loadMaster(stateDir string) ([]byte, error) {
 		"see \"The master key is missing\" in docs/install.md", path, err)
 }
 
+// wrongKey says what to do about a master key that isn't the database's;
+// any other error it returns as it is.
+func wrongKey(err error, stateDir string) error {
+	if !errors.Is(err, store.ErrWrongMasterKey) {
+		return err
+	}
+	return fmt.Errorf("%w: %s doesn't open %s, and nothing was changed. Put this box's own key back, from a copy or from the recovery key, "+
+		"or the database that belongs to this key: see \"The master key is missing\" in docs/install.md",
+		err, filepath.Join(stateDir, masterKeyFile), filepath.Join(stateDir, stateDB))
+}
+
 // openServer loads the bootstrap config at cfgPath, opens the state,
 // imports the file's legacy settings once (an invalid one stops it) and
 // builds the API options over a settings holder, which the API reads at
@@ -712,7 +722,7 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 	}
 	st, err := store.Open(dbPath, store.Options{Master: master})
 	if err != nil {
-		return nil, err
+		return nil, wrongKey(err, cfg.StateDir)
 	}
 	s, err := newServer(ctx, cfg, st, master, legacy, logw)
 	if err != nil {
@@ -737,7 +747,7 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 
 func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master []byte, legacy *config.Legacy, logw io.Writer) (*server, error) {
 	log := audit.New(st)
-	vault := secrets.New(log, master)
+	vault := secrets.New(log)
 	system := systemVault(st, vault)
 	ss := settings.NewStore(vault, log)
 	res, err := settings.Import(ctx, ss, systemSettings(st, cfg.OrgDefault), legacy, os.ReadFile)

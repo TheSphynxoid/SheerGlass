@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -135,7 +135,7 @@ func remarshal(t *testing.T, in, out any) {
 func importLeaks(t *testing.T, f storeFixture, res ImportResult, value string) []string {
 	t.Helper()
 	var where []string
-	rs, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT key, value, updated_by FROM settings`)
+	rs, err := storetest.Read(t, f.st).QueryContext(context.Background(), `SELECT key, value, updated_by FROM settings`)
 	if err != nil {
 		t.Fatal(err)
 	}

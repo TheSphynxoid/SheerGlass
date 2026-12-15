@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"maps"
 	"net/http"
 	"slices"
@@ -92,7 +93,7 @@ func noU1Fields(t *testing.T, body string) {
 func fragmentHashes(t *testing.T, f *fixture, app string) map[string]string {
 	t.Helper()
 	var raw string
-	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT fragment FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
+	if err := storetest.Read(t, f.st).QueryRowContext(context.Background(), `SELECT fragment FROM app_fragments WHERE org_id=? AND app=? AND node_id=?`,
 		org, app, f.nodeID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}

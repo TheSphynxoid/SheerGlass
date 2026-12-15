@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // grantOp is an operator acting from the default organisation.
@@ -64,12 +65,12 @@ func TestRevokeGrantRefusedWhileUsed(t *testing.T) {
 		`INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at) VALUES(?, 'imp-acme', ?, 'shop', 'db', '{}', 'owner', ?)`,
 		`INSERT INTO backup_requests(org_id, id, node_id, app, resource, kind, actor, created_at) VALUES(?, 'breq-acme', ?, 'shop', 'db', 'backup', 'owner', ?)`,
 	} {
-		if _, err := db.ExecContext(ctx, q, acme.ID, f.nodeID, now.UnixNano()); err != nil {
+		if err := storetest.Exec(ctx, f.st, q, acme.ID, f.nodeID, now.UnixNano()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// A request older than a node answers is abandoned: never in the way.
-	if _, err := db.ExecContext(ctx, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at) VALUES(?, 'imp-old', ?, 'gone', 'db', '{}', 'owner', ?)`,
+	if err := storetest.Exec(ctx, f.st, `INSERT INTO imports(org_id, id, node_id, app, resource, spec, actor, created_at) VALUES(?, 'imp-old', ?, 'gone', 'db', '{}', 'owner', ?)`,
 		acme.ID, f.nodeID, now.Add(-2*requestTTL).UnixNano()); err != nil {
 		t.Fatal(err)
 	}

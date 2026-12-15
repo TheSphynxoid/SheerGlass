@@ -47,12 +47,8 @@ func newBox(t *testing.T) *box {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { b.st.Close() })
-	master, err := secrets.LoadMasterKey(filepath.Join(cfg.StateDir, masterKeyFile))
-	if err != nil {
-		t.Fatal(err)
-	}
 	log := audit.New(b.st)
-	vault := secrets.New(log, master)
+	vault := secrets.New(log)
 	b.svc = api.NewService(api.Options{Store: b.st, Audit: log, Vault: vault})
 	return b
 }
@@ -129,8 +125,8 @@ func TestInitWritesInviteNotOwnerToken(t *testing.T) {
 	if !strings.Contains(strings.ToLower(out), "recovery key") || !strings.Contains(strings.ToLower(out), "outside") {
 		t.Errorf("no recovery key instruction: %s", out)
 	}
-	if !strings.Contains(out, "state.db") || !strings.Contains(out, "0600") || !strings.Contains(out, "alone does not protect") {
-		t.Errorf("init does not say the state database is secret-bearing: %s", out)
+	if !strings.Contains(out, "state.db") || !strings.Contains(out, "0600") || !strings.Contains(out, "whoever has both can read them") {
+		t.Errorf("init does not say how to keep the state database: %s", out)
 	}
 	if _, err := os.Stat(filepath.Join(b.dir, "owner.token")); err == nil {
 		t.Error("init wrote an owner token")

@@ -7,10 +7,13 @@ package storetest
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -112,4 +115,64 @@ func Exec(ctx context.Context, s *store.Store, q string, args ...any) error {
 // the rows of table where selects, by rowid.
 func Plain(ctx context.Context, s *store.Store, table, column, where string, args ...any) ([]string, error) {
 	return plain(ctx, s).Get(ctx, table, column, where, args...)
+}
+
+// Read is a copy of s as it is now, for a test's SELECTs: each encrypted
+// column is there under its plain name from before migration 0024, opened.
+func Read(t testing.TB, s *store.Store) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1) // each connection to :memory: has its own database
+	t.Cleanup(func() { db.Close() })
+	ctx := context.Background()
+	if err := s.Tx(ctx, func(tx *store.Store) error { return plain(ctx, tx).Copy(ctx, db) }); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+// Text is every value in s as it is now, encrypted ones opened, for a test
+// that looks for text in the whole database. The vault's own values are left
+// out: they are meant to be there.
+func Text(t testing.TB, s *store.Store) string {
+	t.Helper()
+	db, ctx := Read(t, s), context.Background()
+	if _, err := db.ExecContext(ctx, `UPDATE secrets SET ciphertext=''`); err != nil {
+		t.Fatal(err)
+	}
+	var tables string
+	if err := db.QueryRowContext(ctx, `SELECT group_concat(name) FROM sqlite_master WHERE type='table'`).Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, table := range strings.Split(tables, ",") {
+		rows, err := db.QueryContext(ctx, `SELECT * FROM `+table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		vals := make([]sql.NullString, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		for rows.Next() {
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range vals {
+				fmt.Fprintf(&b, "%s.%s %s\n", table, cols[i], v.String)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b.String()
 }

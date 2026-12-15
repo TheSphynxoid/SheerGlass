@@ -857,9 +857,13 @@ func rewriteFragments(ctx context.Context, all *store.Scoped, app string, change
 		if err != nil {
 			return err
 		}
-		if _, err := all.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment=@fragment
+		sealed, err := sealFragment(ctx, all, app, r.node, b)
+		if err != nil {
+			return err
+		}
+		if _, err := all.Q().ExecContext(ctx, `UPDATE app_fragments SET fragment_enc=@fragment
 			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND node_id=@node`,
-			sql.Named("fragment", string(b)), sql.Named("app", app), sql.Named("node", r.node)); err != nil {
+			sql.Named("fragment", sealed), sql.Named("app", app), sql.Named("node", r.node)); err != nil {
 			return err
 		}
 	}

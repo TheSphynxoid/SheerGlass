@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 // htmxHeaders is what htmx sends with a form post.
@@ -445,7 +446,7 @@ func TestBackupRepoPasswordMasked(t *testing.T) {
 		t.Fatalf("save: status %d: %s", res.StatusCode, body(t, res))
 	}
 	var stored string
-	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key='backup.targets'`, fixtureOrg).Scan(&stored); err != nil {
+	if err := storetest.Read(t, f.st).QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key='backup.targets'`, fixtureOrg).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(stored, pw) || strings.Contains(stored, settings.RepoPasswordMask) || !strings.Contains(stored, "0.01") {

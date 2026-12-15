@@ -3,6 +3,9 @@ package secrets
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -19,9 +22,10 @@ import (
 const secretValue = "hunter2-very-secret-value"
 
 type fixture struct {
-	v   *Vault
-	st  *store.Store
-	log *audit.Log
+	v    *Vault
+	st   *store.Store
+	log  *audit.Log
+	path string
 }
 
 func newVault(t *testing.T) fixture {
@@ -32,16 +36,8 @@ func newVault(t *testing.T) fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	keyPath := filepath.Join(dir, "master.key")
-	if _, err := InitMasterKey(keyPath); err != nil {
-		t.Fatal(err)
-	}
-	master, err := LoadMasterKey(keyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
 	l := audit.New(st)
-	return fixture{v: New(l, master), st: st, log: l}
+	return fixture{v: New(l), st: st, log: l, path: filepath.Join(dir, "state.db")}
 }
 
 func allAudit(t *testing.T, f fixture, org string) []audit.Entry {
@@ -76,7 +72,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 	// Ciphertext at rest is not the plaintext.
 	var ct []byte
-	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT ciphertext FROM secrets WHERE org_id='default'`).Scan(&ct); err != nil {
+	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT value_enc FROM secrets WHERE org_id='default'`).Scan(&ct); err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(ct, []byte("rotated")) {
@@ -203,7 +199,7 @@ func TestMovedCiphertextFails(t *testing.T) {
 	if err := f.v.Set(ctx, f.all("default"), "galerie", "DST", "placeholder", "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE secrets SET ciphertext=(SELECT ciphertext FROM secrets WHERE org_id='default' AND app='galerie' AND name='SRC')
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE secrets SET value_enc=(SELECT value_enc FROM secrets WHERE org_id='default' AND app='galerie' AND name='SRC')
 		WHERE org_id='default' AND app='galerie' AND name='DST'`); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +210,7 @@ func TestMovedCiphertextFails(t *testing.T) {
 	if err := f.v.Set(ctx, f.all("default"), "other", "SRC", "placeholder", "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE secrets SET ciphertext=(SELECT ciphertext FROM secrets WHERE org_id='default' AND app='galerie' AND name='SRC')
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE secrets SET value_enc=(SELECT value_enc FROM secrets WHERE org_id='default' AND app='galerie' AND name='SRC')
 		WHERE org_id='default' AND app='other' AND name='SRC'`); err != nil {
 		t.Fatal(err)
 	}
@@ -293,34 +289,30 @@ func TestErrorsNeverContainValue(t *testing.T) {
 	if err := f.v.Set(ctx, f.all("default"), "galerie", "TOKEN", secretValue, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	// A vault with the wrong master key cannot unwrap the data key.
-	wrong := New(f.log, bytes.Repeat([]byte{7}, 32))
-	_, err := wrong.Resolve(ctx, f.all("default"), "galerie", "TOKEN")
-	if !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("wrong master err = %v", err)
-	}
-	if strings.Contains(err.Error(), secretValue) {
-		t.Fatalf("error leaks value: %v", err)
-	}
-	_, err = wrong.Reveal(ctx, f.all("default"), "galerie", "TOKEN", "owner")
-	if err == nil || strings.Contains(err.Error(), secretValue) {
-		t.Fatalf("reveal err = %v", err)
-	}
 	// Tampered ciphertext.
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE secrets SET ciphertext=zeroblob(length(ciphertext)) WHERE name='TOKEN'`); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE secrets SET value_enc=CAST(substr(value_enc,1,39)||zeroblob(length(value_enc)-39) AS BLOB) WHERE name='TOKEN'`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.v.Resolve(ctx, f.all("default"), "galerie", "TOKEN")
+	_, err := f.v.Resolve(ctx, f.all("default"), "galerie", "TOKEN")
 	if !errors.Is(err, ErrDecrypt) || strings.Contains(err.Error(), secretValue) {
 		t.Fatalf("tampered err = %v", err)
 	}
 	if !strings.Contains(err.Error(), "TOKEN") {
 		t.Fatalf("error lacks context: %v", err)
 	}
-	// Set with the wrong master key fails without leaking the new value.
-	err = wrong.Set(ctx, f.all("default"), "galerie", "NEW", secretValue, "owner")
-	if err == nil || strings.Contains(err.Error(), secretValue) {
-		t.Fatalf("set err = %v", err)
+	// Without the organisation's key nothing opens, and a new value gets
+	// another key.
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM data_keys WHERE org_id='default'`); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(f.path, store.Options{Master: storetest.Master}) // with no key in memory
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_, err = f.v.Reveal(ctx, st.For(store.NewScope("default", store.AppSet{All: true})), "galerie", "TOKEN", "owner")
+	if !errors.Is(err, ErrDecrypt) || errors.Is(err, store.ErrNotFound) || strings.Contains(err.Error(), secretValue) {
+		t.Fatalf("reveal without the key: %v", err)
 	}
 }
 
@@ -496,47 +488,98 @@ func TestVaultOtherOrgInvisible(t *testing.T) {
 	}
 }
 
-// A row written the v0.14 way (raw SQL with the org named in it, the
-// data key wrapped with the same AAD) decrypts through a handle: AAD and
-// ciphertext are unchanged.
-func TestVaultReadsOldCiphertext(t *testing.T) {
-	f := newVault(t)
-	ctx := context.Background()
-	k := bytes.Repeat([]byte{3}, KeySize)
-	wrapped, err := seal(f.v.master, k, []byte("sheerglass:datakey:default"))
+// Every secret of an older release's database resolves to its value after
+// the upgrade (migration 0024), through its organisation's handle.
+func TestVaultReadsOldSecrets(t *testing.T) {
+	master := make([]byte, KeySize) // the fixtures': bytes 1 to 32
+	for i := range master {
+		master[i] = byte(i + 1)
+	}
+	for _, version := range []string{"v0_15_3", "v0_17_4", "v0_18_0"} {
+		t.Run(version, func(t *testing.T) {
+			b, err := os.ReadFile(filepath.Join("..", "api", "testdata", version, "sheerglass.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := filepath.Join(t.TempDir(), "state.db")
+			if err := os.WriteFile(p, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want := oldSecrets(t, p, master)
+			if len(want) < 3 {
+				t.Fatalf("the fixture holds %d secrets", len(want))
+			}
+			st, err := store.Open(p, store.Options{Master: master})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			ctx := context.Background()
+			v := New(audit.New(st))
+			for k, w := range want {
+				all := st.For(store.NewScope(k[0], store.AppSet{All: true}))
+				if got, err := v.Resolve(ctx, all, k[1], k[2]); err != nil || got != w {
+					t.Errorf("%v: the old value = %v, %v", k, got == w, err)
+				}
+				// A new one is sealed with the same key.
+				if err := v.Set(ctx, all, k[1], "NEW", "fresh", "owner"); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := v.Resolve(ctx, all, k[1], "NEW"); err != nil || got != "fresh" {
+					t.Errorf("%v: a new value: %v", k, err)
+				}
+				var keys int
+				if err := store.Unscoped(st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM data_keys WHERE org_id=? AND purpose='vault'`,
+					k[0]).Scan(&keys); err != nil || keys != 1 {
+					t.Errorf("vault keys of %s = %d, %v", k[0], keys, err)
+				}
+			}
+		})
+	}
+}
+
+// oldSecrets opens every secret of a database from before migration 0024 as
+// the vault of that time did: by organisation, app and name.
+func oldSecrets(t *testing.T, path string, master []byte) map[[3]string]string {
+	t.Helper()
+	open := func(key, sealed []byte, aad string) []byte {
+		b, err := aes.NewCipher(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := cipher.NewGCM(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pt, err := g.Open(nil, sealed[:g.NonceSize()], sealed[g.NonceSize():], []byte(aad))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pt
+	}
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ct, err := seal(k, []byte(secretValue), []byte("default/galerie/DB_PASSWORD"))
+	defer db.Close()
+	rows, err := db.Query(`SELECT s.org_id, s.app, s.name, s.ciphertext, k.wrapped FROM secrets s JOIN secret_data_keys k USING (org_id)`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `INSERT INTO secret_data_keys(org_id, wrapped, created_at) VALUES(?,?,?)`, "default", wrapped, 1); err != nil {
+	defer rows.Close()
+	out := map[[3]string]string{}
+	for rows.Next() {
+		var k [3]string
+		var ct, wrapped []byte
+		if err := rows.Scan(&k[0], &k[1], &k[2], &ct, &wrapped); err != nil {
+			t.Fatal(err)
+		}
+		out[k] = string(open(open(master, wrapped, "sheerglass:datakey:"+k[0]), ct, strings.Join(k[:], "/")))
+	}
+	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `INSERT INTO secrets(org_id, app, name, ciphertext, source, set_by, set_at)
-		VALUES(?,?,?,?,?,?,?)`, "default", "galerie", "DB_PASSWORD", ct, SourceCLI, "owner", 1); err != nil {
-		t.Fatal(err)
-	}
-	got, err := f.v.Resolve(ctx, f.all("default"), "galerie", "DB_PASSWORD")
-	if err != nil || got != secretValue {
-		t.Fatalf("old ciphertext: value matches = %v, err = %v", got == secretValue, err)
-	}
-	// A new secret in the same org uses the old data key, and both read back.
-	if err := f.v.Set(ctx, f.all("default"), "galerie", "NEW", "fresh", "owner"); err != nil {
-		t.Fatal(err)
-	}
-	var n int
-	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT count(*) FROM secret_data_keys WHERE org_id='default'`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("data keys = %d, %v", n, err)
-	}
-	var newCT []byte
-	if err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT ciphertext FROM secrets WHERE org_id='default' AND name='NEW'`).Scan(&newCT); err != nil {
-		t.Fatal(err)
-	}
-	if pt, err := open(k, newCT, []byte("default/galerie/NEW")); err != nil || string(pt) != "fresh" {
-		t.Fatalf("new ciphertext under the old key and AAD: %v", err)
-	}
+	return out
 }
 
 // A new master key's folder is flushed too, so that its name is on disk when

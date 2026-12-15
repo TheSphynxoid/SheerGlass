@@ -38,16 +38,8 @@ func newStoreFixture(t *testing.T) storeFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	keyPath := filepath.Join(dir, "master.key")
-	if _, err := secrets.InitMasterKey(keyPath); err != nil {
-		t.Fatal(err)
-	}
-	master, err := secrets.LoadMasterKey(keyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
 	log := audit.New(st)
-	vault := secrets.New(log, master)
+	vault := secrets.New(log)
 	return storeFixture{s: NewStore(vault, log), st: st, vault: vault, log: log}
 }
 
@@ -221,7 +213,7 @@ func leaks(t *testing.T, f storeFixture, org string, extra ...any) []string {
 			where = append(where, fmt.Sprintf("audit entry %d (%s)", e.Seq, e.Action))
 		}
 	}
-	rows, err := store.Unscoped(f.st, "test").QueryContext(context.Background(), `SELECT key, value FROM settings`)
+	rows, err := storetest.Read(t, f.st).QueryContext(context.Background(), `SELECT key, value FROM settings`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +507,7 @@ func TestHolderLoadError(t *testing.T) {
 func (f storeFixture) localPortRow(t *testing.T, org string) string {
 	t.Helper()
 	var v string
-	err := store.Unscoped(f.st, "test").QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key='ingress.local_port'`, org).Scan(&v)
+	err := storetest.Read(t, f.st).QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key='ingress.local_port'`, org).Scan(&v)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
@@ -896,4 +888,35 @@ func TestSettingsOtherOrgInvisible(t *testing.T) {
 // all-apps handle.
 func (f storeFixture) snapshot(ctx context.Context, org string) (*Snapshot, error) {
 	return f.s.Snapshot(ctx, allApps(f.st, org))
+}
+
+// A setting that is stored and doesn't open fails the read. The default in
+// its place could, for one, open a listener the owner closed.
+func TestSettingsReadFailureIsAnError(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	for _, v := range []map[string]json.RawMessage{vals(t, "ingress.local_port", 20001), vals(t, "domain", "example.net")} {
+		if _, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE settings SET value_enc=(SELECT value_enc FROM settings WHERE key='domain')
+		WHERE key='ingress.local_port'`); err != nil {
+		t.Fatal(err)
+	}
+	for what, read := range map[string]func() error{
+		"Snapshot": func() error { _, err := f.s.Snapshot(ctx, allApps(f.st, "default")); return err },
+		"Commit": func() error {
+			_, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "domain", "example.org"))
+			return err
+		},
+	} {
+		err := read()
+		if err == nil || !strings.Contains(err.Error(), "ingress.local_port") {
+			t.Errorf("%s = %v, want an error that names the setting", what, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), "example.net") || strings.Contains(err.Error(), "20001")) {
+			t.Errorf("%s: the error carries a value", what)
+		}
+	}
 }

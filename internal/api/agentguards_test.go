@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"log"
 	"net/http"
 	"net/netip"
@@ -200,7 +201,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 
 	e.form(t, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.str("refresh_token")}, "client_id": {client}})
 	var trail strings.Builder
-	rows, err := store.Unscoped(f.st, "test").QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
+	rows, err := storetest.Read(t, f.st).QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)
 	if err != nil {
 		t.Fatal(err)
 	}

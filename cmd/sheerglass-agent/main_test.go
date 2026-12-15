@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -343,11 +342,7 @@ func newKeyPlane(t *testing.T) *keyPlane {
 	kp := &keyPlane{}
 	// A poll says rolling=1, which recomposes the node: that reads the
 	// vault (the local backup target's password).
-	master := make([]byte, secrets.KeySize)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
-	vault := secrets.New(log, master)
+	vault := secrets.New(log)
 	h := api.New(api.Options{Store: st, Audit: log, Vault: vault, PollTimeout: 100 * time.Millisecond}).Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/assignment") {

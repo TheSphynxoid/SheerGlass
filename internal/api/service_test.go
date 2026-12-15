@@ -762,7 +762,7 @@ func TestChecklistNoNodes(t *testing.T) {
 	}
 	defer st.Close()
 	log := audit.New(st)
-	svc := NewService(Options{Store: st, Audit: log, Vault: secrets.New(log, make([]byte, secrets.KeySize))})
+	svc := NewService(Options{Store: st, Audit: log, Vault: secrets.New(log)})
 	items, err := svc.Checklist(context.Background(), OwnerActor(DefaultOrg, SourceCLI))
 	if err != nil {
 		t.Fatal(err)

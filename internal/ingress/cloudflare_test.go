@@ -416,7 +416,7 @@ func TestCloudflareTokenFromVault(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	log := audit.New(st)
-	vault := secrets.New(log, make([]byte, secrets.KeySize))
+	vault := secrets.New(log)
 	ctx := context.Background()
 	if err := vault.Set(ctx, st.For(store.NewScope("default", store.AppSet{All: true})), "_platform", "CLOUDFLARE_API_TOKEN", apiToken, "owner"); err != nil {
 		t.Fatal(err)
