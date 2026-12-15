@@ -34,12 +34,19 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("127.0.0.0/8"),
 	netip.MustParsePrefix("169.254.0.0/16"), // link-local, cloud metadata
 	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"), // IETF protocol assignments
 	netip.MustParsePrefix("192.168.0.0/16"),
 	netip.MustParsePrefix("224.0.0.0/4"), // multicast
 	netip.MustParsePrefix("255.255.255.255/32"),
 	netip.MustParsePrefix("fc00::/7"),  // unique local, fd00:ec2::254 included
 	netip.MustParsePrefix("fe80::/10"), // link-local
 	netip.MustParsePrefix("ff00::/8"),  // multicast
+	netip.MustParsePrefix("::/96"),     // IPv4-compatible (deprecated)
+	// IPv4-mapped. Blocked fails closed on it, though Blocked unmaps a
+	// mapped address before the check, so it is checked as IPv4.
+	netip.MustParsePrefix("::ffff:0:0/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"), // IPv4-translated (RFC 2765)
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use NAT64 (RFC 8215)
 }
 
 // nat64 is the well-known NAT64 prefix: its last 32 bits are an IPv4

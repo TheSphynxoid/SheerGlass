@@ -104,8 +104,9 @@ func TestDecideRecoveryOnlyAfterSend(t *testing.T) {
 	if send, _ := Decide(st, true, rec, t0.Add(2*time.Minute)); send {
 		t.Fatal("a second recovery was sent")
 	}
-	// After the recovery, a new outage is a new incident.
-	if send, _ := Decide(st, true, down, t0.Add(3*time.Minute)); !send {
+	// After the recovery, a new outage is a new incident, sent once 15
+	// minutes have passed since the alert (TestDecideFlappingHeld).
+	if send, _ := Decide(st, true, down, t0.Add(15*time.Minute)); !send {
 		t.Fatal("a new outage after the recovery was not sent")
 	}
 }
@@ -183,5 +184,43 @@ func TestKindTable(t *testing.T) {
 	}
 	if Max(Warning, Critical) != Critical || Max(Critical, Info) != Critical || Max("", Info) != Info {
 		t.Error("Max")
+	}
+}
+
+// A service that goes down, recovers and goes down again within 4 minutes
+// gives one alert and one recovery; the second alert waits until 15
+// minutes after the first, and goes out then if the outage still holds.
+func TestDecideFlappingHeld(t *testing.T) {
+	down := Event{Kind: ServiceDown, AppID: "id-a1", Node: "n1", Subject: "web"}
+	rec := Event{Kind: ServiceRecovered, AppID: "id-a1", Node: "n1", Subject: "web"}
+	alerts, recoveries := 0, 0
+	st, found := State{}, false
+	do := func(e Event, at time.Duration) {
+		send, next := Decide(st, found, e, t0.Add(at))
+		st, found = next, true
+		if send && e.Kind == ServiceDown {
+			alerts++
+		}
+		if send && e.Kind == ServiceRecovered {
+			recoveries++
+		}
+	}
+	do(down, 0)
+	do(rec, time.Minute)
+	do(down, 4*time.Minute)  // re-opens: held
+	do(down, 10*time.Minute) // the recheck, still inside the window: held
+	do(rec, 11*time.Minute)  // the held outage was never sent: no recovery
+	do(down, 12*time.Minute) // flaps again: held
+	do(down, 15*time.Minute-time.Second)
+	if alerts != 1 || recoveries != 1 {
+		t.Fatalf("%d alerts and %d recoveries inside the window; want 1 and 1", alerts, recoveries)
+	}
+	do(down, 15*time.Minute) // still down when the window ends: sent
+	if alerts != 2 || !st.Open {
+		t.Fatalf("the outage still open at 15m was not sent (alerts %d, open %v)", alerts, st.Open)
+	}
+	do(rec, 16*time.Minute)
+	if recoveries != 2 {
+		t.Fatalf("the second incident's recovery was not sent")
 	}
 }

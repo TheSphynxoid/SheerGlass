@@ -57,12 +57,18 @@ func TestBlocked(t *testing.T) {
 		// Beyond the brief's list.
 		"::1", "::", "0.1.2.3", "172.31.255.255", "::ffff:127.0.0.1", "::ffff:169.254.169.254",
 		"64:ff9b::a00:1", "ff02::1", "100.127.255.255",
+		// Fix round 1.
+		"64:ff9b:1::1", "64:ff9b:1::5db8:d822", "64:ff9b:1:ffff::1", // local-use NAT64
+		"::ffff:0:5db8:d822", "::ffff:0:a00:1", // IPv4-translated
+		"::5db8:d822", "::a00:1", "::2", // IPv4-compatible
+		"192.0.0.1", "192.0.0.170", "192.0.0.255",
 	} {
 		if !Blocked(netip.MustParseAddr(s)) {
 			t.Errorf("%s is not blocked", s)
 		}
 	}
-	for _, s := range []string{"93.184.216.34", "2606:4700::1", "8.8.8.8", "172.32.0.1", "100.128.0.1", "64:ff9b::5db8:d822"} {
+	for _, s := range []string{"93.184.216.34", "2606:4700::1", "8.8.8.8", "172.32.0.1", "100.128.0.1", "64:ff9b::5db8:d822",
+		"::ffff:93.184.216.34", "192.0.1.1", "64:ff9b:2::1"} {
 		if Blocked(netip.MustParseAddr(s)) {
 			t.Errorf("%s is blocked", s)
 		}
