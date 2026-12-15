@@ -490,6 +490,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /members/invite":                  {form: url.Values{"role": {"emperor"}}},
 		"POST /org/leave":                       {form: url.Values{}},
 		"POST /tokens":                          {form: url.Values{"name": {""}, "scope": {"read"}, "expires": {"2592000"}}},
+		"POST /tokens/agent":                    {form: url.Values{"label": {""}, "scope": {"read"}, "lifetime": {"8h"}}},
 		"POST /tokens/{id}/revoke":              {path: "/tokens/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
 		"POST /grants/{id}/revoke":              {path: "/grants/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
 		"POST /grants/{id}/mode":                {path: "/grants/no-such-id/mode", form: url.Values{"mode": {"careful"}}},
@@ -530,6 +531,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 var shownOnce = map[string]string{
 	mintRoute:                   "minted join token",
 	"POST /tokens":              "created API token",
+	"POST /tokens/agent":        "created agent token",
 	"POST /members/invite":      "invite link and code",
 	"POST /platform/invites":    "operator invite link and code",
 	"POST /account/totp/rotate": "new authenticator: setup key and URI",

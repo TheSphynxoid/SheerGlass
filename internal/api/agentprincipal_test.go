@@ -283,6 +283,10 @@ func TestNeverForAgents(t *testing.T) {
 			_, err := svc.SetGrantMode(ctx, a, "g1", GrantModeRequest{Mode: "careful"})
 			return err
 		},
+		"ConsentToken": func() error {
+			_, err := svc.ConsentToken(ctx, a, AgentTokenRequest{Label: "x", Scopes: []Scope{ScopeRead}, Lifetime: "8h"})
+			return err
+		},
 		"Approvals": func() error {
 			_, err := svc.Approvals(ctx, a)
 			return err

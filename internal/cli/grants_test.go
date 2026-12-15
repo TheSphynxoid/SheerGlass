@@ -112,3 +112,47 @@ func TestAgentStatusJSON(t *testing.T) {
 		t.Errorf("agent status --json = %s, %v", h.stdout, err)
 	}
 }
+
+// tokens create --agent sends a consent for a pasted agent token and
+// prints the token once.
+func TestTokensCreateAgent(t *testing.T) {
+	h := newHarness(t)
+	var got []api.AgentTokenRequest
+	h.mux.HandleFunc("POST /v1/agent-tokens", func(w http.ResponseWriter, r *http.Request) {
+		var in api.AgentTokenRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		got = append(got, in)
+		writeJSON(w, api.AgentTokenCreated{Token: "sga_pasted-xyz", GrantID: "g9", ExpiresAt: time.Now().Add(7 * 24 * time.Hour)})
+	})
+	if code := h.run("tokens", "create", "--agent", "--name", "ci runner", "--scope", "read", "--scope", "deploy", "--app", "shop", "--expires", "7d"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if n := strings.Count(h.stdout.String(), "sga_pasted-xyz"); n != 1 {
+		t.Errorf("token printed %d times: %q", n, h.stdout)
+	}
+	if strings.Contains(h.stderr.String(), "sga_pasted-xyz") {
+		t.Error("token on stderr")
+	}
+	if len(got) != 1 || got[0].Label != "ci runner" || got[0].Lifetime != "168h" || strings.Join(got[0].Apps, ",") != "shop" ||
+		!slices.Equal(got[0].Scopes, []api.Scope{"read", "deploy"}) {
+		t.Errorf("request = %+v", got)
+	}
+	if code := h.run("tokens", "create", "--agent", "--name", "x", "--scope", "read"); code != 0 {
+		t.Fatalf("default lifetime: exit %d: %s", code, h.stderr)
+	}
+	if len(got) != 2 || got[1].Lifetime != "8h" {
+		t.Errorf("default lifetime = %+v", got)
+	}
+	for _, bad := range [][]string{
+		{"tokens", "create", "--agent", "--name", "x", "--scope", "read", "--integration"},
+		{"tokens", "create", "--agent", "--name", "x", "--scope", "read", "--expires", "soon"},
+		{"tokens", "create", "--agent", "--scope", "read"},
+	} {
+		if code := h.run(bad...); code == 0 {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+	if len(got) != 2 {
+		t.Errorf("refused commands sent %d requests", len(got)-2)
+	}
+}

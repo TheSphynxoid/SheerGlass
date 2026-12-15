@@ -56,6 +56,9 @@ type TokensProps struct {
 	Grants      []GrantRow
 	Scopes      []ScopeChoice
 	Expiries    []ExpiryChoice
+	// Lifetimes are how long a pasted agent token may live (its Seconds
+	// carry a duration, as "8h").
+	Lifetimes   []ExpiryChoice
 	Integration bool
 	// Apps are the apps the session reaches, which a new token may be
 	// limited to (none ticked: every one of them).
@@ -78,6 +81,10 @@ templ Tokens(p TokensProps) {
 			<div class="panel-head">
 				<h2 id="tokens-h" class="section-title">API tokens</h2>
 				<div class="panel-head-actions">
+					<button type="button" id="new-agent-token-open" class="btn" data-open-dialog="new-agent-token">
+						@components.Icon("key")
+						<span>Agent token</span>
+					</button>
 					<button type="button" id="new-token-open" class="btn btn-primary" data-open-dialog="new-token">
 						@components.Icon("key")
 						<span>New token</span>
@@ -239,6 +246,7 @@ templ Tokens(p TokensProps) {
 			}
 		</section>
 		@newTokenDialog(p)
+		@newAgentTokenDialog(p)
 	}
 }
 
@@ -299,6 +307,57 @@ templ newTokenDialog(p TokensProps) {
 				<button type="submit" class="btn btn-primary">
 					@components.Icon("key")
 					<span>Create token</span>
+				</button>
+			}
+		</form>
+	}
+}
+
+// newAgentTokenDialog makes a pasted agent token: the same consent an agent
+// asks for, in careful mode, for an agent that cannot open a browser. It is
+// listed under Agent access, and revoking that row ends it.
+templ newAgentTokenDialog(p TokensProps) {
+	@components.Dialog("new-agent-token", "Agent token") {
+		<form class="dialog-form" method="post" action="/tokens/agent">
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">An agent token is for an agent that cannot open a browser. It acts for you in careful mode, limited to the scopes and apps you tick, and is shown once, on this page. It is listed under Agent access, where revoking it ends it.</p>
+			<label class="field">
+				<span class="label">Label</span>
+				<input class="input" type="text" name="label" required maxlength="64" autocomplete="off"/>
+			</label>
+			<fieldset class="field">
+				<legend class="label">Scopes</legend>
+				for _, s := range p.Scopes {
+					<label class="check">
+						<input type="checkbox" name="scope" value={ s.Name }/>
+						<span>{ s.Name + " — " + s.Hint }</span>
+					</label>
+				}
+			</fieldset>
+			if len(p.Apps) > 0 {
+				<fieldset class="field">
+					<legend class="label">Apps (optional)</legend>
+					for _, a := range p.Apps {
+						<label class="check">
+							<input type="checkbox" name="apps" value={ a }/>
+							<span>{ a }</span>
+						</label>
+					}
+					<p class="modal-note">None ticked: every app you reach.</p>
+				</fieldset>
+			}
+			<label class="field">
+				<span class="label">Lives for</span>
+				<select class="input" name="lifetime">
+					for _, e := range p.Lifetimes {
+						<option value={ e.Seconds }>{ e.Label }</option>
+					}
+				</select>
+			</label>
+			@components.DialogButtons("new-agent-token") {
+				<button type="submit" class="btn btn-primary">
+					@components.Icon("key")
+					<span>Create agent token</span>
 				</button>
 			}
 		</form>

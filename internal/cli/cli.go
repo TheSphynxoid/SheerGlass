@@ -88,6 +88,8 @@ commands:
   roles [--json]                 (the built-in roles and their permissions)
   tokens [--json]
   tokens create --name N --scope S... [--app A]... [--integration] [--expires D]
+  tokens create --agent --name <label> --scope S... [--app A]... [--expires 8h|24h|7d|<N>d]
+                                 (an agent's own access as a token, careful mode, shown once; a person runs it)
                                  (an API token for CI and integrations, shown once; --app limits it to those apps; an AI agent uses login --agent)
   tokens revoke <id>
   grants [--json]                (agent access people approved: yours, or the organisation's for owners and admins)

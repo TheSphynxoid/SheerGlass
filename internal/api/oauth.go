@@ -544,6 +544,31 @@ func (s *Service) issueTokens(ctx context.Context, tx *store.Store, g store.Agen
 		RefreshToken: refresh, Scope: strings.Join(g.Scopes, " "), Mode: grantModeOf(g.Mode)}, nil
 }
 
+// replaceAndPutGrant stores g in tx after ending the live access of the
+// same client, person, organisation and label (Call 16): its scopes and
+// tokens end with it, audited as oauth.grant_replaced (in actx, as
+// actor). Another label is another agent, and stays.
+func (s *Service) replaceAndPutGrant(ctx context.Context, tx *store.Store, actx context.Context, actor string, g store.AgentGrant, now time.Time) error {
+	own := s.systemScope(g.OrgID).In(tx)
+	old, err := own.Grants(ctx, g.AccountID)
+	if err != nil {
+		return err
+	}
+	for _, o := range old {
+		if o.ClientID != g.ClientID || o.Label != g.Label || !o.ExpiresAt.After(now) {
+			continue
+		}
+		if err := own.DeleteGrant(ctx, o.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if _, err := s.log.In(tx).Append(actx, audit.Entry{OrgID: g.OrgID, Actor: actor, Action: "oauth.grant_replaced", Target: g.ID,
+			Data: map[string]any{"old_grant": o.ID, "new_grant": g.ID}}); err != nil {
+			return err
+		}
+	}
+	return own.PutGrant(ctx, g)
+}
+
 // grantFromCode makes the grant an approved (and just used) code stands
 // for, records it on the code, issues its first tokens and audits
 // oauth.grant.issue: all in one transaction.
@@ -586,27 +611,7 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 	}
 	var res OAuthTokens
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		// A new consent replaces the live access of the same client, person,
-		// organisation and label (Call 16): its scopes and tokens end with
-		// it. Another label is another agent, and stays.
-		own := s.systemScope(g.OrgID).In(tx)
-		old, err := own.Grants(ctx, g.AccountID)
-		if err != nil {
-			return err
-		}
-		for _, o := range old {
-			if o.ClientID != g.ClientID || o.Label != g.Label || !o.ExpiresAt.After(now) {
-				continue
-			}
-			if err := own.DeleteGrant(ctx, o.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-				return err
-			}
-			if _, err := s.log.In(tx).Append(actx, audit.Entry{OrgID: g.OrgID, Actor: actor, Action: "oauth.grant_replaced", Target: g.ID,
-				Data: map[string]any{"old_grant": o.ID, "new_grant": g.ID}}); err != nil {
-				return err
-			}
-		}
-		if err := own.PutGrant(ctx, g); err != nil {
+		if err := s.replaceAndPutGrant(ctx, tx, actx, actor, g, now); err != nil {
 			return err
 		}
 		if err := tx.SetCodeState(ctx, c.Hash, "approved", g.ID); err != nil {

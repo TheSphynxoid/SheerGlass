@@ -262,3 +262,37 @@ func TestTokensPageShowsModeAndLowers(t *testing.T) {
 		t.Errorf("mode after a refused raise: %s", g.Mode)
 	}
 }
+
+// TestAgentTokenFormShowsTokenOnce makes a pasted agent token from the
+// Tokens page: the token shows once, on the answer, and the access is
+// listed under Agent access in careful mode.
+func TestAgentTokenFormShowsTokenOnce(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	page := f.pageText(t, f.client, "/tokens")
+	for _, want := range []string{`action="/tokens/agent"`, "Agent token", "8 hours"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the tokens page lacks %q", want)
+		}
+	}
+	res := f.post(t, "/tokens/agent", url.Values{"label": {"ci-runner"}, "scope": {"read"}, "lifetime": {"8h"}})
+	b := body(t, res)
+	m := tokenRE.FindStringSubmatch(b)
+	if res.StatusCode != http.StatusOK || m == nil || !strings.HasPrefix(m[1], "sga_") || !strings.Contains(b, "not shown again") {
+		t.Fatalf("create agent token: status %d", res.StatusCode)
+	}
+	if got := res.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q", got)
+	}
+	list := f.pageText(t, f.client, "/tokens")
+	if strings.Contains(list, m[1]) {
+		t.Error("the agent token is shown again")
+	}
+	if !strings.Contains(list, "<b>ci-runner</b>") || !strings.Contains(list, "careful") {
+		t.Error("the agent access is not listed in careful mode")
+	}
+	// A lifetime the form does not offer is refused.
+	if res := f.post(t, "/tokens/agent", url.Values{"label": {"x"}, "scope": {"read"}, "lifetime": {"9999h"}}); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("an unoffered lifetime: %d, want 400", res.StatusCode)
+	}
+}

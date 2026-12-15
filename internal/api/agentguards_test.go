@@ -182,6 +182,17 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	}
 	keep(ok.str("access_token"), ok.str("refresh_token"))
 	agent := r.str("access_token")
+	// A pasted agent token: the token is in the answer only.
+	own := putToken(t, f.st, org, h.person.ID, kindPersonal, "laptop", []string{"read", "admin"}, time.Time{})
+	pc, ph, pb := f.call(t, own, "POST", "/v1/agent-tokens", `{"label":"guards pasted","scopes":["read"],"lifetime":"8h"}`, nil)
+	var pasted AgentTokenCreated
+	if pc != 200 || json.Unmarshal([]byte(pb), &pasted) != nil || ph.Get("Cache-Control") != "no-store" {
+		t.Fatalf("POST /v1/agent-tokens = %d %v", pc, ph)
+	}
+	keep(pasted.Token)
+	if code, _, out := f.call(t, pasted.Token, "GET", "/v1/agent", "", nil); code != 200 || strings.Contains(out, pasted.Token) {
+		t.Fatalf("pasted token's own view = %d", code)
+	}
 
 	// Holds, approval and tickets: a reveal, a pipe and a typed value.
 	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,

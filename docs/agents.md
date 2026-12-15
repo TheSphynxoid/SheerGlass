@@ -18,7 +18,10 @@ address: the person approves your request in their browser, signed in as
 themselves, and that is how the box knows whose agent you are. Never ask
 the person for their password, an authenticator code, or a token from
 `tokens create`: such a token skips the approvals your risky requests
-would wait for.
+would wait for. If you cannot run `login --agent`, ask the person to run
+`sheerglass tokens create --agent` (or use the Tokens page's Agent token
+form) and give you that token: it is an agent's own access, in careful
+mode, with the same consent and record as `login --agent`.
 
 A test keeps this guide in step with the CLI. Every `sheerglass` and
 `sheerglassd` command must be named here, or `go test ./...` fails.
@@ -988,6 +991,24 @@ sheerglass agent status [--json]                             # the agent runs th
   the live access with the same label (audited `oauth.grant_replaced`,
   naming both) and leaves the others, so two terminals labelled `laptop`
   and `server` both keep working.
+- **A pasted agent token.** An agent that cannot run `login --agent` (a
+  CI job, a tool that takes only a bearer token) gets its own access
+  from a person: `tokens create --agent --name <label> --scope S...`
+  (`POST /v1/agent-tokens`), or the Tokens page's Agent token form. It
+  goes through the same consent rules: the scopes and apps the person's
+  own access allows, a lifetime the consent page offers (default 8
+  hours; `--expires 24h`, `7d`, or the organisation's maximum), careful
+  mode, and a live access of the same label is replaced. The token is
+  shown once, expires with its access, and has no refresh token. Only a
+  person with their own sign-in (a UI session, or a personal or sign-in
+  token) makes one: an integration token or an agent gets "forbidden:
+  an agent token is made by a person with their own sign-in" (an agent:
+  refused outright). It lists in `grants` as client "Pasted agent
+  token"; `grants revoke` ends it.
+- **One revoke ends everything.** Revoking an access (or removing its
+  person, changing their role, replacing their authenticator, or the
+  access running out) ends its access tokens, its refresh token, and its
+  pending and approved holds at once.
 - **Seeing and lowering the mode.** `agent status` (`GET /v1/agent`)
   shows the calling agent its own access; a person's or an integration's
   credential gets "forbidden: only an agent has agent access; this
@@ -1177,6 +1198,7 @@ sheerglass invite --platform --reason "second operator"   # an invite for an ope
 sheerglass tokens                               # your tokens (owners and admins: all of the organisation's), by id
 sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
 sheerglass tokens create --name ci-shop --scope deploy --app shop   # limited to shop (repeat --app for more)
+sheerglass tokens create --agent --name "ci runner" --scope deploy [--app shop] [--expires 8h|24h|7d|<N>d]   # an agent's own token, shown once (a person runs it)
 sheerglass tokens revoke <id>
 ```
 

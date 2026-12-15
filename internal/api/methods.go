@@ -134,6 +134,7 @@ var methodTable = map[string]methodDecl{
 	"RevokeGrant":      {check: memberCheck(), risk: always("revoke an agent's access"), notForAgents: "revoke grants"},
 	"SetGrantMode":     {check: memberCheck(), risk: always("change an agent's access"), notForAgents: "change an agent's access"},
 	"AgentSelf":        {check: memberCheck(), risk: notRisky, reads: true},
+	"ConsentToken":     {check: memberCheck(), risk: always("grant an agent access"), notForAgents: "grant consent"},
 
 	// An app and what it runs.
 	"App":                {check: appCheck(authz.AppRead), risk: notRisky, reads: true},

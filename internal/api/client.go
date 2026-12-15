@@ -1150,6 +1150,13 @@ func (c *Client) SetGrantMode(ctx context.Context, id string, req GrantModeReque
 	return out, err
 }
 
+// ConsentToken gives an agent its own access as a token, shown once.
+func (c *Client) ConsentToken(ctx context.Context, req AgentTokenRequest) (AgentTokenCreated, error) {
+	var out AgentTokenCreated
+	_, err := c.do(ctx, http.MethodPost, "/v1/agent-tokens", c.Token, req, &out)
+	return out, err
+}
+
 // AgentSelf is the calling agent's own access (an agent's token only).
 func (c *Client) AgentSelf(ctx context.Context) (AgentSelfView, error) {
 	var out AgentSelfView
