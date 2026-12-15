@@ -1957,10 +1957,10 @@ whether its version has a known security problem. See "Security updates" below.
   only reach hosts you listed, allow `github.com` and
   `release-assets.githubusercontent.com` beside `api.github.com` (table in
   "Security updates"). Until now the regular check needed the API alone. If you
-  forget it, nothing stops: apps and the server run on, but the check fails
-  with `unreachable`, and after 3 days without a good one the server warns
-  that it doesn't know whether it is affected. Allow the hosts then, and start
-  the check.
+  forget it, nothing stops: apps and the server run on. But the first check,
+  within hours of the upgrade, fails with `unreachable`, and from then on the
+  server warns that it doesn't know whether it is affected. Allow the hosts
+  then, and start the check.
 - **After the upgrade: look once.** Within 7 hours the first check has run. To
   run it at once and see that it works:
 
@@ -2060,8 +2060,12 @@ sudo systemctl start sheerglass-update-check.service
 journalctl -u sheerglass-update-check -n 50
 ```
 
-- It ends without an error: the answer is right again at once. A last check older
-  than 3 days, or a first one missing for a day, is all that was wrong.
+- It ends without an error: if the reason was that the last check was too old or
+  that none had finished, the answer is right again at once. Any other reason
+  can stay, so look at the page again.
+- "The list of security problems does not say whether this version is affected":
+  the check works, and running it again changes nothing. Install the newest
+  release; `sheerglass upgrade` offers it.
 - `unreachable`: check the network and the firewall (below), then run it again.
 - Any other problem: the table under "How a box upgrades itself" says what it
   means. `format`: upgrade. `signature` or `older`: find out why before you
@@ -2075,10 +2079,13 @@ If the box can't be made to check, compare by hand, from any computer:
 2. Open the newest release on
    [GitHub](https://github.com/TheSphynxoid/SheerGlass/releases) and its file
    `security-notice.json`. Each entry has the versions that have the problem
-   (`affected`, both ends included) and those that fix it (`fixed`).
-3. If your version is inside a range, update. Outside every range is no proof
-   for a version that isn't the newest of its minor: in doubt, update. If the box can't download the
-   release itself, use the SSH copy ("Upgrading").
+   (`affected`, both ends included), those that fix it (`fixed`), and the one
+   from which on every version has the fix (`fixed_from`, empty while there is
+   none).
+3. Your version is safe from a problem if it is lower than every range of that
+   entry, or is `fixed_from` or higher, or is itself in `fixed`. Being outside
+   the ranges is not enough. If that doesn't hold for every entry, update. If the
+   box can't download the release itself, use the SSH copy ("Upgrading").
 
 By hand you trust GitHub's page alone; the box also checks the signatures.
 
@@ -2086,9 +2093,9 @@ By hand you trust GitHub's page alone; the box also checks the signatures.
 
 | Host | For |
 |---|---|
-| `api.github.com` | The list of releases. With a token, also the request for each file |
-| `github.com` | The files of a release, when the box has no token |
-| `release-assets.githubusercontent.com` | Where GitHub redirects each download to |
+| `api.github.com` | The list of releases, and the files of an upgrade. With a token, also the files of the regular check |
+| `github.com` | The files of the regular check, without a token |
+| `release-assets.githubusercontent.com` | Every file of either: GitHub redirects the download there |
 
 GitHub names the last one in its
 [list of hosts for runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)

@@ -223,7 +223,17 @@ public. Until then nothing about it leaves your machine but the private draft.
 
 The steps name one fix for two minors, v0.19.1 and v0.18.5. With one minor, leave
 out the other. You need `gh`, signed in as someone who manages the repository's
-security advisories.
+security advisories, and for step 3 a Linux machine of your own with Docker, Go
+and a C compiler.
+
+**Work in a clone of its own,** from the first commit to the push in step 4. In
+your usual checkout, any `git push origin main`, or a push with `--tags`, would
+give the problem away.
+
+```sh
+git clone https://github.com/TheSphynxoid/SheerGlass.git sg-fix && cd sg-fix
+git switch release/v0.18 && git switch main
+```
 
 1. **Make the draft.** Write the entry ("The security notice", above), without
    `advisory`, then:
@@ -233,36 +243,55 @@ security advisories.
    ```
 
    It shows the text, asks, makes a draft that only maintainers see, and prints
-   its id. Put that in the entry: `"advisory": "GHSA-…"`. If the problem was
-   reported on GitHub, the report is the advisory: accept it there as a draft,
-   put its id in the entry first, and `draft` gives it the entry's text. Run
-   `draft` again whenever the entry changes.
-2. **Review the fix without publishing it.** Commit it and the entry on your
-   machine, on `main` and on `release/v0.18` ("Patches for an older minor",
+   its id. Put that in the entry: `"advisory": "GHSA-…"`. Run `draft` again
+   whenever the entry changes.
+
+   If the problem was reported on GitHub, the report is the advisory. First save
+   the reporter's text somewhere private, because `draft` replaces it. Then
+   accept the report as a draft on GitHub, put its id in the entry, and run
+   `draft`. Before it asks, it shows the title and the start of the text it
+   replaces: check that they are about this problem.
+2. **Review the fix without publishing it.** Commit it and the entry in this
+   clone, on `main` and on `release/v0.18` ("Patches for an older minor",
    below). No push, no pull request, and no commit message or branch name that
    tells what the problem is.
-3. **Tag and check,** still without a push:
+3. **Tag, and run the whole build here first.** A build that fails on GitHub
+   fails when the fix is already public. A second clone, made from this one,
+   sees your branches as if they were pushed, so every rule can run:
 
    ```sh
    git tag -a v0.19.1 -m "v0.19.1" main
    git tag -a v0.18.5 -m "v0.18.5" release/v0.18
-   for t in v0.19.1 v0.18.5; do
-     go run ./tools/releasesign patch-rule --tag $t &&
-       go run ./tools/releasesign notice-rule --tag $t || echo "$t: stop"
+   git clone . ../sg-fix-check && cd ../sg-fix-check
+   for t in v0.18.5 v0.19.1; do
+     git checkout -q $t && go vet ./... && go test ./... &&
+       CGO_ENABLED=1 go test -race -timeout 25m ./... &&
+       go test -tags docker -timeout 15m ./internal/runtime/docker/ ./internal/ingress/ &&
+       sh scripts/release.sh build $t && sh scripts/compat-release.sh --dist dist &&
+       echo "$t: ready" || { echo "$t: STOP"; break; }
    done
+   cd ../sg-fix
    ```
 
-   If a rule fails, delete both tags (`git tag -d`), correct it and tag again.
-   `branch-rule` reads the pushed branches, so here only the build checks it.
-4. **Push everything at once,** then approve the releases, the older minor first:
+   These are the commands of the build job in `.github/workflows/release.yml`;
+   if that has others, run those. Go on only when every tag says `ready`, and
+   read the warnings of `notice-rule`. After a `STOP`, delete both tags
+   (`git tag -d`) and `../sg-fix-check`, correct it, and repeat this step.
+4. **Push everything at once:**
 
    ```sh
    git push --atomic origin main release/v0.18 v0.18.5 v0.19.1
    ```
 
-   If a build fails, the fix is public without a release. Correct it at once:
-   delete the tag on GitHub and here, commit, tag and push again. Leave the
-   advisory a draft until every release is out.
+   If it is refused because somebody pushed meanwhile, nothing was pushed: take
+   their commits in and repeat step 3.
+
+   **Approve nothing until the build of every tag is green.** Then approve all of
+   them, the older minor first. A release on its own would name a problem that
+   the other version still has. If a build fails after all, the fix is public
+   without a release, so be quick: delete that tag on GitHub and in the clone,
+   correct it, delete `../sg-fix-check`, and repeat steps 3 and 4 for it. Leave the advisory a draft until
+   every release is out.
 5. **Publish the advisory** as soon as both releases are there, then compare:
 
    ```sh
@@ -271,8 +300,9 @@ security advisories.
    ```
 
    `publish` refuses while a version in `fixed` isn't published, shows the text
-   and asks. `check` compares the advisory, and the notes and the notice of each
-   version in `fixed`, with the entry, and sends nothing.
+   and asks. If the newest version has no fix yet, it says so before it asks.
+   `check` compares the advisory, and the notes and the notice of each version in
+   `fixed`, with the entry, and sends nothing. Then delete both clones.
 
 **If step 5 fails,** nobody is left uninformed: the notice and the release notes
 already say everything. Read the reason and repeat the command. `publish` sends
@@ -282,10 +312,16 @@ find:
 - the advisory differs: run `publish` again, which corrects it;
 - a release's notes differ: somebody changed them. Correct them on GitHub
   (`releasesign notice-notes --tag <tag>` prints the section);
-- a release's notice differs: your checkout isn't the released one. Update it. A
-  signed notice is never changed; a correction goes into the next release;
+- a release's notice differs: your checkout isn't the released one. Update it;
+- no published release has the entry as it is here: your checkout is ahead of the
+  releases, or behind them. See below;
 - "has an older list" is no failure: that release came before the entry's last
   change and can't know of it.
+
+**To correct an entry later,** change it, raise `serial`, and release that as any
+other release. A signed notice is never changed. Once the new release is
+published, run `publish` and `check` again: they accept the entry from the newest
+release of either supported minor.
 
 An advisory for a problem without a fix, because it is already being used, is
 written by hand on GitHub. `publish` refuses it. Later, put its id in the entry
