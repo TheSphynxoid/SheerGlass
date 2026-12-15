@@ -23,8 +23,15 @@ release and runs it only once the release's signature chain verifies, as
 
 1. a root key in `rootkeys.txt` signs `signing-keys.pub`;
 2. a key in `signing-keys.pub` signs `SHA256SUMS`;
-3. the binary's hash is its line in `SHA256SUMS`;
-4. and, if you give `cli-sha256`, the binary's hash is that too.
+3. `signing-keys.pub`, `signing-keys.pub.sig` and `release.json` each have
+   their line in `SHA256SUMS`, with matching hashes;
+4. `release.json` names the version asked for, so another release's
+   signed files served under that version's path are refused;
+5. the binary's hash is its line in `SHA256SUMS`;
+6. and, if you give `cli-sha256`, the binary's hash is that too.
+
+It needs OpenSSL 3.0 or later (`openssl pkeyutl -verify -rawin` with
+ed25519), as GitHub's Ubuntu runners have, and checks that first.
 
 Any failure stops the job with `sheerglass action: <check> failed` and
 leaves no binary behind. The version pinned is `SHEERGLASS_VERSION` in

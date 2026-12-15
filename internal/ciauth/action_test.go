@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -126,15 +127,17 @@ var (
 )
 
 func TestActionSHAInputsNeverEchoed(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join(actionDir, "verify.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if setX.Match(b) || strings.Contains(string(b), "xtrace") {
-		t.Error("verify.sh turns on tracing (set -x), which would print every value it reads")
-	}
-	if !strings.Contains(string(b), "set -euo pipefail") {
-		t.Error("verify.sh does not set -euo pipefail")
+	for _, script := range []string{"verify.sh", "deploy.sh"} {
+		b, err := os.ReadFile(filepath.Join(actionDir, script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if setX.Match(b) || strings.Contains(string(b), "xtrace") {
+			t.Errorf("%s turns on tracing (set -x), which would print every value it reads", script)
+		}
+		if !strings.Contains(string(b), "set -euo pipefail") {
+			t.Errorf("%s does not set -euo pipefail", script)
+		}
 	}
 	a := readAction(t)
 	for _, s := range a.Runs.Steps {
@@ -159,9 +162,9 @@ func TestActionSHAInputsNeverEchoed(t *testing.T) {
 	}
 }
 
-// testRelease is a release of version v made in a temp dir: a test root
-// key, a signing key signed by it, SHA256SUMS signed by the signing key,
-// and a fake CLI binary for linux/amd64.
+// testRelease is a release made in a temp dir: a test root key, a
+// signing key signed by it, release.json, SHA256SUMS signed by the
+// signing key, and a fake CLI binary for linux/amd64.
 type testRelease struct {
 	files map[string][]byte
 	roots string // a root keys file naming the test root
@@ -179,17 +182,41 @@ func newKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	return pub, priv
 }
 
-// makeRelease signs with rootPriv (the bundle) and signPriv (SHA256SUMS);
-// either may be a key nothing trusts.
-func makeRelease(t *testing.T, rootPub ed25519.PublicKey, rootPriv, signPriv ed25519.PrivateKey, signPub ed25519.PublicKey) *testRelease {
+// manifest is release.json as tools/releasesign writes it.
+func manifest(t *testing.T, version string) []byte {
 	t.Helper()
-	cli := []byte("#!/bin/sh\necho fake sheerglass\n")
+	b, err := json.Marshal(release.Manifest{Version: version, Commit: strings.Repeat("c", 40), Schema: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := release.ParseManifest(b); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// makeRelease is release testVersion, signed with rootPriv (the bundle)
+// and signPriv (SHA256SUMS); either may be a key nothing trusts.
+func makeRelease(t *testing.T, rootPub ed25519.PublicKey, rootPriv, signPriv ed25519.PrivateKey, signPub ed25519.PublicKey) *testRelease {
+	return makeReleaseOf(t, testVersion, rootPub, rootPriv, signPriv, signPub, nil)
+}
+
+// makeReleaseOf is release version; edit, if given, changes the files
+// before SHA256SUMS lists them (and so signs them).
+func makeReleaseOf(t *testing.T, version string, rootPub ed25519.PublicKey, rootPriv, signPriv ed25519.PrivateKey,
+	signPub ed25519.PublicKey, edit func(files map[string][]byte)) *testRelease {
+	t.Helper()
+	cli := []byte("#!/bin/sh\necho fake sheerglass " + version + "\n")
 	bundle := []byte("# signing keys\n" + release.EncodePublicKey(signPub) + "\n")
 	files := map[string][]byte{
 		"sheerglass-linux-amd64": cli,
 		"sheerglass-linux-arm64": []byte("#!/bin/sh\necho fake arm64\n"),
 		"signing-keys.pub":       bundle,
 		"signing-keys.pub.sig":   release.Sign(rootPriv, bundle),
+		"release.json":           manifest(t, version),
+	}
+	if edit != nil {
+		edit(files)
 	}
 	sums := release.Sums{}
 	for n, b := range files {
@@ -203,7 +230,34 @@ func makeRelease(t *testing.T, rootPub ed25519.PublicKey, rootPriv, signPriv ed2
 	if err := os.WriteFile(roots, []byte("# test root\n\n"+release.EncodePublicKey(rootPub)+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return &testRelease{files: files, roots: roots, cli: cli}
+	return &testRelease{files: files, roots: roots, cli: files["sheerglass-linux-amd64"]}
+}
+
+// unlist removes name's line from r's SHA256SUMS and signs it again with
+// signPriv: name is still served, its hash bound by nothing.
+func (r *testRelease) unlist(t *testing.T, name string, signPriv ed25519.PrivateKey) {
+	t.Helper()
+	var keep []string
+	for _, l := range strings.SplitAfter(string(r.files["SHA256SUMS"]), "\n") {
+		if l != "" && !strings.HasSuffix(l, "  "+name+"\n") {
+			keep = append(keep, l)
+		}
+	}
+	r.files["SHA256SUMS"] = []byte(strings.Join(keep, ""))
+	r.files["SHA256SUMS.sig"] = release.Sign(signPriv, r.files["SHA256SUMS"])
+}
+
+// shims is a directory of executables named after the tools it stands
+// in for, each the given sh script, for the front of PATH.
+func shims(t *testing.T, scripts map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")
 }
 
 // serve answers GET /<version>/<name> from r.files.
@@ -302,6 +356,57 @@ func TestActionVerifyChain(t *testing.T) {
 		{"a macOS runner", func() *testRelease {
 			return makeRelease(t, rootPub, rootPriv, signPriv, signPub)
 		}, []string{"RUNNER_OS=macOS"}, "runner check (macOS"},
+		// The version is bound, as sheerglassd update binds it.
+		{"a wrong version in release.json", func() *testRelease {
+			return makeReleaseOf(t, testVersion, rootPub, rootPriv, signPriv, signPub, func(f map[string][]byte) {
+				f["release.json"] = manifest(t, "v0.18.0")
+			})
+		}, nil, "release.json version check (v0.18.0, want v0.19.0)"},
+		{"another version's signed files under the requested path", func() *testRelease {
+			return makeReleaseOf(t, "v0.18.0", rootPub, rootPriv, signPriv, signPub, nil)
+		}, nil, "release.json version check (v0.18.0, want v0.19.0)"},
+		{"a release.json that is no manifest", func() *testRelease {
+			return makeReleaseOf(t, testVersion, rootPub, rootPriv, signPriv, signPub, func(f map[string][]byte) {
+				f["release.json"] = []byte(`{"version":"v0.19.0"}`)
+			})
+		}, nil, "release.json version check (not a release manifest)"},
+		{"a signing-keys.pub whose hash is not in SHA256SUMS", func() *testRelease {
+			rel := makeRelease(t, rootPub, rootPriv, signPriv, signPub)
+			// Another bundle of the same key, signed by the root: its
+			// signature holds, SHA256SUMS names the first one's hash.
+			other := []byte("# signing keys, again\n" + release.EncodePublicKey(signPub) + "\n")
+			rel.files["signing-keys.pub"] = other
+			rel.files["signing-keys.pub.sig"] = release.Sign(rootPriv, other)
+			return rel
+		}, nil, "SHA256SUMS hash check of signing-keys.pub"},
+		{"a signing-keys.pub not listed in SHA256SUMS", func() *testRelease {
+			rel := makeRelease(t, rootPub, rootPriv, signPriv, signPub)
+			rel.unlist(t, "signing-keys.pub", signPriv)
+			return rel
+		}, nil, "SHA256SUMS hash check of signing-keys.pub (not listed once)"},
+		{"a release.json not listed in SHA256SUMS", func() *testRelease {
+			rel := makeRelease(t, rootPub, rootPriv, signPriv, signPub)
+			rel.unlist(t, "release.json", signPriv)
+			return rel
+		}, nil, "SHA256SUMS hash check of release.json (not listed once)"},
+		{"a missing release.json", func() *testRelease {
+			rel := makeRelease(t, rootPub, rootPriv, signPriv, signPub)
+			delete(rel.files, "release.json")
+			return rel
+		}, nil, "download of release.json"},
+		// An openssl that cannot verify ed25519 with -rawin is named as the
+		// cause, whether it refuses everything or accepts everything.
+		{"an openssl without pkeyutl -rawin", func() *testRelease {
+			return makeRelease(t, rootPub, rootPriv, signPriv, signPub)
+		}, []string{shims(t, map[string]string{"openssl": `echo "pkeyutl: Unknown option: -rawin" >&2; exit 1`})}, "openssl check"},
+		{"an openssl that verifies anything", func() *testRelease {
+			return makeRelease(t, rootPub, rootPriv, signPriv, signPub)
+		}, []string{shims(t, map[string]string{"openssl": "exit 0"})}, "openssl check"},
+		// A failure no check names (here a chmod that fails, under set -e)
+		// leaves nothing either.
+		{"an unexpected failure", func() *testRelease {
+			return makeRelease(t, rootPub, rootPriv, signPriv, signPub)
+		}, []string{shims(t, map[string]string{"chmod": "exit 1"})}, "verify.sh (exit 1)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -337,4 +442,66 @@ func entries(t *testing.T, dir string) []string {
 		out = append(out, e.Name())
 	}
 	return out
+}
+
+// TestActionDeployArgs runs the Deploy step's script, action/deploy.sh,
+// with a fake CLI that prints its arguments: the images input's lines
+// become --image arguments, trimmed, blank lines and # comments skipped,
+// and every value stays one argument.
+func TestActionDeployArgs(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash is not on PATH")
+	}
+	a := readAction(t)
+	var deploy string
+	for _, s := range a.Runs.Steps {
+		if s.Name == "Deploy" {
+			deploy = s.Run
+		}
+	}
+	if !strings.Contains(deploy, `bash "$GITHUB_ACTION_PATH/deploy.sh" "$RUNNER_TEMP/sheerglass-cli/sheerglass"`) {
+		t.Fatalf("the Deploy step runs %q, want deploy.sh with the verified CLI", deploy)
+	}
+	cli := filepath.Join(t.TempDir(), "sheerglass")
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nfor a in \"$@\"; do printf '[%s]\\n' \"$a\"; done\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(env ...string) []string {
+		t.Helper()
+		cmd := exec.Command("bash", filepath.Join(actionDir, "deploy.sh"), cli)
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, env...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("deploy.sh: %v\n%s", err, out)
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	}
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	images := "  web=ghcr.io/acme/shop-web" + digest + "  \n" +
+		"\n" +
+		"# a comment\n" +
+		"\t api=ghcr.io/acme/shop-api" + digest + "\t\r\n" +
+		"   # an indented comment\n" +
+		"   \t \n" +
+		"worker=ghcr.io/acme/shop-worker" + digest // no final newline
+	got := run("SG_SERVER=https://sg.example.net", "SG_ORG=default", "SG_APP=shop; echo $(id)",
+		"SG_IMAGES="+images, "SG_SPEC=", "SG_TIMEOUT=5m")
+	want := []string{"[deploy]", "[--oidc]", "[--server]", "[https://sg.example.net]", "[--org]", "[default]",
+		"[--app]", "[shop; echo $(id)]",
+		"[--image]", "[web=ghcr.io/acme/shop-web" + digest + "]",
+		"[--image]", "[api=ghcr.io/acme/shop-api" + digest + "]",
+		"[--image]", "[worker=ghcr.io/acme/shop-worker" + digest + "]",
+		"[--timeout]", "[5m]"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("deploy.sh ran the CLI with\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// No images and a spec: --spec, and no --image.
+	got = run("SG_SERVER=https://sg.example.net", "SG_ORG=default", "SG_APP=shop", "SG_IMAGES=\n# none\n",
+		"SG_SPEC=deploy/sheerglass.yaml", "SG_TIMEOUT=10m")
+	want = []string{"[deploy]", "[--oidc]", "[--server]", "[https://sg.example.net]", "[--org]", "[default]",
+		"[--app]", "[shop]", "[--spec]", "[deploy/sheerglass.yaml]", "[--timeout]", "[10m]"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("deploy.sh with a spec ran the CLI with\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
 }

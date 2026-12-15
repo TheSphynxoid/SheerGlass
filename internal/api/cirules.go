@@ -376,6 +376,15 @@ func (s *Service) CIWorkflow(ctx context.Context, a Actor, id string) (string, e
 			if b.DockerfileInline != "" {
 				dockerfile = ""
 			}
+			// The spec is stored as people or a repo wrote it: a context
+			// or Dockerfile goes into the template only as a clean path
+			// in the repo (no URL, no expression text, nothing above it).
+			if !ciauth.CleanRepoPath(b.Context) {
+				return "", serviceErr(KindInvalid, "service %s of app %s builds from a context that is not a clean path in the repo: the workflow template writes only those", name, app)
+			}
+			if dockerfile != "" && !ciauth.CleanDockerfile(b.Context, dockerfile) {
+				return "", serviceErr(KindInvalid, "service %s of app %s names a Dockerfile that is not a clean path in the repo: the workflow template writes only those", name, app)
+			}
 			builds = append(builds, ciauth.WorkflowBuild{Service: name, Context: b.Context, Dockerfile: dockerfile})
 		}
 	}
@@ -396,12 +405,20 @@ func (s *Service) CIWorkflow(ctx context.Context, a Actor, id string) (string, e
 	if snap.Registry == "" {
 		return "", serviceErr(KindInvalid, "the organisation has no registry setting: set registry first")
 	}
-	ref, _ := ciauth.ActionRef()
-	return ciauth.Workflow(ciauth.WorkflowInput{
+	ref, dev := actionRef()
+	text, err := ciauth.Workflow(ciauth.WorkflowInput{
 		Server: strings.TrimSuffix(aud, "/ci"), OrgID: sc.Org(), App: app, Branch: branch, Environment: r.Environment,
-		Registry: snap.Registry, WorkflowPath: r.Workflow, Builds: builds, ActionRef: ref, Version: s.version,
-	}), nil
+		Registry: snap.Registry, WorkflowPath: r.Workflow, Builds: builds, ActionRef: ref, Version: s.version, Dev: dev,
+	})
+	if err != nil {
+		return "", serviceErr(KindInvalid, "rule %s: %v", r.Name, err)
+	}
+	return text, nil
 }
+
+// actionRef is ciauth.ActionRef, a variable so a test can stand in a
+// release's or a modified tree's reference.
+var actionRef = ciauth.ActionRef
 
 // ciRuleNameTaken refuses name when another rule of sc's organisation
 // than id holds it: before the code is spent (the store checks again).

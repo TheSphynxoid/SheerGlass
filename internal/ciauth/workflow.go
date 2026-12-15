@@ -22,6 +22,7 @@ type WorkflowInput struct {
 	Builds                                                          []WorkflowBuild // one per build service, name order
 	ActionRef                                                       string          // TheSphynxoid/SheerGlass/action@<rev>
 	Version                                                         string          // the server's version, for the comment
+	Dev                                                             bool            // ActionRef's dev: a development build (a modified tree, say)
 }
 
 // WorkflowBuild is one build service as its spec gives it: its context
@@ -74,6 +75,35 @@ func yq(s string) string {
 	return out
 }
 
+// CleanRepoPath reports whether p, a build's context as a spec gives it,
+// is a clean path relative to the repository's root ("" is the root):
+// not absolute, no URL (://), no expression text (${{), no control
+// character, and nothing above the root once cleaned. The template
+// writes it into the workflow as a build-push-action input, so anything
+// else could build from outside the checkout or carry an expression
+// GitHub would expand.
+func CleanRepoPath(p string) bool { return cleanPathText(p) && withinRoot(p) }
+
+// CleanDockerfile reports whether dockerfile, relative to context as a
+// spec gives it, is a clean path that stays in the repository: its own
+// text as CleanRepoPath wants it, and context joined to it nothing above
+// the root.
+func CleanDockerfile(context, dockerfile string) bool {
+	return cleanPathText(dockerfile) && withinRoot(path.Join(context, dockerfile))
+}
+
+// cleanPathText checks p's text, before any cleaning (path.Clean would
+// turn a :// into :/ and drop a leading / on a join).
+func cleanPathText(p string) bool {
+	return !strings.HasPrefix(p, "/") && !strings.Contains(p, "://") && !strings.Contains(p, "${{") &&
+		!strings.ContainsFunc(p, isControl)
+}
+
+func withinRoot(p string) bool {
+	c := path.Clean(p)
+	return c != ".." && !strings.HasPrefix(c, "../")
+}
+
 // registryHost is the host part of a registry setting (host/namespace).
 func registryHost(registry string) string {
 	h, _, _ := strings.Cut(registry, "/")
@@ -85,9 +115,34 @@ func registryHost(registry string) string {
 // SheerGlass Action, on a push to in.Branch. It holds no secret: the
 // registry login uses the run's own GITHUB_TOKEN, and SheerGlass trusts
 // the job's OIDC token through the rule.
-func Workflow(in WorkflowInput) string {
+//
+// A value that holds expression text (${{) or a control character is
+// refused, whichever field it is in: the template is meant to be
+// committed as it is, and GitHub would expand an expression in it (or a
+// line break would add YAML of its own). The caller checks its values
+// first; this is the last guard.
+func Workflow(in WorkflowInput) (string, error) {
+	fields := []struct{ name, v string }{
+		{"server", in.Server}, {"organisation", in.OrgID}, {"app", in.App}, {"branch", in.Branch},
+		{"environment", in.Environment}, {"registry", in.Registry}, {"workflow path", in.WorkflowPath},
+		{"Action reference", in.ActionRef}, {"version", in.Version},
+	}
+	for _, bd := range in.Builds {
+		fields = append(fields, struct{ name, v string }{"service name", bd.Service},
+			struct{ name, v string }{"build context of " + bd.Service, bd.Context},
+			struct{ name, v string }{"Dockerfile of " + bd.Service, bd.Dockerfile})
+	}
+	for _, f := range fields {
+		// The name is ours; the value is never echoed.
+		if strings.Contains(f.v, "${{") {
+			return "", fmt.Errorf("the workflow template refuses the %s: it holds expression text (${{)", f.name)
+		}
+		if strings.ContainsFunc(f.v, isControl) {
+			return "", fmt.Errorf("the workflow template refuses the %s: it holds a control character", f.name)
+		}
+	}
 	rev := in.ActionRef[strings.LastIndex(in.ActionRef, "@")+1:]
-	dev := !commitRev.MatchString(rev) || !plainVersion.MatchString(in.Version)
+	dev := in.Dev || !commitRev.MatchString(rev) || !plainVersion.MatchString(in.Version)
 	host := registryHost(in.Registry)
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
@@ -166,7 +221,7 @@ func Workflow(in WorkflowInput) string {
 		w("          push: true")
 		w("          tags: %s", yq(in.Registry+"/"+in.App+"-"+bd.Service+":${{ github.sha }}"))
 	}
-	if plainVersion.MatchString(in.Version) {
+	if !dev {
 		w("      - uses: %s # %s", in.ActionRef, in.Version)
 	} else {
 		w("      - uses: %s", in.ActionRef)
@@ -179,5 +234,5 @@ func Workflow(in WorkflowInput) string {
 	for _, bd := range in.Builds {
 		w("            %s=%s/%s-%s@${{ steps.build-%s.outputs.digest }}", bd.Service, in.Registry, in.App, bd.Service, bd.Service)
 	}
-	return b.String()
+	return b.String(), nil
 }

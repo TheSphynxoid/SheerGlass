@@ -44,6 +44,16 @@ type workflowYAML struct {
 	} `yaml:"jobs"`
 }
 
+// workflow is Workflow(in), failing t on an error.
+func workflow(t *testing.T, in WorkflowInput) string {
+	t.Helper()
+	out, err := Workflow(in)
+	if err != nil {
+		t.Fatalf("Workflow: %v", err)
+	}
+	return out
+}
+
 func parseWorkflow(t *testing.T, s string) workflowYAML {
 	t.Helper()
 	var w workflowYAML
@@ -54,7 +64,7 @@ func parseWorkflow(t *testing.T, s string) workflowYAML {
 }
 
 func TestWorkflowTemplate(t *testing.T) {
-	out := Workflow(shopWorkflow())
+	out := workflow(t, shopWorkflow())
 	w := parseWorkflow(t, out)
 	if got := w.On.Push.Branches; len(got) != 1 || got[0] != "main" {
 		t.Errorf("on.push.branches = %v, want [main]", got)
@@ -139,10 +149,86 @@ func TestWorkflowTemplate(t *testing.T) {
 func TestWorkflowTemplateDevBuild(t *testing.T) {
 	in := shopWorkflow()
 	in.Version = "v0.19.0+3.gabcdef1"
-	out := Workflow(in)
+	out := workflow(t, in)
 	parseWorkflow(t, out)
 	if !strings.Contains(out, "development build") {
 		t.Errorf("a development build's template does not say so:\n%s", out)
+	}
+}
+
+// A modified tree of a release's commit and version (ActionRef's dev) is
+// a development build too: its template says so and names no release.
+func TestWorkflowTemplateDevFlag(t *testing.T) {
+	in := shopWorkflow()
+	in.Dev = true
+	out := workflow(t, in)
+	parseWorkflow(t, out)
+	if !strings.Contains(out, "development build (v0.19.0)") {
+		t.Errorf("a modified build's template does not say it is a development build:\n%s", out)
+	}
+	if strings.Contains(out, "# v0.19.0\n") {
+		t.Errorf("a modified build's template names the Action as v0.19.0's:\n%s", out)
+	}
+}
+
+// Expression text (${{) or a control character in any value is refused:
+// GitHub would expand the one, the other would add YAML of its own. The
+// error names the field, never the value.
+func TestWorkflowTemplateRefusesExpressions(t *testing.T) {
+	for _, c := range []struct {
+		name, field string
+		edit        func(*WorkflowInput)
+	}{
+		{"an environment", "environment", func(in *WorkflowInput) { in.Environment = "prod-${{ secrets.GITHUB_TOKEN }}" }},
+		{"a branch", "branch", func(in *WorkflowInput) { in.Branch = "${{github.token}}" }},
+		{"a registry", "registry", func(in *WorkflowInput) { in.Registry = "ghcr.io/${{ secrets.X }}" }},
+		{"a build context", "build context of api", func(in *WorkflowInput) {
+			in.Builds[0].Context = "https://x.example/${{ secrets.GITHUB_TOKEN }}"
+		}},
+		{"a Dockerfile", "Dockerfile of web", func(in *WorkflowInput) { in.Builds[1].Dockerfile = "${{ env.F }}" }},
+		{"a server", "server", func(in *WorkflowInput) { in.Server = "https://sg.example.net/${{ x }}" }},
+		{"a line break in an app", "app", func(in *WorkflowInput) { in.App = "shop\n    run: id" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := shopWorkflow()
+			in.Builds = append([]WorkflowBuild(nil), in.Builds...)
+			c.edit(&in)
+			out, err := Workflow(in)
+			if err == nil || out != "" {
+				t.Fatalf("Workflow = %q, %v; want no template", out, err)
+			}
+			if !strings.Contains(err.Error(), "refuses the "+c.field+":") {
+				t.Errorf("error = %q, want the %s named", err, c.field)
+			}
+			if strings.Contains(err.Error(), "secrets") || strings.Contains(err.Error(), "run: id") {
+				t.Errorf("error = %q echoes the value", err)
+			}
+		})
+	}
+}
+
+func TestCleanRepoPath(t *testing.T) {
+	for p, want := range map[string]bool{
+		"": true, ".": true, "api": true, "./api/v2": true, "api/../web": true,
+		"/srv/app": false, "..": false, "../other": false, "api/../../x": false,
+		"https://x.example/repo.git":      false,
+		"api/${{ secrets.GITHUB_TOKEN }}": false, "api\n": false,
+	} {
+		if got := CleanRepoPath(p); got != want {
+			t.Errorf("CleanRepoPath(%q) = %v, want %v", p, got, want)
+		}
+	}
+	for _, c := range []struct {
+		context, dockerfile string
+		want                bool
+	}{
+		{"api", "Dockerfile", true}, {"api", "../Dockerfile", true}, {".", "docker/Dockerfile.prod", true},
+		{"api", "../../Dockerfile", false}, {"api", "/etc/Dockerfile", false},
+		{"api", "https://x.example/Dockerfile", false}, {".", "${{ env.F }}", false},
+	} {
+		if got := CleanDockerfile(c.context, c.dockerfile); got != c.want {
+			t.Errorf("CleanDockerfile(%q, %q) = %v, want %v", c.context, c.dockerfile, got, c.want)
+		}
 	}
 }
 
@@ -153,7 +239,7 @@ func TestWorkflowTemplateQuotes(t *testing.T) {
 	in.Environment, in.Branch = "true", "#hotfix"
 	in.Builds = in.Builds[:1]
 	var raw map[string]any
-	if err := yaml.Unmarshal([]byte(Workflow(in)), &raw); err != nil {
+	if err := yaml.Unmarshal([]byte(workflow(t, in)), &raw); err != nil {
 		t.Fatal(err)
 	}
 	job := raw["jobs"].(map[string]any)["deploy"].(map[string]any)
@@ -165,7 +251,7 @@ func TestWorkflowTemplateQuotes(t *testing.T) {
 		t.Errorf("branches = %#v, want [#hotfix]", branches)
 	}
 	in.Environment = "123"
-	if err := yaml.Unmarshal([]byte(Workflow(in)), &raw); err != nil {
+	if err := yaml.Unmarshal([]byte(workflow(t, in)), &raw); err != nil {
 		t.Fatal(err)
 	}
 	job = raw["jobs"].(map[string]any)["deploy"].(map[string]any)
@@ -178,7 +264,7 @@ func TestWorkflowTemplateQuotes(t *testing.T) {
 func TestWorkflowTemplateNoEnvironment(t *testing.T) {
 	in := shopWorkflow()
 	in.Environment = ""
-	out := Workflow(in)
+	out := workflow(t, in)
 	if strings.Contains(out, "environment:") {
 		t.Errorf("a rule with no environment gave a job with one:\n%s", out)
 	}
