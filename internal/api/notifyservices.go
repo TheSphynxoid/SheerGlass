@@ -1,0 +1,351 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// The service watch reads each online node's latest report (each report
+// replaces the stored one) and raises, for each container of the node's
+// assignment:
+//
+//   - service.down when it is not running (nor restarting under its
+//     restart policy), or absent from a report that lists the node's
+//     containers, for serviceRecheck;
+//   - service.restarting when its restart count rose by more than
+//     restartLimit within restartWindow;
+//   - service.unhealthy when its health check says unhealthy for
+//     serviceRecheck;
+//   - service.recovered once all three clear: running, healthy or with no
+//     check, and no restart for restartWindow.
+//
+// A report that could not list the containers (containers_unknown) says
+// nothing about them: no condition is raised, closed or timed from it. An
+// app on whose containers work is being done on purpose (a deployment
+// running, a rename, a move or the live prefix rename) raises nothing,
+// and its timers restart. The box's own (_platform) containers are not
+// watched. A node that is not online is left to node.down.
+//
+// The disk watch raises disk.low, a box event, for a node's Docker or
+// data filesystem at diskWarnPercent (a warning) or diskCritPercent
+// (critical), repeated daily while it holds.
+//
+// Like the other watches, a condition is raised on every check while it
+// holds, and a recovery on every check while it is clear, through
+// raiseIfDue: notify.Decide alone decides what is sent.
+
+// Service and disk watch values.
+const (
+	// serviceRecheck is how long a down or unhealthy container must stay
+	// so before it is raised.
+	serviceRecheck = 2 * time.Minute
+	// restartWindow and restartLimit: more than restartLimit restarts
+	// within restartWindow is service.restarting.
+	restartWindow = 10 * time.Minute
+	restartLimit  = 3
+	// diskWarnPercent and diskCritPercent are the use of a filesystem at
+	// which disk.low is raised as a warning, and as critical.
+	diskWarnPercent = 85
+	diskCritPercent = 95
+)
+
+// svcData is a container's watch state beside its down timer (the state's
+// PendingSince), in the Data of its key svc/<app id>/<container>.
+//
+// Count is the last restart count read, Known whether it was read at all
+// (an agent older than the field sends none, and its count is not 0);
+// Incs are the increases seen, as [unix seconds, increase], within
+// restartWindow; UnhealthySince is when the container was first read
+// unhealthy, in unix nanoseconds (0: it is not).
+type svcData struct {
+	Count          int        `json:"count"`
+	Known          bool       `json:"known,omitempty"`
+	Incs           [][2]int64 `json:"incs,omitempty"`
+	UnhealthySince int64      `json:"unhealthy_since,omitempty"`
+}
+
+// watchServices is the service and disk watch over every online node.
+func (s *Service) watchServices(ctx context.Context, now time.Time) error {
+	nodes, err := s.st.AllNodes(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, n := range nodes {
+		if n.LastSeen.IsZero() || now.Sub(n.LastSeen) >= NodeOnlineWithin {
+			continue // offline: node.down speaks for it
+		}
+		body, _, err := s.st.NodeReportOf(ctx, n.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		var rep Report
+		if json.Unmarshal([]byte(body), &rep) != nil {
+			continue
+		}
+		if err := s.watchDisks(ctx, n, rep, now); err != nil {
+			errs = append(errs, fmt.Errorf("node %s: disks: %w", n.ID, err))
+		}
+		if rep.ContainersUnknown {
+			continue // no information about its containers
+		}
+		orgs, err := s.st.NodeGrants(ctx, n.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, org := range orgs {
+			if err := s.watchNodeServices(ctx, org, n, rep, now); err != nil {
+				errs = append(errs, fmt.Errorf("node %s: services: %w", n.ID, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// watchDisks raises disk.low for each of rep's filesystems at
+// diskWarnPercent or more. A report with no figures (an older agent, a
+// node that cannot measure them) raises nothing.
+func (s *Service) watchDisks(ctx context.Context, n store.Node, rep Report, now time.Time) error {
+	var errs []error
+	for _, d := range rep.Disks {
+		if d.TotalBytes <= 0 || d.UsedBytes < 0 {
+			continue
+		}
+		// In floating point: used*100 would overflow past 92 PB.
+		pct := int(float64(d.UsedBytes) * 100 / float64(d.TotalBytes))
+		var sev notify.Severity
+		switch {
+		case pct >= diskCritPercent:
+			sev = notify.Critical
+		case pct >= diskWarnPercent:
+			sev = notify.Warning
+		default:
+			continue
+		}
+		e := notify.Event{Kind: notify.DiskLow, Box: true, Severity: sev, Node: n.ID, NodeName: n.Name,
+			Subject: d.Name, Percent: pct, Link: "/nodes"}
+		if err := s.raiseIfDue(ctx, s.watchScope(s.settings.DefaultOrg()), e, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// fragmentContainers is what the service watch reads of a stored
+// fragment: its containers' names and labels (never their env, which may
+// hold sealed values).
+type fragmentContainers struct {
+	Containers []struct {
+		Name      string            `json:"name"`
+		PriorName string            `json:"prior_name"`
+		Labels    map[string]string `json:"labels"`
+	} `json:"containers"`
+}
+
+// watchNodeServices watches org's containers on node n, as rep lists
+// them.
+func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Node, rep Report, now time.Time) error {
+	sc := s.watchScope(org)
+	frags, err := nodeFragments(ctx, sc, n.ID)
+	if err != nil {
+		return err
+	}
+	states := make(map[string]ContainerState, len(rep.Containers))
+	for _, c := range rep.Containers {
+		states[c.Name] = c
+	}
+	var errs []error
+	for _, fr := range frags {
+		if fr.app == resolve.PlatformApp {
+			continue
+		}
+		var frag fragmentContainers
+		if err := json.Unmarshal([]byte(fr.fragment), &frag); err != nil {
+			errs = append(errs, fmt.Errorf("fragment of %s: %w", fr.app, err))
+			continue
+		}
+		id, err := sc.AppIDByName(ctx, fr.app)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		onPurpose, err := appChangingOnPurpose(ctx, sc, fr.app)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, c := range frag.Containers {
+			if c.Labels[resolve.LabelRun] != "" || c.Labels[resolve.LabelApp] == resolve.PlatformApp {
+				continue
+			}
+			svc := c.Labels[resolve.LabelService]
+			if svc == "" {
+				svc = c.Labels[resolve.LabelResource]
+			}
+			if svc == "" {
+				svc = c.Name
+			}
+			cs, present := states[c.Name]
+			if !present && c.PriorName != "" {
+				cs, present = states[c.PriorName]
+			}
+			w := containerWatch{org: org, appID: id, app: fr.app, node: n, name: c.Name, service: svc,
+				state: cs, present: present, countsKnown: len(rep.Disks) > 0, onPurpose: onPurpose}
+			if err := s.watchContainer(ctx, sc, w, now); err != nil {
+				errs = append(errs, fmt.Errorf("%s/%s: %w", fr.app, svc, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// appChangingOnPurpose reports whether work is being done on app's
+// containers on purpose: a deployment running, a rename or a move, or the
+// live prefix rename. Its containers going away or restarting then is no
+// incident.
+func appChangingOnPurpose(ctx context.Context, sc *store.Scoped, app string) (bool, error) {
+	state, _, err := sc.AppState(ctx, app)
+	if err != nil {
+		return false, err
+	}
+	if state != "" {
+		return true, nil
+	}
+	b, err := sc.AppBusy(ctx, app, time.Time{})
+	if err != nil {
+		return false, err
+	}
+	return b.Deployments > 0 || b.PrefixRename, nil
+}
+
+// containerWatch is one container of the node's assignment, and what the
+// node's report says of it.
+type containerWatch struct {
+	org, appID, app string
+	node            store.Node
+	name, service   string
+	state           ContainerState
+	present         bool
+	// countsKnown says the report comes from an agent that reports
+	// restart counts (it reports disks too), so a count of 0 is 0. From
+	// an older agent a 0 is unknown.
+	countsKnown bool
+	onPurpose   bool
+}
+
+// watchContainer updates w's container's state key and raises what holds.
+func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w containerWatch, now time.Time) error {
+	key := "svc/" + w.appID + "/" + w.name
+	st, found, err := sc.NotifyStateOf(ctx, key)
+	if err != nil {
+		return err
+	}
+	var d svcData
+	if found && len(st.Data) > 0 && json.Unmarshal(st.Data, &d) != nil {
+		d = svcData{}
+	}
+	prev := st
+	prevData, _ := json.Marshal(d)
+	st.Key = key
+
+	cs := w.state
+	// Restarts: an increase over the last count read is recorded with its
+	// time. A count that fell (a new container) only resets the base.
+	if w.present && (cs.RestartCount > 0 || w.countsKnown) {
+		if d.Known && cs.RestartCount > d.Count && !w.onPurpose {
+			d.Incs = append(d.Incs, [2]int64{now.Unix(), int64(cs.RestartCount - d.Count)})
+		}
+		d.Count, d.Known = cs.RestartCount, true
+	}
+	cut := now.Add(-restartWindow).Unix()
+	d.Incs = slices.DeleteFunc(d.Incs, func(in [2]int64) bool { return in[0] <= cut || in[0] > now.Unix() })
+	var restarts int64
+	for _, in := range d.Incs {
+		restarts += in[1]
+	}
+	if len(d.Incs) == 0 {
+		d.Incs = nil
+	}
+
+	down := !w.present || (cs.State != StateRunning && cs.State != "restarting")
+	unhealthy := w.present && cs.Health == "unhealthy"
+	switch {
+	case w.onPurpose || !down:
+		st.PendingSince = time.Time{}
+	case st.PendingSince.IsZero() || st.PendingSince.After(now):
+		st.PendingSince = now
+	}
+	switch {
+	case w.onPurpose || !unhealthy:
+		d.UnhealthySince = 0
+	case d.UnhealthySince == 0 || d.UnhealthySince > now.UnixNano():
+		d.UnhealthySince = now.UnixNano()
+	}
+
+	data, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	if !found || !prev.PendingSince.Equal(st.PendingSince) || !bytes.Equal(prevData, data) {
+		st.Data = data
+		if err := sc.PutNotifyState(ctx, st); err != nil {
+			return err
+		}
+	}
+	if w.onPurpose {
+		return nil
+	}
+
+	base := notify.Event{Org: w.org, AppID: w.appID, App: w.app, Node: w.node.ID, NodeName: w.node.Name,
+		Subject: w.service, Link: "/apps/" + w.app}
+	var raise []notify.Event
+	if down && now.Sub(st.PendingSince) >= serviceRecheck {
+		e := base
+		e.Kind = notify.ServiceDown
+		if !cs.FinishedAt.IsZero() {
+			// The agent sends the exit code with the time it exited.
+			e.Body = fmt.Sprintf("Last exit: code %d at %s.", cs.ExitCode, cs.FinishedAt.UTC().Format(time.RFC3339))
+		}
+		raise = append(raise, e)
+	}
+	if restarts > restartLimit {
+		e := base
+		e.Kind = notify.ServiceRestarting
+		e.Body = fmt.Sprintf("%d restarts in the last %d minutes.", restarts, int(restartWindow/time.Minute))
+		raise = append(raise, e)
+	}
+	if unhealthy && now.Sub(time.Unix(0, d.UnhealthySince)) >= serviceRecheck {
+		e := base
+		e.Kind = notify.ServiceUnhealthy
+		raise = append(raise, e)
+	}
+	if !down && (cs.Health == "" || cs.Health == HealthOK) && len(d.Incs) == 0 {
+		e := base
+		e.Kind = notify.ServiceRecovered // the router sets Clears
+		raise = append(raise, e)
+	}
+	var errs []error
+	for _, e := range raise {
+		if err := s.raiseIfDue(ctx, sc, e, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}

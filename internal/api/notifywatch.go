@@ -20,7 +20,9 @@ import (
 )
 
 // The watcher raises the events no job raises: a node that stopped
-// polling and its return, a backup that did not run, a token about to
+// polling and its return, a service down, restarting or unhealthy and
+// its recovery, a disk filling up (notifyservices.go, from the nodes'
+// reports), a backup that did not run, a token about to
 // expire, the public entry's certificate about to expire, and a newer
 // release. sheerglassd's notification loop calls NotifyWatch every 30
 // seconds, before it routes, so what the watcher raises is routed in the
@@ -112,6 +114,7 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 		}
 	}
 	run("nodes", 0, s.watchNodes)
+	run("services", 0, s.watchServices)
 	run("backups", backupsEvery, s.watchBackups)
 	run("tokens", tokensEvery, s.watchTokens)
 	run("cert", certEvery, s.watchCert)
@@ -145,32 +148,34 @@ func (s *Service) watchScope(org string) *store.Scoped {
 
 // watchDue reports whether e, raised now, would be sent: notify.Decide
 // over its key's stored state in sc (for a recovery: whether any key it
-// closes is open). A watcher raises only what is due, so an open
-// condition checked every 30 seconds does not fill the outbox with events
-// the router would suppress.
-func watchDue(ctx context.Context, sc *store.Scoped, e notify.Event, now time.Time) (bool, error) {
+// closes is open, and clears, the highest severity among the open ones).
+// A watcher raises only what is due, so an open condition checked every
+// 30 seconds does not fill the outbox with events the router would
+// suppress.
+func watchDue(ctx context.Context, sc *store.Scoped, e notify.Event, now time.Time) (due bool, clears notify.Severity, err error) {
 	if e.Kind.IsRecovery() {
 		for _, k := range e.ClearsKeys() {
 			st, found, err := sc.NotifyStateOf(ctx, throttleKey(e, k))
 			if err != nil {
-				return false, err
+				return false, "", err
 			}
 			if found && st.Open {
-				return true, nil
+				due, clears = true, notify.Max(clears, notify.Severity(st.Severity))
 			}
 		}
-		return false, nil
+		return due, clears, nil
 	}
 	st, found, err := sc.NotifyStateOf(ctx, throttleKey(e, e.Key()))
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	send, _ := notify.Decide(notify.State{Open: st.Open, Severity: notify.Severity(st.Severity), LastSentAt: st.LastSentAt}, found, e, now)
-	return send, nil
+	return send, "", nil
 }
 
 // raiseIfDue raises e at now, of sc's organisation, when watchDue says
-// it would be sent.
+// it would be sent. A recovery raised with no Clears carries the severity
+// of the incident it closes (the router sets it again when it routes).
 func (s *Service) raiseIfDue(ctx context.Context, sc *store.Scoped, e notify.Event, now time.Time) error {
 	if e.Kind.Scope() == notify.ScopeBox {
 		e.Box = true
@@ -178,9 +183,12 @@ func (s *Service) raiseIfDue(ctx context.Context, sc *store.Scoped, e notify.Eve
 	if e.Severity == "" {
 		e.Severity = e.Kind.Severity()
 	}
-	ok, err := watchDue(ctx, sc, e, now)
+	ok, clears, err := watchDue(ctx, sc, e, now)
 	if err != nil || !ok {
 		return err
+	}
+	if e.Clears == "" {
+		e.Clears = clears
 	}
 	e.At = now
 	e.Title = notify.Title(e)
