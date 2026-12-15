@@ -40,10 +40,15 @@ import (
 // than the node's assignment says nothing about the containers it does not
 // list (the agent has not applied the assignment that names them yet). A node
 // that is applying an assignment sends no report until it is done, so its
-// last one is taken as work on purpose on all its containers (below): for
-// nodeWorkMax from when it was given the assignment, or for as long as its
-// agent says that it applies it. An app on whose containers work is being
-// done on purpose (a deployment running, a rename, a move or the live prefix
+// last one says how it was before: nothing is raised from it, and the down
+// and unhealthy timers of all its containers pause. They go on from where
+// they were once it is done, unless its next report shows the container up:
+// the time reported down between two applies adds up, so a node often at
+// work (for another organisation, say) hides nothing for good. The pause
+// lasts for nodeWorkMax from when it was given the assignment, or for as
+// long as its agent says that it applies it, and never past applyHoldMax
+// without a break, whatever the agent says. An app on whose containers work
+// is being done on purpose (a deployment running, a rename, a move or the live prefix
 // rename) raises nothing, and its timers restart, for onPurposeMax from the
 // work's start: work that never ends hides nothing for good. After a failed
 // deployment, a container that is not running raises no service.down
@@ -88,6 +93,10 @@ const (
 	// that: the node reports nothing while it applies, and its last report
 	// shows the old containers running.
 	onPurposeMax = 15 * time.Minute
+	// applyHoldMax is how long a node may be at work without a break before
+	// its reports are read as usual. The agent itself stops saying that it
+	// applies after as long; this bound does not rely on it.
+	applyHoldMax = 2 * time.Hour
 	// failedHoldMax is how long after it failed a deployment holds back its
 	// down containers' service.down. It is deploy.failed's window: a second
 	// failure within it is not sent, so what it took down must be.
@@ -101,7 +110,9 @@ const (
 // (an agent older than the field sends none, and its count is not 0);
 // Incs are the increases seen, as [unix seconds, increase], within
 // restartWindow; UnhealthySince is when the container was first read
-// unhealthy, in unix nanoseconds (0: it is not). UpAfter is the failed
+// unhealthy, in unix nanoseconds (0: it is not). DownFor and UnhealthyFor
+// are what the two timers had counted, in nanoseconds, when the node's work
+// paused them (0: not paused). UpAfter is the failed
 // deployment after which the container was seen running: until it is,
 // the failure holds its service.down. Node is the node the state was
 // read on: the same container name on another node (the app moved)
@@ -112,6 +123,8 @@ type svcData struct {
 	Known          bool       `json:"known,omitempty"`
 	Incs           [][2]int64 `json:"incs,omitempty"`
 	UnhealthySince int64      `json:"unhealthy_since,omitempty"`
+	DownFor        int64      `json:"down_for,omitempty"`
+	UnhealthyFor   int64      `json:"unhealthy_for,omitempty"`
 	UpAfter        string     `json:"up_after,omitempty"`
 }
 
@@ -124,7 +137,15 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 	var errs []error
 	for _, n := range nodes {
 		if n.LastSeen.IsZero() || now.Sub(n.LastSeen) >= NodeOnlineWithin {
+			delete(s.watch.applying, n.ID)
 			continue // offline: node.down speaks for it
+		}
+		// On every pass, whatever its report is good for: it counts how long
+		// the node has been at work without a break.
+		applying, err := s.nodeApplies(ctx, n, now)
+		if err != nil {
+			errs = append(errs, err)
+			continue
 		}
 		body, at, err := s.st.NodeReportOf(ctx, n.ID)
 		if errors.Is(err, store.ErrNotFound) {
@@ -157,14 +178,8 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 			errs = append(errs, err)
 			continue
 		}
-		works, err := s.nodeWorks(ctx, n, now)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		_, applying := s.follow.alive(nodeKey(n.ID))
 		for _, org := range orgs {
-			if err := s.watchNodeServices(ctx, org, n, rep, rep.Generation >= gen, works || applying, now); err != nil {
+			if err := s.watchNodeServices(ctx, org, n, rep, rep.Generation >= gen, applying, now); err != nil {
 				errs = append(errs, fmt.Errorf("node %s: services: %w", n.ID, err))
 			}
 		}
@@ -173,6 +188,30 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// nodeApplies reports whether n is applying an assignment, so that its
+// report says how it was before: it has work it has not reported done
+// (nodeWorks) or its agent says so, and that for less than applyHoldMax
+// without a break.
+func (s *Service) nodeApplies(ctx context.Context, n store.Node, now time.Time) (bool, error) {
+	works, err := s.nodeWorks(ctx, n, now)
+	if err != nil {
+		return false, err
+	}
+	if _, applying := s.follow.alive(nodeKey(n.ID)); !works && !applying {
+		delete(s.watch.applying, n.ID)
+		return false, nil
+	}
+	since, ok := s.watch.applying[n.ID]
+	if !ok || since.After(now) {
+		if s.watch.applying == nil {
+			s.watch.applying = map[string]time.Time{}
+		}
+		since = now
+		s.watch.applying[n.ID] = since
+	}
+	return now.Sub(since) < applyHoldMax, nil
 }
 
 // serviceIncidents are the kinds closeGoneServices closes.
@@ -323,9 +362,9 @@ type fragmentContainers struct {
 
 // watchNodeServices watches org's containers on node n, as rep lists
 // them. current says rep is of the node's assignment's generation or a
-// later one: a container it does not list is absent only then. frozen says
-// the node is applying, so rep is how it was before.
-func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Node, rep Report, current, frozen bool, now time.Time) error {
+// later one: a container it does not list is absent only then. applying says
+// that n is applying, so rep is how it was before.
+func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Node, rep Report, current, applying bool, now time.Time) error {
 	sc := s.watchScope(org)
 	frags, err := nodeFragments(ctx, sc, n.ID)
 	if err != nil {
@@ -370,7 +409,7 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 			}
 			w := containerWatch{org: org, appID: id, app: fr.app, node: n, name: c.Name, service: svc,
 				state: cs, present: present, current: current, countsKnown: len(rep.Disks) > 0,
-				onPurpose: onPurpose || frozen, failedDeploy: failed}
+				onPurpose: onPurpose, applying: applying, failedDeploy: failed}
 			if err := s.watchContainer(ctx, sc, w, now); err != nil {
 				errs = append(errs, fmt.Errorf("%s/%s: %w", fr.app, svc, err))
 			}
@@ -458,9 +497,30 @@ type containerWatch struct {
 	// restart counts (it reports disks too), so a count of 0 is 0. From
 	// an older agent a 0 is unknown.
 	countsKnown bool
-	onPurpose   bool
+	// onPurpose says work is being done on the app's containers, applying
+	// that the node is at work, so the state is from before.
+	onPurpose, applying bool
 	// failedDeploy is the app's latest deployment when it failed lately.
 	failedDeploy string
+}
+
+// conditionTimer is the timer of a condition after a pass at now: since
+// when it counts, and while it is paused, what it had counted in
+// nanoseconds. A condition that does not hold has none. One that goes on
+// after a pause starts as if it had begun that long ago.
+func conditionTimer(since time.Time, counted int64, holds, paused bool, now time.Time) (time.Time, int64) {
+	running := !since.IsZero() && !since.After(now)
+	switch {
+	case !holds:
+		return time.Time{}, 0
+	case paused && running:
+		return time.Time{}, int64(now.Sub(since))
+	case paused:
+		return time.Time{}, counted
+	case running:
+		return since, 0
+	}
+	return now.Add(-time.Duration(counted)), 0
 }
 
 // watchContainer updates w's container's state key and raises what holds.
@@ -490,7 +550,7 @@ func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w contai
 	// Restarts: an increase over the last count read is recorded with its
 	// time. A count that fell (a new container) only resets the base.
 	if w.present && (cs.RestartCount > 0 || w.countsKnown) {
-		if d.Known && cs.RestartCount > d.Count && !w.onPurpose {
+		if d.Known && cs.RestartCount > d.Count && !w.onPurpose && !w.applying {
 			d.Incs = append(d.Incs, [2]int64{now.Unix(), int64(cs.RestartCount - d.Count)})
 		}
 		d.Count, d.Known = cs.RestartCount, true
@@ -517,17 +577,15 @@ func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w contai
 			heldByFailure = true
 		}
 	}
-	switch {
-	case w.onPurpose || heldByFailure || !down:
-		st.PendingSince = time.Time{}
-	case st.PendingSince.IsZero() || st.PendingSince.After(now):
-		st.PendingSince = now
+	st.PendingSince, d.DownFor = conditionTimer(st.PendingSince, d.DownFor, down && !w.onPurpose && !heldByFailure, w.applying, now)
+	var unhealthySince time.Time
+	if d.UnhealthySince != 0 {
+		unhealthySince = time.Unix(0, d.UnhealthySince)
 	}
-	switch {
-	case w.onPurpose || !unhealthy:
-		d.UnhealthySince = 0
-	case d.UnhealthySince == 0 || d.UnhealthySince > now.UnixNano():
-		d.UnhealthySince = now.UnixNano()
+	unhealthySince, d.UnhealthyFor = conditionTimer(unhealthySince, d.UnhealthyFor, unhealthy && !w.onPurpose, w.applying, now)
+	d.UnhealthySince = 0
+	if !unhealthySince.IsZero() {
+		d.UnhealthySince = unhealthySince.UnixNano()
 	}
 
 	data, err := json.Marshal(d)
@@ -540,7 +598,7 @@ func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w contai
 			return err
 		}
 	}
-	if w.onPurpose {
+	if w.onPurpose || w.applying {
 		return nil
 	}
 

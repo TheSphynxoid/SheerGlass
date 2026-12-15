@@ -122,7 +122,7 @@ func TestNodeDownAfterThreeMinutes(t *testing.T) {
 // restartWatch makes svc's watcher forget what it keeps in memory, as a
 // restart does.
 func restartWatch(svc *Service) {
-	svc.watch.started, svc.watch.last, svc.watch.working, svc.watch.renaming = time.Time{}, nil, nil, nil
+	svc.watch.started, svc.watch.last, svc.watch.working, svc.watch.renaming, svc.watch.applying = time.Time{}, nil, nil, nil, nil
 }
 
 // nodeEvents is every node event raised at now and routed, of org.

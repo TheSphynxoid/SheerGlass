@@ -88,6 +88,9 @@ type watchState struct {
 	// done; renaming, per app id, since when a prefix rename of the app's
 	// containers is pending.
 	working, renaming map[string]time.Time
+	// applying is, per node, since when every pass found it at work
+	// (nodeApplies).
+	applying map[string]time.Time
 	// certFailing is set after a failed certificate check was logged, so a
 	// box whose entry is down logs it once, until a check succeeds.
 	certFailing bool
