@@ -111,6 +111,13 @@ type Scheduler struct {
 	// DiskFree tells the free space on a directory's filesystem; the
 	// filesystem's own count (statfs on Linux) when nil.
 	DiskFree func(dir string) (free int64, ok bool)
+	// Hold takes the node's work lock shared and returns its release (the
+	// agent's work lock: image cleanup never runs while it is held). It is
+	// taken around each backup, check, import, restore and prune, and
+	// released before the results are reported; nil holds nothing. A
+	// shared hold never waits on another, so work here never waits on
+	// other work for it.
+	Hold func() (release func())
 
 	report func(ctx context.Context, r Result) error
 	batch  batchLimits // a full check's; zero for the defaults
@@ -144,6 +151,18 @@ func (s *Scheduler) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
+}
+
+// hold takes Hold (when set) and returns its release, which is idempotent:
+// callers release it explicitly before reporting and defer it too, so a
+// panic never leaves it held.
+func (s *Scheduler) hold() (release func()) {
+	if s.Hold == nil {
+		return func() {}
+	}
+	var once sync.Once
+	r := s.Hold()
+	return func() { once.Do(r) }
 }
 
 func (s *Scheduler) logf(format string, args ...any) {
@@ -333,7 +352,7 @@ func (s *Scheduler) prune(ctx context.Context, jobs []model.BackupJob, startup b
 			if !due && !missed {
 				continue
 			}
-			if err := s.Restic.Prune(ctx, t); err != nil {
+			if err := s.pruneHeld(ctx, t); err != nil {
 				s.logf("sheerglass-agent: prune of target %s failed: %s", t.Name, scrubTargets(err, j))
 				continue
 			}
@@ -343,6 +362,13 @@ func (s *Scheduler) prune(ctx context.Context, jobs []model.BackupJob, startup b
 			}
 		}
 	}
+}
+
+// pruneHeld prunes target t under the work lock's shared hold.
+func (s *Scheduler) pruneHeld(ctx context.Context, t model.BackupTarget) error {
+	release := s.hold()
+	defer release()
+	return s.Restic.Prune(ctx, t)
 }
 
 // catchUp is the work a job missed while the agent was down.
@@ -426,6 +452,8 @@ func (s *Scheduler) backup(ctx context.Context, j model.BackupJob, reqID string)
 	st.LastAttempt = s.now()
 	all := true
 	var out []Result
+	release := s.hold()
+	defer release()
 	for _, t := range j.Targets {
 		size, err := s.backupTo(ctx, j, t)
 		r := s.result(j, t, KindBackup, reqID, err)
@@ -433,6 +461,7 @@ func (s *Scheduler) backup(ctx context.Context, j model.BackupJob, reqID string)
 		all = all && r.OK
 		out = append(out, r)
 	}
+	release() // the report is not work: cleanup need not wait for it
 	if all && len(j.Targets) > 0 {
 		st.LastOK = s.now()
 	}
@@ -447,11 +476,14 @@ func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, req
 	}
 	all := true
 	var out []Result
+	release := s.hold()
+	defer release()
 	for _, t := range j.Targets {
 		r := s.result(j, t, kind, reqID, s.checkOn(ctx, j, t, full, reqID != ""))
 		all = all && r.OK
 		out = append(out, r)
 	}
+	release() // the report is not work
 	if all && len(j.Targets) > 0 {
 		s.stateOf(key(j)).LastCheck = s.now()
 	}

@@ -295,7 +295,8 @@ code:
   carries no migration (`tools/releasesign patch-rule`). Tests in
   `internal/release` and `cmd/sheerglassd` assert these; keep them.
 - **Code that runs as root on a box** (`internal/upgrade`, `internal/agent`,
-  `internal/runtime/docker`, `cmd/sheerglassd/update.go`,
+  `internal/runtime/docker`, `internal/backup` (its scheduler runs inside
+  the agent), `cmd/sheerglassd/update.go`,
   `cmd/sheerglassd/autoupdate.go`, `cmd/sheerglassd/claim.go` (`box-token`,
   `revoke-legacy-tokens`), `cmd/sheerglass-agent/selfupgrade.go`, and the
   agent's follow code in `internal/agent/follow.go`) gets a review before

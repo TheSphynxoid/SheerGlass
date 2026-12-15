@@ -127,6 +127,11 @@ type Agent struct {
 
 	backups *backup.Scheduler // nil unless EnableBackups
 
+	// work is the node's work lock (worklock.go): applies, runs and the
+	// backup scheduler's work hold it shared; image cleanup only tries for
+	// it exclusively. Taken after a.mu, never before.
+	work workLock
+
 	persist func(dir string, a *model.Assignment) error // replaced in tests
 
 	runs      *runWorker    // set by Run
@@ -509,20 +514,27 @@ func (a *Agent) event(kind, msg string) {
 	}
 }
 
-// apply runs the runtime on as and reports the outcome.
+// apply runs the runtime on as and reports the outcome. The apply holds the
+// work lock shared (taken after a.mu, which Run's loop holds) until the
+// runtime returns, so image cleanup never runs during it; the report after
+// it is not work and holds nothing.
 func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
+	release := a.work.shared()
+	defer release() // a panic in the runtime never leaves it held
 	a.applies.Add(1)
 	// The runtime gets an opened copy; as, and the persisted file, stay
 	// sealed.
 	opened, oerr := a.openAssignment(as)
 	if oerr != nil {
 		// Not applied, nothing removed: the containers run on as they are.
+		release()
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, oerr)
 		a.event(EventApplyFailed, fmt.Sprintf("generation %d not applied: %v", as.Generation, oerr))
 		a.report(ctx, nil)
 		return
 	}
 	rep, err := a.Runtime.Apply(ctx, opened)
+	release()
 	// Counted again once it returns: a listing the watcher took while it
 	// ran is listed again too.
 	a.applies.Add(1)

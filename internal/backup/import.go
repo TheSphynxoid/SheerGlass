@@ -198,7 +198,7 @@ func (s *Scheduler) runImport(ctx context.Context, jobs []model.BackupJob, r Req
 		err = fmt.Errorf("%s/%s is not on this node", r.App, r.Resource)
 	default:
 		res.Kind = r.Import.Kind
-		err = s.importInto(ctx, jobs[i], *r.Import, &res)
+		err = s.importHeld(ctx, jobs[i], *r.Import, &res)
 	}
 	res.OK, res.At = err == nil, s.now().UTC()
 	if err != nil {
@@ -210,6 +210,14 @@ func (s *Scheduler) runImport(ctx context.Context, jobs []model.BackupJob, r Req
 		s.pendingImports = slices.Clone(s.pendingImports[n:])
 	}
 	s.flush(ctx)
+}
+
+// importHeld runs an import, or a restore of a backup, under the work
+// lock's shared hold; the report after it holds nothing.
+func (s *Scheduler) importHeld(ctx context.Context, j model.BackupJob, im ImportSpec, res *ImportResult) error {
+	release := s.hold()
+	defer release()
+	return s.importInto(ctx, j, im, res)
 }
 
 func (s *Scheduler) importInto(ctx context.Context, j model.BackupJob, im ImportSpec, res *ImportResult) error {

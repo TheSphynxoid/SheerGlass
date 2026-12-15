@@ -117,6 +117,9 @@ func (a *Agent) runBackups(ctx context.Context) (wait func()) {
 	if a.backups == nil {
 		return func() {}
 	}
+	// Each backup, check, import, restore and prune holds the work lock
+	// shared, so image cleanup never runs during one.
+	a.backups.Hold = a.work.shared
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
