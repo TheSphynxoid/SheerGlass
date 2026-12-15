@@ -117,6 +117,10 @@ type RunSpec struct {
 	Networks  []model.NetworkSpec
 	Volumes   []model.VolumeSpec
 	Deadline  time.Time
+	// OnImage, when set, is called once StartRun has the run's image on the
+	// node (found or pulled), before the container is created, with its use
+	// (Service "run:run", no Deployment). It must not block.
+	OnImage func(ImageUse)
 }
 
 // RunContainer is one run container as the engine sees it.
@@ -143,8 +147,25 @@ type Observed struct {
 	FinishedAt                             time.Time
 }
 
-// Report is the outcome of an Apply.
+// Report is the outcome of an Apply. Images is every image the apply had
+// on the node for a container (found or pulled), one entry per container,
+// also when the apply failed after it had them.
 type Report struct {
 	Containers []Observed
 	Events     []string
+	Images     []ImageUse
+}
+
+// ImageUse is one image a container of SheerGlass's uses, as the engine
+// identifies it: Ref is the reference the container names, ID the local
+// image ID and Digests its repo digests (both from the engine's inspect,
+// never parsed from text). Pulled says this use pulled it. Org, App,
+// Service and Deployment come from the container's labels: Service is the
+// service's name, "resource:<name>" for a resource and "run:run" for a run.
+// It carries no registry credential.
+type ImageUse struct {
+	Ref, ID                       string
+	Digests                       []string
+	Pulled                        bool
+	Org, App, Service, Deployment string
 }

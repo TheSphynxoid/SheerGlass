@@ -267,7 +267,9 @@ func (w *runWorker) runNew(ctx context.Context, t *runTask, nr api.NodeRun) {
 		w.finishAndRemove(ctx, t, api.RunFinish{State: runTimedOut, Error: "the run's deadline passed before it could start"}, nr.Deadline)
 		return
 	}
-	spec := runtime.RunSpec{ID: nr.ID, Container: nr.Container, Networks: nr.Networks, Volumes: nr.Volumes, Deadline: nr.Deadline}
+	spec := runtime.RunSpec{ID: nr.ID, Container: nr.Container, Networks: nr.Networks, Volumes: nr.Volumes, Deadline: nr.Deadline,
+		// Under the shared hold, so cleanup never sees the image unrecorded.
+		OnImage: func(u runtime.ImageUse) { a.noteImages([]runtime.ImageUse{u}) }}
 	if err := a.Runtime.StartRun(ctx, spec); err != nil {
 		if ctx.Err() != nil {
 			return

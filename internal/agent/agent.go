@@ -134,6 +134,12 @@ type Agent struct {
 
 	persist func(dir string, a *model.Assignment) error // replaced in tests
 
+	// images is the image record (images.go), loaded on first use
+	// (imageRecordBook); imageClock is its clock (clock.Real when nil).
+	imagesOnce sync.Once
+	images     *imageBook
+	imageClock clock.Clock
+
 	runs      *runWorker    // set by Run
 	runClock  clock.Clock   // the run worker's clock (clock.Real when nil); a fake in tests
 	runFlush  time.Duration // how often run output is sent (defaultRunFlush when 0)
@@ -516,8 +522,9 @@ func (a *Agent) event(kind, msg string) {
 
 // apply runs the runtime on as and reports the outcome. The apply holds the
 // work lock shared (taken after a.mu, which Run's loop holds) until the
-// runtime returns, so image cleanup never runs during it; the report after
-// it is not work and holds nothing.
+// runtime returns and the images it had are in the image record, so image
+// cleanup never runs during it nor sees an image it pulled unrecorded; the
+// report after it is not work and holds nothing.
 func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	release := a.work.shared()
 	defer release() // a panic in the runtime never leaves it held
@@ -534,6 +541,8 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		return
 	}
 	rep, err := a.Runtime.Apply(ctx, opened)
+	// Recorded whatever the outcome: a failed apply may have pulled some.
+	a.noteImages(rep.Images)
 	release()
 	// Counted again once it returns: a listing the watcher took while it
 	// ran is listed again too.

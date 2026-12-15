@@ -32,6 +32,11 @@ import (
 // neither a.mu, runWorker.mu, the scheduler's mu nor a shared hold. So no
 // cycle can form: the only hold anyone waits for is the exclusive one, and
 // its holder waits for nothing.
+//
+// The image record's locks (imageBook's saveMu and mu, images.go) are
+// leaves: taken under any of these, holding none. Work notes its images
+// under its shared hold; cleanup may read the record (mu only) under the
+// exclusive one.
 type workLock struct{ mu sync.RWMutex }
 
 // shared takes a shared hold and returns its release. Release is
