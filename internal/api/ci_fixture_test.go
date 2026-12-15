@@ -273,6 +273,12 @@ func (a ciAnswer) accepted(t *testing.T) CIDeployResponse {
 // ""), as a runner does.
 func (c *ciFixture) post(t *testing.T, tok string, req any) ciAnswer {
 	t.Helper()
+	return c.postWith(t, tok, req, nil)
+}
+
+// postWith is post with the request headers hdr (an Approval, say).
+func (c *ciFixture) postWith(t *testing.T, tok string, req any, hdr map[string]string) ciAnswer {
+	t.Helper()
 	b, err := json.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
@@ -284,6 +290,9 @@ func (c *ciFixture) post(t *testing.T, tok string, req any) ciAnswer {
 	r.Header.Set("Content-Type", "application/json")
 	if tok != "" {
 		r.Header.Set("Authorization", "Bearer "+tok)
+	}
+	for k, v := range hdr {
+		r.Header.Set(k, v)
 	}
 	cl := &http.Client{Transport: &http.Transport{}}
 	defer cl.CloseIdleConnections()

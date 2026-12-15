@@ -587,17 +587,38 @@ func (sc *Scoped) PutHold(ctx context.Context, h ApprovalHold) error {
 }
 
 // PutHoldCapped stores a pending hold only if its grant has fewer than max
-// pending holds that have not run out. The count and the insert are one
-// transaction, which the store begins IMMEDIATE (it holds the write lock
-// from its start), so concurrent callers never pass the cap. It reports
-// whether the hold was stored.
+// pending holds that have not run out at h.CreatedAt (the store's clock
+// when it is zero). A CI hold (h.CIRule set, no grant) is counted instead
+// with the pending CI holds of its trust rule, the id part of its
+// "<id>:<version>", whatever the version: one rule cannot fill the cap
+// of another. The count and the insert are one transaction, which the
+// store begins IMMEDIATE (it holds the write lock from its start), so
+// concurrent callers never pass the cap. It reports whether the hold was
+// stored.
 func (sc *Scoped) PutHoldCapped(ctx context.Context, h ApprovalHold, max int) (bool, error) {
+	now := h.CreatedAt
+	if now.IsZero() {
+		now = time.Now()
+	}
 	stored := false
 	err := sc.Tx(ctx, func(tx *Scoped) error {
 		var n int
-		if err := tx.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_holds
-			WHERE org_id=@sg_org AND grant_id=@grant AND state='pending' AND expires_at>@now`,
-			sql.Named("grant", h.GrantID), sql.Named("now", time.Now().UnixNano())).Scan(&n); err != nil {
+		var err error
+		if h.CIRule != "" {
+			i := strings.LastIndex(h.CIRule, ":")
+			if i <= 0 || h.GrantID != "" {
+				return fmt.Errorf("store: put hold: a CI hold's rule is <id>:<version> and it has no grant, not %q", h.CIRule)
+			}
+			err = tx.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_holds
+				WHERE org_id=@sg_org AND grant_id='' AND substr(ci_rule, 1, length(@prefix))=@prefix
+				AND state='pending' AND expires_at>@now`,
+				sql.Named("prefix", h.CIRule[:i+1]), sql.Named("now", now.UnixNano())).Scan(&n)
+		} else {
+			err = tx.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_holds
+				WHERE org_id=@sg_org AND grant_id=@grant AND state='pending' AND expires_at>@now`,
+				sql.Named("grant", h.GrantID), sql.Named("now", now.UnixNano())).Scan(&n)
+		}
+		if err != nil {
 			return fmt.Errorf("store: put hold: %w", err)
 		}
 		if n >= max {
@@ -708,6 +729,30 @@ func (s *Store) UseTicket(ctx context.Context, id, requestHash string, now time.
 	h, err := scanHold(s.q.QueryRowContext(ctx, `UPDATE approval_holds SET state='used'
 		WHERE id=? AND state='approved' AND request_hash=? AND ticket_until>? RETURNING `+holdCols,
 		id, requestHash, now.UnixNano()))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ApprovalHold{}, ErrTicketRefused
+	}
+	if err != nil {
+		return ApprovalHold{}, err
+	}
+	return h, nil
+}
+
+// UseCITicket spends an approved CI hold's ticket: the hold must be a CI
+// hold (no grant, no account) and approved, and its request hash, rule
+// version ("<id>:<version>") and commit must equal hash, ciRule and ciSHA,
+// with now before its ticket time. It sets the hold used (once) and
+// returns it; otherwise ErrTicketRefused and nothing changes. The caller
+// checks the hold's organisation and app, and its decider's access, in
+// the same transaction.
+func (s *Store) UseCITicket(ctx context.Context, id, hash, ciRule, ciSHA string, now time.Time) (ApprovalHold, error) {
+	if ciRule == "" || ciSHA == "" || hash == "" {
+		return ApprovalHold{}, ErrTicketRefused
+	}
+	h, err := scanHold(s.q.QueryRowContext(ctx, `UPDATE approval_holds SET state='used'
+		WHERE id=? AND state='approved' AND grant_id='' AND account_id='' AND request_hash=? AND ci_rule=? AND ci_sha=?
+		AND ticket_until>? RETURNING `+holdCols,
+		id, hash, ciRule, ciSHA, now.UnixNano()))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ApprovalHold{}, ErrTicketRefused
 	}

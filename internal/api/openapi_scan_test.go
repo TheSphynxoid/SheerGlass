@@ -119,10 +119,11 @@ func takesWriter(fd *ast.FuncDecl) bool {
 
 // answerHelpers write any answer they are given (or an error): their own
 // facts say nothing of a route's shape, so a handler does not take them.
+// answerCI writes a CI deploy's refusals, the held deploy's 403 among them.
 var answerHelpers = map[string]bool{
 	"writeJSON": true, "writeOnce": true, "writeError": true, "writeErrorCode": true,
 	"serviceError": true, "internalError": true, "unknownRoute": true, "readJSON": true,
-	"readCIJSON": true,
+	"readCIJSON": true, "answerCI": true,
 }
 
 // queryHelpers are the functions that read a query parameter named by an

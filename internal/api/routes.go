@@ -273,7 +273,7 @@ var routeTable = []route{
 	{pattern: "POST /v1/ci/deploy", access: anyone, class: ClassPublic, method: "", h: (*Server).handleCIDeploy,
 		doc: routeDoc{Summary: "Deploy from a GitHub Actions workflow: its OIDC token is the bearer, matched against the organisation's trust rules.",
 			In: CIDeployRequest{}, Out: []any{CIDeployResponse{}},
-			Note: "The token's audience must be https://<public.hostname>/ci. Before a rule matches, every refusal is one 403 ci_refused; a spent token is 409, too many refusals 429. The answer's follow handle is shown once."}},
+			Note: "The token's audience must be https://<public.hostname>/ci. Before a rule matches, every refusal is one 403 ci_refused; a spent token is 409, too many refusals 429. The answer's follow handle is shown once. A risky spec-mode deploy is held: 403 approval_required with id, state held, follow, approval_id and approval_url; once approved, the same request with a fresh token and the header Approval: <id> queues it (403 approval_refused if the approval does not fit)."}},
 	{pattern: "GET /v1/ci/follow", access: anyone, class: ClassPublic, method: "", h: (*Server).handleCIFollow,
 		doc: routeDoc{Summary: "Follow one CI deploy: its follow handle is the bearer, and reads that deploy, its deployment and its approval only.",
 			Out:  []any{CIFollowView{}},

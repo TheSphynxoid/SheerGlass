@@ -283,6 +283,24 @@ func holdAllowed(ctx context.Context, p authz.Principal, org, method, appID stri
 	return authorizer.Can(ctx, authz.Request{Principal: p, Permission: c.Perm, Org: org, App: app}).Allow
 }
 
+// ciHoldMethod and ciHoldPattern are what a CI hold stores as its method
+// and route: the request it holds is a CI deploy's.
+const (
+	ciHoldMethod  = "DeployFromCI"
+	ciHoldPattern = "POST /v1/ci/deploy"
+)
+
+// ciMayDecide reports whether p may decide a CI hold on the app with id
+// appID in org (Ruling 14): deploy on that app and ci.manage at
+// organisation scope. A hold with no app is no one's to decide.
+func ciMayDecide(ctx context.Context, p authz.Principal, org, appID string) bool {
+	if appID == "" || p.Agent {
+		return false
+	}
+	return authorizer.Can(ctx, authz.Request{Principal: p, Permission: authz.Deploy, Org: org, App: appID}).Allow &&
+		authorizer.Can(ctx, authz.Request{Principal: p, Permission: authz.CIManage, Org: org}).Allow
+}
+
 // useTicket spends the ticket id for the request just judged. The hold
 // must be the grant's own for this method, on the same app (appID, by id,
 // so an app deleted and made again is not the same), and what the request
@@ -373,8 +391,16 @@ func (s *Service) ApprovalState(ctx context.Context, a Actor, id string) (Approv
 	if a.IsAgent() {
 		own = own && h.GrantID == a.GrantID
 	}
+	if h.CIRule != "" {
+		// A CI hold: for who may decide it, and who did.
+		own = h.OrgID == a.Org && a.Account != "" && !a.IsAgent() &&
+			(h.DecidedBy == a.Account || ciMayDecide(ctx, a.Access, a.Org, h.AppID))
+	}
 	if !own {
 		return ApprovalStateView{}, serviceErr(KindNotFound, "no approval %q", id)
+	}
+	if h.CIRule != "" {
+		return approvalView(h, s.now()), nil // a CI hold's times are the service clock's
 	}
 	return approvalView(h, time.Now()), nil
 }
@@ -420,9 +446,14 @@ type HoldView struct {
 	// app it acts on, "" for none or one the caller does not reach.
 	Fill      bool
 	App, Name string
-	// Images is, for a held Deploy or Redeploy, each service's image
-	// running now and the one the request would deploy; nil otherwise.
+	// Images is, for a held Deploy or Redeploy (or CI deploy), each
+	// service's image running now and the one the request would deploy;
+	// nil otherwise.
 	Images []HoldImage
+	// CI is, for a CI deploy held for the organisation (Agent names its
+	// trust rule), the run that sent it: the rule, repository, ref,
+	// commit, workflow and run. Never the token. nil otherwise.
+	CI *CIProvenance
 }
 
 // holdImages reads a held deploy's images from its masked request (the
@@ -430,7 +461,7 @@ type HoldView struct {
 // Anything it cannot read gives none: the page still shows the request.
 // sc is the approver's handle: what a request names outside it shows none.
 func (s *Service) holdImages(ctx context.Context, sc *store.Scoped, h store.ApprovalHold) []HoldImage {
-	if h.Method != "Deploy" && h.Method != "Redeploy" {
+	if h.Method != "Deploy" && h.Method != "Redeploy" && h.Method != ciHoldMethod {
 		return nil
 	}
 	var doc struct {
@@ -443,7 +474,18 @@ func (s *Service) holdImages(ctx context.Context, sc *store.Scoped, h store.Appr
 	app := doc.Path["app"]
 	var sp *spec.App
 	var images map[string]string
-	if h.Method == "Deploy" {
+	switch h.Method {
+	case ciHoldMethod:
+		var body CIDeployRequest
+		if !decodeBody(HeldRequest{Body: doc.Body}, &body) || body.App != app {
+			return nil
+		}
+		var err error
+		if sp, err = spec.Parse([]byte(body.Spec)); err != nil {
+			return nil
+		}
+		images = body.Images
+	case "Deploy":
 		var body DeployRequest
 		if !decodeBody(HeldRequest{Body: doc.Body}, &body) {
 			return nil
@@ -453,7 +495,7 @@ func (s *Service) holdImages(ctx context.Context, sc *store.Scoped, h store.Appr
 			return nil
 		}
 		images = body.Images
-	} else {
+	default:
 		var body RedeployRequest
 		if len(doc.Body) > 0 && !decodeBody(HeldRequest{Body: doc.Body}, &body) {
 			return nil
@@ -475,8 +517,10 @@ func (s *Service) holdImages(ctx context.Context, sc *store.Scoped, h store.Appr
 }
 
 // Approvals lists the pending holds of the person's agents; an owner also
-// sees the organisation's, marked by their person and not decidable. Oldest
-// first.
+// sees the organisation's, marked by their person and not decidable. A CI
+// deploy held for the organisation (Ruling 14) is listed, decidable, to
+// whoever may decide it (ciMayDecide), and to no one else, with the run
+// that sent it. Oldest first.
 func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 	if err := refuseAgent(a, "Approvals"); err != nil {
 		return nil, err
@@ -500,7 +544,7 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 	if err != nil {
 		return nil, err
 	}
-	hs, err := sc.Holds(ctx, account, "pending")
+	hs, err := sc.Holds(ctx, "", "pending")
 	if err != nil {
 		return nil, fmt.Errorf("api: approvals: %w", err)
 	}
@@ -513,6 +557,16 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 	out := []HoldView{}
 	for _, h := range hs {
 		if !h.ExpiresAt.After(now) {
+			continue
+		}
+		if h.CIRule != "" {
+			if !ciMayDecide(ctx, a.Access, a.Org, h.AppID) {
+				continue
+			}
+			out = append(out, s.ciHoldView(ctx, sc, h, names))
+			continue
+		}
+		if account != "" && h.AccountID != account {
 			continue
 		}
 		person, ok := people[h.AccountID]
@@ -542,6 +596,20 @@ func (s *Service) Approvals(ctx context.Context, a Actor) ([]HoldView, error) {
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// ciHoldView is the CI hold h as the Approvals page shows it to who may
+// decide it: its trust rule in place of an agent, no person, and the run
+// that sent it, read from the CI deploy it holds (through sc, the
+// approver's handle).
+func (s *Service) ciHoldView(ctx context.Context, sc *store.Scoped, h store.ApprovalHold, names map[string]string) HoldView {
+	v := HoldView{ID: h.ID, Agent: "a CI trust rule", Summary: h.Summary, Masked: h.MaskedRequest, Created: h.CreatedAt,
+		Expires: h.ExpiresAt, CanDecide: true, App: names[h.AppID], Images: s.holdImages(ctx, sc, h)}
+	if row, err := sc.CIDeployByHold(ctx, h.ID); err == nil {
+		v.Agent = "CI rule " + row.RuleName
+		v.CI = ciProvenance(row)
+	}
+	return v
 }
 
 // decider checks that a is a person in a web session whose hash is
@@ -613,15 +681,32 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 	return memberErr("reauthenticate", err)
 }
 
-// ownHold is the pending, unexpired hold id of a's own agents; anyone
-// else's is not found, and one no longer waiting is a conflict.
+// ownHold is the pending, unexpired hold id of a's own agents, or a CI
+// hold of a's organisation that a may decide (ciMayDecide, by a's access
+// read from tx now); anyone else's is not found, and one no longer
+// waiting is a conflict.
 func (s *Service) ownHold(ctx context.Context, tx *store.Store, a Actor, id string, now time.Time) (store.ApprovalHold, error) {
+	notFound := serviceErr(KindNotFound, "no approval %q", id)
 	h, err := tx.Hold(ctx, id)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && (h.OrgID != a.Org || h.AccountID != a.Account)) {
-		return store.ApprovalHold{}, serviceErr(KindNotFound, "no approval %q", id)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && h.OrgID != a.Org) {
+		return store.ApprovalHold{}, notFound
 	}
 	if err != nil {
 		return store.ApprovalHold{}, err
+	}
+	if h.CIRule != "" {
+		p, err := freshAccess(ctx, tx, a)
+		if notAMember(err) {
+			return store.ApprovalHold{}, notFound
+		}
+		if err != nil {
+			return store.ApprovalHold{}, err
+		}
+		if !ciMayDecide(ctx, p, a.Org, h.AppID) {
+			return store.ApprovalHold{}, notFound
+		}
+	} else if h.AccountID != a.Account {
+		return store.ApprovalHold{}, notFound
 	}
 	if h.State != "pending" || !h.ExpiresAt.After(now) {
 		return store.ApprovalHold{}, errHoldDecided
@@ -662,7 +747,11 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 			if err != nil {
 				return err
 			}
-			if !holdAllowed(ctx, p, a.Org, h.Method, h.AppID) {
+			allowed := holdAllowed(ctx, p, a.Org, h.Method, h.AppID)
+			if h.CIRule != "" {
+				allowed = ciMayDecide(ctx, p, a.Org, h.AppID)
+			}
+			if !allowed {
 				return errHoldNotAllowed
 			}
 		}
@@ -673,8 +762,11 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 		if err := sc.In(tx).DecideHold(ctx, id, state, a.Account, until); err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: id,
-			Data: map[string]any{"method": h.Method, "summary": h.Summary, "grant": h.GrantID}})
+		data := map[string]any{"method": h.Method, "summary": h.Summary, "grant": h.GrantID}
+		if h.CIRule != "" {
+			data["ci_rule"], data["sha"] = h.CIRule, h.CISHA
+		}
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: id, Data: data})
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {

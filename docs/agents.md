@@ -1110,6 +1110,21 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   straight to the vault; the request becomes `set` and the command ends. The
   value never passes through you or a ticket. A person calling `fill` for
   themselves is told to use `secret set`.
+- **CI deploys held for the organisation.** A CI deploy whose rule is in
+  mode `spec` and whose spec changes the app riskily (a domain, secret
+  names, a job, a health command, a mount, a network, the update mode, or
+  the env of an app that holds secrets; new image digests alone never are)
+  is held: `POST /v1/ci/deploy` answers 403 `approval_required` with
+  `approval_id`, `approval_url` and the deploy's `follow` handle, which
+  reads it `held` with the approval `pending`. It is on the Approvals page
+  of every member who holds `deploy` on the app and `ci.manage` (no one
+  else sees it), who approves it in the web UI after an authenticator code.
+  The workflow then sends the same request again with a fresh token and
+  the header `Approval: <id>`: it works once, within 5 minutes, for the same
+  request, app, commit and rule version, and only while the approver still
+  holds both permissions. The answer queues the held deploy and carries a
+  new follow handle (the held answer's stops working). A spec that adds a
+  secret reference is refused, never held.
 - Audit: `approval.held`, `approval.approve`, `approval.deny`,
   `approval.used`, `approval.fill` (the app and name, never the value),
   `secret.pipe` (the source's name) and `approval.reauth[.refused]`, all

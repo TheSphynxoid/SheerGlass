@@ -1669,6 +1669,20 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   not applied by a CI deploy whose images and spec equal the live ones;
   it is `unchanged`. Fix, if it surprises: compare the app's env and
   overrides' versions too.
+- **A held CI deploy stays `held` once its hold is denied or expires.**
+  Its follow handle reads the approval's state (`denied`, `expired`), but
+  the `ci_deploys` row is never moved on. Fix: have the hold sweep (or the
+  queue pass) mark such rows `expired`, audited `ci.deploy.expired`.
+- **An approved CI deploy's queue time counts from when it was held.**
+  `ciQueueTTL` runs from the row's creation, so a deploy approved after 15
+  minutes waits at most 15 more in its app's queue. Fix: count from when
+  the row was queued.
+- **A CI hold is not voided by a deploy of its app meanwhile.** Unlike an
+  agent's (its target generation), a CI approval stays good if a person
+  deploys the app between the hold and the re-send; the deploy then rolls
+  only what differs from what runs at its start. Fix, if it surprises:
+  record the app's latest deployment on the hold and check it at the
+  re-send.
 - **One lock serialises the CI queue across every organisation.** A pass
   starts each organisation's queued deploys in turn under one mutex
   (`ciQueueMu`), so a slow start in one organisation (a Cloudflare

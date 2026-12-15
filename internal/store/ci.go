@@ -453,6 +453,20 @@ func (sc *Scoped) CIDeploy(ctx context.Context, id string) (CIDeploy, error) {
 	return d, err
 }
 
+// CIDeployByHold returns the handle's CI deploy held by the approval hold
+// holdID; ErrNotFound if there is none.
+func (sc *Scoped) CIDeployByHold(ctx context.Context, holdID string) (CIDeploy, error) {
+	if holdID == "" {
+		return CIDeploy{}, ErrNotFound
+	}
+	d, err := scanCIDeploy(sc.Q().QueryRowContext(ctx, `SELECT `+ciDeployCols+` FROM ci_deploys WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
+		AND hold_id=@hold ORDER BY created_at, id LIMIT 1`, sql.Named("hold", holdID)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return CIDeploy{}, ErrNotFound
+	}
+	return d, err
+}
+
 // QueuedCIDeploys lists the handle's queued CI deploys, oldest first.
 func (sc *Scoped) QueuedCIDeploys(ctx context.Context) ([]CIDeploy, error) {
 	return scanCIDeploys(sc.Q().QueryContext(ctx, `SELECT `+ciDeployCols+` FROM ci_deploys WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))

@@ -234,10 +234,9 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 	return s.deployRisk(ctx, a, app, "redeploy", sp, in.images)
 }
 
-// deployRisk judges putting sp (the spec as sent, before the domain
-// overrides) with images live in app: risky when a service's image is not
-// one running now, a service's domain changes, or the set of secret names
-// of a service changes. TargetGen is the app's current deployment.
+// deployRisk judges an agent's putting sp (the spec as sent, before the
+// domain overrides) with images live in app, through the handle where a
+// may deploy: deployChanges, a new image included.
 func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, images map[string]string) (Risk, error) {
 	if checkApp(app) != nil {
 		return Risk{}, nil
@@ -246,6 +245,24 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if sc == nil || err != nil {
 		return Risk{}, err
 	}
+	return s.deployChanges(ctx, sc, app, verb, sp, images, true)
+}
+
+// ciRisk judges a spec-mode CI deploy of sp with images in app, read
+// through sc: deployChanges without the images, which the rule already
+// bounds by digest and source (Ruling 11), so new digests alone are never
+// held.
+func (s *Service) ciRisk(ctx context.Context, sc *store.Scoped, app string, sp *spec.App, images map[string]string) (Risk, error) {
+	return s.deployChanges(ctx, sc, app, "deploy", sp, images, false)
+}
+
+// deployChanges judges putting sp (the spec as sent, before the domain
+// overrides) with images live in app, read through sc: risky when a
+// service's image is not one running now (with imagesRisky), a service's
+// domain changes, or the set of secret names of a service changes, and
+// the rest below. TargetGen is the app's current deployment.
+func (s *Service) deployChanges(ctx context.Context, sc *store.Scoped, app, verb string, sp *spec.App, images map[string]string,
+	imagesRisky bool) (Risk, error) {
 	pl, err := s.planDeploy(ctx, sc, app, sp)
 	if err != nil {
 		return Risk{}, err
@@ -268,7 +285,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		if img == "" {
 			img = svc.Image
 		}
-		if img != "" && img != live[sn] {
+		if imagesRisky && img != "" && img != live[sn] {
 			changes = append(changes, fmt.Sprintf("%s image changes to %s", sn, img))
 		}
 		old := was[sn]
@@ -321,7 +338,11 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if r.Risky {
 		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
 	} else {
-		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network or (with secrets) env", verb, app)
+		what := "no new image, domain"
+		if !imagesRisky {
+			what = "no new domain"
+		}
+		r.Summary = fmt.Sprintf("%s %s: %s, secret, job, health command, update mode, mount, network or (with secrets) env", verb, app, what)
 	}
 	return r, nil
 }

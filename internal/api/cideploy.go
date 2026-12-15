@@ -61,6 +61,29 @@ type ciRequest struct {
 // errCIReplay refuses a token whose jti is spent: one token, one deploy.
 var errCIReplay = serviceErr(KindConflict, "this token was already used; each run step gets a fresh token")
 
+// errCIApprovalRefused refuses a re-send whose Approval does not fit it
+// (Ruling 14), without saying which check failed, as an agent's ticket is.
+var errCIApprovalRefused = serviceErrCode(KindForbidden, CodeApprovalRefused, "%s", holdRefused)
+
+// errCIHoldsFull refuses a risky deploy when its rule already has
+// maxPendingHolds deploys waiting for a decision.
+var errCIHoldsFull = &ciRetry{err: serviceErr(KindRateLimited,
+	"too many deploys of this trust rule are waiting for approval (%d): wait for a decision or let them expire", maxPendingHolds),
+	after: 60}
+
+// ciHeld is DeployFromCI's answer to a deploy held for the organisation's
+// approval (Ruling 14): a 403 approval_required that carries the held
+// deploy, its follow handle and its approval.
+type ciHeld struct{ CIDeployResponse }
+
+func (e *ciHeld) Error() string { return "approval_required" }
+
+// ciHeldBody is the answer of a held CI deploy: the error, and the deploy.
+type ciHeldBody struct {
+	ErrorBody
+	CIDeployResponse
+}
+
 // errCIRefused is the one answer of every refusal before a rule matches,
 // whatever failed (Ruling 12): it tells nothing of what exists. id is the
 // request's id, which the organisation's audit entry carries too.
@@ -121,7 +144,7 @@ type ciCall struct {
 
 // DeployFromCI accepts a CI deploy: raw is the bearer, the workflow's
 // OIDC JWT; addr the caller's address; approval the Approval header (a CI
-// hold's id, Task 8's; not read yet). In order: the refusal limit of the
+// hold's id, "" for none). In order: the refusal limit of the
 // address (Ruling 13); the token, verified with the audience
 // https://<public.hostname>/ci (Ruling 17); the limit of its repository;
 // the organisation; its rules and the app's id; the first rule that
@@ -139,8 +162,18 @@ type ciCall struct {
 // carries the follow handle, shown only here. A refusal in a real
 // organisation is audited ci.deploy.refused with the check that failed,
 // never the token.
+//
+// A spec-mode deploy whose spec changes the app riskily (ciRisk) is held
+// instead (Ruling 14): the same transaction stores an approval hold for
+// the organisation and the row held, and the answer is a *ciHeld (403
+// approval_required, with the approval and the follow handle). Its
+// re-send, with a fresh token and approval naming the hold, spends the
+// hold's ticket in the transaction (the rule at the same version, the
+// token's commit, the same request and app, and its approver still allowed
+// to decide it): the held row is queued, with a new follow handle. A
+// ticket that does not fit is errCIApprovalRefused. A re-send is not
+// counted against the rule's hourly rate: its row already was.
 func (s *Service) DeployFromCI(ctx context.Context, raw, addr, approval string, req CIDeployRequest) (CIDeployResponse, error) {
-	_ = approval // CI holds and their tickets come with Task 8
 	ctx = audit.WithSource(ctx, SourceCI)
 	call := &ciCall{id: newErrorID(), addr: "ci:addr:" + limitAddr(ctx, addr)}
 	if checkApp(req.App) == nil {
@@ -226,9 +259,11 @@ func (s *Service) DeployFromCI(ctx context.Context, raw, addr, approval string, 
 	case spent:
 		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, actor, "replay", errCIReplay)
 	}
-	if err := s.ciRate(ctx, sc, rule, now); err != nil {
-		s.ciRelease(ctx, call) // the rule's own limit: not a refusal of the caller
-		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, actor, "rate", err)
+	if approval == "" {
+		if err := s.ciRate(ctx, sc, rule, now); err != nil {
+			s.ciRelease(ctx, call) // the rule's own limit: not a refusal of the caller
+			return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, actor, "rate", err)
+		}
 	}
 	snap, err := s.snapshot(ctx, call.org)
 	if err != nil {
@@ -245,15 +280,36 @@ func (s *Service) DeployFromCI(ctx context.Context, raw, addr, approval string, 
 	if h := s.beforeCIAcceptTx.Load(); h != nil {
 		(*h)()
 	}
-	out, err := s.acceptCI(ctx, call, rule, appID, req, stored, snap, now)
+	out, err := s.acceptCI(ctx, call, rule, appID, req, stored, snap, approval, now)
 	if err != nil {
 		return CIDeployResponse{}, err
 	}
-	// An accepted deploy does not count against the caller.
+	// An accepted deploy, held or queued, does not count against the
+	// caller.
 	s.ciRelease(ctx, call)
+	if out.State == store.CIHeld {
+		return out, &ciHeld{out}
+	}
 	s.wakeCIQueue()
 	return out, nil
 }
+
+// ciHoldRequest is req as a CI hold binds and shows it: the canonical
+// request (canonicalRequest) of POST /v1/ci/deploy for req's app, with
+// req (organisation, app, images and spec; none of it secret) as its body.
+// The token is no part of it.
+func ciHoldRequest(req CIDeployRequest) (json.RawMessage, string, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, "", err
+	}
+	return canonicalRequest(HeldRequest{Method: http.MethodPost, Pattern: ciHoldPattern, Path: map[string]string{"app": req.App},
+		Body: body}, nil)
+}
+
+// ciRuleKey is what a CI hold records of the rule it was held under: its
+// id and version, so that a change of the rule voids the approval.
+func ciRuleKey(r store.CIRule) string { return r.ID + ":" + strconv.FormatInt(r.Version, 10) }
 
 // ciRelease takes back the attempt call counted under its address and,
 // once the token verified, its repository: an accepted deploy, and a
@@ -281,10 +337,14 @@ func (e *ciRequestRefusal) Error() string { return e.err.Error() }
 // spec checked again against it, and stored is what that check gives),
 // the CI actor's deploy on the app checked, the rule pinned or renamed,
 // the app's queued CI deploys superseded, the deploy queued and the
-// rule's use recorded, each audited. A refusal inside it rolls everything
-// back and is audited after it.
+// rule's use recorded, each audited. A risky spec (ciRisk, judged here
+// against the app as the transaction reads it) holds the deploy instead:
+// the hold is stored (capped per rule) and the row held, nothing
+// superseded. With approval, the hold's ticket is spent instead of any
+// judging, and the held row it names queued (DeployFromCI). A refusal
+// inside it rolls everything back and is audited after it.
 func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRule, appID string, req CIDeployRequest,
-	stored ciRequest, snap *settings.Snapshot, now time.Time) (CIDeployResponse, error) {
+	stored ciRequest, snap *settings.Snapshot, approval string, now time.Time) (CIDeployResponse, error) {
 	c := *call.claims
 	id, err := newCIDeployID()
 	if err != nil {
@@ -295,6 +355,11 @@ func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRu
 		return CIDeployResponse{}, err
 	}
 	handle := "sgf_" + tok
+	masked, hash, err := ciHoldRequest(req)
+	if err != nil {
+		return CIDeployResponse{}, err
+	}
+	state, holdID := store.CIQueued, ""
 	var rule store.CIRule
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := tx.SpendJTI(ctx, hashToken(c.JTI), c.Expiry.Add(ciauth.Skew)); err != nil {
@@ -334,8 +399,10 @@ func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRu
 		if err := canIn(ctx, tx, actor, authz.Deploy, call.app); err != nil {
 			return &ciCheck{"app"}
 		}
-		if err := s.ciRate(ctx, sc, rule, now); err != nil {
-			return err
+		if approval == "" {
+			if err := s.ciRate(ctx, sc, rule, now); err != nil {
+				return err
+			}
 		}
 		alog := s.log.With(sc)
 		if res.Pin {
@@ -359,14 +426,90 @@ func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRu
 				return err
 			}
 		}
-		superseded, err := sc.SupersedeQueuedCI(ctx, appID, id, now)
-		if err != nil {
-			return err
-		}
-		for _, old := range superseded {
-			if _, err := alog.Append(ctx, audit.Entry{OrgID: call.org, Actor: actor.Name, Action: "ci.deploy.superseded",
-				Target: call.app, App: call.app, Data: map[string]any{"id": old, "by": id}}); err != nil {
+		created := now
+		switch {
+		case approval != "":
+			// The re-send of a held deploy: its ticket, for this rule
+			// version, commit and request, on this app; its approver
+			// still allowed to decide it now.
+			h, err := tx.UseCITicket(ctx, approval, hash, ciRuleKey(rule), c.SHA, now)
+			switch {
+			case errors.Is(err, store.ErrTicketRefused):
+				return errCIApprovalRefused
+			case err != nil:
 				return err
+			}
+			if h.OrgID != call.org || h.AppID != appID {
+				return errCIApprovalRefused
+			}
+			p, err := loadAccessIn(ctx, tx, call.org, h.DecidedBy)
+			switch {
+			case errors.Is(err, errNotMember):
+				return errCIApprovalRefused
+			case err != nil:
+				return err
+			}
+			if !ciMayDecide(ctx, p, call.org, appID) {
+				return errCIApprovalRefused
+			}
+			row, err := sc.CIDeployByHold(ctx, h.ID)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				return errCIApprovalRefused
+			case err != nil:
+				return err
+			}
+			if row.State != store.CIHeld || row.AppID != appID {
+				return errCIApprovalRefused
+			}
+			id, holdID, created = row.ID, h.ID, row.CreatedAt
+			if _, err := alog.Append(ctx, audit.Entry{OrgID: call.org, Actor: actor.Name, Action: "approval.used", Target: h.ID,
+				App: call.app, Data: map[string]any{"method": h.Method, "summary": h.Summary, "ci_deploy": id,
+					"decided_by": h.DecidedBy}}); err != nil {
+				return err
+			}
+		case rule.Mode == store.CIModeSpec && stored.Spec != "":
+			sp, err := spec.Parse([]byte(stored.Spec))
+			if err != nil {
+				return err // ciCheckRequest parsed it
+			}
+			risk, err := s.ciRisk(ctx, sc, call.app, sp, stored.Images)
+			if err != nil {
+				return err
+			}
+			if !risk.Risky {
+				break
+			}
+			if holdID, err = newToken(); err != nil {
+				return err
+			}
+			state = store.CIHeld
+			ok, err := sc.PutHoldCapped(ctx, store.ApprovalHold{ID: holdID, OrgID: call.org, Method: ciHoldMethod,
+				Pattern: ciHoldPattern, Summary: risk.Summary, RequestHash: hash, MaskedRequest: masked, AppID: appID,
+				State: "pending", CreatedAt: now, ExpiresAt: now.Add(holdTTL), CIRule: ciRuleKey(rule), CISHA: c.SHA},
+				maxPendingHolds)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errCIHoldsFull
+			}
+			if _, err := alog.Append(ctx, audit.Entry{OrgID: call.org, Actor: actor.Name, Action: "approval.held", Target: holdID,
+				App: call.app, Data: map[string]any{"method": ciHoldMethod, "summary": risk.Summary, "ci_deploy": id,
+					"ci_rule": ciRuleKey(rule), "sha": c.SHA}}); err != nil {
+				return err
+			}
+		}
+		if state == store.CIQueued {
+			superseded, err := sc.SupersedeQueuedCI(ctx, appID, id, now)
+			if err != nil {
+				return err
+			}
+			for _, old := range superseded {
+				if _, err := alog.Append(ctx, audit.Entry{OrgID: call.org, Actor: actor.Name, Action: "ci.deploy.superseded",
+					Target: call.app, App: call.app, Data: map[string]any{"id": old, "by": id}}); err != nil {
+					return err
+				}
 			}
 		}
 		prov := c.Provenance(rule.Name)
@@ -375,8 +518,8 @@ func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRu
 			return err
 		}
 		if err := sc.PutCIDeploy(ctx, store.CIDeploy{ID: id, OrgID: call.org, AppID: appID, App: call.app,
-			RuleID: rule.ID, RuleName: rule.Name, State: store.CIQueued, Request: request, Provenance: pj,
-			FollowHash: hashToken(handle), FollowUntil: now.Add(ciFollowTTL), CreatedAt: now, UpdatedAt: now}); err != nil {
+			RuleID: rule.ID, RuleName: rule.Name, State: state, HoldID: holdID, Request: request, Provenance: pj,
+			FollowHash: hashToken(handle), FollowUntil: now.Add(ciFollowTTL), CreatedAt: created, UpdatedAt: now}); err != nil {
 			return err
 		}
 		if err := sc.TouchCIRule(ctx, rule.ID, now); err != nil {
@@ -386,7 +529,10 @@ func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRu
 		if err != nil {
 			return err
 		}
-		data["id"], data["state"] = id, store.CIQueued
+		data["id"], data["state"] = id, state
+		if holdID != "" {
+			data["approval"] = holdID
+		}
 		_, err = alog.Append(ctx, audit.Entry{OrgID: call.org, Actor: actor.Name, Action: "ci.deploy.accepted",
 			Target: call.app, App: call.app, Data: data})
 		return err
@@ -395,8 +541,19 @@ func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRu
 	var refused *ciRequestRefusal
 	var retry *ciRetry
 	switch {
+	case err == nil && state == store.CIHeld:
+		u := "/approvals/" + holdID
+		if snap.Public.Hostname != "" {
+			u = "https://" + snap.Public.Hostname + u
+		}
+		return CIDeployResponse{ID: id, State: state, Follow: handle, ApprovalID: holdID, ApprovalURL: u}, nil
 	case err == nil:
 		return CIDeployResponse{ID: id, State: store.CIQueued, Follow: handle}, nil
+	case errors.Is(err, errCIApprovalRefused):
+		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, ciActor(call.org, matched), "approval", err)
+	case errors.Is(err, errCIHoldsFull):
+		s.ciRelease(ctx, call) // the rule's own limit: not a refusal of the caller
+		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, ciActor(call.org, matched), "holds", err)
 	case errors.Is(err, errCIReplay):
 		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, ciActor(call.org, matched), "replay", err)
 	case errors.As(err, &check):
@@ -620,8 +777,17 @@ func readCIJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	return dec.Decode(v)
 }
 
-// answerCI answers a CI deploy's refusal, with Retry-After on a limit's.
+// answerCI answers a CI deploy's refusal, with Retry-After on a limit's,
+// and a held deploy (403 approval_required, never cached: it carries the
+// follow handle).
 func answerCI(w http.ResponseWriter, err error) {
+	var held *ciHeld
+	if errors.As(err, &held) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusForbidden, ciHeldBody{ErrorBody: ErrorBody{Error: "approval_required", Code: CodeApprovalRequired},
+			CIDeployResponse: held.CIDeployResponse})
+		return
+	}
 	var retry *ciRetry
 	if errors.As(err, &retry) && retry.after > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(retry.after))

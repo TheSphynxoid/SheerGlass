@@ -321,7 +321,14 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			if err1 == nil && !ok1 {
 				return []result{res(err, ok), res(nil, leak("PutHoldCapped counted o2's holds"))}
 			}
-			return []result{res(err, ok), res(err1, ok1)}
+			// A CI hold is counted by its rule: o2's rule-x has a pending
+			// CI hold in o2 only, and o1's one of its own.
+			ok2, err2 := sc.PutHoldCapped(ctx, ApprovalHold{ID: "new-cihold-" + sc.Org(), CIRule: "rule-x:9", CISHA: "s",
+				Method: "DeployFromCI", RequestHash: "x", State: "pending", CreatedAt: time.Unix(0, 2), ExpiresAt: time.Unix(0, leakFar)}, 2)
+			if err2 == nil && !ok2 {
+				return []result{res(nil, leak("PutHoldCapped counted o2's CI holds"))}
+			}
+			return []result{res(err, ok), res(err1, ok1), res(err2, ok2)}
 		},
 		"Holds": func(sc *Scoped) []result {
 			s, err1 := sc.Holds(ctx, "shared")
@@ -583,6 +590,11 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 		"CIDeploy": func(sc *Scoped) []result {
 			d1, err1 := sc.CIDeploy(ctx, "cid-a1")
 			d2, err2 := sc.CIDeploy(ctx, "cid-a2")
+			return []result{res(err1, d1), res(err2, d2)}
+		},
+		"CIDeployByHold": func(sc *Scoped) []result {
+			d1, err1 := sc.CIDeployByHold(ctx, "chold-a1")
+			d2, err2 := sc.CIDeployByHold(ctx, "chold-a2")
 			return []result{res(err1, d1), res(err2, d2)}
 		},
 		"QueuedCIDeploys": func(sc *Scoped) []result {
@@ -850,12 +862,17 @@ func seedLeakWorld(t *testing.T) *Store {
 				o, r.id, r.name, r.name+"-repo", r.name+"-by")
 		}
 		for _, a := range leakApps {
-			exec(`INSERT INTO ci_deploys(org_id,id,app_id,app,rule_id,rule_name,state,deployment_id,request,provenance,error,follow_hash,follow_until,created_at,updated_at)
-				VALUES(?,?,?,?,'rule-x',?,'queued',?,'{}','{}',?,?,?,1,1)`,
-				o, "cid-"+a, "id-"+o+"-"+a, a, mk(a+"-ci-rule-name"), "dep-"+a, mk(a+"-ci-deploy"), "fh-"+o+"-"+a, leakFar)
+			// Each app's deploy is held by the hold chold-<app>: the same
+			// id in both organisations.
+			exec(`INSERT INTO ci_deploys(org_id,id,app_id,app,rule_id,rule_name,state,hold_id,deployment_id,request,provenance,error,follow_hash,follow_until,created_at,updated_at)
+				VALUES(?,?,?,?,'rule-x',?,'queued',?,?,'{}','{}',?,?,?,1,1)`,
+				o, "cid-"+a, "id-"+o+"-"+a, a, mk(a+"-ci-rule-name"), "chold-"+a, "dep-"+a, mk(a+"-ci-deploy"), "fh-"+o+"-"+a, leakFar)
 		}
 		exec(`INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,summary,request_hash,state,created_at,expires_at,app_id)
 			VALUES(?,?,?,?,'M',?,'x','pending',1,?,?)`, "hold-"+o, o, "grant-"+o, o+"only", org+"-hold", leakFar, "id-"+o+"-a2")
+		// A pending CI hold of rule-x (no grant, no account) on a1.
+		exec(`INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,summary,request_hash,state,created_at,expires_at,app_id,ci_rule,ci_sha)
+			VALUES(?,?,'','','DeployFromCI',?,'x','pending',1,?,?,'rule-x:1','sha')`, "cihold-"+o, o, mk("cihold"), leakFar, "id-"+o+"-a1")
 		for _, n := range leakNodes {
 			exec(`INSERT INTO volume_usage(org_id,node_id,name,used_bytes,cap_bytes,at) VALUES(?,?,?,1,0,1)`, o, n, mk("vol-"+n))
 		}

@@ -627,3 +627,134 @@ func TestCIZeroTimes(t *testing.T) {
 		t.Errorf("SweepJTI(zero) = %d, %v; want 0", n, err)
 	}
 }
+
+// ciHold is a pending CI hold of o1 under the rule version ciRule, for the
+// commit sha, created at now.
+func ciHold(id, ciRule, sha string, now time.Time) ApprovalHold {
+	return ApprovalHold{ID: id, OrgID: "o1", Method: "DeployFromCI", RequestHash: "rh", State: "pending",
+		CIRule: ciRule, CISHA: sha, AppID: "id-shop", CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)}
+}
+
+// TestUseCITicketBindsRuleAndCommit: a CI ticket is spent once, only for
+// its request hash, rule version and commit, before its time; an agent's
+// ticket is never a CI ticket.
+func TestUseCITicketBindsRuleAndCommit(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	now := time.Unix(1_000, 0)
+	approve := func(h ApprovalHold) {
+		t.Helper()
+		if err := sc.PutHold(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+		if err := sc.DecideHold(ctx, h.ID, "approved", "acc-ada", now.Add(5*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approve(ciHold("h1", "r1:3", "sha1", now))
+	for _, c := range []struct {
+		what, hash, rule, sha string
+		at                    time.Time
+	}{
+		{"another request", "other", "r1:3", "sha1", now},
+		{"another rule version", "rh", "r1:4", "sha1", now},
+		{"another rule", "rh", "r2:3", "sha1", now},
+		{"another commit", "rh", "r1:3", "sha2", now},
+		{"no rule", "rh", "", "sha1", now},
+		{"no commit", "rh", "r1:3", "", now},
+		{"past its time", "rh", "r1:3", "sha1", now.Add(6 * time.Minute)},
+	} {
+		if _, err := s.UseCITicket(ctx, "h1", c.hash, c.rule, c.sha, c.at); !errors.Is(err, ErrTicketRefused) {
+			t.Errorf("%s: %v, want ErrTicketRefused", c.what, err)
+		}
+	}
+	if h, _ := s.Hold(ctx, "h1"); h.State != "approved" {
+		t.Errorf("after refusals the hold is %s, want approved", h.State)
+	}
+	h, err := s.UseCITicket(ctx, "h1", "rh", "r1:3", "sha1", now.Add(time.Minute))
+	if err != nil || h.State != "used" || h.DecidedBy != "acc-ada" || h.CIRule != "r1:3" {
+		t.Fatalf("use = %+v, %v", h, err)
+	}
+	if _, err := s.UseCITicket(ctx, "h1", "rh", "r1:3", "sha1", now.Add(time.Minute)); !errors.Is(err, ErrTicketRefused) {
+		t.Errorf("second use: %v, want ErrTicketRefused", err)
+	}
+	// An agent's approved hold (a grant, an account) with the same fields.
+	agent := ciHold("h2", "r1:3", "sha1", now)
+	agent.GrantID, agent.AccountID = "g1", "acc-ada"
+	approve(agent)
+	if _, err := s.UseCITicket(ctx, "h2", "rh", "r1:3", "sha1", now); !errors.Is(err, ErrTicketRefused) {
+		t.Errorf("an agent's ticket: %v, want ErrTicketRefused", err)
+	}
+	// A pending one has no ticket.
+	if err := sc.PutHold(ctx, ciHold("h3", "r1:3", "sha1", now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UseCITicket(ctx, "h3", "rh", "r1:3", "sha1", now); !errors.Is(err, ErrTicketRefused) {
+		t.Errorf("a pending hold: %v, want ErrTicketRefused", err)
+	}
+}
+
+// TestCIHoldCapPerRule: CI holds (no grant) are capped per trust rule, by
+// the rule id of their rule version: one rule's do not count against
+// another's or an agent grant's, and expired ones count for none.
+func TestCIHoldCapPerRule(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	now := time.Unix(1_000, 0)
+	put := func(h ApprovalHold) bool {
+		t.Helper()
+		ok, err := sc.PutHoldCapped(ctx, h, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !put(ciHold("a", "r1:1", "s", now)) || !put(ciHold("b", "r1:2", "s", now)) {
+		t.Fatal("rule r1's first two holds (two of its versions) were refused")
+	}
+	if put(ciHold("c", "r1:3", "s", now)) {
+		t.Error("rule r1's third hold was stored past the cap of 2")
+	}
+	// Rule r1 is not a prefix of r10's id.
+	if !put(ciHold("d", "r10:1", "s", now)) || !put(ciHold("e", "r2:1", "s", now)) {
+		t.Error("another rule's hold was refused for r1's")
+	}
+	agent := ApprovalHold{ID: "f", OrgID: "o1", GrantID: "g1", AccountID: "acc", Method: "Deploy", RequestHash: "x",
+		State: "pending", CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)}
+	if !put(agent) {
+		t.Error("an agent's hold was refused for a rule's")
+	}
+	// Past their time, r1's holds count no more.
+	if !put(ciHold("g", "r1:3", "s", now.Add(time.Hour))) {
+		t.Error("a hold of r1 an hour on was refused for expired holds")
+	}
+}
+
+// TestCIDeployByHold: the CI deploy a hold holds, by the hold's id.
+func TestCIDeployByHold(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	shop, err := sc.EnsureApp(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := ciDeploy("c1", shop.ID, CIHeld, 10)
+	d.HoldID = "h1"
+	if err := sc.PutCIDeploy(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.PutCIDeploy(ctx, ciDeploy("c2", shop.ID, CIQueued, 20)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sc.CIDeployByHold(ctx, "h1"); err != nil || got.ID != "c1" {
+		t.Errorf("CIDeployByHold(h1) = %+v, %v; want c1", got, err)
+	}
+	for _, id := range []string{"", "h2"} {
+		if _, err := sc.CIDeployByHold(ctx, id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("CIDeployByHold(%q) = %v, want ErrNotFound", id, err)
+		}
+	}
+}
