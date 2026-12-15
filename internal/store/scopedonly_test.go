@@ -63,6 +63,8 @@ var storeExceptions = []allowed{
 	{"internal/store/encrypt.go", "encryptAtRest", "migration 0024: empties every audit entry's plain hashes once they are encrypted"},
 	{"internal/store/keyring.go", "Store.activeKey", "the key an organisation's values are sealed with, by the organisation the handle (or the box) names; a key leaves the store only inside atrest.Key"},
 	{"internal/store/keyring.go", "Store.keyByID", "the key a stored value names; one of another organisation or purpose than the value's is refused"},
+	{"internal/store/keyring.go", "Store.noValuesLeft", "whether the organisation activeKey names has values whose key is gone; returns no row"},
+	{"internal/store/keyring.go", "Store.wrappingMaster", "which master key the box's hash key is wrapped with; returns no row"},
 	{"internal/store/keyring.go", "Store.putKey", "stores a new key, wrapped, for the organisation activeKey or migration 0024 names"},
 	{"internal/store/keyring.go", "boxKeys", "box: the box's own keys (org_id ''), opened before anything else is read"},
 	{"internal/store/accounts.go", "Store.deleteOrgKeys", "DeleteOrg's keys (called only by it): the vault key, and the records key once no row needs it"},

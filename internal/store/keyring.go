@@ -20,7 +20,7 @@ var ErrWrongMasterKey = errors.New("the master key is not this database's")
 // it so far, by id. A key's id and secret never change, so an opened one
 // stays right.
 type keyring struct {
-	masters []atrest.Key // the first one wraps new keys
+	masters []atrest.Key // the next one too, while a rotation is unfinished
 	hash    atrest.Key   // set once, by openKeys
 
 	mu   sync.RWMutex
@@ -119,6 +119,9 @@ func (s *Store) activeKey(ctx context.Context, org, purpose string) (atrest.Key,
 		if org == "" {
 			return atrest.Key{}, fmt.Errorf("%s is missing from the database", keyName(org, purpose))
 		}
+		if err := s.noValuesLeft(ctx, org, purpose); err != nil {
+			return atrest.Key{}, err
+		}
 		return s.addKey(ctx, org, purpose)
 	}
 	if err != nil {
@@ -139,6 +142,29 @@ func (s *Store) activeKey(ctx context.Context, org, purpose string) (atrest.Key,
 	return k.key, nil
 }
 
+// noValuesLeft refuses a new key for org and purpose while a value of theirs
+// was sealed with one that is gone: the values wait for the lost row to come
+// back, which the new key would keep out.
+func (s *Store) noValuesLeft(ctx context.Context, org, purpose string) error {
+	for _, c := range SealedColumns {
+		if c.Purpose != purpose || c.Org == "" {
+			continue
+		}
+		var lost bool
+		// The header is 3 bytes, then the key's id (atrest.Sealed.KeyID).
+		// A value just moved here from another organisation names that
+		// one's key, which is there.
+		if err := s.q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+c.Table+` WHERE `+c.Org+`=? AND `+c.New+` IS NOT NULL
+			AND lower(hex(substr(`+c.New+`,4,8))) NOT IN (SELECT id FROM data_keys))`, org).Scan(&lost); err != nil {
+			return fmt.Errorf("look for values of %s: %w", keyName(org, purpose), err)
+		}
+		if lost {
+			return fmt.Errorf("%s is missing from the database, and %s.%s has values that need it", keyName(org, purpose), c.Table, c.New)
+		}
+	}
+	return nil
+}
+
 // addKey makes and stores a new active key.
 func (s *Store) addKey(ctx context.Context, org, purpose string) (atrest.Key, error) {
 	_, secret, err := atrest.RandomKey()
@@ -149,8 +175,26 @@ func (s *Store) addKey(ctx context.Context, org, purpose string) (atrest.Key, er
 	return s.putKey(ctx, org, purpose, secret, time.Now().UnixNano())
 }
 
+// wrappingMaster is the master key that the database's keys are wrapped with
+// now, read in the caller's transaction: between a rotation's two steps that
+// is the next one, and a key under the old one would be lost with it.
+func (s *Store) wrappingMaster(ctx context.Context) (atrest.Key, error) {
+	var wrapped atrest.Sealed
+	if err := s.q.QueryRowContext(ctx, `SELECT wrapped FROM data_keys WHERE org_id='' AND purpose=? AND active=1`, purposeHash).Scan(&wrapped); err != nil {
+		return atrest.Key{}, fmt.Errorf("read %s: %w", keyName("", purposeHash), err)
+	}
+	by, _ := wrapped.KeyID()
+	for _, m := range s.ring.masters {
+		if m.ID() == by {
+			return m, nil
+		}
+	}
+	return atrest.Key{}, ErrWrongMasterKey
+}
+
 // putKey stores secret as the active key of org and purpose, under a new id,
-// wrapped by the master key.
+// wrapped by the master key of the hash key. The hash key itself, which
+// migration 0024 makes first, is wrapped by the server's own.
 func (s *Store) putKey(ctx context.Context, org, purpose string, secret []byte, at int64) (atrest.Key, error) {
 	var id atrest.KeyID
 	if _, err := rand.Read(id[:]); err != nil {
@@ -164,7 +208,13 @@ func (s *Store) putKey(ctx context.Context, org, purpose string, secret []byte, 
 	if err != nil {
 		return atrest.Key{}, err
 	}
-	wrapped, err := s.ring.masters[0].Seal(p, secret)
+	master := s.ring.masters[0]
+	if purpose != purposeHash {
+		if master, err = s.wrappingMaster(ctx); err != nil {
+			return atrest.Key{}, fmt.Errorf("make %s: %w", keyName(org, purpose), err)
+		}
+	}
+	wrapped, err := master.Seal(p, secret)
 	if err != nil {
 		return atrest.Key{}, fmt.Errorf("%s: %w", keyName(org, purpose), err)
 	}

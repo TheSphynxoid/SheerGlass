@@ -84,6 +84,10 @@ func TestPutNotifyEventSavepoint(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openTest(t)
+			// o1 has its key, as after any change: making one looks in every table.
+			if err := scopeAll(s, "o1").PutDeployment(ctx, Deployment{ID: "d0", App: "web", SpecVersion: 1, State: "done", Actor: "x"}); err != nil {
+				t.Fatal(err)
+			}
 			err := s.Tx(ctx, func(tx *Store) error {
 				if err := tc.breakOutbox(tx); err != nil {
 					return err

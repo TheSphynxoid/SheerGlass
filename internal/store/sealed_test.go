@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -28,6 +29,11 @@ func openFixture(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
+}
+
+// flipLast is an expression: the BLOB in column with its last byte changed.
+func flipLast(column string) string {
+	return fmt.Sprintf(`CAST(substr(%[1]s,1,length(%[1]s)-1)||CASE WHEN substr(%[1]s,-1)=x'00' THEN x'01' ELSE x'00' END AS BLOB)`, column)
 }
 
 func TestSchemaRefusesPlaintext(t *testing.T) {
@@ -125,7 +131,7 @@ func TestStartNeedsTheHashKey(t *testing.T) {
 			want string
 		}{
 			"missing": {`DELETE FROM data_keys WHERE purpose=?`, "is missing from the database"},
-			"damaged": {`UPDATE data_keys SET wrapped=substr(wrapped,1,length(wrapped)-1)||x'00' WHERE purpose=?`, "can't be opened"},
+			"damaged": {`UPDATE data_keys SET wrapped=` + flipLast("wrapped") + ` WHERE purpose=?`, "cannot be opened"},
 		} {
 			t.Run(purpose+" "+name, func(t *testing.T) {
 				p := filepath.Join(t.TempDir(), "state.db")
@@ -144,7 +150,7 @@ func TestStartNeedsTheHashKey(t *testing.T) {
 					s.Close()
 					t.Fatal("the database opened")
 				}
-				if !strings.Contains(err.Error(), "the "+purpose+" key") || errors.Is(err, ErrWrongMasterKey) {
+				if !strings.Contains(err.Error(), "the "+purpose+" key") || !strings.Contains(err.Error(), c.want) || errors.Is(err, ErrWrongMasterKey) {
 					t.Errorf("err = %v", err)
 				}
 				if _, err := OpenCurrent(context.Background(), p, testOptions); err == nil {
@@ -449,5 +455,132 @@ func TestNotifySweepUsesAnIndex(t *testing.T) {
 		if !strings.Contains(plan, "INDEX "+c[2]+" (org_id=? AND "+c[1]+"<?)") {
 			t.Errorf("%s: %s", c[0], plan)
 		}
+	}
+}
+
+// rewrap wraps every key of the database again with next, as a rotation of
+// the master key does before it puts the new one in place.
+func rewrap(t *testing.T, s *Store, next []byte) {
+	t.Helper()
+	m, err := atrest.MasterKey(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.db.Query(`SELECT id, org_id, purpose, wrapped FROM data_keys`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type row struct {
+		id      string
+		wrapped atrest.Sealed
+	}
+	var out []row
+	for rows.Next() {
+		var id, org, purpose string
+		var w atrest.Sealed
+		if err := rows.Scan(&id, &org, &purpose, &w); err != nil {
+			t.Fatal(err)
+		}
+		key, err := atrest.ParseKeyID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := wrappedPlace(key, org, purpose)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret, err := s.ring.masters[0].Open(p, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, err = m.Seal(p, secret); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, row{id, w})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range out {
+		mustExec(t, s.db, `UPDATE data_keys SET wrapped=? WHERE id=?`, r.wrapped, r.id)
+	}
+}
+
+// A new key is wrapped by the master key the database's keys are under now,
+// not by the one that is about to be thrown away.
+func TestNewKeyUsesTheCurrentMaster(t *testing.T) {
+	ctx := context.Background()
+	p := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(p, testOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	next := fixtureOptions.Master
+	rewrap(t, s, next)
+
+	newOrg := func(s *Store, id string) error {
+		_, err := s.EnsureOrg(ctx, id)
+		if err != nil {
+			return err
+		}
+		return s.Tx(ctx, func(tx *Store) error {
+			_, err := tx.activeKey(ctx, id, purposeRecords)
+			return err
+		})
+	}
+	// A server that has only the old key makes none.
+	if err := newOrg(s, "o1"); !errors.Is(err, ErrWrongMasterKey) {
+		t.Errorf("with the old key alone: %v", err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM data_keys WHERE org_id='o1'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d keys stored for o1, %v", n, err)
+	}
+	// One that stopped between the two steps has both.
+	both, err := Open(p, Options{Master: testOptions.Master, MasterNext: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer both.Close()
+	if err := newOrg(both, "o2"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := Open(p, Options{Master: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer after.Close()
+	if err := newOrg(after, "o2"); err != nil {
+		t.Errorf("after the rotation o2's key doesn't open: %v", err)
+	}
+}
+
+// A lost key isn't replaced while values still need it: a new one would hide
+// the loss, and stop the old row from being put back.
+func TestLostKeyIsNotReplaced(t *testing.T) {
+	ctx := context.Background()
+	s := openFixture(t)
+	s.db.SetMaxOpenConns(1)
+	mustExec(t, s.db, `CREATE TEMP TABLE lost AS SELECT * FROM data_keys WHERE org_id='default'`)
+	mustExec(t, s.db, `DELETE FROM data_keys WHERE org_id='default'`)
+	ring, err := newKeyring(fixtureOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ring = ring
+	for _, purpose := range []string{purposeRecords, purposeVault} {
+		err := s.Tx(ctx, func(tx *Store) error {
+			_, err := tx.activeKey(ctx, "default", purpose)
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), keyName("default", purpose)) || !strings.Contains(err.Error(), "missing") {
+			t.Errorf("%s: %v", purpose, err)
+		}
+	}
+	mustExec(t, s.db, `INSERT INTO data_keys SELECT * FROM lost`)
+	if _, _, err := scopeAll(s, "default").LatestSpec(ctx, "galerie"); err != nil {
+		t.Errorf("with the keys back: %v", err)
 	}
 }

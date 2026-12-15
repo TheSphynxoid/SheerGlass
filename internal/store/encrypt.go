@@ -80,12 +80,20 @@ type encrypter struct {
 	done, total int64
 }
 
-// makeKeys stores the keys: each organisation's vault key, kept under a new
-// id, the box's and the hash key, and a records key for each organisation.
+// makeKeys stores the keys: the hash key first, whose master key wraps the
+// others, the box's, each organisation's vault key, kept under a new id, and a
+// records key for each organisation.
 func (e *encrypter) makeKeys(ctx context.Context, o Options) error {
 	old, err := oldVaultKeys(ctx, e.tx, o)
 	if err != nil {
 		return err
+	}
+	for _, purpose := range []string{purposeHash, purposeBox} {
+		k, err := e.st.addKey(ctx, "", purpose)
+		if err != nil {
+			return err
+		}
+		e.active[purpose+"/"] = k
 	}
 	e.vault = map[string]cipher.AEAD{}
 	for _, k := range old {
@@ -98,13 +106,6 @@ func (e *encrypter) makeKeys(ctx context.Context, o Options) error {
 			return err
 		}
 		e.active[purposeVault+"/"+k.org] = nk
-	}
-	for _, purpose := range []string{purposeBox, purposeHash} {
-		k, err := e.st.addKey(ctx, "", purpose)
-		if err != nil {
-			return err
-		}
-		e.active[purpose+"/"] = k
 	}
 	rows, err := e.tx.QueryContext(ctx, `SELECT id FROM orgs ORDER BY id`)
 	if err != nil {
@@ -428,7 +429,9 @@ func oldVaultKeys(ctx context.Context, q Querier, o Options) ([]oldVaultKey, err
 	defer rows.Close()
 	var out []oldVaultKey
 	var bad error
+	n := 0
 	for rows.Next() {
+		n++
 		var k oldVaultKey
 		var wrapped []byte
 		if err := rows.Scan(&k.org, &wrapped, &k.at); err != nil {
@@ -453,6 +456,9 @@ func oldVaultKeys(ctx context.Context, q Querier, o Options) ([]oldVaultKey, err
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: read the vault keys: %w", err)
+	}
+	if bad != nil && len(out) == 0 && n == 1 {
+		return nil, fmt.Errorf("store: open the vault keys: %w, or the only vault key is damaged", ErrWrongMasterKey)
 	}
 	if bad != nil && len(out) == 0 {
 		return nil, fmt.Errorf("store: open the vault keys: %w", ErrWrongMasterKey)

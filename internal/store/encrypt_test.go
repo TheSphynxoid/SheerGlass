@@ -565,6 +565,21 @@ func TestMigrationFailsWhole(t *testing.T) {
 			}
 		})
 	})
+	// The check opens the keys as they were stored, not as they were made.
+	t.Run("in the check, a key stored wrongly", func(t *testing.T) {
+		untouched(t, func(db *sql.DB) {
+			mustExec(t, db, `CREATE TRIGGER swapped AFTER UPDATE ON specs BEGIN
+				UPDATE data_keys SET wrapped=(SELECT wrapped FROM data_keys WHERE purpose='box') WHERE purpose='records'; END`)
+		}, func(p string) {
+			s, err := Open(p, fixtureOptions)
+			if err == nil {
+				s.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "the records key") {
+				t.Errorf("err = %v", err)
+			}
+		})
+	})
 	t.Run("on a full disk", func(t *testing.T) {
 		// SQLite's own limit gives the error a full disk gives.
 		if err := run(t, quiet, nil, `PRAGMA max_page_count=1`); err == nil || !strings.Contains(err.Error(), "full") {
@@ -683,5 +698,19 @@ func TestDeletedOrgAuditStillReads(t *testing.T) {
 	}
 	if got := plainOf(t, s, "audit", "data", `org_id=?`, o.ID); !slices.Equal(got, []string{`{"k":1}`}) {
 		t.Errorf("%d entries", len(got))
+	}
+}
+
+// With one organisation, a damaged vault key looks like a wrong master key,
+// so the error says that it can be either.
+func TestOnlyVaultKeyDamaged(t *testing.T) {
+	p := fixtureCopy(t, "v0_15_3")
+	onFile(t, p, func(db *sql.DB) {
+		mustExec(t, db, `DELETE FROM secret_data_keys WHERE org_id<>'default'`)
+		mustExec(t, db, `UPDATE secret_data_keys SET wrapped=`+flipLast("wrapped"))
+	})
+	err := CheckKey(context.Background(), p, fixtureOptions)
+	if !errors.Is(err, ErrWrongMasterKey) || !strings.Contains(err.Error(), "or the only vault key is damaged") {
+		t.Errorf("err = %v", err)
 	}
 }
