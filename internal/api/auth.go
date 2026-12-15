@@ -309,8 +309,8 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 //     powers);
 //   - an integration token (no account) is the built-in admin at
 //     organisation scope narrowed by its scopes and apps, never with
-//     tokens.manage, members.manage, org.delete or app.move, and never the
-//     operator;
+//     tokens.manage, members.manage, org.delete, app.move or ci.manage, and
+//     never the operator;
 //   - a platform token (personal, of no org, scoped admin) acts as its
 //     account with the operator flag only, while the account is an
 //     operator;

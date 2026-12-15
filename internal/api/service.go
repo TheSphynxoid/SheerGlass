@@ -286,6 +286,7 @@ const (
 	SourceAgent  = audit.SourceAgent
 	SourceOAuth  = audit.SourceOAuth
 	SourceSystem = audit.SourceSystem
+	SourceCI     = audit.SourceCI
 )
 
 // Actor is who a service call acts as: the org it acts in, the audit
@@ -311,10 +312,16 @@ type Actor struct {
 	GrantID    string `json:"-"`
 	ClientID   string `json:"-"`
 	ClientName string `json:"-"`
+	// CIRule is the id of the trust rule a CI deploy acts under (ciActor).
+	// Never serialised.
+	CIRule string `json:"-"`
 }
 
 // IsAgent reports whether a is an agent acting under a person's grant.
 func (a Actor) IsAgent() bool { return a.GrantID != "" }
+
+// IsCI reports whether a is a CI deploy acting under a trust rule.
+func (a Actor) IsCI() bool { return a.CIRule != "" }
 
 // OwnerActor is the org's legacy owner (today's owner token, linked to no
 // account) acting through source: the built-in owner at organisation

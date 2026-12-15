@@ -25,13 +25,16 @@ const (
 	MembersManage Permission = "members.manage"
 	TokensManage  Permission = "tokens.manage"
 	OrgDelete     Permission = "org.delete"
+	// CIManage creates, changes and deletes the trust rules CI deploys
+	// prove themselves against (Ruling 8). Reading them needs org.read.
+	CIManage Permission = "ci.manage"
 )
 
 var all = []Permission{
 	AppRead, EnvRead, LogsRead, AuditRead, Deploy, EnvWrite, DomainWrite,
 	SecretsRead, SecretsWrite, DataImport, AppManage, AppMove,
 	OrgRead, SettingsRead, SettingsWrite, DNSWrite, OrgWrite,
-	MembersInvite, MembersManage, TokensManage, OrgDelete,
+	MembersInvite, MembersManage, TokensManage, OrgDelete, CIManage,
 }
 
 // firstOrgOnly is the index in all of the first permission an app binding
@@ -70,7 +73,7 @@ var (
 	viewerSet   = SetOf(AppRead, EnvRead, LogsRead, AuditRead, OrgRead, SettingsRead)
 	deployerSet = viewerSet | SetOf(Deploy, EnvWrite, DomainWrite)
 	adminSet    = deployerSet | SetOf(SecretsRead, SecretsWrite, DataImport, AppManage,
-		SettingsWrite, DNSWrite, OrgWrite, MembersInvite, TokensManage)
+		SettingsWrite, DNSWrite, OrgWrite, MembersInvite, TokensManage, CIManage)
 	ownerSet = adminSet | SetOf(MembersManage, OrgDelete, AppMove)
 
 	builtinRoles = map[RoleID]Set{
@@ -78,7 +81,7 @@ var (
 	}
 
 	// integrationDenied is what an integration token never holds.
-	integrationDenied = SetOf(TokensManage, MembersManage, OrgDelete, AppMove)
+	integrationDenied = SetOf(TokensManage, MembersManage, OrgDelete, AppMove, CIManage)
 )
 
 // BuiltinRole returns the permission set of a built-in role, and false
@@ -91,8 +94,8 @@ func BuiltinRole(id RoleID) (Set, bool) {
 // ScopeSet maps a token's or agent grant's scope names to the permissions
 // they carry. Unknown names, and builds, add nothing. tokens.manage comes
 // only with write or admin; settings.write only with admin, or write and
-// secrets together. An integration token never holds tokens.manage,
-// members.manage, org.delete or app.move.
+// secrets together; ci.manage only with admin. An integration token never
+// holds tokens.manage, members.manage, org.delete, app.move or ci.manage.
 func ScopeSet(scopes []string, integration bool) Set {
 	var s Set
 	var write, secrets bool

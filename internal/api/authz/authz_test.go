@@ -12,9 +12,9 @@ func TestBuiltinRoles(t *testing.T) {
 	viewer := "app.read env.read logs.read audit.read org.read settings.read"
 	deployer := "app.read env.read logs.read audit.read deploy env.write domain.write org.read settings.read"
 	admin := "app.read env.read logs.read audit.read deploy env.write domain.write secrets.read secrets.write data.import app.manage " +
-		"org.read settings.read settings.write dns.write org.write members.invite tokens.manage"
+		"org.read settings.read settings.write dns.write org.write members.invite tokens.manage ci.manage"
 	owner := "app.read env.read logs.read audit.read deploy env.write domain.write secrets.read secrets.write data.import app.manage app.move " +
-		"org.read settings.read settings.write dns.write org.write members.invite members.manage tokens.manage org.delete"
+		"org.read settings.read settings.write dns.write org.write members.invite members.manage tokens.manage org.delete ci.manage"
 	for _, c := range []struct {
 		id   RoleID
 		want string
@@ -30,12 +30,73 @@ func TestBuiltinRoles(t *testing.T) {
 	if s, ok := BuiltinRole("root"); ok || s != 0 {
 		t.Errorf("BuiltinRole(root) = %v, %v; want 0, false", s, ok)
 	}
-	if n := len(All()); n != 21 {
-		t.Errorf("len(All()) = %d, want 21", n)
+	if n := len(All()); n != 22 {
+		t.Errorf("len(All()) = %d, want 22", n)
 	}
 	for i, p := range All() {
-		if p.OrgOnly() != (i >= 12) {
+		if p.OrgOnly() != (i >= firstOrgOnly) {
 			t.Errorf("%s.OrgOnly() = %v", p, p.OrgOnly())
+		}
+	}
+}
+
+// TestCIManageOrgOnly: ci.manage is held at organisation scope only, so an
+// admin bound on one app never holds it, on that app or anywhere.
+func TestCIManageOrgOnly(t *testing.T) {
+	if !CIManage.OrgOnly() {
+		t.Fatal("ci.manage is not org-only")
+	}
+	az := Builtin()
+	appAdmin := Principal{Org: "o", Account: "u", Bindings: []Binding{appB(Admin, "a1")}}
+	for _, app := range []string{"", "a1", "a2"} {
+		if d := az.Can(context.Background(), Request{Principal: appAdmin, Permission: CIManage, Org: "o", App: app}); d.Allow {
+			t.Errorf("admin on a1 holds ci.manage (app %q)", app)
+		}
+	}
+	if got := az.Apps(context.Background(), appAdmin, CIManage, "o"); got.All || len(got.IDs) != 0 {
+		t.Errorf("Apps(admin on a1, ci.manage) = %+v, want none", got)
+	}
+	for _, r := range []RoleID{Owner, Admin} {
+		p := Principal{Org: "o", Account: "u", Bindings: []Binding{orgB(r)}}
+		if d := az.Can(context.Background(), Request{Principal: p, Permission: CIManage, Org: "o"}); !d.Allow {
+			t.Errorf("%s at organisation scope lacks ci.manage: %s", r, d.Reason)
+		}
+	}
+	for _, r := range []RoleID{Deployer, Viewer} {
+		p := Principal{Org: "o", Account: "u", Bindings: []Binding{orgB(r)}}
+		if d := az.Can(context.Background(), Request{Principal: p, Permission: CIManage, Org: "o"}); d.Allow {
+			t.Errorf("%s holds ci.manage", r)
+		}
+	}
+}
+
+// TestIntegrationNeverCIManage: an integration token, even scoped admin and
+// made by an owner, never holds ci.manage (Ruling 8).
+func TestIntegrationNeverCIManage(t *testing.T) {
+	if ScopeSet([]string{"admin"}, true).Has(CIManage) {
+		t.Error("integration admin scope holds ci.manage")
+	}
+	p := Principal{Org: "o", Bindings: []Binding{orgB(Admin)}, Integration: true,
+		Limits: []Limit{{Perms: ScopeSet([]string{"admin"}, true)}}}
+	if d := Builtin().Can(context.Background(), Request{Principal: p, Permission: CIManage, Org: "o"}); d.Allow {
+		t.Error("integration token holds ci.manage")
+	}
+	// Even unnarrowed by a limit, the integration flag refuses it.
+	p.Limits = nil
+	if d := Builtin().Can(context.Background(), Request{Principal: p, Permission: CIManage, Org: "o"}); d.Allow {
+		t.Error("integration principal with no limit holds ci.manage")
+	}
+}
+
+// TestScopeSetCIManage: only the admin scope carries ci.manage.
+func TestScopeSetCIManage(t *testing.T) {
+	if !ScopeSet([]string{"admin"}, false).Has(CIManage) {
+		t.Error("admin scope lacks ci.manage")
+	}
+	for _, scopes := range [][]string{{"read"}, {"deploy"}, {"write"}, {"secrets"}, {"write", "secrets"},
+		{"read", "deploy", "write", "secrets", "builds"}} {
+		if ScopeSet(scopes, false).Has(CIManage) {
+			t.Errorf("%v holds ci.manage", scopes)
 		}
 	}
 }

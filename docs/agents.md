@@ -1193,7 +1193,9 @@ Backups page sets a target's repository password, write-only.
   the whole audit chain), `settings.read`, `settings.write`, `dns.write`,
   `org.write` (the organisation's name, creating organisations),
   `members.invite`, `members.manage`, `tokens.manage` (others' tokens and
-  agent grants, integration tokens), `org.delete`.
+  agent grants, integration tokens), `org.delete`, `ci.manage` (creating,
+  changing and deleting the trust rules CI deploys prove themselves
+  against; reading them needs `org.read`).
 
   The built-in roles (`sheerglass roles` lists them):
 
@@ -1201,7 +1203,7 @@ Backups page sets a target's repository password, write-only.
   |---|---|
   | viewer | `app.read env.read logs.read audit.read org.read settings.read` |
   | deployer | viewer's, and `deploy env.write domain.write` |
-  | admin | deployer's, and `secrets.read secrets.write data.import app.manage settings.write dns.write org.write members.invite tokens.manage` |
+  | admin | deployer's, and `secrets.read secrets.write data.import app.manage settings.write dns.write org.write members.invite tokens.manage ci.manage` |
   | owner | admin's, and `members.manage org.delete app.move` |
 
   A role on an app gives only its app permissions, on that app. A member
@@ -1251,13 +1253,15 @@ Backups page sets a target's repository password, write-only.
   `deploy env.write domain.write`; `write` adds `data.import app.manage
   dns.write org.write members.invite tokens.manage`; `secrets` adds
   `secrets.read secrets.write`; `write` and `secrets` together add
-  `settings.write`; `admin` carries an owner's. `builds` grants nothing yet.
+  `settings.write`; `admin` carries an owner's (and is the only scope that
+  carries `ci.manage`). `builds` grants nothing yet.
   A token holds the scopes' permissions **limited to its creator's
   access**, never more: a deployer's `admin` token deploys and reads, an
   admin's lacks `members.manage` and `org.delete`. An integration token
   (made by an owner or an admin; it belongs to the organisation, not an
   account) is limited to an admin's permissions and never holds
-  `tokens.manage`, `members.manage`, `org.delete` or `app.move`. The operator permission is added to a sign-in token
+  `tokens.manage`, `members.manage`, `org.delete`, `app.move` or
+  `ci.manage`. The operator permission is added to a sign-in token
   of an operator account, to a platform token, and to the account-less
   owner token of an older box, never by a scope. The box token reaches four
   routes only (see Nodes and tokens).

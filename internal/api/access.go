@@ -139,6 +139,23 @@ func orgOwnerAccess(org string, limits ...authz.Limit) authz.Principal {
 		Limits: limits}
 }
 
+// ciActor is who a CI deploy acts as: the rule (ci:<name>, audit source
+// ci), of no account and never the operator, holding deploy and app.read
+// on the rule's apps and nothing else. Its binding is the deployer at
+// organisation scope, narrowed by one limit to those two permissions and
+// to the rule's apps: every app for an all-apps rule, otherwise exactly
+// its app ids (an empty list is no app, never every app).
+func ciActor(org string, r store.CIRule) Actor {
+	var apps []string
+	if !r.AllApps {
+		apps = append([]string{}, r.AppIDs...)
+	}
+	return Actor{Org: org, Name: "ci:" + r.Name, Source: SourceCI, CIRule: r.ID,
+		Access: authz.Principal{Org: org,
+			Bindings: []authz.Binding{{Role: RoleDeployer, Scope: authz.BindingScope{Kind: authz.ScopeOrg}}},
+			Limits:   []authz.Limit{{Perms: authz.SetOf(authz.Deploy, authz.AppRead), Apps: apps}}}}
+}
+
 // freshAccess is a's access re-read from st (inside the transaction of the
 // write it guards, so a change of bindings cannot land between the check
 // and the write), with a's limits. Of the actors of no account, the

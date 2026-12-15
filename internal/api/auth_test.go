@@ -191,7 +191,7 @@ func TestIntegrationActorName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Name != "token:github" || a.Account != "" || orgSet(a.Access, org) != roleSet(RoleAdmin)&^authz.SetOf(authz.TokensManage) || a.Operator {
+	if a.Name != "token:github" || a.Account != "" || orgSet(a.Access, org) != roleSet(RoleAdmin)&^authz.SetOf(authz.TokensManage, authz.CIManage) || a.Operator {
 		t.Errorf("actor = %+v, want token:github with admin perms", a)
 	}
 }

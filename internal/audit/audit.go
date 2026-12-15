@@ -29,6 +29,9 @@ const (
 	SourceSystem = "system"
 	// SourceOAuth is an agent acting under a person's OAuth grant.
 	SourceOAuth = "oauth"
+	// SourceCI is a CI deploy proven by a workflow's OIDC token against a
+	// trust rule.
+	SourceCI = "ci"
 )
 
 // Digest versions. v1 does not cover the source; v2 does; v3 also covers
