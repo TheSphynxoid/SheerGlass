@@ -17,11 +17,17 @@ const (
 	SecuritySignature   = "signature"   // a release is not what its keys signed, or its list was taken out
 	SecurityMalformed   = "malformed"   // a signed list breaks the list's own rules
 	SecurityFormat      = "format"      // a signed list of a newer format than this version reads
-	SecurityOlder       = "older"       // every list found is older than the one kept or built in
+	// SecurityOlder: what is offered is older than what this server has. Every
+	// list found is older than the one kept or built in, no release has a
+	// list, or the running release isn't among those offered.
+	SecurityOlder = "older"
 )
 
-var securityProblems = map[string]bool{"": true, SecurityUnreachable: true, SecuritySignature: true,
+var securityProblems = map[string]bool{SecurityUnreachable: true, SecuritySignature: true,
 	SecurityMalformed: true, SecurityFormat: true, SecurityOlder: true}
+
+// ErrLocked is TryLock's answer while another process holds the lock.
+var ErrLocked = errors.New("another process holds the lock")
 
 // maxSecurityFile bounds security.json; a notice is at most 256 KiB.
 const maxSecurityFile = 512 << 10
@@ -32,12 +38,13 @@ const maxSecurityFile = 512 << 10
 //
 // OKAt is the last check that found everything in order and a list at least
 // as new as the one kept. While it is zero or old, a version that no entry
-// covers is not known to be safe, also when Problem is empty: an empty
-// Problem with CheckedAt after OKAt means that no release has a list yet.
+// covers is not known to be safe, also when Problem is empty. An empty Problem
+// with CheckedAt after OKAt is left by a development build alone, when no
+// release has a list yet.
 type SecurityFile struct {
 	CheckedAt time.Time `json:"checked_at"` // the last check, whatever came of it
 	OKAt      time.Time `json:"ok_at"`
-	Problem   string    `json:"problem,omitempty"` // one of the Security words, or ""
+	Problem   string    `json:"problem,omitempty"` // "" is none; any other word is a problem, also an unknown one
 	Versions  []string  `json:"versions"`          // the published releases, newest first; not signed
 	// Notice is the last good list, in the bytes that were verified but for
 	// white space around them. Only release.ParseNotice reads it.
@@ -45,9 +52,6 @@ type SecurityFile struct {
 }
 
 func (f *SecurityFile) check() error {
-	if !securityProblems[f.Problem] {
-		return errors.New("unknown problem")
-	}
 	if len(f.Versions) > release.MaxVersions {
 		return errors.New("too many versions")
 	}
@@ -64,9 +68,9 @@ func (f *SecurityFile) check() error {
 }
 
 // ReadSecurity reads security.json: only a regular file of at most 512 KiB,
-// never through a symbolic link. It does not parse the notice. Keys it does
-// not know are ignored, so that a release rolled back to this one can still
-// read the file of a later one.
+// never through a symbolic link. It does not parse the notice. Keys and
+// problems it does not know are no error, so that a release rolled back to
+// this one can still read the file of a later one, and keeps its list.
 func ReadSecurity(path string) (*SecurityFile, error) {
 	b, err := readSmallFile(path, maxSecurityFile)
 	if err != nil {
@@ -103,6 +107,9 @@ func WriteSecurity(path string, f SecurityFile) error {
 // securityBytes puts the notice into the file as it is: encoding/json would
 // indent it anew and escape some characters.
 func securityBytes(f SecurityFile) ([]byte, error) {
+	if f.Problem != "" && !securityProblems[f.Problem] {
+		return nil, errors.New("unknown problem")
+	}
 	notice := bytes.Trim(f.Notice, " \t\r\n")
 	f.Notice = notice
 	if err := f.check(); err != nil {

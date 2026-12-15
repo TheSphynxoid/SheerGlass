@@ -21,7 +21,7 @@ const testToken = "ghp_SECRETtoken1234567890"
 // stage directory (as Fetch does, mode 0600) or fails.
 type fakeSource struct {
 	latest    string
-	versions  []string          // the published releases; nil is latest alone
+	versions  []string          // the published releases; nil is latest and v0.5.0, which runs
 	notices   map[string]string // by version; one not here was published without a list
 	noticeErr map[string]error
 	read      []string // the versions whose notice was asked for
@@ -36,7 +36,7 @@ func (f *fakeSource) Versions(ctx context.Context) ([]string, error) {
 		return nil, f.err
 	}
 	if f.versions == nil {
-		return []string{f.latest}, nil
+		return []string{f.latest, "v0.5.0"}, nil
 	}
 	return f.versions, nil
 }
@@ -75,17 +75,18 @@ type execCall struct {
 }
 
 type harness struct {
-	u     *updater
-	src   *fakeSource
-	execs []execCall
-	locks int
-	out   *bytes.Buffer
+	u        *updater
+	src      *fakeSource
+	execs    []execCall
+	locks    int
+	checking bool // a check holds its lock
+	out      *bytes.Buffer
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	root := t.TempDir()
-	h := &harness{src: &fakeSource{latest: "v0.5.1", schema: 14}, out: &bytes.Buffer{}}
+	h := &harness{src: &fakeSource{latest: "v0.5.1", schema: 14, notices: map[string]string{"v0.5.1": noticeJSON(1, "v0.4.1")}}, out: &bytes.Buffer{}}
 	state := filepath.Join(root, "sheerglass-update")
 	if err := os.MkdirAll(state, 0o755); err != nil {
 		t.Fatal(err)
@@ -127,7 +128,17 @@ func newHarness(t *testing.T) *harness {
 		},
 		environ: func() []string { return []string{"PATH=/usr/bin", "LANG=C"} },
 		builtin: []byte(noticeJSON(1, "v0.4.1")),
-		log:     h.out,
+		tryLock: func(p string) (func(), error) {
+			if p != filepath.Join(state, "check.lock") {
+				t.Errorf("lock at %s", p)
+			}
+			if h.checking {
+				return nil, upgrade.ErrLocked
+			}
+			h.checking = true
+			return func() { h.checking = false }, nil
+		},
+		log: h.out,
 	}
 	if err := os.WriteFile(h.u.paths.AgentConfig, []byte("node_name: box\n"), 0o600); err != nil {
 		t.Fatal(err)

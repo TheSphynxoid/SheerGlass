@@ -120,11 +120,14 @@ func TestReadSecurityRefuses(t *testing.T) {
 	if _, err := ReadSecurity(write(t, strings.Replace(good, "{", `{"later":1,`, 1))); err != nil {
 		t.Fatalf("an unknown key: %v", err)
 	}
+	// Also a new word, which is still a problem.
+	if f, err := ReadSecurity(write(t, strings.Replace(good, "{", `{"problem":"expired",`, 1))); err != nil || f.Problem != "expired" {
+		t.Fatalf("an unknown problem: %+v %v", f, err)
+	}
 	for name, body := range map[string]string{
 		"empty":                "",
 		"cut short":            good[:40],
 		"data after it":        good + "{}",
-		"an unknown problem":   strings.Replace(good, "{", `{"problem":"fine",`, 1),
 		"a bad version":        strings.Replace(good, "v0.19.1", "../x", 1),
 		"success without list": strings.Replace(good, "0001-01-01", "2026-12-15", 1),
 		"too large":            good + strings.Repeat(" ", maxSecurityFile),

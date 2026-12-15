@@ -51,13 +51,28 @@ func worse(a, b string) string {
 	return a
 }
 
+// runsRelease reports whether this is a release, and no development build.
+// Every release with this code was published, and with a list.
+func (u *updater) runsRelease() bool { return release.ValidVersion(u.running) }
+
+// lacksRunning reports whether versions, the releases offered, should name
+// the running one and don't. Newer ones may then be hidden too. A full page
+// can be without it because it is too old.
+func (u *updater) lacksRunning(versions []string) bool {
+	return u.runsRelease() && len(versions) < release.MaxVersions && !slices.Contains(versions, u.running)
+}
+
 // readNotices reads the notices of the releases noticeReleases picks.
-// problem is the worst of what went wrong. A release that was published
+// problem is the worst of what went wrong. One release that was published
 // without a list is no problem.
 func (u *updater) readNotices(ctx context.Context, src releaseClient, versions []string) (found []foundNotice, problem string) {
 	failed := func(v, word string, err error) {
 		u.logf("release check: the security notice of %s: %s: %v", v, word, err)
 		problem = worse(problem, word)
+	}
+	if u.lacksRunning(versions) {
+		u.logf("release check: the releases offered (newest %s) don't include the running %s; newer ones may be missing too", versions[0], u.running)
+		problem = upgrade.SecurityOlder
 	}
 	for _, v := range noticeReleases(u.running, versions) {
 		raw, err := src.FetchNotice(ctx, v)
@@ -122,16 +137,16 @@ func (u *updater) recordSecurity(versions []string, found []foundNotice, problem
 	}
 	switch {
 	case best == nil:
-		// Releases had a list, and those published now never did.
-		if kept != nil && problem == "" {
-			u.logf("release check: no release has a security notice any more; serial %d stays", kept.Serial)
+		// A release with a list was published: the running one, or the one
+		// the kept list came with. Only a development build that never saw a
+		// list may be older than the first.
+		if problem == "" && (kept != nil || u.runsRelease()) {
+			u.logf("release check: no release offered has a security notice, though there are releases with one")
 			problem = upgrade.SecurityOlder
 		}
 	case slices.ContainsFunc(known, func(n *release.Notice) bool { return n.Serial > best.notice.Serial }):
 		u.logf("release check: the newest security notice found is serial %d, with %s; a newer one is known and stays", best.notice.Serial, best.version)
-		if problem == "" {
-			problem = upgrade.SecurityOlder
-		}
+		problem = worse(problem, upgrade.SecurityOlder)
 	case slices.ContainsFunc(known, func(n *release.Notice) bool {
 		return n.Serial == best.notice.Serial && !reflect.DeepEqual(n, best.notice)
 	}):

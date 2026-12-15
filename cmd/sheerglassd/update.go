@@ -34,6 +34,7 @@ const (
 	statusName     = "status.json"
 	latestName     = "latest.json"
 	securityName   = "security.json"
+	checkLockName  = "check.lock" // held while a release check runs
 	skippedName    = "skipped.json"
 	// stageMaxAge is when a stage directory left behind (a killed
 	// upgrade) is pruned.
@@ -66,9 +67,10 @@ type updatePaths struct {
 	AgentConfig   string // agent.yaml: absent means a server-only upgrade
 }
 
-func (p updatePaths) status() string   { return filepath.Join(p.StateDir, statusName) }
-func (p updatePaths) latest() string   { return filepath.Join(p.StateDir, latestName) }
-func (p updatePaths) security() string { return filepath.Join(p.StateDir, securityName) }
+func (p updatePaths) status() string    { return filepath.Join(p.StateDir, statusName) }
+func (p updatePaths) latest() string    { return filepath.Join(p.StateDir, latestName) }
+func (p updatePaths) security() string  { return filepath.Join(p.StateDir, securityName) }
+func (p updatePaths) checkLock() string { return filepath.Join(p.StateDir, checkLockName) }
 
 // updater is the root side of a requested upgrade (`sheerglassd upgrade
 // --request`) and of the release check (`--check`). Everything that
@@ -87,6 +89,7 @@ type updater struct {
 	// paths.ServerConfig.
 	schema  func(ctx context.Context) (int, error)
 	lock    func() (func(), error)
+	tryLock func(path string) (func(), error) // the release check's own lock
 	exec    func(path string, argv, env []string) error
 	environ func() []string
 	builtin []byte // the security notice this build was made with
@@ -111,6 +114,7 @@ func newBoxUpdater(out io.Writer) *updater {
 			return nil
 		},
 		lock:    upgrade.Lock,
+		tryLock: upgrade.TryLock,
 		exec:    upgrade.Exec,
 		environ: os.Environ,
 		builtin: sheerglass.SecurityNotice,
@@ -445,8 +449,20 @@ func readReleaseToken(p string) (string, error) { return config.ReadReleaseToken
 // security notice in security.json. Each file keeps its last good value when
 // something goes wrong, and neither holds up the other. What went wrong is
 // in security.json as one word, in the journal in full, and an error here.
+// Of two checks at once, the second leaves it to the first: it could put an
+// older list back.
 func (u *updater) check(ctx context.Context) error {
 	u.expireStale()
+	unlock, err := u.tryLock(u.paths.checkLock())
+	switch {
+	case errors.Is(err, upgrade.ErrLocked):
+		u.logf("release check: another one is running; nothing to do")
+		return nil
+	case err != nil: // rare, and no reason to go without checks
+		u.logf("release check: going on without its lock: %v", err)
+	default:
+		defer unlock()
+	}
 	load := u.source
 	if load == nil {
 		load = u.loadSource

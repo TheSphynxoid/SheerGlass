@@ -1355,10 +1355,26 @@ fails, and `problem` says why:
 | `signature` | A release is not what its keys signed, or its list was taken out |
 | `malformed` | A signed list breaks the list's own rules |
 | `format` | A signed list is of a newer format than this version reads: upgrade |
-| `older` | Every list found is older than the one kept or built in |
+| `older` | What GitHub offers is older than what this server has: every list found is older than the one kept or built in, no release has a list, or the running release is missing. Somebody may be hiding newer releases |
 
-Releases from before the first list have none. That is not a problem: as long
-as no release has one, `problem` is empty and `ok_at` is not set.
+With several problems, the first of `signature`, `malformed`, `format`,
+`older`, `unreachable` is recorded. Only a development build can find no list
+at all without a problem; `problem` is then empty and `ok_at` is not set. Two
+checks never run at once: the second ends without doing anything.
+
+**When `older` stays.** Compare the releases on GitHub with the one the server
+runs.
+
+- A published release was deleted: servers that run it, or saw its list, say
+  `older`. Upgrade them to a release that is there.
+- A list with far too high a serial was signed, by mistake or with a stolen
+  key: servers that saw it refuse every lower one. Publish a release whose
+  list has a higher serial still, and they accept it by themselves. Where no
+  higher one is possible, delete `security.json` on each server and start
+  `sheerglass-update-check.service`. Do that only when you know why: the file
+  also keeps anyone from showing the server an old list. A list built into
+  the running release stays in force, so if that one is wrong, install a
+  corrected release first.
 
 The server also checks on
 demand: when `latest.json` is missing, older than 10 minutes or names a newer

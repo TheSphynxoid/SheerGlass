@@ -100,7 +100,7 @@ func TestNoticeReleases(t *testing.T) {
 func TestCheckTakesTheHighestSerial(t *testing.T) {
 	h := newHarness(t)
 	h.u.running = "v0.17.2"
-	h.src.versions = strings.Fields("v0.19.1 v0.19.0 v0.18.5 v0.18.4 v0.17.4 v0.17.3 v0.16.0")
+	h.src.versions = strings.Fields("v0.19.1 v0.19.0 v0.18.5 v0.18.4 v0.17.4 v0.17.3 v0.17.2 v0.16.0")
 	h.src.notices = map[string]string{"v0.19.1": noticeJSON(4, "v0.4.1"), "v0.18.5": noticeJSON(5, "v0.4.1")}
 	h.checkAt(t, 1, "")
 	if got := strings.Join(h.src.read, " "); got != "v0.19.1 v0.18.5 v0.17.4" {
@@ -151,7 +151,7 @@ func TestCheckKeepsTheLastGood(t *testing.T) {
 			c.spoil(h)
 			h.checkAt(t, 7, c.problem)
 			after := h.security(t)
-			if !bytes.Equal(before.Notice, after.Notice) || h.okHour(t) != 1 || strings.Join(after.Versions, " ") != "v0.5.1" {
+			if !bytes.Equal(before.Notice, after.Notice) || h.okHour(t) != 1 || strings.Join(after.Versions, " ") != "v0.5.1 v0.5.0" {
 				t.Fatalf("before %+v\nafter %+v", before, after)
 			}
 		})
@@ -172,13 +172,13 @@ func TestCheckPartlyFailed(t *testing.T) {
 		{"newer list elsewhere", errors.New("timeout"), noticeJSON(4, "v0.4.1"), upgrade.SecurityUnreachable, 4},
 		{"newer list elsewhere, broken chain", notVerified, noticeJSON(4, "v0.4.1"), upgrade.SecuritySignature, 4},
 		{"same list elsewhere", errors.New("timeout"), noticeJSON(3, "v0.4.1"), upgrade.SecurityUnreachable, 3},
-		{"older list elsewhere", errors.New("timeout"), noticeJSON(2, "v0.4.1"), upgrade.SecurityUnreachable, 3},
+		{"older list elsewhere", errors.New("timeout"), noticeJSON(2, "v0.4.1"), upgrade.SecurityOlder, 3},
 		{"older list elsewhere, broken chain", notVerified, noticeJSON(2, "v0.4.1"), upgrade.SecuritySignature, 3},
 		{"two problems", errors.New("timeout"), "{}", upgrade.SecurityMalformed, 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.src.versions = []string{"v0.6.0", "v0.5.1"}
+			h.src.versions = []string{"v0.6.0", "v0.5.1", "v0.5.0"}
 			h.src.notices = map[string]string{"v0.6.0": noticeJSON(3, "v0.4.1")}
 			h.checkAt(t, 1, "")
 			h.src.noticeErr = map[string]error{"v0.6.0": c.err}
@@ -218,12 +218,107 @@ func TestCheckRefusesAReplay(t *testing.T) {
 	}
 }
 
-// No release had a list before v0.18.5: nothing is wrong, and nothing was
-// found that could call a version safe.
+// Every release with this code was published with a list. If none is offered
+// to one, they were taken away, also when it never saw one itself. Only a
+// development build can be older than the first list.
 func TestCheckWithoutAnyNotice(t *testing.T) {
+	for running, problem := range map[string]string{
+		"v0.5.0":            upgrade.SecurityOlder,
+		"v0.5.0+3.gabc1234": "",
+		"dev":               "",
+	} {
+		h := newHarness(t)
+		h.u.running = running
+		h.src.notices = nil
+		h.checkAt(t, 1, problem)
+		if h.okHour(t) != -1 || h.serial(t) != 0 {
+			t.Fatalf("%s: got %+v", running, h.security(t))
+		}
+	}
+}
+
+// A release that runs was published. Where it isn't offered, newer ones may
+// be hidden too.
+func TestCheckMissesTheRunningRelease(t *testing.T) {
+	full := make([]string, release.MaxVersions)
+	for i := range full {
+		full[i] = fmt.Sprintf("v0.6.%d", len(full)-i)
+	}
+	for _, c := range []struct {
+		name, running string
+		versions      []string
+		problem       string
+	}{
+		{"the list ends below it", "v0.5.2", []string{"v0.5.1", "v0.5.0"}, upgrade.SecurityOlder},
+		{"it is missing in the middle", "v0.5.0", []string{"v0.5.1", "v0.4.0"}, upgrade.SecurityOlder},
+		{"it is there", "v0.5.0", []string{"v0.5.1", "v0.5.0"}, ""},
+		{"a development build", "v0.5.2+3.gabc1234", []string{"v0.5.1"}, ""},
+		// One page holds no more: it may be too old to be on it.
+		{"a full page", "v0.5.0", full, ""},
+	} {
+		h := newHarness(t)
+		h.u.running, h.src.versions = c.running, c.versions
+		h.src.notices = map[string]string{"v0.5.1": noticeJSON(4, "v0.4.1"), full[0]: noticeJSON(4, "v0.4.1")}
+		h.checkAt(t, 1, c.problem)
+		ok := 1
+		if c.problem != "" {
+			ok = -1
+		}
+		// The list found is newer than the one built in, so it is kept.
+		if h.okHour(t) != ok || h.serial(t) != 4 {
+			t.Errorf("%s: got %+v", c.name, h.security(t))
+		}
+	}
+}
+
+// slowSource runs a second check while the first one waits for its answer.
+type slowSource struct {
+	*fakeSource
+	during func()
+}
+
+func (s slowSource) FetchNotice(ctx context.Context, v string) ([]byte, error) {
+	s.during()
+	return s.fakeSource.FetchNotice(ctx, v)
+}
+
+func TestTwoChecksAtOnce(t *testing.T) {
 	h := newHarness(t)
+	second := 0
+	h.u.source = func() (releaseClient, string, error) {
+		return slowSource{h.src, func() {
+			second++
+			h.u.source = func() (releaseClient, string, error) {
+				t.Error("the second check went on")
+				return h.src, testToken, nil
+			}
+			if err := h.u.check(context.Background()); err != nil {
+				t.Errorf("the second check: %v", err)
+			}
+			if _, err := os.Stat(h.u.paths.security()); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the second check wrote: %v", err)
+			}
+		}}, testToken, nil
+	}
 	h.checkAt(t, 1, "")
-	if h.okHour(t) != -1 || h.serial(t) != 0 {
+	if second != 1 || h.checking {
+		t.Fatalf("second %d, still locked %v", second, h.checking)
+	}
+	// A lock that can't be taken at all doesn't end the checks.
+	h = newHarness(t)
+	h.u.tryLock = func(string) (func(), error) { return nil, errors.New("no space left") }
+	h.checkAt(t, 1, "")
+}
+
+// The word of a later version: its list stays the floor.
+func TestCheckAfterALaterVersion(t *testing.T) {
+	h := newHarness(t)
+	body := `{"checked_at":"2026-12-15T00:00:00Z","ok_at":"2026-12-15T00:00:00Z","problem":"expired","versions":["v0.5.1"],"notice":` + noticeJSON(9, "v0.4.1") + `}`
+	if err := os.WriteFile(h.u.paths.security(), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.checkAt(t, 1, upgrade.SecurityOlder)
+	if h.serial(t) != 9 || h.okHour(t) != 0 {
 		t.Fatalf("got %+v", h.security(t))
 	}
 }
@@ -340,7 +435,7 @@ func TestCheckNeverPrintsTheToken(t *testing.T) {
 		}
 		switch {
 		case rest == "/list":
-			fmt.Fprint(w, `[{"tag_name":"v0.5.1"}]`)
+			fmt.Fprint(w, `[{"tag_name":"v0.5.1"},{"tag_name":"v0.5.0"}]`)
 		case rest == "/tags/v0.5.1":
 			var as []string
 			for i, n := range names {
