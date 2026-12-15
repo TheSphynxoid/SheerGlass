@@ -88,6 +88,48 @@ func TestNoPrivateOnlyRouteIsReachableOnPublic(t *testing.T) {
 	}
 }
 
+// The public surface's 404 for an unserved private path is by method: a
+// public route on another method of the same path is still served. A
+// public POST beside the private GET /nodes is made up here for the test.
+func TestPublicGuardHidesOnlyTheUnservedMethod(t *testing.T) {
+	f := newUIFixture(t)
+	ran := map[string]int{}
+	saved := slices.Clone(routes)
+	t.Cleanup(func() { routes = saved })
+	routes = append(slices.Clone(routes), struct {
+		Route
+		guard guard
+		need  need
+		h     func(*UI, http.ResponseWriter, *http.Request, *request)
+	}{Route{http.MethodPost, "/nodes", api.ClassPublic}, public, needNone, func(_ *UI, w http.ResponseWriter, r *http.Request, _ *request) {
+		ran[r.Method]++
+		w.WriteHeader(http.StatusNoContent)
+	}})
+	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil), PublicHost: func() string { return "h.example.net" }})
+	h := withClient(pub.Handler())
+	for _, c := range []struct {
+		method string
+		want   int
+	}{{http.MethodPost, http.StatusNoContent}, {http.MethodGet, http.StatusNotFound}, {http.MethodHead, http.StatusNotFound}} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(c.method, "/nodes", nil))
+		if w.Code != c.want {
+			t.Errorf("%s /nodes on public: %d, want %d", c.method, w.Code, c.want)
+		}
+	}
+	if ran[http.MethodPost] != 1 {
+		t.Errorf("the public POST /nodes ran %d times, want 1", ran[http.MethodPost])
+	}
+	// A path with no served literal route answers 404 on every method.
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(m, "/settings/updates", nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s /settings/updates on public: %d, want 404", m, w.Code)
+		}
+	}
+}
+
 func TestPublicSurfaceListsOnlyPublicRoutes(t *testing.T) {
 	f := newUIFixture(t)
 	pub := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Surface: api.PublicSurface(nil), PublicHost: func() string { return "h.example.net" }})

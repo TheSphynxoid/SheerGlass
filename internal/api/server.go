@@ -185,9 +185,17 @@ func (s *Server) Service() *Service { return s.service }
 // X-Content-Type-Options: nosniff: the API shares its origin with the UI,
 // so no API body (a text/plain error, a log stream) may be read as a
 // script or a page.
+//
+// A public server marks every request public itself (WithPublic), whatever
+// wraps it, as the public UI does: what the service filters or refuses on
+// the public listener (operator powers, server settings) never depends on
+// the wrapper alone.
 func (s *Server) Handler() http.Handler {
 	h := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if s.public {
+			r = r.WithContext(WithPublic(r.Context()))
+		}
 		s.mux.ServeHTTP(w, r)
 	}))
 	if s.public {

@@ -70,11 +70,16 @@ type UI struct {
 	// api.IsUnauthenticated reports ends the session; tests swap actorOf
 	// before serving.
 	actorOf func(context.Context, session.Session) (api.Actor, error)
-	// unserved are the literal paths of the routes this surface does not
-	// register (the private ones, on a public surface). They answer 404
-	// before the mux, so a served route with a wildcard (/settings/{group})
-	// never takes one (/settings/updates).
-	unserved map[string]bool
+	// unserved are the literal paths of the routes a public surface does
+	// not register (the private ones), with their methods; servedPaths are
+	// the literal paths it does register. A request for an unserved path
+	// answers 404 before the mux (so a served route with a wildcard,
+	// /settings/{group}, never takes /settings/updates): on any method
+	// when no served route has that path, else only on the unserved
+	// route's own methods, so a public route on another method of the same
+	// path is never hidden.
+	unserved    map[string]map[string]bool
+	servedPaths map[string]bool
 }
 
 // Route is one UI route: an HTTP method and a ServeMux pattern.
@@ -369,14 +374,24 @@ func New(o Options) *UI {
 		if !rt.Class.Valid() {
 			panic("ui: route " + rt.Method + " " + rt.Pattern + ": no class")
 		}
+		literal := o.Surface.IsPublic() && !strings.Contains(rt.Pattern, "{")
 		if !u.serves(rt.Route) {
-			if o.Surface.IsPublic() && !strings.Contains(rt.Pattern, "{") {
+			if literal {
 				if u.unserved == nil {
-					u.unserved = map[string]bool{}
+					u.unserved = map[string]map[string]bool{}
 				}
-				u.unserved[rt.Pattern] = true
+				if u.unserved[rt.Pattern] == nil {
+					u.unserved[rt.Pattern] = map[string]bool{}
+				}
+				u.unserved[rt.Pattern][rt.Method] = true
 			}
 			continue
+		}
+		if literal {
+			if u.servedPaths == nil {
+				u.servedPaths = map[string]bool{}
+			}
+			u.servedPaths[rt.Pattern] = true
 		}
 		u.mux.Handle(rt.Method+" "+rt.Pattern, u.wrap(rt.Route, rt.guard, rt.need, rt.h))
 	}
@@ -426,12 +441,29 @@ func (u *UI) Handler() http.Handler {
 				return
 			}
 		}
-		if u.unserved[r.URL.Path] {
+		if u.hidden(r) {
 			http.NotFound(w, r)
 			return
 		}
 		u.mux.ServeHTTP(w, r)
 	})
+}
+
+// hidden reports whether r is for a route this surface does not serve,
+// answered 404 before the mux (UI.unserved). HEAD is GET's.
+func (u *UI) hidden(r *http.Request) bool {
+	ms := u.unserved[r.URL.Path]
+	if ms == nil {
+		return false
+	}
+	if !u.servedPaths[r.URL.Path] {
+		return true
+	}
+	m := r.Method
+	if m == http.MethodHead {
+		m = http.MethodGet
+	}
+	return ms[m]
 }
 
 // AssetHandler serves the embedded assets (Assets.Handler) with the

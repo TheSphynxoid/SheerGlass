@@ -817,11 +817,14 @@ settings of scope org (see the reference below); a server setting (scope
 server: the general server keys, Ingress, Public entry, Telemetry) answers
 as an unknown key does, and the default organisation's system settings are
 shown read-only, since a request on the public hostname never acts as an
-operator. What it never serves, and answers 404 to: Platform (`/platform`),
+operator. The Cloudflare page there has no zone picker (listing zones is
+`/v1/zones`, which is private): `cloudflare.zones` is typed as JSON. What
+it never serves, and answers 404 to: Platform (`/platform`),
 the server settings, the Updates page, upgrades and update requests, join
 tokens, node registration, the box's self-backup and recovery key. Those
-live on the private listener only. The agent routes of nodes are on the private listener always and on the
-public hostname only while `public.nodes` is true.
+live on the private listener only. The agent routes of nodes are on the
+private listener always and on the public hostname only while
+`public.nodes` is true.
 
 The client address comes from the ingress only: `CF-Connecting-IP` in tunnel
 mode, the `X-Forwarded-For` our own Caddy sets in direct mode, and only when

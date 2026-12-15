@@ -146,3 +146,34 @@ func TestPublicSettingsPagesShowTheOrgsOwn(t *testing.T) {
 		t.Errorf("private read of ingress.node: %v", err)
 	}
 }
+
+// TestPublicCloudflarePageHasNoZonePicker: listing the registrar's zones
+// is /v1/zones, a private route, so the public Cloudflare page never calls
+// it, even for a session whose zones field is not locked (made so here:
+// the actor keeps the operator flag the public listener would drop). The
+// field is the plain JSON list there; the private page keeps its picker.
+func TestPublicCloudflarePageHasNoZonePicker(t *testing.T) {
+	f, reg := newZonesFixture(t)
+	p := newPublicFixtureOver(t, f.uiFixture)
+	inner := p.pubUI.actorOf
+	p.pubUI.actorOf = func(ctx context.Context, sess session.Session) (api.Actor, error) {
+		a, err := inner(ctx, sess)
+		a.Operator = true
+		return a, err
+	}
+	if res := p.signInPublic(t); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("public sign-in: %d", res.StatusCode)
+	}
+	res := p.get(t, "/settings/cloudflare")
+	page := body(t, res)
+	reg.mu.Lock()
+	listed := reg.listed
+	reg.mu.Unlock()
+	if res.StatusCode != http.StatusOK || listed != 0 || strings.Contains(page, `name="zones.picker"`) || !strings.Contains(page, `name="v.cloudflare.zones"`) {
+		t.Errorf("public Cloudflare page: %d, zones listed %d times, picker %v, JSON field %v; want 200, none, no picker, the field",
+			res.StatusCode, listed, strings.Contains(page, `name="zones.picker"`), strings.Contains(page, `name="v.cloudflare.zones"`))
+	}
+	if priv := getPage(t, f, "/settings/cloudflare"); !strings.Contains(priv, `name="zones.picker"`) {
+		t.Error("the private Cloudflare page lost its picker")
+	}
+}

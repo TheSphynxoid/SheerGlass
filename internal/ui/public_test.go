@@ -25,6 +25,7 @@ type publicFixture struct {
 	host   string // the public hostname the UI expects
 	mode   string
 	client *http.Client // sends X-Forwarded-For; keeps cookies (Secure ones work: it is HTTPS)
+	pubUI  *UI          // the public UI, for a test that swaps its actorOf
 }
 
 type viaProxy struct {
@@ -51,6 +52,7 @@ func newPublicFixtureOver(t *testing.T, f *uiFixture) *publicFixture {
 	p := &publicFixture{uiFixture: f, mode: "tunnel"}
 	u := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Version: "test",
 		Surface: api.PublicSurface(nil), PublicHost: func() string { return p.host }})
+	p.pubUI = u
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", api.NewServer(f.svc, api.PublicSurface(nil)).Handler())
 	oauth := api.RequireClientAddr(api.OAuthHandler(f.svc, func() string { return "https://" + p.host }))

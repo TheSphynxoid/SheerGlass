@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -101,7 +102,7 @@ func TestPublicSettingsServeTheOrgsOwn(t *testing.T) {
 		t.Helper()
 		c1, b1 := call(server)
 		c2, b2 := call(unknown)
-		if c1 != c2 || strings.ReplaceAll(b1, server, unknown) != b2 || c1 < 400 {
+		if c1 != c2 || strings.ReplaceAll(b1, server, unknown) != b2 || c1 != http.StatusBadRequest && c1 != http.StatusNotFound {
 			t.Errorf("%s: %s answered %d %s; unknown %s answered %d %s", what, server, c1, b1, unknown, c2, b2)
 		}
 	}
@@ -152,6 +153,31 @@ func TestPublicSettingsServeTheOrgsOwn(t *testing.T) {
 
 	if n == 0 {
 		t.Fatal("no system setting of the default organisation tried")
+	}
+
+	// An agent of opal's on the public listener: a server setting is
+	// answered as an unknown key there too, never held for approval (the
+	// approval could never succeed), while a risky organisation setting
+	// still is.
+	agent := putAgent(t, f.st, org, id, []string{"read", "write", "secrets", "admin"}, time.Time{})
+	for _, e := range settings.All() {
+		if e.Scope != settings.ScopeServer {
+			continue
+		}
+		unknown := "zz" + e.Key
+		same("agent PUT", e.Key, unknown, func(k string) (int, string) {
+			return publicCall(t, hs, agent.Token, http.MethodPut, "/v1/settings", map[string]any{"values": map[string]any{k: e.Default}})
+		})
+		// Mixed with an organisation setting, the whole save is refused
+		// as unknown, not held.
+		if code, body := publicCall(t, hs, agent.Token, http.MethodPut, "/v1/settings",
+			map[string]any{"values": map[string]any{e.Key: e.Default, "domain": "held.example.net"}}); code != http.StatusBadRequest || !strings.Contains(body, "unknown setting") {
+			t.Errorf("agent PUT %s with domain on public = %d %s, want 400 unknown setting", e.Key, code, body)
+		}
+	}
+	if code, body := publicCall(t, hs, agent.Token, http.MethodPut, "/v1/settings",
+		map[string]any{"values": map[string]any{"domain": "held.example.net"}}); !strings.Contains(body, CodeApprovalRequired) {
+		t.Errorf("agent PUT domain on public = %d %s, want held for approval", code, body)
 	}
 
 	// The private listener still serves the server settings.

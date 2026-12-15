@@ -251,9 +251,11 @@ func (u *UI) renderGroup(w http.ResponseWriter, r *http.Request, q *request, d s
 	// is shown, and changed by an operator on the private address.
 	public := api.IsPublic(r.Context())
 	// The Cloudflare page picks zones from the registrar's list (unless the
-	// session may not change them: it shows the saved ones).
+	// session may not change them: it shows the saved ones). On the public
+	// listener there is no picker: listing zones is /v1/zones, a private
+	// route, so the field is the plain JSON list there.
 	var zones *api.ZonesView
-	if id == zonesGroup && !locked(zonesKey) {
+	if id == zonesGroup && !locked(zonesKey) && !public {
 		var notices []pages.WarnLine
 		zones, notices = u.zonePicker(r.Context(), q.sess.Org)
 		g.Notices = append(g.Notices, notices...)
