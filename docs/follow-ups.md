@@ -1678,3 +1678,117 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **The cleanup time is the node's local time,** like backup schedules,
   not the box's as the design says: the server does not know a node's
   time zone.
+- **An image another tool pulled can be removed.** When a deployment in the
+  node's history names exactly its ref and the agent has no record of it,
+  the engine cannot say who pulled it, so it counts as SheerGlass's once
+  nothing keeps it. It is documented in docs/agents.md. Fix: label or record
+  what SheerGlass pulled from the first deploy on, and drop the history as
+  proof once every node's record covers it.
+- **Images other software left are never cleaned up,** nor are build cache
+  and volumes: cleanup touches only SheerGlass's own. Fix: an opt-in per
+  node, off by default, with a preview of what would go.
+- **A state dir that cannot be written can make lost uses count as
+  covered.** When a save of the image record fails, the agent removes
+  `images.whole`, so that its next start begins the 7 days again. On a disk
+  that fails or turned read-only that removal fails too, with no log line,
+  and so does the write of `last-report`: the next start then looks like a
+  node that was switched off. Deploys stop there as well, so only runs' uses
+  can be lost, and the harm is an image pulled again. Fix: log the failed
+  removal, and begin the 7 days again when the last save before a stop is
+  not known to have worked.
+- **A failed agent upgrade starts the 7 days of cleanup again,** since the
+  version that rolled back has written the image record. Fix: keep the
+  version that last reported in the record, and accept that one too.
+- **A node without a hardware clock that reboots at least weekly may never
+  clean up.** Its clock is set forward after each boot, and every such jump
+  starts the 7 days again. Fix: the server's time, as above.
+- **The image record is pruned only by a cleanup,** so on a node whose disk
+  never fills it grows slowly. Fix: drop the records of images the engine no
+  longer lists on a slow timer.
+- **Only the public entry's certificate is watched, and only in direct
+  mode.** Caddy renews the certificates of app hosts, and nothing says when a
+  renewal keeps failing. Fix: the agent reads each served host's expiry on
+  the ingress node and reports it, and `cert.expiring` becomes an app's
+  event too.
+- **No subscriptions, digests or quiet hours.** Who hears what is decided by
+  rules on roles, and a person can only mute email. Fix: per-person choices
+  of kinds and channels on top of the rules, a daily digest, and quiet hours
+  that hold warnings back but never critical alerts.
+- **Nothing outside watches the box or an app's URL.** A box that is down
+  sends no alert, and a service that runs but answers errors raises none
+  without a health check. Fix: uptime checks from another place (a second
+  node, or a push to an outside monitor that alerts when it stops).
+- **No SMS of SheerGlass's own.** Only the `twilio` channel sends texts, with
+  the organisation's own account. Fix: wait for someone to need it.
+- **A verified email address cannot recover an account.** A lost password or
+  authenticator still needs an operator. Fix: design recovery by email with
+  a second factor, since an address alone must not open an account.
+- **The link in a notification is a path,** such as `/apps/shop`, in mail and
+  webhooks too, so it cannot be clicked there. Fix: put
+  `https://<public.hostname>` before it when `public.mode` is on and the page
+  is served there.
+- **An app's older notifications stay behind when it moves.** Its events and
+  inbox rows stay in the source organisation, as its backups from before the
+  move do, so people with the whole organisation still read them there. A
+  rule or a mute limited to the app also stays, and matches nothing. Fix:
+  move or delete them in the move's transaction, and name them in its plan.
+- **The error of a failed deployment, backup or run is stored and audited as
+  the node reported it.** A notification removes the app's secret values from
+  it; the audit entry and the stored record do not, so a container's
+  start error that quotes a secret shows it to whoever reads the
+  organisation's audit log. This is older than notifications. Fix: redact
+  with the same code (`redactedBody`) where the report is stored.
+- **A secret in another form is not removed from a message.** Values are
+  matched as they are, so one printed as base64, URL-encoded or JSON-escaped
+  stays in the text. Fix: also match those forms of each value.
+- **`notify_deliveries.last_error` can hold another organisation's view of
+  the box's mail server.** An organisation's mail goes through the box's, and
+  a refusal's text is stored with the delivery. No route shows it. Fix: make
+  it generic before any route does.
+- **A save tells which private hosts are allowed.** The list is masked for
+  everyone but operators, but whoever may add a channel learns whether a host
+  is on it, since the save is accepted or refused. Fix: none cheap; allow
+  only hosts it is fine for the organisations to know of.
+- **A token with the `write` scope alone can add a webhook,** which sends the
+  organisation's alerts to any public host. Settings that point data
+  elsewhere need `write` and `secrets`. Fix: ask for both here too.
+- **Small gaps in the rules.** Saving a rule under the name of one you cannot
+  see answers 409, which tells that it exists. Deleting a rule you see but
+  may not change (one of its apps is outside your `notify.manage`) answers
+  404, not 403. Editing a rule in the web UI drops an app that was deleted.
+  Fix: the same answer for every taken name, a 403 for a visible rule, and
+  the deleted app shown ticked.
+- **Adding a channel leaves two names in the audit log.** Beside
+  `notify.channel_add`, the vault writes `secret.set` for
+  `_notify/CHANNEL_<id>`: an id, never a value. Fix: skip the vault's entry
+  when the caller writes its own in the same transaction.
+- **Setting an email address and verifying one at the same moment can void
+  the new code.** While the mail is being sent, the new check is stored and
+  the address is still the old one, so a code typed then drops it; and a mail
+  that fails to send leaves an earlier unverified address without a working
+  code. Nothing wrong is verified, and setting the address again recovers.
+  Fix: keep a check whose address is not the account's, and store it only
+  once the mail is sent.
+- **An app renamed in the middle of a service check can alert twice.** The
+  watcher reads an app's containers and then its id; a rename between the two
+  closes an open `service.down`, which is raised again about 2 minutes later.
+  Fix: read both in one statement.
+- **The server guesses whether an agent reports restart counts.** It takes a
+  report with disks as one that does, so on a node whose disks cannot be
+  measured a crash loop alerts one restart later. Fix: a field in the report
+  that says so.
+- **A watch that failed waits its whole period.** After a database error the
+  next look at tokens and releases is an hour later, at backups 10 minutes
+  and at the certificate 6 hours. And as the watches run before the
+  deliveries, very slow ones can hold a pass up for up to 2 minutes. Fix:
+  count a watch as run only when it worked, and one time limit for all.
+- **The watcher's `seen/` rows are never deleted.** A small row stays for each
+  backup job and target that never ran, after the job is gone. Fix: drop
+  those no assignment names, as the service rows are.
+- **Small clean-ups in the code.** The SMTP TLS names and the default port are
+  declared in both `internal/notify` and `internal/settings`; the Shoutrrr
+  recorder reads up to 4 KiB of an answer with its lock held, and words a
+  delivery that ran out of time as "could not connect"; the delete dialog
+  tells a box channel by its URL prefix; and the held request of a new
+  channel has a trailing space in its summary. None changes what a person
+  can do. Fix: when the code is next touched.

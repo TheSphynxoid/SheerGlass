@@ -267,7 +267,23 @@ code:
   from changing an assigned host's record, and keeps the host in the
   tunnel's routes; `TestAssignedOrgNeverSeesBoxCredentials` keeps the
   box's token, account id and zone ids from the assigned organisation.
-
+- `internal/notify` and `internal/api` guard notifications. A notifier never
+  fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
+  through `notify.Egress`, which refuses private addresses
+  (`TestEgressRebindRefusedAtDial`, `TestEgressNoRedirect`,
+  `TestDeliveryDialsOnlyCheckedAddress`); a test with a host name uses a fake
+  resolver. An alert and its recovery reach the same people, and only those
+  who read its subject now: `TestRecoveryReachesWhoGotTheAlert`,
+  `TestAppScopedMemberGetsOnlyItsAppEvents`, `TestInboxHidesAppsOutOfReach`.
+  The box's events and channels are the operators' alone
+  (`TestBoxEventsOnlyOperators`, `TestBoxChannelsHiddenFromDefaultOrg`,
+  `TestBoxChannelLeavesNoTraceInDefaultOrg`), and `TestAuditToCallersListed`
+  (`internal/secrets`) keeps every caller that sends the vault's entries to
+  another log listed with its reason. `TestDeliveryNeverLogsSecrets`,
+  `TestChannelSecretNeverShown` and `TestBodyRedactedBeforeCut` keep channel
+  URLs, secrets and addresses out of output. `TestOnPurposeRaisesNothing`
+  keeps a deploy, rename or move from alerting.
+  `TestNotifyEndToEndTwoOrgs` runs it all for two organisations on one node.
 - `internal/agent` and `internal/runtime/docker` guard image cleanup, which
   deletes images as root: when unsure, it keeps. `TestCleanupRetention` has
   a case for each rule of what is kept and removed;

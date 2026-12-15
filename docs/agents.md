@@ -264,10 +264,11 @@ These come before everything else in this guide.
   `sheerglass secret set _platform <NAME>` still works this release and
   prints `notice: ...` on stderr naming the command to use instead.
   **Settings-managed secrets** (`cloudflare.api_token`,
-  `public.dns01_token`, `registry.pull_token`) are set with
+  `public.dns01_token`, `registry.pull_token`, `smtp.password`) are set with
   `sheerglass settings set <key>` (value on stdin), not with the secrets
   commands: those refuse their vault names (`CLOUDFLARE_API_TOKEN`,
-  `PUBLIC_DNS01_TOKEN`, `REGISTRY_PULL_TOKEN`) and name the setting.
+  `PUBLIC_DNS01_TOKEN`, `REGISTRY_PULL_TOKEN`, `SMTP_PASSWORD`) and name the
+  setting.
 
 ## Workflows
 
@@ -1473,9 +1474,8 @@ sheerglass notify rules remove crit [--yes]
 
 A channel is where an organisation's notifications go besides the inbox
 and email: a Shoutrrr service URL (`slack`, `discord`, `ntfy`,
-`generic`...) or a `webhook`, which SheerGlass POSTs signed JSON to (the
-`SheerGlass-Signature: t=<unix>,v1=<hex>` header, HMAC-SHA256 over
-`<unix>.<body>` with the channel's secret). A channel's URL and secret are
+`generic`...) or a `webhook`, which SheerGlass POSTs signed JSON to (see
+**Webhooks** below). A channel's URL and secret are
 kept in the vault: no answer, listing, log or audit entry shows them, only
 the service and its host. A host that is or resolves to a private address
 is refused with `host <host> resolves to a private address; an operator may
@@ -1485,7 +1485,105 @@ A rule says which events (kinds, severities, apps; none of a list is every
 one) go to which roles' inboxes, by email to them, and to which channels.
 Every organisation starts with two: `Critical alerts` (owners and admins,
 inbox and email) and `Warnings` (their inbox). `notify rules set` replaces
-the rule whole.
+the rule whole. A recovery goes where the alert it closes went: a rule
+takes it by the severity it closes, so a rule on `critical` also sends
+`service.recovered`. A rule that lists kinds takes only those, so list the
+recovery too (`--kind service.down --kind service.recovered`). The two
+default rules take no `info` event, so `deploy.succeeded` and
+`token.expiring` reach nobody until a rule asks for them.
+
+**What is raised.** An app's event goes to people who can read the app, an
+organisation's to people with a role on the whole organisation, and the
+box's to every operator and every box channel, with no rule (see "Operators:
+the platform").
+
+| Kind | Severity | Whose | When |
+|---|---|---|---|
+| `deploy.failed` | critical | app | A deployment failed. One that was refused, or replaced by a newer one, raises nothing. |
+| `deploy.succeeded` | info | app | A deployment finished. |
+| `service.down` | critical | app | A container of the app is missing or not running for 2 minutes. |
+| `service.restarting` | warning | app | More than 3 restarts in 10 minutes. |
+| `service.unhealthy` | warning | app | Its health check has failed for 2 minutes. |
+| `service.recovered` | info | app | Running and healthy again, with no restart in the last 10 minutes. |
+| `backup.failed` | critical | app | A backup or a `backup check` failed. The control plane's own backup is the box's. |
+| `backup.missed` | warning | app | No backup to a target for the schedule's period and 26 hours more. |
+| `backup.recovered` | info | app | The first backup that works after either (a check that passes does not count). |
+| `job.failed` | warning | app | A scheduled job's run failed or timed out. A run a person started raises nothing. |
+| `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. A warning for an `availability: best-effort` node. |
+| `node.recovered` | info | organisation | It polls again. |
+| `token.expiring` | info | organisation | An API token expires within 7 days. Agents' tokens, and tokens made for 7 days or less (a sign-in's), are left out. |
+| `notify.channel_disabled` | warning | organisation | SheerGlass turned a channel off. It also goes to every other channel of the organisation, with no rule. For a box channel it is the box's. |
+| `disk.low` | warning | box | A node's Docker or data disk is 85% full; critical at 95%. |
+| `cleanup.failed` | warning | box | A node's image cleanup failed. |
+| `cert.expiring` | warning | box | The public entry's certificate (`public.mode: direct`) expires within 14 days. |
+| `upgrade.available` | info | box | A newer release is out. |
+
+No service event is raised while a deployment, a rename or a move of the
+app runs, nor for a node that is down (`node.down` says it). After a failed
+deployment its container raises no `service.down` until it has run:
+`deploy.failed` said it. An alert about a service that was removed is closed
+with no recovery. A token is named `<name> (<id>)`. `disk.low`,
+`service.restarting` and the exit code in `service.down` need the node's
+agent on v0.18.0 or later.
+
+**How often.** A problem is sent once when it starts, and its recovery once
+when it ends. `backup.failed`, `backup.missed`, `disk.low` and
+`cert.expiring` are sent again once a day while they last. A problem that
+comes back within 15 minutes of its last alert waits until those 15 minutes
+have passed, and `job.failed`, `cleanup.failed` and
+`notify.channel_disabled` are sent at most every 15 minutes for one job,
+node or channel. `token.expiring` is sent once per token and
+`upgrade.available` once per version.
+
+**Delivery.** Sending never holds up or fails the deploy, backup or run it
+reports on. A delivery that fails is tried again after 30 seconds, then 1,
+2, 5, 10 and 30 minutes, then hourly, and given up 24 hours after the first
+try. Three failures in a row that the channel's own settings cause (HTTP
+401, 403 or 404, a URL that does not parse, a host that is now private) turn
+it off: `notify channels` shows why, and `notify channels set ops --enable`
+turns it on again. An outage, a timeout, 429 or a 5xx never does. A person
+who lost access to the app before a mail is sent does not get it. Each try is
+in the audit log as `notify.sent` or `notify.failed` (`notify.panic` for a
+fault in SheerGlass's sender), with the kind, the channel's name and the
+answer's status, never an address or a text; the box's are
+`platform.notify_sent`, `platform.notify_failed` and `platform.notify_panic`
+in the `_platform` log. Events and inbox rows are kept 90 days, deliveries
+30. An error text in a message has the app's and the organisation's secret
+values removed, and is left out when they cannot be read; a secret that the
+failing tool printed in another form (base64, URL-encoded) is not recognised.
+
+**Webhooks.** SheerGlass POSTs this JSON, every key always present (`""` when
+it does not apply), and follows no redirect; any 2xx answer counts as
+received:
+
+```json
+{"id":"5c1e...","kind":"service.down","severity":"critical","clears":"","org":"acme","app":"shop",
+ "node":"box","subject":"web","title":"shop: web is down","body":"","link":"/apps/shop","at":"2026-12-15T09:30:00Z"}
+```
+
+`org` is the organisation's slug (`""` for a box event), `node` the node's
+name, `clears` on a recovery the severity it closes (always `critical` on
+`backup.recovered`), and `link` a path in the web UI, not a whole URL. A retry carries the same `id`: use it to drop
+duplicates. `notify channels test` sends kind `notify.test`. The header
+`SheerGlass-Signature: t=<unix>,v1=<hex>` signs the request. To verify it:
+
+1. Take `t` and `v1` from the header.
+2. Compute HMAC-SHA256, keyed with the channel's secret as it was shown, over
+   `t`, a dot, and the raw body (before any JSON parsing), in lower-case hex.
+3. Compare it with `v1` in constant time, and refuse a `t` more than five
+   minutes from now, so a recorded request cannot be replayed.
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, header: str, body: bytes) -> bool:
+    parts = dict(p.split("=", 1) for p in header.split(","))
+    mac = hmac.new(secret.encode(), parts["t"].encode() + b"." + body, hashlib.sha256)
+    return hmac.compare_digest(mac.hexdigest(), parts["v1"]) and abs(time.time() - int(parts["t"])) < 300
+```
+
+`notify channels rotate-secret` replaces the secret at once: the receiver
+must have the new one for the next message.
 
 Who may: `notify.read` (every role) lists channels and rules;
 `notify.manage` (admins and owners) changes them. Channels are the
@@ -1519,7 +1617,11 @@ an organisation's own events (a node down, a token expiring) need access to
 the organisation, not only to some apps. An app you reach nowhere answers
 `app "<name>" not found`, as an app that does not exist. Up to 50 rows by
 default (`limit`, at most 200; the API's `before` and `before_id`, the
-time and id of the last row shown, page back).
+time and id of the last row shown, page back). After an app moves to
+another organisation its older notifications stay with the first one. The
+box's events belong to no app, so an operator's own token limited to some
+apps still reads them; an operator of no organisation reads them in the web
+UI only.
 
 An agent reads the inbox of its grant's organisation alone; an integration
 token has no inbox (403). Marking read names ids or `--all`, never neither;
@@ -1595,19 +1697,23 @@ sheerglass platform cleanup run box             # clean up node box's images now
   record of used images covers 7 days without a gap, and counts the images
   it would have judged as `unknown_use`. The 7 days start at the upgrade to
   v0.18.0, and again when the record is lost or could not be saved, after
-  an agent older than v0.18.0 ran on the node, or when the node's clock was
-  set forward; a node that was only switched off keeps its record. An
+  an agent older than v0.18.0 ran on the node, after an agent upgrade that
+  failed and rolled back, or when the node's clock was set forward; a node
+  that was only switched off keeps its record. So a node with no hardware
+  clock (its time is wrong at each boot until it is set from the network)
+  that reboots every week or more often may never clean up. An
   image the agent has no record of also stays while an app's history is
   incomplete. Nothing is removed while the record or the history
   cannot be read. A run starts no removal after 20 seconds, nor once a
   deploy, run or backup waits: that waits for the engine call under way
   (normally well under a second, 30 seconds at most on a hung engine), and
-  the images left are `next_run`. The three settings are server settings
+  the images left are `next_run`. While work holds the node, cleanup tries
+  again every 5 minutes, and the agent's log says so after an hour. The three settings are server settings
   (`settings set cleanup.keep=5`, operators). Each run is written to the
   `_platform` log as `cleanup.run`: the refs and sizes it removed, the
   space freed at most (layers shared with other images stay), and how many
-  images it kept, by reason. So is each request as `cleanup.request`. A failed run raises `cleanup.failed`
-  to the operators. In the web UI it is the platform's Cleanup page.
+  images it kept, by reason. So is each request as `cleanup.request`. A
+  failed run raises `cleanup.failed` to the operators. In the web UI it is the platform's Cleanup page.
 
 - All need the operator permission: an operator account's token scoped
   `admin` (a sign-in token of an operator always is; the role still bounds
@@ -2172,6 +2278,8 @@ The CLI printing "your saved token no longer works" means the server refused the
 | `cp` is refused | The source must be `<app>:<volume>/<path>` of a `volume:` resource, with no `..` and no symlink as the path; the local destination must not exist as a file |
 | `cp` stops partway | Over `--max`, the node did not answer in 60 s (`is its agent running?`) or stalled, or an entry was unsafe: a single file's partial copy is removed, a directory's stays (delete it and copy again) |
 | Who changed what | `sheerglass audit` |
+| A notification did not arrive | `sheerglass notifications` (was it raised?), `sheerglass notify rules` (does one send it there?), `sheerglass notify channels` (off, and why?), then `sheerglass audit` for `notify.failed`; `sheerglass notify channels test <name>` sends one now. For mail: a verified address (`sheerglass account email`), no mute (`sheerglass notify mutes`), and `smtp.host` |
+| A node's Docker disk stays full | `sheerglass platform cleanup` (what the last runs removed, and why the rest was kept), `journalctl -u sheerglass-agent` on the node |
 | An upgrade went wrong | `/root/sheerglass-backups/<UTC time>/upgrade.log` on the box, and the `upgrade.*` audit entries |
 | A node's agent does not follow the server | on the node, `journalctl -u sheerglass-agent` (no `release.yaml`, a version that rolled back there) and `journalctl -u sheerglass-agent-update` |
 

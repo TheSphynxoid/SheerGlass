@@ -891,6 +891,90 @@ secrets they run without approval; to hold those too, add `SetEnv` and
 `ResetEnv` to `agents.extra_risky`. Agents never mint tokens or invites,
 approve their own requests or reach the platform routes.
 
+## Notifications and cleanup
+
+Neither needs setting up: every organisation starts with two rules that put
+its failures in its owners' and admins' inboxes, operators find the box's in
+theirs, and each node removes the images SheerGlass left behind once its
+Docker disk fills up. What raises a notification, the rules, the webhook
+signature and the commands are in [docs/agents.md](agents.md), "Notifications"
+and "Operators: the platform".
+
+**The mail server.** Email needs one. The default organisation's is the
+box's: it carries every organisation's mail and the mail that verifies an
+address. An operator sets it:
+
+```sh
+sheerglass settings set smtp.host=smtp.example.net smtp.port=587 smtp.tls=starttls \
+  smtp.username=notifications@example.net 'smtp.from=SheerGlass <notifications@example.net>'
+sheerglass settings set smtp.password < password.txt
+```
+
+Another organisation may set its own `smtp.*`, which then carries its mail;
+verification mail always goes through the box's. Each person then adds and
+verifies an address (`sheerglass account email set`, or the Account page):
+mail goes to verified addresses only. With no mail server, inboxes and
+channels work all the same.
+
+**Private addresses are refused.** Channels are an organisation's, but their
+connections leave from the box. So a channel or mail server that is, or
+resolves to, a loopback, private, link-local, CGNAT (Tailscale included),
+multicast or cloud metadata address is refused, when it is saved and again at
+every connection, and no redirect is followed. To reach one on purpose, such
+as an ntfy server on your LAN, an operator lists its host on the private
+address:
+
+```sh
+sheerglass settings set 'notify.allowed_private_hosts=["ntfy.lan.example.net"]'
+```
+
+Every organisation may then send to that host, so list one only if that is
+fine. A webhook must be `https://`; `http://` is taken for a listed host only.
+
+**The box's channels.** A node down goes to the organisations granted that
+node. A disk filling up, a failed cleanup, a failed control plane backup, the
+public certificate expiring and a new release go to the operators: to their
+inbox, to their verified email, and to every box channel, which an operator
+adds:
+
+```sh
+sheerglass platform notify channels add pager --service ntfy < url.txt
+sheerglass platform notify channels test pager
+```
+
+SheerGlass cannot say that the box itself is down: watch it from outside too.
+
+**How soon.** A node's agent reports a container's exit, restart or health
+change at once, then at most every 15 seconds. It also looks at every
+container each minute, for what the engine's events miss (a health check
+SheerGlass runs itself among them), and sends a full report with its disks
+every 10 minutes. That minute's look costs one inspection per container and
+one request per such health check. The server checks every 30 seconds and
+sends within about 5 seconds; a service must be down or unhealthy for 2
+minutes first, and a node silent for 3. A report older than 25 minutes is not
+used.
+
+**What cleanup removes, and when.** At `cleanup.time` each node's agent looks
+at its Docker disk. Only if it is fuller than `cleanup.threshold` percent does
+it remove old images, and then again at most hourly while it stays so.
+`sheerglass platform cleanup run <node>`, or the Cleanup page, runs one
+whatever the disk. A cleanup removes only images SheerGlass pulled or deployed
+on that node. It keeps:
+
+- every image a container uses, running or stopped, and every image of what
+  the node should run now;
+- the images of each service's latest `cleanup.keep` deployments, so a
+  rollback needs no pull;
+- every image used in the last 7 days;
+- every image, until the agent has recorded 7 days of use without a gap. So a
+  cleanup removes nothing in the first week after the upgrade to v0.18.0.
+
+It never touches build cache, volumes or networks, and never starts while a
+deploy, run or backup works on the node. If a disk fills up for another
+reason (volumes, build cache, other software's images), `disk.low` still says
+so. What starts the 7 days again, and what each kept image is counted as, are
+in [docs/agents.md](agents.md), "Operators: the platform".
+
 ## Recovering a lost box
 
 When the box is gone, its replacement is rebuilt from two backups: the
@@ -1694,6 +1778,27 @@ changing records only: see "Rename or move an app" in
     deploy there points it at `<org>/galerie/...`, the data the renamed or
     moved app still runs on (a second postgres on the same data
     directory), and its backups and restores at that app's snapshots.
+
+**Upgrading to v0.18.0 (notifications and image cleanup).** v0.18.0 is a
+minor release with a migration (0023). The upgrade restarts no app container.
+In short:
+
+- **People start to get notifications.** Every organisation gets the rules
+  `Critical alerts` (owners and admins, inbox and email) and `Warnings`
+  (their inbox). Nobody is mailed before an operator sets `smtp.host` and the
+  person verifies an address. Change or remove the rules on the
+  Notifications page. See "Notifications and cleanup" above.
+- **Nodes clean up old images** once their Docker disk is more than 80% full.
+  Nothing is removed in the first 7 days after a node's agent is upgraded,
+  while it records which images are in use. To keep more than the latest 3
+  deployments, set `cleanup.keep` in that time.
+- **Upgrade every node's agent.** An older one reports no disk use and no
+  restarts, and cleans up nothing.
+- **A failed upgrade of an agent that rolls back** starts its 7 days again.
+- **Going back to v0.17.x** restores the pre-upgrade database snapshot, as
+  `sheerglass rollback` does: channels, rules, inboxes, mutes and email
+  addresses are lost, with anything else done since. An older agent removes
+  no images.
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
