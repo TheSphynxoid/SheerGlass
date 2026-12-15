@@ -270,16 +270,40 @@ func (r *resolver) place() (map[string][]string, error) {
 	return consumers, nil
 }
 
-// home is the node the app runs on now, when it is still registered and
-// every service's placement admits it. Without one, the app is placed as a
-// first deploy is: the first candidate by name.
+// home is the resolver's home.
 func (r *resolver) home() (store.Node, bool) {
-	for _, n := range r.in.Nodes {
-		if !slices.Contains(r.in.Current, n.ID) {
+	return home(r.in.App, r.in.Nodes, r.in.Current)
+}
+
+// ServiceNodes are the nodes a deploy of app would put its services on, of
+// nodes, when it runs on the ones current names: as place chooses them.
+func ServiceNodes(app *spec.App, nodes []store.Node, current []string) ([]store.Node, error) {
+	if n, ok := home(app, nodes, current); ok {
+		return []store.Node{n}, nil
+	}
+	var out []store.Node
+	for _, sn := range sortedKeys(app.Services) {
+		n, err := Place(app.Services[sn].Placement, nodes)
+		if err != nil {
+			return nil, fmt.Errorf("service %q: %w", sn, err)
+		}
+		if !slices.ContainsFunc(out, func(o store.Node) bool { return o.ID == n.ID }) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// home is the node of nodes that app runs on now (current), when it is still
+// registered and every service's placement admits it. Without one, the app
+// is placed as a first deploy is: the first candidate by name.
+func home(app *spec.App, nodes []store.Node, current []string) (store.Node, bool) {
+	for _, n := range nodes {
+		if !slices.Contains(current, n.ID) {
 			continue
 		}
 		fits := true
-		for _, s := range r.in.App.Services {
+		for _, s := range app.Services {
 			if _, err := Place(s.Placement, []store.Node{n}); err != nil {
 				fits = false
 				break

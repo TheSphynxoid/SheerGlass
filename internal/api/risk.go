@@ -20,6 +20,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -304,9 +305,8 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 // deployRisk judges putting sp (the spec as sent, before the domain
 // overrides) with images live in app: risky when a service's image is not
 // one running now, a service's domain changes, the set of secret names of a
-// service changes, where one runs does (placementOf), a network's pinned
-// address range does (subnetChanges),
-// or one of the changes below. TargetGen is the app's current deployment.
+// service changes, where one runs does (placementOf, nodeChange), a network's
+// pinned address range does (subnetChanges), or one of the changes below. TargetGen is the app's current deployment.
 func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, images map[string]string) (Risk, error) {
 	if checkApp(app) != nil {
 		return Risk{}, nil
@@ -389,6 +389,11 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		}
 	}
 	changes = append(changes, subnetChanges(pl.prev, next)...)
+	moves, err := s.nodeChange(ctx, sc, app, next)
+	if err != nil {
+		return Risk{}, err
+	}
+	changes = append(changes, moves...)
 	r := Risk{Risky: len(changes) > 0}
 	if len(deps) > 0 {
 		r.TargetGen = deps[0].ID
@@ -396,7 +401,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if r.Risky {
 		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
 	} else {
-		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network, placement, address range or (with secrets) env", verb, app)
+		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network, placement, node, address range or (with secrets) env", verb, app)
 	}
 	return r, nil
 }
@@ -614,6 +619,47 @@ func placementOf(s spec.Service) string {
 		return "any node"
 	}
 	return strings.Join(out, ", ")
+}
+
+// nodeChange says that a deploy of next would put app on another node than
+// the one it runs on (nothing otherwise, nor for an app that runs nowhere):
+// the spec may say what it said, and the nodes not be what they were. It is
+// judged as the deploy chooses, from the organisation's nodes as they are
+// now. A deploy no node fits is refused anyway.
+func (s *Service) nodeChange(ctx context.Context, sc *store.Scoped, app string, next *spec.App) ([]string, error) {
+	current, err := s.appNodeIDs(ctx, sc, app)
+	if err != nil || len(current) == 0 {
+		return nil, err
+	}
+	nodes, err := s.st.Nodes(ctx, sc.Org())
+	if err != nil {
+		return nil, err
+	}
+	chosen, err := resolve.ServiceNodes(next, nodes, current)
+	if err != nil {
+		return nil, nil
+	}
+	has := func(ns []store.Node, id string) int {
+		return slices.IndexFunc(ns, func(n store.Node) bool { return n.ID == id })
+	}
+	var from, to []string
+	for _, id := range current {
+		if has(chosen, id) >= 0 {
+			continue
+		}
+		if i := has(nodes, id); i >= 0 {
+			from = append(from, "node "+nodes[i].Name)
+		} else {
+			from = append(from, "a node that is no longer the organisation's")
+		}
+	}
+	if len(from) == 0 {
+		return nil, nil
+	}
+	for _, n := range chosen {
+		to = append(to, n.Name)
+	}
+	return []string{fmt.Sprintf("the app moves from %s to %s", strings.Join(from, ", "), strings.Join(to, ", "))}, nil
 }
 
 // netOf is the network a service is on, "default" when the spec names none.
