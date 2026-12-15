@@ -229,7 +229,8 @@ const autoRetryAfter = 24 * time.Hour
 // autoPatchDecision says which version the automatic updater should
 // request: latest, the newest of published that is a newer patch of
 // running's major.minor (newestPatch), when enabled, no patch that high or
-// higher is in skipped or was rolled back last (published or withdrawn
+// higher is in skipped, or was rolled back or failed after its backup in the
+// last attempt (published or withdrawn
 // since), and nothing is pending or running. So it never takes an older
 // patch instead of one it may not have. It does not repeat a
 // finished attempt (completed, failed or rolled back) that concerns
@@ -244,7 +245,7 @@ func autoPatchDecision(running string, published []string, last *upgrade.Status,
 		return "", false
 	}
 	tried := slices.Collect(maps.Keys(skipped))
-	if last != nil && last.State == upgrade.StateRolledBack {
+	if last != nil && (last.State == upgrade.StateRolledBack || last.State == upgrade.StateFailed && last.Backup != "") {
 		tried = append(tried, last.From, last.To) // From after a rollback by hand
 	}
 	if semver.Compare(newestPatch(running, tried), latest) >= 0 {
