@@ -4,12 +4,23 @@ SheerGlass versions follow [semantic versioning](https://semver.org):
 `vMAJOR.MINOR.PATCH`. Before 1.0, a MINOR release may change how things work
 (a milestone), and a PATCH release only fixes.
 
-A release is an annotated git tag on main:
+A release is an annotated git tag on main (a patch of an older minor: on its
+[maintenance branch](#patches-for-an-older-minor)). Push the branch, tag, check
+the tag against the rules a release must meet, then push the tag:
 
 ```sh
+git push origin main
 git tag -a v0.3.0 -m "v0.3.0: one-command upgrade"
-git push origin v0.3.0
+git fetch origin
+go run ./tools/releasesign patch-rule --tag v0.3.0 &&
+  go run ./tools/releasesign branch-rule --tag v0.3.0 &&
+  go run ./tools/releasesign notice-rule --tag v0.3.0 &&
+  git push origin v0.3.0
 ```
+
+The build checks the same rules and stops at the first that fails. A tag that
+fails one is never released: delete it, because its list of security fixes
+can stand in the way of the next release.
 
 A release that changes the tunnel connector (its image, command, health
 check or addresses) or how it is rolled gets one more check before it is
@@ -74,8 +85,9 @@ Released so far:
 Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. It vets and
 tests the code (the plain run, the race detector, and the tests tagged
 `docker` against the runner's Docker), then in a build job (no secrets, read-only) runs
-`sh scripts/release.sh build <tag>`: every binary, `release.json` and an
-unsigned `SHA256SUMS`. A second job, the only one that sees the signing key,
+`sh scripts/release.sh build <tag>`: every binary, `release.json`, the
+security notice and an unsigned `SHA256SUMS`, and checks that servers on
+v0.17.4 and v0.18.0 would take the result (`sh scripts/compat-release.sh`). A second job, the only one that sees the signing key,
 signs `SHA256SUMS`, checks the whole signature chain against the built-in root
 keys (`releasesign verify`), and publishes the GitHub Release (`gh release
 create`; notes from the tag's row in the table above, or "Release <tag>" if
@@ -92,6 +104,7 @@ The release holds these assets:
 - `sheerglass-linux-amd64`, `sheerglass-linux-arm64`, `sheerglass-darwin-amd64`,
   `sheerglass-darwin-arm64`, `sheerglass-windows-amd64.exe` (the CLI)
 - `release.json`: the version, the git commit and the database schema number
+- `security-notice.json`: the list of every security fix so far
 - `SHA256SUMS` and `SHA256SUMS.sig`
 - `signing-keys.pub` and `signing-keys.pub.sig`
 
@@ -100,6 +113,66 @@ The release holds these assets:
 A patch release (`vX.Y.Z` with Z above 0) may not carry a database migration:
 `releasesign patch-rule` fails the build if `internal/store/migrations`
 differs from `vX.Y.0`. A change that needs a migration is a minor release.
+
+### The branch rule
+
+`releasesign branch-rule` fails the build unless the tag is on the branch its
+version is released from, as pushed to GitHub: `main` for the newest minor,
+`release/vX.Y` once a newer minor has a tag. The tag must contain the release
+before it in its own minor, and no newer release. It warns, in the summary of
+the workflow's run, when an older minor gets a patch after the 30 days that
+`SECURITY.md` promises, or when two newer minors are out.
+
+### The security notice
+
+`release/security.json` lists every security fix and the versions each flaw
+is in. Every release carries it as `security-notice.json`, signed through
+`SHA256SUMS`, and it is built into the server. For a security fix:
+
+- add an entry and raise `serial` by one. Never take an entry out;
+- list what is affected as ranges with both ends included, one for each minor
+  that gets its own fix, up to the release before that fix;
+- list as fixed the first release of each minor without the flaw, also one that
+  had the fix before the older minor did;
+- name the entry's id in the fixed release's row in the table above;
+- while an entry has no fix, every new release extends its range.
+
+`releasesign notice-rule` compares the list with the one in every other
+release tag and fails the build if one of these is wrong, if the list has a
+key the format does not know, or if servers on some release would be told
+without proof that they are not affected. Proof is that the list names the
+release as fixed, or that its git history has a release named as fixed. A
+higher number is none: v0.19.0 may be older than the fix in v0.18.5.
+It warns at 128 KiB and at 250 fixes, half of what servers accept.
+
+`releasesign notice-notes --tag <tag>` prints the security section for the
+release's notes.
+
+### Patches for an older minor
+
+A serious security fix also goes to the minor before the newest, for 30 days.
+
+1. When v0.19.0 is released, cut `release/v0.18` from the newest v0.18 tag and
+   push it. If that tag has no `release/security.json` yet, the branch's first
+   commit brings the notice, its parser and the release tools and workflows
+   from main, and nothing that changes what a server does.
+2. Fix on `main` first, then `git cherry-pick -x` onto the branch. A fix that
+   differs there gets its own review.
+3. Commit the same `release/security.json`, byte for byte, on both branches,
+   and the release's row in the table above, in version order. On `main` add
+   the older minor's row too.
+4. Push both branches, then both tags together. Approve the older minor first.
+   It is published without becoming GitHub's "Latest" release.
+5. After 30 days the branch takes no more fixes. It stays.
+
+A maintenance branch is no easier way to a signed release. Its tags start the
+same workflow, with the same rules and tests, and the signing key is in the
+same `release` environment, which needs the owner's approval for every tag. But
+a tag runs the workflow and the rules as they are in the tagged commit, so the
+rules catch mistakes, not someone who can push a commit and a tag. Against
+that stand the approval and GitHub's own rules: `release/v*` is protected like
+`main`, and the owner checks, before approving, that the commit is on that
+branch and that its workflow is the expected one.
 
 ### Keys
 
@@ -152,7 +225,7 @@ into it), with `<arch>` the box's (`amd64` for x86_64, `arm64` for aarch64):
 ```sh
 d=$(mktemp -d)                                   # the release, as published
 gh release download v0.5.0 --repo TheSphynxoid/SheerGlass --dir "$d"
-go run ./tools/releasesign verify --dir "$d" --version v0.5.0
+go run ./tools/releasesign verify --dir "$d" --version v0.5.0 --allow-no-notice
 s=$(mktemp -d)                                   # the two binaries, under the names the upgrade copies
 cp "$d/sheerglassd-linux-<arch>" "$s/sheerglassd"
 cp "$d/sheerglass-agent-linux-<arch>" "$s/sheerglass-agent"
@@ -163,6 +236,7 @@ ssh <user>@<box> sheerglassd version              # must print exactly v0.5.0
 `verify` checks the whole signature chain and that every file in the
 directory is listed in `SHA256SUMS` with the right digest, which is why the
 renamed copies go into a second directory rather than beside the originals.
+`--allow-no-notice` is for releases from before the security notice.
 Use a v0.5.0 CLI for the `upgrade` (the release's `sheerglass-<os>-<arch>`
 from the same directory will do). If `sheerglassd version` prints anything
 other than `v0.5.0`, stop: the box will refuse update requests.
