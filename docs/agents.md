@@ -35,7 +35,9 @@ These come before everything else in this guide.
 2. **Never print a secret.** Secret values go in on stdin
    (`secret set`, `settings set <secret-key>`) and are never put on a command
    line, in a file you keep, or in your output. `secret reveal` prints one,
-   so don't run it unless the owner asks for that value to be shown.
+   so don't run it unless the owner asks for that value to be shown. An
+   agent signed in with `login --agent` is refused it, and `cp`, outright:
+   ask the person, or pipe the secret.
    `login`, `org use` and `accept-invite` ask for a person's password and
    authenticator code: leave them to that person. An agent signs in with
    `login --agent` instead (see Agent access): a person approves it in a
@@ -1033,8 +1035,12 @@ decides. Its reads run at once.
 - **Never for agents.** Some calls no approval opens to an agent: among
   them creating a token or an invite, granting consent, deciding an
   approval, typing a requested secret's value, moving an app between
-  organisations, and granting nodes or hostnames. They answer `403` with
-  code `agent_refused` and say to ask the person.
+  organisations, granting nodes or hostnames, deleting an organisation or
+  a DNS record, and reading a secret value (`secret reveal`) or copying
+  files out (`cp`). They answer `403` with code `agent_refused` and say to
+  ask the person; a secret value's refusal reads `forbidden: agents cannot
+  read secret values or copy files out; ask the person, or pipe the
+  secret`.
 
 ```sh
 sheerglass secret set <app> <NAME> --from <app>/<NAME>   # copy one of the organisation's secrets into another; the value never leaves SheerGlass
@@ -1051,12 +1057,12 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   "ticket_until"}` with state `pending`, `approved`, `denied`, `used`,
   `expired`, or `set` (a fill-in request that was answered).
 - **What is held whatever the mode.** An agent's request waits for approval when it:
-  reveals a secret; sets a secret of the platform or a backup target, or
+  sets a secret of the platform or a backup target, or
   copies one secret into another; sets a new value for a secret the app
   already holds or its spec names (a first value of a secret nothing names
-  yet is not held); copies files out of a volume (`cp`);
-  changes or resets an app's domain, or deletes a DNS record; changes a
-  member's role, removes a member, creates, leaves or deletes an
+  yet is no risk, but careful mode still holds it);
+  changes or resets an app's domain; changes a
+  member's role, removes a member, creates or leaves an
   organisation; creates a token or an invite; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health

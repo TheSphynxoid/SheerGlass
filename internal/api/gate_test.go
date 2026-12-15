@@ -299,3 +299,41 @@ func approved(t *testing.T, f *fixture, token, method, path, body string) (int, 
 	code, _, out = f.call(t, token, method, path, body, map[string]string{"Approval": hb.ApprovalID})
 	return code, out
 }
+
+// The never-for-agents methods Task 5 adds are refused at every door: the
+// HTTP route answers 403 agent_refused and holds nothing, and the
+// proposal door answers gateRefuse.
+func TestNeverForAgentsAtEveryDoor(t *testing.T) {
+	f := newFixtureWith(t, time.Second, func(c *fixtureConf) { c.Settings["public.hostname"] = "sg.example.com" })
+	owner := putMember(t, f.st, org, "olga", RoleOwner, false)
+	c := putAgent(t, f.st, org, owner.ID, []string{"read", "deploy", "write", "secrets", "admin"}, time.Time{})
+	for _, w := range []struct{ method, path, pattern string }{
+		{"POST", "/v1/apps/galerie/secrets/SESSION_SECRET/reveal", "POST /v1/apps/{app}/secrets/{name}/reveal"},
+		{"GET", "/v1/apps/galerie/volumes/data/files?path=/", "GET /v1/apps/{app}/volumes/{volume}/files"},
+		{"DELETE", "/v1/org", "DELETE /v1/org"},
+		{"DELETE", "/v1/dns/zone/rec", "DELETE /v1/dns/{zone}/{id}"},
+	} {
+		code, _, body := f.call(t, c.Token, w.method, w.path, "", nil)
+		if code != http.StatusForbidden || !strings.Contains(body, CodeAgentRefused) {
+			t.Errorf("%s %s = %d %s, want 403 %s", w.method, w.path, code, body, CodeAgentRefused)
+		}
+		rt := routeFor(t, w.pattern)
+		dec, err := f.srv.Service().agentGate(context.Background(), agentActor(), rt, HeldRequest{Method: w.method, Pattern: w.pattern}, doorProposal)
+		if err != nil || dec.Verdict != gateRefuse {
+			t.Errorf("%s through the proposal door = %v, %v; want gateRefuse", w.pattern, dec.Verdict, err)
+		}
+	}
+	if hs, _ := allApps(f.st, org).Holds(context.Background(), ""); len(hs) != 0 {
+		t.Errorf("holds = %d, want none", len(hs))
+	}
+}
+
+// The refusal of a secret value or a copy out is worded exactly.
+func TestRevealRefusalText(t *testing.T) {
+	const want = "forbidden: agents cannot read secret values or copy files out; ask the person, or pipe the secret"
+	for _, m := range []string{"RevealSecret", "CopyOut"} {
+		if err := refuseAgent(agentActor(), m); err == nil || err.Error() != want {
+			t.Errorf("%s refusal = %v, want %q", m, err, want)
+		}
+	}
+}

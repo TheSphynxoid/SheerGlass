@@ -138,7 +138,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		typedVal = "typed-platform-value-Lk4m9Xc"
 		redirect = "http://127.0.0.1:4312/cb"
 	)
-	keep(sessionSecret, pipeSrc, typedVal)
+	keep(sessionSecret, pipeSrc, typedVal, heldValue)
 	if err := f.vault.Set(ctx, allApps(f.st, org), "api", "KEY", pipeSrc, "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	reqs := []struct{ method, path, body string }{
-		{"POST", revealPath, ""},
+		{"PUT", heldPath, heldJSON},
 		{"PUT", "/v1/apps/web/secrets/KEY", `{"from":"api/KEY"}`},
 		{"PUT", "/v1/backups/secrets/TARGET_PASSWORD", `{"value":"` + typedVal + `"}`},
 	}
@@ -203,6 +203,11 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		if code, _, out := f.call(t, agent, rq.method, rq.path, rq.body, map[string]string{"Approval": hb.ApprovalID}); code < 200 || code > 299 {
 			t.Fatalf("approved %s %s = %d %s, want 2xx", rq.method, rq.path, code, out)
 		}
+	}
+
+	// An agent's reveal is refused outright, its value nowhere.
+	if code, _, out := f.call(t, agent, "POST", revealPath, "", nil); code != 403 || !strings.Contains(out, CodeAgentRefused) || strings.Contains(out, sessionSecret) {
+		t.Fatalf("agent reveal = %d %s, want 403 %s", code, out, CodeAgentRefused)
 	}
 
 	e.form(t, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.str("refresh_token")}, "client_id": {client}})
@@ -239,7 +244,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, hd := range holds {
-		for _, s := range []string{sessionSecret, pipeSrc, typedVal} {
+		for _, s := range []string{sessionSecret, pipeSrc, typedVal, heldValue} {
 			if strings.Contains(string(hd.MaskedRequest), s) || strings.Contains(hd.Summary, s) {
 				t.Errorf("hold %s carries a secret value", hd.ID)
 			}

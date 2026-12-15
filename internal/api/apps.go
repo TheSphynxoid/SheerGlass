@@ -1072,6 +1072,9 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request, p principa
 // Platform secrets are never revealed.
 func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (string, error) {
 	ctx = a.with(ctx)
+	if err := refuseAgent(a, "RevealSecret"); err != nil {
+		return "", err
+	}
 	if err := s.requireMember(ctx, a, "RevealSecret"); err != nil {
 		return "", err
 	}

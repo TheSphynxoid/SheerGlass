@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"reflect"
 	"slices"
@@ -304,6 +305,14 @@ func TestNeverForAgents(t *testing.T) {
 			_, err := svc.MoveApp(ctx, a, "galerie", MoveRequest{To: "acme", Plan: "sha256:x"})
 			return err
 		},
+		// Secret values and files out: never an agent's, held or not.
+		"RevealSecret": func() error { _, err := svc.RevealSecret(ctx, a, "galerie", "SESSION_SECRET"); return err },
+		"CopyOut": func() error {
+			return svc.CopyOut(ctx, a, "galerie", "data", "/", 1<<20, io.Discard, func(string) {})
+		},
+		// Deletes no person can undo.
+		"DeleteOrg": func() error { return svc.DeleteOrg(ctx, a) },
+		"DeleteDNS": func() error { return svc.DeleteDNS(ctx, a, "zone", "rec") },
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})

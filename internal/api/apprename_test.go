@@ -409,9 +409,9 @@ func TestRenameExpiresHolds(t *testing.T) {
 			t.Errorf("hold %s: %q, %v; want expired", id, got.State, err)
 		}
 	}
-	for _, path := range []string{revealPath, strings.Replace(revealPath, "galerie", "perline", 1)} {
-		code, _, body := h.call(t, h.agent.Token, http.MethodPost, path, "", map[string]string{"Approval": approved})
-		if code == http.StatusOK || strings.Contains(body, sessionSecret) {
+	for _, path := range []string{heldPath, strings.Replace(heldPath, "galerie", "perline", 1)} {
+		code, _, body := h.call(t, h.agent.Token, http.MethodPut, path, heldJSON, map[string]string{"Approval": approved})
+		if code < 300 {
 			t.Errorf("the ticket on %s after the rename = %d %s", path, code, body)
 		}
 	}

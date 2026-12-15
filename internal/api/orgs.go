@@ -310,6 +310,9 @@ func plural(n int, noun string) string {
 // stays) and in the platform log.
 func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 	ctx = a.with(ctx)
+	if err := refuseAgent(a, "DeleteOrg"); err != nil {
+		return err
+	}
 	if err := needPerm(a, authz.OrgDelete); err != nil {
 		return err
 	}
