@@ -707,6 +707,10 @@ func notifyFixtures() map[string]func(*Scoped) []result {
 			return []result{res(sc.PutNotifyState(ctx, NotifyState{Key: "svc/id-o1-a1/web", Open: false, LastSentAt: at})),
 				res(sc.PutNotifyState(ctx, NotifyState{Key: "new-key", Data: []byte("new")}))}
 		},
+		"DeleteNotifyState": func(sc *Scoped) []result {
+			// o2's row of the same name as o1's stays (protected rows).
+			return []result{res(sc.DeleteNotifyState(ctx, "svc/id-o2-a1/web")), res(sc.DeleteNotifyState(ctx, "new-key"))}
+		},
 		"NotifyStates": func(sc *Scoped) []result {
 			a, err1 := sc.NotifyStates(ctx, "")
 			b, err2 := sc.NotifyStates(ctx, "svc/")

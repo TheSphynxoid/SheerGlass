@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -62,15 +64,67 @@ func (f *svcFixture) with(change func(c *ContainerState)) Report {
 	return rep
 }
 
-// report posts rep through the node route and marks the node seen at now
-// (the route marks it seen on the real clock).
+// report posts rep through the node route and marks the node seen, and
+// the report made, at now (the route stamps both on the real clock).
 func (f *svcFixture) report(t *testing.T, rep Report, now time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	if err := f.node.Report(ctx, f.nodeID, rep); err != nil {
 		t.Fatal(err)
 	}
+	body, _, err := f.st.NodeReportOf(ctx, f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.PutNodeReport(ctx, f.nodeID, body, now); err != nil {
+		t.Fatal(err)
+	}
 	f.seen(t, now)
+}
+
+// fragment is galerie's stored fragment on the node, as stored.
+func (f *svcFixture) fragment(t *testing.T) string {
+	t.Helper()
+	var raw string
+	if err := store.Unscoped(f.st, "test: read a fragment").QueryRowContext(context.Background(),
+		`SELECT fragment FROM app_fragments WHERE org_id=? AND app='galerie' AND node_id=?`, org, f.nodeID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// setFragment stores raw as galerie's fragment on the node.
+func (f *svcFixture) setFragment(t *testing.T, raw string) {
+	t.Helper()
+	if _, err := store.Unscoped(f.st, "test: edit a fragment").ExecContext(context.Background(),
+		`UPDATE app_fragments SET fragment=? WHERE org_id=? AND app='galerie' AND node_id=?`, raw, org, f.nodeID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// editFragment changes galerie's stored fragment on the node.
+func (f *svcFixture) editFragment(t *testing.T, change func(a *model.Assignment)) {
+	t.Helper()
+	var a model.Assignment
+	if err := json.Unmarshal([]byte(f.fragment(t)), &a); err != nil {
+		t.Fatal(err)
+	}
+	change(&a)
+	b, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setFragment(t, string(b))
+}
+
+// state is the default organisation's state of key.
+func (f *svcFixture) state(t *testing.T, key string) (store.NotifyState, bool) {
+	t.Helper()
+	st, found, err := allApps(f.st, org).NotifyStateOf(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, found
 }
 
 // seen marks the node seen (polled) at now.
@@ -347,5 +401,220 @@ func TestServiceStateKeyedByAppID(t *testing.T) {
 	st, found, err := allApps(f.st, org).NotifyStateOf(context.Background(), "svc/"+f.id+"/"+f.prefix+"api")
 	if err != nil || !found || !st.PendingSince.Equal(f.t0) {
 		t.Fatalf("state = %+v found %v err %v", st, found, err)
+	}
+}
+
+// No service event while the app's containers change on purpose: a
+// rename, a move, the live prefix rename. A container is also found under
+// its pending rename's prior name.
+func TestOnPurposeRaisesNothing(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name string
+		set  func(t *testing.T, f *svcFixture)
+		// absent: api is left out of the reports; otherwise it is reported
+		// under its prior name only.
+		absent bool
+	}{
+		{"renaming", func(t *testing.T, f *svcFixture) {
+			if err := allApps(f.st, org).SetAppState(ctx, "galerie", store.AppRenaming, f.t0); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"moving", func(t *testing.T, f *svcFixture) {
+			if err := allApps(f.st, org).SetAppState(ctx, "galerie", store.AppMoving, f.t0); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"prefix rename", func(t *testing.T, f *svcFixture) {
+			if _, err := store.Unscoped(f.st, "test: a pending prefix rename").ExecContext(ctx,
+				`UPDATE objects SET next_name=name||'-next' WHERE org_id=? AND app_id=? AND kind='container'`, org, f.id); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"prior name", func(t *testing.T, f *svcFixture) {
+			f.editFragment(t, func(a *model.Assignment) {
+				for i := range a.Containers {
+					if c := &a.Containers[i]; c.Name == f.prefix+"api" {
+						c.PriorName, c.Name = c.Name, c.Name+"-next"
+					}
+				}
+			})
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSvcFixture(t, true)
+			c.set(t, f)
+			rep := f.healthy()
+			if c.absent {
+				rep.Containers = rep.Containers[1:]
+			}
+			f.report(t, rep, f.t0)
+			for _, d := range []time.Duration{0, 2 * time.Minute, 3 * time.Minute, 10 * time.Minute} {
+				for _, k := range serviceIncidents {
+					if es := f.tick(t, f.t0.Add(d), k); len(es) != 0 {
+						t.Fatalf("%s at %v: %+v", k, d, es)
+					}
+				}
+			}
+		})
+	}
+	// The control: with no pending rename, api reported under no name of
+	// its fragment is down.
+	f := newSvcFixture(t, true)
+	rep := f.healthy()
+	rep.Containers[0].Name = f.prefix + "elsewhere"
+	f.report(t, rep, f.t0)
+	f.tick(t, f.t0, notify.ServiceDown)
+	if es := f.tick(t, f.t0.Add(2*time.Minute), notify.ServiceDown); len(es) != 1 {
+		t.Fatalf("service.down for a container under no name of its fragment: %+v", es)
+	}
+}
+
+// A stored report older than the staleness bound raises nothing, though
+// the node still polls.
+func TestStaleReportRaisesNothing(t *testing.T) {
+	f := newSvcFixture(t, true)
+	t0 := f.t0
+	f.report(t, f.with(func(c *ContainerState) { c.State = "exited" }), t0.Add(-reportStaleAfter))
+	for _, d := range []time.Duration{0, 3 * time.Minute, 10 * time.Minute} {
+		if es := f.tick(t, t0.Add(d), notify.ServiceDown); len(es) != 0 {
+			t.Fatalf("service.down from a stale report at %v: %+v", d, es)
+		}
+	}
+	if _, found := f.state(t, "svc/"+f.id+"/"+f.prefix+"api"); found {
+		t.Error("a stale report started a timer")
+	}
+}
+
+// A report of a generation older than the node's assignment says nothing
+// of the containers it does not list.
+func TestOlderGenerationAbsentIsUnknown(t *testing.T) {
+	f := newSvcFixture(t, true)
+	rep := f.healthy()
+	rep.Generation = f.gen - 1
+	rep.Containers = rep.Containers[1:]
+	f.report(t, rep, f.t0)
+	for _, d := range []time.Duration{0, 3 * time.Minute} {
+		if es := f.tick(t, f.t0.Add(d), notify.ServiceDown); len(es) != 0 {
+			t.Fatalf("service.down from an older generation at %v: %+v", d, es)
+		}
+	}
+}
+
+// A service.down open for a service no fragment holds any more (removed
+// from the app, or the app gone from the node) is closed silently: no
+// recovery, and its watch state is dropped. The service back and down
+// alerts again.
+func TestGoneServiceClosedSilently(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// remove takes the service off the node; it returns what puts it back.
+		remove func(t *testing.T, f *svcFixture) func()
+	}{
+		{"service removed", func(t *testing.T, f *svcFixture) func() {
+			raw := f.fragment(t)
+			f.editFragment(t, func(a *model.Assignment) {
+				a.Containers = slices.DeleteFunc(a.Containers, func(c model.Container) bool { return c.Name == f.prefix+"api" })
+			})
+			return func() { f.setFragment(t, raw) }
+		}},
+		{"app moved off the node", func(t *testing.T, f *svcFixture) func() {
+			move := func(from, to string) {
+				if _, err := store.Unscoped(f.st, "test: the app changes node").ExecContext(context.Background(),
+					`UPDATE app_fragments SET node_id=? WHERE org_id=? AND app='galerie' AND node_id=?`, to, org, from); err != nil {
+					t.Fatal(err)
+				}
+			}
+			move(f.nodeID, "n-elsewhere")
+			return func() { move("n-elsewhere", f.nodeID) }
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSvcFixture(t, true)
+			t0 := f.t0
+			exited := f.with(func(c *ContainerState) { c.State = "exited" })
+			f.report(t, exited, t0)
+			f.tick(t, t0, notify.ServiceDown)
+			if es := f.tick(t, t0.Add(2*time.Minute), notify.ServiceDown); len(es) != 1 {
+				t.Fatalf("service.down = %+v", es)
+			}
+			downKey := notify.Event{Kind: notify.ServiceDown, AppID: f.id, Node: f.nodeID, Subject: "api"}.Key()
+			if st, found := f.state(t, downKey); !found || !st.Open {
+				t.Fatalf("service.down's key = %+v %v, want open", st, found)
+			}
+			restore := c.remove(t, f)
+			if es := f.tick(t, t0.Add(3*time.Minute), notify.ServiceRecovered); len(es) != 0 {
+				t.Fatalf("a recovery for a service that is gone: %+v", es)
+			}
+			if st, found := f.state(t, downKey); !found || st.Open {
+				t.Fatalf("service.down's key = %+v %v, want closed", st, found)
+			}
+			if _, found := f.state(t, "svc/"+f.id+"/"+f.prefix+"api"); found {
+				t.Error("the watch state of a container that is gone is kept")
+			}
+			// Back, and down from its first report: alerted again.
+			restore()
+			back := t0.Add(time.Hour)
+			f.report(t, exited, back)
+			f.tick(t, back, notify.ServiceDown)
+			if es := f.tick(t, back.Add(2*time.Minute), notify.ServiceDown); len(es) != 1 {
+				t.Fatalf("service.down once back: %+v", es)
+			}
+		})
+	}
+}
+
+// A fragment that does not parse is logged once per version, not on
+// every tick, and closes nothing.
+func TestBadFragmentLoggedOnce(t *testing.T) {
+	f := newSvcFixture(t, true)
+	t0 := f.t0
+	f.report(t, f.with(func(c *ContainerState) { c.State = "exited" }), t0)
+	f.tick(t, t0, notify.ServiceDown)
+	f.tick(t, t0.Add(2*time.Minute), notify.ServiceDown)
+	buf := captureLog(t)
+	f.setFragment(t, `{"containers": 1}`)
+	for _, d := range []time.Duration{3 * time.Minute, 4 * time.Minute, 5 * time.Minute} {
+		f.tick(t, t0.Add(d), notify.ServiceDown)
+	}
+	const line = "the fragment of app galerie on node "
+	if n := strings.Count(buf.String(), line); n != 1 {
+		t.Fatalf("logged %d times: %q", n, buf.String())
+	}
+	f.setFragment(t, `{"containers": 2}`)
+	f.tick(t, t0.Add(6*time.Minute), notify.ServiceDown)
+	if n := strings.Count(buf.String(), line); n != 2 {
+		t.Fatalf("a new version logged %d times in all: %q", n, buf.String())
+	}
+	downKey := notify.Event{Kind: notify.ServiceDown, AppID: f.id, Node: f.nodeID, Subject: "api"}.Key()
+	if st, found := f.state(t, downKey); !found || !st.Open {
+		t.Fatalf("an unreadable fragment closed service.down: %+v %v", st, found)
+	}
+}
+
+// After deploy.failed, the deployment's down container raises no
+// service.down until a report shows it running; down again after that,
+// it does.
+func TestFailedDeployHoldsServiceDown(t *testing.T) {
+	f := newSvcFixture(t, false)
+	t0 := f.t0
+	failed := f.with(func(c *ContainerState) { c.State, c.Error = "exited", "the image would not start" })
+	f.report(t, failed, t0)
+	if es := pendingOf(t, f.fixture, org, false, notify.DeployFailed); len(es) != 1 {
+		t.Fatalf("deploy.failed = %+v", es)
+	}
+	for _, d := range []time.Duration{0, 2 * time.Minute, 10 * time.Minute, time.Hour} {
+		if es := f.tick(t, t0.Add(d), notify.ServiceDown); len(es) != 0 {
+			t.Fatalf("service.down after deploy.failed at %v: %+v", d, es)
+		}
+	}
+	up := t0.Add(2 * time.Hour)
+	f.report(t, f.healthy(), up)
+	f.tick(t, up, notify.ServiceDown)
+	f.report(t, f.with(func(c *ContainerState) { c.State = "exited" }), up.Add(time.Minute))
+	f.tick(t, up.Add(time.Minute), notify.ServiceDown)
+	if es := f.tick(t, up.Add(3*time.Minute), notify.ServiceDown); len(es) != 1 {
+		t.Fatalf("service.down after it ran: %+v", es)
 	}
 }

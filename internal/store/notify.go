@@ -662,6 +662,13 @@ func (sc *Scoped) PutNotifyState(ctx context.Context, st NotifyState) error {
 	})
 }
 
+// DeleteNotifyState deletes a key's state; deleting a key with none is
+// not an error.
+func (sc *Scoped) DeleteNotifyState(ctx context.Context, key string) error {
+	_, err := sc.Q().ExecContext(ctx, `DELETE FROM notify_state WHERE org_id=@sg_org AND key=@key`, sql.Named("key", key))
+	return err
+}
+
 // NotifyStates lists the states whose key starts with prefix ("": every
 // key), by key.
 func (sc *Scoped) NotifyStates(ctx context.Context, prefix string) ([]NotifyState, error) {

@@ -3,10 +3,14 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
@@ -29,11 +33,22 @@ import (
 //     check, and no restart for restartWindow.
 //
 // A report that could not list the containers (containers_unknown) says
-// nothing about them: no condition is raised, closed or timed from it. An
-// app on whose containers work is being done on purpose (a deployment
-// running, a rename, a move or the live prefix rename) raises nothing,
-// and its timers restart. The box's own (_platform) containers are not
+// nothing about them: no condition is raised, closed or timed from it. A
+// report older than reportStaleAfter says nothing either, and one of a
+// generation older than the node's assignment says nothing about the
+// containers it does not list (the agent has not applied the assignment
+// that names them yet). An app on whose containers work is being done on
+// purpose (a deployment running, a rename, a move or the live prefix
+// rename) raises nothing, and its timers restart. After a failed
+// deployment, a container that is not running raises no service.down
+// (deploy.failed alerted already) until a report shows it running or a
+// newer deployment is made. The box's own (_platform) containers are not
 // watched. A node that is not online is left to node.down.
+//
+// A service incident whose container is no longer in its app's fragments
+// (the service was removed, the app moved to another node, deleted or
+// moved to another organisation) is closed silently, with no recovery:
+// nothing recovered, and its people know. Its watch state is dropped.
 //
 // The disk watch raises disk.low, a box event, for a node's Docker or
 // data filesystem at diskWarnPercent (a warning) or diskCritPercent
@@ -56,6 +71,11 @@ const (
 	// which disk.low is raised as a warning, and as critical.
 	diskWarnPercent = 85
 	diskCritPercent = 95
+	// reportStaleAfter is how old a node's stored report may be and still
+	// be read. An agent reports on every change and at least every 10
+	// minutes (its heartbeat), so two heartbeats and a margin; a node that
+	// stopped polling is node.down's.
+	reportStaleAfter = 25 * time.Minute
 )
 
 // svcData is a container's watch state beside its down timer (the state's
@@ -65,12 +85,18 @@ const (
 // (an agent older than the field sends none, and its count is not 0);
 // Incs are the increases seen, as [unix seconds, increase], within
 // restartWindow; UnhealthySince is when the container was first read
-// unhealthy, in unix nanoseconds (0: it is not).
+// unhealthy, in unix nanoseconds (0: it is not). UpAfter is the failed
+// deployment after which the container was seen running: until it is,
+// the failure holds its service.down. Node is the node the state was
+// read on: the same container name on another node (the app moved)
+// starts afresh.
 type svcData struct {
+	Node           string     `json:"node,omitempty"`
 	Count          int        `json:"count"`
 	Known          bool       `json:"known,omitempty"`
 	Incs           [][2]int64 `json:"incs,omitempty"`
 	UnhealthySince int64      `json:"unhealthy_since,omitempty"`
+	UpAfter        string     `json:"up_after,omitempty"`
 }
 
 // watchServices is the service and disk watch over every online node.
@@ -84,13 +110,16 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 		if n.LastSeen.IsZero() || now.Sub(n.LastSeen) >= NodeOnlineWithin {
 			continue // offline: node.down speaks for it
 		}
-		body, _, err := s.st.NodeReportOf(ctx, n.ID)
+		body, at, err := s.st.NodeReportOf(ctx, n.ID)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			errs = append(errs, err)
 			continue
+		}
+		if now.Sub(at) >= reportStaleAfter {
+			continue // too old to say how the node is now
 		}
 		var rep Report
 		if json.Unmarshal([]byte(body), &rep) != nil {
@@ -102,18 +131,132 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 		if rep.ContainersUnknown {
 			continue // no information about its containers
 		}
+		gen, err := s.st.AssignmentGeneration(ctx, n.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		orgs, err := s.st.NodeGrants(ctx, n.ID)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		for _, org := range orgs {
-			if err := s.watchNodeServices(ctx, org, n, rep, now); err != nil {
+			if err := s.watchNodeServices(ctx, org, n, rep, rep.Generation >= gen, now); err != nil {
 				errs = append(errs, fmt.Errorf("node %s: services: %w", n.ID, err))
 			}
 		}
 	}
+	if err := s.closeGoneServices(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+// serviceIncidents are the kinds closeGoneServices closes.
+var serviceIncidents = []notify.Kind{notify.ServiceDown, notify.ServiceRestarting, notify.ServiceUnhealthy}
+
+// closeGoneServices closes, in every organisation, the open service
+// incidents whose app, node and service no fragment holds any more, with
+// no recovery, and drops the watch state of containers no fragment holds
+// on the node the state was read on.
+// The fragments are read whatever the nodes' state: an offline node's
+// services are still its app's.
+func (s *Service) closeGoneServices(ctx context.Context) error {
+	orgs, err := s.st.Orgs(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, o := range orgs {
+		if err := closeGoneServicesOf(ctx, s.watchScope(o.ID)); err != nil {
+			errs = append(errs, fmt.Errorf("org %s: %w", o.ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// closeGoneServicesOf is closeGoneServices for sc's organisation. A
+// fragment that does not parse holds what it held: nothing of its app is
+// closed or dropped.
+func closeGoneServicesOf(ctx context.Context, sc *store.Scoped) error {
+	frags, err := fragments(ctx, sc)
+	if err != nil {
+		return err
+	}
+	ids := map[string]string{}
+	subjects, containers, unread := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, fr := range frags {
+		id, ok := ids[fr.app]
+		if !ok {
+			id, err = sc.AppIDByName(ctx, fr.app)
+			if errors.Is(err, store.ErrNotFound) {
+				id, err = "", nil
+			}
+			if err != nil {
+				return err
+			}
+			ids[fr.app] = id
+		}
+		if id == "" {
+			continue
+		}
+		var frag fragmentContainers
+		if json.Unmarshal([]byte(fr.fragment), &frag) != nil {
+			unread[id] = true
+			continue
+		}
+		for _, c := range frag.Containers {
+			subjects[id+"/"+fr.node+"/"+serviceOf(c.Name, c.Labels)] = true
+			containers[id+"/"+fr.node+"/"+c.Name] = true
+		}
+	}
+	for _, k := range serviceIncidents {
+		sts, err := sc.NotifyStates(ctx, string(k)+"/")
+		if err != nil {
+			return err
+		}
+		for _, st := range sts {
+			// <kind>/<app id>/<node>/<subject>
+			parts := strings.SplitN(st.Key, "/", 4)
+			if !st.Open || len(parts) != 4 || unread[parts[1]] || subjects[parts[1]+"/"+parts[2]+"/"+parts[3]] {
+				continue
+			}
+			st.Open = false
+			if err := sc.PutNotifyState(ctx, st); err != nil {
+				return err
+			}
+		}
+	}
+	sts, err := sc.NotifyStates(ctx, "svc/")
+	if err != nil {
+		return err
+	}
+	for _, st := range sts {
+		// svc/<app id>/<container>, read on the node its data names.
+		id, name, _ := strings.Cut(strings.TrimPrefix(st.Key, "svc/"), "/")
+		var d svcData
+		_ = json.Unmarshal(st.Data, &d)
+		if containers[id+"/"+d.Node+"/"+name] || unread[id] {
+			continue
+		}
+		if err := sc.DeleteNotifyState(ctx, st.Key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// serviceOf is the service (or resource) a fragment's container labelled
+// l runs; its name when it has neither label.
+func serviceOf(name string, l map[string]string) string {
+	if svc := l[resolve.LabelService]; svc != "" {
+		return svc
+	}
+	if res := l[resolve.LabelResource]; res != "" {
+		return res
+	}
+	return name
 }
 
 // watchDisks raises disk.low for each of rep's filesystems at
@@ -157,8 +300,9 @@ type fragmentContainers struct {
 }
 
 // watchNodeServices watches org's containers on node n, as rep lists
-// them.
-func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Node, rep Report, now time.Time) error {
+// them. current says rep is of the node's assignment's generation or a
+// later one: a container it does not list is absent only then.
+func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Node, rep Report, current bool, now time.Time) error {
 	sc := s.watchScope(org)
 	frags, err := nodeFragments(ctx, sc, n.ID)
 	if err != nil {
@@ -175,7 +319,7 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 		}
 		var frag fragmentContainers
 		if err := json.Unmarshal([]byte(fr.fragment), &frag); err != nil {
-			errs = append(errs, fmt.Errorf("fragment of %s: %w", fr.app, err))
+			s.badFragment(org, fr, err)
 			continue
 		}
 		id, err := sc.AppIDByName(ctx, fr.app)
@@ -186,7 +330,7 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 			errs = append(errs, err)
 			continue
 		}
-		onPurpose, err := appChangingOnPurpose(ctx, sc, fr.app)
+		onPurpose, failed, err := appWatchInfo(ctx, sc, fr.app)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -195,19 +339,14 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 			if c.Labels[resolve.LabelRun] != "" || c.Labels[resolve.LabelApp] == resolve.PlatformApp {
 				continue
 			}
-			svc := c.Labels[resolve.LabelService]
-			if svc == "" {
-				svc = c.Labels[resolve.LabelResource]
-			}
-			if svc == "" {
-				svc = c.Name
-			}
+			svc := serviceOf(c.Name, c.Labels)
 			cs, present := states[c.Name]
 			if !present && c.PriorName != "" {
 				cs, present = states[c.PriorName]
 			}
 			w := containerWatch{org: org, appID: id, app: fr.app, node: n, name: c.Name, service: svc,
-				state: cs, present: present, countsKnown: len(rep.Disks) > 0, onPurpose: onPurpose}
+				state: cs, present: present, current: current, countsKnown: len(rep.Disks) > 0,
+				onPurpose: onPurpose, failedDeploy: failed}
 			if err := s.watchContainer(ctx, sc, w, now); err != nil {
 				errs = append(errs, fmt.Errorf("%s/%s: %w", fr.app, svc, err))
 			}
@@ -216,23 +355,51 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 	return errors.Join(errs...)
 }
 
-// appChangingOnPurpose reports whether work is being done on app's
-// containers on purpose: a deployment running, a rename or a move, or the
+// appWatchInfo reports whether work is being done on app's containers on
+// purpose (onPurpose): a deployment running, a rename or a move, or the
 // live prefix rename. Its containers going away or restarting then is no
-// incident.
-func appChangingOnPurpose(ctx context.Context, sc *store.Scoped, app string) (bool, error) {
+// incident. failed is the id of app's latest deployment when it failed
+// ("" otherwise).
+func appWatchInfo(ctx context.Context, sc *store.Scoped, app string) (onPurpose bool, failed string, err error) {
 	state, _, err := sc.AppState(ctx, app)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if state != "" {
-		return true, nil
+		return true, "", nil
 	}
 	b, err := sc.AppBusy(ctx, app, time.Time{})
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	return b.Deployments > 0 || b.PrefixRename, nil
+	if b.Deployments > 0 || b.PrefixRename {
+		return true, "", nil
+	}
+	ds, err := sc.DeploymentsLimit(ctx, app, 1)
+	if err != nil {
+		return false, "", err
+	}
+	if len(ds) == 1 && ds[0].State == DeployFailed {
+		failed = ds[0].ID
+	}
+	return false, failed, nil
+}
+
+// badFragment logs, once per version of the fragment, that org's fragment
+// fr does not parse: the watch skips it on every tick.
+func (s *Service) badFragment(org string, fr fragmentRow, err error) {
+	sum := sha256.Sum256([]byte(fr.fragment))
+	key, version := org+"/"+fr.app+"/"+fr.node, hex.EncodeToString(sum[:])
+	if s.watch.badFrags == nil {
+		s.watch.badFrags = map[string]string{}
+	}
+	if s.watch.badFrags[key] == version {
+		return
+	}
+	s.watch.badFrags[key] = version
+	// A parse error names a position and a type, never the fragment's values.
+	log.Printf("sheerglassd: notify: the fragment of app %s on node %s does not parse; its services are not watched: %v",
+		fr.app, fr.node, err)
 }
 
 // containerWatch is one container of the node's assignment, and what the
@@ -243,15 +410,24 @@ type containerWatch struct {
 	name, service   string
 	state           ContainerState
 	present         bool
+	// current says the report is of the node's assignment's generation:
+	// a container it does not list is absent only then.
+	current bool
 	// countsKnown says the report comes from an agent that reports
 	// restart counts (it reports disks too), so a count of 0 is 0. From
 	// an older agent a 0 is unknown.
 	countsKnown bool
 	onPurpose   bool
+	// failedDeploy is the app's latest deployment when it failed.
+	failedDeploy string
 }
 
 // watchContainer updates w's container's state key and raises what holds.
 func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w containerWatch, now time.Time) error {
+	if !w.present && !w.current {
+		// Not listed by a report older than the assignment: unknown.
+		return nil
+	}
 	key := "svc/" + w.appID + "/" + w.name
 	st, found, err := sc.NotifyStateOf(ctx, key)
 	if err != nil {
@@ -264,6 +440,10 @@ func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w contai
 	prev := st
 	prevData, _ := json.Marshal(d)
 	st.Key = key
+	if d.Node != w.node.ID {
+		// Another node's state, or none yet: start afresh here.
+		d, st.PendingSince = svcData{Node: w.node.ID}, time.Time{}
+	}
 
 	cs := w.state
 	// Restarts: an increase over the last count read is recorded with its
@@ -286,8 +466,18 @@ func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w contai
 
 	down := !w.present || (cs.State != StateRunning && cs.State != "restarting")
 	unhealthy := w.present && cs.Health == "unhealthy"
+	// After a failed deployment, its down containers were alerted as
+	// deploy.failed: held until one is seen running.
+	heldByFailure := false
+	if w.failedDeploy != "" && d.UpAfter != w.failedDeploy {
+		if w.present && cs.State == StateRunning {
+			d.UpAfter = w.failedDeploy
+		} else {
+			heldByFailure = true
+		}
+	}
 	switch {
-	case w.onPurpose || !down:
+	case w.onPurpose || heldByFailure || !down:
 		st.PendingSince = time.Time{}
 	case st.PendingSince.IsZero() || st.PendingSince.After(now):
 		st.PendingSince = now
@@ -316,7 +506,7 @@ func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w contai
 	base := notify.Event{Org: w.org, AppID: w.appID, App: w.app, Node: w.node.ID, NodeName: w.node.Name,
 		Subject: w.service, Link: "/apps/" + w.app}
 	var raise []notify.Event
-	if down && now.Sub(st.PendingSince) >= serviceRecheck {
+	if down && !heldByFailure && now.Sub(st.PendingSince) >= serviceRecheck {
 		e := base
 		e.Kind = notify.ServiceDown
 		if !cs.FinishedAt.IsZero() {

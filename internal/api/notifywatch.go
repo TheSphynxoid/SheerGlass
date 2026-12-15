@@ -78,6 +78,9 @@ type watchState struct {
 	// certAddr, when set (tests), is where the certificate is read in place
 	// of defaultCertAddr.
 	certAddr string
+	// badFrags is, per org/app/node, the hash of the fragment the service
+	// watch last logged as not parsing, so each version is logged once.
+	badFrags map[string]string
 }
 
 // due reports whether the watch name, run every every, is due at now, and
