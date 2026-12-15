@@ -119,7 +119,7 @@ func (s *Service) Proposals(ctx context.Context, a Actor, f ProposalQuery) ([]Pr
 	now := s.now()
 	out := []ProposalView{}
 	for _, p := range ps {
-		v := s.readProposal(ctx, a, p, names[p.AppID], now)
+		v := s.readProposal(ctx, sc, a, p, names[p.AppID], now)
 		if f.Open && v.State != store.ProposalOpen {
 			continue
 		}
@@ -147,13 +147,35 @@ func (s *Service) ProposalByID(ctx context.Context, a Actor, id string) (Proposa
 	if err != nil {
 		return ProposalView{}, err
 	}
-	return s.readProposal(ctx, a, p, names[p.AppID], s.now()), nil
+	return s.readProposal(ctx, sc, a, p, names[p.AppID], s.now()), nil
 }
 
 // readProposal is p as a reads it: without its diagnosis where a lacks
 // logs.read on its app.
-func (s *Service) readProposal(ctx context.Context, a Actor, p store.Proposal, app string, now time.Time) ProposalView {
+func (s *Service) readProposal(ctx context.Context, sc *store.Scoped, a Actor, p store.Proposal, app string, now time.Time) ProposalView {
 	v := proposalView(p, app, now)
+	if acc, err := s.st.Account(ctx, p.AccountID); err == nil {
+		v.Person = acc.Name
+	}
+	if g, err := s.st.Grant(ctx, p.GrantID); err == nil {
+		v.Mode = g.Mode
+		if v.Mode == "" {
+			v.Mode = store.ModeCareful
+		}
+	}
+	v.CanDecide = v.State == store.ProposalOpen && p.AccountID == a.Account && a.Account != ""
+	if v.State == store.ProposalOpen {
+		// What a deploy or a redeploy would change, judged now: the
+		// images per service, as an approval shows them.
+		for i, act := range p.Actions {
+			if act.State != store.ActionWaiting {
+				continue
+			}
+			if im := s.holdImages(ctx, sc, store.ApprovalHold{Method: act.Method, MaskedRequest: act.Request}); len(im) > 0 {
+				v.Actions[i].Plan = im
+			}
+		}
+	}
 	if !authorizer.Can(ctx, authz.Request{Principal: a.Access, Permission: authz.LogsRead, Org: a.Org, App: p.AppID}).Allow {
 		v.Diagnosis, v.DiagnosisOmitted = "", "needs logs.read"
 	}

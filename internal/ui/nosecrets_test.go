@@ -70,6 +70,7 @@ var readRoutes = map[string]string{
 	"GET /members":                 "/members",
 	"GET /tokens":                  "/tokens",
 	"GET /approvals":               "/approvals",
+	"GET /proposals":               "/proposals",
 	"GET /account":                 "/account",
 	"GET /invite":                  "/invite",
 	"GET /invite/{code}":           "/invite/sample-invite-code",
@@ -495,6 +496,8 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /tokens/{id}/revoke":              {path: "/tokens/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
 		"POST /grants/{id}/revoke":              {path: "/grants/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
 		"POST /grants/{id}/mode":                {path: "/grants/no-such-id/mode", form: url.Values{"mode": {"careful"}}},
+		// The secret typed as the authenticator code: not echoed.
+		"POST /proposals/{id}/decide": {path: "/proposals/no-such-id/decide", form: url.Values{"approve": {"0"}, "code": {app}}},
 		// A secret typed as the password and as the code: neither is echoed.
 		"POST /account/totp/rotate":         {form: url.Values{"password": {app}, "code": {"not a code"}}},
 		"POST /account/totp/rotate/confirm": {form: url.Values{"code": {app}}},

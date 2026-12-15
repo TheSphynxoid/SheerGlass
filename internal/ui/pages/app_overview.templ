@@ -20,6 +20,7 @@ templ AppOverview(p AppProps) {
 		@components.Stat("Domain", p.Domain, "")
 	}
 	@ContainersPanel(p)
+	@AppProposals(AppProposalsProps{Rows: p.Proposals})
 	<section class="panel" aria-labelledby="latest-h">
 		<h2 id="latest-h" class="section-title">Latest deployment</h2>
 		if len(p.Deployments) == 0 {

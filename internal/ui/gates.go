@@ -40,6 +40,7 @@ type (
 	orgGate    struct{}
 	appGate    struct{}
 	memberGate struct{}
+	listGate   struct{}
 )
 
 // orgReader reads the organisation's own state for a page. It reads only
@@ -197,6 +198,41 @@ func (m memberReader) pending(r *http.Request) int {
 	n := 0
 	for _, h := range hs {
 		if h.CanDecide {
+			n++
+		}
+	}
+	return n
+}
+
+// listReader reads the lists filtered to the apps an actor reaches (the
+// proposals of their agents) for the shell, which every page renders: it
+// exists only for an actor who may read some app of the session's
+// organisation, app-scoped members included.
+type listReader struct {
+	gate listGate
+	u    *UI
+	a    api.Actor
+}
+
+// listReads is a's listReader, for an actor who holds app.read on some
+// app of an organisation.
+func (u *UI) listReads(ctx context.Context, a api.Actor) (listReader, bool) {
+	if a.Org == "" || u.svc.Admit(ctx, a, api.Check{Kind: api.CheckFilter, Perm: authz.AppRead}, "") != nil {
+		return listReader{}, false
+	}
+	return listReader{u: u, a: a}, true
+}
+
+// proposals is the number of open proposals this person's own agents made
+// that wait for their decision.
+func (l listReader) proposals(r *http.Request) int {
+	vs, err := l.u.svc.Proposals(r.Context(), l.a, api.ProposalQuery{Open: true})
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, v := range vs {
+		if v.CanDecide {
 			n++
 		}
 	}

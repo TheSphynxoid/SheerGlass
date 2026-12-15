@@ -1273,6 +1273,12 @@ sheerglass proposals withdraw <id>                     # POST /v1/proposals/{id}
   be one your own access allows.
 - **The diagnosis** is left out (`diagnosis_omitted: "needs logs.read"`)
   for a reader without `logs.read` on the app: it quotes the app's logs.
+- **In the web UI**, Proposals in the sidebar lists them, with a count of
+  the ones waiting for your decision; an app's Overview shows its open
+  ones. A proposal's page shows the diagnosis, each action with why and
+  its request, and the images a deploy would pull; tick the actions to
+  approve, or reject the proposal. The page asks for a code when none
+  was entered in the last 5 minutes.
 - **Withdrawing** is the agent's: the agent that made an open proposal
   takes it back (it reads `withdrawn`); a person rejects instead.
 

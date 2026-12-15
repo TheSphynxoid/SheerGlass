@@ -1,0 +1,248 @@
+package pages
+
+import (
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// ProposalRow is one proposal as a list shows it. Agent names the agent:
+// "<label> (<client>, <mode>) for <person>".
+type ProposalRow struct {
+	ID, App, Agent, State string
+	Created, Expires      string
+	Actions               int
+	// CanDecide: the proposal is open and the session is its own person.
+	CanDecide bool
+}
+
+// ProposalAction is one action of a proposal: its number (from 1), its
+// index as the form sends it, the gate's tag and reason, why the agent
+// proposes it, the request as stored (it carries no secret value), and
+// what it would change where the server can tell (Images, for a deploy or
+// a redeploy). ToAgent: a run's output goes to the agent.
+type ProposalAction struct {
+	Number                         int
+	Idx, Route, Tag, Reason, Why   string
+	Request, State, Result         string
+	Waiting, ToAgent               bool
+	Images                         []ApprovalImage
+}
+
+// ProposalsProps is the Proposals page.
+type ProposalsProps struct {
+	Layout components.LayoutProps
+	Rows   []ProposalRow
+}
+
+// ProposalProps is one proposal's page. NeedCode: the session's
+// authenticator code is older than 5 minutes (or there is none), so the
+// form asks for one.
+type ProposalProps struct {
+	Layout           components.LayoutProps
+	CSRF             string
+	Row              ProposalRow
+	Diagnosis        string
+	DiagnosisOmitted string
+	Actions          []ProposalAction
+	NeedCode         bool
+	Notice           *Notice
+}
+
+// AppProposalsProps is the card of an app's open proposals on its
+// overview.
+type AppProposalsProps struct {
+	Rows []ProposalRow
+}
+
+// Proposals lists the proposals on the apps the member reads.
+templ Proposals(p ProposalsProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Proposals", p.Layout.Org)
+		<section class="panel" aria-labelledby="proposals-h">
+			<h2 id="proposals-h" class="section-title">Agent proposals</h2>
+			<p class="panel-note">An agent found something wrong with an app and proposes how to fix it. Nothing runs until its person approves; an undecided proposal runs out after 24 hours.</p>
+			if len(p.Rows) == 0 {
+				<p class="panel-note">No proposals.</p>
+			} else {
+				@proposalTable(p.Rows)
+			}
+		</section>
+	}
+}
+
+templ proposalTable(rows []ProposalRow) {
+	<table class="tbl">
+		<thead>
+			<tr>
+				<th scope="col">Proposal</th>
+				<th scope="col">App</th>
+				<th scope="col">Agent</th>
+				<th scope="col">State</th>
+				<th scope="col">Runs out</th>
+				<th scope="col"><span class="sr-only">Actions</span></th>
+			</tr>
+		</thead>
+		<tbody>
+			for _, r := range rows {
+				<tr>
+					<td>
+						<b>{ actionCount(r.Actions) }</b>
+						<div class="cell-muted">{ r.ID }</div>
+					</td>
+					<td>{ r.App }</td>
+					<td>{ r.Agent }</td>
+					<td>{ r.State }</td>
+					<td class="cell-muted whitespace-nowrap">{ r.Expires }</td>
+					<td class="cell-end">
+						<a class="btn" href={ templ.SafeURL("/proposals/" + r.ID) }>
+							@components.Icon("arrow-right")
+							if r.CanDecide {
+								<span>Review</span>
+							} else {
+								<span>Open</span>
+							}
+						</a>
+					</td>
+				</tr>
+			}
+		</tbody>
+	</table>
+}
+
+// AppProposals is the card of an app's open proposals (nothing when none).
+templ AppProposals(p AppProposalsProps) {
+	if len(p.Rows) > 0 {
+		<section class="panel" aria-labelledby="app-proposals-h">
+			<h2 id="app-proposals-h" class="section-title">Open proposals</h2>
+			@proposalTable(p.Rows)
+		</section>
+	}
+}
+
+// Proposal is one proposal: the diagnosis, its actions, and the decision
+// form for its person.
+templ Proposal(p ProposalProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Proposal", p.Layout.Org)
+		@SectionNotice(p.Notice, "proposals")
+		<section class="panel" aria-labelledby="proposal-h">
+			<h2 id="proposal-h" class="section-title">{ actionCount(p.Row.Actions) + " on " + p.Row.App }</h2>
+			<dl class="kv">
+				<dt>Agent</dt>
+				<dd>{ p.Row.Agent }</dd>
+				<dt>State</dt>
+				<dd>{ p.Row.State }</dd>
+				<dt>Proposed</dt>
+				<dd>{ p.Row.Created }</dd>
+				<dt>Runs out</dt>
+				<dd>{ p.Row.Expires }</dd>
+			</dl>
+			<h3 class="section-title">Diagnosis</h3>
+			if p.DiagnosisOmitted != "" {
+				<p class="panel-note">{ "Not shown: it " + p.DiagnosisOmitted + "." }</p>
+			} else {
+				<pre class="input" tabindex="0">{ p.Diagnosis }</pre>
+			}
+		</section>
+		<form class="panel" method="post" action={ templ.SafeURL("/proposals/" + p.Row.ID + "/decide") } aria-labelledby="actions-h">
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<h2 id="actions-h" class="section-title">Actions</h2>
+			<p class="panel-note">Approved actions run in this order. The first one that fails stops the rest, and an action is called off if the app changed since you approved it.</p>
+			for _, a := range p.Actions {
+				<div class="panel-sub">
+					<h3 class="section-title">
+						if p.Row.CanDecide && a.Waiting {
+							<label>
+								<input type="checkbox" name="approve" value={ a.Idx } checked/>
+								{ actionTitle(a) }
+							</label>
+						} else {
+							{ actionTitle(a) }
+						}
+						if a.Tag == "risky" {
+							@components.Badge(components.BadgeWarn, "risky")
+						} else {
+							@components.Badge(components.BadgeNeutral, "safe")
+						}
+					</h3>
+					<p>{ a.Reason }</p>
+					<p class="panel-note">{ "Why: " + a.Why }</p>
+					if a.ToAgent {
+						<p class="panel-note">its output goes to the agent</p>
+					}
+					if !a.Waiting {
+						<p class="panel-note">
+							{ a.State }
+							if a.Result != "" {
+								{ ": " + a.Result }
+							}
+						</p>
+					}
+					if len(a.Images) > 0 {
+						<table class="tbl">
+							<thead>
+								<tr>
+									<th scope="col">Service</th>
+									<th scope="col">Running now</th>
+									<th scope="col">After this action</th>
+									<th scope="col">Change</th>
+								</tr>
+							</thead>
+							<tbody>
+								for _, im := range a.Images {
+									<tr>
+										<td><b>{ im.Service }</b></td>
+										<td class="cell-muted">{ orNone(im.Old) }</td>
+										<td class="cell-muted">{ orNone(im.New) }</td>
+										<td>{ im.Change }</td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					}
+					<pre class="input json" tabindex="0">{ a.Request }</pre>
+				</div>
+			}
+			if p.Row.CanDecide {
+				if p.NeedCode {
+					<label class="field">
+						<span class="label">Authenticator code</span>
+						<input class="input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"/>
+					</label>
+					<p class="panel-note">Approving needs a code from your authenticator app. Rejecting does not.</p>
+				}
+				<button type="submit" class="btn btn-primary">
+					@components.Icon("check")
+					<span>Approve the ticked actions</span>
+				</button>
+				<button type="submit" class="btn" name="reject" value="yes" formnovalidate>
+					@components.Icon("x")
+					<span>Reject the proposal</span>
+				</button>
+			}
+		</form>
+		<p><a class="link" href="/proposals">Back to proposals</a></p>
+	}
+}
+
+// actionCount is "1 action" or "n actions".
+func actionCount(n int) string {
+	if n == 1 {
+		return "1 action"
+	}
+	return strconv.Itoa(n) + " actions"
+}
+
+// actionTitle is "<n>. <route>".
+func actionTitle(a ProposalAction) string {
+	return strconv.Itoa(a.Number) + ". " + a.Route
+}
+
+// orNone is s, or "none" when empty.
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
+}

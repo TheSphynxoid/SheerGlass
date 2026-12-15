@@ -24,7 +24,6 @@ const (
 	exemptAgentOnly = "an agent-only flow"
 	// Its page is the next task of the same release: the release is not
 	// done while one stands.
-	exemptLaterTask = "its UI page lands later in the same release"
 )
 
 // uiExempt are the service writes no UI route reaches, each with its
@@ -49,7 +48,6 @@ var uiExempt = map[string]string{
 	"RevealSecret":      exemptCredential,
 	"Propose":           exemptAgentOnly, // an agent proposes; the person decides each action
 	"WithdrawProposal":  exemptAgentOnly, // an agent takes its own proposal back; the person rejects instead
-	"DecideProposal":    exemptLaterTask, // the Proposals page (plan Task 16) decides it; until then the API and CLI do
 	"RequestSecretFill": exemptAgentOnly, // an agent asks; the person types the value at POST /approvals/{id}/fill
 }
 
@@ -83,7 +81,7 @@ func TestEveryWriteHasAUIRoute(t *testing.T) {
 			t.Errorf("(*api.Service).%s: no UI route reaches it and it is not in uiExempt", m)
 		}
 	}
-	reasons := []string{exemptMachinery, exemptCredential, exemptAgentOnly, exemptLaterTask}
+	reasons := []string{exemptMachinery, exemptCredential, exemptAgentOnly}
 	for m, reason := range uiExempt {
 		if !slices.Contains(serviceWrites, m) {
 			t.Errorf("uiExempt %s: not a service write", m)

@@ -29,6 +29,7 @@ var readRouteExempt = map[string]string{
 	"GET /device":          "public entry only; consent_test.go checks the page carries no credential",
 	"GET /oauth/authorize": "public entry only; consent_test.go checks the page carries no credential",
 	"GET /approvals/{id}":  "needs a hold; approvals_test.go checks the page shows only the masked request",
+	"GET /proposals/{id}":  "needs a proposal; proposals_test.go checks the page shows only the masked request",
 }
 
 // serviceReads are the *api.Service methods that change nothing

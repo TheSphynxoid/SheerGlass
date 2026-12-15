@@ -114,6 +114,8 @@ var parity = []parityRow{
 		APIRoute: "DELETE /v1/tokens/{id}", APIHandler: "handleRevokeToken", CLI: "tokens revoke"},
 	{UIRoute: "POST /grants/{id}/revoke", UIHandler: "revokeGrant", ServiceMethod: "RevokeGrant",
 		APIRoute: "DELETE /v1/grants/{id}", APIHandler: "handleRevokeGrant", CLI: "grants revoke"},
+	{UIRoute: "POST /proposals/{id}/decide", UIHandler: "decideProposal", ServiceMethod: "DecideProposal",
+		APIRoute: "POST /v1/proposals/{id}/decide", APIHandler: "handleDecideProposal", CLI: "proposals approve"},
 	{UIRoute: "POST /grants/{id}/mode", UIHandler: "setGrantMode", ServiceMethod: "SetGrantMode",
 		APIRoute: "POST /v1/grants/{id}/mode", APIHandler: "handleSetGrantMode", CLI: "grants set"},
 	{UIRoute: "POST /platform/invites", UIHandler: "platformInvite", ServiceMethod: "CreatePlatformInvite",

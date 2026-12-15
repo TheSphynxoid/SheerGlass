@@ -257,6 +257,12 @@ var routes = []struct {
 	{Route{http.MethodPost, "/approvals/{id}/approve", api.ClassPublic}, action, needMember, (*UI).approveHold},
 	{Route{http.MethodPost, "/approvals/{id}/deny", api.ClassPublic}, action, needMember, (*UI).denyHold},
 	{Route{http.MethodPost, "/approvals/{id}/fill", api.ClassPublic}, action, needsOrg(authz.SecretsWrite, authz.AppRead, authz.OrgRead), (*UI).fillHold},
+	// Proposals: what an agent proposes to fix on an app. Its person ticks
+	// the actions to approve, with a recent authenticator code; the server
+	// runs them.
+	{Route{http.MethodGet, "/proposals", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).proposalsPage},
+	{Route{http.MethodGet, "/proposals/{id}", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).proposalPage},
+	{Route{http.MethodPost, "/proposals/{id}/decide", api.ClassPublic}, action, needsAny(authz.AppRead), (*UI).decideProposal},
 	{Route{http.MethodPost, "/sign-out", api.ClassPublic}, action, needSession, (*UI).signOut},
 	{Route{http.MethodPost, "/sign-out-everywhere", api.ClassPublic}, action, needSession, (*UI).signOutEverywhere},
 	{Route{http.MethodGet, "/platform", api.ClassPrivate}, platform, needPlatform, (*UI).platformOverview},

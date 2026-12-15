@@ -53,12 +53,18 @@ type ProposedAction struct {
 
 // ProposalView is a stored proposal as its agent and its person see it.
 type ProposalView struct {
-	ID        string `json:"id"`
-	App       string `json:"app"`
-	AppID     string `json:"app_id"`
-	GrantID   string `json:"grant_id"`
-	Label     string `json:"label"`
-	Client    string `json:"client"`
+	ID      string `json:"id"`
+	App     string `json:"app"`
+	AppID   string `json:"app_id"`
+	GrantID string `json:"grant_id"`
+	Label   string `json:"label"`
+	Client  string `json:"client"`
+	// Person is the name of the grant's person, who alone decides; Mode
+	// the grant's mode now (careful or auto); CanDecide is set for that
+	// person, on a proposal still open. Read paths fill them.
+	Person    string `json:"person,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	CanDecide bool   `json:"can_decide,omitempty"`
 	Diagnosis string `json:"diagnosis"`
 	// DiagnosisOmitted says why Diagnosis is empty: the reader lacks
 	// logs.read on the app, and the diagnosis quotes its logs (Call 12).

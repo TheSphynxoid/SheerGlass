@@ -1787,6 +1787,9 @@
           "app_id": {
             "type": "string"
           },
+          "can_decide": {
+            "type": "boolean"
+          },
           "client": {
             "type": "string"
           },
@@ -1823,6 +1826,13 @@
             "type": "string"
           },
           "label": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "person": {
+            "description": "Person is the name of the grant's person, who alone decides; Mode the grant's mode now (careful or auto); CanDecide is set for that person, on a proposal still open. Read paths fill them.",
             "type": "string"
           },
           "state": {

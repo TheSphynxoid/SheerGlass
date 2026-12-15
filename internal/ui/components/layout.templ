@@ -41,6 +41,9 @@ type LayoutProps struct {
 	// Pending is how many requests wait for the signed-in person's
 	// approval; the sidebar shows it beside Approvals.
 	Pending int
+	// Proposals is how many of the signed-in person's agents' proposals
+	// are open for their decision; the sidebar shows it beside Proposals.
+	Proposals int
 	// NewOrg offers "New organisation" beside the switcher: the session's
 	// actor holds org.write at organisation scope (what creating one
 	// asks).
@@ -103,7 +106,7 @@ templ Layout(p LayoutProps) {
 			if p.Context != nil {
 				@ContextSidebar(*p.Context, p.Version)
 			} else {
-				@SidebarFor(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.AppScoped, p.NoSettings, p.Pending)
+				@SidebarCounts(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.AppScoped, p.NoSettings, NavCounts{Approvals: p.Pending, Proposals: p.Proposals})
 			}
 			<div class="shell-main">
 				@Topbar(p)
