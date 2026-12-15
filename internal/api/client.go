@@ -213,20 +213,25 @@ func CodeOf(err error) string {
 
 // responseError reads a non-2xx answer's {"error": ..., "code": ...} body.
 func responseError(resp *http.Response) *Error {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return errorOf(resp.StatusCode, raw)
+}
+
+// errorOf is the error of a non-2xx answer of status whose body is raw.
+func errorOf(status int, raw []byte) *Error {
 	var eb struct {
 		ErrorBody
 		ApprovalID  string `json:"approval_id"`
 		ApprovalURL string `json:"approval_url"`
 	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if json.Unmarshal(raw, &eb) != nil || eb.Error == "" {
-		eb.Error = http.StatusText(resp.StatusCode)
+		eb.Error = http.StatusText(status)
 	}
-	e := &Error{Status: resp.StatusCode, Message: eb.Error, Code: eb.Code, ErrorID: eb.ErrorID}
+	e := &Error{Status: status, Message: eb.Error, Code: eb.Code, ErrorID: eb.ErrorID}
 	// A server before error codes says approval_required in the error
 	// text alone.
 	held := eb.Code == CodeApprovalRequired || (eb.Code == "" && eb.Error == "approval_required")
-	if resp.StatusCode == http.StatusForbidden && held && eb.ApprovalID != "" {
+	if status == http.StatusForbidden && held && eb.ApprovalID != "" {
 		e.held = &heldAnswer{ID: eb.ApprovalID, URL: eb.ApprovalURL}
 	}
 	return e
@@ -1164,6 +1169,86 @@ func (c *Client) UpdateCIRule(ctx context.Context, id string, req CIRuleRequest)
 func (c *Client) DeleteCIRule(ctx context.Context, id, code string) error {
 	_, err := c.do(ctx, http.MethodDelete, "/v1/ci/rules/"+seg(id), c.Token, CodeRequest{Code: code}, nil)
 	return err
+}
+
+// CIWorkflow is the GitHub Actions workflow template of the CI trust rule
+// id (GET /v1/ci/rules/{id}/workflow), as YAML text.
+func (c *Client) CIWorkflow(ctx context.Context, id string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/v1/ci/rules/"+seg(id)+"/workflow", nil)
+	if err != nil {
+		return "", err
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", responseError(resp)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return string(b), err
+}
+
+// DeployFromCI posts a CI deploy (POST /v1/ci/deploy) with jwt, a GitHub
+// Actions job's OIDC token, as its bearer, and approval, unless "", as its
+// Approval header: the re-send of a held deploy, with a fresh token. The
+// client's own token is not sent. A held deploy is no error: its answer
+// (403 approval_required) comes back with State held, the approval's id
+// and URL, and the follow handle. No error carries the token or the
+// handle.
+func (c *Client) DeployFromCI(ctx context.Context, jwt, approval string, in CIDeployRequest) (CIDeployResponse, error) {
+	payload, err := json.Marshal(in)
+	if err != nil {
+		return CIDeployResponse{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v1/ci/deploy", bytes.NewReader(payload))
+	if err != nil {
+		return CIDeployResponse{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+jwt)
+	if approval != "" {
+		req.Header.Set("Approval", approval)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return CIDeployResponse{}, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return CIDeployResponse{}, fmt.Errorf("sheerglassd: read POST /v1/ci/deploy: %w", err)
+	}
+	var out CIDeployResponse
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return CIDeployResponse{}, fmt.Errorf("sheerglassd: decode POST /v1/ci/deploy: %w", err)
+		}
+		return out, nil
+	case resp.StatusCode == http.StatusForbidden:
+		var held struct {
+			Code string `json:"code"`
+			CIDeployResponse
+		}
+		if json.Unmarshal(raw, &held) == nil && held.Code == CodeApprovalRequired && held.Follow != "" && held.ApprovalID != "" {
+			held.CIDeployResponse.State = "held"
+			return held.CIDeployResponse, nil
+		}
+	}
+	return CIDeployResponse{}, errorOf(resp.StatusCode, raw)
+}
+
+// FollowCI reads a CI deploy through its follow handle (GET
+// /v1/ci/follow), the bearer; the client's own token is not sent.
+func (c *Client) FollowCI(ctx context.Context, handle string) (CIFollowView, error) {
+	var out CIFollowView
+	_, err := c.do(ctx, http.MethodGet, "/v1/ci/follow", handle, nil, &out)
+	return out, err
 }
 
 // Grants lists the caller's agent grants (the organisation's, for owners

@@ -32,6 +32,10 @@ func exitFor(err error) int {
 	if errors.As(err, &ue) || isFlagError(err) {
 		return exitUsage
 	}
+	var ce codedErr
+	if errors.As(err, &ce) {
+		return exitFor(&api.Error{Code: ce.code})
+	}
 	var ae *api.Error
 	if !errors.As(err, &ae) {
 		return exitOther
@@ -41,7 +45,7 @@ func exitFor(err error) int {
 		return exitHeld
 	case code == api.CodeNotFound, code == "" && ae.Status == http.StatusNotFound:
 		return exitNotFound
-	case slices.Contains([]string{api.CodeUnauthenticated, api.CodeForbidden, api.CodeApprovalRefused}, code),
+	case slices.Contains([]string{api.CodeUnauthenticated, api.CodeForbidden, api.CodeApprovalRefused, api.CodeCIRefused}, code),
 		code == "" && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden):
 		return exitDenied
 	case slices.Contains([]string{api.CodeConflict, api.CodeRetry, api.CodePlanChanged, api.CodeAgentTooOld}, code),
@@ -50,6 +54,13 @@ func exitFor(err error) int {
 	}
 	return exitOther
 }
+
+// codedErr is a failure the CLI itself tells, named by the API error code
+// whose exit it exits with (a denied CI approval exits as
+// approval_refused does).
+type codedErr struct{ code, msg string }
+
+func (e codedErr) Error() string { return e.msg }
 
 // errFlag marks a flag the flag package refused.
 type errFlag struct{ err error }

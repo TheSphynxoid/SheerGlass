@@ -426,6 +426,102 @@ SheerGlass keeps running until the app's next deploy applies the new build:
 the next deploy`, and so does the app's page in the UI. A container whose
 config changes before then is recreated with the new build.
 
+### Deploy from GitHub Actions
+
+A repository's own GitHub Actions workflow can build its images and deploy
+them by digest, with nothing long-lived stored in GitHub. The job proves
+itself with its GitHub OIDC token (`permissions: id-token: write`), which
+lives for minutes and deploys once; SheerGlass checks it against the
+organisation's **CI trust rules**.
+
+- **A trust rule** names the repository (pinned by its GitHub ids, so a
+  rename or a transfer keeps deploying and another repository that takes
+  the old name gets nothing), the refs (`refs/heads/<branch>` exactly, or
+  `refs/tags/<pattern>` with one `*`, which needs an environment), the
+  workflow file, the GitHub environment, the events (`push`,
+  `workflow_dispatch`, `release`; never a pull request), the apps it may
+  deploy, the image sources it allows (the default is the organisation's
+  `registry` as `<registry>/<app>-<service>`), whether self-hosted runners
+  may use it, and at most how many deploys an hour (30). Rules are tried in
+  name order; the first that matches decides. A token no rule allows is
+  refused with one text, `no trust rule allows this deploy (request <id>)`,
+  whatever failed; the organisation's audit log says which check.
+- **Two modes.** `images` (the default) sets the images of the app's
+  `build:` services and nothing else: the request's spec, if sent, must
+  equal the stored one, and the app must exist. `spec` deploys the
+  repository's `sheerglass.yaml` too.
+- **Holds.** In mode `spec`, a risky change (a domain, a job, a mount, a
+  network and the like, as for an agent) is held for a person: the CLI
+  prints `waiting for approval: <url>` and waits up to 15 minutes. A
+  member who holds `deploy` on the app and `ci.manage` approves it on the
+  Approvals page; the CLI then sends the deploy again with a fresh token
+  and the approval (see "Approvals, secret pipes and fill-in requests"). A
+  denied or expired approval fails the job (exit 4).
+- **The follow handle.** An accepted deploy's answer carries a handle
+  (`sgf_…`, 30 minutes) that reads only that deploy: queued (one deploy of
+  an app at a time; a newer acceptance supersedes a waiting one), started,
+  unchanged (the app already runs it: nothing is deployed), and its
+  deployment. The approved re-send gets a new handle.
+- CI deploys need the public entry: the token's audience is
+  `https://<public.hostname>/ci`, and with `public.mode` off none is
+  accepted.
+
+In the workflow, the SheerGlass Action (`action/`, pinned by commit SHA)
+runs
+
+```sh
+sheerglass deploy --oidc --server https://<public.hostname> --org <org id> --app <app> \
+  --image web=ghcr.io/acme/shop-web@sha256:<64 hex> [--spec sheerglass.yaml] [--timeout 10m]
+```
+
+It reads the job's token endpoint (`ACTIONS_ID_TOKEN_REQUEST_URL` and
+`ACTIONS_ID_TOKEN_REQUEST_TOKEN`), never the config file or a token, and
+never builds. It prints `::add-mask::` for the token and for each follow
+handle before anything else, and neither appears anywhere else. It follows
+the deploy until its deployment is done (`deployed <app> at <sha7>`) or
+failed (exit 1); unchanged and superseded deploys exit 0. A job without
+`id-token: write`, or a run outside Actions, exits 2 with `no GitHub OIDC
+token: the job needs "permissions: id-token: write"
+(ACTIONS_ID_TOKEN_REQUEST_URL is unset)`, having sent nothing. A server
+before v0.19.0 says `this server is older than v0.19.0: CI deploys need
+v0.19.0 or later`.
+
+Owners and admins (`ci.manage`) manage the rules; any member with
+`org.read` reads them. Every change takes a current authenticator code,
+asked on the terminal or given as `--code`: an integration token or an
+agent cannot manage rules.
+
+```sh
+sheerglass ci rules list [--json]
+sheerglass ci rules show <name|id> [--json]
+sheerglass ci rules add deploy-shop --repo acme/shop --ref refs/heads/main \
+  --workflow .github/workflows/sheerglass-shop.yml --env production --app shop
+sheerglass ci rules set deploy-shop --max-per-hour 10   # only the flags given change
+sheerglass ci rules rm deploy-shop
+sheerglass ci rules workflow deploy-shop > .github/workflows/sheerglass-shop.yml
+```
+
+- `add` takes `--app` (repeatable) or `--all-apps`, `--mode images|spec`,
+  `--image-source <prefix ending in />` or `*` (repeatable), `--event`
+  (repeatable), `--self-hosted`, `--max-per-hour`, `--expires 2027-06-01`,
+  `--job-workflow-ref` and `--job-workflow-sha` (for a reusable workflow).
+  Without `--repo-id` and `--owner-id`, the server asks GitHub for a public
+  repository's ids; a private one is pinned by its first matching token
+  (`show` says `not pinned`).
+- `set` changes only the flags given (`--expires never` clears the
+  expiry); `rm` deletes the rule, and its repository can no longer deploy.
+- `workflow` prints a workflow to commit: on a push to the rule's first
+  branch it builds each build service of the rule's first app, pushes it
+  to the organisation's registry (on ghcr.io with the run's
+  `GITHUB_TOKEN`; another registry needs its own login, as the template
+  says), and deploys it with the Action, pinned by this server's commit.
+- API: `GET /v1/ci/rules`, `GET /v1/ci/rules/{id}`,
+  `GET /v1/ci/rules/{id}/workflow`, `POST /v1/ci/rules`,
+  `PUT /v1/ci/rules/{id}` (every field) and `DELETE /v1/ci/rules/{id}`,
+  each write with `"code"` in its body; `POST /v1/ci/deploy` and
+  `GET /v1/ci/follow` for the job. Audit: `ci.rule.*`, `ci.deploy.*`;
+  the deployment records the run (repository, ref, commit, workflow, run).
+
 ### Env and secrets
 
 ```sh
@@ -1980,7 +2076,7 @@ code that says why, so a script can branch without reading the message:
 | 1 | Anything else (the message says what) |
 | 2 | The command line is wrong: a missing or extra argument, an unknown flag |
 | 3 | What it names does not exist, or is outside your reach (API code `not_found`) |
-| 4 | No valid token, or the token may not do this (`unauthenticated`, `forbidden`, `approval_refused`) |
+| 4 | No valid token, or the token may not do this (`unauthenticated`, `forbidden`, `approval_refused`, `ci_refused`) |
 | 5 | The current state refuses it, often worth retrying after a look (`conflict`, `retry`, `plan_changed`, `agent_too_old`) |
 | 6 | An agent's request waits for a person's approval (`approval_required`) |
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -19,6 +20,9 @@ import (
 
 // SpecFile is the app spec deploy reads from --dir.
 const SpecFile = "sheerglass.yaml"
+
+// oidcUsage is the command line of a deploy from GitHub Actions.
+const oidcUsage = "deploy --oidc --server https://<host> --org <id> --app <app> [--image service=ref ...] [--spec sheerglass.yaml] [--timeout 10m]"
 
 // DefaultDeployTimeout is how long deploy follows a deployment.
 const DefaultDeployTimeout = 10 * time.Minute
@@ -40,18 +44,40 @@ func (m imageFlags) Set(v string) error {
 // deploy builds the spec's build services that --image does not name,
 // posts the spec with their digests and follows the deployment.
 func (c *CLI) deploy(ctx context.Context, args []string) error {
-	f := c.newFlags("deploy", "deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]")
+	f := c.newFlags("deploy", "deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m] | "+oidcUsage)
 	dir := f.String("dir", ".", "directory holding "+SpecFile+" (the repo)")
 	images := imageFlags{}
 	f.Var(images, "image", "service=ref: deploy ref for service instead of building it (repeatable)")
 	noWait := f.Bool("no-wait", false, "do not follow the deployment")
 	timeout := f.Duration("timeout", DefaultDeployTimeout, "how long to follow the deployment")
+	oidc := f.Bool("oidc", false, "in a GitHub Actions job: deploy by digest with the job's OIDC token, as a CI trust rule allows (never reads the config or a token)")
+	org := f.String("org", "", "with --oidc: the organisation's id")
+	appName := f.String("app", "", "with --oidc: the app to deploy")
+	specPath := f.String("spec", "", "with --oidc: a "+SpecFile+" to deploy (for a trust rule of mode spec)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 0 {
 		return f.usageError()
+	}
+	given := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { given[fl.Name] = true })
+	if *oidc {
+		for _, name := range []string{"dir", "no-wait", "token-file"} {
+			if given[name] {
+				return usageErr{fmt.Sprintf("deploy --oidc takes no --%s: it never builds, always follows, and uses the job's OIDC token\nusage: sheerglass %s", name, oidcUsage)}
+			}
+		}
+		if f.server == "" || *org == "" || *appName == "" {
+			return usageErr{"deploy --oidc needs --server, --org and --app\nusage: sheerglass " + oidcUsage}
+		}
+		return c.deployOIDC(ctx, oidcDeploy{server: f.server, org: *org, app: *appName, spec: *specPath, images: images, timeout: *timeout})
+	}
+	for _, name := range []string{"org", "app", "spec"} {
+		if given[name] {
+			return usageErr{fmt.Sprintf("--%s goes with --oidc (a deploy from GitHub Actions); a deploy from a repo reads --dir", name)}
+		}
 	}
 	root, err := filepath.Abs(*dir)
 	if err != nil {

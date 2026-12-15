@@ -23,6 +23,17 @@ var errUnknownRoute = errors.New("the server does not support this command; it i
 // status, passes through unchanged. The sign-in commands map their own 401
 // with signInErr before an error reaches here.
 func explain(err error) error {
+	var ce *ciErr
+	if errors.As(err, &ce) {
+		var ae *api.Error
+		if errors.As(ce.err, &ae) && unknownRoute(ae) {
+			return errCIOlder
+		}
+		if ce.tokenless {
+			return ce.err // a 401 there is not about the saved token
+		}
+		return explain(ce.err)
+	}
 	var nt *tokenlessErr
 	if errors.As(err, &nt) {
 		return nt.err

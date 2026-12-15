@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -35,6 +36,17 @@ commands:
   accept-invite <code> [--pin sha256:...]
                                  (create your account from an invite and set up its authenticator; signed in, join the invite's organisation with your account)
   deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
+  deploy --oidc --server https://<host> --org <id> --app <app> [--image service=ref ...] [--spec sheerglass.yaml] [--timeout 10m]
+                                 (in a GitHub Actions job: deploy by digest with the job's OIDC token, as a CI trust rule allows; never reads the config)
+  ci rules list [--json]         (the organisation's CI trust rules, in the order they are tried)
+  ci rules show <name|id> [--json]
+  ci rules add <name> --repo owner/name --ref refs/heads/main [--ref ...] --workflow .github/workflows/x.yml [--env production]
+        [--app a ...|--all-apps] [--mode images|spec] [--image-source prefix ...] [--event push ...] [--self-hosted]
+        [--max-per-hour 30] [--expires 2027-06-01] [--repo-id N --owner-id N] [--job-workflow-ref R] [--job-workflow-sha S] [--code C]
+                                 (owners and admins, with a current authenticator code: asked on the terminal, or --code)
+  ci rules set <name|id> <flags of add> (change the flags given; the rest stay; --code as for add)
+  ci rules rm <name|id> [--code C]
+  ci rules workflow <name|id>    (a GitHub Actions workflow that builds and deploys with the rule, to commit)
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
   apps [--json]
   apps rename <app> <new> [--yes]
@@ -169,9 +181,16 @@ type CLI struct {
 	// jsonErrors prints a failure as JSON (the command line has --json).
 	jsonErrors bool
 
-	// clk is the clock of the agent token refresh and its lock (nil:
-	// clock.Real); a fake in tests.
+	// Getenv reads the environment (nil: os.Getenv): deploy --oidc reads
+	// the GitHub Actions job's token endpoint from it.
+	Getenv func(string) string
+
+	// clk is the clock of the agent token refresh and its lock, and of
+	// deploy --oidc's waits (nil: clock.Real); a fake in tests.
 	clk clock.Clock
+	// httpClient is deploy --oidc's HTTP client, for the job's token
+	// endpoint and the server (nil: a plain one); tests route it.
+	httpClient *http.Client
 }
 
 func (c *CLI) version() string {
@@ -226,8 +245,11 @@ func (c *CLI) exitCode(err error) int {
 	}
 	out := errorJSON{Error: msg.Error(), Exit: code}
 	var ae *api.Error
+	var ce codedErr
 	if errors.As(err, &ae) {
 		out.Code, out.Status, out.ErrorID = ae.Code, ae.Status, ae.ErrorID
+	} else if errors.As(err, &ce) {
+		out.Code = ce.code
 	} else if code == exitUsage {
 		out.Code = "usage"
 	}
@@ -246,6 +268,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.deploy(ctx, args)
 	case "redeploy":
 		return c.redeploy(ctx, args)
+	case "ci":
+		return c.ci(ctx, args)
 	case "apps":
 		return c.apps(ctx, args)
 	case "app":
