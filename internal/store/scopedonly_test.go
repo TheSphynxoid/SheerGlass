@@ -60,6 +60,7 @@ var rescopeAllowlist = []allowed{
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{
 	{"internal/store/store.go", "Store.logSkippedObjects", "box: once at start, after migration 0021, the operator's log names the object names in every organisation's stored fragments that the migration could not record (names only)"},
+	{"internal/store/newer.go", "upgradedTo", "box: before a database from a newer release is refused, the release its last upgrade.completed names; only a vX.Y.Z is taken, for the operator's error"},
 	{"internal/store/objects.go", "Store.objectNameHeld", "box: a Docker name is one object's box-wide, so a name recorded or a rename's target set (RecordObjects, SetNextNames) is refused while any organisation's object holds it, as its name or its pending target; it reads only a count"},
 	{"internal/store/appstate.go", "Store.dataNameHeld", "box: an app's data path (<data_org>/<data_name>) is one app's box-wide, and an app moved away keeps its path in the organisation it left, so a new app (EnsureApp) takes another data name while any organisation's app holds the name's path or its data name; it reads only a count"},
 	{"internal/store/rehome.go", "RehomeApp", "move: one app's rows between organisations (or to a new name), in the caller's transaction; both handles all-apps; the caller checks the actor in both"},

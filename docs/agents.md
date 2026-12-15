@@ -2300,6 +2300,7 @@ The CLI printing "your saved token no longer works" means the server refused the
 | Who changed what | `sheerglass audit` |
 | A notification did not arrive | `sheerglass notifications` (was it raised?), `sheerglass notify rules` (does one send it there?), `sheerglass notify channels` (off, and why?), then `sheerglass audit` for `notify.failed`; `sheerglass notify channels test <name>` sends one now. For mail: a verified address (`sheerglass account email`), no mute (`sheerglass notify mutes`), and `smtp.host` |
 | A node's Docker disk stays full | `sheerglass platform cleanup` (what the last runs removed, and why the rest was kept), `journalctl -u sheerglass-agent` on the node |
+| `sheerglassd` says `this database was written by a newer SheerGlass` | An older binary is on a newer release's database; nothing was changed. Run the newer release, or `sheerglass rollback` (it puts the older release's database back too) |
 | An upgrade went wrong | `/root/sheerglass-backups/<UTC time>/upgrade.log` on the box, and the `upgrade.*` audit entries |
 | A node's agent does not follow the server | on the node, `journalctl -u sheerglass-agent` (no `release.yaml`, a version that rolled back there) and `journalctl -u sheerglass-agent-update` |
 

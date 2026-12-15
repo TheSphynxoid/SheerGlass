@@ -1499,6 +1499,17 @@ audit record; what to do depends on where it went back to:
   database whose schema is not their own ("this database is schema N; run
   the matching sheerglassd") and leave it untouched.
 
+**A database from a newer release.** A migration only goes forward, so from
+v0.18.0 on `sheerglassd` refuses a state database that holds a migration it
+does not know: `serve`, `join-token`, `claim-owner`, `box-token`,
+`revoke-legacy-tokens` and `restore` stop with "this database was written by
+a newer SheerGlass", name the migration and both versions (the database's
+release when its audit log has it), and change nothing in it. It happens
+when an older binary was put in place without its database, or an older
+release restores a state backup a newer one took. Run the newer release, or
+go back with `sheerglass rollback`, which puts the older release's own
+database back with it. An older release than v0.18.0 does not check.
+
 **Upgrading to v0.15.0 (scoped access).** v0.15.0 is a minor release with
 a migration (0020). It gives every member a role on the whole organisation,
 the one they had, so nobody's access changes, with one deliberate

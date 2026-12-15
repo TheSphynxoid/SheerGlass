@@ -91,7 +91,19 @@ func main() {
 	}
 }
 
+// run runs the subcommand args names. A refused newer database
+// (store.NewerDatabaseError) also names this program's version, which the
+// store does not know.
 func run(args []string, out io.Writer) error {
+	err := runCommand(args, out)
+	var newer *store.NewerDatabaseError
+	if errors.As(err, &newer) {
+		return fmt.Errorf("%w (this program is sheerglassd %s)", err, version)
+	}
+	return err
+}
+
+func runCommand(args []string, out io.Writer) error {
 	if len(args) < 1 {
 		return errors.New("no subcommand\n" + usage)
 	}
