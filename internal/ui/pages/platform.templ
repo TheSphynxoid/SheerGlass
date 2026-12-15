@@ -19,7 +19,7 @@ type PlatformProps struct {
 	// Missing are the owners, admins and operators without a confirmed
 	// authenticator, by name; the public hostname waits for them.
 	Missing []string
-	// Update is the release the box could upgrade to, "" when none was
+	// Update says which releases the box could upgrade to, "" when none was
 	// seen; UpdateHref links to the Updates page (empty for an operator of
 	// no organisation, which has no such page).
 	Update, UpdateHref string
@@ -66,9 +66,9 @@ templ PlatformOverview(p PlatformProps) {
 				<p class="panel-note">
 					@components.Badge(components.BadgeWarn, "Update")
 					if p.UpdateHref != "" {
-						{ " " }<a href={ templ.SafeURL(p.UpdateHref) }>{ "SheerGlass " + p.Update + " is available" }</a>
+						{ " " }<a href={ templ.SafeURL(p.UpdateHref) }>{ p.Update }</a>
 					} else {
-						{ " SheerGlass " + p.Update + " is available. Upgrade from the box with " }<code>sheerglass upgrade</code>{ "." }
+						{ " " + p.Update + ". Upgrade from the box with " }<code>sheerglass upgrade</code>{ "." }
 					}
 				</p>
 			} else {

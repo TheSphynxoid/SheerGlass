@@ -1174,7 +1174,10 @@ sheerglass upgrade                 # the latest release the box knows; asks firs
 sheerglass upgrade --to v1.2.3 --yes
 ```
 
-or the UI's Updates page, or `updates.auto_patch` for patch releases. The
+or the UI's Updates page, or `updates.auto_patch` for patch releases. When
+the latest release is of a newer minor and the running one has a newer patch
+(a security fix goes to both for 30 days), the box offers that patch too:
+the command and the page name it, and `--to` installs it. The
 laptop sends nothing but the version: the box downloads the release,
 verifies its signatures and installs it (see "How a box upgrades itself"
 below). A box older than v0.5.0 has no update units yet and needs one SSH
@@ -1336,13 +1339,18 @@ asks the API for the newest published release (drafts and pre-releases are
 ignored) and writes it, with the time, to
 `/var/lib/sheerglass-update/latest.json`. A failed check is logged in the
 journal and leaves `latest.json` as it was. The server also checks on
-demand: when `latest.json` is missing or older than 10 minutes, `sheerglass
-upgrade` and the Updates page make `sheerglassd` read the newest tag from the
-API (repository and URL from `release.yaml`, cached 10 minutes, a failure falls
-back to `latest.json`) and offer the newer one. With `token_file` set (a
-private repository) the server cannot read the token and relies on the daily
-check. Only the tag is taken this way; the root side still verifies the
-release before installing it.
+demand: when `latest.json` is missing, older than 10 minutes or names a newer
+minor than the running one, `sheerglass upgrade` and the Updates page make
+`sheerglassd` read the published releases from the API (repository and URL
+from `release.yaml`, cached 10 minutes, a failure falls back to what it knew
+and to `latest.json`). It offers the newest, and the newest patch of the
+running minor when the newest is of another. `updates.auto_patch` reads the
+list hourly; without it, the server reads it once a day while a newer minor
+is out, so that a patch raises `upgrade.available` even when nobody looks.
+With `token_file` set (a private repository) the server cannot read the token
+and relies on the daily check, which names only the newest release. Only the
+versions are taken this way; the root side still verifies the release before
+installing it.
 
 Automatic updates (`updates.auto_patch`) never retry a version listed in
 `/var/lib/sheerglass-update/skipped.json` (the last 50): one whose upgrade

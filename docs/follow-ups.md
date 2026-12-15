@@ -24,6 +24,12 @@ listed.
   X25519 + ML-KEM-768 seal (a new sealed-file version, old ones still
   read), and hybrid Ed25519 + ML-DSA release signatures once Go's standard
   library carries ML-DSA (a new root key, rolled out like a key rotation).
+- **A box with a private release repository sees no patch behind a newer
+  minor.** With `token_file` in `release.yaml` only root can read the list of
+  releases, and its daily check records the newest release alone, so such a
+  box is not offered (nor takes by itself) a patch of its own minor once a
+  newer one is out. `sheerglass upgrade --to vX.Y.Z` still installs it. Fix:
+  have the root check record every published version.
 - **The CLI does not update itself.** Download a new one from the release
   (`gh release download` while the repository is private) and replace it.
   Fix: `sheerglass self-update`, verified like the box side.

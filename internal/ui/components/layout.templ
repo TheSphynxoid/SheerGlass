@@ -26,7 +26,7 @@ type LayoutProps struct {
 	Actions templ.Component // the page's buttons in the top bar; may be nil
 	Assets  AssetPaths
 	Version string
-	// UpdateNotice is the release version the box could upgrade to; when
+	// UpdateNotice says which releases the box could upgrade to; when
 	// set, a one-line notice linking to the Updates page shows under the
 	// top bar.
 	UpdateNotice string
@@ -114,7 +114,7 @@ templ Layout(p LayoutProps) {
 					<div class="banner banner-warn" role="status" data-update-notice>
 						@Badge(BadgeWarn, "Update")
 						<div class="banner-text">
-							<a href="/settings/updates">{ "SheerGlass " + p.UpdateNotice + " is available — Update" }</a>
+							<a href="/settings/updates">{ p.UpdateNotice + " — Update" }</a>
 						</div>
 					</div>
 				}

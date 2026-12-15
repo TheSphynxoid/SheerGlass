@@ -398,17 +398,22 @@ func TestUpgradeAvailableOncePerVersion(t *testing.T) {
 	r := newRouteFixture(t, nil)
 	svc := r.svc
 	svc.version = "v0.17.3"
-	seen := func(v string) {
+	seen := func(v ...string) {
 		svc.latestCache.mu.Lock()
-		svc.latestCache.version, svc.latestCache.okAt = v, time.Now()
+		svc.latestCache.versions, svc.latestCache.okAt = v, time.Now()
 		svc.latestCache.mu.Unlock()
 	}
 	seen("v0.18.0")
 	var raised []string
-	for i := range 3 {
+	for i := range 6 {
 		now := r.t0.Add(time.Duration(i) * time.Hour)
-		if i == 2 {
+		switch i {
+		case 2:
 			seen("v0.18.1")
+		case 3: // a patch of the running minor, beside the newest release
+			seen("v0.18.1", "v0.17.4")
+		case 5:
+			seen("v0.17.4", "v0.17.5", "v0.18.1")
 		}
 		watchAt(t, svc, now)
 		for _, e := range pendingOf(t, r.fixture, org, true, notify.UpgradeAvailable) {
@@ -419,7 +424,7 @@ func TestUpgradeAvailableOncePerVersion(t *testing.T) {
 		}
 		routeAt(t, svc, now)
 	}
-	if strings.Join(raised, ",") != "v0.18.0,v0.18.1" {
+	if strings.Join(raised, ",") != "v0.18.0,v0.18.1,v0.17.4,v0.17.5" {
 		t.Fatalf("upgrade.available raised for %v", raised)
 	}
 }

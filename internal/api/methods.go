@@ -177,6 +177,7 @@ var methodTable = map[string]methodDecl{
 	"Zones":           {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"DNS":             {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"UpdateAvailable": {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
+	"PatchAvailable":  {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"UpdateInfo":      {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"UpdatesOrg":      {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"IgnoredKeys":     {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},

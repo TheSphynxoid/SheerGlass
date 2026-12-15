@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/release"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
@@ -26,9 +28,17 @@ type updatesFixture struct {
 
 func newUpdatesFixture(t *testing.T) *updatesFixture {
 	t.Helper()
+	return newUpdatesFixtureWith(t, "")
+}
+
+// newUpdatesFixtureWith also gives the server a release.yaml path for its
+// own release check.
+func newUpdatesFixtureWith(t *testing.T, releaseConfig string) *updatesFixture {
+	t.Helper()
 	dir := t.TempDir()
 	paths := api.UpdatePaths{Request: filepath.Join(dir, "upgrade-request.json"),
-		Status: filepath.Join(dir, "status.json"), Latest: filepath.Join(dir, "latest.json")}
+		Status: filepath.Join(dir, "status.json"), Latest: filepath.Join(dir, "latest.json"),
+		ReleaseConfig: releaseConfig}
 	f := newUIFixtureWith(t, func(o *api.Options) { o.Version = "v0.4.0"; o.UpdatePaths = paths })
 	f.signIn(t)
 	return &updatesFixture{uiFixture: f, paths: paths}
@@ -136,6 +146,59 @@ func TestUpdatesPageStates(t *testing.T) {
 		if !strings.Contains(b, want) {
 			t.Errorf("stuck fragment lacks %q: %s", want, b)
 		}
+	}
+}
+
+// behindMinor serves a release list with a newer minor and a patch of the
+// running one, as the server's own check reads it.
+func behindMinor(t *testing.T) *updatesFixture {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`[{"tag_name":"v0.5.1"},{"tag_name":"v0.4.5"}]`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := filepath.Join(t.TempDir(), "release.yaml")
+	yaml := "repo: acme/box\napi_url: " + srv.URL + "\nroot_keys: [" + release.EncodePublicKey(release.DefaultRootKeys()[0]) + "]\n"
+	if err := os.WriteFile(cfg, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return newUpdatesFixtureWith(t, cfg)
+}
+
+// With both out, the page offers each by name and the notice names both.
+func TestUpdatesPageOffersThePatchBesideANewerMinor(t *testing.T) {
+	f := behindMinor(t)
+	b := f.page(t, "/settings/updates")
+	for _, want := range []string{"Newest patch of v0.4", "Upgrade to v0.5.1", "Upgrade to v0.4.5",
+		`name="version" value="v0.5.1"`, `name="version" value="v0.4.5"`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	for _, path := range []string{"/apps", "/platform"} {
+		if b := f.page(t, path); !strings.Contains(b, "SheerGlass v0.5.1 is available, and v0.4.5, the newest patch of v0.4") {
+			t.Errorf("%s does not name both", path)
+		}
+	}
+	res := f.post(t, "/settings/updates", url.Values{"version": {"v0.4.5"}})
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("post: %d", res.StatusCode)
+	}
+	if req, err := upgrade.ReadRequest(f.paths.Request); err != nil || req.Version != "v0.4.5" {
+		t.Fatalf("request: %+v, %v", req, err)
+	}
+	// Under way: neither is offered.
+	if b := f.page(t, "/settings/updates"); strings.Contains(b, "Upgrade to") {
+		t.Error("an upgrade is offered while one is under way")
+	}
+}
+
+func TestUpdatesPageNamesOneReleaseOnce(t *testing.T) {
+	f := newUpdatesFixture(t)
+	f.latest(t, "v0.4.5")
+	b := f.page(t, "/settings/updates")
+	if strings.Contains(b, "Newest patch") || strings.Count(b, `name="version"`) != 1 {
+		t.Error("the newest release is offered twice when it is the newest patch")
 	}
 }
 

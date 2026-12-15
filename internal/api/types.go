@@ -398,7 +398,8 @@ const (
 	// stored off the box (ConfirmRecoveryKey). Key is the setting it sets.
 	WarnRecoveryKey = "recovery-key"
 	// WarnUpdateAvailable: the box saw a SheerGlass release newer than the
-	// running one.
+	// running one. A second one names the newest patch of the running minor
+	// when the newest release is of a newer minor.
 	WarnUpdateAvailable = "update-available"
 	// WarnJobFailed: a job's latest finished run failed or timed out.
 	// Message names the job, when, the exit code and the run to read.

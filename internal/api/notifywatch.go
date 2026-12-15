@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"strings"
 	"sync"
 	"time"
 
@@ -465,15 +464,23 @@ func leafNotAfter(ctx context.Context, addr, host string) (time.Time, error) {
 	return certs[0].NotAfter, nil
 }
 
-// watchReleases raises upgrade.available, a box event, for the newer
-// release the box last saw (the cache only: the watcher fetches nothing),
-// once per version.
+// watchReleases raises upgrade.available, a box event, once per version:
+// for the newest release the box saw, and for the newest patch of the
+// running minor beside it. latest.json names only the first, so while that
+// is of a newer minor the watcher reads the list of releases itself, once a
+// day; otherwise it fetches nothing.
 func (s *Service) watchReleases(ctx context.Context, now time.Time) error {
 	def := s.settings.DefaultOrg()
-	v := s.UpdateAvailable(def)
-	if v == "" {
-		return nil
+	if _, at := s.cached(); s.hidesPatches(s.UpdateAvailable(def)) && now.Sub(at) >= patchLookEvery {
+		s.published(ctx, true)
 	}
-	e := notify.Event{Kind: notify.UpgradeAvailable, Box: true, Subject: strings.TrimSpace(v), Link: "/platform"}
-	return s.raiseIfDue(ctx, s.watchScope(def), e, now)
+	var errs []error
+	for _, v := range []string{s.UpdateAvailable(def), s.PatchAvailable(def)} {
+		if v == "" {
+			continue
+		}
+		e := notify.Event{Kind: notify.UpgradeAvailable, Box: true, Subject: v, Link: "/platform"}
+		errs = append(errs, s.raiseIfDue(ctx, s.watchScope(def), e, now))
+	}
+	return errors.Join(errs...)
 }

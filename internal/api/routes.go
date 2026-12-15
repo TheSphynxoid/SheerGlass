@@ -112,7 +112,7 @@ var routeTable = []route{
 	{pattern: "POST /v1/upgrades", access: orgOperator, class: ClassPrivate, method: "RecordUpgrade", h: (*Server).handleRecordUpgrade,
 		doc: routeDoc{Summary: "Record an upgrade of the box (the upgrader's call).", In: UpgradeRecord{}}},
 	{pattern: "GET /v1/update", access: needsOrg(authz.OrgRead), class: ClassPrivate, method: "UpdateInfo", h: (*Server).handleUpdateInfo,
-		doc: routeDoc{Summary: "The running version and the newest release.", Out: []any{UpdateInfo{}}}},
+		doc: routeDoc{Summary: "The running version, the newest release and the newest patch of the running minor.", Out: []any{UpdateInfo{}}}},
 	{pattern: "POST /v1/update", access: orgOperator, class: ClassPrivate, method: "RequestUpdate", h: (*Server).handleRequestUpdate,
 		doc: routeDoc{Summary: "Ask the box to install a release.", In: UpdateRequest{}, Status: http.StatusAccepted}},
 	{pattern: "POST /v1/join-tokens", access: orgOperator, class: ClassPrivate, method: "MintJoinToken", h: (*Server).handleJoinToken,

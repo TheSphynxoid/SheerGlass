@@ -14,9 +14,10 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
-// The Updates page: what runs, the newest release the box saw, the last
-// attempt and the Upgrade button. Only the default org gets more than the
-// running version: UpdateInfo answers the others nothing else.
+// The Updates page: what runs, the newest release the box saw and the newest
+// patch of the running minor, the last attempt and the Upgrade buttons.
+// Only the default org gets more than the running version: UpdateInfo
+// answers the others nothing else.
 
 // updateState is an upgrade state as a badge.
 func updateState(state string) (components.BadgeKind, string) {
@@ -46,6 +47,9 @@ func updateView(info *api.UpdateInfo, owner bool, now time.Time) pages.UpdateVie
 		v.Latest = info.Latest
 		v.Checked = when(info.CheckedAt)
 	}
+	if info.LatestPatch != "" && info.LatestPatch != info.Latest {
+		v.Patch, v.Minor = info.LatestPatch, semver.MajorMinor(info.LatestPatch)
+	}
 	if info.Pending != nil {
 		v.Pending = info.Pending.Version
 		if info.Stuck {
@@ -69,7 +73,10 @@ func updateView(info *api.UpdateInfo, owner bool, now time.Time) pages.UpdateVie
 		release.ValidVersion(info.Last.To) && release.ValidVersion(info.Running) && semver.Compare(info.Last.To, info.Running) > 0
 	if owner && !v.Active && !restarting && release.ValidVersion(info.Running) && release.ValidVersion(info.Latest) &&
 		semver.Compare(info.Latest, info.Running) > 0 {
-		v.Target = info.Latest
+		v.Targets = append(v.Targets, info.Latest)
+		if v.Patch != "" {
+			v.Targets = append(v.Targets, v.Patch)
+		}
 	}
 	return v
 }

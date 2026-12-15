@@ -1520,7 +1520,7 @@ the platform").
 | `disk.low` | warning | box | A node's Docker or data disk is 85% full; critical at 95%. |
 | `cleanup.failed` | warning | box | A node's image cleanup failed. |
 | `cert.expiring` | warning | box | The public entry's certificate (`public.mode: direct`) expires within 14 days. |
-| `upgrade.available` | info | box | A newer release is out. |
+| `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 
 No service event is raised while a deployment, a rename or a move of the
 app runs, nor for a node that is down (`node.down` says it). After a failed
@@ -1996,24 +1996,30 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   `journalctl -u sheerglass-update`.
 - `sheerglassd upgrade --check` is what `sheerglass-update-check.service`
   runs daily: it records the latest published release in
-  `/var/lib/sheerglass-update/latest.json`. When that file is missing or
-  older than 10 minutes, `sheerglassd` (unprivileged) asks the release API for
-  the newest tag itself, caches the answer 10 minutes and offers the newer of
-  the two; it skips this when `release.yaml` sets `token_file`. The root side
-  still verifies everything before it installs.
+  `/var/lib/sheerglass-update/latest.json`. When that file is missing,
+  older than 10 minutes or names a newer minor than the running one,
+  `sheerglassd` (unprivileged) reads the list of published releases itself
+  and caches the answer 10 minutes. It offers the newest release and, when
+  that is of a newer minor, also the newest patch of the running minor; which
+  release GitHub marks as latest does not matter. It skips this when
+  `release.yaml` sets `token_file`, and then knows only the newest release.
+  The root side still verifies everything before it installs.
 - The control plane asks for an update with `POST /v1/update` (body
   `{"version":"v1.2.3"}`, operator permission, 202; refused when the version is not
   newer than the running one, or a request or update is already under way)
-  and reports with `GET /v1/update`: running and latest version, the pending
+  and reports with `GET /v1/update`: running and latest version,
+  `latest_patch` (the newest patch of the running minor, empty when none is
+  newer), the pending
   request (`stuck: true` once it has waited more than 2 minutes: the box's
   update units stopped, most likely at systemd's start limit) and the last
   request's status. A request over a stuck one replaces it but answers 409
   with the command to run on the box: `sudo systemctl reset-failed
   sheerglass-update.path sheerglass-update.service && sudo systemctl start
   sheerglass-update.path`. `/v1/status` warns when a newer
-  release is out. It works only when `state_dir` is `/var/lib/sheerglassd`.
+  release is out, and once more for a newer patch beside a newer minor. It works only when `state_dir` is `/var/lib/sheerglassd`.
   The setting `updates.auto_patch` (default off) makes the server request a
-  newer patch release of the running major.minor itself, hourly, and never retries a
+  newer patch release of the running major.minor itself, hourly, also once a
+  newer minor is out, and never retries a
   version listed in `/var/lib/sheerglass-update/skipped.json`: one whose
   upgrade failed or was rolled back after it began changing the box (it
   has a backup), or that `sheerglassd rollback` rolled back from. Nor does
@@ -2131,7 +2137,9 @@ laptop sends no binaries. It first prints the box's last upgrade status
 (state, from -> to, when, message, backup), then reads what the box runs and
 the newest release it knows (`sheerglass status` says `update available: vX
 (running vY)`). With nothing newer it says so and exits 0 (the box checks
-the release API on demand and daily). Otherwise it shows `running -> target`, asks for `y` (`--yes` skips the question; without
+the release API on demand and daily). When that release is of a newer minor
+and the running one has a newer patch too, it names the patch and the
+command that installs it instead (`--to vX.Y.Z`). It shows `running -> target`, asks for `y` (`--yes` skips the question; without
 a terminal `--yes` is required), requests the update and follows it:
 `requested`, `fetching`, `verified`, `upgrading`, then `completed`, `failed`
 or `rolled_back`. The last two exit non-zero and print the reason and the
@@ -2150,10 +2158,11 @@ request's status before it asks, and `journalctl -u sheerglass-update` on the
 box has the log.
 
 The web UI does the same: when the box saw a newer release every page shows
-"SheerGlass vX is available — Update", linking to `/settings/updates`. That page
-shows the running and latest release, the last attempt (state, message,
+"SheerGlass vX is available — Update", linking to `/settings/updates`, and
+names the newest patch of the running minor too when vX is of a newer one. That page
+shows the running and latest release (and that patch), the last attempt (state, message,
 backup directory) and the `updates.auto_patch` setting, and an "Upgrade to vX"
-button (confirm dialog, then it follows the state every 2 seconds). Only the
+button for each (confirm dialog, then it follows the state every 2 seconds). Only the
 default org sees more than the running version. The deployments list shows
 each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
 - `--to vX.Y.Z` names the release (default: the latest). The box refuses one

@@ -2673,7 +2673,7 @@
         "type": "object"
       },
       "UpdateInfo": {
-        "description": "UpdateInfo answers GET /v1/update: what runs, the newest release the box saw, the request waiting for the root side, and the last request's progress. Fields the box has no file for are empty.",
+        "description": "UpdateInfo answers GET /v1/update: what runs, the newest release the box saw and the newest patch of the running minor, the request waiting for the root side, and the last request's progress. Fields the box has no file for are empty.",
         "properties": {
           "auto_patch": {
             "type": "boolean"
@@ -2686,6 +2686,10 @@
             "$ref": "#/components/schemas/upgrade.Status"
           },
           "latest": {
+            "type": "string"
+          },
+          "latest_patch": {
+            "description": "LatestPatch is the newest release of the running version's own major.minor, when one newer than it was seen: Latest itself, or a patch beside a newer minor.",
             "type": "string"
           },
           "pending": {
@@ -9765,7 +9769,7 @@
             "description": "An error."
           }
         },
-        "summary": "The running version and the newest release.",
+        "summary": "The running version, the newest release and the newest patch of the running minor.",
         "tags": [
           "update"
         ],

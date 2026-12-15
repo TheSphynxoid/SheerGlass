@@ -35,7 +35,7 @@ type LayoutProps struct {
 	Actions templ.Component // the page's buttons in the top bar; may be nil
 	Assets  AssetPaths
 	Version string
-	// UpdateNotice is the release version the box could upgrade to; when
+	// UpdateNotice says which releases the box could upgrade to; when
 	// set, a one-line notice linking to the Updates page shows under the
 	// top bar.
 	UpdateNotice string
@@ -359,9 +359,9 @@ func Layout(p LayoutProps) templ.Component {
 					return templ_7745c5c3_Err
 				}
 				var templ_7745c5c3_Var17 string
-				templ_7745c5c3_Var17, templ_7745c5c3_Err = templ.JoinStringErrs("SheerGlass " + p.UpdateNotice + " is available — Update")
+				templ_7745c5c3_Var17, templ_7745c5c3_Err = templ.JoinStringErrs(p.UpdateNotice + " — Update")
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/layout.templ`, Line: 117, Col: 96}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `components/layout.templ`, Line: 117, Col: 67}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var17))
 				if templ_7745c5c3_Err != nil {

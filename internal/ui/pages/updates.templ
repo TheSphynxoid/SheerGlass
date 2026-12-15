@@ -1,6 +1,10 @@
 package pages
 
-import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+import (
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
 
 // UpdateView is what the Updates page and its polled fragment show.
 type UpdateView struct {
@@ -11,9 +15,13 @@ type UpdateView struct {
 	// Latest and Checked are the newest release the box saw and when;
 	// "" when it has not looked (or this org does not own updates).
 	Latest, Checked string
-	// Target is the release the Upgrade button installs; "" hides the
-	// button (nothing newer, or a request or upgrade is under way).
-	Target string
+	// Patch is the newest patch of the running minor (Minor, "v0.18") when
+	// Latest is of a newer one; "" otherwise.
+	Patch, Minor string
+	// Targets are the releases the Upgrade buttons install, the newest
+	// first; none when nothing is newer, or a request or upgrade is under
+	// way.
+	Targets []string
 	// AutoPatch is the automatic patch updates setting.
 	AutoPatch bool
 	// Active: a request waits or an upgrade runs, so the status polls.
@@ -41,7 +49,7 @@ type UpdatesProps struct {
 }
 
 // Updates shows the running and the latest release, the last attempt, the
-// automatic patch setting and the Upgrade button.
+// automatic patch setting and the Upgrade buttons.
 templ Updates(p UpdatesProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Updates", "")
@@ -71,6 +79,10 @@ templ Updates(p UpdatesProps) {
 							<span class="cell-muted">checked { p.View.Checked }</span>
 						}
 					</dd>
+					if p.View.Patch != "" {
+						<dt>{ "Newest patch of " + p.View.Minor }</dt>
+						<dd><code>{ p.View.Patch }</code></dd>
+					}
 					<dt>Automatic patch updates</dt>
 					<dd>
 						if p.View.AutoPatch {
@@ -82,32 +94,18 @@ templ Updates(p UpdatesProps) {
 					</dd>
 				}
 			</dl>
-			if p.View.Target != "" {
+			if len(p.View.Targets) > 0 {
 				<div class="setting-actions">
-					<button type="button" class="btn btn-primary" data-open-dialog="update-dialog">
-						@components.Icon("check")
-						<span>{ "Upgrade to " + p.View.Target }</span>
-					</button>
+					for i, v := range p.View.Targets {
+						<button type="button" class={ "btn", templ.KV("btn-primary", i == 0) } data-open-dialog={ updateDialog(i) }>
+							@components.Icon("check")
+							<span>{ "Upgrade to " + v }</span>
+						</button>
+					}
 				</div>
-				<dialog id="update-dialog" class="modal" aria-labelledby="update-dialog-h">
-					<div class="modal-body">
-						<h3 id="update-dialog-h" class="modal-title">{ "Upgrade to " + p.View.Target }</h3>
-						<p class="cell-muted">
-							The box downloads and verifies the release, backs itself up, installs it and restarts. It rolls back on its own if the new release fails its checks.
-						</p>
-						<div class="setting-actions">
-							<a class="btn" href="/settings/updates" data-close-dialog>Cancel</a>
-							<form class="contents" method="post" action="/settings/updates">
-								<input type="hidden" name="csrf" value={ p.CSRF }/>
-								<input type="hidden" name="version" value={ p.View.Target }/>
-								<button type="submit" class="btn btn-primary">
-									@components.Icon("check")
-									<span>Confirm upgrade</span>
-								</button>
-							</form>
-						</div>
-					</div>
-				</dialog>
+				for i, v := range p.View.Targets {
+					@upgradeDialog(updateDialog(i), v, p.CSRF)
+				}
 			}
 		</section>
 		if p.View.Owner {
@@ -117,6 +115,32 @@ templ Updates(p UpdatesProps) {
 			</section>
 		}
 	}
+}
+
+// updateDialog is the id of the dialog that confirms the i-th target.
+func updateDialog(i int) string { return "update-dialog-" + strconv.Itoa(i) }
+
+// upgradeDialog asks before the box installs version.
+templ upgradeDialog(id, version, csrf string) {
+	<dialog id={ id } class="modal" aria-labelledby={ id + "-h" }>
+		<div class="modal-body">
+			<h3 id={ id + "-h" } class="modal-title">{ "Upgrade to " + version }</h3>
+			<p class="cell-muted">
+				The box downloads and verifies the release, backs itself up, installs it and restarts. It rolls back on its own if the new release fails its checks.
+			</p>
+			<div class="setting-actions">
+				<a class="btn" href="/settings/updates" data-close-dialog>Cancel</a>
+				<form class="contents" method="post" action="/settings/updates">
+					<input type="hidden" name="csrf" value={ csrf }/>
+					<input type="hidden" name="version" value={ version }/>
+					<button type="submit" class="btn btn-primary">
+						@components.Icon("check")
+						<span>Confirm upgrade</span>
+					</button>
+				</form>
+			</div>
+		</div>
+	</dialog>
 }
 
 // UpdateStatus is the last attempt: the fragment the page holds and the
