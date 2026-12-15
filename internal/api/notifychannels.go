@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -33,6 +34,19 @@ const notifyVaultApp = "_notify"
 // its webhook secret's. Ids are hex, so the names are the vault's form.
 func channelURLName(id string) string     { return "CHANNEL_" + strings.ToUpper(id) }
 func channelSigningName(id string) string { return channelURLName(id) + "_SECRET" }
+
+// maxChannels is how many channels an organisation may have, and (apart
+// from them) the box: each costs the worker a send per event, so the cap
+// keeps one organisation from taking the pass from the others.
+const maxChannels = 20
+
+// testSends is how many test messages an organisation's channels (and,
+// apart, the box's) send within testSendsFor: a test connects to a server
+// the caller chose, and waits for it.
+const (
+	testSends    = 10
+	testSendsFor = 10 * time.Minute
+)
 
 // notifyNameRe is a channel's or a rule's name: letters, digits, spaces,
 // dots, dashes and underscores, starting and ending with no space.
@@ -231,6 +245,17 @@ func (s *Service) createChannel(ctx context.Context, a Actor, cs channelSet, req
 	c := store.NotifyChannel{ID: id, Name: req.Name, Box: cs.box, Kind: channelKind(req.Service), Service: req.Service, Display: display,
 		Enabled: true, CreatedBy: a.Name, CreatedAt: s.now()}
 	err = s.channelTx(ctx, cs, a, func(ctx context.Context, tx *store.Scoped, record func(string, string, map[string]any) error) error {
+		have, err := tx.NotifyChannels(ctx, cs.box)
+		if err != nil {
+			return err
+		}
+		if len(have) >= maxChannels {
+			whose := "the organisation"
+			if cs.box {
+				whose = "the box"
+			}
+			return serviceErr(KindConflict, "%s has %d channels, the most it may have: remove one first", whose, maxChannels)
+		}
 		if err := tx.PutNotifyChannel(ctx, c); err != nil {
 			return err
 		}
@@ -255,7 +280,8 @@ func (s *Service) createChannel(ctx context.Context, a Actor, cs channelSet, req
 
 // UpdateChannel renames a channel, replaces its URL (of the same
 // service), or turns it on or off. Turning it on clears its failures and
-// the reason SheerGlass turned it off.
+// the reason SheerGlass turned it off; turning it off drops the messages
+// waiting to go through it, so none comes out when it is turned on later.
 func (s *Service) UpdateChannel(ctx context.Context, a Actor, name string, req ChannelUpdate) error {
 	ctx = a.with(ctx)
 	if err := needPerm(a, authz.NotifyManage); err != nil {
@@ -290,6 +316,10 @@ func (s *Service) updateChannel(ctx context.Context, a Actor, cs channelSet, nam
 		if err != nil {
 			return err
 		}
+		if c.ID != cur.ID {
+			// Removed and made again since its URL was checked above.
+			return serviceErrCode(KindConflict, CodeRetry, "the channel %q changed meanwhile; try again", name)
+		}
 		if req.Name != nil && *req.Name != c.Name {
 			data["renamed_to"] = *req.Name
 			c.Name = *req.Name
@@ -305,6 +335,8 @@ func (s *Service) updateChannel(ctx context.Context, a Actor, cs channelSet, nam
 			c.Enabled = *req.Enabled
 			if c.Enabled {
 				c.ConfigFailures, c.DisabledReason = 0, ""
+			} else if err := tx.DropDeliveries(ctx, c.ID, channelOff); err != nil {
+				return err
 			}
 			data["enabled"] = c.Enabled
 		}
@@ -413,6 +445,7 @@ const testChannelTitle = "Test notification from SheerGlass"
 
 // TestChannel sends a test message through a channel, on or off, and
 // answers the provider's answer, redacted of the channel's URL and secret.
+// An organisation sends testSends of them within testSendsFor at most.
 func (s *Service) TestChannel(ctx context.Context, a Actor, name string) (ChannelTestResult, error) {
 	ctx = a.with(ctx)
 	if err := needPerm(a, authz.NotifyManage); err != nil {
@@ -426,6 +459,18 @@ func (s *Service) testChannel(ctx context.Context, a Actor, cs channelSet, name 
 	c, err := channelByName(ctx, cs.sc, cs.box, name)
 	if err != nil {
 		return ChannelTestResult{}, err
+	}
+	limit := "notify-test:" + cs.org
+	if cs.box {
+		limit = "notify-test-box"
+	}
+	n, err := s.st.ReserveLoginAttempt(ctx, limit, s.now(), testSendsFor, testSends)
+	if err != nil {
+		return ChannelTestResult{}, err
+	}
+	if n > testSends {
+		return ChannelTestResult{}, serviceErr(KindRateLimited, "%d test messages were sent in a short time, the most allowed: try again in %d minutes",
+			testSends, int(testSendsFor/time.Minute))
 	}
 	t := notify.Target{Kind: c.Kind, Service: c.Service}
 	if t.URL, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelURLName(c.ID)); err != nil {

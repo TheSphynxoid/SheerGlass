@@ -1469,7 +1469,7 @@ sheerglass notify channels add ops --service slack < url.txt     # the URL is re
 sheerglass notify channels add hook --service webhook < url.txt  # prints the signing secret once
 sheerglass notify channels set ops [--rename pager] [--enable|--disable] [--url < url.txt]
 sheerglass notify channels remove ops [--yes]           # refused while a rule sends to it
-sheerglass notify channels test ops                     # sends a test message, prints the provider's answer
+sheerglass notify channels test ops                     # sends a test message, prints the provider's answer (10 in 10 minutes at most)
 sheerglass notify channels rotate-secret hook           # a webhook's new signing secret, shown once
 sheerglass notify rules [--json]
 sheerglass notify rules set crit --severity critical --role owner --role admin --email --channel ops
@@ -1485,7 +1485,8 @@ the service and its host. A host that is or resolves to a private address
 is refused with `host <host> resolves to a private address; an operator may
 allow it with the server setting notify.allowed_private_hosts`; so is one of
 the box's own addresses (`resolves to an address of the SheerGlass box
-itself`).
+itself`). An organisation has at most 20 channels. Turning one off drops what
+waits to go through it.
 
 A rule says which events (kinds, severities, apps; none of a list is every
 one) go to which roles' inboxes, by email to them, and to which channels.

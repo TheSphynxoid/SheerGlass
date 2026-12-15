@@ -231,7 +231,10 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 		if err := s.st.DropEmailVerification(ctx, acc.ID, chk.CodeHash); err != nil {
 			log.Printf("sheerglassd: account email: removing an unsent check: %v", err)
 		}
-		return serviceErr(KindUnavailable, "the verification mail could not be sent (%s); your address was not changed", o.Detail)
+		// What the mail server said is the operator's to read, not the
+		// person's who may not know the box's mail server at all.
+		log.Printf("sheerglassd: account email: the verification mail could not be sent: %s", o.Detail)
+		return serviceErr(KindUnavailable, "the verification mail could not be sent, so your address was not changed; the owner of this SheerGlass finds the reason in its log")
 	}
 	if err := s.st.Tx(ctx, setAddr); err != nil {
 		return fmt.Errorf("api: account email: %w", err)

@@ -310,7 +310,7 @@ func (s *Service) deliverOne(ctx context.Context, sc *store.Scoped, org string, 
 	msg := notify.Render(e, orgName)
 	senders := s.notifySenders(snap)
 
-	var ch *store.NotifyChannel
+	var ch *sentTo
 	var o notify.Outcome
 	switch d.Medium {
 	case store.MediumChannel:
@@ -327,9 +327,8 @@ func (s *Service) deliverOne(ctx context.Context, sc *store.Scoped, org string, 
 			return s.giveUp(ctx, sc, d, "the channel is not one this event goes to")
 		}
 		if !c.Enabled {
-			return s.giveUp(ctx, sc, d, "the channel is turned off")
+			return s.giveUp(ctx, sc, d, channelOff)
 		}
-		ch = &c
 		t := notify.Target{Kind: c.Kind, Service: c.Service, Org: slug}
 		if t.URL, err = s.vault.Resolve(ctx, sc, notifyVaultApp, channelURLName(c.ID)); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -345,6 +344,7 @@ func (s *Service) deliverOne(ctx context.Context, sc *store.Scoped, org string, 
 				return err
 			}
 		}
+		ch = &sentTo{channel: c, url: t.URL, secret: t.Secret}
 		o = s.safeSend(ctx, org, e, c.Name, func() notify.Outcome { return senders.Send(ctx, t, e, msg) })
 	case store.MediumEmail:
 		a, err := s.st.Account(ctx, d.AccountID)
@@ -470,13 +470,52 @@ func (s *Service) safeSend(ctx context.Context, org string, e notify.Event, chan
 	return send()
 }
 
-// settle stores attempt o of delivery d (to channel ch, nil for mail) and
+// channelOff is why a delivery to a channel that is turned off ends.
+const channelOff = "the channel is turned off"
+
+// settleMax bounds storing an attempt's outcome, which is not cancelled
+// with the pass: a message that was sent must not be sent again because
+// the server was stopping.
+const settleMax = 10 * time.Second
+
+// sentTo is the channel an attempt went to, as it was read before the
+// send: with the URL and signing secret the send used.
+type sentTo struct {
+	channel     store.NotifyChannel
+	url, secret string
+}
+
+// unchanged reports whether c, read again in tx after the send, is still
+// on and sends where and as it did: a person may have changed its
+// settings, or turned it off, while the send ran.
+func (t *sentTo) unchanged(ctx context.Context, s *Service, tx *store.Scoped, c store.NotifyChannel) (bool, error) {
+	if !c.Enabled {
+		return false, nil
+	}
+	for name, was := range map[string]string{channelURLName(c.ID): t.url, channelSigningName(c.ID): t.secret} {
+		v, err := s.vault.Resolve(ctx, tx, notifyVaultApp, name)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
+		if v != was {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// settle stores attempt o of delivery d (to channel to, nil for mail) and
 // audits it. A configuration failure of a channel counts towards turning
-// it off; the third in a row does, and raises notify.channel_disabled.
+// it off; the third in a row does, drops what waits to go through it, and
+// raises notify.channel_disabled. The channel is read again in the
+// transaction that stores the outcome, and only its failures, and whether
+// it is on, are changed: what a person saved during the send stays, and an
+// attempt with the settings they replaced counts for nothing.
 func (s *Service) settle(ctx context.Context, sc *store.Scoped, org string, e notify.Event, d store.NotifyDelivery,
-	ch *store.NotifyChannel, o notify.Outcome, now time.Time) error {
+	to *sentTo, o notify.Outcome, now time.Time) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleMax)
+	defer cancel()
 	d.Attempts++
-	disabled := false
 	if o.OK {
 		d.State, d.SentAt, d.LastError = store.DeliverySent, now, ""
 	} else {
@@ -495,64 +534,91 @@ func (s *Service) settle(ctx context.Context, sc *store.Scoped, org string, e no
 			d.NextAt = next
 		}
 	}
-	var chChanged bool
-	if ch != nil {
-		switch {
-		case o.Class != notify.FailConfig && ch.ConfigFailures > 0:
-			// A success or a failure of another kind ends the run: three
-			// configuration failures in a row turn a channel off.
-			ch.ConfigFailures, chChanged = 0, true
-		case !o.OK && o.Class == notify.FailConfig:
-			ch.ConfigFailures++
-			chChanged = true
-			if ch.ConfigFailures >= disableAfter && ch.Enabled {
-				ch.Enabled = false
-				ch.DisabledReason = "turned off after " + strconv.Itoa(disableAfter) + " failures caused by its settings: " + failStatus(o)
-				d.State = store.DeliveryDead
-				disabled = true
-			}
-		}
-	}
+	var disabled *store.NotifyChannel
 	err := sc.Tx(ctx, func(tx *store.Scoped) error {
+		d := d
+		if to != nil {
+			off, err := s.countFailure(ctx, tx, to, &d, o)
+			if err != nil {
+				return err
+			}
+			disabled = off
+		}
 		if err := tx.PutDelivery(ctx, d); err != nil {
 			return err
 		}
-		if chChanged {
-			return tx.PutNotifyChannel(ctx, *ch)
+		if disabled != nil {
+			return tx.DropDeliveries(ctx, disabled.ID, channelOff)
 		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	medium, channel := d.Medium, ""
-	if ch != nil {
-		channel = ch.Name
+	channel := ""
+	if to != nil {
+		channel = to.channel.Name
 	}
-	data := map[string]any{"kind": string(e.Kind), "medium": medium, "channel": channel, "status": o.Status,
+	data := map[string]any{"kind": string(e.Kind), "medium": d.Medium, "channel": channel, "status": o.Status,
 		"class": o.Class.String()}
 	if o.OK {
 		s.auditDelivery(ctx, org, e.Box, "sent", data)
 	} else {
 		s.auditDelivery(ctx, org, e.Box, "failed", data)
 	}
-	if disabled {
-		s.raise(ctx, nil, notify.Event{Kind: notify.ChannelDisabled, Org: org, Box: ch.Box, Subject: ch.Name,
-			Body: "SheerGlass " + ch.DisabledReason + ". Fix its settings and turn it on again.", At: now})
+	if disabled != nil {
+		s.raise(ctx, nil, notify.Event{Kind: notify.ChannelDisabled, Org: org, Box: disabled.Box, Subject: disabled.Name,
+			Body: "SheerGlass " + disabled.DisabledReason + ". Fix its settings and turn it on again.", At: now})
 	}
 	return nil
 }
 
+// countFailure applies outcome o of delivery d to the channel it went to,
+// as it is now in tx, and returns the channel when this turned it off. A
+// failed delivery to a channel that is gone or off is dead.
+func (s *Service) countFailure(ctx context.Context, tx *store.Scoped, to *sentTo, d *store.NotifyDelivery, o notify.Outcome) (*store.NotifyChannel, error) {
+	c, err := channelByID(ctx, tx, to.channel.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if err != nil || !c.Enabled {
+		if !o.OK {
+			d.State = store.DeliveryDead
+		}
+		return nil, nil
+	}
+	same, err := to.unchanged(ctx, s, tx, c)
+	if err != nil || !same {
+		return nil, err
+	}
+	if o.OK || o.Class != notify.FailConfig {
+		if c.ConfigFailures == 0 {
+			return nil, nil
+		}
+		// A success or a failure of another kind ends the run: three
+		// configuration failures in a row turn a channel off.
+		c.ConfigFailures = 0
+		return nil, tx.PutNotifyChannel(ctx, c)
+	}
+	c.ConfigFailures++
+	if c.ConfigFailures < disableAfter {
+		return nil, tx.PutNotifyChannel(ctx, c)
+	}
+	c.Enabled = false
+	c.DisabledReason = "turned off after " + strconv.Itoa(disableAfter) + " failures caused by its settings: " + failStatus(o)
+	d.State = store.DeliveryDead
+	return &c, tx.PutNotifyChannel(ctx, c)
+}
+
 // failStatus is what a disabled channel's reason names: the status the
-// provider answered, or the refusal's (redacted) text when there was none.
+// provider answered, or that the connection was refused. The outcome's own
+// text (Detail) is what a server said: the reason is shown and sent on to
+// other channels, so it never carries it.
 func failStatus(o notify.Outcome) string {
 	if o.Status != 0 {
 		return strconv.Itoa(o.Status)
 	}
-	if o.Detail != "" {
-		return o.Detail
-	}
-	return "no answer"
+	return "its address or sign-in was refused (Send test says why)"
 }
 
 // auditDelivery records a delivery's outcome: notify.<what> in org's log,

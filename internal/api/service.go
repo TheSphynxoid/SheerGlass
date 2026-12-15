@@ -364,6 +364,7 @@ const (
 	KindConflict                    // 409
 	KindForbidden                   // 403
 	KindUnavailable                 // 502
+	KindRateLimited                 // 429
 )
 
 func (k Kind) status() int {
@@ -378,6 +379,8 @@ func (k Kind) status() int {
 		return http.StatusForbidden
 	case KindUnavailable:
 		return http.StatusBadGateway
+	case KindRateLimited:
+		return http.StatusTooManyRequests
 	}
 	return http.StatusInternalServerError
 }

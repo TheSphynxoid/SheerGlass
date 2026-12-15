@@ -940,6 +940,11 @@ they notify nobody and are not links; the only link is SheerGlass's own.
 **The box's channels.** A node down goes to the organisations granted that
 node. A disk filling up, a failed cleanup, a failed control plane backup, the
 public certificate expiring and a new release go to the operators: to their
+An organisation may have 20 channels, and the box 20 of its own. Turning a
+channel off drops the messages waiting to go through it. **Send test** sends at
+most 10 test messages in 10 minutes for an organisation (the box's channels
+count apart); past that it is refused with 429 (`rate_limited`).
+
 inbox, to their verified email, and to every box channel, which an operator
 adds:
 

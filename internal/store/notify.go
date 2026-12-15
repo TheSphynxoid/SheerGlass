@@ -535,6 +535,15 @@ func (sc *Scoped) PutDelivery(ctx context.Context, d NotifyDelivery) error {
 	})
 }
 
+// DropDeliveries ends the organisation's pending deliveries to channel
+// channelID: they are dead, with why.
+func (sc *Scoped) DropDeliveries(ctx context.Context, channelID, why string) error {
+	_, err := sc.Q().ExecContext(ctx, `UPDATE notify_deliveries SET state='dead',last_error=@why
+		WHERE org_id=@sg_org AND channel_id=@channel AND medium='channel' AND state='pending'`,
+		sql.Named("why", why), sql.Named("channel", channelID))
+	return err
+}
+
 // DueDeliveries lists up to limit pending deliveries due at now (next_at
 // at or before it), oldest first: those of the box's events (box), or of
 // the organisation's own (a delivery whose event is gone counts as the

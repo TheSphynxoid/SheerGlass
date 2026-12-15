@@ -663,6 +663,9 @@ func notifyFixtures() map[string]func(*Scoped) []result {
 				res(sc.PutDelivery(ctx, NotifyDelivery{ID: "new-del", EventID: "ev-a1", Medium: MediumEmail, AccountID: "shared", NextAt: at, CreatedAt: at})),
 			}
 		},
+		"DropDeliveries": func(sc *Scoped) []result {
+			return []result{res(sc.DropDeliveries(ctx, "ch-1", "off"))}
+		},
 		"DueDeliveries": func(sc *Scoped) []result {
 			v, err1 := sc.DueDeliveries(ctx, time.Unix(0, leakFar), false, 100)
 			b, err2 := sc.DueDeliveries(ctx, time.Unix(0, leakFar), true, 100)
