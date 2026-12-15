@@ -78,7 +78,7 @@ type Verifier struct {
 	hc      *http.Client
 	clk     clock.Clock
 
-	mu     sync.Mutex // guards caches; held across a fetch, so one fetches and the rest wait
+	mu     sync.Mutex // guards caches; never held across a fetch
 	caches map[string]*keyCache
 }
 
@@ -89,6 +89,9 @@ type keyCache struct {
 	fetched time.Time                 // the last successful fetch
 	tried   time.Time                 // the last attempt, successful or not
 	lastErr error                     // the last attempt's error
+	// inflight is closed when the fetch under way ends; nil when none is.
+	// One fetch runs at a time; callers that need one wait for it.
+	inflight chan struct{}
 }
 
 // NewVerifier checks tokens of the issuers in issuers, which maps each
@@ -222,58 +225,78 @@ func checkHeader(b []byte) (kid, check string) {
 
 // key is iss's key for kid. Keys are fetched when there are none or they
 // are an hour old, and again for an unknown kid, but never twice within
-// refetchEvery. Every failure is a keys refusal.
+// refetchEvery. A kid the fresh cache holds is answered at once, even
+// while a fetch is under way; a caller that needs a fetch while one runs
+// waits for it rather than starting another. A failed fetch keeps the
+// keys still inside their hour. Every failure is a keys refusal.
 func (v *Verifier) key(ctx context.Context, iss, base, kid string) (*rsa.PublicKey, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	c := v.caches[iss]
-	if c == nil {
-		c = &keyCache{}
-		v.caches[iss] = c
-	}
-	now := v.clk.Now()
-	canTry := c.tried.IsZero() || now.Sub(c.tried) >= refetchEvery
-	if c.keys == nil || now.Sub(c.fetched) >= keyTTL {
-		if !canTry {
-			return nil, &Refusal{Check: "keys", cause: c.lastErr}
+	waited := false
+	for {
+		v.mu.Lock()
+		c := v.caches[iss]
+		if c == nil {
+			c = &keyCache{}
+			v.caches[iss] = c
 		}
-		v.fetch(ctx, c, base, true, now)
-		if c.lastErr != nil {
-			return nil, &Refusal{Check: "keys", cause: c.lastErr}
+		now := v.clk.Now()
+		stale := c.keys == nil || now.Sub(c.fetched) >= keyTTL
+		if !stale {
+			if k := c.keys[kid]; k != nil {
+				v.mu.Unlock()
+				return k, nil
+			}
 		}
-		canTry = false
-	}
-	if k := c.keys[kid]; k != nil {
-		return k, nil
-	}
-	if canTry {
-		v.fetch(ctx, c, base, false, now)
-		if k := c.keys[kid]; k != nil && c.lastErr == nil {
-			return k, nil
+		if ch := c.inflight; ch != nil {
+			v.mu.Unlock()
+			select {
+			case <-ch:
+			case <-ctx.Done():
+				return nil, &Refusal{Check: "keys", cause: ctx.Err()}
+			}
+			waited = true
+			continue
 		}
+		// A caller that waited for a fetch uses its outcome: the fetch it
+		// waited for was the one refetchEvery allows.
+		if waited || (!c.tried.IsZero() && now.Sub(c.tried) < refetchEvery) {
+			err := c.lastErr
+			v.mu.Unlock()
+			return nil, &Refusal{Check: "keys", cause: err}
+		}
+		ch := make(chan struct{})
+		c.inflight, c.tried = ch, now
+		jwksURI, discovery := c.jwksURI, stale || c.jwksURI == ""
+		v.mu.Unlock()
+
+		keys, jwksURI, err := v.fetch(ctx, iss, base, jwksURI, discovery)
+
+		v.mu.Lock()
+		c.lastErr = err
+		if err == nil {
+			c.keys, c.jwksURI, c.fetched = keys, jwksURI, now
+		} else if c.keys != nil && now.Sub(c.fetched) >= keyTTL {
+			c.keys = nil // past their hour: a failed refresh fails closed
+		}
+		c.inflight = nil
+		close(ch)
+		v.mu.Unlock()
+		waited = true
 	}
-	return nil, &Refusal{Check: "keys", cause: c.lastErr}
 }
 
-// fetch refreshes c, reading the discovery document first when discovery
-// is set or no JWKS URI is known. It records the attempt and its error;
-// on an error c's keys are dropped, so a failed refresh fails closed.
-// The fetch does not end with the caller's context (others wait on it),
+// fetch reads iss's keys, the discovery document first when discovery is
+// set. It does not end with the caller's context (others may wait on it),
 // only at fetchTimeout.
-func (v *Verifier) fetch(ctx context.Context, c *keyCache, base string, discovery bool, now time.Time) {
-	c.tried = now
+func (v *Verifier) fetch(ctx context.Context, iss, base, jwksURI string, discovery bool) (map[string]*rsa.PublicKey, string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
 	defer cancel()
-	keys, jwksURI, err := v.fetchKeys(ctx, base, c.jwksURI, discovery || c.jwksURI == "")
-	c.lastErr = err
-	if err != nil {
-		c.keys = nil
-		return
-	}
-	c.keys, c.jwksURI, c.fetched = keys, jwksURI, now
+	return v.fetchKeys(ctx, iss, base, jwksURI, discovery)
 }
 
-func (v *Verifier) fetchKeys(ctx context.Context, base, jwksURI string, discovery bool) (map[string]*rsa.PublicKey, string, error) {
+// fetchKeys reads the JWKS at jwksURI, or, with discovery, at the
+// jwks_uri of base's discovery document, whose issuer must be iss exactly
+// and whose jwks_uri must be on base's https host (port included).
+func (v *Verifier) fetchKeys(ctx context.Context, iss, base, jwksURI string, discovery bool) (map[string]*rsa.PublicKey, string, error) {
 	if discovery {
 		bu, err := url.Parse(base)
 		if err != nil || bu.Scheme != "https" || bu.Host == "" {
@@ -286,7 +309,7 @@ func (v *Verifier) fetchKeys(ctx context.Context, base, jwksURI string, discover
 		if err := v.getJSON(ctx, base+"/.well-known/openid-configuration", &doc); err != nil {
 			return nil, "", err
 		}
-		if strings.TrimSuffix(doc.Issuer, "/") != base {
+		if doc.Issuer != iss {
 			return nil, "", fmt.Errorf("ciauth: the discovery document of %s names another issuer", base)
 		}
 		ju, err := url.Parse(doc.JWKSURI)

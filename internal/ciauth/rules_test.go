@@ -144,7 +144,7 @@ func TestMatchFieldByField(t *testing.T) {
 	}{
 		{name: "issuer", claims: func(c *Claims) { c.Issuer = "https://evil.example.net" }, mismatch: "issuer"},
 		{name: "repository id", claims: func(c *Claims) { c.RepositoryID = "51000002" }, mismatch: "repository"},
-		{name: "owner id", claims: func(c *Claims) { c.RepositoryOwnerID = "41000002" }, mismatch: "repository"},
+		{name: "no owner id", claims: func(c *Claims) { c.RepositoryOwnerID = "" }, mismatch: "repository"},
 		{name: "ref", claims: func(c *Claims) { c.Ref = "refs/heads/dev" }, mismatch: "ref"},
 		{name: "workflow ref", claims: func(c *Claims) { c.WorkflowRef = "acme/shop/.github/workflows/other.yml@refs/heads/main" }, mismatch: "workflow"},
 		{name: "workflow from another ref", claims: func(c *Claims) { c.WorkflowRef = "acme/shop/.github/workflows/deploy.yml@refs/heads/dev" }, mismatch: "workflow"},
@@ -166,6 +166,7 @@ func TestMatchFieldByField(t *testing.T) {
 		{name: "jti, sub and aud", claims: func(c *Claims) { c.JTI, c.Subject, c.Audience = "x", "repo:acme/shop:ref:refs/heads/main", "y" }},
 		{name: "ref type", claims: func(c *Claims) { c.RefType = "tag" }},
 		{name: "owner name", claims: func(c *Claims) { c.RepositoryOwner = "acme-renamed" }},
+		{name: "owner id (a transfer)", claims: func(c *Claims) { c.RepositoryOwnerID = "41000002" }},
 		{name: "times", claims: func(c *Claims) { c.IssuedAt, c.Expiry = time.Time{}, time.Time{} }},
 		{name: "another allowed event", claims: func(c *Claims) { c.EventName = "workflow_dispatch" }},
 		{name: "self-hosted allowed", claims: func(c *Claims) { c.RunnerEnvironment = "self-hosted" }, rule: func(r *store.CIRule) { r.SelfHosted = true }},
@@ -248,23 +249,32 @@ func TestRenamedRepoMatchesByID(t *testing.T) {
 		t.Errorf("same IDs, new name: %+v, want OK and Renamed", got)
 	}
 
-	// Transferred to another owner: the IDs travel with it.
-	c.Repository, c.RepositoryOwner = "globex/shop", "globex"
+	// Transferred to another owner: GitHub keeps the repository's id and
+	// gives it the new owner's id. The repository id alone decides.
+	c.Repository, c.RepositoryOwner, c.RepositoryOwnerID = "globex/shop", "globex", "42000001"
 	c.WorkflowRef = "globex/shop/.github/workflows/deploy.yml@refs/heads/main"
-	if got := Match(r, c, "app-shop", matchNow); !got.OK || !got.Renamed {
+	if got := Match(r, c, "app-shop", matchNow); !got.OK || !got.Renamed || got.Pin {
 		t.Errorf("transferred: %+v, want OK and Renamed", got)
 	}
 
-	// The old name, taken by another repository.
+	// Transferred to an owner of the same login (an owner deleted and
+	// re-created): only the owner id differs, and the rule records it.
+	c = matchingClaims()
+	c.RepositoryOwnerID = "41000999"
+	if got := Match(r, c, "app-shop", matchNow); !got.OK || !got.Renamed || got.Pin {
+		t.Errorf("same name, another owner id: %+v, want OK and Renamed", got)
+	}
+
+	// The old name, taken by another repository (re-registered): its id
+	// differs, whatever its owner's.
 	c = matchingClaims()
 	c.RepositoryID = "51000999"
 	if got := Match(r, c, "app-shop", matchNow); got.OK || got.Mismatch != "repository" {
 		t.Errorf("the old name with another id: %+v, want mismatch repository", got)
 	}
-	c = matchingClaims()
 	c.RepositoryOwnerID = "41000999"
 	if got := Match(r, c, "app-shop", matchNow); got.OK || got.Mismatch != "repository" {
-		t.Errorf("the old name under another owner id: %+v, want mismatch repository", got)
+		t.Errorf("the old name with another id and owner id: %+v, want mismatch repository", got)
 	}
 }
 

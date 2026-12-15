@@ -510,6 +510,20 @@ func TestPutCIRuleDefaults(t *testing.T) {
 	}
 }
 
+// TestCIRuleWithDefaults: the one source of a rule's defaults, which
+// PutCIRule stores and ciauth validates: it fills only the zero fields.
+func TestCIRuleWithDefaults(t *testing.T) {
+	r := CIRuleWithDefaults(CIRule{Name: "x"})
+	if !slices.Equal(r.Events, CIDefaultEvents()) || r.MaxPerHour != CIDefaultMaxPerHour ||
+		r.Mode != CIModeImages || r.Issuer != CIDefaultIssuer || r.Name != "x" {
+		t.Errorf("CIRuleWithDefaults = %+v", r)
+	}
+	given := CIRule{Events: []string{"push"}, MaxPerHour: 5, Mode: CIModeSpec, Issuer: "https://example.test"}
+	if got := CIRuleWithDefaults(given); !reflect.DeepEqual(got, given) {
+		t.Errorf("CIRuleWithDefaults changed given fields: %+v", got)
+	}
+}
+
 // TestPinSetsUpdatedAt: a pin records when the rule changed.
 func TestPinSetsUpdatedAt(t *testing.T) {
 	s := openTest(t)

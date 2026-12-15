@@ -162,25 +162,11 @@ func (sc *Scoped) CIRule(ctx context.Context, id string) (CIRule, error) {
 	return c, err
 }
 
-// PutCIRule stores r in the handle's organisation and returns it as
-// stored. A new id is stored at version 1, with r's CreatedAt and
-// CreatedBy; an existing one takes every field of r but those two and
-// LastUsedAt (TouchCIRule's), and its version rises by one. r.Version is
-// ignored. A name another rule of the organisation holds is ErrExists, and
-// nothing changes.
-//
-// RepositoryID and OwnerID are given together or not at all (one alone is
-// refused). An update that gives none keeps the stored pin; one that gives
-// both replaces it. Zero Events, MaxPerHour, Mode and Issuer take the
-// defaults (CIDefaultEvents, CIDefaultMaxPerHour, CIModeImages,
-// CIDefaultIssuer); Enabled is stored as given.
-func (sc *Scoped) PutCIRule(ctx context.Context, r CIRule) (CIRule, error) {
-	if r.ID == "" || r.Name == "" {
-		return CIRule{}, errors.New("store: a CI rule needs an id and a name")
-	}
-	if (r.RepositoryID == "") != (r.OwnerID == "") {
-		return CIRule{}, errors.New("store: a CI rule's RepositoryID and OwnerID are set together or not at all")
-	}
+// CIRuleWithDefaults is r with its zero Events, MaxPerHour, Mode and
+// Issuer set to the defaults (CIDefaultEvents, CIDefaultMaxPerHour,
+// CIModeImages, CIDefaultIssuer; Ruling 19): the form PutCIRule stores.
+// It is the one source of those defaults.
+func CIRuleWithDefaults(r CIRule) CIRule {
 	if len(r.Events) == 0 {
 		r.Events = CIDefaultEvents()
 	}
@@ -193,6 +179,28 @@ func (sc *Scoped) PutCIRule(ctx context.Context, r CIRule) (CIRule, error) {
 	if r.Issuer == "" {
 		r.Issuer = CIDefaultIssuer
 	}
+	return r
+}
+
+// PutCIRule stores r in the handle's organisation and returns it as
+// stored. A new id is stored at version 1, with r's CreatedAt and
+// CreatedBy; an existing one takes every field of r but those two and
+// LastUsedAt (TouchCIRule's), and its version rises by one. r.Version is
+// ignored. A name another rule of the organisation holds is ErrExists, and
+// nothing changes.
+//
+// RepositoryID and OwnerID are given together or not at all (one alone is
+// refused). An update that gives none keeps the stored pin; one that gives
+// both replaces it. Zero Events, MaxPerHour, Mode and Issuer take the
+// defaults (CIRuleWithDefaults); Enabled is stored as given.
+func (sc *Scoped) PutCIRule(ctx context.Context, r CIRule) (CIRule, error) {
+	if r.ID == "" || r.Name == "" {
+		return CIRule{}, errors.New("store: a CI rule needs an id and a name")
+	}
+	if (r.RepositoryID == "") != (r.OwnerID == "") {
+		return CIRule{}, errors.New("store: a CI rule's RepositoryID and OwnerID are set together or not at all")
+	}
+	r = CIRuleWithDefaults(r)
 	refs, err := jsonList(r.Refs)
 	if err != nil {
 		return CIRule{}, err

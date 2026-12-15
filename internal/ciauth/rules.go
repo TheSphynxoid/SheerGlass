@@ -42,27 +42,16 @@ var (
 )
 
 // WithDefaults fills the fields a rule may leave zero with the defaults
-// the store keeps (Ruling 19): events, max_per_hour, mode and issuer.
-// ValidateRule checks a rule as it is stored, so callers take this first.
-func WithDefaults(r store.CIRule) store.CIRule {
-	if len(r.Events) == 0 {
-		r.Events = store.CIDefaultEvents()
-	}
-	if r.MaxPerHour == 0 {
-		r.MaxPerHour = store.CIDefaultMaxPerHour
-	}
-	if r.Mode == "" {
-		r.Mode = store.CIModeImages
-	}
-	if r.Issuer == "" {
-		r.Issuer = store.CIDefaultIssuer
-	}
-	return r
-}
+// the store keeps (Ruling 19): events, max_per_hour, mode and issuer. It
+// is store.CIRuleWithDefaults, the one source of those defaults, so the
+// rule validated is the rule PutCIRule stores.
+func WithDefaults(r store.CIRule) store.CIRule { return store.CIRuleWithDefaults(r) }
 
-// ValidateRule checks a trust rule as it will be stored (after
-// WithDefaults). Each message starts with the field it is about, as the
-// API and CLI name it, e.g. "refs: refs/pull/ never deploys".
+// ValidateRule checks a trust rule in the form it is stored: callers take
+// WithDefaults first, since a zero max_per_hour, events, mode or issuer
+// is refused here and defaulted there. Each message starts with the field
+// it is about, as the API and CLI name it, e.g. "refs: refs/pull/ never
+// deploys".
 func ValidateRule(r store.CIRule) error {
 	if !ruleNameRe.MatchString(r.Name) {
 		return errors.New("name: lowercase letters, digits and hyphens, starting with a letter or digit, at most 63")
@@ -208,8 +197,9 @@ type MatchResult struct {
 	Mismatch string
 	// Pin: OK on names for an unpinned rule; the caller pins the token's IDs.
 	Pin bool
-	// Renamed: OK on IDs, and the token's repository name differs from
-	// the rule's (shown) one.
+	// Renamed: OK on the repository id, and the token's repository name
+	// or owner id differs from the rule's (a rename or a transfer); the
+	// caller updates the rule's shown name and owner id.
 	Renamed bool
 }
 
@@ -218,8 +208,9 @@ var mismatchOrder = []string{"issuer", "repository", "ref", "workflow", "environ
 
 // Match decides whether rule r lets the token with claims c deploy the app
 // appID at now. Every field is matched on its own; the sub claim is not
-// read. A pinned rule (both IDs) matches on the IDs alone; an unpinned one
-// on the repository's name, and asks to be pinned. Whatever r holds, a
+// read. A pinned rule (both IDs) matches on the repository id alone, so a
+// renamed or transferred repository keeps deploying; an unpinned one on
+// the repository's name, and asks to be pinned. Whatever r holds, a
 // pull request's event or ref never matches, and a rule with no events,
 // refs, workflow or apps matches nothing.
 func Match(r store.CIRule, c Claims, appID string, now time.Time) MatchResult {
@@ -231,10 +222,14 @@ func Match(r store.CIRule, c Claims, appID string, now time.Time) MatchResult {
 	var pin, renamed bool
 	switch {
 	case r.RepositoryID != "" && r.OwnerID != "":
-		if c.RepositoryID != r.RepositoryID || c.RepositoryOwnerID != r.OwnerID {
+		// The repository id alone: GitHub never reuses one, and keeps it
+		// through a rename or a transfer, which changes the owner's id.
+		// The owner id is the rule's record of where the repository was
+		// (a token without one is refused: the record could not follow).
+		if c.RepositoryID != r.RepositoryID || c.RepositoryOwnerID == "" {
 			return miss("repository")
 		}
-		renamed = c.Repository != r.Repository
+		renamed = c.Repository != r.Repository || c.RepositoryOwnerID != r.OwnerID
 	case r.RepositoryID == "" && r.OwnerID == "":
 		if r.Repository == "" || !strings.EqualFold(c.Repository, r.Repository) ||
 			c.RepositoryID == "" || c.RepositoryOwnerID == "" {

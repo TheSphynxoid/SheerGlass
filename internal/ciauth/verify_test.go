@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 const testAudience = "https://box.example.net/ci"
@@ -51,13 +52,18 @@ func testKeys(t *testing.T) {
 	})
 }
 
-// fakeIssuer serves GitHub's discovery document (the recorded shape, with
-// its URLs rewritten to the fake) and a JWKS of the keys published on it.
+// fakeIssuer serves GitHub's discovery document (the recorded shape, its
+// issuer kept and its jwks_uri rewritten to the fake) and a JWKS of the
+// keys published on it.
 type fakeIssuer struct {
 	srv       *httptest.Server
 	mu        sync.Mutex
 	keys      map[string]*rsa.PublicKey
+	jwks      []byte        // served as the JWKS in place of keys, when set
+	hold      chan struct{} // a JWKS request waits for it to close, when set
+	entered   chan struct{} // a held JWKS request sends here first
 	discovery []byte
+	failJWKS  atomic.Bool // the JWKS answers 500
 	discHits  atomic.Int64
 	jwksHits  atomic.Int64
 }
@@ -77,7 +83,23 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 	mux.HandleFunc("GET /.well-known/jwks", func(w http.ResponseWriter, r *http.Request) {
 		f.jwksHits.Add(1)
 		f.mu.Lock()
+		hold, entered := f.hold, f.entered
+		f.mu.Unlock()
+		if hold != nil {
+			entered <- struct{}{}
+			<-hold
+		}
+		if f.failJWKS.Load() {
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
+		}
+		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.jwks != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(f.jwks)
+			return
+		}
 		var set struct {
 			Keys []map[string]string `json:"keys"`
 		}
@@ -97,7 +119,7 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.setDiscovery(bytes.ReplaceAll(raw, []byte(GitHubIssuer), []byte(f.srv.URL)))
+	f.setDiscovery(bytes.ReplaceAll(raw, []byte(GitHubIssuer+"/.well-known/jwks"), []byte(f.srv.URL+"/.well-known/jwks")))
 	return f
 }
 
@@ -111,6 +133,17 @@ func (f *fakeIssuer) publish(kid string, k *rsa.PublicKey) {
 	f.mu.Lock()
 	f.keys[kid] = k
 	f.mu.Unlock()
+}
+
+// holdJWKS makes every later JWKS request wait until release is called;
+// each one, on arrival, sends on the channel returned.
+func (f *fakeIssuer) holdJWKS() (arrived <-chan struct{}, release func()) {
+	hold, entered := make(chan struct{}), make(chan struct{}, 100)
+	f.mu.Lock()
+	f.hold, f.entered = hold, entered
+	f.mu.Unlock()
+	var once sync.Once
+	return entered, func() { once.Do(func() { close(hold) }) }
 }
 
 func (f *fakeIssuer) fetches() int64 { return f.discHits.Load() + f.jwksHits.Load() }
@@ -556,41 +589,249 @@ func TestJWKSURIOnIssuerHost(t *testing.T) {
 	}))
 	defer other.Close()
 
-	for name, jwksURI := range map[string]string{
-		"another host": other.URL + "/.well-known/jwks",
-		"plain http":   "", // filled below: the issuer's own host over http
+	for _, row := range []struct {
+		name    string
+		jwksURI func(f *fakeIssuer) string
+	}{
+		// localhost reaches the fake itself, so a fetch would show in its hits.
+		{"another host name", func(f *fakeIssuer) string {
+			return strings.Replace(f.srv.URL, "127.0.0.1", "localhost", 1) + "/.well-known/jwks"
+		}},
+		{"same host, another port", func(*fakeIssuer) string { return other.URL + "/.well-known/jwks" }},
+		{"plain http", func(f *fakeIssuer) string {
+			return strings.Replace(f.srv.URL, "https://", "http://", 1) + "/.well-known/jwks"
+		}},
+		{"user info", func(f *fakeIssuer) string {
+			return strings.Replace(f.srv.URL, "https://", "https://u:p@", 1) + "/.well-known/jwks"
+		}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			f := newFakeIssuer(t)
 			f.publish("k1", &keyA.PublicKey)
-			if jwksURI == "" {
-				jwksURI = strings.Replace(f.srv.URL, "https://", "http://", 1) + "/.well-known/jwks"
-			}
-			f.setDiscovery([]byte(fmt.Sprintf(`{"issuer":%q,"jwks_uri":%q}`, f.srv.URL, jwksURI)))
+			f.setDiscovery([]byte(fmt.Sprintf(`{"issuer":%q,"jwks_uri":%q}`, GitHubIssuer, row.jwksURI(f))))
 			v, clk := f.verifier()
 			_, err := v.Verify(context.Background(), sign(t, keyA, header("k1"), claimsAt(t, clk.Now())), testAudience)
 			if refusalCheck(err) != "keys" {
 				t.Errorf("err = %v, want keys", err)
 			}
 			if n := otherHits.Load(); n != 0 {
-				t.Errorf("the other host was fetched %d times", n)
+				t.Errorf("the other port was fetched %d times", n)
 			}
 			if n := f.jwksHits.Load(); n != 0 {
-				t.Errorf("JWKS fetched %d times over plain http", n)
+				t.Errorf("JWKS fetched %d times off the issuer's https host", n)
 			}
 		})
 	}
 
-	t.Run("discovery names another issuer", func(t *testing.T) {
-		f := newFakeIssuer(t)
-		f.publish("k1", &keyA.PublicKey)
-		f.setDiscovery([]byte(fmt.Sprintf(`{"issuer":"https://evil.example.net","jwks_uri":%q}`, f.srv.URL+"/.well-known/jwks")))
-		v, clk := f.verifier()
-		_, err := v.Verify(context.Background(), sign(t, keyA, header("k1"), claimsAt(t, clk.Now())), testAudience)
-		if refusalCheck(err) != "keys" {
-			t.Errorf("err = %v, want keys", err)
+	// The discovery document's issuer is the token's iss exactly: neither
+	// another issuer, nor the URL the document was fetched from, nor the
+	// iss with a slash added.
+	for name, issuer := range map[string]string{
+		"another issuer":      "https://evil.example.net",
+		"the discovery base":  "", // filled below: the fake's own URL
+		"the iss and a slash": GitHubIssuer + "/",
+	} {
+		t.Run("discovery names "+name, func(t *testing.T) {
+			f := newFakeIssuer(t)
+			f.publish("k1", &keyA.PublicKey)
+			if issuer == "" {
+				issuer = f.srv.URL
+			}
+			f.setDiscovery([]byte(fmt.Sprintf(`{"issuer":%q,"jwks_uri":%q}`, issuer, f.srv.URL+"/.well-known/jwks")))
+			v, clk := f.verifier()
+			_, err := v.Verify(context.Background(), sign(t, keyA, header("k1"), claimsAt(t, clk.Now())), testAudience)
+			if refusalCheck(err) != "keys" {
+				t.Errorf("err = %v, want keys", err)
+			}
+		})
+	}
+}
+
+// TestJWKSKeysIgnored: a published key is used only if it is an RSA
+// signing key of RS256, at least 2048 bits, with an odd exponent, under a
+// kid named once. A JWKS with no usable key is a keys refusal.
+func TestJWKSKeysIgnored(t *testing.T) {
+	testKeys(t)
+	jwk := func(kid string, k *rsa.PublicKey, change func(map[string]any)) map[string]any {
+		m := map[string]any{
+			"kty": "RSA", "kid": kid, "use": "sig", "alg": "RS256",
+			"n": base64.RawURLEncoding.EncodeToString(k.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(k.E)).Bytes()),
 		}
-	})
+		if change != nil {
+			change(m)
+		}
+		return m
+	}
+	for _, row := range []struct {
+		name string
+		keys []map[string]any
+		ok   bool
+	}{
+		{name: "the key itself", keys: []map[string]any{jwk("k1", &keyA.PublicKey, nil)}, ok: true},
+		{name: "no use or alg given", ok: true, keys: []map[string]any{jwk("k1", &keyA.PublicKey, func(m map[string]any) {
+			delete(m, "use")
+			delete(m, "alg")
+		})}},
+		{name: "kid named twice", keys: []map[string]any{jwk("k1", &keyA.PublicKey, nil), jwk("k1", &keyB.PublicKey, nil)}},
+		{name: "kid named twice, same key", keys: []map[string]any{jwk("k1", &keyA.PublicKey, nil), jwk("k1", &keyA.PublicKey, nil)}},
+		{name: "use enc", keys: []map[string]any{jwk("k1", &keyA.PublicKey, func(m map[string]any) { m["use"] = "enc" })}},
+		{name: "alg RS512", keys: []map[string]any{jwk("k1", &keyA.PublicKey, func(m map[string]any) { m["alg"] = "RS512" })}},
+		{name: "kty EC", keys: []map[string]any{jwk("k1", &keyA.PublicKey, func(m map[string]any) { m["kty"] = "EC" })}},
+		{name: "even exponent", keys: []map[string]any{jwk("k1", &keyA.PublicKey, func(m map[string]any) {
+			m["e"] = base64.RawURLEncoding.EncodeToString(big.NewInt(65536).Bytes())
+		})}},
+		{name: "exponent 1", keys: []map[string]any{jwk("k1", &keyA.PublicKey, func(m map[string]any) { m["e"] = "AQ" })}},
+		{name: "under 2048 bits", keys: []map[string]any{jwk("k1", &weak.PublicKey, nil)}},
+		{name: "no usable key", keys: []map[string]any{
+			jwk("k1", &keyA.PublicKey, func(m map[string]any) { m["use"] = "enc" }),
+			jwk("", &keyA.PublicKey, nil),
+			jwk("k2", &weak.PublicKey, nil),
+		}},
+		{name: "an empty set", keys: []map[string]any{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newFakeIssuer(t)
+			body, err := json.Marshal(map[string]any{"keys": row.keys})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			f.jwks = body
+			f.mu.Unlock()
+			v, clk := f.verifier()
+			_, err = v.Verify(context.Background(), sign(t, keyA, header("k1"), claimsAt(t, clk.Now())), testAudience)
+			switch {
+			case row.ok && err != nil:
+				t.Errorf("err = %v, want verified", err)
+			case !row.ok && refusalCheck(err) != "keys":
+				t.Errorf("err = %v, want keys", err)
+			}
+		})
+	}
+}
+
+// TestFailedRefetchKeepsKeys: a refetch for an unknown kid that fails
+// keeps the keys fetched within the hour (the known kid still verifies),
+// is retried at most once a minute, and keys an hour old are not used.
+func TestFailedRefetchKeepsKeys(t *testing.T) {
+	testKeys(t)
+	f := newFakeIssuer(t)
+	f.publish("k1", &keyA.PublicKey)
+	v, clk := f.verifier()
+	verify := func(kid string, key *rsa.PrivateKey) error {
+		_, err := v.Verify(context.Background(), sign(t, key, header(kid), claimsAt(t, clk.Now())), testAudience)
+		return err
+	}
+	if err := verify("k1", keyA); err != nil {
+		t.Fatalf("first Verify: %v", err)
+	}
+	f.failJWKS.Store(true)
+	clk.Advance(61 * time.Second)
+	err := verify("k9", keyB)
+	if refusalCheck(err) != "keys" {
+		t.Fatalf("unknown kid, JWKS down: err = %v, want keys", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("the keys refusal carries no fetch error")
+	}
+	if n := f.jwksHits.Load(); n != 2 {
+		t.Fatalf("JWKS fetched %d times, want 2", n)
+	}
+	if err := verify("k1", keyA); err != nil {
+		t.Errorf("known kid after a failed refetch: %v, want verified", err)
+	}
+	for range 10 {
+		clk.Advance(5 * time.Second)
+		if err := verify("k9", keyB); refusalCheck(err) != "keys" {
+			t.Fatalf("unknown kid within the minute: err = %v, want keys", err)
+		}
+	}
+	if n := f.jwksHits.Load(); n != 2 {
+		t.Errorf("JWKS fetched %d times within a minute of the failure, want 2", n)
+	}
+	clk.Advance(11 * time.Second) // 61 s after the failed attempt
+	if err := verify("k9", keyB); refusalCheck(err) != "keys" {
+		t.Fatalf("unknown kid a minute later: err = %v, want keys", err)
+	}
+	if n := f.jwksHits.Load(); n != 3 {
+		t.Errorf("JWKS fetched %d times a minute after the failure, want 3", n)
+	}
+	if err := verify("k1", keyA); err != nil {
+		t.Errorf("known kid after two failed refetches: %v, want verified", err)
+	}
+
+	// An hour after the last good fetch the keys are no longer used, and
+	// with the issuer down nothing verifies.
+	clk.Advance(time.Hour - 2*time.Minute)
+	if err := verify("k1", keyA); refusalCheck(err) != "keys" {
+		t.Errorf("known kid an hour after the last good fetch, issuer down: err = %v, want keys", err)
+	}
+	clk.Advance(30 * time.Second)
+	if err := verify("k1", keyA); refusalCheck(err) != "keys" {
+		t.Errorf("known kid, stale keys, within a minute of the failure: err = %v, want keys", err)
+	}
+	f.failJWKS.Store(false)
+	clk.Advance(31 * time.Second)
+	if err := verify("k1", keyA); err != nil {
+		t.Errorf("known kid once the issuer is back: %v, want verified", err)
+	}
+}
+
+// TestKnownKidNeverWaitsOnAFetch: while a refetch for an unknown kid is in
+// flight, a token of a known kid verifies at once, and other unknown kids
+// wait for that one fetch instead of starting their own.
+func TestKnownKidNeverWaitsOnAFetch(t *testing.T) {
+	testKeys(t)
+	f := newFakeIssuer(t)
+	f.publish("k1", &keyA.PublicKey)
+	v, clk := f.verifier()
+	known := sign(t, keyA, header("k1"), claimsAt(t, clk.Now()))
+	if _, err := v.Verify(context.Background(), known, testAudience); err != nil {
+		t.Fatalf("first Verify: %v", err)
+	}
+	clk.Advance(61 * time.Second)
+	known = sign(t, keyA, header("k1"), claimsAt(t, clk.Now()))
+	arrived, release := f.holdJWKS()
+	defer release()
+
+	unknown := func(i int) string {
+		return sign(t, keyA, header(fmt.Sprintf("unknown-%d", i)), claimsAt(t, clk.Now()))
+	}
+	var wg sync.WaitGroup
+	var refused atomic.Int64
+	check := func(raw string) {
+		if _, err := v.Verify(context.Background(), raw, testAudience); refusalCheck(err) == "keys" {
+			refused.Add(1)
+		} else {
+			t.Errorf("unknown kid: err = %v, want keys", err)
+		}
+	}
+	first := unknown(0)
+	wg.Go(func() { check(first) })
+	<-arrived // the refetch is in flight, and held
+
+	var done atomic.Bool
+	go func() {
+		if _, err := v.Verify(context.Background(), known, testAudience); err != nil {
+			t.Errorf("known kid during a fetch: %v, want verified", err)
+		}
+		done.Store(true)
+	}()
+	testwait.For(t, "a known kid verified while a fetch is held", done.Load)
+
+	for i := 1; i <= 20; i++ {
+		raw := unknown(i)
+		wg.Go(func() { check(raw) })
+	}
+	release()
+	wg.Wait()
+	if n := refused.Load(); n != 21 {
+		t.Errorf("%d unknown kids refused at keys, want 21", n)
+	}
+	if n := f.jwksHits.Load(); n != 2 {
+		t.Errorf("JWKS fetched %d times, want 2 (the first and one refetch)", n)
+	}
 }
 
 func TestRefusalNeverCarriesToken(t *testing.T) {
