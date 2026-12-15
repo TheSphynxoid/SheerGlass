@@ -1566,17 +1566,24 @@ may still be good.
      ```
 
    - **From the recovery key,** which is the same key written as text. Type or
-     paste it twice (it isn't shown). A wrong letter nearly always still gives
-     32 bytes, so the length doesn't prove that the key is right; `different`
-     means that you made a mistake in one of the two:
+     paste it twice (it isn't shown). Run the two blocks one after the other: a
+     terminal may hand lines pasted after the first block to its question.
 
      ```sh
-     cd /var/lib/sheerglassd
-     for f in master.key.new master.key.again; do
-       read -rs recovery
-       (umask 077; printf '%s====' "$(printf %s "$recovery" | tr -d ' -' | tr a-z A-Z)" | base32 -d > $f)
-       unset recovery
-     done
+     cd /var/lib/sheerglassd && {
+       for f in master.key.new master.key.again; do
+         read -rs -p 'Recovery key: ' recovery; echo
+         (umask 077; printf '%s====' "$(printf %s "$recovery" | tr -d ' -' | tr a-z A-Z)" | base32 -d > $f)
+         unset recovery
+       done
+     }
+     ```
+
+     A wrong letter nearly always still gives 32 bytes, so the length doesn't
+     prove that the key is right. `different` means that you made a mistake in
+     one of the two: run the first block again.
+
+     ```sh
      cmp master.key.new master.key.again && stat -c %s master.key.new || echo different     # want: 32
      rm master.key.again
      chown sheerglass:sheerglass master.key.new
@@ -1584,11 +1591,15 @@ may still be good.
 
 2. If an upgrade backup has a key, compare: `cmp <that file>
    /var/lib/sheerglassd/master.key.new` prints nothing when they are the same.
-3. Put it in place, and keep the old file, if there is one:
+   If they differ, only one of them can be this database's key: keep both files
+   until step 4 has told you which.
+3. Put it in place. The old file, if there is one, is kept as
+   `master.key.old`. When you come back here with another key, that file stays
+   as it is, because it may be the only copy of the right key:
 
    ```sh
    cd /var/lib/sheerglassd
-   [ ! -e master.key ] || mv master.key master.key.old
+   [ ! -e master.key ] || [ -e master.key.old ] || mv master.key master.key.old
    mv master.key.new master.key
    systemctl restart sheerglassd
    ```
