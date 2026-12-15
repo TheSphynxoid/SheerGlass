@@ -1177,6 +1177,10 @@ listed.
   --pin ...`. `login` could offer the pin of a listener it reaches.
 - **The self-backup does not hold `tls/server.key`.** A box rebuilt from
   backup gets a new key and a new pin, and every client needs the new pin.
+- **A damaged stored fragment stops more than its app.** One
+  `app_fragments` row that can't be opened fails `status`, `ps`, the app's
+  page and the composition of its node with an internal error that names the
+  row in the log, until its app is deployed again, which replaces it.
 - **SQLite free pages and the WAL** may hold plaintext secrets written before
   migration 0024 encrypted the columns. Run `VACUUM` (and checkpoint the WAL)
   after the upgrade; nothing does it yet.

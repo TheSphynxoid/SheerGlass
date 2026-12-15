@@ -204,10 +204,19 @@ The `chown` matters: `init` ran as root, and `sheerglassd` runs as
 
 **The state database is encrypted with the master key.** Secrets, env values,
 specs, settings, audit details, run commands and outputs, and text that came
-from outside are encrypted in `/var/lib/sheerglassd/state.db`. Names, times,
-states and sizes are not. A copy of the database alone doesn't give the
-encrypted values away; the database and the master key together give
-everything. So:
+from outside are encrypted in `/var/lib/sheerglassd/state.db`. The database and
+the master key together give everything. A copy of the database alone still
+shows:
+
+- names, times, states and sizes: of organisations, accounts, apps, nodes and
+  secrets, with their email addresses, client addresses, host names, image
+  references and the names of env variables;
+- how long each encrypted value is: its column holds exactly 39 bytes more;
+- some short values to someone who guesses them: a few codes and held requests
+  are kept as a hash made without a key, so a guess can be tested against it.
+  An email code and a device code are such values, and are valid for minutes.
+
+So:
 
 - keep `master.key` apart from every copy of `state.db`, and keep both 0600,
   owned by `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
@@ -1058,8 +1067,10 @@ kept it.
    for another) and the master key from the recovery key, checks that the
    key decrypts the restored vault, and prints the next steps. It refuses
    to run over an existing `state.db` or master key, never creates a
-   repository, and removes what it wrote if anything fails. With a wrong
-   recovery key it fails without writing anything.
+   repository, and removes what it wrote if anything fails, as it does with a
+   wrong recovery key. If it is killed, it leaves an empty `state.db` and
+   `state.db.restore`, which can hold the whole database: remove both, then
+   run it again.
 3. **Bring the server up.** `chown -R sheerglass:sheerglass` and
    `chmod -R go=` the state directory, mint the box token with
    `sudo sheerglassd box-token`, and start `sheerglassd`. The TLS key is
@@ -1621,6 +1632,10 @@ may still be good.
 5. Once the server runs, remove the old file: `rm
    /var/lib/sheerglassd/master.key.old`.
 
+A database from before this version in which no secret was ever set has no
+key to check against: the upgrade then takes whatever master key is there.
+Make sure that it is the one your recovery key gives.
+
 **The state database is missing.** `serve` doesn't start when
 `/var/lib/sheerglassd/state.db` is missing or empty while the master key is
 there. An empty control plane would look healthy with every organisation
@@ -1639,8 +1654,7 @@ Otherwise:
 v0.18.0 on `sheerglassd` refuses a state database that holds a migration it
 does not know: `serve`, `join-token`, `claim-owner`, `box-token`,
 `revoke-legacy-tokens` and `restore` stop with "this database was written by
-a newer SheerGlass", name the migration and both versions (the database's
-release when its audit log has it), and change nothing in it. It happens
+a newer SheerGlass", name the migration, and change nothing in it. It happens
 when an older binary was put in place without its database, or an older
 release restores a state backup a newer one took. Run the newer release, or
 go back with `sheerglass rollback`, which puts the older release's own

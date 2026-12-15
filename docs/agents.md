@@ -152,7 +152,9 @@ These come before everything else in this guide.
   spec-schema`) is a JSON Schema of the file, with each key's explanation:
   point an editor at it to check a spec before deploying. It checks the
   shape (keys, types, names, the values a key accepts); a deploy still
-  checks the rest (references, sizes, one of image or build).
+  checks the rest (references, sizes, one of image or build). An image
+  reference takes an `@` only before a digest (`@sha256:...`): a deploy or a
+  run with a user name and password in one is refused.
   `version: 1` names the spec format the file is written for, and 1 is
   what a file without it reads as. A server that reads only an older
   version refuses the file and names the version, not the newer keys. v0.16.0
@@ -299,7 +301,14 @@ Most read commands take `--json`.
 A member whose roles are on apps alone sees only those apps here: `apps`,
 `status` and `audit` list theirs (the audit entries about their apps),
 and any other app answers `app "<name>" not found`. `audit --verify` checks
-the whole chain and needs `audit.read` on the organisation.
+the whole chain and needs `audit.read` on the organisation. The entries'
+`hash` and `prev_hash` are of that chain, so they are empty for such a member.
+
+An entry whose encrypted part is damaged is listed with `(can't be opened)`
+after its target (`"unreadable": true` in JSON), and without its data.
+`audit --verify` names the first such entry. New entries go on after it: when
+the last entry was damaged, the chain starts again, and the server's log says
+at which entry.
 
 `audit --app <name>` (and the app's Audit page) follows the app's id, not
 its name: a renamed app lists its entries from before the rename and after
