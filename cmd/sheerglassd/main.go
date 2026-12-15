@@ -158,23 +158,45 @@ func runInit(args []string, out io.Writer) error {
 		return errors.New("server config: state_dir is required")
 	}
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
+	keyPath := filepath.Join(cfg.StateDir, masterKeyFile)
+	dbFiles := []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
 	var found []string
-	for _, p := range []string{dbPath, *invitePath, *boxPath} {
-		if _, err := os.Stat(p); err == nil {
+	for _, p := range append(slices.Clone(dbFiles), keyPath, *invitePath, *boxPath) {
+		// Lstat: a link to nothing is something too.
+		if _, err := os.Lstat(p); err == nil {
 			found = append(found, p)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	}
 	if len(found) > 0 {
-		return fmt.Errorf("%s already exists; already initialised. If an earlier init failed part way, remove %s "+
-			"(and the database's -wal and -shm files) and run init again", found[0], strings.Join(found, ", "))
+		return fmt.Errorf("%s already exists, so this box is initialised; nothing was changed. If SheerGlass ever ran here, keep every file: "+
+			"the master key and the recovery key are all that open its secrets and backups. Only after an init that was cut off "+
+			"(a crash, a power cut) on a new box, remove %s and run init again", found[0], strings.Join(found, ", "))
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return err
 	}
-	recovery, err := secrets.InitMasterKey(filepath.Join(cfg.StateDir, masterKeyFile))
+	// The key first: there is never a database whose key isn't on disk.
+	recovery, err := secrets.InitMasterKey(keyPath)
 	if err != nil {
 		return err
 	}
+	// A failed init takes back what it made, which holds nothing yet. The
+	// key goes last, and only once the database is gone.
+	var tokens []string
+	done := false
+	defer func() {
+		if done {
+			return
+		}
+		for _, p := range append(tokens, dbFiles...) {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return
+			}
+		}
+		os.Remove(keyPath)
+	}()
 	master, err := loadMaster(cfg.StateDir)
 	if err != nil {
 		return err
@@ -193,8 +215,13 @@ func runInit(args []string, out io.Writer) error {
 	if err := writeSecretFile(*invitePath, invite+"\n"); err != nil {
 		return err
 	}
+	tokens = append(tokens, *invitePath)
 	if err := api.CreateBoxToken(ctx, st, log, cfg.OrgDefault, func(tok string) error {
-		return writeSecretFile(*boxPath, tok+"\n")
+		if err := writeSecretFile(*boxPath, tok+"\n"); err != nil {
+			return err
+		}
+		tokens = append(tokens, *boxPath)
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -202,7 +229,9 @@ func runInit(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, `SheerGlass initialised in %s.
+	// The recovery key is shown only here: a box whose owner can't have seen
+	// it isn't initialised.
+	_, err = fmt.Fprintf(out, `SheerGlass initialised in %s.
 
 Recovery key (shown once; store it OUTSIDE this box, e.g. in a password manager.
 It is the only way to decrypt the secret vault and backups if this machine is lost):
@@ -230,7 +259,8 @@ Join token (%s; give it to the agent with `+"`sheerglass-agent join`"+`):
     %s
 `, cfg.StateDir, recovery, dbPath, *invitePath, int(api.InviteTTL.Hours()), cfg.OrgDefault, invite, *boxPath,
 		api.JoinTokenValidity, join)
-	return nil
+	done = err == nil
+	return err
 }
 
 // runJoinToken mints a join token over the state in the config's state_dir

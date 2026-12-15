@@ -569,12 +569,6 @@ listed.
   database (`box-token` and `revoke-legacy-tokens` refuse a schema not
   their own; `serve` would migrate it). Fix: have rollback re-mint the
   box token into the restored database, or fall back to a working token.
-- **A failed `init` cannot simply be re-run.** `init` refuses once
-  `state.db` exists, so a failure after it opened the database (writing the
-  invite or the box token, say) blocks a retry; the error names the files
-  to remove (`state.db` and its `-wal`/`-shm`, the invite and box token
-  files when present) before running it again. Fix: make `init` resumable,
-  or undo what it made on failure.
 - **The UI shows write buttons to a viewer on the older pages.** Members,
   Tokens and Account show a control only to a session whose role allows it;
   the app, backups, DNS, secrets, nodes, settings and updates pages still

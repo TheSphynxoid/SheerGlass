@@ -26,18 +26,9 @@ func InitMasterKey(path string) (string, error) {
 	if _, err := io.ReadFull(rand.Reader, key); err != nil {
 		return "", fmt.Errorf("secrets: generate master key: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", fmt.Errorf("secrets: create master key file: %w", err)
-	}
-	if _, err := f.Write(key); err != nil {
-		f.Close()
-		os.Remove(path)
-		return "", fmt.Errorf("secrets: write master key file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(path)
-		return "", fmt.Errorf("secrets: write master key file: %w", err)
+	// On disk before anything is encrypted with it.
+	if err := WriteMasterKey(path, key); err != nil {
+		return "", err
 	}
 	return recoveryString(key), nil
 }
@@ -53,9 +44,9 @@ func recoveryString(key []byte) string {
 	return strings.Join(groups, "-")
 }
 
-// WriteMasterKey writes key (from MasterKeyFromRecovery) to path, mode
-// 0600, as a box restored from its backup needs it. It refuses to
-// overwrite an existing file.
+// WriteMasterKey writes key to path, mode 0600, and waits until it is on
+// disk: a new box's key (InitMasterKey), or a restored box's, from
+// MasterKeyFromRecovery. It refuses to overwrite an existing file.
 func WriteMasterKey(path string, key []byte) error {
 	if len(key) != KeySize {
 		return fmt.Errorf("secrets: master key has %d bytes, want %d", len(key), KeySize)

@@ -194,6 +194,10 @@ prints:
 - a join token (you can use it in step 7 instead of minting one, within
   24 hours).
 
+An `init` that fails removes what it made, so you can run it again. `init`
+makes nothing when the state directory already has a database or a master
+key.
+
 The `chown` matters: `init` ran as root, and `sheerglassd` runs as
 `sheerglass`. The `chmod` matters too: `init` ran with root's umask, so
 `state.db` may be readable by others until you remove that.

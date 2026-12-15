@@ -179,3 +179,77 @@ func TestNoCommandStartsWithoutItsMasterKey(t *testing.T) {
 		})
 	}
 }
+
+// A failing init takes back all it made, so that neither a database without
+// a key nor a key without a database is left, and init can run again.
+func TestInitMakesTheKeyFirst(t *testing.T) {
+	for name, c := range map[string]struct {
+		block string // a path init needs, made unusable
+		dir   bool   // a directory there, else a file
+	}{
+		"the database can't be made":  {filepath.Join("state", stateDB+"-journal"), true},
+		"the invite can't be written": {"invites", false},
+		"the box token can't be":      {"tokens", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			args := []string{"init", "-config", writeConfig(t, dir),
+				"-invite-file", filepath.Join(dir, "invites", "invite"), "-box-token-file", filepath.Join(dir, "tokens", "box")}
+			block := filepath.Join(dir, c.block)
+			err := os.MkdirAll(filepath.Join(dir, "state"), 0o700)
+			if c.dir {
+				err = errors.Join(err, os.MkdirAll(filepath.Join(block, "in-use"), 0o700))
+			} else {
+				err = errors.Join(err, os.WriteFile(block, nil, 0o600))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := run(args, &out); err == nil {
+				t.Fatal("init succeeded")
+			}
+			if out.Len() != 0 {
+				t.Error("a failed init printed something")
+			}
+			for p := range dirFiles(t, dir) {
+				switch filepath.Base(p) {
+				case stateDB, stateDB + "-wal", stateDB + "-shm", masterKeyFile, "invite", "box":
+					t.Errorf("%s was left behind", p)
+				}
+			}
+			if err := os.RemoveAll(block); err != nil {
+				t.Fatal(err)
+			}
+			if err := run(args, &out); err != nil {
+				t.Fatalf("init after the failed one: %v", err)
+			}
+			st, err := openBoxState(t, filepath.Join(dir, "state"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Close()
+		})
+	}
+}
+
+// init makes nothing beside what is there: a database, what is left of one,
+// or a key, which may be all that opens a lost box's backups.
+func TestInitRefusesWhatIsThere(t *testing.T) {
+	for _, name := range []string{stateDB, stateDB + "-wal", masterKeyFile} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := writeConfig(t, dir)
+			there := filepath.Join(dir, "state", name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(there), 0o700), os.WriteFile(there, []byte("was here"), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			before := dirFiles(t, dir)
+			err := run([]string{"init", "-config", cfg, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box")}, &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), there+" already exists") {
+				t.Errorf("init = %v", err)
+			}
+			sameDir(t, "init", before, dirFiles(t, dir))
+		})
+	}
+}
