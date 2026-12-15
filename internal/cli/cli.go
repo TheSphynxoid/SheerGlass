@@ -80,6 +80,7 @@ commands:
   settings explain <key>
   logs <app> [service|resource] [-f] [--since 1h]
   metrics <app> [--json]
+  diagnose <app> [--since 1h] [--json]   (everything that bears on what is wrong with an app, in one read)
   audit [--verify] [--json]
   recovery-key confirm           (after storing the recovery key off this box)
   join-token [--replace <node>]  (mint a node join token, shown once)
@@ -300,6 +301,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.logs(ctx, args)
 	case "metrics":
 		return c.metrics(ctx, args)
+	case "diagnose":
+		return c.diagnose(ctx, args)
 	case "audit":
 		return c.audit(ctx, args)
 	case "backup":

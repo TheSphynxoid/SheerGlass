@@ -289,6 +289,7 @@ sheerglass env galerie            # every env value with its source; secrets mas
 sheerglass secret list galerie
 sheerglass logs galerie api --since 1h     # add -f to follow
 sheerglass metrics galerie
+sheerglass diagnose galerie       # everything that bears on what is wrong with an app, in one read
 sheerglass audit                  # the audit log
 sheerglass audit --app galerie    # the entries about one app
 sheerglass audit --verify         # also checks the hash chain
@@ -1213,6 +1214,37 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `approval.used`, `approval.fill` (the app and name, never the value),
   `secret.pipe` (the source's name) and `approval.reauth[.refused]`, all
   without values or codes.
+
+### Diagnosing an app
+
+When an app is wrong, read it once instead of piecing it together:
+
+```sh
+sheerglass diagnose <app> [--since 1h] [--json]   # GET /v1/apps/{app}/diagnose?since=1h
+```
+
+The answer has the app (status, nodes, current deployment, each
+service's update mode as its spec sets it), its last 10 deployments, what
+changed in the spec since the previous deployment and since the last that
+succeeded (env values show only as `(changed)` without `env.read`), its
+containers with restarts over the last hour, health probe output, CPU and
+memory now and over the last hour, each service's log lines since
+`--since` (default 1h, at most 24h), failed runs and job runs of the last
+24 hours, the newest backups of each resource, the last 20 audit entries,
+its nodes (reporting, last seen, disks) and its open proposals.
+
+- **It needs `app.read`.** Logs and health probes also need `logs.read`,
+  and the audit entries `audit.read`; a section you may not read is left
+  out and named in `omitted` with the permission it needs (`"logs":
+  "needs logs.read"`). A section that could not be read (telemetry off,
+  the node not answering the logs read) says so and the rest is still
+  answered.
+- **Agents see vault values redacted**, in logs and probe output alike,
+  as they do in every other read.
+- **It is at most 256 KiB.** Each service keeps at most 200 lines and
+  32 KiB of logs, its newest; past 256 KiB in all, the oldest lines go,
+  evenly across services, and `truncated` is set.
+- Without `--json` it prints the sections as headed plain text.
 
 ### Proposals
 
@@ -2157,7 +2189,7 @@ The CLI printing "your saved token no longer works" means the server refused the
 | Symptom | Look at |
 |---|---|
 | Which commit is live | `sheerglass app <app>` prints `commit: <short sha>` (`-dirty` when the work tree had changes) and a COMMIT column per deployment. A redeploy or rollback keeps the commit of the deployment it re-runs. None is recorded when the deploy ran outside a git repository. |
-| A deploy fails or hangs | `sheerglass status`, `sheerglass app <app>`, `sheerglass logs <app> <service>` |
+| A deploy fails or hangs | `sheerglass diagnose <app>`, `sheerglass status`, `sheerglass logs <app> <service>` |
 | A container keeps restarting | `sheerglass logs <app> <service> --since 10m` |
 | An image will not pull | `registry` and `registry.pull_token` (`settings get`), the node's `docker login` |
 | A node looks silent | `status` (its last-seen time); on the box, `journalctl -u sheerglass-agent` |

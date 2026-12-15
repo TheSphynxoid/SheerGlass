@@ -451,6 +451,21 @@ func (c *Client) Metrics(ctx context.Context, app string) (*MetricsSummary, erro
 	return &out, nil
 }
 
+// Diagnose returns everything about an app that bears on what is wrong
+// with it, in one read, with logs back to since (0 is the server's
+// default).
+func (c *Client) Diagnose(ctx context.Context, app string, since time.Duration) (*Diagnosis, error) {
+	path := "/v1/apps/" + seg(app) + "/diagnose"
+	if since != 0 {
+		path += "?since=" + url.QueryEscape(since.String())
+	}
+	var out Diagnosis
+	if _, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // MetricsRange returns an app's CPU and memory over the last rng.
 func (c *Client) MetricsRange(ctx context.Context, app string, rng time.Duration) (*Series, error) {
 	var out Series

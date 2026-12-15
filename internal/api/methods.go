@@ -207,6 +207,7 @@ var methodTable = map[string]methodDecl{
 	// its person decides it. Only an agent proposes.
 	"Propose": {check: appCheck(authz.AppRead), risk: notRisky},
 	// Reading proposals; the diagnosis needs logs.read on the app.
+	"Diagnose":     {check: appCheck(authz.AppRead), risk: notRisky, reads: true},
 	"Proposals":    {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
 	"ProposalByID": {check: recordCheck(authz.AppRead), risk: notRisky, reads: true},
 	// The person decides their agent's proposal (Call 3), with their

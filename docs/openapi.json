@@ -782,6 +782,435 @@
         },
         "type": "object"
       },
+      "DiagApp": {
+        "description": "DiagApp is the app section: its name, nodes, current deployment, each service's update mode as its spec sets it, and what is being done to it.",
+        "properties": {
+          "auto": {
+            "$ref": "#/components/schemas/DiagAuto",
+            "description": "Auto is the app's auto state (mode, budget left, breaker): set by auto mode."
+          },
+          "current_deployment": {
+            "$ref": "#/components/schemas/Deployment"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "update_modes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "DiagAuto": {
+        "description": "DiagAuto is an app's auto state (auto mode fills it).",
+        "properties": {
+          "breaker": {
+            "type": "string"
+          },
+          "budget_left": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DiagAutoAction": {
+        "description": "DiagAutoAction is one auto action (auto mode fills it).",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DiagBackup": {
+        "description": "DiagBackup is one backup run of a resource.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DiagContainer": {
+        "description": "DiagContainer is one container of the app on one node.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "health": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "restarts_1h": {
+            "type": "integer"
+          },
+          "service": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DiagDeployment": {
+        "description": "DiagDeployment is one of the last deployments.",
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "app": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "images": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "spec_version": {
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "description": "\"running\" | \"done\" | \"failed\"",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "DiagEvent": {
+        "description": "DiagEvent is an open alert or a recent notification event of the app (notifications fill it).",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DiagHealth": {
+        "description": "DiagHealth is a container's last health probes, newest last.",
+        "properties": {
+          "node": {
+            "type": "string"
+          },
+          "probes": {
+            "items": {
+              "$ref": "#/components/schemas/HealthProbe"
+            },
+            "type": "array"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DiagLogs": {
+        "description": "DiagLogs is one service's (or resource's) newest log lines, oldest first; Truncated says older lines were cut.",
+        "properties": {
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "service": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "DiagMetrics": {
+        "description": "DiagMetrics is the app's use now and over the last hour at one-minute steps; Unavailable says why there is none (telemetry off).",
+        "properties": {
+          "last_hour": {
+            "$ref": "#/components/schemas/telemetry.Series"
+          },
+          "now": {
+            "items": {
+              "$ref": "#/components/schemas/telemetry.ServiceMetrics"
+            },
+            "type": "array"
+          },
+          "unavailable": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DiagNode": {
+        "description": "DiagNode is one of the app's nodes.",
+        "properties": {
+          "disks": {
+            "items": {
+              "$ref": "#/components/schemas/Disk"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reporting": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "DiagProposals": {
+        "description": "DiagProposals are the app's open proposals and recent auto actions (auto mode fills Auto).",
+        "properties": {
+          "auto": {
+            "items": {
+              "$ref": "#/components/schemas/DiagAutoAction"
+            },
+            "type": "array"
+          },
+          "open": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalView"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "DiagRun": {
+        "description": "DiagRun is a failed run or a job run of the last 24 hours (never its output).",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "job": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DiagSpecDiffs": {
+        "description": "DiagSpecDiffs are the structural diffs of the latest deployment's spec against the previous deployment's and the last succeeded one's (empty when there is none, or it is the latest). Secrets show by name; env values only to a reader with env.read.",
+        "properties": {
+          "last_succeeded": {
+            "type": "string"
+          },
+          "last_succeeded_diff": {
+            "items": {
+              "$ref": "#/components/schemas/spec.Change"
+            },
+            "type": "array"
+          },
+          "previous": {
+            "type": "string"
+          },
+          "previous_diff": {
+            "items": {
+              "$ref": "#/components/schemas/spec.Change"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "Diagnosis": {
+        "description": "Diagnosis is one app's diagnosis.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "app_info": {
+            "$ref": "#/components/schemas/DiagApp"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "audit": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            },
+            "type": "array"
+          },
+          "backups": {
+            "items": {
+              "$ref": "#/components/schemas/DiagBackup"
+            },
+            "type": "array"
+          },
+          "containers": {
+            "items": {
+              "$ref": "#/components/schemas/DiagContainer"
+            },
+            "type": "array"
+          },
+          "deployments": {
+            "items": {
+              "$ref": "#/components/schemas/DiagDeployment"
+            },
+            "type": "array"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/DiagEvent"
+            },
+            "type": "array"
+          },
+          "health": {
+            "items": {
+              "$ref": "#/components/schemas/DiagHealth"
+            },
+            "type": "array"
+          },
+          "logs": {
+            "items": {
+              "$ref": "#/components/schemas/DiagLogs"
+            },
+            "type": "array"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/DiagMetrics"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/DiagNode"
+            },
+            "type": "array"
+          },
+          "omitted": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Omitted names each section left out and why (\"needs logs.read\").",
+            "type": "object"
+          },
+          "proposals": {
+            "$ref": "#/components/schemas/DiagProposals"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/DiagRun"
+            },
+            "type": "array"
+          },
+          "spec_diffs": {
+            "$ref": "#/components/schemas/DiagSpecDiffs"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "Disk": {
         "description": "Disk describes one filesystem on a node.",
         "properties": {
@@ -3412,6 +3841,24 @@
         },
         "type": "object"
       },
+      "spec.Change": {
+        "description": "Change is one structural difference between two specs: the field's path (services.web.image), its kind (added, removed or changed) and its old and new values as Fields prints them (\"\" on the side it is missing).",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string"
+          },
+          "old": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "telemetry.Series": {
         "description": "Series is an app's CPU and memory over time for charts: one shared time axis (Unix seconds, Step apart) and one value per time per service (or managed resource), gaps null.",
         "properties": {
@@ -4059,6 +4506,61 @@
           }
         },
         "summary": "An app's deployments, newest first.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "app.read"
+        ]
+      }
+    },
+    "/v1/apps/{app}/diagnose": {
+      "get": {
+        "description": "A section the caller may not read is left out and named in omitted (\"needs logs.read\"). Logs and probe output an agent reads have the app's vault values redacted. At most 256 KiB: logs are cut first, oldest lines first, and truncated is set.",
+        "operationId": "Diagnose",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "How far back logs and events go, as a duration (1h, 15m); 1h by default, at most 24h.",
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Diagnosis"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Everything about one app in one read: deployments, spec diffs, containers, health, metrics, logs, runs, backups, audit, nodes and proposals.",
         "tags": [
           "apps"
         ],

@@ -197,6 +197,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"POST /v1/apps/{app}/secrets/{name}/fill":   {kind: scopeApp},
 		"GET /v1/apps/{app}/logs":                   {kind: scopeApp, held: true, query: "since=1m"},
 		"GET /v1/apps/{app}/metrics":                {kind: scopeApp, held: true},
+		"GET /v1/apps/{app}/diagnose":               {kind: scopeApp, held: true},
 		"GET /v1/status":                            {kind: scopeList},
 		"GET /v1/audit":                             {kind: scopeList},
 		"GET /v1/audit/verify":                      org403,
