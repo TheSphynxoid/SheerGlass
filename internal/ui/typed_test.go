@@ -215,7 +215,7 @@ func funcKey(fd *ast.FuncDecl) string {
 // type, new(gate), a declared zero value (var g gate), an assignment to
 // (or the address of) a gate's field, and any struct field or package
 // variable whose type holds a gate (a gate kept beyond its request). Any
-// use of a gate's marker type (orgGate, appGate, memberGate) but as the
+// use of a gate's marker type (orgGate, appGate, memberGate, listGate) but as the
 // marker field of its own gate is flagged too: a type identical to a gate
 // (an unnamed struct, a pointer conversion's target, a generic's
 // constraint) must name the marker. And a gate (or a closure over one)
@@ -536,7 +536,7 @@ func planted(hits []string) bool {
 // markerForgeries lists every use of a gate's marker type outside the
 // marker field of its own gate's declaration.
 func markerForgeries(p *typedPkg) []string {
-	markerOf := map[string]string{"orgReader": "orgGate", "appReader": "appGate", "memberReader": "memberGate"}
+	markerOf := map[string]string{"orgReader": "orgGate", "appReader": "appGate", "memberReader": "memberGate", "listReader": "listGate"}
 	marker := map[types.Object]bool{}
 	for _, m := range markerOf {
 		if tn := p.pkg.Scope().Lookup(m); tn != nil {

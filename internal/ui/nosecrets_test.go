@@ -70,6 +70,7 @@ var readRoutes = map[string]string{
 	"GET /members":                 "/members",
 	"GET /tokens":                  "/tokens",
 	"GET /approvals":               "/approvals",
+	"GET /proposals":               "/proposals",
 	"GET /account":                 "/account",
 	"GET /invite":                  "/invite",
 	"GET /invite/{code}":           "/invite/sample-invite-code",
@@ -463,11 +464,12 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/redeploy":         {form: url.Values{"deployment_id": {"no-such-deployment"}}},
 		"POST /dns/delete":                  {form: url.Values{"zone": {"no-such-zone"}, "id": {cf}, "confirm": {"yes"}}},
 		// A host is not a secret, so none is typed in: an unknown service.
-		"POST /apps/{app}/domains/preview": {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
-		"POST /apps/{app}/domains":         {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},
-		"POST /apps/{app}/domains/reset":   {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
-		"POST /apps/{app}/jobs/{job}/run":  {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
-		"POST /apps/{app}/runs/{id}/stop":  {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/domains/preview":            {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
+		"POST /apps/{app}/domains":                    {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/domains/reset":              {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/jobs/{job}/run":             {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/services/{service}/restart": {path: "/apps/galerie/services/nosuch/restart", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/runs/{id}/stop":             {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
 		// A confirmed deploy the service refuses (a spec of another app; a
 		// name that is no app name).
 		"POST /apps/{app}/deploy": {form: deployConfirmed(f, "/apps/galerie/deploy",
@@ -494,6 +496,8 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /tokens/{id}/revoke":              {path: "/tokens/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
 		"POST /grants/{id}/revoke":              {path: "/grants/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
 		"POST /grants/{id}/mode":                {path: "/grants/no-such-id/mode", form: url.Values{"mode": {"careful"}}},
+		// The secret typed as the authenticator code: not echoed.
+		"POST /proposals/{id}/decide": {path: "/proposals/no-such-id/decide", form: url.Values{"approve": {"0"}, "code": {app}}},
 		// A secret typed as the password and as the code: neither is echoed.
 		"POST /account/totp/rotate":         {form: url.Values{"password": {app}, "code": {"not a code"}}},
 		"POST /account/totp/rotate/confirm": {form: url.Values{"code": {app}}},

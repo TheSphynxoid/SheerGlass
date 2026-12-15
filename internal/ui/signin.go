@@ -231,6 +231,10 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 		// The requests waiting for this person (not an owner's view of others').
 		l.Pending = m.pending(r)
 	}
+	if lr, ok := u.listReads(r.Context(), q.actor); ok && q.sess.Org != "" {
+		// The proposals waiting for this person's decision.
+		l.Proposals = lr.proposals(r)
+	}
 	orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
 	if err != nil {
 		log.Printf("sheerglassd: ui: organisations for the switcher: %v", err)

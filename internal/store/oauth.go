@@ -309,6 +309,18 @@ func (sc *Scoped) SetGrantMode(ctx context.Context, id, mode string, auto []stri
 // deleteGrantRows deletes a grant's agent tokens, refresh tokens, codes
 // and open holds, then the grant, in the current executor.
 func (s *Store) deleteGrantRows(ctx context.Context, id string) error {
+	// The grant's open and approved proposals end with it, void: no
+	// person decides, and no worker runs, an ended access's plan.
+	at := ts(time.Now())
+	if _, err := s.q.ExecContext(ctx, `UPDATE agent_proposal_actions SET state='`+ActionVoided+`', finished_at=?
+		WHERE state IN ('`+ActionWaiting+`','`+ActionApproved+`') AND proposal_id IN (SELECT id FROM agent_proposals WHERE grant_id=? AND state IN (`+liveProposalStates+`))`,
+		at, id); err != nil {
+		return err
+	}
+	if _, err := s.q.ExecContext(ctx, `UPDATE agent_proposals SET state='`+ProposalVoided+`', finished_at=? WHERE grant_id=? AND state IN (`+liveProposalStates+`)`,
+		at, id); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`DELETE FROM api_tokens WHERE grant_id=?`,
 		`DELETE FROM refresh_tokens WHERE grant_id=?`,
@@ -437,6 +449,10 @@ func (sc *Scoped) deleteGrantRows(ctx context.Context, id string) error {
 		if _, err := sc.st.q.ExecContext(ctx, q, sql.Named("sg_org", sc.scope.org), sql.Named("grant", id)); err != nil {
 			return err
 		}
+	}
+	// The grant's open and approved proposals end with it, void.
+	if _, err := sc.VoidGrantProposals(ctx, id, time.Now()); err != nil {
+		return err
 	}
 	for _, q := range []string{
 		`DELETE FROM api_tokens WHERE org_id=@sg_org AND grant_id=@grant`,

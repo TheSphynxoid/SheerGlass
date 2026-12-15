@@ -91,6 +91,9 @@ type Agent struct {
 	// rolled back from A2b) refused started_at: it is not sent again until
 	// the agent restarts.
 	startedRefused bool
+	// healthLogRefused is set once a server older than the field refused
+	// health_log: it is not sent again until the agent restarts.
+	healthLogRefused bool
 	// orgRefused is set once a server older than the field refused a backup
 	// result's org: it is not sent again until the agent restarts.
 	orgRefused atomic.Bool
@@ -493,6 +496,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	if a.startedRefused {
 		clearStarted(r.Containers)
 	}
+	if a.healthLogRefused {
+		clearHealthLog(r.Containers)
+	}
 	if r.Events == nil {
 		r.Events = []api.Event{}
 	}
@@ -551,10 +557,22 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	// A server older than health_log refuses it the same way: this run
+	// stops sending it and the report goes on.
+	dropUnknownHealthLog := func() {
+		if err != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "health_log"`) {
+			a.healthLogRefused = true
+			a.logf("sheerglass-agent: the server is older than health_log and refused it; it is not sent again until the agent restarts")
+			clearHealthLog(r.Containers)
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknownKey()
 	dropUnknownGateway()
 	dropUnknownBuild()
 	dropUnknownStarted()
+	dropUnknownHealthLog()
 	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && !keyProofRequired(ae) {
 		// The outcome must never block reports: send the same report
 		// without it at once, and offer the outcome again at the next poll,
@@ -579,6 +597,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	dropUnknownGateway()
 	dropUnknownBuild()
 	dropUnknownStarted()
+	dropUnknownHealthLog()
 	if err != nil && r.PublicKey != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && keyProofRequired(ae) {
 		// The server holds another key for this node and will take a new
 		// one only from a node that can prove it holds that key. The
@@ -657,10 +676,20 @@ func toStates(obs []runtime.Observed) []api.ContainerState {
 		st := api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error, BuildVersion: bv}
 		if o.State == runtime.StateRunning {
 			st.StartedAt = o.StartedAt // zero when the runtime could not read it
+			for _, p := range o.HealthLog {
+				st.HealthLog = append(st.HealthLog, api.HealthProbe{End: p.End, ExitCode: p.ExitCode, Output: p.Output})
+			}
 		}
 		out = append(out, st)
 	}
 	return out
+}
+
+// clearHealthLog drops every state's health log, so none is sent.
+func clearHealthLog(states []api.ContainerState) {
+	for i := range states {
+		states[i].HealthLog = nil
+	}
 }
 
 // clearStarted zeroes the start time of every state, so none is sent.

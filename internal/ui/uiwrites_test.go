@@ -22,6 +22,8 @@ const (
 	exemptCredential = "a credential the UI must never show"
 	// Only an agent calls it; the person's side of it is already in the UI.
 	exemptAgentOnly = "an agent-only flow"
+	// Its page is the next task of the same release: the release is not
+	// done while one stands.
 )
 
 // uiExempt are the service writes no UI route reaches, each with its
@@ -40,9 +42,12 @@ var uiExempt = map[string]string{
 	"ResealAll":         exemptMachinery, // the server reseals every node at start; no API route or CLI command calls it
 	"RevokeOAuthToken":  exemptMachinery, // the OAuth revocation endpoint, for a client (a person revokes a grant: POST /grants/{id}/revoke)
 	"SettleApps":        exemptMachinery, // the server settles apps' states
+	"RunProposals":      exemptMachinery, // the server runs approved proposals
 	"StartDevice":       exemptMachinery, // the OAuth device flow: the client asks for a code
 	"SweepOAuth":        exemptMachinery, // the server sweeps expired OAuth codes and grants
 	"RevealSecret":      exemptCredential,
+	"Propose":           exemptAgentOnly, // an agent proposes; the person decides each action
+	"WithdrawProposal":  exemptAgentOnly, // an agent takes its own proposal back; the person rejects instead
 	"RequestSecretFill": exemptAgentOnly, // an agent asks; the person types the value at POST /approvals/{id}/fill
 }
 

@@ -101,6 +101,8 @@ type RedeployModal struct {
 // Sec* constant); the fields of the others may be left empty.
 type AppProps struct {
 	Layout      components.LayoutProps
+	// Proposals are the app's open agent proposals (the overview's card).
+	Proposals   []ProposalRow
 	Section     string
 	Name        string
 	CSRF        string

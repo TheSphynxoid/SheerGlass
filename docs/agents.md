@@ -289,6 +289,7 @@ sheerglass env galerie            # every env value with its source; secrets mas
 sheerglass secret list galerie
 sheerglass logs galerie api --since 1h     # add -f to follow
 sheerglass metrics galerie
+sheerglass diagnose galerie       # everything that bears on what is wrong with an app, in one read
 sheerglass audit                  # the audit log
 sheerglass audit --app galerie    # the entries about one app
 sheerglass audit --verify         # also checks the hash chain
@@ -368,6 +369,14 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   deployment's images, and `--deployment <id>` with an earlier one's (a
   quick way back to a known-good build). `--dry-run` prints the image
   changes and changes nothing.
+- `sheerglass restart <app> <service>` restarts one service without a new
+  deployment (`POST /v1/apps/{app}/services/{service}/restart`, the deploy
+  permission). Its containers are replaced through the service's update
+  mode (below): a start-first service rolls with no downtime, a stop-first
+  one stops first. Each restart raises the service's restart generation,
+  which later deploys keep. It is refused while the app has a deployment
+  running. For an agent, restarting a stop-first service that is running
+  and healthy needs the person's approval ("brief downtime").
 
 Nodes pull the images using the `registry.pull_token` setting (and
 `registry.username`, needed on any registry but ghcr.io). If neither is set,
@@ -962,6 +971,16 @@ sends `Sheerglass-Agent-Env: suspected`; the server then adds
 `"agent_env": "suspected"` to every audit entry that request writes. An
 agent's or an integration's request never gets the mark.
 
+**What an agent reads of an app's runtime is redacted.** Logs (past and
+followed), run and job output (`runs logs`), and health probe output
+(`sheerglass app <app> --json`, `health_log`) reach an agent with every value the app
+receives from the vault replaced by `[redacted]`: the secrets it lists and
+those its resources keep there (a database's password). A value shorter
+than 8 bytes is left in. A person's own reads are unchanged. An agent's run
+output answers carry `next`, the offset to ask from next, and hold back
+their last few bytes until more follows or the run ends. Redaction misses
+a value the app prints encoded (base64, say).
+
 An agent gets access without a person's password: the agent runs
 `login --agent`, the person approves a code in a browser, and the agent
 holds a token that acts as that person, limited to what they approved.
@@ -1195,6 +1214,110 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `approval.used`, `approval.fill` (the app and name, never the value),
   `secret.pipe` (the source's name) and `approval.reauth[.refused]`, all
   without values or codes.
+
+### Diagnosing an app
+
+When an app is wrong, read it once instead of piecing it together:
+
+```sh
+sheerglass diagnose <app> [--since 1h] [--json]   # GET /v1/apps/{app}/diagnose?since=1h
+```
+
+The answer has the app (status, nodes, current deployment, each
+service's update mode as its spec sets it), its last 10 deployments, what
+changed in the spec since the previous deployment and since the last that
+succeeded (env values show only as `(changed)` without `env.read`), its
+containers with restarts over the last hour, health probe output, CPU and
+memory now and over the last hour, each service's log lines since
+`--since` (default 1h, at most 24h), failed runs and job runs of the last
+24 hours, the newest backups of each resource, the last 20 audit entries,
+its nodes (reporting, last seen, disks) and its open proposals.
+
+- **It needs `app.read`.** Logs and health probes also need `logs.read`,
+  and the audit entries `audit.read`; a section you may not read is left
+  out and named in `omitted` with the permission it needs (`"logs":
+  "needs logs.read"`). A section that could not be read (telemetry off,
+  the node not answering the logs read) says so and the rest is still
+  answered.
+- **Agents see vault values redacted**, in logs and probe output alike,
+  as they do in every other read.
+- **It is at most 256 KiB.** Each service keeps at most 200 lines and
+  32 KiB of logs, its newest; past 256 KiB in all, the oldest lines go,
+  evenly across services, down to one line each. If that is not enough,
+  the open proposals' request bodies, all but each container's newest
+  health probe, the proposals' diagnoses and the older audit entries go,
+  then whole sections (each named in `omitted`: read it apart). `truncated`
+  is set whenever anything was cut. A diagnosis still over the cap is
+  refused (`502`): read its parts apart.
+- Without `--json` it prints the sections as headed plain text.
+
+### Proposals
+
+An agent can put what it found and what it would do in one proposal,
+for its person to decide in one place, instead of one held request at a
+time. A proposal changes nothing until the person decides it.
+
+```sh
+sheerglass propose <app> --file plan.json   # POST /v1/apps/{app}/proposals; - reads stdin
+```
+
+`plan.json` is `{"diagnosis": "…", "actions": [{"method": "POST", "path":
+"/v1/apps/<app>/jobs/<job>/run", "body": {…}, "why": "…"}]}`: up to 10
+actions, in the order they would run, each an API request you could make
+yourself. The diagnosis is at most 16 KiB and each `why` at most 1 KiB;
+the app's secret values in either are stored as `[redacted]`.
+
+- **What a proposal may hold.** Requests on the proposal's app only, to
+  these routes: deploy, redeploy (a rollback included), restart a
+  service, start or stop a run, run a job, run or check a backup, set or
+  reset an env value, and set a secret by pipe (`{"from":"<app>/<NAME>"}`,
+  never a value). Anything else, a request you could not make yourself,
+  or one carrying a secret value (a run's `env` included) refuses the
+  whole proposal, and the answer names the action (`action 2: …`).
+- **What you get back** (`201`): the stored proposal, each action with its
+  `tag` (`safe` or `risky`, as the same request would be judged directly),
+  `reason` (what it does: a risky one's summary names what changes) and
+  `auto_why_not` (in careful mode every action waits for the person).
+- **One open proposal per app.** A new proposal of yours on the same app
+  replaces your open one (it reads `superseded`); another agent's stays.
+  A proposal waits 24 hours, then expires.
+- Reads (logs, `ps`, `app`) are not proposed: make them directly.
+
+Reading and deciding proposals:
+
+```sh
+sheerglass proposals [--app <app>] [--open] [--json]   # GET /v1/proposals
+sheerglass proposals show <id> [--json]                # GET /v1/proposals/{id}
+sheerglass proposals approve <id> [--only 1,3] [--code NNNNNN]
+                                                       # POST /v1/proposals/{id}/decide
+sheerglass proposals reject <id>                       # the same route, approving none
+sheerglass proposals withdraw <id>                     # POST /v1/proposals/{id}/withdraw
+```
+
+- **Only the agent's own person decides.** Anyone else, the
+  organisation's owner included, reads the proposal but cannot decide it
+  (the id answers as unknown). An agent can never decide one, its own or
+  another's.
+- **Approving all or some.** `approve` with no `--only` approves every
+  waiting action; `--only 1,3` approves those (numbered from 1, as
+  `show` prints them) and rejects the rest. The API takes indexes from 0:
+  `{"approve": [0, 2]}`. Approving none (`reject`, or `{"approve": []}`)
+  rejects the whole proposal. Approved actions run in order, stopping at
+  the first failure.
+- **Approving needs an authenticator code**: one you entered in the web UI
+  in the last 5 minutes, or `--code` (`"code"` in the request) from a
+  personal token. Rejecting needs none. Each approved action must still
+  be one your own access allows.
+- **The diagnosis** is left out (`diagnosis_omitted: "needs logs.read"`)
+  for a reader without `logs.read` on the app: it quotes the app's logs.
+- **In the web UI**, Proposals in the sidebar lists them, with a count of
+  the ones waiting for your decision; an app's Overview shows its open
+  ones. A proposal's page shows the diagnosis, each action with why and
+  its request, and the images a deploy would pull; tick the actions to
+  approve, or reject the proposal. The page asks for a code when none
+  was entered in the last 5 minutes.
+- **Withdrawing** is the agent's: the agent that made an open proposal
+  takes it back (it reads `withdrawn`); a person rejects instead.
 
 ### Organisations, members and tokens
 
@@ -2071,7 +2194,7 @@ The CLI printing "your saved token no longer works" means the server refused the
 | Symptom | Look at |
 |---|---|
 | Which commit is live | `sheerglass app <app>` prints `commit: <short sha>` (`-dirty` when the work tree had changes) and a COMMIT column per deployment. A redeploy or rollback keeps the commit of the deployment it re-runs. None is recorded when the deploy ran outside a git repository. |
-| A deploy fails or hangs | `sheerglass status`, `sheerglass app <app>`, `sheerglass logs <app> <service>` |
+| A deploy fails or hangs | `sheerglass diagnose <app>`, `sheerglass status`, `sheerglass logs <app> <service>` |
 | A container keeps restarting | `sheerglass logs <app> <service> --since 10m` |
 | An image will not pull | `registry` and `registry.pull_token` (`settings get`), the node's `docker login` |
 | A node looks silent | `status` (its last-seen time); on the box, `journalctl -u sheerglass-agent` |

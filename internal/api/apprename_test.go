@@ -141,6 +141,10 @@ func TestAppRenameRecreatesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := galerieToRename(t, rolling, nil)
 			ctx := context.Background()
+			// A restarted service keeps its hash through the rename too.
+			if _, err := f.srv.Service().RestartService(ctx, OwnerActor(org, audit.SourceCLI), "galerie", "api"); err != nil {
+				t.Fatalf("restart: %v", err)
+			}
 			all := allApps(f.st, org)
 			id := appIDOf(t, f.st, org, "galerie")
 			fragsBefore := rawFragments(t, f, "galerie")
@@ -206,8 +210,12 @@ func TestAppRenameRecreatesNothing(t *testing.T) {
 						t.Fatal(err)
 					}
 					for _, c := range fr.Containers {
-						if a, ok := container(after, c.Name); !ok || a.ConfigHash != c.ConfigHash || a.BuildVersion != 0 || a.PriorHash != "" {
-							t.Errorf("%s sent with hash %q build %d prior %q, the fragment's is %q", c.Name, a.ConfigHash, a.BuildVersion, a.PriorHash, c.ConfigHash)
+						want := c.ConfigHash
+						if c.Labels[resolve.LabelService] == "api" {
+							want = restartHash(c.ConfigHash, 1) // restarted once, above
+						}
+						if a, ok := container(after, c.Name); !ok || a.ConfigHash != want || a.BuildVersion != 0 || a.PriorHash != "" {
+							t.Errorf("%s sent with hash %q build %d prior %q, want %q", c.Name, a.ConfigHash, a.BuildVersion, a.PriorHash, want)
 						}
 					}
 				}

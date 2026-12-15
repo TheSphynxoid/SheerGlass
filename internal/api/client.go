@@ -451,6 +451,21 @@ func (c *Client) Metrics(ctx context.Context, app string) (*MetricsSummary, erro
 	return &out, nil
 }
 
+// Diagnose returns everything about an app that bears on what is wrong
+// with it, in one read, with logs back to since (0 is the server's
+// default).
+func (c *Client) Diagnose(ctx context.Context, app string, since time.Duration) (*Diagnosis, error) {
+	path := "/v1/apps/" + seg(app) + "/diagnose"
+	if since != 0 {
+		path += "?since=" + url.QueryEscape(since.String())
+	}
+	var out Diagnosis
+	if _, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // MetricsRange returns an app's CPU and memory over the last rng.
 func (c *Client) MetricsRange(ctx context.Context, app string, rng time.Duration) (*Series, error) {
 	var out Series
@@ -818,6 +833,63 @@ func (c *Client) RunJob(ctx context.Context, app, job string) (RunInfo, error) {
 	var out RunInfo
 	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/jobs/"+seg(job)+"/run", c.Token, nil, &out)
 	return out, err
+}
+
+// RestartService restarts app's service through its update mode, without
+// a new deployment.
+func (c *Client) RestartService(ctx context.Context, app, service string) (RestartResponse, error) {
+	var out RestartResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/services/"+seg(service)+"/restart", c.Token, nil, &out)
+	return out, err
+}
+
+// Propose stores an agent's proposal on app for its person to decide.
+func (c *Client) Propose(ctx context.Context, app string, req ProposalRequest) (ProposalView, error) {
+	var out ProposalView
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/proposals", c.Token, req, &out)
+	return out, err
+}
+
+// Proposals lists agents' proposals, newest first: only app's when app is
+// set, only open ones when open.
+func (c *Client) Proposals(ctx context.Context, app string, open bool) ([]ProposalView, error) {
+	v := url.Values{}
+	if app != "" {
+		v.Set("app", app)
+	}
+	if open {
+		v.Set("open", "true")
+	}
+	path := "/v1/proposals"
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	var out []ProposalView
+	if _, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Proposal is one proposal.
+func (c *Client) Proposal(ctx context.Context, id string) (ProposalView, error) {
+	var out ProposalView
+	_, err := c.do(ctx, http.MethodGet, "/v1/proposals/"+seg(id), c.Token, nil, &out)
+	return out, err
+}
+
+// DecideProposal approves the actions of proposal id that req names
+// (indexes from 0), rejecting the rest; none rejects the whole.
+func (c *Client) DecideProposal(ctx context.Context, id string, req DecideRequest) (ProposalView, error) {
+	var out ProposalView
+	_, err := c.do(ctx, http.MethodPost, "/v1/proposals/"+seg(id)+"/decide", c.Token, req, &out)
+	return out, err
+}
+
+// WithdrawProposal takes the caller's (an agent's) open proposal id back.
+func (c *Client) WithdrawProposal(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/proposals/"+seg(id)+"/withdraw", c.Token, nil, nil)
+	return err
 }
 
 // Runs lists app's runs, newest first; a non-empty job keeps that job's.

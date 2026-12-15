@@ -22,7 +22,12 @@ import (
 // agentDoors names every function that takes an agent's request to a
 // handler or a service method: each calls the gate (agentGate, directly or
 // through holdGate) before it (TestAgentDoorsListed).
-var agentDoors = map[string]string{"Server.perm": "HTTP: holdGate → agentGate"}
+var agentDoors = map[string]string{
+	"Server.perm":         "HTTP: holdGate → agentGate",
+	"Service.judgeAction": "proposal: agentGate on doorProposal judges each action of a proposal; nothing runs",
+	"Service.startAction": "proposal worker: agentGate(doorProposal) judges an approved action again, then runAction",
+	"Service.runAction":   "proposal worker: agentGate(doorProposal) → dispatchAs (startAction judged it just before)",
+}
 
 // gateDoor is the door a request came through.
 type gateDoor string
@@ -96,6 +101,9 @@ func (s *Service) agentGate(ctx context.Context, a Actor, rt route, req HeldRequ
 		}
 		return gateDecision{Verdict: gateRefuse, Reason: reason}, nil
 	}
+	if gateDirect[method] {
+		return gateDecision{Verdict: gateRun}, nil
+	}
 	risk, err := s.assessRisk(ctx, a, method, req)
 	if err != nil {
 		return gateDecision{}, err
@@ -121,6 +129,14 @@ func (s *Service) agentGate(ctx context.Context, a Actor, rt route, req HeldRequ
 		return gateDecision{Verdict: wait, Risk: risk, Reason: risk.Summary}, nil
 	}
 }
+
+// gateDirect are the agent's own writes that ask the person for a
+// decision rather than act: holding one for approval would ask the person
+// to approve the asking. A proposal changes nothing until its person
+// decides it, and each of its actions is judged by this gate on the
+// proposal door. Withdrawing its own open proposal only takes the asking
+// back.
+var gateDirect = map[string]bool{"Propose": true, "WithdrawProposal": true}
 
 // gateMode is the mode the gate applies to a: careful for anything but
 // auto, and careful for auto too until auto mode lands (Release 3).

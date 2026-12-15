@@ -32,8 +32,11 @@ const (
 
 // sectionOf is the section (page) panel sec is on.
 func sectionOf(sec string) string {
-	if sec == secSecrets {
+	switch sec {
+	case secSecrets:
 		return pages.SecEnv
+	case secContainers:
+		return pages.SecOverview
 	}
 	return sec
 }
@@ -136,8 +139,27 @@ func section(p pages.AppProps, sec string) templ.Component {
 		return pages.RunsPanel(p)
 	case secResources:
 		return pages.ResourcesPanel(p)
+	case secContainers:
+		return pages.ContainersPanel(p)
 	}
 	return pages.DeploymentsPanel(p)
+}
+
+// secContainers is the overview's containers panel, where a service's
+// Restart answers.
+const secContainers = "containers"
+
+// restartService restarts one service of the app through its update mode,
+// without a new deployment. The form's confirm box is the person's yes.
+func (u *UI) restartService(w http.ResponseWriter, r *http.Request, q *request) {
+	app, svc := r.PathValue("app"), r.PathValue("service")
+	if formValue(r, "confirm") == "" {
+		u.appAnswer(w, r, q, app, answered{section: secContainers}, confirmRefusal("restart "+svc))
+		return
+	}
+	res, err := u.svc.RestartService(r.Context(), u.actor(q), app, svc)
+	u.appAnswer(w, r, q, app, answered{section: secContainers,
+		note: fmt.Sprintf("Restarting %s on %s.", svc, strings.Join(res.Nodes, ", "))}, err)
 }
 
 // setEnv sets a dashboard override: service and name from the form.

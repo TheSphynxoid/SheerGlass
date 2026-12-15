@@ -917,7 +917,8 @@ func (s *Service) RevokeOAuthToken(ctx context.Context, clientID, token string) 
 // they issued, expired agent access tokens are deleted (a live grant's
 // used refresh tokens stay while it lives, so their reuse is still seen),
 // clients with no grant a day after registering are deleted, holds past their expiry and approved holds past their
-// ticket time expire, and codes expired over codeKeep ago are deleted.
+// ticket time expire, open proposals past their time expire, and codes expired
+// over codeKeep ago are deleted.
 func (s *Service) SweepOAuth(ctx context.Context) error {
 	now := s.now()
 	// Ended grants first (with their tokens, refresh tokens, codes and
@@ -936,6 +937,9 @@ func (s *Service) SweepOAuth(ctx context.Context) error {
 	}
 	if _, err := s.st.ExpireTickets(ctx, now); err != nil {
 		return fmt.Errorf("api: sweep tickets: %w", err)
+	}
+	if _, err := s.st.ExpireProposals(ctx, now); err != nil {
+		return fmt.Errorf("api: sweep proposals: %w", err)
 	}
 	if _, err := s.st.DeleteExpiredCodes(ctx, now.Add(-codeKeep)); err != nil {
 		return fmt.Errorf("api: sweep oauth codes: %w", err)

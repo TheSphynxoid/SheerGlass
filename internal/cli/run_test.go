@@ -674,3 +674,32 @@ func TestRunDashDashAsFlagValueIsNotTheSeparator(t *testing.T) {
 		t.Fatalf("exit %d, started %d", code, len(fr.started))
 	}
 }
+
+// A follow asks from the answer's next offset when it has one (an agent's
+// redacted read), not from start plus the length of its data.
+func TestRunsLogsFollowsNext(t *testing.T) {
+	h := newHarness(t)
+	var froms []string
+	h.mux.HandleFunc("GET /v1/runs/rn-1/output", func(w http.ResponseWriter, r *http.Request) {
+		from := r.URL.Query().Get("from")
+		froms = append(froms, from)
+		switch from {
+		case "0":
+			writeJSON(w, api.RunOutput{Data: []byte("TOKEN=[redacted]"), Start: 0, Total: 30, Next: 26})
+		case "26":
+			writeJSON(w, api.RunOutput{Data: []byte(" ok\n"), Start: 26, Total: 30, Next: 30, Done: true})
+		default:
+			t.Errorf("asked from %s", from)
+			writeJSON(w, api.RunOutput{Start: 30, Total: 30, Done: true})
+		}
+	})
+	h.mux.HandleFunc("GET /v1/runs/rn-1", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, finished("succeeded", intp(0)))
+	})
+	if code := h.run("runs", "logs", "-f", "rn-1"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.stderr.String())
+	}
+	if got := h.stdout.String(); got != "TOKEN=[redacted] ok\n" || strings.Contains(got, "not kept") {
+		t.Errorf("stdout %q, froms %v", got, froms)
+	}
+}

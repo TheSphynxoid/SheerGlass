@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"net/url"
 	"strconv"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
@@ -19,6 +20,7 @@ templ AppOverview(p AppProps) {
 		@components.Stat("Domain", p.Domain, "")
 	}
 	@ContainersPanel(p)
+	@AppProposals(AppProposalsProps{Rows: p.Proposals})
 	<section class="panel" aria-labelledby="latest-h">
 		<h2 id="latest-h" class="section-title">Latest deployment</h2>
 		if len(p.Deployments) == 0 {
@@ -60,10 +62,11 @@ templ AppOverview(p AppProps) {
 }
 
 // ContainersPanel is the app's containers as their nodes last reported
-// them.
+// them, and, for a person who may deploy, a Restart action per service.
 templ ContainersPanel(p AppProps) {
-	<section class="panel" aria-labelledby="containers-h">
+	<section id="containers-panel" class="panel" aria-labelledby="containers-h">
 		<h2 id="containers-h" class="section-title">Containers</h2>
+		@SectionNotice(p.Notice, "containers")
 		if p.OlderBuild != "" {
 			@components.Banner(components.BannerWarn, "Build", nil) {
 				{ "Some containers: " + p.OlderBuild }
@@ -104,5 +107,45 @@ templ ContainersPanel(p AppProps) {
 				</tbody>
 			</table>
 		}
+		if p.Actions.CanDeploy && len(p.Services) > 0 {
+			<table class="tbl">
+				<thead>
+					<tr>
+						<th scope="col">Service</th>
+						<th scope="col"><span class="sr-only">Actions</span></th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, s := range p.Services {
+						<tr>
+							<td><b>{ s }</b></td>
+							<td class="cell-end">
+								@components.RowActions(actionID(serviceRestartPath(p.Name, s))+"-menu", "Actions for "+s) {
+									@components.ActionItem(actionID(serviceRestartPath(p.Name, s))+"-dialog", "Restart…")
+								}
+								@components.Dialog(actionID(serviceRestartPath(p.Name, s))+"-dialog", "Restart "+s) {
+									<form class="dialog-form" method="post" action={ templ.SafeURL(serviceRestartPath(p.Name, s)) } { actionPost(serviceRestartPath(p.Name, s), "#containers-panel")... }>
+										<input type="hidden" name="csrf" value={ p.CSRF }/>
+										<p class="modal-note">{ s + " restarts through its update mode, without a new deployment. A stop-first service is down while it restarts." }</p>
+										<label class="check">
+											<input type="checkbox" name="confirm" value="yes" required/>
+											<span>Restart { s }</span>
+										</label>
+										@components.DialogButtons(actionID(serviceRestartPath(p.Name, s)) + "-dialog") {
+											<button type="submit" id={ actionID(serviceRestartPath(p.Name, s)) } class="btn btn-primary" aria-label={ "Restart " + s }>Restart</button>
+										}
+									</form>
+								}
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
 	</section>
+}
+
+// serviceRestartPath is where a service's Restart posts.
+func serviceRestartPath(app, service string) string {
+	return appPath(app, "/services/"+url.PathEscape(service)+"/restart")
 }

@@ -144,6 +144,11 @@ func TestMoveStopsNoContainer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newMoveRig(t, func(c *moveRigConf) { c.rolling = rolling })
 			ctx := context.Background()
+			// A restarted service: its restart generation is in its config
+			// hash, and must follow the app (review of Release 2).
+			if _, err := r.svc.RestartService(ctx, r.op, "galerie", "api"); err != nil {
+				t.Fatalf("restart: %v", err)
+			}
 			before, g := storedAssignment(t, r.fixture)
 			fragsBefore := rawFragments(t, r.fixture, "galerie")
 			res := r.move(t, "perline")

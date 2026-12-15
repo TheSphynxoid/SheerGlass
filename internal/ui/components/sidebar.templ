@@ -21,6 +21,7 @@ var Nav = []NavItem{
 	{"members", "Members", "/members", "users"},
 	{"tokens", "Tokens", "/tokens", "key"},
 	{"approvals", "Approvals", "/approvals", "check"},
+	{"proposals", "Proposals", "/proposals", "inbox"},
 }
 
 // PlatformNav is the operator's group of the sidebar, in order: what an
@@ -47,7 +48,7 @@ func NavFor(public bool) []NavItem { return NavOf(public, false) }
 // does not read the organisation: their roles are on apps alone): their
 // apps, their agents' requests and their own tokens. The account is the
 // top bar's.
-var appScopedNav = map[string]bool{"apps": true, "tokens": true, "approvals": true}
+var appScopedNav = map[string]bool{"apps": true, "tokens": true, "approvals": true, "proposals": true}
 
 // NavOf is NavFor, cut to the screens of appScopedNav for an app-scoped
 // member (appScoped).
@@ -113,11 +114,33 @@ templ SidebarPending(active, version string, platform, only, public bool, pendin
 // when appScoped is set (NavOf), and without Settings when noSettings is
 // set (navWith).
 templ SidebarFor(active, version string, platform, only, public, appScoped, noSettings bool, pending int) {
+	@SidebarCounts(active, version, platform, only, public, appScoped, noSettings, NavCounts{Approvals: pending})
+}
+
+// NavCounts are the numbers the sidebar shows beside Approvals (requests
+// waiting for the signed-in person) and Proposals (their agents' open
+// proposals); nothing is shown for 0.
+type NavCounts struct {
+	Approvals, Proposals int
+}
+
+func (c NavCounts) of(key string) int {
+	switch key {
+	case "approvals":
+		return c.Approvals
+	case "proposals":
+		return c.Proposals
+	}
+	return 0
+}
+
+// SidebarCounts is SidebarFor with both counts.
+templ SidebarCounts(active, version string, platform, only, public, appScoped, noSettings bool, counts NavCounts) {
 	@sidebarShell(version) {
 		<nav class="nav" aria-label="Main">
 			if !only {
 				for _, it := range navWith(public, appScoped, noSettings) {
-					@navEntry(it, it.Key == active, pending)
+					@navEntry(it, it.Key == active, counts.of(it.Key))
 				}
 			}
 			if platform {
@@ -154,10 +177,10 @@ templ navEntry(it NavItem, on bool, pending int) {
 	<a class="nav-item" href={ templ.SafeURL(it.Href) } title={ it.Label } { current(on)... }>
 		@Icon(it.Icon)
 		<span class="nav-label">{ it.Label }</span>
-		if it.Key == "approvals" && pending > 0 {
+		if pending > 0 {
 			<span class="nav-count">
 				{ strconv.Itoa(pending) }
-				<span class="sr-only">{ " pending" }</span>
+				<span class="sr-only">{ " waiting for you" }</span>
 			</span>
 		}
 	</a>

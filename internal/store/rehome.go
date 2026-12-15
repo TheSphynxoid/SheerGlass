@@ -65,7 +65,10 @@ type SecretsRehomer interface {
 // secrets, re-encrypted by the SecretsRehomer RehomeApp is given, and its
 // known commands on a rename (knownCommands). The audit log (by the app's
 // id) and access (bindings, tokens, grants: revoked by the caller) are not
-// among them.
+// among them. Nor are the agent proposals (agent_proposals and
+// agent_proposal_actions, by the app's id): they stay with the old
+// organisation, whose agent wrote them and whose person decided them, and
+// the move voids the open ones first (Ruling 21).
 var rehomeByName = []string{
 	"specs", "overrides", "deployments", "app_fragments", "imports", "runs", "job_state",
 	"backup_requests",
@@ -88,8 +91,8 @@ var rehomeNameHeld = append(slices.Clone(rehomeByName), knownCommands, "backup_r
 // in rehomeByName take the new organisation and name. Its known commands
 // (knownCommands) take the new name on a rename and are deleted on a move:
 // a person's commands known in the source never let their agent skip a
-// hold in the target. objects keep every
-// column but org_id (name, ref, app_id are kept), and volume_usage moves
+// hold in the target. objects and service_restarts keep every
+// column but org_id (name, ref, app_id, gen are kept), and volume_usage moves
 // the measured use of the app's recorded volumes.
 //
 // Backup history follows the app. Its backup runs take the new name; on a
@@ -268,8 +271,14 @@ func rehomeWrites(ctx context.Context, from, to *Scoped, q Querier, src, dst, id
 		return Rehomed{}, err
 	}
 	out.Rows["backup_runs"] = moved
-	out.Rows["objects"], out.Rows["volume_usage"] = 0, 0
+	out.Rows["objects"], out.Rows["volume_usage"], out.Rows["service_restarts"] = 0, 0, 0
 	if dst != src {
+		// The services' restart generations (by the app's id): compose puts
+		// them in the config hash, so a generation left in the source would
+		// recreate a restarted service's container at the next settle.
+		if err := exec("service_restarts", `UPDATE service_restarts SET org_id=? WHERE org_id=? AND app_id=?`, dst, src, id); err != nil {
+			return Rehomed{}, err
+		}
 		// The measured use of the app's volumes, by their recorded names (a
 		// name is one object's box-wide). OR REPLACE: a row the target has
 		// for the same volume on the same node is a measurement of this

@@ -174,6 +174,16 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 		Domain: strings.Join(d.Domains, ", "), Node: d.Node, Telemetry: telemetry}
 	p.Layout.Context = pages.AppNav(app, sec)
 	p.Actions = u.appActions(r, q, app)
+	if sec == pages.SecOverview {
+		// The app's open proposals, as a card on its overview.
+		vs, err := u.svc.Proposals(ctx, q.actor, api.ProposalQuery{App: app, Open: true})
+		if err != nil {
+			return pages.AppProps{}, err
+		}
+		for _, v := range vs {
+			p.Proposals = append(p.Proposals, proposalRow(v))
+		}
+	}
 	p.StatusKind, p.Status = appStatus(api.AppStatus{LatestDeployment: d.LatestDeployment}, states[app])
 	if p.Domain == "" {
 		p.Domain = "—"

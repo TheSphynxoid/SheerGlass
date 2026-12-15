@@ -51,6 +51,7 @@ type scopedReads struct {
 	// x's latest deployment; y's records; shop's records.
 	xDep                string
 	yDep, yRun, yImport string
+	yProposal           string   // an agent's proposal on y
 	shopIDs             []string // a deployment, a run and an import of shop's x
 	xVolumes            int      // how many volumes x's fragment holds
 }
@@ -141,6 +142,12 @@ func newScopedReads(t *testing.T) *scopedReads {
 		t.Fatal(err)
 	}
 	r.yImport = imp
+	r.yProposal = "prop-y"
+	if err := all.PutProposal(ctx, store.Proposal{ID: r.yProposal, AppID: appIDOf(t, f.st, org, "y"), GrantID: "g-y",
+		AccountID: "acc-y", Diagnosis: "y", State: store.ProposalOpen, Basis: []byte("{}"), CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
 
 	// The second organisation: an x and a y, every row marked "shop". It
 	// shares the node (composition refuses a node holding the fragments of
@@ -164,6 +171,11 @@ func newScopedReads(t *testing.T) *scopedReads {
 		}
 		if err := shop.InsertRun(ctx, store.Run{ID: "rn-shop-" + app, App: app, Service: "web", Actor: "shop",
 			Command: []string{"shop"}, State: store.RunQueued, CreatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := shop.PutProposal(ctx, store.Proposal{ID: "prop-shop-" + app, AppID: appIDOf(t, f.st, o.ID, app), GrantID: "g-shop",
+			AccountID: "acc-shop", Diagnosis: "shop", State: store.ProposalOpen, Basis: []byte("{}"), CreatedAt: now,
+			ExpiresAt: now.Add(time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.vault.Set(ctx, shop, app, "SHOPKEY", "shop-value", "shop"); err != nil {
@@ -423,6 +435,7 @@ func TestRecordsOutsideScopeNotFound(t *testing.T) {
 			_, err := svc.ImportStatus(ctx, dee, id)
 			return err
 		},
+		"ProposalByID": func(id string) error { _, err := svc.ProposalByID(ctx, dee, id); return err },
 	}
 	ids := map[string][]string{
 		"Deployment":   {r.yDep, "dep-shop-x"},
@@ -430,6 +443,7 @@ func TestRecordsOutsideScopeNotFound(t *testing.T) {
 		"RunOutput":    {r.yRun, "rn-shop-x"},
 		"StopRun":      {r.yRun, "rn-shop-x"},
 		"ImportStatus": {r.yImport, "imp-shop-x"},
+		"ProposalByID": {r.yProposal, "prop-shop-x"},
 	}
 	for _, name := range slices.Sorted(maps.Keys(calls)) {
 		unknown := calls[name]("nosuch-0123456789")

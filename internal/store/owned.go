@@ -39,6 +39,10 @@ var OwnedTables = map[string]Owned{
 	"audit":   {AppCol: "app_id", ByID: true},
 	"objects": {AppCol: "app_id", ByID: true},
 
+	"service_restarts":       {AppCol: "app_id", ByID: true},
+	"agent_proposals":        {AppCol: "app_id", ByID: true},
+	"agent_proposal_actions": {AppCol: "app_id", ByID: true},
+
 	// Owned by the organisation only.
 	"secret_data_keys": {},
 	"volume_usage":     {},

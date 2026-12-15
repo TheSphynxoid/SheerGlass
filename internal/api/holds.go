@@ -551,6 +551,29 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 		return err
 	}
 	ctx = a.with(ctx)
+	if err := s.checkCode(ctx, a, code); err != nil {
+		return err
+	}
+	now := s.now()
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := tx.SetReauth(ctx, sessionHash, now); err != nil {
+			return err
+		}
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.reauth", Target: a.Name})
+		return err
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return serviceErr(KindForbidden, "forbidden: this session has ended")
+	}
+	return memberErr("reauthenticate", err)
+}
+
+// checkCode proves a's person holds their authenticator: code must be a
+// current one, counted against the account's sign-in lock as a sign-in's
+// is, and never accepted twice. A refusal is audited as
+// approval.reauth.refused with its reason; the code reaches no log, error
+// or audit entry.
+func (s *Service) checkCode(ctx context.Context, a Actor, code string) error {
 	acc, err := s.st.Account(ctx, a.Account)
 	if err != nil {
 		return fmt.Errorf("api: reauthenticate: %w", err)
@@ -582,17 +605,7 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 		}
 		return refuse("code", errReauthRefuse)
 	}
-	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.SetReauth(ctx, sessionHash, now); err != nil {
-			return err
-		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.reauth", Target: a.Name})
-		return err
-	})
-	if errors.Is(err, store.ErrNotFound) {
-		return serviceErr(KindForbidden, "forbidden: this session has ended")
-	}
-	return memberErr("reauthenticate", err)
+	return nil
 }
 
 // ownHold is the pending, unexpired hold id of a's own agents; anyone

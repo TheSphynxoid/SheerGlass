@@ -153,6 +153,11 @@ func NewServer(svc *Service, surf ...Surface) *Server {
 	}
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { unknownRoute(w) })
 	s.mux = m
+	// The proposal worker dispatches through the private surface's
+	// server, or through the first one made when there is none.
+	if !s.public || svc.dispatchTo.Load() == nil {
+		svc.dispatchTo.Store(dispatcherBox{s})
+	}
 	return s
 }
 

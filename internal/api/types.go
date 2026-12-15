@@ -497,6 +497,20 @@ type ContainerState struct {
 	// start could not be read. A server older than the field refuses it;
 	// the agent then drops it and stops sending it (dropUnknownStarted).
 	StartedAt time.Time `json:"started_at,omitzero"`
+	// HealthLog is the engine's last health probes of a running container
+	// with a health check: at most five, newest last, each output cut to
+	// 2048 bytes. A server older than the field refuses it; the agent then
+	// drops it and stops sending it (dropUnknownHealthLog). Probe output
+	// can carry anything the service prints: the server redacts it before
+	// it shows it.
+	HealthLog []HealthProbe `json:"health_log,omitempty"`
+}
+
+// HealthProbe is one health probe as the engine recorded it.
+type HealthProbe struct {
+	End      time.Time `json:"end"`
+	ExitCode int       `json:"exit_code"`
+	Output   string    `json:"output"` // at most 2048 bytes, cut on a UTF-8 boundary, "…" appended when cut
 }
 
 // Event is something the agent wants the owner to know, e.g. a rejected
@@ -771,6 +785,11 @@ type RunOutput struct {
 	Start int64  `json:"start"`
 	Total int64  `json:"total"`
 	Done  bool   `json:"done"`
+	// Next, when set, is the offset to ask from next, in place of
+	// start plus the length of data. An agent's read is redacted, so its
+	// data is not the run's bytes one for one, and its last bytes (as many
+	// as the longest value) wait until more follows or the run ends.
+	Next int64 `json:"next,omitempty"`
 }
 
 // NodeRuns answers GET /v1/nodes/{id}/runs: the runs the node must start

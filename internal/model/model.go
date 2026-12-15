@@ -132,6 +132,11 @@ type Container struct {
 	// renames it, live, to Name; "" when no rename is pending. It is part
 	// of neither config hash: a rename changes no container.
 	PriorName string `json:"prior_name,omitempty"`
+	// Restart is the service's restart generation (sheerglass restart): a
+	// bump changes both config hashes, so the agent replaces the container
+	// through its update mode. 0 (never restarted) is omitted, so a
+	// container keeps the hashes it had before generations existed.
+	Restart int64 `json:"restart,omitempty"`
 }
 
 // LogConfig is a Docker log driver and its options. It is part of the

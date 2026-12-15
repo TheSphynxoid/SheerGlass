@@ -289,7 +289,8 @@ func (s *Service) stillAllowed(ctx context.Context, r *http.Request, p principal
 // then the stream stays open for the nodes' new lines (every node holding
 // the app, the telemetry node included) until ctx ends or the caller
 // closes it (followLogs); too many open follows is KindConflict. The
-// caller closes it. It is member-only.
+// caller closes it. It is member-only. An agent reads it with the values
+// the app receives from the vault redacted (agentLogs).
 func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "Logs"); err != nil {
@@ -319,10 +320,17 @@ func (s *Service) Logs(ctx context.Context, a Actor, app, service string, since 
 		return nil, err
 	}
 	q := s.telemetryQuery(org, snap)
+	var rc io.ReadCloser
 	if follow {
-		return s.followLogs(ctx, snap, q, sc, app, service, since)
+		rc, err = s.followLogs(ctx, snap, q, sc, app, service, since)
+	} else {
+		rc, err = s.pastLogs(ctx, snap, q, sc, app, service, since, s.now())
 	}
-	return s.pastLogs(ctx, snap, q, sc, app, service, since, s.now())
+	if err != nil {
+		return nil, err
+	}
+	// An agent reads the app's vault values redacted (Call 14).
+	return s.agentLogs(ctx, a, app, rc)
 }
 
 // handleMetrics answers GET /v1/apps/{app}/metrics (Service.Metrics).
