@@ -57,6 +57,9 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 	if target == "" {
 		named = c.printSecurity(info)
 		if info.Latest == "" || semver.Compare(info.Latest, info.Running) <= 0 {
+			if info.Security != nil && len(info.Security.Fixes) > 0 && info.Security.Fixes[0].NotYours {
+				return nil // the server tells this organisation no release
+			}
 			if info.Security != nil && info.Security.Reason != "" {
 				fmt.Fprintln(c.Stdout, "no newer release is known, but there may be one: see above")
 				return nil
@@ -110,11 +113,8 @@ func (c *CLI) printSecurity(info *api.UpdateInfo) (named string) {
 		next := f.Next(info.Running)
 		if f.InstallVersion != "" && !f.ByHand {
 			named = f.InstallVersion
-			if info.Latest != f.InstallVersion && !f.Automatic {
-				next = f.InstallVersion + " fixes it without a new minor version: sheerglass upgrade --to " + f.InstallVersion
-				if f.Limited {
-					next = "This version limits the problem, but does not fix it. " + next
-				}
+			if info.Latest != f.InstallVersion && !f.Automatic && !f.NotYours {
+				next = f.WithoutNewMinor()
 			}
 		}
 		say("  ", "It allows: "+f.Allows)

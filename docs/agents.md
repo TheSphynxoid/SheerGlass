@@ -2066,12 +2066,15 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   `reason` (why it is unknown, or what is wrong with the check, and what to
   do), `checked_at` (the last check that was in order) and `fixes`, one for
   each problem, the worst first: `id`, `severity`, `title`, `allows`, `do`,
-  `advisory_url`, `install_version` (the published version that fixes it, a
-  patch of the running minor first; empty while there is none),
+  `advisory_url`, `install_version` (the published version that fixes it: one
+  without any known problem if there is one, then a patch of the running minor
+  first; empty while there is none), `others_remain` (that version still has
+  other known problems),
   `pending_version` (fixes it and is not published yet), `by_hand` (a new
   minor, which never installs itself), `automatic` (the server installs
-  `install_version` by itself) and `limited` (the running version limits the
-  problem). It is `null` for anyone but an operator and a reader of the whole
+  `install_version` by itself; false while its request is stuck), `limited` (the
+  running version limits the problem) and `not_yours` (the caller's organisation
+  can't request it: only the default one can). It is `null` for anyone but an operator and a reader of the whole
   default organisation. The same people get a warning in `/v1/status` for each
   problem (`security-problem`, the id in `key`), and one (`security-check`)
   when the answer can't be relied on; `sheerglass upgrade` prints all of it

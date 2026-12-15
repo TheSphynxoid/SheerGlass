@@ -2411,6 +2411,14 @@
             "description": "the running version limits the problem",
             "type": "boolean"
           },
+          "not_yours": {
+            "description": "the caller can't request it: updates belong to the default organisation",
+            "type": "boolean"
+          },
+          "others_remain": {
+            "description": "InstallVersion has other known problems: no published version is free of all",
+            "type": "boolean"
+          },
           "pending_version": {
             "description": "has the fix, and is not published yet",
             "type": "string"

@@ -274,3 +274,19 @@ func TestSecurityAudience(t *testing.T) {
 	// The bell there is a different matter: an operator's alerts are on the
 	// private listener alone.
 }
+
+// The platform's overview has the Security panel, and the overview leaves
+// the problem to the banner.
+func TestSecurityOnTheOverviews(t *testing.T) {
+	f := flawedFixture(t, "v0.4.0", nil, "v0.4.5")
+	b := html.UnescapeString(f.page(t, "/platform"))
+	for _, want := range []string{"Affected", "SG-2026-002", "Read <i>another</i> app's logs.", "Fix: Install v0.4.5."} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the platform's overview lacks %q", want)
+		}
+	}
+	b = html.UnescapeString(f.page(t, "/"))
+	if n := strings.Count(b, flawTitle); n != 1 {
+		t.Errorf("the overview names the problem %d times, want once, in the banner", n)
+	}
+}

@@ -1880,6 +1880,17 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   and at the certificate 6 hours. And as the watches run before the
   deliveries, very slow ones can hold a pass up for up to 2 minutes. Fix:
   count a watch as run only when it worked, and one time limit for all.
+- **An operator who is a member of no organisation sees a known security
+  problem only in the UI.** `GET /v1/update` and `GET /v1/status` need an
+  organisation, and no `/v1/platform/` route gives the same. The notice of a
+  newer release has the same gap. Fix: a `/v1/platform/update` route, and the
+  CLI falling back to it.
+- **A restored database and a lost `security.json` together forget the newest
+  security list.** The server remembers its serial in the database, and the
+  root side keeps the list itself. With a database from before that list and
+  no file, only the built-in list and open alerts are left to tell an older
+  list from the newest. Fix: none known; it needs somebody who can also hide
+  the newer releases.
 - **The watcher's `seen/` rows are never deleted.** A small row stays for each
   backup job and target that never ran, after the job is gone. Fix: drop
   those no assignment names, as the service rows are.
