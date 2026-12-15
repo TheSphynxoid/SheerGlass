@@ -77,7 +77,10 @@ func always(summary string) RiskRule {
 // agent's new webhook is not held: CreateChannel refuses it whatever the
 // person approves (an agent never mints a webhook secret), so it is not
 // risky, as a request its method refuses anyway does nothing, and the
-// agent hears the refusal at once instead of after an approval.
+// agent hears the refusal at once instead of after an approval. Every
+// verdict names "url" secret, the not-risky one too: an organisation's
+// agents.extra_risky may still hold the request, and its stored body must
+// not carry the URL.
 func channelRule(summary string) RiskRule {
 	return func(_ context.Context, _ *Service, a Actor, req HeldRequest) (Risk, error) {
 		if a.IsAgent() && req.Method == http.MethodPost && req.Path["name"] == "" {
@@ -85,7 +88,7 @@ func channelRule(summary string) RiskRule {
 				Service string `json:"service"`
 			}
 			if json.Unmarshal(req.Body, &body) == nil && body.Service == notify.KindWebhook {
-				return Risk{}, nil
+				return Risk{SecretFields: []string{"url"}}, nil
 			}
 		}
 		return Risk{Risky: true, Summary: summary + " " + req.Path["name"], SecretFields: []string{"url"}}, nil

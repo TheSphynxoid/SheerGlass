@@ -81,12 +81,14 @@ func (n ruleNames) changeable(r store.NotifyRule) bool {
 }
 
 // auditRule writes the audit entries of a change to the rule called name,
-// of apps (names). Through an all-apps handle it is one entry, the
-// organisation's, with data as given. Through an app-scoped handle it is
-// one entry per app, under that app, whose data names that app alone: a
-// reader of one app never learns the rule's other apps from its log.
-func (s *Service) auditRule(ctx context.Context, tx *store.Scoped, a Actor, n ruleNames, action, name string, apps []string, data map[string]any) error {
-	if n.all || len(apps) == 0 {
+// of apps (names); left are the apps a narrowed rule no longer names.
+// Through an all-apps handle it is one entry, the organisation's, with
+// data as given. Through an app-scoped handle it is one entry per app,
+// under that app, whose data names that app alone: a reader of one app
+// never learns the rule's other apps from its log. An app the rule left
+// gets a notify.rule_remove entry saying so, not the change's action.
+func (s *Service) auditRule(ctx context.Context, tx *store.Scoped, a Actor, n ruleNames, action, name string, apps, left []string, data map[string]any) error {
+	if n.all || len(apps) == 0 && len(left) == 0 {
 		if data["apps"] == nil && len(apps) > 0 {
 			data["apps"] = apps
 		}
@@ -96,6 +98,12 @@ func (s *Service) auditRule(ctx context.Context, tx *store.Scoped, a Actor, n ru
 		d := maps.Clone(data)
 		d["apps"] = []string{app}
 		if err := s.auditNotify(ctx, tx, a, app, action, name, d); err != nil {
+			return err
+		}
+	}
+	for _, app := range left {
+		d := map[string]any{"name": name, "apps": []string{app}, "app_removed": true}
+		if err := s.auditNotify(ctx, tx, a, app, "notify.rule_remove", name, d); err != nil {
 			return err
 		}
 	}
@@ -256,17 +264,17 @@ func (s *Service) SaveRule(ctx context.Context, a Actor, name string, req RuleRe
 			return err
 		}
 		out = names.view(r)
-		// The entries name the apps of the rule before and after, each
-		// under its own app for an app-scoped writer.
-		apps := slices.Clone(out.Apps)
+		// For an app-scoped writer, each app of the rule gets its entry,
+		// and each app a narrowed rule left gets one saying so.
+		var left []string
 		if exists {
 			for _, app := range names.view(cur).Apps {
-				if !slices.Contains(apps, app) {
-					apps = append(apps, app)
+				if !slices.Contains(out.Apps, app) {
+					left = append(left, app)
 				}
 			}
 		}
-		return s.auditRule(ctx, tx, a, names, "notify.rule_set", name, apps, map[string]any{"name": name, "kinds": out.Kinds,
+		return s.auditRule(ctx, tx, a, names, "notify.rule_set", name, out.Apps, left, map[string]any{"name": name, "kinds": out.Kinds,
 			"severities": out.Severities, "apps": out.Apps, "roles": out.Roles, "channels": out.Channels,
 			"email": out.Email, "enabled": out.Enabled})
 	})
@@ -307,7 +315,7 @@ func (s *Service) DeleteRule(ctx context.Context, a Actor, name string) error {
 		if err := tx.DeleteNotifyRule(ctx, r.ID); err != nil {
 			return err
 		}
-		return s.auditRule(ctx, tx, a, names, "notify.rule_remove", name, names.view(r).Apps, map[string]any{"name": name})
+		return s.auditRule(ctx, tx, a, names, "notify.rule_remove", name, names.view(r).Apps, nil, map[string]any{"name": name})
 	})
 }
 

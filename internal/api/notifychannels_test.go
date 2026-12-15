@@ -352,3 +352,35 @@ func TestChannelLifecycle(t *testing.T) {
 	wantKind(t, "nothing to change", svc.UpdateChannel(ctx, a, "ops", ChannelUpdate{}), KindInvalid)
 	wantKind(t, "unknown channel", svc.UpdateChannel(ctx, a, "nosuch", ChannelUpdate{Enabled: ptr(false)}), KindNotFound)
 }
+
+// An organisation that holds CreateChannel for approval (agents.extra_risky)
+// holds an agent's webhook too, and the held request never stores its URL;
+// once approved, the method still refuses it.
+func TestExtraRiskyChannelHoldMasksURL(t *testing.T) {
+	h := newHoldFixture(t)
+	svc := h.srv.Service()
+	svc.notify.resolver = notifyResolver
+	ctx := context.Background()
+	if _, err := svc.SaveSettings(ctx, OwnerActor(org, "test"), SettingsRequest{Values: map[string]json.RawMessage{
+		"agents.extra_risky": json.RawMessage(`["CreateChannel"]`)}}, false); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"name":"hook","service":"webhook","url":"https://hooks.example.net/p4th-t0ken"}`
+	code, _, b := h.call(t, h.agent.Token, "POST", "/v1/notify/channels", body, nil)
+	var hb heldBody
+	if code != http.StatusForbidden || json.Unmarshal([]byte(b), &hb) != nil || hb.Error != "approval_required" {
+		t.Fatalf("an agent's webhook with CreateChannel extra risky = %d %s, want held", code, b)
+	}
+	stored, err := h.st.Hold(ctx, hb.ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(stored.MaskedRequest), "p4th") || strings.Contains(string(stored.MaskedRequest), "hooks.example.net") {
+		t.Errorf("the held request stores the URL: %s", stored.MaskedRequest)
+	}
+	h.approve(t, hb.ApprovalID)
+	if code, _, b := h.call(t, h.agent.Token, "POST", "/v1/notify/channels", body, map[string]string{"Approval": hb.ApprovalID}); code != http.StatusForbidden ||
+		!strings.Contains(b, "agents cannot mint a webhook secret") {
+		t.Errorf("approved = %d %s, want refused", code, b)
+	}
+}

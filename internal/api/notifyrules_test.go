@@ -160,8 +160,8 @@ func TestAppScopedRuleAuditStaysInItsApp(t *testing.T) {
 	if !strings.Contains(got, "notify.rule_set") || !strings.Contains(got, "notify.rule_remove") {
 		t.Fatalf("a1's reader misses the rule's entries: %s", got)
 	}
-	if strings.Contains(got, `"a3"`) || strings.Contains(got, ids["a3"]) {
-		t.Errorf("a1's reader sees a3: %s", got)
+	if strings.Contains(got, `"a3"`) || strings.Contains(got, ids["a3"]) || strings.Contains(got, "app_removed") {
+		t.Errorf("a1's reader sees a3, or a1 as left: %s", got)
 	}
 	// a3's reader sees its own entries, naming a3 alone.
 	tom := memberActor(t, f.st, org, "tom", RoleViewer)
@@ -170,8 +170,17 @@ func TestAppScopedRuleAuditStaysInItsApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := toJSON(t, es); !strings.Contains(got, "notify.rule_set") || strings.Contains(got, `"a1"`) {
-		t.Errorf("a3's reader: %s", got)
+	// a3's: the rule set on it, then the narrowing as a removal from a3,
+	// never a rule_set that reads as set on it again.
+	var acts []string
+	for _, e := range es {
+		if strings.HasPrefix(e.Action, "notify.") {
+			acts = append(acts, e.Action)
+		}
+	}
+	if got := toJSON(t, es); strings.Join(acts, ",") != "notify.rule_set,notify.rule_remove" ||
+		!strings.Contains(got, `"app_removed":true`) || strings.Contains(got, `"a1"`) {
+		t.Errorf("a3's reader: %v %s", acts, got)
 	}
 
 	// The creator stays when another saves the rule.
