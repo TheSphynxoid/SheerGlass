@@ -699,8 +699,12 @@ func (sc *Scoped) NotifyStates(ctx context.Context, prefix string) ([]NotifyStat
 }
 
 // SweepNotify deletes the handle's events and inbox rows from before
-// events, and the organisation's deliveries made before deliveries.
-func (sc *Scoped) SweepNotify(ctx context.Context, events, deliveries time.Time) error {
+// events, the organisation's deliveries made before deliveries, and the
+// throttle's closed keys last sent before states: past its window a key
+// that is not open tells the throttle nothing, and one whose subject comes
+// once (a job, a version, a token) would stay for good. The watchers' own
+// keys (seen/, svc/) are not the throttle's.
+func (sc *Scoped) SweepNotify(ctx context.Context, events, deliveries, states time.Time) error {
 	return sc.Tx(ctx, func(tx *Scoped) error {
 		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM notify_inbox
 			WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND at<@before`,
@@ -712,8 +716,13 @@ func (sc *Scoped) SweepNotify(ctx context.Context, events, deliveries time.Time)
 			sql.Named("before", ts(events))); err != nil {
 			return err
 		}
-		_, err := tx.Q().ExecContext(ctx, `DELETE FROM notify_deliveries WHERE org_id=@sg_org AND created_at<@before`,
-			sql.Named("before", ts(deliveries)))
+		if _, err := tx.Q().ExecContext(ctx, `DELETE FROM notify_deliveries WHERE org_id=@sg_org AND created_at<@before`,
+			sql.Named("before", ts(deliveries))); err != nil {
+			return err
+		}
+		_, err := tx.Q().ExecContext(ctx, `DELETE FROM notify_state WHERE org_id=@sg_org AND open=0
+			AND last_sent_at>0 AND last_sent_at<@before AND substr(key,1,5)<>'seen/' AND substr(key,1,4)<>'svc/'`,
+			sql.Named("before", ts(states)))
 		return err
 	})
 }

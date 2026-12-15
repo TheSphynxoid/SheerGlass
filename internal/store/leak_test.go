@@ -720,7 +720,7 @@ func notifyFixtures() map[string]func(*Scoped) []result {
 			return []result{res(err1, a), res(err2, b)}
 		},
 		"SweepNotify": func(sc *Scoped) []result {
-			return []result{res(sc.SweepNotify(ctx, time.Unix(0, 2), time.Unix(0, 2)))}
+			return []result{res(sc.SweepNotify(ctx, time.Unix(0, 2), time.Unix(0, 2), time.Unix(0, 2)))}
 		},
 	}
 }

@@ -38,6 +38,9 @@ const (
 	// and deliveries are kept.
 	eventsKept     = 90 * 24 * time.Hour
 	deliveriesKept = 30 * 24 * time.Hour
+	// statesKept is how long after its last message the throttle remembers
+	// a key that is not open: well over its longest window, a day.
+	statesKept = 3 * 24 * time.Hour
 )
 
 // retryDelays are the waits after each failed attempt: 30 s, 1 min,
@@ -219,7 +222,7 @@ func (s *Service) NotifyDeliver(ctx context.Context, now time.Time) (err error) 
 
 // sweepNotify deletes org's old events, inbox rows and deliveries.
 func (s *Service) sweepNotify(ctx context.Context, org string, now time.Time) error {
-	if err := s.systemScope(org).SweepNotify(ctx, now.Add(-eventsKept), now.Add(-deliveriesKept)); err != nil {
+	if err := s.systemScope(org).SweepNotify(ctx, now.Add(-eventsKept), now.Add(-deliveriesKept), now.Add(-statesKept)); err != nil {
 		return fmt.Errorf("sweep the notifications of %s: %w", org, err)
 	}
 	return nil
