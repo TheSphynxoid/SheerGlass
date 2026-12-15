@@ -2105,10 +2105,15 @@ If the box can't be made to check, compare by hand, from any computer:
    (`affected`, both ends included), those that fix it (`fixed`), and the one
    from which on every version has the fix (`fixed_from`, empty while there is
    none).
-3. Your version is safe from a problem if it is lower than every range of that
-   entry, or is `fixed_from` or higher, or is itself in `fixed`. Being outside
-   the ranges is not enough. If that doesn't hold for every entry, update. If the
-   box can't download the release itself, use the SSH copy ("Upgrading").
+3. Your version is safe from a problem if it is in no range of that entry, and
+   one of these holds too:
+   - it is lower than every range;
+   - it is `fixed_from` or higher;
+   - it is in `fixed`, or is a later patch of the same minor version as one
+     there (v0.18.6 after v0.18.5), with no range between the two.
+
+   If that doesn't hold for every entry, update. If the box can't download the
+   release itself, use the SSH copy ("Upgrading").
 
 By hand you trust GitHub's page alone; the box also checks the signatures.
 

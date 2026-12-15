@@ -350,13 +350,14 @@ func text(s string) string { return strings.TrimSpace(strings.ReplaceAll(s, "\r\
 // checkReleases checks that every release that fixes f is published, and
 // that its notice, and with bodies its notes too, say the same as n. A
 // release with an older list can't know of a later change; that is a note,
-// as long as one of them, or of the newest releases, holds f as it is: a
-// correction is published with a later release than the fix.
+// as long as the newest list of them and of the newest releases holds f as it
+// is: a correction is published with a later release than the fix. That an
+// older list holds it proves nothing: the entry may have gone back by mistake.
 func checkReleases(n *release.Notice, f *release.Fix, dir string, bodies bool) (problems, notes []string, err error) {
 	if len(f.Fixed) == 0 {
 		return []string{"no release fixes it yet"}, nil, nil
 	}
-	same := false
+	newestSerial, same := int64(-1), false // same: every list with that serial holds f as it is
 	// notice compares the list of the release v, and returns it.
 	notice := func(v string) (*release.Notice, error) {
 		b, err := os.ReadFile(filepath.Join(dir, v, noticeAsset))
@@ -368,9 +369,16 @@ func checkReleases(n *release.Notice, f *release.Fix, dir string, bodies bool) (
 			problems = append(problems, fmt.Sprintf("the notice of %s: %v", v, err))
 			return nil, nil
 		}
-		switch g := fixOf(its, f.ID); {
-		case g != nil && reflect.DeepEqual(*g, *f):
-			same = true
+		g := fixOf(its, f.ID)
+		equal := g != nil && reflect.DeepEqual(*g, *f)
+		switch {
+		case its.Serial > newestSerial:
+			newestSerial, same = its.Serial, equal
+		case its.Serial == newestSerial:
+			same = same && equal
+		}
+		switch {
+		case equal:
 		case its.Serial < n.Serial:
 			notes = append(notes, fmt.Sprintf("%s has an older list (serial %d), which says something else about %s, or nothing", v, its.Serial, f.ID))
 		default:
@@ -416,7 +424,7 @@ func checkReleases(n *release.Notice, f *release.Fix, dir string, bodies bool) (
 		}
 	}
 	if !same && len(problems) == 0 {
-		problems = append(problems, "no published release has the entry as it is here: release it first, or update this checkout")
+		problems = append(problems, fmt.Sprintf("no published release has the entry as it is here in the newest list (serial %d): release it first, or correct this checkout", newestSerial))
 	}
 	return problems, notes, nil
 }

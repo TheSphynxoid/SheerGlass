@@ -260,9 +260,9 @@ git switch release/v0.18 && git switch main
    sees your branches as if they were pushed, so every rule can run:
 
    ```sh
-   git tag -a v0.19.1 -m "v0.19.1" main
-   git tag -a v0.18.5 -m "v0.18.5" release/v0.18
-   git clone . ../sg-fix-check && cd ../sg-fix-check
+   git tag -a v0.19.1 -m "v0.19.1" main &&
+   git tag -a v0.18.5 -m "v0.18.5" release/v0.18 &&
+   git clone . ../sg-fix-check && cd ../sg-fix-check &&
    for t in v0.18.5 v0.19.1; do
      git checkout -q $t && go vet ./... && go test ./... &&
        CGO_ENABLED=1 go test -race -timeout 25m ./... &&
@@ -283,15 +283,16 @@ git switch release/v0.18 && git switch main
    git push --atomic origin main release/v0.18 v0.18.5 v0.19.1
    ```
 
-   If it is refused because somebody pushed meanwhile, nothing was pushed: take
-   their commits in and repeat step 3.
+   If it is refused because somebody pushed meanwhile, nothing was pushed. Delete
+   both tags (`git tag -d`) and `../sg-fix-check`, take their commits in, and
+   repeat step 3: the old tags don't hold their commits.
 
    **Approve nothing until the build of every tag is green.** Then approve all of
    them, the older minor first. A release on its own would name a problem that
    the other version still has. If a build fails after all, the fix is public
    without a release, so be quick: delete that tag on GitHub and in the clone,
-   correct it, delete `../sg-fix-check`, and repeat steps 3 and 4 for it. Leave the advisory a draft until
-   every release is out.
+   and `../sg-fix-check`, correct it, and repeat steps 3 and 4 for it. Leave the
+   advisory a draft until every release is out.
 5. **Publish the advisory** as soon as both releases are there, then compare:
 
    ```sh
@@ -313,8 +314,9 @@ find:
 - a release's notes differ: somebody changed them. Correct them on GitHub
   (`releasesign notice-notes --tag <tag>` prints the section);
 - a release's notice differs: your checkout isn't the released one. Update it;
-- no published release has the entry as it is here: your checkout is ahead of the
-  releases, or behind them. See below;
+- no published release has the entry as it is here in the newest list: your
+  checkout is ahead of the releases, or the entry went back to an older text.
+  See below;
 - "has an older list" is no failure: that release came before the entry's last
   change and can't know of it.
 

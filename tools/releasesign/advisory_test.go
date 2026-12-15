@@ -618,3 +618,34 @@ func TestRangesInAnyOrder(t *testing.T) {
 		t.Errorf("another fixed version: %q", d)
 	}
 }
+
+// TestAdvisoryNeverGoesBack: a checkout whose entry went back to an older
+// text, under a serial no release has yet, agrees with an older list only.
+// The newest list published so far is what counts.
+func TestAdvisoryNeverGoesBack(t *testing.T) {
+	t.Parallel()
+	g := newFakeGitHub(t)
+	old, corrected := flawEntry(), flawEntry("Upgrade now.", "Upgrade, then redeploy.")
+	const want = "no published release has the entry"
+	g.published("v0.18.5", list(2, old))
+	g.published("v0.19.1", list(2, old))
+	g.published("v0.18.6", list(4, corrected))
+	g.published("v0.19.2", list(3, old))
+
+	g.put(noticeFile, list(5, old))
+	g.hubAdvisory("draft")
+	g.refuses("publish", want, "publish\n", "publish", flawID)
+	// GitHub has the old text too, so nothing else differs.
+	g.hubAdvisory("published")
+	g.refuses("check", want, "", "check", flawID)
+
+	// The newest list's text passes, also under a serial not released yet.
+	g.put(noticeFile, list(5, corrected))
+	g.hubAdvisory("published")
+	if out, _, err := g.run("", "check", flawID); err != nil || !strings.Contains(out, "agree") {
+		t.Errorf("the newest text: %v\n%s", err, out)
+	}
+	// Two newest lists that contradict each other vouch for neither.
+	g.published("v0.19.2", list(4, old))
+	g.refuses("two newest lists", want, "", "check", flawID)
+}
