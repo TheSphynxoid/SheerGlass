@@ -6313,6 +6313,14 @@
             }
           },
           {
+            "description": "1: the agent goes on polling while it applies an assignment; applying: it is applying one now.",
+            "in": "query",
+            "name": "alive",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "The agent's version.",
             "in": "query",
             "name": "version",

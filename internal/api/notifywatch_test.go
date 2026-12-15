@@ -245,6 +245,19 @@ func TestLongApplyRaisesNoNodeDown(t *testing.T) {
 		want(t, w, 30*time.Second+nodeWorkMax-time.Second)
 		want(t, w, 30*time.Second+nodeWorkMax, "node.down")
 	})
+	// An agent that polls while it applies gets no such time: silent, it is
+	// gone. Until it polls after a start, nothing says that it does.
+	for _, alive := range []string{aliveYes, aliveApplying} {
+		t.Run("the agent polls while it applies: "+alive, func(t *testing.T) {
+			w := setup(t)
+			w.r.svc.follow.seen(nodeKey(w.r.nodeID), "", alive, time.Now())
+			want(t, w, 0)
+			assign(t, w)
+			want(t, w, 30*time.Second)
+			want(t, w, nodeDownAfter-time.Second)
+			want(t, w, nodeDownAfter, "node.down")
+		})
+	}
 	t.Run("refused", func(t *testing.T) {
 		w := setup(t)
 		assign(t, w)

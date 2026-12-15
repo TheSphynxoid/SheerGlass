@@ -123,7 +123,7 @@ var routeTable = []route{
 	{pattern: "GET /v1/nodes/{id}/assignment", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleAssignment,
 		doc: routeDoc{Summary: "Long-poll the node's assignment.", Out: []any{model.Assignment{}}, Also: []int{http.StatusNoContent},
 			Query: []queryParam{q("after", "integer", "The generation the node has: answer only a newer one."),
-				qCapRoll, qCapRename, qCapSeal, q("version", "string", "The agent's version.")},
+				qCapRoll, qCapRename, qCapSeal, qAlive, q("version", "string", "The agent's version.")},
 			Note: "204: nothing newer before the poll timed out. A Sheerglass-Report-Request header asks the node to report now."}},
 	{pattern: "GET /v1/nodes/{id}/registry-login", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleRegistryLogin,
 		doc: routeDoc{Summary: "The node's pull login for an image.", Out: []any{model.RegistryAuth{}}, Also: []int{http.StatusNoContent},

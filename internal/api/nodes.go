@@ -483,7 +483,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		return
 	}
 	key := nodeKey(p.nodeID)
-	s.follow.seen(key, r.URL.Query().Get("version"), time.Now())
+	s.follow.seen(key, r.URL.Query().Get("version"), r.URL.Query().Get(aliveMark), time.Now())
 	answered := func() {
 		s.setTarget(w, key)
 		s.setChallenge(w, r, p.nodeID)

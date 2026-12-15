@@ -41,9 +41,11 @@ const (
 	// down (plan ruling 11: the 3 minutes are the recheck).
 	nodeDownAfter = 3 * time.Minute
 	// nodeWorkMax is how long a node that was given work (an assignment
-	// newer than the one it last reported) may be silent before it is down.
-	// An agent older than v0.18.0 does not poll while it applies, and
-	// pulling a large image takes it longer than nodeDownAfter.
+	// newer than the one it last reported) may be silent before it is down,
+	// when its agent is not known to poll on while it applies (aliveMark):
+	// one older than v0.18.0 does not, and pulling a large image takes it
+	// longer than nodeDownAfter. After SheerGlass starts that is every
+	// agent, until its first poll.
 	nodeWorkMax = 30 * time.Minute
 	// nodeAliveWithin is how lately a node that waits for work polled: a
 	// poll lasts 30 seconds.
@@ -216,8 +218,7 @@ func (s *Service) raiseIfDue(ctx context.Context, sc *store.Scoped, e notify.Eve
 	return nil
 }
 
-// nodeWorks reports whether n, silent now, may be silent because it is
-// applying what it was given: its assignment is newer than the one it last
+// nodeWorks reports whether n may be applying what it was given: its assignment is newer than the one it last
 // reported (applied or refused), and it was given it, alive, less than
 // nodeWorkMax ago. However many assignments follow, the time runs from the
 // first. The first pass after a restart cannot tell when that was: the
@@ -265,7 +266,7 @@ func (s *Service) nodeWorks(ctx context.Context, n store.Node, now time.Time) (b
 // node), and node.recovered once it polls again. A node that never polled
 // is not watched. The time SheerGlass was not running counts for nothing:
 // after a start, a node has nodeDownAfter to poll again. Nor does that of
-// a node at work (nodeWorks). Until either is over nothing is said of a
+// a node at work (nodeWorks) whose agent does not poll meanwhile. Until either is over nothing is said of a
 // silent node, not that it is back either.
 func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 	nodes, err := s.st.AllNodes(ctx)
@@ -289,7 +290,8 @@ func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 		}
 		kind := notify.NodeRecovered
 		if now.Sub(n.LastSeen) >= nodeDownAfter {
-			if works || now.Sub(s.watch.started) < nodeDownAfter {
+			pollsOn, _ := s.follow.alive(nodeKey(n.ID))
+			if (works && !pollsOn) || now.Sub(s.watch.started) < nodeDownAfter {
 				continue
 			}
 			kind = notify.NodeDown
