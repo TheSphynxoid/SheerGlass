@@ -42,7 +42,7 @@ func newBox(t *testing.T) *box {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.st, err = store.Open(filepath.Join(cfg.StateDir, stateDB))
+	b.st, err = openBoxState(t, cfg.StateDir)
 	if err != nil {
 		t.Fatal(err)
 	}

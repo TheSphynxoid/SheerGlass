@@ -24,12 +24,13 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 func TestJoinRegistersAndWritesToken(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"), store.Options{Master: storetest.Master})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ type controlPlane struct {
 
 func newControlPlane(t *testing.T) *controlPlane {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"), store.Options{Master: storetest.Master})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +334,7 @@ type keyPlane struct {
 
 func newKeyPlane(t *testing.T) *keyPlane {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"), store.Options{Master: storetest.Master})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -104,7 +104,7 @@ func lostBox(t *testing.T, restic, repo, ownerPassword string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(b.state, stateDB))
+	st, err := store.Open(filepath.Join(b.state, stateDB), store.Options{Master: master})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestRestoreRebuildsALostBoxFromItsStateBackup(t *testing.T) {
 	if want, _ := secrets.MasterKeyFromRecovery(recovery); !bytes.Equal(master, want) {
 		t.Fatal("the master key is not the recovery key's")
 	}
-	st, err := store.Open(filepath.Join(b.state, stateDB))
+	st, err := store.Open(filepath.Join(b.state, stateDB), store.Options{Master: master})
 	if err != nil {
 		t.Fatal(err)
 	}

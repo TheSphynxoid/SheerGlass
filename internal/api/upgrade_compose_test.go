@@ -65,7 +65,7 @@ func openV0153With(t *testing.T, opt func(*Options)) (*store.Store, *Server, *se
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(path)
+	st, err := store.Open(path, store.Options{Master: fixtureMaster()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/ui"
 )
 
@@ -47,7 +48,7 @@ func defaultHolder() *settings.Holder {
 // its password generated once in the vault.
 func TestDataDriverIsPostgres(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, stateDB))
+	st, err := storetest.Open(t, filepath.Join(dir, stateDB))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestDataDriverIsPostgres(t *testing.T) {
 // A sizes setting without small (validation requires it, so only a
 // holder serving such a snapshot) is a clear error, not unlimited limits.
 func TestDataDriverNeedsSmallSize(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), stateDB))
+	st, err := storetest.Open(t, filepath.Join(t.TempDir(), stateDB))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,7 @@ func TestJoinTokenCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB))
+	st, err := openBoxState(t, cfg.StateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +186,7 @@ func TestInitWithBootstrapOnlyConfig(t *testing.T) {
 	if err := run([]string{"init", "-config", cfgPath, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(dir, "state", stateDB))
+	st, err := openBoxState(t, filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +303,7 @@ func TestServeRefusesInvalidLegacyValue(t *testing.T) {
 			t.Errorf("error lacks %q: %v", w, err)
 		}
 	}
-	st, err := store.Open(filepath.Join(dir, "state", stateDB))
+	st, err := openBoxState(t, filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ import (
 
 // Setting an address marks it unverified; verifying it records the time.
 func TestAccountEmail(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := Open(filepath.Join(t.TempDir(), "state.db"), testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestAccountEmail(t *testing.T) {
 // A pending check is one per account: a new one replaces the old, wrong
 // codes count atomically, and it can be removed.
 func TestEmailVerification(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	st, err := Open(filepath.Join(t.TempDir(), "state.db"), testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}

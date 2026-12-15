@@ -5,6 +5,7 @@
 package storetest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -16,6 +17,10 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
+// Master is the master key of every test database that has none of its
+// own: fixed, made up, and never to be changed by a test.
+var Master = bytes.Repeat([]byte{7}, 32)
+
 // template is the bytes of a database with every migration applied, made
 // by store.Open itself and copied out with Backup (VACUUM INTO), so it is
 // one consistent file with no WAL beside it.
@@ -25,7 +30,7 @@ var template = sync.OnceValues(func() ([]byte, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	st, err := store.Open(filepath.Join(dir, "migrate.db"))
+	st, err := store.Open(filepath.Join(dir, "migrate.db"), store.Options{Master: Master})
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +42,7 @@ var template = sync.OnceValues(func() ([]byte, error) {
 	return os.ReadFile(out)
 })
 
-// Open is store.Open for tests: a path with no database yet starts as a
+// Open is store.Open for tests, with Master as the key: a path with no database yet starts as a
 // copy of the migrated template, and store.Open then finds every migration
 // applied. A path that already holds a database (a test reopening its
 // state) is opened as it is.
@@ -54,5 +59,5 @@ func Open(t testing.TB, path string) (*store.Store, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return store.Open(path)
+	return store.Open(path, store.Options{Master: Master})
 }

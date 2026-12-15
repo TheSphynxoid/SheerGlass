@@ -1503,9 +1503,36 @@ audit record; what to do depends on where it went back to:
   `/etc/sheerglass/owner.token` (0600, owned by root) for the older
   release's upgrade path. Never run a newer `sheerglassd` (`serve`,
   `box-token`, `claim-owner`) against the restored database: `serve` would
-  migrate it forward again. `box-token` and `revoke-legacy-tokens` refuse a
-  database whose schema is not their own ("this database is schema N; run
-  the matching sheerglassd") and leave it untouched.
+  migrate it forward again. `box-token`, `claim-owner`, `join-token` and
+  `revoke-legacy-tokens` refuse a database whose schema is not their own
+  and leave it untouched.
+
+**Only the server brings a database up to date.** `serve` migrates the state
+database when it starts (`init` makes a new one, and `restore` migrates the
+one it restores). `join-token`, `claim-owner`, `box-token` and
+`revoke-legacy-tokens` work on an up-to-date database only. After you put a
+newer `sheerglassd` in place, they stop with "start sheerglassd first" until
+the server has started once, and change nothing.
+
+**The master key is missing.** Every `sheerglassd` command that opens the
+state database needs `/var/lib/sheerglassd/master.key`. If the file is
+missing, can't be read or isn't 32 bytes long, the command stops, names the
+file and changes nothing. It never makes a new key, because a new key opens
+nothing in the database you have. If the file is there, check its owner
+(`sheerglass`) and its mode (0600). Otherwise put back this box's own key,
+as root: from the newest upgrade backup
+(`/root/sheerglass-backups/<UTC time>/master.key`), or from the recovery
+key, which is the same key written as text:
+
+```sh
+read -rs recovery     # type or paste the recovery key; it isn't shown
+(umask 077; printf '%s====' "$(printf %s "$recovery" | tr -d '-' | tr a-z A-Z)" |
+  base32 -d > /var/lib/sheerglassd/master.key)
+unset recovery
+chown sheerglass:sheerglass /var/lib/sheerglassd/master.key
+chmod 0600 /var/lib/sheerglassd/master.key
+stat -c %s /var/lib/sheerglassd/master.key     # 32
+```
 
 **A database from a newer release.** A migration only goes forward, so from
 v0.18.0 on `sheerglassd` refuses a state database that holds a migration it

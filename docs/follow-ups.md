@@ -625,11 +625,6 @@ listed.
   `/v1/account/totp` differs by a few milliseconds between its refusals.
   Neither is exploitable without an invite or a password, and sign-in
   itself answers one way for every reason.
-- **`claim-owner` still opens the database with migrations.** Unlike
-  `box-token` and `revoke-legacy-tokens`, a newer `claim-owner` run on a
-  database restored to an older schema would migrate it. Low risk (it runs
-  as `sheerglass`, and older releases have no `claim-owner`). Fix: use the
-  same no-migrate open and refuse on a schema mismatch.
 - **The UI log stream re-checks only the session**, not membership or
   role. It holds because removing a member or changing a role ends their
   sessions; a future path that changes access without ending sessions

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
 
@@ -100,7 +101,7 @@ func newBox(t *testing.T) *box {
 	for _, d := range []string{b.paths.Bin, b.paths.UnitDir, filepath.Dir(b.paths.StateDB), b.stage} {
 		must(t, os.MkdirAll(d, 0o755))
 	}
-	st, err := store.Open(b.paths.StateDB)
+	st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
 	must(t, err)
 	must(t, st.Close())
 	write(t, b.paths.MasterKey, "key")
@@ -216,7 +217,7 @@ func TestFailedHealthCheckRollsBackBinaryUnitsAndDatabase(t *testing.T) {
 		if !bytes.Equal(b.read(filepath.Join(b.paths.Bin, ServerBin)), newServer) {
 			return
 		}
-		st, err := store.Open(b.paths.StateDB)
+		st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
 		must(t, err)
 		_, err = store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO schema_migrations(version,name,applied_at) VALUES(500,'new',0)`)
 		must(t, err)
@@ -277,7 +278,7 @@ func TestServerThatDiesAfterAnsweringRollsBack(t *testing.T) {
 
 func TestRefusesADowngrade(t *testing.T) {
 	b := newBox(t)
-	st, err := store.Open(b.paths.StateDB)
+	st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
 	must(t, err)
 	_, err = store.Unscoped(st, "test").ExecContext(context.Background(), `INSERT INTO schema_migrations(version,name,applied_at) VALUES(9999,'future',0)`)
 	must(t, err)
@@ -629,7 +630,7 @@ func TestManualRollbackPutsThePreviousReleaseBack(t *testing.T) {
 	b := newBox(t)
 	b.sd.onStart = func() {
 		if bytes.Equal(b.read(filepath.Join(b.paths.Bin, ServerBin)), newServer) {
-			st, err := store.Open(b.paths.StateDB) // the new release migrates
+			st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master}) // the new release migrates
 			must(t, err)
 			_, err = store.Unscoped(st, "test").ExecContext(context.Background(), `CREATE TABLE IF NOT EXISTS from_the_new_release (x)`)
 			must(t, err)
@@ -648,7 +649,7 @@ func TestManualRollbackPutsThePreviousReleaseBack(t *testing.T) {
 	if !bytes.Equal(b.read(filepath.Join(b.paths.Bin, ServerBin)), oldServer) || !bytes.Equal(b.read(filepath.Join(b.paths.Bin, AgentBin)), oldAgent) {
 		t.Fatal("binaries not rolled back")
 	}
-	st, err := store.Open(b.paths.StateDB)
+	st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
 	must(t, err)
 	defer st.Close()
 	var n int

@@ -48,42 +48,29 @@ func upgradeTokenFile(box, owner string) string {
 }
 
 // openState opens the state database in cfgPath's state_dir, which must
-// exist (init made it). The caller closes it.
-func openState(cfgPath string) (*config.Server, *store.Store, error) {
+// exist (init made it), with its master key, which it returns too. It never
+// migrates it: a database whose schema is not this binary's (one the server
+// hasn't brought up to date, or one newer than this binary) is refused and
+// left untouched, so no command moves a restored database forward under the
+// release that runs it. The caller closes it.
+func openState(cfgPath string) (*config.Server, []byte, *store.Store, error) {
 	cfg, err := config.LoadServer(cfgPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	if _, err := os.Stat(dbPath); err != nil {
-		return nil, nil, fmt.Errorf("no state database (run `sheerglassd init` first): %w", err)
+		return nil, nil, nil, fmt.Errorf("no state database (run `sheerglassd init` first): %w", err)
 	}
-	st, err := store.Open(dbPath)
+	master, err := loadMaster(cfg.StateDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return cfg, st, nil
-}
-
-// openStateCurrent opens the state database like openState, but never
-// migrates it: a database whose schema is not this binary's (a box rolled
-// back to an older release, or one newer than this binary) is refused and
-// left untouched, so a root command cannot move a restored database
-// forward under the release that runs it.
-func openStateCurrent(cfgPath string) (*config.Server, *store.Store, error) {
-	cfg, err := config.LoadServer(cfgPath)
+	st, err := store.OpenCurrent(context.Background(), dbPath, store.Options{Master: master})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	dbPath := filepath.Join(cfg.StateDir, stateDB)
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil, nil, fmt.Errorf("no state database (run `sheerglassd init` first): %w", err)
-	}
-	st, err := store.OpenCurrent(dbPath)
-	if err != nil {
-		return nil, nil, err
-	}
-	return cfg, st, nil
+	return cfg, master, st, nil
 }
 
 // readPassword reads a new password: on a terminal twice, without echo;
@@ -137,9 +124,9 @@ func runClaimOwner(args []string, out io.Writer) error {
 	if *name == "" {
 		return errors.New("claim-owner: --name is required")
 	}
-	cfg, st, err := openState(*cfgPath)
+	cfg, master, st, err := openState(*cfgPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("claim-owner: %w", err)
 	}
 	defer st.Close()
 	ctx := context.Background()
@@ -147,10 +134,6 @@ func runClaimOwner(args []string, out io.Writer) error {
 		return err
 	} else if exists {
 		return errors.New("claim-owner: an operator account already exists; claim-owner is only for a box that has none")
-	}
-	master, err := secrets.LoadMasterKey(filepath.Join(cfg.StateDir, masterKeyFile))
-	if err != nil {
-		return err
 	}
 	pw, err := readPassword()
 	if err != nil {
@@ -198,7 +181,7 @@ func runBoxToken(args []string, out io.Writer) error {
 	if !isRoot() {
 		return errors.New("box-token runs as root on the box (sudo sheerglassd box-token)")
 	}
-	cfg, st, err := openStateCurrent(*cfgPath)
+	cfg, _, st, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("box-token: %w", err)
 	}
@@ -277,7 +260,7 @@ func runRevokeLegacyTokens(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("revoke-legacy-tokens: read the box token (run as root): %w", err)
 	}
-	_, st, err := openStateCurrent(*cfgPath)
+	_, _, st, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("revoke-legacy-tokens: %w", err)
 	}

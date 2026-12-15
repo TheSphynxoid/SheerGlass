@@ -971,7 +971,7 @@ func TestSelfBackupMissingWarns(t *testing.T) {
 
 func TestSelfBackupStreamsSnapshot(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "state.db"))
+	st, err := store.Open(filepath.Join(dir, "state.db"), store.Options{Master: testMaster})
 	if err != nil {
 		t.Fatal(err)
 	}

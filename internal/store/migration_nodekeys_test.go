@@ -48,7 +48,7 @@ func TestMigration0017AppliesOverPredecessor(t *testing.T) {
 
 func TestNodeKeyStore(t *testing.T) {
 	ctx := context.Background()
-	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"), testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -130,7 +130,7 @@ See "Recovering a lost box" in docs/install.md.
 // self target's password, or failing a self target the local target's.
 // It says what it checked.
 func checkRestoredVault(ctx context.Context, dbPath string, master []byte, org string) (string, error) {
-	st, err := store.Open(dbPath)
+	st, err := store.Open(dbPath, store.Options{Master: master})
 	if err != nil {
 		return "", fmt.Errorf("open the restored database: %w", err)
 	}

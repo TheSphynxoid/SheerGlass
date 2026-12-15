@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/url"
 	"path/filepath"
@@ -20,10 +21,18 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 //go:embed migrations/*.sql
-var migrationFS embed.FS
+var embeddedMigrations embed.FS
+
+// migrationFS holds migrations/. Tests replace it.
+var migrationFS interface {
+	fs.ReadDirFS
+	fs.ReadFileFS
+} = embeddedMigrations
 
 // ErrNotFound is returned when a requested record does not exist.
 var ErrNotFound = errors.New("store: not found")
@@ -43,11 +52,45 @@ type Store struct {
 	tx bool
 }
 
+// Options is what opening a database needs.
+type Options struct {
+	Master     []byte // the master key; required
+	MasterNext []byte // a rotation's new master key, if one was interrupted
+	// OldText rewrites a text from before the migration that encrypts it;
+	// nil keeps the text.
+	OldText func(table, column, text string) string
+	// Progress hears how far a migration's Go step is; it may be nil.
+	Progress func(phase string, done, total int64)
+}
+
+// check refuses keys that can't be a master key. It can't tell whether
+// they are this database's.
+func (o Options) check() error {
+	if _, err := atrest.MasterKey(o.Master); err != nil {
+		return fmt.Errorf("store: the master key can't be used: %w", err)
+	}
+	if o.MasterNext != nil {
+		if _, err := atrest.MasterKey(o.MasterNext); err != nil {
+			return fmt.Errorf("store: the next master key can't be used: %w", err)
+		}
+	}
+	return nil
+}
+
 // Open opens (creating if needed) the database at path and applies
-// migrations. It refuses a database that holds a migration this build does
-// not know (a *NewerDatabaseError), before it changes anything in it.
-func Open(path string) (*Store, error) {
-	if err := refuseNewer(context.Background(), path); err != nil {
+// migrations. Only the server (serve, init and restore) uses it; every
+// other command uses OpenCurrent. It refuses a database that holds a
+// migration this build does not know (a *NewerDatabaseError), whatever the
+// key, and then a key that can't be one, before it changes anything.
+func Open(path string, o Options) (*Store, error) {
+	if _, err := checkSchema(context.Background(), path); err != nil {
+		return nil, err
+	}
+	if err := o.check(); err != nil {
+		return nil, err
+	}
+	migs, err := loadMigrations()
+	if err != nil {
 		return nil, err
 	}
 	db, err := openDB(path)
@@ -55,7 +98,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, q: db}
-	applied, err := s.migrate(context.Background())
+	applied, err := s.migrate(context.Background(), migs, o)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -87,6 +130,9 @@ func openDB(path string) (*sql.DB, error) {
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "synchronous(NORMAL)")
+	// What is deleted or replaced is overwritten with zeros in the file.
+	// The setting is a connection's own, so every way in needs it.
+	q.Add("_pragma", "secure_delete(ON)")
 	// BEGIN IMMEDIATE: write transactions wait on busy_timeout instead of failing
 	// with SQLITE_BUSY_SNAPSHOT when a read-then-write tx is upgraded.
 	q.Add("_txlock", "immediate")
@@ -97,25 +143,17 @@ func openDB(path string) (*sql.DB, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// migrate applies the migrations not yet applied and returns their
-// versions.
-func (s *Store) migrate(ctx context.Context) ([]int, error) {
+// migrate applies those of migs not yet applied and returns their
+// versions. Each is one transaction, its Go step included.
+func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) ([]int, error) {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {
 		return nil, err
 	}
-	migs, err := migrationFiles()
-	if err != nil {
-		return nil, err
-	}
 	var applied []int
 	for _, m := range migs {
-		body, err := migrationFS.ReadFile("migrations/" + m.name)
-		if err != nil {
-			return nil, err
-		}
 		ran := false
-		err = s.Tx(ctx, func(tx *Store) error {
+		err := s.Tx(ctx, func(tx *Store) error {
 			var n int
 			if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&n); err != nil {
 				return err
@@ -123,7 +161,7 @@ func (s *Store) migrate(ctx context.Context) ([]int, error) {
 			if n > 0 {
 				return nil
 			}
-			if _, err := tx.q.ExecContext(ctx, string(body)); err != nil {
+			if err := m.body.run(ctx, tx, o); err != nil {
 				return err
 			}
 			_, err := tx.q.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,

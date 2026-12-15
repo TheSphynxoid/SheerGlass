@@ -398,7 +398,7 @@ func TestJobState(t *testing.T) {
 
 func TestMigration0015OnExistingDB(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "state.db")
-	s, err := Open(p)
+	s, err := Open(p, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,7 @@ func TestMigration0015OnExistingDB(t *testing.T) {
 		}
 	}
 	s.Close()
-	s, err = Open(p)
+	s, err = Open(p, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}

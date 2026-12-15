@@ -11,7 +11,7 @@ import (
 
 func openTest(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"), testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestAssignmentGenerationIncreases(t *testing.T) {
 
 func TestMigrationsIdempotent(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "state.db")
-	s, err := Open(p)
+	s, err := Open(p, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestMigrationsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	s, err = Open(p)
+	s, err = Open(p, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestTxRollbackAndBackup(t *testing.T) {
 	if err := s.Backup(ctx, dest); err != nil {
 		t.Fatal(err)
 	}
-	b, err := Open(dest)
+	b, err := Open(dest, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}

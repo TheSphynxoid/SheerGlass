@@ -2,27 +2,25 @@ package main
 
 import (
 	"bytes"
-	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
-	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // futureSchema gives the database at path a migration no build knows, as a
 // newer release would leave it.
 func futureSchema(t *testing.T, path string) {
 	t.Helper()
-	st, err := store.Open(path)
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
-	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(),
-		`INSERT INTO schema_migrations(version,name,applied_at) VALUES(999,'0999_future.sql',0)`); err != nil {
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO schema_migrations(version,name,applied_at) VALUES(999,'0999_future.sql',0)`); err != nil {
 		t.Fatal(err)
 	}
 }

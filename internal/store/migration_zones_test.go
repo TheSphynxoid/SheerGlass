@@ -14,7 +14,7 @@ import (
 func reapply0013(t *testing.T, rows map[string]map[string]string) *Store {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "state.db")
-	s, err := Open(p)
+	s, err := Open(p, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func reapply0013(t *testing.T, rows map[string]map[string]string) *Store {
 		t.Fatal(err)
 	}
 	s.Close()
-	s, err = Open(p)
+	s, err = Open(p, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}

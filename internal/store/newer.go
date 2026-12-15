@@ -65,41 +65,42 @@ func (e *NewerDatabaseError) Error() string {
 		"or go back to the earlier release and its own database with `sheerglass rollback`", from, holds)
 }
 
-// refuseNewer returns a *NewerDatabaseError when the database at path holds
-// a migration this build does not know, by number or by name. It writes
+// checkSchema is the newest migration applied to the database at path, 0
+// for none. It returns a *NewerDatabaseError when the database holds a
+// migration this build does not know, by number or by name. It writes
 // nothing to the database or its WAL, so it runs before the database is
 // opened for writing: opening alone already changes a file (its journal
 // mode, a checkpoint at close). A path with no file is fine.
-func refuseNewer(ctx context.Context, path string) error {
+func checkSchema(ctx context.Context, path string) (int, error) {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil
+		return 0, nil
 	} else if err != nil {
-		return err
+		return 0, err
 	}
 	// With nothing in the WAL the file is complete on its own, and reading
 	// it as immutable leaves no empty -wal and -shm behind, which a command
 	// run as root would own.
 	if fi, err := os.Stat(path + "-wal"); errors.Is(err, os.ErrNotExist) || err == nil && fi.Size() == 0 {
-		err := refuseNewerIn(ctx, path, true)
+		have, err := checkSchemaIn(ctx, path, true)
 		var newer *NewerDatabaseError
 		if err == nil || errors.As(err, &newer) {
-			return err
+			return have, err
 		}
 		// Another process may have started writing meanwhile: read again,
 		// with its locks.
 	}
-	return refuseNewerIn(ctx, path, false)
+	return checkSchemaIn(ctx, path, false)
 }
 
-func refuseNewerIn(ctx context.Context, path string, immutable bool) error {
+func checkSchemaIn(ctx context.Context, path string, immutable bool) (int, error) {
 	db, err := openReadOnly(path, immutable)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer db.Close()
 	migs, err := migrationFiles()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	known := map[int]string{}
 	latest := 0
@@ -108,36 +109,38 @@ func refuseNewerIn(ctx context.Context, path string, immutable bool) error {
 	}
 	var exists int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations'`).Scan(&exists); err != nil {
-		return fmt.Errorf("store: read the database's schema version: %w", err)
+		return 0, fmt.Errorf("store: read the database's schema version: %w", err)
 	}
 	if exists == 0 {
-		return nil
+		return 0, nil
 	}
 	rows, err := db.QueryContext(ctx, `SELECT version, name, applied_at FROM schema_migrations ORDER BY version`)
 	if err != nil {
-		return fmt.Errorf("store: read the database's schema version: %w", err)
+		return 0, fmt.Errorf("store: read the database's schema version: %w", err)
 	}
 	defer rows.Close()
 	var newer *NewerDatabaseError
 	var applied int64
+	have := 0
 	for rows.Next() {
 		var m migration
 		var at int64
 		if err := rows.Scan(&m.version, &m.name, &at); err != nil {
-			return fmt.Errorf("store: read the database's schema version: %w", err)
+			return 0, fmt.Errorf("store: read the database's schema version: %w", err)
 		}
+		have = m.version
 		if known[m.version] != m.name {
 			newer, applied = &NewerDatabaseError{Version: m.version, Name: m.name, Known: latest}, at
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("store: read the database's schema version: %w", err)
+		return 0, fmt.Errorf("store: read the database's schema version: %w", err)
 	}
 	if newer == nil {
-		return nil // not a nil *NewerDatabaseError in an error
+		return have, nil // not a nil *NewerDatabaseError in an error
 	}
 	newer.Release = upgradedTo(ctx, db, applied)
-	return newer
+	return have, newer
 }
 
 var releaseRe = regexp.MustCompile(`^v\d{1,9}\.\d{1,9}\.\d{1,9}$`)

@@ -38,7 +38,7 @@ func TestSelfRecoveryPasswordIsDerivedFromTheMasterKey(t *testing.T) {
 func selfHarness(t *testing.T, r *fakeRunner) (*Self, *[]Result, string) {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "state.db"))
+	st, err := store.Open(filepath.Join(dir, "state.db"), store.Options{Master: testMaster})
 	if err != nil {
 		t.Fatal(err)
 	}

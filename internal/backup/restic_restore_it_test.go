@@ -26,7 +26,7 @@ func TestRealResticStateRestoreWithTheRecoveryKey(t *testing.T) {
 	defer cancel()
 	runner := ExecRunner{Path: os.Getenv("RESTIC")}
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "state.db"))
+	st, err := store.Open(filepath.Join(dir, "state.db"), store.Options{Master: testMaster})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestRealResticStateRestoreWithTheRecoveryKey(t *testing.T) {
 	if !ValidSnapshotID(snap.ID) {
 		t.Errorf("snapshot %+v", snap)
 	}
-	restored, err := store.Open(dst)
+	restored, err := store.Open(dst, store.Options{Master: testMaster})
 	if err != nil {
 		t.Fatalf("the restored database does not open: %v", err)
 	}

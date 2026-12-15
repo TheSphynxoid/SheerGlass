@@ -175,7 +175,11 @@ func runInit(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(dbPath)
+	master, err := loadMaster(cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(dbPath, store.Options{Master: master})
 	if err != nil {
 		return err
 	}
@@ -231,7 +235,7 @@ Join token (%s; give it to the agent with `+"`sheerglass-agent join`"+`):
 
 // runJoinToken mints a join token over the state in the config's state_dir
 // and prints it once. Run it as the user sheerglassd runs as, so files the
-// database creates keep that owner.
+// database creates keep that owner. It never migrates the database.
 func runJoinToken(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("join-token", flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
@@ -242,17 +246,9 @@ func runJoinToken(args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("join-token: unexpected argument %q\n%s", fs.Arg(0), usage)
 	}
-	cfg, err := config.LoadServer(*cfgPath)
+	cfg, _, st, err := openState(*cfgPath)
 	if err != nil {
-		return err
-	}
-	dbPath := filepath.Join(cfg.StateDir, stateDB)
-	if _, err := os.Stat(dbPath); err != nil {
-		return fmt.Errorf("no state database (run `sheerglassd init` first): %w", err)
-	}
-	st, err := store.Open(dbPath)
-	if err != nil {
-		return err
+		return fmt.Errorf("join-token: %w", err)
 	}
 	defer st.Close()
 	ctx := context.Background()
@@ -593,6 +589,22 @@ type server struct {
 	master []byte
 }
 
+// loadMaster reads the master key of the state in stateDir. It never makes
+// one: a new key opens nothing in an existing database.
+func loadMaster(stateDir string) ([]byte, error) {
+	path := filepath.Join(stateDir, masterKeyFile)
+	master, err := secrets.LoadMasterKey(path)
+	if err == nil {
+		return master, nil
+	}
+	if _, dbErr := os.Lstat(filepath.Join(stateDir, stateDB)); errors.Is(err, os.ErrNotExist) && errors.Is(dbErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("there is no state in %s (run `sheerglassd init` first): %w", stateDir, err)
+	}
+	return nil, fmt.Errorf("the master key %s can't be used, and without it the state database can't be opened; nothing was changed: %w. "+
+		"Make the file readable, or put this box's own key back, from a copy or from the recovery key: "+
+		"see \"The master key is missing\" in docs/install.md", path, err)
+}
+
 // openServer loads the bootstrap config at cfgPath, opens the state,
 // imports the file's legacy settings once (an invalid one stops it) and
 // builds the API options over a settings holder, which the API reads at
@@ -610,11 +622,11 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 	if err != nil {
 		return nil, err
 	}
-	master, err := secrets.LoadMasterKey(filepath.Join(cfg.StateDir, masterKeyFile))
+	master, err := loadMaster(cfg.StateDir)
 	if err != nil {
 		return nil, err
 	}
-	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB))
+	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB), store.Options{Master: master})
 	if err != nil {
 		return nil, err
 	}

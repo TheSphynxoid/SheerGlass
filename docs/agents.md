@@ -1937,6 +1937,13 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   release has reached.
 - `sheerglassd join-token` mints a join token (it carries the private
   listener's pin, from `<state_dir>/tls/server.crt`).
+- Only `serve`, `init` and `restore` migrate the state database. After a
+  newer `sheerglassd` is put in place, `join-token`, `claim-owner`,
+  `box-token` and `revoke-legacy-tokens` stop with "start sheerglassd first"
+  until the server has started once. They change nothing.
+- Every command that opens the state database needs `master.key` in the
+  state directory, and stops when it is missing or damaged. None makes a
+  new one ("The master key is missing" in install.md).
 - `sheerglassd serve` is what the systemd unit runs.
 - `sheerglassd tls fingerprint` prints the private listener's server key pin
   (`sha256:` and the hex SHA-256 of the certificate's public key). The listener

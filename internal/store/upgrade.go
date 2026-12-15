@@ -26,32 +26,33 @@ func LatestMigration() (int, error) {
 type SchemaMismatchError struct{ Have, Want int }
 
 func (e *SchemaMismatchError) Error() string {
-	return fmt.Sprintf("this database is schema %d; run the matching sheerglassd (this one is schema %d)", e.Have, e.Want)
+	return fmt.Sprintf("this database is schema %d and this program needs schema %d. Nothing was changed: only the server brings a database up to date. "+
+		"Run this command again after you start sheerglassd first; on a box rolled back to an earlier release, use the matching sheerglassd instead", e.Have, e.Want)
 }
 
 // OpenCurrent opens the existing database at path without migrating it or
-// changing it: it refuses a database whose schema is older than
-// LatestMigration (a *SchemaMismatchError) or newer (a
-// *NewerDatabaseError). Commands that must not move a restored database
-// forward use it.
-func OpenCurrent(path string) (*Store, error) {
+// changing it: it refuses a database whose schema is newer than this
+// build's (a *NewerDatabaseError) or older than LatestMigration (a
+// *SchemaMismatchError), whatever the key, and then a key that can't be
+// one. Every command but the server's uses it, so none moves a restored
+// database forward.
+func OpenCurrent(ctx context.Context, path string, o Options) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
-	if err := refuseNewer(ctx, path); err != nil {
+	have, err := checkSchema(ctx, path)
+	if err != nil {
 		return nil, err
 	}
 	latest, err := LatestMigration()
 	if err != nil {
 		return nil, err
 	}
-	have, err := SchemaVersion(ctx, path)
-	if err != nil {
-		return nil, fmt.Errorf("read the database's schema version: %w", err)
-	}
 	if have != latest {
 		return nil, &SchemaMismatchError{Have: have, Want: latest}
+	}
+	if err := o.check(); err != nil {
+		return nil, err
 	}
 	db, err := openDB(path)
 	if err != nil {
