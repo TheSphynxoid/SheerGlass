@@ -308,8 +308,8 @@ func TestServeRefusesInvalidLegacyValue(t *testing.T) {
 	}
 	defer st.Close()
 	var n int
-	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings`).Scan(&n); err != nil || n != 0 {
-		t.Errorf("settings rows = %d, %v", n, err)
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings WHERE key<>?`, autoPatchKey).Scan(&n); err != nil || n != 0 {
+		t.Errorf("settings rows beside init's = %d, %v", n, err)
 	}
 }
 
