@@ -2043,6 +2043,10 @@
           "done": {
             "type": "boolean"
           },
+          "next": {
+            "description": "Next, when set, is the offset to ask from next, in place of start plus the length of data. An agent's read is redacted, so its data is not the run's bytes one for one, and its last bytes (as many as the longest value) wait until more follows or the run ends.",
+            "type": "integer"
+          },
           "start": {
             "type": "integer"
           },

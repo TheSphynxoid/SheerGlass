@@ -218,13 +218,26 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 	if err != nil {
 		return AppDetail{}, err
 	}
+	redactFn, _, err := s.agentRedactor(ctx, a, app, authz.AppRead)
+	if err != nil {
+		return AppDetail{}, err
+	}
 	for _, c := range cs {
 		if c.App == app {
 			n, ok := names[c.NodeID]
 			if !ok {
 				n = c.NodeID
 			}
-			d.Containers = append(d.Containers, AppContainer{Node: n, ContainerState: c.ContainerState})
+			st := c.ContainerState
+			if redactFn != nil && len(st.HealthLog) > 0 {
+				// An agent reads probe output with the app's vault values
+				// redacted (Call 14); a copy, so the stored report is kept.
+				st.HealthLog = slices.Clone(st.HealthLog)
+				for i := range st.HealthLog {
+					st.HealthLog[i].Output = redactFn(st.HealthLog[i].Output)
+				}
+			}
+			d.Containers = append(d.Containers, AppContainer{Node: n, ContainerState: st})
 		}
 	}
 	if d.Deployments, err = s.deployments(ctx, sc, app, DefaultDeployments); err != nil {

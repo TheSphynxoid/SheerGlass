@@ -962,6 +962,16 @@ sends `Sheerglass-Agent-Env: suspected`; the server then adds
 `"agent_env": "suspected"` to every audit entry that request writes. An
 agent's or an integration's request never gets the mark.
 
+**What an agent reads of an app's runtime is redacted.** Logs (past and
+followed), run and job output (`runs logs`), and health probe output
+(`sheerglass app <app> --json`, `health_log`) reach an agent with every value the app
+receives from the vault replaced by `[redacted]`: the secrets it lists and
+those its resources keep there (a database's password). A value shorter
+than 8 bytes is left in. A person's own reads are unchanged. An agent's run
+output answers carry `next`, the offset to ask from next, and hold back
+their last few bytes until more follows or the run ends. Redaction misses
+a value the app prints encoded (base64, say).
+
 An agent gets access without a person's password: the agent runs
 `login --agent`, the person approves a code in a browser, and the agent
 holds a token that acts as that person, limited to what they approved.

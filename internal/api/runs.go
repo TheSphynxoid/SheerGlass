@@ -689,7 +689,9 @@ func (s *Server) handleRunOutput(w http.ResponseWriter, r *http.Request, p princ
 // RunOutput returns a run's kept output from offset from. It waits, up to
 // wait (capped at 25 s), until there are bytes past from or the run has
 // finished; a wait that runs out sweeps lost runs first, so a follower of a
-// lost run sees it done. An unknown id is KindNotFound.
+// lost run sees it done. An unknown id is KindNotFound. An agent reads it
+// with the values the run's app receives from the vault redacted, and
+// with Next set (agentRunOutput).
 func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64, wait time.Duration) (RunOutput, error) {
 	if err := s.canAny(ctx, a, authz.LogsRead); err != nil {
 		return RunOutput{}, err
@@ -702,6 +704,7 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 	if err != nil {
 		return RunOutput{}, err
 	}
+	var vals []string // an agent's redaction values, read once (agentRedactor)
 	read := func() (RunOutput, error) {
 		r, err := sc.Run(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
@@ -713,6 +716,29 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 		if err := s.canReadRunOutput(ctx, a, r); err != nil {
 			return RunOutput{}, err
 		}
+		if a.IsAgent() && vals == nil {
+			if _, vals, err = s.agentRedactor(ctx, a, r.App, authz.LogsRead); err != nil {
+				return RunOutput{}, err
+			}
+			if vals == nil {
+				vals = []string{}
+			}
+		}
+		done := runFinished(r.State)
+		if len(vals) > 0 {
+			// An agent's read starts some bytes early, so that a value
+			// begun before from is seen whole (agentRunOutput).
+			longest := 0
+			for _, v := range vals {
+				longest = max(longest, len(v))
+			}
+			raw, rawStart, total, err := sc.RunOutput(ctx, id, max(from-int64(longest-1), 0))
+			if err != nil {
+				return RunOutput{}, err
+			}
+			data, start, next := agentRunOutput(raw, rawStart, from, done, vals)
+			return RunOutput{Data: data, Start: start, Total: total, Done: done, Next: next}, nil
+		}
 		data, start, total, err := sc.RunOutput(ctx, id, from)
 		if err != nil {
 			return RunOutput{}, err
@@ -720,7 +746,7 @@ func (s *Service) RunOutput(ctx context.Context, a Actor, id string, from int64,
 		if data == nil {
 			data = []byte{}
 		}
-		return RunOutput{Data: data, Start: start, Total: total, Done: runFinished(r.State)}, nil
+		return RunOutput{Data: data, Start: start, Total: total, Done: done}, nil
 	}
 	ready := func(o RunOutput) bool { return len(o.Data) > 0 || o.Done }
 	wait = min(max(wait, 0), maxRunWait)

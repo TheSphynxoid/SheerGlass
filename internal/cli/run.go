@@ -439,6 +439,11 @@ func (c *CLI) followOutput(ctx context.Context, intr <-chan struct{}, cl *api.Cl
 			}
 		}
 		off = max(off, out.Start+int64(len(out.Data)))
+		if out.Next > 0 {
+			// An agent's read is redacted: its data is not the run's bytes
+			// one for one, and the server says where to go on.
+			off = max(out.Start, out.Next)
+		}
 		if out.Done {
 			return followDone, nil
 		}

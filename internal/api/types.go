@@ -785,6 +785,11 @@ type RunOutput struct {
 	Start int64  `json:"start"`
 	Total int64  `json:"total"`
 	Done  bool   `json:"done"`
+	// Next, when set, is the offset to ask from next, in place of
+	// start plus the length of data. An agent's read is redacted, so its
+	// data is not the run's bytes one for one, and its last bytes (as many
+	// as the longest value) wait until more follows or the run ends.
+	Next int64 `json:"next,omitempty"`
 }
 
 // NodeRuns answers GET /v1/nodes/{id}/runs: the runs the node must start
