@@ -288,6 +288,7 @@ func TestNeverForAgents(t *testing.T) {
 		// Node grants: an operator's alone (the agent here holds the flag).
 		"GrantNode":       func() error { return svc.GrantNode(ctx, a, "box", org) },
 		"RevokeNodeGrant": func() error { return svc.RevokeNodeGrant(ctx, a, "box", org) },
+		"RequestCleanup":  func() error { _, err := svc.RequestCleanup(ctx, a, "box"); return err },
 		// Host assignments: an operator's alone.
 		"AssignHost": func() error {
 			_, err := svc.AssignHost(ctx, a, "perline.example.net", HostAssignRequest{Org: "acme"})
@@ -303,6 +304,13 @@ func TestNeverForAgents(t *testing.T) {
 			_, err := svc.MoveApp(ctx, a, "galerie", MoveRequest{To: "acme", Plan: "sha256:x"})
 			return err
 		},
+		// A webhook's signing secret: minted only for a person.
+		"RotateWebhookSecret": func() error { _, err := svc.RotateWebhookSecret(ctx, a, "hook"); return err },
+		"SetAccountEmail": func() error {
+			return svc.SetAccountEmail(ctx, a, EmailRequest{Email: "ada@example.net", Code: "123456"})
+		},
+		"VerifyAccountEmail":     func() error { return svc.VerifyAccountEmail(ctx, a, EmailVerifyRequest{Code: "123456"}) },
+		"RotateBoxWebhookSecret": func() error { _, err := svc.RotateBoxWebhookSecret(ctx, a, "hook"); return err },
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})

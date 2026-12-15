@@ -142,6 +142,16 @@ code:
   and operator route. `TestOAuthPathsNeverLogSecrets` keeps tokens, codes,
   refresh tokens, verifiers and secret values (held, piped or typed) out of
   the log and the audit entries.
+  A setting an agent saves is held unless `safeSettings` lists it with its
+  reason (`TestSettingsRisk`), and a hold that masks a destination shows its
+  host (`TestHoldShowsMaskedDestination`). A stored secret does not follow a
+  changed destination: `TestMailPasswordStaysWithItsServer`,
+  `TestPullTokenStaysWithItsRegistry`, and
+  `TestEverySecretSettingHasItsDestinationChecked` for a new secret setting.
+  An agent's deploy is held when it would land on another node
+  (`TestDeployToAnotherNodeIsHeld`) or takes something away or changes what
+  keeps the data (`TestDeployThatTakesAwayIsHeld`), and for any mount of a
+  new service (`TestRemovedVolumeMountedAgainIsHeld`).
 - `internal/api` guards the rings (what only an operator may change).
   `TestSystemSettingsNeedOperator` and `TestSelfTargetEntryNeedsOperator`
   keep the system settings (every server setting, the default
@@ -267,16 +277,108 @@ code:
   from changing an assigned host's record, and keeps the host in the
   tunnel's routes; `TestAssignedOrgNeverSeesBoxCredentials` keeps the
   box's token, account id and zone ids from the assigned organisation.
+- `internal/notify` and `internal/api` guard notifications. A notifier never
+  fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
+  through `notify.Egress`, which refuses private addresses
+  (`TestEgressRebindRefusedAtDial`, `TestEgressNoRedirect`,
+  `TestDeliveryDialsOnlyCheckedAddress`) and the box's own
+  (`TestEgressRefusesOwnAddresses`; the special ranges are one table,
+  `TestBlockedCoversSpecialRanges`); a test with a host name uses a fake
+  resolver. What is read of any answer is bounded, for every service offered:
+  `TestEveryAnswerIsBounded` and `TestMailAnswerIsBounded` (a new service
+  needs a URL in `serviceURLs`); no send outlives its delivery
+  (`TestNoServiceOutlivesItsDelivery`), and no service acts on a mention or
+  link in a tool's text (`TestNoServiceActsOnToolText`).
+  `TestSendTestIsRateLimited` and `TestChannelsAreCapped` bound what an
+  organisation can send. What a mail or chat server answered is shown by
+  Send test and kept in the delivery's row and the log, nowhere else
+  (`TestOutcomeDetailStaysWhereItIsShown`), and a send's outcome never undoes
+  a change made meanwhile (`TestSendKeepsWhatWasSavedMeanwhile`). An alert
+  and its recovery reach the same people, and only those who read its subject
+  now: `TestRecoveryReachesWhoGotTheAlert`,
+  `TestAppScopedMemberGetsOnlyItsAppEvents`, `TestInboxHidesAppsOutOfReach`.
+  The box's events and channels are the operators' alone
+  (`TestBoxEventsOnlyOperators`, `TestBoxChannelsHiddenFromDefaultOrg`,
+  `TestBoxChannelLeavesNoTraceInDefaultOrg`), and `TestAuditToCallersListed`
+  (`internal/secrets`) keeps every caller that sends the vault's entries to
+  another log listed with its reason. `TestDeliveryNeverLogsSecrets`,
+  `TestChannelSecretNeverShown` and `TestBodyRedactedBeforeCut` keep channel
+  URLs, secrets and addresses out of output. `TestOnPurposeRaisesNothing`
+  keeps a deploy, rename or move from alerting, and `TestOnPurposeIsBounded`
+  ends that after 15 minutes. `TestEveryKindOncePerWindow` raises each kind
+  twice through its producer and wants one message (a new kind needs a case;
+  key it on its app, job or node, never on one attempt).
+  `TestLongApplyRaisesNoNodeDown`, `TestRestartRaisesNoNodeDown` and, in
+  `internal/agent`, `TestApplyShowsTheNodeAlive` keep a busy node, or a
+  stopped server, from raising `node.down`.
+  `TestSecondFailedDeployTellsTheAppIsDown` keeps an app that a failed
+  deploy took down from going unreported, and
+  `TestServiceDownNamesTheFailedDeployOnlyWhenKnown` its message true.
+  `TestReportFrozenByAnApplyRaisesNothing` keeps a report from before an
+  apply from alerting; `TestFrequentAppliesDelayNoAlertForGood`,
+  `TestNodeThatAppliesForEverHidesNothing` and
+  `TestAnotherOrgsDeploysHideNoOutage` keep a busy node from hiding an
+  outage. `TestApplyingNodeKeepsItsTurnToUpgrade` keeps the
+  polls of a busy node from using up its offer to upgrade.
+  `TestNotifyEndToEndTwoOrgs` runs it all for two organisations on one node.
+- `internal/api` guards text from outside. A message of Docker's is never
+  carried: `internal/api/nodetext.go`, the intake, replaces it with one of
+  SheerGlass's own sentences (`dockerReasons` in `nodereasons.go`,
+  `eventForms`), and redacts the text of other tools before it is cut. A
+  field a node sends that may hold such text is an `outsideText`, in the
+  body type its handler decodes; the type is opaque, so it cannot be
+  converted, printed, encoded or stored (`TestOutsideTextIsOpaque`,
+  `TestOutsideTextNeverPrints`, `TestOutsideTextNotStored`).
+  `TestOutsideTextReadOnlyAtIntake` keeps the intake the only file that
+  reads one, or the header a refusal comes in.
+  `TestNodeBodiesHoldNoFreeText` follows the node handlers to what they
+  decode and fails on any other text a node sends until it is listed with
+  the check that keeps free text out (`plainNodeStrings`), on any header or
+  query parameter that is not listed, and wherever the request goes that it
+  cannot follow. `TestPlainNodeStringsAreChecked` sends a hostile value as
+  each listed string and looks for it in the database and the log;
+  `TestNodeBodiesMatchTheWire` keeps the decoded types equal to the wire's.
+  A wrong reason is worse than the general sentence: `TestEveryDockerReason`
+  and `TestEveryRuntimeEvent` need a sample message for each reason and
+  event and refuse one that fits two, `TestNamesAreNoReason` keeps an
+  image's name from being read as a reason (`TestImageCalledByAWord`: nor
+  from hiding one), and `TestPortsNamed` names a
+  port only from the container's own record. `TestWhoseErrorItIs` and
+  `TestSharedNodeAssignmentErrors` word an error of the node's whole
+  assignment alike for every organisation on it.
+  `TestUnrecognisedMessageAppearsNowhere`, `TestOldAgentReportClassified`,
+  `TestRunAndCleanupErrorsClassified` and `TestSharedNodeGuessTellsNothing`
+  keep the message out of the database, the log, the answers and the
+  notifications; `TestWorkErrorsRedactedAtTheSource`,
+  `TestToolTextQuotingDocker` and `TestRefusalRedacted` cover the other
+  tools.
+- `internal/agent` and `internal/runtime/docker` guard image cleanup, which
+  deletes images as root: when unsure, it keeps. `TestCleanupRetention` has
+  a case for each rule of what is kept and removed;
+  `TestCleanupYieldsToWork`, `TestCleanupFetchesBeforeTheLock`,
+  `TestCleanupHoldIsBoundedAndReleased` and `TestWorkLockNeverLocks` keep
+  work's wait for it bounded, to the engine call under way;
+  `TestCleanupKeepsARollbacksImage` keeps the image of an assignment that
+  arrives during it; `TestCleanupCoverageOverARestart`,
+  `TestCleanupLostUseEndsTheCoverage` and `TestCleanupClockBehindAtStart`
+  keep every image until the record covers the whole window, which a gap
+  in it starts again;
+  `TestUntagImageKeeps` and `TestCleanupNeverForces` keep a removal to one
+  exact ref, checked again right before, never forced, never pruning.
 
 ## Rules
 
 - **Secrets never reach output.** Errors, logs, audit entries and reports
   must not carry secret values or the contents of credential files. Tests
   assert this; keep them.
+- **A Docker message is never carried.** The server stores, audits, sends and
+  shows its own wording, never the engine's text, redacted or not.
 - **SheerGlass touches only its own Docker objects**, the ones labelled
   `sheerglass.managed=true`. A Docker object's name is read from
   `objects`, built only by `internal/names`; a service is reached by its
-  alias, never its container's name.
+  alias, never its container's name. An image has no label: cleanup
+  removes only one the agent recorded as pulled, or that a deployment in
+  the node's history names.
 - **A rename or a move changes records only.** It touches no Docker
   object, and computes no hash.
 - **An app's data is found by its recorded identity, never its current
@@ -295,7 +397,8 @@ code:
   carries no migration (`tools/releasesign patch-rule`). Tests in
   `internal/release` and `cmd/sheerglassd` assert these; keep them.
 - **Code that runs as root on a box** (`internal/upgrade`, `internal/agent`,
-  `internal/runtime/docker`, `cmd/sheerglassd/update.go`,
+  `internal/runtime/docker`, `internal/backup` (its scheduler runs inside
+  the agent), `cmd/sheerglassd/update.go`,
   `cmd/sheerglassd/autoupdate.go`, `cmd/sheerglassd/claim.go` (`box-token`,
   `revoke-legacy-tokens`), `cmd/sheerglass-agent/selfupgrade.go`, and the
   agent's follow code in `internal/agent/follow.go`) gets a review before

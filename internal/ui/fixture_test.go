@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -130,7 +131,7 @@ func newUIFixtureUI(t *testing.T, opt func(o *api.Options), uiOpt func(o *Option
 	}
 	vault := secrets.New(log, master)
 	clock := &fixClock{t: time.Now().UTC().Truncate(time.Second)}
-	o := api.Options{Store: st, Audit: log, Vault: vault, Version: "test", Now: clock.Now}
+	o := api.Options{Store: st, Audit: log, Vault: vault, Version: "test", Now: clock.Now, NotifyResolver: uiNotifyResolver{}}
 	if opt != nil {
 		opt(&o)
 	}
@@ -324,3 +325,15 @@ func (f *uiFixture) post(t *testing.T, path string, form url.Values) *http.Respo
 
 // csrf is the signed-in session's CSRF token.
 func (f *uiFixture) csrf() string { return session.CSRFToken(f.cookie) }
+
+// uiNotifyResolver answers the notification hosts of the UI's tests:
+// hooks.example.net is public, every other name fails. No test does real
+// DNS.
+type uiNotifyResolver struct{}
+
+func (uiNotifyResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	if host == "hooks.example.net" {
+		return []netip.Addr{netip.MustParseAddr("3ffe::10")}, nil
+	}
+	return nil, fmt.Errorf("lookup %s: no such host", host)
+}

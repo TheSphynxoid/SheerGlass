@@ -16,8 +16,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -45,8 +43,13 @@ type Store struct {
 	tx bool
 }
 
-// Open opens (creating if needed) the database at path and applies migrations.
+// Open opens (creating if needed) the database at path and applies
+// migrations. It refuses a database that holds a migration this build does
+// not know (a *NewerDatabaseError), before it changes anything in it.
 func Open(path string) (*Store, error) {
+	if err := refuseNewer(context.Background(), path); err != nil {
+		return nil, err
+	}
 	db, err := openDB(path)
 	if err != nil {
 		return nil, err
@@ -101,28 +104,10 @@ func (s *Store) migrate(ctx context.Context) ([]int, error) {
 		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)`); err != nil {
 		return nil, err
 	}
-	entries, err := migrationFS.ReadDir("migrations")
+	migs, err := migrationFiles()
 	if err != nil {
 		return nil, err
 	}
-	type mig struct {
-		version int
-		name    string
-	}
-	var migs []mig
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, ".sql") {
-			continue
-		}
-		num, _, ok := strings.Cut(name, "_")
-		v, err := strconv.Atoi(num)
-		if !ok || err != nil {
-			return nil, fmt.Errorf("store: bad migration name %q", name)
-		}
-		migs = append(migs, mig{v, name})
-	}
-	sort.Slice(migs, func(i, j int) bool { return migs[i].version < migs[j].version })
 	var applied []int
 	for _, m := range migs {
 		body, err := migrationFS.ReadFile("migrations/" + m.name)

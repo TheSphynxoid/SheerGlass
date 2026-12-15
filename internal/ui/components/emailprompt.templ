@@ -1,0 +1,18 @@
+package components
+
+// EmailPrompt is the one-time card on the Overview that offers to add an
+// email address: "Add email" opens the Account page's Email panel, "Not
+// now" puts it off for good.
+templ EmailPrompt(csrf string) {
+	<section class="panel" aria-labelledby="email-prompt-h">
+		<h2 id="email-prompt-h" class="section-title">Email</h2>
+		<p class="panel-note">Add an email so SheerGlass can reach you when something breaks.</p>
+		<div class="panel-head-actions">
+			<a class="btn btn-primary" href="/account#email">Add email</a>
+			<form class="action-form" method="post" action="/account/email/prompt/dismiss">
+				<input type="hidden" name="csrf" value={ csrf }/>
+				<button type="submit" class="btn">Not now</button>
+			</form>
+		</div>
+	</section>
+}

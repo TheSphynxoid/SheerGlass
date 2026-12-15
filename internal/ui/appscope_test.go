@@ -54,7 +54,7 @@ var navLinkRE = regexp.MustCompile(`<a class="nav-item" href="([^"]+)"`)
 // and no organisation state (the update notice, the node, the checklist's
 // setup items, the self backup's schedule); shop's pages are served and
 // galerie's answer 404; the organisation's pages are refused; the sidebar
-// has only Apps, Tokens and Approvals.
+// has only Apps, Notifications, Tokens and Approvals.
 func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 	f, _, c := appScopedUI(t)
 	const (
@@ -67,13 +67,14 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 	)
 	cases := map[string]string{
 		"GET /sign-in": public, "GET /invite": public, "GET /invite/{code}": public, "GET /enrol": public,
-		"GET /account": served, "GET /tokens": served, "GET /approvals": served,
+		"GET /account": served, "GET /tokens": served, "GET /approvals": served, "GET /notify": served, "GET /notifications": served,
+		"GET /account/email/verify": served,
 		// A hold's page needs a hold; TestApprovalsShowTheHoldsApp.
 		"GET /approvals/{id}": skip,
 		"GET /device":         hidden, "GET /oauth/authorize": hidden,
 		"GET /platform": hidden, "GET /platform/orgs": hidden, "GET /platform/orgs/{slug}": hidden,
 		"GET /platform/accounts": hidden, "GET /platform/audit": hidden,
-		"GET /platform/nodes": hidden, "GET /platform/hosts": hidden,
+		"GET /platform/nodes": hidden, "GET /platform/hosts": hidden, "GET /platform/notify": hidden, "GET /platform/cleanup": hidden,
 		"GET /{$}": served, "GET /apps": served, "GET /audit": served, "GET /logs": served,
 		"GET /backups": served, "GET /secrets": served,
 		// Streams and chart data: TestAppScopedMemberUIRoutesHideOtherApps
@@ -124,8 +125,8 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		for _, m := range navLinkRE.FindAllStringSubmatch(b, -1) {
 			links = append(links, m[1])
 		}
-		if got := strings.Join(links, " "); strings.Contains(b, `aria-label="Main"`) && got != "/apps /tokens /approvals" {
-			t.Errorf("GET %s: the sidebar links %q, want /apps /tokens /approvals", path, got)
+		if got := strings.Join(links, " "); strings.Contains(b, `aria-label="Main"`) && got != "/apps /notify /tokens /approvals" {
+			t.Errorf("GET %s: the sidebar links %q, want /apps /notify /tokens /approvals", path, got)
 		}
 	}
 	for pattern, want := range cases {

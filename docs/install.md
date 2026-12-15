@@ -301,6 +301,10 @@ so the agent trusts exactly that key; `http://` still works and is what an
 agent from before pinning uses (a pinned token joins over https on the same host and port even then); for a token without a pin, list the server's
 pin under `server_pins`, see `sheerglassd tls fingerprint`), `data_root: /srv/sheerglass` (required, an
 absolute path), `location: datacenter`, `availability: always-on`.
+A node that stops polling for 3 minutes raises a critical `node.down` alert
+(a deploy that takes longer does not, nor does SheerGlass having been
+stopped); a node set to `availability: best-effort` (one that may sleep, such as a
+laptop) raises it as a warning instead.
 
 Leave `import_roots: []` for now. With it empty the agent refuses every
 `sheerglass resource import volume`. Before an import (for the Galerie
@@ -888,6 +892,128 @@ secrets they run without approval; to hold those too, add `SetEnv` and
 `ResetEnv` to `agents.extra_risky`. Agents never mint tokens or invites,
 approve their own requests or reach the platform routes.
 
+## Notifications and cleanup
+
+Neither needs setting up: every organisation starts with two rules that put
+its failures in its owners' and admins' inboxes, operators find the box's in
+theirs, and each node removes the images SheerGlass left behind once its
+Docker disk fills up. What raises a notification, the rules, the webhook
+signature and the commands are in [docs/agents.md](agents.md), "Notifications"
+and "Operators: the platform".
+
+**The mail server.** Email needs one. The default organisation's is the
+box's: it carries every organisation's mail and the mail that verifies an
+address. An operator sets it:
+
+```sh
+sheerglass settings set smtp.host=smtp.example.net smtp.port=587 smtp.tls=starttls \
+  smtp.username=notifications@example.net 'smtp.from=SheerGlass <notifications@example.net>'
+sheerglass settings set smtp.password < password.txt
+```
+
+A stored mail password stays with the server it was given for: changing
+`smtp.host`, `smtp.port`, `smtp.username` or `smtp.tls` later needs the
+password again in the same save, from everyone, in the web UI too:
+
+```sh
+sheerglass settings set smtp.host=smtp2.example.net smtp.password < password.txt
+```
+
+Another organisation may set its own `smtp.*`, which then carries its mail;
+verification mail always goes through the box's. Each person then adds and
+verifies an address (`sheerglass account email set`, or the Account page):
+mail goes to verified addresses only. With no mail server, inboxes and
+channels work all the same.
+
+**Private addresses are refused.** Channels are an organisation's, but their
+connections leave from the box. So a channel or mail server that is, or
+resolves to, a loopback, private, link-local, CGNAT (Tailscale included),
+multicast, cloud metadata or other special-purpose address, or one of the
+box's own addresses (its public ones too), is refused, when it is saved and
+again at every connection, and no redirect is followed. To reach one on
+purpose, such as an ntfy server on your LAN, an operator lists its host on the
+private address:
+
+```sh
+sheerglass settings set 'notify.allowed_private_hosts=["ntfy.lan.example.net"]'
+```
+
+Every organisation may then send to that host, so list one only if that is
+fine. A webhook must be `https://`; `http://` is taken for a listed host only.
+
+An organisation may have 20 channels, and the box 20 of its own. Turning a
+channel off drops the messages waiting to go through it. **Send test** sends at
+most 10 test messages in 10 minutes for an organisation (the box's channels
+count apart); past that it is refused with 429 (`rate_limited`).
+
+SheerGlass reads at most 64 KiB of any provider's or mail server's answer, and
+gives up a send that takes longer than its limit. A message may quote another
+tool's output, so in a chat channel its mentions and links are written so that
+they notify nobody and are not links; the only link is SheerGlass's own.
+
+**The box's channels.** A node down goes to the organisations granted that
+node. A disk filling up, a failed cleanup, a failed control plane backup, the
+public certificate expiring and a new release go to the operators: to their
+inbox, to their verified email, and to every box channel, which an operator
+adds:
+
+```sh
+sheerglass platform notify channels add pager --service ntfy < url.txt
+sheerglass platform notify channels test pager
+```
+
+SheerGlass cannot say that the box itself is down: watch it from outside too.
+
+**How soon.** A node's agent reports a container's exit, restart or health
+change at once, then at most every 15 seconds. It also looks at every
+container each minute, for what the engine's events miss (a health check
+SheerGlass runs itself among them), and sends a full report with its disks
+every 10 minutes. That minute's look costs one inspection per container and
+one request per such health check. The server checks every 30 seconds and
+sends within about 5 seconds; a service must be down or unhealthy for 2
+minutes first, and a node silent for 3. A report older than 25 minutes, or
+than SheerGlass's last start, is not used.
+
+**During a deploy.** In the first 15 minutes of a deployment, a rename or a
+move, what happens to the app's containers raises nothing. After that it is
+watched as usual, though the work still runs: a bad deploy that never settles
+raises `service.down` or `service.unhealthy` then. A node that pulls a large
+image for longer raises nothing while the old container serves, and is not
+taken for down: its agent says it is alive. One older than v0.18.0 cannot,
+so a node with such an agent gets 30 minutes from when it was given work (as
+does any node after SheerGlass starts, until its agent has polled). While a
+node applies, it reports nothing: a container of another app on it that goes
+down is told of once the apply is done. The 2 minutes of a container that was
+down before pause meanwhile and then go on, so frequent deploys delay its
+alert but do not prevent it. SheerGlass counts a node as applying for 2 hours
+at most without a break, whatever its agent says.
+
+After a failed deployment, `service.down` waits 15 minutes for the containers
+it left down, since `deploy.failed` said it, and follows if they still are.
+It then says `Down since deployment <id> failed.`, when SheerGlass knows that
+the container stopped during that deployment and has not run since.
+
+**What cleanup removes, and when.** At `cleanup.time` each node's agent looks
+at its Docker disk. Only if it is fuller than `cleanup.threshold` percent does
+it remove old images, and then again at most hourly while it stays so.
+`sheerglass platform cleanup run <node>`, or the Cleanup page, runs one
+whatever the disk. A cleanup removes only images SheerGlass pulled or deployed
+on that node. It keeps:
+
+- every image a container uses, running or stopped, and every image of what
+  the node should run now;
+- the images of each service's latest `cleanup.keep` deployments, so a
+  rollback needs no pull;
+- every image used in the last 7 days;
+- every image, until the agent has recorded 7 days of use without a gap. So a
+  cleanup removes nothing in the first week after the upgrade to v0.18.0.
+
+It never touches build cache, volumes or networks, and never starts while a
+deploy, run or backup works on the node. If a disk fills up for another
+reason (volumes, build cache, other software's images), `disk.low` still says
+so. What starts the 7 days again, and what each kept image is counted as, are
+in [docs/agents.md](agents.md), "Operators: the platform".
+
 ## Recovering a lost box
 
 When the box is gone, its replacement is rebuilt from two backups: the
@@ -1087,7 +1213,10 @@ sheerglass upgrade                 # the latest release the box knows; asks firs
 sheerglass upgrade --to v1.2.3 --yes
 ```
 
-or the UI's Updates page, or `updates.auto_patch` for patch releases. The
+or the UI's Updates page, or `updates.auto_patch` for patch releases. When
+the latest release is of a newer minor and the running one has a newer patch
+(a security fix goes to both for 30 days), the box offers that patch too:
+the command and the page name it, and `--to` installs it. The
 laptop sends nothing but the version: the box downloads the release,
 verifies its signatures and installs it (see "How a box upgrades itself"
 below). A box older than v0.5.0 has no update units yet and needs one SSH
@@ -1249,13 +1378,18 @@ asks the API for the newest published release (drafts and pre-releases are
 ignored) and writes it, with the time, to
 `/var/lib/sheerglass-update/latest.json`. A failed check is logged in the
 journal and leaves `latest.json` as it was. The server also checks on
-demand: when `latest.json` is missing or older than 10 minutes, `sheerglass
-upgrade` and the Updates page make `sheerglassd` read the newest tag from the
-API (repository and URL from `release.yaml`, cached 10 minutes, a failure falls
-back to `latest.json`) and offer the newer one. With `token_file` set (a
-private repository) the server cannot read the token and relies on the daily
-check. Only the tag is taken this way; the root side still verifies the
-release before installing it.
+demand: when `latest.json` is missing, older than 10 minutes or names a newer
+minor than the running one, `sheerglass upgrade` and the Updates page make
+`sheerglassd` read the published releases from the API (repository and URL
+from `release.yaml`, cached 10 minutes, a failure falls back to what it knew
+and to `latest.json`). It offers the newest, and the newest patch of the
+running minor when the newest is of another. `updates.auto_patch` reads the
+list hourly; without it, the server reads it once a day while a newer minor
+is out, so that a patch raises `upgrade.available` even when nobody looks.
+With `token_file` set (a private repository) the server cannot read the token
+and relies on the daily check, which names only the newest release. Only the
+versions are taken this way; the root side still verifies the release before
+installing it.
 
 Automatic updates (`updates.auto_patch`) never retry a version listed in
 `/var/lib/sheerglass-update/skipped.json` (the last 50): one whose upgrade
@@ -1411,6 +1545,17 @@ audit record; what to do depends on where it went back to:
   migrate it forward again. `box-token` and `revoke-legacy-tokens` refuse a
   database whose schema is not their own ("this database is schema N; run
   the matching sheerglassd") and leave it untouched.
+
+**A database from a newer release.** A migration only goes forward, so from
+v0.18.0 on `sheerglassd` refuses a state database that holds a migration it
+does not know: `serve`, `join-token`, `claim-owner`, `box-token`,
+`revoke-legacy-tokens` and `restore` stop with "this database was written by
+a newer SheerGlass", name the migration and both versions (the database's
+release when its audit log has it), and change nothing in it. It happens
+when an older binary was put in place without its database, or an older
+release restores a state backup a newer one took. Run the newer release, or
+go back with `sheerglass rollback`, which puts the older release's own
+database back with it. An older release than v0.18.0 does not check.
 
 **Upgrading to v0.15.0 (scoped access).** v0.15.0 is a minor release with
 a migration (0020). It gives every member a role on the whole organisation,
@@ -1691,6 +1836,59 @@ changing records only: see "Rename or move an app" in
     deploy there points it at `<org>/galerie/...`, the data the renamed or
     moved app still runs on (a second postgres on the same data
     directory), and its backups and restores at that app's snapshots.
+
+**Upgrading to v0.18.0 (notifications and image cleanup).** v0.18.0 is a
+minor release with a migration (0023). The upgrade restarts no app container.
+In short:
+
+- **People start to get notifications.** Every organisation gets the rules
+  `Critical alerts` (owners and admins, inbox and email) and `Warnings`
+  (their inbox). Nobody is mailed before an operator sets `smtp.host` and the
+  person verifies an address. Change or remove the rules on the
+  Notifications page. See "Notifications and cleanup" above.
+- **Nodes clean up old images** once their Docker disk is more than 80% full.
+  Nothing is removed in the first 7 days after a node's agent is upgraded,
+  while it records which images are in use. To keep more than the latest 3
+  deployments, set `cleanup.keep` in that time.
+- **Upgrade every node's agent.** An older one reports no disk use and no
+  restarts, and cleans up nothing.
+- **More of what agents do waits for approval.** If an agent works in your
+  organisation, its save of any setting but `ui.checklist.dismissed` and
+  `cleanup.time` now waits for a person, and so does a deploy of its that
+  changes where a service runs (`placement`, or a node that no longer fits
+  it), changes a network's pinned address range (`ipv4_subnet`,
+  `ipv6_subnet`), removes a service, a volume or a database, turns backups off
+  or changes their schedule or off-box target, or changes a database's
+  version or a volume's `owner`.
+  People's own saves and deploys are as before. See "What is held" in
+  [docs/agents.md](agents.md).
+- **Changing `registry` to another host, or `registry.username`, needs the
+  pull token again** in the same save, from everyone, if one is stored:
+  `sheerglass settings set registry=<host>/<namespace> registry.username=<user>
+  registry.pull_token < token.txt`, or all three on the General settings page.
+  Another namespace on the same host does not.
+- **CPU figures may jump.** With a metrics collector of v0.150.0 or later they
+  were far too low; they are right now, in the graphs of the past too. For
+  about 2 minutes after a container restarts there is no figure: `-` in
+  `sheerglass metrics`, a gap in a graph.
+- **A failed upgrade of an agent that rolls back** starts its 7 days again.
+- **If `sheerglassd` alone was rolled back and upgraded again,** restart each
+  node's agent that stayed on v0.18.0 (`systemctl restart sheerglass-agent`).
+  It left out its disk use and restart counts for the older server, and does
+  so until it restarts.
+- **Errors are in SheerGlass's own words from now on.** What Docker says of a
+  failed container, run or cleanup is no longer stored, audited or shown; an
+  operator reads it on the node with `journalctl -u sheerglass-agent`. This
+  holds for nodes whose agent is older too. The errors of backups and imports
+  are kept without secret values. Entries and deployments from before keep
+  their text and may still quote a secret that a failing container printed;
+  audit entries cannot be changed. If one does (look at `deploy.failed`,
+  `run.finished`, `backup.failed` and `import.*`), set a new value for the
+  secret.
+- **Going back to v0.17.x** restores the pre-upgrade database snapshot, as
+  `sheerglass rollback` does: channels, rules, inboxes, mutes and email
+  addresses are lost, with anything else done since. An older agent removes
+  no images.
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
@@ -2131,7 +2329,7 @@ Example: `ghcr.io/example`
 
 Registry user. Type: string. Default: `""`. Scope: org. Applies: live.
 
-The user nodes log in to the registry as to pull your images, with the pull token below. Empty works on ghcr.io only (which takes any user with a token); other registries need it.
+The user nodes log in to the registry as to pull your images, with the pull token below. Empty works on ghcr.io only (which takes any user with a token); other registries need it. Changing it, or the registry's host, needs the pull token again in the same save.
 
 Example: `octocat`
 
@@ -2139,7 +2337,7 @@ Example: `octocat`
 
 Registry pull token. Type: secret. Default: secret, set-only. Scope: org. Applies: live.
 
-A token that may read your images (for ghcr.io, a GitHub token with read:packages). Nodes fetch it from the control plane at each pull, so a new token is used at once; a node's own docker login is still tried when this one fails. It is kept in the vault and can be replaced but never shown.
+A token that may read your images (for ghcr.io, a GitHub token with read:packages). Nodes fetch it from the control plane at each pull, so a new token is used at once; a node's own docker login is still tried when this one fails. It stays with the registry host and user it was given for: changing either needs it again in the same save. It is kept in the vault and can be replaced but never shown.
 
 #### `ui.checklist.dismissed`
 
@@ -2370,6 +2568,108 @@ Example: `offsite`
 Recovery key stored. Type: bool. Default: `false`. Scope: org. Applies: live.
 
 Whether you confirmed that the recovery key is stored somewhere off the box. Set it with `sheerglass recovery-key confirm` or the confirm button on the Overview checklist.
+
+### Notifications
+
+#### `smtp.host`
+
+Mail server. Type: string. Default: `""`. Scope: org. Applies: live.
+
+The SMTP server notification mail is sent through, as a host name or address (no scheme or port). The default organisation's mail server is the box's: every organisation's mail goes through it, unless an organisation sets a mail server of its own, which then carries that organisation's mail. A server that is or resolves to a private address is refused, at save and at each connection, unless an operator lists it in notify.allowed_private_hosts. Empty, the organisation uses the box's.
+
+System setting in the default organisation: an operator saves it there.
+
+Example: `smtp.example.net`
+
+#### `smtp.port`
+
+Mail server port. Type: int. Default: `587`. Scope: org. Applies: live.
+
+The mail server's port: usually 587 with starttls, 465 with tls.
+
+System setting in the default organisation: an operator saves it there.
+
+Example: `465`
+
+#### `smtp.username`
+
+Mail server user. Type: string. Default: `""`. Scope: org. Applies: live.
+
+The user SheerGlass signs in to the mail server as, with smtp.password. Empty sends without signing in. It never signs in over a connection without TLS (smtp.tls none).
+
+System setting in the default organisation: an operator saves it there.
+
+Example: `notifications@example.net`
+
+#### `smtp.password`
+
+Mail server password. Type: secret. Default: secret, set-only. Scope: org. Applies: live.
+
+The password of smtp.username on the mail server. It is kept in the vault and can be replaced but never shown. Changing smtp.host, smtp.port, smtp.username or smtp.tls needs it again in the same save.
+
+System setting in the default organisation: an operator saves it there.
+
+#### `smtp.from`
+
+Sender address. Type: string. Default: `""`. Scope: org. Applies: live.
+
+The address notification mail comes from, alone or with a name. It is needed with a mail server.
+
+System setting in the default organisation: an operator saves it there.
+
+Example: `SheerGlass <notifications@example.net>`
+
+#### `smtp.tls`
+
+Mail server TLS. Type: string. Default: `"starttls"`. Scope: org. Applies: live.
+
+How the connection to the mail server is encrypted: starttls (the server upgrades a plain connection, usually on port 587; a server that does not offer it is refused), tls (TLS from the start, usually on port 465) or none (no encryption, and no sign-in: only for a relay on a trusted network, which must also be allowed in notify.allowed_private_hosts if it is private).
+
+System setting in the default organisation: an operator saves it there.
+
+Example: `tls`
+
+#### `notify.allowed_private_hosts`
+
+Private hosts notifications may reach. Type: list. Default: `[]`. Scope: server. Applies: live.
+
+Host names (or addresses) that notifications may reach though they are or resolve to a private address. Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is loopback, private, link-local, CGNAT (Tailscale included), multicast, a cloud metadata or other special-purpose address, or one of the box's own addresses (its public ones too), checked when it is saved and again at each connection. The list is the box's: every organisation's channels and mail servers may then reach a listed host, so list a host here only if any organisation on the box may use it. Only operators see the list; others see whether it is set.
+
+System setting: an operator saves it.
+
+Example: `["ntfy.lan.example.net", "10.0.0.25"]`
+
+### Cleanup
+
+#### `cleanup.time`
+
+Daily cleanup check. Type: string. Default: `"04:00"`. Scope: server. Applies: live.
+
+When each node checks, once a day, whether to remove the images SheerGlass left behind, as HH:MM in the node's own time. It removes them only while the node's Docker disk is fuller than the cleanup threshold, and then checks again at most hourly while it stays so. Clean up now (on the Cleanup page, or sheerglass platform cleanup run) runs at once whatever the disk.
+
+System setting: an operator saves it.
+
+Example: `03:30`
+
+#### `cleanup.threshold`
+
+Cleanup threshold. Type: int. Default: `80`. Scope: server. Applies: live.
+
+How full a node's Docker disk must be, in percent (50 to 99), before the daily check removes old images.
+
+System setting: an operator saves it.
+
+Example: `85`
+
+#### `cleanup.keep`
+
+Deployments kept. Type: int. Default: `3`. Scope: server. Applies: live.
+
+How many of each service's latest deployments keep their images on a node (1 to 20), so a rollback needs no pull. A cleanup also keeps every image a container uses, running or stopped, and every image used in the last 7 days.
+
+System setting: an operator saves it.
+
+Example: `5`
 
 ### Telemetry
 

@@ -61,6 +61,10 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 		target = info.Latest
 	}
 	fmt.Fprintf(c.Stdout, "%s -> %s\n", orDash(info.Running), target)
+	if to == "" && info.LatestPatch != "" && info.LatestPatch != target {
+		fmt.Fprintf(c.Stdout, "%s is the newest patch of the running %s; to install that instead: sheerglass upgrade --to %s\n",
+			info.LatestPatch, semver.MajorMinor(info.Running), info.LatestPatch)
+	}
 	if !yes {
 		if !stdinIsTerminal(c.Stdin) {
 			return errors.New("pass --yes to upgrade without being asked")

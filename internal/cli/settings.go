@@ -34,7 +34,7 @@ func (c *CLI) settings(ctx context.Context, args []string) error {
 
 // showValue renders a setting's value for a table cell or a get.
 func showValue(v api.SettingView) string {
-	if v.Secret {
+	if v.Secret || v.Masked {
 		if v.Set {
 			return "set"
 		}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -51,6 +53,8 @@ var nodeSelf = []string{
 	"POST /v1/nodes/{id}/report",
 	"GET /v1/nodes/{id}/backup-requests",
 	"GET /v1/nodes/{id}/runs",
+	"GET /v1/nodes/{id}/cleanup",
+	"GET /v1/nodes/{id}/cleanup/images",
 }
 
 // nodeCall sends one request as token and returns the status.
@@ -113,6 +117,11 @@ func TestNodeRoutesActOnlyOnOwnWork(t *testing.T) {
 	}
 	importBody := toJSON(t, ImportResult{RequestID: imp, App: "galerie", Resource: "db", Kind: backup.ImportPostgres, OK: true})
 	backupBody := toJSON(t, BackupResult{App: "galerie", Resource: "db", Target: "local", Kind: backup.KindBackup, OK: true, At: time.Now().UTC()})
+	if err := f.st.PutCleanupRequest(ctx, "cr-a", f.nodeID, "op", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	cleanupRes := model.CleanupResult{RunID: "run-a", RequestID: "cr-a", OK: true}
+	cleanupBody := toJSON(t, cleanupRes)
 
 	repl := strings.NewReplacer("{run}", run.ID, "{copy}", cp.ID, "{req}", lg.ID)
 	file := map[string]string{HeaderCopyKind: CopyFile}
@@ -128,6 +137,7 @@ func TestNodeRoutesActOnlyOnOwnWork(t *testing.T) {
 		{"POST /v1/nodes/{id}/logs/{req}", "forged\n", nil},
 		{"POST /v1/nodes/{id}/imports", importBody, nil},
 		{"POST /v1/nodes/{id}/backups", backupBody, nil},
+		{"POST /v1/nodes/{id}/cleanup", cleanupBody, nil},
 	}
 
 	// Every nodeOnly route is either in the table or acts on the node alone.
@@ -151,6 +161,22 @@ func TestNodeRoutesActOnlyOnOwnWork(t *testing.T) {
 		}
 	}
 
+	cleanupState := func() string {
+		t.Helper()
+		pending, err := f.st.PendingCleanupRequests(ctx, f.nodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var runs int
+		if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM cleanup_runs`).Scan(&runs); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("pending %v, runs %d", pending, runs)
+	}
+	cleanup0 := cleanupState()
+	if cleanup0 != "pending [cr-a], runs 0" {
+		t.Fatalf("setup: cleanup %s", cleanup0)
+	}
 	snapshot := func() (store.Run, int, int, ImportStatus, int) {
 		row, err := allApps(f.st, org).Run(ctx, run.ID)
 		if err != nil {
@@ -201,8 +227,18 @@ func TestNodeRoutesActOnlyOnOwnWork(t *testing.T) {
 			copies0, copies1, logs0, logs1, imp1.State, runs0, runs1)
 	}
 
+	if got := cleanupState(); got != cleanup0 {
+		t.Errorf("cleanup changed: %s -> %s", cleanup0, got)
+	}
+
 	// Node A itself can still do all of it: the refusals were about the
 	// caller, not the requests.
+	if err := f.node.ReportCleanup(ctx, f.nodeID, cleanupRes); err != nil {
+		t.Errorf("node A's cleanup result: %v", err)
+	}
+	if got := cleanupState(); got != "pending [], runs 1" {
+		t.Errorf("after node A's cleanup result: %s", got)
+	}
 	if err := f.node.RunStarted(ctx, f.nodeID, run.ID); err != nil {
 		t.Errorf("node A starting its run: %v", err)
 	}

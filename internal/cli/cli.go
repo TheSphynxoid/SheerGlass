@@ -32,6 +32,9 @@ commands:
                                  (for an agent: prints a code for the person to approve in the browser; the token renews itself; --app limits it to those apps)
   org use <slug>                 (sign in again, for another of your organisations)
   account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
+  account email [--json]         (your email address, where notifications reach you once it is verified)
+  account email set <address>    (asks for a current authenticator code, then mails the address a 6-digit code; "" removes it)
+  account email verify <code>    (verify the address with the mailed code)
   accept-invite <code> [--pin sha256:...]
                                  (create your account from an invite and set up its authenticator; signed in, join the invite's organisation with your account)
   deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
@@ -92,6 +95,26 @@ commands:
   tokens revoke <id>
   grants [--json]                (agent access people approved: yours, or the organisation's for owners and admins)
   grants revoke <id>             (end an agent's access at once)
+  notify channels [--json]       (the organisation's notification channels: service and host, never a URL)
+  notify channels add <name> --service S
+                                 (webhook or a Shoutrrr service; the URL is read from stdin; a webhook's secret is shown once)
+  notify channels set <name> [--rename N] [--enable|--disable] [--url]
+                                 (--url reads the new URL from stdin)
+  notify channels remove <name> [--yes]
+  notify channels test <name>    (send a test message; prints the provider's answer)
+  notify channels rotate-secret <name>
+                                 (a webhook's new signing secret, shown once)
+  notify rules [--json]
+  notify rules set <name> [--kind K]... [--severity S]... [--app A]... [--role R]... [--channel C]... [--email] [--disable]
+                                 (set a rule whole: who hears of which events; no --app is every app)
+  notify rules remove <name> [--yes]
+  notify mutes [--json]          (your mutes in the organisation; a mute stops email only, never the inbox)
+  notify mute [--kind K] [--app A] [--for D]
+                                 (stop email of a kind, an app, or both; --for 2h, else until removed)
+  notify unmute <id>
+  notifications [--unread] [--org S] [--app A] [--kind K] [--severity S] [--json]
+                                 (your inbox, newest first, across your organisations; an agent's: its organisation's)
+  notifications read <id>... | --all
   platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
   platform nodes [--json]        (operators: every node, the organisations it is granted to, its apps)
   platform nodes grant <node> <org>
@@ -102,13 +125,23 @@ commands:
   platform hosts assign <host> [--subtree] --to <org>
                                  (let an organisation serve a host, or with --subtree every name under it)
   platform hosts unassign <host> (refused while an app of the organisation serves it)
-  platform accounts [--json]     (operators: every account, its TOTP, lock and organisations)
+  platform accounts [--json]     (operators: every account, its TOTP, email, lock and organisations)
   platform accounts operator <account> on|off --reason "..."
   platform accounts unlock <account> --reason "..."
   platform accounts reset-totp <account> --reason "..."
                                  (a lost device: ends its sessions and tokens; it sets TOTP up again)
   platform secret set <NAME>     (operators: one of the box's own secrets; the value is read from stdin)
   platform audit [--action A]    (operators: the platform audit log)
+  platform notify channels [--json]
+                                 (operators: the box's channels; every box event goes to each)
+  platform notify channels add <name> --service S
+                                 (as notify channels add, for the box)
+  platform notify channels set <name> [--rename N] [--enable|--disable] [--url]
+  platform notify channels remove <name> [--yes]
+  platform notify channels test <name>
+  platform notify channels rotate-secret <name>
+  platform cleanup [--json]      (operators: each node's image cleanup: pending requests, latest runs, what they removed)
+  platform cleanup run <node>    (clean up the node's images now, whatever its disk; queued until it runs)
   backup list [--json]
   backup secret set <NAME>       (an organisation's own backup password; the value is read from stdin)
   backup run <app>/<resource>
@@ -288,6 +321,10 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.roles(ctx, args)
 	case "tokens":
 		return c.tokens(ctx, args)
+	case "notify":
+		return c.notify(ctx, args)
+	case "notifications":
+		return c.notifications(ctx, args)
 	case "grants":
 		return c.grants(ctx, args)
 	case "platform":

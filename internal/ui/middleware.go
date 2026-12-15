@@ -39,6 +39,13 @@ const signInPath = "/sign-in"
 // not listed here is a mistake and panics when the UI is built.
 var sessionOnly = map[string]bool{
 	"POST /sign-out": true, "POST /sign-out-everywhere": true, "POST /org/switch": true, "POST /invite/join": true,
+	// The inbox: an operator's of no organisation holds the box's
+	// notifications.
+	"GET /notifications": true, "POST /notifications/read": true,
+	// The account's own email address: the account's, whatever the
+	// session's organisation.
+	"POST /account/email": true, "POST /account/email/verify": true, "GET /account/email/verify": true,
+	"POST /account/email/prompt/dismiss": true,
 }
 
 // platformPath is the operator's overview, where an operator of no

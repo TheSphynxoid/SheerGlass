@@ -17,6 +17,7 @@ var Nav = []NavItem{
 	{"nodes", "Nodes", "/nodes", "server"},
 	{"dns", "DNS", "/dns", "globe"},
 	{"settings", "Settings", "/settings", "settings"},
+	{"notify", "Notifications", "/notify", "bell"},
 	{"audit", "Audit", "/audit", "file-text"},
 	{"members", "Members", "/members", "users"},
 	{"tokens", "Tokens", "/tokens", "key"},
@@ -30,6 +31,8 @@ var PlatformNav = []NavItem{
 	{"platform-orgs", "Organisations", "/platform/orgs", "box"},
 	{"platform-nodes", "Nodes", "/platform/nodes", "server"},
 	{"platform-hosts", "Hosts", "/platform/hosts", "globe"},
+	{"platform-notify", "Notifications", "/platform/notify", "bell"},
+	{"platform-cleanup", "Cleanup", "/platform/cleanup", "archive"},
 	{"platform-accounts", "Accounts", "/platform/accounts", "users"},
 	{"platform-audit", "Platform audit", "/platform/audit", "file-text"},
 }
@@ -45,9 +48,9 @@ func NavFor(public bool) []NavItem { return NavOf(public, false) }
 
 // appScopedNav are the screens of Nav an app-scoped member has (one who
 // does not read the organisation: their roles are on apps alone): their
-// apps, their agents' requests and their own tokens. The account is the
-// top bar's.
-var appScopedNav = map[string]bool{"apps": true, "tokens": true, "approvals": true}
+// apps, the notification rules of their apps, their agents' requests and
+// their own tokens. The account is the top bar's.
+var appScopedNav = map[string]bool{"apps": true, "notify": true, "tokens": true, "approvals": true}
 
 // NavOf is NavFor, cut to the screens of appScopedNav for an app-scoped
 // member (appScoped).

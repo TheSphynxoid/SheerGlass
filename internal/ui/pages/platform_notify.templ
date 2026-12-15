@@ -1,0 +1,17 @@
+package pages
+
+import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+
+// BoxChannelNote is the box channel panel's text.
+const BoxChannelNote = "Where the box's own events go besides operators' inboxes: a node down, a disk filling, a control plane backup failed, a certificate expiring, a release out. Every box event goes to every channel that is on; no rule applies. A channel's URL is kept secret: it is never shown again."
+
+// PlatformNotify is the operator's Notifications page: the box's channels,
+// as the organisation's Notifications page shows its own (p.ChannelBase is
+// /platform/notify/channels).
+templ PlatformNotify(p NotifyProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Box notifications", p.Layout.Org)
+		@notifyAnswers(p)
+		@notifyChannels(p)
+	}
+}

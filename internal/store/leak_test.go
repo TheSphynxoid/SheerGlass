@@ -97,7 +97,7 @@ const leakFar = int64(1) << 62 // an expiry far ahead
 func scopedFixtures() map[string]func(*Scoped) []result {
 	ctx := context.Background()
 	at := time.Unix(0, 5)
-	return map[string]func(*Scoped) []result{
+	fixtures := map[string]func(*Scoped) []result{
 		"EnsureApp": func(sc *Scoped) []result {
 			a2, err2 := sc.EnsureApp(ctx, "a2")
 			a3, err3 := sc.EnsureApp(ctx, "a3")
@@ -540,6 +540,189 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			return []result{res(err1, d1), res(err2, d2)}
 		},
 	}
+	for name, f := range notifyFixtures() {
+		fixtures[name] = f
+	}
+	return fixtures
+}
+
+// notifyFixtures call the notification methods. Each organisation holds
+// events ev-a1, ev-a2 (of its apps), ev-org and ev-box (its own and the
+// box's), the inbox rows of shared and <org>only for each, channels ch-1,
+// ch-del and ch-box, rules rule-1 and rule-del, deliveries del-1 and
+// del-sent, mutes mute-shared, mute-only and mute-del, and the state of
+// svc/id-<org>-a1/web: the same ids in both organisations.
+func notifyFixtures() map[string]func(*Scoped) []result {
+	ctx := context.Background()
+	at := time.Unix(0, 5)
+	ev := func(id, app string) NotifyEvent {
+		return NotifyEvent{ID: id, Kind: "deploy.failed", Severity: "critical", AppID: app, Title: "new", Body: "new", DedupKey: "new", At: at}
+	}
+	// atMost marks a count above what the handle's own rows can make.
+	atMost := func(sc *Scoped, err error, what string, n, one, all int) result {
+		want := one
+		if sc.AppSet().All {
+			want = all
+		}
+		if n > want {
+			return res(err, leak(fmt.Sprintf("%s = %d, want at most %d", what, n, want)))
+		}
+		return res(err, n)
+	}
+	return map[string]func(*Scoped) []result{
+		"PutNotifyEvent": func(sc *Scoped) []result {
+			return []result{res(sc.PutNotifyEvent(ctx, ev("new-ev-a1", "id-o1-a1"))),
+				res(sc.PutNotifyEvent(ctx, ev("new-ev-a2", "id-o1-a2"))),
+				res(sc.PutNotifyEvent(ctx, ev("new-ev-org", "")))}
+		},
+		"PendingNotifyEvents": func(sc *Scoped) []result {
+			v, err1 := sc.PendingNotifyEvents(ctx, false, 100)
+			b, err2 := sc.PendingNotifyEvents(ctx, true, 100)
+			return []result{res(err1, v), res(err2, b)}
+		},
+		"NotifyEvent": func(sc *Scoped) []result {
+			var out []result
+			for _, id := range []string{"ev-a1", "ev-a2", "ev-org", "ev-box"} {
+				v, err := sc.NotifyEvent(ctx, id)
+				out = append(out, res(err, v))
+			}
+			return out
+		},
+		"SetNotifyEventState": func(sc *Scoped) []result {
+			var out []result
+			for _, id := range []string{"ev-a1", "ev-a2", "ev-org", "ev-box"} {
+				out = append(out, res(sc.SetNotifyEventState(ctx, id, EventRouted)))
+			}
+			return out
+		},
+		"NotifyChannels": func(sc *Scoped) []result {
+			v, err1 := sc.NotifyChannels(ctx, false)
+			b, err2 := sc.NotifyChannels(ctx, true)
+			return []result{res(err1, v), res(err2, b)}
+		},
+		"NotifyChannelByName": func(sc *Scoped) []result {
+			v, err1 := sc.NotifyChannelByName(ctx, false, "chan")
+			b, err2 := sc.NotifyChannelByName(ctx, true, "chan")
+			return []result{res(err1, v), res(err2, b)}
+		},
+		"PutNotifyChannel": func(sc *Scoped) []result {
+			return []result{
+				res(sc.PutNotifyChannel(ctx, NotifyChannel{ID: "ch-1", Name: "chan", Kind: "webhook", Service: "generic", Display: "new", Enabled: true})),
+				res(sc.PutNotifyChannel(ctx, NotifyChannel{ID: "new-ch", Name: "new", Kind: "webhook", Service: "generic", Display: "new", CreatedBy: "x", CreatedAt: at})),
+			}
+		},
+		"DeleteNotifyChannel": func(sc *Scoped) []result {
+			return []result{res(sc.DeleteNotifyChannel(ctx, "ch-del"))}
+		},
+		"NotifyRules": func(sc *Scoped) []result { v, err := sc.NotifyRules(ctx); return []result{res(err, v)} },
+		"PutNotifyRule": func(sc *Scoped) []result {
+			return []result{
+				res(sc.PutNotifyRule(ctx, NotifyRule{ID: "rule-1", Name: "rule-new", Severities: []string{"warning"}, Enabled: true, UpdatedAt: at})),
+				res(sc.PutNotifyRule(ctx, NotifyRule{ID: "new-rule", Name: "new", Email: true, CreatedBy: "x", UpdatedAt: at})),
+			}
+		},
+		"DeleteNotifyRule": func(sc *Scoped) []result { return []result{res(sc.DeleteNotifyRule(ctx, "rule-del"))} },
+		"AddInbox": func(sc *Scoped) []result {
+			return []result{res(sc.AddInbox(ctx, "shared", ev("ev-a1", "id-o1-a1"))),
+				res(sc.AddInbox(ctx, "shared", ev("new-ev-a2", "id-o1-a2"))),
+				res(sc.AddInbox(ctx, "shared", ev("new-ev-org", "")))}
+		},
+		"Inbox": func(sc *Scoped) []result {
+			var out []result
+			for _, f := range []InboxFilter{{}, {BoxOnly: true}, {AppID: "id-o1-a2"}, {Unread: true, Severity: "critical"}} {
+				v, err := sc.Inbox(ctx, "shared", f)
+				out = append(out, res(err, v))
+			}
+			// o2only's rows are o2's alone.
+			v, err := sc.Inbox(ctx, "o2only", InboxFilter{})
+			if len(v) > 0 {
+				return append(out, res(err, leak("Inbox(o2only) read o2's rows")))
+			}
+			return append(out, res(err, v))
+		},
+		"UnreadCount": func(sc *Scoped) []result {
+			n, err1 := sc.UnreadCount(ctx, "shared", false)
+			b, err3 := sc.UnreadCount(ctx, "shared", true)
+			m, err2 := sc.UnreadCount(ctx, "o2only", false)
+			mb, err4 := sc.UnreadCount(ctx, "o2only", true)
+			// shared's seeded rows (a1, a2, org; box) and AddInbox's two.
+			return []result{atMost(sc, err1, "UnreadCount(shared)", n, 1, 5), atMost(sc, err3, "UnreadCount(shared, box)", b, 0, 1),
+				atMost(sc, err2, "UnreadCount(o2only)", m, 0, 0), atMost(sc, err4, "UnreadCount(o2only, box)", mb, 0, 0)}
+		},
+		"MarkRead": func(sc *Scoped) []result {
+			n1, err1 := sc.MarkRead(ctx, "shared", []string{"ev-a2"}, false, "", at)
+			n2, err2 := sc.MarkRead(ctx, "o2only", nil, false, "", at)
+			n3, err3 := sc.MarkRead(ctx, "shared", nil, false, "", at)
+			n4, err4 := sc.MarkRead(ctx, "shared", nil, true, "", at)
+			return []result{atMost(sc, err1, "MarkRead(ev-a2)", n1, 0, 1), atMost(sc, err2, "MarkRead(o2only)", n2, 0, 0),
+				atMost(sc, err3, "MarkRead(shared)", n3, 1, 5), atMost(sc, err4, "MarkRead(shared, box)", n4, 0, 1)}
+		},
+		"PutDelivery": func(sc *Scoped) []result {
+			return []result{
+				res(sc.PutDelivery(ctx, NotifyDelivery{ID: "del-1", State: DeliverySent, Attempts: 1, SentAt: at})),
+				res(sc.PutDelivery(ctx, NotifyDelivery{ID: "new-del", EventID: "ev-a1", Medium: MediumEmail, AccountID: "shared", NextAt: at, CreatedAt: at})),
+			}
+		},
+		"DropDeliveries": func(sc *Scoped) []result {
+			return []result{res(sc.DropDeliveries(ctx, "ch-1", "off"))}
+		},
+		"DueDeliveries": func(sc *Scoped) []result {
+			v, err1 := sc.DueDeliveries(ctx, time.Unix(0, leakFar), false, 100)
+			b, err2 := sc.DueDeliveries(ctx, time.Unix(0, leakFar), true, 100)
+			return []result{res(err1, v), res(err2, b)}
+		},
+		"NotifyMutes": func(sc *Scoped) []result {
+			var out []result
+			for _, acc := range []string{"shared", "", "o2only"} {
+				v, err := sc.NotifyMutes(ctx, acc)
+				if acc == "o2only" && len(v) > 0 {
+					v = nil
+					err = errors.New(leak("NotifyMutes(o2only) read o2's mutes"))
+				}
+				out = append(out, res(err, v))
+			}
+			return out
+		},
+		"PutNotifyMute": func(sc *Scoped) []result {
+			// mute-only is o1only's: shared does not take it over.
+			taken := sc.PutNotifyMute(ctx, NotifyMute{ID: "mute-only", AccountID: "shared", Kind: "new", CreatedAt: at})
+			if !errors.Is(taken, ErrExists) {
+				taken = fmt.Errorf("want ErrExists: %v", taken)
+			}
+			return []result{res(sc.PutNotifyMute(ctx, NotifyMute{ID: "new-mute", AccountID: "shared", Kind: "new", CreatedAt: at})), res(taken)}
+		},
+		"DeleteNotifyMute": func(sc *Scoped) []result {
+			another := sc.DeleteNotifyMute(ctx, "shared", "mute-only")
+			if !errors.Is(another, ErrNotFound) {
+				another = fmt.Errorf("want ErrNotFound: %v", another)
+			}
+			return []result{res(another), res(sc.DeleteNotifyMute(ctx, "shared", "mute-del"))}
+		},
+		"NotifyStateOf": func(sc *Scoped) []result {
+			var out []result
+			for _, key := range []string{"svc/id-o1-a1/web", "svc/id-o2-a1/web"} {
+				st, ok, err := sc.NotifyStateOf(ctx, key)
+				out = append(out, res(err, st, ok))
+			}
+			return out
+		},
+		"PutNotifyState": func(sc *Scoped) []result {
+			return []result{res(sc.PutNotifyState(ctx, NotifyState{Key: "svc/id-o1-a1/web", Open: false, LastSentAt: at})),
+				res(sc.PutNotifyState(ctx, NotifyState{Key: "new-key", Data: []byte("new")}))}
+		},
+		"DeleteNotifyState": func(sc *Scoped) []result {
+			// o2's row of the same name as o1's stays (protected rows).
+			return []result{res(sc.DeleteNotifyState(ctx, "svc/id-o2-a1/web")), res(sc.DeleteNotifyState(ctx, "new-key"))}
+		},
+		"NotifyStates": func(sc *Scoped) []result {
+			a, err1 := sc.NotifyStates(ctx, "")
+			b, err2 := sc.NotifyStates(ctx, "svc/")
+			return []result{res(err1, a), res(err2, b)}
+		},
+		"SweepNotify": func(sc *Scoped) []result {
+			return []result{res(sc.SweepNotify(ctx, time.Unix(0, 2), time.Unix(0, 2), time.Unix(0, 2)))}
+		},
+	}
 }
 
 // nodeFixtures call each exported *NodeScoped method, aimed at the other
@@ -631,6 +814,16 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 			}
 			return out
 		},
+		"NodeDeployments": func(nc *NodeScoped) []result {
+			ds, err := nc.NodeDeployments(ctx, 20)
+			// The spec as text, so a canary in it is seen (bytes marshal
+			// as base64).
+			var out []string
+			for _, d := range ds {
+				out = append(out, d.Org+"/"+d.App+"/"+d.ID+"/"+string(d.Spec))
+			}
+			return []result{res(err, out)}
+		},
 		"PendingImports": func(nc *NodeScoped) []result {
 			v, err := nc.PendingImports(ctx, time.Unix(0, 0))
 			return []result{res(err, v)}
@@ -645,7 +838,7 @@ func nodeFixtures() map[string]func(*NodeScoped) []result {
 					all = append(all, "canary-"+o+"-"+a+"-object", "canary-"+o+"-"+a+"-object-next")
 				}
 			}
-			v, err := nc.ObjectOwners(ctx, all)
+			v, err := nc.ObjectOwners(ctx, "container", all)
 			return []result{res(err, v)}
 		},
 		"PutVolumeUsage": func(nc *NodeScoped) []result {
@@ -771,6 +964,43 @@ func seedLeakWorld(t *testing.T) *Store {
 		for _, n := range leakNodes {
 			exec(`INSERT INTO volume_usage(org_id,node_id,name,used_bytes,cap_bytes,at) VALUES(?,?,?,1,0,1)`, o, n, mk("vol-"+n))
 		}
+		// Notifications: the same ids in both organisations.
+		events := []struct {
+			id, app, marker string
+			box             int
+		}{
+			{"ev-a1", "id-" + o + "-a1", mk("a1-event"), 0}, {"ev-a2", "id-" + o + "-a2", mk("a2-event"), 0},
+			{"ev-org", "", mk("org-event"), 0}, {"ev-box", "", mk("org-box-event"), 1},
+		}
+		for _, e := range events {
+			exec(`INSERT INTO notify_events(org_id,id,kind,severity,box,app_id,app,subject,title,body,dedup_key,at)
+				VALUES(?,?,'deploy.failed','critical',?,?,?,?,?,?,?,1)`, o, e.id, e.box, e.app, e.marker+"-app", e.marker+"-subject",
+				e.marker, e.marker+"-body", e.marker+"-key")
+			for _, acc := range []string{"shared", o + "only"} {
+				exec(`INSERT INTO notify_inbox(org_id,account_id,event_id,app_id,box,at) VALUES(?,?,?,?,?,1)`, o, acc, e.id, e.app, e.box)
+			}
+		}
+		for _, c := range []struct {
+			id, name string
+			box      int
+		}{{"ch-1", "chan", 0}, {"ch-del", "del", 0}, {"ch-box", "chan", 1}} {
+			exec(`INSERT INTO notify_channels(org_id,id,name,box,kind,service,display,created_by,created_at) VALUES(?,?,?,?,'webhook','generic',?,?,1)`,
+				o, c.id, c.name, c.box, mk("org-"+c.id), mk("org-"+c.id+"-by"))
+		}
+		for _, r := range []string{"rule-1", "rule-del"} {
+			exec(`INSERT INTO notify_rules(org_id,id,name,kinds,apps,channels,created_by,updated_at) VALUES(?,?,?,?,?,'["ch-1"]','x',1)`,
+				o, r, mk("org-"+r), `["`+mk("org-"+r+"-kind")+`"]`, `["id-`+o+`-a2"]`)
+		}
+		for _, d := range []struct{ id, state string }{{"del-1", "pending"}, {"del-sent", "sent"}} {
+			exec(`INSERT INTO notify_deliveries(org_id,id,event_id,medium,channel_id,state,next_at,last_error,created_at)
+				VALUES(?,?,'ev-org','channel','ch-1',?,1,?,1)`, o, d.id, d.state, mk("org-"+d.id))
+		}
+		for _, m := range []struct{ id, acc string }{{"mute-shared", "shared"}, {"mute-only", o + "only"}, {"mute-del", "shared"}} {
+			exec(`INSERT INTO notify_mutes(org_id,id,account_id,kind,app_id,created_at) VALUES(?,?,?,?,?,1)`,
+				o, m.id, m.acc, mk("org-"+m.id), "id-"+o+"-a2")
+		}
+		exec(`INSERT INTO notify_state(org_id,key,open,severity,pending_since,last_sent_at,data) VALUES(?,?,1,'critical',1,1,?)`,
+			o, "svc/id-"+o+"-a1/web", mk("org-state"))
 	}
 	// The box's nodes: n1 granted to o1, n2 to o1 and o2. A node's own rows
 	// are marked as o1's (o1 holds both).

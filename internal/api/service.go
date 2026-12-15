@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -90,10 +91,17 @@ type Options struct {
 	// the commit and before the settle: an error then skips the settle,
 	// as a server that died there would. nil outside tests.
 	MoveFault func(step string) error
+	// NotifyResolver looks up the hosts notifications are sent to (nil:
+	// the system's). Tests set a fake, so they never do real DNS.
+	NotifyResolver notify.Resolver
 }
 
 // Service is the control plane's operations over its dependencies.
 type Service struct {
+	// badSpecs are the stored spec versions the cleanup history could not
+	// read ("<org>/<app>/<version>"), each logged once.
+	badSpecs sync.Map
+
 	// boundaryMu orders the saves and revokes whose checks read another
 	// organisation's state: a cloudflare.zones save (no zone in two
 	// organisations), an ingress.node or telemetry.node save, and a revoke
@@ -158,6 +166,12 @@ type Service struct {
 	// followChecked, when set (tests), is called after each check of a
 	// follow's nodes (followTracker.run).
 	followChecked func()
+	// notify is what notifications reach the network with (notifydeps.go).
+	notify notifyDeps
+	// deliver is the notification worker's state (notifydeliver.go).
+	deliver deliverState
+	// watch is the notification watcher's state (notifywatch.go).
+	watch watchState
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex
@@ -192,7 +206,7 @@ func NewService(opts Options) *Service {
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, releaseHTTP: opts.ReleaseHTTP,
-		poll: opts.PollTimeout, clock: opts.Now, renameWake: opts.RenameWake, moveFault: opts.MoveFault, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
+		poll: opts.PollTimeout, clock: opts.Now, renameWake: opts.RenameWake, moveFault: opts.MoveFault, notify: notifyDeps{resolver: opts.NotifyResolver}, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {
@@ -350,6 +364,7 @@ const (
 	KindConflict                    // 409
 	KindForbidden                   // 403
 	KindUnavailable                 // 502
+	KindRateLimited                 // 429
 )
 
 func (k Kind) status() int {
@@ -364,6 +379,8 @@ func (k Kind) status() int {
 		return http.StatusForbidden
 	case KindUnavailable:
 		return http.StatusBadGateway
+	case KindRateLimited:
+		return http.StatusTooManyRequests
 	}
 	return http.StatusInternalServerError
 }

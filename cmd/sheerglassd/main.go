@@ -91,7 +91,19 @@ func main() {
 	}
 }
 
+// run runs the subcommand args names. A refused newer database
+// (store.NewerDatabaseError) also names this program's version, which the
+// store does not know.
 func run(args []string, out io.Writer) error {
+	err := runCommand(args, out)
+	var newer *store.NewerDatabaseError
+	if errors.As(err, &newer) {
+		return fmt.Errorf("%w (this program is sheerglassd %s)", err, version)
+	}
+	return err
+}
+
+func runCommand(args []string, out io.Writer) error {
 	if len(args) < 1 {
 		return errors.New("no subcommand\n" + usage)
 	}
@@ -321,6 +333,7 @@ func runServe(args []string) error {
 	go runOAuthSweep(ctx, srv.Service(), time.Hour)
 	go runRenames(ctx, srv.Service(), s.opts.RenameWake, renameEvery, renameSettle, clock.Real)
 	go runSettle(ctx, srv.Service(), settleEvery, clock.Real)
+	go runNotify(ctx, srv.Service(), notifyEvery, watchEvery, clock.Real)
 	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on %s\n", s.cfg.Listen)
 	if ph != nil {
 		fmt.Fprintf(os.Stderr, "sheerglassd: serving the public entry on http://%s (the ingress proxies' pinned addresses only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)

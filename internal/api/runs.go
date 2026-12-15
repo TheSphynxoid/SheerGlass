@@ -539,21 +539,23 @@ func runFinished(state string) bool {
 // unfetchedRunTTL, all judged at now (the scheduler's clock in JobTick,
 // the real time elsewhere). A person's read sweeps the runs of the apps
 // they read; the scheduler and a node's fetch sweep every app's. It writes
-// no audit entry (Runs and RunInfo, which call it, are reads).
+// no audit entry (Runs and RunInfo, which call it, are reads). A lost run
+// of a scheduled job raises job.failed, on its own (not in a transaction):
+// whoever sweeps it, a person's read included.
 func (s *Service) sweepLostRuns(ctx context.Context, sc *store.Scoped, now time.Time) error {
 	org := sc.Org()
-	rows, err := sc.Q().QueryContext(ctx, `SELECT id, created_at, COALESCE(fetched_at,0), COALESCE(started_at,0), timeout_ns
+	rows, err := sc.Q().QueryContext(ctx, `SELECT id, app, job, trigger, created_at, COALESCE(fetched_at,0), COALESCE(started_at,0), timeout_ns
 		FROM runs WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
 		AND state IN ('queued','running')`)
 	if err != nil {
 		return err
 	}
-	type lost struct{ id, why string }
+	type lost struct{ id, app, job, trigger, why string }
 	var found []lost
 	for rows.Next() {
-		var id string
+		var id, app, job, trigger string
 		var created, fetched, started, timeout int64
-		if err := rows.Scan(&id, &created, &fetched, &started, &timeout); err != nil {
+		if err := rows.Scan(&id, &app, &job, &trigger, &created, &fetched, &started, &timeout); err != nil {
 			rows.Close()
 			return err
 		}
@@ -563,11 +565,11 @@ func (s *Service) sweepLostRuns(ctx context.Context, sc *store.Scoped, now time.
 		}
 		switch {
 		case fetched != 0 && started == 0 && now.After(time.Unix(0, fetched).Add(notStartedGrace)):
-			found = append(found, lost{id, "lost: the node took the run but never started it"})
+			found = append(found, lost{id, app, job, trigger, "lost: the node took the run but never started it"})
 		case from != 0 && now.After(time.Unix(0, from).Add(time.Duration(timeout)+lostRunGrace)):
-			found = append(found, lost{id, "lost: the node did not report the run's end by its deadline"})
+			found = append(found, lost{id, app, job, trigger, "lost: the node did not report the run's end by its deadline"})
 		case from == 0 && now.After(time.Unix(0, created).Add(unfetchedRunTTL)):
-			found = append(found, lost{id, "lost: no node fetched the run within 24h"})
+			found = append(found, lost{id, app, job, trigger, "lost: no node fetched the run within 24h"})
 		}
 	}
 	rows.Close()
@@ -578,6 +580,9 @@ func (s *Service) sweepLostRuns(ctx context.Context, sc *store.Scoped, now time.
 		err := sc.FinishRun(ctx, l.id, store.RunFailed, nil, l.why, now)
 		if err != nil && !errors.Is(err, store.ErrRunFinished) && !errors.Is(err, store.ErrNotFound) {
 			return err
+		}
+		if err == nil && l.trigger == store.TriggerSchedule {
+			s.raiseJobFailed(ctx, nil, s.eventScope(org, nil), l.app, l.job, l.id, l.why)
 		}
 		s.wake.notify(runKey(org, l.id))
 	}
@@ -923,8 +928,13 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 			why = "could not prepare the run: internal error"
 		}
 		if why != "" {
+			// The server's own words, but for an error of the spec's that
+			// may quote what it read.
+			why = truncateText(s.redactError(ctx, s.eventScope(r.Org, nil), r.App, why), maxRunError)
 			if err := s.endRun(ctx, nc, r.Org, r.ID, store.RunFailed, why); err != nil {
 				log.Printf("sheerglassd: run %s: fail: %v", r.ID, err)
+			} else if r.Trigger == store.TriggerSchedule {
+				s.raiseJobFailed(ctx, nil, s.eventScope(r.Org, nil), r.App, r.Job, r.ID, why)
 			}
 			continue
 		}
@@ -1118,7 +1128,7 @@ func (s *Service) appendRunOutput(ctx context.Context, nc *store.NodeScoped, id 
 // handleRunFinish answers POST /v1/nodes/{id}/runs/{run}/finish
 // (Service.finishRun).
 func (s *Server) handleRunFinish(w http.ResponseWriter, r *http.Request, p principal) {
-	var f RunFinish
+	var f runFinishIn
 	if !readJSON(w, r, &f) {
 		return
 	}
@@ -1132,25 +1142,33 @@ func (s *Server) handleRunFinish(w http.ResponseWriter, r *http.Request, p princ
 // finishRun records how the node's run ended, once (KindConflict after
 // that). It audits run.finished, in the run's organisation, for runs an
 // owner started (one-off or a job run now) and for scheduled runs that
-// failed or timed out.
-func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, id string, f RunFinish) error {
+// failed or timed out, and raises job.failed for the latter in the same
+// transaction.
+func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, id string, f runFinishIn) error {
 	ctx = a.with(ctx)
 	switch f.State {
 	case store.RunSucceeded, store.RunFailed, store.RunTimedOut, store.RunStopped:
 	default:
 		return serviceErr(KindInvalid, "state %q must be succeeded, failed, timed_out or stopped", f.State)
 	}
-	f.Error = truncateText(f.Error, maxRunError)
 	r, err := s.nodeRun(ctx, nc, id)
 	if err != nil {
 		return err
 	}
 	org := r.Org
+	whyEnded := takeRunError(f.Error, r.Image)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := nc.In(tx).FinishRun(ctx, id, f.State, f.ExitCode, f.Error, time.Now()); err != nil {
+		if err := nc.In(tx).FinishRun(ctx, id, f.State, f.ExitCode, whyEnded, time.Now()); err != nil {
 			return err
 		}
 		failed := f.State == store.RunFailed || f.State == store.RunTimedOut
+		if r.Trigger == store.TriggerSchedule && failed {
+			why := whyEnded
+			if why == "" && f.State == store.RunTimedOut {
+				why = "timed out"
+			}
+			s.raiseJobFailed(ctx, tx, s.eventScope(org, tx), r.App, r.Job, id, why)
+		}
 		if r.Trigger == store.TriggerSchedule && !failed {
 			return nil
 		}
@@ -1161,8 +1179,8 @@ func (s *Service) finishRun(ctx context.Context, a Actor, nc *store.NodeScoped, 
 		if r.Job != "" {
 			data["job"] = r.Job
 		}
-		if f.Error != "" {
-			data["error"] = f.Error
+		if whyEnded != "" {
+			data["error"] = whyEnded
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: a.Name, Action: "run.finished",
 			Target: r.App + "/" + r.Service, App: r.App, Data: data})

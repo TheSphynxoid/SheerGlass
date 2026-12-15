@@ -95,7 +95,7 @@ func (d *Driver) Containers(ctx context.Context, nm *names.Table, id store.DataI
 	}
 	c := model.Container{
 		Name:  nm.Name(names.Container, name),
-		Image: "postgres:" + r.Postgres + "-alpine",
+		Image: Image(r.Postgres),
 		Env: map[string]string{
 			"POSTGRES_USER":     id.Name,
 			"POSTGRES_DB":       id.Name,
@@ -188,3 +188,7 @@ func (d *Driver) password(ctx context.Context, org, app, name string) (string, e
 	}
 	return pw, nil
 }
+
+// Image is the image a postgres resource of version runs (spec
+// resources.<name>.postgres): image cleanup keeps it by this ref.
+func Image(version string) string { return "postgres:" + version + "-alpine" }

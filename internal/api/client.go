@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -496,10 +497,22 @@ func (c *Client) Poll(ctx context.Context, nodeID string, after int64, version s
 // (an agent with a staged key does): the answer's KeyChallenge is a nonce
 // sealed to the node's current key. Every poll says the agent can open
 // sealed values (seal=1), roll a container (rolling=1) and rename a running
-// one (rename=1).
+// one (rename=1), and that it polls on while it applies (aliveMark).
 func (c *Client) PollKey(ctx context.Context, nodeID string, after int64, version string, rotate bool) (PollAnswer, error) {
+	return c.poll(ctx, nodeID, after, version, rotate, aliveYes)
+}
+
+// PollApplying is the poll of an agent that is applying an assignment: it
+// shows that the node is alive and asks for nothing (no generation is after
+// the highest one).
+func (c *Client) PollApplying(ctx context.Context, nodeID, version string) error {
+	_, err := c.poll(ctx, nodeID, math.MaxInt64, version, false, aliveApplying)
+	return err
+}
+
+func (c *Client) poll(ctx context.Context, nodeID string, after int64, version string, rotate bool, alive string) (PollAnswer, error) {
 	var out model.Assignment
-	path := "/v1/nodes/" + seg(nodeID) + "/assignment?after=" + strconv.FormatInt(after, 10) + "&" + sealCapability + "=1&" + rollingCapability + "=1&" + renameCapability + "=1"
+	path := "/v1/nodes/" + seg(nodeID) + "/assignment?after=" + strconv.FormatInt(after, 10) + "&" + sealCapability + "=1&" + rollingCapability + "=1&" + renameCapability + "=1&" + aliveMark + "=" + alive
 	if rotate {
 		path += "&" + rotateQuery + "=1"
 	}
@@ -671,6 +684,28 @@ func (c *Client) ImportStatus(ctx context.Context, id string) (*ImportStatus, er
 // ReportImport reports the outcome of one import the node ran.
 func (c *Client) ReportImport(ctx context.Context, nodeID string, r ImportResult) error {
 	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/imports", c.Token, r, nil)
+	return err
+}
+
+// CleanupOrders reads the node's cleanup policy and its pending "clean up
+// now" requests.
+func (c *Client) CleanupOrders(ctx context.Context, nodeID string) (model.CleanupOrders, error) {
+	var out model.CleanupOrders
+	_, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/cleanup", c.Token, nil, &out)
+	return out, err
+}
+
+// CleanupImages reads the deployment history of the apps on the node: the
+// image refs of each service's latest deployments, newest first.
+func (c *Client) CleanupImages(ctx context.Context, nodeID string) (model.CleanupPlanInput, error) {
+	var out model.CleanupPlanInput
+	_, err := c.do(ctx, http.MethodGet, "/v1/nodes/"+seg(nodeID)+"/cleanup/images", c.Token, nil, &out)
+	return out, err
+}
+
+// ReportCleanup reports one cleanup run of the node.
+func (c *Client) ReportCleanup(ctx context.Context, nodeID string, r model.CleanupResult) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/cleanup", c.Token, r, nil)
 	return err
 }
 
@@ -1194,6 +1229,27 @@ func (c *Client) ConfirmRotateTOTP(ctx context.Context, code string) (ConfirmRot
 	return out, err
 }
 
+// AccountEmail is the signed-in account's own email address and its state.
+func (c *Client) AccountEmail(ctx context.Context) (EmailView, error) {
+	var out EmailView
+	_, err := c.do(ctx, http.MethodGet, "/v1/account/email", c.Token, nil, &out)
+	return out, err
+}
+
+// SetAccountEmail sets the signed-in account's address, unverified, with a
+// current authenticator code; the server mails it a verification code.
+func (c *Client) SetAccountEmail(ctx context.Context, req EmailRequest) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/account/email", c.Token, req, nil)
+	return err
+}
+
+// VerifyAccountEmail verifies the signed-in account's address with the
+// mailed code (or the link's token).
+func (c *Client) VerifyAccountEmail(ctx context.Context, req EmailVerifyRequest) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/email/verify", c.Token, req, nil)
+	return err
+}
+
 // PlatformOrgs lists every organisation's names, members, apps with their
 // state and counts (operators only).
 func (c *Client) PlatformOrgs(ctx context.Context) ([]PlatformOrg, error) {
@@ -1214,6 +1270,22 @@ func (c *Client) PlatformNodes(ctx context.Context) ([]PlatformNode, error) {
 func (c *Client) GrantNode(ctx context.Context, node, org string) error {
 	_, err := c.do(ctx, http.MethodPut, "/v1/platform/nodes/"+seg(node)+"/grants/"+seg(org), c.Token, nil, nil)
 	return err
+}
+
+// PlatformCleanup lists each node's image cleanup: its pending requests
+// and latest runs (operators only).
+func (c *Client) PlatformCleanup(ctx context.Context) ([]NodeCleanupView, error) {
+	var out []NodeCleanupView
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/cleanup", c.Token, nil, &out)
+	return out, err
+}
+
+// RequestCleanup asks node (by name) to clean up its images now and
+// returns the request's id (operators only).
+func (c *Client) RequestCleanup(ctx context.Context, node string) (string, error) {
+	var out CleanupRequested
+	_, err := c.do(ctx, http.MethodPost, "/v1/platform/cleanup/"+seg(node), c.Token, nil, &out)
+	return out.Request, err
 }
 
 // PlatformHosts lists every assigned host with its organisation
@@ -1323,4 +1395,193 @@ func (c *Client) ps(ctx context.Context, path string, f PSFilter) ([]PSRow, erro
 	var out []PSRow
 	_, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out)
 	return out, err
+}
+
+// The channel paths: an organisation's, and the box's (operators').
+const (
+	orgChannelsPath = "/v1/notify/channels"
+	boxChannelsPath = "/v1/platform/notify/channels"
+)
+
+// NotifyChannels lists the organisation's notification channels (never a
+// URL or secret).
+func (c *Client) NotifyChannels(ctx context.Context) ([]ChannelView, error) {
+	return c.channels(ctx, orgChannelsPath)
+}
+
+// CreateChannel adds a channel; a webhook's answer carries its signing
+// secret, shown only here.
+func (c *Client) CreateChannel(ctx context.Context, req ChannelRequest) (ChannelCreated, error) {
+	return c.createChannel(ctx, orgChannelsPath, req)
+}
+
+// UpdateChannel renames a channel, replaces its URL, or turns it on or off.
+func (c *Client) UpdateChannel(ctx context.Context, name string, req ChannelUpdate) error {
+	return c.updateChannel(ctx, orgChannelsPath, name, req)
+}
+
+// DeleteChannel removes a channel no rule sends to.
+func (c *Client) DeleteChannel(ctx context.Context, name string) error {
+	return c.deleteChannel(ctx, orgChannelsPath, name)
+}
+
+// TestChannel sends a test message through a channel.
+func (c *Client) TestChannel(ctx context.Context, name string) (ChannelTestResult, error) {
+	return c.testChannel(ctx, orgChannelsPath, name)
+}
+
+// RotateWebhookSecret replaces a webhook channel's signing secret and
+// returns the new one, shown only here.
+func (c *Client) RotateWebhookSecret(ctx context.Context, name string) (string, error) {
+	return c.rotateWebhookSecret(ctx, orgChannelsPath, name)
+}
+
+// BoxChannels lists the box's notification channels (never a URL or
+// secret). Operator only.
+func (c *Client) BoxChannels(ctx context.Context) ([]ChannelView, error) {
+	return c.channels(ctx, boxChannelsPath)
+}
+
+// CreateBoxChannel adds a box channel; a webhook's answer carries its
+// signing secret, shown only here.
+func (c *Client) CreateBoxChannel(ctx context.Context, req ChannelRequest) (ChannelCreated, error) {
+	return c.createChannel(ctx, boxChannelsPath, req)
+}
+
+// UpdateBoxChannel renames a box channel, replaces its URL, or turns it on
+// or off.
+func (c *Client) UpdateBoxChannel(ctx context.Context, name string, req ChannelUpdate) error {
+	return c.updateChannel(ctx, boxChannelsPath, name, req)
+}
+
+// DeleteBoxChannel removes a box channel.
+func (c *Client) DeleteBoxChannel(ctx context.Context, name string) error {
+	return c.deleteChannel(ctx, boxChannelsPath, name)
+}
+
+// TestBoxChannel sends a test message through a box channel.
+func (c *Client) TestBoxChannel(ctx context.Context, name string) (ChannelTestResult, error) {
+	return c.testChannel(ctx, boxChannelsPath, name)
+}
+
+// RotateBoxWebhookSecret replaces a box webhook's signing secret and
+// returns the new one, shown only here.
+func (c *Client) RotateBoxWebhookSecret(ctx context.Context, name string) (string, error) {
+	return c.rotateWebhookSecret(ctx, boxChannelsPath, name)
+}
+
+func (c *Client) channels(ctx context.Context, base string) ([]ChannelView, error) {
+	var out []ChannelView
+	_, err := c.do(ctx, http.MethodGet, base, c.Token, nil, &out)
+	return out, err
+}
+
+func (c *Client) createChannel(ctx context.Context, base string, req ChannelRequest) (ChannelCreated, error) {
+	var out ChannelCreated
+	_, err := c.do(ctx, http.MethodPost, base, c.Token, req, &out)
+	return out, err
+}
+
+func (c *Client) updateChannel(ctx context.Context, base, name string, req ChannelUpdate) error {
+	_, err := c.do(ctx, http.MethodPatch, base+"/"+seg(name), c.Token, req, nil)
+	return err
+}
+
+func (c *Client) deleteChannel(ctx context.Context, base, name string) error {
+	_, err := c.do(ctx, http.MethodDelete, base+"/"+seg(name), c.Token, nil, nil)
+	return err
+}
+
+func (c *Client) testChannel(ctx context.Context, base, name string) (ChannelTestResult, error) {
+	var out ChannelTestResult
+	_, err := c.do(ctx, http.MethodPost, base+"/"+seg(name)+"/test", c.Token, nil, &out)
+	return out, err
+}
+
+func (c *Client) rotateWebhookSecret(ctx context.Context, base, name string) (string, error) {
+	var out WebhookSecretResponse
+	if _, err := c.do(ctx, http.MethodPost, base+"/"+seg(name)+"/secret", c.Token, nil, &out); err != nil {
+		return "", err
+	}
+	return out.WebhookSecret, nil
+}
+
+// NotifyRules lists the organisation's notification rules the caller sees.
+func (c *Client) NotifyRules(ctx context.Context) ([]RuleView, error) {
+	var out []RuleView
+	_, err := c.do(ctx, http.MethodGet, "/v1/notify/rules", c.Token, nil, &out)
+	return out, err
+}
+
+// SaveRule sets the rule called name, whole.
+func (c *Client) SaveRule(ctx context.Context, name string, req RuleRequest) (RuleView, error) {
+	var out RuleView
+	_, err := c.do(ctx, http.MethodPut, "/v1/notify/rules/"+seg(name), c.Token, req, &out)
+	return out, err
+}
+
+// DeleteRule removes the rule called name.
+func (c *Client) DeleteRule(ctx context.Context, name string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/notify/rules/"+seg(name), c.Token, nil, nil)
+	return err
+}
+
+// Notifications lists the caller's notifications, newest first, narrowed
+// by q.
+func (c *Client) Notifications(ctx context.Context, q InboxQuery) ([]Notification, error) {
+	v := url.Values{}
+	if q.Unread {
+		v.Set("unread", "true")
+	}
+	for k, s := range map[string]string{"org": q.Org, "kind": q.Kind, "app": q.App, "severity": q.Severity, "before_id": q.BeforeID} {
+		if s != "" {
+			v.Set(k, s)
+		}
+	}
+	if !q.Before.IsZero() {
+		v.Set("before", q.Before.UTC().Format(time.RFC3339Nano))
+	}
+	if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	path := "/v1/notifications"
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	var out []Notification
+	_, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out)
+	return out, err
+}
+
+// UnreadCount is how many of the caller's notifications are unread.
+func (c *Client) UnreadCount(ctx context.Context) (int, error) {
+	var out UnreadResponse
+	_, err := c.do(ctx, http.MethodGet, "/v1/notifications/unread", c.Token, nil, &out)
+	return out.Unread, err
+}
+
+// MarkRead marks the caller's notifications read: req.IDs, or all.
+func (c *Client) MarkRead(ctx context.Context, req MarkReadRequest) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/notifications/read", c.Token, req, nil)
+	return err
+}
+
+// Mutes lists the caller's mutes in force in the organisation.
+func (c *Client) Mutes(ctx context.Context) ([]MuteView, error) {
+	var out []MuteView
+	_, err := c.do(ctx, http.MethodGet, "/v1/notify/mutes", c.Token, nil, &out)
+	return out, err
+}
+
+// SetMute mutes a kind, an app, or both.
+func (c *Client) SetMute(ctx context.Context, req MuteRequest) (MuteView, error) {
+	var out MuteView
+	_, err := c.do(ctx, http.MethodPost, "/v1/notify/mutes", c.Token, req, &out)
+	return out, err
+}
+
+// DeleteMute removes one of the caller's mutes.
+func (c *Client) DeleteMute(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/notify/mutes/"+seg(id), c.Token, nil, nil)
+	return err
 }

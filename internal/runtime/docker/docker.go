@@ -242,6 +242,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// Each organisation's use of an image is checked on its own: one
 	// organisation's access never stands for another's.
 	images, err := d.ensureImages(ctx, cs)
+	// What the node has is reported even when another image failed: the
+	// agent records it (imagerecord.go).
+	rep.Images = imageUses(cs, images)
 	if err != nil {
 		return err
 	}
@@ -362,7 +365,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		for _, n := range c.Networks {
 			force = force || forced[n]
 		}
-		act, why := decide(c, ex, images[c.Image], force)
+		act, why := decide(c, ex, images.byRef[c.Image].ID, force)
 		// A kept container joins and leaves networks live: the deploy hash
 		// leaves networks out, so an app coming or going restarts nothing
 		// that shares a network with it (the box's Caddy and collector). A
@@ -916,14 +919,16 @@ func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err
 // PullParallel is how many images an apply pulls at once.
 const PullParallel = 3
 
-// ensureImages returns the local id of every image cs runs, pulling the
-// missing ones, PullParallel images at a time. The organisations that run
-// one image are taken in turn, in cs's order, as one after another, so an
-// image's checks for each organisation see what the one before did. A
-// failure names the first container (in cs's order) whose organisation
-// could not have its image.
-func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (map[string]string, error) {
-	type use struct{ ref, org string }
+// ensureImages returns every image cs runs (its local id, digests and
+// whether it was pulled), by ref, with the organisations each was ensured
+// for, pulling the missing ones, PullParallel images at a time. On failure
+// it still returns the images it has. The organisations that run one image
+// are taken in turn, in cs's order, as one after another, so an image's
+// checks for each organisation see what the one before did. A failure
+// names the first container (in cs's order) whose organisation could not
+// have its image.
+func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (ensuredImages, error) {
+	type use = imageOrg
 	var refs []string
 	orgs := map[string][]string{}
 	seen := map[use]bool{}
@@ -938,29 +943,38 @@ func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (map[st
 		}
 		orgs[u.ref] = append(orgs[u.ref], u.org)
 	}
-	ids := make([]string, len(refs))
+	found := make([]imageFound, len(refs))
+	okOrgs := make([][]string, len(refs)) // the organisations each ref passed for
 	var mu sync.Mutex
 	failed := map[use]error{}
 	each(len(refs), PullParallel, func(i int) {
 		for _, org := range orgs[refs[i]] {
-			id, err := d.ensureImage(ctx, refs[i], org)
+			f, err := d.ensureImage(ctx, refs[i], org)
 			if err != nil {
 				mu.Lock()
 				failed[use{refs[i], org}] = err
 				mu.Unlock()
 				return
 			}
-			ids[i] = id
+			// Pulled by any organisation's turn is pulled.
+			f.Pulled = f.Pulled || found[i].Pulled
+			found[i] = f
+			okOrgs[i] = append(okOrgs[i], org)
 		}
 	})
-	for _, c := range cs {
-		if err := failed[use{c.Image, c.Labels[resolve.LabelOrg]}]; err != nil {
-			return nil, &containerErr{c.Name, err}
+	images := ensuredImages{byRef: map[string]imageFound{}, ok: map[imageOrg]bool{}}
+	for i, ref := range refs {
+		if found[i].ID != "" {
+			images.byRef[ref] = found[i]
+		}
+		for _, org := range okOrgs[i] {
+			images.ok[imageOrg{ref, org}] = true
 		}
 	}
-	images := map[string]string{}
-	for i, ref := range refs {
-		images[ref] = ids[i]
+	for _, c := range cs {
+		if err := failed[use{c.Image, c.Labels[resolve.LabelOrg]}]; err != nil {
+			return images, &containerErr{c.Name, err}
+		}
 	}
 	return images, nil
 }
@@ -983,16 +997,17 @@ func each(n, limit int, fn func(i int)) {
 	wg.Wait()
 }
 
-// ensureImage returns the local id of ref for a container of org ("" for
-// the box's own), pulling it when it is missing. Present images are not
+// ensureImage returns ref's image for a container of org ("" for the box's
+// own): its local id and repo digests from the engine's inspect, and
+// whether it pulled it, pulling it when it is missing. Present images are not
 // pulled again; a new digest arrives as a new ref. An organisation that
 // does not own the node (PullLogin) gets neither the node's own login nor
 // an image already on the node unless its own login (or none, for a public
 // image) shows access to it.
-func (d *Driver) ensureImage(ctx context.Context, ref, org string) (string, error) {
+func (d *Driver) ensureImage(ctx context.Context, ref, org string) (imageFound, error) {
 	r, err := d.cli.ImageInspect(ctx, ref)
 	if err != nil && !cerrdefs.IsNotFound(err) {
-		return "", fmt.Errorf("inspect image %s: %w", ref, err)
+		return imageFound{}, fmt.Errorf("inspect image %s: %w", ref, err)
 	}
 	present := err == nil
 	own := true
@@ -1014,16 +1029,16 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (string, erro
 	}
 	if present {
 		if own || d.wasChecked(org, ref) {
-			return r.ID, nil
+			return foundFrom(r, false), nil
 		}
 		if lerr != nil {
-			return "", fmt.Errorf("image %s: cannot check this organisation's access to it: %w", ref, lerr)
+			return imageFound{}, fmt.Errorf("image %s: cannot check this organisation's access to it: %w", ref, lerr)
 		}
 		if _, err := d.cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: served}); err != nil {
-			return "", fmt.Errorf("image %s is on this node, but this organisation's registry login gives no access to it", ref)
+			return imageFound{}, fmt.Errorf("image %s is on this node, but this organisation's registry login gives no access to it", ref)
 		}
 		d.markChecked(org, ref)
-		return r.ID, nil
+		return foundFrom(r, false), nil
 	}
 	switch {
 	case served != "":
@@ -1038,23 +1053,23 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (string, erro
 	case own:
 		fileAuth, ferr := registryAuth(d.AuthFile, ref)
 		if ferr != nil {
-			return "", fmt.Errorf("pull image %s: %w", ref, ferr)
+			return imageFound{}, fmt.Errorf("pull image %s: %w", ref, ferr)
 		}
 		err = d.pull(ctx, ref, fileAuth)
 	default:
 		err = d.pull(ctx, ref, "")
 	}
 	if err != nil {
-		return "", fmt.Errorf("pull image %s: %w", ref, err)
+		return imageFound{}, fmt.Errorf("pull image %s: %w", ref, err)
 	}
 	if !own {
 		d.markChecked(org, ref)
 	}
 	r, err = d.cli.ImageInspect(ctx, ref)
 	if err != nil {
-		return "", fmt.Errorf("inspect image %s: %w", ref, err)
+		return imageFound{}, fmt.Errorf("inspect image %s: %w", ref, err)
 	}
-	return r.ID, nil
+	return foundFrom(r, true), nil
 }
 
 // noteOwn records the control plane's answer on whether org owns the
@@ -1793,10 +1808,10 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 			ConfigHash: c.Labels[resolve.LabelConfigHash], Labels: maps.Clone(c.Labels),
 		})
 		i := len(out) - 1
-		if c.State == container.StateRunning {
-			id := c.ID
-			work = append(work, func() { out[i].StartedAt = d.startedAt(ctx, id) })
-		}
+		// Stopped containers too: their exit code, finish time and restart
+		// count are what the control plane alerts on.
+		id := c.ID
+		work = append(work, func() { d.inspectState(ctx, id, &out[i]) })
 		if c.Health != nil && c.Health.Status != container.NoHealthcheck {
 			out[i].Health = string(c.Health.Status)
 		} else if chk, ok := checks[out[i].Name]; ok && c.State == container.StateRunning {
@@ -1810,6 +1825,13 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	// One hung service or a slow engine no longer holds up every other
 	// container's inspect and probe.
 	each(len(work), ObserveParallel, func(i int) { work[i]() })
+	// A ctx that ended during the inspects and probes leaves some states
+	// unread (zero restart counts and exit codes) and some probes judged
+	// unhealthy for want of time: nothing of it is reported, the caller
+	// says it could not tell instead.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("observe containers: %w", err)
+	}
 	return out, nil
 }
 
@@ -1817,15 +1839,32 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 // once.
 const ObserveParallel = 8
 
-// startedAt is when running container id last started, from inspect; zero
-// when it cannot be told (gone since the listing, an engine error, or a
-// time Docker leaves unset). It never fails the listing.
-func (d *Driver) startedAt(ctx context.Context, id string) time.Time {
+// inspectState fills o's StartedAt (when container id runs), RestartCount,
+// ExitCode and FinishedAt from inspect. What cannot be told (gone since the
+// listing, an engine error, or a time Docker leaves unset) stays zero; it
+// never fails the listing. Only the state is read: nothing of the
+// container's config (its env) is kept.
+func (d *Driver) inspectState(ctx context.Context, id string, o *runtime.Observed) {
 	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
-	if err != nil || r.Container.State == nil || !r.Container.State.Running {
-		return time.Time{}
+	if err != nil {
+		return
 	}
-	t, err := time.Parse(time.RFC3339Nano, r.Container.State.StartedAt)
+	o.RestartCount = r.Container.RestartCount
+	st := r.Container.State
+	if st == nil {
+		return
+	}
+	o.ExitCode = st.ExitCode
+	o.FinishedAt = engineTime(st.FinishedAt)
+	if st.Running {
+		o.StartedAt = engineTime(st.StartedAt)
+	}
+}
+
+// engineTime parses an engine timestamp; zero when it does not parse or is
+// Docker's unset time (year 1).
+func engineTime(s string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil || t.Year() <= 1 {
 		return time.Time{}
 	}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
@@ -89,7 +91,7 @@ func (o orgReader) org() string {
 
 // updateNotice is the shell's notice of a newer release for o's
 // organisation, "" for none.
-func (o orgReader) updateNotice() string { return o.u.svc.UpdateAvailable(o.org()) }
+func (o orgReader) updateNotice() string { return o.releaseNotice(o.org()) }
 
 // boxUpdateNotice is the box's own notice of a newer release, for the
 // operator's platform overview: "" for anyone else.
@@ -97,7 +99,21 @@ func (o orgReader) boxUpdateNotice() string {
 	if !o.a.Operator {
 		return ""
 	}
-	return o.u.svc.UpdateAvailable("")
+	return o.releaseNotice("")
+}
+
+// releaseNotice names the newest release and, beside a newer minor, the
+// newest patch of the running one.
+func (o orgReader) releaseNotice(org string) string {
+	v := o.u.svc.UpdateAvailable(org)
+	if v == "" {
+		return ""
+	}
+	text := "SheerGlass " + v + " is available"
+	if p := o.u.svc.PatchAvailable(org); p != "" {
+		text += ", and " + p + ", the newest patch of " + semver.MajorMinor(p)
+	}
+	return text
 }
 
 // isDefault reports whether o's organisation is the box's default one,
@@ -117,7 +133,7 @@ func (o orgReader) verifyAudit(ctx context.Context) (int64, error) {
 
 // appReadNeeds are what an appReader needs on its app: the viewer's
 // permissions that apply to an app, which every role on an app holds.
-var appReadNeeds = authz.SetOf(authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead)
+var appReadNeeds = authz.SetOf(authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead, authz.NotifyRead)
 
 // appReader reads one app for a page whose route names no app in its path
 // (the logs page's ?app=, the lists' per-app reads).
@@ -201,6 +217,11 @@ func (m memberReader) pending(r *http.Request) int {
 		}
 	}
 	return n
+}
+
+// mutes are the person's mutes in force in the session's organisation.
+func (m memberReader) mutes(ctx context.Context) ([]api.MuteView, error) {
+	return m.u.svc.Mutes(ctx, m.a)
 }
 
 // deployments are the app's latest limit deployments (an app with no spec

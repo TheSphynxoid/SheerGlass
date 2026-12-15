@@ -24,6 +24,8 @@ const (
 	GroupIngress    Group = "ingress"
 	GroupPublic     Group = "public"
 	GroupBackups    Group = "backups"
+	GroupNotify     Group = "notifications"
+	GroupCleanup    Group = "cleanup"
 	GroupTelemetry  Group = "telemetry"
 	GroupSizes      Group = "sizes"
 )
@@ -34,6 +36,8 @@ var groupTitles = map[Group]string{
 	GroupIngress:    "Ingress",
 	GroupPublic:     "Public entry",
 	GroupBackups:    "Backups",
+	GroupNotify:     "Notifications",
+	GroupCleanup:    "Cleanup",
 	GroupTelemetry:  "Telemetry",
 	GroupSizes:      "Sizes",
 }
@@ -88,11 +92,14 @@ type Entry struct {
 	ReadOnly bool
 	// System marks an org-scoped setting the installation itself runs on:
 	// in the default organisation only an operator saves it (IsSystem).
-	System    bool
-	Action    string
-	VaultName string
-	Explain   string // plain language, a sentence or two
-	Example   string
+	System bool
+	// OperatorValue settings show their value to operators only; anyone
+	// else sees whether it is set (SettingView.Masked).
+	OperatorValue bool
+	Action        string
+	VaultName     string
+	Explain       string // plain language, a sentence or two
+	Example       string
 	// Validate checks one value on its own. It takes the decoded Go value,
 	// any value that marshals to the right JSON, or the JSON itself
 	// (json.RawMessage). Cross-key rules are in Snapshot.Check.
@@ -181,7 +188,8 @@ var registry = []Entry{
 		Key: "registry.username", Title: "Registry user", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
 		Type: "string", Default: "", Example: "octocat",
 		Explain: "The user nodes log in to the registry as to pull your images, with the pull token below. " +
-			"Empty works on ghcr.io only (which takes any user with a token); other registries need it.",
+			"Empty works on ghcr.io only (which takes any user with a token); other registries need it. " +
+			"Changing it, or the registry's host, needs the pull token again in the same save.",
 	}, "", validRegistryUser, func(s *Snapshot, v string) { s.RegistryUser = v }),
 	def(Entry{
 		Key: "registry.pull_token", Title: "Registry pull token", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
@@ -189,6 +197,7 @@ var registry = []Entry{
 		Explain: "A token that may read your images (for ghcr.io, a GitHub token with read:packages). " +
 			"Nodes fetch it from the control plane at each pull, so a new token is used at once; a node's own docker " +
 			"login is still tried when this one fails. " +
+			"It stays with the registry host and user it was given for: changing either needs it again in the same save. " +
 			"It is kept in the vault and can be replaced but never shown.",
 	}, "", validSecret, func(s *Snapshot, v string) { s.RegistryTokenSet = true }),
 	def(Entry{
@@ -298,7 +307,7 @@ var registry = []Entry{
 			"It needs public.hostname and the ingress node, which must be the box sheerglassd runs on, and `public_listen` " +
 			"set in sheerglassd.yaml. Turning it on is refused until every owner, admin and operator account has confirmed " +
 			"two-factor sign-in. Platform, server settings, upgrades and node registration stay on the private listener; " +
-				"an organisation's own settings are on both.",
+			"an organisation's own settings are on both.",
 	}, "", validPublicMode, func(s *Snapshot, v string) { s.Public.Mode = v }),
 	def(Entry{
 		Key: "public.hostname", Title: "Public hostname", Group: GroupPublic, Scope: ScopeServer, Apply: ApplyRecompose,
@@ -366,6 +375,79 @@ var registry = []Entry{
 		Explain: "Whether you confirmed that the recovery key is stored somewhere off the box. " +
 			"Set it with `" + recoveryKeyCommand + "` or the confirm button on the Overview checklist.",
 	}, "", anyBool, func(s *Snapshot, v bool) { s.RecoveryKeyConfirmed = v }),
+
+	// Notifications.
+	def(Entry{
+		Key: "smtp.host", Title: "Mail server", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "string", Default: "", Example: "smtp.example.net",
+		Explain: "The SMTP server notification mail is sent through, as a host name or address (no scheme or port). " +
+			"The default organisation's mail server is the box's: every organisation's mail goes through it, unless " +
+			"an organisation sets a mail server of its own, which then carries that organisation's mail. " +
+			"A server that is or resolves to a private address is refused, at save and at each connection, " +
+			"unless an operator lists it in notify.allowed_private_hosts. Empty, the organisation uses the box's.",
+	}, "", validMailHost, func(s *Snapshot, v string) { s.SMTP.Host = v }),
+	def(Entry{
+		Key: "smtp.port", Title: "Mail server port", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "int", Default: DefaultSMTPPort, Example: "465",
+		Explain: "The mail server's port: usually 587 with starttls, 465 with tls.",
+	}, "", validPort, func(s *Snapshot, v int) { s.SMTP.Port = v }),
+	def(Entry{
+		Key: "smtp.username", Title: "Mail server user", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "string", Default: "", Example: "notifications@example.net",
+		Explain: "The user SheerGlass signs in to the mail server as, with smtp.password. " +
+			"Empty sends without signing in. It never signs in over a connection without TLS (smtp.tls none).",
+	}, "", validMailUser, func(s *Snapshot, v string) { s.SMTP.Username = v }),
+	def(Entry{
+		Key: "smtp.password", Title: "Mail server password", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "secret", Secret: true, Default: "", VaultName: SMTPPasswordVault,
+		Explain: "The password of smtp.username on the mail server. " +
+			"It is kept in the vault and can be replaced but never shown. " +
+			"Changing smtp.host, smtp.port, smtp.username or smtp.tls needs it again in the same save.",
+	}, "", validSecret, func(s *Snapshot, v string) { s.SMTP.PasswordSet = true }),
+	def(Entry{
+		Key: "smtp.from", Title: "Sender address", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "string", Default: "", Example: "SheerGlass <notifications@example.net>",
+		Explain: "The address notification mail comes from, alone or with a name. It is needed with a mail server.",
+	}, "", validMailFrom, func(s *Snapshot, v string) { s.SMTP.From = v }),
+	def(Entry{
+		Key: "smtp.tls", Title: "Mail server TLS", Group: GroupNotify, Scope: ScopeOrg, Apply: ApplyLive, System: true,
+		Type: "string", Default: SMTPStartTLS, Example: SMTPTLS,
+		Explain: "How the connection to the mail server is encrypted: starttls (the server upgrades a plain connection, " +
+			"usually on port 587; a server that does not offer it is refused), tls (TLS from the start, usually on port 465) " +
+			"or none (no encryption, and no sign-in: only for a relay on a trusted network, which must also be allowed " +
+			"in notify.allowed_private_hosts if it is private).",
+	}, "", validMailTLS, func(s *Snapshot, v string) { s.SMTP.TLS = v }),
+	def(Entry{
+		Key: "notify.allowed_private_hosts", Title: "Private hosts notifications may reach", Group: GroupNotify, Scope: ScopeServer, Apply: ApplyLive,
+		Type: "list", Default: []string{}, Example: `["ntfy.lan.example.net", "10.0.0.25"]`, OperatorValue: true,
+		Explain: "Host names (or addresses) that notifications may reach though they are or resolve to a private address. " +
+			"Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is " +
+			"loopback, private, link-local, CGNAT (Tailscale included), multicast, a cloud metadata or other special-purpose address, " +
+			"or one of the box's own addresses (its public ones too), " +
+			"checked when it is saved and again at each connection. The list is the box's: every organisation's channels " +
+			"and mail servers may then reach a listed host, so list a host here only if any organisation on the box may use it. " +
+			"Only operators see the list; others see whether it is set.",
+	}, "a list of host names", validAllowedHosts, func(s *Snapshot, v []string) { s.NotifyAllowedPrivateHosts = v }),
+
+	// Cleanup.
+	def(Entry{
+		Key: "cleanup.time", Title: "Daily cleanup check", Group: GroupCleanup, Scope: ScopeServer, Apply: ApplyLive,
+		Type: "string", Default: "04:00", Example: "03:30",
+		Explain: "When each node checks, once a day, whether to remove the images SheerGlass left behind, as HH:MM in the node's own time. " +
+			"It removes them only while the node's Docker disk is fuller than the cleanup threshold, and then checks again at most hourly while it stays so. " +
+			"Clean up now (on the Cleanup page, or sheerglass platform cleanup run) runs at once whatever the disk.",
+	}, "", validCleanupTime, func(s *Snapshot, v string) { s.Cleanup.Time = v }),
+	def(Entry{
+		Key: "cleanup.threshold", Title: "Cleanup threshold", Group: GroupCleanup, Scope: ScopeServer, Apply: ApplyLive,
+		Type: "int", Default: 80, Example: "85",
+		Explain: "How full a node's Docker disk must be, in percent (50 to 99), before the daily check removes old images.",
+	}, "", validCleanupThreshold, func(s *Snapshot, v int) { s.Cleanup.Threshold = v }),
+	def(Entry{
+		Key: "cleanup.keep", Title: "Deployments kept", Group: GroupCleanup, Scope: ScopeServer, Apply: ApplyLive,
+		Type: "int", Default: 3, Example: "5",
+		Explain: "How many of each service's latest deployments keep their images on a node (1 to 20), so a rollback needs no pull. " +
+			"A cleanup also keeps every image a container uses, running or stopped, and every image used in the last 7 days.",
+	}, "", validCleanupKeep, func(s *Snapshot, v int) { s.Cleanup.Keep = v }),
 
 	// Telemetry.
 	def(Entry{
@@ -461,7 +543,7 @@ func GroupKeys(g Group) []string {
 
 // Groups returns every group in display order.
 func Groups() []Group {
-	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupTelemetry, GroupSizes}
+	return []Group{GroupGeneral, GroupCloudflare, GroupIngress, GroupPublic, GroupBackups, GroupNotify, GroupCleanup, GroupTelemetry, GroupSizes}
 }
 
 // defaultJSON is e's default as JSON, decoded afresh for each snapshot so

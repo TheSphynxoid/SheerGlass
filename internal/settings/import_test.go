@@ -81,11 +81,14 @@ func TestImportLegacyYAML(t *testing.T) {
 			"victoriametrics": "victoriametrics/victoria-metrics:v1.110.0",
 			"victorialogs":    "victoriametrics/victoria-logs:v1.10.0"},
 			MetricsRetention: "90d", LogsRetention: "4w", VMPort: 28428, VLPort: 29428},
-		TelemetryEnabled:   true,
-		ListenPlainHTTP:    true,
-		ChecklistDismissed: []string{},
-		AgentMaxGrantDays:  DefaultMaxGrantDays,
-		AgentExtraRisky:    []string{},
+		TelemetryEnabled:          true,
+		ListenPlainHTTP:           true,
+		ChecklistDismissed:        []string{},
+		AgentMaxGrantDays:         DefaultMaxGrantDays,
+		AgentExtraRisky:           []string{},
+		SMTP:                      SMTP{Port: DefaultSMTPPort, TLS: SMTPStartTLS},
+		NotifyAllowedPrivateHosts: []string{},
+		Cleanup:                   Cleanup{Time: "04:00", Threshold: 80, Keep: 3},
 	}
 	if !reflect.DeepEqual(snap, want) {
 		t.Errorf("snapshot =\n%+v\nwant\n%+v", snap, want)

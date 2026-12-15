@@ -28,13 +28,18 @@ type UpdatePaths struct {
 }
 
 // UpdateInfo answers GET /v1/update: what runs, the newest release the box
-// saw, the request waiting for the root side, and the last request's
-// progress. Fields the box has no file for are empty.
+// saw and the newest patch of the running minor, the request waiting for
+// the root side, and the last request's progress. Fields the box has no
+// file for are empty.
 type UpdateInfo struct {
-	Running   string           `json:"running"`
-	Latest    string           `json:"latest"`
-	CheckedAt time.Time        `json:"checked_at"`
-	Pending   *upgrade.Request `json:"pending"`
+	Running string `json:"running"`
+	Latest  string `json:"latest"`
+	// LatestPatch is the newest release of the running version's own
+	// major.minor, when one newer than it was seen: Latest itself, or a
+	// patch beside a newer minor.
+	LatestPatch string           `json:"latest_patch"`
+	CheckedAt   time.Time        `json:"checked_at"`
+	Pending     *upgrade.Request `json:"pending"`
 	// Stuck: a request file has waited longer than UpdateStuckAfter, so
 	// the box's update units no longer pick requests up (most likely
 	// systemd's start limit); UpdateStuckHint says how to revive them.
@@ -99,7 +104,7 @@ func readOptional[T any](path string, read func(string) (*T, error)) *T {
 	return v
 }
 
-// UpdateInfo reports the running version, the latest release seen, a pending
+// UpdateInfo reports the running version, the releases to offer, a pending
 // request, the last request's status and the automatic patch setting of org.
 // Unreadable files are logged and left out; they never fail it.
 func (s *Service) UpdateInfo(ctx context.Context, org string) (*UpdateInfo, error) {
@@ -111,7 +116,8 @@ func (s *Service) UpdateInfo(ctx context.Context, org string) (*UpdateInfo, erro
 	if org != s.settings.DefaultOrg() {
 		return &UpdateInfo{Running: s.version}, nil // updates belong to the default org
 	}
-	out.Latest, out.CheckedAt = s.latestRelease(ctx, true)
+	versions, at := s.published(ctx, true)
+	out.Latest, out.LatestPatch, out.CheckedAt = newestRelease(versions), newestPatch(s.version, versions), at
 	out.Last = readOptional(s.updatePaths.Status, upgrade.ReadStatus)
 	out.Pending = readOptional(s.updatePaths.Request, upgrade.ReadRequest)
 	if _, stuck, err := s.requestState(time.Now()); err == nil {
@@ -211,27 +217,24 @@ func (s *Service) RequestUpdate(ctx context.Context, a Actor, version string) er
 	return s.writeUpdateRequest(ctx, a, version, false)
 }
 
-// autoPatchDecision says which version the automatic updater should
-// request: latest, when enabled and it is a newer patch of running's
-// major.minor, not in skipped, and nothing is pending or running. It does
-// not repeat a finished attempt (completed, failed or rolled back) that
-// concerns latest in its From or To, so a manual rollback sticks, except a
-// failure to install latest that changed nothing (no backup: a refusal, a
-// download that failed), which it retries once autoRetryAfter has passed
-// since it. It never acts on a completed upgrade to something newer than
-// running (the box has not restarted into it yet).
 // autoRetryAfter is how long the automatic updater waits before it asks
 // again for a release whose last request failed before changing anything.
 const autoRetryAfter = 24 * time.Hour
 
-func autoPatchDecision(running, latest string, last *upgrade.Status, pending, enabled bool, now time.Time, skipped map[string]bool) (string, bool) {
-	if !enabled || pending || !release.ValidVersion(running) || !release.ValidVersion(latest) {
-		return "", false
-	}
-	if semver.MajorMinor(running) != semver.MajorMinor(latest) || semver.Compare(latest, running) <= 0 {
-		return "", false
-	}
-	if skipped[latest] {
+// autoPatchDecision says which version the automatic updater should
+// request: latest, the newest of published that is a newer patch of
+// running's major.minor (newestPatch), when enabled, it is not in
+// skipped, and nothing is pending or running. When it may not have that
+// one it never takes an older patch instead. It does not repeat a
+// finished attempt (completed, failed or rolled back) that concerns
+// latest in its From or To, so a manual rollback sticks, except a failure
+// to install latest that changed nothing (no backup: a refusal, a
+// download that failed), which it retries once autoRetryAfter has passed
+// since it. It never acts on a completed upgrade to something newer than
+// running (the box has not restarted into it yet).
+func autoPatchDecision(running string, published []string, last *upgrade.Status, pending, enabled bool, now time.Time, skipped map[string]bool) (string, bool) {
+	latest := newestPatch(running, published)
+	if !enabled || pending || latest == "" || skipped[latest] {
 		return "", false
 	}
 	if last != nil {
@@ -264,7 +267,7 @@ func (s *Service) AutoUpdate(ctx context.Context, org string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	latest, _ := s.latestRelease(ctx, snap.AutoPatchUpdates)
+	versions, _ := s.published(ctx, snap.AutoPatchUpdates)
 	pending, err := s.requestPending()
 	if err != nil {
 		return "", err
@@ -273,7 +276,7 @@ func (s *Service) AutoUpdate(ctx context.Context, org string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	v, ok := autoPatchDecision(s.version, latest, readOptional(s.updatePaths.Status, upgrade.ReadStatus), pending, snap.AutoPatchUpdates, time.Now(), skipped)
+	v, ok := autoPatchDecision(s.version, versions, readOptional(s.updatePaths.Status, upgrade.ReadStatus), pending, snap.AutoPatchUpdates, time.Now(), skipped)
 	if !ok {
 		return "", nil
 	}
@@ -297,21 +300,42 @@ func (s *Service) UpdateAvailable(org string) string {
 		return ""
 	}
 	// Cache only: a page render never waits for the network.
-	latest, _ := s.latestRelease(context.Background(), false)
+	versions, _ := s.published(context.Background(), false)
+	latest := newestRelease(versions)
 	if latest == "" || !release.ValidVersion(s.version) || semver.Compare(latest, s.version) <= 0 {
 		return ""
 	}
 	return latest
 }
 
-// updateWarning is Status's warning when the box saw a release newer than
-// the running one.
+// PatchAvailable is the newest patch of the running minor, when the box saw
+// one beside a newer minor: "" when UpdateAvailable already names it, when
+// there is none, or when org (as in UpdateAvailable) is not the default org.
+func (s *Service) PatchAvailable(org string) string {
+	latest := s.UpdateAvailable(org)
+	if latest == "" {
+		return ""
+	}
+	versions, _ := s.published(context.Background(), false)
+	if v := newestPatch(s.version, versions); v != latest {
+		return v
+	}
+	return ""
+}
+
+// updateWarning is Status's warnings when the box saw a release newer than
+// the running one, and a patch of the running minor beside it.
 func (s *Service) updateWarning(org string) []Warning {
 	v := s.UpdateAvailable(org)
 	if v == "" {
 		return nil
 	}
-	return []Warning{{Kind: WarnUpdateAvailable, Message: "SheerGlass " + v + " is available (running " + s.version + ")"}}
+	out := []Warning{{Kind: WarnUpdateAvailable, Message: "SheerGlass " + v + " is available (running " + s.version + ")"}}
+	if p := s.PatchAvailable(org); p != "" {
+		out = append(out, Warning{Kind: WarnUpdateAvailable,
+			Message: "SheerGlass " + p + ", the newest patch of " + semver.MajorMinor(p) + ", is available (running " + s.version + ")"})
+	}
+	return out
 }
 
 func (s *Server) handleUpdateInfo(w http.ResponseWriter, r *http.Request, p principal) {

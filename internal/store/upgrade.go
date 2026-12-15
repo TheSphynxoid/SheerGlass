@@ -8,30 +8,21 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
 // LatestMigration is the newest schema version this build knows: the
 // highest-numbered file in migrations/.
 func LatestMigration() (int, error) {
-	entries, err := migrationFS.ReadDir("migrations")
-	if err != nil {
+	migs, err := migrationFiles()
+	if err != nil || len(migs) == 0 {
 		return 0, err
 	}
-	latest := 0
-	for _, e := range entries {
-		num, _, ok := strings.Cut(e.Name(), "_")
-		v, err := strconv.Atoi(num)
-		if ok && err == nil && strings.HasSuffix(e.Name(), ".sql") && v > latest {
-			latest = v
-		}
-	}
-	return latest, nil
+	return migs[len(migs)-1].version, nil
 }
 
 // SchemaMismatchError is OpenCurrent's refusal of a database whose schema
-// is not this build's.
+// is older than this build's.
 type SchemaMismatchError struct{ Have, Want int }
 
 func (e *SchemaMismatchError) Error() string {
@@ -39,14 +30,18 @@ func (e *SchemaMismatchError) Error() string {
 }
 
 // OpenCurrent opens the existing database at path without migrating it or
-// changing it: it refuses (a *SchemaMismatchError) a database whose
-// schema is not LatestMigration, older or newer. Commands that must not
-// move a restored database forward use it.
+// changing it: it refuses a database whose schema is older than
+// LatestMigration (a *SchemaMismatchError) or newer (a
+// *NewerDatabaseError). Commands that must not move a restored database
+// forward use it.
 func OpenCurrent(path string) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
 	ctx := context.Background()
+	if err := refuseNewer(ctx, path); err != nil {
+		return nil, err
+	}
 	latest, err := LatestMigration()
 	if err != nil {
 		return nil, err
@@ -76,7 +71,8 @@ func OpenCurrent(path string) (*Store, error) {
 }
 
 // openReadOnly opens path without creating it or applying migrations.
-func openReadOnly(path string) (*sql.DB, error) {
+// immutable reads the file alone, with no locks and without its WAL.
+func openReadOnly(path string, immutable bool) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -85,6 +81,9 @@ func openReadOnly(path string) (*sql.DB, error) {
 	q := url.Values{}
 	q.Add("mode", "ro")
 	q.Add("_pragma", "busy_timeout(5000)")
+	if immutable {
+		q.Add("immutable", "1")
+	}
 	u.RawQuery = q.Encode()
 	return sql.Open("sqlite", u.String())
 }
@@ -92,7 +91,7 @@ func openReadOnly(path string) (*sql.DB, error) {
 // SchemaVersion is the newest migration applied to the database at path,
 // read without changing it: 0 for a database no release has opened.
 func SchemaVersion(ctx context.Context, path string) (int, error) {
-	db, err := openReadOnly(path)
+	db, err := openReadOnly(path, false)
 	if err != nil {
 		return 0, err
 	}
@@ -117,7 +116,7 @@ func Snapshot(ctx context.Context, path, destPath string) error {
 	if destPath == "" {
 		return errors.New("store: snapshot needs a destination")
 	}
-	db, err := openReadOnly(path)
+	db, err := openReadOnly(path, false)
 	if err != nil {
 		return err
 	}

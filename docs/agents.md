@@ -264,10 +264,11 @@ These come before everything else in this guide.
   `sheerglass secret set _platform <NAME>` still works this release and
   prints `notice: ...` on stderr naming the command to use instead.
   **Settings-managed secrets** (`cloudflare.api_token`,
-  `public.dns01_token`, `registry.pull_token`) are set with
+  `public.dns01_token`, `registry.pull_token`, `smtp.password`) are set with
   `sheerglass settings set <key>` (value on stdin), not with the secrets
   commands: those refuse their vault names (`CLOUDFLARE_API_TOKEN`,
-  `PUBLIC_DNS01_TOKEN`, `REGISTRY_PULL_TOKEN`) and name the setting.
+  `PUBLIC_DNS01_TOKEN`, `REGISTRY_PULL_TOKEN`, `SMTP_PASSWORD`) and name the
+  setting.
 
 ## Workflows
 
@@ -283,7 +284,7 @@ sheerglass app galerie            # one app: state, domains, resources, spec exp
 sheerglass env galerie            # every env value with its source; secrets masked
 sheerglass secret list galerie
 sheerglass logs galerie api --since 1h     # add -f to follow
-sheerglass metrics galerie
+sheerglass metrics galerie        # CPU (100% is one CPU, over 2 minutes; "-" just after a start), memory, restarts
 sheerglass audit                  # the audit log
 sheerglass audit --app galerie    # the entries about one app
 sheerglass audit --verify         # also checks the hash chain
@@ -366,7 +367,11 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
 
 Nodes pull the images using the `registry.pull_token` setting (and
 `registry.username`, needed on any registry but ghcr.io). If neither is set,
-they use a `docker login` on the node.
+they use a `docker login` on the node. A stored pull token stays with the
+registry host and user it was given for: a save that changes the host of
+`registry`, or `registry.username`, gives the token again
+(`sheerglass settings set registry=<host>/<namespace> registry.pull_token`,
+the token on stdin), or it is refused.
 On a node shared by several organisations, each organisation's images are
 pulled with its own login only. The node's `docker login` and the images
 already on the node serve the default organisation (the box's owner); for
@@ -912,6 +917,44 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   `account.totp.rotate.start` and `account.totp.rotate.confirm` (names and
   counts, never a secret). A lost authenticator is `platform accounts
   reset-totp` instead.
+- Your email address is where notifications reach you by email (the
+  rules that send email, and the box's events for an operator), once it
+  is verified. It is optional and yours alone: it is shown to you and to
+  operators (`platform accounts`), never to other members, and never
+  written to the audit log.
+
+  ```sh
+  sheerglass account email [--json]              # the address: verified, or waiting for the code
+  sheerglass account email set dana@example.net  # asks for a current authenticator code
+  sheerglass account email verify 123456         # the code from the mail
+  ```
+
+  `account email set` asks (never as an argument) for a code from your
+  authenticator, which counts toward the account's five-failure lock as a
+  sign-in does, then stores the address unverified and mails it a 6-digit
+  code: `Your SheerGlass verification code is <code>. It expires in 24
+  hours.` When the public entry is on (`public.mode` not `off`) the mail
+  also carries a link, `https://<public.hostname>/account/email/verify?token=...`,
+  which opens a page with one "Verify" button (opening the link verifies
+  nothing, so mail scanners cannot). The code and the link are good for
+  24 hours, once; five wrong codes void them (`too many wrong codes; set
+  the email again`), and setting the address again sends new ones. The
+  address changes only once the mail server took the mail: if it cannot
+  be sent (502), your old address, verified or not, stays as it was. An
+  empty address (`set ""`) removes it. The mail goes through the box's
+  SMTP server (the default organisation's `smtp.*` settings); without one
+  the change is refused (409, `the box has no SMTP server yet; an operator
+  sets smtp.host in the default organisation's settings`) before the code
+  is used. Only your own sign-in can do this (a sign-in token or the web
+  UI), never an agent. API: `GET /v1/account/email` (answers
+  `{"email":"...","verified":false,"pending":true,"prompt_dismissed":false}`),
+  `PUT /v1/account/email` (body `{"email":"...","code":"123456"}`, 204) and
+  `POST /v1/account/email/verify` (body `{"code":"123456"}` or
+  `{"token":"..."}`, 204). Audited in the `_platform` log as
+  `account.email_set` and `account.email_verified`, with no address. In
+  the web UI it is the Account page's "Email" panel; until you verify an
+  address or choose "Not now", the overview shows a card that offers to
+  add one.
 - `login` writes a personal token named `signin <time>` to the configured
   token file (replacing it, mode 0600). It acts in the organisation
   `--org` names (default: your first by name) with every scope your role
@@ -1052,18 +1095,23 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   organisation; creates a token or an invite; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health
-  command, update mode (`update`), mounts or network of a service, or (in
+  command, update mode (`update`), mounts, network or placement
+  (`placement`, any part of it) of a service, a node that would not be the
+  one the app runs on (its node's labels or name changed, say, though the
+  spec did not), a service, a volume or a database removed, backups turned
+  off or their schedule or off-box target changed, a database's version or a
+  volume's `owner` changed, a network's
+  pinned address range (`ipv4_subnet`, `ipv6_subnet`) added, changed or
+  dropped, on the `default` network too, or (in
   an app that holds secrets) a changed env of a service; runs a one-off
   command with an image of its own, or one the person has not run in that
   app before (the same words, in the same service, with the same secret
   names and env values);
-  replaces an import; revokes a token that is not the person's own; or
-  saves a setting that moves traffic, DNS, entry points or backups
-  (`domain`, `cloudflare.*`, `public.*`, `ingress.*`, `listen.*`,
-  `backup.targets`, `backup.self_target`), changes where the registry token
-  goes (`registry`, `registry.*`), the box's telemetry images
-  (`telemetry.images`) or `agents.*`. A summary names what changes, never
-  values.
+  replaces an import; revokes a token that is not the person's own; adds or
+  changes a notification channel (the approval shows the service and host it
+  would send to); or saves a setting, whichever it is, except
+  `ui.checklist.dismissed` and `cleanup.time`. A summary names what
+  changes, never values.
 - **Each query parameter once.** An agent's request that gives a query
   parameter more than once is refused (400) before it is judged or held.
 - **Env changes are held for an app that holds secrets.** An env value
@@ -1422,6 +1470,219 @@ digest; when the plan warns, the "I understand" box must be ticked. After a
 move the dialog offers to switch to the target organisation, where the app
 now is.
 
+### Notifications
+
+```sh
+sheerglass notify channels [--json]                     # NAME SERVICE SENDS TO STATE: never a URL
+sheerglass notify channels add ops --service slack < url.txt     # the URL is read from stdin
+sheerglass notify channels add hook --service webhook < url.txt  # prints the signing secret once
+sheerglass notify channels set ops [--rename pager] [--enable|--disable] [--url < url.txt]
+sheerglass notify channels remove ops [--yes]           # refused while a rule sends to it
+sheerglass notify channels test ops                     # sends a test message, prints the provider's answer (10 in 10 minutes at most)
+sheerglass notify channels rotate-secret hook           # a webhook's new signing secret, shown once
+sheerglass notify rules [--json]
+sheerglass notify rules set crit --severity critical --role owner --role admin --email --channel ops
+sheerglass notify rules remove crit [--yes]
+```
+
+A channel is where an organisation's notifications go besides the inbox
+and email: a Shoutrrr service URL (`slack`, `discord`, `ntfy`,
+`generic`...) or a `webhook`, which SheerGlass POSTs signed JSON to (see
+**Webhooks** below). A channel's URL and secret are
+kept in the vault: no answer, listing, log or audit entry shows them, only
+the service and its host. A host that is or resolves to a private address
+is refused with `host <host> resolves to a private address; an operator may
+allow it with the server setting notify.allowed_private_hosts`; so is one of
+the box's own addresses (`resolves to an address of the SheerGlass box
+itself`). An organisation has at most 20 channels. Turning one off drops what
+waits to go through it.
+
+A rule says which events (kinds, severities, apps; none of a list is every
+one) go to which roles' inboxes, by email to them, and to which channels.
+Every organisation starts with two: `Critical alerts` (owners and admins,
+inbox and email) and `Warnings` (their inbox). `notify rules set` replaces
+the rule whole. A recovery goes where the alert it closes went: a rule
+takes it by the severity it closes, so a rule on `critical` also sends
+`service.recovered`. A rule that lists kinds takes only those, so list the
+recovery too (`--kind service.down --kind service.recovered`). The two
+default rules take no `info` event, so `deploy.succeeded` and
+`token.expiring` reach nobody until a rule asks for them.
+
+**What is raised.** An app's event goes to people who can read the app, an
+organisation's to people with a role on the whole organisation, and the
+box's to every operator and every box channel, with no rule (see "Operators:
+the platform").
+
+| Kind | Severity | Whose | When |
+|---|---|---|---|
+| `deploy.failed` | critical | app | A deployment failed. One that was refused, or replaced by a newer one, raises nothing. |
+| `deploy.succeeded` | info | app | A deployment finished. |
+| `service.down` | critical | app | A container of the app is missing or not running for 2 minutes. |
+| `service.restarting` | warning | app | More than 3 restarts in 10 minutes. |
+| `service.unhealthy` | warning | app | Its health check has failed for 2 minutes. |
+| `service.recovered` | info | app | Running and healthy again, with no restart in the last 10 minutes. |
+| `backup.failed` | critical | app | A backup or a `backup check` failed. The control plane's own backup is the box's. |
+| `backup.missed` | warning | app | No backup to a target for the schedule's period and 26 hours more. |
+| `backup.recovered` | info | app | The first backup that works after either (a check that passes does not count). |
+| `job.failed` | warning | app | A scheduled job's run failed or timed out. A run a person started raises nothing. |
+| `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. The time SheerGlass itself was stopped does not count, and an agent older than v0.18.0 that is applying a deployment gets 30 minutes. A warning for an `availability: best-effort` node. |
+| `node.recovered` | info | organisation | It polls again. |
+| `token.expiring` | info | organisation | An API token expires within 7 days. Agents' tokens, and tokens made for 7 days or less (a sign-in's), are left out. |
+| `notify.channel_disabled` | warning | organisation | SheerGlass turned a channel off. It also goes to every other channel of the organisation, with no rule. For a box channel it is the box's. |
+| `disk.low` | warning | box | A node's Docker or data disk is 85% full; critical at 95%. |
+| `cleanup.failed` | warning | box | A node's image cleanup failed. |
+| `cert.expiring` | warning | box | The public entry's certificate (`public.mode: direct`) expires within 14 days. |
+| `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
+
+No service event is raised in the first 15 minutes of a deployment, a rename
+or a move of the app, nor for a node that is down (`node.down` says it). After
+15 minutes the app is watched as usual, though the work still runs; pulling an
+image for longer raises nothing while the old container serves. For 15 minutes
+after a failed deployment, a container it left down raises no `service.down`:
+`deploy.failed` said it. If it is still down then, `service.down` follows, so
+an app that a second failed deployment takes down is told of though that
+failure is not (see "How often"). While a node applies a deployment it sends no
+report, so nothing is raised of any app on it until it is done; the time a
+service was down before that counts on afterwards, so frequent deploys delay
+an alert but do not prevent it, and SheerGlass ends this after 2 hours without
+a break. `service.down` says `Down since deployment <id> failed.` when that is
+known. An alert about a service that was removed is closed
+with no recovery. A token is named `<name> (<id>)`. `disk.low`,
+`service.restarting` and the exit code in `service.down` need the node's
+agent on v0.18.0 or later.
+
+**How often.** A problem is sent once when it starts, and its recovery once
+when it ends. `backup.failed`, `backup.missed`, `disk.low` and
+`cert.expiring` are sent again once a day while they last. A problem that
+comes back within 15 minutes of its last alert waits until those 15 minutes
+have passed. `deploy.failed` and `deploy.succeeded` are sent at most every 15
+minutes for one app, `job.failed` and `notify.channel_disabled` for one job or
+channel, and `cleanup.failed` once a day for one node. The message of a
+deployment names its id. `token.expiring` is sent once per token and
+`upgrade.available` once per version. A `disk.low` that turns critical (from
+85% to 95% full) is sent again at once, without waiting for the day. It has
+no recovery: once the daily repeat stops, the disk is below 85% again.
+
+**Delivery.** Sending never holds up or fails the deploy, backup or run it
+reports on. A delivery that fails is tried again after 30 seconds, then 1,
+2, 5, 10 and 30 minutes, then hourly, and given up 24 hours after the first
+try. Three failures in a row that the channel's own settings cause (HTTP
+401, 403 or 404, a URL that does not parse, a host that is now private) turn
+it off: `notify channels` shows why, and `notify channels set ops --enable`
+turns it on again. An outage, a timeout, 429 or a 5xx never does. A person
+who lost access to the app before a mail is sent does not get it. Each try is
+in the audit log as `notify.sent` or `notify.failed` (`notify.panic` for a
+fault in SheerGlass's sender), with the kind, the channel's name and the
+answer's status, never an address or a text; the box's are
+`platform.notify_sent`, `platform.notify_failed` and `platform.notify_panic`
+in the `_platform` log. Events and inbox rows are kept 90 days, deliveries
+30.
+
+**Errors are SheerGlass's own words.** What Docker says on a node is never
+stored, audited, shown or sent. A failed container, deployment, run or image
+cleanup, and a node's events, carry a sentence of SheerGlass's instead ("The
+node's disk is full.", "A host port it needs is already in use on the node
+(8080)."), which names only what SheerGlass knows itself. When it does not
+recognise Docker's reason, or the message fits more than one, it says so. A
+failure of the node's whole assignment ("The node could not apply its
+assignment: ...") is told to every container of the node in the same words,
+whoever's network or port it was. An operator reads the original on that
+node with `journalctl -u sheerglass-agent`, except for what the agent does not
+log: an old network, files directory or container name it could not remove or
+change. The errors of other tools (restic, the Postgres tools, rsync) are kept,
+with the app's and the organisation's secret values replaced by `[redacted]`;
+when those secrets cannot be read, "the error text was left out" stands in
+their place. A secret that such a tool printed in another form (base64,
+URL-encoded) is not recognised.
+
+**Webhooks.** SheerGlass POSTs this JSON, every key always present (`""` when
+it does not apply), and follows no redirect; any 2xx answer counts as
+received:
+
+```json
+{"id":"5c1e...","kind":"service.down","severity":"critical","clears":"","org":"acme","app":"shop",
+ "node":"box","subject":"web","title":"shop: web is down","body":"","link":"/apps/shop","at":"2026-12-15T09:30:00Z"}
+```
+
+`org` is the organisation's slug (`""` for a box event), `node` the node's
+name, `clears` on a recovery the severity it closes (always `critical` on
+`backup.recovered`), and `link` a path in the web UI, not a whole URL. A retry carries the same `id`: use it to drop
+duplicates. `notify channels test` sends kind `notify.test`. The header
+`SheerGlass-Signature: t=<unix>,v1=<hex>` signs the request. To verify it:
+
+1. Take `t` and `v1` from the header.
+2. Compute HMAC-SHA256, keyed with the channel's secret as it was shown, over
+   `t`, a dot, and the raw body (before any JSON parsing), in lower-case hex.
+3. Compare it with `v1` in constant time, and refuse a `t` more than five
+   minutes from now, so a recorded request cannot be replayed.
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, header: str, body: bytes) -> bool:
+    parts = dict(p.split("=", 1) for p in header.split(","))
+    mac = hmac.new(secret.encode(), parts["t"].encode() + b"." + body, hashlib.sha256)
+    return hmac.compare_digest(mac.hexdigest(), parts["v1"]) and abs(time.time() - int(parts["t"])) < 300
+```
+
+`notify channels rotate-secret` replaces the secret at once: the receiver
+must have the new one for the next message.
+
+Who may: `notify.read` (every role) lists channels and rules;
+`notify.manage` (admins and owners) changes them. Channels are the
+organisation's: adding or changing one needs `notify.manage` on the
+organisation. An admin on some apps may set rules limited to those apps
+(`--app`); a rule on every app needs the organisation. A rule naming an app
+outside your access is not listed. An agent's channel and rule changes wait
+for the person's approval, and an agent never adds a webhook or rotates its
+secret: the person does.
+
+In the web UI they are on the Notifications page, under Settings. A
+webhook's secret is shown once after it is added, with a copy button.
+
+### Your inbox and mutes
+
+```sh
+sheerglass notifications [--unread] [--org acme] [--app shop] [--kind deploy.failed] [--severity critical] [--json]
+                                                     # ID WHEN SEVERITY WHERE TITLE READ, newest first
+sheerglass notifications read 3f2a9c01d4e5b6a7 [...] # mark these read
+sheerglass notifications read --all                  # mark every one read
+sheerglass notify mutes [--json]                     # your mutes in force: ID KIND APP UNTIL
+sheerglass notify mute --kind service.down --app shop --for 2h   # --kind, --app or both; no --for: until removed
+sheerglass notify unmute 9b1c2d3e4f5a6b7c
+```
+
+The inbox is the notifications the rules sent you, across every
+organisation you belong to (each row names its organisation; an operator's
+also holds the box's own events, marked `box`). What you see is filtered by
+your access now: an alert about an app you no longer reach is hidden, and
+an organisation's own events (a node down, a token expiring) need access to
+the organisation, not only to some apps. An app you reach nowhere answers
+`app "<name>" not found`, as an app that does not exist. Up to 50 rows by
+default (`limit`, at most 200; the API's `before` and `before_id`, the
+time and id of the last row shown, page back). After an app moves to
+another organisation its older notifications stay with the first one. The
+box's events belong to no app, so an operator's own token limited to some
+apps still reads them; an operator of no organisation reads them in the web
+UI only.
+
+An agent reads the inbox of its grant's organisation alone; an integration
+token has no inbox (403). Marking read names ids or `--all`, never neither;
+an id that is not yours changes nothing. An agent's mark never marks a
+critical notification read: it stays unread, on the bell, until you see it.
+
+A mute of the same kind and app again changes the mute's end; it never adds
+a second one.
+
+A mute is yours, in the organisation your token is of: a kind, an app, or
+both, for a while (`--for`) or until removed. It stops email only: the
+inbox always gets the event, a critical one above all. A mute is audited
+as `notify.mute` and `notify.unmute`.
+
+In the web UI the bell beside the sign-out menu shows how many are unread
+("99+" above 99) and opens the Inbox page, which filters by organisation,
+app and severity, marks all read, and lists, adds and removes your mutes.
+
 ### Operators: the platform
 
 ```sh
@@ -1433,13 +1694,70 @@ sheerglass platform hosts [--json]              # the hosts in the box's zones a
 sheerglass platform hosts assign perline.example.net --to acme             # let acme serve one host
 sheerglass platform hosts assign apps.example.net --subtree --to acme      # the host and every name under it
 sheerglass platform hosts unassign perline.example.net                     # refused while an app of acme serves it
-sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, a lock in force, organisations
+sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, email (verified or not), a lock in force, organisations
 sheerglass platform accounts operator dana on --reason "second operator"   # or off
 sheerglass platform accounts unlock dana --reason "ticket 42"
 sheerglass platform accounts reset-totp dana --reason "lost phone"
 sheerglass platform audit [--action account.unlock]   # the _platform audit log
 printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box secret; value on stdin
+sheerglass platform notify channels [--json]    # the box's channels: NAME SERVICE SENDS TO STATE, never a URL
+sheerglass platform notify channels add pager --service ntfy < url.txt    # the URL is read from stdin
+sheerglass platform notify channels add hook --service webhook < url.txt  # prints the signing secret once
+sheerglass platform notify channels set pager [--rename ops] [--enable|--disable] [--url < url.txt]
+sheerglass platform notify channels remove pager [--yes]
+sheerglass platform notify channels test pager  # sends a test message, prints the provider's answer
+sheerglass platform notify channels rotate-secret hook   # a webhook's new signing secret, shown once
+sheerglass platform cleanup [--json]            # each node's image cleanup: pending requests, latest runs, what they removed and freed
+sheerglass platform cleanup run box             # clean up node box's images now, whatever its disk; queued until its agent runs it
 ```
+
+- **The box's channels** are where the box's own events go: a disk filling, a
+  cleanup or a control plane backup failed, a certificate expiring, a release
+  out. A node down is not among them: it goes to the organisations granted
+  that node, by their rules. Every box event goes to every enabled box channel (no rule
+  applies), and to every operator's inbox. They take the same services,
+  URLs and webhook signature as an organisation's channels (see
+  "Notifications" above), and are apart from them: the default
+  organisation's `notify channels` never lists them, and its members
+  without the operator flag never reach them. Changes are written to the
+  `_platform` log as `platform.notify_channel_add`, `_change`, `_remove`,
+  `_secret` and `_test`. In the web UI they are on the platform's
+  Notifications page.
+
+- **Image cleanup.** Each node's agent removes the images SheerGlass left
+  behind at `cleanup.time` (the node's own time), and then at most hourly,
+  but only while its Docker disk is fuller than `cleanup.threshold`
+  percent; `platform cleanup run <node>` runs one at once, whatever the
+  disk (a request waits until the node runs it, never refused because a
+  run is busy). A run keeps every image a container uses (running or
+  stopped), the images of each service's latest `cleanup.keep`
+  deployments, and every image used in the last 7 days; it only untags
+  SheerGlass's own refs, never forces, and never touches build cache,
+  volumes or networks. An image is SheerGlass's when its agent pulled it,
+  or when a deployment in the node's history names its exact ref. So an
+  image another tool pulled or built under a ref that one of your older
+  deployments named is removed too, once nothing keeps it; any other
+  image of another tool stays. A cleanup removes nothing until the agent's
+  record of used images covers 7 days without a gap, and counts the images
+  it would have judged as `unknown_use`. The 7 days start at the upgrade to
+  v0.18.0, and again when the record is lost or could not be saved, after
+  an agent older than v0.18.0 ran on the node, after an agent upgrade that
+  failed and rolled back, or when the node's clock was set forward; a node
+  that was only switched off keeps its record. So a node with no hardware
+  clock (its time is wrong at each boot until it is set from the network)
+  that reboots every week or more often may never clean up. An
+  image the agent has no record of also stays while an app's history is
+  incomplete. Nothing is removed while the record or the history
+  cannot be read. A run starts no removal after 20 seconds, nor once a
+  deploy, run or backup waits: that waits for the engine call under way
+  (normally well under a second, 30 seconds at most on a hung engine), and
+  the images left are `next_run`. While work holds the node, cleanup tries
+  again every 5 minutes, and the agent's log says so after an hour. The three settings are server settings
+  (`settings set cleanup.keep=5`, operators). Each run is written to the
+  `_platform` log as `cleanup.run`: the refs and sizes it removed, the
+  space freed at most (layers shared with other images stay), and how many
+  images it kept, by reason. So is each request as `cleanup.request`. A
+  failed run raises `cleanup.failed` to the operators. In the web UI it is the platform's Cleanup page.
 
 - All need the operator permission: an operator account's token scoped
   `admin` (a sign-in token of an operator always is; the role still bounds
@@ -1702,24 +2020,30 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   `journalctl -u sheerglass-update`.
 - `sheerglassd upgrade --check` is what `sheerglass-update-check.service`
   runs daily: it records the latest published release in
-  `/var/lib/sheerglass-update/latest.json`. When that file is missing or
-  older than 10 minutes, `sheerglassd` (unprivileged) asks the release API for
-  the newest tag itself, caches the answer 10 minutes and offers the newer of
-  the two; it skips this when `release.yaml` sets `token_file`. The root side
-  still verifies everything before it installs.
+  `/var/lib/sheerglass-update/latest.json`. When that file is missing,
+  older than 10 minutes or names a newer minor than the running one,
+  `sheerglassd` (unprivileged) reads the list of published releases itself
+  and caches the answer 10 minutes. It offers the newest release and, when
+  that is of a newer minor, also the newest patch of the running minor; which
+  release GitHub marks as latest does not matter. It skips this when
+  `release.yaml` sets `token_file`, and then knows only the newest release.
+  The root side still verifies everything before it installs.
 - The control plane asks for an update with `POST /v1/update` (body
   `{"version":"v1.2.3"}`, operator permission, 202; refused when the version is not
   newer than the running one, or a request or update is already under way)
-  and reports with `GET /v1/update`: running and latest version, the pending
+  and reports with `GET /v1/update`: running and latest version,
+  `latest_patch` (the newest patch of the running minor, empty when none is
+  newer), the pending
   request (`stuck: true` once it has waited more than 2 minutes: the box's
   update units stopped, most likely at systemd's start limit) and the last
   request's status. A request over a stuck one replaces it but answers 409
   with the command to run on the box: `sudo systemctl reset-failed
   sheerglass-update.path sheerglass-update.service && sudo systemctl start
   sheerglass-update.path`. `/v1/status` warns when a newer
-  release is out. It works only when `state_dir` is `/var/lib/sheerglassd`.
+  release is out, and once more for a newer patch beside a newer minor. It works only when `state_dir` is `/var/lib/sheerglassd`.
   The setting `updates.auto_patch` (default off) makes the server request a
-  newer patch release of the running major.minor itself, hourly, and never retries a
+  newer patch release of the running major.minor itself, hourly, also once a
+  newer minor is out, and never retries a
   version listed in `/var/lib/sheerglass-update/skipped.json`: one whose
   upgrade failed or was rolled back after it began changing the box (it
   has a backup), or that `sheerglassd rollback` rolled back from. Nor does
@@ -1837,7 +2161,9 @@ laptop sends no binaries. It first prints the box's last upgrade status
 (state, from -> to, when, message, backup), then reads what the box runs and
 the newest release it knows (`sheerglass status` says `update available: vX
 (running vY)`). With nothing newer it says so and exits 0 (the box checks
-the release API on demand and daily). Otherwise it shows `running -> target`, asks for `y` (`--yes` skips the question; without
+the release API on demand and daily). When that release is of a newer minor
+and the running one has a newer patch too, it names the patch and the
+command that installs it instead (`--to vX.Y.Z`). It shows `running -> target`, asks for `y` (`--yes` skips the question; without
 a terminal `--yes` is required), requests the update and follows it:
 `requested`, `fetching`, `verified`, `upgrading`, then `completed`, `failed`
 or `rolled_back`. The last two exit non-zero and print the reason and the
@@ -1856,10 +2182,11 @@ request's status before it asks, and `journalctl -u sheerglass-update` on the
 box has the log.
 
 The web UI does the same: when the box saw a newer release every page shows
-"SheerGlass vX is available — Update", linking to `/settings/updates`. That page
-shows the running and latest release, the last attempt (state, message,
+"SheerGlass vX is available — Update", linking to `/settings/updates`, and
+names the newest patch of the running minor too when vX is of a newer one. That page
+shows the running and latest release (and that patch), the last attempt (state, message,
 backup directory) and the `updates.auto_patch` setting, and an "Upgrade to vX"
-button (confirm dialog, then it follows the state every 2 seconds). Only the
+button for each (confirm dialog, then it follows the state every 2 seconds). Only the
 default org sees more than the running version. The deployments list shows
 each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
 - `--to vX.Y.Z` names the release (default: the latest). The box refuses one
@@ -2004,6 +2331,9 @@ The CLI printing "your saved token no longer works" means the server refused the
 | `cp` is refused | The source must be `<app>:<volume>/<path>` of a `volume:` resource, with no `..` and no symlink as the path; the local destination must not exist as a file |
 | `cp` stops partway | Over `--max`, the node did not answer in 60 s (`is its agent running?`) or stalled, or an entry was unsafe: a single file's partial copy is removed, a directory's stays (delete it and copy again) |
 | Who changed what | `sheerglass audit` |
+| A notification did not arrive | `sheerglass notifications` (was it raised?), `sheerglass notify rules` (does one send it there?), `sheerglass notify channels` (off, and why?), then `sheerglass audit` for `notify.failed`; `sheerglass notify channels test <name>` sends one now. For mail: a verified address (`sheerglass account email`), no mute (`sheerglass notify mutes`), and `smtp.host` |
+| A node's Docker disk stays full | `sheerglass platform cleanup` (what the last runs removed, and why the rest was kept), `journalctl -u sheerglass-agent` on the node |
+| `sheerglassd` says `this database was written by a newer SheerGlass` | An older binary is on a newer release's database; nothing was changed. Run the newer release, or `sheerglass rollback` (it puts the older release's database back too) |
 | An upgrade went wrong | `/root/sheerglass-backups/<UTC time>/upgrade.log` on the box, and the `upgrade.*` audit entries |
 | A node's agent does not follow the server | on the node, `journalctl -u sheerglass-agent` (no `release.yaml`, a version that rolled back there) and `journalctl -u sheerglass-agent-update` |
 

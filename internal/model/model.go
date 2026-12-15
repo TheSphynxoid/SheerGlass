@@ -221,3 +221,80 @@ type Health struct {
 	Timeout  time.Duration `json:"timeout"`
 	Retries  int           `json:"retries"`
 }
+
+// CleanupPolicy is the box's image cleanup settings, as a node reads them
+// (cleanup.time, cleanup.threshold, cleanup.keep): the timed run's time,
+// HH:MM in the node's local time; the Docker disk use, in percent, above
+// which a timed run removes anything; and how many recorded deployments'
+// images each (organisation, app, service) keeps.
+type CleanupPolicy struct {
+	Time      string `json:"time"`
+	Threshold int    `json:"threshold"`
+	Keep      int    `json:"keep"`
+}
+
+// ImageHistory is one service's images on a node, by the image refs its
+// recorded deployments named, newest deployment first (one ref per
+// deployment, so a ref repeats while it stays the same). Org is the
+// organisation's id and App the app's name, as the containers' labels
+// carry them; Service is the service's name, or "resource:<name>" for a
+// managed resource. A ref is as the deployment named it: a tag, or a
+// repo@sha256 digest ref. Running is the refs of the app's deployments
+// still running, beside those in Refs (which have finished).
+type ImageHistory struct {
+	Org     string   `json:"org"`
+	App     string   `json:"app"`
+	Service string   `json:"service"`
+	Refs    []string `json:"refs"`
+	Running []string `json:"running,omitempty"`
+}
+
+// CleanupOrders is what a node's agent reads before it cleans up: the
+// policy and the "clean up now" requests still pending, by id, oldest
+// first.
+type CleanupOrders struct {
+	Policy   CleanupPolicy `json:"policy"`
+	Requests []string      `json:"requests"`
+}
+
+// CleanupPlanInput is the deployment history of every app with a
+// container on the node, in the organisations the node is granted to.
+// Incomplete lists the apps whose history misses images, because a
+// deployment's spec is gone or cannot be read: the agent removes no image
+// any use of such an app names.
+type CleanupPlanInput struct {
+	History    []ImageHistory `json:"history"`
+	Incomplete []AppRef       `json:"incomplete"`
+}
+
+// AppRef names an app: its organisation's id and its name, as the
+// containers' labels carry them.
+type AppRef struct {
+	Org string `json:"org"`
+	App string `json:"app"`
+}
+
+// RemovedImage is one image ref a cleanup removed: the ref untagged, the
+// image's ID and its size.
+type RemovedImage struct {
+	Ref       string `json:"ref"`
+	ID        string `json:"id"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+// CleanupResult is one cleanup run on a node, as its agent reports it.
+// RequestID names the "clean up now" request it answers ("" for a timed
+// run). Error is the agent's, when OK is false. FreedBytes is the size of
+// the images deleted, an upper bound: layers they share with other images
+// stay. Kept counts the images the run left, by reason.
+type CleanupResult struct {
+	RunID      string         `json:"run_id"`
+	RequestID  string         `json:"request_id,omitempty"`
+	OK         bool           `json:"ok"`
+	Error      string         `json:"error,omitempty"`
+	Removed    []RemovedImage `json:"removed"`
+	FreedBytes int64          `json:"freed_bytes"`
+	Kept       map[string]int `json:"kept,omitempty"`
+	Started    time.Time      `json:"started"`
+	Finished   time.Time      `json:"finished"`
+}

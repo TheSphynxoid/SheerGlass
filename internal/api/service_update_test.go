@@ -229,11 +229,12 @@ func TestAutoPatchDecision(t *testing.T) {
 		return &upgrade.Status{State: upgrade.StateRolledBack, To: to, At: now}
 	}
 	for _, c := range []struct {
-		name            string
-		running, latest string
-		last            *upgrade.Status
-		pending, on     bool
-		want            string
+		name        string
+		running     string
+		published   string // separated by spaces
+		last        *upgrade.Status
+		pending, on bool
+		want        string
 	}{
 		{"newer patch", "v0.4.0", "v0.4.1", nil, false, true, "v0.4.1"},
 		{"setting off", "v0.4.0", "v0.4.1", nil, false, false, ""},
@@ -242,6 +243,10 @@ func TestAutoPatchDecision(t *testing.T) {
 		{"older latest", "v0.4.2", "v0.4.1", nil, false, true, ""},
 		{"newer minor", "v0.4.0", "v0.5.0", nil, false, true, ""},
 		{"newer major", "v0.4.0", "v1.4.1", nil, false, true, ""},
+		{"the newest of several patches", "v0.4.0", "v0.4.1 v0.4.10 v0.4.9", nil, false, true, "v0.4.10"},
+		{"patch beside a newer minor", "v0.4.0", "v0.5.1 v0.4.3 v0.5.0", nil, false, true, "v0.4.3"},
+		{"older patch beside a newer minor", "v0.4.3", "v0.5.1 v0.4.3 v0.4.2", nil, false, true, ""},
+		{"failed newest patch, an older one untried", "v0.4.0", "v0.4.1 v0.4.2", failed("v0.4.2"), false, true, ""},
 		{"no latest", "v0.4.0", "", nil, false, true, ""},
 		{"invalid latest", "v0.4.0", "v0.4.1-rc1", nil, false, true, ""},
 		{"dev build", "dev", "v0.4.1", nil, false, true, ""},
@@ -266,7 +271,7 @@ func TestAutoPatchDecision(t *testing.T) {
 		{"completed same version, old", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateCompleted, To: "v0.4.2", At: now.Add(-72 * time.Hour)}, false, true, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, ok := autoPatchDecision(c.running, c.latest, c.last, c.pending, c.on, now, nil)
+			got, ok := autoPatchDecision(c.running, strings.Fields(c.published), c.last, c.pending, c.on, now, nil)
 			if got != c.want || ok != (c.want != "") {
 				t.Fatalf("got %q, %v; want %q", got, ok, c.want)
 			}
@@ -372,23 +377,77 @@ func TestUpdateRouteRefusesAnotherOrgsOwner(t *testing.T) {
 	}
 }
 
+func TestNewestPatch(t *testing.T) {
+	for _, c := range []struct{ running, published, want string }{
+		{"v0.18.0", "v0.18.4 v0.19.2 v0.18.5 v0.17.9 v1.18.7", "v0.18.5"},
+		{"v0.18.5", "v0.18.4 v0.18.5 v0.19.0", ""},
+		{"v0.18.0", "v0.18.6-rc1 v0.18.5+x nightly v0.18.7.1", ""},
+		{"v0.18.0", "", ""},
+		{"dev", "v0.18.5", ""},
+		{"v0.18.0+3.gabc.dirty", "v0.18.5", ""},
+		{"", "v0.18.5", ""},
+	} {
+		if got := newestPatch(c.running, strings.Fields(c.published)); got != c.want {
+			t.Errorf("newestPatch(%q, %s) = %q, want %q", c.running, c.published, got, c.want)
+		}
+	}
+}
+
+// A server behind a newer minor still takes the patches of its own, and
+// never the minor.
+func TestAutoPatchBehindANewMinor(t *testing.T) {
+	auto := map[string]any{"updates.auto_patch": true}
+	for list, want := range map[string]string{
+		`[{"tag_name":"v0.19.2"},{"tag_name":"v0.18.5"},{"tag_name":"v0.18.4"}]`: "v0.18.5",
+		`[{"tag_name":"v0.19.2"}]`: "",
+	} {
+		c := newCheckFixtureAuto(t, 200, list, "", auto)
+		svc := c.srv.Service()
+		svc.version = "v0.18.0"
+		c.latestFile(t, "v0.19.2", time.Minute)
+		if v, err := svc.AutoUpdate(context.Background(), org); err != nil || v != want {
+			t.Errorf("%s: requested %q, %v, want %q", list, v, err, want)
+		}
+		req, err := upgrade.ReadRequest(c.paths.Request)
+		if want == "" && err == nil || want != "" && (err != nil || req.Version != want || !req.Auto) {
+			t.Errorf("%s: request %+v, %v", list, req, err)
+		}
+	}
+}
+
+// A patch that was rolled back is waited out: nothing is requested until a
+// newer one is there, never an older one.
+func TestSkippedPatch(t *testing.T) {
+	now := time.Now()
+	skipped := map[string]bool{"v0.18.5": true}
+	last := &upgrade.Status{State: upgrade.StateRolledBack, From: "v0.18.0", To: "v0.18.5", Backup: "/b", At: now.Add(-72 * time.Hour)}
+	for _, l := range []*upgrade.Status{last, nil} {
+		if v, ok := autoPatchDecision("v0.18.0", []string{"v0.19.2", "v0.18.4", "v0.18.5"}, l, false, true, now, skipped); ok || v != "" {
+			t.Errorf("requested %q after the rollback of v0.18.5", v)
+		}
+		if v, ok := autoPatchDecision("v0.18.0", []string{"v0.19.2", "v0.18.4", "v0.18.5", "v0.18.6"}, l, false, true, now, skipped); !ok || v != "v0.18.6" {
+			t.Errorf("v0.18.6 published: %q, %v", v, ok)
+		}
+	}
+}
+
 func TestAutoPatchDecisionSkipsSkippedVersions(t *testing.T) {
 	now := time.Now()
 	skipped := map[string]bool{"v0.4.2": true}
-	if v, ok := autoPatchDecision("v0.4.0", "v0.4.2", nil, false, true, now, skipped); ok {
+	if v, ok := autoPatchDecision("v0.4.0", []string{"v0.4.2"}, nil, false, true, now, skipped); ok {
 		t.Fatalf("skipped version chosen: %q", v)
 	}
 	// An unrelated later status does not lift the skip.
 	unrelated := &upgrade.Status{State: upgrade.StateFailed, From: "v0.4.0", To: ""}
-	if _, ok := autoPatchDecision("v0.4.0", "v0.4.2", unrelated, false, true, now, skipped); ok {
+	if _, ok := autoPatchDecision("v0.4.0", []string{"v0.4.2"}, unrelated, false, true, now, skipped); ok {
 		t.Fatal("an unrelated status lifted the skip")
 	}
 	// A day-old failure that changed nothing does not override the list.
 	oldFail := &upgrade.Status{State: upgrade.StateFailed, From: "v0.4.0", To: "v0.4.2", At: now.Add(-48 * time.Hour)}
-	if _, ok := autoPatchDecision("v0.4.0", "v0.4.2", oldFail, false, true, now, skipped); ok {
+	if _, ok := autoPatchDecision("v0.4.0", []string{"v0.4.2"}, oldFail, false, true, now, skipped); ok {
 		t.Fatal("a skipped version was retried after a pre-change failure")
 	}
-	if v, ok := autoPatchDecision("v0.4.0", "v0.4.3", nil, false, true, now, skipped); !ok || v != "v0.4.3" {
+	if v, ok := autoPatchDecision("v0.4.0", []string{"v0.4.3"}, nil, false, true, now, skipped); !ok || v != "v0.4.3" {
 		t.Fatalf("another version: %q, %v", v, ok)
 	}
 }

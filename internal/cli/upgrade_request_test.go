@@ -112,6 +112,36 @@ func TestUpgradeAsksTheBoxAndFollowsEachStateOnce(t *testing.T) {
 	}
 }
 
+// With a newer minor out, the newest patch of the running one is named too,
+// and installed when --to names it.
+func TestUpgradeNamesTheNewestPatch(t *testing.T) {
+	const hint = "sheerglass upgrade --to v0.4.5"
+	for _, tc := range []struct {
+		patch  string
+		args   []string
+		posted string
+		hint   bool
+	}{
+		{"v0.4.5", nil, "v0.5.0", true},
+		{"v0.4.5", []string{"--to", "v0.4.5"}, "v0.4.5", false},
+		{"", nil, "v0.5.0", false},       // none, or an older server
+		{"v0.5.0", nil, "v0.5.0", false}, // the newest release is the patch
+	} {
+		h := newHarness(t)
+		box := &fakeBox{infos: []api.UpdateInfo{{Running: "v0.4.0", Latest: "v0.5.0", LatestPatch: tc.patch}}}
+		box.install(h)
+		if code := h.run(append([]string{"upgrade", "--yes", "--no-wait"}, tc.args...)...); code != 0 {
+			t.Fatalf("exit %d: %s %s", code, h.stdout, h.stderr)
+		}
+		if len(box.posted) != 1 || box.posted[0] != tc.posted {
+			t.Errorf("patch %q %v: posted %v, want %s", tc.patch, tc.args, box.posted, tc.posted)
+		}
+		if got := strings.Contains(h.stdout.String(), hint); got != tc.hint {
+			t.Errorf("patch %q %v: hint %v, want %v:\n%s", tc.patch, tc.args, got, tc.hint, h.stdout)
+		}
+	}
+}
+
 func TestUpgradeConfirmPrompt(t *testing.T) {
 	for _, tc := range []struct {
 		in   string

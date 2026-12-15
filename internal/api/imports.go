@@ -363,13 +363,11 @@ func (s *Service) ImportStatus(ctx context.Context, a Actor, id string) (ImportS
 // resource and kind. It is audited as import.<kind>.
 func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p principal) {
 	ctx := r.Context()
-	var res ImportResult
-	if !readJSON(w, r, &res) {
+	var in importResultIn
+	if !readJSON(w, r, &in) {
 		return
 	}
-	if len(res.Error) > maxRunError {
-		res.Error = res.Error[:maxRunError] + "..."
-	}
+	res := in.ImportResult
 	var refused string
 	node := s.nodeScope(p)
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
@@ -402,7 +400,12 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			refused = fmt.Sprintf("import %s is a %s import into %s/%s", ir.id, ir.spec.Kind, ir.app, ir.resource)
 			return nil
 		}
+		res.Mismatched = takeList(res.Mismatched, tableForm)
+		if !backup.ValidSnapshotID(res.Snapshot) {
+			res.Snapshot = ""
+		}
 		res.App = ir.app // stored, and shown, under the app's name
+		res.Error = s.takeToolText(ctx, s.eventScope(ir.org, tx), ir.app, in.Error)
 		raw, err := json.Marshal(res)
 		if err != nil {
 			return err

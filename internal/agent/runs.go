@@ -252,15 +252,24 @@ func (a *Agent) adoptRuns(ctx context.Context) (onEngine map[string]bool, listed
 }
 
 // runNew starts a fetched run and sees it through.
+//
+// It holds the work lock shared from before StartRun (which pulls the
+// image) until the run container is removed and the goroutine ends, so
+// image cleanup never runs while a run does. It takes no other lock
+// before it (worklock.go's order).
 func (w *runWorker) runNew(ctx context.Context, t *runTask, nr api.NodeRun) {
 	defer w.done(t)
+	release := w.a.work.shared()
+	defer release()
 	a := w.a
 	if !w.clk.Now().Before(nr.Deadline) {
 		a.logf("sheerglass-agent: %s: timed_out before it started", t)
 		w.finishAndRemove(ctx, t, api.RunFinish{State: runTimedOut, Error: "the run's deadline passed before it could start"}, nr.Deadline)
 		return
 	}
-	spec := runtime.RunSpec{ID: nr.ID, Container: nr.Container, Networks: nr.Networks, Volumes: nr.Volumes, Deadline: nr.Deadline}
+	spec := runtime.RunSpec{ID: nr.ID, Container: nr.Container, Networks: nr.Networks, Volumes: nr.Volumes, Deadline: nr.Deadline,
+		// Under the shared hold, so cleanup never sees the image unrecorded.
+		OnImage: func(u runtime.ImageUse) { a.noteImages([]runtime.ImageUse{u}) }}
 	if err := a.Runtime.StartRun(ctx, spec); err != nil {
 		if ctx.Err() != nil {
 			return
@@ -311,9 +320,12 @@ func (w *runWorker) reportStarted(ctx context.Context, t *runTask, deadline time
 // runAdopted sees through a run container this agent did not start (it
 // restarted, or a worker gave the container up). An exited one is finished
 // from its exit code; a running one is reported started and followed from
-// now.
+// now. Like runNew, it holds the work lock shared until its container is
+// removed and the goroutine ends.
 func (w *runWorker) runAdopted(ctx context.Context, t *runTask, rc runtime.RunContainer) {
 	defer w.done(t)
+	release := w.a.work.shared()
+	defer release()
 	a := w.a
 	if !rc.Running {
 		f := exitedFinish(rc, w.reason(rc.ID), w.clk.Now())

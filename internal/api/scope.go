@@ -143,6 +143,26 @@ var systemScopeCallers = map[string]string{
 	"Service.SetPlatformSecret": "the box's own secret, in the default organisation's _platform; the method checks the operator itself (TestBoxSecretNeedsOperator)",
 	"Service.seeds":             "accounts' TOTP seeds live in the platform organisation's _accounts, read and written for the account itself, outside any organisation's access",
 
+	// Notification channels: their URLs and webhook secrets are in the
+	// vault's _notify pseudo-app, which only an all-apps handle reaches.
+	"Service.CreateChannel":       "channel secrets are the organisation's, not an app's",
+	"Service.UpdateChannel":       "channel secrets are the organisation's, not an app's",
+	"Service.RotateWebhookSecret": "channel secrets are the organisation's, not an app's",
+	"Service.TestChannel":         "channel secrets are the organisation's, not an app's",
+	"Service.boxChannels":         "the box's channels are the operators', kept in the default organisation; it refuses an actor without the operator flag before making the handle",
+	"Service.inboxSources":        "an operator's box notifications, kept in the default organisation: read only for an actor with the operator flag, and only the box's rows (BoxOnly)",
+
+	// The notification worker: the box itself raises, routes and delivers.
+	"Service.eventScope":   "a job's event names its app by id, and the error text of a tool on a node is redacted of the secret values of the app it is about and of _platform, read by the box itself",
+	"Service.raise":        "notifications are routed across the organisation's apps by the box itself: an event is written to its organisation's outbox, whichever app it is about",
+	"Service.routeAll":     "notifications are routed across the organisation's apps by the box itself",
+	"Service.pruneRetries": "notifications are routed across the organisation's apps by the box itself: the worker reads whether an event it waits to route again is still pending, whichever app it is about",
+	"Service.routeSafely":  "notifications are routed across the organisation's apps by the box itself",
+	"Service.deliverAll":   "notifications are routed across the organisation's apps by the box itself: a delivery is sent whichever app its event is about",
+	"Service.watchScope":   "the notification watcher raises what no job raises, as the box itself: a node's silence to every organisation granted it, a missed backup of any app on a node (its runs, its first-seen state), any token of the organisation about to expire, and the box's own certificate and releases; it reads the throttle's states of those events",
+	"Service.sweepNotify":  "notifications are routed across the organisation's apps by the box itself: old events, inbox rows and deliveries go, of every app",
+	"Service.mailServer":   "the mail server's password is the organisation's _platform secret (SMTP_PASSWORD), read for the box's own notification mail",
+
 	// The organisation's own audit entries, which carry no app id.
 	"Service.lastWriter":      "the DNS listing names the app that last wrote a record, from the organisation's dns.change entries, which carry no app id",
 	"Service.recordUnchecked": "the legacy backfill's own marker entries, read so each is written once",

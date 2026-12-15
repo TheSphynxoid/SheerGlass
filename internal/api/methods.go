@@ -39,9 +39,9 @@ type methodDecl struct {
 	// reads marks a method that changes nothing: no row, no audit entry,
 	// no vault write. A GET handler of the UI may call only these
 	// (internal/ui's TestGetHandlersOnlyRead). Two kinds count as reads:
-	// Runs, RunInfo and RunOutput mark lost runs failed (no audit entry)
-	// before they read, like ImportStatus's lazy expiry; and the
-	// operator's reads (PlatformOrgs, Accounts, PlatformAudit) write only
+	// Runs, RunInfo and RunOutput mark lost runs failed (no audit entry),
+	// raising job.failed for a lost scheduled run, before they read, like
+	// ImportStatus's lazy expiry; and the operator's reads (PlatformOrgs, Accounts, PlatformAudit) write only
 	// the audit entries that record them in the platform log. Every other
 	// method changes state or writes an audit entry: RevealSecret audits
 	// the reveal, PlanRedeploy a refused plan, CopyOut volume.read;
@@ -105,6 +105,13 @@ var methodTable = map[string]methodDecl{
 	// no organisation may use them).
 	"RotateTOTP":        {check: noCheck(), risk: always("replace the account's authenticator"), notForAgents: "replace an authenticator"},
 	"ConfirmRotateTOTP": {check: noCheck(), risk: always("replace the account's authenticator"), notForAgents: "replace an authenticator"},
+	// The account's own email address: read and changed by the account's
+	// own sign-in only (a change proved by an authenticator code), never by
+	// an agent; the prompt to add one is the UI card's own state.
+	"AccountEmail":       {check: noCheck(), risk: notRisky, reads: true},
+	"SetAccountEmail":    {check: noCheck(), risk: always("change an account's email"), notForAgents: "change an account's email"},
+	"VerifyAccountEmail": {check: noCheck(), risk: always("verify an email address"), notForAgents: "verify an email address"},
+	"DismissEmailPrompt": {check: noCheck(), risk: notRisky},
 
 	// What a person does to their own credentials and agents. Consent
 	// (consent.go): a person signed in to the web UI, on the public entry;
@@ -170,6 +177,7 @@ var methodTable = map[string]methodDecl{
 	"Zones":           {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"DNS":             {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"UpdateAvailable": {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
+	"PatchAvailable":  {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"UpdateInfo":      {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"UpdatesOrg":      {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"IgnoredKeys":     {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
@@ -224,6 +232,31 @@ var methodTable = map[string]methodDecl{
 	// Settings can repoint backup targets, which would send the org's data
 	// elsewhere: settings.write comes only with write and secrets together.
 	"SaveSettings": {check: orgCheck(authz.SettingsWrite), risk: saveSettingsRule},
+	// Notifications: the organisation's channels and rules. Channels are
+	// the organisation's (a channel's URL is a secret, masked in a held
+	// request); a rule limited to apps needs notify.manage on each of them
+	// (SaveRule and DeleteRule check it on the rule's apps). A webhook's
+	// secret is never minted for an agent: CreateChannel refuses an
+	// agent's webhook itself.
+	"NotifyChannels":      {check: filterCheck(authz.NotifyRead), risk: notRisky, reads: true},
+	"NotifyRules":         {check: filterCheck(authz.NotifyRead), risk: notRisky, reads: true}, // a rule naming an app outside reach is left out
+	"CreateChannel":       {check: orgCheck(authz.NotifyManage), risk: channelRule("add a notification channel")},
+	"UpdateChannel":       {check: orgCheck(authz.NotifyManage), risk: channelRule("change a notification channel")},
+	"DeleteChannel":       {check: orgCheck(authz.NotifyManage), risk: always("remove a notification channel")},
+	"RotateWebhookSecret": {check: orgCheck(authz.NotifyManage), risk: always("replace a webhook secret"), notForAgents: "mint a webhook secret"},
+	"TestChannel":         {check: orgCheck(authz.NotifyManage), risk: notRisky},
+	"SaveRule":            {check: filterCheck(authz.NotifyManage), risk: always("change a notification rule")},
+	"DeleteRule":          {check: filterCheck(authz.NotifyManage), risk: always("remove a notification rule")},
+	// A person's own inbox and mutes. The inbox spans the person's
+	// organisations, each read through their access there now (an
+	// agent's: its grant's organisation alone), so it checks no one
+	// permission; a mute is a member's own, in their organisation.
+	"Inbox":       {check: noCheck(), risk: notRisky, reads: true},
+	"UnreadCount": {check: noCheck(), risk: notRisky, reads: true},
+	"MarkRead":    {check: noCheck(), risk: notRisky},
+	"Mutes":       {check: memberCheck(), risk: notRisky, reads: true},
+	"SetMute":     {check: memberCheck(), risk: always("mute notifications")},
+	"DeleteMute":  {check: memberCheck(), risk: always("unmute notifications")},
 	// Membership and the organisation itself: owners only.
 	"SetMemberAccess":    {check: orgCheck(authz.MembersManage), risk: always("change a member's access")},
 	"RemoveMemberAccess": {check: orgCheck(authz.MembersManage), risk: always("remove a member's access to an app")},
@@ -251,6 +284,20 @@ var methodTable = map[string]methodDecl{
 	"UnassignHost":  {check: operatorCheck(), risk: always("take a hostname from an organisation"), notForAgents: "unassign hostnames"},
 	// The box's containers of every organisation.
 	"PlatformPS": {check: operatorCheck(), risk: notRisky, reads: true},
+
+	// Image cleanup on the nodes: the operators'.
+	"CleanupStatus":  {check: operatorCheck(), risk: notRisky, reads: true},
+	"RequestCleanup": {check: operatorCheck(), risk: always("clean up a node's images"), notForAgents: "clean up nodes"},
+	// The box's notification channels, the operators' (the default
+	// organisation's box channels). A channel write's body may carry its
+	// URL, masked in any hold as an organisation's is; a webhook secret is
+	// never minted for an agent.
+	"BoxChannels":            {check: operatorCheck(), risk: notRisky, reads: true},
+	"CreateBoxChannel":       {check: operatorCheck(), risk: channelRule("add a box notification channel")},
+	"UpdateBoxChannel":       {check: operatorCheck(), risk: channelRule("change a box notification channel")},
+	"DeleteBoxChannel":       {check: operatorCheck(), risk: always("remove a box notification channel")},
+	"RotateBoxWebhookSecret": {check: operatorCheck(), risk: always("replace a box webhook secret"), notForAgents: "mint a webhook secret"},
+	"TestBoxChannel":         {check: operatorCheck(), risk: notRisky},
 	// The box's own platform secrets: the tunnel token and the self-backup
 	// target's password.
 	"SetPlatformSecret": {check: operatorCheck(), risk: setPlatformSecretRule},
@@ -261,6 +308,12 @@ var methodTable = map[string]methodDecl{
 	"RenamePrefixes": {check: operatorCheck(), risk: notRisky},
 	// The settling of apps left renaming or moving (sheerglassd's loop).
 	"SettleApps": {check: operatorCheck(), risk: notRisky},
+	// The notification worker (sheerglassd's loop): routes the outbox and
+	// delivers, as the box itself.
+	"NotifyDeliver": {check: operatorCheck(), risk: notRisky},
+	// The notification watcher (sheerglassd's loop): raises what no job
+	// raises (nodes, missed backups, tokens, the certificate, releases).
+	"NotifyWatch": {check: operatorCheck(), risk: notRisky},
 	// The hourly clean-up of agent access (the scheduler's).
 	"SweepOAuth": {check: operatorCheck(), risk: notRisky},
 	// A join token (with replace, for a registered name) can take over a

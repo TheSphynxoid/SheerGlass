@@ -229,6 +229,14 @@ var routes = []struct {
 	{Route{http.MethodGet, "/account", api.ClassPublic}, page, needMember, (*UI).accountPage},
 	{Route{http.MethodPost, "/account/totp/rotate", api.ClassPublic}, action, needMember, (*UI).rotateTOTP},
 	{Route{http.MethodPost, "/account/totp/rotate/confirm", api.ClassPublic}, action, needMember, (*UI).confirmRotateTOTP},
+	// The account's own email address (any session, an operator's of no
+	// organisation too): set and verified with the service's own checks;
+	// the link's page only shows a button that posts its token; the
+	// Overview's card is put off for good.
+	{Route{http.MethodPost, "/account/email", api.ClassPublic}, action, needSession, (*UI).setAccountEmail},
+	{Route{http.MethodPost, "/account/email/verify", api.ClassPublic}, action, needSession, (*UI).verifyAccountEmail},
+	{Route{http.MethodGet, "/account/email/verify", api.ClassPublic}, page, needSession, (*UI).emailVerifyPage},
+	{Route{http.MethodPost, "/account/email/prompt/dismiss", api.ClassPublic}, action, needSession, (*UI).dismissEmailPrompt},
 	// Members: an organisation page (an app-scoped member sees only their
 	// own roles, on the Account page). A role is given on the organisation or
 	// on apps; one role, or the whole membership, is removed.
@@ -255,6 +263,13 @@ var routes = []struct {
 	{Route{http.MethodPost, "/approvals/{id}/approve", api.ClassPublic}, action, needMember, (*UI).approveHold},
 	{Route{http.MethodPost, "/approvals/{id}/deny", api.ClassPublic}, action, needMember, (*UI).denyHold},
 	{Route{http.MethodPost, "/approvals/{id}/fill", api.ClassPublic}, action, needsOrg(authz.SecretsWrite, authz.AppRead, authz.OrgRead), (*UI).fillHold},
+	// The person's inbox, across their organisations (an operator's of no
+	// organisation: the box's), and their mutes in the session's
+	// organisation (a member's: the service checks it).
+	{Route{http.MethodGet, "/notifications", api.ClassPublic}, page, needSession, (*UI).inboxPage},
+	{Route{http.MethodPost, "/notifications/read", api.ClassPublic}, action, needSession, (*UI).markRead},
+	{Route{http.MethodPost, "/notifications/mutes", api.ClassPublic}, action, needMember, (*UI).setMute},
+	{Route{http.MethodPost, "/notifications/mutes/{id}/delete", api.ClassPublic}, action, needMember, (*UI).deleteMute},
 	{Route{http.MethodPost, "/sign-out", api.ClassPublic}, action, needSession, (*UI).signOut},
 	{Route{http.MethodPost, "/sign-out-everywhere", api.ClassPublic}, action, needSession, (*UI).signOutEverywhere},
 	{Route{http.MethodGet, "/platform", api.ClassPrivate}, platform, needPlatform, (*UI).platformOverview},
@@ -268,6 +283,14 @@ var routes = []struct {
 	{Route{http.MethodGet, "/platform/hosts", api.ClassPrivate}, platform, needPlatform, (*UI).platformHostsPage},
 	{Route{http.MethodPost, "/platform/hosts", api.ClassPrivate}, platform, needPlatform, (*UI).platformAssignHost},
 	{Route{http.MethodPost, "/platform/hosts/{host}/unassign", api.ClassPrivate}, platform, needPlatform, (*UI).platformUnassignHost},
+	{Route{http.MethodGet, "/platform/notify", api.ClassPrivate}, platform, needPlatform, (*UI).platformNotifyPage},
+	{Route{http.MethodPost, "/platform/notify/channels", api.ClassPrivate}, platform, needPlatform, (*UI).platformCreateChannel},
+	{Route{http.MethodPost, "/platform/notify/channels/{name}", api.ClassPrivate}, platform, needPlatform, (*UI).platformUpdateChannel},
+	{Route{http.MethodPost, "/platform/notify/channels/{name}/delete", api.ClassPrivate}, platform, needPlatform, (*UI).platformDeleteChannel},
+	{Route{http.MethodPost, "/platform/notify/channels/{name}/test", api.ClassPrivate}, platform, needPlatform, (*UI).platformTestChannel},
+	{Route{http.MethodPost, "/platform/notify/channels/{name}/secret", api.ClassPrivate}, platform, needPlatform, (*UI).platformRotateWebhookSecret},
+	{Route{http.MethodGet, "/platform/cleanup", api.ClassPrivate}, platform, needPlatform, (*UI).platformCleanupPage},
+	{Route{http.MethodPost, "/platform/cleanup/{node}", api.ClassPrivate}, platform, needPlatform, (*UI).platformRequestCleanup},
 	{Route{http.MethodPost, "/platform/secrets", api.ClassPrivate}, platform, needPlatform, (*UI).platformSetSecret},
 	{Route{http.MethodPost, "/platform/invites", api.ClassPrivate}, platform, needPlatform, (*UI).platformInvite},
 	{Route{http.MethodPost, "/platform/accounts/{account}/operator", api.ClassPrivate}, platform, needPlatform, (*UI).platformOperator},
@@ -338,6 +361,20 @@ var routes = []struct {
 	{Route{http.MethodPost, "/dns/delete", api.ClassPrivate}, action, needsOrg(authz.DNSWrite, authz.AppRead, authz.OrgRead), (*UI).dnsDelete},
 	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).secretsPage},
 	{Route{http.MethodPost, "/secrets/{app}", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead), (*UI).setSecretPage},
+	// Notifications: the organisation's channels (changed with
+	// notify.manage on the organisation) and rules (with notify.manage
+	// anywhere: an admin on some apps sets rules limited to them). Every
+	// answer is the page, which lists the channels, the rules and the
+	// apps a rule may name.
+	{Route{http.MethodGet, "/notify", api.ClassPublic}, page, needsAny(authz.NotifyRead, authz.AppRead), (*UI).notifyPage},
+	{Route{http.MethodPost, "/notify/channels", api.ClassPublic}, action, needsOrg(authz.NotifyManage, authz.NotifyRead, authz.AppRead), (*UI).createChannel},
+	{Route{http.MethodPost, "/notify/channels/{name}", api.ClassPublic}, action, needsOrg(authz.NotifyManage, authz.NotifyRead, authz.AppRead), (*UI).updateChannel},
+	{Route{http.MethodPost, "/notify/channels/{name}/delete", api.ClassPublic}, action, needsOrg(authz.NotifyManage, authz.NotifyRead, authz.AppRead), (*UI).deleteChannel},
+	{Route{http.MethodPost, "/notify/channels/{name}/test", api.ClassPublic}, action, needsOrg(authz.NotifyManage, authz.NotifyRead, authz.AppRead), (*UI).testChannel},
+	{Route{http.MethodPost, "/notify/channels/{name}/secret", api.ClassPublic}, action, needsOrg(authz.NotifyManage, authz.NotifyRead, authz.AppRead), (*UI).rotateWebhookSecret},
+	{Route{http.MethodPost, "/notify/rules", api.ClassPublic}, action, needsAny(authz.NotifyManage, authz.NotifyRead, authz.AppRead), (*UI).createRule},
+	{Route{http.MethodPost, "/notify/rules/{name}", api.ClassPublic}, action, needsAny(authz.NotifyManage, authz.NotifyRead, authz.AppRead), (*UI).saveRule},
+	{Route{http.MethodPost, "/notify/rules/{name}/delete", api.ClassPublic}, action, needsAny(authz.NotifyManage, authz.NotifyRead, authz.AppRead), (*UI).deleteRule},
 	{Route{http.MethodGet, "/settings", api.ClassPublic}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsFirst},
 	{Route{http.MethodGet, "/settings/updates", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesPage},
 	{Route{http.MethodGet, "/settings/updates/status", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesStatus},

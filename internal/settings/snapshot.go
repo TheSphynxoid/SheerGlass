@@ -49,6 +49,32 @@ type Public struct {
 	DNS01TokenSet bool
 }
 
+// The values of smtp.tls.
+const (
+	SMTPStartTLS = "starttls"
+	SMTPTLS      = "tls"
+	SMTPNone     = "none"
+)
+
+// DefaultSMTPPort is smtp.port unset: the submission port.
+const DefaultSMTPPort = 587
+
+// SMTPPasswordVault is the platform vault name of smtp.password.
+const SMTPPasswordVault = "SMTP_PASSWORD"
+
+// SMTP is an organisation's mail server for notifications (the smtp.*
+// keys). In the default organisation it is the box's, which every
+// organisation without a Host of its own uses. The password stays in the
+// vault (SMTPPasswordVault); PasswordSet says whether it is there.
+type SMTP struct {
+	Host        string
+	Port        int
+	Username    string
+	From        string
+	TLS         string
+	PasswordSet bool
+}
+
 // Snapshot is one org's settings, built by Build and never modified after:
 // share it, don't change it. Required settings that are unset are "".
 type Snapshot struct {
@@ -79,6 +105,23 @@ type Snapshot struct {
 	// AgentExtraRisky are the API actions the org holds for approval when
 	// an agent calls them, beyond the built-in ones (agents.extra_risky).
 	AgentExtraRisky []string
+	// SMTP is the org's mail server (smtp.*); Host "" means the box's.
+	SMTP SMTP
+	// NotifyAllowedPrivateHosts are the hosts notifications may reach
+	// though they are private (notify.allowed_private_hosts, server).
+	NotifyAllowedPrivateHosts []string
+	// Cleanup is the nodes' image cleanup (cleanup.*, server).
+	Cleanup Cleanup
+}
+
+// Cleanup is when and how much each node's agent cleans up: Time is HH:MM
+// in the node's own time, Threshold the Docker disk use in percent above
+// which a timed run removes images, Keep the deployments whose images each
+// service keeps.
+type Cleanup struct {
+	Time      string
+	Threshold int
+	Keep      int
 }
 
 // Build makes a snapshot from stored values (setting key to JSON). An
@@ -222,6 +265,9 @@ func (s *Snapshot) Check() error {
 	}
 	if s.Telemetry.VMPort == s.Telemetry.VLPort {
 		errs = append(errs, fmt.Errorf("telemetry.vm_port and telemetry.vl_port are both %d; they must differ", s.Telemetry.VMPort))
+	}
+	if s.SMTP.Host != "" && s.SMTP.From == "" {
+		errs = append(errs, errors.New("smtp.from: a mail server (smtp.host) needs a sender address"))
 	}
 	if t := s.Backup.SelfTarget; t != "" && !slices.ContainsFunc(s.Backup.Targets, func(c config.TargetConf) bool { return c.Name == t }) {
 		errs = append(errs, fmt.Errorf("backup.self_target: %q is not one of backup.targets", t))

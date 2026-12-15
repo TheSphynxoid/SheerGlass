@@ -72,6 +72,48 @@ type Runtime interface {
 	// returns nil when the container's stream ends and ctx's error when ctx
 	// ends; the checks, framing and errors are ContainerLogs's.
 	FollowLogs(ctx context.Context, name string, since time.Time, w io.Writer) error
+
+	// Watch calls changed on each die, start, restart or health_status
+	// event of a managed (sheerglass.managed=true) container that is not a
+	// run container. It returns when ctx ends (ctx's error) or the event
+	// stream breaks (the error that broke it); the caller watches again.
+	// changed must not block. Events carry no env: nothing of one is kept.
+	Watch(ctx context.Context, changed func()) error
+	// Disks measures the filesystems of Docker's root directory ("docker")
+	// and of the data root ("data"). A runtime that cannot measure them
+	// returns nil.
+	Disks(ctx context.Context) ([]Disk, error)
+
+	// Images lists the images on the node, each with whether any container
+	// uses it: running or stopped, SheerGlass's or not. It is an error,
+	// never a partial list, when the engine does not give both lists whole.
+	Images(ctx context.Context) ([]Image, error)
+	// UntagImage removes ref, one of image id's tags or repo digests as
+	// Images gave it, and the image with it when that was its last
+	// reference. It never forces and never prunes parents. It removes
+	// nothing and wraps ErrImageKept when ref does not name image id now, a
+	// container uses the image, ref is a digest and the image has a tag, or
+	// the engine refuses. deleted says the image itself is gone.
+	UntagImage(ctx context.Context, id, ref string) (deleted bool, err error)
+}
+
+// Image is one image on the node, as the engine lists it: its ID, its tags
+// and repo digests in the engine's own spelling, its size (layers it shares
+// with other images included), and whether any container uses it.
+type Image struct {
+	ID            string
+	Tags, Digests []string
+	Size          int64
+	InUse         bool
+}
+
+// ErrImageKept is wrapped by an UntagImage that left the image as it was.
+var ErrImageKept = errors.New("the image is kept")
+
+// Disk is one filesystem's use, in bytes.
+type Disk struct {
+	Name                  string // "docker" or "data"
+	UsedBytes, TotalBytes int64
 }
 
 // ErrNoContainer is wrapped by ContainerLogs when there is no such container.
@@ -100,6 +142,10 @@ type RunSpec struct {
 	Networks  []model.NetworkSpec
 	Volumes   []model.VolumeSpec
 	Deadline  time.Time
+	// OnImage, when set, is called once StartRun has the run's image on the
+	// node (found or pulled), before the container is created, with its use
+	// (Service "run:run", no Deployment). It must not block.
+	OnImage func(ImageUse)
 }
 
 // RunContainer is one run container as the engine sees it.
@@ -114,15 +160,37 @@ type RunContainer struct {
 // Observed is one managed container as the engine sees it. Error is built
 // from engine error messages only, never from env or secret values.
 // StartedAt is when the running container last started (zero when it is
-// not running): a live rename leaves it unchanged.
+// not running): a live rename leaves it unchanged. RestartCount is how
+// often the engine restarted it under its restart policy, ExitCode and
+// FinishedAt its last exit (zero when it never exited or the runtime could
+// not read them).
 type Observed struct {
 	Name, State, Health, ConfigHash, Error string
 	Labels                                 map[string]string
 	StartedAt                              time.Time
+	RestartCount, ExitCode                 int
+	FinishedAt                             time.Time
 }
 
-// Report is the outcome of an Apply.
+// Report is the outcome of an Apply. Images is every image the apply had
+// on the node for a container (found or pulled), one entry per container,
+// also when the apply failed after it had them.
 type Report struct {
 	Containers []Observed
 	Events     []string
+	Images     []ImageUse
+}
+
+// ImageUse is one image a container of SheerGlass's uses, as the engine
+// identifies it: Ref is the reference the container names, ID the local
+// image ID and Digests its repo digests (both from the engine's inspect,
+// never parsed from text). Pulled says this use pulled it. Org, App,
+// Service and Deployment come from the container's labels: Service is the
+// service's name, "resource:<name>" for a resource and "run:run" for a run.
+// It carries no registry credential.
+type ImageUse struct {
+	Ref, ID                       string
+	Digests                       []string
+	Pulled                        bool
+	Org, App, Service, Deployment string
 }

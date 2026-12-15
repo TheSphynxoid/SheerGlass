@@ -66,6 +66,13 @@ func TestChooseFollowerOneNodeAtATime(t *testing.T) {
 			nodes: []followNode{n("a", "v0.4.0", 90*time.Second)},
 			st:    followState{Server: sv, TimedOut: map[string]followMiss{"a": miss(time.Hour, "v0.4.0")}},
 			want:  followState{Server: "v0.6.0", Node: "a", Since: now}},
+		{name: "a node that is applying is not asked", server: sv,
+			nodes: []followNode{{Key: "a", Version: "v0.4.0", LastSeen: ago(90 * time.Second), Applying: true}, n("b", "v0.4.0", 10*time.Second)},
+			want:  followState{Server: sv, Node: "b", Since: now}},
+		{name: "a node asked just before it applies gives its turn back, and has not missed it", server: sv,
+			nodes: []followNode{{Key: "a", Version: "v0.4.0", LastSeen: ago(10 * time.Second), Applying: true}},
+			st:    followState{Server: sv, Node: "a", Since: ago(16 * time.Minute)},
+			want:  followState{Server: sv}},
 		{name: "all done", server: sv,
 			nodes: []followNode{n("a", "v0.5.0", 50*time.Second)},
 			st:    followState{Server: sv, Node: "a", Since: ago(time.Minute)},
@@ -124,6 +131,31 @@ func TestPollTargetsOneOlderAgent(t *testing.T) {
 	// An agent that sends no version (older than this protocol) gets none.
 	if a, err = f.node.Poll(ctx, f.nodeID, 0, ""); err != nil || a.TargetVersion != "" {
 		t.Fatalf("no version: %+v, %v", a, err)
+	}
+}
+
+// The polls of a node that is applying use up no turn to upgrade: they are
+// answered no version and no assignment, however long it takes, and the
+// first poll after is asked. The version they name is kept (a log stream
+// asks an agent again when it changes).
+func TestApplyingNodeKeepsItsTurnToUpgrade(t *testing.T) {
+	f := newFixtureWith(t, 20*time.Millisecond, func(c *fixtureConf) { c.Version = "v0.19.0" })
+	ctx := context.Background()
+	if _, err := f.st.PutAssignment(ctx, f.nodeID, []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	fol := &f.srv.Service().follow
+	if err := f.node.PollApplying(ctx, f.nodeID, "v0.18.0"); err != nil {
+		t.Fatal(err)
+	}
+	if st := fol.state; st.Node != "" {
+		t.Errorf("a node that is applying was asked to upgrade: %+v", st)
+	}
+	if v := fol.version(nodeKey(f.nodeID)); v != "v0.18.0" {
+		t.Errorf("version = %q while it applies, want v0.18.0", v)
+	}
+	if a, err := f.node.Poll(ctx, f.nodeID, 1<<40, "v0.18.0"); err != nil || a.TargetVersion != "v0.19.0" {
+		t.Errorf("the first poll after the apply: %+v, %v", a, err)
 	}
 }
 

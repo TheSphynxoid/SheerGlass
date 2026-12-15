@@ -487,7 +487,7 @@ func TestReportCompletesDeployment(t *testing.T) {
 		Events:     []Event{{Kind: "apply.error", Message: "pull failed"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if d := latest(t, f, "blog"); d.ID != dep2 || d.State != "failed" || !strings.Contains(d.Error, "pull failed") {
+	if d := latest(t, f, "blog"); d.ID != dep2 || d.State != "failed" || !strings.Contains(d.Error, reasonUnknown) {
 		t.Fatalf("deployment = %+v", d)
 	}
 	e, ok := findEntry(f.auditActions(t), "deploy.failed")
@@ -1348,7 +1348,7 @@ func TestRegistryLoginIsServedForTheRegistryOnly(t *testing.T) {
 			t.Errorf("%s: %+v %v", other, l, err)
 		}
 	}
-	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"registry.username": "bot"}), false); err != nil {
+	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"registry.username": "bot", "registry.pull_token": token}), false); err != nil {
 		t.Fatal(err)
 	}
 	if l, _ = loginFor(ctx, f.node, f.nodeID, img, org); l == nil || l.Username != "bot" {

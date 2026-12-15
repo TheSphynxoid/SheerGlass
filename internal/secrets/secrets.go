@@ -111,9 +111,34 @@ func (v *Vault) dataKey(ctx context.Context, sc *store.Scoped, create bool) ([]b
 // audit appends e, about app, to the handle's organisation's chain inside
 // the handle's transaction (tx is a handle sc.Tx gave), through the handle.
 func (v *Vault) audit(ctx context.Context, tx *store.Scoped, app string, e audit.Entry) error {
+	if to, ok := ctx.Value(auditToKey{}).(auditTo); ok {
+		e.OrgID, e.App = to.org, app
+		_, err := to.log.Append(ctx, e)
+		return err
+	}
 	e.OrgID, e.App = tx.Org(), app
 	_, err := v.log.With(tx).Append(ctx, e)
 	return err
+}
+
+type auditToKey struct{}
+
+type auditTo struct {
+	log *audit.Log
+	org string
+}
+
+// AuditTo returns ctx in which the vault's entries (secret.set,
+// secret.delete, secret.reveal) go to org's log through l, in place of
+// the log of the handle's organisation. l must join the write's
+// transaction (audit.Log.In with the transaction's store), so the secret
+// and its entry still commit together. It is for secrets kept in one
+// organisation's vault on behalf of another log's owner: the box's
+// notification channels, the operators', kept in the default
+// organisation and audited in the platform log, which its members do not
+// read.
+func AuditTo(ctx context.Context, l *audit.Log, org string) context.Context {
+	return context.WithValue(ctx, auditToKey{}, auditTo{log: l, org: org})
 }
 
 // put writes a secret through tx, a handle in a transaction, and audits it.

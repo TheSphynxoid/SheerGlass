@@ -201,8 +201,14 @@ func (d *Driver) StartRun(ctx context.Context, spec runtime.RunSpec) error {
 	}
 	// The image is pulled outside the lock: a slow pull must not hold up
 	// an Apply. Everything from the network check on is inside it.
-	if _, err := d.ensureImage(ctx, spec.Container.Image, spec.Container.Labels[resolve.LabelOrg]); err != nil {
+	f, err := d.ensureImage(ctx, spec.Container.Image, spec.Container.Labels[resolve.LabelOrg])
+	if err != nil {
 		return fmt.Errorf("run %s: %w", spec.ID, err)
+	}
+	// The image is on the node now, whatever happens to the run: its use
+	// is reported for the agent's record (imagerecord.go).
+	if spec.OnImage != nil && f.ID != "" {
+		spec.OnImage(imageUse(spec.Container.Image, f, spec.Container.Labels, runService))
 	}
 	d.applyMu.Lock()
 	defer d.applyMu.Unlock()

@@ -24,6 +24,12 @@ listed.
   X25519 + ML-KEM-768 seal (a new sealed-file version, old ones still
   read), and hybrid Ed25519 + ML-DSA release signatures once Go's standard
   library carries ML-DSA (a new root key, rolled out like a key rotation).
+- **A box with a private release repository sees no patch behind a newer
+  minor.** With `token_file` in `release.yaml` only root can read the list of
+  releases, and its daily check records the newest release alone, so such a
+  box is not offered (nor takes by itself) a patch of its own minor once a
+  newer one is out. `sheerglass upgrade --to vX.Y.Z` still installs it. Fix:
+  have the root check record every published version.
 - **The CLI does not update itself.** Download a new one from the release
   (`gh release download` while the repository is private) and replace it.
   Fix: `sheerglass self-update`, verified like the box side.
@@ -1195,9 +1201,6 @@ listed.
 
 ## Registry pull login (registry.pull_token)
 
-- The token is not bound to the registry host it was set for: an owner who
-  points `registry` at another host gets it sent there at the next pull.
-  Store the host with the token and stop serving it when `registry` changes.
 - Superseded by the image repository on the box (to be designed).
 - The "registry login" checklist item counts a set pull token as every node
   logged in, even for a node on an agent older than v0.3.1 (which never
@@ -1409,8 +1412,8 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   `agents.extra_risky: ["SetEnv", "ResetEnv"]`. Fix if it bites: hold a
   host-like value in any app.
 - **The risk table's remaining gaps.** `Logs` is not held (an app that logs its secrets leaks them; accepted as
-  day-to-day work). A job's schedule alone changing is not a change that
-  holds a deploy.
+  day-to-day work). A job removed, or its schedule alone changed, does not
+  hold a deploy, nor do a service's `size` and `limits` or a volume's size.
 - **Clocks.** `DecideHold`, `FinishHold`, `FillSecret` and `holdGate` use
   `time.Now` where the rest of the service uses `s.now`. Fix: one clock.
 - **Agent audit and principal details.** `refuseAgent` has an empty
@@ -1614,3 +1617,266 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   known". Fix: a read-only service method returning the deploy's own plan
   (`deployImages` and resource changes), shared by the UI, the hold and
   the CLI.
+
+## Notifications (v0.18.0)
+
+- **An operator of no organisation reads the box's inbox only in the web
+  UI.** The inbox routes (`/v1/notifications`) are member routes, so a
+  platform token (an operator with no membership) cannot list or mark the
+  box's notifications through the API or `sheerglass notifications`; the
+  UI's Inbox page can. Fix: an access kind admitting a signed-in account
+  or a member, or a `/v1/platform/notifications` pair.
+- **An account holder can send verification mail to any address, about
+  twice a minute.** `account email set` mails a code to the address typed,
+  once per fresh authenticator code (one per 30-second step), so a person
+  with a working sign-in and authenticator can send a few mails a minute
+  to an address that is not theirs, from the box's mail server. Fix: a
+  per-account daily cap on verification mails, or a cool-down per address.
+- **Old images of an app that left a node stay there.** A node's cleanup
+  history (`/v1/nodes/{id}/cleanup/images`) lists only the apps with a
+  container, volume or network on the node, so the images of an app moved
+  to another node, or deleted, are never named by it. The agent removes
+  those it recorded as pulled, but for each service's newest
+  `cleanup.keep` deployments in its record (an app's old name after a
+  rename keeps its newest the same way); images from before v0.18.0 stay
+  until an operator removes them by hand. Fix: keep the history of apps that left
+  the node for a while, or let the agent treat an image no current app's
+  history names as removable after the 7-day rule.
+- **A deployment's images are worked out again from its spec.** The
+  history names a service's image by the image the deployment was given
+  (a build's) or else the spec's `image:` at that deployment's version,
+  and a postgres resource's by its version's image. An override or a
+  future way of choosing an image outside the spec would be missed. An
+  app with a spec version that is gone or no longer parses is sent as
+  incomplete, so cleanup keeps all its images until that deployment is
+  past its newest 20.
+  Fix: record each deployment's resolved image per service when it is
+  made.
+- **An image left with no tag and no digest is not cleaned up.** Cleanup
+  removes an image only by a tag or repo digest the engine lists for it.
+  An engine that lists neither for an image whose tag moved (one with the
+  containerd image store may) keeps that image until an operator prunes it.
+  Fix: remove such an image by its ID, once that is shown to be safe on
+  both image stores.
+- **A cleanup's freed space is an upper bound.** It adds up the sizes of
+  the images deleted, shared layers included. Fix: measure the Docker disk
+  before and after the pass.
+- **After an agent restart a full disk may wait a day for its cleanup.**
+  The agent does not remember that the day's timed run was due or under
+  way, so it waits for the next `cleanup.time`; "clean up now" works at
+  once. Fix: store the last timed run in the state dir.
+- **A wrong clock can hold image cleanup back, and one case is not seen.**
+  The image record never moves its beginning back, so a node whose clock
+  once stood far ahead removes nothing until 7 days after that time;
+  deleting `images.json` in the state dir while the agent is stopped starts
+  the record again. The other
+  way, a clock that was behind for a whole boot and is right after the next
+  one looks like a node that was switched off: the record then counts the
+  time between as covered. Fix: compare with the server's time in its
+  answers.
+- **A cleanup cut off by a crash is missing from the audit log.** A run the
+  agent's stop cuts short is still reported; one a crash cuts short is
+  only in the agent's log, and not even there until the run ended. Fix:
+  store each removal in the state dir until it is reported.
+- **The cleanup time is the node's local time,** like backup schedules,
+  not the box's as the design says: the server does not know a node's
+  time zone.
+- **An image another tool pulled can be removed.** When a deployment in the
+  node's history names exactly its ref and the agent has no record of it,
+  the engine cannot say who pulled it, so it counts as SheerGlass's once
+  nothing keeps it. It is documented in docs/agents.md. Fix: label or record
+  what SheerGlass pulled from the first deploy on, and drop the history as
+  proof once every node's record covers it.
+- **Images other software left are never cleaned up,** nor are build cache
+  and volumes: cleanup touches only SheerGlass's own. Fix: an opt-in per
+  node, off by default, with a preview of what would go.
+- **A state dir that cannot be written can make lost uses count as
+  covered.** When a save of the image record fails, the agent removes
+  `images.whole`, so that its next start begins the 7 days again. On a disk
+  that fails or turned read-only that removal fails too, with no log line,
+  and so does the write of `last-report`: the next start then looks like a
+  node that was switched off. Deploys stop there as well, so only runs' uses
+  can be lost, and the harm is an image pulled again. Fix: log the failed
+  removal, and begin the 7 days again when the last save before a stop is
+  not known to have worked.
+- **A failed agent upgrade starts the 7 days of cleanup again,** since the
+  version that rolled back has written the image record. Fix: keep the
+  version that last reported in the record, and accept that one too.
+- **A node without a hardware clock that reboots at least weekly may never
+  clean up.** Its clock is set forward after each boot, and every such jump
+  starts the 7 days again. Fix: the server's time, as above.
+- **The image record is pruned only by a cleanup,** so on a node whose disk
+  never fills it grows slowly. Fix: drop the records of images the engine no
+  longer lists on a slow timer.
+- **Only the public entry's certificate is watched, and only in direct
+  mode.** Caddy renews the certificates of app hosts, and nothing says when a
+  renewal keeps failing. Fix: the agent reads each served host's expiry on
+  the ingress node and reports it, and `cert.expiring` becomes an app's
+  event too.
+- **No subscriptions, digests or quiet hours.** Who hears what is decided by
+  rules on roles, and a person can only mute email. Fix: per-person choices
+  of kinds and channels on top of the rules, a daily digest, and quiet hours
+  that hold warnings back but never critical alerts.
+- **Nothing outside watches the box or an app's URL.** A box that is down
+  sends no alert, and a service that runs but answers errors raises none
+  without a health check. Fix: uptime checks from another place (a second
+  node, or a push to an outside monitor that alerts when it stops).
+- **No SMS of SheerGlass's own.** Only the `twilio` channel sends texts, with
+  the organisation's own account. Fix: wait for someone to need it.
+- **A verified email address cannot recover an account.** A lost password or
+  authenticator still needs an operator. Fix: design recovery by email with
+  a second factor, since an address alone must not open an account.
+- **The link in a notification is a path,** such as `/apps/shop`, in mail and
+  webhooks too, so it cannot be clicked there. Fix: put
+  `https://<public.hostname>` before it when `public.mode` is on and the page
+  is served there.
+- **An app's older notifications stay behind when it moves.** Its events and
+  inbox rows stay in the source organisation, as its backups from before the
+  move do, so people with the whole organisation still read them there. A
+  rule or a mute limited to the app also stays, and matches nothing. Fix:
+  move or delete them in the move's transaction, and name them in its plan.
+- **Errors stored before v0.18.0 may still quote a secret.** Docker's
+  messages are replaced, and other tools' redacted, since v0.18.0; the audit entries, deployments,
+  runs, backup runs and imports from before keep the text the node sent. The
+  audit log is hash-chained, so its entries are never changed. What an owner
+  can do: look through them, and set a new value for any secret they quote.
+  Fix for the other records: redact them once, at an upgrade.
+- **A secret in another form is not removed from an error.** Values are
+  matched as they are, so one printed as base64, URL-encoded or JSON-escaped
+  stays in the stored text and in the message. Fix: also match those forms of
+  each value.
+- **A secret's old value is not removed from an error.** Only the values in the
+  vault when the report arrives are known, so a container still running with
+  one that was replaced or deleted since can quote it. Fix: keep the replaced
+  value, sealed, until no container runs with it.
+- **A very short secret makes errors hard to read.** A value such as `1` is
+  removed wherever it stands in the text. Fix: refuse, or warn about, very
+  short secret values.
+- **Text of other tools is redacted, not replaced.** Docker's messages never
+  leave the intake (`internal/api/nodetext.go`); these still carry a tool's
+  own text, without the secret values the vault holds. A full redaction layer
+  must cover each:
+  - restic: backups, checks and prunes of a node, and the box's own backup
+    (`backup_runs`, `backup.*`, the notification);
+  - the Postgres tools (`pg_dump`, `pg_restore`, `psql`, `createdb`) in
+    backups, full checks, imports and restores. Docker's error for a tool
+    that could not run is replaced;
+  - rsync and the file system in volume imports and restores (`imports`,
+    `import.*`), and the names of the tables that differ (`mismatched`);
+  - a node's refusal of a volume copy or a log read: the agent's words with
+    the system's error, shown to who asked and not stored;
+  - an agent's self-upgrade error (`upgrade.*`), and the box's own, which
+    `sheerglassd` records as its updater wrote it;
+  - the server's own error for a run it could not prepare or start;
+  - what Cloudflare and the notification services answer the server: their
+    tokens and URLs are removed, nothing else is.
+- **restic's error is cut on the agent before the server redacts it.** The
+  agent keeps the last 2048 bytes (`internal/backup/restic.go`), so a secret
+  across that cut keeps its end, which no longer matches a value. Fix, in
+  root-run code: remove the job's own values (the repository password, the
+  target's keys) before the cut, and cut at a line's start.
+- **A refusal is cut on the agent too,** at 300 bytes, with the same effect on
+  a secret across the cut. Fix: the same.
+- **Only long lines of a multi-line secret are matched on their own.** A line
+  of 16 bytes or more is removed from a tool's error; a shorter one stays,
+  since it is too often ordinary text.
+- **The agent's journal lacks some of Docker's messages.** SheerGlass drops
+  the text, and the agent does not log its account of an apply (the
+  `runtime` events): why a network no longer needed, an old files directory
+  or a container's old name could not be removed or changed, and why a
+  container could not leave a network. Nor does it log which sealed value of
+  a run it could not open. Fix, in root-run code: log each event, and the
+  error of a run that ends before it starts.
+- **An unusual message of Docker's is not explained.** The reasons are
+  matched by the words Docker and the agent use today; a new wording, or a
+  message that fits two reasons, gets the general sentence. Fix: add it to `dockerReasons`, with a sample in its
+  test. A later agent could send a reason's code instead of text.
+- **`notify_deliveries.last_error` can hold another organisation's view of
+  the box's mail server.** An organisation's mail goes through the box's, and
+  a refusal's text is stored with the delivery. No route shows it. Fix: make
+  it generic before any route does.
+- **A failed read of the release list is tried again about hourly,** not once
+  a day: only a good answer moves the next read. Fix: space the failed ones
+  out too.
+- **A node that is never free is never cleaned up, and only its agent's log
+  says so.** A cleanup waits for running runs and deploys, then gives up.
+  Fix: raise `cleanup.failed` with "the node was too busy" after some days.
+- **Deliveries are sent one after another.** A slow provider can take the 15
+  seconds each send has, so several delay everyone's messages, though no
+  organisation takes another's turn. Fix: send for a few organisations at
+  once.
+- **In mail, a tool's text is plain text,** and a mail program may turn an
+  address in it into a link. In chat channels it does not. Fix: the same for
+  mail.
+- **An apply of more than 2 hours looks like a stuck agent,** and the node
+  raises `node.down`. Until then nothing is told of the node's other apps,
+  since it reports nothing while it applies: a service of another app that
+  goes down is told of later, and where applies follow each other without a
+  break, only after 2 hours. Fix: report the progress of a pull and the
+  containers' state meanwhile.
+- **An agent that says for ever that it applies, and reports nothing, is told
+  of by nobody.** It polls, so it is not down, and after 25 minutes its last
+  report is too old to use. SheerGlass's own agent stops saying so after 2
+  hours. Fix: an operator's alert for a node that has not reported for hours.
+- **Restarts are not counted while a node applies,** so on a node that is
+  nearly always at work a crash loop can go without `service.restarting`.
+  Fix: count the rise between two reports, whenever they come.
+- **A deployment that never settles stays `running`.** Its app is watched as
+  usual after 15 minutes, but nothing ends the deployment until the next one.
+  Fix: end it as failed after a time, with what is missing.
+- **A save tells which private hosts are allowed.** The list is masked for
+  everyone but operators, but whoever may add a channel learns whether a host
+  is on it, since the save is accepted or refused. Fix: none cheap; allow
+  only hosts it is fine for the organisations to know of.
+- **A token with the `write` scope alone can add a webhook,** which sends the
+  organisation's alerts to any public host. Settings that point data
+  elsewhere need `write` and `secrets`. Fix: ask for both here too.
+- **Small gaps in the rules.** Saving a rule under the name of one you cannot
+  see answers 409, which tells that it exists. Deleting a rule you see but
+  may not change (one of its apps is outside your `notify.manage`) answers
+  404, not 403. Editing a rule in the web UI drops an app that was deleted.
+  Fix: the same answer for every taken name, a 403 for a visible rule, and
+  the deleted app shown ticked.
+- **Adding a channel leaves two names in the audit log.** Beside
+  `notify.channel_add`, the vault writes `secret.set` for
+  `_notify/CHANNEL_<id>`: an id, never a value. Fix: skip the vault's entry
+  when the caller writes its own in the same transaction.
+- **Setting an email address and verifying one at the same moment can void
+  the new code.** While the mail is being sent, the new check is stored and
+  the address is still the old one, so a code typed then drops it; and a mail
+  that fails to send leaves an earlier unverified address without a working
+  code. Nothing wrong is verified, and setting the address again recovers.
+  Fix: keep a check whose address is not the account's, and store it only
+  once the mail is sent.
+- **The hash of an emailed code is made without a key.** A code has six
+  digits, so whoever can read the database, or a backup of it, could work out
+  one that is still valid (24 hours). It verifies an email address and nothing
+  else. Fix: hash it with a key the database does not hold.
+- **The app list can show an old CPU figure as the current one.** It shows
+  the last point that has a figure, and a container has none for 2 minutes
+  after a restart: one that restarts over and over keeps an old figure for up
+  to an hour, and of several services one without a figure is left out of the
+  sum. Fix: a dash when the latest points have none.
+- **An app renamed in the middle of a service check can alert twice.** The
+  watcher reads an app's containers and then its id; a rename between the two
+  closes an open `service.down`, which is raised again about 2 minutes later.
+  Fix: read both in one statement.
+- **The server guesses whether an agent reports restart counts.** It takes a
+  report with disks as one that does, so on a node whose disks cannot be
+  measured a crash loop alerts one restart later. Fix: a field in the report
+  that says so.
+- **A watch that failed waits its whole period.** After a database error the
+  next look at tokens and releases is an hour later, at backups 10 minutes
+  and at the certificate 6 hours. And as the watches run before the
+  deliveries, very slow ones can hold a pass up for up to 2 minutes. Fix:
+  count a watch as run only when it worked, and one time limit for all.
+- **The watcher's `seen/` rows are never deleted.** A small row stays for each
+  backup job and target that never ran, after the job is gone. Fix: drop
+  those no assignment names, as the service rows are.
+- **Small clean-ups in the code.** The SMTP TLS names and the default port are
+  declared in both `internal/notify` and `internal/settings`; the Shoutrrr
+  recorder reads up to 4 KiB of an answer with its lock held, and words a
+  delivery that ran out of time as "could not connect"; the delete dialog
+  tells a box channel by its URL prefix; and the held request of a new
+  channel has a trailing space in its summary. None changes what a person
+  can do. Fix: when the code is next touched.

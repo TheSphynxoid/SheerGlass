@@ -124,6 +124,15 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
 	}
+	if err := s.checkMailHost(ctx, a.Org, req.Values, cur, proposed); err != nil {
+		return SettingsResult{}, err
+	}
+	if err := checkMailPassword(req.Values, cur, proposed); err != nil {
+		return SettingsResult{}, err
+	}
+	if err := checkPullToken(req.Values, cur, proposed); err != nil {
+		return SettingsResult{}, err
+	}
 	if _, ok := req.Values["ingress.edge_subnet"]; ok && s.publicListen != "" {
 		if err := CheckPublicListen(s.publicListen, proposed.Ingress.EdgeSubnet); err != nil {
 			return SettingsResult{}, serviceErr(KindInvalid,
@@ -174,6 +183,14 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	}
 	check := func(old *settings.Snapshot) error {
 		if err := s.checkSystemSave(ctx, a, req.Values, old); err != nil {
+			return err
+		}
+		// Against the settings as they are now: a password or token saved
+		// since the check above is not sent elsewhere by this save.
+		if err := checkMailPassword(req.Values, old, proposed); err != nil {
+			return err
+		}
+		if err := checkPullToken(req.Values, old, proposed); err != nil {
 			return err
 		}
 		if crossesBoundary(req.Values) {
@@ -578,6 +595,12 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 		return applied{effects: []string{effectLive}}, nil
 	case settings.GroupSizes:
 		return applied{effects: []string{effectNextDeploy}}, nil
+	case settings.GroupNotify:
+		// Read at each delivery.
+		return applied{effects: []string{effectLive}}, nil
+	case settings.GroupCleanup:
+		// Each node's agent reads the policy before each cleanup.
+		return applied{effects: []string{effectLive}}, nil
 	case settings.GroupCloudflare:
 		// The client is built from the snapshot at its next use
 		// (clientsFor), so the swap is the whole apply.
@@ -758,7 +781,7 @@ func (s *Service) Settings(ctx context.Context, a Actor) (SettingsResponse, erro
 			es = append(es, e)
 		}
 	}
-	views, err := s.settingViews(ctx, org, es)
+	views, err := s.settingViews(ctx, org, a.Operator, es)
 	if err != nil {
 		return SettingsResponse{}, err
 	}
@@ -782,7 +805,7 @@ func (s *Service) Setting(ctx context.Context, a Actor, key string) (SettingView
 	if !ok || hiddenOnPublic(ctx, e) {
 		return SettingView{}, serviceErr(KindNotFound, "no setting %q", key)
 	}
-	views, err := s.settingViews(ctx, org, []settings.Entry{e})
+	views, err := s.settingViews(ctx, org, a.Operator, []settings.Entry{e})
 	if err != nil {
 		return SettingView{}, err
 	}
@@ -796,8 +819,10 @@ func MaskSettingValue(key string, v json.RawMessage) json.RawMessage { return se
 // settingViews builds the views of es. A server-scoped setting (Ingress,
 // Telemetry) lives in the default org, so any org's view of it shows the
 // default org's row and warning. A secret's Set, UpdatedBy and UpdatedAt
-// come from the vault's masked listing; its value is never read.
-func (s *Service) settingViews(ctx context.Context, org string, es []settings.Entry) ([]SettingView, error) {
+// come from the vault's masked listing; its value is never read. Unless
+// operator, a setting whose value is an operator's (OperatorValue) shows
+// whether it is set, with its value null (Masked).
+func (s *Service) settingViews(ctx context.Context, org string, operator bool, es []settings.Entry) ([]SettingView, error) {
 	if s.ss == nil {
 		return nil, errors.New("settings: this server stores no settings")
 	}
@@ -855,6 +880,9 @@ func (s *Service) settingViews(ctx context.Context, org string, es []settings.En
 			// A backup repository URL's password is shown masked; a save
 			// that sends it back masked keeps the stored one.
 			v.Value, v.Set, v.Source, v.UpdatedBy, v.UpdatedAt = settings.Mask(e.Key, r.Value), true, SettingSet, r.UpdatedBy, r.UpdatedAt
+		}
+		if e.OperatorValue && !operator {
+			v.Value, v.Masked = json.RawMessage("null"), true
 		}
 		out = append(out, v)
 	}

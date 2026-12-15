@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -69,8 +70,11 @@ var readRoutes = map[string]string{
 	"GET /settings/{group}":        "/settings/cloudflare",
 	"GET /members":                 "/members",
 	"GET /tokens":                  "/tokens",
+	"GET /notify":                  "/notify",
+	"GET /notifications":           "/notifications",
 	"GET /approvals":               "/approvals",
 	"GET /account":                 "/account",
+	"GET /account/email/verify":    "/account/email/verify",
 	"GET /invite":                  "/invite",
 	"GET /invite/{code}":           "/invite/sample-invite-code",
 	"GET /enrol":                   "/enrol",
@@ -81,6 +85,8 @@ var readRoutes = map[string]string{
 	"GET /platform/audit":          "/platform/audit",
 	"GET /platform/nodes":          "/platform/nodes",
 	"GET /platform/hosts":          "/platform/hosts",
+	"GET /platform/notify":         "/platform/notify",
+	"GET /platform/cleanup":        "/platform/cleanup",
 }
 
 // moreReadPaths are further samples of routes in readRoutes that the sweep
@@ -203,6 +209,32 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 		t.Fatalf("the generated db password: %q, %v", pw, err)
 	}
 	s.secretValues["database password"] = pw
+	// A webhook channel named as the sample path names one (ops), to
+	// a receiver on this machine (a private host an operator allowed),
+	// whose URL carries a token; and the token a form types for another.
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }))
+	t.Cleanup(hook.Close)
+	op := a
+	op.Operator = true
+	if _, err := f.svc.SaveSettings(ctx, op, api.SettingsRequest{Values: map[string]json.RawMessage{
+		"notify.allowed_private_hosts": json.RawMessage(`["127.0.0.1"]`)}}, false); err != nil {
+		t.Fatalf("save notify.allowed_private_hosts: %v", err)
+	}
+	s.secretValues["channel url token"] = "ch4nnel-t0ken-0005"
+	s.secretValues["typed channel url token"] = "typed-ch4nnel-t0ken-0006"
+	ch, err := f.svc.CreateChannel(ctx, a, api.ChannelRequest{Name: "ops", Service: "webhook", URL: hook.URL + "/in/" + s.secretValues["channel url token"]})
+	if err != nil {
+		t.Fatalf("add the webhook channel: %v", err)
+	}
+	s.secretValues["webhook secret"] = ch.WebhookSecret
+	// The box's webhook of the same name, its URL with its own token.
+	s.secretValues["box channel url token"] = "b0x-ch4nnel-t0ken-0007"
+	s.secretValues["typed box channel url token"] = "typed-b0x-t0ken-0008"
+	box, err := f.svc.CreateBoxChannel(ctx, op, api.ChannelRequest{Name: "ops", Service: "webhook", URL: hook.URL + "/box/" + s.secretValues["box channel url token"]})
+	if err != nil {
+		t.Fatalf("add the box webhook channel: %v", err)
+	}
+	s.secretValues["box webhook secret"] = box.WebhookSecret
 	// A finished run whose record names a secret, for the sweeps of the run page.
 	now := time.Now()
 	if err := allApps(f.st, fixtureOrg).InsertRun(ctx, store.Run{Org: fixtureOrg, ID: sweepRunID, App: "galerie", Service: "api", Trigger: store.TriggerManual,
@@ -294,6 +326,44 @@ func (f *secretsFixture) leaks(s served) []string {
 	}
 	check("session cookie", f.cookie)
 	return out
+}
+
+// A node reports a failed deployment whose error, and an event, quote
+// every secret of the app and its organisation: no page shows one, and the
+// deployments page and the audit log say it in SheerGlass's words.
+func TestNodeErrorsNeverShowSecrets(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	a, err := f.node.Assignment(ctx, f.nodeID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := "start failed: bad token"
+	for _, k := range []string{"app secret", "database password", "backup password", "cloudflare"} {
+		why += " " + f.secretValues[k]
+	}
+	rep := api.Report{Generation: a.Generation, Events: []api.Event{{At: time.Now(), Kind: "apply.failed", Message: why}}}
+	for _, c := range a.Containers {
+		rep.Containers = append(rep.Containers, api.ContainerState{Name: c.Name, State: "exited", Error: why})
+	}
+	if err := f.node.Report(ctx, f.nodeID, rep); err != nil {
+		t.Fatal(err)
+	}
+	for key, path := range readRoutes {
+		req, err := http.NewRequest(http.MethodGet, f.hs.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := fetch(t, f.client, req)
+		for _, l := range f.leaks(s) {
+			t.Errorf("%s: %s", key, l)
+		}
+		if key == "GET /apps/{app}/deployments" || key == "GET /audit" {
+			if !strings.Contains(s.body, "SheerGlass does not recognise") {
+				t.Errorf("%s does not show the error in SheerGlass's words", key)
+			}
+		}
+	}
 }
 
 // No secret value ever appears in a page, fragment, header or event.
@@ -517,8 +587,33 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /platform/nodes/{node}/revoke":   {path: "/platform/nodes/no-such-node/revoke", form: url.Values{"org": {app}, "confirm": {"yes"}}},
 		"POST /platform/hosts":                 {form: url.Values{"host": {"Not A Host!"}, "org": {app}}},
 		"POST /platform/hosts/{host}/unassign": {path: "/platform/hosts/no-such.example.com/unassign", form: url.Values{"confirm": {"yes"}}},
+		"POST /platform/cleanup/{node}":        {path: "/platform/cleanup/no-such-node"},
 		// A bad name: the value typed is not echoed.
 		"POST /platform/secrets": {form: url.Values{"name": {"bad name!"}, "value": {app}}},
+		// A URL with a token, to a private host: refused, naming the host
+		// alone. Unknown channels and rules; a role that is none.
+		"POST /notify/channels": {form: url.Values{"service": {"generic"}, "name": {"lan"},
+			"url": {"generic://10.0.0.7/" + f.secretValues["typed channel url token"]}}},
+		"POST /notify/channels/{name}":        {form: url.Values{"url": {"https://10.0.0.7/in/" + f.secretValues["typed channel url token"]}}},
+		"POST /notify/channels/{name}/test":   {path: "/notify/channels/nosuch/test"},
+		"POST /notify/channels/{name}/secret": {path: "/notify/channels/nosuch/secret", form: url.Values{"confirm": {"yes"}}},
+		"POST /notify/channels/{name}/delete": {path: "/notify/channels/nosuch/delete", form: url.Values{"confirm": {"yes"}}},
+		"POST /notify/rules":                  {form: url.Values{"name": {"bad name!"}, "role": {"owner"}}},
+		"POST /notify/rules/{name}":           {form: url.Values{"role": {"emperor"}}},
+		"POST /notify/rules/{name}/delete":    {path: "/notify/rules/nosuch/delete", form: url.Values{"confirm": {"yes"}}},
+		"POST /notifications/read":            {form: url.Values{"id": {app}, "all": {"yes"}}},
+		// A secret typed as the address or the code: neither is echoed.
+		"POST /account/email":                   {form: url.Values{"email": {app}, "code": {"000000"}}},
+		"POST /account/email/verify":            {form: url.Values{"code": {app}}},
+		"POST /notifications/mutes":             {form: url.Values{"kind": {app}}},
+		"POST /notifications/mutes/{id}/delete": {path: "/notifications/mutes/" + url.PathEscape(app) + "/delete"},
+		// The same for the box's channels.
+		"POST /platform/notify/channels": {form: url.Values{"service": {"generic"}, "name": {"lan"},
+			"url": {"generic://10.0.0.7/" + f.secretValues["typed box channel url token"]}}},
+		"POST /platform/notify/channels/{name}":        {form: url.Values{"url": {"https://10.0.0.7/in/" + f.secretValues["typed box channel url token"]}}},
+		"POST /platform/notify/channels/{name}/test":   {path: "/platform/notify/channels/nosuch/test"},
+		"POST /platform/notify/channels/{name}/secret": {path: "/platform/notify/channels/nosuch/secret", form: url.Values{"confirm": {"yes"}}},
+		"POST /platform/notify/channels/{name}/delete": {path: "/platform/notify/channels/nosuch/delete", form: url.Values{"confirm": {"yes"}}},
 	}
 }
 
@@ -527,11 +622,13 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 // invite link. The sweep takes the secret out of that response and learns
 // it, so any later response that carries it fails.
 var shownOnce = map[string]string{
-	mintRoute:                   "minted join token",
-	"POST /tokens":              "created API token",
-	"POST /members/invite":      "invite link and code",
-	"POST /platform/invites":    "operator invite link and code",
-	"POST /account/totp/rotate": "new authenticator: setup key and URI",
+	mintRoute:                                      "minted join token",
+	"POST /tokens":                                 "created API token",
+	"POST /members/invite":                         "invite link and code",
+	"POST /platform/invites":                       "operator invite link and code",
+	"POST /account/totp/rotate":                    "new authenticator: setup key and URI",
+	"POST /notify/channels/{name}/secret":          "new webhook signing secret",
+	"POST /platform/notify/channels/{name}/secret": "new box webhook signing secret",
 }
 
 // parityDynamic builds the valid form of a route whose input is good once:

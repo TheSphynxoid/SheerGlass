@@ -42,7 +42,7 @@ func TestSchemaVersionAndSnapshot(t *testing.T) {
 
 func TestSchemaVersionOfEmptyDatabase(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "empty.db")
-	raw, err := openReadOnly(db)
+	raw, err := openReadOnly(db, false)
 	if err == nil {
 		raw.Close()
 	}

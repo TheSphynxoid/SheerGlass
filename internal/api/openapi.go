@@ -46,5 +46,6 @@ var (
 	qLimit     = q("limit", "integer", "At most this many entries.")
 	qCapRoll   = q(rollingCapability, "string", "1: the agent can roll a service (start the new container before stopping the old).")
 	qCapRename = q(renameCapability, "string", "1: the agent can rename a running container.")
+	qAlive     = q(aliveMark, "string", "1: the agent goes on polling while it applies an assignment; applying: it is applying one now.")
 	qCapSeal   = q(sealCapability, "string", "1: the agent opens answers sealed to its key.")
 )

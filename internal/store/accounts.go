@@ -35,15 +35,20 @@ type Org struct {
 }
 
 // Account is a person. Password is the stored hash. TOTP is 0 (none), 1
-// (pending) or 2 (confirmed).
+// (pending) or 2 (confirmed). Email is the address notifications go to
+// ("" none), usable once EmailVerifiedAt is set; EmailPromptDismissed
+// stops the prompt to add one.
 type Account struct {
-	ID, Name, Password string
-	TOTP               int
-	TOTPLastStep       int64
-	Operator           bool
-	Failures           int
-	LockedUntil        time.Time
-	CreatedAt          time.Time
+	ID, Name, Password   string
+	TOTP                 int
+	TOTPLastStep         int64
+	Operator             bool
+	Failures             int
+	LockedUntil          time.Time
+	CreatedAt            time.Time
+	Email                string
+	EmailVerifiedAt      time.Time
+	EmailPromptDismissed bool
 }
 
 // Member is an account's membership of an organisation. Its access is its
@@ -191,9 +196,11 @@ func (s *Store) CreateOrg(ctx context.Context, slug, name string) (Org, error) {
 			return err
 		}
 		o = Org{ID: id, Slug: slug, Name: name, Prefix: p, CreatedAt: time.Now().UTC()}
-		_, err = tx.q.ExecContext(ctx, `INSERT INTO orgs(id,slug,name,prefix,created_at) VALUES(?,?,?,?,?)`,
-			o.ID, o.Slug, o.Name, o.Prefix, ts(o.CreatedAt))
-		return err
+		if _, err := tx.q.ExecContext(ctx, `INSERT INTO orgs(id,slug,name,prefix,created_at) VALUES(?,?,?,?,?)`,
+			o.ID, o.Slug, o.Name, o.Prefix, ts(o.CreatedAt)); err != nil {
+			return err
+		}
+		return tx.seedNotifyRules(ctx, o.ID)
 	})
 	if isUnique(err) {
 		return Org{}, fmt.Errorf("%w: organisation %q", ErrExists, slug)
@@ -223,9 +230,11 @@ func (s *Store) EnsureOrg(ctx context.Context, id string) (Org, error) {
 			return err
 		}
 		o = Org{ID: id, Slug: id, Name: id, Prefix: p, CreatedAt: time.Now().UTC()}
-		_, err = tx.q.ExecContext(ctx, `INSERT INTO orgs(id,slug,name,prefix,created_at) VALUES(?,?,?,?,?)`,
-			o.ID, o.Slug, o.Name, o.Prefix, ts(o.CreatedAt))
-		return err
+		if _, err := tx.q.ExecContext(ctx, `INSERT INTO orgs(id,slug,name,prefix,created_at) VALUES(?,?,?,?,?)`,
+			o.ID, o.Slug, o.Name, o.Prefix, ts(o.CreatedAt)); err != nil {
+			return err
+		}
+		return tx.seedNotifyRules(ctx, o.ID)
 	})
 	if isUnique(err) {
 		return Org{}, fmt.Errorf("%w: organisation %q", ErrExists, id)
@@ -273,15 +282,17 @@ func (s *Store) CreateAccount(ctx context.Context, name, password string, operat
 	return a, nil
 }
 
-const accountCols = `id,name,password,totp,totp_last_step,operator,failures,locked_until,created_at`
+const accountCols = `id,name,password,totp,totp_last_step,operator,failures,locked_until,created_at,
+	email,email_verified_at,email_prompt_dismissed`
 
 func scanAccount(r rowScanner) (Account, error) {
 	var a Account
-	var op int
-	var locked, at int64
-	err := r.Scan(&a.ID, &a.Name, &a.Password, &a.TOTP, &a.TOTPLastStep, &op, &a.Failures, &locked, &at)
-	a.Operator = op != 0
-	a.LockedUntil, a.CreatedAt = fromTS(locked), fromTS(at)
+	var op, dismissed int
+	var locked, at, verified int64
+	err := r.Scan(&a.ID, &a.Name, &a.Password, &a.TOTP, &a.TOTPLastStep, &op, &a.Failures, &locked, &at,
+		&a.Email, &verified, &dismissed)
+	a.Operator, a.EmailPromptDismissed = op != 0, dismissed != 0
+	a.LockedUntil, a.CreatedAt, a.EmailVerifiedAt = fromTS(locked), fromTS(at), fromTS(verified)
 	return a, err
 }
 
@@ -692,7 +703,8 @@ func (sc *Scoped) RevokeIntegrationTokens(ctx context.Context, createdBy string)
 // data key, members, invites, API tokens, join tokens, UI sessions, agent
 // access records (grants, codes, refresh tokens, holds, known commands),
 // apps, custom roles with their permissions and role bindings, its node
-// grants, assigned hosts and recorded objects, in one transaction;
+// grants, assigned hosts, recorded objects and its notifications (channels,
+// rules, events, inbox, deliveries, mutes, state), in one transaction;
 // ErrNotFound if there is none. Its audit log stays. The caller checks it
 // has no apps and no nodes.
 func (s *Store) DeleteOrg(ctx context.Context, id string) error {
@@ -715,7 +727,9 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 		}
 		for _, table := range []string{"settings", "secrets", "secret_data_keys", "members", "invites", "api_tokens",
 			"sessions", "agent_grants", "oauth_codes", "approval_holds", "approved_commands",
-			"apps", "roles", "role_bindings", "node_grants", "host_assignments", "objects"} {
+			"apps", "roles", "role_bindings", "node_grants", "host_assignments", "objects",
+			"notify_channels", "notify_rules", "notify_events", "notify_inbox", "notify_deliveries", "notify_mutes",
+			"notify_state"} {
 			if _, err := tx.q.ExecContext(ctx, `DELETE FROM `+table+` WHERE org_id=?`, id); err != nil {
 				return err
 			}

@@ -35,6 +35,7 @@ func (u *UI) platformShell(r *http.Request, q *request, title, active string) co
 		l := components.LayoutProps{
 			Title: title, Active: active, Org: "Platform", Account: q.actor.Name,
 			CSRF: q.csrf(), Assets: u.assets, Version: u.version, Operator: true, PlatformOnly: true,
+			Unread: u.unread(r.Context(), q.actor),
 		}
 		// An account that has since become a member of an organisation can
 		// switch into it without signing in again.
@@ -216,7 +217,7 @@ func (u *UI) platformAccountsWith(w http.ResponseWriter, r *http.Request, q *req
 		Notice: n, Confirm: c, Invite: inv}
 	for _, a := range as {
 		p.Rows = append(p.Rows, pages.PlatformAccountRow{Name: a.Name, Operator: a.Operator, TOTP: a.TOTP,
-			Locked: lockedUntil(a.LockedUntil), Orgs: a.Orgs})
+			Email: a.Email, EmailVerified: a.EmailVerified, Locked: lockedUntil(a.LockedUntil), Orgs: a.Orgs})
 	}
 	render(w, r, code, pages.PlatformAccounts(p))
 }

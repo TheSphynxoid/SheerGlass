@@ -398,7 +398,8 @@ const (
 	// stored off the box (ConfirmRecoveryKey). Key is the setting it sets.
 	WarnRecoveryKey = "recovery-key"
 	// WarnUpdateAvailable: the box saw a SheerGlass release newer than the
-	// running one.
+	// running one. A second one names the newest patch of the running minor
+	// when the newest release is of a newer minor.
 	WarnUpdateAvailable = "update-available"
 	// WarnJobFailed: a job's latest finished run failed or timed out.
 	// Message names the job, when, the exit code and the run to read.
@@ -497,6 +498,21 @@ type ContainerState struct {
 	// start could not be read. A server older than the field refuses it;
 	// the agent then drops it and stops sending it (dropUnknownStarted).
 	StartedAt time.Time `json:"started_at,omitzero"`
+	// RestartCount is how often the engine restarted the container under
+	// its restart policy; ExitCode and FinishedAt are its last exit (zero,
+	// and left out, when it never exited or the agent could not read
+	// them). An agent older than the fields never sends them. A server
+	// older than them refuses them; the agent then drops all three and
+	// stops sending them (dropUnknownExit).
+	RestartCount int `json:"restart_count,omitempty"`
+	// ExitCode is the container's last exit code (the engine's
+	// State.ExitCode); zero, and left out, when it never exited non-zero or
+	// could not be read.
+	ExitCode int `json:"exit_code,omitempty"`
+	// FinishedAt is when the container last exited (the engine's
+	// State.FinishedAt); zero, and left out, when it never exited or the
+	// time could not be read.
+	FinishedAt time.Time `json:"finished_at,omitzero"`
 }
 
 // Event is something the agent wants the owner to know, e.g. a rejected
@@ -543,6 +559,19 @@ type Report struct {
 	// ("" when the network does not exist or the agent cannot tell; absent
 	// from an older agent). The public entry is routed only to it.
 	EdgeGateway string `json:"edge_gateway,omitempty"`
+	// Disks is the latest measured use of the node's Docker root ("docker")
+	// and data root ("data") filesystems; every report carries the last
+	// figures measured, as each report replaces the stored one. Absent from
+	// an older agent and from a node that cannot measure them. A server
+	// older than the field refuses it; the agent then stops sending it.
+	Disks []DiskUsage `json:"disks,omitempty"`
+}
+
+// DiskUsage is one filesystem's measured use, in bytes.
+type DiskUsage struct {
+	Name       string `json:"name"` // "docker" or "data"
+	UsedBytes  int64  `json:"used_bytes"`
+	TotalBytes int64  `json:"total_bytes"`
 }
 
 // VolumeUsage is one volume's measured use.
@@ -604,6 +633,10 @@ type SettingView struct {
 	UpdatedBy string          `json:"updated_by,omitempty"`
 	UpdatedAt time.Time       `json:"updated_at,omitzero"`
 	Warning   string          `json:"warning,omitempty"`
+	// Masked: the value is shown to operators only (a setting such as
+	// notify.allowed_private_hosts); Value is null and Set says whether
+	// it is set.
+	Masked bool `json:"masked,omitempty"`
 }
 
 // SettingsResponse answers GET /v1/settings: every setting in group order,
@@ -857,4 +890,151 @@ type RunFinish struct {
 	State    string `json:"state"`
 	ExitCode *int   `json:"exit_code,omitempty"`
 	Error    string `json:"error,omitempty"`
+}
+
+// ChannelView is a notification channel as every answer shows it: its
+// service and redacted host (Display), never its URL or webhook secret.
+// DisabledReason says why SheerGlass turned it off ("" when a person did,
+// or it is on).
+type ChannelView struct {
+	Name           string    `json:"name"`
+	Service        string    `json:"service"`
+	Display        string    `json:"display"`
+	Enabled        bool      `json:"enabled"`
+	DisabledReason string    `json:"disabled_reason,omitempty"`
+	CreatedBy      string    `json:"created_by"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// ChannelRequest adds a channel: Service is "webhook" or one of the
+// Shoutrrr services offered, URL its address (a secret: kept in the vault,
+// never shown again).
+type ChannelRequest struct {
+	Name    string `json:"name"`
+	Service string `json:"service"`
+	URL     string `json:"url"`
+}
+
+// ChannelCreated answers a new channel. WebhookSecret, for a webhook, is
+// the secret its body is signed with: shown here once, never again.
+type ChannelCreated struct {
+	Channel       ChannelView `json:"channel"`
+	WebhookSecret string      `json:"webhook_secret,omitempty"`
+}
+
+// ChannelUpdate changes a channel: each field set is changed. URL keeps
+// the channel's service; Enabled true also clears its failures.
+type ChannelUpdate struct {
+	Name    *string `json:"name,omitempty"`
+	URL     *string `json:"url,omitempty"`
+	Enabled *bool   `json:"enabled,omitempty"`
+}
+
+// ChannelTestResult is a test message's outcome: Status is the HTTP
+// status (or SMTP code) when there was one, Answer the provider's answer,
+// redacted of the channel's URL and secret.
+type ChannelTestResult struct {
+	OK     bool   `json:"ok"`
+	Status int    `json:"status,omitempty"`
+	Answer string `json:"answer,omitempty"`
+}
+
+// WebhookSecretResponse answers a webhook secret's rotation: the new
+// secret, shown once.
+type WebhookSecretResponse struct {
+	WebhookSecret string `json:"webhook_secret"`
+}
+
+// RuleView is a notification rule. Apps are app names and Channels channel
+// names; an empty list matches every value (Apps: every app).
+type RuleView struct {
+	Name       string    `json:"name"`
+	Kinds      []string  `json:"kinds"`
+	Severities []string  `json:"severities"`
+	Apps       []string  `json:"apps"`
+	Roles      []string  `json:"roles"`
+	Channels   []string  `json:"channels"`
+	Email      bool      `json:"email"`
+	Enabled    bool      `json:"enabled"`
+	UpdatedAt  time.Time `json:"updated_at,omitzero"`
+}
+
+// RuleRequest sets a rule whole. Enabled nil keeps a rule's state (a new
+// rule is on).
+type RuleRequest struct {
+	Kinds      []string `json:"kinds,omitempty"`
+	Severities []string `json:"severities,omitempty"`
+	Apps       []string `json:"apps,omitempty"`
+	Roles      []string `json:"roles,omitempty"`
+	Channels   []string `json:"channels,omitempty"`
+	Email      bool     `json:"email,omitempty"`
+	Enabled    *bool    `json:"enabled,omitempty"`
+}
+
+// Notification is one row of a person's inbox: an event of one of their
+// organisations (Org its slug, OrgName its name) or, for an operator, of
+// the box (Box, with no organisation). App is the app's current name ("" for
+// an organisation's or the box's own event) and Node the node's id. Link is
+// where the event is seen in the UI, when it has one.
+type Notification struct {
+	ID       string    `json:"id"`
+	Org      string    `json:"org,omitempty"`
+	OrgName  string    `json:"org_name,omitempty"`
+	Box      bool      `json:"box,omitempty"`
+	Kind     string    `json:"kind"`
+	Severity string    `json:"severity"`
+	App      string    `json:"app,omitempty"`
+	Node     string    `json:"node,omitempty"`
+	Subject  string    `json:"subject,omitempty"`
+	Title    string    `json:"title"`
+	Body     string    `json:"body,omitempty"`
+	Link     string    `json:"link,omitempty"`
+	Read     bool      `json:"read"`
+	At       time.Time `json:"at"`
+}
+
+// InboxQuery narrows an inbox read: only unread rows, one organisation
+// (its slug; the box's rows are left out), one kind, one app (by name),
+// one severity, rows before a time (a page: with BeforeID, the last row
+// of the page before, also the rows at that time whose id sorts below
+// it), at most Limit (0: 50; at most 200).
+type InboxQuery struct {
+	Unread   bool      `json:"unread,omitempty"`
+	Org      string    `json:"org,omitempty"`
+	Kind     string    `json:"kind,omitempty"`
+	App      string    `json:"app,omitempty"`
+	Severity string    `json:"severity,omitempty"`
+	Before   time.Time `json:"before,omitzero"`
+	BeforeID string    `json:"before_id,omitempty"`
+	Limit    int       `json:"limit,omitempty"`
+}
+
+// UnreadResponse is how many inbox rows the caller has not read.
+type UnreadResponse struct {
+	Unread int `json:"unread"`
+}
+
+// MarkReadRequest marks inbox rows read: those of IDs (event ids), or
+// every one the caller reads with All. Exactly one of the two is given.
+type MarkReadRequest struct {
+	IDs []string `json:"ids,omitempty"`
+	All bool     `json:"all,omitempty"`
+}
+
+// MuteView is one of a person's mutes in the organisation: a kind, an app
+// (by name), or both, until a time (zero: until removed). A mute stops
+// email only; the inbox always gets the event.
+type MuteView struct {
+	ID    string    `json:"id"`
+	Kind  string    `json:"kind,omitempty"`
+	App   string    `json:"app,omitempty"`
+	Until time.Time `json:"until,omitzero"`
+}
+
+// MuteRequest mutes a kind, an app (by name), or both. For is how long,
+// as a duration ("2h", "30m"); empty is until removed.
+type MuteRequest struct {
+	Kind string `json:"kind,omitempty"`
+	App  string `json:"app,omitempty"`
+	For  string `json:"for,omitempty"`
 }

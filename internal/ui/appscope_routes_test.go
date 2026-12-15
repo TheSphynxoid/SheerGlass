@@ -74,13 +74,19 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 	org := uiAppCase{noApp: "an organisation page or action: no app in the request"}
 	list := uiAppCase{noApp: "a list, filtered to the member's apps"}
 	platform := uiAppCase{noApp: "an operator's platform page"}
+	// A rule's form names its apps, but a deployer holds no notify.manage
+	// anywhere: refused before an app is read. The API's
+	// TestAppScopedAdminRules has an admin on one app name the other.
+	rules := uiAppCase{noApp: "a rule's change needs notify.manage, which no deployer holds"}
 	cases := map[string]uiAppCase{
 		"GET /sign-in": public, "POST /sign-in": public, "GET /invite": public, "GET /invite/{code}": public,
 		"POST /invite": public, "GET /enrol": public, "POST /enrol": public,
 		"POST /org/switch": session, "POST /org/leave": session, "GET /account": session, "POST /invite/join": session,
 		"POST /orgs": org, "POST /org/rename": org, "POST /org/delete": org,
 		"POST /account/totp/rotate": session, "POST /account/totp/rotate/confirm": session,
-		"POST /sign-out": session, "POST /sign-out-everywhere": session,
+		"POST /account/email": session, "POST /account/email/verify": session, "GET /account/email/verify": session,
+		"POST /account/email/prompt/dismiss": session,
+		"POST /sign-out":                     session, "POST /sign-out-everywhere": session,
 		"GET /members": org, "POST /members/invite": org, "POST /members/{account}/access": org,
 		"POST /members/{account}/access/remove": org,
 		"POST /members/{account}/remove":        org,
@@ -95,7 +101,11 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /platform/nodes":                          platform, "POST /platform/nodes/{node}/grant": platform, "POST /platform/nodes/{node}/revoke": platform,
 		"GET /platform/hosts": platform, "POST /platform/hosts": platform, "POST /platform/hosts/{host}/unassign": platform,
 		"POST /platform/secrets": platform,
-		"GET /{$}":               list, "GET /events/overview": list, "GET /apps": list, "GET /audit": query, "GET /backups": list,
+		"GET /platform/notify":   platform, "POST /platform/notify/channels": platform, "POST /platform/notify/channels/{name}": platform,
+		"POST /platform/notify/channels/{name}/delete": platform, "POST /platform/notify/channels/{name}/test": platform,
+		"POST /platform/notify/channels/{name}/secret": platform,
+		"GET /platform/cleanup":                        platform, "POST /platform/cleanup/{node}": platform,
+		"GET /{$}": list, "GET /events/overview": list, "GET /apps": list, "GET /audit": query, "GET /backups": list,
 		"GET /secrets":    list,
 		"GET /apps/{app}": path, "GET /apps/{app}/deployments": path, "GET /apps/{app}/domains": path,
 		"GET /apps/{app}/env": path, "GET /apps/{app}/resources": path, "GET /apps/{app}/backups": path,
@@ -119,6 +129,14 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /settings":       org, "GET /settings/updates": org, "GET /settings/updates/status": org,
 		"POST /settings/updates": org, "GET /settings/{group}": org, "POST /settings/{group}/preview": org,
 		"POST /settings/{group}": org,
+		"GET /notify":            list, "POST /notify/channels": org, "POST /notify/channels/{name}": org,
+		"POST /notify/channels/{name}/delete": org, "POST /notify/channels/{name}/test": org,
+		"POST /notify/channels/{name}/secret": org,
+		"POST /notify/rules":                  rules, "POST /notify/rules/{name}": rules, "POST /notify/rules/{name}/delete": rules,
+		// The inbox: its ?app= filter answers y as an unknown app (the
+		// page with the refusal); a mute names its app in its form.
+		"GET /notifications": query, "POST /notifications/read": session,
+		"POST /notifications/mutes": form, "POST /notifications/mutes/{id}/delete": member,
 	}
 	var patterns []string
 	for _, rt := range routes {

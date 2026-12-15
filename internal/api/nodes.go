@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -119,10 +120,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("node name %q must match %s", req.Node.Name, appNameRe))
 		return
 	}
-	if req.Node.Arch == "" {
-		writeError(w, http.StatusBadRequest, "node arch is required")
+	if !archForm.MatchString(req.Node.Arch) {
+		writeError(w, http.StatusBadRequest, "node arch is required: lower case letters, digits and underscores")
 		return
 	}
+	req.Node = takeNodeInfo(req.Node)
 	keyID := ""
 	if req.PublicKey != "" {
 		k, err := seal.DecodePublic(req.PublicKey)
@@ -347,25 +349,77 @@ func (s *Service) pullLogin(ctx context.Context, all *store.Scoped, image string
 	if !snap.RegistryTokenSet || snap.Registry == "" {
 		return nil, nil
 	}
-	host, err := sgregistry.Host(snap.Registry)
+	host, user, err := pullDestination(snap.Registry, snap.RegistryUser)
 	if err != nil {
 		return nil, err
 	}
-	if h, err := sgregistry.Host(image); err != nil || h != host {
+	if h, err := sgregistry.Host(image); err != nil || h != host || user == "" {
 		return nil, nil
-	}
-	user := snap.RegistryUser
-	if user == "" {
-		if host != "ghcr.io" {
-			return nil, nil
-		}
-		user = DefaultRegistryUser
 	}
 	token, err := s.vault.Resolve(ctx, all, backup.PlatformApp, settings.RegistryPullTokenVault)
 	if err != nil {
 		return nil, fmt.Errorf("registry pull token: %w", err)
 	}
 	return &model.RegistryAuth{Host: host, Username: user, Password: token}, nil
+}
+
+// pullDestination is the registry host a pull token goes to and the user it
+// goes with, from the settings registry and registry.username. No user means
+// that nobody signs in there.
+func pullDestination(registry, username string) (host, user string, err error) {
+	if registry == "" {
+		return "", "", nil
+	}
+	if host, err = sgregistry.Host(registry); err != nil {
+		return "", "", err
+	}
+	if username == "" && host == "ghcr.io" {
+		username = DefaultRegistryUser
+	}
+	return host, username, nil
+}
+
+// checkPullToken refuses a save that changes where a stored
+// registry.pull_token would be sent (pullDestination) without giving the
+// token again: whoever can change the settings but does not know the token
+// could otherwise have the nodes send it to a registry of their own. cur is
+// the snapshot the save replaces, proposed the one it makes. The namespace
+// alone changes nothing of that. A save after which nobody signs in (no
+// registry, or no user for one that needs it) passes: setting either later
+// is a change that needs the token.
+func checkPullToken(values map[string]json.RawMessage, cur, proposed *settings.Snapshot) error {
+	if _, given := values["registry.pull_token"]; given || !cur.RegistryTokenSet {
+		return nil
+	}
+	registry, username := cur.Registry, cur.RegistryUser
+	host, user, err := pullDestination(registry, username)
+	if err != nil {
+		host, user = "", "" // sent nowhere now
+	}
+	var changed []string
+	for _, k := range []string{"registry", "registry.username"} {
+		if _, ok := values[k]; !ok {
+			continue
+		}
+		if k == "registry" {
+			registry = proposed.Registry
+		} else {
+			username = proposed.RegistryUser
+		}
+		h, u, err := pullDestination(registry, username)
+		if err != nil {
+			return serviceErr(KindInvalid, "registry: %v", err)
+		}
+		if h != host || u != user {
+			changed = append(changed, k)
+		}
+		host, user = h, u
+	}
+	if len(changed) == 0 || user == "" {
+		return nil
+	}
+	return serviceErr(KindInvalid, "%s: changing where the pull token is sent needs the token again: give registry.pull_token in the same save",
+		strings.Join(changed, ", "))
 }
 
 // DefaultRegistryUser is the pull login's user on ghcr.io when
@@ -482,7 +536,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		return
 	}
 	key := nodeKey(p.nodeID)
-	s.follow.seen(key, r.URL.Query().Get("version"), time.Now())
+	s.follow.seen(key, r.URL.Query().Get("version"), r.URL.Query().Get(aliveMark), time.Now())
 	answered := func() {
 		s.setTarget(w, key)
 		s.setChallenge(w, r, p.nodeID)
@@ -538,10 +592,11 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 const maxGenerationRaise = 1 << 20
 
 // handleReport stores the node's actual state and volume usage, audits its
-// events and advances the deployments it completes or fails.
+// events and advances the deployments it completes or fails. What its
+// engine says is replaced first (takeReport).
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principal) {
 	ctx := r.Context()
-	var rep Report
+	var rep reportIn
 	if !readJSON(w, r, &rep) {
 		return
 	}
@@ -549,8 +604,10 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	// that does not check out is dropped: refusing the report for it would
 	// hold back the node's state.
 	var upgradeAudit map[string]any
-	up := rep.Upgrade
-	rep.Upgrade = nil
+	var up *UpgradeRecord
+	if rep.Upgrade != nil {
+		up = s.takeUpgrade(ctx, *rep.Upgrade)
+	}
 	// The key is taken from the report and not stored with it. One that does
 	// not check out is dropped, as an upgrade outcome is: refusing the
 	// report would hold back the node's state.
@@ -586,6 +643,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		}
 	}
 	keyChanged := false
+	var told Report // the report in SheerGlass's words: all that is kept of it
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
 		// A node may raise its counter (a control plane restored from an
 		// old backup meets an agent that is ahead), but only by a bounded
@@ -599,7 +657,8 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		ceiling := stored + maxGenerationRaise
 		rep.Generation = min(rep.Generation, ceiling)
 		rep.Seen = min(rep.Seen, ceiling)
-		body, err := json.Marshal(rep)
+		told = s.takeReport(ctx, tx, p.nodeID, rep)
+		body, err := json.Marshal(told)
 		if err != nil {
 			return err
 		}
@@ -657,13 +716,13 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 				return err
 			}
 		}
-		for _, ev := range rep.Events {
+		for _, ev := range told.Events {
 			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.event",
 				Target: p.nodeID, Data: map[string]any{"kind": ev.Kind, "message": ev.Message, "generation": rep.Generation}}); err != nil {
 				return err
 			}
 		}
-		return s.track(ctx, tx, p.nodeID, p.actor(), rep)
+		return s.track(ctx, tx, p.nodeID, p.actor(), told)
 	})
 	if errors.Is(err, errKeyMoved) {
 		writeErrorCode(w, http.StatusConflict, CodeRetry, "the node's key changed while this report was handled; send it again")
@@ -675,7 +734,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	}
 	// The renames it shows made are recorded; a failure is logged, and the
 	// next report, or the pass's retry, records them.
-	if err := s.noteRenameReport(ctx, p.nodeID, rep); err != nil {
+	if err := s.noteRenameReport(ctx, p.nodeID, told); err != nil {
 		log.Printf("sheerglassd: node %s: recording its renames: %v", p.nodeID, err)
 	}
 	if keyChanged {

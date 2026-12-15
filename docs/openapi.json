@@ -56,6 +56,13 @@
       "AccountView": {
         "description": "AccountView is an account as the operator sees it. TOTP is whether it is confirmed; LockedUntil is zero unless a lock is in force; Orgs are the organisations it is a member of, by slug.",
         "properties": {
+          "email": {
+            "description": "Email is the account's address for notifications (\"\" none), and EmailVerified whether it was verified: shown to operators and to the account itself, never to other members.",
+            "type": "string"
+          },
+          "email_verified": {
+            "type": "boolean"
+          },
           "locked_until": {
             "format": "date-time",
             "type": "string"
@@ -89,6 +96,15 @@
             "description": "why it could not be applied or started",
             "type": "string"
           },
+          "exit_code": {
+            "description": "ExitCode is the container's last exit code (the engine's State.ExitCode); zero, and left out, when it never exited non-zero or could not be read.",
+            "type": "integer"
+          },
+          "finished_at": {
+            "description": "FinishedAt is when the container last exited (the engine's State.FinishedAt); zero, and left out, when it never exited or the time could not be read.",
+            "format": "date-time",
+            "type": "string"
+          },
           "health": {
             "description": "\"\" (no check), \"starting\", \"healthy\", \"unhealthy\"",
             "type": "string"
@@ -98,6 +114,10 @@
           },
           "node": {
             "type": "string"
+          },
+          "restart_count": {
+            "description": "RestartCount is how often the engine restarted the container under its restart policy; ExitCode and FinishedAt are its last exit (zero, and left out, when it never exited or the agent could not read them). An agent older than the fields never sends them. A server older than them refuses them; the agent then drops all three and stops sending them (dropUnknownExit).",
+            "type": "integer"
           },
           "started_at": {
             "description": "StartedAt is when the running container last started (the engine's State.StartedAt); zero, and left out, for one not running or whose start could not be read. A server older than the field refuses it; the agent then drops it and stops sending it (dropUnknownStarted).",
@@ -414,6 +434,100 @@
         },
         "type": "object"
       },
+      "ChannelCreated": {
+        "description": "ChannelCreated answers a new channel. WebhookSecret, for a webhook, is the secret its body is signed with: shown here once, never again.",
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/ChannelView"
+          },
+          "webhook_secret": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ChannelRequest": {
+        "description": "ChannelRequest adds a channel: Service is \"webhook\" or one of the Shoutrrr services offered, URL its address (a secret: kept in the vault, never shown again).",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ChannelTestResult": {
+        "description": "ChannelTestResult is a test message's outcome: Status is the HTTP status (or SMTP code) when there was one, Answer the provider's answer, redacted of the channel's URL and secret.",
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ChannelUpdate": {
+        "description": "ChannelUpdate changes a channel: each field set is changed. URL keeps the channel's service; Enabled true also clears its failures.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ChannelView": {
+        "description": "ChannelView is a notification channel as every answer shows it: its service and redacted host (Display), never its URL or webhook secret. DisabledReason says why SheerGlass turned it off (\"\" when a person did, or it is on).",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "disabled_reason": {
+            "type": "string"
+          },
+          "display": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CleanupRequested": {
+        "description": "CleanupRequested answers a \"clean up now\": the request's id.",
+        "properties": {
+          "request": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ConfirmRotateBody": {
         "description": "ConfirmRotateBody is the body of POST /v1/account/totp/rotate/confirm.",
         "properties": {
@@ -443,12 +557,25 @@
             "description": "why it could not be applied or started",
             "type": "string"
           },
+          "exit_code": {
+            "description": "ExitCode is the container's last exit code (the engine's State.ExitCode); zero, and left out, when it never exited non-zero or could not be read.",
+            "type": "integer"
+          },
+          "finished_at": {
+            "description": "FinishedAt is when the container last exited (the engine's State.FinishedAt); zero, and left out, when it never exited or the time could not be read.",
+            "format": "date-time",
+            "type": "string"
+          },
           "health": {
             "description": "\"\" (no check), \"starting\", \"healthy\", \"unhealthy\"",
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "restart_count": {
+            "description": "RestartCount is how often the engine restarted the container under its restart policy; ExitCode and FinishedAt are its last exit (zero, and left out, when it never exited or the agent could not read them). An agent older than the fields never sends them. A server older than them refuses them; the agent then drops all three and stops sending them (dropUnknownExit).",
+            "type": "integer"
           },
           "started_at": {
             "description": "StartedAt is when the running container last started (the engine's State.StartedAt); zero, and left out, for one not running or whose start could not be read. A server older than the field refuses it; the agent then drops it and stops sending it (dropUnknownStarted).",
@@ -679,6 +806,22 @@
         },
         "type": "object"
       },
+      "DiskUsage": {
+        "description": "DiskUsage is one filesystem's measured use, in bytes.",
+        "properties": {
+          "name": {
+            "description": "\"docker\" or \"data\"",
+            "type": "string"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "used_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "DomainChangeResponse": {
         "description": "DomainChangeResponse answers a domain change: the redeploy, and whether the old host's DNS record was deleted (when asked). A delete that did not happen is one of the warnings; the change stands.",
         "properties": {
@@ -720,6 +863,48 @@
           },
           "zone_to": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EmailRequest": {
+        "description": "EmailRequest is PUT /v1/account/email's body: the new address (\"\" to remove it) and a current code from the account's authenticator.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EmailVerifyRequest": {
+        "description": "EmailVerifyRequest is POST /v1/account/email/verify's body: the code the mail carried, or its link's token (one of them).",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EmailView": {
+        "description": "EmailView is the caller's own address and where it stands: Verified once a code or link confirmed it; Pending while a check waits for its code; PromptDismissed once the person put off adding one.",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "prompt_dismissed": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -1075,6 +1260,21 @@
         },
         "type": "object"
       },
+      "MarkReadRequest": {
+        "description": "MarkReadRequest marks inbox rows read: those of IDs (event ids), or every one the caller reads with All. Exactly one of the two is given.",
+        "properties": {
+          "all": {
+            "type": "boolean"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "MemberChange": {
         "description": "MemberChange is what changing or removing a member revoked in the org.",
         "properties": {
@@ -1185,6 +1385,58 @@
           },
           "to": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MuteRequest": {
+        "description": "MuteRequest mutes a kind, an app (by name), or both. For is how long, as a duration (\"2h\", \"30m\"); empty is until removed.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "for": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MuteView": {
+        "description": "MuteView is one of a person's mutes in the organisation: a kind, an app (by name), or both, until a time (zero: until removed). A mute stops email only; the inbox always gets the event.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "NodeCleanupView": {
+        "description": "NodeCleanupView is one node's cleanup state for operators: its name, the \"clean up now\" requests still pending, and its latest runs, newest first.",
+        "properties": {
+          "node": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "integer"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/model.CleanupResult"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -1407,6 +1659,55 @@
           "sealing": {
             "description": "Sealing says the node has a public key, so secrets bound for it are sealed to it; false means they would travel in plaintext.",
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "Notification": {
+        "description": "Notification is one row of a person's inbox: an event of one of their organisations (Org its slug, OrgName its name) or, for an operator, of the box (Box, with no organisation). App is the app's current name (\"\" for an organisation's or the box's own event) and Node the node's id. Link is where the event is seen in the UI, when it has one.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "box": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "link": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "org_name": {
+            "type": "string"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1674,6 +1975,13 @@
             "description": "ContainersUnknown says the agent could not list its containers; Containers is then empty and means \"no information\", not \"nothing running\".",
             "type": "boolean"
           },
+          "disks": {
+            "description": "Disks is the latest measured use of the node's Docker root (\"docker\") and data root (\"data\") filesystems; every report carries the last figures measured, as each report replaces the stored one. Absent from an older agent and from a node that cannot measure them. A server older than the field refuses it; the agent then stops sending it.",
+            "items": {
+              "$ref": "#/components/schemas/DiskUsage"
+            },
+            "type": "array"
+          },
           "edge_gateway": {
             "description": "EdgeGateway is sg-edge's IPv4 gateway as Docker has it on the node (\"\" when the network does not exist or the agent cannot tell; absent from an older agent). The public entry is routed only to it.",
             "type": "string"
@@ -1783,6 +2091,97 @@
             "type": "boolean"
           },
           "used_by": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RuleRequest": {
+        "description": "RuleRequest sets a rule whole. Enabled nil keeps a rule's state (a new rule is on).",
+        "properties": {
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "channels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "email": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "severities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "RuleView": {
+        "description": "RuleView is a notification rule. Apps are app names and Channels channel names; an empty list matches every value (Apps: every app).",
+        "properties": {
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "channels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "email": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "severities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -1996,6 +2395,10 @@
           },
           "key": {
             "type": "string"
+          },
+          "masked": {
+            "description": "Masked: the value is shown to operators only (a setting such as notify.allowed_private_hosts); Value is null and Set says whether it is set.",
+            "type": "boolean"
           },
           "read_only": {
             "type": "boolean"
@@ -2260,8 +2663,17 @@
         },
         "type": "object"
       },
+      "UnreadResponse": {
+        "description": "UnreadResponse is how many inbox rows the caller has not read.",
+        "properties": {
+          "unread": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "UpdateInfo": {
-        "description": "UpdateInfo answers GET /v1/update: what runs, the newest release the box saw, the request waiting for the root side, and the last request's progress. Fields the box has no file for are empty.",
+        "description": "UpdateInfo answers GET /v1/update: what runs, the newest release the box saw and the newest patch of the running minor, the request waiting for the root side, and the last request's progress. Fields the box has no file for are empty.",
         "properties": {
           "auto_patch": {
             "type": "boolean"
@@ -2274,6 +2686,10 @@
             "$ref": "#/components/schemas/upgrade.Status"
           },
           "latest": {
+            "type": "string"
+          },
+          "latest_patch": {
+            "description": "LatestPatch is the newest release of the running version's own major.minor, when one newer than it was seen: Latest itself, or a patch beside a newer minor.",
             "type": "string"
           },
           "pending": {
@@ -2401,6 +2817,15 @@
             "type": "string"
           },
           "message": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WebhookSecretResponse": {
+        "description": "WebhookSecretResponse answers a webhook secret's rotation: the new secret, shown once.",
+        "properties": {
+          "webhook_secret": {
             "type": "string"
           }
         },
@@ -2638,6 +3063,18 @@
         },
         "type": "object"
       },
+      "model.AppRef": {
+        "description": "AppRef names an app: its organisation's id and its name, as the containers' labels carry them.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "model.Assignment": {
         "description": "Assignment is everything one node must run for the deployment. Generation is assigned by the store; the resolver leaves it 0.",
         "properties": {
@@ -2746,6 +3183,95 @@
             "type": "boolean"
           },
           "repo": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "model.CleanupOrders": {
+        "description": "CleanupOrders is what a node's agent reads before it cleans up: the policy and the \"clean up now\" requests still pending, by id, oldest first.",
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/model.CleanupPolicy"
+          },
+          "requests": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "model.CleanupPlanInput": {
+        "description": "CleanupPlanInput is the deployment history of every app with a container on the node, in the organisations the node is granted to. Incomplete lists the apps whose history misses images, because a deployment's spec is gone or cannot be read: the agent removes no image any use of such an app names.",
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/model.ImageHistory"
+            },
+            "type": "array"
+          },
+          "incomplete": {
+            "items": {
+              "$ref": "#/components/schemas/model.AppRef"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "model.CleanupPolicy": {
+        "description": "CleanupPolicy is the box's image cleanup settings, as a node reads them (cleanup.time, cleanup.threshold, cleanup.keep): the timed run's time, HH:MM in the node's local time; the Docker disk use, in percent, above which a timed run removes anything; and how many recorded deployments' images each (organisation, app, service) keeps.",
+        "properties": {
+          "keep": {
+            "type": "integer"
+          },
+          "threshold": {
+            "type": "integer"
+          },
+          "time": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "model.CleanupResult": {
+        "description": "CleanupResult is one cleanup run on a node, as its agent reports it. RequestID names the \"clean up now\" request it answers (\"\" for a timed run). Error is the agent's, when OK is false. FreedBytes is the size of the images deleted, an upper bound: layers they share with other images stay. Kept counts the images the run left, by reason.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "finished": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "freed_bytes": {
+            "type": "integer"
+          },
+          "kept": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "removed": {
+            "items": {
+              "$ref": "#/components/schemas/model.RemovedImage"
+            },
+            "type": "array"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "started": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -2935,6 +3461,33 @@
         },
         "type": "object"
       },
+      "model.ImageHistory": {
+        "description": "ImageHistory is one service's images on a node, by the image refs its recorded deployments named, newest deployment first (one ref per deployment, so a ref repeats while it stays the same). Org is the organisation's id and App the app's name, as the containers' labels carry them; Service is the service's name, or \"resource:<name>\" for a managed resource. A ref is as the deployment named it: a tag, or a repo@sha256 digest ref. Running is the refs of the app's deployments still running, beside those in Refs (which have finished).",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "running": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "model.LogConfig": {
         "description": "LogConfig is a Docker log driver and its options. It is part of the config hash; options never hold secret values.",
         "properties": {
@@ -3026,6 +3579,21 @@
         },
         "type": "object"
       },
+      "model.RemovedImage": {
+        "description": "RemovedImage is one image ref a cleanup removed: the ref untagged, the image's ID and its size.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "model.VolumeSpec": {
         "properties": {
           "cap_bytes": {
@@ -3110,7 +3678,7 @@
         "type": "object"
       },
       "telemetry.ServiceMetrics": {
-        "description": "ServiceMetrics is one container's use: Service is set for a service, Resource for a managed resource (such as PostgreSQL). CPUPercent and MemoryBytes are the latest samples; Restarts1h counts restarts over the last hour.",
+        "description": "ServiceMetrics is one container's use: Service is set for a service, Resource for a managed resource (such as PostgreSQL). CPUPercent is the average over the last 2 minutes, 100 being one CPU; it is left out when it is not known (the container just started, or restarted in that time). MemoryBytes is the latest sample; Restarts1h counts restarts over the last hour.",
         "properties": {
           "cpu_percent": {
             "type": "number"
@@ -3238,6 +3806,111 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/account/email": {
+      "get": {
+        "operationId": "AccountEmail",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The caller's own email address and whether it is verified.",
+        "tags": [
+          "account"
+        ],
+        "x-sheerglass-check": "account",
+        "x-sheerglass-class": "public"
+      },
+      "put": {
+        "description": "The mail carries a 6-digit code, and a link when the public entry is on; both expire in 24 hours. An empty email removes the address. Refused (409) while the box has no SMTP server.",
+        "operationId": "SetAccountEmail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Set the caller's email address (unverified), proved by an authenticator code, and mail it a verification code.",
+        "tags": [
+          "account"
+        ],
+        "x-sheerglass-check": "account",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/account/email/verify": {
+      "post": {
+        "description": "The fifth wrong code voids the check: set the email again.",
+        "operationId": "VerifyAccountEmail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Verify the caller's email address with the mailed code or the link's token.",
+        "tags": [
+          "account"
+        ],
+        "x-sheerglass-check": "account",
+        "x-sheerglass-class": "public"
+      }
+    },
     "/v1/account/join": {
       "post": {
         "operationId": "JoinOrg",
@@ -5640,6 +6313,14 @@
             }
           },
           {
+            "description": "1: the agent goes on polling while it applies an assignment; applying: it is applying one now.",
+            "in": "query",
+            "name": "alive",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "The agent's version.",
             "in": "query",
             "name": "version",
@@ -5763,6 +6444,137 @@
           }
         },
         "summary": "Report a backup run's outcome.",
+        "tags": [
+          "node protocol"
+        ],
+        "x-sheerglass-check": "node",
+        "x-sheerglass-class": "node"
+      }
+    },
+    "/v1/nodes/{id}/cleanup": {
+      "get": {
+        "operationId": "CleanupOrders",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/model.CleanupOrders"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The node's cleanup policy and its pending clean-up-now requests.",
+        "tags": [
+          "node protocol"
+        ],
+        "x-sheerglass-check": "node",
+        "x-sheerglass-class": "node"
+      },
+      "post": {
+        "description": "404: the request it answers is not this node's.",
+        "operationId": "CleanupResult",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/model.CleanupResult"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Report a cleanup run: what it removed, or why it failed.",
+        "tags": [
+          "node protocol"
+        ],
+        "x-sheerglass-check": "node",
+        "x-sheerglass-class": "node"
+      }
+    },
+    "/v1/nodes/{id}/cleanup/images": {
+      "get": {
+        "operationId": "CleanupImages",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/model.CleanupPlanInput"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The image refs of the latest deployments of each app on the node, newest first, and of its running ones.",
         "tags": [
           "node protocol"
         ],
@@ -6271,6 +7083,689 @@
         ],
         "x-sheerglass-check": "node",
         "x-sheerglass-class": "node"
+      }
+    },
+    "/v1/notifications": {
+      "get": {
+        "description": "An agent reads its grant's organisation alone; an integration token has no inbox (403).",
+        "operationId": "Inbox",
+        "parameters": [
+          {
+            "description": "true: only unread notifications.",
+            "in": "query",
+            "name": "unread",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Only this organisation's (its slug); leaves out the box's.",
+            "in": "query",
+            "name": "org",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this kind (deploy.failed, service.down...).",
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this app's; an app the caller reads nowhere answers 404.",
+            "in": "query",
+            "name": "app",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this severity: critical, warning or info.",
+            "in": "query",
+            "name": "severity",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only notifications before this time (RFC 3339): the next page.",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "With before, the last notification's id of the page before: rows at that time whose id sorts below it are kept, so none is skipped.",
+            "in": "query",
+            "name": "before_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "At most this many (50 by default, 200 at most).",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Notification"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The caller's notifications, newest first, across their organisations (and the box's, for an operator).",
+        "tags": [
+          "notifications"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/notifications/read": {
+      "post": {
+        "description": "An id that is not the caller's changes nothing and is not told apart from an unknown one. An agent's mark leaves critical notifications unread.",
+        "operationId": "MarkRead",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Mark notifications read, by id or all of them.",
+        "tags": [
+          "notifications"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/notifications/unread": {
+      "get": {
+        "operationId": "UnreadCount",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "How many of the caller's notifications are unread: the bell's count.",
+        "tags": [
+          "notifications"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/notify/channels": {
+      "get": {
+        "operationId": "NotifyChannels",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ChannelView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The organisation's notification channels: service and host, never a URL or secret.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "filter",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.read"
+        ]
+      },
+      "post": {
+        "description": "A webhook's answer carries its signing secret, shown once. An agent may not add a webhook.",
+        "operationId": "CreateChannel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelCreated"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Add a notification channel: a Shoutrrr service URL or a signed webhook.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      }
+    },
+    "/v1/notify/channels/{name}": {
+      "delete": {
+        "operationId": "DeleteChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Remove a channel no rule sends to.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      },
+      "patch": {
+        "operationId": "UpdateChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Rename a channel, replace its URL, or turn it on or off.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      }
+    },
+    "/v1/notify/channels/{name}/secret": {
+      "post": {
+        "description": "Never an agent's.",
+        "operationId": "RotateWebhookSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSecretResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Replace a webhook channel's signing secret; the new one is shown once.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      }
+    },
+    "/v1/notify/channels/{name}/test": {
+      "post": {
+        "operationId": "TestChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelTestResult"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Send a test message through a channel; the answer is the provider's, redacted.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      }
+    },
+    "/v1/notify/mutes": {
+      "get": {
+        "operationId": "Mutes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MuteView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The caller's mutes in the organisation that are in force.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      },
+      "post": {
+        "description": "A mute stops email only: the inbox always gets the event.",
+        "operationId": "SetMute",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MuteView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Mute a kind, an app, or both, for a while or until removed.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/notify/mutes/{id}": {
+      "delete": {
+        "operationId": "DeleteMute",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Remove one of the caller's mutes.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/notify/rules": {
+      "get": {
+        "operationId": "NotifyRules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RuleView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The organisation's notification rules the caller sees.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "filter",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.read"
+        ]
+      }
+    },
+    "/v1/notify/rules/{name}": {
+      "delete": {
+        "operationId": "DeleteRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Remove a notification rule.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "filter",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
+      },
+      "put": {
+        "description": "A rule on every app (no apps) needs notify.manage on the organisation; one limited to apps, notify.manage on each.",
+        "operationId": "SaveRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Set a notification rule, whole.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "filter",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "notify.manage"
+        ]
       }
     },
     "/v1/org": {
@@ -6911,6 +8406,85 @@
         "x-sheerglass-class": "private"
       }
     },
+    "/v1/platform/cleanup": {
+      "get": {
+        "operationId": "PlatformCleanup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NodeCleanupView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Each node's image cleanup: pending requests and the latest runs, with what they removed.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/cleanup/{node}": {
+      "post": {
+        "operationId": "RequestCleanup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupRequested"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Ask a node to clean up its images now; the request waits until a run answers it.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
     "/v1/platform/hosts": {
       "get": {
         "operationId": "PlatformHosts",
@@ -7192,6 +8766,250 @@
           }
         },
         "summary": "Grant a node to an organisation.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/notify/channels": {
+      "get": {
+        "operationId": "BoxChannels",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ChannelView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The box's notification channels, the operators': service and host, never a URL or secret.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      },
+      "post": {
+        "description": "A webhook's answer carries its signing secret, shown once.",
+        "operationId": "CreateBoxChannel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelCreated"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Add a box notification channel: a Shoutrrr service URL or a signed webhook.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/notify/channels/{name}": {
+      "delete": {
+        "operationId": "DeleteBoxChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Remove a box channel.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      },
+      "patch": {
+        "operationId": "UpdateBoxChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Rename a box channel, replace its URL, or turn it on or off.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/notify/channels/{name}/secret": {
+      "post": {
+        "operationId": "RotateBoxWebhookSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSecretResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Replace a box webhook channel's signing secret; the new one is shown once.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/notify/channels/{name}/test": {
+      "post": {
+        "operationId": "TestBoxChannel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelTestResult"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Send a test message through a box channel; the answer is the provider's, redacted.",
         "tags": [
           "platform"
         ],
@@ -7959,7 +9777,7 @@
             "description": "An error."
           }
         },
-        "summary": "The running version and the newest release.",
+        "summary": "The running version, the newest release and the newest patch of the running minor.",
         "tags": [
           "update"
         ],

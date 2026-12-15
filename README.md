@@ -11,7 +11,7 @@ It is built rather than bought on purpose: every layer can be read,
 overridden and eventually replaced. Coolify, Dokploy, Kamal or Dokku would
 cover the features and miss the point.
 
-**Status:** v0.17.4, pre-1.0, in daily use on one box. See
+**Status:** v0.18.0, pre-1.0, in daily use on one box. See
 [releases](docs/releasing.md).
 
 ## How it fits together
@@ -66,6 +66,12 @@ cover the features and miss the point.
   rebuilds a lost box's state from its off-box backup with the recovery key.
 - **Logs and metrics** per app, in the CLI and the UI. `sheerglass logs -f`
   and the UI's live tail follow an app across every node that holds it.
+- **Notifications.** Failed deploys, services down, failed or missed backups,
+  failed jobs and silent nodes reach the right people by rules: in an inbox,
+  by email, and through chat channels and signed webhooks. Operators hear of
+  the box itself, such as a disk filling up.
+- **Image cleanup.** Each node removes the images SheerGlass left behind when
+  its Docker disk fills up, never one a rollback needs.
 - **Accounts, organisations and roles.** People sign in with a password and
   an authenticator code (no shared owner token): each belongs to one or more
   organisations as owner, admin, deployer or viewer, and API tokens are

@@ -113,9 +113,15 @@ func TestRouteDocsMatchHandlers(t *testing.T) {
 			}
 		}
 		if a, ok := aliases[s]; ok {
-			return a
+			return norm(a)
 		}
 		return s
+	}
+	twins := map[string]string{} // a wire type to the type its handler decodes it into
+	for name := range aliases {
+		if strings.HasSuffix(name, "In") {
+			twins[norm(name)] = name
+		}
 	}
 	statusName := map[int]string{200: "http.StatusOK", 201: "http.StatusCreated", 202: "http.StatusAccepted", 204: "http.StatusNoContent"}
 	unchecked := 0
@@ -132,6 +138,9 @@ func TestRouteDocsMatchHandlers(t *testing.T) {
 		}
 		var gotIn []string
 		for _, s := range hf.in {
+			if in := twins[norm(s)]; rt.class == ClassNode && in != "" && !strings.HasSuffix(s, "In") {
+				t.Errorf("%s: the handler decodes %s, which holds text from outside: decode %s (nodetext.go)", rt.pattern, s, in)
+			}
 			gotIn = append(gotIn, norm(s))
 		}
 		if !slices.Equal(gotIn, wantIn) {
@@ -276,6 +285,12 @@ func typeAliases(files []*ast.File) map[string]string {
 				ts := s.(*ast.TypeSpec)
 				if ts.Assign.IsValid() {
 					out[ts.Name.Name] = types.ExprString(ts.Type)
+				}
+				// A node's body as its handler decodes it (nodetext.go) is
+				// the wire type it embeds (TestNodeBodiesMatchTheWire).
+				if st, ok := ts.Type.(*ast.StructType); ok && strings.HasSuffix(ts.Name.Name, "In") &&
+					len(st.Fields.List) > 0 && len(st.Fields.List[0].Names) == 0 {
+					out[ts.Name.Name] = types.ExprString(st.Fields.List[0].Type)
 				}
 			}
 		}

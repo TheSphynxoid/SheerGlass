@@ -102,5 +102,7 @@ func withServerScope(s, def *Snapshot) *Snapshot {
 	c.TelemetryEnabled = def.TelemetryEnabled
 	c.AutoPatchUpdates = def.AutoPatchUpdates
 	c.ListenPlainHTTP = def.ListenPlainHTTP
+	c.NotifyAllowedPrivateHosts = def.NotifyAllowedPrivateHosts
+	c.Cleanup = def.Cleanup
 	return &c
 }

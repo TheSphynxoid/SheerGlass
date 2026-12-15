@@ -15,6 +15,8 @@ const (
 	DataImport   Permission = "data.import"
 	AppManage    Permission = "app.manage"
 	AppMove      Permission = "app.move"
+	NotifyRead   Permission = "notify.read"
+	NotifyManage Permission = "notify.manage"
 
 	OrgRead       Permission = "org.read"
 	SettingsRead  Permission = "settings.read"
@@ -29,14 +31,14 @@ const (
 
 var all = []Permission{
 	AppRead, EnvRead, LogsRead, AuditRead, Deploy, EnvWrite, DomainWrite,
-	SecretsRead, SecretsWrite, DataImport, AppManage, AppMove,
+	SecretsRead, SecretsWrite, DataImport, AppManage, AppMove, NotifyRead, NotifyManage,
 	OrgRead, SettingsRead, SettingsWrite, DNSWrite, OrgWrite,
 	MembersInvite, MembersManage, TokensManage, OrgDelete,
 }
 
 // firstOrgOnly is the index in all of the first permission an app binding
 // never satisfies.
-const firstOrgOnly = 12
+const firstOrgOnly = 14
 
 var index = func() map[Permission]int {
 	m := make(map[Permission]int, len(all))
@@ -67,9 +69,9 @@ const (
 )
 
 var (
-	viewerSet   = SetOf(AppRead, EnvRead, LogsRead, AuditRead, OrgRead, SettingsRead)
+	viewerSet   = SetOf(AppRead, EnvRead, LogsRead, AuditRead, NotifyRead, OrgRead, SettingsRead)
 	deployerSet = viewerSet | SetOf(Deploy, EnvWrite, DomainWrite)
-	adminSet    = deployerSet | SetOf(SecretsRead, SecretsWrite, DataImport, AppManage,
+	adminSet    = deployerSet | SetOf(SecretsRead, SecretsWrite, DataImport, AppManage, NotifyManage,
 		SettingsWrite, DNSWrite, OrgWrite, MembersInvite, TokensManage)
 	ownerSet = adminSet | SetOf(MembersManage, OrgDelete, AppMove)
 
@@ -104,7 +106,7 @@ func ScopeSet(scopes []string, integration bool) Set {
 			s |= viewerSet | SetOf(Deploy, EnvWrite, DomainWrite)
 		case "write":
 			write = true
-			s |= viewerSet | SetOf(DataImport, AppManage, DNSWrite, OrgWrite, MembersInvite, TokensManage)
+			s |= viewerSet | SetOf(DataImport, AppManage, NotifyManage, DNSWrite, OrgWrite, MembersInvite, TokensManage)
 		case "secrets":
 			secrets = true
 			s |= viewerSet | SetOf(SecretsRead, SecretsWrite)

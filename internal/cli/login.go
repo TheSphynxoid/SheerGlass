@@ -428,10 +428,13 @@ func (c *CLI) joinOrg(ctx context.Context, f *flags, code string) error {
 	return nil
 }
 
-const accountUsage = "account rotate-totp"
+const accountUsage = "account rotate-totp | " + accountEmailUsage
 
 // account runs the commands on your own account.
 func (c *CLI) account(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "email" {
+		return c.accountEmail(ctx, args[1:])
+	}
 	if len(args) == 0 || args[0] != "rotate-totp" {
 		return errors.New("usage: sheerglass " + accountUsage)
 	}
@@ -444,7 +447,7 @@ func (c *CLI) account(ctx context.Context, args []string) error {
 // authenticator keeps working. A confirmed replacement ends your other
 // sessions and sign-in tokens; this token stays.
 func (c *CLI) rotateTOTP(ctx context.Context, args []string) error {
-	f := c.newFlags("account rotate-totp", accountUsage)
+	f := c.newFlags("account rotate-totp", "account rotate-totp")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err

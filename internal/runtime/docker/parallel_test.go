@@ -209,8 +209,8 @@ func TestEnsureImagesPullsInParallel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range cs {
-		if images[c.Image] != "sha256:"+c.Image {
-			t.Errorf("image of %s = %q", c.Name, images[c.Image])
+		if images.byRef[c.Image].ID != "sha256:"+c.Image {
+			t.Errorf("image of %s = %q", c.Name, images.byRef[c.Image].ID)
 		}
 	}
 	if m := pulls.max(); m != PullParallel {

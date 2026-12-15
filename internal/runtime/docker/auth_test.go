@@ -164,9 +164,9 @@ func TestPullSendsRegistryAuth(t *testing.T) {
 	d := newDriver(cli, t.TempDir())
 	d.AuthFile = authFile(t)
 	ref := "ghcr.io/owner/galerie@sha256:" + strings.Repeat("c", 64)
-	id, err := d.ensureImage(context.Background(), ref, "")
-	if err != nil || id != "sha256:abc" {
-		t.Fatalf("ensureImage = %q, %v", id, err)
+	f, err := d.ensureImage(context.Background(), ref, "")
+	if err != nil || f.ID != "sha256:abc" || !f.Pulled {
+		t.Fatalf("ensureImage = %+v, %v", f, err)
 	}
 	if len(*pulled) != 1 || (*pulled)[0] == "" {
 		t.Fatalf("pull auth headers %q, want one set", *pulled)

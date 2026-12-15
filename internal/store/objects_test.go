@@ -80,11 +80,12 @@ func TestObjectOwners(t *testing.T) {
 		if _, err := scopeAll(s, o).EnsureApp(ctx, "shop"); err != nil {
 			t.Fatal(err)
 		}
-		if err := scopeAll(s, o).RecordObjects(ctx, "shop", []Object{{Kind: "container", Ref: "web", Name: "sg-" + o + "-shop-web"}}); err != nil {
+		if err := scopeAll(s, o).RecordObjects(ctx, "shop", []Object{{Kind: "container", Ref: "web", Name: "sg-" + o + "-shop-web"},
+			{Kind: "network", Ref: "web", Name: "sg-" + o + "-shop-web"}, {Kind: "volume", Ref: "files", Name: "sg-" + o + "-shop-files"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.q.ExecContext(ctx, `UPDATE objects SET next_name='sg-o1-shop-web2' WHERE org_id='o1'`); err != nil {
+	if _, err := s.q.ExecContext(ctx, `UPDATE objects SET next_name='sg-o1-shop-web2' WHERE org_id='o1' AND kind='container'`); err != nil {
 		t.Fatal(err)
 	}
 	for _, g := range []struct{ node, org string }{{"n1", "o1"}, {"n2", "o1"}, {"n2", "o2"}} {
@@ -95,17 +96,21 @@ func TestObjectOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ask := []string{"sg-o1-shop-web", "sg-o1-shop-web2", "sg-o2-shop-web", "sg-none"}
-	got, err := s.ForNode("n1").ObjectOwners(ctx, ask)
+	ask := []string{"sg-o1-shop-web", "sg-o1-shop-web2", "sg-o2-shop-web", "sg-none", "sg-o1-shop-files"}
+	got, err := s.ForNode("n1").ObjectOwners(ctx, "container", ask)
 	want := map[string]ObjectOwner{
-		"sg-o1-shop-web":  {Org: "o1", App: "shop", Kind: "container"},
-		"sg-o1-shop-web2": {Org: "o1", App: "shop", Kind: "container"},
+		"sg-o1-shop-web":  {Org: "o1", App: "shop"},
+		"sg-o1-shop-web2": {Org: "o1", App: "shop"},
 	}
 	if err != nil || !maps.Equal(got, want) {
 		t.Errorf("n1: %v, %v; want %v", got, err, want)
 	}
-	got, err = s.ForNode("n2").ObjectOwners(ctx, ask)
-	want["sg-o2-shop-web"] = ObjectOwner{Org: "o2", App: "shop", Kind: "container"}
+	got, err = s.ForNode("n1").ObjectOwners(ctx, "volume", ask)
+	if files := (map[string]ObjectOwner{"sg-o1-shop-files": {Org: "o1", App: "shop"}}); err != nil || !maps.Equal(got, files) {
+		t.Errorf("n1's volumes: %v, %v; want %v", got, err, files)
+	}
+	got, err = s.ForNode("n2").ObjectOwners(ctx, "container", ask)
+	want["sg-o2-shop-web"] = ObjectOwner{Org: "o2", App: "shop"}
 	if err != nil || !maps.Equal(got, want) {
 		t.Errorf("n2: %v, %v; want %v", got, err, want)
 	}
