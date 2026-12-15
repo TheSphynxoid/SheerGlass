@@ -17,7 +17,7 @@ func serverUpdatePaths(stateDir string) api.UpdatePaths {
 	if filepath.ToSlash(filepath.Clean(stateDir)) != path.Dir(defaultRequestFile) {
 		return api.UpdatePaths{}
 	}
-	return api.UpdatePaths{Request: defaultRequestFile, Status: updateStateDir + "/" + statusName, Latest: updateStateDir + "/" + latestName, Skipped: updateStateDir + "/" + skippedName, ReleaseConfig: config.DefaultReleaseFile}
+	return api.UpdatePaths{Request: defaultRequestFile, Status: updateStateDir + "/" + statusName, Latest: updateStateDir + "/" + latestName, Security: updateStateDir + "/" + securityName, Skipped: updateStateDir + "/" + skippedName, ReleaseConfig: config.DefaultReleaseFile}
 }
 
 // autoUpdater is what the automatic patch update loop calls.

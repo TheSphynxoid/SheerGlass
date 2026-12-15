@@ -694,7 +694,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 	opts := api.Options{
 		Store: st, Audit: log, Vault: vault, Data: newDataDriver(system, holder),
 		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
-		UpdatePaths: boxUpdatePaths(cfg.StateDir),
+		UpdatePaths: serverUpdatePaths(cfg.StateDir),
 		// The public listener tells Status whether the proxies reach it.
 		PublicActivity: &api.PublicActivity{},
 		// Join tokens carry the private listener's pin as it is on disk now,
@@ -760,16 +760,6 @@ func systemVault(st *store.Store, v *secrets.Vault) secrets.Orgs {
 // settings.PlatformApp, which only an all-apps handle reaches.
 func systemSettings(st *store.Store, org string) *store.Scoped {
 	return st.For(store.NewScope(org, store.AppSet{All: true}))
-}
-
-// boxUpdatePaths is serverUpdatePaths with the list of releases that the root
-// side's check leaves in security.json.
-func boxUpdatePaths(stateDir string) api.UpdatePaths {
-	p := serverUpdatePaths(stateDir)
-	if p.Latest != "" {
-		p.Security = updateStateDir + "/" + securityName
-	}
-	return p
 }
 
 // newDataDriver runs managed PostgreSQL with the limits of the org's

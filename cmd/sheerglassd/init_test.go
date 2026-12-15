@@ -161,10 +161,10 @@ func TestRestoreNeverTurnsPatchesOn(t *testing.T) {
 // The server reads the root side's list of releases on a box, and nowhere
 // else.
 func TestServerReadsTheRootChecksList(t *testing.T) {
-	if p := boxUpdatePaths("/var/lib/sheerglassd/"); p.Security != "/var/lib/sheerglass-update/security.json" || p.Latest == "" {
+	if p := serverUpdatePaths("/var/lib/sheerglassd/"); p.Security != "/var/lib/sheerglass-update/security.json" || p.Latest == "" {
 		t.Errorf("on a box: %+v", p)
 	}
-	if p := boxUpdatePaths("/tmp/state"); p.Security != "" || p.Latest != "" {
+	if p := serverUpdatePaths("/tmp/state"); p.Security != "" || p.Latest != "" {
 		t.Errorf("elsewhere: %+v", p)
 	}
 	b := newBox(t)
@@ -173,7 +173,37 @@ func TestServerReadsTheRootChecksList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := s.opts.UpdatePaths; p != boxUpdatePaths("/var/lib/sheerglassd") {
+	if p := s.opts.UpdatePaths; p != serverUpdatePaths("/var/lib/sheerglassd") {
 		t.Errorf("the server uses %+v", p)
+	}
+}
+
+// A second init is refused and changes nothing, also where only the database
+// is left of the first one, as on a restored server.
+func TestInitAgainLeavesPatchesAlone(t *testing.T) {
+	for name, value := range autoPatchChoices {
+		t.Run(name, func(t *testing.T) {
+			b := newBox(t)
+			v := json.RawMessage(value)
+			if value == "" {
+				v = json.RawMessage("null")
+			}
+			log := audit.New(b.st)
+			if _, _, err := settings.NewStore(secrets.New(log, make([]byte, secrets.KeySize)), log).Commit(context.Background(), "owner",
+				systemSettings(b.st, "default"), map[string]json.RawMessage{autoPatchKey: v}); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				err := run([]string{"init", "-config", b.cfg, "-invite-file", b.invite, "-box-token-file", b.boxToken}, &bytes.Buffer{})
+				if err == nil || !strings.Contains(err.Error(), "already initialised") {
+					t.Errorf("init again: %v", err)
+				}
+				if row, on := storedAutoPatch(t, b.st); row != value || on != (value == "true") {
+					t.Errorf("after init again: row %q, on %v; want row %q", row, on, value)
+				}
+				os.Remove(b.invite)
+				os.Remove(b.boxToken)
+			}
+		})
 	}
 }

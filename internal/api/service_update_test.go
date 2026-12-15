@@ -430,6 +430,36 @@ func TestSkippedPatch(t *testing.T) {
 			t.Errorf("v0.18.6 published: %q, %v", v, ok)
 		}
 	}
+
+	// A bad release may be withdrawn: the ones before it stay out too. The
+	// last status says so as well, should skipped.json lack the version.
+	byHand := &upgrade.Status{State: upgrade.StateRolledBack, From: "v0.18.5", To: "v0.18.0", At: now}
+	failed := &upgrade.Status{State: upgrade.StateFailed, From: "v0.18.0", To: "v0.18.5", Backup: "/b", At: now}
+	for name, tc := range map[string]struct {
+		last    *upgrade.Status
+		skipped map[string]bool
+	}{
+		"skipped":                 {nil, skipped},
+		"rolled back":             {last, nil},
+		"rolled back by hand":     {byHand, nil},
+		"failed after its backup": {failed, nil},
+	} {
+		if v, ok := autoPatchDecision("v0.18.0", []string{"v0.19.2", "v0.18.4"}, tc.last, false, true, now, tc.skipped); ok || v != "" {
+			t.Errorf("%s, v0.18.5 withdrawn: requested %q", name, v)
+		}
+		if v, ok := autoPatchDecision("v0.18.0", []string{"v0.19.2", "v0.18.4", "v0.18.6"}, tc.last, false, true, now, tc.skipped); !ok || v != "v0.18.6" {
+			t.Errorf("%s, v0.18.6 published: %q, %v", name, v, ok)
+		}
+	}
+	// A failure that changed nothing, such as a download's, holds nothing back.
+	download := &upgrade.Status{State: upgrade.StateFailed, From: "v0.18.0", To: "v0.18.5", At: now}
+	if v, ok := autoPatchDecision("v0.18.0", []string{"v0.18.4"}, download, false, true, now, nil); !ok || v != "v0.18.4" {
+		t.Errorf("v0.18.5 failed without a backup: %q, %v", v, ok)
+	}
+	// One of another minor holds nothing back.
+	if v, ok := autoPatchDecision("v0.18.0", []string{"v0.18.4"}, nil, false, true, now, map[string]bool{"v0.19.2": true}); !ok || v != "v0.18.4" {
+		t.Errorf("v0.19.2 skipped: %q, %v", v, ok)
+	}
 }
 
 func TestAutoPatchDecisionSkipsSkippedVersions(t *testing.T) {
