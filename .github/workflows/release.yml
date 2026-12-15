@@ -55,12 +55,32 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # The build job ran every test and dependency, so nothing it made is
+      # run in this job, which holds the key. The tool is built before the
+      # artifact is there, and the artifact stays out of the checkout.
+      - name: Build the release tool
+        run: go build -o "$RUNNER_TEMP/releasesign" ./tools/releasesign
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
-          path: .
-      - name: Build the release tool
-        run: go build -o "$RUNNER_TEMP/releasesign" ./tools/releasesign
+          path: ${{ runner.temp }}/artifact
+      - name: Take the release's files
+        run: |
+          mkdir dist
+          for f in \
+            sheerglassd-linux-amd64 sheerglassd-linux-arm64 \
+            sheerglass-agent-linux-amd64 sheerglass-agent-linux-arm64 \
+            sheerglass-linux-amd64 sheerglass-linux-arm64 \
+            sheerglass-darwin-amd64 sheerglass-darwin-arm64 \
+            sheerglass-windows-amd64.exe \
+            release.json SHA256SUMS signing-keys.pub signing-keys.pub.sig \
+            security-notice.json; do
+            test -f "$RUNNER_TEMP/artifact/dist/$f"
+            test ! -L "$RUNNER_TEMP/artifact/dist/$f"
+            cp "$RUNNER_TEMP/artifact/dist/$f" dist/
+          done
+          test ! -L "$RUNNER_TEMP/artifact/release-notes.md"
+          cp "$RUNNER_TEMP/artifact/release-notes.md" "$RUNNER_TEMP/"
       - name: The notice is the tag's own
         run: cmp release/security.json dist/security-notice.json
       - name: Sign
@@ -75,4 +95,4 @@ jobs:
         # A patch of an older minor must not become GitHub's "Latest".
         run: |
           latest=$("$RUNNER_TEMP/releasesign" is-latest --tag "$GITHUB_REF_NAME")
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest="$latest" --title "$GITHUB_REF_NAME" --notes-file release-notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest="$latest" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
