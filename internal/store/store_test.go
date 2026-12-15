@@ -3,15 +3,46 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
+// emptyDB is a migrated database with nothing in it. Running every migration
+// for each test takes most of the package's time under the race detector.
+var emptyDB = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "store-test-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	s, err := Open(filepath.Join(dir, "state.db"), testOptions)
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	copied := filepath.Join(dir, "copy.db")
+	if err := s.Backup(context.Background(), copied); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(copied)
+})
+
+// openTest is a new store, opened over a copy of emptyDB.
 func openTest(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "state.db"), testOptions)
+	b, err := emptyDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
