@@ -15,6 +15,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
@@ -427,28 +428,46 @@ func TestRunReportUnknownOnWedgedEngine(t *testing.T) {
 	testwait.For(t, "Run's loop to keep polling", func() bool { return fs.polls() >= polls+3 })
 }
 
-// A listing made before an apply whose report failed never goes out with
-// the apply's generation: the watcher lists again under the lock.
+// A listing made before an apply whose report failed, or while it ran,
+// never goes out with the apply's generation: the watcher lists again under
+// the lock.
 func TestWatchRelistsAfterAnApply(t *testing.T) {
-	fs := newFakeServer(t)
-	rt, changes := watchedRuntime()
-	rt.running = []runtime.Observed{{Name: "sg-a-old", State: runtime.StateRunning}}
-	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
-	startWatch(t, a)
-	changed := takeChanged(t, changes)
+	for _, during := range []bool{false, true} {
+		name := "listed before the apply"
+		if during {
+			name = "listed while the apply ran"
+		}
+		t.Run(name, func(t *testing.T) {
+			fs := newFakeServer(t)
+			rt, changes := watchedRuntime()
+			rt.running = []runtime.Observed{{Name: "sg-a-old", State: runtime.StateRunning}}
+			a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+			startWatch(t, a)
+			changed := takeChanged(t, changes)
+			change := func() {
+				lists := rt.listCount()
+				changed()
+				testwait.For(t, "the watcher's listing", func() bool { return rt.listCount() == lists+1 })
+			}
 
-	a.mu.Lock() // Run's loop, about to apply
-	lists := rt.listCount()
-	changed()
-	testwait.For(t, "the watcher's listing", func() bool { return rt.listCount() == lists+1 })
-	fs.mu.Lock()
-	fs.failReports = 1 // the apply's own report does not arrive
-	fs.mu.Unlock()
-	a.apply(context.Background(), asg(2, "sg-a-new"))
-	a.mu.Unlock()
-	testwait.For(t, "the watcher's report", func() bool { return a.watchSent.Load() == 1 })
-	raw := fs.rawReports()
-	if len(raw) != 1 || !strings.Contains(raw[0], "sg-a-new") || strings.Contains(raw[0], "sg-a-old") {
-		t.Errorf("reports %q, want one naming only the applied container", raw)
+			a.mu.Lock() // Run's loop, applying
+			if during {
+				// The runtime's Apply is under way; it has not changed
+				// the containers yet.
+				rt.onApply = func(*model.Assignment) { change() }
+			} else {
+				change()
+			}
+			fs.mu.Lock()
+			fs.failReports = 1 // the apply's own report does not arrive
+			fs.mu.Unlock()
+			a.apply(context.Background(), asg(2, "sg-a-new"))
+			a.mu.Unlock()
+			testwait.For(t, "the watcher's report", func() bool { return a.watchSent.Load() == 1 })
+			raw := fs.rawReports()
+			if len(raw) != 1 || !strings.Contains(raw[0], "sg-a-new") || strings.Contains(raw[0], "sg-a-old") {
+				t.Errorf("reports %q, want one naming only the applied container", raw)
+			}
+		})
 	}
 }

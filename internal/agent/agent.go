@@ -161,8 +161,8 @@ type Agent struct {
 	// watchSkipped those it left out (a later report carried the change, or
 	// the engine did not answer in time).
 	watchSent, watchSkipped atomic.Int64
-	// applies counts the applies begun: the watcher re-lists when one ran
-	// between its listing and the lock.
+	// applies counts the applies begun and ended: the watcher re-lists when
+	// one ran, or ended, between its listing and the lock.
 	applies atomic.Int64
 	// disks is the last measured disk use, carried by every report.
 	disks atomic.Pointer[[]api.DiskUsage]
@@ -445,7 +445,11 @@ func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 		return true
 	}
 	if next.RefusesRemoveAll() {
-		running, err := a.Runtime.Running(ctx)
+		// Bounded: a wedged engine leaves the assignment unapplied (fetched
+		// again after the back-off) rather than holding the loop.
+		lctx, lcancel := context.WithTimeout(ctx, a.engineWait())
+		running, err := a.Runtime.Running(lctx)
+		lcancel()
 		if err != nil {
 			// Unknown: do not apply. seen is not advanced, so the next
 			// poll fetches it again.
@@ -519,6 +523,9 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		return
 	}
 	rep, err := a.Runtime.Apply(ctx, opened)
+	// Counted again once it returns: a listing the watcher took while it
+	// ran is listed again too.
+	a.applies.Add(1)
 	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 		return
 	}
