@@ -77,7 +77,10 @@ func always(summary string) RiskRule {
 // agent's new webhook is not held: CreateChannel refuses it whatever the
 // person approves (an agent never mints a webhook secret), so it is not
 // risky, as a request its method refuses anyway does nothing, and the
-// agent hears the refusal at once instead of after an approval. Every
+// agent hears the refusal at once instead of after an approval. The
+// summary names the channel, and the service and host its new URL sends
+// to: the URL is masked, and whoever approves must see where the
+// organisation's messages would go. Every
 // verdict names "url" secret, the not-risky one too: an organisation's
 // agents.extra_risky may still hold the request, and its stored body must
 // not carry the URL.
@@ -91,8 +94,46 @@ func channelRule(summary string) RiskRule {
 				return Risk{SecretFields: []string{"url"}}, nil
 			}
 		}
-		return Risk{Risky: true, Summary: summary + " " + req.Path["name"], SecretFields: []string{"url"}}, nil
+		return Risk{Risky: true, Summary: channelSummary(summary, req), SecretFields: []string{"url"}}, nil
 	}
+}
+
+// channelSummary is summary with what req, a channel write, would do: the
+// channel's name, and for a URL the service and host it sends to, never
+// more of it. A body its method would refuse adds nothing.
+func channelSummary(summary string, req HeldRequest) string {
+	var body struct {
+		Name    *string `json:"name"`
+		Service *string `json:"service"`
+		URL     *string `json:"url"`
+		Enabled *bool   `json:"enabled"`
+	}
+	ok := decodeBody(req, &body)
+	name := req.Path["name"]
+	if name != "" {
+		summary += " " + name
+	}
+	if !ok {
+		return summary
+	}
+	if body.Name != nil {
+		if name == "" {
+			summary += " " + strconv.Quote(*body.Name)
+		} else {
+			summary += ", rename it to " + strconv.Quote(*body.Name)
+		}
+	}
+	if body.URL != nil {
+		to, err := notify.Describe(*body.URL)
+		if err != nil {
+			to = "a URL that does not parse"
+		}
+		summary += ", sending to " + to
+	}
+	if body.Enabled != nil {
+		summary += map[bool]string{true: ", turn it on", false: ", turn it off"}[*body.Enabled]
+	}
+	return summary
 }
 
 // notRisky is the rule of reads and of writes an agent may do on its own.
@@ -726,24 +767,23 @@ func revokeTokenRule(ctx context.Context, s *Service, a Actor, req HeldRequest) 
 	return Risk{Risky: true, Summary: "revoke an access token that is not the person's own"}, nil
 }
 
-// riskySetting reports whether changing key can move the box's traffic,
-// DNS, entry points or backups, repoint where the registry token goes, or
-// change which images the box runs as its own telemetry.
-func riskySetting(key string) bool {
-	switch key {
-	case "domain", "backup.targets", "backup.self_target", "backup.offbox_default", "registry", "telemetry.images":
-		return true
-	}
-	for _, p := range []string{"cloudflare.", "public.", "ingress.", "listen.", "agents.", "registry."} {
-		if strings.HasPrefix(key, p) {
-			return true
-		}
-	}
-	return false
+// safeSettings are the settings an agent may save with no approval, each
+// with why that is safe. Every other one waits for the person: a setting
+// added later is held until someone decides it need not be.
+var safeSettings = map[string]string{
+	"ui.checklist.dismissed": "hides the setup checklist on a page; it changes nothing else, and is undone the same way",
+	"cleanup.time":           "when in the day the nodes look for images to remove, not which or how many",
+	"sizes":                  "the limits of a size take effect at an app's next deploy only, and are undone the same way",
 }
 
-// saveSettingsRule holds a save of a setting that moves traffic, DNS or
-// backups. The value of each secret setting is a secret field; the summary
+// riskySetting reports whether an agent's save of key waits for approval:
+// it does unless key is in safeSettings.
+func riskySetting(key string) bool {
+	_, safe := safeSettings[key]
+	return !safe
+}
+
+// saveSettingsRule holds a save of any setting but the safe ones. The value of each secret setting is a secret field; the summary
 // names settings, never their values. On the public listener a save
 // naming a server setting is not held: SaveSettings refuses it whole, as
 // an unknown key (refuseHiddenOnPublic), and so must the gate before it.

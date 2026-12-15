@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"go/ast"
 	"maps"
 	"net/url"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -286,16 +289,31 @@ func TestSettingsRisk(t *testing.T) {
 		}
 		return assess(t, f, a, "SaveSettings", held(t, "PUT", "PUT /v1/settings", nil, q, SettingsRequest{Values: vals}))
 	}
-	for _, k := range []string{"domain", "cloudflare.enabled", "cloudflare.zones", "public.hostname", "ingress.node",
-		"listen.plain_http", "backup.targets", "backup.self_target", "agents.max_grant_days", "agents.extra_risky", "registry", "registry.username", "registry.pull_token", "telemetry.images"} {
+	// Every setting is held but the safe ones, which are settings and say
+	// why; a setting no one thought of, and one that is none, are held.
+	keys := map[string]bool{}
+	for _, e := range settings.All() {
+		keys[e.Key] = true
+		if r := save(nil, map[string]any{e.Key: "x"}); r.Risky == (safeSettings[e.Key] != "") {
+			t.Errorf("saving %s: risky %v, safe list says %q", e.Key, r.Risky, safeSettings[e.Key])
+		}
+	}
+	for k, why := range safeSettings {
+		if !keys[k] {
+			t.Errorf("safeSettings names %q, which is no setting", k)
+		}
+		if len(why) < 20 {
+			t.Errorf("safeSettings gives no reason for %s", k)
+		}
+	}
+	for _, k := range []string{"smtp.host", "smtp.port", "smtp.username", "smtp.password", "smtp.from", "smtp.tls", "backup.schedule",
+		"updates.auto_patch", "telemetry.enabled", "telemetry.node", "notify.allowed_private_hosts", "domain", "registry", "no.such.setting"} {
 		if r := save(nil, map[string]any{k: "x"}); !r.Risky {
 			t.Errorf("saving %s: not risky", k)
 		}
 	}
-	for _, k := range []string{"ui.checklist.dismissed", "backup.schedule"} {
-		if r := save(nil, map[string]any{k: "x"}); r.Risky {
-			t.Errorf("saving %s: risky (%s)", k, r.Summary)
-		}
+	if r := save(nil, map[string]any{"cleanup.time": "05:00", "cleanup.keep": 1}); !r.Risky {
+		t.Error("a safe setting saved with another lets the other through")
 	}
 	if r := save(nil, map[string]any{"agents.extra_risky": []string{}}); !r.Risky {
 		t.Error("emptying agents.extra_risky is not risky")
@@ -418,6 +436,76 @@ func TestExtraRiskyFromOrg(t *testing.T) {
 	}
 	if !assess(t, f, a, "RevealSecret", HeldRequest{}).Risky {
 		t.Error("a built-in entry was removed")
+	}
+}
+
+// A request's URL is masked, so its hold says where it goes: whatever the
+// method, the summary of a held request whose "url" is masked names the
+// URL's host, and nothing else of it. maskedFields lists every field a
+// rule masks by name, so one that says where something goes cannot be
+// masked without a case here.
+func TestHoldShowsMaskedDestination(t *testing.T) {
+	maskedFields := map[string]string{
+		"url":   "a destination: checked below",
+		"value": "a secret's value: the summary names the secret",
+	}
+	p := mustCheckAPI(t, "")
+	for _, f := range p.files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			kv, ok := n.(*ast.KeyValueExpr)
+			if !ok || fmt.Sprint(kv.Key) != "SecretFields" {
+				return true
+			}
+			ast.Inspect(kv.Value, func(n ast.Node) bool {
+				if l, ok := n.(*ast.BasicLit); ok && maskedFields[strings.Trim(l.Value, `"`)] == "" && l.Value != `"env"` {
+					t.Errorf("%s masks %s: say in maskedFields whether it is a destination", p.at(l), l.Value)
+				}
+				return true
+			})
+			return true
+		})
+	}
+
+	f := deployedGalerie(t)
+	acc := putMember(t, f.st, org, "vera", RoleAdmin, true)
+	a := agentOf(acc.ID)
+	a.Operator = true
+	n := 0
+	for m := range RiskRules {
+		for _, body := range []string{
+			`{"name":"pager","service":"generic","url":"generic://us3r:p4ss@dest.example.net/t0ken?k=v4lue"}`,
+			`{"url":"https://us3r:p4ss@Dest.example.net:8443/t0ken?k=v4lue"}`,
+			`{"url":"ntfy://us3r:p4ss@dest.example.net/t0ken"}`,
+		} {
+			for _, req := range []HeldRequest{{Method: "POST", Path: map[string]string{}}, {Method: "PATCH", Path: map[string]string{"name": "ops"}}} {
+				req.Body = json.RawMessage(body)
+				r, err := f.srv.Service().assessRisk(context.Background(), a, m, req)
+				if err != nil || !slices.Contains(r.SecretFields, "url") {
+					continue
+				}
+				n++
+				if !strings.Contains(r.Summary, "dest.example.net") {
+					t.Errorf("%s masks its URL and does not say where it goes: %q", m, r.Summary)
+				}
+				for _, s := range []string{"us3r", "p4ss", "t0ken", "v4lue"} {
+					if strings.Contains(r.Summary, s) {
+						t.Errorf("%s: the summary carries %s of the URL: %q", m, s, r.Summary)
+					}
+				}
+				if req.Path["name"] != "" && !strings.Contains(r.Summary, "ops") {
+					t.Errorf("%s: the summary does not name the channel: %q", m, r.Summary)
+				}
+			}
+		}
+	}
+	if n < 4*6 {
+		t.Errorf("%d holds with a masked URL checked, want the four channel writes'", n)
+	}
+	// A service whose URL is all secret shows its name alone.
+	r, err := f.srv.Service().assessRisk(context.Background(), a, "CreateChannel", HeldRequest{Method: "POST",
+		Body: json.RawMessage(`{"name":"ops","service":"slack","url":"` + slackURL + `"}`)})
+	if err != nil || r.Summary != `add a notification channel "ops", sending to slack` {
+		t.Errorf("slack: %q, %v", r.Summary, err)
 	}
 }
 

@@ -176,6 +176,33 @@ func (refuseAll) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("notify: no request while a channel is checked")
 }
 
+// Describe is the display of a channel whose URL is rawURL ("<service>"
+// or "<service> · <host>"), as ValidateTarget gives it, without checking
+// that the host may be reached or looking it up. An http or https URL is a
+// webhook's. Its error is fixed text.
+func Describe(rawURL string) (string, error) {
+	if u, err := url.Parse(rawURL); err == nil && (strings.EqualFold(u.Scheme, "https") || strings.EqualFold(u.Scheme, "http")) {
+		if u.Hostname() == "" || u.Opaque != "" {
+			return "", errWebhookURL
+		}
+		return display(KindWebhook, u.Hostname()), nil
+	}
+	service, _, u, err := parseShoutrrr(rawURL)
+	if err != nil {
+		return "", err
+	}
+	return display(service, targetHost(service, u)), nil
+}
+
+// display is how a channel of service sending to host is shown: the host
+// ("" for a service that names none) with control characters taken out.
+func display(service, host string) string {
+	if host == "" {
+		return service
+	}
+	return service + " · " + oneLine(strings.ToLower(host))
+}
+
 // ValidateTarget checks a channel's target as it is saved, and returns its
 // service and display ("<service>" or "<service> · <host>"). A Shoutrrr
 // URL must parse as one of the services offered; a service that names its
@@ -183,7 +210,7 @@ func (refuseAll) RoundTrip(*http.Request) (*http.Response, error) {
 // must be https (http only to an allowed host), and its host is checked.
 // Every error is fixed text (or the egress's refusal, which names the
 // host only), never a part of the URL.
-func ValidateTarget(ctx context.Context, e Egress, t Target) (service, display string, err error) {
+func ValidateTarget(ctx context.Context, e Egress, t Target) (service, shown string, err error) {
 	switch t.Kind {
 	case KindWebhook:
 		u, err := webhookURL(e, t.URL)
@@ -193,7 +220,7 @@ func ValidateTarget(ctx context.Context, e Egress, t Target) (service, display s
 		if err := checkHost(ctx, e, u.Hostname()); err != nil {
 			return "", "", err
 		}
-		return KindWebhook, KindWebhook + " · " + strings.ToLower(u.Hostname()), nil
+		return KindWebhook, display(KindWebhook, u.Hostname()), nil
 	case KindShoutrrr:
 	default:
 		return "", "", errors.New("a channel's kind is shoutrrr or webhook")
@@ -218,14 +245,13 @@ func ValidateTarget(ctx context.Context, e Egress, t Target) (service, display s
 			return "", "", errShoutrrrInvalid(service)
 		}
 	}
-	display = service
-	if h := targetHost(service, u); h != "" {
+	h := targetHost(service, u)
+	if h != "" {
 		if err := checkHost(ctx, e, h); err != nil {
 			return "", "", err
 		}
-		display += " · " + strings.ToLower(h)
 	}
-	return service, display, nil
+	return service, display(service, h), nil
 }
 
 // checkHost runs the egress check on host: its refusal as it is (it names

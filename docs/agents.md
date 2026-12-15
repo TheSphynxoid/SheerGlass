@@ -1096,13 +1096,11 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   command with an image of its own, or one the person has not run in that
   app before (the same words, in the same service, with the same secret
   names and env values);
-  replaces an import; revokes a token that is not the person's own; or
-  saves a setting that moves traffic, DNS, entry points or backups
-  (`domain`, `cloudflare.*`, `public.*`, `ingress.*`, `listen.*`,
-  `backup.targets`, `backup.self_target`), changes where the registry token
-  goes (`registry`, `registry.*`), the box's telemetry images
-  (`telemetry.images`) or `agents.*`. A summary names what changes, never
-  values.
+  replaces an import; revokes a token that is not the person's own; adds or
+  changes a notification channel (the approval shows the service and host it
+  would send to); or saves a setting, whichever it is, except
+  `ui.checklist.dismissed`, `cleanup.time` and `sizes`. A summary names what
+  changes, never values.
 - **Each query parameter once.** An agent's request that gives a query
   parameter more than once is refused (400) before it is judged or held.
 - **Env changes are held for an app that holds secrets.** An env value
