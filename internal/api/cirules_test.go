@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +32,9 @@ type fakeGitHub struct {
 	mu      sync.Mutex
 	answers map[string]ghAnswer
 	asked   []string
+	// onAsk, when set, runs as each request arrives, before it is
+	// answered: what happens meanwhile, between a rule's read and its put.
+	onAsk func(path string)
 }
 
 type ghAnswer struct {
@@ -44,7 +49,11 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		g.mu.Lock()
 		g.asked = append(g.asked, r.Method+" "+r.URL.Path)
 		a, ok := g.answers[r.URL.Path]
+		onAsk := g.onAsk
 		g.mu.Unlock()
+		if onAsk != nil {
+			onAsk(r.URL.Path)
+		}
 		if r.Header.Get("Authorization") != "" {
 			t.Error("the repository lookup sent credentials")
 		}
@@ -605,7 +614,10 @@ func TestCIRuleLookupErrorRefused(t *testing.T) {
 	r.gh.answer("/repos/acme/shop", http.StatusInternalServerError, `{"message":"boom"}`)
 	a := r.actor(t, r.tok)
 	_, err := r.svc.CreateCIRule(context.Background(), a, withCode(shopRule("deploy-shop"), r.code()))
-	const want = "GitHub could not be asked for acme/shop's IDs; give --repo-id and --owner-id, or try again"
+	// Ruling 9's text first; the code given is spent, so the person is
+	// told to use a fresh one.
+	const want = "GitHub could not be asked for acme/shop's IDs; give --repo-id and --owner-id, or try again; " +
+		"use a fresh authenticator code"
 	wantRefusal(t, "a lookup error", err, KindUnavailable, want)
 	if err.Error() != want {
 		t.Errorf("refusal %q, want %q", err, want)
@@ -615,6 +627,25 @@ func TestCIRuleLookupErrorRefused(t *testing.T) {
 	}
 	if es := ciAudit(t, r.f, org, "ci.rule.create"); len(es) != 0 {
 		t.Errorf("ci.rule.create = %+v", es)
+	}
+
+	// An update moving a rule to a repository GitHub cannot be asked about
+	// is refused alike.
+	given := shopRule("deploy-shop")
+	given.RepositoryID, given.OwnerID = shopRepoID, shopOwnerID
+	v, err := r.svc.CreateCIRule(context.Background(), a, withCode(given, r.code()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.gh.answer("/repos/acme/store", http.StatusBadGateway, `{"message":"boom"}`)
+	moved := shopRule("deploy-shop")
+	moved.Repository = "acme/store"
+	_, err = r.svc.UpdateCIRule(context.Background(), a, v.ID, withCode(moved, r.code()))
+	const wantMoved = "GitHub could not be asked for acme/store's IDs; give --repo-id and --owner-id, or try again; " +
+		"use a fresh authenticator code"
+	wantRefusal(t, "a lookup error on update", err, KindUnavailable, wantMoved)
+	if err.Error() != wantMoved {
+		t.Errorf("refusal %q, want %q", err, wantMoved)
 	}
 }
 
@@ -742,5 +773,177 @@ func TestCIRuleCodeNeverLogged(t *testing.T) {
 				t.Errorf("an answer carries code %s: %s", c, a)
 			}
 		}
+	}
+}
+
+// setOnAsk sets what the fake does as each request arrives.
+func (g *fakeGitHub) setOnAsk(f func(path string)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.onAsk = f
+}
+
+// A pin landing between an update's read of the rule and its write
+// refuses the update with a conflict: whether to keep the stored pin was
+// decided on the version read, and the rule stays as the pin left it.
+func TestCIRuleStaleUpdateRefused(t *testing.T) {
+	r := newCIRig(t, nil)
+	ctx := context.Background()
+	a := r.actor(t, r.tok)
+	r.gh.answer("/repos/acme/shop", http.StatusNotFound, `{"message":"Not Found"}`)
+	v, err := r.svc.CreateCIRule(ctx, a, withCode(shopRule("deploy-shop"), r.code()))
+	if err != nil || v.Pinned {
+		t.Fatalf("create: %+v, %v; want unpinned", v, err)
+	}
+	// The move to acme/other asks GitHub (a 404: private); meanwhile a CI
+	// deploy pins the rule to acme/shop's IDs.
+	r.gh.setOnAsk(func(path string) {
+		if path != "/repos/acme/other" {
+			return
+		}
+		if err := allApps(r.f.st, org).PinCIRule(ctx, v.ID, "acme/shop", shopRepoID, shopOwnerID); err != nil {
+			t.Errorf("pin: %v", err)
+		}
+	})
+	moved := shopRule("deploy-shop")
+	moved.Repository = "acme/other"
+	_, err = r.svc.UpdateCIRule(ctx, a, v.ID, withCode(moved, r.code()))
+	wantRefusal(t, "an update over a pin landed meanwhile", err, KindConflict, "the rule changed meanwhile; try again")
+	if code, _ := ErrorStatus(err); code != http.StatusConflict {
+		t.Errorf("status %d, want 409", code)
+	}
+	got, err := r.svc.CIRule(ctx, a, v.ID)
+	if err != nil || got.Repository != "acme/shop" || got.RepositoryID != shopRepoID || got.Version != 2 {
+		t.Errorf("after the refused update: %+v, %v; want the pin's acme/shop at version 2", got, err)
+	}
+	if es := ciAudit(t, r.f, org, "ci.rule.update"); len(es) != 0 {
+		t.Errorf("ci.rule.update written by a refused update: %+v", es)
+	}
+	// Tried again (with a fresh code), the update applies over the pin.
+	r.gh.setOnAsk(nil)
+	moved.RepositoryID, moved.OwnerID = "777", "888"
+	if v, err = r.svc.UpdateCIRule(ctx, a, v.ID, withCode(moved, r.code())); err != nil || v.RepositoryID != "777" || v.Version != 3 {
+		t.Errorf("tried again: %+v, %v", v, err)
+	}
+}
+
+// A rule write the code refuses is audited ci.rule.refused with the
+// reason (a missing or wrong code, a locked account) and never the code.
+func TestCIRuleRefusalsAudited(t *testing.T) {
+	r := newCIRig(t, nil)
+	ctx := context.Background()
+	a := r.actor(t, r.tok)
+	kept, err := r.svc.CreateCIRule(ctx, a, withCode(shopRule("kept"), r.code()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var codes []string
+	wrong := func() string { c := r.wrongCode(); codes = append(codes, c); return c }
+	if _, err := r.svc.CreateCIRule(ctx, a, withCode(shopRule("new-rule"), wrong())); err == nil {
+		t.Fatal("create with a wrong code: no error")
+	}
+	if _, err := r.svc.UpdateCIRule(ctx, a, kept.ID, shopRule("kept")); err == nil {
+		t.Fatal("update with no code: no error")
+	}
+	if err := r.svc.DeleteCIRule(ctx, a, kept.ID, wrong()); err == nil {
+		t.Fatal("delete with a wrong code: no error")
+	}
+	es := ciAudit(t, r.f, org, "ci.rule.refused")
+	want := map[string]string{"create": "new-rule", "update": "kept", "delete": "kept"}
+	if len(es) != 3 {
+		t.Fatalf("ci.rule.refused entries = %+v, want 3", es)
+	}
+	for _, e := range es {
+		op, _ := e.Data["op"].(string)
+		if e.Data["reason"] != "code" || want[op] != e.Target || e.Actor != a.Name {
+			t.Errorf("ci.rule.refused = %+v, want reason code, op and target %v", e, want)
+		}
+		delete(want, op)
+		if _, ok := e.Data["code"]; ok {
+			t.Errorf("ci.rule.refused carries the code: %+v", e)
+		}
+		if op != "create" && e.Data["id"] != kept.ID {
+			t.Errorf("%s refusal names id %v, want %s", op, e.Data["id"], kept.ID)
+		}
+	}
+	// Three more wrong codes lock the account (five in all); a right code
+	// is then refused as locked.
+	for range 3 {
+		r.svc.CreateCIRule(ctx, a, withCode(shopRule("new-rule"), wrong()))
+	}
+	right := r.code()
+	codes = append(codes, right)
+	_, err = r.svc.CreateCIRule(ctx, a, withCode(shopRule("new-rule"), right))
+	wantRefusal(t, "a right code on a locked account", err, KindForbidden, "too many wrong codes")
+	es = ciAudit(t, r.f, org, "ci.rule.refused")
+	reasons := map[any]int{}
+	for _, e := range es {
+		reasons[e.Data["reason"]]++
+		b, _ := json.Marshal(e)
+		for _, c := range codes {
+			if bytes.Contains(b, []byte(c)) {
+				t.Errorf("a refusal entry carries a code: %s", b)
+			}
+		}
+	}
+	if reasons["code"] != 6 || reasons["locked"] != 1 || len(es) != 7 {
+		t.Errorf("refusal reasons = %v (%d entries), want 6 code, 1 locked", reasons, len(es))
+	}
+}
+
+// An integration token never holds ci.manage (Ruling 8): whatever its
+// scopes, the three writes are refused over HTTP and nothing changes.
+func TestCIRulesRefuseIntegrationTokens(t *testing.T) {
+	r := newCIRig(t, nil)
+	ctx := context.Background()
+	kept, err := r.cl.CreateCIRule(ctx, withCode(shopRule("kept"), r.code()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	integ := putToken(t, r.f.st, org, "", kindIntegration, "ci", []string{"read", "deploy", "write", "secrets", "admin"}, time.Time{})
+	for _, w := range []struct{ method, path, body string }{
+		{http.MethodPost, "/v1/ci/rules", jsonBody(withCode(shopRule("by-integration"), r.code()))},
+		{http.MethodPut, "/v1/ci/rules/" + kept.ID, jsonBody(withCode(shopRule("kept"), r.code()))},
+		{http.MethodDelete, "/v1/ci/rules/" + kept.ID, jsonBody(CodeRequest{Code: r.code()})},
+	} {
+		if code, body := r.call(t, integ, w.method, w.path, w.body); code != http.StatusForbidden || !strings.Contains(body, "ci.manage") {
+			t.Errorf("%s %s by an integration token = %d %s, want 403 naming ci.manage", w.method, w.path, code, body)
+		}
+	}
+	if rules, err := r.cl.CIRules(ctx); err != nil || len(rules) != 1 || rules[0].Version != 1 {
+		t.Errorf("rules = %+v, %v; want kept alone at version 1", rules, err)
+	}
+	if es := ciAudit(t, r.f, org, "auth.refuse"); len(es) != 3 {
+		t.Errorf("auth.refuse entries = %d, want one per write", len(es))
+	}
+}
+
+// A DELETE whose body is empty but chunked (no Content-Length) carries no
+// code: the code refusal, not a 400 for the body.
+func TestCIRuleDeleteEmptyChunkedBody(t *testing.T) {
+	r := newCIRig(t, nil)
+	kept, err := r.cl.CreateCIRule(context.Background(), withCode(shopRule("kept"), r.code()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", r.f.http.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "DELETE /v1/ci/rules/%s HTTP/1.1\r\nHost: sg\r\nAuthorization: Bearer %s\r\n"+
+		"Content-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n", kept.ID, r.tok)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(b), ciCodeRequired) {
+		t.Errorf("DELETE with an empty chunked body = %d %s, want 403 %q", resp.StatusCode, b, ciCodeRequired)
+	}
+	// A body with a code still deletes.
+	if code, body := r.call(t, r.tok, http.MethodDelete, "/v1/ci/rules/"+kept.ID, jsonBody(CodeRequest{Code: r.code()})); code != http.StatusNoContent {
+		t.Errorf("DELETE with a code = %d %s", code, body)
 	}
 }

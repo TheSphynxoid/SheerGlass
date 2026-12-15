@@ -239,3 +239,58 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		}
 	}
 }
+
+// Every route whose method no agent may call (neverForAgents) refuses an
+// agent's token at once, at the route gate: 403 with the agents text,
+// nothing held (a hold would keep the request's body, and no approval
+// could let it through), and a write audited auth.refuse with permission
+// "agent". The agent's person is an owner and the token holds every scope,
+// so nothing but the agent rule refuses it.
+func TestNeverForAgentsRefusedAtTheGate(t *testing.T) {
+	h := newHoldFixture(t, "read", "deploy", "write", "secrets", "admin")
+	ctx := context.Background()
+	owner := putMember(t, h.st, org, "olga", RoleOwner, false)
+	agent := putAgent(t, h.st, org, owner.ID, []string{"read", "deploy", "write", "secrets", "admin"}, time.Time{})
+	checked := map[string]bool{}
+	for _, rt := range routeTable {
+		if !neverForAgents[rt.method] {
+			continue
+		}
+		checked[rt.method] = true
+		method, p := concretePath(rt.pattern)
+		body := ""
+		if method != http.MethodGet {
+			body = `{"code":"123456","name":"x","to":"acme"}`
+		}
+		before := len(auditEntries(t, h.fixture, org, "auth.refuse"))
+		code, _, out := h.call(t, agent.Token, method, p, body, nil)
+		want := "agents cannot " + neverForAgentsWhat[rt.method] + "; ask the person to do it"
+		if code != http.StatusForbidden || !strings.Contains(out, want) || strings.Contains(out, "approval_required") {
+			t.Errorf("%s as an agent = %d %s, want 403 %q", rt.pattern, code, out, want)
+		}
+		if hs, err := allApps(h.st, org).Holds(ctx, ""); err != nil || len(hs) != 0 {
+			t.Errorf("%s as an agent: holds = %+v, %v; want none", rt.pattern, hs, err)
+		}
+		es := auditEntries(t, h.fixture, org, "auth.refuse")
+		if !rt.access.isWrite() {
+			if len(es) != before {
+				t.Errorf("%s (a read) as an agent: auth.refuse written", rt.pattern)
+			}
+			continue
+		}
+		found := false
+		for _, e := range es {
+			if e.Target == rt.pattern && e.Data["permission"] == "agent" {
+				found = true
+			}
+		}
+		if len(es) != before+1 || !found {
+			t.Errorf("%s as an agent: auth.refuse entries %+v, want one more with permission agent", rt.pattern, es)
+		}
+	}
+	for _, m := range []string{"CreateToken", "CreateInvite", "RevokeGrant", "PlanMove", "MoveApp", "CreateCIRule", "UpdateCIRule", "DeleteCIRule"} {
+		if !checked[m] {
+			t.Errorf("no route of %s was checked", m)
+		}
+	}
+}

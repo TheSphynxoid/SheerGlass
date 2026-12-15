@@ -995,9 +995,10 @@ sheerglass grants revoke <id>                                # end an agent's ac
   allows today (a demotion applies at once). It works on both listeners. It
   never holds the operator permission. Whatever the scopes, an agent cannot
   mint tokens, invites or platform invites, replace an authenticator, accept
-  an invite, grant consent, revoke grants or manage CI trust rules: those
-  answer 403 "agents cannot ...; ask the person to do it" at once, with
-  nothing held for approval.
+  an invite, grant consent, approve or deny held requests, revoke grants,
+  move apps between organisations or manage CI trust rules: those answer
+  403 "agents cannot ...; ask the person to do it" at once, with nothing
+  held for approval.
 - **A new approval replaces the old one.** When a person approves the same
   agent again, the earlier grant ends (audited `oauth.grant_replaced`).
 - **Seeing and revoking.** The Tokens page of the web UI has an "Agent
@@ -1046,7 +1047,7 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   yet is not held); copies files out of a volume (`cp`);
   changes or resets an app's domain, or deletes a DNS record; changes a
   member's role, removes a member, creates, leaves or deletes an
-  organisation; creates a token or an invite; deploys or redeploys with a new image, a
+  organisation; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health
   command, update mode (`update`), mounts or network of a service, or (in
@@ -1060,7 +1061,10 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `backup.targets`, `backup.self_target`), changes where the registry token
   goes (`registry`, `registry.*`), the box's telemetry images
   (`telemetry.images`) or `agents.*`. A summary names what changes, never
-  values.
+  values. A request an agent may never make (creating a token or an
+  invite, moving an app, revoking a grant, managing CI trust rules: see
+  "What the token can do" in "Agent access" above) is refused at once,
+  never held.
 - **Each query parameter once.** An agent's request that gives a query
   parameter more than once is refused (400) before it is judged or held.
 - **Env changes are held for an app that holds secrets.** An env value

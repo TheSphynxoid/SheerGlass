@@ -1,11 +1,13 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"slices"
@@ -40,6 +42,10 @@ var (
 	// errCodeLocked refuses a code while the account is locked by wrong
 	// codes or sign-ins, the code itself unchecked.
 	errCodeLocked = serviceErr(KindForbidden, "forbidden: too many wrong codes; try again in 15 minutes")
+	// errCIRuleChanged refuses an update whose rule changed (a CI deploy
+	// pinned it, another person wrote it) after the update read it: what
+	// the update kept or replaced was decided on the version read.
+	errCIRuleChanged = serviceErr(KindConflict, "the rule changed meanwhile; try again")
 )
 
 // checkCode proves the person a acts for holds their authenticator: code
@@ -81,6 +87,33 @@ func (s *Service) checkCode(ctx context.Context, a Actor, code string) error {
 		return errCodeRequired
 	}
 	return nil
+}
+
+// ruleCode is checkCode for a rule write op ("create", "update",
+// "delete") on the rule named target (id, "" for a creation): a refusal is
+// audited ci.rule.refused with its reason ("code": none, a wrong or used
+// one, or no account to hold one; "locked": the account is locked), never
+// the code.
+func (s *Service) ruleCode(ctx context.Context, sc *store.Scoped, a Actor, op, target, id, code string) error {
+	err := s.checkCode(ctx, a, code)
+	reason := ""
+	switch {
+	case errors.Is(err, errCodeRequired):
+		reason = "code"
+	case errors.Is(err, errCodeLocked):
+		reason = "locked"
+	default:
+		return err
+	}
+	data := map[string]any{"reason": reason, "op": op}
+	if id != "" {
+		data["id"] = id
+	}
+	if _, aerr := s.log.With(sc).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "ci.rule.refused", Target: target,
+		Data: data}); aerr != nil {
+		return fmt.Errorf("api: audit CI rule refusal: %w", aerr)
+	}
+	return err
 }
 
 // ciAudience is the aud a CI deploy's OIDC token must carry:
@@ -146,13 +179,15 @@ func (s *Service) ciRuleOf(ctx context.Context, sc *store.Scoped, req CIRuleRequ
 
 // lookupRepoIDs asks GitHub for r's repository's IDs (Ruling 9): a public
 // one's are returned with found; a private one (GitHub's 404) is not
-// found. Any other answer is the refusal that asks for the IDs.
+// found. Any other answer is the refusal that asks for the IDs; the code
+// the request gave is spent by then, so it also asks for a fresh one.
 func (s *Service) lookupRepoIDs(ctx context.Context, r store.CIRule) (repoID, ownerID string, found bool, err error) {
 	repoID, ownerID, found, err = s.github.RepoIDs(ctx, r.Repository)
 	if err != nil {
 		log.Printf("sheerglassd: api: CI rule %s: GitHub repository lookup: %v", r.Name, err)
 		return "", "", false, serviceErr(KindUnavailable,
-			"GitHub could not be asked for %s's IDs; give --repo-id and --owner-id, or try again", r.Repository)
+			"GitHub could not be asked for %s's IDs; give --repo-id and --owner-id, or try again; "+
+				"use a fresh authenticator code", r.Repository)
 	}
 	return repoID, ownerID, found, nil
 }
@@ -322,7 +357,7 @@ func (s *Service) CreateCIRule(ctx context.Context, a Actor, req CIRuleRequest) 
 	if err := ciRuleNameTaken(ctx, sc, r.Name, ""); err != nil {
 		return CIRuleView{}, err
 	}
-	if err := s.checkCode(ctx, a, req.Code); err != nil {
+	if err := s.ruleCode(ctx, sc, a, "create", r.Name, "", req.Code); err != nil {
 		return CIRuleView{}, err
 	}
 	if r.RepositoryID == "" {
@@ -398,7 +433,7 @@ func (s *Service) UpdateCIRule(ctx context.Context, a Actor, id string, req CIRu
 	if err := ciRuleNameTaken(ctx, sc, r.Name, id); err != nil {
 		return CIRuleView{}, err
 	}
-	if err := s.checkCode(ctx, a, req.Code); err != nil {
+	if err := s.ruleCode(ctx, sc, a, "update", cur.Name, id, req.Code); err != nil {
 		return CIRuleView{}, err
 	}
 	if r.RepositoryID == "" && !strings.EqualFold(r.Repository, cur.Repository) {
@@ -425,6 +460,9 @@ func (s *Service) UpdateCIRule(ctx context.Context, a Actor, id string, req CIRu
 		if err != nil {
 			return err
 		}
+		if before.Version != cur.Version {
+			return errCIRuleChanged
+		}
 		r.Enabled, r.DisabledReason = before.Enabled, before.DisabledReason
 		if out, err = tx.PutCIRule(ctx, r); err != nil {
 			return err
@@ -435,6 +473,8 @@ func (s *Service) UpdateCIRule(ctx context.Context, a Actor, id string, req CIRu
 		return err
 	})
 	switch {
+	case errors.Is(err, errCIRuleChanged):
+		return CIRuleView{}, errCIRuleChanged
 	case errors.Is(err, store.ErrNotFound):
 		return CIRuleView{}, ciRuleNotFound(id)
 	case errors.Is(err, store.ErrExists):
@@ -461,12 +501,13 @@ func (s *Service) DeleteCIRule(ctx context.Context, a Actor, id, code string) er
 	if err != nil {
 		return err
 	}
-	if _, err := sc.CIRule(ctx, id); errors.Is(err, store.ErrNotFound) {
+	cur, err := sc.CIRule(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
 		return ciRuleNotFound(id)
 	} else if err != nil {
 		return fmt.Errorf("api: delete CI rule: %w", err)
 	}
-	if err := s.checkCode(ctx, a, code); err != nil {
+	if err := s.ruleCode(ctx, sc, a, "delete", cur.Name, id, code); err != nil {
 		return err
 	}
 	names, err := ciAppNames(ctx, sc)
@@ -543,11 +584,17 @@ func (s *Server) handleUpdateCIRule(w http.ResponseWriter, r *http.Request, p pr
 }
 
 // handleDeleteCIRule answers DELETE /v1/ci/rules/{id}
-// (Service.DeleteCIRule). A request with no body carries no code, which
-// the service refuses.
+// (Service.DeleteCIRule). A request with an empty body (none, or an
+// empty chunked one) carries no code, which the service refuses.
 func (s *Server) handleDeleteCIRule(w http.ResponseWriter, r *http.Request, p principal) {
 	var req CodeRequest
-	if r.ContentLength != 0 && !readJSON(w, r, &req) {
+	body := bufio.NewReader(r.Body)
+	_, peekErr := body.Peek(1)
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{body, r.Body}
+	if !errors.Is(peekErr, io.EOF) && !readJSON(w, r, &req) {
 		return
 	}
 	if err := s.DeleteCIRule(r.Context(), p.as(r.Context()), r.PathValue("id"), req.Code); err != nil {
