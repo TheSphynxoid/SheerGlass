@@ -16,8 +16,13 @@ you within 7 days whether we could reproduce it and what happens next.
 
 ## Which versions get fixes
 
-The latest release. SheerGlass is pre-1.0, so a fix comes as a new patch
-release rather than for older versions. Upgrade with `sheerglass upgrade`.
+Two: the newest minor version (the `18` in `v0.18.2`), and for serious
+problems the one before it, for 30 days after it was replaced. Anything older
+gets no fixes: upgrade with `sheerglass upgrade`.
+
+A fix is a patch release that contains only fixes. If one needs a change a
+patch may not carry, such as a change to the database, it comes as a new minor
+version. Where we can, a patch that limits the problem comes first.
 
 ## What happens with a report
 
