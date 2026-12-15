@@ -284,8 +284,9 @@ var methodTable = map[string]methodDecl{
 	// The box's containers of every organisation.
 	"PlatformPS": {check: operatorCheck(), risk: notRisky, reads: true},
 
+	// Image cleanup on the nodes: the operators'.
 	"CleanupStatus":  {check: operatorCheck(), risk: notRisky, reads: true},
-	"RequestCleanup": {check: operatorCheck(), risk: always("clean up a node's images")},
+	"RequestCleanup": {check: operatorCheck(), risk: always("clean up a node's images"), notForAgents: "clean up nodes"},
 	// The box's notification channels, the operators' (the default
 	// organisation's box channels). A channel write's body may carry its
 	// URL, masked in any hold as an organisation's is; a webhook secret is

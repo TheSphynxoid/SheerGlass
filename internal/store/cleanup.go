@@ -132,6 +132,7 @@ func (s *Store) CleanupRuns(ctx context.Context, nodeID string, limit int) ([]mo
 // services) and the spec it deployed (nil when that version is gone).
 type NodeDeployment struct {
 	Org, App, ID string
+	SpecVersion  int
 	Images       map[string]string
 	Spec         []byte
 	StartedAt    time.Time
@@ -146,8 +147,8 @@ func (nc *NodeScoped) NodeDeployments(ctx context.Context, perApp int) ([]NodeDe
 	if perApp <= 0 {
 		return nil, fmt.Errorf("store: node deployments: perApp %d", perApp)
 	}
-	rows, err := nc.Q().QueryContext(ctx, `SELECT org_id, app, id, images, started_at, raw FROM (
-		SELECT d.org_id AS org_id, d.app AS app, d.id AS id, d.images AS images, d.started_at AS started_at, s.raw AS raw,
+	rows, err := nc.Q().QueryContext(ctx, `SELECT org_id, app, id, spec_version, images, started_at, raw FROM (
+		SELECT d.org_id AS org_id, d.app AS app, d.id AS id, d.spec_version AS spec_version, d.images AS images, d.started_at AS started_at, s.raw AS raw,
 			ROW_NUMBER() OVER (PARTITION BY d.org_id, d.app ORDER BY d.started_at DESC, d.id DESC) AS n
 		FROM deployments d
 		JOIN app_fragments f ON f.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND f.org_id=d.org_id AND f.app=d.app AND f.node_id=@sg_node
@@ -163,7 +164,7 @@ func (nc *NodeScoped) NodeDeployments(ctx context.Context, perApp int) ([]NodeDe
 		var d NodeDeployment
 		var images string
 		var st int64
-		if err := rows.Scan(&d.Org, &d.App, &d.ID, &images, &st, &d.Spec); err != nil {
+		if err := rows.Scan(&d.Org, &d.App, &d.ID, &d.SpecVersion, &images, &st, &d.Spec); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(images), &d.Images); err != nil {
@@ -173,4 +174,18 @@ func (nc *NodeScoped) NodeDeployments(ctx context.Context, perApp int) ([]NodeDe
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// PruneCleanup deletes nodeID's cleanup runs beyond its newest keepRuns
+// and those finished before before, and its finished requests from before
+// before. A pending request is never deleted: it waits for a run.
+func (s *Store) PruneCleanup(ctx context.Context, nodeID string, keepRuns int, before time.Time) error {
+	if _, err := s.q.ExecContext(ctx, `DELETE FROM cleanup_runs WHERE node_id=? AND (finished_at<? OR id NOT IN (
+		SELECT id FROM cleanup_runs WHERE node_id=? ORDER BY finished_at DESC, rowid DESC LIMIT ?))`,
+		nodeID, ts(before), nodeID, keepRuns); err != nil {
+		return err
+	}
+	_, err := s.q.ExecContext(ctx, `DELETE FROM cleanup_requests WHERE node_id=? AND finished_at<>0 AND finished_at<?`,
+		nodeID, ts(before))
+	return err
 }

@@ -1579,8 +1579,8 @@ sheerglass platform cleanup run box             # clean up node box's images now
   Notifications page.
 
 - **Image cleanup.** Each node's agent removes the images SheerGlass left
-  behind: once a day at `cleanup.time` (the node's own time), and then at
-  most hourly, while its Docker disk is fuller than `cleanup.threshold`
+  behind at `cleanup.time` (the node's own time), and then at most hourly,
+  but only while its Docker disk is fuller than `cleanup.threshold`
   percent; `platform cleanup run <node>` runs one at once, whatever the
   disk (a request waits until the node runs it, never refused because a
   run is busy). A run keeps every image a container uses (running or

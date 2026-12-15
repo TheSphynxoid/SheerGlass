@@ -1640,8 +1640,10 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   history names a service's image by the image the deployment was given
   (a build's) or else the spec's `image:` at that deployment's version,
   and a postgres resource's by its version's image. An override or a
-  future way of choosing an image outside the spec would be missed, and a
-  spec version removed or no longer parsing gives only the built images.
+  future way of choosing an image outside the spec would be missed. An
+  app with a spec version that is gone or no longer parses is sent as
+  incomplete, so cleanup keeps all its images until that deployment is
+  past its newest 20.
   Fix: record each deployment's resolved image per service when it is
   made.
 - **The cleanup time is the node's local time,** like backup schedules,

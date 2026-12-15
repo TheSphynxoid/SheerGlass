@@ -127,6 +127,35 @@ func TestNodeHandleSeesOnlyGrantedOrgs(t *testing.T) {
 	if got, err := s.ForNode("n2").Orgs(ctx); err != nil || !slices.Equal(got, []string{"o1", "o2"}) {
 		t.Errorf("n2's Orgs = %v %v, want [o1 o2]", got, err)
 	}
+	// The cleanup history: each organisation's app a is on both nodes.
+	for _, org := range []string{"o1", "o2"} {
+		if err := scopeAll(s, org).PutDeployment(ctx, Deployment{ID: "hist-" + org, App: "a", SpecVersion: 1, State: "done", StartedAt: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		for _, node := range []string{"n1", "n2"} {
+			if _, err := s.q.ExecContext(ctx, `INSERT OR REPLACE INTO app_fragments(org_id,app,node_id,fragment,deployment,generation) VALUES(?,'a',?,'{}','x',1)`, org, node); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	history := func(node string) []string {
+		t.Helper()
+		ds, err := s.ForNode(node).NodeDeployments(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, d := range ds {
+			out = append(out, d.Org+"/"+d.ID)
+		}
+		return out
+	}
+	if got := history("n1"); !slices.Equal(got, []string{"o1/hist-o1"}) {
+		t.Errorf("n1's deployment history = %v, want o1's alone", got)
+	}
+	if got := history("n2"); !slices.Equal(got, []string{"o1/hist-o1", "o2/hist-o2"}) {
+		t.Errorf("n2's deployment history = %v, want o1's and o2's", got)
+	}
 	if _, err := s.ForNode("n1").Run(ctx, "o2-n1"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("n1 reads o2's run on n1: %v, want ErrNotFound", err)
 	}
@@ -150,6 +179,9 @@ func TestNodeHandleSeesOnlyGrantedOrgs(t *testing.T) {
 	}
 	if got := pending("n2"); !slices.Equal(got, []string{"o1/o1-n2"}) {
 		t.Errorf("n2's pending runs after o2's grant ended = %v, want o1's alone", got)
+	}
+	if got := history("n2"); !slices.Equal(got, []string{"o1/hist-o1"}) {
+		t.Errorf("n2's deployment history after o2's grant ended = %v, want o1's alone", got)
 	}
 }
 

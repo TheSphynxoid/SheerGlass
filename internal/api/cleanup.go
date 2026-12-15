@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"regexp"
@@ -43,6 +44,10 @@ const (
 	cleanupMaxRemoved  = 10000
 	cleanupMaxErrorLen = 2000
 	cleanupMaxRefLen   = 512
+	// cleanupRunsKept is how many of a node's latest runs are kept, none
+	// older than cleanupKept; its finished requests are kept as long.
+	cleanupRunsKept = 100
+	cleanupKept     = eventsKept
 	// cleanupAuditRemoved is how many removed images the audit entry
 	// lists by name; it counts the rest.
 	cleanupAuditRemoved = 200
@@ -77,7 +82,11 @@ func newCleanupRequestID() (string, error) {
 // returns the request's id. The node's agent runs it at its next check,
 // whatever its disk, under the node's work lock; a request is never
 // refused because a run is busy: it stays queued until a run answers it.
+// Never an agent's: nodes are the box's.
 func (s *Service) RequestCleanup(ctx context.Context, a Actor, node string) (string, error) {
+	if err := refuseAgent(a, "RequestCleanup"); err != nil {
+		return "", err
+	}
 	ctx = a.with(ctx)
 	if err := needOperator(a); err != nil {
 		return "", err
@@ -161,31 +170,40 @@ func (s *Service) cleanupOrders(ctx context.Context, nodeID string) (model.Clean
 // (at most cleanupHistoryMax) named, newest first. A service's ref is the
 // image the deployment was given (a build's, by digest), else the spec's
 // image at the deployment's spec version; a postgres resource's is its
-// version's image, under "resource:<name>" as the agent records it. A
-// deployment whose spec is gone or no longer parses gives only the images
-// it was given. An app no longer on the node is not listed: its old images
-// stay where they are.
-func cleanupHistory(ctx context.Context, nc *store.NodeScoped) ([]model.ImageHistory, error) {
+// version's image, under "resource:<name>" as the agent records it. An
+// app with a deployment whose spec is gone or no longer parses is also
+// listed in Incomplete, so the agent keeps all its images (fail closed);
+// each such spec version is logged once, by name only. An app no longer on
+// the node is not listed: its old images stay where they are.
+func (s *Service) cleanupHistory(ctx context.Context, nc *store.NodeScoped) (model.CleanupPlanInput, error) {
+	in := model.CleanupPlanInput{History: []model.ImageHistory{}, Incomplete: []model.AppRef{}}
 	ds, err := nc.NodeDeployments(ctx, cleanupHistoryMax)
 	if err != nil {
-		return nil, err
+		return in, err
 	}
 	type key struct{ org, app, service string }
 	byKey := map[key]*model.ImageHistory{}
 	for _, d := range ds { // newest first within each app
 		refs := map[string]string{}
-		if len(d.Spec) > 0 {
-			if sp, err := spec.Parse(d.Spec); err == nil {
-				for name, svc := range sp.Services {
-					if svc.Image != "" {
-						refs[name] = svc.Image
-					}
+		if sp, err := spec.Parse(d.Spec); err == nil && len(d.Spec) > 0 {
+			for name, svc := range sp.Services {
+				if svc.Image != "" {
+					refs[name] = svc.Image
 				}
-				for name, r := range sp.Resources {
-					if r.Postgres != "" {
-						refs["resource:"+name] = postgres.Image(r.Postgres)
-					}
+			}
+			for name, r := range sp.Resources {
+				if r.Postgres != "" {
+					refs["resource:"+name] = postgres.Image(r.Postgres)
 				}
+			}
+		} else {
+			if app := (model.AppRef{Org: d.Org, App: d.App}); !slices.Contains(in.Incomplete, app) {
+				in.Incomplete = append(in.Incomplete, app)
+			}
+			if _, seen := s.badSpecs.LoadOrStore(fmt.Sprintf("%s/%s/%d", d.Org, d.App, d.SpecVersion), true); !seen {
+				// The parse error may quote the spec: it is left out.
+				log.Printf("sheerglassd: cleanup: spec version %d of app %s in organisation %s (deployment %s) cannot be read: cleanup keeps every image of the app",
+					d.SpecVersion, d.App, d.Org, d.ID)
 			}
 		}
 		for svc, img := range d.Images {
@@ -203,14 +221,13 @@ func cleanupHistory(ctx context.Context, nc *store.NodeScoped) ([]model.ImageHis
 			h.Refs = append(h.Refs, refs[svc])
 		}
 	}
-	out := make([]model.ImageHistory, 0, len(byKey))
 	for _, h := range byKey {
-		out = append(out, *h)
+		in.History = append(in.History, *h)
 	}
-	slices.SortFunc(out, func(a, b model.ImageHistory) int {
+	slices.SortFunc(in.History, func(a, b model.ImageHistory) int {
 		return strings.Compare(a.Org+"\x00"+a.App+"\x00"+a.Service, b.Org+"\x00"+b.App+"\x00"+b.Service)
 	})
-	return out, nil
+	return in, nil
 }
 
 // checkCleanupResult refuses a report no cleanup run makes; it trims an
@@ -276,6 +293,9 @@ func (s *Service) recordCleanup(ctx context.Context, nodeID, nodeName, actor str
 		case err != nil:
 			return err
 		}
+		if err := tx.PruneCleanup(ctx, nodeID, cleanupRunsKept, now.Add(-cleanupKept)); err != nil {
+			return err
+		}
 		removed := make([]map[string]any, 0, min(len(r.Removed), cleanupAuditRemoved))
 		for _, ri := range r.Removed[:min(len(r.Removed), cleanupAuditRemoved)] {
 			removed = append(removed, map[string]any{"ref": ri.Ref, "size_bytes": ri.SizeBytes})
@@ -321,12 +341,12 @@ func (s *Server) handleCleanupOrders(w http.ResponseWriter, r *http.Request, p p
 
 // handleCleanupImages answers GET /v1/nodes/{id}/cleanup/images.
 func (s *Server) handleCleanupImages(w http.ResponseWriter, r *http.Request, p principal) {
-	hist, err := cleanupHistory(r.Context(), s.nodeScope(p))
+	in, err := s.cleanupHistory(r.Context(), s.nodeScope(p))
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, model.CleanupPlanInput{History: hist})
+	writeJSON(w, http.StatusOK, in)
 }
 
 // handleCleanupResult answers POST /v1/nodes/{id}/cleanup.

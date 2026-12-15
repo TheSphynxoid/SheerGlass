@@ -257,8 +257,19 @@ type CleanupOrders struct {
 
 // CleanupPlanInput is the deployment history of every app with a
 // container on the node, in the organisations the node is granted to.
+// Incomplete lists the apps whose history misses images, because a
+// deployment's spec is gone or cannot be read: the agent removes no image
+// any use of such an app names.
 type CleanupPlanInput struct {
-	History []ImageHistory `json:"history"`
+	History    []ImageHistory `json:"history"`
+	Incomplete []AppRef       `json:"incomplete"`
+}
+
+// AppRef names an app: its organisation's id and its name, as the
+// containers' labels carry them.
+type AppRef struct {
+	Org string `json:"org"`
+	App string `json:"app"`
 }
 
 // RemovedImage is one image ref a cleanup removed: the ref untagged, the

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"net/http"
 	"reflect"
 	"slices"
@@ -346,5 +348,107 @@ func TestCleanupResultChecked(t *testing.T) {
 	runs, err := f.st.CleanupRuns(ctx, f.nodeID, 1)
 	if err != nil || len(runs) != 1 || len(runs[0].Error) > cleanupMaxErrorLen || !strings.HasPrefix(long.Error, runs[0].Error) {
 		t.Errorf("a long error was kept as %d bytes: %v", len(runs[0].Error), err)
+	}
+}
+
+// historyRefs is one service's refs in the history f's node reads.
+func historyRefs(t *testing.T, f *fixture, orgID, app, service string) []string {
+	t.Helper()
+	in, err := f.node.CleanupImages(context.Background(), f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Incomplete) != 0 {
+		t.Errorf("incomplete = %+v", in.Incomplete)
+	}
+	for _, h := range in.History {
+		if h.Org == orgID && h.App == app && h.Service == service {
+			return h.Refs
+		}
+	}
+	return nil
+}
+
+// The deployments made before a rename or a move stay in the history,
+// under the app's name and organisation now, and none under the old ones.
+func TestCleanupHistoryFollowsRenameAndMove(t *testing.T) {
+	newer := map[string]string{"api": "ghcr.io/x/galerie-api@sha256:ddd", "web": galerieImages["web"], "caddy": galerieImages["caddy"]}
+	var want []string // newest first, the first from setup's second deploy
+	setup := func(t *testing.T, f *fixture) {
+		t.Helper()
+		markDoneAt(t, f, org, "galerie", time.Now().Add(-2*time.Hour))
+		first := historyRefs(t, f, org, "galerie", "api")
+		if len(first) != 1 || first[0] == newer["api"] {
+			t.Fatalf("the first deployment's refs = %v", first)
+		}
+		want = []string{newer["api"], first[0]}
+		if _, err := f.owner.Deploy(context.Background(), "galerie", galerieSpec(t), newer); err != nil {
+			t.Fatal(err)
+		}
+		markDoneAt(t, f, org, "galerie", time.Now().Add(-time.Hour))
+		if got := historyRefs(t, f, org, "galerie", "api"); !slices.Equal(got, want) {
+			t.Fatalf("before: %v, want %v", got, want)
+		}
+	}
+	check := func(t *testing.T, f *fixture, orgID string) {
+		t.Helper()
+		if got := historyRefs(t, f, orgID, "perline", "api"); !slices.Equal(got, want) {
+			t.Errorf("after, as perline: %v, want %v", got, want)
+		}
+		if got := historyRefs(t, f, orgID, "perline", "resource:db"); len(got) != 2 {
+			t.Errorf("after, perline's db: %v, want both deployments'", got)
+		}
+		if got := historyRefs(t, f, org, "galerie", "api"); got != nil {
+			t.Errorf("after, as galerie: %v, want none", got)
+		}
+	}
+	t.Run("rename", func(t *testing.T) {
+		f := galerieToRename(t, false, nil)
+		setup(t, f)
+		if _, err := f.owner.RenameApp(context.Background(), "galerie", "perline"); err != nil {
+			t.Fatal(err)
+		}
+		check(t, f, org)
+	})
+	t.Run("move", func(t *testing.T) {
+		r := newMoveRig(t, nil)
+		setup(t, r.fixture)
+		r.move(t, "perline")
+		check(t, r.fixture, r.acme.ID)
+	})
+}
+
+// An app with a stored spec that cannot be read is sent as incomplete (the
+// node then keeps all its images), is logged once without the spec's text,
+// and leaves the other apps' history as it was.
+func TestCleanupHistoryIncomplete(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	deployAs(t, f, org, "shop", shopV1, nil)
+	markDoneAt(t, f, org, "shop", time.Now().Add(-time.Hour))
+	deployAs(t, f, org, "blog", blogSpec, nil)
+	markDoneAt(t, f, org, "blog", time.Now())
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE specs SET raw=? WHERE app='shop'`, []byte("typed-c4nary: [")); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+	for range 2 {
+		in, err := f.node.CleanupImages(ctx, f.nodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(in.Incomplete, []model.AppRef{{Org: org, App: "shop"}}) {
+			t.Errorf("incomplete = %+v, want shop", in.Incomplete)
+		}
+		if len(in.History) != 1 || in.History[0].App != "blog" {
+			t.Errorf("history = %+v, want blog's", in.History)
+		}
+	}
+	log.SetOutput(prev)
+	if out := buf.String(); strings.Count(out, "cannot be read") != 1 || strings.Contains(out, "typed-c4nary") {
+		t.Errorf("log = %q, want one line without the spec", out)
 	}
 }

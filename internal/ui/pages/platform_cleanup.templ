@@ -34,7 +34,7 @@ type PlatformCleanupProps struct {
 }
 
 // CleanupNote is the cleanup page's text.
-const CleanupNote = "Each node's agent removes the images SheerGlass left behind: once a day at the cleanup time (the node's own time), and then at most hourly, while its Docker disk is fuller than the cleanup threshold. Clean up now runs at once, whatever the disk. A run keeps every image a container uses, running or stopped, the images of each service's latest deployments, and every image used in the last 7 days; it never touches build cache, volumes or networks. The times and limits are on Settings, Cleanup."
+const CleanupNote = "Each node's agent removes the images SheerGlass left behind at the cleanup time (the node's own time), and then at most hourly, but only while its Docker disk is fuller than the cleanup threshold. Clean up now runs at once, whatever the disk. A run keeps every image a container uses, running or stopped, the images of each service's latest deployments, and every image used in the last 7 days; it never touches build cache, volumes or networks. The times and limits are on Settings, Cleanup."
 
 func cleanupPath(node string) string {
 	return "/platform/cleanup/" + url.PathEscape(node)

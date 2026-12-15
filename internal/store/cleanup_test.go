@@ -156,3 +156,79 @@ func TestNodeDeploymentsOnlyGrantedOrgs(t *testing.T) {
 		t.Errorf("a handle with no node: %v, want ErrOutOfScope", err)
 	}
 }
+
+// PruneCleanup keeps a node's newest runs and its recent ones, every
+// pending request, and never touches another node's rows.
+func TestPruneCleanup(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	t0 := time.Unix(10000, 0).UTC()
+	for i := range 5 {
+		at := t0.Add(time.Duration(i) * time.Hour)
+		for _, n := range []string{"n1", "n2"} {
+			if err := s.PutCleanupRun(ctx, n, model.CleanupResult{RunID: n + "-run-" + string(rune('0'+i)), OK: true, Started: at, Finished: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, r := range []struct {
+		id   string
+		at   time.Time
+		done bool
+	}{{"old-done", t0, true}, {"old-pending", t0, false}, {"new-done", t0.Add(10 * time.Hour), true}} {
+		if err := s.PutCleanupRequest(ctx, r.id, "n1", "op", r.at); err != nil {
+			t.Fatal(err)
+		}
+		if r.done {
+			if err := s.FinishCleanupRequest(ctx, "n1", r.id, r.at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Keep 3 runs, and nothing finished before t0+2h30m: runs 3 and 4.
+	if err := s.PruneCleanup(ctx, "n1", 3, t0.Add(150*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	ids := func(n string) []string {
+		rs, err := s.CleanupRuns(ctx, n, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range rs {
+			out = append(out, r.RunID)
+		}
+		return out
+	}
+	if got := ids("n1"); !slices.Equal(got, []string{"n1-run-4", "n1-run-3"}) {
+		t.Errorf("n1's runs = %v", got)
+	}
+	if got := ids("n2"); len(got) != 5 {
+		t.Errorf("n2's runs = %v, want all 5", got)
+	}
+	if err := s.PruneCleanup(ctx, "n1", 1, t0); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids("n1"); !slices.Equal(got, []string{"n1-run-4"}) {
+		t.Errorf("n1's runs, keeping 1 = %v", got)
+	}
+	var reqs []string
+	rows, err := s.q.QueryContext(ctx, `SELECT id FROM cleanup_requests ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		reqs = append(reqs, id)
+	}
+	if !slices.Equal(reqs, []string{"new-done", "old-pending"}) {
+		t.Errorf("requests left = %v, want the recent one and the pending one", reqs)
+	}
+	if p, _ := s.PendingCleanupRequests(ctx, "n1"); !slices.Equal(p, []string{"old-pending"}) {
+		t.Errorf("pending after prune = %v", p)
+	}
+}

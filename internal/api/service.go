@@ -98,6 +98,10 @@ type Options struct {
 
 // Service is the control plane's operations over its dependencies.
 type Service struct {
+	// badSpecs are the stored spec versions the cleanup history could not
+	// read ("<org>/<app>/<version>"), each logged once.
+	badSpecs sync.Map
+
 	// boundaryMu orders the saves and revokes whose checks read another
 	// organisation's state: a cloudflare.zones save (no zone in two
 	// organisations), an ingress.node or telemetry.node save, and a revoke
