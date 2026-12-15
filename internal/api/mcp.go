@@ -10,11 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"strings"
 	"sync"
-
-	"github.com/TheSphynxoid/sheerglass/internal/audit"
 )
 
 // The MCP endpoint (Ruling 20): one POST /mcp on the public listener,
@@ -193,7 +189,7 @@ func (m *mcpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		rpcResult(w, req.ID, struct{}{})
 	case "tools/list":
-		rpcResult(w, req.ID, map[string]any{"tools": mcpTools()})
+		rpcResult(w, req.ID, map[string]any{"tools": mcpList()})
 	case "tools/call":
 		m.toolsCall(w, r, p, req)
 	default:
@@ -260,27 +256,24 @@ func (m *mcpServer) sessionOf(sid, grant string) bool {
 	return ok && g == grant && grant != ""
 }
 
-// mcpTool is a tool as tools/list shows it.
-type mcpTool struct {
-	Name        string         `json:"name"`
-	Title       string         `json:"title,omitempty"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
-	// pattern is the route the tool runs.
-	pattern string
+// mcpListed is a tool as tools/list shows it.
+type mcpListed struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-// mcpTools are the tools served (Task 25 adds the route tools).
-func mcpTools() []mcpTool {
-	return []mcpTool{{
-		Name: "whoami", Title: "Who am I",
-		Description: "Your own access: its label, organisation, mode (careful or auto), scopes, apps and when it ends.",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
-		pattern:     "GET /v1/agent",
-	}}
+// mcpList is the tools/list answer.
+func mcpList() []mcpListed {
+	tools := mcpTools()
+	out := make([]mcpListed, len(tools))
+	for i, t := range tools {
+		out[i] = mcpListed{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema}
+	}
+	return out
 }
 
-// toolsCall runs one tool.
+// toolsCall runs one tool (mcptools.go).
 func (m *mcpServer) toolsCall(w http.ResponseWriter, r *http.Request, p principal, req rpcRequest) {
 	var params struct {
 		Name      string          `json:"name"`
@@ -290,77 +283,15 @@ func (m *mcpServer) toolsCall(w http.ResponseWriter, r *http.Request, p principa
 		rpcFail(w, req.ID, rpcInvalidParams, "tools/call takes a name and arguments")
 		return
 	}
-	var tool *mcpTool
-	for _, t := range mcpTools() {
-		if t.Name == params.Name {
-			tool = &t
-			break
-		}
+	res := m.callTool(r.Context(), p, params.Name, params.Arguments)
+	switch {
+	case res.rpcErr != nil:
+		rpcFail(w, req.ID, res.rpcErr.Code, res.rpcErr.Message)
+	case res.err != nil:
+		rpcFail(w, req.ID, rpcInternalError, "internal error (error "+LogInternal("mcp", res.err)+" in the server's log)")
+	default:
+		rpcResult(w, req.ID, res)
 	}
-	if tool == nil {
-		rpcFail(w, req.ID, rpcInvalidParams, "unknown tool: "+params.Name)
-		return
-	}
-	var rt *route
-	for i := range routeTable {
-		if routeTable[i].pattern == tool.pattern {
-			rt = &routeTable[i]
-			break
-		}
-	}
-	if rt == nil {
-		rpcFail(w, req.ID, rpcInternalError, "internal error")
-		return
-	}
-	method, _, _ := strings.Cut(rt.pattern, " ")
-	held := HeldRequest{Method: method, Pattern: rt.pattern, Path: map[string]string{}, Query: url.Values{}}
-	status, out, err := m.callTool(r.Context(), p, *rt, held)
-	if err != nil {
-		rpcFail(w, req.ID, rpcInternalError, "internal error (error "+LogInternal("mcp", err)+" in the server's log)")
-		return
-	}
-	rpcResult(w, req.ID, toolResult(status, out))
-}
-
-// callTool judges req on rt with agentGate on the MCP door, then runs it
-// with dispatchAs. A request the gate does not let run answers its
-// reason as a 403 body.
-func (m *mcpServer) callTool(ctx context.Context, p principal, rt route, req HeldRequest) (int, []byte, error) {
-	ctx = audit.WithSource(ctx, audit.SourceOAuth)
-	dec, err := m.s.service.agentGate(ctx, p.as(ctx), rt, req, doorMCP)
-	if err != nil {
-		return 0, nil, err
-	}
-	if dec.Verdict == gateRefuse {
-		app := ""
-		if rt.access.check == CheckApp {
-			app = req.Path["app"]
-		}
-		if err := m.s.service.auditRefusal(ctx, p.org, p.actor(), rt.pattern, "never for agents", app); err != nil {
-			return 0, nil, err
-		}
-	}
-	if dec.Verdict != gateRun {
-		b, _ := json.Marshal(ErrorBody{Error: dec.Reason, Code: CodeAgentRefused})
-		return http.StatusForbidden, b, nil
-	}
-	status, out := m.s.dispatchAs(ctx, p, rt, req)
-	return status, out, nil
-}
-
-// toolResult is a route's answer as an MCP tool result: its JSON as the
-// text and, for an object, the structured content; an error status sets
-// isError.
-func toolResult(status int, out []byte) map[string]any {
-	res := map[string]any{
-		"content": []map[string]string{{"type": "text", "text": string(bytes.TrimSpace(out))}},
-		"isError": status >= 300,
-	}
-	var obj map[string]any
-	if status < 300 && json.Unmarshal(out, &obj) == nil {
-		res["structuredContent"] = json.RawMessage(bytes.TrimSpace(out))
-	}
-	return res
 }
 
 // mcpPrivate answers /mcp on the private listener: 404 naming the public
