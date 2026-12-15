@@ -467,6 +467,41 @@ func TestLegacyStateByAppID(t *testing.T) {
 	}
 }
 
+// The hashes are of the organisation's whole chain: an entry's says
+// something of every entry before it, and its digest lets a guess of data
+// be tested. A reader limited to some apps gets none.
+func TestAppScopedAuditHasNoHashes(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	id, err := allApps(f.st, org).AppIDByName(ctx, "blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		scope authz.BindingScope
+		want  bool
+	}{
+		{"organisation", authz.BindingScope{Kind: authz.ScopeOrg}, true},
+		{"app", authz.BindingScope{Kind: authz.ScopeApp, App: id}, false},
+	} {
+		a := memberActor(t, f.st, org, "vera-"+c.name, RoleViewer)
+		a.Access.Bindings = []authz.Binding{{Role: RoleViewer, Scope: c.scope}}
+		es, err := f.srv.Service().Audit(ctx, a, AuditQuery{App: "blog"})
+		if err != nil || len(es) == 0 {
+			t.Fatalf("%s: %d entries, %v", c.name, len(es), err)
+		}
+		for _, e := range es {
+			if (e.Hash != "") != c.want || (e.PrevHash != "") != c.want {
+				t.Errorf("%s: entry %d has hash %v and prev_hash %v, want %v", c.name, e.Seq, e.Hash != "", e.PrevHash != "", c.want)
+			}
+		}
+	}
+}
+
 // A damaged entry stops none of the reads that look in the log for
 // themselves.
 func TestDamagedAuditEntryStopsNothing(t *testing.T) {

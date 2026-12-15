@@ -581,7 +581,8 @@ type VolumeUsage struct {
 	CapBytes  int64  `json:"cap_bytes"` // 0 = grows
 }
 
-// AuditEntry is one audit record.
+// AuditEntry is one audit record. PrevHash and Hash are empty for a reader
+// limited to some apps: the chain is the whole organisation's.
 type AuditEntry struct {
 	Seq      int64          `json:"seq"`
 	Actor    string         `json:"actor"`

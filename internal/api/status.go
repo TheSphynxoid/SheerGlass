@@ -403,7 +403,11 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 	for _, e := range es {
 		ae := AuditEntry{Seq: e.Seq, Actor: e.Actor, Action: e.Action, Target: e.Target, Source: e.Source,
 			Data: e.Data, At: e.At, Unreadable: e.Unreadable}
-		ae.PrevHash, ae.Hash = e.PrevHash, e.Hash
+		// The chain is the organisation's: a hash would let a reader of
+		// some apps test a guess of an entry it doesn't see.
+		if sc.AppSet().All {
+			ae.PrevHash, ae.Hash = e.PrevHash, e.Hash
+		}
 		out = append(out, ae)
 	}
 	return out, nil
