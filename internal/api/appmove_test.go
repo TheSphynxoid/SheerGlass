@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"net/http"
@@ -583,7 +584,8 @@ func TestMoveNeverLogsSecrets(t *testing.T) {
 }
 
 // storedCiphertexts is every encrypted value in the vault as it is stored
-// now, in each form a message could carry it: raw, hex and base64. A move or
+// now, in each form a message could carry it: raw, hex, base64, %v and %q
+// (that one in JSON too). A move or
 // a rename encrypts an app's values again, so ask before and after.
 func storedCiphertexts(t *testing.T, st *store.Store) []string {
 	t.Helper()
@@ -598,7 +600,8 @@ func storedCiphertexts(t *testing.T, st *store.Store) []string {
 		if err := rows.Scan(&b); err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, string(b), hex.EncodeToString(b), strings.ToUpper(hex.EncodeToString(b)),
+		quoted := strings.Trim(fmt.Sprintf("%q", b), `"`)
+		out = append(out, strings.Trim(fmt.Sprintf("%v", b), "[]"), quoted, strings.Trim(toJSON(t, quoted), `"`), string(b), hex.EncodeToString(b), strings.ToUpper(hex.EncodeToString(b)),
 			base64.RawStdEncoding.EncodeToString(b), base64.RawURLEncoding.EncodeToString(b))
 	}
 	if err := rows.Err(); err != nil {
