@@ -83,7 +83,7 @@ func seedRehome(t *testing.T) *Store {
 		exec(`INSERT INTO host_assignments(host,subtree,org_id,created_at,created_by) VALUES(?,1,?,1,'x')`, o+".example.net", o)
 		exec(`INSERT INTO api_tokens(hash,id,org_id,account_id,kind,name,scopes,created_by,created_at,apps) VALUES(?,?,?,'acc','integration','t','read','acc',1,?)`,
 			"h-"+o, "tok-"+o, o, `["`+id+`"]`)
-		exec(`INSERT INTO agent_grants(id,org_id,account_id,client_id,scopes,created_at,expires_at,apps) VALUES(?,?,'acc','c','read',1,2,?)`,
+		exec(`INSERT INTO agent_access(id,org_id,account_id,client_id,scopes,created_at,expires_at,apps) VALUES(?,?,'acc','c','read',1,2,?)`,
 			"grant-"+o, o, `["`+id+`"]`)
 		exec(`INSERT INTO invites(hash,org_id,role,created_by,expires_at,apps) VALUES(?,?,'viewer','x',2,?)`, "inv-"+o, o, `["`+id+`"]`)
 		exec(`INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,summary,request_hash,state,created_at,expires_at,app_id)

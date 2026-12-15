@@ -287,7 +287,7 @@ func (r *moveRig) moveAccess(t *testing.T) (agentToken, inviteRef string) {
 	}
 	agent := putAgent(t, r.st, org, ada.ID, []string{"read"}, time.Time{})
 	db := store.Unscoped(r.st, "test: an agent grant limited to galerie")
-	if _, err := db.ExecContext(ctx, `UPDATE agent_grants SET apps=? WHERE id=?`, `["`+id+`"]`, agent.GrantID); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE agent_access SET apps=? WHERE id=?`, `["`+id+`"]`, agent.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT id FROM api_tokens WHERE grant_id=?`, agent.GrantID).Scan(&agentToken); err != nil {

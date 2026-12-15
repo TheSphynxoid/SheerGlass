@@ -67,11 +67,18 @@ func appCheck(p authz.Permission) Check    { return Check{Perm: p, Kind: CheckAp
 func filterCheck(p authz.Permission) Check { return Check{Perm: p, Kind: CheckFilter} }
 func recordCheck(p authz.Permission) Check { return Check{Perm: p, Kind: CheckRecord} }
 
+// secretValuesWhat is what an agent is refused by RevealSecret and
+// CopyOut; their refusal points to a secret pipe.
+const secretValuesWhat = "read secret values or copy files out"
+
 // refuseAgent is the KindForbidden refusal when a is an agent calling
 // method, one of neverForAgents; nil for anyone else.
 func refuseAgent(a Actor, method string) error {
 	if !a.IsAgent() {
 		return nil
+	}
+	if neverForAgentsWhat[method] == secretValuesWhat {
+		return serviceErr(KindForbidden, "forbidden: agents cannot %s; ask the person, or pipe the secret", secretValuesWhat)
 	}
 	return serviceErr(KindForbidden, "forbidden: agents cannot %s; ask the person to do it", neverForAgentsWhat[method])
 }

@@ -19,10 +19,15 @@ type TokenRow struct {
 // GrantRow is one agent grant of the Tokens page. Never a token.
 type GrantRow struct {
 	ID, Client, Account, Scopes string
+	// Label names the agent; Mode is careful or auto; Auto lists its auto
+	// entries. ByUpgrade marks a careful access the upgrade made.
+	Label, Mode, Auto           string
+	ByUpgrade                   bool
 	Apps                        string // "every app", or the apps it is limited to
 	Created, Expires, LastUsed  string
-	// CanRevoke: the session may revoke this grant.
-	CanRevoke bool
+	// CanRevoke: the session may revoke this grant. CanLower: it may
+	// switch this auto access to careful.
+	CanRevoke, CanLower bool
 }
 
 // NewToken is a token just made: shown once, in the answer to the post
@@ -35,6 +40,10 @@ type NewToken struct {
 type ScopeChoice struct {
 	Name, Hint string
 }
+
+// PersonalTokenLine says, in plain words, what an agent holding a
+// person's own token is (Q-B): the Tokens page and the consent page show it.
+const PersonalTokenLine = "An agent holding this token is you: no modes, no approvals. Give an agent its own access instead."
 
 // ExpiryChoice is how long a new token may live.
 type ExpiryChoice struct {
@@ -51,6 +60,9 @@ type TokensProps struct {
 	Grants      []GrantRow
 	Scopes      []ScopeChoice
 	Expiries    []ExpiryChoice
+	// Lifetimes are how long a pasted agent token may live (its Seconds
+	// carry a duration, as "8h").
+	Lifetimes   []ExpiryChoice
 	Integration bool
 	// Apps are the apps the session reaches, which a new token may be
 	// limited to (none ticked: every one of them).
@@ -73,6 +85,10 @@ templ Tokens(p TokensProps) {
 			<div class="panel-head">
 				<h2 id="tokens-h" class="section-title">API tokens</h2>
 				<div class="panel-head-actions">
+					<button type="button" id="new-agent-token-open" class="btn" data-open-dialog="new-agent-token">
+						@components.Icon("key")
+						<span>Agent token</span>
+					</button>
 					<button type="button" id="new-token-open" class="btn btn-primary" data-open-dialog="new-token">
 						@components.Icon("key")
 						<span>New token</span>
@@ -85,6 +101,7 @@ templ Tokens(p TokensProps) {
 					@components.CopyBox(p.New.Token)
 				</div>
 			}
+			<p class="panel-note">{ PersonalTokenLine }</p>
 			if len(p.Rows) == 0 {
 				<p class="panel-note">No token yet.</p>
 			} else {
@@ -93,6 +110,7 @@ templ Tokens(p TokensProps) {
 					<thead>
 						<tr>
 							<th scope="col">Name</th>
+							<th scope="col">Mode</th>
 							<th scope="col">Acts as</th>
 							<th scope="col">Scopes</th>
 							<th scope="col">Apps</th>
@@ -162,6 +180,7 @@ templ Tokens(p TokensProps) {
 					<thead>
 						<tr>
 							<th scope="col">Agent</th>
+							<th scope="col">Mode</th>
 							<th scope="col">Acts as</th>
 							<th scope="col">Scopes</th>
 							<th scope="col">Apps</th>
@@ -175,8 +194,28 @@ templ Tokens(p TokensProps) {
 						for i, g := range p.Grants {
 							<tr>
 								<td>
-									<b>{ g.Client }</b>
-									<div class="cell-muted">{ g.ID }</div>
+									<b>{ g.Label }</b>
+									<div class="cell-muted">{ g.Client + " · " + g.ID }</div>
+								</td>
+								<td>
+									if g.Mode == "auto" {
+										@components.Badge(components.BadgeAccent, g.Mode)
+									} else {
+										@components.Badge(components.BadgeNeutral, g.Mode)
+									}
+									if g.ByUpgrade {
+										<div class="cell-muted">careful, set by the upgrade: approve the agent again to clear this</div>
+									}
+									if g.Auto != "" {
+										<div class="cell-muted">{ "auto: " + g.Auto }</div>
+									}
+									if g.CanLower {
+										<form method="post" action={ templ.SafeURL("/grants/" + g.ID + "/mode") }>
+											<input type="hidden" name="csrf" value={ p.CSRF }/>
+											<input type="hidden" name="mode" value="careful"/>
+											<button type="submit" class="btn">Switch to careful</button>
+										</form>
+									}
 								</td>
 								<td>{ g.Account }</td>
 								<td class="cell-muted">{ g.Scopes }</td>
@@ -212,6 +251,7 @@ templ Tokens(p TokensProps) {
 			}
 		</section>
 		@newTokenDialog(p)
+		@newAgentTokenDialog(p)
 	}
 }
 
@@ -222,6 +262,7 @@ templ newTokenDialog(p TokensProps) {
 		<form class="dialog-form" method="post" action="/tokens">
 			<input type="hidden" name="csrf" value={ p.CSRF }/>
 			<p class="modal-note">A token acts with your role in this organisation, limited to the scopes and apps you tick. It is shown once, on this page.</p>
+			<p class="modal-note"><b>{ PersonalTokenLine }</b></p>
 			<label class="field">
 				<span class="label">Name</span>
 				<input class="input" type="text" name="name" required maxlength="64" autocomplete="off"/>
@@ -272,6 +313,57 @@ templ newTokenDialog(p TokensProps) {
 				<button type="submit" class="btn btn-primary">
 					@components.Icon("key")
 					<span>Create token</span>
+				</button>
+			}
+		</form>
+	}
+}
+
+// newAgentTokenDialog makes a pasted agent token: the same consent an agent
+// asks for, in careful mode, for an agent that cannot open a browser. It is
+// listed under Agent access, and revoking that row ends it.
+templ newAgentTokenDialog(p TokensProps) {
+	@components.Dialog("new-agent-token", "Agent token") {
+		<form class="dialog-form" method="post" action="/tokens/agent">
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">An agent token is for an agent that cannot open a browser. It acts for you in careful mode, limited to the scopes and apps you tick, and is shown once, on this page. It is listed under Agent access, where revoking it ends it.</p>
+			<label class="field">
+				<span class="label">Label</span>
+				<input class="input" type="text" name="label" required maxlength="64" autocomplete="off"/>
+			</label>
+			<fieldset class="field">
+				<legend class="label">Scopes</legend>
+				for _, s := range p.Scopes {
+					<label class="check">
+						<input type="checkbox" name="scope" value={ s.Name }/>
+						<span>{ s.Name + " — " + s.Hint }</span>
+					</label>
+				}
+			</fieldset>
+			if len(p.Apps) > 0 {
+				<fieldset class="field">
+					<legend class="label">Apps (optional)</legend>
+					for _, a := range p.Apps {
+						<label class="check">
+							<input type="checkbox" name="apps" value={ a }/>
+							<span>{ a }</span>
+						</label>
+					}
+					<p class="modal-note">None ticked: every app you reach.</p>
+				</fieldset>
+			}
+			<label class="field">
+				<span class="label">Lives for</span>
+				<select class="input" name="lifetime">
+					for _, e := range p.Lifetimes {
+						<option value={ e.Seconds }>{ e.Label }</option>
+					}
+				</select>
+			</label>
+			@components.DialogButtons("new-agent-token") {
+				<button type="submit" class="btn btn-primary">
+					@components.Icon("key")
+					<span>Create agent token</span>
 				</button>
 			}
 		</form>

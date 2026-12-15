@@ -379,6 +379,9 @@ func (s *Service) DNS(ctx context.Context, a Actor) (DNSView, error) {
 // unknown record KindNotFound; Cloudflare failing KindUnavailable.
 func (s *Service) DeleteDNS(ctx context.Context, a Actor, zoneID, id string) error {
 	ctx = a.with(ctx)
+	if err := refuseAgent(a, "DeleteDNS"); err != nil {
+		return err
+	}
 	snap, err := s.snapshot(ctx, a.Org)
 	if err != nil {
 		return err

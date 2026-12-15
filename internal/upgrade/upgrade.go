@@ -1015,6 +1015,12 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 		if err := restoreDB(filepath.Join(dir, "state.db"), u.Paths.StateDB); err != nil {
 			return err
 		}
+		if crossesAgentAccess(m.To, m.From) {
+			u.logf("server: ending agent access in the restored database (%s keeps agents apart from %s)", orUnknown(m.To), orUnknown(m.From))
+			if err := failCloseAgents(u.Paths.StateDB); err != nil {
+				return fmt.Errorf("rollback: could not end agent access in the restored database: %w", err)
+			}
+		}
 		if _, err := copyIfExists(filepath.Join(dir, "master.key"), u.Paths.MasterKey); err != nil {
 			return err
 		}

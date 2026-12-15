@@ -1384,6 +1384,17 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## Agent access
 
+- **An organisation policy on personal tokens in agent environments**
+  (later). The CLI warns and the audit marks such requests; an
+  organisation cannot yet refuse them.
+- **CORS on `/oauth/*` and `/mcp`.** Browser-based clients cannot reach
+  the OAuth endpoints (nor, once built, `/mcp`) until they answer CORS.
+
+- **Careful mode only, for now.** Every agent's write waits for the person
+  (v0.21.0); an access row set to auto behaves as careful until auto mode
+  is built. A careful hold masks the body fields that can carry a secret
+  value (a secret's `value`, a run's `env`, a secret or unknown setting) on
+  top of what the method's risk rule names.
 - **Milestones 3 and 4 are not built.** Agent access ships the OAuth server,
   consent, holds and approvals, pipes and `login --agent` (milestones 1 and
   2); milestones 3 and 4 of the design come later.

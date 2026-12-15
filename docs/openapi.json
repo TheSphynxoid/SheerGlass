@@ -78,6 +78,95 @@
         },
         "type": "object"
       },
+      "AgentSelfView": {
+        "description": "AgentSelfView is an agent's own access, as GET /v1/agent shows it: its label, client, organisation (its slug), scopes, apps (null: every app the person reaches), mode, auto entries and when it ends. Never a token. AutoBudgetLeft is the auto actions it may still run this hour (auto mode only; from Release 3).",
+        "properties": {
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "auto_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "auto_budget_left": {
+            "type": "integer"
+          },
+          "client": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "grant_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "AgentTokenCreated": {
+        "description": "AgentTokenCreated is a pasted agent token, shown once: its token, the access it belongs to and when both end. It has no refresh token.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "grant_id": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AgentTokenRequest": {
+        "description": "AgentTokenRequest is a person's consent to an agent that cannot sign in itself: a label, the scopes and apps (none: every app the person reaches), how long it lasts (\"8h\", \"24h\", \"168h\" or the organisation's maximum in hours) and the mode (careful when empty).",
+        "properties": {
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "lifetime": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "AppContainer": {
         "description": "AppContainer is a container of an app as its node last reported it.",
         "properties": {
@@ -758,6 +847,7 @@
               "unknown_route",
               "approval_required",
               "approval_refused",
+              "agent_refused",
               "retry",
               "plan_changed",
               "key_proof_required",
@@ -827,6 +917,21 @@
         },
         "type": "object"
       },
+      "GrantModeRequest": {
+        "description": "GrantModeRequest lowers an agent's access: Mode careful (from auto), or DropAuto, auto entries it holds to take away. Either may be empty, not both.",
+        "properties": {
+          "drop_auto": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "GrantView": {
         "description": "GrantView is an agent grant as listings show it: who gave it, to which client, for which scopes and apps (null: every app; an app the caller does not reach is not named) and until when. Never a token.",
         "properties": {
@@ -834,6 +939,12 @@
             "type": "string"
           },
           "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "auto_actions": {
             "items": {
               "type": "string"
             },
@@ -856,8 +967,15 @@
           "id": {
             "type": "string"
           },
+          "label": {
+            "description": "Label names the agent; Mode is careful or auto; AutoActions are the auto entries the person ticked. SetByUpgrade marks a careful access the upgrade made from a grant, until its person sets its mode.",
+            "type": "string"
+          },
           "last_used": {
             "format": "date-time",
+            "type": "string"
+          },
+          "mode": {
             "type": "string"
           },
           "scopes": {
@@ -865,6 +983,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "set_by_upgrade": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -3411,6 +3532,82 @@
         "x-sheerglass-class": "public"
       }
     },
+    "/v1/agent": {
+      "get": {
+        "operationId": "AgentSelf",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSelfView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The calling agent's own access: label, mode, auto entries, scopes and apps.",
+        "tags": [
+          "agent"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/agent-tokens": {
+      "post": {
+        "operationId": "ConsentToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTokenCreated"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Give an agent its own access as a token, shown once (a person with their own sign-in only).",
+        "tags": [
+          "agent-tokens"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
     "/v1/approvals/{id}": {
       "get": {
         "operationId": "ApprovalState",
@@ -5374,6 +5571,59 @@
           }
         },
         "summary": "Revoke an agent's grant.",
+        "tags": [
+          "grants"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/grants/{id}/mode": {
+      "post": {
+        "operationId": "SetGrantMode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantModeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Lower an agent's mode or drop auto entries; never raises one.",
         "tags": [
           "grants"
         ],

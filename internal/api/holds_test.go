@@ -63,6 +63,20 @@ func (f *fixture) call(t *testing.T, token, method, path string, body string, hd
 
 const revealPath = "/v1/apps/galerie/secrets/SESSION_SECRET/reveal"
 
+// The held request the hold tests use: a new value for a secret galerie
+// uses, held in every mode (an agent's reveal is refused outright).
+const (
+	heldPath  = "/v1/apps/galerie/secrets/SESSION_SECRET"
+	heldValue = "h3ld-n3w-s3cr3t"
+	heldJSON  = `{"value":"` + heldValue + `"}`
+)
+
+// heldCall sends the held request with token and hdr.
+func (h *holdFixture) heldCall(t *testing.T, token string, hdr map[string]string) (int, http.Header, string) {
+	t.Helper()
+	return h.call(t, token, "PUT", heldPath, heldJSON, hdr)
+}
+
 type heldBody struct {
 	Error       string `json:"error"`
 	ApprovalID  string `json:"approval_id"`
@@ -72,7 +86,7 @@ type heldBody struct {
 // hold makes the agent's reveal and returns the hold's id.
 func (h *holdFixture) hold(t *testing.T) string {
 	t.Helper()
-	code, _, body := h.call(t, h.agent.Token, "POST", revealPath, "", nil)
+	code, _, body := h.heldCall(t, h.agent.Token, nil)
 	if code != 403 {
 		t.Fatalf("reveal = %d %s, want 403", code, body)
 	}
@@ -92,7 +106,7 @@ func (h *holdFixture) approve(t *testing.T, id string) {
 
 func TestRiskyAgentRequestHeld(t *testing.T) {
 	h := newHoldFixture(t)
-	code, hdr, body := h.call(t, h.agent.Token, "POST", revealPath, "", nil)
+	code, hdr, body := h.heldCall(t, h.agent.Token, nil)
 	if code != 403 {
 		t.Fatalf("status = %d %s", code, body)
 	}
@@ -106,15 +120,15 @@ func TestRiskyAgentRequestHeld(t *testing.T) {
 	if hb.Error != "approval_required" || hb.ApprovalID == "" || hb.ApprovalURL != "https://sg.example.com/approvals/"+hb.ApprovalID {
 		t.Errorf("body = %s", body)
 	}
-	if strings.Contains(body, sessionSecret) {
-		t.Error("the secret was revealed")
+	if strings.Contains(body, heldValue) {
+		t.Error("the answer carries the held value")
 	}
 	hold, err := h.st.Hold(context.Background(), hb.ApprovalID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if hold.State != "pending" || hold.GrantID != h.agent.GrantID || hold.AccountID != h.person.ID || hold.OrgID != org ||
-		hold.Summary == "" || hold.Method != "RevealSecret" {
+		hold.Summary == "" || hold.Method != "SetSecret" {
 		t.Errorf("hold = %+v", hold)
 	}
 	if d := time.Until(hold.ExpiresAt); d < 14*time.Minute || d > 15*time.Minute+time.Second {
@@ -141,15 +155,18 @@ func TestTicketRunsOnce(t *testing.T) {
 	h := newHoldFixture(t)
 	id := h.hold(t)
 	// Not yet approved.
-	if code, _, _ := h.call(t, h.agent.Token, "POST", revealPath, "", map[string]string{"Approval": id}); code != 403 {
+	if code, _, _ := h.heldCall(t, h.agent.Token, map[string]string{"Approval": id}); code != 403 {
 		t.Errorf("unapproved ticket = %d", code)
 	}
 	h.approve(t, id)
-	code, _, body := h.call(t, h.agent.Token, "POST", revealPath, "", map[string]string{"Approval": id})
-	if code != 200 || !strings.Contains(body, sessionSecret) {
+	code, _, body := h.heldCall(t, h.agent.Token, map[string]string{"Approval": id})
+	if code != 204 {
 		t.Fatalf("with the ticket = %d %s", code, body)
 	}
-	if code, _, body := h.call(t, h.agent.Token, "POST", revealPath, "", map[string]string{"Approval": id}); code != 403 || strings.Contains(body, sessionSecret) {
+	if v, err := h.vault.Resolve(context.Background(), allApps(h.st, org), "galerie", "SESSION_SECRET"); err != nil || v != heldValue {
+		t.Errorf("SESSION_SECRET after the ticket = %v, want the new value", err)
+	}
+	if code, _, body := h.heldCall(t, h.agent.Token, map[string]string{"Approval": id}); code != 403 || strings.Contains(body, sessionSecret) {
 		t.Errorf("second use = %d %s", code, body)
 	}
 	if hold, _ := h.st.Hold(context.Background(), id); hold.State != "used" {
@@ -215,7 +232,7 @@ func TestTicketRechecksRoleAndGrant(t *testing.T) {
 	if err := allApps(h.st, org).SetMember(context.Background(), h.person.ID, string(RoleViewer), ""); err != nil {
 		t.Fatal(err)
 	}
-	code, _, body := h.call(t, h.agent.Token, "POST", revealPath, "", map[string]string{"Approval": id})
+	code, _, body := h.heldCall(t, h.agent.Token, map[string]string{"Approval": id})
 	if code != 403 || strings.Contains(body, sessionSecret) {
 		t.Errorf("after the role was lowered = %d %s", code, body)
 	}
@@ -230,7 +247,7 @@ func TestTicketRechecksRoleAndGrant(t *testing.T) {
 	if err := allApps(h.st, org).DeleteGrant(context.Background(), h.agent.GrantID); err != nil {
 		t.Fatal(err)
 	}
-	code, _, body = h.call(t, h.agent.Token, "POST", revealPath, "", map[string]string{"Approval": id})
+	code, _, body = h.heldCall(t, h.agent.Token, map[string]string{"Approval": id})
 	if code != 401 && code != 403 || strings.Contains(body, sessionSecret) {
 		t.Errorf("after the grant was revoked = %d %s", code, body)
 	}
@@ -240,7 +257,7 @@ func TestTicketRechecksRoleAndGrant(t *testing.T) {
 	id = h.hold(t)
 	h.approve(t, id)
 	other := putAgent(t, h.st, org, h.person.ID, []string{"read", "secrets"}, time.Time{})
-	code, _, body = h.call(t, other.Token, "POST", revealPath, "", map[string]string{"Approval": id})
+	code, _, body = h.heldCall(t, other.Token, map[string]string{"Approval": id})
 	if code != 403 || strings.Contains(body, sessionSecret) {
 		t.Errorf("another grant = %d %s", code, body)
 	}
@@ -282,7 +299,7 @@ func TestHoldLimits(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		h.hold(t)
 	}
-	code, _, body := h.call(t, h.agent.Token, "POST", revealPath, "", nil)
+	code, _, body := h.heldCall(t, h.agent.Token, nil)
 	if code != 429 {
 		t.Fatalf("21st pending hold = %d %s, want 429", code, body)
 	}
@@ -291,7 +308,7 @@ func TestHoldLimits(t *testing.T) {
 	}
 	// Another grant has its own limit.
 	other := putAgent(t, h.st, org, h.person.ID, []string{"read", "secrets"}, time.Time{})
-	if code, _, _ := h.call(t, other.Token, "POST", revealPath, "", nil); code != 403 {
+	if code, _, _ := h.heldCall(t, other.Token, nil); code != 403 {
 		t.Errorf("another grant = %d", code)
 	}
 
@@ -336,7 +353,7 @@ func TestHoldLimits(t *testing.T) {
 
 func (h *holdFixture) hold2(t *testing.T, c agentCred) string {
 	t.Helper()
-	code, _, body := h.call(t, c.Token, "POST", revealPath, "", nil)
+	code, _, body := h.heldCall(t, c.Token, nil)
 	var hb heldBody
 	if code != 403 || json.Unmarshal([]byte(body), &hb) != nil {
 		t.Fatalf("hold = %d %s", code, body)
@@ -537,18 +554,18 @@ func ticketRechecksAppBinding(t *testing.T) {
 }
 
 // ticketRefusesAnotherApp is TestTicketRefusesChangedRequest across apps:
-// a ticket for x's secret, sent for y's, is refused and stays unspent; on
-// x it runs.
+// a ticket for a new value of x's secret, sent for y's, is refused and
+// stays unspent; on x it runs.
 func ticketRefusesAnotherApp(t *testing.T) {
 	r := newScopedReads(t)
 	f := r.f
 	ctx := context.Background()
 	ada := putMember(t, f.st, org, "ada", RoleAdmin, false)
 	agent := putAgent(t, f.st, org, ada.ID, []string{"read", "secrets"}, time.Time{})
-	code, _, out := f.call(t, agent.Token, "POST", "/v1/apps/x/secrets/KEY/reveal", "", nil)
+	code, _, out := f.call(t, agent.Token, "PUT", "/v1/apps/x/secrets/KEY", `{"value":"ticket-new-value"}`, nil)
 	var hb heldBody
 	if code != 403 || json.Unmarshal([]byte(out), &hb) != nil || hb.ApprovalID == "" {
-		t.Fatalf("reveal of x = %d %s, want a hold", code, out)
+		t.Fatalf("set x KEY = %d %s, want a hold", code, out)
 	}
 	if hold, _ := f.st.Hold(ctx, hb.ApprovalID); hold.AppID != appIDOf(t, f.st, org, "x") {
 		t.Errorf("hold app = %q, want x's id", hold.AppID)
@@ -556,7 +573,7 @@ func ticketRefusesAnotherApp(t *testing.T) {
 	if err := allApps(f.st, org).DecideHold(ctx, hb.ApprovalID, "approved", time.Now().Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	code, _, out = f.call(t, agent.Token, "POST", "/v1/apps/y/secrets/KEY/reveal", "", map[string]string{"Approval": hb.ApprovalID})
+	code, _, out = f.call(t, agent.Token, "PUT", "/v1/apps/y/secrets/KEY", `{"value":"ticket-new-value"}`, map[string]string{"Approval": hb.ApprovalID})
 	if code != 403 || !strings.Contains(out, "this approval does not cover this request") || strings.Contains(out, "value-of-y") {
 		t.Errorf("x's ticket on y = %d %s, want 403 holdRefused", code, out)
 	}
@@ -570,7 +587,7 @@ func ticketRefusesAnotherApp(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE apps SET id='x-again' WHERE id=?`, xID); err != nil {
 		t.Fatal(err)
 	}
-	code, _, out = f.call(t, agent.Token, "POST", "/v1/apps/x/secrets/KEY/reveal", "", map[string]string{"Approval": hb.ApprovalID})
+	code, _, out = f.call(t, agent.Token, "PUT", "/v1/apps/x/secrets/KEY", `{"value":"ticket-new-value"}`, map[string]string{"Approval": hb.ApprovalID})
 	if code != 403 || !strings.Contains(out, "this approval does not cover this request") || strings.Contains(out, "value-of-x") {
 		t.Errorf("x's ticket on x made again = %d %s, want 403 holdRefused", code, out)
 	}
@@ -580,9 +597,12 @@ func ticketRefusesAnotherApp(t *testing.T) {
 	if got, _ := f.st.Hold(ctx, hb.ApprovalID); got.State != "approved" {
 		t.Errorf("hold state = %s after x made again, want approved", got.State)
 	}
-	code, _, out = f.call(t, agent.Token, "POST", "/v1/apps/x/secrets/KEY/reveal", "", map[string]string{"Approval": hb.ApprovalID})
-	if code != 200 || !strings.Contains(out, "value-of-x") {
+	code, _, out = f.call(t, agent.Token, "PUT", "/v1/apps/x/secrets/KEY", `{"value":"ticket-new-value"}`, map[string]string{"Approval": hb.ApprovalID})
+	if code != 204 {
 		t.Errorf("x's ticket on x = %d %s", code, out)
+	}
+	if v, err := f.vault.Resolve(ctx, allApps(f.st, org), "y", "KEY"); err != nil || v != "value-of-y" {
+		t.Errorf("y's KEY changed: %v", err)
 	}
 }
 

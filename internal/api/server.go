@@ -397,7 +397,14 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 		}
 		ctx := audit.WithSource(r.Context(), audit.SourceCLI)
 		if p.kind == kindAgent {
-			ctx = audit.WithAgent(audit.WithSource(r.Context(), audit.SourceOAuth), p.clientID, p.clientName, p.grantID)
+			ctx = audit.WithAgent(audit.WithSource(r.Context(), audit.SourceOAuth), p.clientID, p.clientName, p.grantID, p.agentLabel, p.agentMode)
+		}
+		if (p.kind == kindPersonal || p.kind == kindLegacyOwner) && r.Header.Get(AgentEnvHeader) == AgentEnvSuspected {
+			// The CLI saw an agent's environment using a person's token:
+			// to SheerGlass that agent is the person, so every entry of
+			// the request says so (Q-B). An agent's or an integration's
+			// header is ignored.
+			ctx = audit.WithAgentEnvHint(ctx)
 		}
 		app := ""
 		if a.check == CheckApp {

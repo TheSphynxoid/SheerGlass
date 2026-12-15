@@ -141,7 +141,7 @@ func (e *oauthEnv) pollDevice(t *testing.T, client, device string) oauthResp {
 // approves the device code in org with scopes and a lifetime.
 func (e *oauthEnv) approveDevice(t *testing.T, device, account string, scopes []string, life time.Duration) {
 	t.Helper()
-	if err := e.f.st.ApproveCode(context.Background(), hashToken(device), org, account, scopes, nil, int64(life/time.Second)); err != nil {
+	if err := e.f.st.ApproveCode(context.Background(), hashToken(device), org, account, scopes, nil, int64(life/time.Second), "", store.ModeCareful, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -784,7 +784,7 @@ func TestSweepOAuth(t *testing.T) {
 	rowsOf := func(g string) int {
 		t.Helper()
 		var n int
-		for _, q := range []string{`SELECT COUNT(*) FROM agent_grants WHERE id=?`, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`,
+		for _, q := range []string{`SELECT COUNT(*) FROM agent_access WHERE id=?`, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`,
 			`SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, `SELECT COUNT(*) FROM oauth_codes WHERE grant_id=?`} {
 			var c int
 			if err := store.Unscoped(e.f.st, "test").QueryRowContext(ctx, q, g).Scan(&c); err != nil {
@@ -862,7 +862,7 @@ func TestGrantLimitedToConsentedApps(t *testing.T) {
 		if err != nil || strings.Join(v.AskedApps, ",") != "x,y" {
 			t.Fatalf("ada's view = %v %v, want x and y", v.AskedApps, err)
 		}
-		to, err := svc.ConsentCode(ctx, person, req, Consent{Org: org, Scopes: []Scope{ScopeDeploy}, OnApps: apps,
+		to, err := svc.ConsentCode(ctx, person, req, Consent{Label: "test agent", Org: org, Scopes: []Scope{ScopeDeploy}, OnApps: apps,
 			Lifetime: 8 * time.Hour, Approve: true})
 		if err != nil {
 			t.Fatal(err)
@@ -925,7 +925,7 @@ func TestGrantLimitedToConsentedApps(t *testing.T) {
 	if err != nil || strings.Join(v.AskedApps, ",") != "x,y" {
 		t.Fatalf("device view = %v %v", v.AskedApps, err)
 	}
-	if err := svc.ConsentDevice(pub, person, dr.str("user_code"), Consent{Org: org, Scopes: []Scope{ScopeDeploy}, OnApps: []string{"y"},
+	if err := svc.ConsentDevice(pub, person, dr.str("user_code"), Consent{Label: "test agent", Org: org, Scopes: []Scope{ScopeDeploy}, OnApps: []string{"y"},
 		Lifetime: 8 * time.Hour, Approve: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -947,7 +947,7 @@ func TestGrantLimitedToConsentedApps(t *testing.T) {
 	// A grant whose apps are all gone (stored as an empty list) reaches no
 	// app, never every app.
 	gone := putAgent(t, f.st, org, ada.ID, []string{"read", "deploy"}, time.Time{})
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE agent_grants SET apps='[]' WHERE id=?`, gone.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE agent_access SET apps='[]' WHERE id=?`, gone.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	routes("an agent whose apps are gone", gone.Token, map[string]int{"/v1/apps/x": 404, "/v1/apps/y": 404, "/v1/info": 403})

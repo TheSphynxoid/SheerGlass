@@ -180,7 +180,7 @@ func TestScopedQRefuses(t *testing.T) {
 		{"a box table with an org column", `DELETE FROM sessions WHERE org_id=@sg_org`, nil, ErrUnscopedSQL, false},
 		{"a box table in a subquery", `SELECT raw FROM specs WHERE org_id=@sg_org AND ` + AppPredicate("app") +
 			` AND EXISTS (SELECT 1 FROM orgs WHERE id=@sg_org)`, nil, ErrUnscopedSQL, false},
-		{"a box table reached through an owned one", `DELETE FROM refresh_tokens WHERE grant_id IN (SELECT id FROM agent_grants WHERE org_id=@sg_org)`,
+		{"a box table reached through an owned one", `DELETE FROM refresh_tokens WHERE grant_id IN (SELECT id FROM agent_access WHERE org_id=@sg_org)`,
 			nil, ErrUnscopedSQL, false},
 		{"a node ring table", `SELECT body FROM assignments WHERE org_id=@sg_org`, nil, ErrUnscopedSQL, false},
 		{"a quoted box table", `SELECT 1 FROM "login_attempts"`, nil, ErrUnscopedSQL, false},

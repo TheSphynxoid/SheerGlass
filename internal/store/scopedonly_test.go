@@ -70,6 +70,7 @@ var storeExceptions = []allowed{
 	{"internal/store/hosts.go", "Store.HostAssignments", "box: an operator assigns the box's hosts"},
 	{"internal/store/hosts.go", "Store.HostHolder", "box: a host's holder, read only to refuse"},
 	{"internal/store/grants.go", "Store.FragmentOrgs", "box: composition refuses a node holding fragments of an organisation it is not granted to, instead of dropping them; it reads organisation ids only"},
+	{"internal/store/upgrade.go", "FailCloseAgents", "rollback: the upgrader, before an older server starts on a restored database, ends every organisation's agent access (agent_grants, refresh_tokens, agent tokens); it deletes and reads no row"},
 	{"internal/store/accounts.go", "Store.allocPrefix", "box: a new organisation's prefix must differ from every organisation's prefix and every app's name, in every organisation; it reads only a count"},
 	{"internal/store/accounts.go", "Store.DeleteTokensOfKind", "box: the box's own credentials (the box token, the legacy owner tokens), deleted by kind in every organisation"},
 	{"internal/store/accounts.go", "Store.IntegrationTokensBy", "account-wide: counts the integration tokens an account made, in every organisation, for the account's own authenticator rotation"},

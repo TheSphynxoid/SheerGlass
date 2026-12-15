@@ -38,8 +38,17 @@ func TestAgentSecretValueWriteHeld(t *testing.T) {
 	if v, err := f.vault.Resolve(ctx, allApps(f.st, org), "hook", "HOST"); err != nil || v != "api.vendor.example" {
 		t.Errorf("HOST = %q, %v; want it unchanged until approved", v, err)
 	}
-	// A first value of a secret nothing names yet stays free.
-	if code, _, body := f.call(t, agent.Token, "PUT", "/v1/apps/hook/secrets/NEW", `{"value":"v"}`, nil); code != 204 {
-		t.Errorf("first value of a new secret: %d %s, want 204", code, body)
+	// A first value of a secret nothing names yet is no risk (it runs
+	// without asking in auto mode); careful mode still holds it, its value
+	// masked.
+	if r, err := f.srv.Service().assessRisk(ctx, agentActor(), "SetSecret", HeldRequest{Method: "PUT",
+		Pattern: "PUT /v1/apps/{app}/secrets/{name}", Path: map[string]string{"app": "hook", "name": "NEW"},
+		Body: []byte(`{"value":"v-new-first"}`)}); err != nil || r.Risky {
+		t.Errorf("first value of a new secret: risky=%v err=%v, want no risk", r.Risky, err)
+	}
+	code, _, body = f.call(t, agent.Token, "PUT", "/v1/apps/hook/secrets/NEW", `{"value":"v-new-first"}`, nil)
+	hb := wantHeld(t, "first value of a new secret", code, body)
+	if h, _ := f.st.Hold(ctx, hb.ApprovalID); strings.Contains(string(h.MaskedRequest), "v-new-first") {
+		t.Errorf("the careful hold keeps the value: %s", h.MaskedRequest)
 	}
 }

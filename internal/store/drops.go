@@ -176,7 +176,7 @@ func (sc *Scoped) appAccess(ctx context.Context, appID string) (Dropped, error) 
 	if d.Tokens, err = sc.appTokens(ctx, appID); err != nil {
 		return Dropped{}, err
 	}
-	if d.Grants, err = sc.appStrings(ctx, `SELECT id FROM agent_grants WHERE org_id=@sg_org AND `+holdsApp("agent_grants"), appID); err != nil {
+	if d.Grants, err = sc.appStrings(ctx, `SELECT id FROM agent_access WHERE org_id=@sg_org AND `+holdsApp("agent_access"), appID); err != nil {
 		return Dropped{}, err
 	}
 	if len(d.Grants) > 0 {

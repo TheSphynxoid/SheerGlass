@@ -175,7 +175,7 @@ func (c *consentFixture) issuer() string { return "https://" + c.host }
 // decide is the consent form's answer for the device flow.
 func decide(userCode, decision, lifetime string, scopes ...string) url.Values {
 	return url.Values{"user_code": {userCode}, "step": {"decide"}, "org": {fixtureOrg}, "grant_scope": scopes,
-		"lifetime": {lifetime}, "decision": {decision}}
+		"lifetime": {lifetime}, "decision": {decision}, "agent_label": {"test agent"}, "agent_mode": {"careful"}}
 }
 
 func TestDevicePageNoPrefill(t *testing.T) {
@@ -384,6 +384,8 @@ func withDecision(q url.Values, decision string) url.Values {
 	f["grant_scope"] = []string{"read"}
 	f.Set("lifetime", "8h")
 	f.Set("decision", decision)
+	f.Set("agent_label", "test agent")
+	f.Set("agent_mode", "careful")
 	return f
 }
 
@@ -736,5 +738,61 @@ func TestConsentAppsNarrowOnly(t *testing.T) {
 	gs, err := all.Grants(ctx, "")
 	if err != nil || len(gs) != 1 || len(gs[0].Apps) != 1 || gs[0].Apps[0] != ids["shop"] {
 		t.Errorf("grants = %+v %v, want one for shop", gs, err)
+	}
+}
+
+// The consent page offers the label (the agent's ask prefilled), the
+// careful mode, and says what no agent may do; the answer's label names
+// the access.
+func TestConsentPageLabelModeNeverList(t *testing.T) {
+	c := newConsentFixture(t)
+	code, out := c.oauthForm(t, "/oauth/device_authorization", url.Values{"client_id": {"sheerglass-cli"}, "scope": {"read"},
+		"sg_label": {"laptop"}})
+	if code != http.StatusOK {
+		t.Fatalf("device authorization: %d %v", code, out)
+	}
+	device, user := out["device_code"].(string), out["user_code"].(string)
+	res, body := c.post(t, "/device", url.Values{"user_code": {user}})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("code lookup: %d %s", res.StatusCode, body)
+	}
+	for _, want := range []string{`name="agent_label"`, `value="laptop"`, `name="agent_mode" value="careful" checked`,
+		"cannot read secret values or copy files out", "cannot create tokens"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the consent page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, `value="auto"`) {
+		t.Error("the consent page offers auto in this release")
+	}
+	f := decide(user, "approve", "24h", "read")
+	f.Set("agent_label", "desk")
+	if res, body := c.post(t, "/device", f); res.StatusCode != http.StatusOK || !strings.Contains(body, "Approved") {
+		t.Fatalf("approve: %d %s", res.StatusCode, body)
+	}
+	c.advance(6 * time.Second)
+	if code, out := c.poll(t, device); code != http.StatusOK || out["sg_mode"] != "careful" {
+		t.Fatalf("poll: %d", code)
+	}
+	gs, err := allApps(c.st, fixtureOrg).Grants(context.Background(), c.dana.ID)
+	if err != nil || len(gs) != 1 || gs[0].Label != "desk" {
+		t.Errorf("accesses = %+v %v, want one labelled desk", gs, err)
+	}
+	// A label the person emptied is refused, and nothing is decided.
+	_, user2 := c.startDevice(t, "read")
+	f = decide(user2, "approve", "24h", "read")
+	f.Set("agent_label", " ")
+	if res, body := c.post(t, "/device", f); res.StatusCode != http.StatusBadRequest || !strings.Contains(body, "1 to 64 characters") {
+		t.Errorf("an empty label: %d", res.StatusCode)
+	}
+
+	// The authorize page: the ask is carried with the request, prefilled.
+	client := c.register(t, "Claude Code", appRedirect)
+	q := authorizeQuery(client, appRedirect)
+	q.Set("sg_label", "editor")
+	res, body = c.page(t, "/oauth/authorize?"+q.Encode())
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, `name="agent_label"`) || !strings.Contains(body, `value="editor"`) ||
+		!strings.Contains(body, "cannot read secret values or copy files out") {
+		t.Errorf("authorize page: %d, want the label prefilled and the never-list", res.StatusCode)
 	}
 }

@@ -51,6 +51,7 @@ const (
 	// Specific codes.
 	CodeApprovalRequired = "approval_required"  // 403: an agent's request is held for a person's approval (approval_id, approval_url)
 	CodeApprovalRefused  = "approval_refused"   // 403: the approval sent does not cover this request
+	CodeAgentRefused     = "agent_refused"      // 403: agents may never make this request, in any mode; the person makes it
 	CodeRetry            = "retry"              // 409: the state moved while the request ran; send it again
 	CodePlanChanged      = "plan_changed"       // 409: the app changed since a redeploy or a move was planned; plan again
 	CodeKeyProofRequired = "key_proof_required" // 400: a new node key needs a proof of possession of the current one
@@ -77,6 +78,7 @@ var Codes = []struct {
 	{CodeUnknownRoute, http.StatusNotFound},
 	{CodeApprovalRequired, http.StatusForbidden},
 	{CodeApprovalRefused, http.StatusForbidden},
+	{CodeAgentRefused, http.StatusForbidden},
 	{CodeRetry, http.StatusConflict},
 	{CodePlanChanged, http.StatusConflict},
 	{CodeKeyProofRequired, http.StatusBadRequest},

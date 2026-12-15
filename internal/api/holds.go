@@ -79,9 +79,12 @@ func (s *Service) mayBeRisky(ctx context.Context, org, method string) (bool, err
 	return slices.Contains(snap.AgentExtraRisky, method), nil
 }
 
-// holdGate is the agent's gate at the choke point. It reads the request,
-// judges it, and either lets it run (returning the request with its body
-// restored) or answers it itself.
+// holdGate is the HTTP door's adapter to agentGate. It reads the request
+// (refusing a query key given twice, and a body over maxHeldBody unless the
+// request only reads), asks agentGate, and either lets it run (returning
+// the request with its body restored), spends its ticket, or answers it
+// itself: 403 agent_refused for a request never for agents, 403
+// approval_required with a new hold for one that waits for the person.
 func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p principal) (*http.Request, bool) {
 	ctx := r.Context()
 	pattern, method := rt.pattern, rt.method
@@ -99,6 +102,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 			return nil, false
 		}
 	}
+	a := p.as(ctx)
 	var body []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		b, err := io.ReadAll(io.LimitReader(r.Body, maxHeldBody+1))
@@ -107,14 +111,21 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 			return nil, false
 		}
 		if len(b) > maxHeldBody {
-			may, err := s.mayBeRisky(ctx, p.org, method)
-			if err != nil {
-				internalError(w, err)
-				return nil, false
-			}
-			if may {
-				writeError(w, http.StatusRequestEntityTooLarge, "request too large for an agent: a request that may need approval carries at most 1 MiB")
-				return nil, false
+			// Too large to judge: a write may be held (in careful mode every
+			// write may be), so it is refused; a request that only reads runs.
+			if !gateReads(rt, heldRequest(r, pattern, nil)) {
+				may := gateMode(a) == store.ModeCareful
+				if !may {
+					var err error
+					if may, err = s.mayBeRisky(ctx, p.org, method); err != nil {
+						internalError(w, err)
+						return nil, false
+					}
+				}
+				if may {
+					writeError(w, http.StatusRequestEntityTooLarge, "request too large for an agent: a request that may need approval carries at most 1 MiB")
+					return nil, false
+				}
 			}
 			r.Body = struct {
 				io.Reader
@@ -125,15 +136,30 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 		body = b
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	a := p.as(ctx)
 	req := heldRequest(r, pattern, body)
-	risk, err := s.assessRisk(ctx, a, method, req)
+	dec, err := s.agentGate(ctx, a, rt, req, doorHTTP)
 	if err != nil {
 		internalError(w, err)
 		return nil, false
 	}
-	if !risk.Risky {
+	switch dec.Verdict {
+	case gateRun, gateAuto:
 		return r, true
+	case gateRefuse:
+		app := ""
+		if rt.access.check == CheckApp {
+			app = r.PathValue("app")
+		}
+		if err := s.auditRefusal(ctx, p.org, p.actor(), pattern, "never for agents", app); err != nil {
+			internalError(w, err)
+			return nil, false
+		}
+		writeErrorCode(w, http.StatusForbidden, CodeAgentRefused, dec.Reason)
+		return nil, false
+	case gateHold:
+	default:
+		internalError(w, fmt.Errorf("holds: verdict %v on the HTTP door", dec.Verdict))
+		return nil, false
 	}
 	if trailingJSON(body) {
 		// The handlers read the first value; the approver would be shown
@@ -141,53 +167,19 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 		writeError(w, http.StatusBadRequest, "the request body has data after its JSON value")
 		return nil, false
 	}
-	masked, hash, err := canonicalRequest(req, risk.SecretFields)
-	if err != nil {
-		internalError(w, err)
-		return nil, false
-	}
-	gen := genNumber(risk.TargetGen)
-	appID, err := s.holdAppID(ctx, a, req)
-	if err != nil {
-		internalError(w, err)
-		return nil, false
-	}
-	now := time.Now()
 	if id := r.Header.Get("Approval"); id != "" {
-		if !s.useTicket(w, ctx, p, a, id, method, hash, gen, appID, now) {
+		_, hash, gen, appID, err := s.holdBasis(ctx, a, req, dec.Risk)
+		if err != nil {
+			internalError(w, err)
+			return nil, false
+		}
+		if !s.useTicket(w, ctx, p, a, id, method, hash, gen, appID, time.Now()) {
 			return nil, false
 		}
 		return r, true
 	}
-	hostname := ""
-	if snap, err := s.snapshot(ctx, p.org); err == nil {
-		hostname = snap.Public.Hostname
-	} else {
-		internalError(w, err)
-		return nil, false
-	}
-	id, err := newToken()
-	if err != nil {
-		internalError(w, err)
-		return nil, false
-	}
-	hold := store.ApprovalHold{ID: id, OrgID: p.org, GrantID: p.grantID, AccountID: p.accountID, Method: method, Pattern: pattern,
-		Summary: risk.Summary, RequestHash: hash, MaskedRequest: masked, TargetGen: gen, AppID: appID, State: "pending",
-		CreatedAt: now, ExpiresAt: now.Add(holdTTL)}
-	errCap := errors.New("too many pending holds")
-	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		ok, err := s.systemScope(p.org).In(tx).PutHoldCapped(ctx, hold, maxPendingHolds)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return errCap
-		}
-		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: a.Name, Action: "approval.held", Target: id,
-			Data: map[string]any{"method": method, "summary": risk.Summary}})
-		return err
-	})
-	if errors.Is(err, errCap) {
+	id, url, err := s.holdRequest(ctx, a, rt, req, dec)
+	if errors.Is(err, errHoldCap) {
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("too many requests waiting for approval (%d for this grant): wait for a decision or let them expire", maxPendingHolds))
 		return nil, false
@@ -195,10 +187,6 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 	if err != nil {
 		internalError(w, err)
 		return nil, false
-	}
-	url := "/approvals/" + id
-	if hostname != "" {
-		url = "https://" + hostname + url
 	}
 	writeJSON(w, http.StatusForbidden, map[string]string{"error": "approval_required", "code": CodeApprovalRequired, "approval_id": id, "approval_url": url})
 	return nil, false
@@ -215,7 +203,7 @@ var recordRoutes = map[string]bool{
 // {app}, the app of the record an id route names (as a's handle sees it),
 // or the app an on-demand backup's body names; "" for none, and for an
 // app that does not exist (yet) or that a cannot see.
-func (s *Server) holdAppID(ctx context.Context, a Actor, req HeldRequest) (string, error) {
+func (s *Service) holdAppID(ctx context.Context, a Actor, req HeldRequest) (string, error) {
 	app := req.Path["app"]
 	switch {
 	case app != "":

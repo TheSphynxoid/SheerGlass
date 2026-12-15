@@ -91,11 +91,13 @@ var systemScopeCallers = map[string]string{
 	"Service.PublicHostnameReady":  "the box's check that every owner and admin, at any scope, has an authenticator reads each account's bindings in every organisation",
 
 	// OAuth: the token or code is the credential; no actor exists yet.
-	"Service.grantFromCode":    "an authorization code becomes tokens for the grant it names, before any actor exists",
-	"Service.RevokeOAuthToken": "revocation by the token itself (RFC 7009): the token names its organisation",
-	"Service.endGrant":         "a reused code or refresh token, or revocation by the token, ends the grant it names, before any actor exists",
-	"Service.issueTokens":      "an agent's access token is stored for the grant a code or refresh token names, before any actor exists",
-	"Server.holdGate":          "an agent's risky request is held in its own grant's organisation (the principal's), before the request is run; holds are the organisation's, not an app's",
+	"Service.grantFromCode":      "an authorization code becomes tokens for the grant it names, before any actor exists",
+	"Service.RevokeOAuthToken":   "revocation by the token itself (RFC 7009): the token names its organisation",
+	"Service.endGrant":           "a reused code or refresh token, or revocation by the token, ends the grant it names, before any actor exists",
+	"Service.replaceAndPutGrant": "a new consent replaces the person's live access of the same client and label: the person's grants, organisation rows of no app",
+	"Service.ConsentToken":       "a person's pasted agent token is stored with its access, both organisation rows of no app, after checkConsent bounded it by the person's own access",
+	"Service.issueTokens":        "an agent's access token is stored for the grant a code or refresh token names, before any actor exists",
+	"Service.holdRequest":        "an agent's request is held in its own grant's organisation (the principal's), before the request is run; holds are the organisation's, not an app's",
 
 	// Composition: a node's assignment, the ingress routes and the hosts
 	// in use span every app of the organisation.

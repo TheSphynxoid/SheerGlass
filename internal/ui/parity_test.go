@@ -106,10 +106,14 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/org/leave", APIHandler: "handleLeave", CLI: "members leave"},
 	{UIRoute: "POST /tokens", UIHandler: "createToken", ServiceMethod: "CreateToken",
 		APIRoute: "POST /v1/tokens", APIHandler: "handleCreateToken", CLI: "tokens create"},
+	{UIRoute: "POST /tokens/agent", UIHandler: "consentToken", ServiceMethod: "ConsentToken",
+		APIRoute: "POST /v1/agent-tokens", APIHandler: "handleConsentToken", CLI: "tokens create"},
 	{UIRoute: "POST /tokens/{id}/revoke", UIHandler: "revokeToken", ServiceMethod: "RevokeToken",
 		APIRoute: "DELETE /v1/tokens/{id}", APIHandler: "handleRevokeToken", CLI: "tokens revoke"},
 	{UIRoute: "POST /grants/{id}/revoke", UIHandler: "revokeGrant", ServiceMethod: "RevokeGrant",
 		APIRoute: "DELETE /v1/grants/{id}", APIHandler: "handleRevokeGrant", CLI: "grants revoke"},
+	{UIRoute: "POST /grants/{id}/mode", UIHandler: "setGrantMode", ServiceMethod: "SetGrantMode",
+		APIRoute: "POST /v1/grants/{id}/mode", APIHandler: "handleSetGrantMode", CLI: "grants set"},
 	{UIRoute: "POST /platform/invites", UIHandler: "platformInvite", ServiceMethod: "CreatePlatformInvite",
 		APIRoute: "POST /v1/platform/invites", APIHandler: "handlePlatformInvite", CLI: "invite"},
 	{UIRoute: "POST /platform/accounts/{account}/operator", UIHandler: "platformOperator", ServiceMethod: "SetOperator",
@@ -211,8 +215,10 @@ var parityForm = map[string]url.Values{
 	"POST /members/invite":                  {"role": {"viewer"}},
 	"POST /org/leave":                       {},
 	"POST /tokens":                          {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
+	"POST /tokens/agent":                    {"label": {"ci-agent"}, "scope": {"read"}, "lifetime": {"8h"}},
 	"POST /tokens/{id}/revoke":              {"confirm": {"yes"}},
 	"POST /grants/{id}/revoke":              {"confirm": {"yes"}},
+	"POST /grants/{id}/mode":                {"mode": {"careful"}},
 	// The valid variant of rotate is built per post (parityDynamic): a
 	// current code is good once. Confirm gets a wrong code: the new seed
 	// is shown once, so the sweep cannot know it.

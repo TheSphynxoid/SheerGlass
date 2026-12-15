@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"reflect"
 	"slices"
@@ -121,7 +122,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	if _, err := svc.authenticate(ctx, c.Token); err != nil {
 		t.Fatalf("live grant: %v", err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM agent_grants WHERE id=?`, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM agent_access WHERE id=?`, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -141,7 +142,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	if _, err := svc.authenticate(ctx, c.Token); err != nil {
 		t.Fatalf("live grant: %v", err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE agent_grants SET expires_at=0 WHERE id=?`, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE agent_access SET expires_at=0 WHERE id=?`, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -195,8 +196,9 @@ func TestAgentAuditNamesAgent(t *testing.T) {
 	ctx := context.Background()
 	dana := putMember(t, f.st, org, "dana", RoleAdmin, false)
 	c := putAgent(t, f.st, org, dana.ID, []string{"deploy"}, time.Time{})
-	if err := testClient(t, f.http.URL, c.Token).SetEnv(ctx, "plain", "web.WARN_DAYS", "45"); err != nil { // an app with no secrets: not held
-		t.Fatal(err)
+	// careful mode holds the write; the person approves it
+	if code, out := approved(t, f, c.Token, "PUT", "/v1/apps/plain/env/web.WARN_DAYS", `{"value":"45"}`); code >= 300 {
+		t.Fatalf("set env with the ticket = %d %s", code, out)
 	}
 	var es []audit.Entry
 	for _, e := range auditEntriesAll(t, f, org) {
@@ -274,9 +276,17 @@ func TestNeverForAgents(t *testing.T) {
 			return err
 		},
 		"ConsentDevice": func() error {
-			return svc.ConsentDevice(ctx, a, "BCDF-GHJK", Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
+			return svc.ConsentDevice(ctx, a, "BCDF-GHJK", Consent{Label: "test agent", Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
 		},
 		"RevokeGrant": func() error { return svc.RevokeGrant(ctx, a, "g1") },
+		"SetGrantMode": func() error {
+			_, err := svc.SetGrantMode(ctx, a, "g1", GrantModeRequest{Mode: "careful"})
+			return err
+		},
+		"ConsentToken": func() error {
+			_, err := svc.ConsentToken(ctx, a, AgentTokenRequest{Label: "x", Scopes: []Scope{ScopeRead}, Lifetime: "8h"})
+			return err
+		},
 		"Approvals": func() error {
 			_, err := svc.Approvals(ctx, a)
 			return err
@@ -303,9 +313,17 @@ func TestNeverForAgents(t *testing.T) {
 			_, err := svc.MoveApp(ctx, a, "galerie", MoveRequest{To: "acme", Plan: "sha256:x"})
 			return err
 		},
+		// Secret values and files out: never an agent's, held or not.
+		"RevealSecret": func() error { _, err := svc.RevealSecret(ctx, a, "galerie", "SESSION_SECRET"); return err },
+		"CopyOut": func() error {
+			return svc.CopyOut(ctx, a, "galerie", "data", "/", 1<<20, io.Discard, func(string) {})
+		},
+		// Deletes no person can undo.
+		"DeleteOrg": func() error { return svc.DeleteOrg(ctx, a) },
+		"DeleteDNS": func() error { return svc.DeleteDNS(ctx, a, "zone", "rec") },
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
-				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
+				Consent{Label: "test agent", Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
 			return err
 		},
 	}
@@ -375,7 +393,7 @@ func TestRevocationEndsGrants(t *testing.T) {
 			}
 			return n
 		}
-		return count(`SELECT COUNT(*) FROM agent_grants WHERE id=?`),
+		return count(`SELECT COUNT(*) FROM agent_access WHERE id=?`),
 			count(`SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`),
 			count(`SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`)
 	}

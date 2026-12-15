@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -47,24 +49,30 @@ type (
 	// Consent is a person's answer on a consent page: the organisation
 	// (its id), the scopes (a subset of those asked), OnApps, the apps by name (a
 	// subset of those asked; at least one when any were), the grant's
-	// lifetime and whether they approve. A denial needs nothing else.
+	// lifetime and whether they approve, the label the access is known by
+	// (1 to 64 characters), its mode ("" is careful; this release stores
+	// careful only) and its auto entries. A denial needs nothing else.
 	Consent struct {
-		Org      string
-		Scopes   []Scope
-		OnApps   []string
-		Lifetime time.Duration
-		Approve  bool
+		Org         string
+		Scopes      []Scope
+		OnApps      []string
+		Lifetime    time.Duration
+		Approve     bool
+		Label, Mode string
+		AutoActions []string
 	}
 	// AuthorizeRequest is an authorization request (RFC 6749 §4.1.1 with
 	// PKCE, RFC 7636) as the authorize page received it. Issuer is this
 	// box's issuer, https://<public hostname>, which the UI supplies.
 	// Resources are the request's resource values (RFC 8707): this box,
-	// and any number of app:<name>.
+	// and any number of app:<name>. Label and Mode are the agent's ask
+	// (sg_label, sg_mode): they only preselect.
 	AuthorizeRequest struct {
 		Issuer                                            string
 		ResponseType, ClientID, RedirectURI, Scope, State string
 		CodeChallenge, CodeChallengeMethod                string
 		Resources                                         []string
+		Label, Mode                                       string
 	}
 	// ConsentOrg is an organisation the person may grant access in, with
 	// the lifetimes offered there (the longest is its maximum).
@@ -76,7 +84,10 @@ type (
 	// validated redirect's origin (authorize only): the one source the
 	// page's form-action adds. AskedApps are the apps the agent asked for that
 	// the person reaches (app.read) in one of their organisations; nil when
-	// it asked for none.
+	// it asked for none. Label is the unverified tag; SuggestedLabel is
+	// the agent's ask (sg_label), else the client's name, which the person
+	// may change. Modes are the modes offered, and NeverForAgents what no
+	// agent may do in any mode, as "cannot ..." lines, sorted.
 	ConsentView struct {
 		ClientID, ClientName, Label string
 		RegisteredAt                time.Time
@@ -86,6 +97,10 @@ type (
 		Scopes                      []Scope
 		AskedApps                   []string
 		Orgs                        []ConsentOrg
+		SuggestedLabel              string
+		Modes                       []string
+		PreselectAuto               bool
+		NeverForAgents              []string
 	}
 )
 
@@ -97,7 +112,47 @@ var (
 	// they do not reach and one that does not exist alike, with the same
 	// text, so consent never tells which apps exist.
 	errConsentApp = serviceErr(KindInvalid, "The agent asked for an app you cannot give it access to. Ask it to name only apps you can reach.")
+	errLabel      = serviceErr(KindInvalid, `A label is 1 to 64 characters, such as "Claude Code on my laptop".`)
+	errMode       = serviceErr(KindInvalid, "Choose Careful or Auto; Auto is offered only when your organisation allows it and you may deploy every app you chose.")
 )
+
+// maxLabelRunes caps an access's label.
+const maxLabelRunes = 64
+
+// cleanLabel is label trimmed, when it is 1 to maxLabelRunes runes with no
+// control character; else errLabel.
+func cleanLabel(label string) (string, error) {
+	l := strings.TrimSpace(label)
+	if l == "" || utf8.RuneCountInString(l) > maxLabelRunes || !utf8.ValidString(l) {
+		return "", errLabel
+	}
+	for _, r := range l {
+		if unicode.IsControl(r) {
+			return "", errLabel
+		}
+	}
+	return l, nil
+}
+
+// askedMode reports whether mode is an agent's ask a request may carry
+// (sg_mode): none, careful or auto. The ask only preselects.
+func askedMode(mode string) bool {
+	return mode == "" || mode == store.ModeCareful || mode == store.ModeAuto
+}
+
+// consentModes are the modes a consent may store in this release.
+var consentModes = []string{store.ModeCareful}
+
+// neverForAgentsLines are what no agent may do, as the consent page says
+// it: "cannot ...", sorted, each once.
+func neverForAgentsLines() []string {
+	var out []string
+	for _, what := range neverForAgentsWhat {
+		out = append(out, "cannot "+what)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 // consentAppID is the id of the app called name in org when access may
 // read it (app.read), else "": an unknown app and one outside access
@@ -219,9 +274,18 @@ func (s *Service) maxGrant(ctx context.Context, org string) (time.Duration, erro
 // rule their sign-in meets; today every membership), and of the apps
 // asked those the person reaches in one of them. When apps were asked and
 // the person reaches none, the request is refused (errConsentApp).
-func (s *Service) consentView(ctx context.Context, a Actor, client store.OAuthClient, scopes, apps []string) (ConsentView, error) {
+func (s *Service) consentView(ctx context.Context, a Actor, client store.OAuthClient, scopes, apps []string, label string) (ConsentView, error) {
 	v := ConsentView{ClientID: client.ID, ClientName: client.Name, Label: UnverifiedLabel, RegisteredAt: client.CreatedAt,
-		RegisteredFrom: client.CreatedAddr, Destination: "the terminal or program that shows this code"}
+		RegisteredFrom: client.CreatedAddr, Destination: "the terminal or program that shows this code",
+		SuggestedLabel: label, Modes: slices.Clone(consentModes), NeverForAgents: neverForAgentsLines()}
+	if v.SuggestedLabel == "" {
+		v.SuggestedLabel = client.Name
+	}
+	if l, err := cleanLabel(v.SuggestedLabel); err == nil {
+		v.SuggestedLabel = l
+	} else {
+		v.SuggestedLabel = "" // a client name no label may be: the person types one
+	}
 	for _, sc := range scopes {
 		v.Scopes = append(v.Scopes, Scope(sc))
 	}
@@ -272,11 +336,12 @@ func (s *Service) consentView(ctx context.Context, a Actor, client store.OAuthCl
 
 // consented is what checkConsent found a consent gives: the scopes, the
 // apps by id (nil: every app, when none were asked for) and by name, and
-// the lifetime in seconds.
+// the lifetime in seconds, the label and the mode.
 type consented struct {
 	scopes           []string
 	appIDs, appNames []string
 	lifetimeS        int64
+	label, mode      string
 }
 
 // checkConsent checks a's approval c of a request for asked scopes and
@@ -344,6 +409,18 @@ func (s *Service) checkConsent(ctx context.Context, a Actor, asked, askedApps []
 			int(max/(24*time.Hour)))
 	}
 	out.lifetimeS = int64(c.Lifetime / time.Second)
+	// Checked last, so an app's refusal is the same whatever the label.
+	if out.label, err = cleanLabel(c.Label); err != nil {
+		return out, err
+	}
+	mode := c.Mode
+	if mode == "" {
+		mode = store.ModeCareful
+	}
+	if !slices.Contains(consentModes, mode) || len(c.AutoActions) > 0 {
+		return out, errMode
+	}
+	out.mode = mode
 	return out, nil
 }
 
@@ -356,6 +433,7 @@ func (s *Service) auditConsent(ctx context.Context, tx *store.Store, a Actor, or
 	if approved {
 		action = "oauth.consent.approve"
 		data["scopes"], data["lifetime_s"] = c.scopes, c.lifetimeS
+		data["label"], data["mode"] = c.label, c.mode
 		if c.appIDs != nil {
 			data["apps"] = c.appNames
 		}
@@ -380,7 +458,7 @@ func (s *Service) PendingCode(ctx context.Context, a Actor, userCode string) (Co
 	if err != nil {
 		return ConsentView{}, fmt.Errorf("api: consent: %w", err)
 	}
-	return s.consentView(ctx, a, client, c.Scopes, resourceApps(c.Resource))
+	return s.consentView(ctx, a, client, c.Scopes, resourceApps(c.Resource), c.Label)
 }
 
 // ConsentDevice approves or denies the device code the person typed. An
@@ -413,7 +491,7 @@ func (s *Service) ConsentDevice(ctx context.Context, a Actor, userCode string, c
 		return err
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.ApproveCode(ctx, code.Hash, c.Org, a.Account, got.scopes, got.appIDs, got.lifetimeS); err != nil {
+		if err := tx.ApproveCode(ctx, code.Hash, c.Org, a.Account, got.scopes, got.appIDs, got.lifetimeS, got.label, got.mode, nil); err != nil {
 			return err
 		}
 		return s.auditConsent(ctx, tx, a, c.Org, client, "device", true, got)
@@ -490,6 +568,7 @@ type authorizeCheck struct {
 	scopes              []string
 	resource            string   // boundResource: what the code binds
 	apps                []string // the app names asked for
+	label               string   // the agent's ask (sg_label), trimmed; "" for none
 }
 
 // checkAuthorize validates req. Every refusal is shown on the page, and
@@ -544,8 +623,17 @@ func (s *Service) checkAuthorize(ctx context.Context, req AuthorizeRequest) (aut
 	if why != "" {
 		return bad("The request names another resource: access here is to %s, or its apps (app:<name>), only.", req.Issuer)
 	}
+	label := ""
+	if req.Label != "" {
+		if label, err = cleanLabel(req.Label); err != nil {
+			return bad("The request's sg_label is refused: a label is 1 to 64 characters, with no control character.")
+		}
+	}
+	if !askedMode(req.Mode) {
+		return bad("The request's sg_mode is unknown; it is careful or auto.")
+	}
 	return authorizeCheck{client: client, redirect: u, origin: origin, destination: dest, scopes: scopes,
-		resource: boundResource(iss, apps), apps: apps}, nil
+		resource: boundResource(iss, apps), apps: apps, label: label}, nil
 }
 
 // PendingAuthorize is the consent view of an authorization request, after
@@ -559,7 +647,7 @@ func (s *Service) PendingAuthorize(ctx context.Context, a Actor, req AuthorizeRe
 	if err != nil {
 		return ConsentView{}, err
 	}
-	v, err := s.consentView(ctx, a, chk.client, chk.scopes, chk.apps)
+	v, err := s.consentView(ctx, a, chk.client, chk.scopes, chk.apps, chk.label)
 	if err != nil {
 		return ConsentView{}, err
 	}
@@ -616,7 +704,8 @@ func (s *Service) ConsentCode(ctx context.Context, a Actor, req AuthorizeRequest
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := tx.PutCode(ctx, store.OAuthCode{Hash: hashToken(raw), Kind: "code", ClientID: chk.client.ID, OrgID: c.Org,
 			AccountID: a.Account, Scopes: got.scopes, RedirectURI: req.RedirectURI, Challenge: req.CodeChallenge,
-			Resource: chk.resource, Apps: got.appIDs, LifetimeS: got.lifetimeS, State: "approved", ExpiresAt: now.Add(codeTTL).UTC()}); err != nil {
+			Resource: chk.resource, Apps: got.appIDs, LifetimeS: got.lifetimeS, State: "approved", ExpiresAt: now.Add(codeTTL).UTC(),
+			Label: got.label, Mode: got.mode}); err != nil {
 			return err
 		}
 		return s.auditConsent(ctx, tx, a, c.Org, chk.client, "code", true, got)

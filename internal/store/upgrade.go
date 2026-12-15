@@ -125,3 +125,50 @@ func Snapshot(ctx context.Context, path, destPath string) error {
 	_, err = db.ExecContext(ctx, `VACUUM INTO ?`, destPath)
 	return err
 }
+
+// FailCloseAgents ends every agent's access in the database file at path,
+// as a release before agent access (v0.21.0) would read it: it empties
+// agent_grants and refresh_tokens and removes the api_tokens of kind
+// agent, in one transaction. A table the file does not have is skipped.
+// The upgrader calls it on a restored database before the older server
+// starts; it reads no row and its errors carry none.
+func FailCloseAgents(ctx context.Context, path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")}
+	q := url.Values{}
+	q.Add("mode", "rw")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_txlock", "immediate")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, s := range []struct{ table, stmt string }{
+		{"agent_grants", `DELETE FROM agent_grants`},
+		{"refresh_tokens", `DELETE FROM refresh_tokens`},
+		{"api_tokens", `DELETE FROM api_tokens WHERE kind = 'agent'`},
+	} {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, s.table).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, s.stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

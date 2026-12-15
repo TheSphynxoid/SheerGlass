@@ -98,6 +98,13 @@ func TestAgentRoutesAllRuled(t *testing.T) {
 	if n == 0 {
 		t.Error("no perm routes found")
 	}
+	// Every perm route is served by Server.perm, which sends an agent's
+	// request through holdGate, which asks agentGate.
+	for _, c := range []struct{ fn, callee string }{{"Server.perm", "holdGate"}, {"Server.holdGate", "agentGate"}} {
+		if !funcCalls(t, ".", c.fn, c.callee) {
+			t.Errorf("%s does not call %s: a perm route would not reach agentGate", c.fn, c.callee)
+		}
+	}
 }
 
 // One scenario through register, device, consent, token, refresh, hold,
@@ -131,7 +138,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		typedVal = "typed-platform-value-Lk4m9Xc"
 		redirect = "http://127.0.0.1:4312/cb"
 	)
-	keep(sessionSecret, pipeSrc, typedVal)
+	keep(sessionSecret, pipeSrc, typedVal, heldValue)
 	if err := f.vault.Set(ctx, allApps(f.st, org), "api", "KEY", pipeSrc, "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -139,9 +146,16 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 
 	// Register, then the device flow with the person's consent.
 	client := e.register(t, "Claude Code", redirect)
-	dc, uc := e.startDevice(t, client, "deploy secrets write")
+	// The agent's ask (sg_label, sg_mode) and the person's label travel the
+	// same paths as the codes.
+	dr := e.form(t, "/oauth/device_authorization", url.Values{"client_id": {client}, "scope": {"deploy secrets write"},
+		"sg_label": {"guards laptop"}, "sg_mode": {"auto"}})
+	if dr.status != http.StatusOK {
+		t.Fatalf("device authorization: %d", dr.status)
+	}
+	dc, uc := dr.str("device_code"), dr.str("user_code")
 	keep(dc, uc, strings.ReplaceAll(uc, "-", ""))
-	if err := svc.ConsentDevice(WithClientAddr(WithPublic(ctx), netip.MustParseAddr("203.0.113.9")), person, uc, Consent{Org: org, Scopes: []Scope{ScopeDeploy, ScopeSecrets, ScopeWrite},
+	if err := svc.ConsentDevice(WithClientAddr(WithPublic(ctx), netip.MustParseAddr("203.0.113.9")), person, uc, Consent{Label: "test agent", Org: org, Scopes: []Scope{ScopeDeploy, ScopeSecrets, ScopeWrite},
 		Lifetime: 8 * time.Hour, Approve: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +182,17 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	}
 	keep(ok.str("access_token"), ok.str("refresh_token"))
 	agent := r.str("access_token")
+	// A pasted agent token: the token is in the answer only.
+	own := putToken(t, f.st, org, h.person.ID, kindPersonal, "laptop", []string{"read", "admin"}, time.Time{})
+	pc, ph, pb := f.call(t, own, "POST", "/v1/agent-tokens", `{"label":"guards pasted","scopes":["read"],"lifetime":"8h"}`, nil)
+	var pasted AgentTokenCreated
+	if pc != 200 || json.Unmarshal([]byte(pb), &pasted) != nil || ph.Get("Cache-Control") != "no-store" {
+		t.Fatalf("POST /v1/agent-tokens = %d %v", pc, ph)
+	}
+	keep(pasted.Token)
+	if code, _, out := f.call(t, pasted.Token, "GET", "/v1/agent", "", nil); code != 200 || strings.Contains(out, pasted.Token) {
+		t.Fatalf("pasted token's own view = %d", code)
+	}
 
 	// Holds, approval and tickets: a reveal, a pipe and a typed value.
 	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
@@ -178,7 +203,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	reqs := []struct{ method, path, body string }{
-		{"POST", revealPath, ""},
+		{"PUT", heldPath, heldJSON},
 		{"PUT", "/v1/apps/web/secrets/KEY", `{"from":"api/KEY"}`},
 		{"PUT", "/v1/backups/secrets/TARGET_PASSWORD", `{"value":"` + typedVal + `"}`},
 	}
@@ -196,6 +221,11 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		if code, _, out := f.call(t, agent, rq.method, rq.path, rq.body, map[string]string{"Approval": hb.ApprovalID}); code < 200 || code > 299 {
 			t.Fatalf("approved %s %s = %d %s, want 2xx", rq.method, rq.path, code, out)
 		}
+	}
+
+	// An agent's reveal is refused outright, its value nowhere.
+	if code, _, out := f.call(t, agent, "POST", revealPath, "", nil); code != 403 || !strings.Contains(out, CodeAgentRefused) || strings.Contains(out, sessionSecret) {
+		t.Fatalf("agent reveal = %d %s, want 403 %s", code, out, CodeAgentRefused)
 	}
 
 	e.form(t, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.str("refresh_token")}, "client_id": {client}})
@@ -232,7 +262,7 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, hd := range holds {
-		for _, s := range []string{sessionSecret, pipeSrc, typedVal} {
+		for _, s := range []string{sessionSecret, pipeSrc, typedVal, heldValue} {
 			if strings.Contains(string(hd.MaskedRequest), s) || strings.Contains(hd.Summary, s) {
 				t.Errorf("hold %s carries a secret value", hd.ID)
 			}

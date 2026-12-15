@@ -88,10 +88,15 @@ commands:
   roles [--json]                 (the built-in roles and their permissions)
   tokens [--json]
   tokens create --name N --scope S... [--app A]... [--integration] [--expires D]
+  tokens create --agent --name <label> --scope S... [--app A]... [--expires 8h|24h|7d|<N>d]
+                                 (an agent's own access as a token, careful mode, shown once; a person runs it)
                                  (an API token for CI and integrations, shown once; --app limits it to those apps; an AI agent uses login --agent)
   tokens revoke <id>
   grants [--json]                (agent access people approved: yours, or the organisation's for owners and admins)
   grants revoke <id>             (end an agent's access at once)
+  grants set <id> --mode careful | --drop-auto <entry>...
+                                 (lower an agent's access at once; asking for more is a new consent)
+  agent status [--json]          (an agent's own access: label, mode, auto entries, scopes, apps)
   platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
   platform nodes [--json]        (operators: every node, the organisations it is granted to, its apps)
   platform nodes grant <node> <org>
@@ -165,6 +170,12 @@ type CLI struct {
 	Version string
 	// Sleep waits between agent sign-in polls (nil: a timer).
 	Sleep func(context.Context, time.Duration) error
+	// Getenv reads the environment (nil: os.Getenv), to tell an agent's.
+	Getenv func(string) string
+
+	// agentEnvWarned: the agent environment warning was printed for this
+	// command.
+	agentEnvWarned bool
 
 	// jsonErrors prints a failure as JSON (the command line has --json).
 	jsonErrors bool
@@ -198,6 +209,7 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	c.jsonErrors = wantsJSON(args[1:])
+	c.agentEnvWarned = false
 	return c.exitCode(c.dispatch(ctx, args[0], args[1:]))
 }
 
@@ -290,6 +302,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.tokens(ctx, args)
 	case "grants":
 		return c.grants(ctx, args)
+	case "agent":
+		return c.agent(ctx, args)
 	case "platform":
 		return c.platform(ctx, args)
 	case "login":
@@ -430,6 +444,7 @@ func (c *CLI) client(f *flags) (*api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.hintAgentEnv(cl, tf)
 	if tf.agent() {
 		// An agent's request may be held for a person's approval: say where
 		// to approve it (on stderr, never stdout) and wait for the answer.

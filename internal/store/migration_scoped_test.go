@@ -129,7 +129,7 @@ func TestMigration0020(t *testing.T) {
 	}
 
 	for _, q := range []string{
-		`SELECT apps FROM api_tokens`, `SELECT apps FROM agent_grants`, `SELECT apps FROM oauth_codes`,
+		`SELECT apps FROM api_tokens`, `SELECT apps FROM agent_access`, `SELECT apps FROM oauth_codes`,
 		`SELECT apps FROM invites`, `SELECT app_id FROM approval_holds`, `SELECT app_id FROM audit`,
 	} {
 		rows, err := s.q.QueryContext(ctx, q)

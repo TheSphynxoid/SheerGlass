@@ -34,7 +34,8 @@ const maxNext = 4096
 
 // authorizeParams are the authorization request's parameters, carried from
 // the page to its form.
-var authorizeParams = []string{"response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource"}
+var authorizeParams = []string{"response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource",
+	"sg_label", "sg_mode"}
 
 // safeNext is next if it is a path sign-in may return to (a consent page,
 // with its query), else "".
@@ -83,9 +84,20 @@ var scopeHint = map[api.Scope]string{
 	api.ScopeAdmin:   "everything your role allows",
 }
 
+// modeLabel says what each mode does.
+var modeLabel = map[string]string{
+	"careful": "Careful: it reads and plans on its own; every change waits for you",
+	"auto":    "Auto: a few safe, reversible fixes run at once and are announced",
+}
+
 // consentProps is the page's view of v; org is the session's, preselected.
 func consentProps(v api.ConsentView, org string) *pages.ConsentProps {
-	p := &pages.ConsentProps{ClientName: v.ClientName, Label: v.Label, ClientID: v.ClientID, Destination: v.Destination}
+	p := &pages.ConsentProps{ClientName: v.ClientName, Label: v.Label, ClientID: v.ClientID, Destination: v.Destination,
+		AgentLabel: v.SuggestedLabel, Never: v.NeverForAgents}
+	for i, m := range v.Modes {
+		p.Modes = append(p.Modes, pages.ConsentChoice{Value: m, Label: modeLabel[m], Selected: i == 0 && !v.PreselectAuto ||
+			v.PreselectAuto && m == "auto"})
+	}
 	p.Registered = v.RegisteredAt.UTC().Format("2006-01-02 15:04 UTC")
 	if v.RegisteredFrom != "" {
 		p.Registered += " from " + v.RegisteredFrom
@@ -149,6 +161,7 @@ func consentAnswer(r *http.Request) (api.Consent, error) {
 	}
 	c.Scopes = scopes
 	c.OnApps = r.PostForm["grant_app"]
+	c.Label, c.Mode = r.PostFormValue("agent_label"), r.PostFormValue("agent_mode")
 	if c.Lifetime, err = time.ParseDuration(r.PostFormValue("lifetime")); err != nil {
 		return c, errors.New("Choose how long the access lasts.")
 	}
@@ -246,7 +259,7 @@ func (u *UI) authorizeRequest(vals url.Values) (api.AuthorizeRequest, [][2]strin
 	return api.AuthorizeRequest{Issuer: u.issuer(), ResponseType: vals.Get("response_type"), ClientID: vals.Get("client_id"),
 		RedirectURI: vals.Get("redirect_uri"), Scope: vals.Get("scope"), State: vals.Get("state"),
 		CodeChallenge: vals.Get("code_challenge"), CodeChallengeMethod: vals.Get("code_challenge_method"),
-		Resources: vals["resource"]}, kept, nil
+		Resources: vals["resource"], Label: vals.Get("sg_label"), Mode: vals.Get("sg_mode")}, kept, nil
 }
 
 func (u *UI) authorizeProps(q *request) pages.AuthorizeProps {

@@ -18,9 +18,9 @@ func TestAgentRepeatedQueryKeyRefused(t *testing.T) {
 	if code != 400 || strings.Contains(body, "approval_required") {
 		t.Fatalf("a repeated key: %d %s, want 400 and nothing held", code, body)
 	}
-	// One value per key is judged as before (copying out is always held).
+	// One value per key is judged as before (copying out is never an agent's).
 	code, _, body = f.call(t, agent.Token, "GET", "/v1/apps/galerie/volumes/media/files?path=public/a.txt", "", nil)
-	if code != 403 || !strings.Contains(body, "approval_required") {
-		t.Fatalf("one value: %d %s, want 403 approval_required", code, body)
+	if code != 403 || !strings.Contains(body, CodeAgentRefused) {
+		t.Fatalf("one value: %d %s, want 403 %s", code, body, CodeAgentRefused)
 	}
 }

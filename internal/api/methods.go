@@ -132,6 +132,9 @@ var methodTable = map[string]methodDecl{
 	"RevokeToken":      {check: memberCheck(), risk: revokeTokenRule},
 	"Grants":           {check: memberCheck(), risk: notRisky, reads: true},
 	"RevokeGrant":      {check: memberCheck(), risk: always("revoke an agent's access"), notForAgents: "revoke grants"},
+	"SetGrantMode":     {check: memberCheck(), risk: always("change an agent's access"), notForAgents: "change an agent's access"},
+	"AgentSelf":        {check: memberCheck(), risk: notRisky, reads: true},
+	"ConsentToken":     {check: memberCheck(), risk: always("grant an agent access"), notForAgents: "grant consent"},
 
 	// An app and what it runs.
 	"App":                {check: appCheck(authz.AppRead), risk: notRisky, reads: true},
@@ -196,8 +199,8 @@ var methodTable = map[string]methodDecl{
 	// Secret values, and what may hold them. A person types the value an
 	// agent asked for (FillSecret), as setting one does; RequestSecretFill
 	// is the agent's route, which only ever holds.
-	"RevealSecret":      {check: appCheck(authz.SecretsRead), risk: always("reveal a secret's value"), member: true},
-	"CopyOut":           {check: appCheck(authz.SecretsRead), risk: always("copy files out of an app's volume"), member: true}, // a volume may hold keys and credentials
+	"RevealSecret":      {check: appCheck(authz.SecretsRead), risk: always("reveal a secret's value"), member: true, notForAgents: secretValuesWhat},
+	"CopyOut":           {check: appCheck(authz.SecretsRead), risk: always("copy files out of an app's volume"), member: true, notForAgents: secretValuesWhat}, // a volume may hold keys and credentials
 	"SetSecret":         {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
 	"FillSecret":        {check: appCheck(authz.SecretsWrite), risk: always("type the value of a requested secret"), notForAgents: "type the value of a requested secret"},
 	"RequestSecretFill": {check: appCheck(authz.SecretsWrite), risk: fillRule},
@@ -207,7 +210,7 @@ var methodTable = map[string]methodDecl{
 
 	// The organisation's data, settings and infrastructure.
 	"Import":             {check: appCheck(authz.DataImport), risk: importRule},
-	"DeleteDNS":          {check: orgCheck(authz.DNSWrite), risk: always("delete a DNS record")},
+	"DeleteDNS":          {check: orgCheck(authz.DNSWrite), risk: always("delete a DNS record"), notForAgents: "delete DNS records"},
 	"ConfirmRecoveryKey": {check: orgCheck(authz.OrgWrite), risk: notRisky},
 	// A new organisation; its creator becomes owner.
 	"CreateOrg": {check: orgCheck(authz.OrgWrite), risk: always("create an organisation")},
@@ -228,7 +231,7 @@ var methodTable = map[string]methodDecl{
 	"SetMemberAccess":    {check: orgCheck(authz.MembersManage), risk: always("change a member's access")},
 	"RemoveMemberAccess": {check: orgCheck(authz.MembersManage), risk: always("remove a member's access to an app")},
 	"RemoveMember":       {check: orgCheck(authz.MembersManage), risk: always("remove a member from the organisation")},
-	"DeleteOrg":          {check: orgCheck(authz.OrgDelete), risk: always("delete the organisation and everything in it")},
+	"DeleteOrg":          {check: orgCheck(authz.OrgDelete), risk: always("delete the organisation and everything in it"), notForAgents: "delete organisations"},
 
 	// The platform: upgrades and what SheerGlass does on its own.
 	"AutoUpdate": {check: operatorCheck(), risk: notRisky},

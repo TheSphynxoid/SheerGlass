@@ -10,6 +10,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
 // putUIGrant gives account a grant in the fixture's organisation, with an
@@ -203,4 +204,99 @@ func TestTokensPageAppsTicked(t *testing.T) {
 		}
 	}
 	t.Fatal("no ci-ticked token")
+}
+
+// The agent table shows each access's label, mode and auto entries; an
+// access the upgrade made careful is marked until its person switches it,
+// and Switch to careful lowers an auto access at once.
+func TestTokensPageShowsModeAndLowers(t *testing.T) {
+	f := newUIFixture(t)
+	ctx := context.Background()
+	dana := f.defaultAccount(t)
+	if err := f.st.PutOAuthClient(ctx, store.OAuthClient{ID: "client-1", Name: "Claude Code"}); err != nil {
+		t.Fatal(err)
+	}
+	all := allApps(f.st, fixtureOrg)
+	if err := all.PutGrant(ctx, store.AgentGrant{ID: "grant-auto", OrgID: fixtureOrg, AccountID: dana.ID, ClientID: "client-1",
+		Scopes: []string{"deploy"}, Label: "laptop", Mode: store.ModeAuto, AutoActions: []string{"restart"},
+		ExpiresAt: time.Now().Add(24 * time.Hour).UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := all.PutGrant(ctx, store.AgentGrant{ID: "grant-old", OrgID: fixtureOrg, AccountID: dana.ID, ClientID: "client-1",
+		Scopes: []string{"read"}, Label: "server", Mode: store.ModeCareful, SetByUpgrade: true,
+		ExpiresAt: time.Now().Add(24 * time.Hour).UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "careful, set by the upgrade: approve the agent again to clear this"
+	f.signIn(t)
+	b := f.pageText(t, f.client, "/tokens")
+	if strings.Contains(b, "choose auto") {
+		t.Error("the marker offers auto, which no consent grants in this release")
+	}
+	for _, want := range []string{"laptop", "server", "auto", "restart", marker, "/grants/grant-auto/mode", "Switch to careful"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the tokens page lacks %q", want)
+		}
+	}
+	if strings.Contains(b, "/grants/grant-old/mode") {
+		t.Error("a careful access offers Switch to careful")
+	}
+	// Switching the marked one to careful clears the marker.
+	res := f.post(t, "/grants/grant-old/mode", url.Values{"mode": {"careful"}})
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("switch the marked access: %d", res.StatusCode)
+	}
+	if b := f.pageText(t, f.client, "/tokens"); strings.Contains(b, marker) {
+		t.Error("the marker survived Switch to careful")
+	}
+	res = f.post(t, "/grants/grant-auto/mode", url.Values{"mode": {"careful"}})
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("switch to careful: %d", res.StatusCode)
+	}
+	g, err := f.st.Grant(ctx, "grant-auto")
+	if err != nil || g.Mode != store.ModeCareful || len(g.AutoActions) != 0 {
+		t.Errorf("after Switch to careful: %+v, %v", g, err)
+	}
+	// Asking for more is refused, and nothing changes.
+	res = f.post(t, "/grants/grant-auto/mode", url.Values{"mode": {"auto"}})
+	if res.StatusCode == http.StatusSeeOther {
+		t.Errorf("raising the mode from the page: %d", res.StatusCode)
+	}
+	if g, _ := f.st.Grant(ctx, "grant-auto"); g.Mode != store.ModeCareful {
+		t.Errorf("mode after a refused raise: %s", g.Mode)
+	}
+}
+
+// TestAgentTokenFormShowsTokenOnce makes a pasted agent token from the
+// Tokens page: the token shows once, on the answer, and the access is
+// listed under Agent access in careful mode.
+func TestAgentTokenFormShowsTokenOnce(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	page := f.pageText(t, f.client, "/tokens")
+	for _, want := range []string{`action="/tokens/agent"`, "Agent token", "8 hours", pages.PersonalTokenLine} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the tokens page lacks %q", want)
+		}
+	}
+	res := f.post(t, "/tokens/agent", url.Values{"label": {"ci-runner"}, "scope": {"read"}, "lifetime": {"8h"}})
+	b := body(t, res)
+	m := tokenRE.FindStringSubmatch(b)
+	if res.StatusCode != http.StatusOK || m == nil || !strings.HasPrefix(m[1], "sga_") || !strings.Contains(b, "not shown again") {
+		t.Fatalf("create agent token: status %d", res.StatusCode)
+	}
+	if got := res.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q", got)
+	}
+	list := f.pageText(t, f.client, "/tokens")
+	if strings.Contains(list, m[1]) {
+		t.Error("the agent token is shown again")
+	}
+	if !strings.Contains(list, "<b>ci-runner</b>") || !strings.Contains(list, "careful") {
+		t.Error("the agent access is not listed in careful mode")
+	}
+	// A lifetime the form does not offer is refused.
+	if res := f.post(t, "/tokens/agent", url.Values{"label": {"x"}, "scope": {"read"}, "lifetime": {"9999h"}}); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("an unoffered lifetime: %d, want 400", res.StatusCode)
+	}
 }

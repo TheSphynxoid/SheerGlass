@@ -262,6 +262,12 @@ var routeTable = []route{
 		doc: routeDoc{Summary: "The caller's agent grants (every grant, with tokens.manage).", Out: []any{[]GrantView{}}}},
 	{pattern: "DELETE /v1/grants/{id}", access: member, class: ClassPublic, method: "RevokeGrant", h: (*Server).handleRevokeGrant,
 		doc: routeDoc{Summary: "Revoke an agent's grant."}},
+	{pattern: "POST /v1/grants/{id}/mode", access: member, class: ClassPublic, method: "SetGrantMode", h: (*Server).handleSetGrantMode,
+		doc: routeDoc{Summary: "Lower an agent's mode or drop auto entries; never raises one.", In: GrantModeRequest{}, Out: []any{GrantView{}}}},
+	{pattern: "POST /v1/agent-tokens", access: member, class: ClassPublic, method: "ConsentToken", h: (*Server).handleConsentToken,
+		doc: routeDoc{Summary: "Give an agent its own access as a token, shown once (a person with their own sign-in only).", In: AgentTokenRequest{}, Out: []any{AgentTokenCreated{}}}},
+	{pattern: "GET /v1/agent", access: member, class: ClassPublic, method: "AgentSelf", h: (*Server).handleAgentSelf,
+		doc: routeDoc{Summary: "The calling agent's own access: label, mode, auto entries, scopes and apps.", Out: []any{AgentSelfView{}}}},
 	// Accounts (the tokenless routes check their own credential).
 	{pattern: "POST /v1/signin", access: anyone, class: ClassPublic, method: "", h: (*Server).handleSignIn,
 		doc: routeDoc{Summary: "Sign in with a password and an authenticator code.", In: SignInBody{}, Out: []any{SignInResponse{}}}},

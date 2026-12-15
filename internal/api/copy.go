@@ -158,6 +158,9 @@ func (f flushWriter) Write(p []byte) (int, error) {
 // KindConflict, carrying its message.
 func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string, max int64, w io.Writer, setKind func(string)) error {
 	ctx = a.with(ctx)
+	if err := refuseAgent(a, "CopyOut"); err != nil {
+		return err
+	}
 	if err := s.canReadVolume(ctx, a, app); err != nil {
 		return err
 	}

@@ -18,7 +18,10 @@ address: the person approves your request in their browser, signed in as
 themselves, and that is how the box knows whose agent you are. Never ask
 the person for their password, an authenticator code, or a token from
 `tokens create`: such a token skips the approvals your risky requests
-would wait for.
+would wait for. If you cannot run `login --agent`, ask the person to run
+`sheerglass tokens create --agent` (or use the Tokens page's Agent token
+form) and give you that token: it is an agent's own access, in careful
+mode, with the same consent and record as `login --agent`.
 
 A test keeps this guide in step with the CLI. Every `sheerglass` and
 `sheerglassd` command must be named here, or `go test ./...` fails.
@@ -35,7 +38,9 @@ These come before everything else in this guide.
 2. **Never print a secret.** Secret values go in on stdin
    (`secret set`, `settings set <secret-key>`) and are never put on a command
    line, in a file you keep, or in your output. `secret reveal` prints one,
-   so don't run it unless the owner asks for that value to be shown.
+   so don't run it unless the owner asks for that value to be shown. An
+   agent signed in with `login --agent` is refused it, and `cp`, outright:
+   ask the person, or pipe the secret.
    `login`, `org use` and `accept-invite` ask for a person's password and
    authenticator code: leave them to that person. An agent signs in with
    `login --agent` instead (see Agent access): a person approves it in a
@@ -941,15 +946,34 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
 
 ### Agent access
 
+**Agent access: one identity for every door.** However an agent gets in
+(`login --agent`, any OAuth client, or a pasted agent token from
+`tokens create --agent` or the Tokens page), it holds one *agent access*:
+a row the person approved, with a label, the scopes and apps they ticked,
+and a mode (careful in this release: every write waits for the person).
+Every agent request passes the same gate, and revoking the row ends every
+token it issued. A person's own token is not an agent access. An agent
+holding this token is you: no modes, no approvals. Give an agent its own
+access instead. When the CLI runs inside an agent's environment
+(`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `GEMINI_CLI` or
+`CURSOR_AGENT` set) with a person's token, it warns once per command on
+stderr (`warning: an agent environment is using your own token: ...`) and
+sends `Sheerglass-Agent-Env: suspected`; the server then adds
+`"agent_env": "suspected"` to every audit entry that request writes. An
+agent's or an integration's request never gets the mark.
+
 An agent gets access without a person's password: the agent runs
 `login --agent`, the person approves a code in a browser, and the agent
 holds a token that acts as that person, limited to what they approved.
 
 ```sh
-sheerglass login --agent [--org acme] [--scope deploy ...]   # the agent runs this; the person approves in a browser
+sheerglass login --agent [--org acme] [--name laptop] [--scope deploy ...]   # the agent runs this; the person approves in a browser
 sheerglass login --agent --scope deploy --app shop          # the same, limited to shop (repeat --app for more)
 sheerglass grants [--json]                                   # the agent access people approved (yours; owners and admins: the organisation's)
 sheerglass grants revoke <id>                                # end an agent's access at once (a person runs it, not an agent)
+sheerglass grants set <id> --mode careful                    # lower an agent from auto to careful, at once (a person runs it)
+sheerglass grants set <id> --drop-auto restart               # take one auto entry away (repeatable)
+sheerglass agent status [--json]                             # the agent runs this: its own label, mode, auto entries, scopes and apps
 ```
 
 - **It needs the public entry.** Agent sign-in is served on
@@ -970,6 +994,52 @@ sheerglass grants revoke <id>                                # end an agent's ac
   choose; it is a hint, the person decides) and how long the access lasts
   (8 hours, 24 hours, 7 days or the organisation's maximum, setting
   `agents.max_grant_days`, default 30 days). Nothing secret is printed.
+- **Its label and mode.** The person names the access (1 to 64
+  characters, such as "Claude Code on my laptop"); every audit entry the
+  agent writes carries that label. `--name <label>` (an OAuth client:
+  `sg_label`) suggests one, which the person may change; without it the
+  page suggests the client's name. The page offers the mode, Careful
+  (this release offers no other), and lists what no agent may do in any
+  mode. A client may send `sg_mode=careful` or `sg_mode=auto`; it only
+  preselects, and a consent stores careful. The token answer carries the
+  mode as `sg_mode`. One person's agents of the same client, in one
+  organisation, are told apart by their labels: a new approval replaces
+  the live access with the same label (audited `oauth.grant_replaced`,
+  naming both) and leaves the others, so two terminals labelled `laptop`
+  and `server` both keep working.
+- **A pasted agent token.** An agent that cannot run `login --agent` (a
+  CI job, a tool that takes only a bearer token) gets its own access
+  from a person: `tokens create --agent --name <label> --scope S...`
+  (`POST /v1/agent-tokens`), or the Tokens page's Agent token form. It
+  goes through the same consent rules: the scopes and apps the person's
+  own access allows, a lifetime the consent page offers (default 8
+  hours; `--expires 24h`, `7d`, or the organisation's maximum), careful
+  mode, and a live access of the same label is replaced. The token is
+  shown once, expires with its access, and has no refresh token. Only a
+  person with their own sign-in (a UI session, or a personal or sign-in
+  token) makes one: an integration token or an agent gets "forbidden:
+  an agent token is made by a person with their own sign-in" (an agent:
+  refused outright). It lists in `grants` as client "Pasted agent
+  token"; `grants revoke` ends it.
+- **One revoke ends everything.** Revoking an access (or removing its
+  person, changing their role, replacing their authenticator, or the
+  access running out) ends its access tokens, its refresh token, and its
+  pending and approved holds at once.
+- **Seeing and lowering the mode.** `agent status` (`GET /v1/agent`)
+  shows the calling agent its own access; a person's or an integration's
+  credential gets "forbidden: only an agent has agent access; this
+  credential is a person's or an integration's". `grants` shows each
+  access's label, mode and auto entries; an access the upgrade made
+  careful is marked "set by the upgrade" until its person approves the
+  agent again (or sets its mode with `grants set`).
+  `grants set` (`POST /v1/grants/{id}/mode`) lowers only, and the agent's
+  next call is judged by the new mode: `--mode careful` from auto, or
+  `--drop-auto <entry>` for entries it holds. Asking for more is refused
+  ("asking for more is a new consent: run sheerglass login --agent again,
+  or approve the agent's next request"). A person lowers their own
+  agents; with `tokens.manage`, any of the organisation's. Audited as
+  `agent.mode_lowered` (from, to, the entries dropped). The Tokens page's
+  agent table shows the same and has a Switch to careful button.
 - **Asking for apps.** An OAuth client may name apps as resources (RFC
   8707): `resource=app:<name>`, repeatable, beside or without the box's
   own address, on `/oauth/device_authorization` and `/oauth/authorize`.
@@ -1021,8 +1091,24 @@ sheerglass grants revoke <id>                                # end an agent's ac
 
 ### Approvals, secret pipes and fill-in requests
 
-An agent's risky request does not run: the API holds it, and a person
-decides. Anything else it asks runs at once.
+An agent's write does not run on its own: the API holds it, and a person
+decides. Its reads run at once.
+
+- **Careful mode.** Every agent starts in careful mode: each write it
+  asks (anything but a read, a dry run or a redeploy plan) is held for the
+  person, even one no rule below finds risky. Such a hold's summary ends
+  with "(careful mode: every write waits for the person)". The person
+  approves it as any other hold, and the agent sends the request again with
+  its approval.
+- **Never for agents.** Some calls no approval opens to an agent: among
+  them creating a token or an invite, granting consent, deciding an
+  approval, typing a requested secret's value, moving an app between
+  organisations, granting nodes or hostnames, deleting an organisation or
+  a DNS record, and reading a secret value (`secret reveal`) or copying
+  files out (`cp`). They answer `403` with code `agent_refused` and say to
+  ask the person; a secret value's refusal reads `forbidden: agents cannot
+  read secret values or copy files out; ask the person, or pipe the
+  secret`.
 
 ```sh
 sheerglass secret set <app> <NAME> --from <app>/<NAME>   # copy one of the organisation's secrets into another; the value never leaves SheerGlass
@@ -1038,13 +1124,13 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `GET /v1/approvals/{id}` answers `{"id","state","summary","expires_at",
   "ticket_until"}` with state `pending`, `approved`, `denied`, `used`,
   `expired`, or `set` (a fill-in request that was answered).
-- **What is held.** An agent's request waits for approval when it:
-  reveals a secret; sets a secret of the platform or a backup target, or
+- **What is held whatever the mode.** An agent's request waits for approval when it:
+  sets a secret of the platform or a backup target, or
   copies one secret into another; sets a new value for a secret the app
   already holds or its spec names (a first value of a secret nothing names
-  yet is not held); copies files out of a volume (`cp`);
-  changes or resets an app's domain, or deletes a DNS record; changes a
-  member's role, removes a member, creates, leaves or deletes an
+  yet is no risk, but careful mode still holds it);
+  changes or resets an app's domain; changes a
+  member's role, removes a member, creates or leaves an
   organisation; creates a token or an invite; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health
@@ -1129,6 +1215,7 @@ sheerglass invite --platform --reason "second operator"   # an invite for an ope
 sheerglass tokens                               # your tokens (owners and admins: all of the organisation's), by id
 sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
 sheerglass tokens create --name ci-shop --scope deploy --app shop   # limited to shop (repeat --app for more)
+sheerglass tokens create --agent --name "ci runner" --scope deploy [--app shop] [--expires 8h|24h|7d|<N>d]   # an agent's own token, shown once (a person runs it)
 sheerglass tokens revoke <id>
 ```
 

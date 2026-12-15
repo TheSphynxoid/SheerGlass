@@ -80,6 +80,10 @@ type principal struct {
 	// An agent principal (kindAgent) names its grant and client; it never
 	// carries tokenHash or the operator flag.
 	grantID, clientID, clientName string
+	// agentLabel, agentMode and agentAuto are the access's label, mode and
+	// auto entries. Only accessPrincipal sets them.
+	agentLabel, agentMode string
+	agentAuto             []string
 }
 
 // actor is p's audit actor name: the account's name, token:<name> for an
@@ -98,7 +102,8 @@ func (p principal) actor() string {
 // reached the public one.
 func (p principal) as(ctx context.Context) Actor {
 	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Access: p.access, Operator: p.operator && !IsPublic(ctx), Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash,
-		GrantID: p.grantID, ClientID: p.clientID, ClientName: p.clientName}
+		GrantID: p.grantID, ClientID: p.clientID, ClientName: p.clientName,
+		AgentLabel: p.agentLabel, AgentMode: p.agentMode, AgentAuto: slices.Clone(p.agentAuto)}
 }
 
 // newToken returns 32 random bytes, URL-safe base64 without padding, never
@@ -379,12 +384,9 @@ func (s *Service) tokenPrincipal(ctx context.Context, t store.APIToken, now time
 // the box's info, the apps' status and the audit chain's verification.
 var boxPerms = authz.SetOf(authz.AppRead, authz.OrgRead, authz.AuditRead)
 
-// agentPrincipal is the principal of agent token t: the person of its
-// grant, in the grant's org, with their bindings narrowed by the grant's
-// scopes and apps. The grant must exist, be unexpired and be the token's
-// own (same account and org), and the person must still be a member. It
-// never holds the operator flag, even for an operator account with the
-// admin scope, and never carries a token hash.
+// agentPrincipal is the principal of agent token t: its access row must
+// exist and be the token's own (same account and org); accessPrincipal
+// makes the rest.
 func (s *Service) agentPrincipal(ctx context.Context, t store.APIToken, now time.Time) (principal, error) {
 	g, err := s.st.Grant(ctx, t.GrantID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -393,7 +395,19 @@ func (s *Service) agentPrincipal(ctx context.Context, t store.APIToken, now time
 	if err != nil {
 		return principal{}, err
 	}
-	if g.AccountID != t.AccountID || g.OrgID != t.OrgID || !g.ExpiresAt.After(now) { // no expiry reads as expired: fail closed
+	if g.AccountID != t.AccountID || g.OrgID != t.OrgID {
+		return principal{}, errNoToken
+	}
+	return s.accessPrincipal(ctx, g, now)
+}
+
+// accessPrincipal is the one constructor of an agent principal: the person
+// of access g, in its org, with their bindings narrowed by its scopes and
+// apps, carrying its label, mode and auto entries. g must be unexpired and
+// the person still a member. It never holds the operator flag, even for an
+// operator account with the admin scope, and never carries a token hash.
+func (s *Service) accessPrincipal(ctx context.Context, g store.AgentGrant, now time.Time) (principal, error) {
+	if !g.ExpiresAt.After(now) { // no expiry reads as expired: fail closed
 		return principal{}, errNoToken
 	}
 	scopes, err := ParseScopes(g.Scopes)
@@ -416,13 +430,18 @@ func (s *Service) agentPrincipal(ctx context.Context, t store.APIToken, now time
 	}
 	access.Agent = true
 	// The client's name is for the audit log; a client row that is gone
-	// does not end the grant.
+	// does not end the access.
 	c, err := s.st.OAuthClient(ctx, g.ClientID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return principal{}, err
 	}
+	mode := store.ModeCareful
+	if g.Mode == store.ModeAuto {
+		mode = store.ModeAuto
+	}
 	return principal{org: g.OrgID, accountID: g.AccountID, name: acc.Name, kind: kindAgent, access: access,
-		grantID: g.ID, clientID: g.ClientID, clientName: c.Name}, nil
+		grantID: g.ID, clientID: g.ClientID, clientName: c.Name,
+		agentLabel: g.Label, agentMode: mode, agentAuto: slices.Clone(g.AutoActions)}, nil
 }
 
 // touchToken records that t was used at now, at most once per

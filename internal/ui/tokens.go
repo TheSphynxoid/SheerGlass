@@ -38,6 +38,15 @@ var expiries = []pages.ExpiryChoice{
 	{Seconds: "0", Label: "never"},
 }
 
+// lifetimes are the lifetimes the agent token form offers: the consent
+// screen's own, the organisation's maximum still applying.
+var lifetimes = []pages.ExpiryChoice{
+	{Seconds: "8h", Label: "8 hours"},
+	{Seconds: "24h", Label: "1 day"},
+	{Seconds: "168h", Label: "7 days"},
+	{Seconds: "720h", Label: "30 days"},
+}
+
 // maxExpiry bounds the lifetime a post may ask for.
 const maxExpiry = 10 * 365 * 24 * 3600
 
@@ -63,7 +72,7 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		return
 	}
 	manager := q.actor.Holds(authz.TokensManage) // others' tokens and grants, integration tokens
-	p := pages.TokensProps{Layout: u.shell(r, q, "Tokens", "tokens"), CSRF: q.csrf(), Expiries: expiries,
+	p := pages.TokensProps{Layout: u.shell(r, q, "Tokens", "tokens"), CSRF: q.csrf(), Expiries: expiries, Lifetimes: lifetimes,
 		Integration: manager, New: nt, Notice: n}
 	for _, t := range ts {
 		p.Rows = append(p.Rows, pages.TokenRow{ID: t.ID, Name: t.Name, Kind: t.Kind, Account: t.Account, CreatedBy: t.CreatedBy,
@@ -76,9 +85,11 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		return
 	}
 	for _, g := range gs {
-		p.Grants = append(p.Grants, pages.GrantRow{ID: g.ID, Client: g.Client, Account: g.Account, Scopes: joinScopes(g.Scopes), Apps: appsLabel(g.Apps),
+		mine := manager || g.Account == q.actor.Name
+		p.Grants = append(p.Grants, pages.GrantRow{ID: g.ID, Client: g.Client, Label: g.Label, Mode: g.Mode, Auto: joinScopes(g.AutoActions),
+			ByUpgrade: g.SetByUpgrade, Account: g.Account, Scopes: joinScopes(g.Scopes), Apps: appsLabel(g.Apps),
 			Created: stamp(g.Created, ""), Expires: stamp(g.Expires, "never"), LastUsed: stamp(g.LastUsed, "never"),
-			CanRevoke: manager || g.Account == q.actor.Name})
+			CanRevoke: mine, CanLower: mine && g.Mode == "auto"})
 	}
 	choices, err := u.svc.TokenChoices(r.Context(), q.actor)
 	if err != nil {
@@ -143,6 +154,17 @@ func (u *UI) revokeGrant(w http.ResponseWriter, r *http.Request, q *request) {
 	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
 }
 
+// setGrantMode lowers an agent's access from the Tokens page: careful,
+// from auto. Lowering only; the service refuses more.
+func (u *UI) setGrantMode(w http.ResponseWriter, r *http.Request, q *request) {
+	_, err := u.svc.SetGrantMode(r.Context(), u.actor(q), r.PathValue("id"), api.GrantModeRequest{Mode: formValue(r, "mode")})
+	if err != nil {
+		u.refused(w, r, q, secTokens, err, func(code int, n *pages.Notice) { u.tokensPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+}
+
 // createToken makes a token and answers with it, once: this response is the
 // only one that carries it. The scopes, apps, name and lifetime come from
 // the form; the service bounds them by the actor's access.
@@ -178,6 +200,39 @@ func (u *UI) createToken(w http.ResponseWriter, r *http.Request, q *request) {
 			u.tokensPageWith(w, r, q, http.StatusOK, nil, &pages.NewToken{Name: req.Name, Token: tok})
 			return
 		}
+	}
+	u.refused(w, r, q, secTokens, err, func(code int, n *pages.Notice) { u.tokensPageWith(w, r, q, code, n, nil) })
+}
+
+// consentToken makes a pasted agent token, through the same consent an
+// agent's sign-in asks for. The token is shown once, on this answer.
+func (u *UI) consentToken(w http.ResponseWriter, r *http.Request, q *request) {
+	var limit []string
+	if names := tokenApps(r); len(names) > 0 {
+		limit = names
+	} else {
+		choices, err := u.svc.TokenChoices(r.Context(), q.actor)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if choices.Apps != nil {
+			limit = choices.Apps
+		}
+	}
+	req := api.AgentTokenRequest{Label: formValue(r, "label"), Apps: limit, Lifetime: formValue(r, "lifetime")}
+	for _, s := range r.PostForm["scope"] {
+		req.Scopes = append(req.Scopes, api.Scope(s))
+	}
+	if !slices.ContainsFunc(lifetimes, func(e pages.ExpiryChoice) bool { return e.Seconds == req.Lifetime }) {
+		u.refused(w, r, q, secTokens, &api.ServiceError{Kind: api.KindInvalid, Message: "Choose how long the agent token lives."},
+			func(code int, n *pages.Notice) { u.tokensPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	created, err := u.svc.ConsentToken(r.Context(), u.actor(q), req)
+	if err == nil {
+		u.tokensPageWith(w, r, q, http.StatusOK, nil, &pages.NewToken{Name: req.Label, Token: created.Token})
+		return
 	}
 	u.refused(w, r, q, secTokens, err, func(code int, n *pages.Notice) { u.tokensPageWith(w, r, q, code, n, nil) })
 }
