@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
@@ -302,8 +303,9 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 
 // deployRisk judges putting sp (the spec as sent, before the domain
 // overrides) with images live in app: risky when a service's image is not
-// one running now, a service's domain changes, or the set of secret names
-// of a service changes. TargetGen is the app's current deployment.
+// one running now, a service's domain changes, the set of secret names of a
+// service changes, a network's pinned address range does (subnetChanges),
+// or one of the changes below. TargetGen is the app's current deployment.
 func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, images map[string]string) (Risk, error) {
 	if checkApp(app) != nil {
 		return Risk{}, nil
@@ -364,7 +366,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		if secrets && !maps.Equal(svc.Env, old.Env) {
 			changes = append(changes, fmt.Sprintf("the env of %s changes", sn))
 		}
-		if _, existed := was[sn]; existed && netOf(svc) != netOf(old) {
+		if netOf(svc) != netOf(old) {
 			changes = append(changes, fmt.Sprintf("the network of %s changes to %s", sn, netOf(svc)))
 		}
 		// A service that existed is compared by the mode its spec gives
@@ -380,6 +382,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 			changes = append(changes, fmt.Sprintf("the mounts of %s change", sn))
 		}
 	}
+	changes = append(changes, subnetChanges(pl.prev, next)...)
 	r := Risk{Risky: len(changes) > 0}
 	if len(deps) > 0 {
 		r.TargetGen = deps[0].ID
@@ -387,7 +390,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if r.Risky {
 		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
 	} else {
-		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network or (with secrets) env", verb, app)
+		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network, address range or (with secrets) env", verb, app)
 	}
 	return r, nil
 }
@@ -520,6 +523,51 @@ func updateMode(s spec.Service) string {
 		return "start-first"
 	}
 	return "stop-first"
+}
+
+// subnetChanges says which address ranges next's networks pin that prev's
+// (nil for a new app) do not, and which they no longer pin. A network's
+// range takes its route on the node's host, so any range could cut the box
+// off from it, and a changed one recreates the network. A network a spec
+// does not name is compared as an empty one: the default network exists
+// in every app without being named.
+func subnetChanges(prev, next *spec.App) []string {
+	var was map[string]spec.Network
+	if prev != nil {
+		was = prev.Networks
+	}
+	names := map[string]bool{}
+	for n := range was {
+		names[n] = true
+	}
+	for n := range next.Networks {
+		names[n] = true
+	}
+	var out []string
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		old, now := was[n], next.Networks[n]
+		for _, p := range [][2]string{{old.IPv4Subnet, now.IPv4Subnet}, {old.IPv6Subnet, now.IPv6Subnet}} {
+			switch {
+			case p[0] == p[1]:
+			case p[1] == "":
+				out = append(out, fmt.Sprintf("network %s no longer pins %s", n, rangeText(p[0])))
+			default:
+				out = append(out, fmt.Sprintf("network %s pins %s", n, rangeText(p[1])))
+			}
+		}
+	}
+	return out
+}
+
+// rangeText is a pinned range as Docker would make it, with its host bits
+// cleared. One that does not parse is said in our own words: nothing has
+// checked it yet, so it may be any text.
+func rangeText(s string) string {
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		return "an address range that is not one"
+	}
+	return "the address range " + p.Masked().String()
 }
 
 func healthCmd(s spec.Service) []string {

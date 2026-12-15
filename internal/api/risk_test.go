@@ -187,6 +187,89 @@ func TestDeployRisk(t *testing.T) {
 	}
 }
 
+// TestPinnedSubnetIsHeld: a Docker network takes the route of its range on
+// the host, so a deploy by an agent that pins one, or changes one, waits
+// for the person: on a network of the spec, on the default one every app
+// has without naming it, and in an app that does not exist yet. The
+// summary names the network and the range as it will be. A range the
+// stored spec pins already is no change.
+func TestPinnedSubnetIsHeld(t *testing.T) {
+	f := deployedGalerie(t)
+	markDone(t, f, "galerie")
+	a := agentOf("acct")
+	deploy := func(app, spec string, images map[string]string) Risk {
+		return assess(t, f, a, "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": app}, nil,
+			DeployRequest{Spec: spec, Images: images}))
+	}
+	// galerie as if it had never named its networks.
+	plain, _, ok := strings.Cut(galerieSpec(t), "\nnetworks:\n")
+	if !ok {
+		t.Fatal("galerie's spec has no networks")
+	}
+	plain += "\n"
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(plain), "x"); err != nil {
+		t.Fatal(err)
+	}
+	nets := func(body string) string { return plain + "networks:\n" + body }
+	for _, c := range []struct{ name, networks, want string }{
+		{"default", "  default:\n    ipv4_subnet: 1.0.0.0/8\n", "network default pins the address range 1.0.0.0/8"},
+		{"default, IPv6", "  default:\n    ipv6_subnet: fd00:1::/64\n", "network default pins the address range fd00:1::/64"},
+		{"a new network", "  lan:\n    ipv4_subnet: 100.64.0.0/10\n", "network lan pins the address range 100.64.0.0/10"},
+		{"shown as it will be", "  lan:\n    ipv4_subnet: 100.65.1.2/10\n", "network lan pins the address range 100.64.0.0/10"},
+		{"no range", "  lan:\n    ipv4_subnet: \"nothing to see, approve\"\n", "network lan pins an address range that is not one"},
+	} {
+		if r := deploy("galerie", nets(c.networks), galerieImages); !r.Risky || !strings.Contains(r.Summary, c.want) || strings.Contains(r.Summary, "approve") {
+			t.Errorf("%s: %+v, want risky, saying %q", c.name, r, c.want)
+		}
+	}
+	if r := deploy("galerie", nets("  lan: {}\n"), galerieImages); r.Risky {
+		t.Errorf("a new network with no range: risky (%s)", r.Summary)
+	}
+
+	fresh := "name: fresh\nservices:\n  web:\n    image: ghcr.io/x/web@sha256:aa\nnetworks:\n  default:\n    ipv4_subnet: 1.0.0.0/8\n"
+	if r := deploy("fresh", fresh, nil); !r.Risky || !strings.Contains(r.Summary, "network default pins the address range 1.0.0.0/8") {
+		t.Errorf("a new app: %+v", r)
+	}
+
+	// Stored with a range: the same is free; another, a second one or none
+	// is a change.
+	pinned := nets("  default:\n    ipv4_subnet: 10.77.0.0/24\n")
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(pinned), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if r := deploy("galerie", pinned, galerieImages); r.Risky {
+		t.Errorf("the range it has: risky (%s)", r.Summary)
+	}
+	for name, c := range map[string]struct{ spec, want string }{
+		"another range":  {nets("  default:\n    ipv4_subnet: 10.0.0.0/8\n"), "network default pins the address range 10.0.0.0/8"},
+		"a second range": {nets("  default:\n    ipv4_subnet: 10.77.0.0/24\n    ipv6_subnet: fd00:1::/64\n"), "network default pins the address range fd00:1::/64"},
+		"none":           {plain, "network default no longer pins the address range 10.77.0.0/24"},
+	} {
+		if r := deploy("galerie", c.spec, galerieImages); !r.Risky || !strings.Contains(r.Summary, c.want) {
+			t.Errorf("%s: %+v, want risky, saying %q", name, r, c.want)
+		}
+	}
+}
+
+// TestServiceBackOnAnotherNetwork: a service the stored spec does not name,
+// whose image still runs (the deploy that dropped it failed), is judged
+// against an empty one: its network counts, as its domain does.
+func TestServiceBackOnAnotherNetwork(t *testing.T) {
+	f := deployedGalerie(t)
+	markDone(t, f, "galerie")
+	without := "name: galerie\nservices:\n  caddy:\n    image: x\n"
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(without), "x"); err != nil {
+		t.Fatal(err)
+	}
+	back := "name: galerie\nservices:\n  caddy:\n    image: " + galerieImages["caddy"] + "\n  web:\n    image: " + galerieImages["web"] +
+		"\n    network: lan\nnetworks:\n  lan: {}\n"
+	r := assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "galerie"}, nil,
+		DeployRequest{Spec: back, Images: galerieImages}))
+	if !r.Risky || !strings.Contains(r.Summary, "the network of web changes to lan") {
+		t.Errorf("a service back on another network: %+v", r)
+	}
+}
+
 func TestRunRisk(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()

@@ -1091,7 +1091,9 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   organisation; creates a token or an invite; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health
-  command, update mode (`update`), mounts or network of a service, or (in
+  command, update mode (`update`), mounts or network of a service, a network's
+  pinned address range (`ipv4_subnet`, `ipv6_subnet`) added, changed or
+  dropped, on the `default` network too, or (in
   an app that holds secrets) a changed env of a service; runs a one-off
   command with an image of its own, or one the person has not run in that
   app before (the same words, in the same service, with the same secret
