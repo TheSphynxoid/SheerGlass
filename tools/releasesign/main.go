@@ -105,7 +105,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 		if args[0] == "advisory" {
 			what = fs.String("print", "request", "request, publish, text, repo, ghsa or fixed")
 		} else {
-			step = fs.String("for", "", "new, draft, publish or check")
+			step = fs.String("for", "", "new, lists, draft, publish or check")
 			github = fs.String("github", "", "file with GitHub's answer")
 			releases = fs.String("releases", "", "folder with the fixed releases")
 		}

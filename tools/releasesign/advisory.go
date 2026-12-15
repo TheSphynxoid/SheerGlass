@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -154,12 +155,27 @@ func printAdvisory(dir, id, what string, stdout io.Writer) error {
 //	publish  the advisory in github is published
 //	check    nothing; everything must agree
 //
-// For publish and check, releases holds each fixed release: <tag>.json, as
-// the API gives it, and its notice as <tag>/security-notice.json. For draft
-// and publish it prints what there is to send: publish, update or nothing.
+// For publish and check, releases holds GitHub's list of releases as
+// releases.json, each fixed release as <tag>.json, and the notice of each of
+// those and of the newest ones (see newestReleases) as
+// <tag>/security-notice.json. For draft and publish the first line it prints
+// is what there is to send: publish, update or nothing. More lines are for
+// the person, right before the question.
+//
+//	lists    prints the newest releases that aren't fixed ones; only
+//	         releases is read
 func checkAdvisory(dir, id, step, github, releases string, stdout, stderr io.Writer) error {
 	n, f, err := workingFix(dir, id)
 	if err != nil {
+		return err
+	}
+	if step == "lists" {
+		withList, _, err := newestReleases(releases)
+		for _, v := range withList {
+			if err == nil && !slices.Contains(f.Fixed, v) {
+				_, err = fmt.Fprintln(stdout, v)
+			}
+		}
 		return err
 	}
 	b, err := os.ReadFile(github)
@@ -191,8 +207,9 @@ func checkAdvisory(dir, id, step, github, releases string, stdout, stderr io.Wri
 			_, err = fmt.Fprintln(stdout, "nothing")
 			return err
 		}
-		fmt.Fprintf(stderr, "This replaces the text of the draft %s, %q.\n", has.GHSA, has.Summary)
-		_, err = fmt.Fprintln(stdout, "update")
+		old := []rune(text(has.Description))
+		_, err = fmt.Fprintf(stdout, "update\nIt replaces what %s says now. Save that first if you need it:\n  title: %q\n  text:  %q\n",
+			has.GHSA, has.Summary, string(old[:min(len(old), 300)]))
 		return err
 	case "publish":
 		if has.State != "draft" && has.State != "published" {
@@ -209,7 +226,7 @@ func checkAdvisory(dir, id, step, github, releases string, stdout, stderr io.Wri
 			problems = append(problems, "the advisory's "+d+" is not what the entry says")
 		}
 	default:
-		return errors.New("--for is new, draft, publish or check")
+		return errors.New("--for is new, lists, draft, publish or check")
 	}
 	more, notes, err := checkReleases(n, f, releases, step == "check")
 	if err != nil {
@@ -231,8 +248,56 @@ func checkAdvisory(dir, id, step, github, releases string, stdout, stderr io.Wri
 			send = "nothing"
 		}
 	}
-	_, err = fmt.Fprintln(stdout, send)
+	if _, err = fmt.Fprintln(stdout, send); err != nil || send == "nothing" {
+		return err
+	}
+	_, newest, err := newestReleases(releases)
+	if err == nil && newest != "" && f.Check(newest) != release.NotAffected {
+		_, err = fmt.Fprintf(stdout, "%s, the newest version, has no fix yet. Everyone will know of the problem.\n", newest)
+	}
 	return err
+}
+
+// newestReleases reads GitHub's list of releases in dir. withList are the
+// newest published releases with a notice of the two newest minors: each can
+// have the newest list. newest is the newest published release.
+func newestReleases(dir string) (withList []string, newest string, err error) {
+	b, err := os.ReadFile(filepath.Join(dir, "releases.json"))
+	if err != nil {
+		return nil, "", err
+	}
+	byMinor := map[string]string{}
+	for d := json.NewDecoder(bytes.NewReader(b)); ; {
+		var page []struct {
+			Tag        string `json:"tag_name"`
+			Draft      bool   `json:"draft"`
+			Prerelease bool   `json:"prerelease"`
+			Assets     []struct {
+				Name string `json:"name"`
+			} `json:"assets"`
+		}
+		if err := d.Decode(&page); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, "", errors.New("GitHub's answer is not a list of releases")
+		}
+		for _, r := range page {
+			if r.Draft || r.Prerelease || !release.ValidVersion(r.Tag) {
+				continue
+			}
+			if newest == "" || semver.Compare(r.Tag, newest) > 0 {
+				newest = r.Tag
+			}
+			for _, a := range r.Assets {
+				if m := semver.MajorMinor(r.Tag); a.Name == noticeAsset && (byMinor[m] == "" || semver.Compare(r.Tag, byMinor[m]) > 0) {
+					byMinor[m] = r.Tag
+				}
+			}
+		}
+	}
+	withList = slices.Collect(maps.Values(byMinor))
+	semver.Sort(withList)
+	return withList[max(0, len(withList)-2):], newest, nil
 }
 
 var fixIDRe = regexp.MustCompile(`SG-[0-9]{4}-[0-9]{3,6}`)
@@ -266,7 +331,11 @@ func (a advisory) differences(want advisory) (names []string) {
 	if a.Severity != want.Severity {
 		names = append(names, "severity")
 	}
-	if !reflect.DeepEqual(a.Vulnerabilities, want.Vulnerabilities) {
+	// GitHub does not promise to keep their order.
+	sorted := func(v []vulnerability) []vulnerability {
+		return slices.SortedFunc(slices.Values(v), func(a, b vulnerability) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	}
+	if !reflect.DeepEqual(sorted(a.Vulnerabilities), sorted(want.Vulnerabilities)) {
 		names = append(names, "list of versions")
 	}
 	if text(a.Description) != text(want.Description) {
@@ -281,12 +350,34 @@ func text(s string) string { return strings.TrimSpace(strings.ReplaceAll(s, "\r\
 // checkReleases checks that every release that fixes f is published, and
 // that its notice, and with bodies its notes too, say the same as n. A
 // release with an older list can't know of a later change; that is a note,
-// as long as one of them holds f as it is.
+// as long as one of them, or of the newest releases, holds f as it is: a
+// correction is published with a later release than the fix.
 func checkReleases(n *release.Notice, f *release.Fix, dir string, bodies bool) (problems, notes []string, err error) {
 	if len(f.Fixed) == 0 {
 		return []string{"no release fixes it yet"}, nil, nil
 	}
 	same := false
+	// notice compares the list of the release v, and returns it.
+	notice := func(v string) (*release.Notice, error) {
+		b, err := os.ReadFile(filepath.Join(dir, v, noticeAsset))
+		if err != nil {
+			return nil, err
+		}
+		its, err := release.ParseNotice(b)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("the notice of %s: %v", v, err))
+			return nil, nil
+		}
+		switch g := fixOf(its, f.ID); {
+		case g != nil && reflect.DeepEqual(*g, *f):
+			same = true
+		case its.Serial < n.Serial:
+			notes = append(notes, fmt.Sprintf("%s has an older list (serial %d), which says something else about %s, or nothing", v, its.Serial, f.ID))
+		default:
+			problems = append(problems, fmt.Sprintf("the notice of %s (serial %d) says something else than %s here (serial %d)", v, its.Serial, noticeFile, n.Serial))
+		}
+		return its, nil
+	}
 	for _, v := range f.Fixed {
 		b, err := os.ReadFile(filepath.Join(dir, v+".json"))
 		if err != nil {
@@ -305,29 +396,27 @@ func checkReleases(n *release.Notice, f *release.Fix, dir string, bodies bool) (
 			problems = append(problems, v+" is not published: it is a draft or a pre-release")
 			continue
 		}
-		b, err = os.ReadFile(filepath.Join(dir, v, noticeAsset))
+		its, err := notice(v)
 		if err != nil {
 			return nil, nil, err
 		}
-		its, err := release.ParseNotice(b)
-		if err != nil {
-			problems = append(problems, fmt.Sprintf("the notice of %s: %v", v, err))
-			continue
-		}
-		switch g := fixOf(its, f.ID); {
-		case g != nil && reflect.DeepEqual(*g, *f):
-			same = true
-		case its.Serial < n.Serial:
-			notes = append(notes, fmt.Sprintf("%s has an older list (serial %d), which says something else about %s, or nothing", v, its.Serial, f.ID))
-		default:
-			problems = append(problems, fmt.Sprintf("the notice of %s (serial %d) says something else than %s here (serial %d)", v, its.Serial, noticeFile, n.Serial))
-		}
-		if bodies && !strings.Contains(text(r.Body), text(notesOf(its, v))) {
+		if its != nil && bodies && !strings.Contains(text(r.Body), text(notesOf(its, v))) {
 			problems = append(problems, "the notes of "+v+" lack the security section, or it was changed")
 		}
 	}
+	newest, _, err := newestReleases(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, v := range newest {
+		if !slices.Contains(f.Fixed, v) {
+			if _, err := notice(v); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
 	if !same && len(problems) == 0 {
-		problems = append(problems, "no release with the fix has the entry as it is here")
+		problems = append(problems, "no published release has the entry as it is here: release it first, or update this checkout")
 	}
 	return problems, notes, nil
 }

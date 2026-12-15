@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -203,9 +204,11 @@ func findSh(t *testing.T) string {
 type fakeGitHub struct {
 	*testRepo
 	bin, hub string
+	releases map[string]any // releases.json, by tag
 }
 
-// The answers are in $HUB: advisories.json, <GHSA>.json, releases/<tag>.json
+// The answers are in $HUB: advisories.json, releases.json, <GHSA>.json, new
+// (the id of a new draft, if it isn't a good one), releases/<tag>.json
 // and releases/<tag>/security-notice.json. A missing one is a 404.
 const fakeGH = `#!/bin/sh
 printf '%s\n' "$*" >>"$HUB/calls"
@@ -233,8 +236,9 @@ done
 case "$method $path" in
 "GET "*/security-advisories\?*) answer "$HUB/advisories.json" ;;
 "GET "*/security-advisories/*) answer "$HUB/${path##*/}.json" ;;
+"GET "*/releases\?*) answer "$HUB/releases.json" ;;
 "GET "*/releases/tags/*) answer "$HUB/releases/${path##*/}.json" ;;
-"POST "*/security-advisories) cp "$input" "$HUB/sent"; [ ! -f "$HUB/fail" ] || exit 1; echo GHSA-aaaa-bbbb-cccc ;;
+"POST "*/security-advisories) cp "$input" "$HUB/sent"; [ ! -f "$HUB/fail" ] || exit 1; if [ -f "$HUB/new" ]; then cat "$HUB/new"; else echo GHSA-aaaa-bbbb-cccc; fi ;;
 "PATCH "*/security-advisories/*) cp "$input" "$HUB/sent"; [ ! -f "$HUB/fail" ] || exit 1; echo '{}' ;;
 *) echo "unexpected: $method $path" >&2; exit 9 ;;
 esac
@@ -248,7 +252,8 @@ exec "$TOOL" "$@"
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	findSh(t)
-	g := &fakeGitHub{&testRepo{t: t, dir: t.TempDir()}, t.TempDir(), t.TempDir()}
+	g := &fakeGitHub{&testRepo{t: t, dir: t.TempDir()}, t.TempDir(), t.TempDir(), map[string]any{}}
+	g.answer("releases.json", "[]")
 	b, err := os.ReadFile("../../scripts/advisory.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -286,9 +291,22 @@ func (g *fakeGitHub) published(tag, notice string, change ...string) {
 		g.t.Fatal(err)
 	}
 	body := strings.NewReplacer(change...).Replace("The row.\n\n" + notesOf(n, tag))
-	g.answer("releases/"+tag+".json", map[string]any{"tag_name": tag, "draft": false, "prerelease": false,
-		"body": strings.ReplaceAll(body, "\n", "\r\n")})
+	rel := map[string]any{"tag_name": tag, "draft": false, "prerelease": false,
+		"body": strings.ReplaceAll(body, "\n", "\r\n"), "assets": []map[string]any{{"name": "security-notice.json"}}}
+	g.answer("releases/"+tag+".json", rel)
+	g.listed(tag, rel)
 	g.answer("releases/"+tag+"/security-notice.json", notice)
+}
+
+// listed puts tag in GitHub's list of releases.
+func (g *fakeGitHub) listed(tag string, rel map[string]any) {
+	g.t.Helper()
+	g.releases[tag] = rel
+	list := []any{}
+	for _, r := range g.releases {
+		list = append(list, r)
+	}
+	g.answer("releases.json", list)
 }
 
 // hubAdvisory is the entry's advisory as GitHub holds it.
@@ -363,6 +381,15 @@ func TestAdvisoryDraft(t *testing.T) {
 		t.Errorf("calls:\n%s", calls)
 	}
 
+	// Not an id: whether there is a draft is not known.
+	for _, odd := range []string{"null", "", "<html>", "GHSA-aaaa-bbbb-cccc-dddd", "a\nGHSA-aaaa-bbbb-cccc"} {
+		g.answer("new", odd+"\n")
+		if out, _, err := g.run("draft\n", "draft", flawID); err == nil || !strings.Contains(out, "Run this again") || strings.Contains(out, "Put this in") {
+			t.Errorf("the answer %q: %v\n%s", odd, err, out)
+		}
+	}
+	os.Remove(filepath.Join(g.hub, "new"))
+
 	// GitHub has one already, on its second page: perhaps the answer to the
 	// first try was lost.
 	g.answer("advisories.json", `[{"ghsa_id":"GHSA-xxxx-xxxx-xxxx","description":"SG-2026-0021"}][{"ghsa_id":"GHSA-aaaa-bbbb-cccc","description":"as SG-2026-002."}]`)
@@ -373,9 +400,12 @@ func TestAdvisoryDraft(t *testing.T) {
 	// With the id in the entry, the draft gets the new text. One made from a
 	// report on GitHub does not name the entry yet.
 	g.put(noticeFile, list(2, flawEntry()))
-	g.hubAdvisory("draft", "SG-2026-002", "a report")
+	// What it replaces stands right before the question.
+	g.hubAdvisory("draft", "SG-2026-002", "a report by somebody", "A title", "Their title")
 	if out, sent, err := g.run("draft\n", "draft", flawID); err != nil || sent == nil || sent.State != "" {
 		t.Errorf("%v, sent %+v\n%s", err, sent, out)
+	} else if i, j, q := strings.Index(out, "Their title"), strings.Index(out, "a report by somebody"), strings.Index(out, "Type draft"); i < strings.Index(out, "Fixed in:") || j < i || q < j {
+		t.Errorf("the old title and text are not right before the question:\n%s", out)
 	}
 	g.hubAdvisory("draft")
 	if out, sent, err := g.run("", "draft", flawID); err != nil || sent != nil {
@@ -420,7 +450,7 @@ func TestAdvisoryPublish(t *testing.T) {
 	publish("another entry", "the notice of v0.19.1")
 	g.published("v0.18.5", list(1, first))
 	g.published("v0.19.1", list(1, first))
-	publish("no release has the entry", "no release with the fix")
+	publish("no release has the entry", "no published release has the entry")
 
 	// Notes changed by hand hold nothing back; check names them.
 	g.published("v0.18.5", now, "Upgrade now.", "Changed.")
@@ -444,6 +474,25 @@ func TestAdvisoryPublish(t *testing.T) {
 	if out, sent, err := g.run("publish\n", "publish", flawID); err != nil || sent == nil || sent.State != "" {
 		t.Errorf("a new text: %v, sent %+v\n%s", err, sent, out)
 	}
+
+	// Nothing is said while the newest version has the fix; if it has none,
+	// that stands right before the question.
+	g.hubAdvisory("draft")
+	if out, _, _ := g.run("", "publish", flawID); strings.Contains(out, "has no fix yet") {
+		t.Errorf("the newest version has the fix:\n%s", out)
+	}
+	open := list(3, first, flawEntry(`"v0.18.5","v0.19.1"`, `"v0.18.5"`, `"fixed_from":"v0.19.1"`, `"fixed_from":""`))
+	g.put(noticeFile, open)
+	g.published("v0.18.5", open)
+	g.published("v0.19.1", list(1, first))
+	g.hubAdvisory("draft")
+	if out, sent, err := g.run("publish\n", "publish", flawID); err != nil || sent == nil ||
+		strings.Index(out, "v0.19.1, the newest version, has no fix yet") < strings.Index(out, "Fixed in:") {
+		t.Errorf("the newest version has no fix: %v\n%s", err, out)
+	}
+	g.put(noticeFile, now)
+	g.published("v0.18.5", now)
+	g.published("v0.19.1", now)
 
 	g.hubAdvisory("closed")
 	publish("closed", "neither a draft")
@@ -499,4 +548,73 @@ func TestAdvisoryCheck(t *testing.T) {
 	good()
 	g.published("v0.18.5", list(1, flawEntry(`["v0.18.5","v0.19.1"]`, `["v0.18.5"]`, `"fixed_from":"v0.19.1"`, `"fixed_from":""`)))
 	passes("an older list", "v0.18.5 has an older list")
+}
+
+// TestAdvisoryAfterACorrection: the entry was corrected in a release after
+// those that fix the problem. Their signed lists can't change.
+func TestAdvisoryAfterACorrection(t *testing.T) {
+	t.Parallel()
+	g := newFakeGitHub(t)
+	was, now := list(2, flawEntry()), list(3, flawEntry("Upgrade now.", "Upgrade, then redeploy."))
+	g.put(noticeFile, was)
+	g.hubAdvisory("published")
+	g.published("v0.18.5", was)
+	g.published("v0.19.1", was)
+	g.put(noticeFile, now)
+	g.refuses("not released", "no published release has the entry", "publish\n", "publish", flawID)
+
+	// Neither a draft nor a release without a list counts.
+	g.listed("v0.20.0", map[string]any{"tag_name": "v0.20.0", "draft": true, "prerelease": false, "assets": []map[string]any{{"name": "security-notice.json"}}})
+	g.listed("v0.19.9", map[string]any{"tag_name": "v0.19.9", "draft": false, "prerelease": false, "assets": []any{}})
+	g.refuses("only a draft has it", "no published release has the entry", "publish\n", "publish", flawID)
+	delete(g.releases, "v0.20.0")
+	delete(g.releases, "v0.19.9")
+
+	for _, tag := range []string{"v0.19.10", "v0.18.6"} { // of either minor
+		g.put(noticeFile, was)
+		g.hubAdvisory("published")
+		g.put(noticeFile, now)
+		g.published("v0.19.2", was)
+		g.published(tag, now)
+		g.refuses(tag+": check", "advisory's text", "", "check", flawID)
+		if out, sent, err := g.run("publish\n", "publish", flawID); err != nil || sent == nil || !strings.Contains(sent.Description, "redeploy") {
+			t.Errorf("%s: %v, sent %+v\n%s", tag, err, sent, out)
+		}
+		g.hubAdvisory("published")
+		if out, _, err := g.run("", "check", flawID); err != nil || !strings.Contains(out, "agree") {
+			t.Errorf("%s: %v\n%s", tag, err, out)
+		}
+		if tag == "v0.19.10" {
+			// Every fixed version must still be there.
+			gone := filepath.Join(g.hub, "releases", "v0.18.5.json")
+			b := readFile(t, gone)
+			os.Remove(gone)
+			g.refuses("a fixed version is gone", "v0.18.5", "publish\n", "publish", flawID)
+			g.answer("releases/v0.18.5.json", b)
+			// A checkout older than the newest list.
+			g.put(noticeFile, was)
+			g.refuses("an old checkout", "the notice of v0.19.10", "publish\n", "publish", flawID)
+		}
+		delete(g.releases, tag)
+	}
+}
+
+// TestRangesInAnyOrder: GitHub may give the ranges back in another order.
+func TestRangesInAnyOrder(t *testing.T) {
+	t.Parallel()
+	r := &testRepo{t: t, dir: t.TempDir()}
+	r.put(noticeFile, list(2, flawEntry()))
+	want, got := getAdvisory(t, r.dir), getAdvisory(t, r.dir)
+	slices.Reverse(got.Vulnerabilities)
+	first := got.Vulnerabilities[0]
+	if d := got.differences(want); len(d) > 0 {
+		t.Errorf("the same ranges differ: %q", d)
+	}
+	if got.Vulnerabilities[0] != first {
+		t.Error("the comparison reordered what it was given")
+	}
+	got.Vulnerabilities[0].Patched = "0.19.2"
+	if d := got.differences(want); len(d) != 1 {
+		t.Errorf("another fixed version: %q", d)
+	}
 }

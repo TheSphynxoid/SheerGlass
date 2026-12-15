@@ -6,7 +6,8 @@
 #   sh scripts/advisory.sh publish SG-YYYY-NNN   publishes it, once every
 #       release that carries the fix is published
 #   sh scripts/advisory.sh check SG-YYYY-NNN     compares the advisory, the
-#       release notes and the notice of each of those releases; sends nothing
+#       release notes and the notice of each of those releases, and the
+#       newest notice; sends nothing
 # It calls gh as you: gh must be signed in with an account that manages the
 # repository's advisories. Before it sends anything it shows it and asks.
 set -eu
@@ -32,13 +33,25 @@ entry() { go run ./tools/releasesign advisory --id "$id" --print "$1"; }
 compare() { go run ./tools/releasesign advisory-check --id "$id" --github "$tmp/github.json" --releases "$tmp/releases" --for "$1"; }
 api() { gh api --hostname github.com -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
 
-# confirm shows what is sent and where, and wants the command's name typed.
+# confirm shows what is sent and where, then what compare said about it, and
+# wants the command's name typed.
 confirm() {
 	printf '\nThis goes to GitHub (%s):\n\n' "$1"
 	entry text
+	if [ -s "$tmp/hint" ]; then
+		echo
+		cat "$tmp/hint"
+	fi
 	printf '\nType %s to send it: ' "$cmd"
 	read -r answer || answer=
 	[ "$answer" = "$cmd" ] || fail "nothing was sent"
+}
+
+# todo keeps what compare says: the first line in $todo, the rest for confirm.
+todo() {
+	compare "$1" >"$tmp/said"
+	todo=$(sed -n 1p "$tmp/said")
+	sed 1d "$tmp/said" >"$tmp/hint"
 }
 
 repo=$(entry repo)
@@ -51,8 +64,14 @@ if [ -z "$ghsa" ]; then
 	compare new
 	entry request >"$tmp/request.json"
 	confirm "a new private draft, which only maintainers see"
+	again="Run this again: it says so if the draft was made after all"
 	new=$(api --method POST "$advisories" --input "$tmp/request.json" --jq .ghsa_id) ||
-		fail "GitHub did not confirm the draft. Run this again: it says so if the draft was made after all"
+		fail "GitHub did not confirm the draft. $again"
+	case "$new" in
+	*[!A-Za-z0-9-]*) new= ;;
+	esac
+	printf '%s\n' "$new" | grep -Eq '^GHSA(-[0-9a-z]{4}){3}$' ||
+		fail "GitHub's answer holds no advisory id. $again"
 	printf '\nThe draft is there. Put this in the entry %s in release/security.json:\n  "advisory": "%s",\n' "$id" "$new"
 	exit
 fi
@@ -60,7 +79,7 @@ fi
 api "$advisories/$ghsa" >"$tmp/github.json" || fail "GitHub gave no advisory $ghsa"
 
 if [ "$cmd" = draft ]; then
-	todo=$(compare draft)
+	todo draft
 	if [ "$todo" = nothing ]; then
 		echo "The draft $ghsa already says what the entry says. Nothing was sent."
 		exit
@@ -83,12 +102,20 @@ while read -r tag; do
 		fail "the release $tag gave no security-notice.json"
 done <"$tmp/fixed"
 
+# An entry corrected after the fix stands only in a later release's notice.
+api --paginate "repos/$repo/releases?per_page=100" >"$tmp/releases/releases.json" || fail "GitHub gave no list of releases"
+compare lists >"$tmp/newest"
+while read -r tag; do
+	gh release download "$tag" --repo "github.com/$repo" --pattern security-notice.json --dir "$tmp/releases/$tag" </dev/null ||
+		fail "the release $tag gave no security-notice.json"
+done <"$tmp/newest"
+
 if [ "$cmd" = check ]; then
 	compare check
 	exit
 fi
 
-todo=$(compare publish)
+todo publish
 case "$todo" in
 nothing)
 	echo "The advisory $ghsa is published and says what the entry says. Nothing was sent."
