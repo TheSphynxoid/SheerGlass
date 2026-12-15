@@ -1444,8 +1444,9 @@ not signed; the root side still verifies the release before installing it.
 Automatic updates (`updates.auto_patch`) never retry a version listed in
 `/var/lib/sheerglass-update/skipped.json` (the last 50): one whose upgrade
 failed or was rolled back after it began changing the box (it has a
-backup), or that `sheerglassd rollback` rolled back from. A manual upgrade
-is not blocked by it. Delete the file, or an entry in it, to allow
+backup), or that `sheerglassd rollback` rolled back from. Nor do they install
+an older patch instead, even when that release was withdrawn: they wait for a
+newer one. A manual upgrade is not blocked by it. Delete the file, or an entry in it, to allow
 automatic retries. Apart from that list, they look only at the last
 `status.json`: they do not ask again for the version it names (as `from`
 or `to`) when it completed, rolled back or failed, except a failure before

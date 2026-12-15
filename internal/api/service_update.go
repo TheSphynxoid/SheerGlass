@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -226,9 +228,10 @@ const autoRetryAfter = 24 * time.Hour
 
 // autoPatchDecision says which version the automatic updater should
 // request: latest, the newest of published that is a newer patch of
-// running's major.minor (newestPatch), when enabled, it is not in
-// skipped, and nothing is pending or running. When it may not have that
-// one it never takes an older patch instead. It does not repeat a
+// running's major.minor (newestPatch), when enabled, no patch that high or
+// higher is in skipped or was rolled back last (published or withdrawn
+// since), and nothing is pending or running. So it never takes an older
+// patch instead of one it may not have. It does not repeat a
 // finished attempt (completed, failed or rolled back) that concerns
 // latest in its From or To, so a manual rollback sticks, except a failure
 // to install latest that changed nothing (no backup: a refusal, a
@@ -237,7 +240,14 @@ const autoRetryAfter = 24 * time.Hour
 // running (the box has not restarted into it yet).
 func autoPatchDecision(running string, published []string, last *upgrade.Status, pending, enabled bool, now time.Time, skipped map[string]bool) (string, bool) {
 	latest := newestPatch(running, published)
-	if !enabled || pending || latest == "" || skipped[latest] {
+	if !enabled || pending || latest == "" {
+		return "", false
+	}
+	tried := slices.Collect(maps.Keys(skipped))
+	if last != nil && last.State == upgrade.StateRolledBack {
+		tried = append(tried, last.From, last.To) // From after a rollback by hand
+	}
+	if semver.Compare(newestPatch(running, tried), latest) >= 0 {
 		return "", false
 	}
 	if last != nil {
