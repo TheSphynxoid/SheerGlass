@@ -58,8 +58,8 @@ type LayoutProps struct {
 	// roles are on apps alone): the sidebar has only their screens
 	// (NavOf).
 	AppScoped bool
-	// NoSettings drops Settings from the sidebar: the session holds no
-	// settings.read.
+	// NoSettings drops Settings from the sidebar: the session lacks one of
+	// the /settings route's permissions (settings.read, app.read, org.read).
 	NoSettings bool
 }
 
