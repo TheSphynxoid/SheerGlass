@@ -85,7 +85,7 @@ func date(e Event) string {
 // a name cannot add a header line to a mail subject.
 func oneLine(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || r == ' ' || r == ' ' || r == '\u0085' {
+		if r < 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' || r == '\u0085' {
 			return ' '
 		}
 		return r

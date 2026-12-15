@@ -427,7 +427,7 @@ func (s *Service) testChannel(ctx context.Context, a Actor, cs channelSet, name 
 	if err != nil {
 		return ChannelTestResult{}, err
 	}
-	t := notify.Target{Kind: c.Kind, Service: c.Service, Org: cs.org}
+	t := notify.Target{Kind: c.Kind, Service: c.Service}
 	if t.URL, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelURLName(c.ID)); err != nil {
 		return ChannelTestResult{}, err
 	}
@@ -451,8 +451,15 @@ func (s *Service) testChannel(ctx context.Context, a Actor, cs channelSet, name 
 		e.Org = cs.org
 		e.Body = "The channel " + c.Name + " works: SheerGlass sends this organisation's notifications through it."
 		orgName, action, logOrg = cs.org, "notify.channel_test", cs.org
-		if o, err := s.st.Org(ctx, cs.org); err == nil && o.Name != "" {
-			orgName = o.Name
+		// A webhook's org is the slug, as in its deliveries ("" for the box).
+		t.Org = cs.org
+		if o, err := s.st.Org(ctx, cs.org); err == nil {
+			if o.Name != "" {
+				orgName = o.Name
+			}
+			if o.Slug != "" {
+				t.Org = o.Slug
+			}
 		}
 	}
 	o := s.notifySenders(snap).Send(ctx, t, e, notify.Render(e, orgName))

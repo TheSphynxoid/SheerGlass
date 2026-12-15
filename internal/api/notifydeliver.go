@@ -282,6 +282,19 @@ func (s *Service) deliverOne(ctx context.Context, sc *store.Scoped, org string, 
 		return err
 	}
 	e := eventOf(org, se)
+	if e.Node != "" {
+		// The outbox keeps the node's id: the message names the node (its
+		// id when it is gone).
+		nodes, err := s.st.AllNodes(ctx)
+		if err != nil {
+			return err
+		}
+		for _, n := range nodes {
+			if n.ID == e.Node {
+				e.NodeName = n.Name
+			}
+		}
+	}
 	orgName, slug := "", ""
 	if !e.Box {
 		orgName, slug = org, org

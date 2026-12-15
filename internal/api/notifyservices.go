@@ -322,6 +322,7 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 			s.badFragment(org, fr, err)
 			continue
 		}
+		delete(s.watch.badFrags, fragKey(org, fr)) // it parses (again)
 		id, err := sc.AppIDByName(ctx, fr.app)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
@@ -385,11 +386,14 @@ func appWatchInfo(ctx context.Context, sc *store.Scoped, app string) (onPurpose 
 	return false, failed, nil
 }
 
+// fragKey is watchState.badFrags' key of org's fragment fr.
+func fragKey(org string, fr fragmentRow) string { return org + "/" + fr.app + "/" + fr.node }
+
 // badFragment logs, once per version of the fragment, that org's fragment
 // fr does not parse: the watch skips it on every tick.
 func (s *Service) badFragment(org string, fr fragmentRow, err error) {
 	sum := sha256.Sum256([]byte(fr.fragment))
-	key, version := org+"/"+fr.app+"/"+fr.node, hex.EncodeToString(sum[:])
+	key, version := fragKey(org, fr), hex.EncodeToString(sum[:])
 	if s.watch.badFrags == nil {
 		s.watch.badFrags = map[string]string{}
 	}
