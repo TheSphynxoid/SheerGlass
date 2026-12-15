@@ -179,7 +179,7 @@ func TestMailPasswordStaysWithItsServer(t *testing.T) {
 func TestEverySecretSettingHasItsDestinationChecked(t *testing.T) {
 	how := map[string]string{
 		"smtp.password":        "checkMailPassword: needed again when its server changes",
-		"registry.pull_token":  "registry and registry.username are held for agents; a person's change is not checked (docs/follow-ups.md)",
+		"registry.pull_token":  "sent to the registry, which an agent changes only with approval",
 		"cloudflare.api_token": "sent to Cloudflare's own address only, which is no setting",
 		"public.dns01_token":   "sent to the DNS provider's own address only, which is no setting",
 	}

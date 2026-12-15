@@ -777,16 +777,19 @@ var safeSettings = map[string]string{
 }
 
 // riskySetting reports whether an agent's save of key waits for approval:
-// it does unless key is in safeSettings.
+// it does unless key is in safeSettings. A key that is no setting is
+// refused, and answers as one hidden on the public listener does.
 func riskySetting(key string) bool {
+	_, known := settings.Lookup(key)
 	_, safe := safeSettings[key]
-	return !safe
+	return known && !safe
 }
 
-// saveSettingsRule holds a save of any setting but the safe ones. The value of each secret setting is a secret field; the summary
-// names settings, never their values. On the public listener a save
-// naming a server setting is not held: SaveSettings refuses it whole, as
-// an unknown key (refuseHiddenOnPublic), and so must the gate before it.
+// saveSettingsRule holds a save of any setting but the safe ones. The value
+// of each secret setting is a secret field; the summary names settings,
+// never their values. On the public listener a save naming a server setting
+// is not held: SaveSettings refuses it whole, as an unknown key
+// (refuseHiddenOnPublic), and so must the gate before it.
 func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
 	var body SettingsRequest
 	if !decodeBody(req, &body) || len(body.Values) == 0 {

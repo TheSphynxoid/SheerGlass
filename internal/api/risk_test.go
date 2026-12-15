@@ -290,7 +290,8 @@ func TestSettingsRisk(t *testing.T) {
 		return assess(t, f, a, "SaveSettings", held(t, "PUT", "PUT /v1/settings", nil, q, SettingsRequest{Values: vals}))
 	}
 	// Every setting is held but the safe ones, which are settings and say
-	// why; a setting no one thought of, and one that is none, are held.
+	// why; a setting no one thought of is held. A key that is no setting is
+	// refused at once, held or not.
 	keys := map[string]bool{}
 	for _, e := range settings.All() {
 		keys[e.Key] = true
@@ -307,10 +308,16 @@ func TestSettingsRisk(t *testing.T) {
 		}
 	}
 	for _, k := range []string{"smtp.host", "smtp.port", "smtp.username", "smtp.password", "smtp.from", "smtp.tls", "backup.schedule",
-		"updates.auto_patch", "telemetry.enabled", "telemetry.node", "notify.allowed_private_hosts", "domain", "registry", "no.such.setting"} {
+		"updates.auto_patch", "telemetry.enabled", "telemetry.node", "notify.allowed_private_hosts", "domain", "registry"} {
 		if r := save(nil, map[string]any{k: "x"}); !r.Risky {
 			t.Errorf("saving %s: not risky", k)
 		}
+	}
+	if r := save(nil, map[string]any{"no.such.setting": "x"}); r.Risky {
+		t.Error("a key that is no setting is held: refused, it tells it from a hidden one")
+	}
+	if r := save(nil, map[string]any{"no.such.setting": "x", "domain": "x"}); !r.Risky {
+		t.Error("a key that is no setting lets another through")
 	}
 	if r := save(nil, map[string]any{"cleanup.time": "05:00", "cleanup.keep": 1}); !r.Risky {
 		t.Error("a safe setting saved with another lets the other through")
