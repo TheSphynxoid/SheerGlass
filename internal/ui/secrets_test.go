@@ -128,7 +128,10 @@ func TestPlatformLocalPasswordRefused(t *testing.T) {
 
 // Nothing offers to show a value: no route, no action, no link, no label.
 func TestNoRevealAnywhere(t *testing.T) {
-	f := newSecretsFixture(t)
+	// The public entry on, so the workflow page of the rule readRoutes
+	// names shows its template.
+	f := newCIPublicFixture(t)
+	ciSweepState(t, f)
 	for _, r := range f.ui.Routes() {
 		low := strings.ToLower(r.Pattern)
 		if strings.Contains(low, "reveal") {

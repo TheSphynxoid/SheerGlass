@@ -27,7 +27,7 @@ var holdID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 func approvalRow(v api.HoldView) pages.ApprovalRow {
 	row := pages.ApprovalRow{ID: v.ID, Agent: v.Agent, Person: v.Person, Summary: v.Summary,
 		Created: stamp(v.Created, ""), Expires: stamp(v.Expires, ""), CanDecide: v.CanDecide,
-		Fill: v.Fill, App: v.App, Name: v.Name}
+		Fill: v.Fill, App: v.App, Name: v.Name, CI: ciRun(v.CI)}
 	for _, im := range v.Images {
 		row.Images = append(row.Images, pages.ApprovalImage{Service: im.Service, Old: im.Old, New: im.New, Change: im.Change})
 	}

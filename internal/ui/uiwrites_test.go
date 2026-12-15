@@ -22,18 +22,13 @@ const (
 	exemptCredential = "a credential the UI must never show"
 	// Only an agent calls it; the person's side of it is already in the UI.
 	exemptAgentOnly = "an agent-only flow"
-	// Its page comes later on this branch: the CI trust rules' writes
-	// until Deploy from Git's UI task (Organisation › Deploys from CI)
-	// reaches them. That task removes this reason and its entries; no
-	// release ships with it.
-	exemptUILater = "its UI page comes later on this branch (Deploys from CI)"
 )
 
 // uiExempt are the service writes no UI route reaches, each with its
 // reason.
 var uiExempt = map[string]string{
 	"AutoUpdate":        exemptMachinery, // the server's own update check, on its schedule
-	"DeployFromCI":      exemptMachinery, // a GitHub Actions workflow deploys with its OIDC token (POST /v1/ci/deploy)
+	"DeployFromCI":      exemptMachinery, // a GitHub Actions runner calls it with its OIDC token (POST /v1/ci/deploy)
 	"CIQueueTick":       exemptMachinery, // the server starts queued CI deploys
 	"ExchangeCode":      exemptMachinery, // the OAuth token endpoint: a client trades its code
 	"JobTick":           exemptMachinery, // the server's job scheduler
@@ -51,9 +46,6 @@ var uiExempt = map[string]string{
 	"SweepOAuth":        exemptMachinery, // the server sweeps expired OAuth codes and grants
 	"RevealSecret":      exemptCredential,
 	"RequestSecretFill": exemptAgentOnly, // an agent asks; the person types the value at POST /approvals/{id}/fill
-	"CreateCIRule":      exemptUILater,
-	"UpdateCIRule":      exemptUILater,
-	"DeleteCIRule":      exemptUILater,
 }
 
 // Every service write (serviceWrites) is reached by a UI route, through
@@ -86,7 +78,7 @@ func TestEveryWriteHasAUIRoute(t *testing.T) {
 			t.Errorf("(*api.Service).%s: no UI route reaches it and it is not in uiExempt", m)
 		}
 	}
-	reasons := []string{exemptMachinery, exemptCredential, exemptAgentOnly, exemptUILater}
+	reasons := []string{exemptMachinery, exemptCredential, exemptAgentOnly}
 	for m, reason := range uiExempt {
 		if !slices.Contains(serviceWrites, m) {
 			t.Errorf("uiExempt %s: not a service write", m)

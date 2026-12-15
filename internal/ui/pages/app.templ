@@ -27,6 +27,9 @@ type DeployRow struct {
 	// Commit is the git commit the deployment came from, shortened; "—"
 	// when none was recorded.
 	Commit string
+	// CI is the GitHub Actions run that sent the deployment, nil for one
+	// not from CI.
+	CI *CIRun
 }
 
 // EnvRow is one environment variable and where its value comes from. Key
@@ -704,7 +707,12 @@ templ DeploymentTimeline(t TimelineProps) {
 						<td class="cell-muted"><code>{ d.Commit }</code></td>
 						<td class="cell-muted whitespace-nowrap">{ d.Started }</td>
 						<td class="cell-muted">{ d.Took }</td>
-						<td class="cell-muted">{ d.Actor }</td>
+						<td class="cell-muted">
+							{ d.Actor }
+							if d.CI != nil {
+								@CIFrom(d.CI)
+							}
+						</td>
 						<td class="cell-end">
 							if d.State != "running" {
 								<form class="contents" method="post" action={ templ.SafeURL(appPath(t.App, "/redeploy/preview")) } { redeployPreviewPost(t.App)... }>

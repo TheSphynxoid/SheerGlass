@@ -32,6 +32,37 @@ import (
 // sweepRunID is the run the secrets fixture stores, for the run page's sample.
 const sweepRunID = "rn-00000000000000f0"
 
+// sweepRuleID is the CI trust rule the sweep stores (ciSweepState).
+const sweepRuleID = "cr-00000000000000f0"
+
+// ciSweepState stores a CI trust rule on galerie, the CI deploy that made
+// galerie's deployment and a CI deploy held for approval, each with a
+// follow handle: none of the handles is ever served.
+func ciSweepState(t *testing.T, f *secretsFixture) {
+	t.Helper()
+	ctx := context.Background()
+	rule := putCIRule(t, f.uiFixture, store.CIRule{ID: sweepRuleID, Name: "sweep-shop", Repository: "acme/shop", RepositoryID: "101", OwnerID: "201",
+		Refs: []string{"refs/heads/main"}, Workflow: ".github/workflows/sheerglass.yml", AppIDs: []string{uiAppID(t, f.uiFixture, "galerie")}})
+	ds, err := f.svc.Deployments(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "galerie", 1)
+	if err != nil || len(ds) != 1 {
+		t.Fatalf("galerie's deployment: %v", err)
+	}
+	galerie := uiAppID(t, f.uiFixture, "galerie")
+	f.secretValues["follow handle"] = "sgf_sweep-started-handle-0001"
+	f.secretValues["held follow handle"] = "sgf_sweep-held-handle-0002"
+	putCIDeploy(t, f.uiFixture, store.CIDeploy{ID: "cd-sweep-1", AppID: galerie, App: "galerie", RuleID: rule.ID, RuleName: rule.Name,
+		State: store.CIStarted, DeploymentID: ds[0].ID, Provenance: ciProvenanceJSON(t, rule.Name, "2")}, f.secretValues["follow handle"])
+	now := time.Now().UTC()
+	if err := allApps(f.st, fixtureOrg).PutHold(ctx, store.ApprovalHold{ID: "h-ci-sweep", OrgID: fixtureOrg, Method: "DeployFromCI",
+		Pattern: "POST /v1/ci/deploy", Summary: "deploy galerie from CI with a changed spec", RequestHash: "hash-ci-sweep", AppID: galerie,
+		MaskedRequest: json.RawMessage(`{"method":"POST","pattern":"POST /v1/ci/deploy","path":{"app":"galerie"},"query":{},"body":{"app":"galerie"}}`),
+		State:         "pending", CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute), CIRule: rule.ID + ":1", CISHA: ciSHA}); err != nil {
+		t.Fatal(err)
+	}
+	putCIDeploy(t, f.uiFixture, store.CIDeploy{ID: "cd-sweep-2", AppID: galerie, App: "galerie", RuleID: rule.ID, RuleName: rule.Name,
+		State: store.CIHeld, HoldID: "h-ci-sweep", Provenance: ciProvenanceJSON(t, rule.Name, "1")}, f.secretValues["held follow handle"])
+}
+
 // readRoutes lists every GET route of the UI with a sample path, for the
 // no-secrets sweep. A task that adds a GET route adds its entry;
 // TestNoSecretsInPages fails without it.
@@ -70,6 +101,8 @@ var readRoutes = map[string]string{
 	"GET /members":                 "/members",
 	"GET /tokens":                  "/tokens",
 	"GET /approvals":               "/approvals",
+	"GET /ci":                      "/ci",
+	"GET /ci/rules/{id}/workflow":  "/ci/rules/" + sweepRuleID + "/workflow",
 	"GET /account":                 "/account",
 	"GET /invite":                  "/invite",
 	"GET /invite/{code}":           "/invite/sample-invite-code",
@@ -117,12 +150,23 @@ func newSecretsFixtureUI(t *testing.T, uiOpt func(o *Options)) *secretsFixture {
 // cf (none when nil), with the settings pre saved before galerie deploys.
 func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Cloudflare, pre map[string]any) *secretsFixture {
 	t.Helper()
+	return newSecretsFixtureSnap(t, uiOpt, cf, pre, nil)
+}
+
+// newSecretsFixtureSnap is newSecretsFixtureWith with snap adjusting the
+// organisation's settings once the fixture is made: for a state a save
+// would refuse in a test (the public entry on, which needs a public
+// listener). A later save of a setting undoes it.
+func newSecretsFixtureSnap(t *testing.T, uiOpt func(o *Options), cf ingress.Cloudflare, pre map[string]any, snap func(*settings.Snapshot)) *secretsFixture {
+	t.Helper()
 	ctx := context.Background()
 	var vault *secrets.Vault
+	var holder *settings.Holder
 	f := newUIFixtureUI(t, func(o *api.Options) {
 		vault = o.Vault
 		ss := settings.NewStore(o.Vault, o.Audit)
 		o.Settings = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store))
+		holder = o.Settings
 		o.SettingsStore = ss
 		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
 		if cf != nil {
@@ -214,6 +258,15 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	// What the sign-in rests on is never served either.
 	s.secretValues["account password"] = uiPassword
 	s.secretValues["authenticator secret"] = base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(f.dana.Secret)
+	if snap != nil {
+		cur, err := holder.For(ctx, fixtureOrg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := *cur
+		snap(&c)
+		holder.Set(fixtureOrg, &c)
+	}
 	return s
 }
 
@@ -299,6 +352,7 @@ func (f *secretsFixture) leaks(s served) []string {
 // No secret value ever appears in a page, fragment, header or event.
 func TestNoSecretsInPages(t *testing.T) {
 	f := newSecretsFixture(t)
+	ciSweepState(t, f)
 
 	// Every GET route has a sample, and every sample is a route.
 	have := map[string]bool{}
@@ -519,6 +573,15 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /platform/hosts/{host}/unassign": {path: "/platform/hosts/no-such.example.com/unassign", form: url.Values{"confirm": {"yes"}}},
 		// A bad name: the value typed is not echoed.
 		"POST /platform/secrets": {form: url.Values{"name": {"bad name!"}, "value": {app}}},
+		// A secret typed as the authenticator code, with a field the service
+		// refuses first (no wrong code is counted against the account's
+		// lock): the re-rendered dialog does not put the code back.
+		"POST /ci/rules": {form: url.Values{"name": {"sweep-refused"}, "repository": {"acme/shop"}, "repository_id": {"101"}, "owner_id": {"201"},
+			"refs": {"refs/pull/1/merge"}, "workflow": {".github/workflows/sheerglass.yml"}, "events": {"push"}, "all_apps": {"yes"}, "code": {app}}},
+		"POST /ci/rules/{id}": {path: "/ci/rules/" + sweepRuleID, form: url.Values{"name": {"sweep-shop"}, "repository": {"acme/shop"},
+			"refs": {"refs/pull/1/merge"}, "workflow": {".github/workflows/sheerglass.yml"}, "events": {"push"}, "all_apps": {"yes"}, "code": {app}}},
+		// Not confirmed: refused before the code is looked at.
+		"POST /ci/rules/{id}/delete": {path: "/ci/rules/" + sweepRuleID + "/delete", form: url.Values{"code": {app}}},
 	}
 }
 
@@ -537,9 +600,17 @@ var shownOnce = map[string]string{
 // parityDynamic builds the valid form of a route whose input is good once:
 // a current authenticator code of the signed-in account.
 var parityDynamic = map[string]func(f *secretsFixture) url.Values{
+	"POST /ci/rules":             ciCode,
+	"POST /ci/rules/{id}":        ciCode,
+	"POST /ci/rules/{id}/delete": ciCode,
 	"POST /account/totp/rotate": func(f *secretsFixture) url.Values {
 		return url.Values{"password": {uiPassword}, "code": {totpAt(f.dana.Secret, f.clock.next())}}
 	},
+}
+
+// ciCode is a rule write's current authenticator code.
+func ciCode(f *secretsFixture) url.Values {
+	return url.Values{"code": {totpAt(f.dana.Secret, f.clock.next())}}
 }
 
 // mintRoute is the join token's.

@@ -110,6 +110,12 @@ var parity = []parityRow{
 		APIRoute: "DELETE /v1/tokens/{id}", APIHandler: "handleRevokeToken", CLI: "tokens revoke"},
 	{UIRoute: "POST /grants/{id}/revoke", UIHandler: "revokeGrant", ServiceMethod: "RevokeGrant",
 		APIRoute: "DELETE /v1/grants/{id}", APIHandler: "handleRevokeGrant", CLI: "grants revoke"},
+	{UIRoute: "POST /ci/rules", UIHandler: "createCIRule", ServiceMethod: "CreateCIRule",
+		APIRoute: "POST /v1/ci/rules", APIHandler: "handleCreateCIRule", CLI: "ci rules add"},
+	{UIRoute: "POST /ci/rules/{id}", UIHandler: "updateCIRule", ServiceMethod: "UpdateCIRule",
+		APIRoute: "PUT /v1/ci/rules/{id}", APIHandler: "handleUpdateCIRule", CLI: "ci rules set"},
+	{UIRoute: "POST /ci/rules/{id}/delete", UIHandler: "deleteCIRule", ServiceMethod: "DeleteCIRule",
+		APIRoute: "DELETE /v1/ci/rules/{id}", APIHandler: "handleDeleteCIRule", CLI: "ci rules rm"},
 	{UIRoute: "POST /platform/invites", UIHandler: "platformInvite", ServiceMethod: "CreatePlatformInvite",
 		APIRoute: "POST /v1/platform/invites", APIHandler: "handlePlatformInvite", CLI: "invite"},
 	{UIRoute: "POST /platform/accounts/{account}/operator", UIHandler: "platformOperator", ServiceMethod: "SetOperator",
@@ -213,6 +219,11 @@ var parityForm = map[string]url.Values{
 	"POST /tokens":                          {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
 	"POST /tokens/{id}/revoke":              {"confirm": {"yes"}},
 	"POST /grants/{id}/revoke":              {"confirm": {"yes"}},
+	// A trust rule with its IDs given (GitHub is not asked); the code is
+	// parityDynamic's. The update and delete name no rule (the sample id).
+	"POST /ci/rules":             {"name": {"sweep-rule"}, "repository": {"acme/shop"}, "repository_id": {"101"}, "owner_id": {"201"}, "refs": {"refs/heads/main"}, "workflow": {".github/workflows/sheerglass.yml"}, "events": {"push"}, "apps": {"galerie"}, "mode": {"images"}},
+	"POST /ci/rules/{id}":        {"name": {"sweep-rule"}, "repository": {"acme/shop"}, "refs": {"refs/heads/main"}, "workflow": {".github/workflows/sheerglass.yml"}, "events": {"push"}, "all_apps": {"yes"}},
+	"POST /ci/rules/{id}/delete": {"confirm": {"yes"}},
 	// The valid variant of rotate is built per post (parityDynamic): a
 	// current code is good once. Confirm gets a wrong code: the new seed
 	// is shown once, so the sweep cannot know it.

@@ -119,6 +119,8 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /settings":       org, "GET /settings/updates": org, "GET /settings/updates/status": org,
 		"POST /settings/updates": org, "GET /settings/{group}": org, "POST /settings/{group}/preview": org,
 		"POST /settings/{group}": org,
+		"GET /ci":                org, "POST /ci/rules": org, "POST /ci/rules/{id}": org, "POST /ci/rules/{id}/delete": org,
+		"GET /ci/rules/{id}/workflow": org,
 	}
 	var patterns []string
 	for _, rt := range routes {

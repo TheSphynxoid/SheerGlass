@@ -1,0 +1,413 @@
+package pages
+
+import (
+	"slices"
+	"strconv"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// CIRuleRow is one trust rule of the Deploys from CI page. A rule carries
+// no secret.
+type CIRuleRow struct {
+	ID, Name, Repository string
+	// Pinned: the rule matches by the repository's IDs; otherwise its
+	// first matching token pins it.
+	Pinned                                  bool
+	Refs, Workflow, Environment, Apps, Mode string
+	LastUsed                                string
+	// State is "" for an enabled rule, else why it is off ("disabled",
+	// "disabled (installation suspended)").
+	State string
+	// Form is the rule as its Edit dialog starts.
+	Form CIRuleForm
+}
+
+// CIRuleForm is what a rule's form holds: the fields of CIRuleRequest as
+// typed, never the authenticator code.
+type CIRuleForm struct {
+	Name, Repository, RepositoryID, OwnerID string
+	Refs, Workflow, Environment             string
+	JobWorkflowRef, JobWorkflowSHA          string
+	Events                                  []string
+	SelfHosted, AllApps                     bool
+	Apps                                    []string
+	Mode, ImageSources, MaxPerHour          string
+	// ExpiresAt is as a datetime-local field holds it (UTC), "" for never.
+	ExpiresAt string
+	// PinnedRepoID and PinnedOwnerID are an edited rule's pin, shown as
+	// the ID fields' placeholders: left empty, the pin is kept.
+	PinnedRepoID, PinnedOwnerID string
+}
+
+// CIDialog is a rule dialog shown again, open, with the refusal of what was
+// posted from it: Op is "new", "edit" or "delete", Rule the rule's id (for
+// edit and delete), Form what was typed.
+type CIDialog struct {
+	Op, Rule, Message string
+	Form              CIRuleForm
+}
+
+// CIProps is the Deploys from CI page. Manage is set for a session that
+// holds ci.manage (the forms show only to it); NoPublic says the public
+// entry is off, so no CI deploy is accepted.
+type CIProps struct {
+	Layout   components.LayoutProps
+	CSRF     string
+	Rows     []CIRuleRow
+	Manage   bool
+	NoPublic bool
+	// Apps are the apps a rule may name; Events the events it may allow.
+	Apps, Events []string
+	// New is the New rule dialog's form: the defaults.
+	New    CIRuleForm
+	Dialog *CIDialog
+	Notice *Notice
+}
+
+// CIWorkflowProps is a rule's workflow template page: Text is the template,
+// "" when Notice says why there is none.
+type CIWorkflowProps struct {
+	Layout                         components.LayoutProps
+	Rule, Repository, WorkflowPath string
+	Text                           string
+	Notice                         *Notice
+}
+
+// dialogFor is d when it is the dialog op of rule, else nil.
+func dialogFor(d *CIDialog, op, rule string) *CIDialog {
+	if d != nil && d.Op == op && d.Rule == rule {
+		return d
+	}
+	return nil
+}
+
+// formOf is the form a dialog starts with: the refused post's when there
+// is one, else def.
+func formOf(d *CIDialog, def CIRuleForm) CIRuleForm {
+	if d != nil {
+		return d.Form
+	}
+	return def
+}
+
+// CI lists an organisation's trust rules, and makes, changes and deletes
+// them.
+templ CI(p CIProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Deploys from CI", p.Layout.Org)
+		@SectionNotice(p.Notice, "ci")
+		if p.NoPublic {
+			@components.Banner(components.BannerWarn, "Public entry", nil) {
+				CI deploys need the public entry: with public.mode off, no CI deploy is accepted. A workflow's token is checked against https://&lt;public.hostname&gt;/ci.
+			}
+		}
+		<section class="panel" aria-labelledby="ci-h">
+			<div class="panel-head">
+				<h2 id="ci-h" class="section-title">Trust rules</h2>
+				if p.Manage {
+					<div class="panel-head-actions">
+						<button type="button" id="ci-new-open" class="btn btn-primary" data-open-dialog="ci-new">
+							@components.Icon("plus")
+							<span>New rule</span>
+						</button>
+					</div>
+				}
+			</div>
+			<p class="panel-note">A GitHub Actions run deploys an app when its OIDC token matches a rule: the repository, a ref, the workflow and the environment. Nothing long-lived is stored in GitHub. Rules are tried in name order; the first that matches decides.</p>
+			if len(p.Rows) == 0 {
+				<p class="panel-note">No trust rule yet: no workflow can deploy here.</p>
+			} else {
+				<div class="table-wrap">
+					<table class="tbl">
+						<thead>
+							<tr>
+								<th scope="col">Name</th>
+								<th scope="col">Repository</th>
+								<th scope="col">Refs</th>
+								<th scope="col">Workflow</th>
+								<th scope="col">Environment</th>
+								<th scope="col">Apps</th>
+								<th scope="col">Mode</th>
+								<th scope="col">Last used</th>
+								<th scope="col"><span class="sr-only">Actions</span></th>
+							</tr>
+						</thead>
+						<tbody>
+							for i, r := range p.Rows {
+								<tr>
+									<td>
+										<b>{ r.Name }</b>
+										if r.State != "" {
+											<div class="cell-sub">
+												@components.Badge(components.BadgeWarn, r.State)
+											</div>
+										}
+									</td>
+									<td>
+										<code>{ r.Repository }</code>
+										if r.Pinned {
+											<div class="cell-sub">IDs pinned</div>
+										} else {
+											<div class="cell-sub">pinned on first use</div>
+										}
+									</td>
+									<td class="cell-muted"><code>{ r.Refs }</code></td>
+									<td class="cell-muted"><code>{ r.Workflow }</code></td>
+									<td class="cell-muted">
+										if r.Environment != "" {
+											{ r.Environment }
+										} else {
+											—
+										}
+									</td>
+									<td class="cell-muted">{ r.Apps }</td>
+									<td class="cell-muted">{ r.Mode }</td>
+									<td class="cell-muted whitespace-nowrap">{ r.LastUsed }</td>
+									<td class="cell-end">
+										if p.Manage {
+											@components.RowActions(rowDialog("ci", i, "menu"), "Actions for "+r.Name) {
+												@components.ActionItem(rowDialog("ci", i, "edit"), "Edit…")
+												<a class="menu-item" href={ templ.SafeURL("/ci/rules/" + r.ID + "/workflow") }>Workflow</a>
+												@components.ActionItem(rowDialog("ci", i, "delete"), "Delete…")
+											}
+											@ciRuleDialog(p, rowDialog("ci", i, "edit"), "Edit "+r.Name, "/ci/rules/"+r.ID, "Save", formOf(dialogFor(p.Dialog, "edit", r.ID), r.Form), dialogFor(p.Dialog, "edit", r.ID))
+											@ciDeleteDialog(p.CSRF, rowDialog("ci", i, "delete"), r, dialogFor(p.Dialog, "delete", r.ID))
+										} else {
+											<a class="link" href={ templ.SafeURL("/ci/rules/" + r.ID + "/workflow") }>Workflow</a>
+										}
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			}
+		</section>
+		if p.Manage {
+			@ciRuleDialog(p, "ci-new", "New trust rule", "/ci/rules", "Create rule", formOf(dialogFor(p.Dialog, "new", ""), p.New), dialogFor(p.Dialog, "new", ""))
+		}
+	}
+}
+
+// ciDialogOpen is a rule dialog's frame: a modal, opened on load (and
+// without scripts) when d is a refusal to show again.
+templ ciDialogOpen(id, title string, d *CIDialog) {
+	<dialog id={ id } class="modal" data-auto-open?={ d != nil } open?={ d != nil } aria-labelledby={ id + "-h" }>
+		<div class="modal-body">
+			<h3 id={ id + "-h" } class="modal-title">{ title }</h3>
+			if d != nil {
+				@components.Banner(components.BannerErr, "Refused", nil) {
+					{ d.Message }
+				}
+			}
+			{ children... }
+		</div>
+	</dialog>
+}
+
+// ciCodeField is the authenticator code every rule write takes. It is
+// never filled in: a refused form asks for a fresh one.
+templ ciCodeField() {
+	<label class="field">
+		<span class="label">Authenticator code</span>
+		<input class="input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required/>
+	</label>
+	<p class="modal-note">A current code from your authenticator app proves it is you. A code is good once: wait for the next one to try again.</p>
+}
+
+// ciRuleDialog is the New rule or Edit form (posted to action), filled
+// with f.
+templ ciRuleDialog(p CIProps, id, title, action, submit string, f CIRuleForm, d *CIDialog) {
+	@ciDialogOpen(id, title, d) {
+		<form class="dialog-form" method="post" action={ templ.SafeURL(action) } autocomplete="off">
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">A run matches only if every field matches. Changing a rule voids the approvals waiting on it.</p>
+			<label class="field">
+				<span class="label">Name</span>
+				<input class="input" type="text" name="name" value={ f.Name } required maxlength="63" pattern="[a-z0-9][a-z0-9\-]*" spellcheck="false" placeholder="deploy-shop"/>
+			</label>
+			<label class="field">
+				<span class="label">Repository (owner/repo)</span>
+				<input class="input" type="text" name="repository" value={ f.Repository } required spellcheck="false" placeholder="acme/shop"/>
+			</label>
+			<fieldset class="field">
+				<legend class="label">Repository IDs (optional)</legend>
+				<input class="input" type="text" name="repository_id" value={ f.RepositoryID } inputmode="numeric" spellcheck="false" aria-label="Repository ID" placeholder={ placeholderOr(f.PinnedRepoID, "repository id") }/>
+				<input class="input" type="text" name="owner_id" value={ f.OwnerID } inputmode="numeric" spellcheck="false" aria-label="Owner ID" placeholder={ placeholderOr(f.PinnedOwnerID, "owner id") }/>
+				if f.PinnedRepoID != "" {
+					<p class="modal-note">Empty keeps the pin while the repository stays the same.</p>
+				} else {
+					<p class="modal-note">Empty: GitHub is asked for a public repository's IDs; a private one is pinned by its first matching token.</p>
+				}
+			</fieldset>
+			<label class="field">
+				<span class="label">Refs, one per line</span>
+				<textarea class="input" name="refs" rows="2" required spellcheck="false" placeholder="refs/heads/main">{ f.Refs }</textarea>
+			</label>
+			<p class="modal-note">refs/heads/&lt;branch&gt; exactly, or refs/tags/&lt;pattern&gt; with at most one *. A rule for tags needs an environment.</p>
+			<label class="field">
+				<span class="label">Workflow</span>
+				<input class="input" type="text" name="workflow" value={ f.Workflow } required spellcheck="false" placeholder=".github/workflows/sheerglass.yml"/>
+			</label>
+			<label class="field">
+				<span class="label">Environment (optional)</span>
+				<input class="input" type="text" name="environment" value={ f.Environment } spellcheck="false" placeholder="production"/>
+			</label>
+			<fieldset class="field">
+				<legend class="label">Events</legend>
+				for _, ev := range p.Events {
+					<label class="check">
+						<input type="checkbox" name="events" value={ ev } checked?={ slices.Contains(f.Events, ev) }/>
+						<span>{ ev }</span>
+					</label>
+				}
+				<p class="modal-note">A pull request never deploys.</p>
+			</fieldset>
+			<fieldset class="field">
+				<legend class="label">Apps</legend>
+				<label class="check">
+					<input type="checkbox" name="all_apps" value="yes" checked?={ f.AllApps }/>
+					<span>Every app, those made later too</span>
+				</label>
+				for _, a := range p.Apps {
+					<label class="check">
+						<input type="checkbox" name="apps" value={ a } checked?={ slices.Contains(f.Apps, a) }/>
+						<span>{ a }</span>
+					</label>
+				}
+			</fieldset>
+			<label class="field">
+				<span class="label">Mode</span>
+				<select class="input" name="mode">
+					<option value="images" selected?={ f.Mode != "spec" }>images: a deploy sets images only</option>
+					<option value="spec" selected?={ f.Mode == "spec" }>spec: a deploy may change the spec (a risky change waits for approval)</option>
+				</select>
+			</label>
+			<label class="field">
+				<span class="label">Other image sources (optional), one per line</span>
+				<textarea class="input" name="image_sources" rows="2" spellcheck="false" placeholder="ghcr.io/acme/">{ f.ImageSources }</textarea>
+			</label>
+			<p class="modal-note">Empty: only &lt;registry&gt;/&lt;app&gt;-&lt;service&gt;. A prefix ends in /; * allows any image.</p>
+			<label class="field">
+				<span class="label">Deploys per hour, at most</span>
+				<input class="input" type="number" name="max_per_hour" value={ f.MaxPerHour } min="1" max="1000" required/>
+			</label>
+			<label class="field">
+				<span class="label">Expires (UTC, optional)</span>
+				<input class="input" type="datetime-local" name="expires_at" value={ f.ExpiresAt }/>
+			</label>
+			<details class="field">
+				<summary class="label">Reusable workflow (optional)</summary>
+				<label class="field">
+					<span class="label">Job workflow ref</span>
+					<input class="input" type="text" name="job_workflow_ref" value={ f.JobWorkflowRef } spellcheck="false" placeholder="acme/workflows/.github/workflows/deploy.yml@refs/heads/main"/>
+				</label>
+				<label class="field">
+					<span class="label">Job workflow commit (40 hex)</span>
+					<input class="input" type="text" name="job_workflow_sha" value={ f.JobWorkflowSHA } spellcheck="false"/>
+				</label>
+			</details>
+			<label class="check">
+				<input type="checkbox" name="self_hosted" value="yes" checked?={ f.SelfHosted }/>
+				<span>Allow self-hosted runners (else GitHub-hosted only)</span>
+			</label>
+			@ciCodeField()
+			@components.DialogButtons(id) {
+				<button type="submit" class="btn btn-primary">{ submit }</button>
+			}
+		</form>
+	}
+}
+
+// ciDeleteDialog deletes rule r, after the box and the code.
+templ ciDeleteDialog(csrf, id string, r CIRuleRow, d *CIDialog) {
+	@ciDialogOpen(id, "Delete "+r.Name, d) {
+		<form class="dialog-form" method="post" action={ templ.SafeURL("/ci/rules/" + r.ID + "/delete") } autocomplete="off">
+			<input type="hidden" name="csrf" value={ csrf }/>
+			<p class="modal-note">{ r.Repository + " can no longer deploy through this rule. Its past deploys stay in the history." }</p>
+			<label class="check">
+				<input type="checkbox" name="confirm" value="yes" required/>
+				<span>{ "Delete " + r.Name }</span>
+			</label>
+			@ciCodeField()
+			@components.DialogButtons(id) {
+				<button type="submit" class="btn btn-danger">Delete</button>
+			}
+		</form>
+	}
+}
+
+func placeholderOr(v, def string) string {
+	if v != "" {
+		return v
+	}
+	return def
+}
+
+// CIWorkflow is a rule's GitHub Actions workflow template, to copy into
+// the repository; or why there is none.
+templ CIWorkflow(p CIWorkflowProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Workflow of "+p.Rule, p.Layout.Org)
+		@SectionNotice(p.Notice, "ci")
+		<section class="panel" aria-labelledby="workflow-h">
+			<h2 id="workflow-h" class="section-title">{ "Rule " + p.Rule }</h2>
+			if p.Text != "" {
+				<p class="panel-note">{ "Commit it to " + p.Repository + " as " + p.WorkflowPath + ". It builds, pushes and deploys by digest on a push to the rule's branch." }</p>
+				<pre class="input json" tabindex="0">{ p.Text }</pre>
+				<p class="panel-note">
+					<button type="button" class="btn" data-copy={ p.Text }>
+						@components.Icon("copy")
+						<span data-copy-label>Copy</span>
+					</button>
+				</p>
+			} else {
+				<p class="panel-note">No template could be written for this rule; the note above says why.</p>
+			}
+			<p><a class="link" href="/ci">Back to Deploys from CI</a></p>
+		</section>
+	}
+}
+
+// ciAttempt is a re-run's attempt, as the deployments list says it.
+func ciAttempt(n int) string { return "re-run, attempt " + strconv.Itoa(n) }
+
+// CIRun is the GitHub Actions run that sent a CI deploy, as a deployment
+// or a held deploy shows it. RunURL is "" when the recorded address is not
+// a run page of the form the server builds; the page then links nothing.
+type CIRun struct {
+	Rule, Repository, SHA, Actor string
+	RunURL, Run                  string
+	Attempt                      int
+}
+
+// CIFrom is a deployment's CI provenance: from CI: <repo>@<sha7>, linked
+// to the run, and the attempt of a re-run.
+templ CIFrom(c *CIRun) {
+	<div class="cell-sub">
+		if c.RunURL != "" {
+			<a class="link" href={ templ.SafeURL(c.RunURL) } rel="noopener noreferrer" target="_blank">{ "from CI: " + c.Repository + "@" + c.SHA }</a>
+		} else {
+			{ "from CI: " + c.Repository + "@" + c.SHA }
+		}
+		if c.Attempt > 1 {
+			{ ", " + ciAttempt(c.Attempt) }
+		}
+	</div>
+}
+
+// CIRunLine is a held CI deploy's run: <repo>@<sha7> by <actor>, run
+// <link>.
+templ CIRunLine(c *CIRun) {
+	<code>{ c.Repository + "@" + c.SHA }</code>
+	{ " by " + c.Actor + ", run " }
+	if c.RunURL != "" {
+		<a class="link" href={ templ.SafeURL(c.RunURL) } rel="noopener noreferrer" target="_blank">{ "#" + c.Run }</a>
+	} else {
+		(no link)
+	}
+	if c.Attempt > 1 {
+		{ ", attempt " + strconv.Itoa(c.Attempt) }
+	}
+}

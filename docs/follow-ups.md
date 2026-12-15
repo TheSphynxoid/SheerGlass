@@ -1632,12 +1632,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **A malformed or oversized body is refused before the organisation is
   known**, so no audit entry records it (it is counted against the
   address's refusal limit and answered as any refusal).
-- **The CI rule writes are exempt from the UI's write check for now.**
-  `internal/ui`'s `uiExempt` lists `CreateCIRule`, `UpdateCIRule` and
-  `DeleteCIRule` under the temporary reason `exemptUILater`, since no UI
-  route reaches them yet. Fix: when the Deploys from CI page lands (Task
-  10 of the plan), remove the reason and its three entries, so that no
-  release ships with them.
 - **A repository's refusals are counted only once its whole token
   verifies.** A token refused at its audience, time or claims checks is
   counted under the caller's address alone, not under

@@ -45,7 +45,12 @@ templ AppOverview(p AppProps) {
 						</td>
 						<td class="cell-muted">v{ strconv.Itoa(p.Deployments[0].SpecVersion) }</td>
 						<td class="cell-muted whitespace-nowrap">{ p.Deployments[0].Started }</td>
-						<td class="cell-muted">{ p.Deployments[0].Actor }</td>
+						<td class="cell-muted">
+							{ p.Deployments[0].Actor }
+							if p.Deployments[0].CI != nil {
+								@CIFrom(p.Deployments[0].CI)
+							}
+						</td>
 					</tr>
 				</tbody>
 			</table>

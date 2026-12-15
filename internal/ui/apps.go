@@ -411,7 +411,7 @@ func deploymentRows(ds []api.Deployment) []pages.DeployRow {
 	rows := make([]pages.DeployRow, 0, len(ds))
 	for _, d := range ds {
 		row := pages.DeployRow{ID: d.ID, State: d.State, SpecVersion: d.SpecVersion, Actor: d.Actor,
-			Started: when(d.StartedAt), Error: d.Error, Commit: shortCommit(d.Commit)}
+			Started: when(d.StartedAt), Error: d.Error, Commit: shortCommit(d.Commit), CI: ciRun(d.CI)}
 		switch d.State {
 		case api.DeployRunning:
 			row.Kind, row.Word = components.BadgeAccent, "Running"

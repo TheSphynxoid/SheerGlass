@@ -521,6 +521,14 @@ sheerglass ci rules workflow deploy-shop > .github/workflows/sheerglass-shop.yml
   each write with `"code"` in its body; `POST /v1/ci/deploy` and
   `GET /v1/ci/follow` for the job. Audit: `ci.rule.*`, `ci.deploy.*`;
   the deployment records the run (repository, ref, commit, workflow, run).
+- The web UI's **Deploys from CI** page (`/ci`) lists the rules (repository,
+  whether its IDs are pinned, refs, workflow, environment, apps, mode, last
+  use) and, to a person with `ci.manage`, makes, edits and deletes them,
+  each with an authenticator code; each rule's Workflow page shows the
+  template to copy. It warns when the public entry is off. A held CI deploy
+  on Approvals shows `<repo>@<sha> by <actor>` with a link to the run, and
+  the app's deployments show `from CI: <repo>@<sha>` (and a re-run's
+  attempt).
 
 ### Env and secrets
 

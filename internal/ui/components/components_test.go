@@ -75,6 +75,7 @@ func TestLayoutSidebar(t *testing.T) {
 		{"/audit", "Audit", "audit"},
 		{"/members", "Members", "members"},
 		{"/tokens", "Tokens", "tokens"},
+		{"/ci", "Deploys from CI", "ci"},
 		{"/approvals", "Approvals", "approvals"},
 	}
 	for _, active := range want {
