@@ -995,8 +995,9 @@ sheerglass grants revoke <id>                                # end an agent's ac
   allows today (a demotion applies at once). It works on both listeners. It
   never holds the operator permission. Whatever the scopes, an agent cannot
   mint tokens, invites or platform invites, replace an authenticator, accept
-  an invite, grant consent or revoke grants: those answer 403 "agents
-  cannot ...; ask the person to do it".
+  an invite, grant consent, revoke grants or manage CI trust rules: those
+  answer 403 "agents cannot ...; ask the person to do it" at once, with
+  nothing held for approval.
 - **A new approval replaces the old one.** When a person approves the same
   agent again, the earlier grant ends (audited `oauth.grant_replaced`).
 - **Seeing and revoking.** The Tokens page of the web UI has an "Agent

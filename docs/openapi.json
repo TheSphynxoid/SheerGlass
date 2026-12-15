@@ -414,6 +414,191 @@
         },
         "type": "object"
       },
+      "CIRuleRequest": {
+        "description": "CIRuleRequest is the body of POST /v1/ci/rules and PUT /v1/ci/rules/{id}: a trust rule, every field of it (an update replaces them all). RepositoryID and OwnerID are given together or not at all: none at creation asks GitHub for a public repository's (a private one is pinned by its first matching token); none on an update keeps the rule's pin unless the repository changes. Apps are app names. Zero Events, MaxPerHour and Mode take the defaults (push, workflow_dispatch and release; 30; images). Code is a current authenticator code of the person making the change; it is never echoed, logged or audited.",
+        "properties": {
+          "all_apps": {
+            "type": "boolean"
+          },
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "code": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "image_sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "job_workflow_ref": {
+            "type": "string"
+          },
+          "job_workflow_sha": {
+            "type": "string"
+          },
+          "max_per_hour": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "repository_id": {
+            "type": "string"
+          },
+          "self_hosted": {
+            "type": "boolean"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CIRuleView": {
+        "description": "CIRuleView is a trust rule as the API shows it. Pinned says it matches by RepositoryID and OwnerID (Repository is then for display). Apps are the names of its apps now (an app gone is left out). Audience is the aud a workflow's OIDC token must carry, https://<public.hostname>/ci; \"\" while the public entry is off, when no CI deploy is accepted.",
+        "properties": {
+          "all_apps": {
+            "type": "boolean"
+          },
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "audience": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "disabled_reason": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "image_sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "job_workflow_ref": {
+            "type": "string"
+          },
+          "job_workflow_sha": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "max_per_hour": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "repository_id": {
+            "type": "string"
+          },
+          "self_hosted": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CodeRequest": {
+        "description": "CodeRequest is a body carrying only a current authenticator code (DELETE /v1/ci/rules/{id}). The code is never echoed, logged or audited.",
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ConfirmRotateBody": {
         "description": "ConfirmRotateBody is the body of POST /v1/account/totp/rotate/confirm.",
         "properties": {
@@ -5177,6 +5362,239 @@
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "secrets.write"
+        ]
+      }
+    },
+    "/v1/ci/rules": {
+      "get": {
+        "operationId": "CIRules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CIRuleView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The organisation's CI trust rules, in the order they are tried (by name).",
+        "tags": [
+          "ci"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "org.read"
+        ]
+      },
+      "post": {
+        "description": "Needs a current authenticator code (code); never an agent's. With no repository IDs given, GitHub is asked for a public repository's; a private one's rule is pinned by its first matching token.",
+        "operationId": "CreateCIRule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CIRuleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CIRuleView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Create a CI trust rule.",
+        "tags": [
+          "ci"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "ci.manage"
+        ]
+      }
+    },
+    "/v1/ci/rules/{id}": {
+      "delete": {
+        "description": "Needs a current authenticator code (code); never an agent's.",
+        "operationId": "DeleteCIRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Delete a CI trust rule.",
+        "tags": [
+          "ci"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "ci.manage"
+        ]
+      },
+      "get": {
+        "operationId": "CIRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CIRuleView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "One CI trust rule.",
+        "tags": [
+          "ci"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "org.read"
+        ]
+      },
+      "put": {
+        "description": "Needs a current authenticator code (code); never an agent's. With no repository IDs given, the pin is kept unless the repository changes.",
+        "operationId": "UpdateCIRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CIRuleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CIRuleView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Replace every field of a CI trust rule.",
+        "tags": [
+          "ci"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "ci.manage"
         ]
       }
     },

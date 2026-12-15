@@ -230,6 +230,15 @@ var methodTable = map[string]methodDecl{
 	"RemoveMember":       {check: orgCheck(authz.MembersManage), risk: always("remove a member from the organisation")},
 	"DeleteOrg":          {check: orgCheck(authz.OrgDelete), risk: always("delete the organisation and everything in it")},
 
+	// CI trust rules (cirules.go): read with org.read, since a rule
+	// carries no secret; written by a person holding ci.manage, with a
+	// current authenticator code, never by an agent.
+	"CIRules":      {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
+	"CIRule":       {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
+	"CreateCIRule": {check: orgCheck(authz.CIManage), risk: always("create a CI trust rule"), notForAgents: "manage CI trust rules"},
+	"UpdateCIRule": {check: orgCheck(authz.CIManage), risk: always("change a CI trust rule"), notForAgents: "manage CI trust rules"},
+	"DeleteCIRule": {check: orgCheck(authz.CIManage), risk: always("delete a CI trust rule"), notForAgents: "manage CI trust rules"},
+
 	// The platform: upgrades and what SheerGlass does on its own.
 	"AutoUpdate": {check: operatorCheck(), risk: notRisky},
 	// Operators see organisations' names, not their content, and manage

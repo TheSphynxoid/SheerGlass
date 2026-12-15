@@ -1128,6 +1128,44 @@ func (c *Client) RevokeToken(ctx context.Context, id string) error {
 	return err
 }
 
+// CIRules lists the organisation's CI trust rules, in the order they are
+// tried.
+func (c *Client) CIRules(ctx context.Context) ([]CIRuleView, error) {
+	var out []CIRuleView
+	_, err := c.do(ctx, http.MethodGet, "/v1/ci/rules", c.Token, nil, &out)
+	return out, err
+}
+
+// CIRule is one CI trust rule, by id.
+func (c *Client) CIRule(ctx context.Context, id string) (CIRuleView, error) {
+	var out CIRuleView
+	_, err := c.do(ctx, http.MethodGet, "/v1/ci/rules/"+seg(id), c.Token, nil, &out)
+	return out, err
+}
+
+// CreateCIRule creates a CI trust rule; req.Code is a current
+// authenticator code.
+func (c *Client) CreateCIRule(ctx context.Context, req CIRuleRequest) (CIRuleView, error) {
+	var out CIRuleView
+	_, err := c.do(ctx, http.MethodPost, "/v1/ci/rules", c.Token, req, &out)
+	return out, err
+}
+
+// UpdateCIRule replaces every field of the CI trust rule id; req.Code is a
+// current authenticator code.
+func (c *Client) UpdateCIRule(ctx context.Context, id string, req CIRuleRequest) (CIRuleView, error) {
+	var out CIRuleView
+	_, err := c.do(ctx, http.MethodPut, "/v1/ci/rules/"+seg(id), c.Token, req, &out)
+	return out, err
+}
+
+// DeleteCIRule deletes the CI trust rule id; code is a current
+// authenticator code.
+func (c *Client) DeleteCIRule(ctx context.Context, id, code string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/ci/rules/"+seg(id), c.Token, CodeRequest{Code: code}, nil)
+	return err
+}
+
 // Grants lists the caller's agent grants (the organisation's, for owners
 // and admins).
 func (c *Client) Grants(ctx context.Context) ([]GrantView, error) {

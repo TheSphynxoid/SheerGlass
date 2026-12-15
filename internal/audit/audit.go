@@ -348,11 +348,11 @@ func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, er
 // OrgActionFamilies are the families of the organisation's own actions
 // (the part of an action before its first dot, or the whole action, as
 // "signin"). Their targets are org slugs, accounts, tokens, nodes, hosts,
-// keys and ids, which can equal an app's name, but such an entry is never
-// an app's: an entry from before app ids is matched to an app by name only
-// when its action is in none of these families.
+// CI trust rules, keys and ids, which can equal an app's name, but such an
+// entry is never an app's: an entry from before app ids is matched to an
+// app by name only when its action is in none of these families.
 var OrgActionFamilies = []string{
-	"account", "approval", "auth", "dns", "host", "invite", "member", "node", "oauth", "operator",
+	"account", "approval", "auth", "ci", "dns", "host", "invite", "member", "node", "oauth", "operator",
 	"org", "platform", "ps", "recovery_key", "settings", "signin", "token", "tunnel", "ui", "upgrade",
 }
 

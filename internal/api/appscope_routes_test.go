@@ -243,13 +243,20 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"PATCH /v1/org":                             org403,
 		"DELETE /v1/org":                            org403,
 		// The member list answers with the member alone.
-		"GET /v1/org/members":                             {kind: scopeList},
-		"GET /v1/roles":                                   {kind: scopeList},
-		"PUT /v1/org/members/{account}":                   org403,
-		"DELETE /v1/org/members/{account}":                org403,
-		"DELETE /v1/org/members/{account}/access":         org403,
-		"POST /v1/org/leave":                              {kind: scopeMember}, // run last: dee leaves
-		"POST /v1/org/invites":                            org403,
+		"GET /v1/org/members":                     {kind: scopeList},
+		"GET /v1/roles":                           {kind: scopeList},
+		"PUT /v1/org/members/{account}":           org403,
+		"DELETE /v1/org/members/{account}":        org403,
+		"DELETE /v1/org/members/{account}/access": org403,
+		"POST /v1/org/leave":                      {kind: scopeMember}, // run last: dee leaves
+		"POST /v1/org/invites":                    org403,
+		// CI trust rules: read with org.read, written with ci.manage, both
+		// at organisation scope.
+		"GET /v1/ci/rules":                                org403,
+		"GET /v1/ci/rules/{id}":                           {kind: scopeOrg, vars: map[string]string{"id": "cr-1"}},
+		"POST /v1/ci/rules":                               org403,
+		"PUT /v1/ci/rules/{id}":                           {kind: scopeOrg, vars: map[string]string{"id": "cr-1"}},
+		"DELETE /v1/ci/rules/{id}":                        {kind: scopeOrg, vars: map[string]string{"id": "cr-1"}},
 		"POST /v1/platform/invites":                       skipOperator,
 		"GET /v1/platform/orgs":                           skipOperator,
 		"GET /v1/platform/accounts":                       skipOperator,

@@ -446,6 +446,16 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 		}
 		r = r.WithContext(ctx)
 		if p.kind == kindAgent {
+			// A method no agent may call is refused before anything is
+			// held: a person's approval would not let it through, and the
+			// held request would keep its body (a code, a value). Audited
+			// with the pseudo-permission "agent", as the flag's is
+			// "operator".
+			if neverForAgents[rt.method] {
+				_, msg := ErrorStatus(refuseAgent(p.as(ctx), rt.method))
+				refuse("agent", http.StatusForbidden, msg)
+				return
+			}
 			// An agent's risky request waits for a person (holds.go).
 			var ok bool
 			if r, ok = s.holdGate(w, r, rt, p); !ok {

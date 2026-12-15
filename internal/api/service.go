@@ -12,8 +12,10 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/ciauth"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/data"
+	"github.com/TheSphynxoid/sheerglass/internal/github"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -83,6 +85,15 @@ type Options struct {
 	// something to do now (rename.go): sheerglassd's rename loop runs a
 	// pass. nil: no wake is sent.
 	RenameWake chan struct{}
+	// GitHubAPI is the base of GitHub's REST API (github.DefaultAPI,
+	// https://api.github.com, when ""): a trust rule's creation asks it for
+	// a public repository's IDs. Tests point it at a fake.
+	GitHubAPI string
+	// CIIssuers is the OIDC issuer table CI deploys are verified against:
+	// each trusted iss mapped to the base URL of its discovery document.
+	// nil: ciauth.DefaultIssuers() (GitHub Actions alone). Tests point
+	// GitHub's issuer at a fake.
+	CIIssuers map[string]string
 	// MoveFault, when set (tests), is called by MoveApp after each step of
 	// its transaction (grant, drops, rows, secrets, hosts, boundaries,
 	// spec, fragments, state, audit): an error fails the move there, and
@@ -184,6 +195,12 @@ type Service struct {
 	// moveFault is Options.MoveFault (tests): MoveApp calls it after each
 	// step.
 	moveFault func(step string) error
+
+	// github is the client of GitHub's REST API (Options.GitHubAPI); its
+	// only call in Part A is a rule's repository lookup (cirules.go).
+	github *github.Client
+	// ciIssuers is Options.CIIssuers, or ciauth.DefaultIssuers().
+	ciIssuers map[string]string
 }
 
 // NewService returns a Service over opts.
@@ -201,6 +218,15 @@ func NewService(opts Options) *Service {
 	}
 	if s.poll <= 0 {
 		s.poll = DefaultPollTimeout
+	}
+	api := opts.GitHubAPI
+	if api == "" {
+		api = github.DefaultAPI
+	}
+	s.github = &github.Client{API: api, HTTP: &http.Client{Timeout: repoLookupTimeout}}
+	s.ciIssuers = opts.CIIssuers
+	if s.ciIssuers == nil {
+		s.ciIssuers = ciauth.DefaultIssuers()
 	}
 	s.edgeGW.load(opts.EdgeGatewaysFile)
 	s.publicAct = opts.PublicActivity

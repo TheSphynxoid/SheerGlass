@@ -1,0 +1,25 @@
+{
+  "id": 812345678,
+  "node_id": "R_kgDOExampleA",
+  "name": "shop",
+  "full_name": "acme/shop",
+  "private": false,
+  "owner": {
+    "login": "acme",
+    "id": 98765432,
+    "node_id": "O_kgDOExampleB",
+    "type": "Organization",
+    "site_admin": false
+  },
+  "html_url": "https://github.com/acme/shop",
+  "description": "An invented repository for SheerGlass's tests.",
+  "fork": false,
+  "url": "https://api.github.com/repos/acme/shop",
+  "created_at": "2026-01-02T03:04:05Z",
+  "updated_at": "2026-12-01T10:00:00Z",
+  "pushed_at": "2026-12-14T09:30:00Z",
+  "default_branch": "main",
+  "visibility": "public",
+  "archived": false,
+  "disabled": false
+}

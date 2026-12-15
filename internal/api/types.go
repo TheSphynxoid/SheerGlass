@@ -858,3 +858,74 @@ type RunFinish struct {
 	ExitCode *int   `json:"exit_code,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
+
+// CIRuleRequest is the body of POST /v1/ci/rules and PUT
+// /v1/ci/rules/{id}: a trust rule, every field of it (an update replaces
+// them all). RepositoryID and OwnerID are given together or not at all:
+// none at creation asks GitHub for a public repository's (a private one
+// is pinned by its first matching token); none on an update keeps the
+// rule's pin unless the repository changes. Apps are app names. Zero
+// Events, MaxPerHour and Mode take the defaults (push, workflow_dispatch
+// and release; 30; images). Code is a current authenticator code of the
+// person making the change; it is never echoed, logged or audited.
+type CIRuleRequest struct {
+	Name           string    `json:"name"`
+	Repository     string    `json:"repository"`
+	RepositoryID   string    `json:"repository_id,omitempty"`
+	OwnerID        string    `json:"owner_id,omitempty"`
+	Refs           []string  `json:"refs"`
+	Workflow       string    `json:"workflow"`
+	Environment    string    `json:"environment,omitempty"`
+	JobWorkflowRef string    `json:"job_workflow_ref,omitempty"`
+	JobWorkflowSHA string    `json:"job_workflow_sha,omitempty"`
+	Events         []string  `json:"events,omitempty"`
+	SelfHosted     bool      `json:"self_hosted,omitempty"`
+	AllApps        bool      `json:"all_apps,omitempty"`
+	Apps           []string  `json:"apps,omitempty"`
+	Mode           string    `json:"mode,omitempty"`
+	ImageSources   []string  `json:"image_sources,omitempty"`
+	MaxPerHour     int       `json:"max_per_hour,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at,omitzero"`
+	Code           string    `json:"code"`
+}
+
+// CIRuleView is a trust rule as the API shows it. Pinned says it matches
+// by RepositoryID and OwnerID (Repository is then for display). Apps are
+// the names of its apps now (an app gone is left out). Audience is the
+// aud a workflow's OIDC token must carry, https://<public.hostname>/ci;
+// "" while the public entry is off, when no CI deploy is accepted.
+type CIRuleView struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Version        int64     `json:"version"`
+	Repository     string    `json:"repository"`
+	RepositoryID   string    `json:"repository_id"`
+	OwnerID        string    `json:"owner_id"`
+	Pinned         bool      `json:"pinned"`
+	Refs           []string  `json:"refs"`
+	Workflow       string    `json:"workflow"`
+	Environment    string    `json:"environment"`
+	JobWorkflowRef string    `json:"job_workflow_ref"`
+	JobWorkflowSHA string    `json:"job_workflow_sha"`
+	Events         []string  `json:"events"`
+	SelfHosted     bool      `json:"self_hosted"`
+	AllApps        bool      `json:"all_apps"`
+	Apps           []string  `json:"apps"`
+	Mode           string    `json:"mode"`
+	ImageSources   []string  `json:"image_sources"`
+	MaxPerHour     int       `json:"max_per_hour"`
+	ExpiresAt      time.Time `json:"expires_at,omitzero"`
+	Enabled        bool      `json:"enabled"`
+	DisabledReason string    `json:"disabled_reason,omitempty"`
+	CreatedBy      string    `json:"created_by"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	LastUsedAt     time.Time `json:"last_used_at,omitzero"`
+	Audience       string    `json:"audience"`
+}
+
+// CodeRequest is a body carrying only a current authenticator code (DELETE
+// /v1/ci/rules/{id}). The code is never echoed, logged or audited.
+type CodeRequest struct {
+	Code string `json:"code"`
+}

@@ -303,6 +303,16 @@ func TestNeverForAgents(t *testing.T) {
 			_, err := svc.MoveApp(ctx, a, "galerie", MoveRequest{To: "acme", Plan: "sha256:x"})
 			return err
 		},
+		// CI trust rules: a person's, with their authenticator code.
+		"CreateCIRule": func() error {
+			_, err := svc.CreateCIRule(ctx, a, CIRuleRequest{Name: "x", Code: "123456"})
+			return err
+		},
+		"UpdateCIRule": func() error {
+			_, err := svc.UpdateCIRule(ctx, a, "cr-1", CIRuleRequest{Name: "x", Code: "123456"})
+			return err
+		},
+		"DeleteCIRule": func() error { return svc.DeleteCIRule(ctx, a, "cr-1", "123456") },
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
