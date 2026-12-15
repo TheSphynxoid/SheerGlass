@@ -311,6 +311,12 @@ type Actor struct {
 	GrantID    string `json:"-"`
 	ClientID   string `json:"-"`
 	ClientName string `json:"-"`
+	// AgentLabel, AgentMode and AgentAuto are the agent access's label,
+	// mode (store.ModeCareful or store.ModeAuto; "" for a non-agent) and
+	// auto entries. Set only by accessPrincipal, through principal.as.
+	AgentLabel string   `json:"-"`
+	AgentMode  string   `json:"-"`
+	AgentAuto  []string `json:"-"`
 }
 
 // IsAgent reports whether a is an agent acting under a person's grant.
@@ -335,7 +341,7 @@ func ContextWithSource(ctx context.Context, source string) context.Context {
 func (a Actor) with(ctx context.Context) context.Context {
 	ctx = audit.WithSource(ctx, a.Source)
 	if a.IsAgent() {
-		ctx = audit.WithAgent(ctx, a.ClientID, a.ClientName, a.GrantID)
+		ctx = audit.WithAgent(ctx, a.ClientID, a.ClientName, a.GrantID, a.AgentLabel, a.AgentMode)
 	}
 	return ctx
 }

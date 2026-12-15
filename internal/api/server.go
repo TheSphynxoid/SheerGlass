@@ -397,7 +397,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 		}
 		ctx := audit.WithSource(r.Context(), audit.SourceCLI)
 		if p.kind == kindAgent {
-			ctx = audit.WithAgent(audit.WithSource(r.Context(), audit.SourceOAuth), p.clientID, p.clientName, p.grantID)
+			ctx = audit.WithAgent(audit.WithSource(r.Context(), audit.SourceOAuth), p.clientID, p.clientName, p.grantID, p.agentLabel, p.agentMode)
 		}
 		app := ""
 		if a.check == CheckApp {

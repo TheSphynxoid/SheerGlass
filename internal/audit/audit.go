@@ -55,13 +55,14 @@ func SourceFrom(ctx context.Context) string {
 type agentKey struct{}
 
 // agentInfo is who an agent's entry is attributed to besides the person.
-type agentInfo struct{ clientID, clientName, grant string }
+type agentInfo struct{ clientID, clientName, grant, label, mode string }
 
-// WithAgent returns ctx carrying the client and grant Append adds to an
-// entry's Data as client_id, client_name and grant: ids and names, never a
+// WithAgent returns ctx carrying the client, the access (grant), its label
+// and its mode, which Append adds to an entry's Data as client_id,
+// client_name, grant, agent_label and mode: ids, names and a mode, never a
 // token.
-func WithAgent(ctx context.Context, clientID, clientName, grantID string) context.Context {
-	return context.WithValue(ctx, agentKey{}, agentInfo{clientID, clientName, grantID})
+func WithAgent(ctx context.Context, clientID, clientName, grantID, label, mode string) context.Context {
+	return context.WithValue(ctx, agentKey{}, agentInfo{clientID, clientName, grantID, label, mode})
 }
 
 // DerivedSource derives the source of an entry from its actor: owner is the
@@ -179,11 +180,12 @@ func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 	}
 	if ag, ok := ctx.Value(agentKey{}).(agentInfo); ok && ag.grant != "" {
 		// A copy: the caller's map is not ours to change.
-		data := make(map[string]any, len(e.Data)+3)
+		data := make(map[string]any, len(e.Data)+5)
 		for k, v := range e.Data {
 			data[k] = v
 		}
 		data["client_id"], data["client_name"], data["grant"] = ag.clientID, ag.clientName, ag.grant
+		data["agent_label"], data["mode"] = ag.label, ag.mode
 		e.Data = data
 	}
 	if e.Data == nil {

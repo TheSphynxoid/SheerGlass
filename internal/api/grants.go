@@ -123,7 +123,7 @@ func (s *Service) RevokeGrant(ctx context.Context, a Actor, id string) error {
 		if err := sc.In(tx).DeleteGrant(ctx, g.ID); err != nil {
 			return err
 		}
-		_, err = s.log.In(tx).Append(audit.WithAgent(ctx, g.ClientID, name, g.ID), audit.Entry{OrgID: a.Org, Actor: a.Name,
+		_, err = s.log.In(tx).Append(audit.WithAgent(ctx, g.ClientID, name, g.ID, g.Label, g.Mode), audit.Entry{OrgID: a.Org, Actor: a.Name,
 			Action: "oauth.revoke", Target: g.ID, Data: map[string]any{"token": "grant", "account": g.AccountID}})
 		return err
 	})

@@ -447,7 +447,7 @@ func (s *Service) agentCtx(ctx context.Context, g store.AgentGrant) (context.Con
 	case !errors.Is(err, store.ErrNotFound):
 		return nil, "", err
 	}
-	return audit.WithAgent(audit.WithSource(ctx, SourceOAuth), g.ClientID, c.Name, g.ID), actor, nil
+	return audit.WithAgent(audit.WithSource(ctx, SourceOAuth), g.ClientID, c.Name, g.ID, g.Label, g.Mode), actor, nil
 }
 
 // endGrant deletes grant id with everything it issued and audits action

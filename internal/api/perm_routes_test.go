@@ -33,10 +33,10 @@ func apiIndex(t *testing.T) *astcheck.Index {
 // matches by name, so a field sharing a method's name is a hit unless
 // listed here.
 var apiNotServiceCalls = map[string]string{
-	"reaches Apps":                "authz.Limit.Apps is a limit's app ids, not Service.Apps",
-	"Service.tokenPrincipal Apps": "store.APIToken.Apps is the token's app limit, not Service.Apps",
-	"Service.agentPrincipal Apps": "store.Grant.Apps is the grant's app limit, not Service.Apps",
-	"Server.handleAudit App":      "AuditQuery.App is the filter's app name, not Service.App",
+	"reaches Apps":                 "authz.Limit.Apps is a limit's app ids, not Service.Apps",
+	"Service.tokenPrincipal Apps":  "store.APIToken.Apps is the token's app limit, not Service.Apps",
+	"Service.accessPrincipal Apps": "store.AgentGrant.Apps is the access's app limit, not Service.Apps",
+	"Server.handleAudit App":       "AuditQuery.App is the filter's app name, not Service.App",
 }
 
 // Every exported *Service method has a check with a valid kind, and every
