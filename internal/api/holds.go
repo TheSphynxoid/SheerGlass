@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -125,11 +127,11 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 		body = b
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	// The same for a key the body repeats: the approval shows and binds its
-	// last value, while a handler can keep the first (a later null leaves a
-	// field as it is, and a repeated object is merged into a map).
+	// The same for a key the body repeats, in any case: the approval shows
+	// and binds the keys sorted, each with its last value, while a handler
+	// fills one field from all of them in the order sent.
 	if k, ok := repeatedKey(body); ok {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("the request body gives %q more than once in one object: give each key once", k))
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("the request body gives %q more than once in one object (upper and lower case are one key): give each key once", k))
 		return nil, false
 	}
 	a := p.as(ctx)
@@ -734,13 +736,19 @@ func (s *Server) handleApprovalState(w http.ResponseWriter, r *http.Request, p p
 }
 
 // repeatedKey returns the first key that an object in body, at any depth,
-// gives more than once, compared as decoded ("a" and "\u0061" are one
-// key). It reads body's first JSON value only, and reports nothing from
-// where that is not JSON: a handler refuses such a body.
+// gives more than once, compared as decoded ("a" and "\u0061" are one key)
+// and as encoding/json matches a struct's fields, without case ("a" and
+// "A" are one key too). Only directly inside the body's own "env", a map
+// of environment variables, do keys that differ in case stand apart:
+// http_proxy and HTTP_PROXY are two variables. It reads body's first JSON
+// value only, and reports nothing from where that is not JSON: a handler
+// refuses such a body.
 func repeatedKey(body []byte) (string, bool) {
 	type level struct {
 		keys   map[string]bool // nil for an array
 		isName bool            // an object's next token is a key
+		exact  bool            // keys that differ in case are two keys
+		last   string          // the key whose value is being read, folded
 	}
 	var open []level
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -752,17 +760,24 @@ func repeatedKey(body []byte) (string, bool) {
 		}
 		if n := len(open); n > 0 && open[n-1].isName {
 			if key, ok := tok.(string); ok {
-				if open[n-1].keys[key] {
+				top := &open[n-1]
+				top.last = foldKey(key)
+				same := top.last
+				if top.exact {
+					same = key
+				}
+				if top.keys[same] {
 					return key, true
 				}
-				open[n-1].keys[key] = true
-				open[n-1].isName = false
+				top.keys[same] = true
+				top.isName = false
 				continue
 			}
 		}
 		switch tok {
 		case json.Delim('{'):
-			open = append(open, level{keys: map[string]bool{}, isName: true})
+			exact := len(open) == 1 && open[0].keys != nil && open[0].last == foldKey("env")
+			open = append(open, level{keys: map[string]bool{}, isName: true, exact: exact})
 			continue
 		case json.Delim('['):
 			open = append(open, level{})
@@ -778,6 +793,21 @@ func repeatedKey(body []byte) (string, bool) {
 			top.isName = true
 		}
 	}
+}
+
+// foldKey maps every key that encoding/json takes for one struct field to
+// one string: each rune becomes the smallest of those it folds to, which
+// covers the letters strings.ToLower misses (U+017F for s, U+212A for k).
+func foldKey(key string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, key)
 }
 
 // trailingJSON reports whether body starts with a JSON value and has more
