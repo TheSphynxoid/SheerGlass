@@ -39,6 +39,7 @@ type deployView struct {
 	IPv4Alt   map[string]string   `json:"ipv4_alt,omitempty"`
 	LogDriver string              `json:"log_driver,omitempty"`
 	Labels    map[string]string   `json:"labels,omitempty"`
+	Restart   int64               `json:"restart,omitempty"`
 }
 
 // DeployHash is the config hash of a container on a rolling node: a change
@@ -60,7 +61,7 @@ func DeployHash(c model.Container) (string, error) {
 	v := deployView{
 		Image: c.Image, Env: c.Env, Mounts: c.Mounts, Aliases: c.Aliases,
 		CPUs: c.CPUs, MemoryMB: c.MemoryMB, Ports: c.Ports, Health: c.Health,
-		Cmd: c.Cmd, IPv4: c.IPv4, IPv4Alt: c.IPv4Alt,
+		Cmd: c.Cmd, IPv4: c.IPv4, IPv4Alt: c.IPv4Alt, Restart: c.Restart,
 	}
 	if c.Log != nil {
 		v.LogDriver = c.Log.Driver

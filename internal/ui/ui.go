@@ -318,6 +318,7 @@ var routes = []struct {
 	{Route{http.MethodPost, "/apps/{app}/domains", api.ClassPublic}, action, needsApp(authz.DomainWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setDomain},
 	{Route{http.MethodPost, "/apps/{app}/domains/reset", api.ClassPublic}, action, needsApp(authz.DomainWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).resetDomain},
 	{Route{http.MethodPost, "/apps/{app}/jobs/{job}/run", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).runJob},
+	{Route{http.MethodPost, "/apps/{app}/services/{service}/restart", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).restartService},
 	{Route{http.MethodPost, "/apps/{app}/runs/{id}/stop", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead), (*UI).stopRun},
 	// Renaming and moving an app: organisation acts (a rename frees and
 	// takes a name in the whole organisation; a move needs app.move here,

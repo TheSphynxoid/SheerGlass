@@ -489,6 +489,9 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 				return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
 			}
+			if err := stampRestarts(ctx, all, r.app, &f); err != nil {
+				return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
+			}
 			out.Containers = append(out.Containers, f.Containers...)
 			out.Networks = append(out.Networks, f.Networks...)
 			out.Volumes = append(out.Volumes, f.Volumes...)
@@ -610,6 +613,38 @@ func keepPlatformDeployments(ctx context.Context, node *store.NodeScoped, a *mod
 			n.Labels = maps.Clone(n.Labels)
 		}
 		keep(n.Labels, oldLabels)
+	}
+	return nil
+}
+
+// stampRestarts puts each service's restart generation (RestartService)
+// into the containers of app's fragment f that run it, and hashes those
+// again: the changed hash has the agent replace them through their update
+// mode. A service never restarted (generation 0) is left as stored, so its
+// hash is the one its deploy computed.
+func stampRestarts(ctx context.Context, all *store.Scoped, app string, f *model.Assignment) error {
+	id, err := all.AppIDByName(ctx, app)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	gens, err := all.RestartGens(ctx, id)
+	if err != nil || len(gens) == 0 {
+		return err
+	}
+	for i := range f.Containers {
+		c := &f.Containers[i]
+		gen := gens[c.Labels[resolve.LabelService]]
+		if gen == 0 || c.Labels[resolve.LabelService] == "" {
+			continue
+		}
+		c.Restart = gen
+		c.Labels = maps.Clone(c.Labels)
+		if err := resolve.SetConfigHash(c); err != nil {
+			return err
+		}
 	}
 	return nil
 }

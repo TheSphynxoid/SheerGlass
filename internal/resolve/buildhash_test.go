@@ -259,3 +259,32 @@ func TestStampBuildClonesLabels(t *testing.T) {
 		t.Errorf("stamped labels %v", c.Labels)
 	}
 }
+
+// TestRestartZeroGenKeepsHashes keeps a container never restarted on the
+// hashes it had before restart generations existed (golden values computed
+// on main's code): Restart is omitempty in both hashes.
+func TestRestartZeroGenKeepsHashes(t *testing.T) {
+	c := goldenContainer()
+	c.Restart = 0
+	if got := mustDeploy(t, c); got != "2bc1228ae54a248072fb26e3b1d0f773a241c0d85dca9c8ca6f453135cf804de" {
+		t.Fatalf("deploy hash = %s", got)
+	}
+	if err := SetConfigHash(&c); err != nil {
+		t.Fatal(err)
+	}
+	if c.ConfigHash != "857ff52246bf68f263b257dd82f0467b761e3e236af77602d89da05b5dfc17de" {
+		t.Fatalf("config hash = %s", c.ConfigHash)
+	}
+	// A generation moves both.
+	r := goldenContainer()
+	r.Restart = 1
+	if mustDeploy(t, r) == mustDeploy(t, goldenContainer()) {
+		t.Fatal("deploy hash ignores the restart generation")
+	}
+	if err := SetConfigHash(&r); err != nil {
+		t.Fatal(err)
+	}
+	if r.ConfigHash == c.ConfigHash {
+		t.Fatal("config hash ignores the restart generation")
+	}
+}

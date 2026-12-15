@@ -183,18 +183,19 @@ var methodTable = map[string]methodDecl{
 	// app in the body, not the path: their route admits deploy anywhere,
 	// and the method checks it on the app (at organisation scope when the
 	// request names none), as a record's method checks the record's.
-	"Deploy":       {check: appCheck(authz.Deploy), risk: deployRule},
-	"Redeploy":     {check: appCheck(authz.Deploy), risk: redeployRule},
-	"PlanRedeploy": {check: appCheck(authz.Deploy), risk: notRisky},
-	"StartRun":     {check: appCheck(authz.Deploy), risk: startRunRule},
-	"RunJob":       {check: appCheck(authz.Deploy), risk: notRisky},
-	"RunBackup":    {check: recordCheck(authz.Deploy), risk: notRisky},
-	"CheckBackup":  {check: recordCheck(authz.Deploy), risk: notRisky},
-	"StopRun":      {check: recordCheck(authz.Deploy), risk: notRisky},
-	"SetEnv":       {check: appCheck(authz.EnvWrite), risk: envRule("set")},
-	"ResetEnv":     {check: appCheck(authz.EnvWrite), risk: envRule("reset")},
-	"SetDomain":    {check: appCheck(authz.DomainWrite), risk: always("change the domain an app is served on")},
-	"ResetDomain":  {check: appCheck(authz.DomainWrite), risk: always("reset the domain an app is served on to the one in its spec")},
+	"Deploy":         {check: appCheck(authz.Deploy), risk: deployRule},
+	"Redeploy":       {check: appCheck(authz.Deploy), risk: redeployRule},
+	"PlanRedeploy":   {check: appCheck(authz.Deploy), risk: notRisky},
+	"StartRun":       {check: appCheck(authz.Deploy), risk: startRunRule},
+	"RunJob":         {check: appCheck(authz.Deploy), risk: notRisky},
+	"RestartService": {check: appCheck(authz.Deploy), risk: restartRule},
+	"RunBackup":      {check: recordCheck(authz.Deploy), risk: notRisky},
+	"CheckBackup":    {check: recordCheck(authz.Deploy), risk: notRisky},
+	"StopRun":        {check: recordCheck(authz.Deploy), risk: notRisky},
+	"SetEnv":         {check: appCheck(authz.EnvWrite), risk: envRule("set")},
+	"ResetEnv":       {check: appCheck(authz.EnvWrite), risk: envRule("reset")},
+	"SetDomain":      {check: appCheck(authz.DomainWrite), risk: always("change the domain an app is served on")},
+	"ResetDomain":    {check: appCheck(authz.DomainWrite), risk: always("reset the domain an app is served on to the one in its spec")},
 
 	// Secret values, and what may hold them. A person types the value an
 	// agent asked for (FillSecret), as setting one does; RequestSecretFill

@@ -42,6 +42,8 @@ var routeTable = []route{
 		doc: routeDoc{Summary: "Redeploy an app: its current deployment again, or an earlier one (a rollback).",
 			In: RedeployRequest{}, Out: []any{RedeployResponse{}}, Query: []queryParam{qDryRun},
 			Note: "With dry_run the answer carries only the plan."}},
+	{pattern: "POST /v1/apps/{app}/services/{service}/restart", access: needsApp(authz.Deploy), class: ClassPublic, method: "RestartService", h: (*Server).handleRestartService,
+		doc: routeDoc{Summary: "Restart one service of an app through its update mode, without a new deployment.", Out: []any{RestartResponse{}}}},
 	{pattern: "POST /v1/apps/{app}/rename", access: needsOrg(authz.AppManage), class: ClassPublic, method: "RenameApp", h: (*Server).handleRenameApp,
 		doc: routeDoc{Summary: "Rename an app, touching no container.", In: RenameRequest{}, Out: []any{RenameResult{}}}},
 	{pattern: "GET /v1/apps/{app}/move", access: needsOrg(authz.AppMove), class: ClassPublic, method: "PlanMove", h: (*Server).handlePlanMove,

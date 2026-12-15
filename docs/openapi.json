@@ -1873,6 +1873,31 @@
         },
         "type": "object"
       },
+      "RestartResponse": {
+        "description": "RestartResponse is what RestartService did: the service's new restart generation, when it was raised, and the nodes whose assignment now replaces the service's containers.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "gen": {
+            "type": "integer"
+          },
+          "nodes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RevealResponse": {
         "description": "RevealResponse carries a revealed secret value.",
         "properties": {
@@ -3013,6 +3038,10 @@
           "prior_name": {
             "description": "PriorName is the name the running container has until the runtime renames it, live, to Name; \"\" when no rename is pending. It is part of neither config hash: a rename changes no container.",
             "type": "string"
+          },
+          "restart": {
+            "description": "Restart is the service's restart generation (sheerglass restart): a bump changes both config hashes, so the agent replaces the container through its update mode. 0 (never restarted) is omitted, so a container keeps the hashes it had before generations existed.",
+            "type": "integer"
           },
           "sealed": {
             "items": {
@@ -5011,6 +5040,60 @@
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "secrets.read"
+        ]
+      }
+    },
+    "/v1/apps/{app}/services/{service}/restart": {
+      "post": {
+        "operationId": "RestartService",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestartResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Restart one service of an app through its update mode, without a new deployment.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "deploy"
         ]
       }
     },

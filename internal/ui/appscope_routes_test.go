@@ -109,7 +109,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /apps/{app}/deploy": path, "POST /deploy": org, "POST /apps/{app}/runs": path,
 		"POST /apps/{app}/resources/{resource}/import": path, "POST /apps/{app}/volumes/{volume}/copy": path,
 		"POST /apps/{app}/domains/preview": path, "POST /apps/{app}/domains": path, "POST /apps/{app}/domains/reset": path,
-		"POST /apps/{app}/jobs/{job}/run": path, "POST /apps/{app}/runs/{id}/stop": path,
+		"POST /apps/{app}/jobs/{job}/run": path, "POST /apps/{app}/services/{service}/restart": path, "POST /apps/{app}/runs/{id}/stop": path,
 		"POST /apps/{app}/rename": orgPath, "GET /apps/{app}/move": orgPath, "POST /apps/{app}/move": orgPath,
 		"POST /checklist/{item}/dismiss": org, "POST /checklist/{item}/restore": org, "POST /recovery-key/confirm": org,
 		"GET /nodes": org, "POST /nodes/join-token": org,
@@ -134,7 +134,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		}
 	}
 
-	vars := map[string]string{"id": "rn-0123456789", "job": "nightly", "resource": "data", "volume": "data"}
+	vars := map[string]string{"id": "rn-0123456789", "job": "nightly", "resource": "data", "volume": "data", "service": "web"}
 	call := func(pattern string, c uiAppCase, app string) (int, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(ctx, testwait.Ceiling) // a ceiling on the answer

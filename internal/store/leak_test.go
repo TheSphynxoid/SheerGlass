@@ -116,6 +116,23 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			a2, err2 := sc.Objects(ctx, "a2")
 			return []result{res(err1, a1), res(err2, a2)}
 		},
+		"RestartGens": func(sc *Scoped) []result {
+			a1, err1 := sc.RestartGens(ctx, "id-o1-a1")
+			a2, err2 := sc.RestartGens(ctx, "id-o1-a2")
+			o2, err3 := sc.RestartGens(ctx, "id-o2-a1")
+			return []result{res(err1, a1), res(err2, a2), res(err3, o2)}
+		},
+		"BumpRestart": func(sc *Scoped) []result {
+			// Another app's or organisation's generation is not the handle's
+			// to raise: refused (the protected rows stay as they were).
+			own, err1 := sc.BumpRestart(ctx, "id-o1-a1", "canary-o1-a1-restart", "x", at)
+			o2, err2 := sc.BumpRestart(ctx, "id-o2-a1", "web", "x", at)
+			if err2 != nil && !errors.Is(err2, ErrNotFound) {
+				err2 = fmt.Errorf("want ErrNotFound: %w", err2)
+			}
+			gens, err3 := sc.RestartGens(ctx, "id-o1-a1")
+			return []result{res(err1, own), res(err2, o2), res(err3, gens)}
+		},
 		"AppNames": func(sc *Scoped) []result {
 			a1, err1 := sc.AppNames(ctx, "a1")
 			a2, err2 := sc.AppNames(ctx, "a2")
@@ -721,6 +738,12 @@ func seedLeakWorld(t *testing.T) *Store {
 				id, o, a, mk(a+"-names"), mk(a+"-state"), o, mk(a+"-data"))
 			exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,next_name,created_at) VALUES(?,?,'container','web',?,?,1)`,
 				o, id, mk(a+"-object"), mk(a+"-object-next"))
+			exec(`INSERT INTO service_restarts(org_id,app_id,service,gen,at,by_name) VALUES(?,?,?,1,1,?)`,
+				o, id, mk(a+"-restart"), mk(a+"-restart-by"))
+			exec(`INSERT INTO agent_proposals(org_id,id,app_id,grant_id,account_id,label,client_name,diagnosis,state,basis,created_at,expires_at)
+				VALUES(?,?,?,'g','shared',?,'c',?,'open','{}',1,?)`, o, "prop-"+a, id, mk(a+"-label"), mk(a+"-diagnosis"), leakFar)
+			exec(`INSERT INTO agent_proposal_actions(org_id,proposal_id,idx,app_id,method,pattern,request,request_hash,why,summary,risky,state)
+				VALUES(?,?,0,?,'Redeploy','p',?,'h',?,'s',0,'pending')`, o, "prop-"+a, id, mk(a+"-request"), mk(a+"-why"))
 			exec(`INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(?,?,1,?,?,1)`, o, a, []byte(mk(a+"-spec")), mk(a))
 			exec(`INSERT INTO overrides(org_id,app,path,value,actor,at) VALUES(?,?,'p',?,'x',1)`, o, a, mk(a+"-override"))
 			exec(`INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at)

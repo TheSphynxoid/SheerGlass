@@ -368,6 +368,14 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   deployment's images, and `--deployment <id>` with an earlier one's (a
   quick way back to a known-good build). `--dry-run` prints the image
   changes and changes nothing.
+- `sheerglass restart <app> <service>` restarts one service without a new
+  deployment (`POST /v1/apps/{app}/services/{service}/restart`, the deploy
+  permission). Its containers are replaced through the service's update
+  mode (below): a start-first service rolls with no downtime, a stop-first
+  one stops first. Each restart raises the service's restart generation,
+  which later deploys keep. It is refused while the app has a deployment
+  running. For an agent, restarting a stop-first service that is running
+  and healthy needs the person's approval ("brief downtime").
 
 Nodes pull the images using the `registry.pull_token` setting (and
 `registry.username`, needed on any registry but ghcr.io). If neither is set,

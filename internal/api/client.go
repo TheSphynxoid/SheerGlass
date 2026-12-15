@@ -820,6 +820,14 @@ func (c *Client) RunJob(ctx context.Context, app, job string) (RunInfo, error) {
 	return out, err
 }
 
+// RestartService restarts app's service through its update mode, without
+// a new deployment.
+func (c *Client) RestartService(ctx context.Context, app, service string) (RestartResponse, error) {
+	var out RestartResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/services/"+seg(service)+"/restart", c.Token, nil, &out)
+	return out, err
+}
+
 // Runs lists app's runs, newest first; a non-empty job keeps that job's.
 func (c *Client) Runs(ctx context.Context, app, job string) ([]RunInfo, error) {
 	path := "/v1/apps/" + seg(app) + "/runs"

@@ -36,6 +36,8 @@ commands:
                                  (create your account from an invite and set up its authenticator; signed in, join the invite's organisation with your account)
   deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
+  restart <app> <service> [--json]
+                                 (restart one service through its update mode, with no new deployment)
   apps [--json]
   apps rename <app> <new> [--yes]
                                  (rename an app in this organisation; nothing restarts; its data keeps its name)
@@ -258,6 +260,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.deploy(ctx, args)
 	case "redeploy":
 		return c.redeploy(ctx, args)
+	case "restart":
+		return c.restart(ctx, args)
 	case "apps":
 		return c.apps(ctx, args)
 	case "app":

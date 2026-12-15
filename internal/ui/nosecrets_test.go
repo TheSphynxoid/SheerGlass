@@ -463,11 +463,12 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/redeploy":         {form: url.Values{"deployment_id": {"no-such-deployment"}}},
 		"POST /dns/delete":                  {form: url.Values{"zone": {"no-such-zone"}, "id": {cf}, "confirm": {"yes"}}},
 		// A host is not a secret, so none is typed in: an unknown service.
-		"POST /apps/{app}/domains/preview": {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
-		"POST /apps/{app}/domains":         {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},
-		"POST /apps/{app}/domains/reset":   {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
-		"POST /apps/{app}/jobs/{job}/run":  {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
-		"POST /apps/{app}/runs/{id}/stop":  {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/domains/preview":            {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
+		"POST /apps/{app}/domains":                    {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/domains/reset":              {form: url.Values{"service": {"nosuch"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/jobs/{job}/run":             {path: "/apps/galerie/jobs/nosuch/run", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/services/{service}/restart": {path: "/apps/galerie/services/nosuch/restart", form: url.Values{"confirm": {"yes"}}},
+		"POST /apps/{app}/runs/{id}/stop":             {path: "/apps/galerie/runs/rn-0000000000000000/stop", form: url.Values{"confirm": {"yes"}}},
 		// A confirmed deploy the service refuses (a spec of another app; a
 		// name that is no app name).
 		"POST /apps/{app}/deploy": {form: deployConfirmed(f, "/apps/galerie/deploy",
