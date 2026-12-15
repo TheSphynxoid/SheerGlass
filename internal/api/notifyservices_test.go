@@ -548,6 +548,45 @@ func TestLongPullRaisesNothing(t *testing.T) {
 	}
 }
 
+// A second failed deployment within deploy.failed's 15 minutes is not sent,
+// so the app it takes down must be: service.down follows once the hold of
+// its failure is over.
+func TestSecondFailedDeployTellsTheAppIsDown(t *testing.T) {
+	f := newSvcFixture(t, true)
+	ctx := context.Background()
+	sc := allApps(f.st, org)
+	if _, err := store.Unscoped(f.st, "test: an earlier deployment").ExecContext(ctx,
+		`UPDATE deployments SET started_at=? WHERE org_id=?`, f.t0.Add(-time.Hour).UnixNano(), org); err != nil {
+		t.Fatal(err)
+	}
+	fail := func(id string, at time.Time) {
+		t.Helper()
+		d := store.Deployment{ID: id, OrgID: org, App: "galerie", SpecVersion: 1, State: DeployFailed, StartedAt: at.Add(-time.Minute), FinishedAt: at}
+		if err := sc.PutDeployment(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		f.svc.raiseDeploy(ctx, nil, sc, d)
+	}
+	// The first try fails with the old container serving: one alert.
+	fail("d-try1", f.t0)
+	f.report(t, f.healthy(), f.t0)
+	if es := f.tick(t, f.t0, notify.DeployFailed); len(es) != 1 {
+		t.Fatalf("deploy.failed = %+v", es)
+	}
+	// The second takes the app down.
+	second := f.t0.Add(8 * time.Minute)
+	fail("d-try2", second)
+	f.report(t, f.with(func(c *ContainerState) { c.State = "exited" }), second)
+	for _, d := range []time.Duration{0, 5 * time.Minute, failedHoldMax - time.Second, failedHoldMax, failedHoldMax + serviceRecheck - time.Second} {
+		if es := f.tick(t, second.Add(d), notify.ServiceDown); len(es) != 0 {
+			t.Fatalf("service.down %v after the failure: %+v", d, es)
+		}
+	}
+	if es := f.tick(t, second.Add(failedHoldMax+serviceRecheck), notify.ServiceDown); len(es) != 1 {
+		t.Fatalf("service.down once the hold is over: %+v", es)
+	}
+}
+
 // After SheerGlass starts, a report from before says nothing: the
 // container it shows down may have been up again while SheerGlass was
 // stopped. The next report, the node's answer to its first poll, does.
@@ -694,8 +733,8 @@ func TestBadFragmentLoggedOnce(t *testing.T) {
 }
 
 // After deploy.failed, the deployment's down container raises no
-// service.down until a report shows it running; down again after that,
-// it does.
+// service.down for failedHoldMax, or until a report shows it running; down
+// after either, it does.
 func TestFailedDeployHoldsServiceDown(t *testing.T) {
 	f := newSvcFixture(t, false)
 	t0 := f.t0
@@ -704,12 +743,12 @@ func TestFailedDeployHoldsServiceDown(t *testing.T) {
 	if es := pendingOf(t, f.fixture, org, false, notify.DeployFailed); len(es) != 1 {
 		t.Fatalf("deploy.failed = %+v", es)
 	}
-	for _, d := range []time.Duration{0, 2 * time.Minute, 10 * time.Minute, time.Hour} {
+	for _, d := range []time.Duration{0, 2 * time.Minute, 10 * time.Minute} {
 		if es := f.tick(t, t0.Add(d), notify.ServiceDown); len(es) != 0 {
 			t.Fatalf("service.down after deploy.failed at %v: %+v", d, es)
 		}
 	}
-	up := t0.Add(2 * time.Hour)
+	up := t0.Add(11 * time.Minute)
 	f.report(t, f.healthy(), up)
 	f.tick(t, up, notify.ServiceDown)
 	f.report(t, f.with(func(c *ContainerState) { c.State = "exited" }), up.Add(time.Minute))

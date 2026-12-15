@@ -34,19 +34,18 @@ import (
 //
 // A report that could not list the containers (containers_unknown) says
 // nothing about them: no condition is raised, closed or timed from it. A
-// report older than reportStaleAfter says nothing either, nor one made
-// before SheerGlass started (what changed while it was stopped is in the
-// next, which the node is asked for at its first poll), and one of a
-// generation older than the node's assignment says nothing about the
-// containers it does not list (the agent has not applied the assignment
-// that names them yet). An app on whose containers work is being done on
-// purpose (a deployment running, a rename, a move or the live prefix
+// report older than reportStaleAfter says nothing either, nor one made before
+// SheerGlass started (what changed while it was stopped is in the next, which
+// the node is asked for at its first poll), and one of a generation older
+// than the node's assignment says nothing about the containers it does not
+// list (the agent has not applied the assignment that names them yet). An app on whose containers work is being
+// done on purpose (a deployment running, a rename, a move or the live prefix
 // rename) raises nothing, and its timers restart, for onPurposeMax from the
 // work's start: work that never ends hides nothing for good. After a failed
 // deployment, a container that is not running raises no service.down
-// (deploy.failed alerted already) until a report shows it running or a
-// newer deployment is made. The box's own (_platform) containers are not
-// watched. A node that is not online is left to node.down.
+// (deploy.failed alerted already) for failedHoldMax, or until a report shows
+// it running or a newer deployment is made. The box's own (_platform)
+// containers are not watched. A node that is not online is left to node.down.
 //
 // A service incident whose container is no longer in its app's fragments
 // (the service was removed, the app moved to another node, deleted or
@@ -85,6 +84,10 @@ const (
 	// that: the node reports nothing while it applies, and its last report
 	// shows the old containers running.
 	onPurposeMax = 15 * time.Minute
+	// failedHoldMax is how long after it failed a deployment holds back its
+	// down containers' service.down. It is deploy.failed's window: a second
+	// failure within it is not sent, so what it took down must be.
+	failedHoldMax = 15 * time.Minute
 )
 
 // svcData is a container's watch state beside its down timer (the state's
@@ -368,8 +371,9 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 // appWatchInfo reports whether work is being done on the containers of app
 // (with id) on purpose (onPurpose): a deployment running, a rename or a
 // move, or the live prefix rename, begun less than onPurposeMax before now.
-// Its containers going away or restarting then is no incident. failed is the id of app's latest deployment when it failed
-// ("" otherwise).
+// Its containers going away or restarting then is no incident. failed is
+// the id of app's latest deployment when it failed less than failedHoldMax
+// before now ("" otherwise).
 func (s *Service) appWatchInfo(ctx context.Context, sc *store.Scoped, id, app string, now time.Time) (onPurpose bool, failed string, err error) {
 	fresh := func(since time.Time) bool { return now.Sub(since) < onPurposeMax }
 	state, since, err := sc.AppState(ctx, app)
@@ -402,7 +406,7 @@ func (s *Service) appWatchInfo(ctx context.Context, sc *store.Scoped, id, app st
 			return fresh(d.StartedAt), "", nil
 		}
 	}
-	if len(ds) > 0 && ds[0].State == DeployFailed {
+	if len(ds) > 0 && ds[0].State == DeployFailed && now.Sub(ds[0].FinishedAt) < failedHoldMax {
 		failed = ds[0].ID
 	}
 	return false, failed, nil
@@ -444,7 +448,7 @@ type containerWatch struct {
 	// an older agent a 0 is unknown.
 	countsKnown bool
 	onPurpose   bool
-	// failedDeploy is the app's latest deployment when it failed.
+	// failedDeploy is the app's latest deployment when it failed lately.
 	failedDeploy string
 }
 
@@ -492,7 +496,7 @@ func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w contai
 
 	down := !w.present || (cs.State != StateRunning && cs.State != "restarting")
 	unhealthy := w.present && cs.Health == "unhealthy"
-	// After a failed deployment, its down containers were alerted as
+	// Lately after a failed deployment, its down containers were alerted as
 	// deploy.failed: held until one is seen running.
 	heldByFailure := false
 	if w.failedDeploy != "" && d.UpAfter != w.failedDeploy {
