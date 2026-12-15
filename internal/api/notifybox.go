@@ -11,25 +11,33 @@ import (
 // them. They are channels of the default organisation marked box, but
 // apart from its own: its NotifyChannels never lists them, and its
 // channel routes never find them by name. Each method needs the operator
-// flag, and each change is audited in the platform log as
-// platform.notify_channel_*. A box channel's URL and webhook secret are
-// kept and shown exactly as an organisation's (notifychannels.go).
+// flag (boxChannels refuses anyone else), and each change, the vault's
+// entries of its URL and secret included, is audited in the platform log
+// (platform.notify_channel_*), never the default organisation's. A box
+// channel's URL and webhook secret are kept and shown exactly as an
+// organisation's (notifychannels.go).
 
-// boxChannels is the box's channel set: the default organisation's box
-// channels, through a handle on every app of it.
-func (s *Service) boxChannels() channelSet {
+// boxChannels is the box's channel set for a: the default organisation's
+// box channels, through a handle on every app of it. It refuses an actor
+// without the operator flag itself, so no caller hands the handle out
+// unchecked.
+func (s *Service) boxChannels(a Actor) (channelSet, error) {
+	if err := needOperator(a); err != nil {
+		return channelSet{}, err
+	}
 	def := s.settings.DefaultOrg()
-	return channelSet{sc: s.systemScope(def), org: def, box: true}
+	return channelSet{sc: s.systemScope(def), org: def, box: true}, nil
 }
 
 // BoxChannels lists the box's channels, by name: their service and
 // redacted host, never a URL or secret.
 func (s *Service) BoxChannels(ctx context.Context, a Actor) ([]ChannelView, error) {
 	ctx = a.with(ctx)
-	if err := needOperator(a); err != nil {
+	box, err := s.boxChannels(a)
+	if err != nil {
 		return nil, err
 	}
-	cs, err := s.boxChannels().sc.NotifyChannels(ctx, true)
+	cs, err := box.sc.NotifyChannels(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -44,29 +52,32 @@ func (s *Service) BoxChannels(ctx context.Context, a Actor) ([]ChannelView, erro
 // organisation's.
 func (s *Service) CreateBoxChannel(ctx context.Context, a Actor, req ChannelRequest) (ChannelCreated, error) {
 	ctx = a.with(ctx)
-	if err := needOperator(a); err != nil {
+	box, err := s.boxChannels(a)
+	if err != nil {
 		return ChannelCreated{}, err
 	}
-	return s.createChannel(ctx, a, s.boxChannels(), req)
+	return s.createChannel(ctx, a, box, req)
 }
 
 // UpdateBoxChannel renames a box channel, replaces its URL, or turns it
 // on or off, as UpdateChannel does an organisation's.
 func (s *Service) UpdateBoxChannel(ctx context.Context, a Actor, name string, req ChannelUpdate) error {
 	ctx = a.with(ctx)
-	if err := needOperator(a); err != nil {
+	box, err := s.boxChannels(a)
+	if err != nil {
 		return err
 	}
-	return s.updateChannel(ctx, a, s.boxChannels(), name, req)
+	return s.updateChannel(ctx, a, box, name, req)
 }
 
 // DeleteBoxChannel removes a box channel and its secrets.
 func (s *Service) DeleteBoxChannel(ctx context.Context, a Actor, name string) error {
 	ctx = a.with(ctx)
-	if err := needOperator(a); err != nil {
+	box, err := s.boxChannels(a)
+	if err != nil {
 		return err
 	}
-	return s.deleteChannel(ctx, a, s.boxChannels(), name)
+	return s.deleteChannel(ctx, a, box, name)
 }
 
 // RotateBoxWebhookSecret replaces a box webhook's signing secret and
@@ -76,20 +87,22 @@ func (s *Service) RotateBoxWebhookSecret(ctx context.Context, a Actor, name stri
 		return "", err
 	}
 	ctx = a.with(ctx)
-	if err := needOperator(a); err != nil {
+	box, err := s.boxChannels(a)
+	if err != nil {
 		return "", err
 	}
-	return s.rotateWebhookSecret(ctx, a, s.boxChannels(), name)
+	return s.rotateWebhookSecret(ctx, a, box, name)
 }
 
 // TestBoxChannel sends a test message through a box channel, on or off,
 // and answers the provider's answer, redacted of its URL and secret.
 func (s *Service) TestBoxChannel(ctx context.Context, a Actor, name string) (ChannelTestResult, error) {
 	ctx = a.with(ctx)
-	if err := needOperator(a); err != nil {
+	box, err := s.boxChannels(a)
+	if err != nil {
 		return ChannelTestResult{}, err
 	}
-	return s.testChannel(ctx, a, s.boxChannels(), name)
+	return s.testChannel(ctx, a, box, name)
 }
 
 // The HTTP handlers of the box channel routes.

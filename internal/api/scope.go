@@ -149,7 +149,7 @@ var systemScopeCallers = map[string]string{
 	"Service.UpdateChannel":       "channel secrets are the organisation's, not an app's",
 	"Service.RotateWebhookSecret": "channel secrets are the organisation's, not an app's",
 	"Service.TestChannel":         "channel secrets are the organisation's, not an app's",
-	"Service.boxChannels":         "the box's channels are the operators', kept in the default organisation; every caller checks the operator flag itself",
+	"Service.boxChannels":         "the box's channels are the operators', kept in the default organisation; it refuses an actor without the operator flag before making the handle",
 
 	// The organisation's own audit entries, which carry no app id.
 	"Service.lastWriter":      "the DNS listing names the app that last wrote a record, from the organisation's dns.change entries, which carry no app id",

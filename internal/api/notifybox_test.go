@@ -242,3 +242,66 @@ func TestBoxChannelLifecycle(t *testing.T) {
 		t.Errorf("a private host = %v", err)
 	}
 }
+
+// A box channel's add, change, rotation, test and removal leave no trace
+// in the default organisation's log, not even the vault's entries of its
+// URL and secret: they are in the platform log. A member who reads the
+// organisation's audit log sees exactly what they saw before. The
+// organisation's own channel still writes its vault entries to its log.
+func TestBoxChannelLeavesNoTraceInDefaultOrg(t *testing.T) {
+	f := notifyFixture(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	op, member := operatorOf(org), memberActor(t, f.st, org, "mia", RoleAdmin)
+	seen := func() string {
+		t.Helper()
+		es, err := svc.Audit(ctx, member, AuditQuery{Limit: 1000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return toJSON(t, es)
+	}
+	before, rawBefore := seen(), allAudit(t, f, org)
+	if _, err := svc.CreateBoxChannel(ctx, op, ChannelRequest{Name: "ops", Service: "slack", URL: slackURL}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateBoxChannel(ctx, op, ChannelRequest{Name: "hook", Service: "webhook", URL: "https://hooks.example.net/p4th"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.UpdateBoxChannel(ctx, op, "ops", ChannelUpdate{URL: ptr(slackURL + "x"), Name: ptr("pager")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RotateBoxWebhookSecret(ctx, op, "hook"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.TestBoxChannel(ctx, op, "pager"); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"pager", "hook"} {
+		if err := svc.DeleteBoxChannel(ctx, op, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after := seen(); after != before {
+		t.Errorf("a member's audit view changed:\nbefore %s\nafter  %s", before, after)
+	}
+	if raw := allAudit(t, f, org); raw != rawBefore {
+		t.Errorf("the default organisation's log changed: %s", raw)
+	}
+	platform := allAudit(t, f, platformOrg)
+	for _, want := range []string{`"secret.set"`, `"secret.delete"`, notifyVaultApp, "platform.notify_channel_remove"} {
+		if !strings.Contains(platform, want) {
+			t.Errorf("the platform log has no %s: %s", want, platform)
+		}
+	}
+	if v, err := f.log.Verify(ctx, allApps(f.st, platformOrg)); err != nil || v != 0 {
+		t.Errorf("platform chain verify = %d, %v", v, err)
+	}
+	// The organisation's own channel is audited in its own log, as before.
+	if _, err := svc.CreateChannel(ctx, member, ChannelRequest{Name: "ops", Service: "slack", URL: slackURL}); err != nil {
+		t.Fatal(err)
+	}
+	if raw := allAudit(t, f, org); !strings.Contains(raw, `"secret.set"`) || !strings.Contains(raw, `"notify.channel_add"`) {
+		t.Errorf("the organisation's channel left no entries in its log: %s", raw)
+	}
+}

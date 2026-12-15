@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -103,23 +104,30 @@ type channelSet struct {
 	box bool
 }
 
-// channelTx runs fn in one transaction on cs's organisation. record
-// appends fn's audit entry in that transaction: an organisation's channel
-// is audited in its log as notify.<action>, a box channel in the platform
-// log as platform.notify_<action> (an organisation's log never shows the
-// operators' channels).
+// channelTx runs fn in one transaction on cs's organisation, with the
+// context fn's writes use. record appends fn's audit entry in that
+// transaction: an organisation's channel is audited in its log as
+// notify.<action>, a box channel in the platform log as
+// platform.notify_<action>, the vault's secret.* entries of its URL and
+// secret with it (an organisation's log never shows the operators'
+// channels).
 func (s *Service) channelTx(ctx context.Context, cs channelSet, a Actor,
-	fn func(tx *store.Scoped, record func(action, target string, data map[string]any) error) error) error {
+	fn func(ctx context.Context, tx *store.Scoped, record func(action, target string, data map[string]any) error) error) error {
 	if !cs.box {
 		return cs.sc.Tx(ctx, func(tx *store.Scoped) error {
-			return fn(tx, func(action, target string, data map[string]any) error {
+			return fn(ctx, tx, func(action, target string, data map[string]any) error {
 				return s.auditNotify(ctx, tx, a, "", "notify."+action, target, data)
 			})
 		})
 	}
 	return s.st.Tx(ctx, func(st *store.Store) error {
-		return fn(cs.sc.In(st), func(action, target string, data map[string]any) error {
-			_, err := s.log.In(st).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.notify_" + action,
+		// The vault's own entries of the channel's URL and secret go to the
+		// platform log too, in this transaction: the default organisation's
+		// log shows no trace of a box channel.
+		plog := s.log.In(st)
+		ctx := secrets.AuditTo(ctx, plog, platformOrg)
+		return fn(ctx, cs.sc.In(st), func(action, target string, data map[string]any) error {
+			_, err := plog.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.notify_" + action,
 				Target: target, Data: data})
 			return err
 		})
@@ -222,7 +230,7 @@ func (s *Service) createChannel(ctx context.Context, a Actor, cs channelSet, req
 	}
 	c := store.NotifyChannel{ID: id, Name: req.Name, Box: cs.box, Kind: channelKind(req.Service), Service: req.Service, Display: display,
 		Enabled: true, CreatedBy: a.Name, CreatedAt: s.now()}
-	err = s.channelTx(ctx, cs, a, func(tx *store.Scoped, record func(string, string, map[string]any) error) error {
+	err = s.channelTx(ctx, cs, a, func(ctx context.Context, tx *store.Scoped, record func(string, string, map[string]any) error) error {
 		if err := tx.PutNotifyChannel(ctx, c); err != nil {
 			return err
 		}
@@ -277,7 +285,7 @@ func (s *Service) updateChannel(ctx context.Context, a Actor, cs channelSet, nam
 		}
 	}
 	data := map[string]any{"name": cur.Name, "service": cur.Service}
-	err = s.channelTx(ctx, cs, a, func(tx *store.Scoped, record func(string, string, map[string]any) error) error {
+	err = s.channelTx(ctx, cs, a, func(ctx context.Context, tx *store.Scoped, record func(string, string, map[string]any) error) error {
 		c, err := channelByName(ctx, tx, cs.box, name)
 		if err != nil {
 			return err
@@ -329,7 +337,7 @@ func (s *Service) DeleteChannel(ctx context.Context, a Actor, name string) error
 // sends to a box channel (every box event goes to every box channel), so
 // only an organisation's channel is checked against the rules.
 func (s *Service) deleteChannel(ctx context.Context, a Actor, cs channelSet, name string) error {
-	return s.channelTx(ctx, cs, a, func(tx *store.Scoped, record func(string, string, map[string]any) error) error {
+	return s.channelTx(ctx, cs, a, func(ctx context.Context, tx *store.Scoped, record func(string, string, map[string]any) error) error {
 		c, err := channelByName(ctx, tx, cs.box, name)
 		if err != nil {
 			return err
@@ -381,7 +389,7 @@ func (s *Service) rotateWebhookSecret(ctx context.Context, a Actor, cs channelSe
 	if err != nil {
 		return "", err
 	}
-	err = s.channelTx(ctx, cs, a, func(tx *store.Scoped, record func(string, string, map[string]any) error) error {
+	err = s.channelTx(ctx, cs, a, func(ctx context.Context, tx *store.Scoped, record func(string, string, map[string]any) error) error {
 		c, err := channelByName(ctx, tx, cs.box, name)
 		if err != nil {
 			return err
