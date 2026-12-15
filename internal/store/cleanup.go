@@ -127,7 +127,7 @@ func (s *Store) CleanupRuns(ctx context.Context, nodeID string, limit int) ([]mo
 	return out, rows.Err()
 }
 
-// NodeDeployment is one done deployment of an app with a fragment on a
+// NodeDeployment is one done or running deployment of an app with a fragment on a
 // node: its id, the images it was given (service to image, for build
 // services) and the spec it deployed (nil when that version is gone).
 type NodeDeployment struct {
@@ -136,25 +136,26 @@ type NodeDeployment struct {
 	Images       map[string]string
 	Spec         []byte
 	StartedAt    time.Time
+	Running      bool // not finished yet
 }
 
 // NodeDeployments lists, for each app of the handle's node's organisations
 // that has a fragment on the node (a container, volume or network there),
-// its newest perApp done deployments, newest first, each with its spec;
-// by organisation, then app. A failed or running deployment is not
-// listed: only one that finished is a rollback target.
+// its newest perApp done deployments, newest first, each with its spec,
+// then its newest perApp running ones (Running); by organisation, then app.
+// A failed deployment is not listed: it is no rollback target.
 func (nc *NodeScoped) NodeDeployments(ctx context.Context, perApp int) ([]NodeDeployment, error) {
 	if perApp <= 0 {
 		return nil, fmt.Errorf("store: node deployments: perApp %d", perApp)
 	}
-	rows, err := nc.Q().QueryContext(ctx, `SELECT org_id, app, id, spec_version, images, started_at, raw FROM (
-		SELECT d.org_id AS org_id, d.app AS app, d.id AS id, d.spec_version AS spec_version, d.images AS images, d.started_at AS started_at, s.raw AS raw,
-			ROW_NUMBER() OVER (PARTITION BY d.org_id, d.app ORDER BY d.started_at DESC, d.id DESC) AS n
+	rows, err := nc.Q().QueryContext(ctx, `SELECT org_id, app, id, spec_version, images, started_at, raw, state FROM (
+		SELECT d.org_id AS org_id, d.app AS app, d.id AS id, d.spec_version AS spec_version, d.images AS images, d.started_at AS started_at, s.raw AS raw, d.state AS state,
+			ROW_NUMBER() OVER (PARTITION BY d.org_id, d.app, d.state ORDER BY d.started_at DESC, d.id DESC) AS n
 		FROM deployments d
 		JOIN app_fragments f ON f.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND f.org_id=d.org_id AND f.app=d.app AND f.node_id=@sg_node
 		LEFT JOIN specs s ON s.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND s.org_id=d.org_id AND s.app=d.app AND s.version=d.spec_version
-		WHERE d.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND d.state='done'
-	) WHERE n<=@per ORDER BY org_id, app, n`, sql.Named("per", perApp))
+		WHERE d.org_id IN (SELECT value FROM json_each(@sg_node_orgs)) AND d.state IN ('done','running')
+	) WHERE n<=@per ORDER BY org_id, app, state, n`, sql.Named("per", perApp))
 	if err != nil {
 		return nil, err
 	}
@@ -162,15 +163,15 @@ func (nc *NodeScoped) NodeDeployments(ctx context.Context, perApp int) ([]NodeDe
 	var out []NodeDeployment
 	for rows.Next() {
 		var d NodeDeployment
-		var images string
+		var images, state string
 		var st int64
-		if err := rows.Scan(&d.Org, &d.App, &d.ID, &d.SpecVersion, &images, &st, &d.Spec); err != nil {
+		if err := rows.Scan(&d.Org, &d.App, &d.ID, &d.SpecVersion, &images, &st, &d.Spec, &state); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(images), &d.Images); err != nil {
 			return nil, fmt.Errorf("store: deployment %s: images: %w", d.ID, err)
 		}
-		d.StartedAt = fromTS(st)
+		d.StartedAt, d.Running = fromTS(st), state == "running"
 		out = append(out, d)
 	}
 	return out, rows.Err()

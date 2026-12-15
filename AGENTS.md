@@ -271,8 +271,11 @@ code:
 - `internal/agent` and `internal/runtime/docker` guard image cleanup, which
   deletes images as root: when unsure, it keeps. `TestCleanupRetention` has
   a case for each rule of what is kept and removed;
-  `TestCleanupFetchesBeforeTheLock`, `TestCleanupHoldIsBoundedAndReleased`
-  and `TestWorkLockNeverLocks` keep work from waiting behind it;
+  `TestCleanupYieldsToWork`, `TestCleanupFetchesBeforeTheLock`,
+  `TestCleanupHoldIsBoundedAndReleased` and `TestWorkLockNeverLocks` keep
+  work's wait for it bounded, to the engine call under way;
+  `TestCleanupKeepsARollbacksImage` keeps the image of an assignment that
+  arrives during it;
   `TestUntagImageKeeps` and `TestCleanupNeverForces` keep a removal to one
   exact ref, checked again right before, never forced, never pruning.
 

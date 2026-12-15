@@ -129,7 +129,7 @@ func newCleanupRig(t *testing.T, at time.Time) *cleanupRig {
 	r := &cleanupRig{t: t, s: newCleanupServer(t), rt: &fakeRuntime{}, clk: clock.NewFake(at), logs: &logLines{}}
 	r.a = newTestAgent(t, r.s.srv.URL, t.TempDir(), r.rt)
 	r.a.Logf = r.logs.logf
-	r.a.cleanupClock = r.clk
+	r.a.cleanupClock, r.a.imageClock = r.clk, r.clk
 	r.a.hold(&model.Assignment{})
 	r.disk(50)
 	r.rt.images = []runtime.Image{tagged("i1", rigRef)}
@@ -381,7 +381,7 @@ func TestCleanupHoldIsBoundedAndReleased(t *testing.T) {
 		r.a.mu.Lock() // Run's loop at work: cleanup must not need it
 		r.check()
 		r.a.mu.Unlock()
-		if calls.Load() != 3 || bad.Load() != 0 || len(r.s.got()) != 1 {
+		if calls.Load() != 2 || bad.Load() != 0 || len(r.s.got()) != 1 {
 			t.Errorf("%d engine calls, %d of them unbounded or without the hold; results %+v", calls.Load(), bad.Load(), r.s.got())
 		}
 	})
@@ -416,11 +416,7 @@ func TestCleanupHoldIsBoundedAndReleased(t *testing.T) {
 func TestCleanupRefusalsAndBudget(t *testing.T) {
 	three := func(t *testing.T) *cleanupRig {
 		r := newCleanupRig(t, cleanupNow)
-		for i := 2; i <= 3; i++ {
-			id, ref := fmt.Sprintf("i%d", i), fmt.Sprintf("example.net/shop/web:old%d", i)
-			r.rt.images = append(r.rt.images, tagged(id, ref))
-			r.a.imageRecordBook().note(runtime.ImageUse{Ref: ref, ID: id, Pulled: true, Service: "run:run"}, cleanupNow.Add(-longAgo))
-		}
+		r.threeOld()
 		r.request("cr-1")
 		return r
 	}
@@ -463,6 +459,148 @@ func TestCleanupRefusalsAndBudget(t *testing.T) {
 		r.check()
 		if got := r.s.got(); len(got) != 1 || len(got[0].Removed) != 1 || got[0].Kept[keptNextRun] != 2 || !got[0].OK {
 			t.Errorf("results %+v, want one removed and two left for the next run", got)
+		}
+	})
+}
+
+// threeOld gives r two more old images to remove, i2 and i3.
+func (r *cleanupRig) threeOld() {
+	for i := 2; i <= 3; i++ {
+		id, ref := fmt.Sprintf("i%d", i), fmt.Sprintf("%s%d", rigRef, i)
+		r.rt.images = append(r.rt.images, tagged(id, ref))
+		r.a.imageRecordBook().note(runtime.ImageUse{Ref: ref, ID: id, Pulled: true, Service: "run:run"}, cleanupNow.Add(-longAgo))
+	}
+}
+
+// Work that arrives during a pass waits for the removal under way, not for
+// the pass: it has the lock before the next removal.
+func TestCleanupYieldsToWork(t *testing.T) {
+	r := newCleanupRig(t, cleanupNow)
+	r.threeOld()
+	inner := r.rt.untag
+	got := make(chan int, 1) // how many were removed when the work got the lock
+	r.rt.untag = func(ctx context.Context, id, ref string) (bool, error) {
+		if id == "i1" {
+			go func() {
+				release := r.a.work.shared()
+				defer release()
+				got <- len(r.untagged())
+			}()
+			testwait.For(t, "the work to wait", r.a.work.awaited)
+		}
+		return inner(ctx, id, ref)
+	}
+	r.request("cr-1")
+	r.start()
+	r.check()
+	select {
+	case n := <-got:
+		if n != 1 {
+			t.Errorf("the work waited for %d removals, want 1", n)
+		}
+	case <-time.After(testwait.Ceiling):
+		t.Fatal("the work never got the lock")
+	}
+	if res := r.s.got(); len(res) != 1 || !res[0].OK || len(res[0].Removed) != 1 || res[0].Kept[keptNextRun] != 2 {
+		t.Errorf("results %+v, want one removed and two left for the next run", res)
+	}
+	if r.a.work.awaited() {
+		t.Error("the lock still counts a waiter")
+	}
+}
+
+// A rollback that arrives during a pass, to an image the pass was about to
+// remove, keeps it: also before its apply waits for the lock.
+func TestCleanupKeepsARollbacksImage(t *testing.T) {
+	r := newCleanupRig(t, cleanupNow)
+	r.threeOld()
+	inner := r.rt.untag
+	r.rt.untag = func(ctx context.Context, id, ref string) (bool, error) {
+		r.a.hold(running(rigRef + "2"))
+		return inner(ctx, id, ref)
+	}
+	r.request("cr-1")
+	r.start()
+	r.check()
+	if got := r.untagged(); !slices.Equal(got, []string{rigRef}) {
+		t.Fatalf("untagged %v after the rollback came, want only the one under way", got)
+	}
+	// The next run plans with the new assignment.
+	r.request("cr-2")
+	r.check()
+	if got := r.untagged(); !slices.Equal(got, []string{rigRef, rigRef + "3"}) {
+		t.Errorf("untagged %v, want the rollback's image kept", got)
+	}
+}
+
+// A node without a record (an upgrade to v0.18.0) or whose record was
+// corrupt keeps an old deployment's image it has no record of, until the
+// new record has covered the window; a restart does not start it over.
+func TestCleanupNewRecordWaitsTheWindow(t *testing.T) {
+	for name, content := range map[string]string{"upgraded": "", "corrupt": "not json"} {
+		t.Run(name, func(t *testing.T) {
+			r := newCleanupRig(t, cleanupNow)
+			r.rt.images = []runtime.Image{tagged("i1", webRef(1))}
+			r.s.history = histories(historyOf("shop", "web", webRef(5), webRef(4), webRef(3), webRef(1)))
+			r.a.StateDir = t.TempDir()
+			if content != "" {
+				if err := os.WriteFile(filepath.Join(r.a.StateDir, ImagesFile), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restart := func() (stop func()) {
+				r.a.images, r.a.imagesOnce = nil, sync.Once{}
+				m := r.clk.Mark()
+				stop = r.a.runCleanup(context.Background())
+				r.clk.BlockUntilNew(m, 1)
+				return stop
+			}
+			stop := restart()
+			r.request("cr-1")
+			r.check()
+			stop()
+			if got := r.s.got(); len(got) != 1 || len(got[0].Removed) != 0 || got[0].Kept[keptUnknown] != 1 {
+				t.Fatalf("first run %+v, want the image kept as %s", got, keptUnknown)
+			}
+			r.clk.Advance(cleanupWindow - 2*cleanupEvery)
+			stop = restart()
+			t.Cleanup(func() { stop() })
+			r.request("cr-2") // at the window's end
+			r.check()
+			if got := r.s.got(); len(got) != 2 || !slices.Equal(r.untagged(), []string{webRef(1)}) {
+				t.Errorf("after the window: results %+v, untagged %v", got, r.untagged())
+			}
+		})
+	}
+}
+
+// What a run removed before the agent's stop cut it short is reported, as
+// a run of its own; the request stays pending.
+func TestCleanupStoppedRunReported(t *testing.T) {
+	r := newCleanupRig(t, cleanupNow)
+	r.threeOld()
+	ctx, cancel := context.WithCancel(context.Background())
+	inner := r.rt.untag
+	r.rt.untag = func(uctx context.Context, id, ref string) (bool, error) {
+		if id == "i2" {
+			cancel()
+			return false, context.Canceled
+		}
+		return inner(uctx, id, ref)
+	}
+	r.request("cr-1")
+	stop := r.a.runCleanup(ctx)
+	r.clk.BlockUntil(1)
+	r.clk.Advance(cleanupEvery)
+	testwait.For(t, "the stopped run's report", func() bool { return len(r.s.got()) == 1 })
+	stop()
+	got := r.s.got()
+	if len(got) != 1 || got[0].RequestID != "" || !got[0].OK || len(got[0].Removed) != 1 {
+		t.Errorf("results %+v, want the one removal", got)
+	}
+	r.s.set(func(s *cleanupServer) {
+		if !slices.Equal(s.requests, []string{"cr-1"}) {
+			t.Errorf("pending %v, want the request", s.requests)
 		}
 	})
 }

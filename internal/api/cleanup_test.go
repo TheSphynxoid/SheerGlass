@@ -223,6 +223,8 @@ func TestCleanupImagesOnlyGrantedOrgs(t *testing.T) {
 	if err := allApps(f.st, org).PutDeployment(ctx, deps[0]); err != nil {
 		t.Fatal(err)
 	}
+	// A running one's image is listed apart: it takes no done one's place.
+	deployAs(t, f, org, "shop", "name: shop\nservices:\n  web:\n    image: nginx:next\n", nil)
 	deployAs(t, f, acme.ID, "shop", "name: shop\nservices:\n  web:\n    image: registry.example.net/acme/shop:7\n", nil)
 	markDoneAt(t, f, acme.ID, "shop", t0)
 
@@ -235,7 +237,7 @@ func TestCleanupImagesOnlyGrantedOrgs(t *testing.T) {
 		{Org: org, App: "galerie", Service: "caddy", Refs: []string{galerieImages["caddy"]}},
 		{Org: org, App: "galerie", Service: "resource:db", Refs: []string{"postgres:17-alpine"}},
 		{Org: org, App: "galerie", Service: "web", Refs: []string{galerieImages["web"]}},
-		{Org: org, App: "shop", Service: "web", Refs: []string{"nginx:1.28", "nginx:1.27"}},
+		{Org: org, App: "shop", Service: "web", Refs: []string{"nginx:1.28", "nginx:1.27"}, Running: []string{"nginx:next"}},
 	}
 	if !reflect.DeepEqual(got.History, want) {
 		t.Errorf("box's history =\n%+v\nwant\n%+v", got.History, want)

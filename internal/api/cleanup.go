@@ -171,7 +171,8 @@ func (s *Service) cleanupOrders(ctx context.Context, nodeID string) (model.Clean
 // cleanupHistory is the deployment history of the apps with a fragment on
 // nc's node, in the organisations it is granted to: per (organisation,
 // app, service), the image ref each of the app's latest done deployments
-// (at most cleanupHistoryMax) named, newest first. A service's ref is the
+// (at most cleanupHistoryMax) named, newest first, and apart from them those
+// of its running ones. A service's ref is the
 // image the deployment was given (a build's, by digest), else the spec's
 // image at the deployment's spec version; a postgres resource's is its
 // version's image, under "resource:<name>" as the agent records it. An
@@ -219,8 +220,12 @@ func (s *Service) cleanupHistory(ctx context.Context, nc *store.NodeScoped) (mod
 			k := key{d.Org, d.App, svc}
 			h := byKey[k]
 			if h == nil {
-				h = &model.ImageHistory{Org: d.Org, App: d.App, Service: svc}
+				h = &model.ImageHistory{Org: d.Org, App: d.App, Service: svc, Refs: []string{}}
 				byKey[k] = h
+			}
+			if d.Running {
+				h.Running = append(h.Running, refs[svc])
+				continue
 			}
 			h.Refs = append(h.Refs, refs[svc])
 		}

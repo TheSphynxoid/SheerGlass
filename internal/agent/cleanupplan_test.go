@@ -99,6 +99,25 @@ func TestCleanupRetention(t *testing.T) {
 			History: histories(historyOf("shop", "web", webRef(5), webRef(4), webRef(3), webRef(2), webRef(1))),
 			Current: running(),
 		}, []string{webRef(1), webRef(2)}, map[string]int{keptRecent: 3}},
+		{"no record, in a record younger than the window: the last use is not known", cleanupInput{
+			Images:  []runtime.Image{tagged("i1", webRef(1)), tagged("i2", old)},
+			Book:    []imageRecord{pulledRec("i2", old, longAgo)},
+			Since:   cleanupNow.Add(-7 * day),
+			History: histories(historyOf("shop", "web", webRef(5), webRef(4), webRef(3), webRef(1))),
+			Current: running(),
+		}, []string{old}, map[string]int{keptUnknown: 1}},
+		{"no record, while an app's history is incomplete", cleanupInput{
+			Images: []runtime.Image{tagged("i1", webRef(1))},
+			History: model.CleanupPlanInput{Incomplete: []model.AppRef{{Org: "o-acme", App: "blog"}},
+				History: []model.ImageHistory{historyOf("shop", "web", webRef(5), webRef(4), webRef(3), webRef(1))}},
+			Current: running(),
+		}, nil, map[string]int{keptUnknown: 1}},
+		{"a running deployment's image stays beside the newest three", cleanupInput{
+			Images: []runtime.Image{tagged("i1", webRef(1)), tagged("i3", webRef(3))},
+			History: histories(model.ImageHistory{Org: "o-acme", App: "shop", Service: "web",
+				Refs: []string{webRef(5), webRef(4), webRef(3), webRef(1)}, Running: []string{webRef(1)}}),
+			Current: running(),
+		}, nil, map[string]int{keptRecent: 2}},
 		{"a container uses it, running or stopped", cleanupInput{
 			Images:  []runtime.Image{{ID: "i1", Tags: []string{old}, InUse: true}},
 			Book:    []imageRecord{pulledRec("i1", old, longAgo)},
@@ -206,6 +225,9 @@ func TestCleanupRetention(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.in.Keep, tc.in.Now = 3, cleanupNow
+			if tc.in.Since.IsZero() { // a record that has covered the window
+				tc.in.Since = cleanupNow.Add(-longAgo)
+			}
 			items, kept := planCleanup(tc.in)
 			if got := plannedRefs(items); !slices.Equal(got, append([]string{}, tc.want...)) {
 				t.Errorf("planned %v, want %v", got, tc.want)
@@ -219,7 +241,7 @@ func TestCleanupRetention(t *testing.T) {
 
 // A policy without a usable keep keeps the default three, never none.
 func TestCleanupKeepNeverBelowOne(t *testing.T) {
-	in := cleanupInput{Images: []runtime.Image{tagged("i3", webRef(3)), tagged("i1", webRef(1))}, Current: running(), Now: cleanupNow,
+	in := cleanupInput{Images: []runtime.Image{tagged("i3", webRef(3)), tagged("i1", webRef(1))}, Current: running(), Now: cleanupNow, Since: cleanupNow.Add(-longAgo),
 		History: histories(historyOf("shop", "web", webRef(5), webRef(4), webRef(3), webRef(1)))}
 	if items, _ := planCleanup(in); !slices.Equal(plannedRefs(items), []string{webRef(1)}) {
 		t.Errorf("planned %v, want only %s", plannedRefs(items), webRef(1))

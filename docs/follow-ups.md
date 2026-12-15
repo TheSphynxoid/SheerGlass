@@ -1658,6 +1658,14 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **A cleanup's freed space is an upper bound.** It adds up the sizes of
   the images deleted, shared layers included. Fix: measure the Docker disk
   before and after the pass.
+- **After an agent restart a full disk may wait a day for its cleanup.**
+  The agent does not remember that the day's timed run was due or under
+  way, so it waits for the next `cleanup.time`; "clean up now" works at
+  once. Fix: store the last timed run in the state dir.
+- **A cleanup cut off by a crash is missing from the audit log.** A run the
+  agent's stop cuts short is still reported; one a crash cuts short is
+  only in the agent's log, and not even there until the run ended. Fix:
+  store each removal in the state dir until it is reported.
 - **The cleanup time is the node's local time,** like backup schedules,
   not the box's as the design says: the server does not know a node's
   time zone.

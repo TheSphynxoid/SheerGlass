@@ -252,8 +252,8 @@ func TestWorkLockNeverLocks(t *testing.T) {
 			inner, ok := sel.X.(*ast.SelectorExpr)
 			switch {
 			case !ok:
-			case inner.Sel.Name == "work" && sel.Sel.Name != "shared" && sel.Sel.Name != "tryExclusive":
-				t.Errorf("%s: the work lock's %s is used; only shared and tryExclusive may be", fset.Position(n.Pos()), sel.Sel.Name)
+			case inner.Sel.Name == "work" && sel.Sel.Name != "shared" && sel.Sel.Name != "tryExclusive" && sel.Sel.Name != "awaited":
+				t.Errorf("%s: the work lock's %s is used; only shared, tryExclusive and awaited may be", fset.Position(n.Pos()), sel.Sel.Name)
 			case inner.Sel.Name == "mu" && name == "worklock.go":
 				calls[sel.Sel.Name]++
 				if !allowed[sel.Sel.Name] {

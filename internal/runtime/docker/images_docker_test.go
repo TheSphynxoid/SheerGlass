@@ -7,15 +7,19 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net/http"
+	"net/netip"
 	"slices"
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // ownImage makes an image only this test has (its one file holds the
@@ -115,6 +119,120 @@ func TestCleanupKeepsForeignTag(t *testing.T) {
 		t.Fatalf("untag the last ref = %v, %v; want the image deleted", deleted, err)
 	}
 	if im, ok := e.listed(id); ok {
+		t.Errorf("the image is still there: %+v", im)
+	}
+}
+
+const registryImage = "registry:2"
+
+// registry starts a throwaway registry for this test and returns its
+// address, which the engine takes as a local one (no TLS).
+func (e *env) registry() string {
+	e.t.Helper()
+	if _, err := e.d.ensureImage(e.ctx, registryImage, ""); err != nil {
+		e.t.Fatal(err)
+	}
+	port := network.MustParsePort("5000/tcp")
+	c, err := e.d.cli.ContainerCreate(e.ctx, client.ContainerCreateOptions{Name: e.name("registry"),
+		Config:     &container.Config{Image: registryImage, Labels: map[string]string{testLabel: e.id}, ExposedPorts: network.PortSet{port: {}}},
+		HostConfig: &container.HostConfig{PortBindings: network.PortMap{port: {{HostIP: netip.MustParseAddr("127.0.0.1")}}}}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.d.cli.ContainerStart(e.ctx, c.ID, client.ContainerStartOptions{}); err != nil {
+		e.t.Fatal(err)
+	}
+	addr := ""
+	testwait.For(e.t, "the registry to answer", func() bool {
+		b := e.inspect(c.ID).NetworkSettings.Ports[port]
+		if len(b) == 0 {
+			return false
+		}
+		addr = "127.0.0.1:" + b[0].HostPort
+		r, err := http.Get("http://" + addr + "/v2/")
+		if err != nil {
+			return false
+		}
+		r.Body.Close()
+		return r.StatusCode == http.StatusOK
+	})
+	return addr
+}
+
+// On a real engine, an image pulled by digest has no tag and goes by its
+// digest ref; with another tool's tag beside it, the digest ref is left
+// alone, and so is the tag.
+func TestCleanupRemovesByDigest(t *testing.T) {
+	e := newEnv(t)
+	tag := e.registry() + "/sg-test-" + e.id + "/app:1"
+	e.ownImage(tag)
+	push, err := e.d.cli.ImagePush(e.ctx, tag, client.ImagePushOptions{RegistryAuth: "e30="}) // {}
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = push.Wait(e.ctx)
+	push.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.d.cli.ImageInspect(e.ctx, tag)
+	if err != nil || len(r.RepoDigests) != 1 {
+		t.Fatalf("the pushed image's digests %v, %v; want one", r.RepoDigests, err)
+	}
+	digest := r.RepoDigests[0]
+	if deleted, err := e.d.UntagImage(e.ctx, r.ID, tag); !deleted || err != nil {
+		t.Fatalf("untag the pushed image = %v, %v", deleted, err)
+	}
+
+	f, err := e.d.ensureImage(e.ctx, digest, "")
+	if err != nil || !f.Pulled {
+		t.Fatalf("pull by digest = %+v, %v", f, err)
+	}
+	t.Cleanup(func() {
+		if _, err := e.d.cli.ImageRemove(e.ctx, digest, client.ImageRemoveOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
+			t.Errorf("remove the test's image: %v", err)
+		}
+	})
+	if im, ok := e.listed(f.ID); !ok || len(im.Tags) != 0 || !slices.Equal(im.Digests, []string{digest}) {
+		t.Fatalf("pulled by digest: %+v, %v; want the digest and no tag", im, ok)
+	}
+	if deleted, err := e.d.UntagImage(e.ctx, f.ID, digest); !deleted || err != nil {
+		t.Fatalf("remove by digest = %v, %v; want the image deleted", deleted, err)
+	}
+	if im, ok := e.listed(f.ID); ok {
+		t.Fatalf("the image is still there: %+v", im)
+	}
+
+	if f, err = e.d.ensureImage(e.ctx, digest, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.d.cli.ImageTag(e.ctx, client.ImageTagOptions{Source: digest, Target: tag}); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := e.d.UntagImage(e.ctx, f.ID, digest); deleted || !errors.Is(err, runtime.ErrImageKept) {
+		t.Fatalf("remove the digest of a tagged image = %v, %v; want ErrImageKept", deleted, err)
+	}
+	if im, ok := e.listed(f.ID); !ok || !slices.Equal(im.Tags, []string{tag}) {
+		t.Fatalf("after the refusal: %+v, %v; want the tag there", im, ok)
+	}
+	// The tag moves to another image, as a new push and pull would do: the
+	// first keeps only its digest.
+	id := e.id
+	e.id += "-next" // another content, so another image
+	e.ownImage(tag)
+	e.id = id
+	im, ok := e.listed(f.ID)
+	if !ok || len(im.Tags) != 0 {
+		t.Fatalf("after the tag moved: %+v, %v; want the image without a tag", im, ok)
+	}
+	if !slices.Contains(im.Digests, digest) {
+		t.Logf("this engine lists no digest for an image whose tag moved (%v): cleanup leaves it (docs/follow-ups.md)", im.Digests)
+		return
+	}
+	if deleted, err := e.d.UntagImage(e.ctx, f.ID, digest); !deleted || err != nil {
+		t.Fatalf("remove by digest = %v, %v; want the image deleted", deleted, err)
+	}
+	if im, ok := e.listed(f.ID); ok {
 		t.Errorf("the image is still there: %+v", im)
 	}
 }

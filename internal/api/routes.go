@@ -185,7 +185,7 @@ var routeTable = []route{
 	{pattern: "GET /v1/nodes/{id}/cleanup", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleCleanupOrders,
 		doc: routeDoc{Summary: "The node's cleanup policy and its pending clean-up-now requests.", Out: []any{model.CleanupOrders{}}}},
 	{pattern: "GET /v1/nodes/{id}/cleanup/images", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleCleanupImages,
-		doc: routeDoc{Summary: "The image refs of the latest deployments of each app on the node, newest first.", Out: []any{model.CleanupPlanInput{}}}},
+		doc: routeDoc{Summary: "The image refs of the latest deployments of each app on the node, newest first, and of its running ones.", Out: []any{model.CleanupPlanInput{}}}},
 	{pattern: "POST /v1/nodes/{id}/cleanup", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleCleanupResult,
 		doc: routeDoc{Summary: "Report a cleanup run: what it removed, or why it failed.", In: model.CleanupResult{},
 			Status: http.StatusNoContent, Note: "404: the request it answers is not this node's."}},

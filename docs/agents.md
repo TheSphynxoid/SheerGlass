@@ -1587,15 +1587,23 @@ sheerglass platform cleanup run box             # clean up node box's images now
   stopped), the images of each service's latest `cleanup.keep`
   deployments, and every image used in the last 7 days; it only untags
   SheerGlass's own refs, never forces, and never touches build cache,
-  volumes or networks. An image only another tool pulled stays, and so
-  does everything while the node's image record or its history cannot be
-  read. One run removes for about 20 seconds at most (a deploy that starts
-  meanwhile waits for it) and leaves the rest for the next. The three settings are server settings (`settings
-  set cleanup.keep=5`, operators). Each run is written to the `_platform`
-  log as `cleanup.run` (the refs and sizes it removed, the space freed at
-  most: layers shared with other images stay, and how many images it kept,
-  by reason),
-  each request as `cleanup.request`; a failed run raises `cleanup.failed`
+  volumes or networks. An image is SheerGlass's when its agent pulled it,
+  or when a deployment in the node's history names its exact ref. So an
+  image another tool pulled or built under a ref that one of your older
+  deployments named is removed too, once nothing keeps it; any other
+  image of another tool stays. An image the agent has no record of stays
+  until the record is 7 days old (and while an app's history is
+  incomplete): after the upgrade to v0.18.0, or when a node's record is
+  lost, a cleanup frees little for the first week and counts those images
+  as `unknown_use`. Nothing is removed while the record or the history
+  cannot be read. A run starts no removal after 20 seconds, nor once a
+  deploy, run or backup waits: that waits for the engine call under way
+  (normally well under a second, 30 seconds at most on a hung engine), and
+  the images left are `next_run`. The three settings are server settings
+  (`settings set cleanup.keep=5`, operators). Each run is written to the
+  `_platform` log as `cleanup.run`: the refs and sizes it removed, the
+  space freed at most (layers shared with other images stay), and how many
+  images it kept, by reason. So is each request as `cleanup.request`. A failed run raises `cleanup.failed`
   to the operators. In the web UI it is the platform's Cleanup page.
 
 - All need the operator permission: an operator account's token scoped

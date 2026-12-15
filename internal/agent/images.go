@@ -81,8 +81,11 @@ func (r *imageRecord) clone() imageRecord {
 
 // imageBookFile is images.json's content.
 type imageBookFile struct {
-	Version int           `json:"version"`
-	Images  []imageRecord `json:"images"`
+	Version int `json:"version"`
+	// Since is when the record began: every image SheerGlass used from then
+	// on is in it.
+	Since  time.Time     `json:"since,omitzero"`
+	Images []imageRecord `json:"images"`
 }
 
 // imageBook is the image record in memory.
@@ -100,6 +103,10 @@ type imageBook struct {
 	mu     sync.Mutex
 	byID   map[string]*imageRecord
 	dirty  bool // changed since the last write
+	// since is when the record began (begin), zero until that is known: an
+	// image without a record was not used by SheerGlass since then, and
+	// before it nothing is known.
+	since time.Time
 	// unread: the file is there but could not be read (not a parse
 	// failure: an I/O or permission error). Nothing is written over it
 	// until a read succeeds; each save tries the read again first.
@@ -126,24 +133,23 @@ func (e errImageFileUnread) Unwrap() error { return e.err }
 // from the next applies (and an image missing from it is one cleanup
 // leaves alone). A read that fails otherwise returns errImageFileUnread
 // and leaves the file where it is. No error carries the file's content.
-func readImageFile(path string) ([]imageRecord, error) {
+func readImageFile(path string) (f imageBookFile, err error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return f, nil
 	}
 	if err != nil {
-		return nil, errImageFileUnread{fmt.Errorf("read %s: %w", filepath.Base(path), err)}
+		return f, errImageFileUnread{fmt.Errorf("read %s: %w", filepath.Base(path), err)}
 	}
-	var f imageBookFile
 	if err := json.Unmarshal(data, &f); err != nil || f.Version != imageBookVersion {
 		aside := path + ".corrupt"
 		if rerr := os.Rename(path, aside); rerr != nil {
-			return nil, fmt.Errorf("%s is corrupt or of another version and could not be set aside (%v); starting an empty image record", filepath.Base(path), rerr)
+			return imageBookFile{}, fmt.Errorf("%s is corrupt or of another version and could not be set aside (%v); starting an empty image record", filepath.Base(path), rerr)
 		}
 		syncDir(filepath.Dir(path))
-		return nil, fmt.Errorf("%s is corrupt or of another version; set aside as %s, starting an empty image record", filepath.Base(path), filepath.Base(aside))
+		return imageBookFile{}, fmt.Errorf("%s is corrupt or of another version; set aside as %s, starting an empty image record", filepath.Base(path), filepath.Base(aside))
 	}
-	return f.Images, nil
+	return f, nil
 }
 
 // loadImageBook reads the record at path. A missing file is an empty
@@ -156,14 +162,36 @@ func loadImageBook(path string) (*imageBook, error) {
 	if path == "" {
 		return b, nil
 	}
-	recs, err := readImageFile(path)
+	f, err := readImageFile(path)
 	var unread errImageFileUnread
 	if errors.As(err, &unread) {
 		b.unread = true
 		return b, fmt.Errorf("%w; keeping the image record in memory until it can be read", err)
 	}
-	b.merge(recs)
+	b.merge(f.Images)
+	b.since = f.Since
 	return b, err
+}
+
+// begin says the record holds every use from now on: it began now, unless
+// its file says when it did. A file that is missing (a node new to the
+// record, as each is on its upgrade to v0.18.0), corrupt or without the
+// time is a new beginning, and so is a time still to come (the clock was
+// wrong).
+func (b *imageBook) begin(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.since.IsZero() || b.since.After(now) {
+		b.since = now.UTC()
+		b.dirty = true
+	}
+}
+
+// covers says since when the record is whole (zero: not known).
+func (b *imageBook) covers() time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.since
 }
 
 // merge adds recs, read from the file, to the record, restoring what note
@@ -375,7 +403,7 @@ func (b *imageBook) save() error {
 		// The file could not be read: read it again before anything is
 		// written over it. Still unreadable: stay in memory (quietly; the
 		// load logged it).
-		recs, err := readImageFile(b.path)
+		f, err := readImageFile(b.path)
 		var still errImageFileUnread
 		if errors.As(err, &still) {
 			return nil
@@ -385,7 +413,10 @@ func (b *imageBook) save() error {
 			b.logf("sheerglass-agent: image record: %v", err)
 		}
 		b.mu.Lock()
-		b.merge(recs)
+		b.merge(f.Images)
+		if !f.Since.IsZero() && f.Since.Before(b.since) {
+			b.since = f.Since // the file's record goes on in this one
+		}
 		b.unread = false
 		b.dirty = true
 		b.mu.Unlock()
@@ -395,7 +426,7 @@ func (b *imageBook) save() error {
 		b.mu.Unlock()
 		return nil
 	}
-	f := imageBookFile{Version: imageBookVersion, Images: make([]imageRecord, 0, len(b.byID))}
+	f := imageBookFile{Version: imageBookVersion, Since: b.since, Images: make([]imageRecord, 0, len(b.byID))}
 	for _, r := range b.byID {
 		f.Images = append(f.Images, r.clone())
 	}
@@ -433,6 +464,7 @@ func (a *Agent) imageRecordBook() *imageBook {
 			a.logf("sheerglass-agent: image record: %v", err)
 		}
 		b.logf = a.logf
+		b.begin(a.imageClk().Now())
 		a.images = b
 	})
 	return a.images

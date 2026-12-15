@@ -3233,7 +3233,7 @@
         "type": "object"
       },
       "model.CleanupResult": {
-        "description": "CleanupResult is one cleanup run on a node, as its agent reports it. RequestID names the \"clean up now\" request it answers (\"\" for a timed run). Error is the agent's, when OK is false. FreedBytes is the size of the images deleted, an upper bound: layers they share with other images stay. Kept counts the images (or refs) the run left, by reason.",
+        "description": "CleanupResult is one cleanup run on a node, as its agent reports it. RequestID names the \"clean up now\" request it answers (\"\" for a timed run). Error is the agent's, when OK is false. FreedBytes is the size of the images deleted, an upper bound: layers they share with other images stay. Kept counts the images the run left, by reason.",
         "properties": {
           "error": {
             "type": "string"
@@ -3458,7 +3458,7 @@
         "type": "object"
       },
       "model.ImageHistory": {
-        "description": "ImageHistory is one service's images on a node, by the image refs its recorded deployments named, newest deployment first (one ref per deployment, so a ref repeats while it stays the same). Org is the organisation's id and App the app's name, as the containers' labels carry them; Service is the service's name, or \"resource:<name>\" for a managed resource. A ref is as the deployment named it: a tag, or a repo@sha256 digest ref.",
+        "description": "ImageHistory is one service's images on a node, by the image refs its recorded deployments named, newest deployment first (one ref per deployment, so a ref repeats while it stays the same). Org is the organisation's id and App the app's name, as the containers' labels carry them; Service is the service's name, or \"resource:<name>\" for a managed resource. A ref is as the deployment named it: a tag, or a repo@sha256 digest ref. Running is the refs of the app's deployments still running, beside those in Refs (which have finished).",
         "properties": {
           "app": {
             "type": "string"
@@ -3467,6 +3467,12 @@
             "type": "string"
           },
           "refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "running": {
             "items": {
               "type": "string"
             },
@@ -6556,7 +6562,7 @@
             "description": "An error."
           }
         },
-        "summary": "The image refs of the latest deployments of each app on the node, newest first.",
+        "summary": "The image refs of the latest deployments of each app on the node, newest first, and of its running ones.",
         "tags": [
           "node protocol"
         ],

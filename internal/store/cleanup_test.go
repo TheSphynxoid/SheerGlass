@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,7 +87,7 @@ func TestCleanupRunsPerNode(t *testing.T) {
 	}
 }
 
-// A node's deployment history holds the done deployments of the apps with
+// A node's deployment history holds the done and running deployments of the apps with
 // a fragment on it, in the organisations it is granted to, newest first and
 // at most perApp; never another node's app or an ungranted organisation's.
 func TestNodeDeploymentsOnlyGrantedOrgs(t *testing.T) {
@@ -114,7 +115,7 @@ func TestNodeDeploymentsOnlyGrantedOrgs(t *testing.T) {
 			if _, err := sc.PutSpec(ctx, app, []byte("spec-"+org+"-"+app), "d"); err != nil {
 				t.Fatal(err)
 			}
-			for i, state := range []string{"done", "done", "failed", "done"} {
+			for i, state := range []string{"done", "done", "failed", "done", "running"} {
 				d := Deployment{ID: org + "-" + app + "-" + string(rune('1'+i)), App: app, SpecVersion: 1, State: state,
 					Images:    map[string]string{"web": "registry.example.net/" + app + ":" + string(rune('1'+i))},
 					StartedAt: time.Unix(int64(100+i), 0)}
@@ -142,14 +143,17 @@ func TestNodeDeploymentsOnlyGrantedOrgs(t *testing.T) {
 			if string(d.Spec) != "spec-"+d.Org+"-"+d.App {
 				t.Errorf("%s: spec %q", d.ID, d.Spec)
 			}
+			if d.Running != strings.HasSuffix(d.ID, "-5") {
+				t.Errorf("%s: Running = %v", d.ID, d.Running)
+			}
 			out = append(out, d.ID)
 		}
 		return out
 	}
-	if got, want := ids("n1", 20), []string{"o1-b-4", "o1-b-2", "o1-b-1"}; !slices.Equal(got, want) {
+	if got, want := ids("n1", 20), []string{"o1-b-4", "o1-b-2", "o1-b-1", "o1-b-5"}; !slices.Equal(got, want) {
 		t.Errorf("n1's history = %v, want %v", got, want)
 	}
-	if got, want := ids("n2", 2), []string{"o1-a-4", "o1-a-2", "o2-a-4", "o2-a-2"}; !slices.Equal(got, want) {
+	if got, want := ids("n2", 2), []string{"o1-a-4", "o1-a-2", "o1-a-5", "o2-a-4", "o2-a-2", "o2-a-5"}; !slices.Equal(got, want) {
 		t.Errorf("n2's history, 2 per app = %v, want %v", got, want)
 	}
 	if _, err := s.ForNode("").NodeDeployments(ctx, 3); !errors.Is(err, ErrOutOfScope) {

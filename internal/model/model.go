@@ -239,12 +239,14 @@ type CleanupPolicy struct {
 // organisation's id and App the app's name, as the containers' labels
 // carry them; Service is the service's name, or "resource:<name>" for a
 // managed resource. A ref is as the deployment named it: a tag, or a
-// repo@sha256 digest ref.
+// repo@sha256 digest ref. Running is the refs of the app's deployments
+// still running, beside those in Refs (which have finished).
 type ImageHistory struct {
 	Org     string   `json:"org"`
 	App     string   `json:"app"`
 	Service string   `json:"service"`
 	Refs    []string `json:"refs"`
+	Running []string `json:"running,omitempty"`
 }
 
 // CleanupOrders is what a node's agent reads before it cleans up: the
@@ -284,7 +286,7 @@ type RemovedImage struct {
 // RequestID names the "clean up now" request it answers ("" for a timed
 // run). Error is the agent's, when OK is false. FreedBytes is the size of
 // the images deleted, an upper bound: layers they share with other images
-// stay. Kept counts the images (or refs) the run left, by reason.
+// stay. Kept counts the images the run left, by reason.
 type CleanupResult struct {
 	RunID      string         `json:"run_id"`
 	RequestID  string         `json:"request_id,omitempty"`

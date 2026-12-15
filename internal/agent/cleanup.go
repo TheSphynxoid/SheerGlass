@@ -26,7 +26,8 @@ import (
 // A run fetches what it needs from the control plane first, then takes the
 // work lock exclusively (only ever by trying: worklock.go), and under it
 // makes local engine calls alone, each with its own timeout. A deploy, run
-// or backup that starts meanwhile waits for that one short pass at most.
+// or backup that starts meanwhile waits for the call under way at most: the
+// pass stops before its next removal.
 // The record is saved and the run reported after the lock is released.
 
 const (
@@ -44,6 +45,9 @@ const (
 	// cleanupPassMax is how long one pass goes on starting removals under
 	// the exclusive hold; what is left waits for the next run.
 	cleanupPassMax = 20 * time.Second
+	// cleanupLastReport bounds the report of a run the agent's stop cut
+	// short.
+	cleanupLastReport = 5 * time.Second
 	// cleanupKeepDefault stands in for a policy without a usable keep.
 	cleanupKeepDefault = 3
 )
@@ -58,15 +62,17 @@ const (
 	keptRecent       = "recent_deployment" // one of a service's newest deployments
 	keptResource     = "resource"          // a managed resource's
 	keptUsed         = "used_recently"     // used within cleanupWindow
+	keptUnknown      = "unknown_use"       // no record of it, and none long or sure enough to say it was not used
 	keptNoRef        = "no_own_ref"        // no tag or digest of SheerGlass's to remove
 	keptRefused      = "refused"           // the engine, or the last check before the removal
-	keptNextRun      = "next_run"          // the pass's time was up
+	keptNextRun      = "next_run"          // the pass ended first: its time was up, or work waited
 )
 
 // cleanupInput is what planCleanup decides by.
 type cleanupInput struct {
 	Images  []runtime.Image // what the engine lists now
 	Book    []imageRecord   // the image record
+	Since   time.Time       // when the record began; zero: not known
 	History model.CleanupPlanInput
 	Current *model.Assignment // what the node holds; nil keeps everything
 	Keep    int               // deployments kept per service
@@ -156,6 +162,10 @@ func planCleanup(in cleanupInput) (items []cleanupItem, kept map[string]int) {
 				keepRef(ref, keptRecent)
 			}
 		}
+		for _, ref := range h.Running {
+			repos[runtime.ParseImageRef(ref).Repo] = true
+			keepRef(ref, keptRecent)
+		}
 	}
 	delete(repos, "")
 	delete(named, "")
@@ -211,6 +221,11 @@ func planCleanup(in cleanupInput) (items []cleanupItem, kept map[string]int) {
 				why = keptRecent
 			case recorded && (rec.LastUsed.IsZero() || in.Now.Sub(rec.LastUsed) < cleanupWindow):
 				why = keptUsed
+			case !recorded && (in.Since.IsZero() || in.Now.Sub(in.Since) < cleanupWindow || len(incomplete) > 0):
+				// When it was last used is not known until the record has
+				// covered the window, nor by which app while one's history
+				// misses images.
+				why = keptUnknown
 			case len(own) == 0:
 				why = keptNoRef
 			}
@@ -324,6 +339,9 @@ func (a *Agent) runCleanup(ctx context.Context) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		// Saved from the start, so the time the record began is kept also
+		// on a node where nothing is applied for days.
+		a.imageSaved(a.imageRecordBook().save())
 		for c.clk.Sleep(ctx, cleanupEvery) == nil {
 			c.check(ctx)
 		}
@@ -376,6 +394,7 @@ func (c *cleaner) fetched(ctx context.Context, what string, err error) bool {
 		c.logOnce(what, "")
 		return true
 	}
+	c.busySince = time.Time{} // whether the node is busy is not being tried
 	if ctx.Err() != nil {
 		return false
 	}
@@ -429,6 +448,7 @@ func (c *cleaner) check(ctx context.Context) {
 		}
 	}
 	if c.next.IsZero() || now.Before(c.next) {
+		c.busySince = time.Time{}
 		return
 	}
 	over, known := c.overThreshold(ctx, p.Threshold)
@@ -528,7 +548,16 @@ func (c *cleaner) run(ctx context.Context, request string, keep int) cleanupOutc
 	res.Started, res.Finished = started.UTC(), finished.UTC()
 	c.logRun(res)
 	if ctx.Err() != nil {
-		return skipped // the agent stops; a request stays pending
+		// The agent stops. What was removed is still reported, once and
+		// briefly, as a run of its own: a request stays pending.
+		if len(res.Removed) > 0 {
+			res.RequestID, res.OK, res.Error = "", true, ""
+			c.unsent = &res
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupLastReport)
+			defer cancel()
+			c.send(sctx)
+		}
+		return skipped
 	}
 	if !finished.Before(c.next) && !c.next.IsZero() {
 		c.next = finished.Add(cleanupAgain) // a request's run counts as the timed one due
@@ -554,7 +583,10 @@ func (c *cleaner) foundBusy(now time.Time) cleanupOutcome {
 // pass lists, plans and untags under the exclusive hold, and releases it on
 // every path. Under the hold it makes local engine calls only, each within
 // its own timeout, and stops at the first that fails: an engine in trouble
-// is left alone. Of the record it takes the memory lock only.
+// is left alone. Before each removal it also stops if work waits for the
+// lock, or if the node holds another assignment than the one planned with
+// (a deploy or a rollback just came, and may name the next image). Of the
+// record it takes the memory lock only.
 func (c *cleaner) pass(ctx context.Context, book *imageBook, hist model.CleanupPlanInput, keep int, release func()) (res model.CleanupResult) {
 	defer release()
 	res.Removed, res.Kept = []model.RemovedImage{}, map[string]int{}
@@ -573,17 +605,37 @@ func (c *cleaner) pass(ctx context.Context, book *imageBook, hist model.CleanupP
 		res.Error = err.Error()
 		return res
 	}
-	items, kept := planCleanup(cleanupInput{Images: images, Book: book.records(), History: hist,
-		Current: c.a.heldAssignment(), Keep: keep, Now: begun})
+	// Never changed in place (heldAssignment): the same pointer is the same
+	// assignment, and the plan checked every ref it names.
+	current := c.a.heldAssignment()
+	items, kept := planCleanup(cleanupInput{Images: images, Book: book.records(), Since: book.covers(), History: hist,
+		Current: current, Keep: keep, Now: begun})
 	res.Kept = kept
+	listed := map[string]bool{}
+	for _, im := range images {
+		listed[im.ID] = true
+	}
+	// The record forgets what is gone, what this pass deletes too: if
+	// another tool pulls it later, it is not SheerGlass's.
+	defer func() { book.prune(listed) }()
+	refused := map[string]bool{}
+	defer func() {
+		if len(refused) > 0 {
+			res.Kept[keptRefused] = len(refused)
+		}
+	}()
 	for i, it := range items {
-		if c.clk.Now().Sub(begun) >= cleanupPassMax {
-			res.Kept[keptNextRun] += len(items) - i
+		if c.clk.Now().Sub(begun) >= cleanupPassMax || c.a.work.awaited() || c.a.heldAssignment() != current {
+			left := map[string]bool{}
+			for _, it := range items[i:] {
+				left[it.ID] = true
+			}
+			res.Kept[keptNextRun] = len(left)
 			break
 		}
 		deleted, err := c.untag(ctx, it)
 		if errors.Is(err, runtime.ErrImageKept) {
-			res.Kept[keptRefused]++
+			refused[it.ID] = true
 			continue
 		}
 		if err != nil {
@@ -593,21 +645,9 @@ func (c *cleaner) pass(ctx context.Context, book *imageBook, hist model.CleanupP
 		res.Removed = append(res.Removed, model.RemovedImage{Ref: it.Ref, ID: it.ID, SizeBytes: it.Size})
 		if deleted {
 			res.FreedBytes += it.Size
+			delete(listed, it.ID)
 		}
 	}
-	if len(res.Removed) > 0 {
-		// Listed again, so the record forgets an image as soon as it is
-		// gone: if another tool pulls it later, it is not SheerGlass's.
-		if images, err = c.images(ctx); err != nil {
-			res.Error = err.Error()
-			return res
-		}
-	}
-	listed := map[string]bool{}
-	for _, im := range images {
-		listed[im.ID] = true
-	}
-	book.prune(listed)
 	return res
 }
 
