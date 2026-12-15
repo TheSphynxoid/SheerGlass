@@ -24,12 +24,6 @@ listed.
   X25519 + ML-KEM-768 seal (a new sealed-file version, old ones still
   read), and hybrid Ed25519 + ML-DSA release signatures once Go's standard
   library carries ML-DSA (a new root key, rolled out like a key rotation).
-- **A box with a private release repository sees no patch behind a newer
-  minor.** With `token_file` in `release.yaml` only root can read the list of
-  releases, and its daily check records the newest release alone, so such a
-  box is not offered (nor takes by itself) a patch of its own minor once a
-  newer one is out. `sheerglass upgrade --to vX.Y.Z` still installs it. Fix:
-  have the root check record every published version.
 - **The CLI does not update itself.** Download a new one from the release
   (`gh release download` while the repository is private) and replace it.
   Fix: `sheerglass self-update`, verified like the box side.
@@ -147,9 +141,25 @@ listed.
 - **An urgent build change cannot be applied before the next deploy.** A
   release that changes how containers are built (a new build version)
   applies only at each app's next deploy, which suits a cosmetic change
-  but not a security fix. Fix: a marker in the signed `release.json` that
-  the change is urgent, and after the upgrade is confirmed healthy, a
-  rolling, audited redeploy of each app in turn.
+  but not a security fix. No release has needed it. Until one does, the
+  entry in the security notice says to redeploy, and the warning about older
+  builds in `sheerglass status` names the apps. Fix: say in the signed list
+  that the change is urgent (not in `release.json`, where an older server
+  refuses a key it doesn't know), and once the upgrade is confirmed healthy
+  redeploy one app at a time, audited. An app that can't be replaced without a
+  gap waits for a person's OK. What makes it more than a small change:
+  - a redeploy today also applies later changes to secrets, env and images,
+    so an unattended one could change an app. It needs a build that starts
+    from what is deployed;
+  - it needs a queue that survives a restart, waits for each node's agent
+    and stops after the first failure;
+  - it needs a place to give that OK.
+- **Somebody who controls the GitHub account can hold back a new list of
+  security fixes.** They can't forge one, and a server refuses an older one
+  than it has. But a list has no end date, because each signing needs the
+  owner's approval, so a server that is shown no newer one goes on saying "no
+  known problem". Fix: a short-lived statement of the newest serial, signed
+  again every week by a key that signs nothing else.
 - **A build change reaches only the app being deployed, and never the
   platform's containers.** The server stamps a new build version only on
   the containers of the app being deployed (and on a container new to a

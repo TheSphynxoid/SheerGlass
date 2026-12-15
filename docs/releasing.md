@@ -80,6 +80,7 @@ Released so far:
 | v0.17.3 | An organisation's own settings on the public hostname, no migration. The Settings page and `/v1/settings` (list, read, preview, save) are served on the public listener too, with the settings of scope org only (domain, registry and its login, the agent limits, Cloudflare, backups, sizes), so the owners of a second organisation set their own; Settings shows in the sidebar to whoever may open it (`settings.read`, `app.read` and `org.read`). There a server setting answers as an unknown key and a group of server settings is not offered, the Updates page stays private, and the default organisation's system settings are shown read-only with a note that an operator changes them on the private address (a request there never acts as an operator). Also: a move from the wrong organisation says so (the app is not in the organisation you are signed in to: switch to the app's own with `sheerglass org use`, then move it) instead of calling the app already in the target |
 | v0.17.4 | Security fix for agent approvals, no migration. An agent could word a request so that the approved action ran with a different value from the one shown. An agent's request that names a key twice in one JSON object, also in another case, is now refused (400). It affects v0.13.1 to v0.17.3: upgrade if agents use your organisation. People's own requests are unchanged |
 | v0.18.0 | Notifications and image cleanup. Migration 0023, so a minor release; the upgrade restarts no app container. SheerGlass says when something goes wrong, and when it is right again: a deploy, backup or job failed, a backup missed, a service down, restarting or unhealthy, a node down, a token or the public certificate expiring, a disk filling up, a cleanup failed, a new release. Each person has an inbox (`sheerglass notifications`, the bell in the web UI) and can verify an email address (`sheerglass account email`) and mute kinds. An organisation adds channels (chat and push services, or a signed webhook; `notify channels`) and rules that say who hears what (`notify rules`), with two rules to start from; operators have the box's own channels (`platform notify channels`) and set the mail server (`smtp.*`). Private addresses are refused unless an operator lists the host (`notify.allowed_private_hosts`). Once a node's Docker disk is fuller than `cleanup.threshold`, its agent removes images that SheerGlass pulled and nothing needs, never in the first 7 days (`cleanup.*`, `sheerglass platform cleanup`). Errors are in SheerGlass's own words: what Docker says of a failed container, run or cleanup is replaced by the reason it means and no longer stored, audited or shown, and the errors of backups and imports are kept without secret values. An agent's settings save now waits for approval unless the setting is on a short safe list, and an approval shows where a masked address sends to. An agent's deploy that pins, changes or drops a network's address range (`ipv4_subnet`, `ipv6_subnet`) waits for approval too, and the approval names the network and the range; so does one that changes where a service runs (`placement`, or a node that no longer fits it), one that removes a service, a volume or a database, one that turns backups off or changes their schedule or off-box target, and one that changes a database's version or a volume's `owner`. Changing the host of `registry`, or `registry.username`, needs the pull token again in the same save, from everyone. The Updates page, the CLI and automatic patches find the newest patch of the running minor, also when a newer minor is out. `sheerglassd` refuses a state database from a newer release before it writes anything. CPU figures are right with every version of the metrics collector: from v0.150.0 of it on they were far too low. Upgrade every node's agent: an older one reports no disk use and no restarts, and cleans up nothing |
+| v0.19.0 | Security updates. **Before you upgrade a server behind a strict firewall, let it reach `github.com` and `release-assets.githubusercontent.com` as well as `api.github.com`**: the regular check now downloads a file too, and without them the server soon says that it does not know whether it is safe (see "Upgrading to v0.19.0 (security updates)" in docs/install.md). Every release carries a signed list of all security fixes so far, and each server compares its own version with it every 6 hours. A server with a known problem says so until it is updated: a critical alert to the operators and the box channels, a red banner on every page of the private address, and warnings in `sheerglass status` and `sheerglass upgrade`, each with the version that fixes it. "Not known" is a warning, never "safe". A server set up with v0.19.0 or later installs patch releases by itself (`updates.auto_patch`); an existing one keeps its setting |
 
 ## How a release is built
 
@@ -100,8 +101,9 @@ again before it gets the key. It compares the notice with the commit's, checks
 that the tag still points to the commit it signs, and checks the rules again,
 with the tags of that moment. Then it signs `SHA256SUMS`, checks the whole signature chain against the
 built-in root keys (`releasesign verify`), and publishes the GitHub Release (`gh
-release create`; notes from the tag's row in the table above, or "Release
-<tag>" if there is none).
+release create`). The release's notes are the tag's row in the table above, or
+"Release <tag>" if there is none, and then what the security notice says about
+each problem the release fixes or limits.
 
 `release.sh` refuses a checkout that is not clean and exactly at the tag, and
 one where the build changed a tracked file.
@@ -209,8 +211,85 @@ tool could follow.
   tag; after a failed release, finish that one first or mark the latest release
   by hand.
 
-`releasesign notice-notes --tag <tag>` prints the security section for the
-release's notes.
+`releasesign notice-notes --tag <tag>` prints the security section of the
+release's notes, which `release.sh` adds to them.
+
+### The order of a security fix
+
+The release notes, the notice and the advisory on GitHub all come from the
+entry in `release/security.json`, so write the texts there and nowhere else.
+Everyone can read this repository: from the push in step 4 on, the problem is
+public. Until then nothing about it leaves your machine but the private draft.
+
+The steps name one fix for two minors, v0.19.1 and v0.18.5. With one minor, leave
+out the other. You need `gh`, signed in as someone who manages the repository's
+security advisories.
+
+1. **Make the draft.** Write the entry ("The security notice", above), without
+   `advisory`, then:
+
+   ```sh
+   sh scripts/advisory.sh draft SG-2026-002
+   ```
+
+   It shows the text, asks, makes a draft that only maintainers see, and prints
+   its id. Put that in the entry: `"advisory": "GHSA-…"`. If the problem was
+   reported on GitHub, the report is the advisory: accept it there as a draft,
+   put its id in the entry first, and `draft` gives it the entry's text. Run
+   `draft` again whenever the entry changes.
+2. **Review the fix without publishing it.** Commit it and the entry on your
+   machine, on `main` and on `release/v0.18` ("Patches for an older minor",
+   below). No push, no pull request, and no commit message or branch name that
+   tells what the problem is.
+3. **Tag and check,** still without a push:
+
+   ```sh
+   git tag -a v0.19.1 -m "v0.19.1" main
+   git tag -a v0.18.5 -m "v0.18.5" release/v0.18
+   for t in v0.19.1 v0.18.5; do
+     go run ./tools/releasesign patch-rule --tag $t &&
+       go run ./tools/releasesign notice-rule --tag $t || echo "$t: stop"
+   done
+   ```
+
+   If a rule fails, delete both tags (`git tag -d`), correct it and tag again.
+   `branch-rule` reads the pushed branches, so here only the build checks it.
+4. **Push everything at once,** then approve the releases, the older minor first:
+
+   ```sh
+   git push --atomic origin main release/v0.18 v0.18.5 v0.19.1
+   ```
+
+   If a build fails, the fix is public without a release. Correct it at once:
+   delete the tag on GitHub and here, commit, tag and push again. Leave the
+   advisory a draft until every release is out.
+5. **Publish the advisory** as soon as both releases are there, then compare:
+
+   ```sh
+   sh scripts/advisory.sh publish SG-2026-002
+   sh scripts/advisory.sh check SG-2026-002
+   ```
+
+   `publish` refuses while a version in `fixed` isn't published, shows the text
+   and asks. `check` compares the advisory, and the notes and the notice of each
+   version in `fixed`, with the entry, and sends nothing.
+
+**If step 5 fails,** nobody is left uninformed: the notice and the release notes
+already say everything. Read the reason and repeat the command. `publish` sends
+nothing if GitHub has it all, so running it twice does no harm. What `check` can
+find:
+
+- the advisory differs: run `publish` again, which corrects it;
+- a release's notes differ: somebody changed them. Correct them on GitHub
+  (`releasesign notice-notes --tag <tag>` prints the section);
+- a release's notice differs: your checkout isn't the released one. Update it. A
+  signed notice is never changed; a correction goes into the next release;
+- "has an older list" is no failure: that release came before the entry's last
+  change and can't know of it.
+
+An advisory for a problem without a fix, because it is already being used, is
+written by hand on GitHub. `publish` refuses it. Later, put its id in the entry
+and its `SG-` id in the advisory's text; then `publish` brings it up to date.
 
 ### Patches for an older minor
 
@@ -225,8 +304,9 @@ A serious security fix also goes to the minor before the newest, for 30 days.
 3. Commit the same `release/security.json`, byte for byte, and
    `release/security-origins.txt` on both branches, and the release's row in
    the table above, in version order. On `main` add the older minor's row too.
-4. Push both branches, then both tags together. Approve the older minor first.
-   It is published without becoming GitHub's "Latest" release.
+4. Push both branches and both tags together, as in "The order of a security
+   fix". Approve the older minor first. It is published without becoming GitHub's
+   "Latest" release.
 5. After 30 days the branch takes no more fixes. It stays.
 
 A maintenance branch is no easier way to a signed release. Its tags start the

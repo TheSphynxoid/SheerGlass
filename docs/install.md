@@ -1393,7 +1393,9 @@ signatures as an upgrade does, down to the root keys in `release.yaml`, and
 keeps the newest list in `/var/lib/sheerglass-update/security.json`.
 Without a `token_file` it downloads the files from the release page
 (`github.com`), because GitHub allows only 60 API requests an hour from one
-address; a check then makes at most 4. A firewall must let both hosts through.
+address; a check then makes at most 4. GitHub answers downloads with a redirect
+to a third host (`release-assets.githubusercontent.com`), with a token too. A
+strict firewall must let all of them through: see "Security updates" below.
 `checked_at` is the last check and `ok_at` the last one that found everything
 in order. When one doesn't, the last good list stays, `ok_at` stays, the unit
 fails, and `problem` says why:
@@ -1427,23 +1429,7 @@ runs.
   the running release stays in force, so if that one is wrong, install a
   corrected release first.
 
-**What the server says.** `sheerglassd` compares the version it runs with the
-newest list it has: the one in `security.json` or the one built in. While that
-version has a known problem, every page of the private UI shows a red banner
-that can't be closed, the Updates page says what the problem allows and what to
-do, `sheerglass status` and `sheerglass upgrade` say it too, and
-`security.affected` goes to every operator and box channel, again every 7 days.
-It ends with an update. Only operators and those who read the whole default
-organisation are told, and the public entry says nothing. "No known problem"
-needs a check that was in order in the last 3 days. Otherwise the answer is
-"not known", with the reason on the Updates page and a warning in `sheerglass
-status`; a first check that is missing for a day after an install or an
-upgrade is one too. To check again:
-
-```sh
-sudo systemctl start sheerglass-update-check.service
-journalctl -u sheerglass-update-check       # what went wrong
-```
+What the server makes of it, and what to do, is in "Security updates" below.
 
 The server takes the published releases from `security.json` (`versions`). It
 offers the newest, and the newest patch of the running minor when the newest
@@ -1964,6 +1950,31 @@ In short:
   addresses are lost, with anything else done since. An older agent removes
   no images.
 
+**Upgrading to v0.19.0 (security updates).** From v0.19.0 on a server knows
+whether its version has a known security problem. See "Security updates" below.
+
+- **Before the upgrade: a strict firewall needs more open.** If the server may
+  only reach hosts you listed, allow `github.com` and
+  `release-assets.githubusercontent.com` beside `api.github.com` (table in
+  "Security updates"). Until now the regular check needed the API alone. If you
+  forget it, nothing stops: apps and the server run on, but the check fails
+  with `unreachable`, and after 3 days without a good one the server warns
+  that it doesn't know whether it is affected. Allow the hosts then, and start
+  the check.
+- **After the upgrade: look once.** Within 7 hours the first check has run. To
+  run it at once and see that it works:
+
+  ```sh
+  sudo systemctl start sheerglass-update-check.service && echo in order
+  ```
+
+  It prints `in order`, or fails; then `journalctl -u sheerglass-update-check`
+  says why. If the server has a known problem, `sheerglass status` says so and
+  names the version to install.
+- **Automatic patches stay as they were** on this server: off, unless somebody
+  turned them on. To have security fixes install themselves from now on, run
+  `sheerglass settings set updates.auto_patch=true`.
+
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.
@@ -1993,6 +2004,121 @@ before the server's turn: the database was never touched). Use the paths in
 your `sheerglassd.yaml` if `state_dir` differs. The agent
 rolls back the same way, from its link (or `$b/sheerglass-agent`) and
 `$b/sheerglass-agent.service`.
+
+## Security updates
+
+Every release carries a signed list of all security fixes so far, with the
+versions each problem is in. Every 6 hours the box reads the newest list, checks
+its signatures, and the server compares its own version with it. The release a
+server runs has a list built in too, so a server that never reaches the internet
+still knows every problem published before its own release.
+
+There are three answers. The Updates page shows the one you have, and `sheerglass
+status` warns of the first and the last:
+
+| Answer | It means | What to do |
+|---|---|---|
+| Affected (`affected`) | This version has a known security problem | Update: "When a server is affected" |
+| No known problem (`not_affected`) | The list says that this version has none of its problems, and a check was in order in the last 3 days | Nothing |
+| Not known (`unknown`) | Nobody can say. It never means safe | "When the answer is not known" |
+
+Operators see it, and whoever reads the whole default organisation. The public
+address never says what a server is open to.
+
+**When a server is affected.** Operators and the box's channels get a critical
+alert for each problem, again every 7 days, and every page of the private
+address shows a red banner that can't be closed. Both last until the server runs
+a version without the problem.
+
+1. Read what the problem allows and what to do about it, on the Updates page or
+   in `sheerglass upgrade`. Both name the version that fixes it.
+2. Install that version, with the page's button or:
+
+   ```sh
+   sheerglass upgrade --to v1.2.4
+   ```
+
+   A patch of your own minor version only fixes things. If only a newer minor
+   has the fix, read its part under "Upgrading" first: it may change more.
+3. Do what the text says beyond that. Some fixes reach an app only at its next
+   deploy; `sheerglass status` names the apps that still wait for one.
+4. Check that the banner is gone. Within minutes a message (`security.fixed`)
+   ends the alert, or later, once a check is in order.
+
+If the upgrade fails, it goes back to the version before it, which is still
+affected, and says why ("Upgrading"). Once an upgrade has failed that way,
+automatic patches don't try that version again; you can, with the same command.
+If no version fixes the problem yet, the text says how to limit it, and the
+banner stays until there is one.
+
+**When the answer is not known.** The Updates page gives the reason. Mostly the
+check failed: no network, a firewall, or a signature that is wrong. Run it again
+on the box, and read what it says:
+
+```sh
+sudo systemctl start sheerglass-update-check.service
+journalctl -u sheerglass-update-check -n 50
+```
+
+- It ends without an error: the answer is right again at once. A last check older
+  than 3 days, or a first one missing for a day, is all that was wrong.
+- `unreachable`: check the network and the firewall (below), then run it again.
+- Any other problem: the table under "How a box upgrades itself" says what it
+  means. `format`: upgrade. `signature` or `older`: find out why before you
+  install anything; "When `older` stays" there has the harmless causes.
+- A development build is never called safe. Install a release.
+
+If the box can't be made to check, compare by hand, from any computer:
+
+1. The Updates page, or `sheerglassd version` on the box, gives the running
+   version.
+2. Open the newest release on
+   [GitHub](https://github.com/TheSphynxoid/SheerGlass/releases) and its file
+   `security-notice.json`. Each entry has the versions that have the problem
+   (`affected`, both ends included) and those that fix it (`fixed`).
+3. If your version is inside a range, update. Outside every range is no proof
+   for a version that isn't the newest of its minor: in doubt, update. If the box can't download the
+   release itself, use the SSH copy ("Upgrading").
+
+By hand you trust GitHub's page alone; the box also checks the signatures.
+
+**What a strict firewall must allow,** out from the box, all on port 443:
+
+| Host | For |
+|---|---|
+| `api.github.com` | The list of releases. With a token, also the request for each file |
+| `github.com` | The files of a release, when the box has no token |
+| `release-assets.githubusercontent.com` | Where GitHub redirects each download to |
+
+GitHub names the last one in its
+[list of hosts for runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
+and may change it. If a check fails although all three are open, `curl -sIL` on
+a file of a release shows where its download goes now. With another `api_url` in
+`release.yaml`, allow that host and where it sends downloads instead.
+
+**Automatic patches** (`updates.auto_patch`). A server set up with v0.19.0 or
+later has them on: it looks every hour and installs newer patch releases of its
+own minor version by itself, with the same checks and the same way back as an
+upgrade by hand. Every other server keeps its setting, which is off unless
+somebody turned it on; an upgrade or a restore never does. An operator turns it
+on or off in the general settings, or with:
+
+```sh
+sheerglass settings set updates.auto_patch=true    # or false
+sheerglass settings get updates.auto_patch
+```
+
+A new minor version never installs itself, not even when only it has the fix.
+Then the alert says that it needs a person. Off means that nothing is installed
+without you; the alert and the banner still come.
+
+**What this can't do.** Nobody without the signing key can forge the list or
+change it, and a server refuses a list older than the one it has. But whoever
+controls the releases on GitHub could hold a new list back: a list has no end
+date, so the check would stay in order and the server would say "no known
+problem". The list also holds only problems that are known and published. If it
+matters to you, follow the repository's releases and security advisories from
+somewhere else as well (on GitHub: Watch, then Custom, then Releases).
 
 ## Upgrading from a YAML-configured release
 
