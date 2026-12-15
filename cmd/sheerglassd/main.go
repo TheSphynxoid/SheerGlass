@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -194,6 +195,9 @@ func runInit(args []string, out io.Writer) error {
 	}); err != nil {
 		return err
 	}
+	if err := turnPatchesOn(ctx, st, log, cfg); err != nil {
+		return err
+	}
 	join, err := api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass", tokenPin(cfg))
 	if err != nil {
 		return err
@@ -224,9 +228,25 @@ The box token, which sheerglassd upgrade and rollback use, was written to %s
 Join token (%s; give it to the agent with `+"`sheerglass-agent join`"+`):
 
     %s
+
+This server installs patch releases, which only fix things, by itself. To turn
+that off, once you are signed in: `+"`sheerglass settings set updates.auto_patch=false`"+`
 `, cfg.StateDir, recovery, dbPath, *invitePath, int(api.InviteTTL.Hours()), cfg.OrgDefault, invite, *boxPath,
 		api.JoinTokenValidity, join)
 	return nil
+}
+
+// turnPatchesOn stores updates.auto_patch as on, audited as every save of a
+// setting. Only init does this. The setting's default stays off, so a server
+// set up before this, or restored from a backup, keeps what it has.
+func turnPatchesOn(ctx context.Context, st *store.Store, log *audit.Log, cfg *config.Server) error {
+	master, err := secrets.LoadMasterKey(filepath.Join(cfg.StateDir, masterKeyFile))
+	if err != nil {
+		return err
+	}
+	_, _, err = settings.NewStore(secrets.New(log, master), log).Commit(ctx, "sheerglass",
+		systemSettings(st, cfg.OrgDefault), map[string]json.RawMessage{"updates.auto_patch": json.RawMessage("true")})
+	return err
 }
 
 // runJoinToken mints a join token over the state in the config's state_dir
@@ -674,7 +694,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 	opts := api.Options{
 		Store: st, Audit: log, Vault: vault, Data: newDataDriver(system, holder),
 		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
-		UpdatePaths: serverUpdatePaths(cfg.StateDir),
+		UpdatePaths: boxUpdatePaths(cfg.StateDir),
 		// The public listener tells Status whether the proxies reach it.
 		PublicActivity: &api.PublicActivity{},
 		// Join tokens carry the private listener's pin as it is on disk now,
@@ -733,13 +753,23 @@ func systemVault(st *store.Store, v *secrets.Vault) secrets.Orgs {
 	})
 }
 
-// systemSettings is SheerGlass's own handle on org's settings: the legacy
-// import at start and the server's settings holder, which loads each org's
+// systemSettings is SheerGlass's own handle on org's settings: init's one
+// save, the legacy import at start and the server's settings holder, which loads each org's
 // snapshot for the running server, outside any caller's access. Settings
 // are organisation rows whose secrets live under the pseudo-app
 // settings.PlatformApp, which only an all-apps handle reaches.
 func systemSettings(st *store.Store, org string) *store.Scoped {
 	return st.For(store.NewScope(org, store.AppSet{All: true}))
+}
+
+// boxUpdatePaths is serverUpdatePaths with the list of releases that the root
+// side's check leaves in security.json.
+func boxUpdatePaths(stateDir string) api.UpdatePaths {
+	p := serverUpdatePaths(stateDir)
+	if p.Latest != "" {
+		p.Security = updateStateDir + "/" + securityName
+	}
+	return p
 }
 
 // newDataDriver runs managed PostgreSQL with the limits of the org's

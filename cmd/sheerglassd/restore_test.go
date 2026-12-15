@@ -90,6 +90,12 @@ const localSecret = "l0cal-p4ssword-in-the-vault"
 // up to repo the way serve does, and returns its recovery key.
 func lostBox(t *testing.T, restic, repo, ownerPassword string) string {
 	t.Helper()
+	return lostBoxWith(t, restic, repo, ownerPassword, func(*store.Store) {})
+}
+
+// lostBoxWith is lostBox with change run on the state before its backup.
+func lostBoxWith(t *testing.T, restic, repo, ownerPassword string, change func(*store.Store)) string {
+	t.Helper()
 	b := newRestoreBox(t, restic)
 	var out bytes.Buffer
 	if err := run([]string{"init", "-config", b.cfg, "-invite-file", filepath.Join(b.dir, "invite"),
@@ -114,6 +120,7 @@ func lostBox(t *testing.T, restic, repo, ownerPassword string) string {
 	if err := vault.Set(ctx, systemSettings(st, "default"), backup.PlatformApp, backup.LocalPasswordSecret, localSecret, "test"); err != nil {
 		t.Fatal(err)
 	}
+	change(st)
 	self := &backup.Self{Store: st, Restic: &backup.Restic{Runner: backup.ExecRunner{Path: restic}, DataRoot: b.state},
 		TempDir: b.state, Master: master, Org: "default",
 		Target: func(context.Context) (*model.BackupTarget, error) {

@@ -17,11 +17,14 @@ import (
 )
 
 // UpdatePaths are the files a box-side update uses: the request sheerglassd
-// writes (watched by a root path unit), and the status and latest-release
-// files the root side writes. Empty when this server does not run on a box
+// writes (watched by a root path unit), and the status, latest-release and
+// security files the root side writes. Empty when this server does not run on a box
 // set up for updates.
 type UpdatePaths struct {
 	Request, Status, Latest, Skipped string
+	// Security is security.json, the root side's list of every published
+	// release, beside the security notice.
+	Security string
 	// ReleaseConfig is release.yaml, which the on-demand release check
 	// reads for the repository and API URL; empty turns the check off.
 	ReleaseConfig string

@@ -1913,7 +1913,8 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   the default organisation, the owner's invite (in
   `/etc/sheerglass/invite`, 0600: single use, 72 hours; it makes an
   operator who owns the default organisation, through
-  `sheerglass accept-invite`), the box token and a join token.
+  `sheerglass accept-invite`), the box token and a join token. It turns
+  `updates.auto_patch` on and prints the command that turns it off.
 - `sheerglassd claim-owner --name <account>` (an older box with an old
   owner token, from before accounts) creates the operator account that
   owns the default organisation. The old owner token keeps working and now
@@ -2010,13 +2011,15 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   runs every 6 hours: it records the latest published release in
   `/var/lib/sheerglass-update/latest.json`, and the signed list of security
   fixes in `security.json` beside it (`problem` there says why the last check
-  could not bring it up to date). When `latest.json` is missing, older than
-  10 minutes or names a newer minor than the running one, `sheerglassd`
-  (unprivileged) reads the list of published releases itself
-  and caches the answer 10 minutes. It offers the newest release and, when
+  could not bring it up to date). `sheerglassd` (unprivileged) takes the
+  published releases from `security.json`. When that file is older than 10
+  minutes, can't be read or has a `problem`, it reads the list itself and
+  caches the answer 10 minutes; before the first check wrote the file, it does
+  so when `latest.json` is missing, older than 10 minutes or names a newer
+  minor than the running one. It offers the newest release and, when
   that is of a newer minor, also the newest patch of the running minor; which
-  release GitHub marks as latest does not matter. It skips this when
-  `release.yaml` sets `token_file`, and then knows only the newest release.
+  release GitHub marks as latest does not matter. With `token_file` in
+  `release.yaml` it never reads the list itself and relies on the two files.
   The root side still verifies everything before it installs.
 - The control plane asks for an update with `POST /v1/update` (body
   `{"version":"v1.2.3"}`, operator permission, 202; refused when the version is not
@@ -2031,8 +2034,9 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   sheerglass-update.path sheerglass-update.service && sudo systemctl start
   sheerglass-update.path`. `/v1/status` warns when a newer
   release is out, and once more for a newer patch beside a newer minor. It works only when `state_dir` is `/var/lib/sheerglassd`.
-  The setting `updates.auto_patch` (default off) makes the server request a
-  newer patch release of the running major.minor itself, hourly, also once a
+  The setting `updates.auto_patch` (off by default, but `sheerglassd init` of
+  v0.19.0 or later turns it on; an upgrade or a restore never does) makes the
+  server request a newer patch release of the running major.minor itself, hourly, also once a
   newer minor is out, and never retries a
   version listed in `/var/lib/sheerglass-update/skipped.json`: one whose
   upgrade failed or was rolled back after it began changing the box (it

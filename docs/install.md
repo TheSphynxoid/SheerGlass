@@ -194,6 +194,13 @@ prints:
 - a join token (you can use it in step 7 instead of minting one, within
   24 hours).
 
+`init` also turns on automatic patches (`updates.auto_patch`): the server
+installs signed releases that only fix things by itself, and never a new
+minor version. To decide on each one yourself, run
+`sheerglass settings set updates.auto_patch=false` once you are signed in. A
+server set up before v0.19.0, or restored from a backup, keeps the setting it
+had, which is off unless somebody turned it on.
+
 The `chown` matters: `init` ran as root, and `sheerglassd` runs as
 `sheerglass`. The `chmod` matters too: `init` ran with root's umask, so
 `state.db` may be readable by others until you remove that.
@@ -1415,19 +1422,24 @@ runs.
   the running release stays in force, so if that one is wrong, install a
   corrected release first.
 
-The server also checks on
-demand: when `latest.json` is missing, older than 10 minutes or names a newer
-minor than the running one, `sheerglass upgrade` and the Updates page make
+The server takes the published releases from `security.json` (`versions`). It
+offers the newest, and the newest patch of the running minor when the newest
+is of another. It also checks on demand: when that file is older than 10
+minutes or in doubt, `sheerglass upgrade` and the Updates page make
 `sheerglassd` read the published releases from the API (repository and URL
-from `release.yaml`, cached 10 minutes, a failure falls back to what it knew
-and to `latest.json`). It offers the newest, and the newest patch of the
-running minor when the newest is of another. `updates.auto_patch` reads the
-list hourly; without it, the server reads it once a day while a newer minor
-is out, so that a patch raises `upgrade.available` even when nobody looks.
-With `token_file` set (a private repository) the server cannot read the token
-and relies on the regular check, which names only the newest release. Only the
-versions are taken this way; the root side still verifies the release before
-installing it.
+from `release.yaml`, cached 10 minutes, a failure falls back to what it knew).
+In doubt means that the file can't be read, has a `problem`, names no release
+or is dated in the future. What it names is then still offered, but the time
+shown as "checked" is that of the last check in order. Before the first check
+wrote the file, `latest.json` is used in its place, unless it names a newer
+minor than the running one.
+
+`updates.auto_patch` looks hourly in the same way. Without it, the server reads
+the list itself once a day while `security.json` is in doubt or a day old, so
+that a patch raises `upgrade.available` even when nobody looks. With
+`token_file` set (a private repository) the server cannot read the token and
+relies on the regular check. Only the versions are taken this way, and they are
+not signed; the root side still verifies the release before installing it.
 
 Automatic updates (`updates.auto_patch`) never retry a version listed in
 `/var/lib/sheerglass-update/skipped.json` (the last 50): one whose upgrade
@@ -2396,7 +2408,7 @@ Example: `["Deploy", "RunJob"]`
 
 Automatic patch updates. Type: bool. Default: `false`. Scope: server. Applies: live.
 
-Install newer patch releases of the running version automatically.
+Install newer patch releases of the running minor version automatically, also once a newer minor is out. A patch only fixes things; a new minor version is never installed this way. A server set up with v0.19.0 or later starts with this on. An upgrade or a restored backup never turns it on.
 
 System setting: an operator saves it.
 

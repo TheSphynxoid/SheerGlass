@@ -31,7 +31,8 @@ func newUpdateFixtureWith(t *testing.T, running string, extra map[string]any, re
 	t.Helper()
 	dir := t.TempDir()
 	paths := UpdatePaths{Request: filepath.Join(dir, "state", "upgrade-request.json"),
-		Status: filepath.Join(dir, "root", "status.json"), Latest: filepath.Join(dir, "root", "latest.json"), ReleaseConfig: releaseConfig}
+		Status: filepath.Join(dir, "root", "status.json"), Latest: filepath.Join(dir, "root", "latest.json"),
+		Security: filepath.Join(dir, "root", "security.json"), ReleaseConfig: releaseConfig}
 	for _, p := range []string{paths.Request, paths.Status} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)

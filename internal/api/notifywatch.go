@@ -541,12 +541,12 @@ func leafNotAfter(ctx context.Context, addr, host string) (time.Time, error) {
 
 // watchReleases raises upgrade.available, a box event, once per version:
 // for the newest release the box saw, and for the newest patch of the
-// running minor beside it. latest.json names only the first, so while that
-// is of a newer minor the watcher reads the list of releases itself, once a
-// day; otherwise it fetches nothing.
+// running minor beside it. While the root side's files may not show the
+// second (patchesUnknown), the watcher reads the list of releases itself,
+// once a day; otherwise it fetches nothing.
 func (s *Service) watchReleases(ctx context.Context, now time.Time) error {
 	def := s.settings.DefaultOrg()
-	if _, at := s.cached(); s.hidesPatches(s.UpdateAvailable(def)) && now.Sub(at) >= patchLookEvery {
+	if _, at := s.cached(); s.patchesUnknown(now) && now.Sub(at) >= patchLookEvery {
 		s.published(ctx, true)
 	}
 	var errs []error
