@@ -1106,11 +1106,6 @@ listed.
 
 ## Sealed secrets (a node's key)
 
-- **Fragments and queued runs are not sealed at rest.** `app_fragments.fragment`
-  and `runs.pending_env` still hold plaintext, and SQLite free pages and the
-  WAL may hold the plaintext of values stored before a node had a key. Fix:
-  seal fragments to a server key; clear the pending env when a run is
-  queued for a keyed node (seal it to the node's key at queue time).
 - **A changed backup password is not noticed by a recompose.** Sealed
   passwords are random, so a recompose compares assignments without them; a
   new password reaches a keyed node at its next deploy or key change. Fix:
@@ -1154,8 +1149,9 @@ listed.
   the WAL.
 - **An app the backfill could not check is stored unsealed.** Its
   containers are sealed whole when served to a keyed node (in memory, for
-  the process that failed), but the stored assignment keeps the plaintext
-  until a redeploy or a start whose backfill succeeds.
+  the process that failed), but the stored assignment is encrypted with the
+  master key only, not to the node's key, until a redeploy or a start whose
+  backfill succeeds.
 - **A fragment stored by 0.11 with no secret env looks like one stored
   before it.** Nothing in the fragment tells "never named" from "nothing
   secret", so such a fragment is checked again at every start (its app's
@@ -1182,9 +1178,8 @@ listed.
 - **The self-backup does not hold `tls/server.key`.** A box rebuilt from
   backup gets a new key and a new pin, and every client needs the new pin.
 - **SQLite free pages and the WAL** may hold plaintext secrets written before
-  a node had a key or before fragments are sealed. Run `VACUUM` (and
-  checkpoint the WAL) after every node is keyed and fragments are sealed;
-  nothing does it yet.
+  migration 0024 encrypted the columns. Run `VACUUM` (and checkpoint the WAL)
+  after the upgrade; nothing does it yet.
 - **The first recompose after upgrading raises every node's generation once**
   (the assignment gains `secret_env`); no container is recreated.
 

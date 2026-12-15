@@ -2114,8 +2114,10 @@ What an operator does:
 - **A node lost its key:** `sheerglass join-token --replace <node>`, then
   `sheerglass-agent join --token <token>` on the node. Nothing else replaces a
   key.
-- **Still plaintext in `state.db`:** app fragments, the pending env of queued
-  runs, and the assignment of an unkeyed node (see follow-ups.md).
+- **`state.db` is encrypted with the master key.** A server whose master key
+  isn't its database's refuses to start and changes nothing ("The master key
+  is missing" in install.md). Pages written before this version may still hold
+  old values (see follow-ups.md).
 
 Switching the private listener to TLS only, in this order (each step can be
 undone; nothing is cut off before the last):

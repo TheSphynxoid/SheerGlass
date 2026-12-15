@@ -202,23 +202,22 @@ The `chown` matters: `init` ran as root, and `sheerglassd` runs as
 `sheerglass`. The `chmod` matters too: `init` ran with root's umask, so
 `state.db` may be readable by others until you remove that.
 
-**The state database is secret-bearing.** The master key encrypts the
-secret vault, but the master key alone does not protect your secrets:
-`/var/lib/sheerglassd/state.db` also holds resolved secret values in
-plaintext, in the app fragments it stores and, for a node that has no key
-yet, in its assignment (the environment handed to each container). The
-assignment of a node that has a key holds those values sealed to the node's
-key, and so does every run and registry login sent to it; the fragments, and
-the pending env of a queued run, are not sealed yet. Until they are:
+**The state database is encrypted with the master key.** Secrets, env values,
+specs, settings, audit details, run commands and outputs, and text that came
+from outside are encrypted in `/var/lib/sheerglassd/state.db`. Names, times,
+states and sizes are not. A copy of the database alone doesn't give the
+encrypted values away; the database and the master key together give
+everything. So:
 
-- keep `state.db` (and its `-wal` and `-shm` files) mode 0600, owned by
-  `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
+- keep `master.key` apart from every copy of `state.db`, and keep both 0600,
+  owned by `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
   `UMask=0077`, so files it creates stay that way;
-- treat every copy of it as secret. SheerGlass's own backup of it goes only
-  to restic repositories, which encrypt; never copy `state.db` anywhere
-  else (no plain `scp`, no unencrypted disk images), and keep off-box
-  restic repositories' passwords in the vault, not beside them;
-- anyone who can read `state.db` or the master key can read the secrets.
+- still treat a copy of `state.db` as private. One that was in use before
+  this version can hold old values in its unused pages, in its `-wal` file and
+  in older backups. SheerGlass's own backup of it goes only to restic
+  repositories, which encrypt; keep off-box restic repositories' passwords in
+  the vault, not beside them;
+- anyone who is root on the box can read both files, and so every secret.
 
 ## 6. Configs
 
@@ -1604,11 +1603,11 @@ may still be good.
    systemctl restart sheerglassd
    ```
 
-4. Check that it is the right key: sign out of the web UI and sign in again.
-   The server can start with another key, but it can't check an authenticator
-   code with it, so nobody can sign in. If that happens, stop `sheerglassd`
+4. Check that the server started: `systemctl status sheerglassd`. With a key
+   that isn't this database's it refuses to start, says `the master key is not
+   this database's`, and changes nothing. If that happens, stop `sheerglassd`
    and its socket, and begin again at step 1.
-5. Once you are signed in, remove the old file: `rm
+5. Once the server runs, remove the old file: `rm
    /var/lib/sheerglassd/master.key.old`.
 
 **The state database is missing.** `serve` doesn't start when
@@ -2142,17 +2141,17 @@ passwords, and the secret values of runs sent to it. Only the agent holding
 What is stored in `state.db` for the node's assignment is the sealed form, so
 a copy of the database no longer shows those values for a keyed node.
 
-What is still plaintext, on purpose or for now:
+What is stored in `state.db` is also encrypted with the master key, for every
+node. What can still be read, on purpose or for now:
 
-- the **app fragments** in `state.db` (`app_fragments.fragment`) and the
-  **pending env of a queued run** (`runs.pending_env`);
-- the assignment of a node that has **no key yet** (an agent not upgraded);
+- the assignment of a node that has **no key yet** (an agent not upgraded),
+  on its way to that node;
 - SQLite free pages and the write-ahead log may still hold values written
-  before a node had a key. `VACUUM` is not run for you.
+  before this version. `VACUUM` is not run for you;
 - the node itself: once opened, the values are in Docker's container config
   and the running processes' environment, as with any Docker host.
 
-Each is listed in [follow-ups.md](follow-ups.md#sealed-secrets-a-nodes-key).
+See [follow-ups.md](follow-ups.md#sealed-secrets-a-nodes-key).
 Keep `state.db` private as step 5 says.
 
 ### Upgrading a box and its nodes
