@@ -18,6 +18,9 @@ ExecStart=/usr/local/bin/sheerglassd upgrade --check
 StateDirectory=sheerglass-update
 StateDirectoryMode=0755
 TimeoutStartSec=15min
+# Far above what a check needs. Should an answer from outside ever take more,
+# this is stopped and not an app; the last good files stay.
+MemoryMax=384M
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/sheerglass-update

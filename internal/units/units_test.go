@@ -97,6 +97,7 @@ func TestAllUnits(t *testing.T) {
 		"StartLimitIntervalSec=10min", "StartLimitBurst=10")
 	has(CheckTimer, "OnBootSec=10min", "OnUnitActiveSec=6h", "RandomizedDelaySec=1h",
 		"Unit=sheerglass-update-check.service", "WantedBy=timers.target")
+	has(CheckService, "Type=oneshot", "ExecStart=/usr/local/bin/sheerglassd upgrade --check", "MemoryMax=384M")
 	// PathChanged would miss a request written while the path unit was down.
 	if strings.Contains(byName[UpdatePath], "PathChanged=") {
 		t.Error("the path unit uses PathChanged=")

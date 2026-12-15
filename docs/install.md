@@ -1345,6 +1345,9 @@ The same check reads the list of security fixes that comes with each release
 of the minor before it, and the newest of the running minor. It verifies the
 signatures as an upgrade does, down to the root keys in `release.yaml`, and
 keeps the newest list in `/var/lib/sheerglass-update/security.json`.
+Without a `token_file` it downloads the files from the release page
+(`github.com`), because GitHub allows only 60 API requests an hour from one
+address; a check then makes at most 4. A firewall must let both hosts through.
 `checked_at` is the last check and `ok_at` the last one that found everything
 in order. When one doesn't, the last good list stays, `ok_at` stays, the unit
 fails, and `problem` says why:
