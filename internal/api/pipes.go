@@ -176,10 +176,10 @@ const fillMethod = "RequestSecretFill"
 func fillRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
 	app, name := req.Path["app"], req.Path["name"]
 	if app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
-		return Risk{}, nil
+		return Risk{Refused: true}, nil
 	}
 	if len(bytes.TrimSpace(req.Body)) > 0 {
-		return Risk{}, nil // refused by the route: a fill-in request carries no value, so none is ever held
+		return Risk{Refused: true}, nil // refused by the route: a fill-in request carries no value, so none is ever held
 	}
 	return Risk{Risky: true, Summary: fmt.Sprintf("ask you to fill in the secret %s of %s", name, app)}, nil
 }

@@ -1021,8 +1021,20 @@ sheerglass grants revoke <id>                                # end an agent's ac
 
 ### Approvals, secret pipes and fill-in requests
 
-An agent's risky request does not run: the API holds it, and a person
-decides. Anything else it asks runs at once.
+An agent's write does not run on its own: the API holds it, and a person
+decides. Its reads run at once.
+
+- **Careful mode.** Every agent starts in careful mode: each write it
+  asks (anything but a read, a dry run or a redeploy plan) is held for the
+  person, even one no rule below finds risky. Such a hold's summary ends
+  with "(careful mode: every write waits for the person)". The person
+  approves it as any other hold, and the agent sends the request again with
+  its approval.
+- **Never for agents.** Some calls no approval opens to an agent: among
+  them creating a token or an invite, granting consent, deciding an
+  approval, typing a requested secret's value, moving an app between
+  organisations, and granting nodes or hostnames. They answer `403` with
+  code `agent_refused` and say to ask the person.
 
 ```sh
 sheerglass secret set <app> <NAME> --from <app>/<NAME>   # copy one of the organisation's secrets into another; the value never leaves SheerGlass
@@ -1038,7 +1050,7 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `GET /v1/approvals/{id}` answers `{"id","state","summary","expires_at",
   "ticket_until"}` with state `pending`, `approved`, `denied`, `used`,
   `expired`, or `set` (a fill-in request that was answered).
-- **What is held.** An agent's request waits for approval when it:
+- **What is held whatever the mode.** An agent's request waits for approval when it:
   reveals a secret; sets a secret of the platform or a backup target, or
   copies one secret into another; sets a new value for a secret the app
   already holds or its spec names (a first value of a secret nothing names

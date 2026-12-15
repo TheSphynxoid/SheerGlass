@@ -98,6 +98,13 @@ func TestAgentRoutesAllRuled(t *testing.T) {
 	if n == 0 {
 		t.Error("no perm routes found")
 	}
+	// Every perm route is served by Server.perm, which sends an agent's
+	// request through holdGate, which asks agentGate.
+	for _, c := range []struct{ fn, callee string }{{"Server.perm", "holdGate"}, {"Server.holdGate", "agentGate"}} {
+		if !funcCalls(t, ".", c.fn, c.callee) {
+			t.Errorf("%s does not call %s: a perm route would not reach agentGate", c.fn, c.callee)
+		}
+	}
 }
 
 // One scenario through register, device, consent, token, refresh, hold,

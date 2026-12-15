@@ -195,8 +195,9 @@ func TestAgentAuditNamesAgent(t *testing.T) {
 	ctx := context.Background()
 	dana := putMember(t, f.st, org, "dana", RoleAdmin, false)
 	c := putAgent(t, f.st, org, dana.ID, []string{"deploy"}, time.Time{})
-	if err := testClient(t, f.http.URL, c.Token).SetEnv(ctx, "plain", "web.WARN_DAYS", "45"); err != nil { // an app with no secrets: not held
-		t.Fatal(err)
+	// careful mode holds the write; the person approves it
+	if code, out := approved(t, f, c.Token, "PUT", "/v1/apps/plain/env/web.WARN_DAYS", `{"value":"45"}`); code >= 300 {
+		t.Fatalf("set env with the ticket = %d %s", code, out)
 	}
 	var es []audit.Entry
 	for _, e := range auditEntriesAll(t, f, org) {

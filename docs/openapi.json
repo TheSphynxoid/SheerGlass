@@ -758,6 +758,7 @@
               "unknown_route",
               "approval_required",
               "approval_refused",
+              "agent_refused",
               "retry",
               "plan_changed",
               "key_proof_required",

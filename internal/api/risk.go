@@ -55,6 +55,11 @@ type Risk struct {
 	Summary      string
 	TargetGen    string
 	SecretFields []string
+	// Refused says the call refuses this request whatever is decided, and
+	// tells nothing by refusing it: careful mode lets it through to that
+	// refusal and holds nothing (a hold would keep what the call never
+	// takes, a value included).
+	Refused bool
 }
 
 // RiskRule judges a request to one *Service method made by actor a. An
@@ -728,7 +733,14 @@ func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest)
 		return Risk{}, nil
 	}
 	if refuseHiddenOnPublic(ctx, body.Values) != nil {
-		return Risk{}, nil
+		return Risk{Refused: true}, nil
+	}
+	for k := range body.Values {
+		if _, ok := settings.Lookup(k); !ok {
+			// SaveSettings refuses the save whole, as it refuses a key
+			// hidden on the public listener: both answer alike.
+			return Risk{Refused: true}, nil
+		}
 	}
 	var r Risk
 	var risky, all []string
