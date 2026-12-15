@@ -27,6 +27,8 @@ const (
 	// latestFetchTimeout and latestMaxBody bound one fetch.
 	latestFetchTimeout       = 10 * time.Second
 	latestMaxBody      int64 = 16 << 20 // a page of 100 releases with their assets
+	// maxVersionLen is the root side's limit too; ValidVersion has none.
+	maxVersionLen = 64
 	// patchLookEvery is how often the watcher reads the list on its own
 	// while the root side's files may not show a patch (patchesUnknown).
 	patchLookEvery = 24 * time.Hour
@@ -131,7 +133,8 @@ func (l rootList) goodWithin(d time.Duration, now time.Time) bool {
 
 // published is every release the box knows, in no order, and when the
 // newest of them was seen: the root side's list, the one release
-// latest.json names, and the list this server fetched itself. With fetch it
+// latest.json names, and the list this server fetched itself, unless the
+// root side's is in order and newer. With fetch it
 // reads that list again, unless the root side's is good and younger than
 // latestFresh. Before the root side's first check, a latest.json that young
 // will do, if it hides no patch. In doubt about the root side's list, the
@@ -141,12 +144,18 @@ func (s *Service) published(ctx context.Context, fetch bool) ([]string, time.Tim
 	now := time.Now()
 	root := s.rootList(now)
 	l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest)
+	if l != nil && l.CheckedAt.After(now) {
+		l.CheckedAt = time.Time{} // the clock was wrong then, or is now
+	}
 	enough := root.goodWithin(latestFresh, now) ||
 		root.missing && l != nil && now.Sub(l.CheckedAt) < latestFresh && !s.hidesPatches(l.Version)
 	if fetch && !enough {
 		s.fetchLatest(ctx)
 	}
 	versions, at := s.cached()
+	if root.good && root.at.After(at) {
+		versions, at = nil, time.Time{} // a release may have been withdrawn since
+	}
 	versions = slices.Clone(versions)
 	doubt := !root.missing && !root.good
 	add := func(more []string, seen time.Time) {
@@ -198,7 +207,7 @@ func (s *Service) fetchLatest(ctx context.Context) {
 	defer cancel()
 	versions, why := s.fetchVersions(ctx)
 	if why != "" {
-		logOnce("sheerglassd: update: the release check failed (" + why + "); using the daily check's answer")
+		logOnce("sheerglassd: update: the release check failed (" + why + "); using the regular check's answer")
 	}
 	now := time.Now()
 	c.mu.Lock()
@@ -223,7 +232,7 @@ func (s *Service) fetchVersions(ctx context.Context) ([]string, string) {
 		return nil, "release.yaml is invalid; run sheerglassd release-config"
 	}
 	if r.TokenFile != "" {
-		return nil, "" // the token is root's; the daily check serves a private repository
+		return nil, "" // the token is root's; the regular check serves a private repository
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(r.APIURL, "/")+"/repos/"+r.Repo+"/releases?per_page=100", nil)
 	if err != nil {
@@ -247,7 +256,9 @@ func (s *Service) fetchVersions(ctx context.Context) ([]string, string) {
 	if err != nil || int64(len(body)) > latestMaxBody {
 		return nil, "unreadable or oversized response"
 	}
-	var rels []struct {
+	// Of a longer list the rest is dropped as it is read: millions of "{}"
+	// fit into the body, and each would take many times that in memory.
+	var rels [release.MaxVersions]struct {
 		Tag        string `json:"tag_name"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
@@ -257,7 +268,7 @@ func (s *Service) fetchVersions(ctx context.Context) ([]string, string) {
 	}
 	var versions []string
 	for _, r := range rels {
-		if !r.Draft && !r.Prerelease && release.ValidVersion(r.Tag) {
+		if !r.Draft && !r.Prerelease && len(r.Tag) <= maxVersionLen && release.ValidVersion(r.Tag) {
 			versions = append(versions, r.Tag)
 		}
 	}

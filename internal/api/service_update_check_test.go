@@ -110,6 +110,8 @@ func TestUpdateInfoIgnoresInvalidAndFailedFetches(t *testing.T) {
 	}{
 		"invalid tag": {200, `[{"tag_name":"v0.4.2-rc1"}]`},
 		"not json":    {200, `<html>`},
+		"too long":    {200, `[{"tag_name":"v0.4.` + strings.Repeat("9", 60) + `"}]`},
+		"after 100":   {200, `[` + strings.Repeat(`{},`, 100) + `{"tag_name":"v0.4.2"}]`},
 		"not a list":  {200, `{"tag_name":"v0.4.2"}`},
 		"empty list":  {200, `[]`},
 		"error":       {500, `secret-looking body`},
@@ -483,5 +485,48 @@ func TestWatcherUsesTheRootList(t *testing.T) {
 		if got := raised(c); got != "v0.4.5,v0.5.0" {
 			t.Errorf("%s: raised %s", name, got)
 		}
+	}
+}
+
+// The server's own answer gives way to a newer list of the root side that is
+// in order: a release may have been withdrawn since.
+func TestAnOlderOwnAnswerGivesWay(t *testing.T) {
+	c := newCheckFixture(t, 200, `[]`, "")
+	svc := c.srv.Service()
+	own := func(age time.Duration) {
+		svc.latestCache.mu.Lock()
+		defer svc.latestCache.mu.Unlock()
+		svc.latestCache.versions, svc.latestCache.okAt = []string{"v0.4.9"}, time.Now().Add(-age)
+	}
+	own(48 * time.Hour)
+	c.securityFile(t, time.Minute, nil, "v0.4.5")
+	if v := svc.UpdateAvailable(org); v != "v0.4.5" {
+		t.Errorf("an older own answer: %q", v)
+	}
+	c.securityFile(t, time.Minute, func(f *upgrade.SecurityFile) { f.Problem = upgrade.SecurityOlder }, "v0.4.5")
+	if v := svc.UpdateAvailable(org); v != "v0.4.9" {
+		t.Errorf("the newer list is in doubt: %q", v)
+	}
+	own(0)
+	c.securityFile(t, time.Minute, nil, "v0.4.5")
+	if v := svc.UpdateAvailable(org); v != "v0.4.9" {
+		t.Errorf("a newer own answer: %q", v)
+	}
+}
+
+// A time in the future is no time: it neither stops the server's own check
+// nor is shown.
+func TestLatestFileFromTheFuture(t *testing.T) {
+	c := newCheckFixture(t, 200, `[{"tag_name":"v0.4.5"}]`, "")
+	c.latestFile(t, "v0.4.1", -48*time.Hour)
+	info, err := c.owner.Update(context.Background())
+	if err != nil || info.Latest != "v0.4.5" || c.hits.Load() != 1 {
+		t.Errorf("latest %q, hits %d, %v", info.Latest, c.hits.Load(), err)
+	}
+	c = newCheckFixture(t, 200, `[]`, "")
+	c.latestFile(t, "v0.4.5", -48*time.Hour)
+	c.securityFile(t, time.Minute, nil, "v0.4.5")
+	if info, err := c.owner.Update(context.Background()); err != nil || info.Latest != "v0.4.5" || info.CheckedAt.After(time.Now()) {
+		t.Errorf("beside a good list: %+v, %v", info, err)
 	}
 }
