@@ -1,3 +1,5 @@
+![SheerGlass](docs/brand/banner.svg)
+
 # SheerGlass
 
 A self-hosted platform for running my own projects on my own machines. It

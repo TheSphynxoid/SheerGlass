@@ -18,7 +18,7 @@ import (
 // The embedded assets. VENDORED.md and the app.css stamp stay out: they
 // are records for the repository, not files a browser needs.
 //
-//go:embed assets/app.css assets/app.js assets/vendor assets/fonts
+//go:embed assets/app.css assets/app.js assets/vendor assets/fonts assets/brand
 var assetFS embed.FS
 
 const assetPrefix = "/assets/"
@@ -39,6 +39,8 @@ var contentTypes = map[string]string{
 	".css":   "text/css; charset=utf-8",
 	".js":    "text/javascript; charset=utf-8",
 	".woff2": "font/woff2",
+	".svg":   "image/svg+xml",
+	".png":   "image/png",
 	".txt":   "text/plain; charset=utf-8",
 }
 

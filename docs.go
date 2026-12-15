@@ -10,5 +10,6 @@ import "embed"
 //go:embed llms.txt README.md AGENTS.md LICENSE NOTICE
 //go:embed docs/agents.md docs/api.md docs/openapi.json docs/sheerglass.schema.json docs/install.md docs/releasing.md docs/follow-ups.md
 //go:embed docs/runbooks/*.md
+//go:embed docs/brand/banner.svg
 //go:embed internal/spec/testdata/galerie.yaml
 var Docs embed.FS

@@ -38,6 +38,8 @@ func contentType(name string) string {
 		return "text/yaml; charset=utf-8"
 	case ".json":
 		return "application/json"
+	case ".svg":
+		return "image/svg+xml"
 	}
 	return "text/plain; charset=utf-8"
 }
