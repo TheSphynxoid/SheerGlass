@@ -1038,6 +1038,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   `GET /v1/approvals/{id}` answers `{"id","state","summary","expires_at",
   "ticket_until"}` with state `pending`, `approved`, `denied`, `used`,
   `expired`, or `set` (a fill-in request that was answered).
+  An agent's request gives each query parameter, and each key of a JSON
+  object in its body, once: one that repeats any answers `400`.
 - **What is held.** An agent's request waits for approval when it:
   reveals a secret; sets a secret of the platform or a backup target, or
   copies one secret into another; sets a new value for a secret the app
