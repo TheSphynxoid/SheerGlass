@@ -583,8 +583,103 @@ func TestSecondFailedDeployTellsTheAppIsDown(t *testing.T) {
 			t.Fatalf("service.down %v after the failure: %+v", d, es)
 		}
 	}
-	if es := f.tick(t, second.Add(failedHoldMax+serviceRecheck), notify.ServiceDown); len(es) != 1 {
+	es := f.tick(t, second.Add(failedHoldMax+serviceRecheck), notify.ServiceDown)
+	if len(es) != 1 {
 		t.Fatalf("service.down once the hold is over: %+v", es)
+	}
+	if es[0].Body != "Down since deployment d-try2 failed." {
+		t.Errorf("service.down says %q", es[0].Body)
+	}
+}
+
+// service.down names the failed deployment its service has been down since
+// only when that is known: the service ran until the deployment, has not
+// been seen running since it failed, and no deployment followed.
+func TestServiceDownNamesTheFailedDeployOnlyWhenKnown(t *testing.T) {
+	const named = "Down since deployment d-bad failed."
+	// The deployment begins at 10 minutes and fails at 11; api is down at
+	// the checks from down on, with exited as its exit time.
+	const began, failed = 10 * time.Minute, 11 * time.Minute
+	for _, c := range []struct {
+		name         string
+		down, exited time.Duration
+		// back is when a check after the failure finds api running (0:
+		// none), before it is down again a minute later.
+		back time.Duration
+		// next is when another deployment fails (0: none).
+		next time.Duration
+		// unseen leaves out the checks before the deployment.
+		unseen bool
+		want   bool
+	}{
+		{name: "it exits in the deployment", down: failed, exited: began + 30*time.Second, want: true},
+		{name: "its container is gone with the deployment", down: failed, want: true},
+		{name: "it exits in the deployment, not seen before", down: failed, exited: began + 30*time.Second, unseen: true, want: true},
+		{name: "gone, not seen before", down: failed, unseen: true},
+		{name: "it was down before", down: 5 * time.Minute, exited: 5 * time.Minute},
+		{name: "it exited just before", down: failed, exited: began - 10*time.Second},
+		{name: "its container was gone before", down: 5 * time.Minute},
+		{name: "it exits after the failure", down: failed + 30*time.Second, exited: failed + 20*time.Second},
+		{name: "it ran again since", down: failed, exited: began + 30*time.Second, back: 20 * time.Minute},
+		{name: "another deployment failed since", down: failed, exited: began + 30*time.Second, next: 14 * time.Minute},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSvcFixture(t, true)
+			sc, ctx := allApps(f.st, org), context.Background()
+			if _, err := store.Unscoped(f.st, "test: galerie's first deployment, long done").ExecContext(ctx,
+				`UPDATE deployments SET started_at=? WHERE org_id=?`, f.t0.Add(-time.Hour).UnixNano(), org); err != nil {
+				t.Fatal(err)
+			}
+			put := func(id, state string, started, finished time.Duration) {
+				t.Helper()
+				d := store.Deployment{ID: id, OrgID: org, App: "galerie", SpecVersion: 1, State: state, StartedAt: f.t0.Add(started)}
+				if finished != 0 {
+					d.FinishedAt = f.t0.Add(finished)
+				}
+				if err := sc.PutDeployment(ctx, d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			down := f.healthy()
+			if c.exited == 0 {
+				down.Containers = down.Containers[1:]
+			} else {
+				down = f.with(func(s *ContainerState) { s.State, s.ExitCode, s.FinishedAt = "exited", 1, f.t0.Add(c.exited) })
+			}
+			var got []store.NotifyEvent
+			for d := time.Duration(0); d <= 45*time.Minute; d += 30 * time.Second {
+				switch d {
+				case began:
+					put("d-bad", DeployRunning, began, 0)
+				case failed:
+					put("d-bad", DeployFailed, began, failed)
+				case c.next:
+					if d != 0 {
+						put("d-worse", DeployFailed, c.next-30*time.Second, c.next)
+					}
+				}
+				if c.unseen && d < failed {
+					continue
+				}
+				rep := f.healthy()
+				if d >= c.down && (c.back == 0 || d < c.back || d >= c.back+time.Minute) {
+					rep = down
+				}
+				f.report(t, rep, f.t0.Add(d))
+				got = append(got, f.tick(t, f.t0.Add(d), notify.ServiceDown)...)
+			}
+			if len(got) == 0 {
+				t.Fatal("no service.down")
+			}
+			for _, e := range got {
+				if strings.Contains(e.Body, "Down since") != c.want || (c.want && !strings.HasPrefix(e.Body, named)) {
+					t.Errorf("service.down says %q, named %v wanted", e.Body, c.want)
+				}
+				if c.exited != 0 && !strings.Contains(e.Body, "Last exit: code 1 at ") {
+					t.Errorf("service.down lost the exit: %q", e.Body)
+				}
+			}
+		})
 	}
 }
 

@@ -53,7 +53,9 @@ import (
 // work's start: work that never ends hides nothing for good. After a failed
 // deployment, a container that is not running raises no service.down
 // (deploy.failed alerted already) for failedHoldMax, or until a report shows
-// it running or a newer deployment is made. The box's own (_platform)
+// it running or a newer deployment is made. Sent after that, service.down
+// names the failed deployment, when the container is known to have been down
+// since it (downSince). The box's own (_platform)
 // containers are not watched. A node that is not online is left to node.down.
 //
 // A service incident whose container is no longer in its app's fragments
@@ -126,6 +128,34 @@ type svcData struct {
 	DownFor        int64      `json:"down_for,omitempty"`
 	UnhealthyFor   int64      `json:"unhealthy_for,omitempty"`
 	UpAfter        string     `json:"up_after,omitempty"`
+	// Up says the container was read running last, and DownSeen when it was
+	// first read down after that, in unix nanoseconds (0: it is not down, or
+	// was never read running).
+	Up       bool  `json:"up,omitempty"`
+	DownSeen int64 `json:"down_seen,omitempty"`
+}
+
+// downSinceSlack is how long after a deployment failed its container may
+// first be read down and still be down since then: two checks.
+const downSinceSlack = time.Minute
+
+// downSince reports whether the container of cs, which is down, has been so
+// since dep failed: it stopped while dep ran, and was not read running
+// after. With no exit time (the container is gone, or its agent sends none)
+// it stopped between the check that read it running and the first that did
+// not.
+func (d svcData) downSince(dep store.Deployment, cs ContainerState) bool {
+	if dep.ID == "" || d.UpAfter == dep.ID {
+		return false
+	}
+	if !cs.FinishedAt.IsZero() {
+		return !cs.FinishedAt.Before(dep.StartedAt) && !cs.FinishedAt.After(dep.FinishedAt)
+	}
+	if d.DownSeen == 0 {
+		return false
+	}
+	seen := time.Unix(0, d.DownSeen)
+	return !seen.Before(dep.StartedAt) && seen.Sub(dep.FinishedAt) <= downSinceSlack
 }
 
 // watchServices is the service and disk watch over every online node.
@@ -422,17 +452,16 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 // (with id) on purpose (onPurpose): a deployment running, a rename or a
 // move, or the live prefix rename, begun less than onPurposeMax before now.
 // Its containers going away or restarting then is no incident. failed is
-// the id of app's latest deployment when it failed less than failedHoldMax
-// before now ("" otherwise).
-func (s *Service) appWatchInfo(ctx context.Context, sc *store.Scoped, id, app string, now time.Time) (onPurpose bool, failed string, err error) {
+// app's latest deployment when it failed (none, without an id, otherwise).
+func (s *Service) appWatchInfo(ctx context.Context, sc *store.Scoped, id, app string, now time.Time) (onPurpose bool, failed store.Deployment, err error) {
 	fresh := func(since time.Time) bool { return now.Sub(since) < onPurposeMax }
 	state, since, err := sc.AppState(ctx, app)
 	if err != nil {
-		return false, "", err
+		return false, store.Deployment{}, err
 	}
 	b, err := sc.AppBusy(ctx, app, time.Time{})
 	if err != nil {
-		return false, "", err
+		return false, store.Deployment{}, err
 	}
 	// When a prefix rename was asked for is not kept: it counts from when
 	// it was first seen pending, and one may wait for days.
@@ -445,19 +474,19 @@ func (s *Service) appWatchInfo(ctx context.Context, sc *store.Scoped, id, app st
 		s.watch.renaming[id] = now
 	}
 	if (state != "" && fresh(since)) || (b.PrefixRename && fresh(s.watch.renaming[id])) {
-		return true, "", nil
+		return true, store.Deployment{}, nil
 	}
 	ds, err := sc.DeploymentsLimit(ctx, app, 5) // newest first; a newer one ends a running one
 	if err != nil {
-		return false, "", err
+		return false, store.Deployment{}, err
 	}
 	for _, d := range ds {
 		if d.State == DeployRunning {
-			return fresh(d.StartedAt), "", nil
+			return fresh(d.StartedAt), store.Deployment{}, nil
 		}
 	}
-	if len(ds) > 0 && ds[0].State == DeployFailed && now.Sub(ds[0].FinishedAt) < failedHoldMax {
-		failed = ds[0].ID
+	if len(ds) > 0 && ds[0].State == DeployFailed {
+		failed = ds[0]
 	}
 	return false, failed, nil
 }
@@ -500,8 +529,8 @@ type containerWatch struct {
 	// onPurpose says work is being done on the app's containers, applying
 	// that the node is at work, so the state is from before.
 	onPurpose, applying bool
-	// failedDeploy is the app's latest deployment when it failed lately.
-	failedDeploy string
+	// failedDeploy is the app's latest deployment when it failed.
+	failedDeploy store.Deployment
 }
 
 // conditionTimer is the timer of a condition after a pass at now: since
@@ -569,13 +598,20 @@ func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w contai
 	unhealthy := w.present && cs.Health == "unhealthy"
 	// Lately after a failed deployment, its down containers were alerted as
 	// deploy.failed: held until one is seen running.
+	up := w.present && cs.State == StateRunning
 	heldByFailure := false
-	if w.failedDeploy != "" && d.UpAfter != w.failedDeploy {
-		if w.present && cs.State == StateRunning {
-			d.UpAfter = w.failedDeploy
+	if w.failedDeploy.ID != "" && d.UpAfter != w.failedDeploy.ID {
+		if up {
+			d.UpAfter = w.failedDeploy.ID
 		} else {
-			heldByFailure = true
+			heldByFailure = now.Sub(w.failedDeploy.FinishedAt) < failedHoldMax
 		}
+	}
+	switch {
+	case up:
+		d.Up, d.DownSeen = true, 0
+	case down && d.Up:
+		d.Up, d.DownSeen = false, now.UnixNano()
 	}
 	st.PendingSince, d.DownFor = conditionTimer(st.PendingSince, d.DownFor, down && !w.onPurpose && !heldByFailure, w.applying, now)
 	var unhealthySince time.Time
@@ -608,10 +644,15 @@ func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w contai
 	if down && !heldByFailure && now.Sub(st.PendingSince) >= serviceRecheck {
 		e := base
 		e.Kind = notify.ServiceDown
+		var said []string
+		if d.downSince(w.failedDeploy, cs) {
+			said = append(said, fmt.Sprintf("Down since deployment %s failed.", w.failedDeploy.ID))
+		}
 		if !cs.FinishedAt.IsZero() {
 			// The agent sends the exit code with the time it exited.
-			e.Body = fmt.Sprintf("Last exit: code %d at %s.", cs.ExitCode, cs.FinishedAt.UTC().Format(time.RFC3339))
+			said = append(said, fmt.Sprintf("Last exit: code %d at %s.", cs.ExitCode, cs.FinishedAt.UTC().Format(time.RFC3339)))
 		}
+		e.Body = strings.Join(said, " ")
 		raise = append(raise, e)
 	}
 	if restarts > restartLimit {
