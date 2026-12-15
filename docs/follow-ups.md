@@ -1638,3 +1638,23 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   route reaches them yet. Fix: when the Deploys from CI page lands (Task
   10 of the plan), remove the reason and its three entries, so that no
   release ships with them.
+- **A repository's refusals are counted only once its whole token
+  verifies.** A token refused at its audience, time or claims checks is
+  counted under the caller's address alone, not under
+  `ci:repo:<repository_id>`. By choice: counting earlier would let a
+  leaked token minted for another audience lock a repository out.
+- **An unauthenticated caller can write `ci.deploy.refused` entries into a
+  real organisation whose id it knows.** Each refusal names the
+  organisation the body gave, before anything is verified; the per-address
+  refusal limit caps it at 30 an hour per address. Fix, if it is abused:
+  audit pre-signature refusals only as a count per organisation and hour.
+- **GitHub-hosted runners share addresses, so they share the per-address
+  refusal limit.** A noisy repository on the same runner pool can make
+  another's deploys wait an hour (429) though its own repository count is
+  clean. Fix: count pre-signature refusals per address, and verified ones
+  per repository alone.
+- **A rule's rate refusal sends Retry-After from the oldest deploy it
+  counts.** When a rule's `max_per_hour` was lowered below the deploys it
+  already counts, that time is too early and the next call is refused
+  again with a later one. Fix: send the time the count drops below the
+  rule's limit (the (n-max+1)th oldest).

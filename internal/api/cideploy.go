@@ -20,6 +20,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/ciauth"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -125,9 +126,13 @@ type ciCall struct {
 // https://<public.hostname>/ci (Ruling 17); the limit of its repository;
 // the organisation; its rules and the app's id; the first rule that
 // matches. Before a rule matches, every refusal is one 403 (errCIRefused)
-// whatever failed, but a spent token (409) and a limit (429). After it:
-// the rule's hourly rate, the images and the spec (Rulings 10 and 11). One
-// transaction then spends the token's jti, matches the rule again, pins
+// whatever failed, but a spent token (409) and a limit (429). After it: a
+// spent token (409, before anything else is looked at), the rule's hourly
+// rate (429, with the seconds until the rule allows one more; it does not
+// count against the caller's refusal limits), the images and the spec
+// (Rulings 10 and 11). One transaction then spends the token's jti,
+// matches the rule again (and, if the rule changed, checks the images and
+// the spec again against it), pins
 // or renames it, supersedes the app's queued CI deploys, queues this one
 // and records the rule's use, audited ci.deploy.accepted as ci:<rule>
 // (source ci), with the run's provenance. The queue is woken. The answer
@@ -211,28 +216,49 @@ func (s *Service) DeployFromCI(ctx context.Context, raw, addr, approval string, 
 		return CIDeployResponse{}, s.ciRefuse(ctx, call, check)
 	}
 
-	// The caller is trusted for the app now: errors say what failed.
+	// The caller is trusted for the app now: errors say what failed. A
+	// spent token is answered first, before any other work on it (the
+	// transaction's spend stays the authority).
 	actor := ciActor(call.org, rule)
+	switch spent, err := s.st.JTISpent(ctx, hashToken(claims.JTI)); {
+	case err != nil:
+		return CIDeployResponse{}, fmt.Errorf("api: CI deploy: %w", err)
+	case spent:
+		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, actor, "replay", errCIReplay)
+	}
 	if err := s.ciRate(ctx, sc, rule, now); err != nil {
+		s.ciRelease(ctx, call) // the rule's own limit: not a refusal of the caller
 		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, actor, "rate", err)
 	}
-	stored, err := s.ciRequestOf(ctx, sc, call.org, rule, req)
-	if err != nil {
-		var se *ServiceError
-		if !errors.As(err, &se) {
-			return CIDeployResponse{}, err
-		}
-		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, actor, "request", err)
-	}
-	request, err := json.Marshal(stored)
+	snap, err := s.snapshot(ctx, call.org)
 	if err != nil {
 		return CIDeployResponse{}, err
 	}
-	out, err := s.acceptCI(ctx, call, rule, appID, request, now)
+	prev, err := storedApp(ctx, sc, req.App)
+	if err != nil {
+		return CIDeployResponse{}, err
+	}
+	stored, err := ciCheckRequest(snap.Registry, sizeNames(snap), prev, rule, req)
+	if err != nil {
+		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, actor, "request", err)
+	}
+	if h := s.beforeCIAcceptTx.Load(); h != nil {
+		(*h)()
+	}
+	out, err := s.acceptCI(ctx, call, rule, appID, req, stored, snap, now)
 	if err != nil {
 		return CIDeployResponse{}, err
 	}
 	// An accepted deploy does not count against the caller.
+	s.ciRelease(ctx, call)
+	s.wakeCIQueue()
+	return out, nil
+}
+
+// ciRelease takes back the attempt call counted under its address and,
+// once the token verified, its repository: an accepted deploy, and a
+// refusal at the rule's own hourly rate, are not refusals of the caller.
+func (s *Service) ciRelease(ctx context.Context, call *ciCall) {
 	for _, k := range []string{call.addr, call.repoKey} {
 		if k == "" {
 			continue
@@ -241,17 +267,24 @@ func (s *Service) DeployFromCI(ctx context.Context, raw, addr, approval string, 
 			log.Printf("sheerglassd: api: CI deploy %s: release a limit's count: %v", call.id, err)
 		}
 	}
-	s.wakeCIQueue()
-	return out, nil
 }
+
+// ciRequestRefusal is a refusal of the request's images or spec found
+// inside acceptCI's transaction (the rule changed since its first match).
+type ciRequestRefusal struct{ err error }
+
+func (e *ciRequestRefusal) Error() string { return e.err.Error() }
 
 // acceptCI is DeployFromCI's transaction (Ruling 4): the token's jti is
 // spent, the rule matched read and matched again (a change since the first
-// match counts), the CI actor's deploy on the app checked, the rule
-// pinned or renamed, the app's queued CI deploys superseded, the deploy
-// queued and the rule's use recorded, each audited. A refusal inside it
-// rolls everything back and is audited after it.
-func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRule, appID string, request []byte, now time.Time) (CIDeployResponse, error) {
+// match counts; a rule at another version has the request's images and
+// spec checked again against it, and stored is what that check gives),
+// the CI actor's deploy on the app checked, the rule pinned or renamed,
+// the app's queued CI deploys superseded, the deploy queued and the
+// rule's use recorded, each audited. A refusal inside it rolls everything
+// back and is audited after it.
+func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRule, appID string, req CIDeployRequest,
+	stored ciRequest, snap *settings.Snapshot, now time.Time) (CIDeployResponse, error) {
 	c := *call.claims
 	id, err := newCIDeployID()
 	if err != nil {
@@ -281,6 +314,21 @@ func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRu
 		res := ciauth.Match(rule, c, appID, now)
 		if !res.OK {
 			return &ciCheck{res.Mismatch}
+		}
+		if rule.Version != matched.Version {
+			// The rule changed since the first match: what it allows of
+			// images and specs is checked again, against it.
+			prev, err := storedApp(ctx, sc, req.App)
+			if err != nil {
+				return err
+			}
+			if stored, err = ciCheckRequest(snap.Registry, sizeNames(snap), prev, rule, req); err != nil {
+				return &ciRequestRefusal{err}
+			}
+		}
+		request, err := json.Marshal(stored)
+		if err != nil {
+			return err
 		}
 		actor := ciActor(call.org, rule)
 		if err := canIn(ctx, tx, actor, authz.Deploy, call.app); err != nil {
@@ -344,6 +392,8 @@ func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRu
 		return err
 	})
 	var check *ciCheck
+	var refused *ciRequestRefusal
+	var retry *ciRetry
 	switch {
 	case err == nil:
 		return CIDeployResponse{ID: id, State: store.CIQueued, Follow: handle}, nil
@@ -351,9 +401,10 @@ func (s *Service) acceptCI(ctx context.Context, call *ciCall, matched store.CIRu
 		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, ciActor(call.org, matched), "replay", err)
 	case errors.As(err, &check):
 		return CIDeployResponse{}, s.ciRefuse(ctx, call, check.check)
-	}
-	var retry *ciRetry
-	if errors.As(err, &retry) {
+	case errors.As(err, &refused):
+		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, ciActor(call.org, matched), "request", refused.err)
+	case errors.As(err, &retry):
+		s.ciRelease(ctx, call)
 		return CIDeployResponse{}, s.ciRefuseAfter(ctx, call, ciActor(call.org, matched), "rate", err)
 	}
 	return CIDeployResponse{}, fmt.Errorf("api: CI deploy: %w", err)
@@ -397,16 +448,23 @@ func orLimited(err error) error {
 }
 
 // ciRate refuses a deploy past rule's max_per_hour: its CI deploys of the
-// last hour, of every app (sc reaches every app of the organisation).
+// last hour, of every app (sc reaches every app of the organisation). The
+// refusal's Retry-After is the seconds until the oldest of them leaves the
+// hour.
 func (s *Service) ciRate(ctx context.Context, sc *store.Scoped, rule store.CIRule, now time.Time) error {
-	n, err := sc.CountCIDeploys(ctx, rule.ID, now.Add(-ciRateWindow))
+	n, oldest, err := sc.CountCIDeploys(ctx, rule.ID, now.Add(-ciRateWindow))
 	if err != nil {
 		return fmt.Errorf("api: CI deploy: rate: %w", err)
 	}
-	if n >= rule.MaxPerHour {
-		return &ciRetry{err: serviceErr(KindRateLimited, "rule %s allows %d deploys an hour", rule.Name, rule.MaxPerHour)}
+	if n < rule.MaxPerHour {
+		return nil
 	}
-	return nil
+	after := int(ciRateWindow / time.Second)
+	if !oldest.IsZero() {
+		after = int((oldest.Add(ciRateWindow).Sub(now) + time.Second - 1) / time.Second)
+		after = max(after, 1)
+	}
+	return &ciRetry{err: serviceErr(KindRateLimited, "rule %s allows %d deploys an hour", rule.Name, rule.MaxPerHour), after: after}
 }
 
 // ciRefuse audits a refusal before a rule matched (in a real organisation
@@ -442,25 +500,20 @@ func (s *Service) auditCIRefusal(ctx context.Context, call *ciCall, actor, check
 	}
 }
 
-// ciRequestOf checks req's images and spec against rule (Rulings 10 and
-// 11) and returns what the deploy stores for the queue. Mode images: the
-// app must have a stored spec; a spec sent must equal it (as parsed); the
-// images set only its build services. Mode spec: a spec sent is parsed and
+// ciCheckRequest checks req's images and spec against rule (Rulings 10
+// and 11) and returns what the deploy stores for the queue; registry is
+// the organisation's registry setting, sizes its size names, prev the
+// app's stored spec (nil when it has none). Mode images: the app must
+// have a stored spec; a spec sent must equal it (as parsed); the images
+// set only its build services. Mode spec: a spec sent is parsed and
 // validated, adds no secret reference (the CI actor reads none), and each
 // image: line that differs from the stored spec's must pass the image
 // check too; with none sent it is mode images' check without the spec.
-// Every image is <ref>@sha256:<64 hex> from a source the rule allows.
-func (s *Service) ciRequestOf(ctx context.Context, sc *store.Scoped, org string, rule store.CIRule, req CIDeployRequest) (ciRequest, error) {
-	snap, err := s.snapshot(ctx, org)
-	if err != nil {
-		return ciRequest{}, err
-	}
-	prev, err := storedApp(ctx, sc, req.App)
-	if err != nil {
-		return ciRequest{}, err
-	}
+// Every image is <ref>@sha256:<64 hex> from a source the rule allows. A
+// refusal is a *ServiceError, which says what failed.
+func ciCheckRequest(registry string, sizes []string, prev *spec.App, rule store.CIRule, req CIDeployRequest) (ciRequest, error) {
 	check := func(ref, service string) error {
-		if err := ciauth.CheckImage(ref, snap.Registry, req.App, service, rule.ImageSources); err != nil {
+		if err := ciauth.CheckImage(ref, registry, req.App, service, rule.ImageSources); err != nil {
 			return serviceErr(KindInvalid, "images: service %s: %v", service, err)
 		}
 		return nil
@@ -478,7 +531,10 @@ func (s *Service) ciRequestOf(ctx context.Context, sc *store.Scoped, org string,
 		return nil
 	}
 	if rule.Mode != store.CIModeSpec || req.Spec == "" {
-		if prev == nil {
+		switch {
+		case prev == nil && rule.Mode == store.CIModeSpec:
+			return ciRequest{}, serviceErr(KindInvalid, "mode spec: send the app's spec, or deploy the app once first")
+		case prev == nil:
 			return ciRequest{}, serviceErr(KindInvalid, "mode images deploys only an app that exists")
 		}
 		if req.Spec != "" {
@@ -499,7 +555,7 @@ func (s *Service) ciRequestOf(ctx context.Context, sc *store.Scoped, org string,
 	if sp.Name != req.App {
 		return ciRequest{}, serviceErr(KindInvalid, "spec name %q does not match app %q", sp.Name, req.App)
 	}
-	if err := sp.Validate(sizeNames(snap)); err != nil {
+	if err := sp.Validate(sizes); err != nil {
 		return ciRequest{}, serviceErr(KindInvalid, "%s", err.Error())
 	}
 	if msg := addedSecretsRefusal(false, prev, sp); msg != "" {

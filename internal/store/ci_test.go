@@ -159,8 +159,17 @@ func TestSpendJTIOnce(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
 	exp := time.Unix(1_000, 0)
+	if spent, err := s.JTISpent(ctx, "h1"); err != nil || spent {
+		t.Errorf("JTISpent before the spend = %v, %v; want false", spent, err)
+	}
 	if err := s.SpendJTI(ctx, "h1", exp); err != nil {
 		t.Fatal(err)
+	}
+	if spent, err := s.JTISpent(ctx, "h1"); err != nil || !spent {
+		t.Errorf("JTISpent after the spend = %v, %v; want true", spent, err)
+	}
+	if spent, err := s.JTISpent(ctx, "h2"); err != nil || spent {
+		t.Errorf("JTISpent of another id = %v, %v; want false", spent, err)
 	}
 	if err := s.SpendJTI(ctx, "h1", exp); !errors.Is(err, ErrExists) {
 		t.Fatalf("a second spend: %v, want ErrExists", err)
@@ -275,11 +284,14 @@ func TestCIDeployRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, err := sc.CountCIDeploys(ctx, "r1", time.Unix(0, 0)); err != nil || n != 2 {
-		t.Errorf("CountCIDeploys(r1, 0) = %d, %v; want 2 (c1, c3)", n, err)
+	if n, oldest, err := sc.CountCIDeploys(ctx, "r1", time.Unix(0, 0)); err != nil || n != 2 || !oldest.Equal(time.Unix(0, 10)) {
+		t.Errorf("CountCIDeploys(r1, 0) = %d, %v, %v; want 2 (c1, c3), the oldest c1's", n, oldest, err)
 	}
-	if n, err := sc.CountCIDeploys(ctx, "r1", time.Unix(0, 11)); err != nil || n != 1 {
-		t.Errorf("CountCIDeploys(r1, 11) = %d, %v; want 1 (c3)", n, err)
+	if n, oldest, err := sc.CountCIDeploys(ctx, "r1", time.Unix(0, 11)); err != nil || n != 1 || !oldest.Equal(time.Unix(0, 30)) {
+		t.Errorf("CountCIDeploys(r1, 11) = %d, %v, %v; want 1 (c3), the oldest c3's", n, oldest, err)
+	}
+	if n, oldest, err := sc.CountCIDeploys(ctx, "r1", time.Unix(0, 31)); err != nil || n != 0 || !oldest.IsZero() {
+		t.Errorf("CountCIDeploys(r1, 31) = %d, %v, %v; want none, no oldest", n, oldest, err)
 	}
 	of, err := sc.CIDeploysOf(ctx, []string{"dep-1", "dep-3", "dep-none"})
 	if err != nil || len(of) != 2 || of["dep-1"].ID != "c1" || of["dep-3"].ID != "c3" {
@@ -605,7 +617,7 @@ func TestCIZeroTimes(t *testing.T) {
 	if _, err := s.CIDeployByFollow(ctx, "fh-c1", time.Time{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("CIDeployByFollow of a handle with no expiry at the zero time: %v, want ErrNotFound", err)
 	}
-	if n, err := sc.CountCIDeploys(ctx, "r1", time.Time{}); err != nil || n != 1 {
+	if n, _, err := sc.CountCIDeploys(ctx, "r1", time.Time{}); err != nil || n != 1 {
 		t.Errorf("CountCIDeploys(r1, zero) = %d, %v; want 1", n, err)
 	}
 	if err := s.SpendJTI(ctx, "h0", time.Time{}); err != nil {

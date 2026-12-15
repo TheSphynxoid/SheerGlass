@@ -199,6 +199,7 @@ type Service struct {
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]
 	beforePipeRead      atomic.Pointer[func(app string)] // resolveRef, just before it reads the source secret from the vault
+	beforeCIAcceptTx    atomic.Pointer[func()]           // DeployFromCI, after its checks and before acceptCI's transaction
 
 	// moveFault is Options.MoveFault (tests): MoveApp calls it after each
 	// step.

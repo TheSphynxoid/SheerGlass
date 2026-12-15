@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -439,4 +443,272 @@ func TestCIDeployNeverLogsSecrets(t *testing.T) {
 			t.Error("the acceptance answer carries a part of the token")
 		}
 	}
+}
+
+// ciShopCacheSpec is shop with a second service, cache, on an image line
+// people deployed (redis:7).
+const ciShopCacheSpec = ciShopSpec + `  cache:
+    image: redis:7
+`
+
+// specRule stores deploy-shop in mode spec, as edit leaves it.
+func (c *ciFixture) specRule(t *testing.T, edit func(*store.CIRule)) {
+	t.Helper()
+	c.rule(t, "deploy-shop", func(r *store.CIRule) {
+		r.Mode = store.CIModeSpec
+		if edit != nil {
+			edit(r)
+		}
+	})
+}
+
+// TestCISpecModeImageLines: a rule in mode spec may send the app's spec.
+// Each image: line it changes passes the image check (an unchanged one
+// stays as people deployed it); the spec names the app; it adds no secret
+// reference, which the CI actor may not read.
+func TestCISpecModeImageLines(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	if _, err := c.f.owner.Deploy(ctx, "shop", ciShopCacheSpec, map[string]string{"web": ciShopImage("v1")}); err != nil {
+		t.Fatal(err)
+	}
+	c.specRule(t, nil)
+	withSpec := func(sp string) CIDeployRequest {
+		req := shopReq("v2")
+		req.Spec = sp
+		return req
+	}
+
+	// A changed image: line is checked as the images are.
+	a := c.post(t, c.mintCI(t, nil), withSpec(strings.Replace(ciShopCacheSpec, "redis:7", "redis:8", 1)))
+	if e := a.errorBody(t); a.status != http.StatusBadRequest || !strings.Contains(e.Error, "service cache") {
+		t.Errorf("a changed image line answered %d %s, want 400 naming the service cache", a.status, a.body)
+	}
+	if check, _ := c.lastRefusal(t, org); check != "request" {
+		t.Errorf("the changed image line's refusal names check %q, want request", check)
+	}
+
+	// An unchanged one stays as people deployed it.
+	got := c.post(t, c.mintCI(t, nil), withSpec(ciShopCacheSpec)).accepted(t)
+	row, err := c.sc.CIDeploy(ctx, got.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored ciRequest
+	if err := json.Unmarshal(row.Request, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Spec != ciShopCacheSpec || stored.Images["web"] != ciShopImage("v2") {
+		t.Errorf("stored request %+v, want the spec sent and web's image", stored)
+	}
+
+	// A changed one under a source the rule allows.
+	c.specRule(t, func(r *store.CIRule) { r.ImageSources = []string{"registry.example.net/mirror/"} })
+	mirrored := strings.Replace(ciShopCacheSpec, "redis:7", "registry.example.net/mirror/redis@"+ciDigest("redis"), 1)
+	c.post(t, c.mintCI(t, nil), withSpec(mirrored)).accepted(t)
+
+	// A spec of another app.
+	a = c.post(t, c.mintCI(t, nil), withSpec(strings.Replace(ciShopCacheSpec, "name: shop", "name: shop2", 1)))
+	if e := a.errorBody(t); a.status != http.StatusBadRequest || e.Error != `spec name "shop2" does not match app "shop"` {
+		t.Errorf("a spec of another app answered %d %s, want 400 naming both", a.status, a.body)
+	}
+
+	// A spec that adds a secret reference.
+	secret := strings.Replace(ciShopCacheSpec, "      MODE: live\n", "      MODE: live\n    secrets: [STRIPE_KEY]\n", 1)
+	a = c.post(t, c.mintCI(t, nil), withSpec(secret))
+	if e := a.errorBody(t); a.status != http.StatusForbidden || !strings.Contains(e.Error, "STRIPE_KEY") ||
+		!strings.Contains(e.Error, "secrets.read") {
+		t.Errorf("an added secret reference answered %d %s, want 403 naming the secret and secrets.read", a.status, a.body)
+	}
+	if n := len(c.entries(t, org, "ci.deploy.accepted")); n != 2 {
+		t.Errorf("%d deploys accepted, want 2", n)
+	}
+}
+
+// TestCISpecModeNoSpecNoApp: a rule in mode spec that sends no spec for an
+// app with none stored is told what its mode needs.
+func TestCISpecModeNoSpecNoApp(t *testing.T) {
+	c := newCIFixture(t, nil)
+	empty, err := c.sc.EnsureApp(context.Background(), "empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.rule(t, "deploy-empty", func(r *store.CIRule) { r.Mode, r.AppIDs = store.CIModeSpec, []string{empty.ID} })
+	a := c.post(t, c.mintCI(t, nil), CIDeployRequest{Org: org, App: "empty", Images: map[string]string{"web": ciShopImage("v2")}})
+	if e := a.errorBody(t); a.status != http.StatusBadRequest || e.Error != "mode spec: send the app's spec, or deploy the app once first" {
+		t.Errorf("mode spec with no spec and no stored one answered %d %s", a.status, a.body)
+	}
+}
+
+// TestCIRefusalLimitPerRepository: 30 refusals after the signature of one
+// repository's tokens, from 30 addresses, make the 31st a 429 from any
+// address (Ruling 13); another repository's tokens from those addresses
+// are counted per address only.
+func TestCIRefusalLimitPerRepository(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	c.rule(t, "deploy-shop", nil)
+	blog := CIDeployRequest{Org: org, App: "blog"} // outside the rule
+	addr := func(i int) string { return fmt.Sprintf("192.0.2.%d", i+1) }
+	for i := range 30 {
+		_, err := c.svc.DeployFromCI(ctx, c.mintCI(t, nil), addr(i), "", blog)
+		var se *ServiceError
+		if !errors.As(err, &se) || se.Code != CodeCIRefused {
+			t.Fatalf("refusal %d from %s: %v, want ci_refused", i+1, addr(i), err)
+		}
+	}
+	if check, n := c.lastRefusal(t, org); check != "app" || n != 30 {
+		t.Fatalf("refusals audited: %d, the last naming %q; want 30 naming app", n, check)
+	}
+	// The 31st, from yet another address and otherwise good.
+	a := c.post(t, c.mintCI(t, nil), shopReq("v2"))
+	if a.status != http.StatusTooManyRequests || a.errorBody(t).Code != CodeRateLimited || a.header.Get("Retry-After") != "3600" {
+		t.Errorf("the repository's 31st answered %d %s (Retry-After %q), want 429, Retry-After 3600", a.status, a.body, a.header.Get("Retry-After"))
+	}
+	// Another repository's token, from each of those addresses.
+	otherRepo := map[string]any{"repository": "acme/other", "repository_id": "51000999",
+		"workflow_ref": "acme/other/.github/workflows/deploy.yml@refs/heads/main"}
+	for i := range 30 {
+		_, err := c.svc.DeployFromCI(ctx, c.mintCI(t, otherRepo), addr(i), "", shopReq("v2"))
+		var se *ServiceError
+		if !errors.As(err, &se) || se.Code != CodeCIRefused {
+			t.Errorf("another repository's token from %s: %v, want ci_refused (not limited)", addr(i), err)
+		}
+	}
+}
+
+// TestCIRuleNarrowedBeforeAcceptance: a rule changed between the first
+// match and the acceptance's transaction has the request checked again
+// against it.
+func TestCIRuleNarrowedBeforeAcceptance(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	wide := func(r *store.CIRule) { r.ImageSources = []string{"*"} }
+	c.rule(t, "deploy-shop", wide)
+	svc := c.svc
+	elsewhere := CIDeployRequest{Org: org, App: "shop", Images: map[string]string{"web": "ghcr.io/acme/other-web@" + ciDigest("x")}}
+	hook := func() {}
+	svc.beforeCIAcceptTx.Store(&hook)
+	t.Cleanup(func() { svc.beforeCIAcceptTx.Store(nil) })
+
+	// A change that still allows the image: accepted.
+	hook = func() { c.rule(t, "deploy-shop", func(r *store.CIRule) { wide(r); r.MaxPerHour = 20 }) }
+	if _, err := svc.DeployFromCI(ctx, c.mintCI(t, nil), "192.0.2.1", "", elsewhere); err != nil {
+		t.Fatalf("a rule changed but still allowing the image: %v", err)
+	}
+	// Narrowed to the default source: refused, naming the service.
+	hook = func() { c.rule(t, "deploy-shop", nil) }
+	_, err := svc.DeployFromCI(ctx, c.mintCI(t, nil), "192.0.2.1", "", elsewhere)
+	var se *ServiceError
+	if !errors.As(err, &se) || se.Kind != KindInvalid || !strings.Contains(se.Message, "service web") {
+		t.Errorf("a rule narrowed before the acceptance: %v, want invalid naming the service web", err)
+	}
+	if check, _ := c.lastRefusal(t, org); check != "request" {
+		t.Errorf("the refusal names check %q, want request", check)
+	}
+	if n := len(c.entries(t, org, "ci.deploy.accepted")); n != 1 {
+		t.Errorf("%d deploys accepted, want 1", n)
+	}
+}
+
+// TestCIReplayAnsweredFirst: a spent token is answered 409 before any
+// other check after the match, so its refusal is the only entry it
+// writes.
+func TestCIReplayAnsweredFirst(t *testing.T) {
+	c := newCIFixture(t, nil)
+	c.rule(t, "deploy-shop", func(r *store.CIRule) { r.MaxPerHour = 2 })
+	tok := c.mintCI(t, nil)
+	c.post(t, tok, shopReq("v2")).accepted(t)
+	badImage := CIDeployRequest{Org: org, App: "shop", Images: map[string]string{"web": "ghcr.io/example/shop-web:latest"}}
+	replay := func(what string, req CIDeployRequest) {
+		t.Helper()
+		before := auditEntriesAll(t, c.f, org)
+		a := c.post(t, tok, req)
+		if a.status != http.StatusConflict || a.errorBody(t).Code != CodeConflict {
+			t.Errorf("%s: answered %d %s, want 409", what, a.status, a.body)
+		}
+		after := auditEntriesAll(t, c.f, org)
+		if len(after) != len(before)+1 {
+			t.Fatalf("%s: wrote %d entries, want one", what, len(after)-len(before))
+		}
+		var added audit.Entry
+		for _, e := range after {
+			if !slices.ContainsFunc(before, func(b audit.Entry) bool { return b.Seq == e.Seq }) {
+				added = e
+			}
+		}
+		if added.Action != "ci.deploy.refused" || added.Data["check"] != "replay" {
+			t.Errorf("%s: wrote %s %v, want ci.deploy.refused naming replay", what, added.Action, added.Data)
+		}
+	}
+	replay("a replay with a refused image", badImage)
+	c.post(t, c.mintCI(t, nil), shopReq("v3")).accepted(t) // the rule's rate is full now
+	replay("a replay past the rule's rate", shopReq("v2"))
+}
+
+// TestCIRuleRateRetryAfter: a refusal at the rule's rate says when the
+// oldest deploy it counts leaves the hour, and is not counted against the
+// caller's refusal limits.
+func TestCIRuleRateRetryAfter(t *testing.T) {
+	c := newCIFixture(t, nil)
+	c.rule(t, "deploy-shop", func(r *store.CIRule) { r.MaxPerHour = 2 })
+	c.post(t, c.mintCI(t, nil), shopReq("v2")).accepted(t)
+	c.clock.Add(10 * time.Minute)
+	c.post(t, c.mintCI(t, nil), shopReq("v3")).accepted(t)
+	c.clock.Add(5*time.Minute + 500*time.Millisecond)
+	// The oldest leaves the hour 44 minutes 59.5 seconds on: 2700 s, rounded up.
+	for i := range ciRefusalLimit + 5 {
+		a := c.post(t, c.mintCI(t, nil), shopReq("v4"))
+		if e := a.errorBody(t); a.status != http.StatusTooManyRequests || e.Error != "rule deploy-shop allows 2 deploys an hour" ||
+			a.header.Get("Retry-After") != "2700" {
+			t.Fatalf("rate refusal %d answered %d %s (Retry-After %q), want 429 naming the rule, Retry-After 2700",
+				i+1, a.status, a.body, a.header.Get("Retry-After"))
+		}
+	}
+	// A refusal before the match from the same address is not limited.
+	wantCIRefused(t, "after the rate refusals", c.post(t, c.mintWith(t, ciOtherKey, map[string]any{"alg": "RS256", "typ": "JWT", "kid": ciKid}, nil), shopReq("v4")))
+}
+
+// TestCIRuleRateInsideAcceptance: a deploy that reaches the rule's rate
+// between the first count and the acceptance's transaction is refused
+// there alike: 429 naming the rule, with the seconds until the oldest
+// deploy it counts leaves the hour, and not counted against the caller.
+func TestCIRuleRateInsideAcceptance(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	svc := c.svc
+	n := 0
+	hook := func() {
+		// Another deploy of the rule lands first.
+		n++
+		at := c.clock.Now()
+		if err := c.sc.PutCIDeploy(ctx, store.CIDeploy{ID: fmt.Sprintf("cd-race-%d", n), OrgID: org, AppID: c.shopID, App: "shop",
+			RuleID: "cr-deploy-shop", RuleName: "deploy-shop", State: store.CIQueued, Request: []byte(`{}`), Provenance: []byte(`{}`),
+			FollowHash: fmt.Sprintf("fh-race-%d", n), FollowUntil: at.Add(ciFollowTTL), CreatedAt: at, UpdatedAt: at}); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.beforeCIAcceptTx.Store(&hook)
+	t.Cleanup(func() { svc.beforeCIAcceptTx.Store(nil) })
+	for i := range ciRefusalLimit + 5 {
+		// The rule allows one more than it has counted, so the first count
+		// passes; the deploy that lands first fills it.
+		c.rule(t, "deploy-shop", func(r *store.CIRule) { r.MaxPerHour = i + 1 })
+		a := c.post(t, c.mintCI(t, nil), shopReq("v2"))
+		want := strconv.Itoa(3600 - i) // the first raced deploy, i seconds ago
+		if e := a.errorBody(t); a.status != http.StatusTooManyRequests || e.Error != fmt.Sprintf("rule deploy-shop allows %d deploys an hour", i+1) ||
+			a.header.Get("Retry-After") != want {
+			t.Fatalf("raced rate refusal %d answered %d %s (Retry-After %q), want 429 naming the rule, Retry-After %s",
+				i+1, a.status, a.body, a.header.Get("Retry-After"), want)
+		}
+		if check, _ := c.lastRefusal(t, org); check != "rate" {
+			t.Fatalf("raced rate refusal %d names check %q, want rate", i+1, check)
+		}
+		c.clock.Add(time.Second)
+	}
+	if n := len(c.entries(t, org, "ci.deploy.accepted")); n != 0 {
+		t.Errorf("%d deploys accepted, want none", n)
+	}
+	svc.beforeCIAcceptTx.Store(nil)
+	wantCIRefused(t, "after the raced rate refusals", c.post(t, c.mintWith(t, ciOtherKey, map[string]any{"alg": "RS256", "typ": "JWT", "kid": ciKid}, nil), shopReq("v2")))
 }

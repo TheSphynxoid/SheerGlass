@@ -604,7 +604,7 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 		"CountCIDeploys": func(sc *Scoped) []result {
 			// Counts carry no marker: each app holds one deploy of rule-x,
 			// in each organisation.
-			n, err := sc.CountCIDeploys(ctx, "rule-x", time.Unix(0, 0))
+			n, _, err := sc.CountCIDeploys(ctx, "rule-x", time.Unix(0, 0))
 			want := 1
 			if sc.AppSet().All {
 				want = 2

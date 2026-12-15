@@ -499,13 +499,15 @@ func (sc *Scoped) SupersedeQueuedCI(ctx context.Context, appID, byID string, at 
 
 // CountCIDeploys counts the handle's CI deploys under rule ruleID made at
 // or after since, in every state but failed before it started (a failed
-// row with no deployment): the rule's per-hour rate.
-func (sc *Scoped) CountCIDeploys(ctx context.Context, ruleID string, since time.Time) (int, error) {
-	var n int
-	err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM ci_deploys WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
+// row with no deployment): the rule's per-hour rate. oldest is the
+// creation time of the oldest one counted (zero when none is), from which
+// a refusal tells when the rule allows the next.
+func (sc *Scoped) CountCIDeploys(ctx context.Context, ruleID string, since time.Time) (n int, oldest time.Time, err error) {
+	var first int64
+	err = sc.Q().QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MIN(created_at),0) FROM ci_deploys WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
 		AND rule_id=@rule AND created_at>=@since AND NOT (state='failed' AND deployment_id='')`,
-		sql.Named("rule", ruleID), sql.Named("since", ts(since))).Scan(&n)
-	return n, err
+		sql.Named("rule", ruleID), sql.Named("since", ts(since))).Scan(&n, &first)
+	return n, fromTS(first), err
 }
 
 // CIDeploysOf returns the handle's CI deploys that made the deployments
@@ -547,6 +549,15 @@ func (s *Store) SpendJTI(ctx context.Context, hash string, expires time.Time) er
 		return fmt.Errorf("%w: the token id is spent", ErrExists)
 	}
 	return nil
+}
+
+// JTISpent reports whether the CI token id with hash is recorded as
+// spent. It only reads: SpendJTI, in the acceptance's transaction, stays
+// the authority; this lets a replay be answered before any other work.
+func (s *Store) JTISpent(ctx context.Context, hash string) (bool, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM ci_jti WHERE hash=?`, hash).Scan(&n)
+	return n > 0, err
 }
 
 // SweepJTI forgets the spent token ids that expired before now (their
