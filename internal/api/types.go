@@ -497,6 +497,20 @@ type ContainerState struct {
 	// start could not be read. A server older than the field refuses it;
 	// the agent then drops it and stops sending it (dropUnknownStarted).
 	StartedAt time.Time `json:"started_at,omitzero"`
+	// HealthLog is the engine's last health probes of a running container
+	// with a health check: at most five, newest last, each output cut to
+	// 2048 bytes. A server older than the field refuses it; the agent then
+	// drops it and stops sending it (dropUnknownHealthLog). Probe output
+	// can carry anything the service prints: the server redacts it before
+	// it shows it.
+	HealthLog []HealthProbe `json:"health_log,omitempty"`
+}
+
+// HealthProbe is one health probe as the engine recorded it.
+type HealthProbe struct {
+	End      time.Time `json:"end"`
+	ExitCode int       `json:"exit_code"`
+	Output   string    `json:"output"` // at most 2048 bytes, cut on a UTF-8 boundary, "…" appended when cut
 }
 
 // Event is something the agent wants the owner to know, e.g. a rejected

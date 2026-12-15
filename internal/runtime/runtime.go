@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"time"
+	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -119,6 +120,38 @@ type Observed struct {
 	Name, State, Health, ConfigHash, Error string
 	Labels                                 map[string]string
 	StartedAt                              time.Time
+	// HealthLog is the engine's last health probes of a running container
+	// with a health check: at most HealthLogKeep, newest last, each output
+	// cut to HealthOutputMax bytes. Empty when the engine keeps none.
+	HealthLog []HealthProbe
+}
+
+// HealthProbe is one health probe as the engine recorded it. Its output is
+// what the probe printed: the agent sends it as it is and never logs it.
+type HealthProbe struct {
+	End      time.Time
+	ExitCode int
+	Output   string
+}
+
+// HealthLogKeep is how many of a container's last probes are reported, and
+// HealthOutputMax how many bytes of each probe's output.
+const (
+	HealthLogKeep   = 5
+	HealthOutputMax = 2048
+)
+
+// CutHealthOutput cuts s to HealthOutputMax bytes on a rune boundary and
+// appends "…" when it cut anything.
+func CutHealthOutput(s string) string {
+	if len(s) <= HealthOutputMax {
+		return s
+	}
+	n := HealthOutputMax
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }
 
 // Report is the outcome of an Apply.

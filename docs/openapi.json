@@ -182,6 +182,13 @@
             "description": "\"\" (no check), \"starting\", \"healthy\", \"unhealthy\"",
             "type": "string"
           },
+          "health_log": {
+            "description": "HealthLog is the engine's last health probes of a running container with a health check: at most five, newest last, each output cut to 2048 bytes. A server older than the field refuses it; the agent then drops it and stops sending it (dropUnknownHealthLog). Probe output can carry anything the service prints: the server redacts it before it shows it.",
+            "items": {
+              "$ref": "#/components/schemas/HealthProbe"
+            },
+            "type": "array"
+          },
           "name": {
             "type": "string"
           },
@@ -535,6 +542,13 @@
           "health": {
             "description": "\"\" (no check), \"starting\", \"healthy\", \"unhealthy\"",
             "type": "string"
+          },
+          "health_log": {
+            "description": "HealthLog is the engine's last health probes of a running container with a health check: at most five, newest last, each output cut to 2048 bytes. A server older than the field refuses it; the agent then drops it and stops sending it (dropUnknownHealthLog). Probe output can carry anything the service prints: the server redacts it before it shows it.",
+            "items": {
+              "$ref": "#/components/schemas/HealthProbe"
+            },
+            "type": "array"
           },
           "name": {
             "type": "string"
@@ -986,6 +1000,23 @@
           },
           "set_by_upgrade": {
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "HealthProbe": {
+        "description": "HealthProbe is one health probe as the engine recorded it.",
+        "properties": {
+          "end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "output": {
+            "description": "at most 2048 bytes, cut on a UTF-8 boundary, \"…\" appended when cut",
+            "type": "string"
           }
         },
         "type": "object"

@@ -1795,7 +1795,7 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 		i := len(out) - 1
 		if c.State == container.StateRunning {
 			id := c.ID
-			work = append(work, func() { out[i].StartedAt = d.startedAt(ctx, id) })
+			work = append(work, func() { out[i].StartedAt, out[i].HealthLog = d.inspectRunning(ctx, id) })
 		}
 		if c.Health != nil && c.Health.Status != container.NoHealthcheck {
 			out[i].Health = string(c.Health.Status)
@@ -1817,19 +1817,35 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 // once.
 const ObserveParallel = 8
 
-// startedAt is when running container id last started, from inspect; zero
-// when it cannot be told (gone since the listing, an engine error, or a
-// time Docker leaves unset). It never fails the listing.
-func (d *Driver) startedAt(ctx context.Context, id string) time.Time {
+// inspectRunning reads, from one inspect of running container id, when it
+// last started and its last health probes. The start is zero when it
+// cannot be told (gone since the listing, an engine error, or a time Docker
+// leaves unset); the log is empty when the engine keeps none. It never
+// fails the listing.
+func (d *Driver) inspectRunning(ctx context.Context, id string) (time.Time, []runtime.HealthProbe) {
 	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil || r.Container.State == nil || !r.Container.State.Running {
-		return time.Time{}
+		return time.Time{}, nil
 	}
-	t, err := time.Parse(time.RFC3339Nano, r.Container.State.StartedAt)
+	st := r.Container.State
+	var log []runtime.HealthProbe
+	if st.Health != nil {
+		entries := st.Health.Log
+		if len(entries) > runtime.HealthLogKeep {
+			entries = entries[len(entries)-runtime.HealthLogKeep:]
+		}
+		for _, e := range entries {
+			if e == nil {
+				continue
+			}
+			log = append(log, runtime.HealthProbe{End: e.End, ExitCode: e.ExitCode, Output: runtime.CutHealthOutput(e.Output)})
+		}
+	}
+	t, err := time.Parse(time.RFC3339Nano, st.StartedAt)
 	if err != nil || t.Year() <= 1 {
-		return time.Time{}
+		return time.Time{}, log
 	}
-	return t
+	return t, log
 }
 
 // observe fills rep.Containers with what runs now and ties err to the
