@@ -37,9 +37,10 @@
   --color-surface-2: #171717; /* --s2 */
   --color-line: #262626; /* --b */
   --color-line-2: #404040; /* --b2 */
+  --color-field: #737373; /* the border of an input, a checkbox, a switch */
   --color-fg: #fff; /* --t */
   --color-muted: #a3a3a3; /* --mut */
-  --color-dim: #525252; /* --dim */
+  --color-dim: #8a8a8a; /* --dim */
 
   /* Status and accent */
   --color-ok: #4ade80; /* --ok */
@@ -48,6 +49,8 @@
   --color-accent: #ff8a3d; /* --acc */
   --color-accent-2: #c2571b; /* --acc2 */
   --color-accent-3: #4a2108; /* --acc3 */
+  --color-on-err: #000; /* text on err */
+  --color-on-accent: #fff; /* text on primary, a tick or a knob on accent */
 
   /* Chart series: cool colours with no status meaning */
   --color-series-blue: #38bdf8;
@@ -59,6 +62,22 @@
   --color-edge: rgba(255, 255, 255, 0.075); /* --edge */
   --color-highlight: rgba(255, 255, 255, 0.11); /* --hi */
   --color-shade: rgba(0, 0, 0, 0.35); /* the bars' and inputs' darkened glass */
+
+  /* Buttons */
+  --color-btn: rgba(255, 255, 255, 0.05);
+  --color-btn-hover: rgba(255, 255, 255, 0.09);
+  --color-primary: color-mix(in srgb, var(--color-accent) 24%, transparent);
+  --color-primary-hover: color-mix(in srgb, var(--color-accent) 32%, transparent);
+  --color-primary-line: color-mix(in srgb, var(--color-accent) 50%, transparent);
+
+  /* Ground and depth */
+  --color-menu: #0f0f0f; /* an open menu */
+  --color-hover: rgba(255, 255, 255, 0.04); /* a table row under the pointer */
+  --color-grid: rgba(255, 255, 255, 0.035); /* the page's 48 px grid */
+  --color-glow-1: color-mix(in srgb, var(--color-accent) 26%, transparent);
+  --color-glow-2: color-mix(in srgb, var(--color-accent-2) 28%, transparent);
+  --color-shadow: rgba(0, 0, 0, 0.3);
+  --color-scrim: rgba(0, 0, 0, 0.65); /* over the page, under a dialog */
 
   --animate-pulse-dot: pulse-dot 1.8s infinite;
   @keyframes pulse-dot {
@@ -88,8 +107,8 @@
     background-color: var(--color-bg);
     /* Faint 48 px grid. */
     background-image:
-      linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+      linear-gradient(var(--color-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--color-grid) 1px, transparent 1px);
     background-size: 48px 48px;
   }
   /* Soft orange light behind the layout: two large, low-strength glows. */
@@ -106,14 +125,14 @@
     height: 620px;
     left: 120px;
     top: -260px;
-    background: radial-gradient(circle, color-mix(in srgb, var(--color-accent) 26%, transparent) 0%, transparent 62%);
+    background: radial-gradient(circle, var(--color-glow-1) 0%, transparent 62%);
   }
   body::after {
     width: 560px;
     height: 560px;
     right: -180px;
     bottom: -280px;
-    background: radial-gradient(circle, color-mix(in srgb, var(--color-accent-2) 28%, transparent) 0%, transparent 60%);
+    background: radial-gradient(circle, var(--color-glow-2) 0%, transparent 60%);
   }
   :focus-visible {
     outline: 2px solid var(--color-accent);
@@ -481,10 +500,10 @@
     z-index: 20;
     min-width: 180px;
     padding: 4px 0;
-    background: rgb(12, 12, 12);
+    background: var(--color-menu);
     backdrop-filter: blur(18px) saturate(140%);
     border: 1px solid var(--color-edge);
-    box-shadow: inset 0 1px 0 var(--color-highlight), 0 8px 24px rgba(0, 0, 0, 0.3);
+    box-shadow: inset 0 1px 0 var(--color-highlight), 0 8px 24px var(--color-shadow);
   }
   .menu-item {
     display: block;
@@ -500,7 +519,7 @@
   }
   .menu-item:hover {
     color: var(--color-fg);
-    background: rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--color-fg) 6%, transparent);
   }
   .menu-item:focus-visible {
     outline-offset: -2px;
@@ -513,7 +532,7 @@
     background: linear-gradient(180deg, var(--color-glass-2), var(--color-glass));
     backdrop-filter: blur(22px) saturate(150%);
     border: 1px solid var(--color-edge);
-    box-shadow: inset 0 1px 0 var(--color-highlight), 0 8px 24px rgba(0, 0, 0, 0.3);
+    box-shadow: inset 0 1px 0 var(--color-highlight), 0 8px 24px var(--color-shadow);
   }
 
   .stats {
@@ -594,7 +613,7 @@
     border-bottom: 0;
   }
   .tbl tbody tr:hover {
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--color-hover);
   }
   .cell-muted {
     font-family: var(--font-mono);
@@ -663,7 +682,7 @@
     margin-bottom: 4px;
     font-size: 20px;
     color: var(--color-accent);
-    background: rgba(255, 255, 255, 0.04);
+    background: color-mix(in srgb, var(--color-fg) 4%, transparent);
     border: 1px solid var(--color-edge);
   }
   .empty h2 {
@@ -689,7 +708,7 @@
     font-family: var(--font-mono);
     font-size: 13px;
     backdrop-filter: blur(22px) saturate(150%);
-    box-shadow: inset 0 1px 0 var(--color-highlight), 0 8px 24px rgba(0, 0, 0, 0.3);
+    box-shadow: inset 0 1px 0 var(--color-highlight), 0 8px 24px var(--color-shadow);
   }
   .banner-text {
     flex: 1;
@@ -729,14 +748,14 @@
     color: var(--color-fg);
     text-decoration: none;
     white-space: nowrap;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: var(--color-btn);
+    border: 1px solid color-mix(in srgb, var(--color-fg) 12%, transparent);
     backdrop-filter: blur(12px);
     cursor: pointer;
     transition: background-color 120ms, border-color 120ms;
   }
   .btn:hover {
-    background: rgba(255, 255, 255, 0.09);
+    background: var(--color-btn-hover);
   }
   .btn:disabled {
     opacity: 0.5;
@@ -744,25 +763,25 @@
   }
   /* Accent-tinted frosted glass, white text. */
   .btn-primary {
-    color: #fff;
+    color: var(--color-on-accent);
     font-weight: 600;
-    background: color-mix(in srgb, var(--color-accent) 24%, transparent);
-    border: 1px solid color-mix(in srgb, var(--color-accent) 50%, transparent);
+    background: var(--color-primary);
+    border: 1px solid var(--color-primary-line);
     backdrop-filter: blur(12px) saturate(140%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-on-accent) 12%, transparent);
   }
   .btn-primary:hover {
-    background: color-mix(in srgb, var(--color-accent) 32%, transparent);
+    background: var(--color-primary-hover);
   }
   /* Error-tinted frosted glass: a destructive action, shown only once
      the person has asked for it (behind a disclosure or a confirmation). */
   .btn-danger {
-    color: #fff;
+    color: var(--color-fg);
     font-weight: 600;
     background: color-mix(in srgb, var(--color-err) 18%, transparent);
     border: 1px solid color-mix(in srgb, var(--color-err) 55%, transparent);
     backdrop-filter: blur(12px) saturate(140%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-on-accent) 10%, transparent);
   }
   .btn-danger:hover {
     background: color-mix(in srgb, var(--color-err) 28%, transparent);
@@ -812,11 +831,11 @@
   .badge-neutral {
     color: var(--color-muted);
     border-color: var(--color-line-2);
-    background: rgba(255, 255, 255, 0.04);
+    background: color-mix(in srgb, var(--color-fg) 4%, transparent);
   }
   .badge-err {
     font-weight: 600;
-    color: #000;
+    color: var(--color-on-err);
     background: var(--color-err);
     border-color: var(--color-err);
   }
@@ -859,7 +878,7 @@
     font-size: 13px;
     color: var(--color-fg);
     background: var(--color-shade);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1px solid var(--color-field);
   }
   .input:focus {
     border-color: var(--color-accent);
@@ -868,12 +887,12 @@
   .input-group {
     display: flex;
     background: var(--color-shade);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1px solid var(--color-field);
   }
   /* A placeholder is an example, not a value: dimmer than either. */
   .input::placeholder {
-    color: var(--color-muted);
-    opacity: 0.55;
+    color: var(--color-dim);
+    opacity: 1;
   }
   .input-group .input {
     flex: 1;
@@ -888,7 +907,7 @@
     letter-spacing: 0.8px;
     text-transform: uppercase;
     color: var(--color-muted);
-    border-left: 1px solid rgba(255, 255, 255, 0.14);
+    border-left: 1px solid color-mix(in srgb, var(--color-fg) 14%, transparent);
   }
 
   /* ---------- settings page ---------- */
@@ -1035,7 +1054,7 @@
     gap: 8px;
     padding: 4px 4px 4px 10px;
     background: var(--color-shade);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1px solid color-mix(in srgb, var(--color-fg) 14%, transparent);
   }
   .copy-box code {
     flex: 1;
@@ -1181,7 +1200,7 @@
     align-items: center;
     gap: 12px;
     padding: 10px 0;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    border-top: 1px solid color-mix(in srgb, var(--color-fg) 8%, transparent);
   }
   .checklist-item:first-child {
     border-top: 0;
@@ -1210,7 +1229,7 @@
   .checklist-dismissed {
     margin-top: 8px;
     padding-top: 8px;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    border-top: 1px solid color-mix(in srgb, var(--color-fg) 8%, transparent);
     font-family: var(--font-mono);
     font-size: 12px;
     letter-spacing: 0.6px;
@@ -1478,12 +1497,12 @@
     padding: 0;
     overflow: auto;
     color: var(--color-fg);
-    background: #0a0a0af2;
+    background: color-mix(in srgb, var(--color-surface-1) 95%, transparent);
     border: 1px solid var(--color-edge);
-    box-shadow: inset 0 1px 0 var(--color-highlight), 0 16px 48px #000000b3;
+    box-shadow: inset 0 1px 0 var(--color-highlight), 0 16px 48px var(--color-scrim);
   }
   .modal::backdrop {
-    background: #000000a6;
+    background: var(--color-scrim);
     backdrop-filter: blur(4px);
   }
   .modal-body {
@@ -1583,7 +1602,7 @@
     margin: 0;
     vertical-align: middle;
     background: var(--color-shade);
-    border: 1px solid rgba(255, 255, 255, 0.28);
+    border: 1px solid var(--color-field);
     cursor: pointer;
     transition: background-color 120ms, border-color 120ms;
   }
@@ -1592,7 +1611,7 @@
   }
   input[type="checkbox"]:hover,
   input[type="radio"]:hover {
-    border-color: rgba(255, 255, 255, 0.5);
+    border-color: color-mix(in srgb, var(--color-fg) 50%, transparent);
   }
   input[type="checkbox"]:checked {
     background: var(--color-accent);
@@ -1604,7 +1623,7 @@
     width: 5px;
     height: 9px;
     margin-top: -2px;
-    border: solid #fff;
+    border: solid var(--color-on-accent);
     border-width: 0 2px 2px 0;
     transform: rotate(45deg);
     opacity: 0;
@@ -1641,7 +1660,7 @@
     width: 34px;
     height: 18px;
     border-radius: 9px;
-    background: rgba(255, 255, 255, 0.1);
+    background: color-mix(in srgb, var(--color-fg) 10%, transparent);
   }
   .switch input[type="checkbox"]::after {
     position: absolute;
@@ -1767,7 +1786,7 @@
     background: var(--color-surface-1);
   }
   .modal::backdrop {
-    background: #000000;
+    background: var(--color-bg);
     backdrop-filter: none;
   }
   .input,
