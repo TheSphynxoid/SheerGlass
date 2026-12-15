@@ -692,7 +692,8 @@ func (sc *Scoped) RevokeIntegrationTokens(ctx context.Context, createdBy string)
 // data key, members, invites, API tokens, join tokens, UI sessions, agent
 // access records (grants, codes, refresh tokens, holds, known commands),
 // apps, custom roles with their permissions and role bindings, its node
-// grants, assigned hosts and recorded objects, in one transaction;
+// grants, assigned hosts, recorded objects, CI trust rules and CI deploys,
+// in one transaction;
 // ErrNotFound if there is none. Its audit log stays. The caller checks it
 // has no apps and no nodes.
 func (s *Store) DeleteOrg(ctx context.Context, id string) error {
@@ -715,7 +716,7 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 		}
 		for _, table := range []string{"settings", "secrets", "secret_data_keys", "members", "invites", "api_tokens",
 			"sessions", "agent_grants", "oauth_codes", "approval_holds", "approved_commands",
-			"apps", "roles", "role_bindings", "node_grants", "host_assignments", "objects"} {
+			"apps", "roles", "role_bindings", "node_grants", "host_assignments", "objects", "ci_rules", "ci_deploys"} {
 			if _, err := tx.q.ExecContext(ctx, `DELETE FROM `+table+` WHERE org_id=?`, id); err != nil {
 				return err
 			}

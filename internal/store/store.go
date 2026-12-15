@@ -659,6 +659,9 @@ type Deployment struct {
 	FinishedAt time.Time
 	// Warnings are what the deploy could not do outside the machines.
 	Warnings []string
+	// Source is the actor's audit source (cli, ui, oauth, ci); "" is a
+	// deployment from before sources were recorded, read as cli.
+	Source string
 }
 
 // PutDeployment inserts or updates a deployment keyed by its ID in the
@@ -679,19 +682,19 @@ func (sc *Scoped) PutDeployment(ctx context.Context, d Deployment) error {
 	args := []any{sql.Named("id", d.ID), sql.Named("app", d.App), sql.Named("spec_version", d.SpecVersion),
 		sql.Named("images", string(images)), sql.Named("state", d.State), sql.Named("error", d.Error), sql.Named("actor", d.Actor),
 		sql.Named("started_at", ts(d.StartedAt)), sql.Named("finished_at", ts(d.FinishedAt)), sql.Named("warnings", warnings),
-		sql.Named("commit_sha", d.Commit)}
+		sql.Named("commit_sha", d.Commit), sql.Named("source", d.Source)}
 	return sc.Tx(ctx, func(tx *Scoped) error {
 		res, err := tx.Q().ExecContext(ctx, `UPDATE deployments SET spec_version=@spec_version, images=@images, state=@state,
-			error=@error, actor=@actor, started_at=@started_at, finished_at=@finished_at, warnings=@warnings, commit_sha=@commit_sha
-			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND app=@app`, args...)
+			error=@error, actor=@actor, started_at=@started_at, finished_at=@finished_at, warnings=@warnings, commit_sha=@commit_sha,
+			source=@source WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND app=@app`, args...)
 		if err != nil {
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n > 0 {
 			return err
 		}
-		_, err = tx.Q().ExecContext(ctx, `INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at,warnings,commit_sha)
-			VALUES(@sg_org,@id,@app,@spec_version,@images,@state,@error,@actor,@started_at,@finished_at,@warnings,@commit_sha)`, args...)
+		_, err = tx.Q().ExecContext(ctx, `INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at,warnings,commit_sha,source)
+			VALUES(@sg_org,@id,@app,@spec_version,@images,@state,@error,@actor,@started_at,@finished_at,@warnings,@commit_sha,@source)`, args...)
 		return err
 	})
 }
@@ -722,7 +725,7 @@ func marshalWarnings(w []string) (string, error) {
 	return string(b), err
 }
 
-const deploymentCols = `id,org_id,app,spec_version,images,state,error,actor,started_at,finished_at,warnings,commit_sha`
+const deploymentCols = `id,org_id,app,spec_version,images,state,error,actor,started_at,finished_at,warnings,commit_sha,source`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -730,7 +733,7 @@ func scanDeployment(r rowScanner) (Deployment, error) {
 	var d Deployment
 	var images, warnings string
 	var st, fin int64
-	if err := r.Scan(&d.ID, &d.OrgID, &d.App, &d.SpecVersion, &images, &d.State, &d.Error, &d.Actor, &st, &fin, &warnings, &d.Commit); err != nil {
+	if err := r.Scan(&d.ID, &d.OrgID, &d.App, &d.SpecVersion, &images, &d.State, &d.Error, &d.Actor, &st, &fin, &warnings, &d.Commit, &d.Source); err != nil {
 		return d, err
 	}
 	if err := json.Unmarshal([]byte(images), &d.Images); err != nil {

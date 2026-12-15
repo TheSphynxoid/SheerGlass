@@ -664,7 +664,7 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 		if ticket > 0 {
 			until = now.Add(ticket)
 		}
-		if err := sc.In(tx).DecideHold(ctx, id, state, until); err != nil {
+		if err := sc.In(tx).DecideHold(ctx, id, state, a.Account, until); err != nil {
 			return err
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: id,

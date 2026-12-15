@@ -59,6 +59,13 @@ type ApprovalHold struct {
 	MaskedRequest                                           json.RawMessage
 	TargetGen                                               int64
 	CreatedAt, ExpiresAt, DecidedAt, TicketUntil            time.Time
+	// CIRule and CISHA are a CI hold's ("" on any other): the rule it was
+	// held under, as "<id>:<version>", and the token's commit. Its grant
+	// and account are "".
+	CIRule, CISHA string
+	// DecidedBy is the account that approved or denied the hold ("" until
+	// then).
+	DecidedBy string
 }
 
 func joinScopes(s []string) string { return strings.Join(s, ",") }
@@ -566,12 +573,13 @@ func (sc *Scoped) PutHold(ctx context.Context, h ApprovalHold) error {
 	if len(masked) == 0 {
 		masked = json.RawMessage(`{}`)
 	}
-	_, err := sc.Q().ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
-		VALUES(@id,@sg_org,@grant,@account,@method,@pattern,@summary,@hash,@masked,@gen,@state,@created,@expires,@decided,@ticket,@app)`,
+	_, err := sc.Q().ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id,ci_rule,ci_sha,decided_by)
+		VALUES(@id,@sg_org,@grant,@account,@method,@pattern,@summary,@hash,@masked,@gen,@state,@created,@expires,@decided,@ticket,@app,@ci_rule,@ci_sha,@decided_by)`,
 		sql.Named("id", h.ID), sql.Named("grant", h.GrantID), sql.Named("account", h.AccountID), sql.Named("method", h.Method),
 		sql.Named("pattern", h.Pattern), sql.Named("summary", h.Summary), sql.Named("hash", h.RequestHash), sql.Named("masked", string(masked)),
 		sql.Named("gen", h.TargetGen), sql.Named("state", h.State), sql.Named("created", ts(h.CreatedAt)), sql.Named("expires", ts(h.ExpiresAt)),
-		sql.Named("decided", ts(h.DecidedAt)), sql.Named("ticket", ts(h.TicketUntil)), sql.Named("app", h.AppID))
+		sql.Named("decided", ts(h.DecidedAt)), sql.Named("ticket", ts(h.TicketUntil)), sql.Named("app", h.AppID),
+		sql.Named("ci_rule", h.CIRule), sql.Named("ci_sha", h.CISHA), sql.Named("decided_by", h.DecidedBy))
 	if err != nil {
 		return fmt.Errorf("store: put hold: %w", err)
 	}
@@ -604,14 +612,14 @@ func (sc *Scoped) PutHoldCapped(ctx context.Context, h ApprovalHold, max int) (b
 	return stored, nil
 }
 
-const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id`
+const holdCols = `id,org_id,grant_id,account_id,method,pattern,summary,request_hash,masked_request,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id,ci_rule,ci_sha,decided_by`
 
 func scanHold(r rowScanner) (ApprovalHold, error) {
 	var h ApprovalHold
 	var masked string
 	var created, exp, decided, ticket int64
 	if err := r.Scan(&h.ID, &h.OrgID, &h.GrantID, &h.AccountID, &h.Method, &h.Pattern, &h.Summary, &h.RequestHash, &masked,
-		&h.TargetGen, &h.State, &created, &exp, &decided, &ticket, &h.AppID); err != nil {
+		&h.TargetGen, &h.State, &created, &exp, &decided, &ticket, &h.AppID, &h.CIRule, &h.CISHA, &h.DecidedBy); err != nil {
 		return ApprovalHold{}, err
 	}
 	h.MaskedRequest = json.RawMessage(masked)
@@ -664,16 +672,17 @@ func (sc *Scoped) CountPendingHolds(ctx context.Context, grantID string) (int, e
 }
 
 // DecideHold moves the handle's organisation's pending hold to approved or
-// denied. An approved hold carries a ticket usable until ticketUntil. A
-// hold that is not pending (or unknown there) is ErrNotFound. The
-// decision time is the store's clock.
-func (sc *Scoped) DecideHold(ctx context.Context, id, state string, ticketUntil time.Time) error {
+// denied, by the account decidedBy. An approved hold carries a ticket
+// usable until ticketUntil. A hold that is not pending (or unknown there)
+// is ErrNotFound. The decision time is the store's clock.
+func (sc *Scoped) DecideHold(ctx context.Context, id, state, decidedBy string, ticketUntil time.Time) error {
 	if state != "approved" && state != "denied" {
 		return fmt.Errorf("store: hold state %q is not a decision", state)
 	}
-	return sc.updatePendingHold(ctx, `UPDATE approval_holds SET state=@state, decided_at=@now, ticket_until=@ticket
+	return sc.updatePendingHold(ctx, `UPDATE approval_holds SET state=@state, decided_at=@now, ticket_until=@ticket, decided_by=@by
 		WHERE org_id=@sg_org AND id=@id AND state='pending'`,
-		sql.Named("state", state), sql.Named("now", time.Now().UnixNano()), sql.Named("ticket", ts(ticketUntil)), sql.Named("id", id))
+		sql.Named("state", state), sql.Named("now", time.Now().UnixNano()), sql.Named("ticket", ts(ticketUntil)),
+		sql.Named("by", decidedBy), sql.Named("id", id))
 }
 
 // updatePendingHold runs an UPDATE of one pending hold: ErrNotFound when it

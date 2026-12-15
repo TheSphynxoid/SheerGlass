@@ -556,7 +556,7 @@ func TestSecretPipeNeedsSourceApp(t *testing.T) {
 		if code != 403 || json.Unmarshal([]byte(out), &hb) != nil || hb.ApprovalID == "" {
 			t.Fatalf("ada's agent's pipe from %s = %d %s, want a hold", app, code, out)
 		}
-		if err := allApps(f.st, org).DecideHold(ctx, hb.ApprovalID, "approved", time.Now().Add(5*time.Minute)); err != nil {
+		if err := allApps(f.st, org).DecideHold(ctx, hb.ApprovalID, "approved", "", time.Now().Add(5*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		code, out = call(agent.Token, "PUT", setPath, from(app), map[string]string{"Approval": hb.ApprovalID})

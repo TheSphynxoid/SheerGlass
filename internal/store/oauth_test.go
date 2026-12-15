@@ -167,7 +167,7 @@ func TestUseTicketBindsHashAndTime(t *testing.T) {
 		}
 	}
 	put("h1")
-	if err := everyApp(s, "o1").DecideHold(ctx, "h1", "approved", now.Add(5*time.Minute)); err != nil {
+	if err := everyApp(s, "o1").DecideHold(ctx, "h1", "approved", "", now.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.UseTicket(ctx, "h1", "other", now); err == nil {
@@ -188,7 +188,7 @@ func TestUseTicketBindsHashAndTime(t *testing.T) {
 	}
 	// Failed attempts leave a still-approved hold untouched.
 	put("h2")
-	if err := everyApp(s, "o1").DecideHold(ctx, "h2", "approved", now.Add(5*time.Minute)); err != nil {
+	if err := everyApp(s, "o1").DecideHold(ctx, "h2", "approved", "", now.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = s.UseTicket(ctx, "h2", "bad", now)
@@ -201,7 +201,7 @@ func TestUseTicketBindsHashAndTime(t *testing.T) {
 		t.Error("pending hold accepted")
 	}
 	// A decided hold cannot be decided again.
-	if err := everyApp(s, "o1").DecideHold(ctx, "h1", "denied", time.Time{}); err == nil {
+	if err := everyApp(s, "o1").DecideHold(ctx, "h1", "denied", "", time.Time{}); err == nil {
 		t.Error("redecided")
 	}
 }

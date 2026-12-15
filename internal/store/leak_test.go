@@ -336,7 +336,7 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			return []result{res(err, n)}
 		},
 		"DecideHold": func(sc *Scoped) []result {
-			return []result{res(sc.DecideHold(ctx, "hold-o2", "approved", time.Unix(0, leakFar)))}
+			return []result{res(sc.DecideHold(ctx, "hold-o2", "approved", "shared", time.Unix(0, leakFar)))}
 		},
 		"FinishHold": func(sc *Scoped) []result { return []result{res(sc.FinishHold(ctx, "hold-o2"))} },
 		"ExpireAppHolds": func(sc *Scoped) []result {
@@ -538,6 +538,84 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			d1, err1 := sc.DeploymentsLimit(ctx, "a1", 10)
 			d2, err2 := sc.DeploymentsLimit(ctx, "a2", 10)
 			return []result{res(err1, d1), res(err2, d2)}
+		},
+		// The CI rules: each organisation holds rule-<org> and rule-x
+		// (one id in both, unpinned); each app a queued CI deploy, cid-<app>,
+		// of rule-x, made by deployment dep-<app>.
+		"CIRules": func(sc *Scoped) []result { v, err := sc.CIRules(ctx); return []result{res(err, v)} },
+		"CIRule": func(sc *Scoped) []result {
+			o2, err2 := sc.CIRule(ctx, "rule-o2")
+			x, errx := sc.CIRule(ctx, "rule-x")
+			return []result{res(err2, o2), res(errx, x)}
+		},
+		"PutCIRule": func(sc *Scoped) []result {
+			// o2's rule's id, and rule-x: o1's rows only.
+			n, errn := sc.PutCIRule(ctx, CIRule{ID: "rule-o2", Name: "new-ci-rule", Issuer: "i", Repository: "acme/new", Workflow: "w", CreatedBy: "x"})
+			x, errx := sc.PutCIRule(ctx, CIRule{ID: "rule-x", Name: "new-ci-rule-x", Issuer: "i", Repository: "acme/new", Workflow: "w", CreatedBy: "x"})
+			return []result{res(errn, n), res(errx, x)}
+		},
+		"DeleteCIRule": func(sc *Scoped) []result { return []result{res(sc.DeleteCIRule(ctx, "rule-o2"))} },
+		"PinCIRule": func(sc *Scoped) []result {
+			return []result{res(sc.PinCIRule(ctx, "rule-o2", "acme/new", "1", "2")), res(sc.PinCIRule(ctx, "rule-x", "acme/new", "1", "2"))}
+		},
+		"RenameCIRuleRepo": func(sc *Scoped) []result {
+			return []result{res(sc.RenameCIRuleRepo(ctx, "rule-o2", "acme/new")), res(sc.RenameCIRuleRepo(ctx, "rule-x", "acme/new"))}
+		},
+		"TouchCIRule": func(sc *Scoped) []result {
+			return []result{res(sc.TouchCIRule(ctx, "rule-o2", at)), res(sc.TouchCIRule(ctx, "rule-x", at))}
+		},
+		"PutCIDeploy": func(sc *Scoped) []result {
+			mk := func(id, app string) CIDeploy {
+				return CIDeploy{ID: id, AppID: app, App: "x", RuleID: "rule-x", RuleName: "x", State: CIQueued,
+					FollowHash: "new-fh-" + id + "-" + app, FollowUntil: time.Unix(0, leakFar), CreatedAt: at, UpdatedAt: at}
+			}
+			return []result{
+				// An a2 deploy's id, written as a1's: an existing row keeps
+				// its app, so this is refused.
+				res(sc.PutCIDeploy(ctx, mk("cid-a2", "id-o1-a1"))),
+				// A new row of o1's a2 (outside a handle on a1), and of o2's apps.
+				res(sc.PutCIDeploy(ctx, mk("new-cid", "id-o1-a2"))),
+				res(sc.PutCIDeploy(ctx, mk("new-cid-o2", "id-o2-a1"))),
+				res(sc.PutCIDeploy(ctx, CIDeploy{ID: "cid-a1", OrgID: "o2", AppID: "id-o1-a1", State: CIQueued, FollowHash: "new-fh-o2"})),
+			}
+		},
+		"CIDeploy": func(sc *Scoped) []result {
+			d1, err1 := sc.CIDeploy(ctx, "cid-a1")
+			d2, err2 := sc.CIDeploy(ctx, "cid-a2")
+			return []result{res(err1, d1), res(err2, d2)}
+		},
+		"QueuedCIDeploys": func(sc *Scoped) []result {
+			v, err := sc.QueuedCIDeploys(ctx)
+			return []result{res(err, v)}
+		},
+		"SupersedeQueuedCI": func(sc *Scoped) []result {
+			o2, err2 := sc.SupersedeQueuedCI(ctx, "id-o2-a1", "", at)
+			a2, erra := sc.SupersedeQueuedCI(ctx, "id-o1-a2", "", at)
+			var out []result
+			if len(o2) != 0 {
+				out = append(out, res(nil, leak(fmt.Sprintf("SupersedeQueuedCI(o2's a1) = %v", o2))))
+			}
+			if !sc.AppSet().All && len(a2) != 0 {
+				out = append(out, res(nil, leak(fmt.Sprintf("SupersedeQueuedCI(o1's a2) = %v for a handle on a1", a2))))
+			}
+			return append(out, res(err2, o2), res(erra, a2))
+		},
+		"CountCIDeploys": func(sc *Scoped) []result {
+			// Counts carry no marker: each app holds one deploy of rule-x,
+			// in each organisation.
+			n, err := sc.CountCIDeploys(ctx, "rule-x", time.Unix(0, 0))
+			want := 1
+			if sc.AppSet().All {
+				want = 2
+			}
+			if err == nil && n != want {
+				return []result{res(nil, leak(fmt.Sprintf("CountCIDeploys = %d, want %d", n, want)))}
+			}
+			return []result{res(err, n)}
+		},
+		"CIDeploysOf": func(sc *Scoped) []result {
+			m, err := sc.CIDeploysOf(ctx, []string{"dep-a1", "dep-a2"})
+			return []result{res(err, m)}
 		},
 	}
 }
@@ -766,6 +844,15 @@ func seedLeakWorld(t *testing.T) *Store {
 			"h-ag-"+o, "tok-ag-"+o, o, o+"only", org+"-agent", o+"only", "grant-"+o, `["id-`+o+`-a1"]`)
 		exec(`INSERT INTO agent_grants(id,org_id,account_id,client_id,scopes,created_at,expires_at,apps) VALUES(?,?,?,?,'read',1,?,'')`,
 			"grant-"+o, o, o+"only", org+"-client", leakFar)
+		for _, r := range []struct{ id, name string }{{"rule-" + o, org + "-ci-rule"}, {"rule-x", org + "-ci-rule-x"}} {
+			exec(`INSERT INTO ci_rules(org_id,id,name,issuer,repository,workflow,created_by,created_at,updated_at) VALUES(?,?,?,'i',?,'w',?,1,1)`,
+				o, r.id, r.name, r.name+"-repo", r.name+"-by")
+		}
+		for _, a := range leakApps {
+			exec(`INSERT INTO ci_deploys(org_id,id,app_id,app,rule_id,rule_name,state,deployment_id,request,provenance,error,follow_hash,follow_until,created_at,updated_at)
+				VALUES(?,?,?,?,'rule-x',?,'queued',?,'{}','{}',?,?,?,1,1)`,
+				o, "cid-"+a, "id-"+o+"-"+a, a, mk(a+"-ci-rule-name"), "dep-"+a, mk(a+"-ci-deploy"), "fh-"+o+"-"+a, leakFar)
+		}
 		exec(`INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,summary,request_hash,state,created_at,expires_at,app_id)
 			VALUES(?,?,?,?,'M',?,'x','pending',1,?,?)`, "hold-"+o, o, "grant-"+o, o+"only", org+"-hold", leakFar, "id-"+o+"-a2")
 		for _, n := range leakNodes {

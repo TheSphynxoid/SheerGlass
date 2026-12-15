@@ -95,6 +95,8 @@ var storeExceptions = []allowed{
 	{"internal/store/oauth.go", "Store.Hold", "authentication: an approval ticket's hold, by id, before a principal exists"},
 	{"internal/store/oauth.go", "Store.UseTicket", "authentication: spends an approval ticket by id and request hash"},
 	{"internal/store/oauth.go", "Store.deleteGrantRows", "deletes one grant's rows by id, for revokeGrantsWhere and DeleteGrant"},
+	{"internal/store/ci.go", "Store.CIDeployByFollow", "authentication: a follow handle by its hash, before a principal exists"},
+	{"internal/store/ci.go", "Store.CIQueuedOrgs", "box: the CI queue worker finds which organisations have queued deploys; it reads organisation ids only"},
 	{"internal/store/oauth.go", "Store.revokeGrantsWhere", "the grant deletion of the sweeps (DeleteExpiredGrants), the account-wide revocation (RevokeAccountGrants) and DeleteOrg"},
 }
 

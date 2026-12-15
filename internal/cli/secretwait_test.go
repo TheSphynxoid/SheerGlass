@@ -37,7 +37,7 @@ func TestAgentCommandWaitsForApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.decideWhenHeld(t, func(id string) {
-		_ = allApps(e.st, api.DefaultOrg).DecideHold(context.Background(), id, "approved", time.Now().Add(5*time.Minute))
+		_ = allApps(e.st, api.DefaultOrg).DecideHold(context.Background(), id, "approved", "", time.Now().Add(5*time.Minute))
 	})
 	e.h.stdout.Reset()
 	e.h.stderr.Reset()
@@ -64,7 +64,7 @@ func TestAgentCommandDenied(t *testing.T) {
 	e.agentLogin(t, "dana", "read", "secrets")
 	e.h.cli.Stdin = strings.NewReader("a-value\n")
 	e.decideWhenHeld(t, func(id string) {
-		_ = allApps(e.st, api.DefaultOrg).DecideHold(context.Background(), id, "denied", time.Time{})
+		_ = allApps(e.st, api.DefaultOrg).DecideHold(context.Background(), id, "denied", "", time.Time{})
 	})
 	e.h.stderr.Reset()
 	if code := e.h.run("secret", "set", "_platform", "TUNNEL_TOKEN"); code == 0 {

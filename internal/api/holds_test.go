@@ -85,7 +85,7 @@ func (h *holdFixture) hold(t *testing.T) string {
 
 func (h *holdFixture) approve(t *testing.T, id string) {
 	t.Helper()
-	if err := allApps(h.st, org).DecideHold(context.Background(), id, "approved", time.Now().Add(5*time.Minute)); err != nil {
+	if err := allApps(h.st, org).DecideHold(context.Background(), id, "approved", "", time.Now().Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -553,7 +553,7 @@ func ticketRefusesAnotherApp(t *testing.T) {
 	if hold, _ := f.st.Hold(ctx, hb.ApprovalID); hold.AppID != appIDOf(t, f.st, org, "x") {
 		t.Errorf("hold app = %q, want x's id", hold.AppID)
 	}
-	if err := allApps(f.st, org).DecideHold(ctx, hb.ApprovalID, "approved", time.Now().Add(5*time.Minute)); err != nil {
+	if err := allApps(f.st, org).DecideHold(ctx, hb.ApprovalID, "approved", "", time.Now().Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	code, _, out = f.call(t, agent.Token, "POST", "/v1/apps/y/secrets/KEY/reveal", "", map[string]string{"Approval": hb.ApprovalID})

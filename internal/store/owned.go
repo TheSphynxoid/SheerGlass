@@ -38,6 +38,8 @@ var OwnedTables = map[string]Owned{
 	"apps":    {AppCol: "id", ByID: true},
 	"audit":   {AppCol: "app_id", ByID: true},
 	"objects": {AppCol: "app_id", ByID: true},
+	// A CI deploy is its app's; its trust rule is the organisation's.
+	"ci_deploys": {AppCol: "app_id", ByID: true},
 
 	// Owned by the organisation only.
 	"secret_data_keys": {},
@@ -51,6 +53,7 @@ var OwnedTables = map[string]Owned{
 	"agent_grants":     {},
 	"approval_holds":   {},
 	"host_assignments": {},
+	"ci_rules":         {},
 	"role_permissions": {Through: "roles"},
 }
 
@@ -71,4 +74,5 @@ var ExceptionTables = map[string]string{
 	"node_grants":       "box: which organisations may use a node",
 	"sessions":          "looked up by hash before a principal exists",
 	"oauth_codes":       "looked up by hash before a principal exists",
+	"ci_jti":            "box: spent CI token ids, by hash, before a principal exists (no org_id)",
 }
