@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
@@ -77,7 +78,10 @@ func always(summary string) RiskRule {
 // agent's new webhook is not held: CreateChannel refuses it whatever the
 // person approves (an agent never mints a webhook secret), so it is not
 // risky, as a request its method refuses anyway does nothing, and the
-// agent hears the refusal at once instead of after an approval. Every
+// agent hears the refusal at once instead of after an approval. The
+// summary names the channel, and the service and host its new URL sends
+// to: the URL is masked, and whoever approves must see where the
+// organisation's messages would go. Every
 // verdict names "url" secret, the not-risky one too: an organisation's
 // agents.extra_risky may still hold the request, and its stored body must
 // not carry the URL.
@@ -91,8 +95,46 @@ func channelRule(summary string) RiskRule {
 				return Risk{SecretFields: []string{"url"}}, nil
 			}
 		}
-		return Risk{Risky: true, Summary: summary + " " + req.Path["name"], SecretFields: []string{"url"}}, nil
+		return Risk{Risky: true, Summary: channelSummary(summary, req), SecretFields: []string{"url"}}, nil
 	}
+}
+
+// channelSummary is summary with what req, a channel write, would do: the
+// channel's name, and for a URL the service and host it sends to, never
+// more of it. A body its method would refuse adds nothing.
+func channelSummary(summary string, req HeldRequest) string {
+	var body struct {
+		Name    *string `json:"name"`
+		Service *string `json:"service"`
+		URL     *string `json:"url"`
+		Enabled *bool   `json:"enabled"`
+	}
+	ok := decodeBody(req, &body)
+	name := req.Path["name"]
+	if name != "" {
+		summary += " " + name
+	}
+	if !ok {
+		return summary
+	}
+	if body.Name != nil {
+		if name == "" {
+			summary += " " + strconv.Quote(*body.Name)
+		} else {
+			summary += ", rename it to " + strconv.Quote(*body.Name)
+		}
+	}
+	if body.URL != nil {
+		to, err := notify.Describe(*body.URL)
+		if err != nil {
+			to = "a URL that does not parse"
+		}
+		summary += ", sending to " + to
+	}
+	if body.Enabled != nil {
+		summary += map[bool]string{true: ", turn it on", false: ", turn it off"}[*body.Enabled]
+	}
+	return summary
 }
 
 // notRisky is the rule of reads and of writes an agent may do on its own.
@@ -261,8 +303,10 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 
 // deployRisk judges putting sp (the spec as sent, before the domain
 // overrides) with images live in app: risky when a service's image is not
-// one running now, a service's domain changes, or the set of secret names
-// of a service changes. TargetGen is the app's current deployment.
+// one running now, a service's domain changes, the set of secret names of a
+// service changes, where one runs does (placementOf), a network's pinned
+// address range does (subnetChanges),
+// or one of the changes below. TargetGen is the app's current deployment.
 func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, images map[string]string) (Risk, error) {
 	if checkApp(app) != nil {
 		return Risk{}, nil
@@ -323,8 +367,13 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		if secrets && !maps.Equal(svc.Env, old.Env) {
 			changes = append(changes, fmt.Sprintf("the env of %s changes", sn))
 		}
-		if _, existed := was[sn]; existed && netOf(svc) != netOf(old) {
+		if netOf(svc) != netOf(old) {
 			changes = append(changes, fmt.Sprintf("the network of %s changes to %s", sn, netOf(svc)))
+		}
+		// In any app, and for a service the stored spec does not name too:
+		// it decides which host gets the app's networks, data and secrets.
+		if placementOf(svc) != placementOf(old) {
+			changes = append(changes, fmt.Sprintf("the placement of %s changes to %s", sn, placementOf(svc)))
 		}
 		// A service that existed is compared by the mode its spec gives
 		// (updateMode), so a change from no update to the mode it already
@@ -339,6 +388,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 			changes = append(changes, fmt.Sprintf("the mounts of %s change", sn))
 		}
 	}
+	changes = append(changes, subnetChanges(pl.prev, next)...)
 	r := Risk{Risky: len(changes) > 0}
 	if len(deps) > 0 {
 		r.TargetGen = deps[0].ID
@@ -346,7 +396,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if r.Risky {
 		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
 	} else {
-		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network or (with secrets) env", verb, app)
+		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network, placement, address range or (with secrets) env", verb, app)
 	}
 	return r, nil
 }
@@ -481,6 +531,51 @@ func updateMode(s spec.Service) string {
 	return "stop-first"
 }
 
+// subnetChanges says which address ranges next's networks pin that prev's
+// (nil for a new app) do not, and which they no longer pin. A network's
+// range takes its route on the node's host, so any range could cut the box
+// off from it, and a changed one recreates the network. A network a spec
+// does not name is compared as an empty one: the default network exists
+// in every app without being named.
+func subnetChanges(prev, next *spec.App) []string {
+	var was map[string]spec.Network
+	if prev != nil {
+		was = prev.Networks
+	}
+	names := map[string]bool{}
+	for n := range was {
+		names[n] = true
+	}
+	for n := range next.Networks {
+		names[n] = true
+	}
+	var out []string
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		old, now := was[n], next.Networks[n]
+		for _, p := range [][2]string{{old.IPv4Subnet, now.IPv4Subnet}, {old.IPv6Subnet, now.IPv6Subnet}} {
+			switch {
+			case p[0] == p[1]:
+			case p[1] == "":
+				out = append(out, fmt.Sprintf("network %s no longer pins %s", n, rangeText(p[0])))
+			default:
+				out = append(out, fmt.Sprintf("network %s pins %s", n, rangeText(p[1])))
+			}
+		}
+	}
+	return out
+}
+
+// rangeText is a pinned range as Docker would make it, with its host bits
+// cleared. One that does not parse is said in our own words: nothing has
+// checked it yet, so it may be any text.
+func rangeText(s string) string {
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		return "an address range that is not one"
+	}
+	return "the address range " + p.Masked().String()
+}
+
 func healthCmd(s spec.Service) []string {
 	if s.Health == nil {
 		return nil
@@ -502,7 +597,25 @@ func orNone(s string) string {
 	return s
 }
 
-// specSecretNames are a service's secret names, sorted and without repeats.
+// placementOf is where the spec has s run, "any node" when it does not say.
+// Its values are quoted: nothing has checked them yet, so they may be any
+// text.
+func placementOf(s spec.Service) string {
+	var out []string
+	for _, v := range [][2]string{{"node", s.Placement.Node}, {"arch", s.Placement.Arch}, {"location", s.Placement.Location}} {
+		if v[1] != "" {
+			out = append(out, fmt.Sprintf("%s %q", v[0], v[1]))
+		}
+	}
+	if len(s.Placement.Needs) > 0 {
+		out = append(out, fmt.Sprintf("needs %q", s.Placement.Needs))
+	}
+	if out == nil {
+		return "any node"
+	}
+	return strings.Join(out, ", ")
+}
+
 // netOf is the network a service is on, "default" when the spec names none.
 func netOf(s spec.Service) string {
 	if s.Network == "" {
@@ -573,6 +686,7 @@ func envRule(verb string) RiskRule {
 	}
 }
 
+// specSecretNames are a service's secret names, sorted and without repeats.
 func specSecretNames(s spec.Service) []string {
 	return slices.Compact(slices.Sorted(slices.Values(s.Secrets)))
 }
@@ -726,27 +840,28 @@ func revokeTokenRule(ctx context.Context, s *Service, a Actor, req HeldRequest) 
 	return Risk{Risky: true, Summary: "revoke an access token that is not the person's own"}, nil
 }
 
-// riskySetting reports whether changing key can move the box's traffic,
-// DNS, entry points or backups, repoint where the registry token goes, or
-// change which images the box runs as its own telemetry.
-func riskySetting(key string) bool {
-	switch key {
-	case "domain", "backup.targets", "backup.self_target", "backup.offbox_default", "registry", "telemetry.images":
-		return true
-	}
-	for _, p := range []string{"cloudflare.", "public.", "ingress.", "listen.", "agents.", "registry."} {
-		if strings.HasPrefix(key, p) {
-			return true
-		}
-	}
-	return false
+// safeSettings are the settings an agent may save with no approval, each
+// with why that is safe. Every other one waits for the person: a setting
+// added later is held until someone decides it need not be.
+var safeSettings = map[string]string{
+	"ui.checklist.dismissed": "hides the setup checklist on a page; it changes nothing else, and is undone the same way",
+	"cleanup.time":           "when in the day the nodes look for images to remove, not which or how many",
 }
 
-// saveSettingsRule holds a save of a setting that moves traffic, DNS or
-// backups. The value of each secret setting is a secret field; the summary
-// names settings, never their values. On the public listener a save
-// naming a server setting is not held: SaveSettings refuses it whole, as
-// an unknown key (refuseHiddenOnPublic), and so must the gate before it.
+// riskySetting reports whether an agent's save of key waits for approval:
+// it does unless key is in safeSettings. A key that is no setting is
+// refused, and answers as one hidden on the public listener does.
+func riskySetting(key string) bool {
+	_, known := settings.Lookup(key)
+	_, safe := safeSettings[key]
+	return known && !safe
+}
+
+// saveSettingsRule holds a save of any setting but the safe ones. The value
+// of each secret setting is a secret field; the summary names settings,
+// never their values. On the public listener a save naming a server setting
+// is not held: SaveSettings refuses it whole, as an unknown key
+// (refuseHiddenOnPublic), and so must the gate before it.
 func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
 	var body SettingsRequest
 	if !decodeBody(req, &body) || len(body.Values) == 0 {

@@ -284,7 +284,7 @@ sheerglass app galerie            # one app: state, domains, resources, spec exp
 sheerglass env galerie            # every env value with its source; secrets masked
 sheerglass secret list galerie
 sheerglass logs galerie api --since 1h     # add -f to follow
-sheerglass metrics galerie
+sheerglass metrics galerie        # CPU (100% is one CPU, over 2 minutes; "-" just after a start), memory, restarts
 sheerglass audit                  # the audit log
 sheerglass audit --app galerie    # the entries about one app
 sheerglass audit --verify         # also checks the hash chain
@@ -1091,18 +1091,19 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   organisation; creates a token or an invite; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health
-  command, update mode (`update`), mounts or network of a service, or (in
+  command, update mode (`update`), mounts, network or placement
+  (`placement`, any part of it) of a service, a network's
+  pinned address range (`ipv4_subnet`, `ipv6_subnet`) added, changed or
+  dropped, on the `default` network too, or (in
   an app that holds secrets) a changed env of a service; runs a one-off
   command with an image of its own, or one the person has not run in that
   app before (the same words, in the same service, with the same secret
   names and env values);
-  replaces an import; revokes a token that is not the person's own; or
-  saves a setting that moves traffic, DNS, entry points or backups
-  (`domain`, `cloudflare.*`, `public.*`, `ingress.*`, `listen.*`,
-  `backup.targets`, `backup.self_target`), changes where the registry token
-  goes (`registry`, `registry.*`), the box's telemetry images
-  (`telemetry.images`) or `agents.*`. A summary names what changes, never
-  values.
+  replaces an import; revokes a token that is not the person's own; adds or
+  changes a notification channel (the approval shows the service and host it
+  would send to); or saves a setting, whichever it is, except
+  `ui.checklist.dismissed` and `cleanup.time`. A summary names what
+  changes, never values.
 - **Each query parameter once.** An agent's request that gives a query
   parameter more than once is refused (400) before it is judged or held.
 - **Env changes are held for an app that holds secrets.** An env value
@@ -1469,7 +1470,7 @@ sheerglass notify channels add ops --service slack < url.txt     # the URL is re
 sheerglass notify channels add hook --service webhook < url.txt  # prints the signing secret once
 sheerglass notify channels set ops [--rename pager] [--enable|--disable] [--url < url.txt]
 sheerglass notify channels remove ops [--yes]           # refused while a rule sends to it
-sheerglass notify channels test ops                     # sends a test message, prints the provider's answer
+sheerglass notify channels test ops                     # sends a test message, prints the provider's answer (10 in 10 minutes at most)
 sheerglass notify channels rotate-secret hook           # a webhook's new signing secret, shown once
 sheerglass notify rules [--json]
 sheerglass notify rules set crit --severity critical --role owner --role admin --email --channel ops
@@ -1483,7 +1484,10 @@ and email: a Shoutrrr service URL (`slack`, `discord`, `ntfy`,
 kept in the vault: no answer, listing, log or audit entry shows them, only
 the service and its host. A host that is or resolves to a private address
 is refused with `host <host> resolves to a private address; an operator may
-allow it with the server setting notify.allowed_private_hosts`.
+allow it with the server setting notify.allowed_private_hosts`; so is one of
+the box's own addresses (`resolves to an address of the SheerGlass box
+itself`). An organisation has at most 20 channels. Turning one off drops what
+waits to go through it.
 
 A rule says which events (kinds, severities, apps; none of a list is every
 one) go to which roles' inboxes, by email to them, and to which channels.
@@ -1513,7 +1517,7 @@ the platform").
 | `backup.missed` | warning | app | No backup to a target for the schedule's period and 26 hours more. |
 | `backup.recovered` | info | app | The first backup that works after either (a check that passes does not count). |
 | `job.failed` | warning | app | A scheduled job's run failed or timed out. A run a person started raises nothing. |
-| `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. A warning for an `availability: best-effort` node. |
+| `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. The time SheerGlass itself was stopped does not count, and an agent older than v0.18.0 that is applying a deployment gets 30 minutes. A warning for an `availability: best-effort` node. |
 | `node.recovered` | info | organisation | It polls again. |
 | `token.expiring` | info | organisation | An API token expires within 7 days. Agents' tokens, and tokens made for 7 days or less (a sign-in's), are left out. |
 | `notify.channel_disabled` | warning | organisation | SheerGlass turned a channel off. It also goes to every other channel of the organisation, with no rule. For a box channel it is the box's. |
@@ -1522,10 +1526,15 @@ the platform").
 | `cert.expiring` | warning | box | The public entry's certificate (`public.mode: direct`) expires within 14 days. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 
-No service event is raised while a deployment, a rename or a move of the
-app runs, nor for a node that is down (`node.down` says it). After a failed
-deployment its container raises no `service.down` until it has run:
-`deploy.failed` said it. An alert about a service that was removed is closed
+No service event is raised in the first 15 minutes of a deployment, a rename
+or a move of the app, nor for a node that is down (`node.down` says it). After
+15 minutes the app is watched as usual, though the work still runs; pulling an
+image for longer raises nothing while the old container serves. For 15 minutes
+after a failed deployment, a container it left down raises no `service.down`:
+`deploy.failed` said it. If it is still down then, `service.down` follows, so
+an app that a second failed deployment takes down is told of though that
+failure is not (see "How often"). While a node applies a deployment it sends no
+report, so nothing is raised of any app on it until it is done. An alert about a service that was removed is closed
 with no recovery. A token is named `<name> (<id>)`. `disk.low`,
 `service.restarting` and the exit code in `service.down` need the node's
 agent on v0.18.0 or later.
@@ -1534,11 +1543,13 @@ agent on v0.18.0 or later.
 when it ends. `backup.failed`, `backup.missed`, `disk.low` and
 `cert.expiring` are sent again once a day while they last. A problem that
 comes back within 15 minutes of its last alert waits until those 15 minutes
-have passed, and `job.failed`, `cleanup.failed` and
-`notify.channel_disabled` are sent at most every 15 minutes for one job,
-node or channel. `token.expiring` is sent once per token and
+have passed. `deploy.failed` and `deploy.succeeded` are sent at most every 15
+minutes for one app, `job.failed` and `notify.channel_disabled` for one job or
+channel, and `cleanup.failed` once a day for one node. The message of a
+deployment names its id. `token.expiring` is sent once per token and
 `upgrade.available` once per version. A `disk.low` that turns critical (from
-85% to 95% full) is sent again at once, without waiting for the day.
+85% to 95% full) is sent again at once, without waiting for the day. It has
+no recovery: once the daily repeat stops, the disk is below 85% again.
 
 **Delivery.** Sending never holds up or fails the deploy, backup or run it
 reports on. A delivery that fails is tried again after 30 seconds, then 1,
@@ -1688,9 +1699,10 @@ sheerglass platform cleanup [--json]            # each node's image cleanup: pen
 sheerglass platform cleanup run box             # clean up node box's images now, whatever its disk; queued until its agent runs it
 ```
 
-- **The box's channels** are where the box's own events go: a node down, a
-  disk filling, a control plane backup failed, a certificate expiring, a
-  release out. Every box event goes to every enabled box channel (no rule
+- **The box's channels** are where the box's own events go: a disk filling, a
+  cleanup or a control plane backup failed, a certificate expiring, a release
+  out. A node down is not among them: it goes to the organisations granted
+  that node, by their rules. Every box event goes to every enabled box channel (no rule
   applies), and to every operator's inbox. They take the same services,
   URLs and webhook signature as an organisation's channels (see
   "Notifications" above), and are apart from them: the default

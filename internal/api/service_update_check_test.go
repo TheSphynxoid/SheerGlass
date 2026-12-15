@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -274,7 +275,10 @@ func TestWatcherFindsThePatchBehindANewerMinor(t *testing.T) {
 		for _, e := range pendingOf(t, c.fixture, org, true, notify.UpgradeAvailable) {
 			subjects = append(subjects, e.Subject)
 		}
-		return strings.Join(subjects, ",")
+		// Both are raised at one time, and kept in no order; a version not
+		// yet routed is raised again by the next pass.
+		slices.Sort(subjects)
+		return strings.Join(slices.Compact(subjects), ",")
 	}
 
 	c := newCheckFixture(t, 200, list, "")
@@ -291,7 +295,7 @@ func TestWatcherFindsThePatchBehindANewerMinor(t *testing.T) {
 			t.Errorf("after %v: %d requests, want %d", at.after, n, at.hits)
 		}
 	}
-	if got := raised(c); !strings.HasPrefix(got, "v0.5.0,v0.4.5") {
+	if got := raised(c); got != "v0.4.5,v0.5.0" {
 		t.Errorf("raised %s", got)
 	}
 	lc := &c.srv.Service().latestCache

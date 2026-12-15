@@ -149,6 +149,8 @@ type Agent struct {
 	// cleanupClock is the image cleaner's clock (cleanup.go; clock.Real
 	// when nil).
 	cleanupClock clock.Clock
+	// aliveClock is showAlive's clock (alive.go; clock.Real when nil).
+	aliveClock clock.Clock
 
 	runs      *runWorker    // set by Run
 	runClock  clock.Clock   // the run worker's clock (clock.Real when nil); a fake in tests
@@ -538,8 +540,12 @@ func (a *Agent) event(kind, msg string) {
 // work lock shared (taken after a.mu, which Run's loop holds) until the
 // runtime returns and the images it had are in the image record, so image
 // cleanup never runs during it nor sees an image it pulled unrecorded; the
-// report after it is not work and holds nothing.
+// report after it is not work and holds nothing. The loop does not poll
+// meanwhile, so the node is shown alive until the runtime returns
+// (showAlive), the wait for the lock included.
 func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
+	quiet := sync.OnceFunc(a.showAlive(ctx))
+	defer quiet()
 	release := a.work.shared()
 	defer release() // a panic in the runtime never leaves it held
 	a.applies.Add(1)
@@ -558,6 +564,7 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	// Recorded whatever the outcome: a failed apply may have pulled some.
 	a.noteImages(rep.Images)
 	release()
+	quiet()
 	// Counted again once it returns: a listing the watcher took while it
 	// ran is listed again too.
 	a.applies.Add(1)

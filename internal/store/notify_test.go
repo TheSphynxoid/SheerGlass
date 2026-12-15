@@ -446,8 +446,23 @@ func TestNotifyChannelsRulesState(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := sc.SweepNotify(ctx, time.Unix(0, 50), time.Unix(0, 50)); err != nil {
+	// And of the throttle's keys, those closed and sent before the third.
+	for _, st := range []NotifyState{
+		{Key: "job.failed/old", LastSentAt: time.Unix(0, 1)}, {Key: "job.failed/new", LastSentAt: time.Unix(0, 100)},
+		{Key: "token.expiring/open", Open: true, LastSentAt: time.Unix(0, 1)}, {Key: "never/sent", PendingSince: time.Unix(0, 1)},
+		{Key: "seen/x", PendingSince: time.Unix(0, 1), LastSentAt: time.Unix(0, 1)}, {Key: "svc/x", LastSentAt: time.Unix(0, 1)}} {
+		if err := sc.PutNotifyState(ctx, st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sc.SweepNotify(ctx, time.Unix(0, 50), time.Unix(0, 50), time.Unix(0, 50)); err != nil {
 		t.Fatal(err)
+	}
+	for key, want := range map[string]bool{"job.failed/old": false, "job.failed/new": true, "token.expiring/open": true,
+		"never/sent": true, "seen/x": true, "svc/x": true} {
+		if _, ok, err := sc.NotifyStateOf(ctx, key); err != nil || ok != want {
+			t.Errorf("state %s kept: %v, %v; want %v", key, ok, err, want)
+		}
 	}
 	if inbox, err := sc.Inbox(ctx, "acc", InboxFilter{}); err != nil || len(inbox) != 1 || inbox[0].Event.ID != "new" {
 		t.Errorf("inbox after sweep = %+v, %v; want new", inbox, err)

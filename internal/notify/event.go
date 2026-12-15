@@ -65,18 +65,21 @@ type kindInfo struct {
 	// single happenings, each failure its own.
 	incident bool
 	// window is, for a happening, the least time between two messages of
-	// one key; for an incident, how often an open key is sent again (0:
+	// one key (15 minutes; a day for cleanup.failed, whose run is daily);
+	// for an incident, how often an open key is sent again (0:
 	// never, until it closes and re-opens).
 	window time.Duration
 }
 
-// window15 is a happening's window, and the flap hold of an incident that
+// window15 is most happenings' window, and the flap hold of an incident that
 // re-opens: at most one message per key per 15 minutes.
 const window15 = 15 * time.Minute
 
 // daily is the repeat of backup.failed, backup.missed, disk.low and
-// cert.expiring while they hold.
-const daily = 24 * time.Hour
+// cert.expiring while they hold, and cleanup.failed's window. An hour less
+// than a day: what is checked at the same time each day is never a little
+// early for it, and so sent every other day.
+const daily = 23 * time.Hour
 
 var kinds = []Kind{
 	DeployFailed, DeploySucceeded,
@@ -102,7 +105,7 @@ var kindTable = map[Kind]kindInfo{
 	NodeDown:          {severity: Critical, scope: ScopeOrg, incident: true},
 	NodeRecovered:     {severity: Info, scope: ScopeOrg, recovers: []Kind{NodeDown}},
 	DiskLow:           {severity: Warning, scope: ScopeBox, incident: true, window: daily},
-	CleanupFailed:     {severity: Warning, scope: ScopeBox, window: window15},
+	CleanupFailed:     {severity: Warning, scope: ScopeBox, window: daily},
 	CertExpiring:      {severity: Warning, scope: ScopeBox, incident: true, window: daily},
 	TokenExpiring:     {severity: Info, scope: ScopeOrg, incident: true},
 	ChannelDisabled:   {severity: Warning, scope: ScopeOrg, window: window15},
@@ -138,7 +141,8 @@ func (k Kind) IsRecovery() bool { return len(kindTable[k].recovers) > 0 }
 func (k Kind) Incident() bool { return kindTable[k].incident }
 
 // Window is, for a kind that is not an incident, the least time between
-// two messages of one key (15 minutes). For an incident it is how often an
+// two messages of one key (15 minutes; a day for cleanup.failed). For an
+// incident it is how often an
 // open key is sent again: a day for backup.failed, backup.missed,
 // disk.low and cert.expiring, 0 (never,
 // until it closes and re-opens) for the others. A recovery has none.

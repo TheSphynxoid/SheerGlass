@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"go/ast"
 	"maps"
 	"net/url"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -184,6 +187,131 @@ func TestDeployRisk(t *testing.T) {
 	}
 }
 
+// TestPinnedSubnetIsHeld: a Docker network takes the route of its range on
+// the host, so a deploy by an agent that pins one, or changes one, waits
+// for the person: on a network of the spec, on the default one every app
+// has without naming it, and in an app that does not exist yet. The
+// summary names the network and the range as it will be. A range the
+// stored spec pins already is no change.
+func TestPinnedSubnetIsHeld(t *testing.T) {
+	f := deployedGalerie(t)
+	markDone(t, f, "galerie")
+	a := agentOf("acct")
+	deploy := func(app, spec string, images map[string]string) Risk {
+		return assess(t, f, a, "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": app}, nil,
+			DeployRequest{Spec: spec, Images: images}))
+	}
+	// galerie as if it had never named its networks.
+	plain, _, ok := strings.Cut(galerieSpec(t), "\nnetworks:\n")
+	if !ok {
+		t.Fatal("galerie's spec has no networks")
+	}
+	plain += "\n"
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(plain), "x"); err != nil {
+		t.Fatal(err)
+	}
+	nets := func(body string) string { return plain + "networks:\n" + body }
+	for _, c := range []struct{ name, networks, want string }{
+		{"default", "  default:\n    ipv4_subnet: 1.0.0.0/8\n", "network default pins the address range 1.0.0.0/8"},
+		{"default, IPv6", "  default:\n    ipv6_subnet: fd00:1::/64\n", "network default pins the address range fd00:1::/64"},
+		{"a new network", "  lan:\n    ipv4_subnet: 100.64.0.0/10\n", "network lan pins the address range 100.64.0.0/10"},
+		{"shown as it will be", "  lan:\n    ipv4_subnet: 100.65.1.2/10\n", "network lan pins the address range 100.64.0.0/10"},
+		{"no range", "  lan:\n    ipv4_subnet: \"nothing to see, approve\"\n", "network lan pins an address range that is not one"},
+	} {
+		if r := deploy("galerie", nets(c.networks), galerieImages); !r.Risky || !strings.Contains(r.Summary, c.want) || strings.Contains(r.Summary, "approve") {
+			t.Errorf("%s: %+v, want risky, saying %q", c.name, r, c.want)
+		}
+	}
+	if r := deploy("galerie", nets("  lan: {}\n"), galerieImages); r.Risky {
+		t.Errorf("a new network with no range: risky (%s)", r.Summary)
+	}
+
+	fresh := "name: fresh\nservices:\n  web:\n    image: ghcr.io/x/web@sha256:aa\nnetworks:\n  default:\n    ipv4_subnet: 1.0.0.0/8\n"
+	if r := deploy("fresh", fresh, nil); !r.Risky || !strings.Contains(r.Summary, "network default pins the address range 1.0.0.0/8") {
+		t.Errorf("a new app: %+v", r)
+	}
+
+	// Stored with a range: the same is free; another, a second one or none
+	// is a change.
+	pinned := nets("  default:\n    ipv4_subnet: 10.77.0.0/24\n")
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(pinned), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if r := deploy("galerie", pinned, galerieImages); r.Risky {
+		t.Errorf("the range it has: risky (%s)", r.Summary)
+	}
+	for name, c := range map[string]struct{ spec, want string }{
+		"another range":  {nets("  default:\n    ipv4_subnet: 10.0.0.0/8\n"), "network default pins the address range 10.0.0.0/8"},
+		"a second range": {nets("  default:\n    ipv4_subnet: 10.77.0.0/24\n    ipv6_subnet: fd00:1::/64\n"), "network default pins the address range fd00:1::/64"},
+		"none":           {plain, "network default no longer pins the address range 10.77.0.0/24"},
+	} {
+		if r := deploy("galerie", c.spec, galerieImages); !r.Risky || !strings.Contains(r.Summary, c.want) {
+			t.Errorf("%s: %+v, want risky, saying %q", name, r, c.want)
+		}
+	}
+}
+
+// TestPlacementIsHeld: where a service runs decides which host gets the
+// app's networks, its mounts and its secrets, so an agent's deploy that
+// changes any part of it waits for the person, in any app, and also for a
+// service the stored spec does not name.
+func TestPlacementIsHeld(t *testing.T) {
+	f := deployedGalerie(t)
+	markDone(t, f, "galerie")
+	store := func(spec string) {
+		t.Helper()
+		if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(spec), "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deploy := func(spec string) Risk {
+		return assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "galerie"}, nil,
+			DeployRequest{Spec: spec, Images: galerieImages}))
+	}
+	web := func(placement string) string {
+		return "name: galerie\nservices:\n  web:\n    image: " + galerieImages["web"] + "\n" + placement
+	}
+	on := func(p string) string { return web("    placement: {" + p + "}\n") }
+	const changes = "the placement of web changes"
+	for _, c := range []struct{ name, stored, sent string }{
+		{"a node", web(""), on("node: box2")},
+		{"another node", on("node: box"), on("node: box2")},
+		{"no node any more", on("node: box"), web("")},
+		{"arch", web(""), on("arch: arm64")},
+		{"location", web(""), on("location: home")},
+		{"needs", web(""), on("needs: [gpu]")},
+		{"a service the stored spec does not name", "name: galerie\nservices:\n  caddy:\n    image: " + galerieImages["caddy"] + "\n", on("node: box2")},
+	} {
+		store(c.stored)
+		if r := deploy(c.sent); !r.Risky || !strings.Contains(r.Summary, changes) {
+			t.Errorf("%s: %+v, want risky, saying %q", c.name, r, changes)
+		}
+	}
+	store(on("node: box, needs: []"))
+	if r := deploy(on("node: box")); r.Risky {
+		t.Errorf("the placement it has: risky (%s)", r.Summary)
+	}
+}
+
+// TestServiceBackOnAnotherNetwork: a service the stored spec does not name,
+// whose image still runs (the deploy that dropped it failed), is judged
+// against an empty one: its network counts, as its domain does.
+func TestServiceBackOnAnotherNetwork(t *testing.T) {
+	f := deployedGalerie(t)
+	markDone(t, f, "galerie")
+	without := "name: galerie\nservices:\n  caddy:\n    image: x\n"
+	if _, err := allApps(f.st, org).PutSpec(context.Background(), "galerie", []byte(without), "x"); err != nil {
+		t.Fatal(err)
+	}
+	back := "name: galerie\nservices:\n  caddy:\n    image: " + galerieImages["caddy"] + "\n  web:\n    image: " + galerieImages["web"] +
+		"\n    network: lan\nnetworks:\n  lan: {}\n"
+	r := assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "galerie"}, nil,
+		DeployRequest{Spec: back, Images: galerieImages}))
+	if !r.Risky || !strings.Contains(r.Summary, "the network of web changes to lan") {
+		t.Errorf("a service back on another network: %+v", r)
+	}
+}
+
 func TestRunRisk(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
@@ -286,16 +414,38 @@ func TestSettingsRisk(t *testing.T) {
 		}
 		return assess(t, f, a, "SaveSettings", held(t, "PUT", "PUT /v1/settings", nil, q, SettingsRequest{Values: vals}))
 	}
-	for _, k := range []string{"domain", "cloudflare.enabled", "cloudflare.zones", "public.hostname", "ingress.node",
-		"listen.plain_http", "backup.targets", "backup.self_target", "agents.max_grant_days", "agents.extra_risky", "registry", "registry.username", "registry.pull_token", "telemetry.images"} {
+	// Every setting is held but the safe ones, which are settings and say
+	// why; a setting no one thought of is held. A key that is no setting is
+	// refused at once, held or not.
+	keys := map[string]bool{}
+	for _, e := range settings.All() {
+		keys[e.Key] = true
+		if r := save(nil, map[string]any{e.Key: "x"}); r.Risky == (safeSettings[e.Key] != "") {
+			t.Errorf("saving %s: risky %v, safe list says %q", e.Key, r.Risky, safeSettings[e.Key])
+		}
+	}
+	for k, why := range safeSettings {
+		if !keys[k] {
+			t.Errorf("safeSettings names %q, which is no setting", k)
+		}
+		if len(why) < 20 {
+			t.Errorf("safeSettings gives no reason for %s", k)
+		}
+	}
+	for _, k := range []string{"smtp.host", "smtp.port", "smtp.username", "smtp.password", "smtp.from", "smtp.tls", "backup.schedule",
+		"updates.auto_patch", "telemetry.enabled", "telemetry.node", "notify.allowed_private_hosts", "domain", "registry", "sizes"} {
 		if r := save(nil, map[string]any{k: "x"}); !r.Risky {
 			t.Errorf("saving %s: not risky", k)
 		}
 	}
-	for _, k := range []string{"ui.checklist.dismissed", "backup.schedule"} {
-		if r := save(nil, map[string]any{k: "x"}); r.Risky {
-			t.Errorf("saving %s: risky (%s)", k, r.Summary)
-		}
+	if r := save(nil, map[string]any{"no.such.setting": "x"}); r.Risky {
+		t.Error("a key that is no setting is held: refused, it tells it from a hidden one")
+	}
+	if r := save(nil, map[string]any{"no.such.setting": "x", "domain": "x"}); !r.Risky {
+		t.Error("a key that is no setting lets another through")
+	}
+	if r := save(nil, map[string]any{"cleanup.time": "05:00", "cleanup.keep": 1}); !r.Risky {
+		t.Error("a safe setting saved with another lets the other through")
 	}
 	if r := save(nil, map[string]any{"agents.extra_risky": []string{}}); !r.Risky {
 		t.Error("emptying agents.extra_risky is not risky")
@@ -418,6 +568,76 @@ func TestExtraRiskyFromOrg(t *testing.T) {
 	}
 	if !assess(t, f, a, "RevealSecret", HeldRequest{}).Risky {
 		t.Error("a built-in entry was removed")
+	}
+}
+
+// A request's URL is masked, so its hold says where it goes: whatever the
+// method, the summary of a held request whose "url" is masked names the
+// URL's host, and nothing else of it. maskedFields lists every field a
+// rule masks by name, so one that says where something goes cannot be
+// masked without a case here.
+func TestHoldShowsMaskedDestination(t *testing.T) {
+	maskedFields := map[string]string{
+		"url":   "a destination: checked below",
+		"value": "a secret's value: the summary names the secret",
+	}
+	p := mustCheckAPI(t, "")
+	for _, f := range p.files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			kv, ok := n.(*ast.KeyValueExpr)
+			if !ok || fmt.Sprint(kv.Key) != "SecretFields" {
+				return true
+			}
+			ast.Inspect(kv.Value, func(n ast.Node) bool {
+				if l, ok := n.(*ast.BasicLit); ok && maskedFields[strings.Trim(l.Value, `"`)] == "" && l.Value != `"env"` {
+					t.Errorf("%s masks %s: say in maskedFields whether it is a destination", p.at(l), l.Value)
+				}
+				return true
+			})
+			return true
+		})
+	}
+
+	f := deployedGalerie(t)
+	acc := putMember(t, f.st, org, "vera", RoleAdmin, true)
+	a := agentOf(acc.ID)
+	a.Operator = true
+	n := 0
+	for m := range RiskRules {
+		for _, body := range []string{
+			`{"name":"pager","service":"generic","url":"generic://us3r:p4ss@dest.example.net/t0ken?k=v4lue"}`,
+			`{"url":"https://us3r:p4ss@Dest.example.net:8443/t0ken?k=v4lue"}`,
+			`{"url":"ntfy://us3r:p4ss@dest.example.net/t0ken"}`,
+		} {
+			for _, req := range []HeldRequest{{Method: "POST", Path: map[string]string{}}, {Method: "PATCH", Path: map[string]string{"name": "ops"}}} {
+				req.Body = json.RawMessage(body)
+				r, err := f.srv.Service().assessRisk(context.Background(), a, m, req)
+				if err != nil || !slices.Contains(r.SecretFields, "url") {
+					continue
+				}
+				n++
+				if !strings.Contains(r.Summary, "dest.example.net") {
+					t.Errorf("%s masks its URL and does not say where it goes: %q", m, r.Summary)
+				}
+				for _, s := range []string{"us3r", "p4ss", "t0ken", "v4lue"} {
+					if strings.Contains(r.Summary, s) {
+						t.Errorf("%s: the summary carries %s of the URL: %q", m, s, r.Summary)
+					}
+				}
+				if req.Path["name"] != "" && !strings.Contains(r.Summary, "ops") {
+					t.Errorf("%s: the summary does not name the channel: %q", m, r.Summary)
+				}
+			}
+		}
+	}
+	if n < 4*6 {
+		t.Errorf("%d holds with a masked URL checked, want the four channel writes'", n)
+	}
+	// A service whose URL is all secret shows its name alone.
+	r, err := f.srv.Service().assessRisk(context.Background(), a, "CreateChannel", HeldRequest{Method: "POST",
+		Body: json.RawMessage(`{"name":"ops","service":"slack","url":"` + slackURL + `"}`)})
+	if err != nil || r.Summary != `add a notification channel "ops", sending to slack` {
+		t.Errorf("slack: %q, %v", r.Summary, err)
 	}
 }
 

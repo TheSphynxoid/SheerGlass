@@ -143,7 +143,7 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("this node has no backup job for %s/%s", res.App, res.Resource))
 		return
 	}
-	res.App = app
+	res.App, res.RequestID = app, formed(res.RequestID, requestForm)
 	err = s.recordRun(ctx, org, p.actor(), res, in.Error, false, func(tx *store.Store, run store.BackupRun, requestID string) error {
 		n := nc.In(tx)
 		if err := n.PutBackupRun(ctx, org, run); err != nil {

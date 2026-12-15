@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -595,10 +596,10 @@ func TestMetrics(t *testing.T) {
 			return map[string]any{"metric": m, "value": []any{1.7e9, v}}
 		}
 		switch {
-		case strings.Contains(q, "container_cpu_utilization"):
+		case strings.Contains(q, "container_cpu_usage_total"):
 			res = append(res, sample("web", "", "12.5"), sample("", "db", "3"))
 		case strings.Contains(q, "container_memory_usage_total"):
-			res = append(res, sample("web", "", "1048576"), sample("", "db", "2097152"))
+			res = append(res, sample("web", "", "1048576"), sample("", "db", "2097152"), sample("new", "", "4096"))
 		case strings.Contains(q, "container_restarts"):
 			res = append(res, sample("web", "", "2"))
 		}
@@ -611,12 +612,16 @@ func TestMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// new has run for too short a time to have a CPU figure: none is told.
+	cpu := func(v float64) *float64 { return &v }
 	want := Summary{App: "shop", Services: []ServiceMetrics{
-		{Resource: "db", CPUPercent: 3, MemoryBytes: 2097152},
-		{Service: "web", CPUPercent: 12.5, MemoryBytes: 1048576, Restarts1h: 2},
+		{Resource: "db", CPUPercent: cpu(3), MemoryBytes: 2097152},
+		{Service: "new", MemoryBytes: 4096},
+		{Service: "web", CPUPercent: cpu(12.5), MemoryBytes: 1048576, Restarts1h: 2},
 	}}
-	if s.App != want.App || !slices.Equal(s.Services, want.Services) {
-		t.Errorf("summary = %+v, want %+v", s, want)
+	if !reflect.DeepEqual(s, want) {
+		got, _ := json.Marshal(s)
+		t.Errorf("summary = %s, want %+v", got, want)
 	}
 	if len(queries) != 3 {
 		t.Fatalf("queries = %q", queries)
@@ -628,6 +633,40 @@ func TestMetrics(t *testing.T) {
 	}
 	if !strings.Contains(queries[2], "[1h]") {
 		t.Errorf("restarts query %q is not over 1h", queries[2])
+	}
+}
+
+// The summary and the graph read CPU from one expression, over the counter
+// of nanoseconds used: 100 is one CPU. container_cpu_utilization is an
+// average since the container started from v0.150.0 of the collector on.
+func TestCPUFromTheCounter(t *testing.T) {
+	var asked []string
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.FormValue("query"))
+		io.WriteString(w, `{"status":"success","data":{"result":[]}}`)
+	}))
+	defer hs.Close()
+	q := &Query{MetricsURL: hs.URL, HTTP: hs.Client()}
+	if _, err := q.Metrics(context.Background(), "shop", shopRef); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Series(context.Background(), "shop", shopRef, time.Hour, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	c := "container_cpu_usage_total" + MetricsSelector(shopRef) + "[120s]"
+	want := "sum by (sheerglass_service, sheerglass_resource) (max by (sheerglass_service, sheerglass_resource, container_name) (" +
+		"rate(" + c + ") and (count_over_time(" + c + ") > 1) and (resets(" + c + ") == 0))) / 1e7"
+	n := 0
+	for _, a := range asked {
+		if strings.Contains(a, "container_cpu_utilization") {
+			t.Errorf("query %q reads container_cpu_utilization", a)
+		}
+		if a == want {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d of the queries are %q, want the summary's and the graph's: %q", n, want, asked)
 	}
 }
 
@@ -654,7 +693,7 @@ func TestSeries(t *testing.T) {
 		pt := func(i int, v string) []any { return []any{float64(start + int64(i)*60), v} }
 		var res []map[string]any
 		switch {
-		case strings.Contains(q, "container_cpu_utilization"):
+		case strings.Contains(q, "container_cpu_usage_total"):
 			got = r.Form
 			// web has a gap at index 1; db is a resource.
 			res = append(res,

@@ -85,7 +85,7 @@ CREATE TABLE notify_events (
     body      TEXT NOT NULL,
     link      TEXT NOT NULL DEFAULT '',
     dedup_key TEXT NOT NULL,
-    state     TEXT NOT NULL DEFAULT 'pending', -- pending | routed | suppressed
+    state     TEXT NOT NULL DEFAULT 'pending', -- pending | routed | suppressed | failed
     at        INTEGER NOT NULL,
     PRIMARY KEY (org_id, id)
 );

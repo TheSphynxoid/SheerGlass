@@ -26,15 +26,16 @@ func TestDecideWindows(t *testing.T) {
 		{"token.expiring", TokenExpiring, 365 * 24 * time.Hour, 0},
 		{"upgrade.available", UpgradeAvailable, 365 * 24 * time.Hour, 0},
 		// Only these repeat while they hold, daily.
-		{"backup.failed", BackupFailed, 23 * time.Hour, 24 * time.Hour},
-		{"backup.missed", BackupMissed, 23 * time.Hour, 24 * time.Hour},
-		{"cert.expiring", CertExpiring, 23 * time.Hour, 24 * time.Hour},
-		{"disk.low", DiskLow, 23 * time.Hour, 24 * time.Hour},
+		{"backup.failed", BackupFailed, 22 * time.Hour, 24*time.Hour - time.Minute},
+		{"backup.missed", BackupMissed, 22 * time.Hour, 24*time.Hour - time.Minute},
+		{"cert.expiring", CertExpiring, 22 * time.Hour, 24*time.Hour - time.Minute},
+		{"disk.low", DiskLow, 22 * time.Hour, 24*time.Hour - time.Minute},
 		// F4: happenings are throttled on LastSentAt alone.
 		{"deploy.failed", DeployFailed, 15*time.Minute - time.Second, 15 * time.Minute},
 		{"deploy.succeeded", DeploySucceeded, 15*time.Minute - time.Second, 15 * time.Minute},
 		{"job.failed", JobFailed, 15*time.Minute - time.Second, 15 * time.Minute},
-		{"cleanup.failed", CleanupFailed, 15*time.Minute - time.Second, 15 * time.Minute},
+		// A cleanup runs once a day, and every check while the disk is full.
+		{"cleanup.failed", CleanupFailed, 22 * time.Hour, 24*time.Hour - time.Minute},
 		{"notify.channel_disabled", ChannelDisabled, 15*time.Minute - time.Second, 15 * time.Minute},
 	}
 	for _, c := range cases {
@@ -175,15 +176,17 @@ func TestKindTable(t *testing.T) {
 		default:
 			t.Errorf("%s: scope %q", k, k.Scope())
 		}
-		repeats := k == DiskLow || k == BackupMissed || k == BackupFailed || k == CertExpiring
+		repeats := k == DiskLow || k == BackupMissed || k == BackupFailed || k == CertExpiring || k == CleanupFailed
 		switch {
 		case k.IsRecovery() || (k.Incident() && !repeats):
 			if k.Window() != 0 {
 				t.Errorf("%s: window %v; want none", k, k.Window())
 			}
 		case repeats:
-			if k.Window() != 24*time.Hour {
-				t.Errorf("%s: window %v; want a day", k, k.Window())
+			// Under a day, or what is checked at one time each day is now and
+			// then early for it; over the longest a daily check is off by.
+			if k.Window() != 23*time.Hour {
+				t.Errorf("%s: window %v; want 23 hours", k, k.Window())
 			}
 		default:
 			if k.Window() != 15*time.Minute {

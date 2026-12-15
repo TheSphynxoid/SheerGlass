@@ -62,3 +62,20 @@ func TestNotificationsCLI(t *testing.T) {
 		t.Errorf("mutes after unmute: exit %d: %s", code, h.stdout)
 	}
 }
+
+// A cell holds nothing a terminal would act on: no break, no colour, no
+// other control or format character.
+func TestOneLineCell(t *testing.T) {
+	for in, want := range map[string]string{
+		"two\nlines\r\tand a tab":              "two lines  and a tab",
+		"\x1b[31mred\x1b[0m \x07bell\u009b2J":  "[31mred[0m bell2J",
+		"\x1b]0;title\x07":                     "]0;title",
+		"right-to-left \u202egnp.exe\u2066":    "right-to-left gnp.exe",
+		"a line\u2028separator, bad \xff byte": "a line separator, bad  byte",
+		"café ✓ 東京":                            "café ✓ 東京",
+	} {
+		if got := oneLineCell(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

@@ -56,14 +56,19 @@ func dropOnPanic(k *notify.Kind) {
 // raiseDeploy raises deploy.failed or deploy.succeeded for d, a deployment
 // of sc's organisation that just ended, in tx. Any other state raises
 // nothing (a superseded deployment is failed by supersede, which does not
-// come here).
+// come here). The event is the app's, with no subject: the deployment's id
+// is in the body, since a subject that is new each time would be a new
+// throttle key each time, and an app that fails to deploy over and over
+// would alert on every try.
 func (s *Service) raiseDeploy(ctx context.Context, tx *store.Store, sc *store.Scoped, d store.Deployment) {
-	e := notify.Event{Subject: d.ID, Link: "/apps/" + d.App}
+	e := notify.Event{Link: "/apps/" + d.App, Body: "Deployment " + d.ID + "."}
 	defer dropOnPanic(&e.Kind)
 	switch d.State {
 	case DeployFailed:
 		e.Kind = notify.DeployFailed
-		e.Body = truncateText(d.Error, maxRunError)
+		if d.Error != "" {
+			e.Body = truncateText(d.Error, maxRunError) + "\n\n" + e.Body
+		}
 	case DeployDone:
 		e.Kind = notify.DeploySucceeded
 	default:

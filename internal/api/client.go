@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -496,10 +497,22 @@ func (c *Client) Poll(ctx context.Context, nodeID string, after int64, version s
 // (an agent with a staged key does): the answer's KeyChallenge is a nonce
 // sealed to the node's current key. Every poll says the agent can open
 // sealed values (seal=1), roll a container (rolling=1) and rename a running
-// one (rename=1).
+// one (rename=1), and that it polls on while it applies (aliveMark).
 func (c *Client) PollKey(ctx context.Context, nodeID string, after int64, version string, rotate bool) (PollAnswer, error) {
+	return c.poll(ctx, nodeID, after, version, rotate, aliveYes)
+}
+
+// PollApplying is the poll of an agent that is applying an assignment: it
+// shows that the node is alive and asks for nothing (no generation is after
+// the highest one).
+func (c *Client) PollApplying(ctx context.Context, nodeID, version string) error {
+	_, err := c.poll(ctx, nodeID, math.MaxInt64, version, false, aliveApplying)
+	return err
+}
+
+func (c *Client) poll(ctx context.Context, nodeID string, after int64, version string, rotate bool, alive string) (PollAnswer, error) {
 	var out model.Assignment
-	path := "/v1/nodes/" + seg(nodeID) + "/assignment?after=" + strconv.FormatInt(after, 10) + "&" + sealCapability + "=1&" + rollingCapability + "=1&" + renameCapability + "=1"
+	path := "/v1/nodes/" + seg(nodeID) + "/assignment?after=" + strconv.FormatInt(after, 10) + "&" + sealCapability + "=1&" + rollingCapability + "=1&" + renameCapability + "=1&" + aliveMark + "=" + alive
 	if rotate {
 		path += "&" + rotateQuery + "=1"
 	}

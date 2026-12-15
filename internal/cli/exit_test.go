@@ -191,6 +191,11 @@ func TestReadCommandsPrintJSON(t *testing.T) {
 	if err := json.Unmarshal(h.stdout.Bytes(), &m); err != nil || len(m.Services) != 1 || m.Services[0].Restarts1h != 2 {
 		t.Errorf("metrics --json = %q (%v)", h.stdout, err)
 	}
+	// A CPU figure that is not known is not shown as 0.
+	h.stdout.Reset()
+	if code := h.run("metrics", "galerie"); code != 0 || strings.Contains(h.stdout.String(), "%") || !strings.Contains(h.stdout.String(), " - ") {
+		t.Errorf("metrics: exit %d: %s", code, h.stdout)
+	}
 }
 
 func TestRunsPrintJSON(t *testing.T) {

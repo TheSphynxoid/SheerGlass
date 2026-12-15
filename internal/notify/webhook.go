@@ -112,7 +112,9 @@ func (s *Senders) sendWebhook(ctx context.Context, t Target, e Event) Outcome {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "SheerGlass")
 	req.Header.Set(SignatureHeader, SignWebhook(t.Secret, s.now(), body))
-	resp, err := s.Egress.HTTPClient(s.timeout()).Do(req)
+	client := s.httpClient()
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
 	if err != nil {
 		return connFailure(err)
 	}
@@ -125,6 +127,11 @@ func (s *Senders) sendWebhook(ctx context.Context, t Target, e Event) Outcome {
 	return Outcome{Class: classifyStatus(resp.StatusCode), Status: resp.StatusCode,
 		Detail: scrub(httpDetail(resp.Status, head), secrets...)}
 }
+
+// answerMax is the most a sender reads of one answer (its headers, its body)
+// or of a whole SMTP conversation: what an outside server sends is never
+// held in memory beyond it.
+const answerMax = 64 << 10
 
 // readMax is how much of a failed answer's body is read for its detail:
 // more than detailMax, so a secret cut at the end of what was read is

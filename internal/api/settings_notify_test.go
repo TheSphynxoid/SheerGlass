@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 )
 
 // hostsResolver answers the names it knows and fails the rest: tests
@@ -41,7 +43,7 @@ func TestSaveSettingsRefusesPrivateSMTP(t *testing.T) {
 	f := newFixture(t, time.Second)
 	f.srv.Service().notify.resolver = hostsResolver{
 		"relay.example.net": "10.0.0.7",
-		"smtp.example.net":  "203.0.113.25",
+		"smtp.example.net":  "3ffe::25",
 	}
 	mail := func(host string) map[string]any {
 		return map[string]any{"smtp.host": host, "smtp.from": "notify@example.net"}
@@ -102,6 +104,88 @@ func TestSMTPSystemInDefaultOrg(t *testing.T) {
 			if err := saveAs(t, f, adminOf("acme"), map[string]any{k: v}, false); err != nil {
 				t.Errorf("acme %s: %v", k, err)
 			}
+		}
+	}
+}
+
+// A stored mail password is sent only where it was given for: changing the
+// host, port, user or TLS mode needs the password in the same save, whoever
+// saves, in a dry run too. A save after which nobody signs in passes, and
+// coming back from it needs the password.
+func TestMailPasswordStaysWithItsServer(t *testing.T) {
+	f := newFixture(t, time.Second)
+	f.srv.Service().notify.resolver = hostsResolver{"smtp.example.net": "3ffe::25", "other.example.net": "3ffe::26"}
+	start := map[string]any{"smtp.host": "smtp.example.net", "smtp.port": 587, "smtp.username": "mailer",
+		"smtp.password": "pw-s3cret", "smtp.from": "notify@example.net", "smtp.tls": "starttls"}
+	moves := map[string]any{"smtp.host": "other.example.net", "smtp.port": 2525, "smtp.username": "someone", "smtp.tls": "none"}
+	if len(moves) != len(mailDestination) {
+		t.Fatalf("%d of %d destination settings tried", len(moves), len(mailDestination))
+	}
+	for _, a := range []Actor{operatorOf(org), adminOf("acme")} {
+		if err := saveAs(t, f, a, start, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range mailDestination {
+			for _, dry := range []bool{true, false} {
+				err := saveAs(t, f, a, map[string]any{k: moves[k]}, dry)
+				wantInvalid(t, a.Org+" "+k, err, k, "smtp.password in the same save")
+			}
+			if err := saveAs(t, f, a, map[string]any{k: start[k], "smtp.from": "notify@example.net"}, false); err != nil {
+				t.Errorf("%s: saving %s as it is: %v", a.Org, k, err)
+			}
+			if err := saveAs(t, f, a, map[string]any{k: moves[k], "smtp.password": "pw-new"}, false); err != nil {
+				t.Errorf("%s: %s with the password: %v", a.Org, k, err)
+			}
+			if err := saveAs(t, f, a, start, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := saveAs(t, f, a, map[string]any{"smtp.from": "other@example.net"}, false); err != nil {
+			t.Errorf("%s: the sender alone: %v", a.Org, err)
+		}
+		// By way of no server, or no user, it is refused all the same.
+		for _, k := range []string{"smtp.host", "smtp.username"} {
+			if err := saveAs(t, f, a, map[string]any{k: nil}, false); err != nil {
+				t.Errorf("%s: resetting %s: %v", a.Org, k, err)
+			}
+			if k == "smtp.username" {
+				wantInvalid(t, a.Org+" back by "+k, saveAs(t, f, a, map[string]any{"smtp.host": "other.example.net", k: "mailer"}, false), "smtp.password")
+			} else {
+				wantInvalid(t, a.Org+" back by "+k, saveAs(t, f, a, map[string]any{k: "other.example.net"}, false), "smtp.password")
+			}
+			if err := saveAs(t, f, a, start, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A password saved between the check and the save is not carried off.
+	svc := f.srv.Service()
+	a := adminOf("late")
+	if err := saveAs(t, f, a, map[string]any{"smtp.username": "mailer", "smtp.from": "notify@example.net"}, false); err != nil {
+		t.Fatal(err)
+	}
+	hook := func() {
+		svc.beforeSettingsSave.Store(nil)
+		if err := saveAs(t, f, a, map[string]any{"smtp.password": "pw-s3cret"}, false); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.beforeSettingsSave.Store(&hook)
+	wantInvalid(t, "a password saved meanwhile", saveAs(t, f, a, map[string]any{"smtp.host": "other.example.net"}, false), "smtp.password")
+}
+
+// Every secret setting says what keeps it from being sent somewhere it was
+// not given for.
+func TestEverySecretSettingHasItsDestinationChecked(t *testing.T) {
+	how := map[string]string{
+		"smtp.password":        "checkMailPassword: needed again when its server changes",
+		"registry.pull_token":  "sent to the registry, which an agent changes only with approval",
+		"cloudflare.api_token": "sent to Cloudflare's own address only, which is no setting",
+		"public.dns01_token":   "sent to the DNS provider's own address only, which is no setting",
+	}
+	for _, e := range settings.All() {
+		if e.Secret != (how[e.Key] != "") {
+			t.Errorf("%s: secret %v, but listed here as %q", e.Key, e.Secret, how[e.Key])
 		}
 	}
 }

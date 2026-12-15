@@ -22,6 +22,18 @@ import (
 // asked to upgrade to.
 const TargetVersionHeader = "Sheerglass-Target-Version"
 
+// aliveMark is the poll query key by which an agent of v0.18.0 or later
+// says, on every poll, that it goes on polling while it applies an
+// assignment (aliveYes), and on the polls it makes meanwhile, that it is
+// applying one (aliveApplying). Silent, such a node is down. One that is
+// applying is asked for nothing else, and its last report stays as it was.
+// An older server ignores the key, and an older agent sends none.
+const (
+	aliveMark     = "alive"
+	aliveYes      = "1"
+	aliveApplying = "applying"
+)
+
 // FollowTimeout is how long one node has to reach the server's version
 // before the next node is asked.
 const FollowTimeout = 15 * time.Minute
@@ -39,6 +51,8 @@ type followNode struct {
 	Key      string // org and node id
 	Version  string // the version its last poll sent; "" for none
 	LastSeen time.Time
+	// PollsOn and Applying are what its last poll's aliveMark said.
+	PollsOn, Applying bool
 }
 
 // followMiss is a node that did not reach the server's version in
@@ -61,7 +75,9 @@ type followState struct {
 // reported version is a release older than server, and that polled within
 // NodeOnlineWithin, is asked; the one seen longest ago first. The node
 // asked keeps the target until it reports a version not older than server,
-// or FollowTimeout passes; then the next one is asked. A node that timed
+// or FollowTimeout passes; then the next one is asked. One that is applying
+// an assignment is not asked, and gives its turn back with nothing held
+// against it: it reads no answer until it is done. A node that timed
 // out is not asked again for FollowRetryAfter, unless its reported version
 // changes; meanwhile the other older nodes are asked, and when there are
 // none, nobody is. A new server version starts afresh. A server without a
@@ -92,8 +108,8 @@ func chooseFollower(server string, nodes []followNode, st followState, now time.
 	if st.Node != "" {
 		i := slices.IndexFunc(nodes, func(n followNode) bool { return n.Key == st.Node })
 		switch {
-		case i >= 0 && !older(nodes[i]):
-			delete(timedOut, st.Node) // done
+		case i >= 0 && (!older(nodes[i]) || nodes[i].Applying):
+			delete(timedOut, st.Node) // done, or asked again after its apply
 		case now.Sub(st.Since) < FollowTimeout:
 			return out(st.Node, st.Since)
 		default:
@@ -106,7 +122,7 @@ func chooseFollower(server string, nodes []followNode, st followState, now time.
 	}
 	var cands []followNode
 	for _, n := range nodes {
-		if !older(n) || now.Sub(n.LastSeen) > NodeOnlineWithin {
+		if !older(n) || n.Applying || now.Sub(n.LastSeen) > NodeOnlineWithin {
 			continue
 		}
 		if m, ok := timedOut[n.Key]; ok && m.Version == n.Version {
@@ -136,8 +152,8 @@ type followers struct {
 }
 
 // seen records a poll from key with version (only a release version is
-// kept; anything else counts as none).
-func (f *followers) seen(key, version string, now time.Time) {
+// kept; anything else counts as none) and alive, its aliveMark.
+func (f *followers) seen(key, version, alive string, now time.Time) {
 	if !release.ValidVersion(version) {
 		version = ""
 	}
@@ -146,7 +162,18 @@ func (f *followers) seen(key, version string, now time.Time) {
 	if f.nodes == nil {
 		f.nodes = map[string]followNode{}
 	}
-	f.nodes[key] = followNode{Key: key, Version: version, LastSeen: now}
+	f.nodes[key] = followNode{Key: key, Version: version, LastSeen: now,
+		PollsOn: alive == aliveYes || alive == aliveApplying, Applying: alive == aliveApplying}
+}
+
+// alive is what key's last poll said of itself: that its agent polls on
+// while it applies an assignment, and that it is applying one. Neither of
+// an older agent, or of one not heard from since this server started.
+func (f *followers) alive(key string) (pollsOn, applying bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := f.nodes[key]
+	return n.PollsOn, n.Applying
 }
 
 // version is the release version key last polled with ("" for none, or

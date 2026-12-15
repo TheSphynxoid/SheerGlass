@@ -1798,6 +1798,26 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   the box's mail server.** An organisation's mail goes through the box's, and
   a refusal's text is stored with the delivery. No route shows it. Fix: make
   it generic before any route does.
+- **A failed read of the release list is tried again about hourly,** not once
+  a day: only a good answer moves the next read. Fix: space the failed ones
+  out too.
+- **A node that is never free is never cleaned up, and only its agent's log
+  says so.** A cleanup waits for running runs and deploys, then gives up.
+  Fix: raise `cleanup.failed` with "the node was too busy" after some days.
+- **Deliveries are sent one after another.** A slow provider can take the 15
+  seconds each send has, so several delay everyone's messages, though no
+  organisation takes another's turn. Fix: send for a few organisations at
+  once.
+- **In mail, a tool's text is plain text,** and a mail program may turn an
+  address in it into a link. In chat channels it does not. Fix: the same for
+  mail.
+- **An apply of more than 2 hours looks like a stuck agent,** and the node
+  raises `node.down`. Until then nothing is told of the node's other apps,
+  since it reports nothing while it applies. Fix: report the progress of a
+  pull and the containers' state meanwhile.
+- **A deployment that never settles stays `running`.** Its app is watched as
+  usual after 15 minutes, but nothing ends the deployment until the next one.
+  Fix: end it as failed after a time, with what is missing.
 - **A save tells which private hosts are allowed.** The list is masked for
   everyone but operators, but whoever may add a channel learns whether a host
   is on it, since the save is accepted or refused. Fix: none cheap; allow
@@ -1822,6 +1842,15 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   code. Nothing wrong is verified, and setting the address again recovers.
   Fix: keep a check whose address is not the account's, and store it only
   once the mail is sent.
+- **The hash of an emailed code is made without a key.** A code has six
+  digits, so whoever can read the database, or a backup of it, could work out
+  one that is still valid (24 hours). It verifies an email address and nothing
+  else. Fix: hash it with a key the database does not hold.
+- **The app list can show an old CPU figure as the current one.** It shows
+  the last point that has a figure, and a container has none for 2 minutes
+  after a restart: one that restarts over and over keeps an old figure for up
+  to an hour, and of several services one without a figure is left out of the
+  sum. Fix: a dash when the latest points have none.
 - **An app renamed in the middle of a service check can alert twice.** The
   watcher reads an app's containers and then its id; a rename between the two
   closes an open `service.down`, which is raised again about 2 minutes later.

@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -96,6 +97,17 @@ type Senders struct {
 	// roots, when set (tests), are the CAs a mail server's certificate is
 	// checked against instead of the system's.
 	roots *x509.CertPool
+	// tune, when set (tests), changes each HTTP transport before its use.
+	tune func(*http.Transport)
+}
+
+// httpClient is the HTTP client of one delivery.
+func (s *Senders) httpClient() *http.Client {
+	c := s.Egress.HTTPClient(s.timeout())
+	if s.tune != nil {
+		s.tune(c.Transport.(*http.Transport))
+	}
+	return c
 }
 
 func (s *Senders) timeout() time.Duration {
@@ -217,7 +229,7 @@ func urlSecrets(rawURL string, host bool) []string {
 func scrub(s string, secrets ...string) string {
 	s = redact.Values(s, secrets...)
 	s = strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
+		if r < ' ' || (r >= 0x7f && r <= 0x9f) {
 			return ' '
 		}
 		return r
