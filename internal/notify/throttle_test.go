@@ -1,0 +1,187 @@
+package notify
+
+import (
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+
+// step sends e at now against st and returns the result and next state.
+func step(t *testing.T, st State, found bool, e Event, now time.Time) (bool, State) {
+	t.Helper()
+	return Decide(st, found, e, now)
+}
+
+func TestDecideWindows(t *testing.T) {
+	cases := []struct {
+		name   string
+		kind   Kind
+		before time.Duration // a second event this long after the first is suppressed
+		at     time.Duration // and one this long after is sent; 0: never sent again
+	}{
+		{"service.down", ServiceDown, 15*time.Minute - time.Second, 15 * time.Minute},
+		{"backup.failed", BackupFailed, 23 * time.Hour, 24 * time.Hour},
+		{"backup.missed", BackupMissed, 23 * time.Hour, 24 * time.Hour},
+		{"disk.low", DiskLow, 23 * time.Hour, 24 * time.Hour},
+		{"cert.expiring", CertExpiring, 23 * time.Hour, 24 * time.Hour},
+		{"token.expiring", TokenExpiring, 365 * 24 * time.Hour, 0},
+		{"upgrade.available", UpgradeAvailable, 365 * 24 * time.Hour, 0},
+		// F4: deploy and job kinds are throttled on LastSentAt alone.
+		{"deploy.failed", DeployFailed, 15*time.Minute - time.Second, 15 * time.Minute},
+		{"deploy.succeeded", DeploySucceeded, 15*time.Minute - time.Second, 15 * time.Minute},
+		{"job.failed", JobFailed, 15*time.Minute - time.Second, 15 * time.Minute},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := Event{Kind: c.kind, AppID: "id-a1", Node: "n1", Subject: "web"}
+			send, st := step(t, State{}, false, e, t0)
+			if !send {
+				t.Fatal("the first event was not sent")
+			}
+			if send, _ := step(t, st, true, e, t0.Add(c.before)); send {
+				t.Fatalf("a second event %v later was sent", c.before)
+			}
+			if c.at == 0 {
+				if send, _ := step(t, st, true, e, t0.Add(100*365*24*time.Hour)); send {
+					t.Fatal("a once-per-key kind was sent twice")
+				}
+				return
+			}
+			send, st2 := step(t, st, true, e, t0.Add(c.at))
+			if !send {
+				t.Fatalf("a second event %v later was not sent", c.at)
+			}
+			if !st2.LastSentAt.Equal(t0.Add(c.at)) {
+				t.Fatalf("LastSentAt = %v", st2.LastSentAt)
+			}
+		})
+	}
+}
+
+// F4: a job failing every minute sends at most once per 15 minutes, and
+// never opens its key (so no recovery could ever follow it).
+func TestDecideNonIncidentsNeverOpen(t *testing.T) {
+	e := Event{Kind: JobFailed, AppID: "id-a1", Subject: "nightly"}
+	st, found, sent := State{}, false, 0
+	for i := range 60 {
+		var send bool
+		send, st = Decide(st, found, e, t0.Add(time.Duration(i)*time.Minute))
+		found = true
+		if send {
+			sent++
+		}
+		if st.Open {
+			t.Fatalf("minute %d: a job.failed key was opened", i)
+		}
+	}
+	if sent != 4 {
+		t.Fatalf("sent %d messages in an hour of failures; want 4", sent)
+	}
+}
+
+func TestDecideRecoveryOnlyAfterSend(t *testing.T) {
+	down := Event{Kind: ServiceDown, AppID: "id-a1", Node: "n1", Subject: "web"}
+	rec := Event{Kind: ServiceRecovered, AppID: "id-a1", Node: "n1", Subject: "web"}
+
+	if send, _ := Decide(State{}, false, rec, t0); send {
+		t.Fatal("a recovery with no state was sent")
+	}
+	send, st := Decide(State{}, false, down, t0)
+	if !send || !st.Open || st.Severity != Critical {
+		t.Fatalf("service.down: send %v, state %+v", send, st)
+	}
+	send, st = Decide(st, true, rec, t0.Add(time.Minute))
+	if !send {
+		t.Fatal("the recovery after a sent alert was not sent")
+	}
+	if st.Open {
+		t.Fatal("the recovery left the key open")
+	}
+	if st.Severity != Critical {
+		t.Fatalf("the closed key's severity = %q; the router reads it for Clears", st.Severity)
+	}
+	if send, _ := Decide(st, true, rec, t0.Add(2*time.Minute)); send {
+		t.Fatal("a second recovery was sent")
+	}
+	// After the recovery, a new outage is a new incident.
+	if send, _ := Decide(st, true, down, t0.Add(3*time.Minute)); !send {
+		t.Fatal("a new outage after the recovery was not sent")
+	}
+}
+
+func TestRecoveryKeys(t *testing.T) {
+	rec := Event{Kind: ServiceRecovered, AppID: "id-a1", Node: "n1", Subject: "web"}
+	want := []string{
+		Event{Kind: ServiceDown, AppID: "id-a1", Node: "n1", Subject: "web"}.Key(),
+		Event{Kind: ServiceRestarting, AppID: "id-a1", Node: "n1", Subject: "web"}.Key(),
+		Event{Kind: ServiceUnhealthy, AppID: "id-a1", Node: "n1", Subject: "web"}.Key(),
+	}
+	got := rec.ClearsKeys()
+	if len(got) != len(want) {
+		t.Fatalf("ClearsKeys = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ClearsKeys[%d] = %q; want %q", i, got[i], want[i])
+		}
+	}
+	if k := (Event{Kind: ServiceDown}).ClearsKeys(); k != nil {
+		t.Fatalf("an alert has ClearsKeys %v", k)
+	}
+	b := Event{Kind: BackupRecovered, AppID: "id-a1", Subject: "db@offsite"}.ClearsKeys()
+	if len(b) != 2 || b[0] != "backup.failed/id-a1//db@offsite" || b[1] != "backup.missed/id-a1//db@offsite" {
+		t.Fatalf("backup.recovered ClearsKeys = %v", b)
+	}
+	n := Event{Kind: NodeRecovered, Node: "n1"}.ClearsKeys()
+	if len(n) != 1 || n[0] != "node.down//n1/" {
+		t.Fatalf("node.recovered ClearsKeys = %v", n)
+	}
+}
+
+func TestDiskLowEscalates(t *testing.T) {
+	warn := Event{Kind: DiskLow, Severity: Warning, Node: "n1", Subject: "docker", Percent: 86}
+	crit := Event{Kind: DiskLow, Severity: Critical, Node: "n1", Subject: "docker", Percent: 95}
+	if warn.Key() == crit.Key() {
+		t.Fatal("disk.low's key does not carry the severity")
+	}
+	send, _ := Decide(State{}, false, warn, t0)
+	if !send {
+		t.Fatal("the warning was not sent")
+	}
+	// The critical key has no state of its own yet.
+	if send, _ := Decide(State{}, false, crit, t0.Add(time.Hour)); !send {
+		t.Fatal("the critical one an hour later was not sent")
+	}
+}
+
+func TestKindTable(t *testing.T) {
+	ks := Kinds()
+	if len(ks) != 18 {
+		t.Fatalf("%d kinds", len(ks))
+	}
+	for _, k := range ks {
+		if !k.Severity().Valid() {
+			t.Errorf("%s: severity %q", k, k.Severity())
+		}
+		switch k.Scope() {
+		case ScopeApp, ScopeOrg, ScopeBox:
+		default:
+			t.Errorf("%s: scope %q", k, k.Scope())
+		}
+		if !k.IsRecovery() && k.Window() <= 0 {
+			t.Errorf("%s: no window", k)
+		}
+	}
+	for k, want := range map[Kind]Scope{UpgradeAvailable: ScopeBox, DiskLow: ScopeBox, NodeDown: ScopeOrg, TokenExpiring: ScopeOrg, ChannelDisabled: ScopeOrg, JobFailed: ScopeApp} {
+		if k.Scope() != want {
+			t.Errorf("%s: scope %q; want %q", k, k.Scope(), want)
+		}
+	}
+	if Kind("nope").Valid() || !ChannelDisabled.Valid() || string(ChannelDisabled) != "notify.channel_disabled" {
+		t.Error("Valid")
+	}
+	if Max(Warning, Critical) != Critical || Max(Critical, Info) != Critical || Max("", Info) != Info {
+		t.Error("Max")
+	}
+}
