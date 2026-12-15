@@ -862,7 +862,7 @@ func TestGrantLimitedToConsentedApps(t *testing.T) {
 		if err != nil || strings.Join(v.AskedApps, ",") != "x,y" {
 			t.Fatalf("ada's view = %v %v, want x and y", v.AskedApps, err)
 		}
-		to, err := svc.ConsentCode(ctx, person, req, Consent{Org: org, Scopes: []Scope{ScopeDeploy}, OnApps: apps,
+		to, err := svc.ConsentCode(ctx, person, req, Consent{Label: "test agent", Org: org, Scopes: []Scope{ScopeDeploy}, OnApps: apps,
 			Lifetime: 8 * time.Hour, Approve: true})
 		if err != nil {
 			t.Fatal(err)
@@ -925,7 +925,7 @@ func TestGrantLimitedToConsentedApps(t *testing.T) {
 	if err != nil || strings.Join(v.AskedApps, ",") != "x,y" {
 		t.Fatalf("device view = %v %v", v.AskedApps, err)
 	}
-	if err := svc.ConsentDevice(pub, person, dr.str("user_code"), Consent{Org: org, Scopes: []Scope{ScopeDeploy}, OnApps: []string{"y"},
+	if err := svc.ConsentDevice(pub, person, dr.str("user_code"), Consent{Label: "test agent", Org: org, Scopes: []Scope{ScopeDeploy}, OnApps: []string{"y"},
 		Lifetime: 8 * time.Hour, Approve: true}); err != nil {
 		t.Fatal(err)
 	}

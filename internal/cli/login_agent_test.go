@@ -540,7 +540,7 @@ func TestLoginAgentApp(t *testing.T) {
 				consentErr = fmt.Errorf("device view = %v, %v", v.AskedApps, err)
 				return consentErr
 			}
-			consentErr = e.svc.ConsentDevice(pub, person, user, api.Consent{Org: api.DefaultOrg, Scopes: []api.Scope{api.ScopeDeploy},
+			consentErr = e.svc.ConsentDevice(pub, person, user, api.Consent{Label: "test agent", Org: api.DefaultOrg, Scopes: []api.Scope{api.ScopeDeploy},
 				OnApps: []string{"x"}, Lifetime: 8 * time.Hour, Approve: true})
 			return consentErr
 		}
@@ -572,5 +572,39 @@ func TestLoginAgentApp(t *testing.T) {
 	// --app is for --agent.
 	if code := e.h.run("login", "--app", "x"); code == 0 || !strings.Contains(e.h.stderr.String(), "--app is for --agent") {
 		t.Errorf("login --app without --agent: exit %d: %s", code, e.h.stderr)
+	}
+}
+
+// login --agent --name names the access it asks for (sg_label): the
+// consent page prefills it, and the person may change it.
+func TestLoginAgentName(t *testing.T) {
+	e := newAgentEnv(t, true)
+	e.account(t, "dana", api.RoleDeployer)
+	sleeps := 0
+	var asked store.OAuthCode
+	e.h.cli.Sleep = func(_ context.Context, d time.Duration) error {
+		sleeps++
+		e.clock.Add(d)
+		if sleeps == 2 {
+			e.mu.Lock()
+			dc := e.deviceCode
+			e.mu.Unlock()
+			c, err := e.st.CodeByHash(context.Background(), hashHex(dc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked = c
+			e.approve(t, "dana", "read")
+		}
+		return nil
+	}
+	if code := e.h.run("login", "--agent", "--name", "laptop"); code != 0 {
+		t.Fatalf("login --agent --name laptop: exit %d: %s", code, e.h.stderr)
+	}
+	if asked.Label != "laptop" {
+		t.Errorf("the code asks label %q, want laptop (sg_label)", asked.Label)
+	}
+	if code := e.h.run("login", "--name", "laptop"); code == 0 || !strings.Contains(e.h.stderr.String(), "--name is for --agent") {
+		t.Errorf("login --name without --agent: exit %d: %s", code, e.h.stderr)
 	}
 }

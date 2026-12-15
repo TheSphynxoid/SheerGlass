@@ -72,10 +72,14 @@ func (c *Client) oauthPost(ctx context.Context, path string, form url.Values, ou
 
 // StartDevice asks the server for a device code for the CLI client, for
 // scope (space-separated), limited to apps when any are named (one
-// resource=app:<name> each, RFC 8707).
-func (c *Client) StartDevice(ctx context.Context, scope string, apps []string) (DeviceAuthorization, error) {
+// resource=app:<name> each, RFC 8707), suggesting label for the access
+// (sg_label) when it is not "".
+func (c *Client) StartDevice(ctx context.Context, scope string, apps []string, label string) (DeviceAuthorization, error) {
 	var out DeviceAuthorization
 	v := url.Values{"client_id": {CLIClientID}, "scope": {scope}}
+	if label != "" {
+		v.Set("sg_label", label)
+	}
 	for _, a := range apps {
 		v.Add("resource", appResource+a)
 	}

@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	loginUsage        = "login [--org slug] [--confirm] [--pin sha256:...] | login --agent [--org slug] [--scope S ...] [--app A ...]"
+	loginUsage        = "login [--org slug] [--confirm] [--pin sha256:...] | login --agent [--org slug] [--name label] [--scope S ...] [--app A ...]"
 	orgUsage          = "org use <slug>"
 	acceptInviteUsage = "accept-invite <code> [--pin sha256:...]"
 	// confirmTries is how many codes accept-invite asks for.
@@ -136,6 +136,7 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 	var scopes, apps listFlags
 	f.Var(&scopes, "scope", "with --agent: a scope to ask for (read, deploy, write, secrets, admin; repeatable; default read)")
 	f.Var(&apps, "app", "with --agent: limit the access asked for to this app (repeatable; default every app the person reaches)")
+	name := f.String("name", "", "with --agent: the label to suggest for this agent's access, such as laptop (the person may change it)")
 	f.addPinFlag()
 	pos, err := f.parse(args)
 	if err != nil {
@@ -148,7 +149,10 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 		if *confirm {
 			return errors.New("--agent and --confirm do not go together")
 		}
-		return c.loginAgent(ctx, f, *org, scopes, apps)
+		return c.loginAgent(ctx, f, *org, *name, scopes, apps)
+	}
+	if *name != "" {
+		return errors.New("--name is for --agent")
 	}
 	if len(scopes) > 0 {
 		return errors.New("--scope is for --agent")
@@ -166,8 +170,9 @@ func (c *CLI) login(ctx context.Context, args []string) error {
 // printed. The organisation is chosen by the person on the approval page
 // (org is only said to them here). apps, when any, are asked for as
 // resources: the person may untick some, never add one, and the access is
-// limited to the ones they keep.
-func (c *CLI) loginAgent(ctx context.Context, f *flags, org string, scopes, apps []string) error {
+// limited to the ones they keep. label, when given, is suggested as the
+// access's label (sg_label); the person may change it.
+func (c *CLI) loginAgent(ctx context.Context, f *flags, org, label string, scopes, apps []string) error {
 	cfg, err := c.config(f)
 	if err != nil {
 		return err
@@ -182,7 +187,7 @@ func (c *CLI) loginAgent(ctx context.Context, f *flags, org string, scopes, apps
 	if err != nil {
 		return err
 	}
-	da, err := cl.StartDevice(ctx, strings.Join(scopes, " "), apps)
+	da, err := cl.StartDevice(ctx, strings.Join(scopes, " "), apps, label)
 	if perr := c.savePinIfAnswered(f, err); perr != nil {
 		return perr
 	}

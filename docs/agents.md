@@ -948,7 +948,7 @@ An agent gets access without a person's password: the agent runs
 holds a token that acts as that person, limited to what they approved.
 
 ```sh
-sheerglass login --agent [--org acme] [--scope deploy ...]   # the agent runs this; the person approves in a browser
+sheerglass login --agent [--org acme] [--name laptop] [--scope deploy ...]   # the agent runs this; the person approves in a browser
 sheerglass login --agent --scope deploy --app shop          # the same, limited to shop (repeat --app for more)
 sheerglass grants [--json]                                   # the agent access people approved (yours; owners and admins: the organisation's)
 sheerglass grants revoke <id>                                # end an agent's access at once (a person runs it, not an agent)
@@ -972,6 +972,19 @@ sheerglass grants revoke <id>                                # end an agent's ac
   choose; it is a hint, the person decides) and how long the access lasts
   (8 hours, 24 hours, 7 days or the organisation's maximum, setting
   `agents.max_grant_days`, default 30 days). Nothing secret is printed.
+- **Its label and mode.** The person names the access (1 to 64
+  characters, such as "Claude Code on my laptop"); every audit entry the
+  agent writes carries that label. `--name <label>` (an OAuth client:
+  `sg_label`) suggests one, which the person may change; without it the
+  page suggests the client's name. The page offers the mode, Careful
+  (this release offers no other), and lists what no agent may do in any
+  mode. A client may send `sg_mode=careful` or `sg_mode=auto`; it only
+  preselects, and a consent stores careful. The token answer carries the
+  mode as `sg_mode`. One person's agents of the same client, in one
+  organisation, are told apart by their labels: a new approval replaces
+  the live access with the same label (audited `oauth.grant_replaced`,
+  naming both) and leaves the others, so two terminals labelled `laptop`
+  and `server` both keep working.
 - **Asking for apps.** An OAuth client may name apps as resources (RFC
   8707): `resource=app:<name>`, repeatable, beside or without the box's
   own address, on `/oauth/device_authorization` and `/oauth/authorize`.

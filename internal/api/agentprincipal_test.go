@@ -276,7 +276,7 @@ func TestNeverForAgents(t *testing.T) {
 			return err
 		},
 		"ConsentDevice": func() error {
-			return svc.ConsentDevice(ctx, a, "BCDF-GHJK", Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
+			return svc.ConsentDevice(ctx, a, "BCDF-GHJK", Consent{Label: "test agent", Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
 		},
 		"RevokeGrant": func() error { return svc.RevokeGrant(ctx, a, "g1") },
 		"Approvals": func() error {
@@ -315,7 +315,7 @@ func TestNeverForAgents(t *testing.T) {
 		"DeleteDNS": func() error { return svc.DeleteDNS(ctx, a, "zone", "rec") },
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
-				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
+				Consent{Label: "test agent", Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
 			return err
 		},
 	}

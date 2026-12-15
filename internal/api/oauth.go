@@ -147,6 +147,8 @@ type (
 		ExpiresIn    int    `json:"expires_in"`
 		RefreshToken string `json:"refresh_token"`
 		Scope        string `json:"scope"`
+		// Mode is the access's mode (sg_mode): careful or auto.
+		Mode string `json:"sg_mode"`
 	}
 )
 
@@ -370,10 +372,22 @@ func (s *Service) oauthClient(ctx context.Context, id string) (store.OAuthClient
 // to the person, who may untick them, never add one. The device code and
 // user code are returned only here; both are stored hashed. Each request writes a row, and the CLI's client
 // id is public: devicesPerHour succeed per address (from addr) an hour,
-// and none while maxPendingDeviceCodes codes wait for a person.
-func (s *Service) StartDevice(ctx context.Context, addr, clientID, scope, resource string) (DeviceStart, error) {
+// and none while maxPendingDeviceCodes codes wait for a person. label and
+// mode are the agent's ask (sg_label, sg_mode), kept on the code: they
+// only preselect the consent page.
+func (s *Service) StartDevice(ctx context.Context, addr, clientID, scope, resource, label, mode string) (DeviceStart, error) {
 	if _, err := s.oauthClient(ctx, clientID); err != nil {
 		return DeviceStart{}, err
+	}
+	if label != "" {
+		l, err := cleanLabel(label)
+		if err != nil {
+			return DeviceStart{}, oauthErr(http.StatusBadRequest, "invalid_request", "sg_label is 1 to 64 characters, with no control character")
+		}
+		label = l
+	}
+	if !askedMode(mode) {
+		return DeviceStart{}, oauthErr(http.StatusBadRequest, "invalid_request", "sg_mode is careful or auto")
 	}
 	scopes, err := parseOAuthScope(scope)
 	if err != nil {
@@ -417,7 +431,8 @@ func (s *Service) StartDevice(ctx context.Context, addr, clientID, scope, resour
 			return DeviceStart{}, err
 		}
 		err = s.st.PutCode(ctx, store.OAuthCode{Hash: hashToken(device), Kind: "device", UserCodeHash: userCodeHash(user),
-			ClientID: clientID, Scopes: scopes, Resource: resource, State: "pending", ExpiresAt: now.Add(deviceTTL).UTC()})
+			ClientID: clientID, Scopes: scopes, Resource: resource, State: "pending", ExpiresAt: now.Add(deviceTTL).UTC(),
+			Label: label, Mode: mode})
 		if errors.Is(err, store.ErrExists) {
 			continue
 		}
@@ -526,7 +541,7 @@ func (s *Service) issueTokens(ctx context.Context, tx *store.Store, g store.Agen
 		}
 	}
 	return OAuthTokens{AccessToken: access, TokenType: "Bearer", ExpiresIn: int(exp.Sub(now).Round(time.Second) / time.Second),
-		RefreshToken: refresh, Scope: strings.Join(g.Scopes, " ")}, nil
+		RefreshToken: refresh, Scope: strings.Join(g.Scopes, " "), Mode: grantModeOf(g.Mode)}, nil
 }
 
 // grantFromCode makes the grant an approved (and just used) code stands
@@ -546,32 +561,41 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 	}
 	// The grant's apps are those consented to (ids; nil when none were
 	// asked for: every app the person reaches).
-	// The access is labelled with its client's name (a client row that is
-	// gone: its id) and starts careful, with no auto entry.
-	label := c.ClientID
-	if cl, err := s.st.OAuthClient(ctx, c.ClientID); err == nil {
-		label = cl.Name
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return OAuthTokens{}, err
+	// The access carries the label and mode the person consented to. A
+	// code with no label (approved before labels) is labelled with its
+	// client's name (a client row that is gone: its id).
+	label := c.Label
+	if label == "" {
+		label = c.ClientID
+		if cl, err := s.st.OAuthClient(ctx, c.ClientID); err == nil {
+			label = cl.Name
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return OAuthTokens{}, err
+		}
+	}
+	auto := c.AutoActions
+	if auto == nil {
+		auto = []string{}
 	}
 	g := store.AgentGrant{ID: id, OrgID: c.OrgID, AccountID: c.AccountID, ClientID: c.ClientID, Scopes: c.Scopes, Apps: c.Apps,
 		CreatedAt: now.UTC(), ExpiresAt: now.Add(time.Duration(c.LifetimeS) * time.Second).UTC(),
-		Label: label, Mode: store.ModeCareful, AutoActions: []string{}}
+		Label: label, Mode: grantModeOf(c.Mode), AutoActions: auto}
 	actx, actor, err := s.agentCtx(ctx, g)
 	if err != nil {
 		return OAuthTokens{}, err
 	}
 	var res OAuthTokens
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		// A new consent replaces the live grant of the same client, person
-		// and organisation: its scopes and tokens end with it.
+		// A new consent replaces the live access of the same client, person,
+		// organisation and label (Call 16): its scopes and tokens end with
+		// it. Another label is another agent, and stays.
 		own := s.systemScope(g.OrgID).In(tx)
 		old, err := own.Grants(ctx, g.AccountID)
 		if err != nil {
 			return err
 		}
 		for _, o := range old {
-			if o.ClientID != g.ClientID || !o.ExpiresAt.After(now) {
+			if o.ClientID != g.ClientID || o.Label != g.Label || !o.ExpiresAt.After(now) {
 				continue
 			}
 			if err := own.DeleteGrant(ctx, o.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -1134,7 +1158,8 @@ func (h *oauthHandler) device(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, err)
 		return
 	}
-	d, err := h.s.StartDevice(r.Context(), ClientAddr(r), get("client_id"), get("scope"), boundResource(iss, apps))
+	d, err := h.s.StartDevice(r.Context(), ClientAddr(r), get("client_id"), get("scope"), boundResource(iss, apps),
+		get("sg_label"), get("sg_mode"))
 	if err != nil {
 		oauthError(w, err)
 		return
@@ -1193,4 +1218,12 @@ func (h *oauthHandler) revoke(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
+}
+
+// grantModeOf is mode as an access holds it: auto, else careful.
+func grantModeOf(mode string) string {
+	if mode == store.ModeAuto {
+		return store.ModeAuto
+	}
+	return store.ModeCareful
 }

@@ -24,6 +24,11 @@ type ConsentProps struct {
 	AppChoices                  []ConsentChoice
 	Orgs                        []ConsentChoice
 	Lifetimes                   []ConsentChoice
+	// AgentLabel prefills the label the access is known by; Modes are the
+	// modes offered; Never is what no agent may do, in any mode.
+	AgentLabel string
+	Modes      []ConsentChoice
+	Never      []string
 }
 
 // DeviceProps is the device page: the code form, or, once a code is found,
@@ -68,6 +73,19 @@ templ consentFacts(v *ConsentProps) {
 // consentFields are the choices of the consent form, and its two buttons.
 templ consentFields(v *ConsentProps) {
 	<label class="field">
+		<span class="label">Name this agent (you will see it on every change it makes)</span>
+		<input class="input" type="text" name="agent_label" value={ v.AgentLabel } required maxlength="64" autocomplete="off" placeholder="Claude Code on my laptop"/>
+	</label>
+	<fieldset class="field">
+		<legend class="label">Mode</legend>
+		for _, m := range v.Modes {
+			<label class="check">
+				<input type="radio" name="agent_mode" value={ m.Value } checked?={ m.Selected }/>
+				<span>{ m.Label }</span>
+			</label>
+		}
+	</fieldset>
+	<label class="field">
 		<span class="label">Organisation</span>
 		<select class="input" name="org">
 			for _, o := range v.Orgs {
@@ -103,6 +121,16 @@ templ consentFields(v *ConsentProps) {
 			}
 		</select>
 	</label>
+	if len(v.Never) > 0 {
+		<div class="field">
+			<span class="label">Whatever you choose, an agent:</span>
+			<ul class="panel-note">
+				for _, n := range v.Never {
+					<li>{ n }</li>
+				}
+			</ul>
+		</div>
+	}
 	<button type="submit" name="decision" value="approve" class="btn btn-primary justify-center">Approve</button>
 	<button type="submit" name="decision" value="deny" class="btn justify-center">Deny</button>
 }

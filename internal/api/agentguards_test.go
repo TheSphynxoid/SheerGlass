@@ -146,9 +146,16 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 
 	// Register, then the device flow with the person's consent.
 	client := e.register(t, "Claude Code", redirect)
-	dc, uc := e.startDevice(t, client, "deploy secrets write")
+	// The agent's ask (sg_label, sg_mode) and the person's label travel the
+	// same paths as the codes.
+	dr := e.form(t, "/oauth/device_authorization", url.Values{"client_id": {client}, "scope": {"deploy secrets write"},
+		"sg_label": {"guards laptop"}, "sg_mode": {"auto"}})
+	if dr.status != http.StatusOK {
+		t.Fatalf("device authorization: %d", dr.status)
+	}
+	dc, uc := dr.str("device_code"), dr.str("user_code")
 	keep(dc, uc, strings.ReplaceAll(uc, "-", ""))
-	if err := svc.ConsentDevice(WithClientAddr(WithPublic(ctx), netip.MustParseAddr("203.0.113.9")), person, uc, Consent{Org: org, Scopes: []Scope{ScopeDeploy, ScopeSecrets, ScopeWrite},
+	if err := svc.ConsentDevice(WithClientAddr(WithPublic(ctx), netip.MustParseAddr("203.0.113.9")), person, uc, Consent{Label: "test agent", Org: org, Scopes: []Scope{ScopeDeploy, ScopeSecrets, ScopeWrite},
 		Lifetime: 8 * time.Hour, Approve: true}); err != nil {
 		t.Fatal(err)
 	}
