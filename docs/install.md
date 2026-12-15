@@ -301,6 +301,9 @@ so the agent trusts exactly that key; `http://` still works and is what an
 agent from before pinning uses (a pinned token joins over https on the same host and port even then); for a token without a pin, list the server's
 pin under `server_pins`, see `sheerglassd tls fingerprint`), `data_root: /srv/sheerglass` (required, an
 absolute path), `location: datacenter`, `availability: always-on`.
+A node that stops polling for 3 minutes raises a critical `node.down` alert;
+a node set to `availability: best-effort` (one that may sleep, such as a
+laptop) raises it as a warning instead.
 
 Leave `import_roots: []` for now. With it empty the agent refuses every
 `sheerglass resource import volume`. Before an import (for the Galerie

@@ -189,8 +189,9 @@ func (s *Service) raiseIfDue(ctx context.Context, sc *store.Scoped, e notify.Eve
 }
 
 // watchNodes raises node.down to every organisation granted a node that
-// has not polled for nodeDownAfter, and node.recovered once it polls
-// again. A node that never polled is not watched.
+// has not polled for nodeDownAfter (critical; a warning for a best-effort
+// node), and node.recovered once it polls again. A node that never polled
+// is not watched.
 func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 	nodes, err := s.st.AllNodes(ctx)
 	if err != nil {
@@ -210,10 +211,18 @@ func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 		if now.Sub(n.LastSeen) >= nodeDownAfter {
 			kind = notify.NodeDown
 		}
+		// A best-effort node (one that may sleep) is down as a warning.
+		sev := notify.Critical
+		if n.Availability == "best-effort" {
+			sev = notify.Warning
+		}
 		for _, org := range orgs {
 			e := notify.Event{Kind: kind, Org: org, Node: n.ID, NodeName: n.Name, Link: "/nodes"}
-			if kind == notify.NodeRecovered {
-				e.Clears = notify.Critical
+			if kind == notify.NodeDown {
+				e.Severity = sev
+			} else {
+				// The router sets it to the open alert's severity.
+				e.Clears = sev
 			}
 			if err := s.raiseIfDue(ctx, s.watchScope(org), e, now); err != nil {
 				errs = append(errs, err)
@@ -355,7 +364,9 @@ func schedulePeriod(schedule string, at time.Time) (time.Duration, bool) {
 
 // watchTokens raises token.expiring for each organisation's API token that
 // expires within tokenWarnBefore and has not yet expired. An agent's token
-// (one of a grant) renews itself and is left out. The subject names the
+// (one of a grant) renews itself and is left out, and so is a token whose
+// whole life is tokenWarnBefore or less (a sign-in's): it would be
+// reported the moment it is made. The subject names the
 // token and its id, so a new token of the same name is warned about too.
 func (s *Service) watchTokens(ctx context.Context, now time.Time) error {
 	orgs, err := s.st.Orgs(ctx)
@@ -371,7 +382,8 @@ func (s *Service) watchTokens(ctx context.Context, now time.Time) error {
 			continue
 		}
 		for _, t := range toks {
-			if t.GrantID != "" || t.ExpiresAt.IsZero() || !t.ExpiresAt.After(now) || t.ExpiresAt.Sub(now) > tokenWarnBefore {
+			if t.GrantID != "" || t.ExpiresAt.IsZero() || !t.ExpiresAt.After(now) || t.ExpiresAt.Sub(now) > tokenWarnBefore ||
+				t.ExpiresAt.Sub(t.CreatedAt) <= tokenWarnBefore {
 				continue
 			}
 			e := notify.Event{Kind: notify.TokenExpiring, Org: o.ID, Subject: t.Name + " (" + t.ID + ")",

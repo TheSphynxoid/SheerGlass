@@ -2,13 +2,13 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"math/big"
 	"net"
 	"net/http"
@@ -267,17 +267,19 @@ func TestSchedulePeriod(t *testing.T) {
 
 // A token expiring in 6 days raises token.expiring once over three hourly
 // checks; an agent's token (of a grant) never does, nor one expiring in
-// 8 days or one already expired.
+// 8 days, one already expired, or a 12-hour sign-in token.
 func TestTokenExpiringOnce(t *testing.T) {
 	r := newRouteFixture(t, nil)
 	ctx := context.Background()
 	sc := allApps(r.st, r.o1)
 	for _, tok := range []store.APIToken{
-		{Hash: "h-ci", ID: "tokci", Kind: kindIntegration, Name: "ci", ExpiresAt: r.t0.Add(6 * 24 * time.Hour)},
+		{Hash: "h-ci", ID: "tokci", Kind: kindIntegration, Name: "ci", CreatedAt: r.t0.Add(-30 * 24 * time.Hour), ExpiresAt: r.t0.Add(6 * 24 * time.Hour)},
 		{Hash: "h-agent", ID: "tokagent", Kind: kindAgent, Name: "helper", GrantID: "grant-1", AccountID: r.people["o1-owner"].ID,
 			ExpiresAt: r.t0.Add(time.Hour)},
-		{Hash: "h-later", ID: "toklater", Kind: kindIntegration, Name: "later", ExpiresAt: r.t0.Add(8 * 24 * time.Hour)},
-		{Hash: "h-gone", ID: "tokgone", Kind: kindIntegration, Name: "gone", ExpiresAt: r.t0.Add(-time.Hour)},
+		{Hash: "h-later", ID: "toklater", Kind: kindIntegration, Name: "later", CreatedAt: r.t0.Add(-30 * 24 * time.Hour), ExpiresAt: r.t0.Add(8 * 24 * time.Hour)},
+		{Hash: "h-gone", ID: "tokgone", Kind: kindIntegration, Name: "gone", CreatedAt: r.t0.Add(-30 * 24 * time.Hour), ExpiresAt: r.t0.Add(-time.Hour)},
+		{Hash: "h-signin", ID: "toksignin", Kind: kindPersonal, Name: "signin", AccountID: r.people["o1-owner"].ID,
+			CreatedAt: r.t0, ExpiresAt: r.t0.Add(12 * time.Hour)},
 	} {
 		if _, err := sc.PutAPIToken(ctx, tok); err != nil {
 			t.Fatal(err)
@@ -436,5 +438,87 @@ func TestNotifyWatchRecoversPanics(t *testing.T) {
 	watchAt(t, r.svc, r.t0.Add(time.Hour))
 	if es := pendingOf(t, r.fixture, org, false, notify.NodeDown); len(es) != 1 {
 		t.Fatalf("node.down after a panic: %+v", es)
+	}
+}
+
+// A best-effort node that stops polling is down as a warning; its return
+// still raises node.recovered.
+func TestNodeDownBestEffortIsWarning(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	if _, err := store.Unscoped(r.st, "test: a best-effort node").ExecContext(ctx,
+		`UPDATE nodes SET availability='best-effort' WHERE id=?`, r.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.TouchNode(ctx, r.nodeID, r.t0); err != nil {
+		t.Fatal(err)
+	}
+	down := r.t0.Add(3 * time.Minute)
+	watchAt(t, r.svc, down)
+	es := pendingOf(t, r.fixture, org, false, notify.NodeDown)
+	if len(es) != 1 || es[0].Severity != string(notify.Warning) {
+		t.Fatalf("node.down = %+v", es)
+	}
+	routeAt(t, r.svc, down)
+	back := down.Add(time.Minute)
+	if err := r.st.TouchNode(ctx, r.nodeID, back); err != nil {
+		t.Fatal(err)
+	}
+	watchAt(t, r.svc, back)
+	rec := pendingOf(t, r.fixture, org, false, notify.NodeRecovered)
+	if len(rec) != 1 {
+		t.Fatalf("node.recovered = %+v", rec)
+	}
+	routeAt(t, r.svc, back)
+}
+
+// The 15-minute flap hold, through the watcher: a node down (sent), back,
+// and down again 4 minutes after the alert is held; the held alert is sent
+// once, 15 minutes after the first.
+func TestNodeFlapHeldThroughWatcher(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	if err := r.st.GrantNode(ctx, r.nodeID, r.o1, "test", r.t0); err != nil {
+		t.Fatal(err)
+	}
+	count := func(now time.Time) int {
+		t.Helper()
+		watchAt(t, r.svc, now)
+		n := len(pendingOf(t, r.fixture, r.o1, false, notify.NodeDown))
+		routeAt(t, r.svc, now)
+		return n
+	}
+	if err := r.st.TouchNode(ctx, r.nodeID, r.t0); err != nil {
+		t.Fatal(err)
+	}
+	first := r.t0.Add(3 * time.Minute)
+	if n := count(first); n != 1 {
+		t.Fatalf("first node.down raised %d times", n)
+	}
+	// Back a minute later: the recovery closes the alert.
+	if err := r.st.TouchNode(ctx, r.nodeID, first.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	watchAt(t, r.svc, first.Add(time.Minute))
+	if rec := pendingOf(t, r.fixture, r.o1, false, notify.NodeRecovered); len(rec) != 1 {
+		t.Fatalf("node.recovered = %+v", rec)
+	}
+	routeAt(t, r.svc, first.Add(time.Minute))
+	// Down again 4 minutes after the alert: held for the window.
+	total := 0
+	for _, d := range []time.Duration{4 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15*time.Minute - time.Second} {
+		total += count(first.Add(d))
+	}
+	if total != 0 {
+		t.Fatalf("node.down raised %d times within 15 minutes of the alert", total)
+	}
+	for _, d := range []time.Duration{15 * time.Minute, 15*time.Minute + 30*time.Second, time.Hour} {
+		total += count(first.Add(d))
+	}
+	if total != 1 {
+		t.Fatalf("held node.down raised %d times after the window, want 1", total)
+	}
+	if got := r.inbox(t, r.o1, r.people["o1-owner"].ID, false); len(got) != 3 {
+		t.Errorf("inbox = %v, want down, recovered, down", got)
 	}
 }
