@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -75,12 +74,9 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 			info.LatestPatch, semver.MajorMinor(info.Running), info.LatestPatch)
 	}
 	if !yes {
-		if !stdinIsTerminal(c.Stdin) {
-			return errors.New("pass --yes to upgrade without being asked")
-		}
-		fmt.Fprint(c.Stdout, "Upgrade? [y/N] ")
-		line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
-		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+		if ok, err := c.askYes("Upgrade?", "pass --yes to upgrade without being asked"); err != nil {
+			return err
+		} else if !ok {
 			return errors.New("not upgraded")
 		}
 	}

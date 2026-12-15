@@ -2191,6 +2191,7 @@ pin. `sheerglassd tls` reference: "Nodes and tokens" above.
 ```sh
 sheerglass upgrade                             # ask the box to install the latest signed release, and follow it
 sheerglass upgrade --to v1.2.3 --yes           # a named release, without the question
+sheerglass self-update --check                 # what updating sheerglass on this computer would do
 sheerglass rollback --ssh ubuntu@box           # shows the plan, then asks
 ```
 

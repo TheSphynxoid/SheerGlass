@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -153,6 +154,8 @@ commands:
   upgrade [--to vX.Y.Z] [--yes] [--no-wait]   (ask the box to install a signed release; default: the latest)
   upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--from <dir>]
                                  (recovery: copy this build over SSH, as before)
+  self-update [--check] [--to vX.Y.Z] [--yes] [--json]
+                                 (update sheerglass on this computer to a signed release; default: the newest)
   rollback --ssh <user@host> [--server-only|--agent-only] [--backup <UTC time>] [--yes]
                                  (put back the release an upgrade replaced, database included)
   run <app> <service> [--image ref | --build] [--env NAME=value]... [--secret NAME]... [--timeout 1h] [--detach] -- <command> [args...]
@@ -205,6 +208,9 @@ type CLI struct {
 	// clk is the clock of the agent token refresh and its lock (nil:
 	// clock.Real); a fake in tests.
 	clk clock.Clock
+
+	// self is what self-update works on.
+	self selfUpdater
 }
 
 func (c *CLI) version() string {
@@ -231,6 +237,9 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	c.jsonErrors = wantsJSON(args[1:])
+	if runtime.GOOS == "windows" {
+		c.tidySelf()
+	}
 	return c.exitCode(c.dispatch(ctx, args[0], args[1:]))
 }
 
@@ -341,6 +350,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.recoveryKey(ctx, args)
 	case "upgrade":
 		return c.upgrade(ctx, args)
+	case "self-update":
+		return c.selfUpdateCmd(ctx, args)
 	case "rollback":
 		return c.rollback(ctx, args)
 	case "run":
