@@ -964,7 +964,8 @@ func OAuthHandler(s *Service, issuer func() string) http.Handler {
 	h := &oauthHandler{s: s, issuer: issuer}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", h.serverMetadata)
-	mux.HandleFunc("GET /.well-known/oauth-protected-resource", h.resourceMetadata)
+	mux.HandleFunc("GET "+wellKnownResource, h.resourceMetadata)
+	mux.HandleFunc("GET "+wellKnownResource+mcpPath, h.mcpResourceMetadata)
 	mux.HandleFunc("POST /oauth/register", h.register)
 	mux.HandleFunc("POST /oauth/device_authorization", h.device)
 	mux.HandleFunc("POST /oauth/token", h.token)
@@ -1048,7 +1049,8 @@ const (
 )
 
 // parseResources reads a request's resource values (RFC 8707): this box's
-// issuer iss (a trailing slash allowed) and any number of app:<name>. It
+// issuer iss (a trailing slash allowed, or its MCP endpoint iss/mcp) and
+// any number of app:<name>. It
 // returns the issuer ("" when it is not named) and the app names, sorted
 // and without repeats (nil for none). A value that is neither is refused
 // with bad, the reason; whether an app exists is not looked at here.
@@ -1067,7 +1069,8 @@ func parseResources(iss string, values []string) (issuer string, apps []string, 
 			if !slices.Contains(apps, name) {
 				apps = append(apps, name)
 			}
-		case iss != "" && strings.TrimSuffix(v, "/") == iss:
+		case iss != "" && (strings.TrimSuffix(v, "/") == iss || v == iss+mcpPath):
+			// The MCP endpoint's resource is this box's.
 			issuer = iss
 		default:
 			return "", nil, "resource must be this box (" + iss + ") or app:<name>"
@@ -1135,9 +1138,20 @@ func (h *oauthHandler) serverMetadata(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *oauthHandler) resourceMetadata(w http.ResponseWriter, _ *http.Request) {
+	h.writeResourceMetadata(w, h.issuer())
+}
+
+// mcpResourceMetadata is the metadata of the MCP endpoint, at the
+// path-inserted well-known URL (RFC 9728 §3.1): its resource is
+// <issuer>/mcp, which a token request may name for this box.
+func (h *oauthHandler) mcpResourceMetadata(w http.ResponseWriter, _ *http.Request) {
+	h.writeResourceMetadata(w, h.issuer()+mcpPath)
+}
+
+func (h *oauthHandler) writeResourceMetadata(w http.ResponseWriter, resource string) {
 	iss := h.issuer()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"resource":                 iss,
+		"resource":                 resource,
 		"authorization_servers":    []string{iss},
 		"scopes_supported":         oauthScopes,
 		"bearer_methods_supported": []string{"header"},

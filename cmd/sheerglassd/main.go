@@ -431,7 +431,10 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 		PublicHost: host,
 	})
 	mux := http.NewServeMux()
-	mux.Handle("/v1/", api.NewServer(srv.Service(), surface).Handler())
+	pubAPI := api.NewServer(srv.Service(), surface).Handler()
+	mux.Handle("/v1/", pubAPI)
+	// The MCP endpoint: agent access tokens only, on the public entry.
+	mux.Handle("/mcp", pubAPI)
 	// Agent access: the OAuth endpoints and their discovery documents, on
 	// the public entry only. The issuer follows public.hostname live.
 	oauth := api.RequireClientAddr(api.OAuthHandler(srv.Service(), func() string {
@@ -473,6 +476,7 @@ func (s *server) handler(srv *api.Server) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", api.RequirePrivateHost(s.cfg.Listen, srv.Handler()))
 	// Agent access is the public entry's: here, a 404 that says so.
+	mux.Handle("/mcp", srv.Handler())
 	mux.Handle("/oauth/", api.OAuthPrivateHandler())
 	mux.Handle("/.well-known/", api.OAuthPrivateHandler())
 	mux.Handle("/assets/", u.AssetHandler())

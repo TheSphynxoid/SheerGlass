@@ -1107,6 +1107,30 @@ sheerglass agent status [--json]                             # the agent runs th
   endpoints are `POST /oauth/device_authorization`, `POST /oauth/token`,
   `POST /oauth/register`, `POST /oauth/revoke` and the browser's
   `/oauth/authorize`, all on the public entry.
+- **MCP.** An MCP client connects to `https://<public hostname>/mcp`
+  (Streamable HTTP, protocol revision 2025-11-25, JSON answers, no event
+  stream). Only an agent access token reaches it: any other credential, or
+  none, gets 401 with `WWW-Authenticate: Bearer resource_metadata=
+  "https://<public hostname>/.well-known/oauth-protected-resource/mcp"`, from
+  which the client finds the OAuth endpoints and signs the agent in (the
+  person approves it as for `login --agent`; the resource
+  `https://<public hostname>/mcp` names this box). `initialize` opens a
+  session (`Mcp-Session-Id`) bound to that access; another access's token
+  on it gets 404, and a revoked access gets 401 on its next call. There is
+  one tool for each API route an agent may call, named from its service
+  method (`run_job`, `set_env`, `diagnose`; `whoami` answers the agent's own
+  access as `agent status` does, `get_app` one app). A tool takes the
+  route's path values and query parameters as arguments, and its request
+  body as `body`; an unknown argument, or one of the wrong type, is refused
+  as invalid params. A tool runs exactly as its route does: the same
+  permission check (an app outside the access answers as an app that does
+  not exist), the same agent gate and the same answer, with a JSON object's
+  answer also given as structured content. A held call answers an error
+  naming the approval page and an `approval_id`; once the person approves,
+  call the tool again with the same arguments and `approval_id`, which is
+  used once. The `logs` tool does not follow (no `follow`). `/mcp`
+  answers POST only (405 otherwise), sends no CORS headers, and is not
+  served on the private listener.
 
 ### Approvals, secret pipes and fill-in requests
 
