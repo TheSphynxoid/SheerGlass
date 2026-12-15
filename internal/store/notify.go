@@ -58,11 +58,14 @@ type InboxEntry struct {
 // operator's box events) alone; without it, the box's rows are left out,
 // so a person who is both an operator and a member of the default
 // organisation reads each row once. Kind, AppID and Severity match
-// exactly when set; Before keeps rows older than it; Limit 0 is 100.
+// exactly when set; Before keeps rows older than it, and with BeforeID
+// also the rows at Before whose event id sorts below BeforeID (the last
+// row of the page before, as Inbox orders them); Limit 0 is 100.
 type InboxFilter struct {
 	Unread, BoxOnly       bool
 	Kind, AppID, Severity string
 	Before                time.Time
+	BeforeID              string
 	Limit                 int
 }
 
@@ -455,11 +458,12 @@ func (sc *Scoped) Inbox(ctx context.Context, accountID string, f InboxFilter) ([
 		WHERE i.org_id=@sg_org AND (@sg_all OR i.app_id IN (SELECT value FROM json_each(@sg_app_ids)))
 			AND i.account_id=@account AND i.box=@box
 			AND (@unread=0 OR i.read_at=0) AND (@kind='' OR e.kind=@kind) AND (@filter_app='' OR i.app_id=@filter_app)
-			AND (@severity='' OR e.severity=@severity) AND (@before=0 OR i.at<@before)
+			AND (@severity='' OR e.severity=@severity)
+			AND (@before=0 OR i.at<@before OR (@before_id<>'' AND i.at=@before AND i.event_id<@before_id))
 		ORDER BY i.at DESC, i.event_id DESC LIMIT @limit`,
 		sql.Named("account", accountID), sql.Named("box", boolInt(f.BoxOnly)), sql.Named("unread", boolInt(f.Unread)),
 		sql.Named("kind", f.Kind), sql.Named("filter_app", f.AppID), sql.Named("severity", f.Severity),
-		sql.Named("before", ts(f.Before)), sql.Named("limit", limit))
+		sql.Named("before", ts(f.Before)), sql.Named("before_id", f.BeforeID), sql.Named("limit", limit))
 	if err != nil {
 		return nil, err
 	}
@@ -490,15 +494,19 @@ func (sc *Scoped) UnreadCount(ctx context.Context, accountID string, box bool) (
 
 // MarkRead marks an account's unread rows of eventIDs (nil: every row) of
 // the handle's apps read at at: the box's rows alone (box), or without
-// them, as Inbox's BoxOnly reads them. It returns how many it marked.
-func (sc *Scoped) MarkRead(ctx context.Context, accountID string, eventIDs []string, box bool, at time.Time) (int, error) {
+// them, as Inbox's BoxOnly reads them. A row whose event has severity
+// keep ("" for none) stays unread. It returns how many it marked.
+func (sc *Scoped) MarkRead(ctx context.Context, accountID string, eventIDs []string, box bool, keep string, at time.Time) (int, error) {
 	every := eventIDs == nil
 	return rowsAffected(sc.Q().ExecContext(ctx, `UPDATE notify_inbox SET read_at=@at
 		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
 			AND account_id=@account AND box=@box AND read_at=0
-			AND (@every=1 OR event_id IN (SELECT value FROM json_each(@ids)))`,
+			AND (@every=1 OR event_id IN (SELECT value FROM json_each(@ids)))
+			AND (@keep='' OR NOT EXISTS (SELECT 1 FROM notify_events e WHERE e.org_id=@sg_org
+				AND (@sg_all OR e.app_id IN (SELECT value FROM json_each(@sg_app_ids)))
+				AND e.id=notify_inbox.event_id AND e.severity=@keep))`,
 		sql.Named("at", ts(at)), sql.Named("account", accountID), sql.Named("box", boolInt(box)),
-		sql.Named("every", boolInt(every)), sql.Named("ids", jsonList(eventIDs))))
+		sql.Named("every", boolInt(every)), sql.Named("ids", jsonList(eventIDs)), sql.Named("keep", keep)))
 }
 
 const deliveryCols = `id,event_id,medium,channel_id,account_id,state,attempts,next_at,last_error,created_at,sent_at`

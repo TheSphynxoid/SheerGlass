@@ -1614,3 +1614,12 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   known". Fix: a read-only service method returning the deploy's own plan
   (`deployImages` and resource changes), shared by the UI, the hold and
   the CLI.
+
+## Notifications (v0.18.0)
+
+- **An operator of no organisation reads the box's inbox only in the web
+  UI.** The inbox routes (`/v1/notifications`) are member routes, so a
+  platform token (an operator with no membership) cannot list or mark the
+  box's notifications through the API or `sheerglass notifications`; the
+  UI's Inbox page can. Fix: an access kind admitting a signed-in account
+  or a member, or a `/v1/platform/notifications` pair.

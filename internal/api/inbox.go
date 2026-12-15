@@ -68,8 +68,10 @@ type inboxSource struct {
 
 // inboxSources are where a's inbox is read: each organisation a belongs to
 // (an agent: its grant's alone), with the access a holds there now,
-// narrowed by a's own limits; and the box's rows for an operator.
-func (s *Service) inboxSources(ctx context.Context, a Actor) ([]inboxSource, error) {
+// narrowed by a's own limits; and the box's rows for an operator. With
+// named, each source carries its organisation's row (slug and name), which
+// only a listing needs; a count or a mark leaves it out.
+func (s *Service) inboxSources(ctx context.Context, a Actor, named bool) ([]inboxSource, error) {
 	if a.Account == "" {
 		return nil, errNoInbox
 	}
@@ -107,12 +109,13 @@ func (s *Service) inboxSources(ctx context.Context, a Actor) ([]inboxSource, err
 		if err != nil {
 			return nil, err
 		}
-		o, err := s.st.Org(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
+		o := store.Org{ID: id}
+		if named {
+			if o, err = s.st.Org(ctx, id); errors.Is(err, store.ErrNotFound) {
+				continue
+			} else if err != nil {
+				return nil, err
+			}
 		}
 		out = append(out, inboxSource{org: o, sc: s.st.For(sc)})
 	}
@@ -142,7 +145,7 @@ func (s *Service) Inbox(ctx context.Context, a Actor, q InboxQuery) ([]Notificat
 	case limit > inboxMax:
 		limit = inboxMax
 	}
-	srcs, err := s.inboxSources(ctx, a)
+	srcs, err := s.inboxSources(ctx, a, true)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +158,8 @@ func (s *Service) Inbox(ctx context.Context, a Actor, q InboxQuery) ([]Notificat
 		if q.Org != "" && src.org.Slug != q.Org {
 			continue
 		}
-		f := store.InboxFilter{Unread: q.Unread, BoxOnly: src.box, Kind: q.Kind, Severity: q.Severity, Before: q.Before, Limit: limit}
+		f := store.InboxFilter{Unread: q.Unread, BoxOnly: src.box, Kind: q.Kind, Severity: q.Severity, Before: q.Before,
+			BeforeID: q.BeforeID, Limit: limit}
 		names := map[string]string{}
 		if !src.box {
 			apps, err := src.sc.Apps(ctx)
@@ -211,7 +215,7 @@ func (s *Service) Inbox(ctx context.Context, a Actor, q InboxQuery) ([]Notificat
 // bell shows. Each organisation is counted once through a's handle there
 // (its own rows), and the box's rows once more for an operator.
 func (s *Service) UnreadCount(ctx context.Context, a Actor) (int, error) {
-	srcs, err := s.inboxSources(ctx, a)
+	srcs, err := s.inboxSources(ctx, a, false)
 	if err != nil {
 		return 0, err
 	}
@@ -229,7 +233,7 @@ func (s *Service) UnreadCount(ctx context.Context, a Actor) (int, error) {
 // MarkRead marks a's notifications read: those of req.IDs, or with
 // req.All every one a reads now. An id that is not a's, or that a no
 // longer reads, changes nothing and is not told apart from one that does
-// not exist.
+// not exist. An agent's mark leaves critical notifications unread.
 func (s *Service) MarkRead(ctx context.Context, a Actor, req MarkReadRequest) error {
 	var ids []string
 	switch {
@@ -242,13 +246,19 @@ func (s *Service) MarkRead(ctx context.Context, a Actor, req MarkReadRequest) er
 	default:
 		ids = slices.Clone(req.IDs)
 	}
-	srcs, err := s.inboxSources(ctx, a)
+	srcs, err := s.inboxSources(ctx, a, false)
 	if err != nil {
 		return err
 	}
+	// An agent never marks a critical alert read: it stays unread, on the
+	// bell, until the person sees it.
+	keep := ""
+	if a.IsAgent() {
+		keep = string(notify.Critical)
+	}
 	now := s.now()
 	for _, src := range srcs {
-		if _, err := src.sc.MarkRead(ctx, a.Account, ids, src.box, now); err != nil {
+		if _, err := src.sc.MarkRead(ctx, a.Account, ids, src.box, keep, now); err != nil {
 			return err
 		}
 	}
@@ -345,18 +355,33 @@ func (s *Service) SetMute(ctx context.Context, a Actor, req MuteRequest) (MuteVi
 		}
 		m.AppID = id
 	}
-	if m.ID, err = newNotifyID(); err != nil {
-		return MuteView{}, err
-	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := sc.In(tx).PutNotifyMute(ctx, m); err != nil {
+		mt := sc.In(tx)
+		// The same kind and app again replaces the mute's end, so the list
+		// never holds two of one mute.
+		ms, err := mt.NotifyMutes(ctx, a.Account)
+		if err != nil {
+			return err
+		}
+		for _, old := range ms {
+			if old.Kind == m.Kind && old.AppID == m.AppID {
+				m.ID, m.CreatedAt = old.ID, old.CreatedAt
+				break
+			}
+		}
+		if m.ID == "" {
+			if m.ID, err = newNotifyID(); err != nil {
+				return err
+			}
+		}
+		if err := mt.PutNotifyMute(ctx, m); err != nil {
 			return err
 		}
 		data := map[string]any{"id": m.ID, "kind": m.Kind}
 		if !m.Until.IsZero() {
 			data["until"] = m.Until.UTC().Format(time.RFC3339)
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, App: req.App, Action: "notify.mute", Target: m.ID, Data: data})
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, App: req.App, Action: "notify.mute", Target: m.ID, Data: data})
 		return err
 	})
 	if err != nil {
@@ -407,6 +432,7 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, p principal
 		writeError(w, http.StatusBadRequest, "unread must be true or false")
 		return
 	}
+	q.BeforeID = v.Get("before_id")
 	if b := v.Get("before"); b != "" {
 		t, err := time.Parse(time.RFC3339Nano, b)
 		if err != nil {

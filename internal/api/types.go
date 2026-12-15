@@ -966,8 +966,9 @@ type Notification struct {
 
 // InboxQuery narrows an inbox read: only unread rows, one organisation
 // (its slug; the box's rows are left out), one kind, one app (by name),
-// one severity, rows before a time (a page), at most Limit (0: 50; at
-// most 200).
+// one severity, rows before a time (a page: with BeforeID, the last row
+// of the page before, also the rows at that time whose id sorts below
+// it), at most Limit (0: 50; at most 200).
 type InboxQuery struct {
 	Unread   bool      `json:"unread,omitempty"`
 	Org      string    `json:"org,omitempty"`
@@ -975,6 +976,7 @@ type InboxQuery struct {
 	App      string    `json:"app,omitempty"`
 	Severity string    `json:"severity,omitempty"`
 	Before   time.Time `json:"before,omitzero"`
+	BeforeID string    `json:"before_id,omitempty"`
 	Limit    int       `json:"limit,omitempty"`
 }
 

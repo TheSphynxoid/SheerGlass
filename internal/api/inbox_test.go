@@ -187,6 +187,30 @@ func TestInboxAcrossOrgs(t *testing.T) {
 		t.Errorf("the agent's unread = %d %s, want 1", code, b)
 	}
 
+	// A personal token of pia limited to o1's a1: o1's a1 alone; nothing
+	// of o2's is seen, counted or marked (its app ids are o1's).
+	limited, err := newToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := allApps(r.st, r.o1).PutAPIToken(ctx, store.APIToken{Hash: hashToken(limited), OrgID: r.o1, AccountID: pia.ID,
+		Kind: kindPersonal, Name: "ci-a1", Scopes: []string{"read", "deploy", "write", "secrets", "admin"},
+		Apps: []string{r.apps["o1/a1"].ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, ns, b := get(limited, ""); code != http.StatusOK || !slices.Equal(inboxIDs(ns), []string{"e-o1"}) {
+		t.Errorf("the limited token's inbox = %d %s; want o1's a1 alone", code, b)
+	}
+	if code, _, b := r.call(t, limited, "GET", "/v1/notifications/unread", "", nil); code != http.StatusOK || !strings.Contains(b, `"unread":1`) {
+		t.Errorf("the limited token's unread = %d %s, want 1", code, b)
+	}
+	if code, _, b := r.call(t, limited, "POST", "/v1/notifications/read", `{"all":true}`, nil); code != http.StatusNoContent {
+		t.Fatalf("the limited token's read all = %d %s", code, b)
+	}
+	if n, err := allApps(r.st, r.o2).UnreadCount(ctx, pia.ID, false); err != nil || n != 2 {
+		t.Errorf("pia's unread rows in o2 after the limited token read all = %d, %v; want 2", n, err)
+	}
+
 	// An integration token: no account, no inbox.
 	integ := putToken(t, r.st, r.o1, "", kindIntegration, "ci", []string{"read", "deploy"}, time.Time{})
 	for _, path := range []string{"/v1/notifications", "/v1/notifications/unread"} {
@@ -335,8 +359,13 @@ func TestMuteAppOutsideScopeUnknown(t *testing.T) {
 			t.Errorf("SetMute(%+v) = %v, want invalid", bad, err)
 		}
 	}
+	// The same kind and app again moves the mute's end; no second mute.
+	again, err := r.svc.SetMute(ctx, a, MuteRequest{App: "a1", Kind: string(notify.ServiceDown)})
+	if err != nil || again.ID != m.ID || !again.Until.IsZero() {
+		t.Errorf("SetMute again = %+v, %v; want mute %s, until removed", again, err, m.ID)
+	}
 	ms, err := r.svc.Mutes(ctx, a)
-	if err != nil || len(ms) != 1 || ms[0].ID != m.ID {
+	if err != nil || len(ms) != 1 || ms[0].ID != m.ID || !ms[0].Until.IsZero() {
 		t.Errorf("Mutes = %+v, %v", ms, err)
 	}
 
@@ -363,5 +392,67 @@ func TestMuteAppOutsideScopeUnknown(t *testing.T) {
 	// An actor of no account (the owner token) has no mutes.
 	if _, err := r.svc.Mutes(ctx, OwnerActor(r.o1, audit.SourceCLI)); kindOf(err) != KindForbidden {
 		t.Errorf("the owner token's Mutes = %v, want forbidden", err)
+	}
+}
+
+// Rows at one instant across a page's edge: the (time, id) cursor of the
+// last row shown finds the rest, none skipped.
+func TestInboxPagesKeepTies(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	pia := r.people["o1-owner"]
+	t0 := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	for _, id := range []string{"r-a", "r-b", "r-c"} {
+		inboxRow(t, r.st, r.o1, pia.ID, store.NotifyEvent{ID: id, At: t0})
+	}
+	inboxRow(t, r.st, r.o1, pia.ID, store.NotifyEvent{ID: "r-old", At: t0.Add(-time.Minute)})
+	a := personActor(t, r.svc, r.o1, pia)
+	first, err := r.svc.Inbox(ctx, a, InboxQuery{Limit: 2})
+	if err != nil || !slices.Equal(inboxIDs(first), []string{"r-c", "r-b"}) {
+		t.Fatalf("page 1 = %v, %v", inboxIDs(first), err)
+	}
+	last := first[len(first)-1]
+	next, err := r.svc.Inbox(ctx, a, InboxQuery{Limit: 2, Before: last.At, BeforeID: last.ID})
+	if err != nil || !slices.Equal(inboxIDs(next), []string{"r-a", "r-old"}) {
+		t.Errorf("page 2 = %v, %v; want r-a then r-old", inboxIDs(next), err)
+	}
+	// Over HTTP, the same cursor.
+	tok := putToken(t, r.st, r.o1, pia.ID, kindPersonal, "laptop", []string{"read"}, time.Time{})
+	code, _, b := r.call(t, tok, "GET", "/v1/notifications?limit=2&before="+last.At.Format(time.RFC3339Nano)+"&before_id="+last.ID, "", nil)
+	if code != http.StatusOK || !strings.Contains(b, `"r-a"`) || strings.Contains(b, `"r-b"`) {
+		t.Errorf("page 2 over HTTP = %d %s", code, b)
+	}
+}
+
+// An agent marks its person's notifications read, but never a critical
+// one: it stays unread until the person sees it.
+func TestAgentMarkReadKeepsCritical(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	pia := r.people["o1-owner"]
+	inboxRow(t, r.st, r.o1, pia.ID, store.NotifyEvent{ID: "crit", Kind: string(notify.DeployFailed), Severity: string(notify.Critical)})
+	inboxRow(t, r.st, r.o1, pia.ID, store.NotifyEvent{ID: "warn", Kind: string(notify.ServiceDown), Severity: string(notify.Warning)})
+	agent := putAgent(t, r.st, r.o1, pia.ID, []string{"read"}, time.Time{})
+	for _, body := range []string{`{"ids":["crit"]}`, `{"all":true}`} {
+		if code, _, b := r.call(t, agent.Token, "POST", "/v1/notifications/read", body, nil); code != http.StatusNoContent {
+			t.Fatalf("the agent's read %s = %d %s", body, code, b)
+		}
+	}
+	unread := func() []string {
+		t.Helper()
+		ns, err := r.svc.Inbox(ctx, personActor(t, r.svc, r.o1, pia), InboxQuery{Unread: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inboxIDs(ns)
+	}
+	if got := unread(); !slices.Equal(got, []string{"crit"}) {
+		t.Errorf("unread after the agent read all = %v, want crit alone", got)
+	}
+	if err := r.svc.MarkRead(ctx, personActor(t, r.svc, r.o1, pia), MarkReadRequest{All: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := unread(); len(got) != 0 {
+		t.Errorf("unread after the person read all = %v", got)
 	}
 }

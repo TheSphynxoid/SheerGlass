@@ -1480,11 +1480,16 @@ your access now: an alert about an app you no longer reach is hidden, and
 an organisation's own events (a node down, a token expiring) need access to
 the organisation, not only to some apps. An app you reach nowhere answers
 `app "<name>" not found`, as an app that does not exist. Up to 50 rows by
-default (`limit`, at most 200; the API's `before` pages back).
+default (`limit`, at most 200; the API's `before` and `before_id`, the
+time and id of the last row shown, page back).
 
 An agent reads the inbox of its grant's organisation alone; an integration
 token has no inbox (403). Marking read names ids or `--all`, never neither;
-an id that is not yours changes nothing.
+an id that is not yours changes nothing. An agent's mark never marks a
+critical notification read: it stays unread, on the bell, until you see it.
+
+A mute of the same kind and app again changes the mute's end; it never adds
+a second one.
 
 A mute is yours, in the organisation your token is of: a kind, an app, or
 both, for a while (`--for`) or until removed. It stops email only: the

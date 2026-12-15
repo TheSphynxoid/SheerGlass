@@ -1461,7 +1461,7 @@ func (c *Client) Notifications(ctx context.Context, q InboxQuery) ([]Notificatio
 	if q.Unread {
 		v.Set("unread", "true")
 	}
-	for k, s := range map[string]string{"org": q.Org, "kind": q.Kind, "app": q.App, "severity": q.Severity} {
+	for k, s := range map[string]string{"org": q.Org, "kind": q.Kind, "app": q.App, "severity": q.Severity, "before_id": q.BeforeID} {
 		if s != "" {
 			v.Set(k, s)
 		}

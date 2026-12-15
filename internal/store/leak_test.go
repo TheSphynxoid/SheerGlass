@@ -650,10 +650,10 @@ func notifyFixtures() map[string]func(*Scoped) []result {
 				atMost(sc, err2, "UnreadCount(o2only)", m, 0, 0), atMost(sc, err4, "UnreadCount(o2only, box)", mb, 0, 0)}
 		},
 		"MarkRead": func(sc *Scoped) []result {
-			n1, err1 := sc.MarkRead(ctx, "shared", []string{"ev-a2"}, false, at)
-			n2, err2 := sc.MarkRead(ctx, "o2only", nil, false, at)
-			n3, err3 := sc.MarkRead(ctx, "shared", nil, false, at)
-			n4, err4 := sc.MarkRead(ctx, "shared", nil, true, at)
+			n1, err1 := sc.MarkRead(ctx, "shared", []string{"ev-a2"}, false, "", at)
+			n2, err2 := sc.MarkRead(ctx, "o2only", nil, false, "", at)
+			n3, err3 := sc.MarkRead(ctx, "shared", nil, false, "", at)
+			n4, err4 := sc.MarkRead(ctx, "shared", nil, true, "", at)
 			return []result{atMost(sc, err1, "MarkRead(ev-a2)", n1, 0, 1), atMost(sc, err2, "MarkRead(o2only)", n2, 0, 0),
 				atMost(sc, err3, "MarkRead(shared)", n3, 1, 5), atMost(sc, err4, "MarkRead(shared, box)", n4, 0, 1)}
 		},

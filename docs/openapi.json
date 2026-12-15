@@ -6623,6 +6623,14 @@
             }
           },
           {
+            "description": "With before, the last notification's id of the page before: rows at that time whose id sorts below it are kept, so none is skipped.",
+            "in": "query",
+            "name": "before_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "At most this many (50 by default, 200 at most).",
             "in": "query",
             "name": "limit",
@@ -6666,7 +6674,7 @@
     },
     "/v1/notifications/read": {
       "post": {
-        "description": "An id that is not the caller's changes nothing and is not told apart from an unknown one.",
+        "description": "An id that is not the caller's changes nothing and is not told apart from an unknown one. An agent's mark leaves critical notifications unread.",
         "operationId": "MarkRead",
         "requestBody": {
           "content": {
