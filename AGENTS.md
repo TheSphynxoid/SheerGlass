@@ -306,6 +306,11 @@ code:
   `TestLongApplyRaisesNoNodeDown`, `TestRestartRaisesNoNodeDown` and, in
   `internal/agent`, `TestApplyShowsTheNodeAlive` keep a busy node, or a
   stopped server, from raising `node.down`.
+  `TestSecondFailedDeployTellsTheAppIsDown` keeps an app that a failed
+  deploy took down from going unreported, and
+  `TestReportFrozenByAnApplyRaisesNothing` keeps a report from before an
+  apply from alerting. `TestApplyingNodeKeepsItsTurnToUpgrade` keeps the
+  polls of a busy node from using up its offer to upgrade.
   `TestNotifyEndToEndTwoOrgs` runs it all for two organisations on one node.
 - `internal/api` guards text from outside. A message of Docker's is never
   carried: `internal/api/nodetext.go`, the intake, replaces it with one of

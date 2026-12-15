@@ -980,7 +980,13 @@ watched as usual, though the work still runs: a bad deploy that never settles
 raises `service.down` or `service.unhealthy` then. A node that pulls a large
 image for longer raises nothing while the old container serves, and is not
 taken for down: its agent says it is alive. One older than v0.18.0 cannot,
-so a node with such an agent gets 30 minutes from when it was given work.
+so a node with such an agent gets 30 minutes from when it was given work (as
+does any node after SheerGlass starts, until its agent has polled). While a
+node applies, it reports nothing: a container of another app on it that goes
+down is told of once the apply is done.
+
+After a failed deployment, `service.down` waits 15 minutes for the containers
+it left down, since `deploy.failed` said it, and follows if they still are.
 
 **What cleanup removes, and when.** At `cleanup.time` each node's agent looks
 at its Docker disk. Only if it is fuller than `cleanup.threshold` percent does
@@ -1841,6 +1847,16 @@ In short:
   deployments, set `cleanup.keep` in that time.
 - **Upgrade every node's agent.** An older one reports no disk use and no
   restarts, and cleans up nothing.
+- **More of what agents do waits for approval.** If an agent works in your
+  organisation, its save of any setting but `ui.checklist.dismissed` and
+  `cleanup.time` now waits for a person, and so does a deploy of its that
+  changes where a service runs (`placement`) or a network's pinned address
+  range (`ipv4_subnet`, `ipv6_subnet`). People's own saves and deploys are as
+  before. See "What is held" in [docs/agents.md](agents.md).
+- **CPU figures may jump.** With a metrics collector of v0.150.0 or later they
+  were far too low; they are right now, in the graphs of the past too. For
+  about 2 minutes after a container restarts there is no figure: `-` in
+  `sheerglass metrics`, a gap in a graph.
 - **A failed upgrade of an agent that rolls back** starts its 7 days again.
 - **If `sheerglassd` alone was rolled back and upgraded again,** restart each
   node's agent that stayed on v0.18.0 (`systemctl restart sheerglass-agent`).

@@ -1812,7 +1812,9 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   address in it into a link. In chat channels it does not. Fix: the same for
   mail.
 - **An apply of more than 2 hours looks like a stuck agent,** and the node
-  raises `node.down`. Fix: report the progress of a pull instead.
+  raises `node.down`. Until then nothing is told of the node's other apps,
+  since it reports nothing while it applies. Fix: report the progress of a
+  pull and the containers' state meanwhile.
 - **A deployment that never settles stays `running`.** Its app is watched as
   usual after 15 minutes, but nothing ends the deployment until the next one.
   Fix: end it as failed after a time, with what is missing.
@@ -1840,6 +1842,15 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   code. Nothing wrong is verified, and setting the address again recovers.
   Fix: keep a check whose address is not the account's, and store it only
   once the mail is sent.
+- **The hash of an emailed code is made without a key.** A code has six
+  digits, so whoever can read the database, or a backup of it, could work out
+  one that is still valid (24 hours). It verifies an email address and nothing
+  else. Fix: hash it with a key the database does not hold.
+- **The app list can show an old CPU figure as the current one.** It shows
+  the last point that has a figure, and a container has none for 2 minutes
+  after a restart: one that restarts over and over keeps an old figure for up
+  to an hour, and of several services one without a figure is left out of the
+  sum. Fix: a dash when the latest points have none.
 - **An app renamed in the middle of a service check can alert twice.** The
   watcher reads an app's containers and then its id; a rename between the two
   closes an open `service.down`, which is raised again about 2 minutes later.

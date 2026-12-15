@@ -1091,7 +1091,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   organisation; creates a token or an invite; deploys or redeploys with a new image, a
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health
-  command, update mode (`update`), mounts or network of a service, a network's
+  command, update mode (`update`), mounts, network or placement
+  (`placement`, any part of it) of a service, a network's
   pinned address range (`ipv4_subnet`, `ipv6_subnet`) added, changed or
   dropped, on the `default` network too, or (in
   an app that holds secrets) a changed env of a service; runs a one-off
@@ -1101,7 +1102,7 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   replaces an import; revokes a token that is not the person's own; adds or
   changes a notification channel (the approval shows the service and host it
   would send to); or saves a setting, whichever it is, except
-  `ui.checklist.dismissed`, `cleanup.time` and `sizes`. A summary names what
+  `ui.checklist.dismissed` and `cleanup.time`. A summary names what
   changes, never values.
 - **Each query parameter once.** An agent's request that gives a query
   parameter more than once is refused (400) before it is judged or held.
@@ -1528,9 +1529,12 @@ the platform").
 No service event is raised in the first 15 minutes of a deployment, a rename
 or a move of the app, nor for a node that is down (`node.down` says it). After
 15 minutes the app is watched as usual, though the work still runs; pulling an
-image for longer raises nothing while the old container serves. After a failed
-deployment its container raises no `service.down` until it has run:
-`deploy.failed` said it. An alert about a service that was removed is closed
+image for longer raises nothing while the old container serves. For 15 minutes
+after a failed deployment, a container it left down raises no `service.down`:
+`deploy.failed` said it. If it is still down then, `service.down` follows, so
+an app that a second failed deployment takes down is told of though that
+failure is not (see "How often"). While a node applies a deployment it sends no
+report, so nothing is raised of any app on it until it is done. An alert about a service that was removed is closed
 with no recovery. A token is named `<name> (<id>)`. `disk.low`,
 `service.restarting` and the exit code in `service.down` need the node's
 agent on v0.18.0 or later.
