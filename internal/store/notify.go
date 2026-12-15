@@ -96,6 +96,9 @@ const (
 	EventPending    = "pending"
 	EventRouted     = "routed"
 	EventSuppressed = "suppressed"
+	// EventFailed is an event the router gave up on: it failed to route
+	// too many times.
+	EventFailed = "failed"
 )
 
 // Delivery states and media.
@@ -239,11 +242,13 @@ func scanEvent(r rowScanner, extra ...any) (NotifyEvent, error) {
 }
 
 // PendingNotifyEvents lists up to limit of the handle's pending events,
-// oldest first.
-func (sc *Scoped) PendingNotifyEvents(ctx context.Context, limit int) ([]NotifyEvent, error) {
+// oldest first: the box's (box) or the organisation's own, so the
+// router gives each its share.
+func (sc *Scoped) PendingNotifyEvents(ctx context.Context, box bool, limit int) ([]NotifyEvent, error) {
 	rows, err := sc.Q().QueryContext(ctx, `SELECT `+eventCols+` FROM notify_events
 		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND state='pending'
-		ORDER BY at, id LIMIT @limit`, sql.Named("limit", limit))
+			AND box=@box
+		ORDER BY at, id LIMIT @limit`, sql.Named("box", boolInt(box)), sql.Named("limit", limit))
 	if err != nil {
 		return nil, err
 	}
@@ -518,11 +523,16 @@ func (sc *Scoped) PutDelivery(ctx context.Context, d NotifyDelivery) error {
 }
 
 // DueDeliveries lists up to limit pending deliveries due at now (next_at
-// at or before it), oldest first.
-func (sc *Scoped) DueDeliveries(ctx context.Context, now time.Time, limit int) ([]NotifyDelivery, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT `+deliveryCols+` FROM notify_deliveries
-		WHERE org_id=@sg_org AND state='pending' AND next_at<=@now ORDER BY next_at, created_at, id LIMIT @limit`,
-		sql.Named("now", ts(now)), sql.Named("limit", limit))
+// at or before it), oldest first: those of the box's events (box), or of
+// the organisation's own (a delivery whose event is gone counts as the
+// organisation's).
+func (sc *Scoped) DueDeliveries(ctx context.Context, now time.Time, box bool, limit int) ([]NotifyDelivery, error) {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT `+deliveryCols+` FROM notify_deliveries d
+		WHERE d.org_id=@sg_org AND d.state='pending' AND d.next_at<=@now
+			AND @box=(SELECT COALESCE(MAX(e.box),0) FROM notify_events e WHERE e.org_id=@sg_org
+				AND (@sg_all OR e.app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND e.id=d.event_id)
+		ORDER BY d.next_at, d.created_at, d.id LIMIT @limit`,
+		sql.Named("now", ts(now)), sql.Named("box", boolInt(box)), sql.Named("limit", limit))
 	if err != nil {
 		return nil, err
 	}

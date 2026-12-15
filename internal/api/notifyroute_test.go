@@ -110,14 +110,12 @@ func (r *routeFixture) event(kind notify.Kind, where, subject string) notify.Eve
 func (r *routeFixture) route(t *testing.T, now time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	orgs, err := r.st.Orgs(ctx)
+	lanes, err := r.svc.lanes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range orgs {
-		if _, err := r.svc.routeOrg(ctx, o.ID, now, routeBatch); err != nil {
-			t.Fatalf("route %s: %v", o.ID, err)
-		}
+	if err := r.svc.routeAll(ctx, lanes, now, r.svc.waitClock().Now().Add(passMax)); err != nil {
+		t.Fatalf("route: %v", err)
 	}
 }
 
@@ -149,10 +147,15 @@ func (r *routeFixture) pending(t *testing.T, org string) []string {
 	t.Helper()
 	ctx := context.Background()
 	sc := allApps(r.st, org)
-	ds, err := sc.DueDeliveries(ctx, time.Unix(0, 1<<62), 1000)
+	ds, err := sc.DueDeliveries(ctx, time.Unix(0, 1<<62), false, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
+	box, err := sc.DueDeliveries(ctx, time.Unix(0, 1<<62), true, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds = append(ds, box...)
 	var out []string
 	for _, d := range ds {
 		who := d.AccountID
@@ -391,7 +394,7 @@ func TestDedupWindow(t *testing.T) {
 	sc := allApps(r.st, r.o1)
 	raise := func() string {
 		r.svc.raise(ctx, nil, r.event(notify.ServiceDown, "o1/a1", "web"))
-		evs, err := sc.PendingNotifyEvents(ctx, 10)
+		evs, err := sc.PendingNotifyEvents(ctx, false, 10)
 		if err != nil || len(evs) != 1 {
 			t.Fatalf("pending = %v, %v", evs, err)
 		}

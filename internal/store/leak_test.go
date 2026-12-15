@@ -576,8 +576,9 @@ func notifyFixtures() map[string]func(*Scoped) []result {
 				res(sc.PutNotifyEvent(ctx, ev("new-ev-org", "")))}
 		},
 		"PendingNotifyEvents": func(sc *Scoped) []result {
-			v, err := sc.PendingNotifyEvents(ctx, 100)
-			return []result{res(err, v)}
+			v, err1 := sc.PendingNotifyEvents(ctx, false, 100)
+			b, err2 := sc.PendingNotifyEvents(ctx, true, 100)
+			return []result{res(err1, v), res(err2, b)}
 		},
 		"NotifyEvent": func(sc *Scoped) []result {
 			var out []result
@@ -659,8 +660,9 @@ func notifyFixtures() map[string]func(*Scoped) []result {
 			}
 		},
 		"DueDeliveries": func(sc *Scoped) []result {
-			v, err := sc.DueDeliveries(ctx, time.Unix(0, leakFar), 100)
-			return []result{res(err, v)}
+			v, err1 := sc.DueDeliveries(ctx, time.Unix(0, leakFar), false, 100)
+			b, err2 := sc.DueDeliveries(ctx, time.Unix(0, leakFar), true, 100)
+			return []result{res(err1, v), res(err2, b)}
 		},
 		"NotifyMutes": func(sc *Scoped) []result {
 			var out []result

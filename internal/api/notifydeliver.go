@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -52,54 +53,145 @@ func retryDelay(n int) time.Duration {
 	return time.Hour
 }
 
-// deliverState is the worker's own state: one pass at a time, and when
-// the last sweep ran.
+// passMax bounds one pass's time, on the worker's clock: a pass whose
+// sends are slow (a channel's host that never answers costs a send's
+// whole timeout) stops taking work there, and the next pass, starting at
+// another lane, goes on.
+const passMax = time.Minute
+
+// notifyLane is one share of a pass: an organisation's own events and
+// deliveries, or (box) the box's, which are kept in the default
+// organisation.
+type notifyLane struct {
+	org string
+	box bool
+}
+
+// deliverState is the worker's own state: one pass at a time, the lane
+// the next pass starts at, the events waiting to be routed again, and
+// when the last sweep ran.
 type deliverState struct {
 	mu        sync.Mutex
 	lastSweep time.Time
+	offset    int
+	// retry holds the events that failed to route: their failures and
+	// when they are tried again. Guarded by rmu (a pass holds mu).
+	rmu   sync.Mutex
+	retry map[string]routeRetry
 	// beforeSend, when set (tests), runs inside each send's recovery,
-	// just before the send.
-	beforeSend func()
+	// just before the send; beforeRoute inside each event's routing.
+	beforeSend  func()
+	beforeRoute func(store.NotifyEvent)
+	// passHook, when set (tests), runs in the pass after its lanes are
+	// read.
+	passHook func()
+}
+
+// routeRetry is an event's failures to route, and when it is tried again.
+type routeRetry struct {
+	tries int
+	next  time.Time
+}
+
+// waiting is how many events wait to be routed again: a lane's read
+// takes that many more, so the events behind them are reached.
+func (d *deliverState) waiting() int {
+	d.rmu.Lock()
+	defer d.rmu.Unlock()
+	return len(d.retry)
+}
+
+// due reports whether event id may be routed at now.
+func (d *deliverState) due(id string, now time.Time) bool {
+	d.rmu.Lock()
+	defer d.rmu.Unlock()
+	r, ok := d.retry[id]
+	return !ok || !now.Before(r.next)
+}
+
+// routeFailed counts a failure of event id at now and returns its
+// failures so far.
+func (d *deliverState) routeFailed(id string, now time.Time) int {
+	d.rmu.Lock()
+	defer d.rmu.Unlock()
+	if d.retry == nil {
+		d.retry = map[string]routeRetry{}
+	}
+	r := d.retry[id]
+	r.tries++
+	r.next = now.Add(retryDelay(r.tries))
+	d.retry[id] = r
+	return r.tries
+}
+
+// routed forgets event id's failures.
+func (d *deliverState) routed(id string) {
+	d.rmu.Lock()
+	defer d.rmu.Unlock()
+	delete(d.retry, id)
+}
+
+// lanes is the pass's lanes: each organisation's own, and the box's,
+// starting at a lane that moves on each pass.
+func (s *Service) lanes(ctx context.Context) ([]notifyLane, error) {
+	orgs, err := s.st.Orgs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	lanes := make([]notifyLane, 0, len(orgs)+1)
+	for _, o := range orgs {
+		lanes = append(lanes, notifyLane{org: o.ID})
+	}
+	lanes = append(lanes, notifyLane{org: s.settings.DefaultOrg(), box: true})
+	k := s.deliver.offset % len(lanes)
+	s.deliver.offset++
+	return append(lanes[k:], lanes[:k]...), nil
 }
 
 // NotifyDeliver is one pass of the notification worker: it routes the
 // pending events, then sends the due deliveries, then (once an hour)
 // deletes events and inbox rows older than 90 days and deliveries older
-// than 30. It is SheerGlass's own work, run by sheerglassd's loop; a
-// failure in one organisation does not stop the others.
-func (s *Service) NotifyDeliver(ctx context.Context, now time.Time) error {
+// than 30. It is SheerGlass's own work, run by sheerglassd's loop.
+//
+// Each organisation, and the box, gets its turn: routing and delivery take
+// one item per lane in turn, from a lane that moves on each pass, so no
+// organisation's backlog or slow channels hold up another's or the box's
+// alerts; and the pass stops taking work once it has run passMax on the
+// worker's clock. A failure in one lane does not stop the others, and a
+// panic anywhere in the pass is recovered, audited once in the platform
+// log, and the pass ends.
+func (s *Service) NotifyDeliver(ctx context.Context, now time.Time) (err error) {
 	s.deliver.mu.Lock()
 	defer s.deliver.mu.Unlock()
-	orgs, err := s.st.Orgs(ctx)
+	defer func() {
+		if r := recover(); r != nil {
+			// The value may quote what was being sent: never logged.
+			log.Printf("sheerglassd: notify: the pass panicked; the next pass goes on")
+			s.auditDelivery(ctx, "", true, "panic", map[string]any{"kind": "", "channel": "", "where": "pass"})
+			err = errors.New("notify: the pass panicked")
+		}
+	}()
+	lanes, err := s.lanes(ctx)
 	if err != nil {
 		return err
 	}
-	var errs []error
-	budget := routeBatch
-	for _, o := range orgs {
-		if budget <= 0 {
-			break
-		}
-		n, err := s.routeOrg(ctx, o.ID, now, budget)
-		budget -= n
-		if err != nil {
-			errs = append(errs, err)
-		}
+	if h := s.deliver.passHook; h != nil {
+		h()
 	}
-	budget = deliverBatch
-	for _, o := range orgs {
-		if budget <= 0 {
-			break
-		}
-		n, err := s.deliverOrg(ctx, o.ID, now, budget)
-		budget -= n
-		if err != nil {
-			errs = append(errs, err)
-		}
+	deadline := s.waitClock().Now().Add(passMax)
+	var errs []error
+	if err := s.routeAll(ctx, lanes, now, deadline); err != nil {
+		errs = append(errs, err)
+	}
+	if err := s.deliverAll(ctx, lanes, now, deadline); err != nil {
+		errs = append(errs, err)
 	}
 	if now.Sub(s.deliver.lastSweep) >= sweepEvery {
-		for _, o := range orgs {
-			if err := s.sweepNotify(ctx, o.ID, now); err != nil {
+		for _, l := range lanes {
+			if l.box {
+				continue
+			}
+			if err := s.sweepNotify(ctx, l.org, now); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -116,28 +208,50 @@ func (s *Service) sweepNotify(ctx context.Context, org string, now time.Time) er
 	return nil
 }
 
-// deliverOrg sends up to limit of org's due deliveries and returns how
-// many it took.
-func (s *Service) deliverOrg(ctx context.Context, org string, now time.Time, limit int) (int, error) {
-	sc := s.systemScope(org)
-	ds, err := sc.DueDeliveries(ctx, now, limit)
-	if err != nil || len(ds) == 0 {
-		return 0, err
-	}
-	snap, err := s.snapshot(ctx, org)
-	if err != nil {
-		return 0, err
-	}
+// deliverAll sends up to deliverBatch due deliveries, in turns across the
+// lanes, one per lane per turn, until the budget is spent, every lane is
+// empty, or the deadline (on the worker's clock) has passed.
+func (s *Service) deliverAll(ctx context.Context, lanes []notifyLane, now, deadline time.Time) error {
+	clk := s.waitClock()
+	queues := make([][]store.NotifyDelivery, len(lanes))
+	snaps := map[string]*settings.Snapshot{}
 	var errs []error
-	for _, d := range ds {
-		if ctx.Err() != nil {
-			return len(ds), ctx.Err()
+	for i, l := range lanes {
+		ds, err := s.systemScope(l.org).DueDeliveries(ctx, now, l.box, deliverBatch)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("due deliveries of %s: %w", l.org, err))
+			continue
 		}
-		if err := s.deliverOne(ctx, sc, org, snap, d, now); err != nil {
-			errs = append(errs, fmt.Errorf("delivery %s: %w", d.ID, err))
+		if len(ds) > 0 && snaps[l.org] == nil {
+			snap, err := s.snapshot(ctx, l.org)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			snaps[l.org] = snap
+		}
+		queues[i] = ds
+	}
+	budget := deliverBatch
+	for budget > 0 && ctx.Err() == nil && !clk.Now().After(deadline) {
+		took := false
+		for i, l := range lanes {
+			if budget == 0 || len(queues[i]) == 0 || clk.Now().After(deadline) {
+				continue
+			}
+			d := queues[i][0]
+			queues[i] = queues[i][1:]
+			budget--
+			took = true
+			if err := s.deliverOne(ctx, s.systemScope(l.org), l.org, snaps[l.org], d, now); err != nil {
+				errs = append(errs, fmt.Errorf("delivery %s: %w", d.ID, err))
+			}
+		}
+		if !took {
+			break
 		}
 	}
-	return len(ds), errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
 // deliverOne makes one attempt of delivery d of org, through sc (a
@@ -210,6 +324,15 @@ func (s *Service) deliverOne(ctx context.Context, sc *store.Scoped, org string, 
 		if err != nil || a.Email == "" || a.EmailVerifiedAt.IsZero() {
 			return s.giveUp(ctx, sc, d, "no verified email address")
 		}
+		// The recipient's access is read again at the send: one who lost
+		// it since the event was routed is not mailed.
+		reads, err := s.stillReads(ctx, org, a, e)
+		if err != nil {
+			return err
+		}
+		if !reads {
+			return s.giveUp(ctx, sc, d, "the recipient no longer reads this event")
+		}
 		cfg, ok, err := s.mailServer(ctx, org, e.Box, snap)
 		if err != nil {
 			return err
@@ -222,6 +345,28 @@ func (s *Service) deliverOne(ctx context.Context, sc *store.Scoped, org string, 
 		return s.giveUp(ctx, sc, d, "no such medium")
 	}
 	return s.settle(ctx, sc, org, e, d, ch, o, now)
+}
+
+// stillReads reports whether account a still reads event e of org: an
+// operator with a confirmed authenticator for a box event; else a member
+// whose access holds app.read on its app, or org.read for an
+// organisation's event.
+func (s *Service) stillReads(ctx context.Context, org string, a store.Account, e notify.Event) (bool, error) {
+	if e.Box {
+		return a.Operator && a.TOTP == totpConfirmed, nil
+	}
+	p, err := s.loadAccess(ctx, org, a.ID)
+	if errors.Is(err, errNotMember) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	perm := authz.OrgRead
+	if e.AppID != "" {
+		perm = authz.AppRead
+	}
+	return authorizer.Can(ctx, authz.Request{Principal: p, Permission: perm, Org: org, App: e.AppID}).Allow, nil
 }
 
 // channelByID is sc's channel id, of the organisation's or the box's.
@@ -323,7 +468,9 @@ func (s *Service) settle(ctx context.Context, sc *store.Scoped, org string, e no
 	var chChanged bool
 	if ch != nil {
 		switch {
-		case o.OK && ch.ConfigFailures > 0:
+		case o.Class != notify.FailConfig && ch.ConfigFailures > 0:
+			// A success or a failure of another kind ends the run: three
+			// configuration failures in a row turn a channel off.
 			ch.ConfigFailures, chChanged = 0, true
 		case !o.OK && o.Class == notify.FailConfig:
 			ch.ConfigFailures++

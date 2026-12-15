@@ -25,6 +25,12 @@ func (s *Service) raise(ctx context.Context, tx *store.Store, e notify.Event) {
 			log.Printf("notify: event dropped: %s: a panic", e.Kind)
 		}
 	}()
+	if e.Kind.Scope() == notify.ScopeBox {
+		// A box kind is the box's, whatever the raiser said. Other kinds
+		// may be the box's too (a box channel turned off, the control
+		// plane's own backup), as their raiser says.
+		e.Box = true
+	}
 	if e.Box {
 		e.Org = s.settings.DefaultOrg()
 	}
@@ -52,7 +58,7 @@ func (s *Service) raise(ctx context.Context, tx *store.Store, e notify.Event) {
 	err := sc.PutNotifyEvent(context.WithoutCancel(ctx), store.NotifyEvent{
 		Kind: string(e.Kind), Severity: string(e.Severity), Clears: string(e.Clears), Box: e.Box,
 		AppID: e.AppID, App: e.App, NodeID: e.Node, Subject: e.Subject,
-		Title: e.Title, Body: e.Body, Link: e.Link, DedupKey: e.Key(), At: e.At,
+		Title: e.Title, Body: e.Body, Link: e.Link, DedupKey: throttleKey(e, e.Key()), At: e.At,
 	})
 	if err != nil {
 		log.Printf("notify: event dropped: %s: %v", e.Kind, err)

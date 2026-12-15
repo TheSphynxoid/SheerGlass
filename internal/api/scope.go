@@ -153,8 +153,9 @@ var systemScopeCallers = map[string]string{
 
 	// The notification worker: the box itself raises, routes and delivers.
 	"Service.raise":       "notifications are routed across the organisation's apps by the box itself: an event is written to its organisation's outbox, whichever app it is about",
-	"Service.routeOrg":    "notifications are routed across the organisation's apps by the box itself",
-	"Service.deliverOrg":  "notifications are routed across the organisation's apps by the box itself: a delivery is sent whichever app its event is about",
+	"Service.routeAll":    "notifications are routed across the organisation's apps by the box itself",
+	"Service.routeSafely": "notifications are routed across the organisation's apps by the box itself",
+	"Service.deliverAll":  "notifications are routed across the organisation's apps by the box itself: a delivery is sent whichever app its event is about",
 	"Service.sweepNotify": "notifications are routed across the organisation's apps by the box itself: old events, inbox rows and deliveries go, of every app",
 	"Service.mailServer":  "the mail server's password is the organisation's _platform secret (SMTP_PASSWORD), read for the box's own notification mail",
 

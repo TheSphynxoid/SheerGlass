@@ -106,7 +106,7 @@ func TestPutNotifyEventSavepoint(t *testing.T) {
 	if err := scopeAll(s, "o1").PutNotifyEvent(ctx, NotifyEvent{Kind: "k", Severity: "info", DedupKey: "k", At: time.Unix(0, 1)}); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := scopeAll(s, "o1").PendingNotifyEvents(ctx, 10); err != nil || len(v) != 1 || v[0].ID == "" || v[0].State != EventPending {
+	if v, err := scopeAll(s, "o1").PendingNotifyEvents(ctx, false, 10); err != nil || len(v) != 1 || v[0].ID == "" || v[0].State != EventPending {
 		t.Errorf("PendingNotifyEvents = %+v, %v; want one pending event with an id", v, err)
 	}
 }
@@ -313,7 +313,7 @@ func TestDueDeliveries(t *testing.T) {
 	}
 	ids := func() []string {
 		t.Helper()
-		got, err := sc.DueDeliveries(ctx, time.Unix(0, 30), 10)
+		got, err := sc.DueDeliveries(ctx, time.Unix(0, 30), false, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -333,7 +333,7 @@ func TestDueDeliveries(t *testing.T) {
 		t.Errorf("DueDeliveries after first was sent = %v, want second late", got)
 	}
 	// Another organisation's deliveries are not this one's.
-	if got, err := scopeAll(s, "o2").DueDeliveries(ctx, time.Unix(0, 1000), 10); err != nil || len(got) != 0 {
+	if got, err := scopeAll(s, "o2").DueDeliveries(ctx, time.Unix(0, 1000), false, 10); err != nil || len(got) != 0 {
 		t.Errorf("o2's due deliveries = %+v, %v; want none", got, err)
 	}
 }
@@ -447,7 +447,49 @@ func TestNotifyChannelsRulesState(t *testing.T) {
 	if inbox, err := sc.Inbox(ctx, "acc", InboxFilter{}); err != nil || len(inbox) != 1 || inbox[0].Event.ID != "new" {
 		t.Errorf("inbox after sweep = %+v, %v; want new", inbox, err)
 	}
-	if due, err := sc.DueDeliveries(ctx, time.Unix(0, 1000), 10); err != nil || len(due) != 1 || due[0].ID != "d-new" {
+	if due, err := sc.DueDeliveries(ctx, time.Unix(0, 1000), false, 10); err != nil || len(due) != 1 || due[0].ID != "d-new" {
 		t.Errorf("deliveries after sweep = %+v, %v; want d-new", due, err)
+	}
+}
+
+// The box's events and their deliveries are read apart from the
+// organisation's own, so the router gives each its share; a delivery
+// whose event is gone counts as the organisation's.
+func TestNotifyBoxLane(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	sc := scopeAll(s, "o1")
+	for _, e := range []NotifyEvent{{ID: "eb", Box: true}, {ID: "eo"}} {
+		e.Kind, e.Severity, e.DedupKey, e.Title, e.At = "disk.low", "warning", e.ID, e.ID, time.Unix(0, 1)
+		if err := sc.PutNotifyEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []NotifyDelivery{{ID: "d-b", EventID: "eb"}, {ID: "d-o", EventID: "eo"}, {ID: "d-x", EventID: "gone"}} {
+		d.Medium, d.ChannelID, d.NextAt, d.CreatedAt = MediumChannel, "c", time.Unix(0, 1), time.Unix(0, 1)
+		if err := sc.PutDelivery(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, box := range []bool{true, false} {
+		evs, err := sc.PendingNotifyEvents(ctx, box, 10)
+		ds, err2 := sc.DueDeliveries(ctx, time.Unix(0, 5), box, 10)
+		if err != nil || err2 != nil {
+			t.Fatal(err, err2)
+		}
+		var got []string
+		for _, e := range evs {
+			got = append(got, e.ID)
+		}
+		for _, d := range ds {
+			got = append(got, d.ID)
+		}
+		want := []string{"eo", "d-o", "d-x"}
+		if box {
+			want = []string{"eb", "d-b"}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("box=%v: %v, want %v", box, got, want)
+		}
 	}
 }

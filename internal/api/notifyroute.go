@@ -51,24 +51,81 @@ func sortedKeys(m map[string]bool) []string {
 	return out
 }
 
-// routeOrg routes up to limit of org's pending events, oldest first, and
-// returns how many it took.
-func (s *Service) routeOrg(ctx context.Context, org string, now time.Time, limit int) (int, error) {
-	sc := s.systemScope(org)
-	evs, err := sc.PendingNotifyEvents(ctx, limit)
-	if err != nil {
-		return 0, err
-	}
+// routeMaxTries is how many times an event that fails to route (an
+// error, or a panic) is tried before it is marked failed. Between tries
+// it waits as a delivery does (retryDelay), and the events behind it are
+// routed meanwhile.
+const routeMaxTries = 5
+
+// routeAll routes up to routeBatch pending events, in turns across the
+// lanes (each organisation's own events, and the box's), one event per
+// lane per turn, until the budget is spent, every lane is empty, or the
+// pass's deadline (on the worker's clock) has passed.
+func (s *Service) routeAll(ctx context.Context, lanes []notifyLane, now, deadline time.Time) error {
+	clk := s.waitClock()
+	queues := make([][]store.NotifyEvent, len(lanes))
 	var errs []error
-	for _, se := range evs {
-		if ctx.Err() != nil {
-			return len(evs), ctx.Err()
+	for i, l := range lanes {
+		evs, err := s.systemScope(l.org).PendingNotifyEvents(ctx, l.box, routeBatch+s.deliver.waiting())
+		if err != nil {
+			errs = append(errs, fmt.Errorf("pending events of %s: %w", l.org, err))
+			continue
 		}
-		if err := s.routeEvent(ctx, sc, org, se, now); err != nil {
-			errs = append(errs, fmt.Errorf("route %s event %s: %w", se.Kind, se.ID, err))
+		for _, e := range evs {
+			if s.deliver.due(e.ID, now) {
+				queues[i] = append(queues[i], e)
+			}
 		}
 	}
-	return len(evs), errors.Join(errs...)
+	budget := routeBatch
+	for budget > 0 && ctx.Err() == nil && !clk.Now().After(deadline) {
+		took := false
+		for i, l := range lanes {
+			if budget == 0 || len(queues[i]) == 0 || clk.Now().After(deadline) {
+				continue
+			}
+			se := queues[i][0]
+			queues[i] = queues[i][1:]
+			budget--
+			took = true
+			if err := s.routeSafely(ctx, l.org, se, now); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if !took {
+			break
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// routeSafely routes one event with its panic recovered. An event that
+// fails is tried again after a wait, and after routeMaxTries failures is
+// marked failed, so it never holds up the events behind it.
+func (s *Service) routeSafely(ctx context.Context, org string, se store.NotifyEvent, now time.Time) (err error) {
+	sc := s.systemScope(org)
+	defer func() {
+		if r := recover(); r != nil {
+			// The panic's value may quote the event: it is not logged.
+			err = errors.New("a panic")
+		}
+		if err == nil {
+			s.deliver.routed(se.ID)
+			return
+		}
+		err = fmt.Errorf("route %s event %s: %w", se.Kind, se.ID, err)
+		if s.deliver.routeFailed(se.ID, now) >= routeMaxTries {
+			s.deliver.routed(se.ID)
+			if serr := sc.SetNotifyEventState(context.WithoutCancel(ctx), se.ID, store.EventFailed); serr != nil {
+				err = errors.Join(err, serr)
+			}
+			log.Printf("sheerglassd: notify: gave up routing a %s event of %s after %d tries", se.Kind, org, routeMaxTries)
+		}
+	}()
+	if h := s.deliver.beforeRoute; h != nil {
+		h(se)
+	}
+	return s.routeEvent(ctx, sc, org, se, now)
 }
 
 // routeEvent routes one pending event of org through sc, a handle on
@@ -136,7 +193,10 @@ func (s *Service) routeEvent(ctx context.Context, sc *store.Scoped, org string, 
 func (s *Service) throttle(ctx context.Context, sc *store.Scoped, se store.NotifyEvent, e *notify.Event, now time.Time) (bool, []store.NotifyState, error) {
 	keys := []string{se.DedupKey}
 	if e.Kind.IsRecovery() {
-		keys = e.ClearsKeys()
+		keys = nil
+		for _, k := range e.ClearsKeys() {
+			keys = append(keys, throttleKey(*e, k))
+		}
 	}
 	sent := false
 	var clears notify.Severity
@@ -163,6 +223,16 @@ func (s *Service) throttle(ctx context.Context, sc *store.Scoped, se store.Notif
 		e.Clears = clears
 	}
 	return sent, states, nil
+}
+
+// throttleKey is key, an event's dedup key, as the throttle keeps it: a
+// box event's keys are apart from the default organisation's own, so the
+// two never share a state.
+func throttleKey(e notify.Event, key string) string {
+	if e.Box {
+		return "box/" + key
+	}
+	return key
 }
 
 // orgPlan is where org's event e goes, by its rules. Each recipient gets
