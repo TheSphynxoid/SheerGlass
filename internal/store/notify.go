@@ -259,6 +259,18 @@ func (sc *Scoped) PendingNotifyEvents(ctx context.Context, limit int) ([]NotifyE
 	return out, rows.Err()
 }
 
+// NotifyEvent returns the handle's event id; ErrNotFound if the handle
+// has no such event (another app's, or another organisation's).
+func (sc *Scoped) NotifyEvent(ctx context.Context, id string) (NotifyEvent, error) {
+	e, err := scanEvent(sc.Q().QueryRowContext(ctx, `SELECT `+eventCols+` FROM notify_events
+		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND id=@id`,
+		sql.Named("id", id)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return NotifyEvent{}, ErrNotFound
+	}
+	return e, err
+}
+
 // SetNotifyEventState sets an event's state; ErrNotFound if the handle
 // has no such event.
 func (sc *Scoped) SetNotifyEventState(ctx context.Context, id, state string) error {

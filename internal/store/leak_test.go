@@ -579,6 +579,14 @@ func notifyFixtures() map[string]func(*Scoped) []result {
 			v, err := sc.PendingNotifyEvents(ctx, 100)
 			return []result{res(err, v)}
 		},
+		"NotifyEvent": func(sc *Scoped) []result {
+			var out []result
+			for _, id := range []string{"ev-a1", "ev-a2", "ev-org", "ev-box"} {
+				v, err := sc.NotifyEvent(ctx, id)
+				out = append(out, res(err, v))
+			}
+			return out
+		},
 		"SetNotifyEventState": func(sc *Scoped) []result {
 			var out []result
 			for _, id := range []string{"ev-a1", "ev-a2", "ev-org", "ev-box"} {

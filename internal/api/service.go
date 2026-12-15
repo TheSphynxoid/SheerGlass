@@ -164,6 +164,8 @@ type Service struct {
 	followChecked func()
 	// notify is what notifications reach the network with (notifydeps.go).
 	notify notifyDeps
+	// deliver is the notification worker's state (notifydeliver.go).
+	deliver deliverState
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex
