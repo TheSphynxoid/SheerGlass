@@ -941,3 +941,69 @@ type RuleRequest struct {
 	Email      bool     `json:"email,omitempty"`
 	Enabled    *bool    `json:"enabled,omitempty"`
 }
+
+// Notification is one row of a person's inbox: an event of one of their
+// organisations (Org its slug, OrgName its name) or, for an operator, of
+// the box (Box, with no organisation). App is the app's current name ("" for
+// an organisation's or the box's own event) and Node the node's id. Link is
+// where the event is seen in the UI, when it has one.
+type Notification struct {
+	ID       string    `json:"id"`
+	Org      string    `json:"org,omitempty"`
+	OrgName  string    `json:"org_name,omitempty"`
+	Box      bool      `json:"box,omitempty"`
+	Kind     string    `json:"kind"`
+	Severity string    `json:"severity"`
+	App      string    `json:"app,omitempty"`
+	Node     string    `json:"node,omitempty"`
+	Subject  string    `json:"subject,omitempty"`
+	Title    string    `json:"title"`
+	Body     string    `json:"body,omitempty"`
+	Link     string    `json:"link,omitempty"`
+	Read     bool      `json:"read"`
+	At       time.Time `json:"at"`
+}
+
+// InboxQuery narrows an inbox read: only unread rows, one organisation
+// (its slug; the box's rows are left out), one kind, one app (by name),
+// one severity, rows before a time (a page), at most Limit (0: 50; at
+// most 200).
+type InboxQuery struct {
+	Unread   bool      `json:"unread,omitempty"`
+	Org      string    `json:"org,omitempty"`
+	Kind     string    `json:"kind,omitempty"`
+	App      string    `json:"app,omitempty"`
+	Severity string    `json:"severity,omitempty"`
+	Before   time.Time `json:"before,omitzero"`
+	Limit    int       `json:"limit,omitempty"`
+}
+
+// UnreadResponse is how many inbox rows the caller has not read.
+type UnreadResponse struct {
+	Unread int `json:"unread"`
+}
+
+// MarkReadRequest marks inbox rows read: those of IDs (event ids), or
+// every one the caller reads with All. Exactly one of the two is given.
+type MarkReadRequest struct {
+	IDs []string `json:"ids,omitempty"`
+	All bool     `json:"all,omitempty"`
+}
+
+// MuteView is one of a person's mutes in the organisation: a kind, an app
+// (by name), or both, until a time (zero: until removed). A mute stops
+// email only; the inbox always gets the event.
+type MuteView struct {
+	ID    string    `json:"id"`
+	Kind  string    `json:"kind,omitempty"`
+	App   string    `json:"app,omitempty"`
+	Until time.Time `json:"until,omitzero"`
+}
+
+// MuteRequest mutes a kind, an app (by name), or both. For is how long,
+// as a duration ("2h", "30m"); empty is until removed.
+type MuteRequest struct {
+	Kind string `json:"kind,omitempty"`
+	App  string `json:"app,omitempty"`
+	For  string `json:"for,omitempty"`
+}

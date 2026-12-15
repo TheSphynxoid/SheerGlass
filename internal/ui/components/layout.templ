@@ -52,6 +52,9 @@ type LayoutProps struct {
 	// NoSettings drops Settings from the sidebar: the session lacks one of
 	// the /settings route's permissions (settings.read, app.read, org.read).
 	NoSettings bool
+	// Unread is how many of the person's notifications are unread: the
+	// bell in the top bar shows it (nothing at 0, "99+" above 99).
+	Unread int
 }
 
 // OrgChoice is one organisation of the switcher: the slug the switch form

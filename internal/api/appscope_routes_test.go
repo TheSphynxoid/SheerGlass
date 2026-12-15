@@ -166,6 +166,13 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// olga's mute of y: dee never removes it, nor learns it exists.
+	const olgaMute = "mute-olga-y"
+	if err := all.PutNotifyMute(ctx, store.NotifyMute{ID: olgaMute, AccountID: olga.ID, AppID: appIDOf(t, f.st, org, "y"),
+		CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
 	appBody := func(v func(app string) any) func(string) string {
 		return func(app string) string { return jsonBody(v(app)) }
 	}
@@ -296,12 +303,20 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/notify/rules":                   {kind: scopeList},
 		"PUT /v1/notify/rules/{name}":            {kind: scopeNowhere, body: func(string) string { return `{"apps":["y"],"roles":["owner"]}` }},
 		"DELETE /v1/notify/rules/{name}":         {kind: scopeNowhere},
-		"POST /v1/signin":                        skipTokenless,
-		"POST /v1/invites/accept":                skipTokenless,
-		"POST /v1/account/totp":                  skipTokenless,
-		"POST /v1/account/totp/rotate":           skipAccount,
-		"POST /v1/account/totp/rotate/confirm":   skipAccount,
-		"POST /v1/account/join":                  skipAccount,
+		// The person's own inbox and mutes: lists of their own rows; a
+		// mute naming y answers as an unknown app, olga's as an unknown id.
+		"GET /v1/notifications":                {kind: scopeList},
+		"GET /v1/notifications/unread":         {kind: scopeList},
+		"POST /v1/notifications/read":          {kind: scopeMember, body: func(string) string { return `{"all":true}` }},
+		"GET /v1/notify/mutes":                 {kind: scopeList},
+		"POST /v1/notify/mutes":                {kind: scopeApp, held: true, body: func(app string) string { return `{"app":"` + app + `"}` }},
+		"DELETE /v1/notify/mutes/{id}":         {kind: scopeRecord, ids: []string{olgaMute}},
+		"POST /v1/signin":                      skipTokenless,
+		"POST /v1/invites/accept":              skipTokenless,
+		"POST /v1/account/totp":                skipTokenless,
+		"POST /v1/account/totp/rotate":         skipAccount,
+		"POST /v1/account/totp/rotate/confirm": skipAccount,
+		"POST /v1/account/join":                skipAccount,
 	}
 	for _, rt := range routeTable {
 		if _, ok := cases[rt.pattern]; !ok {

@@ -1461,6 +1461,40 @@ secret: the person does.
 In the web UI they are on the Notifications page, under Settings. A
 webhook's secret is shown once after it is added, with a copy button.
 
+### Your inbox and mutes
+
+```sh
+sheerglass notifications [--unread] [--org acme] [--app shop] [--kind deploy.failed] [--severity critical] [--json]
+                                                     # ID WHEN SEVERITY WHERE TITLE READ, newest first
+sheerglass notifications read 3f2a9c01d4e5b6a7 [...] # mark these read
+sheerglass notifications read --all                  # mark every one read
+sheerglass notify mutes [--json]                     # your mutes in force: ID KIND APP UNTIL
+sheerglass notify mute --kind service.down --app shop --for 2h   # --kind, --app or both; no --for: until removed
+sheerglass notify unmute 9b1c2d3e4f5a6b7c
+```
+
+The inbox is the notifications the rules sent you, across every
+organisation you belong to (each row names its organisation; an operator's
+also holds the box's own events, marked `box`). What you see is filtered by
+your access now: an alert about an app you no longer reach is hidden, and
+an organisation's own events (a node down, a token expiring) need access to
+the organisation, not only to some apps. An app you reach nowhere answers
+`app "<name>" not found`, as an app that does not exist. Up to 50 rows by
+default (`limit`, at most 200; the API's `before` pages back).
+
+An agent reads the inbox of its grant's organisation alone; an integration
+token has no inbox (403). Marking read names ids or `--all`, never neither;
+an id that is not yours changes nothing.
+
+A mute is yours, in the organisation your token is of: a kind, an app, or
+both, for a while (`--for`) or until removed. It stops email only: the
+inbox always gets the event, a critical one above all. A mute is audited
+as `notify.mute` and `notify.unmute`.
+
+In the web UI the bell beside the sign-out menu shows how many are unread
+("99+" above 99) and opens the Inbox page, which filters by organisation,
+app and severity, marks all read, and lists, adds and removes your mutes.
+
 ### Operators: the platform
 
 ```sh

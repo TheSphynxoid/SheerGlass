@@ -1453,3 +1453,63 @@ func (c *Client) DeleteRule(ctx context.Context, name string) error {
 	_, err := c.do(ctx, http.MethodDelete, "/v1/notify/rules/"+seg(name), c.Token, nil, nil)
 	return err
 }
+
+// Notifications lists the caller's notifications, newest first, narrowed
+// by q.
+func (c *Client) Notifications(ctx context.Context, q InboxQuery) ([]Notification, error) {
+	v := url.Values{}
+	if q.Unread {
+		v.Set("unread", "true")
+	}
+	for k, s := range map[string]string{"org": q.Org, "kind": q.Kind, "app": q.App, "severity": q.Severity} {
+		if s != "" {
+			v.Set(k, s)
+		}
+	}
+	if !q.Before.IsZero() {
+		v.Set("before", q.Before.UTC().Format(time.RFC3339Nano))
+	}
+	if q.Limit > 0 {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	path := "/v1/notifications"
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	var out []Notification
+	_, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out)
+	return out, err
+}
+
+// UnreadCount is how many of the caller's notifications are unread.
+func (c *Client) UnreadCount(ctx context.Context) (int, error) {
+	var out UnreadResponse
+	_, err := c.do(ctx, http.MethodGet, "/v1/notifications/unread", c.Token, nil, &out)
+	return out.Unread, err
+}
+
+// MarkRead marks the caller's notifications read: req.IDs, or all.
+func (c *Client) MarkRead(ctx context.Context, req MarkReadRequest) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/notifications/read", c.Token, req, nil)
+	return err
+}
+
+// Mutes lists the caller's mutes in force in the organisation.
+func (c *Client) Mutes(ctx context.Context) ([]MuteView, error) {
+	var out []MuteView
+	_, err := c.do(ctx, http.MethodGet, "/v1/notify/mutes", c.Token, nil, &out)
+	return out, err
+}
+
+// SetMute mutes a kind, an app, or both.
+func (c *Client) SetMute(ctx context.Context, req MuteRequest) (MuteView, error) {
+	var out MuteView
+	_, err := c.do(ctx, http.MethodPost, "/v1/notify/mutes", c.Token, req, &out)
+	return out, err
+}
+
+// DeleteMute removes one of the caller's mutes.
+func (c *Client) DeleteMute(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/notify/mutes/"+seg(id), c.Token, nil, nil)
+	return err
+}

@@ -239,6 +239,16 @@ var methodTable = map[string]methodDecl{
 	"TestChannel":         {check: orgCheck(authz.NotifyManage), risk: notRisky},
 	"SaveRule":            {check: filterCheck(authz.NotifyManage), risk: always("change a notification rule")},
 	"DeleteRule":          {check: filterCheck(authz.NotifyManage), risk: always("remove a notification rule")},
+	// A person's own inbox and mutes. The inbox spans the person's
+	// organisations, each read through their access there now (an
+	// agent's: its grant's organisation alone), so it checks no one
+	// permission; a mute is a member's own, in their organisation.
+	"Inbox":       {check: noCheck(), risk: notRisky, reads: true},
+	"UnreadCount": {check: noCheck(), risk: notRisky, reads: true},
+	"MarkRead":    {check: noCheck(), risk: notRisky},
+	"Mutes":       {check: memberCheck(), risk: notRisky, reads: true},
+	"SetMute":     {check: memberCheck(), risk: always("mute notifications")},
+	"DeleteMute":  {check: memberCheck(), risk: always("unmute notifications")},
 	// Membership and the organisation itself: owners only.
 	"SetMemberAccess":    {check: orgCheck(authz.MembersManage), risk: always("change a member's access")},
 	"RemoveMemberAccess": {check: orgCheck(authz.MembersManage), risk: always("remove a member's access to an app")},

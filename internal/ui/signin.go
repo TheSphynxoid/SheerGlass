@@ -231,6 +231,9 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 		// The requests waiting for this person (not an owner's view of others').
 		l.Pending = m.pending(r)
 	}
+	// The bell: the person's unread notifications, across their
+	// organisations (UnreadCount filters each by their access now).
+	l.Unread = u.unread(r.Context(), q.actor)
 	orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
 	if err != nil {
 		log.Printf("sheerglassd: ui: organisations for the switcher: %v", err)

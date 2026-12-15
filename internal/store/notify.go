@@ -477,25 +477,28 @@ func (sc *Scoped) Inbox(ctx context.Context, accountID string, f InboxFilter) ([
 }
 
 // UnreadCount counts an account's unread inbox rows of the handle's apps
-// in the handle's organisation, the box's rows included.
-func (sc *Scoped) UnreadCount(ctx context.Context, accountID string) (int, error) {
+// in the handle's organisation: the box's rows alone (box), or without
+// them, as Inbox's BoxOnly reads them, so a row is never counted twice.
+func (sc *Scoped) UnreadCount(ctx context.Context, accountID string, box bool) (int, error) {
 	var n int
 	err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_inbox
 		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
-			AND account_id=@account AND read_at=0`, sql.Named("account", accountID)).Scan(&n)
+			AND account_id=@account AND box=@box AND read_at=0`,
+		sql.Named("account", accountID), sql.Named("box", boolInt(box))).Scan(&n)
 	return n, err
 }
 
 // MarkRead marks an account's unread rows of eventIDs (nil: every row) of
-// the handle's apps read at at, and returns how many it marked.
-func (sc *Scoped) MarkRead(ctx context.Context, accountID string, eventIDs []string, at time.Time) (int, error) {
+// the handle's apps read at at: the box's rows alone (box), or without
+// them, as Inbox's BoxOnly reads them. It returns how many it marked.
+func (sc *Scoped) MarkRead(ctx context.Context, accountID string, eventIDs []string, box bool, at time.Time) (int, error) {
 	every := eventIDs == nil
 	return rowsAffected(sc.Q().ExecContext(ctx, `UPDATE notify_inbox SET read_at=@at
 		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
-			AND account_id=@account AND read_at=0
+			AND account_id=@account AND box=@box AND read_at=0
 			AND (@every=1 OR event_id IN (SELECT value FROM json_each(@ids)))`,
-		sql.Named("at", ts(at)), sql.Named("account", accountID), sql.Named("every", boolInt(every)),
-		sql.Named("ids", jsonList(eventIDs))))
+		sql.Named("at", ts(at)), sql.Named("account", accountID), sql.Named("box", boolInt(box)),
+		sql.Named("every", boolInt(every)), sql.Named("ids", jsonList(eventIDs))))
 }
 
 const deliveryCols = `id,event_id,medium,channel_id,account_id,state,attempts,next_at,last_error,created_at,sent_at`

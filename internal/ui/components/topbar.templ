@@ -1,7 +1,8 @@
 package components
 
 // Topbar is the darkened-glass bar over the page: the org / node
-// breadcrumb, the live indicator, the page's actions and the sign-out menu.
+// breadcrumb, the live indicator, the page's actions, the inbox's bell and
+// the sign-out menu.
 templ Topbar(p LayoutProps) {
 	<header class="topbar">
 		<span class="crumb">
@@ -51,6 +52,7 @@ templ Topbar(p LayoutProps) {
 				@p.Actions
 			</div>
 		}
+		@Bell(p.Unread)
 		<details class="menu" data-menu>
 			<summary class="btn">
 				@Icon("log-out")

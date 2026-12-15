@@ -203,6 +203,11 @@ func (m memberReader) pending(r *http.Request) int {
 	return n
 }
 
+// mutes are the person's mutes in force in the session's organisation.
+func (m memberReader) mutes(ctx context.Context) ([]api.MuteView, error) {
+	return m.u.svc.Mutes(ctx, m.a)
+}
+
 // deployments are the app's latest limit deployments (an app with no spec
 // is not found).
 func (ar appReader) deployments(ctx context.Context, limit int) ([]api.Deployment, error) {

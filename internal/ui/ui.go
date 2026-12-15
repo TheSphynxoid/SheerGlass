@@ -255,6 +255,13 @@ var routes = []struct {
 	{Route{http.MethodPost, "/approvals/{id}/approve", api.ClassPublic}, action, needMember, (*UI).approveHold},
 	{Route{http.MethodPost, "/approvals/{id}/deny", api.ClassPublic}, action, needMember, (*UI).denyHold},
 	{Route{http.MethodPost, "/approvals/{id}/fill", api.ClassPublic}, action, needsOrg(authz.SecretsWrite, authz.AppRead, authz.OrgRead), (*UI).fillHold},
+	// The person's inbox, across their organisations (an operator's of no
+	// organisation: the box's), and their mutes in the session's
+	// organisation (a member's: the service checks it).
+	{Route{http.MethodGet, "/notifications", api.ClassPublic}, page, needSession, (*UI).inboxPage},
+	{Route{http.MethodPost, "/notifications/read", api.ClassPublic}, action, needSession, (*UI).markRead},
+	{Route{http.MethodPost, "/notifications/mutes", api.ClassPublic}, action, needMember, (*UI).setMute},
+	{Route{http.MethodPost, "/notifications/mutes/{id}/delete", api.ClassPublic}, action, needMember, (*UI).deleteMute},
 	{Route{http.MethodPost, "/sign-out", api.ClassPublic}, action, needSession, (*UI).signOut},
 	{Route{http.MethodPost, "/sign-out-everywhere", api.ClassPublic}, action, needSession, (*UI).signOutEverywhere},
 	{Route{http.MethodGet, "/platform", api.ClassPrivate}, platform, needPlatform, (*UI).platformOverview},

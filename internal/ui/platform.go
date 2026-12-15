@@ -35,6 +35,7 @@ func (u *UI) platformShell(r *http.Request, q *request, title, active string) co
 		l := components.LayoutProps{
 			Title: title, Active: active, Org: "Platform", Account: q.actor.Name,
 			CSRF: q.csrf(), Assets: u.assets, Version: u.version, Operator: true, PlatformOnly: true,
+			Unread: u.unread(r.Context(), q.actor),
 		}
 		// An account that has since become a member of an organisation can
 		// switch into it without signing in again.

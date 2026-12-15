@@ -161,7 +161,7 @@ func TestInboxScopedByAppIDs(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Event.ID != "e1" || got[0].OrgID != "o1" {
 		t.Errorf("Inbox on {a1} = %+v, %v; want e1 alone", got, err)
 	}
-	if n, err := one.UnreadCount(ctx, "acc1"); err != nil || n != 1 {
+	if n, err := one.UnreadCount(ctx, "acc1", false); err != nil || n != 1 {
 		t.Errorf("UnreadCount on {a1} = %d, %v; want 1", n, err)
 	}
 	got, err = all.Inbox(ctx, "acc1", InboxFilter{})
@@ -172,7 +172,7 @@ func TestInboxScopedByAppIDs(t *testing.T) {
 	if err != nil || !slices.Equal(ids, []string{"e3", "e2", "e1"}) {
 		t.Errorf("Inbox on every app = %v, %v; want e3 e2 e1 (newest first)", ids, err)
 	}
-	if n, err := all.UnreadCount(ctx, "acc1"); err != nil || n != 3 {
+	if n, err := all.UnreadCount(ctx, "acc1", false); err != nil || n != 3 {
 		t.Errorf("UnreadCount on every app = %d, %v; want 3", n, err)
 	}
 	// An app-scoped handle never writes another app's or the
@@ -197,7 +197,7 @@ func TestInboxFilters(t *testing.T) {
 	putEventInbox(t, all, "acc", NotifyEvent{ID: "e1", AppID: a1, Kind: "deploy.failed", Severity: "critical", DedupKey: "k", At: time.Unix(0, 1)})
 	putEventInbox(t, all, "acc", NotifyEvent{ID: "e2", AppID: a2, Kind: "service.down", Severity: "warning", DedupKey: "k", At: time.Unix(0, 2)})
 	putEventInbox(t, all, "acc", NotifyEvent{ID: "box", Box: true, Kind: "upgrade.available", Severity: "info", DedupKey: "k", At: time.Unix(0, 3)})
-	if _, err := all.MarkRead(ctx, "acc", []string{"e2"}, time.Unix(0, 9)); err != nil {
+	if _, err := all.MarkRead(ctx, "acc", []string{"e2"}, false, time.Unix(0, 9)); err != nil {
 		t.Fatal(err)
 	}
 	ids := func(f InboxFilter) []string {
@@ -248,19 +248,19 @@ func TestMarkReadOnlyOwnRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, err := all.MarkRead(ctx, "acc1", nil, time.Unix(0, 5)); err != nil || n != 2 {
+	if n, err := all.MarkRead(ctx, "acc1", nil, false, time.Unix(0, 5)); err != nil || n != 2 {
 		t.Errorf("MarkRead(acc1, all) = %d, %v; want 2", n, err)
 	}
-	if n, err := all.UnreadCount(ctx, "acc2"); err != nil || n != 2 {
+	if n, err := all.UnreadCount(ctx, "acc2", false); err != nil || n != 2 {
 		t.Errorf("acc2's unread after acc1 read all = %d, %v; want 2", n, err)
 	}
-	if n, err := all.MarkRead(ctx, "acc2", []string{}, time.Unix(0, 5)); err != nil || n != 0 {
+	if n, err := all.MarkRead(ctx, "acc2", []string{}, false, time.Unix(0, 5)); err != nil || n != 0 {
 		t.Errorf("MarkRead(acc2, none) = %d, %v; want 0", n, err)
 	}
-	if n, err := all.MarkRead(ctx, "acc2", []string{"e2"}, time.Unix(0, 5)); err != nil || n != 1 {
+	if n, err := all.MarkRead(ctx, "acc2", []string{"e2"}, false, time.Unix(0, 5)); err != nil || n != 1 {
 		t.Errorf("MarkRead(acc2, e2) = %d, %v; want 1", n, err)
 	}
-	if n, err := all.MarkRead(ctx, "acc2", []string{"e2"}, time.Unix(0, 6)); err != nil || n != 0 {
+	if n, err := all.MarkRead(ctx, "acc2", []string{"e2"}, false, time.Unix(0, 6)); err != nil || n != 0 {
 		t.Errorf("MarkRead(acc2, e2) again = %d, %v; want 0 (already read)", n, err)
 	}
 }

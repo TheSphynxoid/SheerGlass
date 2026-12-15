@@ -267,6 +267,9 @@
     height: 15px;
     stroke-width: 1.6;
   }
+  .bell .nav-count {
+    margin-left: 2px;
+  }
   .nav-count {
     margin-left: auto;
     padding: 0 6px;

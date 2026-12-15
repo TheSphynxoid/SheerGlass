@@ -178,6 +178,12 @@ var parity = []parityRow{
 		APIRoute: "PUT /v1/notify/rules/{name}", APIHandler: "handleSaveRule", CLI: "notify rules set"},
 	{UIRoute: "POST /notify/rules/{name}/delete", UIHandler: "deleteRule", ServiceMethod: "DeleteRule",
 		APIRoute: "DELETE /v1/notify/rules/{name}", APIHandler: "handleDeleteRule", CLI: "notify rules remove"},
+	{UIRoute: "POST /notifications/read", UIHandler: "markRead", ServiceMethod: "MarkRead",
+		APIRoute: "POST /v1/notifications/read", APIHandler: "handleMarkRead", CLI: "notifications read"},
+	{UIRoute: "POST /notifications/mutes", UIHandler: "setMute", ServiceMethod: "SetMute",
+		APIRoute: "POST /v1/notify/mutes", APIHandler: "handleSetMute", CLI: "notify mute"},
+	{UIRoute: "POST /notifications/mutes/{id}/delete", UIHandler: "deleteMute", ServiceMethod: "DeleteMute",
+		APIRoute: "DELETE /v1/notify/mutes/{id}", APIHandler: "handleDeleteMute", CLI: "notify unmute"},
 	{UIRoute: "POST /notify/channels/{name}/delete", UIHandler: "deleteChannel", ServiceMethod: "DeleteChannel",
 		APIRoute: "DELETE /v1/notify/channels/{name}", APIHandler: "handleDeleteChannel", CLI: "notify channels remove"},
 }
@@ -292,6 +298,8 @@ var parityForm = map[string]url.Values{
 	"POST /notify/rules":                  {"name": {"crit"}, "severity": {"critical"}, "role": {"owner"}, "channel": {"pager"}, "enabled": {"yes"}},
 	"POST /notify/rules/{name}":           {"severity": {"critical"}, "role": {"owner"}, "channel": {"ops"}, "email": {"yes"}, "enabled": {"yes"}},
 	"POST /notify/rules/{name}/delete":    {"confirm": {"yes"}},
+	"POST /notifications/read":            {"all": {"yes"}},
+	"POST /notifications/mutes":           {"kind": {"service.down"}, "for": {"2h"}},
 }
 
 // samplePath fills a route pattern's wildcards with sample values.

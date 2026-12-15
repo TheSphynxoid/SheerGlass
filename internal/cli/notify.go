@@ -9,7 +9,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
 
-const notifyUsage = "notify channels [add|set|remove|test|rotate-secret] ... | notify rules [set|remove] ..."
+const notifyUsage = "notify channels [add|set|remove|test|rotate-secret] ... | notify rules [set|remove] ... | notify mutes | notify mute ... | notify unmute <id>"
 
 // notify manages the organisation's notification channels and rules.
 func (c *CLI) notify(ctx context.Context, args []string) error {
@@ -21,6 +21,12 @@ func (c *CLI) notify(ctx context.Context, args []string) error {
 		return c.notifyChannels(ctx, orgChannelCmds, args[1:])
 	case "rules":
 		return c.notifyRules(ctx, args[1:])
+	case "mutes":
+		return c.notifyMutes(ctx, args[1:])
+	case "mute":
+		return c.notifyMute(ctx, args[1:])
+	case "unmute":
+		return c.notifyUnmute(ctx, args[1:])
 	}
 	return errors.New("usage: sheerglass " + notifyUsage)
 }

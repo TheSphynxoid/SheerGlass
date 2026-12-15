@@ -641,17 +641,21 @@ func notifyFixtures() map[string]func(*Scoped) []result {
 			return append(out, res(err, v))
 		},
 		"UnreadCount": func(sc *Scoped) []result {
-			n, err1 := sc.UnreadCount(ctx, "shared")
-			m, err2 := sc.UnreadCount(ctx, "o2only")
-			// shared's seeded rows (a1, a2, org, box) and AddInbox's two.
-			return []result{atMost(sc, err1, "UnreadCount(shared)", n, 1, 6), atMost(sc, err2, "UnreadCount(o2only)", m, 0, 0)}
+			n, err1 := sc.UnreadCount(ctx, "shared", false)
+			b, err3 := sc.UnreadCount(ctx, "shared", true)
+			m, err2 := sc.UnreadCount(ctx, "o2only", false)
+			mb, err4 := sc.UnreadCount(ctx, "o2only", true)
+			// shared's seeded rows (a1, a2, org; box) and AddInbox's two.
+			return []result{atMost(sc, err1, "UnreadCount(shared)", n, 1, 5), atMost(sc, err3, "UnreadCount(shared, box)", b, 0, 1),
+				atMost(sc, err2, "UnreadCount(o2only)", m, 0, 0), atMost(sc, err4, "UnreadCount(o2only, box)", mb, 0, 0)}
 		},
 		"MarkRead": func(sc *Scoped) []result {
-			n1, err1 := sc.MarkRead(ctx, "shared", []string{"ev-a2"}, at)
-			n2, err2 := sc.MarkRead(ctx, "o2only", nil, at)
-			n3, err3 := sc.MarkRead(ctx, "shared", nil, at)
+			n1, err1 := sc.MarkRead(ctx, "shared", []string{"ev-a2"}, false, at)
+			n2, err2 := sc.MarkRead(ctx, "o2only", nil, false, at)
+			n3, err3 := sc.MarkRead(ctx, "shared", nil, false, at)
+			n4, err4 := sc.MarkRead(ctx, "shared", nil, true, at)
 			return []result{atMost(sc, err1, "MarkRead(ev-a2)", n1, 0, 1), atMost(sc, err2, "MarkRead(o2only)", n2, 0, 0),
-				atMost(sc, err3, "MarkRead(shared)", n3, 1, 6)}
+				atMost(sc, err3, "MarkRead(shared)", n3, 1, 5), atMost(sc, err4, "MarkRead(shared, box)", n4, 0, 1)}
 		},
 		"PutDelivery": func(sc *Scoped) []result {
 			return []result{

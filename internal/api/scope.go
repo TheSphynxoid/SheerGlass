@@ -150,6 +150,7 @@ var systemScopeCallers = map[string]string{
 	"Service.RotateWebhookSecret": "channel secrets are the organisation's, not an app's",
 	"Service.TestChannel":         "channel secrets are the organisation's, not an app's",
 	"Service.boxChannels":         "the box's channels are the operators', kept in the default organisation; it refuses an actor without the operator flag before making the handle",
+	"Service.inboxSources":        "an operator's box notifications, kept in the default organisation: read only for an actor with the operator flag, and only the box's rows (BoxOnly)",
 
 	// The notification worker: the box itself raises, routes and delivers.
 	"Service.raise":        "notifications are routed across the organisation's apps by the box itself: an event is written to its organisation's outbox, whichever app it is about",

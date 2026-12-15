@@ -1160,6 +1160,21 @@
         },
         "type": "object"
       },
+      "MarkReadRequest": {
+        "description": "MarkReadRequest marks inbox rows read: those of IDs (event ids), or every one the caller reads with All. Exactly one of the two is given.",
+        "properties": {
+          "all": {
+            "type": "boolean"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "MemberChange": {
         "description": "MemberChange is what changing or removing a member revoked in the org.",
         "properties": {
@@ -1269,6 +1284,40 @@
             "type": "string"
           },
           "to": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MuteRequest": {
+        "description": "MuteRequest mutes a kind, an app (by name), or both. For is how long, as a duration (\"2h\", \"30m\"); empty is until removed.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "for": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "MuteView": {
+        "description": "MuteView is one of a person's mutes in the organisation: a kind, an app (by name), or both, until a time (zero: until removed). A mute stops email only; the inbox always gets the event.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "until": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -1492,6 +1541,55 @@
           "sealing": {
             "description": "Sealing says the node has a public key, so secrets bound for it are sealed to it; false means they would travel in plaintext.",
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "Notification": {
+        "description": "Notification is one row of a person's inbox: an event of one of their organisations (Org its slug, OrgName its name) or, for an operator, of the box (Box, with no organisation). App is the app's current name (\"\" for an organisation's or the box's own event) and Node the node's id. Link is where the event is seen in the UI, when it has one.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "box": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "link": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "org_name": {
+            "type": "string"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -2436,6 +2534,15 @@
               "type": "string"
             },
             "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "UnreadResponse": {
+        "description": "UnreadResponse is how many inbox rows the caller has not read.",
+        "properties": {
+          "unread": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -6462,6 +6569,171 @@
         "x-sheerglass-class": "node"
       }
     },
+    "/v1/notifications": {
+      "get": {
+        "description": "An agent reads its grant's organisation alone; an integration token has no inbox (403).",
+        "operationId": "Inbox",
+        "parameters": [
+          {
+            "description": "true: only unread notifications.",
+            "in": "query",
+            "name": "unread",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Only this organisation's (its slug); leaves out the box's.",
+            "in": "query",
+            "name": "org",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this kind (deploy.failed, service.down...).",
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this app's; an app the caller reads nowhere answers 404.",
+            "in": "query",
+            "name": "app",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this severity: critical, warning or info.",
+            "in": "query",
+            "name": "severity",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only notifications before this time (RFC 3339): the next page.",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "At most this many (50 by default, 200 at most).",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Notification"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The caller's notifications, newest first, across their organisations (and the box's, for an operator).",
+        "tags": [
+          "notifications"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/notifications/read": {
+      "post": {
+        "description": "An id that is not the caller's changes nothing and is not told apart from an unknown one.",
+        "operationId": "MarkRead",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Mark notifications read, by id or all of them.",
+        "tags": [
+          "notifications"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/notifications/unread": {
+      "get": {
+        "operationId": "UnreadCount",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "How many of the caller's notifications are unread: the bell's count.",
+        "tags": [
+          "notifications"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
     "/v1/notify/channels": {
       "get": {
         "operationId": "NotifyChannels",
@@ -6723,6 +6995,120 @@
         "x-sheerglass-permissions": [
           "notify.manage"
         ]
+      }
+    },
+    "/v1/notify/mutes": {
+      "get": {
+        "operationId": "Mutes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MuteView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The caller's mutes in the organisation that are in force.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      },
+      "post": {
+        "description": "A mute stops email only: the inbox always gets the event.",
+        "operationId": "SetMute",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MuteView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Mute a kind, an app, or both, for a while or until removed.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/notify/mutes/{id}": {
+      "delete": {
+        "operationId": "DeleteMute",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Remove one of the caller's mutes.",
+        "tags": [
+          "notify"
+        ],
+        "x-sheerglass-check": "member",
+        "x-sheerglass-class": "public"
       }
     },
     "/v1/notify/rules": {

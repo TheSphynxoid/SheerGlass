@@ -1,0 +1,26 @@
+package components
+
+import "strconv"
+
+// unreadLabel is the bell's count: "99+" above 99.
+func unreadLabel(n int) string {
+	if n > 99 {
+		return "99+"
+	}
+	return strconv.Itoa(n)
+}
+
+// Bell links to the inbox and shows how many notifications are unread
+// (nothing at 0).
+templ Bell(unread int) {
+	<a class="btn bell" href="/notifications" title="Inbox">
+		@Icon("bell")
+		<span class="sr-only">Inbox</span>
+		if unread > 0 {
+			<span class="nav-count" data-unread>
+				{ unreadLabel(unread) }
+				<span class="sr-only">{ " unread" }</span>
+			</span>
+		}
+	</a>
+}

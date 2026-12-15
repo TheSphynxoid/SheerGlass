@@ -105,6 +105,13 @@ commands:
   notify rules set <name> [--kind K]... [--severity S]... [--app A]... [--role R]... [--channel C]... [--email] [--disable]
                                  (set a rule whole: who hears of which events; no --app is every app)
   notify rules remove <name> [--yes]
+  notify mutes [--json]          (your mutes in the organisation; a mute stops email only, never the inbox)
+  notify mute [--kind K] [--app A] [--for D]
+                                 (stop email of a kind, an app, or both; --for 2h, else until removed)
+  notify unmute <id>
+  notifications [--unread] [--org S] [--app A] [--kind K] [--severity S] [--json]
+                                 (your inbox, newest first, across your organisations; an agent's: its organisation's)
+  notifications read <id>... | --all
   platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
   platform nodes [--json]        (operators: every node, the organisations it is granted to, its apps)
   platform nodes grant <node> <org>
@@ -311,6 +318,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.tokens(ctx, args)
 	case "notify":
 		return c.notify(ctx, args)
+	case "notifications":
+		return c.notifications(ctx, args)
 	case "grants":
 		return c.grants(ctx, args)
 	case "platform":

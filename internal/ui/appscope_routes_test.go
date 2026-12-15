@@ -130,6 +130,10 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /notify/channels/{name}/delete": org, "POST /notify/channels/{name}/test": org,
 		"POST /notify/channels/{name}/secret": org,
 		"POST /notify/rules":                  rules, "POST /notify/rules/{name}": rules, "POST /notify/rules/{name}/delete": rules,
+		// The inbox: its ?app= filter answers y as an unknown app (the
+		// page with the refusal); a mute names its app in its form.
+		"GET /notifications": query, "POST /notifications/read": session,
+		"POST /notifications/mutes": form, "POST /notifications/mutes/{id}/delete": member,
 	}
 	var patterns []string
 	for _, rt := range routes {
