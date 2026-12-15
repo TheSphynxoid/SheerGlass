@@ -191,6 +191,7 @@ func (w *watcher) report(ctx context.Context, force bool) {
 		a.watchSkipped.Add(1)
 		return
 	}
+	applies := a.applies.Load()
 	obs, err := w.running(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -213,6 +214,12 @@ func (w *watcher) report(ctx context.Context, force bool) {
 	if carried() {
 		a.watchSkipped.Add(1)
 		return
+	}
+	if a.applies.Load() != applies {
+		// An apply ran between the listing and the lock (its report did
+		// not reach the server): the listing may predate it, and must not
+		// go out with its generation. The report lists again, bounded.
+		states = nil
 	}
 	if a.report(ctx, states) {
 		a.watchSent.Add(1)

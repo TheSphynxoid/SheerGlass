@@ -1810,6 +1810,13 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	// One hung service or a slow engine no longer holds up every other
 	// container's inspect and probe.
 	each(len(work), ObserveParallel, func(i int) { work[i]() })
+	// A ctx that ended during the inspects and probes leaves some states
+	// unread (zero restart counts and exit codes) and some probes judged
+	// unhealthy for want of time: nothing of it is reported, the caller
+	// says it could not tell instead.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("observe containers: %w", err)
+	}
 	return out, nil
 }
 

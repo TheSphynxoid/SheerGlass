@@ -161,6 +161,9 @@ type Agent struct {
 	// watchSkipped those it left out (a later report carried the change, or
 	// the engine did not answer in time).
 	watchSent, watchSkipped atomic.Int64
+	// applies counts the applies begun: the watcher re-lists when one ran
+	// between its listing and the lock.
+	applies atomic.Int64
 	// disks is the last measured disk use, carried by every report.
 	disks atomic.Pointer[[]api.DiskUsage]
 	// watchClock is the watcher's clock (clock.Real when nil); a fake in
@@ -504,6 +507,7 @@ func (a *Agent) event(kind, msg string) {
 
 // apply runs the runtime on as and reports the outcome.
 func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
+	a.applies.Add(1)
 	// The runtime gets an opened copy; as, and the persisted file, stay
 	// sealed.
 	opened, oerr := a.openAssignment(as)
@@ -534,8 +538,8 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 // report sends states (nil: what the runtime observes now; when it cannot
 // tell, the report says containers_unknown), the pending events and the
 // volume usage, within ReportTimeout. Failure keeps the events for the next
-// report. Each engine call it makes (the listing, sg-edge's gateway) is
-// bounded by engineTimeout: a wedged engine makes a report that says
+// report. Each engine call it makes (the listing, sg-edge's gateway) has
+// its own engineTimeout: a wedged engine makes a report that says
 // containers_unknown, never one that holds Run's loop. It reports whether
 // the report reached the server.
 func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
@@ -546,9 +550,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 		r.Disks = a.lastDisks()
 	}
 	r.RegistryHosts = a.registryHosts()
-	ectx, ecancel := context.WithTimeout(ctx, a.engineWait())
-	defer ecancel()
-	r.EdgeGateway = a.edgeGateway(ectx)
+	r.EdgeGateway = a.edgeGatewayWithin(ctx)
 	r.PublicKey, r.KeyProof = a.reportKey()
 	outcome, outcomeFile := a.upgradeOutcome()
 	if outcome != nil {
@@ -556,7 +558,10 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 		r.Upgrade = &rec
 	}
 	if states == nil {
+		// Its own budget: a slow gateway read does not shorten it.
+		ectx, ecancel := context.WithTimeout(ctx, a.engineWait())
 		obs, err := a.Runtime.Running(ectx)
+		ecancel()
 		if err != nil {
 			a.logf("sheerglass-agent: list running containers: %v", err)
 			r.ContainersUnknown = true
@@ -738,6 +743,13 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 		}
 	}
 	return true
+}
+
+// edgeGatewayWithin is edgeGateway within engineTimeout.
+func (a *Agent) edgeGatewayWithin(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, a.engineWait())
+	defer cancel()
+	return a.edgeGateway(ctx)
 }
 
 // defaultEngineTimeout bounds each engine call a report makes.

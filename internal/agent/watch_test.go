@@ -402,3 +402,53 @@ func TestWedgedEngineNeverStopsPolling(t *testing.T) {
 		}
 	})
 }
+
+// Run's own report against a wedged engine: the listing gives up within
+// engineTimeout, the report says containers_unknown, and the loop polls on.
+func TestRunReportUnknownOnWedgedEngine(t *testing.T) {
+	fs := newFakeServer(t)
+	rt := &fakeRuntime{wedged: true}
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+	a.watchClock = clock.NewFake(watchStart)
+	a.engineTimeout = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	testwait.For(t, "the key report", func() bool { return fs.reportCount() >= 1 })
+	fs.mu.Lock()
+	first := fs.reports[0]
+	fs.mu.Unlock()
+	if !first.ContainersUnknown || len(first.Containers) != 0 {
+		t.Errorf("report with the engine wedged = unknown %v, %d containers; want unknown and none",
+			first.ContainersUnknown, len(first.Containers))
+	}
+	polls := fs.polls()
+	testwait.For(t, "Run's loop to keep polling", func() bool { return fs.polls() >= polls+3 })
+}
+
+// A listing made before an apply whose report failed never goes out with
+// the apply's generation: the watcher lists again under the lock.
+func TestWatchRelistsAfterAnApply(t *testing.T) {
+	fs := newFakeServer(t)
+	rt, changes := watchedRuntime()
+	rt.running = []runtime.Observed{{Name: "sg-a-old", State: runtime.StateRunning}}
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+	startWatch(t, a)
+	changed := takeChanged(t, changes)
+
+	a.mu.Lock() // Run's loop, about to apply
+	lists := rt.listCount()
+	changed()
+	testwait.For(t, "the watcher's listing", func() bool { return rt.listCount() == lists+1 })
+	fs.mu.Lock()
+	fs.failReports = 1 // the apply's own report does not arrive
+	fs.mu.Unlock()
+	a.apply(context.Background(), asg(2, "sg-a-new"))
+	a.mu.Unlock()
+	testwait.For(t, "the watcher's report", func() bool { return a.watchSent.Load() == 1 })
+	raw := fs.rawReports()
+	if len(raw) != 1 || !strings.Contains(raw[0], "sg-a-new") || strings.Contains(raw[0], "sg-a-old") {
+		t.Errorf("reports %q, want one naming only the applied container", raw)
+	}
+}

@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
@@ -157,5 +161,39 @@ func TestRunningReadsExitAndRestarts(t *testing.T) {
 	}
 	if strings.Contains(fmt.Sprintf("%+v", obs), "s3cr3t") {
 		t.Error("an env value reached the observed state")
+	}
+}
+
+// A ctx that ends while Running inspects and probes gives an error, never a
+// partial listing with unread exit fields or probes judged unhealthy.
+func TestRunningPastDeadlineIsUnknown(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done() // a probe that outlasts the budget
+	}))
+	t.Cleanup(app.Close)
+	u, _ := url.Parse(app.URL)
+	port, _ := strconv.Atoi(u.Port())
+	cli := apiDaemon(t, func(w http.ResponseWriter, r *http.Request, p string) bool {
+		switch p {
+		case "/containers/json":
+			fmt.Fprintf(w, `[{"Id":"c1","Names":["/sg-a-web"],"State":"running","Labels":{%q:"true"},`+
+				`"NetworkSettings":{"Networks":{"n":{"IPAddress":"127.0.0.1"}}}},`+
+				`{"Id":"c2","Names":["/sg-a-db"],"State":"exited","Labels":{%q:"true"}}]`, resolve.LabelManaged, resolve.LabelManaged)
+		case "/containers/c1/json":
+			w.Write([]byte(`{"Id":"c1","RestartCount":2,"State":{"Status":"running","Running":true,"StartedAt":"2026-12-15T07:00:00Z"}}`))
+		case "/containers/c2/json":
+			<-r.Context().Done() // the engine slows past the budget mid-inspect
+		default:
+			return false
+		}
+		return true
+	})
+	d := newDriver(cli, t.TempDir())
+	d.checks["sg-a-web"] = httpCheck{network: "n", path: "/", port: port}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	obs, err := d.Running(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) || obs != nil {
+		t.Fatalf("Running = %+v, %v; want no listing and the deadline's error", obs, err)
 	}
 }
