@@ -20,17 +20,22 @@ func TestDecideWindows(t *testing.T) {
 		before time.Duration // a second event this long after the first is suppressed
 		at     time.Duration // and one this long after is sent; 0: never sent again
 	}{
-		{"service.down", ServiceDown, 15*time.Minute - time.Second, 15 * time.Minute},
-		{"backup.failed", BackupFailed, 23 * time.Hour, 24 * time.Hour},
-		{"backup.missed", BackupMissed, 23 * time.Hour, 24 * time.Hour},
-		{"disk.low", DiskLow, 23 * time.Hour, 24 * time.Hour},
-		{"cert.expiring", CertExpiring, 23 * time.Hour, 24 * time.Hour},
+		// Fix round 2: an open incident is sent once until it closes.
+		{"service.down", ServiceDown, 15 * time.Minute, 0},
+		{"node.down", NodeDown, 24 * time.Hour, 0},
+		{"backup.failed", BackupFailed, 24 * time.Hour, 0},
+		{"cert.expiring", CertExpiring, 24 * time.Hour, 0},
 		{"token.expiring", TokenExpiring, 365 * 24 * time.Hour, 0},
 		{"upgrade.available", UpgradeAvailable, 365 * 24 * time.Hour, 0},
-		// F4: deploy and job kinds are throttled on LastSentAt alone.
+		// Only these repeat while they hold, daily.
+		{"backup.missed", BackupMissed, 23 * time.Hour, 24 * time.Hour},
+		{"disk.low", DiskLow, 23 * time.Hour, 24 * time.Hour},
+		// F4: happenings are throttled on LastSentAt alone.
 		{"deploy.failed", DeployFailed, 15*time.Minute - time.Second, 15 * time.Minute},
 		{"deploy.succeeded", DeploySucceeded, 15*time.Minute - time.Second, 15 * time.Minute},
 		{"job.failed", JobFailed, 15*time.Minute - time.Second, 15 * time.Minute},
+		{"cleanup.failed", CleanupFailed, 15*time.Minute - time.Second, 15 * time.Minute},
+		{"notify.channel_disabled", ChannelDisabled, 15*time.Minute - time.Second, 15 * time.Minute},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -44,7 +49,7 @@ func TestDecideWindows(t *testing.T) {
 			}
 			if c.at == 0 {
 				if send, _ := step(t, st, true, e, t0.Add(100*365*24*time.Hour)); send {
-					t.Fatal("a once-per-key kind was sent twice")
+					t.Fatal("an open incident was sent twice")
 				}
 				return
 			}
@@ -170,8 +175,20 @@ func TestKindTable(t *testing.T) {
 		default:
 			t.Errorf("%s: scope %q", k, k.Scope())
 		}
-		if !k.IsRecovery() && k.Window() <= 0 {
-			t.Errorf("%s: no window", k)
+		repeats := k == DiskLow || k == BackupMissed
+		switch {
+		case k.IsRecovery() || (k.Incident() && !repeats):
+			if k.Window() != 0 {
+				t.Errorf("%s: window %v; want none", k, k.Window())
+			}
+		case repeats:
+			if k.Window() != 24*time.Hour {
+				t.Errorf("%s: window %v; want a day", k, k.Window())
+			}
+		default:
+			if k.Window() != 15*time.Minute {
+				t.Errorf("%s: window %v; want 15m", k, k.Window())
+			}
 		}
 	}
 	for k, want := range map[Kind]Scope{UpgradeAvailable: ScopeBox, DiskLow: ScopeBox, NodeDown: ScopeOrg, TokenExpiring: ScopeOrg, ChannelDisabled: ScopeOrg, JobFailed: ScopeApp} {
@@ -222,5 +239,50 @@ func TestDecideFlappingHeld(t *testing.T) {
 	do(rec, 16*time.Minute)
 	if recoveries != 2 {
 		t.Fatalf("the second incident's recovery was not sent")
+	}
+}
+
+// Fix round 2: raisers raise on every check while a condition holds.
+// Raised every 2 minutes for 2 hours, a non-daily incident sends once;
+// disk.low sends once, then once more at 24h, and backup.missed likewise.
+func TestDecideRepeatedRaiseSendsOnce(t *testing.T) {
+	raise := func(e Event, from, to time.Duration, st State, found bool) (int, State, bool) {
+		sent := 0
+		for at := from; at <= to; at += 2 * time.Minute {
+			var send bool
+			send, st = Decide(st, found, e, t0.Add(at))
+			found = true
+			if send {
+				sent++
+			}
+		}
+		return sent, st, found
+	}
+	for _, k := range []Kind{ServiceDown, ServiceRestarting, ServiceUnhealthy, BackupFailed, NodeDown, CertExpiring, TokenExpiring, UpgradeAvailable} {
+		e := Event{Kind: k, AppID: "id-a1", Node: "n1", Subject: "web"}
+		if n, st, _ := raise(e, 0, 2*time.Hour, State{}, false); n != 1 || !st.Open {
+			t.Errorf("%s: %d messages in 2h of raises (open %v); want 1", k, n, st.Open)
+		}
+	}
+	for _, k := range []Kind{DiskLow, BackupMissed} {
+		e := Event{Kind: k, AppID: "id-a1", Node: "n1", Subject: "docker", Percent: 90}
+		n, st, found := raise(e, 0, 2*time.Hour, State{}, false)
+		if n != 1 {
+			t.Errorf("%s: %d messages in the first 2h; want 1", k, n)
+		}
+		// Still raised every 2 minutes, through the day and past it.
+		n, _, _ = raise(e, 2*time.Hour+2*time.Minute, 26*time.Hour, st, found)
+		if n != 1 {
+			t.Errorf("%s: %d messages from 2h to 26h; want 1 (at 24h)", k, n)
+		}
+	}
+	// A held flap is sent by a later raise once its window has passed.
+	down := Event{Kind: ServiceDown, AppID: "id-a1", Subject: "web"}
+	rec := Event{Kind: ServiceRecovered, AppID: "id-a1", Subject: "web"}
+	_, st := Decide(State{}, false, down, t0)
+	_, st = Decide(st, true, rec, t0.Add(2*time.Minute))
+	n, st, _ := raise(down, 4*time.Minute, 2*time.Hour, st, true)
+	if n != 1 || !st.Open || !st.LastSentAt.Equal(t0.Add(16*time.Minute)) {
+		t.Fatalf("held flap: %d messages, open %v, sent at %v; want 1 at 16m", n, st.Open, st.LastSentAt.Sub(t0))
 	}
 }

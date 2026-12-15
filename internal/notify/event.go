@@ -59,18 +59,23 @@ type kindInfo struct {
 	severity Severity
 	scope    Scope
 	recovers []Kind
-	// incident marks a condition that opens and closes (a recovery may
-	// follow it). Deploy and job kinds are single happenings.
+	// incident marks a condition that opens and stays open until a
+	// recovery closes it (or for good, as token.expiring and
+	// upgrade.available). Deploy, job, cleanup and channel kinds are
+	// single happenings, each failure its own.
 	incident bool
-	window   time.Duration
+	// window is, for a happening, the least time between two messages of
+	// one key; for an incident, how often an open key is sent again (0:
+	// never, until it closes and re-opens).
+	window time.Duration
 }
 
-// forever is the window of a kind sent once per key.
-const forever = time.Duration(1<<63 - 1)
-
-// window15 is the default window: at most one message per key per 15
-// minutes.
+// window15 is a happening's window, and the flap hold of an incident that
+// re-opens: at most one message per key per 15 minutes.
 const window15 = 15 * time.Minute
+
+// daily is the repeat of disk.low and backup.missed while they hold.
+const daily = 24 * time.Hour
 
 var kinds = []Kind{
 	DeployFailed, DeploySucceeded,
@@ -85,22 +90,22 @@ var kinds = []Kind{
 var kindTable = map[Kind]kindInfo{
 	DeployFailed:      {severity: Critical, scope: ScopeApp, window: window15},
 	DeploySucceeded:   {severity: Info, scope: ScopeApp, window: window15},
-	ServiceDown:       {severity: Critical, scope: ScopeApp, incident: true, window: window15},
-	ServiceRestarting: {severity: Warning, scope: ScopeApp, incident: true, window: window15},
-	ServiceUnhealthy:  {severity: Warning, scope: ScopeApp, incident: true, window: window15},
+	ServiceDown:       {severity: Critical, scope: ScopeApp, incident: true},
+	ServiceRestarting: {severity: Warning, scope: ScopeApp, incident: true},
+	ServiceUnhealthy:  {severity: Warning, scope: ScopeApp, incident: true},
 	ServiceRecovered:  {severity: Info, scope: ScopeApp, recovers: []Kind{ServiceDown, ServiceRestarting, ServiceUnhealthy}},
-	BackupFailed:      {severity: Critical, scope: ScopeApp, incident: true, window: 24 * time.Hour},
-	BackupMissed:      {severity: Warning, scope: ScopeApp, incident: true, window: 24 * time.Hour},
+	BackupFailed:      {severity: Critical, scope: ScopeApp, incident: true},
+	BackupMissed:      {severity: Warning, scope: ScopeApp, incident: true, window: daily},
 	BackupRecovered:   {severity: Info, scope: ScopeApp, recovers: []Kind{BackupFailed, BackupMissed}},
 	JobFailed:         {severity: Warning, scope: ScopeApp, window: window15},
-	NodeDown:          {severity: Critical, scope: ScopeOrg, incident: true, window: window15},
+	NodeDown:          {severity: Critical, scope: ScopeOrg, incident: true},
 	NodeRecovered:     {severity: Info, scope: ScopeOrg, recovers: []Kind{NodeDown}},
-	DiskLow:           {severity: Warning, scope: ScopeBox, incident: true, window: 24 * time.Hour},
-	CleanupFailed:     {severity: Warning, scope: ScopeBox, incident: true, window: window15},
-	CertExpiring:      {severity: Warning, scope: ScopeBox, incident: true, window: 24 * time.Hour},
-	TokenExpiring:     {severity: Info, scope: ScopeOrg, incident: true, window: forever},
-	ChannelDisabled:   {severity: Warning, scope: ScopeOrg, incident: true, window: window15},
-	UpgradeAvailable:  {severity: Info, scope: ScopeBox, incident: true, window: forever},
+	DiskLow:           {severity: Warning, scope: ScopeBox, incident: true, window: daily},
+	CleanupFailed:     {severity: Warning, scope: ScopeBox, window: window15},
+	CertExpiring:      {severity: Warning, scope: ScopeBox, incident: true},
+	TokenExpiring:     {severity: Info, scope: ScopeOrg, incident: true},
+	ChannelDisabled:   {severity: Warning, scope: ScopeOrg, window: window15},
+	UpgradeAvailable:  {severity: Info, scope: ScopeBox, incident: true},
 }
 
 // Kinds lists every kind, in the spec's order.
@@ -125,13 +130,16 @@ func (k Kind) Recovers() []Kind { return slices.Clone(kindTable[k].recovers) }
 // IsRecovery reports whether k closes other kinds.
 func (k Kind) IsRecovery() bool { return len(kindTable[k].recovers) > 0 }
 
-// Incident reports whether k opens a condition a recovery may close (or
-// that holds until it is gone). Deploy and job kinds are not incidents.
+// Incident reports whether k opens a condition that stays open until a
+// recovery closes it (token.expiring and upgrade.available never close:
+// they are sent once per key). Deploy, job, cleanup and channel kinds are
+// not incidents.
 func (k Kind) Incident() bool { return kindTable[k].incident }
 
-// Window is the least time between two messages of one key of kind k;
-// 0 for a recovery (whose sending follows the incident), and the largest
-// duration for a kind sent once per key.
+// Window is, for a kind that is not an incident, the least time between
+// two messages of one key (15 minutes). For an incident it is how often an
+// open key is sent again: a day for disk.low and backup.missed, 0 (never,
+// until it closes and re-opens) for the others. A recovery has none.
 func (k Kind) Window() time.Duration { return kindTable[k].window }
 
 // Valid reports whether s is one of the three severities.
