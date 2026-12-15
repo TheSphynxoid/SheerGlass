@@ -87,12 +87,21 @@ tests the code (the plain run, the race detector, and the tests tagged
 `docker` against the runner's Docker), then in a build job (no secrets, read-only) runs
 `sh scripts/release.sh build <tag>`: every binary, `release.json`, the
 security notice and an unsigned `SHA256SUMS`, and checks that servers on
-v0.17.4 and v0.18.0 would take the result (`sh scripts/compat-release.sh`). A second job, the only one that sees the signing key,
-signs `SHA256SUMS`, checks the whole signature chain against the built-in root
-keys (`releasesign verify`), and publishes the GitHub Release (`gh release
-create`; notes from the tag's row in the table above, or "Release <tag>" if
-there is none). The script refuses a checkout that is not clean and exactly at
-the tag, and one where the build changed a tracked file.
+v0.17.4 and v0.18.0 would take the result (`sh scripts/compat-release.sh`).
+
+A second job, the only one that sees the signing key, starts once the owner
+approves. It runs nothing that the build made, because a bad test or dependency
+there could otherwise take the key: it builds the release tool from the tag
+before it fetches the build, unpacks that outside the checkout and takes the
+release's files by name (`TestSigningJobRunsNothingFromTheBuild`). It compares
+the notice with the commit's and checks the rules again, with the tags of that
+moment. Then it signs `SHA256SUMS`, checks the whole signature chain against the
+built-in root keys (`releasesign verify`), and publishes the GitHub Release (`gh
+release create`; notes from the tag's row in the table above, or "Release
+<tag>" if there is none).
+
+`release.sh` refuses a checkout that is not clean and exactly at the tag, and
+one where the build changed a tracked file.
 
 `sh scripts/release.sh <tag>` with `RELEASE_SIGNING_KEY` set builds and signs
 into `dist/` on your own machine; it does not publish.

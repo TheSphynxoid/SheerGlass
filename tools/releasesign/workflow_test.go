@@ -86,6 +86,36 @@ func TestSigningJobRunsNothingFromTheBuild(t *testing.T) {
 	}
 }
 
+// The notice is compared with the commit, not with a file the artifact could
+// have replaced, and the rules run again on the tags of that moment.
+func TestSigningJobChecksAgain(t *testing.T) {
+	b, err := os.ReadFile("../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := parseJobs(t, b)["publish"].Steps
+	if steps[0].With["fetch-depth"] != "0" {
+		t.Error("the rules need every tag and branch: fetch-depth 0")
+	}
+	before := ""
+	for _, s := range steps {
+		if s.Name == "Sign" {
+			break
+		}
+		before += s.Run + "\n"
+	}
+	for _, want := range []string{
+		`git show "$GITHUB_SHA:release/security.json" | cmp - dist/security-notice.json`,
+		`"$RUNNER_TEMP/releasesign" patch-rule --tag "$GITHUB_REF_NAME"`,
+		`"$RUNNER_TEMP/releasesign" branch-rule --tag "$GITHUB_REF_NAME"`,
+		`"$RUNNER_TEMP/releasesign" notice-rule --tag "$GITHUB_REF_NAME"`,
+	} {
+		if !strings.Contains(before, want+"\n") {
+			t.Errorf("before it signs, the job does not run %s", want)
+		}
+	}
+}
+
 func parseJobs(t *testing.T, b []byte) map[string]workflowJob {
 	t.Helper()
 	var w struct{ Jobs map[string]workflowJob }

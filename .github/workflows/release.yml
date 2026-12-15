@@ -82,7 +82,14 @@ jobs:
           test ! -L "$RUNNER_TEMP/artifact/release-notes.md"
           cp "$RUNNER_TEMP/artifact/release-notes.md" "$RUNNER_TEMP/"
       - name: The notice is the tag's own
-        run: cmp release/security.json dist/security-notice.json
+        run: git show "$GITHUB_SHA:release/security.json" | cmp - dist/security-notice.json
+      # The approval can come days after the build, and a newer release or
+      # list in between. This job starts after it and has fetched the tags.
+      - name: Check the rules again
+        run: |
+          "$RUNNER_TEMP/releasesign" patch-rule --tag "$GITHUB_REF_NAME"
+          "$RUNNER_TEMP/releasesign" branch-rule --tag "$GITHUB_REF_NAME"
+          "$RUNNER_TEMP/releasesign" notice-rule --tag "$GITHUB_REF_NAME"
       - name: Sign
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
