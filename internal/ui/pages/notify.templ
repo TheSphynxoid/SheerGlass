@@ -18,10 +18,12 @@ type ChannelRow struct {
 }
 
 // RuleRow is one notification rule; an empty list is every value.
+// CanChange: the session may change it (notify.manage on the
+// organisation, or on every app of a rule limited to apps).
 type RuleRow struct {
 	Name                                     string
 	Kinds, Severities, Apps, Roles, Channels []string
-	Email, Enabled                           bool
+	Email, Enabled, CanChange                bool
 }
 
 // NewWebhookSecret is a webhook's signing secret just made: shown once, in
@@ -41,8 +43,9 @@ type ChannelTestRow struct {
 
 // NotifyProps is the Notifications page. CanChannels: the session holds
 // notify.manage on the organisation; CanRules: anywhere (an admin on some
-// apps sets rules limited to them). Kinds, Severities, Roles, Apps and
-// ChannelNames are the rule form's choices; Services the channel form's.
+// apps sets rules limited to them). Kinds, Severities, Roles, Apps (the
+// apps the session manages rules of) and ChannelNames are the rule form's
+// choices; Services the channel form's.
 type NotifyProps struct {
 	Layout                                         components.LayoutProps
 	CSRF                                           string
@@ -330,7 +333,7 @@ templ notifyRules(p NotifyProps) {
 								<td class="cell-muted">{ sendsTo(r) }</td>
 								<td class="cell-muted">{ onOff(r.Enabled) }</td>
 								<td class="cell-end">
-									if p.CanRules {
+									if r.CanChange {
 										@components.RowActions(rowDialog("rule", i, "menu"), "Actions for "+r.Name) {
 											@components.ActionItem(rowDialog("rule", i, "edit"), "Change…")
 											@components.ActionItem(rowDialog("rule", i, "delete"), "Remove…")

@@ -201,7 +201,12 @@ func TestAgentNeverMintsWebhookSecret(t *testing.T) {
 			t.Errorf("%s %s approved = %d %s, want refused", method, path, code, b)
 		}
 	}
-	refused("POST", "/v1/notify/channels", `{"name":"hook","service":"webhook","url":"https://hooks.example.net/p4th"}`)
+	// An agent's new webhook is refused at once, never held: no approval
+	// could make it succeed.
+	if code, _, b := h.call(t, h.agent.Token, "POST", "/v1/notify/channels", `{"name":"hook","service":"webhook","url":"https://hooks.example.net/p4th"}`, nil); code != http.StatusForbidden ||
+		!strings.Contains(b, "agents cannot mint a webhook secret; ask the person to do it") || strings.Contains(b, "approval_required") {
+		t.Errorf("an agent's webhook = %d %s, want refused at once", code, b)
+	}
 	if _, err := h.srv.Service().CreateChannel(ctx, adminOf(org), ChannelRequest{Name: "hook", Service: "webhook",
 		URL: "https://hooks.example.net/p4th"}); err != nil {
 		t.Fatal(err)

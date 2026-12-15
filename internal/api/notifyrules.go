@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -79,14 +80,26 @@ func (n ruleNames) changeable(r store.NotifyRule) bool {
 	return n.all || len(r.Apps) > 0 && n.visible(r)
 }
 
-// auditApp is the app an entry about a rule of these apps names: none
-// through an all-apps handle (the organisation's entry), else the first,
-// which an app-scoped handle may write about.
-func (n ruleNames) auditApp(apps []string) string {
+// auditRule writes the audit entries of a change to the rule called name,
+// of apps (names). Through an all-apps handle it is one entry, the
+// organisation's, with data as given. Through an app-scoped handle it is
+// one entry per app, under that app, whose data names that app alone: a
+// reader of one app never learns the rule's other apps from its log.
+func (s *Service) auditRule(ctx context.Context, tx *store.Scoped, a Actor, n ruleNames, action, name string, apps []string, data map[string]any) error {
 	if n.all || len(apps) == 0 {
-		return ""
+		if data["apps"] == nil && len(apps) > 0 {
+			data["apps"] = apps
+		}
+		return s.auditNotify(ctx, tx, a, "", action, name, data)
 	}
-	return apps[0]
+	for _, app := range apps {
+		d := maps.Clone(data)
+		d["apps"] = []string{app}
+		if err := s.auditNotify(ctx, tx, a, app, action, name, d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (n ruleNames) view(r store.NotifyRule) RuleView {
@@ -223,14 +236,16 @@ func (s *Service) SaveRule(ctx context.Context, a Actor, name string, req RuleRe
 			return err
 		}
 		r.Enabled = true
-		if cur, ok := ruleByName(rules, name); ok {
+		cur, exists := ruleByName(rules, name)
+		if exists {
 			switch {
 			case !names.visible(cur):
 				return serviceErr(KindConflict, "a rule named %q exists that you cannot change; choose another name", name)
 			case !names.changeable(cur):
 				return errRuleOnEveryApp
 			}
-			r.ID, r.Enabled = cur.ID, cur.Enabled
+			// A replace keeps who made the rule.
+			r.ID, r.Enabled, r.CreatedBy = cur.ID, cur.Enabled, cur.CreatedBy
 		} else if r.ID, err = newNotifyID(); err != nil {
 			return err
 		}
@@ -241,7 +256,17 @@ func (s *Service) SaveRule(ctx context.Context, a Actor, name string, req RuleRe
 			return err
 		}
 		out = names.view(r)
-		return s.auditNotify(ctx, tx, a, names.auditApp(out.Apps), "notify.rule_set", name, map[string]any{"name": name, "kinds": out.Kinds,
+		// The entries name the apps of the rule before and after, each
+		// under its own app for an app-scoped writer.
+		apps := slices.Clone(out.Apps)
+		if exists {
+			for _, app := range names.view(cur).Apps {
+				if !slices.Contains(apps, app) {
+					apps = append(apps, app)
+				}
+			}
+		}
+		return s.auditRule(ctx, tx, a, names, "notify.rule_set", name, apps, map[string]any{"name": name, "kinds": out.Kinds,
 			"severities": out.Severities, "apps": out.Apps, "roles": out.Roles, "channels": out.Channels,
 			"email": out.Email, "enabled": out.Enabled})
 	})
@@ -282,7 +307,7 @@ func (s *Service) DeleteRule(ctx context.Context, a Actor, name string) error {
 		if err := tx.DeleteNotifyRule(ctx, r.ID); err != nil {
 			return err
 		}
-		return s.auditNotify(ctx, tx, a, names.auditApp(names.view(r).Apps), "notify.rule_remove", name, map[string]any{"name": name})
+		return s.auditRule(ctx, tx, a, names, "notify.rule_remove", name, names.view(r).Apps, map[string]any{"name": name})
 	})
 }
 

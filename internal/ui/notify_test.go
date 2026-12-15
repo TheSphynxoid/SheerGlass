@@ -52,9 +52,10 @@ func TestNotifyPageShowsSecretOnce(t *testing.T) {
 	}
 }
 
-// An admin bound to one app sets a rule limited to it on the page; a rule
-// on every app, on another app, or a channel is refused; the page offers
-// no channel form.
+// An admin bound to one app (and viewer of another) sets a rule limited
+// to it on the page; a rule on every app, on another app, or a channel is
+// refused. The page offers no channel form, no app it does not manage,
+// and no dialog to change a rule on every app.
 func TestNotifyAppScopedAdminUI(t *testing.T) {
 	f := newSecretsFixture(t)
 	ctx := context.Background()
@@ -68,15 +69,14 @@ func TestNotifyAppScopedAdminUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var shop string
+	ids := map[string]string{}
 	for _, a := range apps {
-		if a.Name == "shop" {
-			shop = a.ID
-		}
+		ids[a.Name] = a.ID
 	}
 	eve := f.account(t, "eve", api.RoleAdmin)
-	if err := all.SetBindings(ctx, eve.ID, []store.RoleBinding{{RoleID: string(api.RoleAdmin),
-		ScopeKind: store.ScopeKindApp, ScopeID: shop}}); err != nil {
+	if err := all.SetBindings(ctx, eve.ID, []store.RoleBinding{
+		{RoleID: string(api.RoleAdmin), ScopeKind: store.ScopeKindApp, ScopeID: ids["shop"]},
+		{RoleID: string(api.RoleViewer), ScopeKind: store.ScopeKindApp, ScopeID: ids["galerie"]}}); err != nil {
 		t.Fatal(err)
 	}
 	f.signInAs(t, eve)
@@ -84,14 +84,21 @@ func TestNotifyAppScopedAdminUI(t *testing.T) {
 	if strings.Contains(page, `action="/notify/channels"`) || !strings.Contains(page, `action="/notify/rules"`) {
 		t.Errorf("an app's admin: the channel form shown, or the rule form not")
 	}
-	if strings.Contains(page, "galerie") {
-		t.Error("the page names an app outside the admin's scope")
+	if strings.Contains(page, `value="galerie"`) || !strings.Contains(page, `value="shop"`) {
+		t.Error("the rule form offers an app the admin does not manage, or not the one it does")
+	}
+	if strings.Contains(page, `action="/notify/rules/Critical%20alerts"`) {
+		t.Error("the page offers to change a rule on every app")
 	}
 	rule := func(apps ...string) url.Values {
 		return url.Values{"name": {"shop-crit"}, "severity": {"critical"}, "role": {"admin"}, "app": apps, "enabled": {"yes"}}
 	}
 	if res := f.post(t, "/notify/rules", rule("shop")); res.StatusCode != http.StatusSeeOther {
 		t.Errorf("a rule on shop = %d: %.300s", res.StatusCode, body(t, res))
+	}
+	page = body(t, f.get(t, f.client, "/notify", nil))
+	if !strings.Contains(page, `action="/notify/rules/shop-crit"`) {
+		t.Error("the page offers no change of the admin's own rule")
 	}
 	for name, form := range map[string]url.Values{"every app": rule(), "galerie": rule("galerie")} {
 		if res := f.post(t, "/notify/rules", form); res.StatusCode < 400 {

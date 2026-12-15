@@ -2,6 +2,7 @@ package ui
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -53,15 +54,19 @@ func (u *UI) notifyPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		Severities: []string{string(notify.Critical), string(notify.Warning), string(notify.Info)},
 		Roles:      []string{string(api.RoleOwner), string(api.RoleAdmin), string(api.RoleDeployer), string(api.RoleViewer)},
 		Notice:     ans.notice, NewSecret: ans.secret, Test: ans.test}
-	// Rules may be changed by whoever holds notify.manage anywhere: an
-	// admin on some apps sets rules limited to them.
-	p.CanRules = u.svc.Admit(r.Context(), q.actor, api.Check{Perm: authz.NotifyManage, Kind: api.CheckFilter}, "") == nil
+	// Rules may be changed by whoever holds notify.manage: on the
+	// organisation, any rule; on some apps, rules limited to those apps.
+	// The form offers the apps the session manages, and a rule's dialogs
+	// only when the session may change it.
 	for _, k := range notify.Kinds() {
 		p.Kinds = append(p.Kinds, string(k))
 	}
 	for _, a := range apps {
-		p.Apps = append(p.Apps, a.Name)
+		if p.CanChannels || u.svc.Admit(r.Context(), q.actor, api.Check{Perm: authz.NotifyManage, Kind: api.CheckApp}, a.Name) == nil {
+			p.Apps = append(p.Apps, a.Name)
+		}
 	}
+	p.CanRules = p.CanChannels || len(p.Apps) > 0
 	for _, c := range cs {
 		state := "On"
 		if !c.Enabled {
@@ -75,8 +80,12 @@ func (u *UI) notifyPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		p.ChannelNames = append(p.ChannelNames, c.Name)
 	}
 	for _, rl := range rs {
+		change := p.CanChannels || len(rl.Apps) > 0
+		for _, a := range rl.Apps {
+			change = change && slices.Contains(p.Apps, a)
+		}
 		p.Rules = append(p.Rules, pages.RuleRow{Name: rl.Name, Kinds: rl.Kinds, Severities: rl.Severities, Apps: rl.Apps,
-			Roles: rl.Roles, Channels: rl.Channels, Email: rl.Email, Enabled: rl.Enabled})
+			Roles: rl.Roles, Channels: rl.Channels, Email: rl.Email, Enabled: rl.Enabled, CanChange: change})
 	}
 	render(w, r, code, pages.Notify(p))
 }

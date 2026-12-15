@@ -130,9 +130,17 @@ func (s *Service) NotifyChannels(ctx context.Context, a Actor) ([]ChannelView, e
 	if err != nil {
 		return nil, err
 	}
+	// Who made a channel is a member's name: shown only to a principal who
+	// reaches every app, as an app-scoped member is never shown the
+	// organisation's members.
+	all := sc.AppSet().All
 	out := make([]ChannelView, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, channelView(c))
+		v := channelView(c)
+		if !all {
+			v.CreatedBy = ""
+		}
+		out = append(out, v)
 	}
 	return out, nil
 }

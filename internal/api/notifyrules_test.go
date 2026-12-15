@@ -121,3 +121,99 @@ func TestSaveRuleRefusals(t *testing.T) {
 		t.Error("no notify.rule_set audit entry")
 	}
 }
+
+// A rule written by an admin on two apps is audited under each app with
+// that app alone: a reader of a1 never sees a3 in its log. The rule keeps
+// who made it when another member saves it.
+func TestAppScopedRuleAuditStaysInItsApp(t *testing.T) {
+	f := notifyFixture(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	all := allApps(f.st, org)
+	ids := map[string]string{}
+	for _, name := range []string{"a1", "a2", "a3"} {
+		a, err := all.EnsureApp(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = a.ID
+	}
+	ada := appActor(org, "ada", RoleAdmin, ids["a1"])
+	ada.Access.Bindings = append(ada.Access.Bindings, authz.Binding{Role: RoleAdmin, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: ids["a3"]}})
+	if _, err := svc.SaveRule(ctx, ada, "pair", RuleRequest{Apps: []string{"a1", "a3"}, Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Narrowed to a1 by its other admin: the entries still name one app each.
+	if _, err := svc.SaveRule(ctx, ada, "pair", RuleRequest{Apps: []string{"a1"}, Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteRule(ctx, ada, "pair"); err != nil {
+		t.Fatal(err)
+	}
+	vic := memberActor(t, f.st, org, "vic", RoleViewer)
+	vic.Access.Bindings = []authz.Binding{{Role: RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: ids["a1"]}}}
+	es, err := svc.Audit(ctx, vic, AuditQuery{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := toJSON(t, es)
+	if !strings.Contains(got, "notify.rule_set") || !strings.Contains(got, "notify.rule_remove") {
+		t.Fatalf("a1's reader misses the rule's entries: %s", got)
+	}
+	if strings.Contains(got, `"a3"`) || strings.Contains(got, ids["a3"]) {
+		t.Errorf("a1's reader sees a3: %s", got)
+	}
+	// a3's reader sees its own entries, naming a3 alone.
+	tom := memberActor(t, f.st, org, "tom", RoleViewer)
+	tom.Access.Bindings = []authz.Binding{{Role: RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: ids["a3"]}}}
+	es, err = svc.Audit(ctx, tom, AuditQuery{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toJSON(t, es); !strings.Contains(got, "notify.rule_set") || strings.Contains(got, `"a1"`) {
+		t.Errorf("a3's reader: %s", got)
+	}
+
+	// The creator stays when another saves the rule.
+	owner := adminOf(org)
+	if _, err := svc.SaveRule(ctx, ada, "kept", RuleRequest{Apps: []string{"a1"}, Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveRule(ctx, owner, "kept", RuleRequest{Apps: []string{"a1"}, Roles: []string{"owner"}}); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := all.NotifyRules(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := ruleByName(rs, "kept"); !ok || r.CreatedBy != "ada" {
+		t.Errorf("kept's creator = %q", r.CreatedBy)
+	}
+}
+
+// Who made a channel is shown only to a principal who reaches every app:
+// an app-scoped member sees the channel, never the member's name.
+func TestChannelCreatorHiddenFromAppScope(t *testing.T) {
+	f := notifyFixture(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	a1, err := allApps(f.st, org).EnsureApp(ctx, "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := adminOf(org)
+	owner.Name = "olive"
+	if _, err := svc.CreateChannel(ctx, owner, ChannelRequest{Name: "ops", Service: "slack", URL: slackURL}); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := svc.NotifyChannels(ctx, owner)
+	if err != nil || len(cs) != 1 || cs[0].CreatedBy != "olive" {
+		t.Errorf("the owner's channels = %+v, %v", cs, err)
+	}
+	for _, role := range []Role{RoleViewer, RoleAdmin} {
+		cs, err := svc.NotifyChannels(ctx, appActor(org, "dee", role, a1.ID))
+		if err != nil || len(cs) != 1 || cs[0].CreatedBy != "" || strings.Contains(toJSON(t, cs), "olive") {
+			t.Errorf("%s on a1: channels = %+v, %v", role, cs, err)
+		}
+	}
+}

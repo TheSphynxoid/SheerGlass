@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -71,9 +73,21 @@ func always(summary string) RiskRule {
 }
 
 // channelRule holds every request of a channel write whose body may carry
-// the channel's URL, a secret: the "url" field is masked and hashed.
+// the channel's URL, a secret: the "url" field is masked and hashed. An
+// agent's new webhook is not held: CreateChannel refuses it whatever the
+// person approves (an agent never mints a webhook secret), so it is not
+// risky, as a request its method refuses anyway does nothing, and the
+// agent hears the refusal at once instead of after an approval.
 func channelRule(summary string) RiskRule {
-	return func(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+	return func(_ context.Context, _ *Service, a Actor, req HeldRequest) (Risk, error) {
+		if a.IsAgent() && req.Method == http.MethodPost && req.Path["name"] == "" {
+			var body struct {
+				Service string `json:"service"`
+			}
+			if json.Unmarshal(req.Body, &body) == nil && body.Service == notify.KindWebhook {
+				return Risk{}, nil
+			}
+		}
 		return Risk{Risky: true, Summary: summary + " " + req.Path["name"], SecretFields: []string{"url"}}, nil
 	}
 }
