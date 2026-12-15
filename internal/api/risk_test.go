@@ -148,8 +148,7 @@ func TestDeployRisk(t *testing.T) {
 		t.Errorf("added secret name: %+v", r)
 	}
 
-	// Dropping a service that has a domain takes its host away; dropping
-	// one without a domain, with the images otherwise as they are, does not.
+	// Dropping a service stops it, and takes its host away when it has one.
 	g := galerieSpec(t)
 	cut := func(from, to string) string {
 		i, j := strings.Index(g, from), strings.Index(g, to)
@@ -161,8 +160,8 @@ func TestDeployRisk(t *testing.T) {
 	if r := deploy(cut("  caddy:\n", "\nresources:"), galerieImages); !r.Risky || !strings.Contains(r.Summary, "caddy") {
 		t.Errorf("dropping the service with a domain: %+v", r)
 	}
-	if r := deploy(cut("  web:\n", "  caddy:\n"), galerieImages); r.Risky {
-		t.Errorf("dropping a service with no domain: risky (%s)", r.Summary)
+	if r := deploy(cut("  web:\n", "  caddy:\n"), galerieImages); !r.Risky || !strings.Contains(r.Summary, "service web is removed") {
+		t.Errorf("dropping a service with no domain: %+v", r)
 	}
 
 	// A redeploy of the latest deployment changes nothing; of an older
