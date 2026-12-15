@@ -940,6 +940,11 @@ sheerglass settings set 'notify.allowed_private_hosts=["ntfy.lan.example.net"]'
 Every organisation may then send to that host, so list one only if that is
 fine. A webhook must be `https://`; `http://` is taken for a listed host only.
 
+An organisation may have 20 channels, and the box 20 of its own. Turning a
+channel off drops the messages waiting to go through it. **Send test** sends at
+most 10 test messages in 10 minutes for an organisation (the box's channels
+count apart); past that it is refused with 429 (`rate_limited`).
+
 SheerGlass reads at most 64 KiB of any provider's or mail server's answer, and
 gives up a send that takes longer than its limit. A message may quote another
 tool's output, so in a chat channel its mentions and links are written so that
@@ -948,11 +953,6 @@ they notify nobody and are not links; the only link is SheerGlass's own.
 **The box's channels.** A node down goes to the organisations granted that
 node. A disk filling up, a failed cleanup, a failed control plane backup, the
 public certificate expiring and a new release go to the operators: to their
-An organisation may have 20 channels, and the box 20 of its own. Turning a
-channel off drops the messages waiting to go through it. **Send test** sends at
-most 10 test messages in 10 minutes for an organisation (the box's channels
-count apart); past that it is refused with 429 (`rate_limited`).
-
 inbox, to their verified email, and to every box channel, which an operator
 adds:
 

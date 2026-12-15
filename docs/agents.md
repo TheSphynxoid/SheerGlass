@@ -1535,11 +1535,13 @@ agent on v0.18.0 or later.
 when it ends. `backup.failed`, `backup.missed`, `disk.low` and
 `cert.expiring` are sent again once a day while they last. A problem that
 comes back within 15 minutes of its last alert waits until those 15 minutes
-have passed, and `job.failed`, `cleanup.failed` and
-`notify.channel_disabled` are sent at most every 15 minutes for one job,
-node or channel. `token.expiring` is sent once per token and
+have passed. `deploy.failed` and `deploy.succeeded` are sent at most every 15
+minutes for one app, `job.failed` and `notify.channel_disabled` for one job or
+channel, and `cleanup.failed` once a day for one node. The message of a
+deployment names its id. `token.expiring` is sent once per token and
 `upgrade.available` once per version. A `disk.low` that turns critical (from
-85% to 95% full) is sent again at once, without waiting for the day.
+85% to 95% full) is sent again at once, without waiting for the day. It has
+no recovery: once the daily repeat stops, the disk is below 85% again.
 
 **Delivery.** Sending never holds up or fails the deploy, backup or run it
 reports on. A delivery that fails is tried again after 30 seconds, then 1,

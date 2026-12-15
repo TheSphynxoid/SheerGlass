@@ -181,7 +181,7 @@ func TestBackupMissed(t *testing.T) {
 		t.Errorf("backup.missed = %+v", e)
 	}
 	routeAt(t, svc, at)
-	for _, d := range []time.Duration{10 * time.Minute, 12 * time.Hour, 24*time.Hour - backupsEvery} {
+	for _, d := range []time.Duration{10 * time.Minute, 12 * time.Hour, 22 * time.Hour} {
 		watchAt(t, svc, at.Add(d))
 		if es := missed(t, f, "db@local"); len(es) != 0 {
 			t.Fatalf("missed again %v after it was sent: %+v", d, es)
