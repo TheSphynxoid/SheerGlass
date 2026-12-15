@@ -19,10 +19,15 @@ type TokenRow struct {
 // GrantRow is one agent grant of the Tokens page. Never a token.
 type GrantRow struct {
 	ID, Client, Account, Scopes string
+	// Label names the agent; Mode is careful or auto; Auto lists its auto
+	// entries. ByUpgrade marks a careful access the upgrade made.
+	Label, Mode, Auto           string
+	ByUpgrade                   bool
 	Apps                        string // "every app", or the apps it is limited to
 	Created, Expires, LastUsed  string
-	// CanRevoke: the session may revoke this grant.
-	CanRevoke bool
+	// CanRevoke: the session may revoke this grant. CanLower: it may
+	// switch this auto access to careful.
+	CanRevoke, CanLower bool
 }
 
 // NewToken is a token just made: shown once, in the answer to the post
@@ -93,6 +98,7 @@ templ Tokens(p TokensProps) {
 					<thead>
 						<tr>
 							<th scope="col">Name</th>
+							<th scope="col">Mode</th>
 							<th scope="col">Acts as</th>
 							<th scope="col">Scopes</th>
 							<th scope="col">Apps</th>
@@ -162,6 +168,7 @@ templ Tokens(p TokensProps) {
 					<thead>
 						<tr>
 							<th scope="col">Agent</th>
+							<th scope="col">Mode</th>
 							<th scope="col">Acts as</th>
 							<th scope="col">Scopes</th>
 							<th scope="col">Apps</th>
@@ -175,8 +182,28 @@ templ Tokens(p TokensProps) {
 						for i, g := range p.Grants {
 							<tr>
 								<td>
-									<b>{ g.Client }</b>
-									<div class="cell-muted">{ g.ID }</div>
+									<b>{ g.Label }</b>
+									<div class="cell-muted">{ g.Client + " · " + g.ID }</div>
+								</td>
+								<td>
+									if g.Mode == "auto" {
+										@components.Badge(components.BadgeAccent, g.Mode)
+									} else {
+										@components.Badge(components.BadgeNeutral, g.Mode)
+									}
+									if g.ByUpgrade {
+										<div class="cell-muted">careful, set by the upgrade: approve again to choose auto</div>
+									}
+									if g.Auto != "" {
+										<div class="cell-muted">{ "auto: " + g.Auto }</div>
+									}
+									if g.CanLower {
+										<form method="post" action={ templ.SafeURL("/grants/" + g.ID + "/mode") }>
+											<input type="hidden" name="csrf" value={ p.CSRF }/>
+											<input type="hidden" name="mode" value="careful"/>
+											<button type="submit" class="btn">Switch to careful</button>
+										</form>
+									}
 								</td>
 								<td>{ g.Account }</td>
 								<td class="cell-muted">{ g.Scopes }</td>

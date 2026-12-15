@@ -76,9 +76,11 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		return
 	}
 	for _, g := range gs {
-		p.Grants = append(p.Grants, pages.GrantRow{ID: g.ID, Client: g.Client, Account: g.Account, Scopes: joinScopes(g.Scopes), Apps: appsLabel(g.Apps),
+		mine := manager || g.Account == q.actor.Name
+		p.Grants = append(p.Grants, pages.GrantRow{ID: g.ID, Client: g.Client, Label: g.Label, Mode: g.Mode, Auto: joinScopes(g.AutoActions),
+			ByUpgrade: g.SetByUpgrade, Account: g.Account, Scopes: joinScopes(g.Scopes), Apps: appsLabel(g.Apps),
 			Created: stamp(g.Created, ""), Expires: stamp(g.Expires, "never"), LastUsed: stamp(g.LastUsed, "never"),
-			CanRevoke: manager || g.Account == q.actor.Name})
+			CanRevoke: mine, CanLower: mine && g.Mode == "auto"})
 	}
 	choices, err := u.svc.TokenChoices(r.Context(), q.actor)
 	if err != nil {
@@ -136,6 +138,17 @@ func (u *UI) revokeGrant(w http.ResponseWriter, r *http.Request, q *request) {
 	} else {
 		err = u.svc.RevokeGrant(r.Context(), u.actor(q), r.PathValue("id"))
 	}
+	if err != nil {
+		u.refused(w, r, q, secTokens, err, func(code int, n *pages.Notice) { u.tokensPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	http.Redirect(w, r, "/tokens", http.StatusSeeOther)
+}
+
+// setGrantMode lowers an agent's access from the Tokens page: careful,
+// from auto. Lowering only; the service refuses more.
+func (u *UI) setGrantMode(w http.ResponseWriter, r *http.Request, q *request) {
+	_, err := u.svc.SetGrantMode(r.Context(), u.actor(q), r.PathValue("id"), api.GrantModeRequest{Mode: formValue(r, "mode")})
 	if err != nil {
 		u.refused(w, r, q, secTokens, err, func(code int, n *pages.Notice) { u.tokensPageWith(w, r, q, code, n, nil) })
 		return

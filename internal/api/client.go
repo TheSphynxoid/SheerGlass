@@ -1142,6 +1142,21 @@ func (c *Client) RevokeGrant(ctx context.Context, id string) error {
 	return err
 }
 
+// SetGrantMode lowers an agent grant's mode or drops auto entries; it
+// never raises one.
+func (c *Client) SetGrantMode(ctx context.Context, id string, req GrantModeRequest) (GrantView, error) {
+	var out GrantView
+	_, err := c.do(ctx, http.MethodPost, "/v1/grants/"+seg(id)+"/mode", c.Token, req, &out)
+	return out, err
+}
+
+// AgentSelf is the calling agent's own access (an agent's token only).
+func (c *Client) AgentSelf(ctx context.Context) (AgentSelfView, error) {
+	var out AgentSelfView
+	_, err := c.do(ctx, http.MethodGet, "/v1/agent", c.Token, nil, &out)
+	return out, err
+}
+
 // SignIn signs in with an account's password and TOTP code and returns a
 // token for body.Org (the first organisation by name when empty), shown
 // once. It needs no token.

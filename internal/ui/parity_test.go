@@ -110,6 +110,8 @@ var parity = []parityRow{
 		APIRoute: "DELETE /v1/tokens/{id}", APIHandler: "handleRevokeToken", CLI: "tokens revoke"},
 	{UIRoute: "POST /grants/{id}/revoke", UIHandler: "revokeGrant", ServiceMethod: "RevokeGrant",
 		APIRoute: "DELETE /v1/grants/{id}", APIHandler: "handleRevokeGrant", CLI: "grants revoke"},
+	{UIRoute: "POST /grants/{id}/mode", UIHandler: "setGrantMode", ServiceMethod: "SetGrantMode",
+		APIRoute: "POST /v1/grants/{id}/mode", APIHandler: "handleSetGrantMode", CLI: "grants set"},
 	{UIRoute: "POST /platform/invites", UIHandler: "platformInvite", ServiceMethod: "CreatePlatformInvite",
 		APIRoute: "POST /v1/platform/invites", APIHandler: "handlePlatformInvite", CLI: "invite"},
 	{UIRoute: "POST /platform/accounts/{account}/operator", UIHandler: "platformOperator", ServiceMethod: "SetOperator",
@@ -213,6 +215,7 @@ var parityForm = map[string]url.Values{
 	"POST /tokens":                          {"name": {"ci"}, "scope": {"read"}, "expires": {"2592000"}},
 	"POST /tokens/{id}/revoke":              {"confirm": {"yes"}},
 	"POST /grants/{id}/revoke":              {"confirm": {"yes"}},
+	"POST /grants/{id}/mode":                {"mode": {"careful"}},
 	// The valid variant of rotate is built per post (parityDynamic): a
 	// current code is good once. Confirm gets a wrong code: the new seed
 	// is shown once, so the sweep cannot know it.

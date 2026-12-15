@@ -952,6 +952,9 @@ sheerglass login --agent [--org acme] [--name laptop] [--scope deploy ...]   # t
 sheerglass login --agent --scope deploy --app shop          # the same, limited to shop (repeat --app for more)
 sheerglass grants [--json]                                   # the agent access people approved (yours; owners and admins: the organisation's)
 sheerglass grants revoke <id>                                # end an agent's access at once (a person runs it, not an agent)
+sheerglass grants set <id> --mode careful                    # lower an agent from auto to careful, at once (a person runs it)
+sheerglass grants set <id> --drop-auto restart               # take one auto entry away (repeatable)
+sheerglass agent status [--json]                             # the agent runs this: its own label, mode, auto entries, scopes and apps
 ```
 
 - **It needs the public entry.** Agent sign-in is served on
@@ -985,6 +988,20 @@ sheerglass grants revoke <id>                                # end an agent's ac
   the live access with the same label (audited `oauth.grant_replaced`,
   naming both) and leaves the others, so two terminals labelled `laptop`
   and `server` both keep working.
+- **Seeing and lowering the mode.** `agent status` (`GET /v1/agent`)
+  shows the calling agent its own access; a person's or an integration's
+  credential gets "forbidden: only an agent has agent access; this
+  credential is a person's or an integration's". `grants` shows each
+  access's label, mode and auto entries; an access the upgrade made
+  careful is marked "set by the upgrade" until its person sets the mode.
+  `grants set` (`POST /v1/grants/{id}/mode`) lowers only, and the agent's
+  next call is judged by the new mode: `--mode careful` from auto, or
+  `--drop-auto <entry>` for entries it holds. Asking for more is refused
+  ("asking for more is a new consent: run sheerglass login --agent again,
+  or approve the agent's next request"). A person lowers their own
+  agents; with `tokens.manage`, any of the organisation's. Audited as
+  `agent.mode_lowered` (from, to, the entries dropped). The Tokens page's
+  agent table shows the same and has a Switch to careful button.
 - **Asking for apps.** An OAuth client may name apps as resources (RFC
   8707): `resource=app:<name>`, repeatable, beside or without the box's
   own address, on `/oauth/device_authorization` and `/oauth/authorize`.

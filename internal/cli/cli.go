@@ -92,6 +92,9 @@ commands:
   tokens revoke <id>
   grants [--json]                (agent access people approved: yours, or the organisation's for owners and admins)
   grants revoke <id>             (end an agent's access at once)
+  grants set <id> --mode careful | --drop-auto <entry>...
+                                 (lower an agent's access at once; asking for more is a new consent)
+  agent status [--json]          (an agent's own access: label, mode, auto entries, scopes, apps)
   platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
   platform nodes [--json]        (operators: every node, the organisations it is granted to, its apps)
   platform nodes grant <node> <org>
@@ -290,6 +293,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.tokens(ctx, args)
 	case "grants":
 		return c.grants(ctx, args)
+	case "agent":
+		return c.agent(ctx, args)
 	case "platform":
 		return c.platform(ctx, args)
 	case "login":

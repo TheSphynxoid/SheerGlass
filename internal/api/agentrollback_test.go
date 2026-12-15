@@ -196,6 +196,11 @@ func TestAgentRollbackFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("SetGrantMode")
+	owner0 := Actor{Org: org, Name: "dana", Account: person.ID, Access: testAccess(org, person.ID, RoleOwner)}
+	if _, err := e.svc.SetGrantMode(ctx, owner0, creds[0].GrantID, GrantModeRequest{Mode: store.ModeCareful}); err != nil {
+		t.Fatal(err)
+	}
+	check("lowering the mode")
 	owner := Actor{Org: org, Name: "dana", Account: person.ID, Access: testAccess(org, person.ID, RoleOwner)}
 	if err := e.svc.RevokeGrant(ctx, owner, creds[1].GrantID); err != nil {
 		t.Fatal(err)
