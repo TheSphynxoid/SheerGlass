@@ -38,8 +38,10 @@ const auditSelfActor = "sheerglass"
 // node's run through its handle, marking done the on-demand request r
 // names; the control plane's own through an all-apps handle) and audits
 // it: backup.failed for any failed run, else backup.ok for backups and
-// backup.check for checks.
-func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResult,
+// backup.check for checks. It raises the run's event in the same
+// transaction (raiseBackup); self marks the control plane's own run, whose
+// event is the box's.
+func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResult, self bool,
 	put func(tx *store.Store, run store.BackupRun, requestID string) error) error {
 	if len(r.Error) > maxRunError {
 		r.Error = r.Error[:maxRunError] + "..."
@@ -67,9 +69,12 @@ func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResu
 		if r.RequestID != "" {
 			data["request"] = r.RequestID
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: action,
-			Target: r.App + "/" + r.Resource, App: r.App, Data: data})
-		return err
+		if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: action,
+			Target: r.App + "/" + r.Resource, App: r.App, Data: data}); err != nil {
+			return err
+		}
+		s.raiseBackup(ctx, tx, org, r, self)
+		return nil
 	})
 }
 
@@ -135,7 +140,7 @@ func (s *Server) handleBackupResult(w http.ResponseWriter, r *http.Request, p pr
 		return
 	}
 	res.App = app
-	err = s.recordRun(ctx, org, p.actor(), res, func(tx *store.Store, run store.BackupRun, requestID string) error {
+	err = s.recordRun(ctx, org, p.actor(), res, false, func(tx *store.Store, run store.BackupRun, requestID string) error {
 		n := nc.In(tx)
 		if err := n.PutBackupRun(ctx, org, run); err != nil {
 			return err
@@ -184,10 +189,11 @@ func resultJob(a *model.Assignment, orgs []string, res BackupResult) (job *model
 }
 
 // RecordSelfBackup stores and audits a run of the control plane's own
-// state backup.
+// state backup. A failure raises backup.failed to the box's operators,
+// and a backup that succeeds again its recovery; no app's event.
 func (s *Service) RecordSelfBackup(ctx context.Context, org string, r backup.Result) error {
 	all := s.systemScope(org)
-	return s.recordRun(ctx, org, auditSelfActor, r, func(tx *store.Store, run store.BackupRun, _ string) error {
+	return s.recordRun(ctx, org, auditSelfActor, r, true, func(tx *store.Store, run store.BackupRun, _ string) error {
 		return all.In(tx).PutBackupRun(ctx, run)
 	})
 }

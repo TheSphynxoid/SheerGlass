@@ -117,6 +117,7 @@ func (s *Server) trackOrg(ctx context.Context, tx *store.Store, sc *store.Scoped
 
 // finish records a deployment's final state and audits deploy.done or
 // deploy.failed in its organisation (sc's), by actor, node nodeID's name.
+// It raises deploy.succeeded or deploy.failed in the same transaction.
 func (s *Server) finish(ctx context.Context, tx *store.Store, sc *store.Scoped, nodeID, actor string, d store.Deployment, state, msg string) error {
 	d.State, d.Error, d.FinishedAt = state, msg, time.Now()
 	if err := sc.PutDeployment(ctx, d); err != nil {
@@ -126,9 +127,12 @@ func (s *Server) finish(ctx context.Context, tx *store.Store, sc *store.Scoped, 
 	if msg != "" {
 		data["error"] = msg
 	}
-	_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: sc.Org(), Actor: actor, Action: "deploy." + state,
-		Target: d.App, App: d.App, Data: data})
-	return err
+	if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: sc.Org(), Actor: actor, Action: "deploy." + state,
+		Target: d.App, App: d.App, Data: data}); err != nil {
+		return err
+	}
+	s.raiseDeploy(ctx, tx, sc, d)
+	return nil
 }
 
 // unsettled lists the fragments of sc's apps on nodeID that no report has

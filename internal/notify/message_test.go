@@ -60,6 +60,7 @@ func TestTitles(t *testing.T) {
 		{Event{Kind: BackupFailed, App: "web", Subject: "db"}, "web: backup of db failed"},
 		{Event{Kind: BackupMissed, App: "web", Subject: "db@offsite"}, "web: no backup of db@offsite for over a day"},
 		{Event{Kind: JobFailed, App: "web", Subject: "nightly"}, "web: job nightly failed"},
+		{Event{Kind: BackupFailed, Box: true, Subject: "control plane@offsite"}, "backup of control plane@offsite failed"},
 		{Event{Kind: NodeDown, Node: "id-n1", NodeName: "edge"}, "node edge is not responding"},
 		{Event{Kind: NodeRecovered, Node: "id-n1", NodeName: "edge"}, "node edge is back"},
 		{Event{Kind: DiskLow, NodeName: "edge", Subject: "docker", Percent: 91}, "node edge: docker is 91% full"},

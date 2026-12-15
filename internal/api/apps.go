@@ -684,8 +684,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if rd.of != "" {
 			start["redeploy_of"] = rd.of
 		}
-		_, err = log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.start", Target: app, App: app, Data: start})
-		return err
+		if _, err = log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.start", Target: app, App: app, Data: start}); err != nil {
+			return err
+		}
+		if d.State == DeployDone { // created done: nothing to run
+			s.raiseDeploy(ctx, tx, txs, d)
+		}
+		return nil
 	})
 	var retry errDeployRetry
 	var conflict errDeployConflict

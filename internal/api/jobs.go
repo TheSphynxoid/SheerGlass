@@ -426,7 +426,7 @@ func (s *Service) stopJobRuns(ctx context.Context, sc *store.Scoped, job string,
 // recordJobRun records a scheduled run of job name that never reached a
 // node, finished at once in state with error why, and calls inTx in the
 // same transaction. A skipped run is not audited; a failed one is, as
-// run.finished.
+// run.finished, and raises job.failed in the same transaction.
 func (s *Service) recordJobRun(ctx context.Context, sc *store.Scoped, app, name string, j spec.Job, state, why string, now time.Time,
 	inTx func(*store.Store) error) error {
 	org := sc.Org()
@@ -452,10 +452,15 @@ func (s *Service) recordJobRun(ctx context.Context, sc *store.Scoped, app, name 
 		if state == store.RunSkipped {
 			return nil
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: "run.finished",
+		if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: "run.finished",
 			Target: app + "/" + j.Service, App: app, Data: map[string]any{"run": id, "state": state, "trigger": store.TriggerSchedule,
-				"job": name, "error": why}})
-		return err
+				"job": name, "error": why}}); err != nil {
+			return err
+		}
+		if state == store.RunFailed {
+			s.raiseJobFailed(ctx, tx, sc.In(tx), app, name, id, why)
+		}
+		return nil
 	})
 }
 

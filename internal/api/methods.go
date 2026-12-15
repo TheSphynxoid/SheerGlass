@@ -39,9 +39,9 @@ type methodDecl struct {
 	// reads marks a method that changes nothing: no row, no audit entry,
 	// no vault write. A GET handler of the UI may call only these
 	// (internal/ui's TestGetHandlersOnlyRead). Two kinds count as reads:
-	// Runs, RunInfo and RunOutput mark lost runs failed (no audit entry)
-	// before they read, like ImportStatus's lazy expiry; and the
-	// operator's reads (PlatformOrgs, Accounts, PlatformAudit) write only
+	// Runs, RunInfo and RunOutput mark lost runs failed (no audit entry),
+	// raising job.failed for a lost scheduled run, before they read, like
+	// ImportStatus's lazy expiry; and the operator's reads (PlatformOrgs, Accounts, PlatformAudit) write only
 	// the audit entries that record them in the platform log. Every other
 	// method changes state or writes an audit entry: RevealSecret audits
 	// the reveal, PlanRedeploy a refused plan, CopyOut volume.read;

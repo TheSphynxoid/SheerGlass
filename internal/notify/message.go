@@ -16,9 +16,14 @@ type Message struct {
 // stores it as e.Title. Line breaks in names are flattened, so a title is
 // always one line.
 func Title(e Event) string {
+	// An app's kind raised with no app (the control plane's own backup, a
+	// box event) has no app prefix.
 	app := e.App
 	if app == "" {
 		app = e.AppID
+	}
+	if app != "" {
+		app += ": "
 	}
 	node := e.NodeName
 	if node == "" {
@@ -28,25 +33,25 @@ func Title(e Event) string {
 	var t string
 	switch e.Kind {
 	case DeployFailed:
-		t = app + ": deploy failed"
+		t = app + "deploy failed"
 	case DeploySucceeded:
-		t = app + ": deployed"
+		t = app + "deployed"
 	case ServiceDown:
-		t = app + ": " + s + " is down"
+		t = app + s + " is down"
 	case ServiceRestarting:
-		t = app + ": " + s + " keeps restarting"
+		t = app + s + " keeps restarting"
 	case ServiceUnhealthy:
-		t = app + ": " + s + " is unhealthy"
+		t = app + s + " is unhealthy"
 	case ServiceRecovered:
-		t = app + ": " + s + " recovered"
+		t = app + s + " recovered"
 	case BackupFailed:
-		t = app + ": backup of " + s + " failed"
+		t = app + "backup of " + s + " failed"
 	case BackupMissed:
-		t = app + ": no backup of " + s + " for over a day"
+		t = app + "no backup of " + s + " for over a day"
 	case BackupRecovered:
-		t = app + ": backup of " + s + " succeeded again"
+		t = app + "backup of " + s + " succeeded again"
 	case JobFailed:
-		t = app + ": job " + s + " failed"
+		t = app + "job " + s + " failed"
 	case NodeDown:
 		t = "node " + node + " is not responding"
 	case NodeRecovered:
