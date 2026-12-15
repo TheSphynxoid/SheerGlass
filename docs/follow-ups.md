@@ -1291,8 +1291,10 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 ## Public entry: gaps
 
 - Tenant pages still link to private pages the public listener does not
-  serve (app telemetry to `/settings/telemetry`, domain notes to `/dns`,
-  "Managed in Settings" on Secrets); they lead to a 404 there.
+  serve (app telemetry to `/settings/telemetry`, domain notes to `/dns`);
+  they lead to a 404 there.
+- On the public listener the read-only `backup.recovery_key_confirmed`
+  names `sheerglass recovery-key confirm`, whose route stays private-only.
 - The password hashing pool (argon2) is global: a distributed source of
   sign-in attempts, each under its own address, can keep it busy and slow
   everyone's sign-in. Per-address and per-account limits do not stop that.
@@ -1316,9 +1318,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   it does not. The DNS-01 token has its own setting (`public.dns01_token`) and is the only secret in the container.
 - `sg-caddypublic` stays in the assignment while direct mode is on; its
   certificates survive a switch to off (the volume stays on disk).
-- The settings page is not available to a tenant (it is platform-wide and
-  private-only); a tenant-scoped settings page for the settings an
-  organisation owns is not built.
 - No passthrough relay: a node that cannot reach the control plane's public
   hostname or private address has no way to register through another node.
 - The operator routes are not on the public listener at all; an opt-in for

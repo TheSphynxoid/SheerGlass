@@ -16,7 +16,9 @@ const (
 	ClassPublic Class = iota + 1
 	// ClassPrivate routes are served on the private listener only: the
 	// platform, operator routes, upgrades and update requests, join tokens,
-	// node registration, and the box's own settings, zones, DNS and status.
+	// node registration, and the box's zones and DNS. (The settings routes
+	// are public, and serve only an organisation's own settings there:
+	// server settings stay on the private listener, see Service.Settings.)
 	ClassPrivate
 	// ClassNode routes are the agent's. They are always on the private
 	// listener and are on the public one only while the surface's nodes func says so.

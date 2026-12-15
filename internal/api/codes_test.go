@@ -121,7 +121,7 @@ func TestErrorAnswersOnTheWire(t *testing.T) {
 	if status, body := rawError(t, pub, "GET", "/v1/nodes/x1/assignment", ""); status != 404 || body["code"] != CodeUnknownRoute {
 		t.Errorf("hidden node route: %d %v", status, body)
 	}
-	if status, body := rawError(t, pub, "GET", "/v1/settings", ""); status != 404 || body["code"] != CodeUnknownRoute {
+	if status, body := rawError(t, pub, "GET", "/v1/zones", ""); status != 404 || body["code"] != CodeUnknownRoute {
 		t.Errorf("private route on public: %d %v", status, body)
 	}
 }

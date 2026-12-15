@@ -811,12 +811,20 @@ container (and, in tunnel mode, only the DNS record SheerGlass tagged). To also
 remove the socket, unset `public_listen` and run `sheerglassd install-units`.
 
 What the public hostname serves: sign-in, invites, the tenant UI and API of
-every organisation, and `/llms.txt` with the docs. What it never serves, and
-answers 404 to: Platform (`/platform`), the platform settings pages and
-`/v1/settings`, upgrades and update requests, join tokens, node registration,
-the box's self-backup and recovery key. Those live on the private listener
-only. The agent routes of nodes are on the private listener always and on the
-public hostname only while `public.nodes` is true.
+every organisation, each organisation's own settings (the Settings page and
+`/v1/settings`), and `/llms.txt` with the docs. There Settings lists only the
+settings of scope org (see the reference below); a server setting (scope
+server: the general server keys, Ingress, Public entry, Telemetry) answers
+as an unknown key does, and the default organisation's system settings are
+shown read-only, since a request on the public hostname never acts as an
+operator. The Cloudflare page there has no zone picker (listing zones is
+`/v1/zones`, which is private): `cloudflare.zones` is typed as JSON. What
+it never serves, and answers 404 to: Platform (`/platform`),
+the server settings, the Updates page, upgrades and update requests, join
+tokens, node registration, the box's self-backup and recovery key. Those
+live on the private listener only. The agent routes of nodes are on the
+private listener always and on the public hostname only while
+`public.nodes` is true.
 
 The client address comes from the ingress only: `CF-Connecting-IP` in tunnel
 mode, the `X-Forwarded-For` our own Caddy sets in direct mode, and only when
@@ -2275,7 +2283,7 @@ Example: `cloudflare/cloudflared:latest`
 
 Public entry mode. Type: string. Default: `"off"`. Scope: server. Applies: recompose.
 
-Whether the sign-in page, invites and the tenant UI and API are reachable from the internet, and how: off (only the private listener), tunnel (a route for public.hostname through your Cloudflare tunnel) or direct (the box answers on its own ports 80 and 443 with its own certificate). It needs public.hostname and the ingress node, which must be the box sheerglassd runs on, and `public_listen` set in sheerglassd.yaml. Turning it on is refused until every owner, admin and operator account has confirmed two-factor sign-in. Platform, settings, upgrades and node registration stay on the private listener.
+Whether the sign-in page, invites and the tenant UI and API are reachable from the internet, and how: off (only the private listener), tunnel (a route for public.hostname through your Cloudflare tunnel) or direct (the box answers on its own ports 80 and 443 with its own certificate). It needs public.hostname and the ingress node, which must be the box sheerglassd runs on, and `public_listen` set in sheerglassd.yaml. Turning it on is refused until every owner, admin and operator account has confirmed two-factor sign-in. Platform, server settings, upgrades and node registration stay on the private listener; an organisation's own settings are on both.
 
 System setting: an operator saves it.
 

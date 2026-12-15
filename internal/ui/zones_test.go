@@ -38,6 +38,8 @@ type registrarFake struct {
 	// left is, for each blocked call, the time its context had left when
 	// it blocked (a day when it had no deadline).
 	left []time.Duration
+	// listed counts ListZones calls.
+	listed int
 }
 
 // blocked notes the time ctx has left, then waits for it to end.
@@ -71,6 +73,7 @@ func (r *registrarFake) wantDeadlinesWithin(t *testing.T, d time.Duration) {
 func (r *registrarFake) ListZones(context.Context) ([]ingress.Zone, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.listed++
 	return append([]ingress.Zone(nil), r.zones...), nil
 }
 

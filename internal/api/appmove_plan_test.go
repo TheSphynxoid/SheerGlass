@@ -462,6 +462,52 @@ func TestMoveNeedsOwnerOfBoth(t *testing.T) {
 	}
 }
 
+// TestMoveFromTheWrongOrganisationSaysWhatToDo: olga, signed in to acme
+// (the target) or naming an app acme does not have, is told the app is
+// not in the organisation she is signed in to and to switch to its own,
+// with the refusal's kind and code as before; an app that is in the
+// organisation and named as its own target keeps its text. Neither names
+// the organisation galerie is in.
+func TestMoveFromTheWrongOrganisationSaysWhatToDo(t *testing.T) {
+	r := newMoveRig(t, nil)
+	inAcme := r.actor(t, r.acme.ID, r.olga.ID, "olga", true)
+	defSlug := r.slugOfOrg(t, org)
+	hint := "galerie is not in organisation acme, the one you are signed in to: " +
+		"switch to the organisation the app is in (sheerglass org use <org>), then move it"
+	for _, c := range []struct {
+		what string
+		a    Actor
+		app  string
+		to   string
+		kind Kind
+		code string
+		want string
+	}{
+		{"signed in to the target", inAcme, "galerie", "acme", KindInvalid, "", hint},
+		{"an app acme does not have, moved out of acme", inAcme, "nope", defSlug, KindNotFound, "", `app "nope" not found: ` + strings.ReplaceAll(hint, "galerie", "nope")},
+		{"in its own organisation", r.op, "galerie", defSlug, KindInvalid, "", fmt.Sprintf("app %q is already in organisation %s", "galerie", defSlug)},
+	} {
+		se := r.planErr(t, c.a, c.app, c.to)
+		if se.Kind != c.kind || se.Code != c.code || se.Message != c.want {
+			t.Errorf("%s: %v %q %q, want %v %q %q", c.what, se.Kind, se.Code, se.Message, c.kind, c.code, c.want)
+		}
+		if c.a.Org == r.acme.ID && strings.Contains(se.Message, defSlug) && c.to != defSlug {
+			t.Errorf("%s: the refusal names the organisation galerie is in: %q", c.what, se.Message)
+		}
+	}
+	// An app that is nowhere reads the same as galerie, but for its name.
+	se := r.planErr(t, inAcme, "nope", "acme")
+	if want := strings.ReplaceAll(hint, "galerie", "nope"); se.Kind != KindInvalid || se.Message != want {
+		t.Errorf("an unknown app, signed in to the target: %v %q, want %v %q", se.Kind, se.Message, KindInvalid, want)
+	}
+	// The move itself (not only its plan) answers the same.
+	_, err := r.svc.MoveApp(context.Background(), inAcme, "galerie", MoveRequest{To: "acme", Plan: "x"})
+	var me *ServiceError
+	if !errors.As(err, &me) || me.Kind != KindInvalid || me.Message != hint {
+		t.Errorf("move signed in to the target: %v, want %v %q", err, KindInvalid, hint)
+	}
+}
+
 // TestMoveRefusedWhenTheNameIsTaken: an app of acme called galerie, or
 // one whose data is named galerie, refuses the plan with its text.
 func TestMoveRefusedWhenTheNameIsTaken(t *testing.T) {

@@ -92,6 +92,9 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if len(req.Values) == 0 {
 		return SettingsResult{}, serviceErr(KindInvalid, "nothing to save: values is empty")
 	}
+	if err := refuseHiddenOnPublic(ctx, req.Values); err != nil {
+		return SettingsResult{}, err
+	}
 	for _, k := range slices.Sorted(maps.Keys(req.Values)) {
 		if e, ok := settings.Lookup(k); ok && e.Scope == settings.ScopeServer && a.Org != s.settings.DefaultOrg() {
 			return SettingsResult{}, serviceErr(KindInvalid,
@@ -224,6 +227,38 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		s.setApplyFailure(a.Org, g, out.failed)
 	}
 	return res, nil
+}
+
+// hiddenOnPublic reports whether setting e is left out on the public
+// listener (ctx came in on it): a server setting is the box's own, and the
+// box is run from the private listener. There it is neither listed, read,
+// previewed nor saved, and answers as an unknown key.
+func hiddenOnPublic(ctx context.Context, e settings.Entry) bool {
+	return e.Scope == settings.ScopeServer && IsPublic(ctx)
+}
+
+// refuseHiddenOnPublic refuses, on the public listener, a save naming a
+// server setting, in the words the settings store refuses an unknown key
+// with (each such key, and every unknown one, in key order).
+func refuseHiddenOnPublic(ctx context.Context, values map[string]json.RawMessage) error {
+	if !IsPublic(ctx) {
+		return nil
+	}
+	var errs []error
+	hidden := false
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		e, ok := settings.Lookup(k)
+		if ok && hiddenOnPublic(ctx, e) {
+			hidden = true
+		}
+		if !ok || hiddenOnPublic(ctx, e) {
+			errs = append(errs, fmt.Errorf("settings: %s: unknown setting", k))
+		}
+	}
+	if !hidden {
+		return nil // an unknown key alone is refused where it always is
+	}
+	return &ServiceError{Kind: KindInvalid, Message: errors.Join(errs...).Error()}
 }
 
 // boundaryKeys are the settings whose save is checked against other
@@ -704,7 +739,9 @@ const (
 
 // Settings lists every setting of org with its source, default, value and
 // who set it, in group order, and the yaml keys the server ignores. It is
-// member-only (requireMember).
+// member-only (requireMember). On the public listener it lists the
+// organisation's own settings alone (hiddenOnPublic) and no ignored keys
+// (sheerglassd.yaml is the box's).
 func (s *Service) Settings(ctx context.Context, a Actor) (SettingsResponse, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "Settings"); err != nil {
@@ -715,6 +752,9 @@ func (s *Service) Settings(ctx context.Context, a Actor) (SettingsResponse, erro
 	for _, g := range settings.Groups() {
 		for _, k := range settings.GroupKeys(g) {
 			e, _ := settings.Lookup(k)
+			if hiddenOnPublic(ctx, e) {
+				continue
+			}
 			es = append(es, e)
 		}
 	}
@@ -722,11 +762,16 @@ func (s *Service) Settings(ctx context.Context, a Actor) (SettingsResponse, erro
 	if err != nil {
 		return SettingsResponse{}, err
 	}
-	return SettingsResponse{Settings: views, Ignored: s.IgnoredKeys()}, nil
+	ignored := s.IgnoredKeys()
+	if IsPublic(ctx) {
+		ignored = nil
+	}
+	return SettingsResponse{Settings: views, Ignored: ignored}, nil
 }
 
 // Setting returns one setting of a's org (KindNotFound for an unknown
-// key). It is member-only, as Settings is.
+// key, and on the public listener for a server setting). It is
+// member-only, as Settings is.
 func (s *Service) Setting(ctx context.Context, a Actor, key string) (SettingView, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "Setting"); err != nil {
@@ -734,7 +779,7 @@ func (s *Service) Setting(ctx context.Context, a Actor, key string) (SettingView
 	}
 	org := a.Org
 	e, ok := settings.Lookup(key)
-	if !ok {
+	if !ok || hiddenOnPublic(ctx, e) {
 		return SettingView{}, serviceErr(KindNotFound, "no setting %q", key)
 	}
 	views, err := s.settingViews(ctx, org, []settings.Entry{e})

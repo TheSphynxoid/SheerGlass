@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -69,6 +70,16 @@ type UI struct {
 	// api.IsUnauthenticated reports ends the session; tests swap actorOf
 	// before serving.
 	actorOf func(context.Context, session.Session) (api.Actor, error)
+	// unserved are the literal paths of the routes a public surface does
+	// not register (the private ones), with their methods; servedPaths are
+	// the literal paths it does register. A request for an unserved path
+	// answers 404 before the mux (so a served route with a wildcard,
+	// /settings/{group}, never takes /settings/updates): on any method
+	// when no served route has that path, else only on the unserved
+	// route's own methods, so a public route on another method of the same
+	// path is never hidden.
+	unserved    map[string]map[string]bool
+	servedPaths map[string]bool
 }
 
 // Route is one UI route: an HTTP method and a ServeMux pattern.
@@ -327,13 +338,13 @@ var routes = []struct {
 	{Route{http.MethodPost, "/dns/delete", api.ClassPrivate}, action, needsOrg(authz.DNSWrite, authz.AppRead, authz.OrgRead), (*UI).dnsDelete},
 	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).secretsPage},
 	{Route{http.MethodPost, "/secrets/{app}", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead), (*UI).setSecretPage},
-	{Route{http.MethodGet, "/settings", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsFirst},
+	{Route{http.MethodGet, "/settings", api.ClassPublic}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsFirst},
 	{Route{http.MethodGet, "/settings/updates", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesPage},
 	{Route{http.MethodGet, "/settings/updates/status", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesStatus},
 	{Route{http.MethodPost, "/settings/updates", api.ClassPrivate}, action, needsOperator(authz.OrgRead), (*UI).updatesUpgrade},
-	{Route{http.MethodGet, "/settings/{group}", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsGroup},
-	{Route{http.MethodPost, "/settings/{group}/preview", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsPreview},
-	{Route{http.MethodPost, "/settings/{group}", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsSave},
+	{Route{http.MethodGet, "/settings/{group}", api.ClassPublic}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsGroup},
+	{Route{http.MethodPost, "/settings/{group}/preview", api.ClassPublic}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsPreview},
+	{Route{http.MethodPost, "/settings/{group}", api.ClassPublic}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsSave},
 }
 
 // New builds the UI over o.
@@ -363,8 +374,24 @@ func New(o Options) *UI {
 		if !rt.Class.Valid() {
 			panic("ui: route " + rt.Method + " " + rt.Pattern + ": no class")
 		}
+		literal := o.Surface.IsPublic() && !strings.Contains(rt.Pattern, "{")
 		if !u.serves(rt.Route) {
+			if literal {
+				if u.unserved == nil {
+					u.unserved = map[string]map[string]bool{}
+				}
+				if u.unserved[rt.Pattern] == nil {
+					u.unserved[rt.Pattern] = map[string]bool{}
+				}
+				u.unserved[rt.Pattern][rt.Method] = true
+			}
 			continue
+		}
+		if literal {
+			if u.servedPaths == nil {
+				u.servedPaths = map[string]bool{}
+			}
+			u.servedPaths[rt.Pattern] = true
 		}
 		u.mux.Handle(rt.Method+" "+rt.Pattern, u.wrap(rt.Route, rt.guard, rt.need, rt.h))
 	}
@@ -414,8 +441,29 @@ func (u *UI) Handler() http.Handler {
 				return
 			}
 		}
+		if u.hidden(r) {
+			http.NotFound(w, r)
+			return
+		}
 		u.mux.ServeHTTP(w, r)
 	})
+}
+
+// hidden reports whether r is for a route this surface does not serve,
+// answered 404 before the mux (UI.unserved). HEAD is GET's.
+func (u *UI) hidden(r *http.Request) bool {
+	ms := u.unserved[r.URL.Path]
+	if ms == nil {
+		return false
+	}
+	if !u.servedPaths[r.URL.Path] {
+		return true
+	}
+	m := r.Method
+	if m == http.MethodHead {
+		m = http.MethodGet
+	}
+	return ms[m]
 }
 
 // AssetHandler serves the embedded assets (Assets.Handler) with the

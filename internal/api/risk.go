@@ -719,10 +719,15 @@ func riskySetting(key string) bool {
 
 // saveSettingsRule holds a save of a setting that moves traffic, DNS or
 // backups. The value of each secret setting is a secret field; the summary
-// names settings, never their values.
-func saveSettingsRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
+// names settings, never their values. On the public listener a save
+// naming a server setting is not held: SaveSettings refuses it whole, as
+// an unknown key (refuseHiddenOnPublic), and so must the gate before it.
+func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
 	var body SettingsRequest
 	if !decodeBody(req, &body) || len(body.Values) == 0 {
+		return Risk{}, nil
+	}
+	if refuseHiddenOnPublic(ctx, body.Values) != nil {
 		return Risk{}, nil
 	}
 	var r Risk

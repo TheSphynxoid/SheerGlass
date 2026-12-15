@@ -25,6 +25,7 @@ type publicFixture struct {
 	host   string // the public hostname the UI expects
 	mode   string
 	client *http.Client // sends X-Forwarded-For; keeps cookies (Secure ones work: it is HTTPS)
+	pubUI  *UI          // the public UI, for a test that swaps its actorOf
 }
 
 type viaProxy struct {
@@ -51,6 +52,7 @@ func newPublicFixtureOver(t *testing.T, f *uiFixture) *publicFixture {
 	p := &publicFixture{uiFixture: f, mode: "tunnel"}
 	u := New(Options{Service: f.svc, Sessions: f.sessions, Assets: f.assets, Version: "test",
 		Surface: api.PublicSurface(nil), PublicHost: func() string { return p.host }})
+	p.pubUI = u
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", api.NewServer(f.svc, api.PublicSurface(nil)).Handler())
 	oauth := api.RequireClientAddr(api.OAuthHandler(f.svc, func() string { return "https://" + p.host }))
@@ -256,7 +258,7 @@ func TestPublicOffAnswers404(t *testing.T) {
 // The assembled public handler (API, UI, docs, assets behind the entry) 404s
 // every private route and serves the public ones.
 func TestPublicHandlerServesOnlyPublicRoutes(t *testing.T) {
-	p := newPublicFixture(t)
+	p := newPublicFixtureOver(t, newFreshFixture(t).uiFixture) // with settings: the settings pages are public
 	p.signInPublic(t)
 	var pubPaths, privPaths []string
 	for _, r := range p.ui.Routes() {
@@ -268,8 +270,9 @@ func TestPublicHandlerServesOnlyPublicRoutes(t *testing.T) {
 			}
 		}
 	}
-	privPaths = append(privPaths, "/v1/settings", "/v1/platform/orgs", "/v1/platform/accounts", "/v1/zones", "/v1/dns", "/v1/update",
-		"/v1/upgrades", "/v1/join-tokens", "/v1/nodes/register", "/platform", "/platform/orgs", "/settings", "/settings/updates", "/nodes", "/dns", "/checklist")
+	privPaths = append(privPaths, "/v1/platform/orgs", "/v1/platform/accounts", "/v1/zones", "/v1/dns", "/v1/update",
+		"/v1/upgrades", "/v1/join-tokens", "/v1/nodes/register", "/platform", "/platform/orgs", "/settings/updates", "/settings/updates/status",
+		"/nodes", "/dns", "/checklist")
 	for _, path := range privPaths {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			if res := p.do(t, method, path, p.origin(), "", url.Values{}); res.StatusCode != http.StatusNotFound {
@@ -304,13 +307,13 @@ func TestPublicOverviewOmitsBoxLevelParts(t *testing.T) {
 			t.Errorf("the private overview lacks %q (the test would prove nothing)", want)
 		}
 	}
-	for _, gone := range []string{`href="/settings`, `href="/nodes`, `href="/dns`, `href="/platform`, `href="/checklist`, `/checklist/`,
+	for _, gone := range []string{`href="/settings/updates`, `href="/nodes`, `href="/dns`, `href="/platform`, `href="/checklist`, `/checklist/`,
 		"No node has joined", "join token", "data-update-notice", "Recovery key", "recovery-key"} {
 		if strings.Contains(pubHTML, gone) {
 			t.Errorf("the public overview carries %q", gone)
 		}
 	}
-	if !strings.Contains(pubHTML, `href="/apps"`) || !strings.Contains(pubHTML, `href="/members"`) {
+	if !strings.Contains(pubHTML, `href="/apps"`) || !strings.Contains(pubHTML, `href="/members"`) || !strings.Contains(pubHTML, `href="/settings"`) {
 		t.Error("the public overview lost the tenant navigation")
 	}
 }

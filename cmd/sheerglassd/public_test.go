@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -153,11 +154,12 @@ func TestPublicListenerAnswers404ForPrivateRoutes(t *testing.T) {
 	pub := func(path string) int { return f.get(t, f.public, path, auth).StatusCode }
 
 	// Private-only routes: present on the private listener (any answer but
-	// 404), absent on the public one.
+	// 404), absent on the public one. (The settings routes are on both;
+	// internal/api tests what the public one serves of them.)
 	for _, rt := range []struct{ method, path string }{
-		{"GET", "/v1/settings"}, {"GET", "/v1/zones"}, {"GET", "/v1/dns"}, {"GET", "/v1/platform/orgs"},
+		{"GET", "/v1/update"}, {"GET", "/v1/zones"}, {"GET", "/v1/dns"}, {"GET", "/v1/platform/orgs"},
 		{"POST", "/v1/join-tokens"}, {"POST", "/v1/upgrades"}, {"POST", "/v1/nodes/register"},
-		{"GET", "/platform"}, {"GET", "/settings"}, {"GET", "/nodes"}, {"GET", "/dns"},
+		{"GET", "/platform"}, {"GET", "/settings/updates"}, {"GET", "/nodes"}, {"GET", "/dns"},
 		// Node routes: with public.nodes off they are not on the public listener.
 		{"GET", "/v1/nodes/n1/assignment"}, {"POST", "/v1/nodes/n1/report"},
 	} {
@@ -189,6 +191,65 @@ func TestPublicListenerAnswers404ForPrivateRoutes(t *testing.T) {
 	// Assets are public too.
 	if got := pub("/assets/nope.css"); got != http.StatusNotFound {
 		t.Errorf("public GET unknown asset = %d", got)
+	}
+}
+
+// Over the assembled listeners, an account's token reads an organisation
+// setting on both, and a server setting only on the private one: on the
+// public one it answers exactly as an unknown key, and the list carries
+// no server setting.
+func TestPublicListenerServesOnlyOrgSettings(t *testing.T) {
+	f := newPublicFixture(t, "auto")
+	f.serve(t)
+	f.waitUp(t, f.private)
+	f.waitUp(t, f.public)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	code, err := os.ReadFile(filepath.Join(f.dir, "invite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := svc.AcceptInvite(ctx, strings.TrimSpace(string(code)), "opal", "a long enough passphrase 7", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := svc.SessionActor(ctx, id, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := svc.CreateToken(ctx, a, api.TokenRequest{Name: "settings", Scopes: []api.Scope{api.ScopeRead, api.ScopeAdmin}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := map[string]string{"Authorization": "Bearer " + tok, "X-Forwarded-For": "203.0.113.9"}
+	read := func(addr, path string) (int, string) {
+		t.Helper()
+		res := f.get(t, addr, path, auth)
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+	for _, addr := range []string{f.private, f.public} {
+		if c, b := read(addr, "/v1/settings/domain"); c != http.StatusOK {
+			t.Errorf("%s GET domain = %d %s", addr, c, b)
+		}
+	}
+	if c, b := read(f.private, "/v1/settings/ingress.node"); c != http.StatusOK {
+		t.Errorf("private GET ingress.node = %d %s", c, b)
+	}
+	c1, b1 := read(f.public, "/v1/settings/ingress.node")
+	c2, b2 := read(f.public, "/v1/settings/zzingress.node")
+	if c1 != http.StatusNotFound || c1 != c2 || strings.ReplaceAll(b1, "ingress.node", "zzingress.node") != b2 {
+		t.Errorf("public GET ingress.node = %d %s; an unknown key = %d %s", c1, b1, c2, b2)
+	}
+	c, b := read(f.public, "/v1/settings")
+	var list api.SettingsResponse
+	if err := json.Unmarshal([]byte(b), &list); c != http.StatusOK || err != nil || len(list.Settings) == 0 {
+		t.Fatalf("public GET /v1/settings = %d %v", c, err)
+	}
+	for _, v := range list.Settings {
+		if v.Scope != "org" {
+			t.Errorf("the public list carries %s, scope %s", v.Key, v.Scope)
+		}
 	}
 }
 

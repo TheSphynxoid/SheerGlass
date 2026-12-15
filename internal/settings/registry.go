@@ -297,7 +297,8 @@ var registry = []Entry{
 			"or direct (the box answers on its own ports 80 and 443 with its own certificate). " +
 			"It needs public.hostname and the ingress node, which must be the box sheerglassd runs on, and `public_listen` " +
 			"set in sheerglassd.yaml. Turning it on is refused until every owner, admin and operator account has confirmed " +
-			"two-factor sign-in. Platform, settings, upgrades and node registration stay on the private listener.",
+			"two-factor sign-in. Platform, server settings, upgrades and node registration stay on the private listener; " +
+				"an organisation's own settings are on both.",
 	}, "", validPublicMode, func(s *Snapshot, v string) { s.Public.Mode = v }),
 	def(Entry{
 		Key: "public.hostname", Title: "Public hostname", Group: GroupPublic, Scope: ScopeServer, Apply: ApplyRecompose,
