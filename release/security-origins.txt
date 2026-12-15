@@ -1,5 +1,5 @@
 # The commit that brought each flaw of security.json in. Servers never see
 # this file: it lets the release tool check the first affected version
 # (docs/releasing.md, "The security notice"). A copy that did no harm:
-#   <id> <commit> harmless <reason>
+#   <id> <copy> harmless <correction> <reason>
 SG-2026-001 d82f4d450195c4892b3931458abe19c34250d0ff

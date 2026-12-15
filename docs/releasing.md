@@ -145,9 +145,11 @@ is in. Every release carries it as `security-notice.json`, signed through
    that commit to `release/security-origins.txt`. Did it come back after a
    fix, or was it copied to an older minor? Add a line for that commit too.
    If the older minor got the copy and its correction before its next release,
-   no release of it had the flaw. Then write `harmless` and a short reason
-   behind the copy's commit: `SG-2026-002 <commit> harmless v0.18.2 has the
-   correction too`.
+   no release of it had the flaw. Then write
+   `SG-2026-002 <copy> harmless <correction> <a short reason>`. The correction
+   is the full commit of the one on `main`, if the older minor got it by
+   `git cherry-pick -x`, or else the older minor's own. If the copy already
+   holds the correction, name the copy twice.
 2. `affected`: ranges with both ends included, from the first release with
    that commit up to the release before each fix.
 3. `fixed`: the first release with the fix in each minor that gets one. Also
@@ -170,6 +172,8 @@ is in. Every release carries it as `security-notice.json`, signed through
 - `fixed_from` may be `""` only while one of those two minors is still affected;
 - a `git cherry-pick -x` of a commit that brought the flaw in must be in
   `security-origins.txt` too, also when it is harmless;
+- every release with a harmless copy must have the named correction, or a
+  `cherry-pick -x` of it, and have got it after the copy;
 - every key must be one the format has, and every id in `security-origins.txt`
   one of the list;
 - `serial` is one higher than in the list before it if anything changed, and
@@ -179,8 +183,9 @@ is in. Every release carries it as `security-notice.json`, signed through
 
 It warns, in the summary of the workflow's run, so read that before approving:
 
-- a copy is marked harmless. Check that the first release with it has the
-  correction too: if not, its servers are told that they are safe;
+- a copy is marked harmless, and the list before had no such mark or another
+  one. Check that the commit named as the correction really corrects the flaw:
+  if not, servers with the copy are told that they are safe;
 - an entry newly names as fixed a release that was out before and has the
   flaw's commit;
 - an entry no longer calls a release affected that the list before it did;

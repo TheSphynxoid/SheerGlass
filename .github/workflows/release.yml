@@ -98,6 +98,7 @@ jobs:
         run: |
           echo "$TOOL_SHA256  $RUNNER_TEMP/tool/releasesign" | sha256sum -c -
           at=$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME" "refs/tags/$GITHUB_REF_NAME^{}" | tail -n 1 | cut -f 1)
+          echo "The tag points to ${at:-nothing}, and this job signs $GITHUB_SHA"
           test "$at" = "$GITHUB_SHA"
           "$RUNNER_TEMP/tool/releasesign" patch-rule --tag "$GITHUB_REF_NAME"
           "$RUNNER_TEMP/tool/releasesign" branch-rule --tag "$GITHUB_REF_NAME"

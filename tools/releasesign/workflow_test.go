@@ -11,14 +11,29 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Other holds the keys that are none of those above it. In the signing job
+// there may be none: "if", "continue-on-error", "shell", "defaults" and
+// "container" can switch a check off or change what runs it.
 type workflowStep struct {
 	ID, Name, Uses, Run string
 	With, Env           map[string]string
+	Other               map[string]any `yaml:",inline"`
 }
 
 type workflowJob struct {
-	Environment string
-	Steps       []workflowStep
+	Needs, Permissions any
+	RunsOn             any `yaml:"runs-on"`
+	TimeoutMinutes     any `yaml:"timeout-minutes"`
+	Environment        string
+	Steps              []workflowStep
+	Other              map[string]any `yaml:",inline"`
+}
+
+type workflow struct {
+	Name            string
+	On, Permissions any
+	Jobs            map[string]workflowJob
+	Other           map[string]any `yaml:",inline"`
 }
 
 // TestSigningJobRunsNothingFromTheBuild keeps the job that holds the signing
@@ -29,11 +44,16 @@ func TestSigningJobRunsNothingFromTheBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := parseJobs(t, b)["publish"]
+	w := parseWorkflow(t, b)
+	job := w.Jobs["publish"]
 	if job.Environment != "release" {
 		t.Fatal("release.yml has no publish job in the release environment")
 	}
-	for _, p := range append(signingJobProblems(job), secretProblems(string(b))...) {
+	problems := func(file string) []string {
+		w := parseWorkflow(t, []byte(file))
+		return slices.Concat(otherKeys("the workflow", w.Other), signingJobProblems(w.Jobs["publish"]), secretProblems(file))
+	}
+	for _, p := range problems(string(b)) {
 		t.Error(p)
 	}
 
@@ -110,33 +130,97 @@ func TestSigningJobRunsNothingFromTheBuild(t *testing.T) {
 			t.Errorf("%s: not noticed", name)
 		}
 	}
+	const (
+		jobStart  = "    environment: release\n"
+		rulesStep = "      - name: Check the rules again\n"
+		signStep  = "      - name: Sign\n"
+		toolRule  = `          "$RUNNER_TEMP/tool/releasesign" patch-rule`
+	)
 	for name, change := range map[string][2]string{
-		"the job gets the key":     {"    environment: release\n", "    environment: release\n    env:\n      K: ${{ secrets.RELEASE_SIGNING_KEY }}\n"},
-		"an action gets the key":   {"          persist-credentials: false\n", "          persist-credentials: false\n          token: ${{ secrets.RELEASE_SIGNING_KEY }}\n"},
-		"a step gets every secret": {"          GH_TOKEN: ", "          ALL: ${{ toJSON(secrets) }}\n          GH_TOKEN: "},
-		"another step gets it too": {"          GH_TOKEN: ", "          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n          GH_TOKEN: "},
-		"jobs inherit it":          {"permissions: {}\n", "permissions: {}\nenv:\n  K: ${{ secrets['RELEASE_SIGNING_KEY'] }}\n"},
+		"a failed check is ignored":        {rulesStep, rulesStep + "        continue-on-error: true\n"},
+		"a check is switched off":          {rulesStep, rulesStep + "        if: false\n"},
+		"it signs after a failed check":    {signStep, signStep + "        if: always()\n"},
+		"a step gets another shell":        {rulesStep, rulesStep + "        shell: bash {0}\n"},
+		"a step runs in another folder":    {rulesStep, rulesStep + "        working-directory: dist\n"},
+		"the job gets another shell":       {jobStart, jobStart + "    defaults:\n      run:\n        shell: bash {0}\n"},
+		"the workflow gets another shell":  {"permissions: {}\n", "permissions: {}\ndefaults:\n  run:\n    shell: bash {0}\n"},
+		"the job runs in a container":      {jobStart, jobStart + "    container: example.net/x\n"},
+		"the job may fail":                 {jobStart, jobStart + "    continue-on-error: true\n"},
+		"a comment hides no next line":     {toolRule, "          # why \\\n          sh x\n" + toolRule},
+		"a # behind a \\ hides no command": {toolRule, "          test -f x \\\n          # why\n          sh x\n" + toolRule},
+		"a # in quotes hides no command":   {toolRule, "          echo \"\n          # $(sh x)\"\n" + toolRule},
+		"a secret in a script's comment":   {toolRule, "          # ${{ secrets.RELEASE_SIGNING_KEY }}\n" + toolRule},
+		"a secret in brackets":             {"          GH_TOKEN: ", "          K: ${{ secrets [format('{0}', 'X')] }}\n          GH_TOKEN: "},
+		"a called workflow gets them":      {"jobs:\n", "jobs:\n  other:\n    uses: ./x.yml\n    secrets: inherit\n"},
+		"the job gets the key":             {"    environment: release\n", "    environment: release\n    env:\n      K: ${{ secrets.RELEASE_SIGNING_KEY }}\n"},
+		"an action gets the key":           {"          persist-credentials: false\n", "          persist-credentials: false\n          token: ${{ secrets.RELEASE_SIGNING_KEY }}\n"},
+		"a step gets every secret":         {"          GH_TOKEN: ", "          ALL: ${{ toJSON(secrets) }}\n          GH_TOKEN: "},
+		"another step gets it too":         {"          GH_TOKEN: ", "          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n          GH_TOKEN: "},
+		"jobs inherit it":                  {"permissions: {}\n", "permissions: {}\nenv:\n  K: ${{ secrets['RELEASE_SIGNING_KEY'] }}\n"},
 	} {
 		changed := strings.Replace(string(b), change[0], change[1], 1)
-		if changed == string(b) || len(secretProblems(changed)) == 0 {
+		if changed == string(b) || len(problems(changed)) == 0 {
 			t.Errorf("%s: not noticed", name)
 		}
 	}
+
+	// What is no mistake.
+	for name, change := range map[string][2]string{
+		"a comment in a script":     {toolRule, "          # It doesn't hurt; sh x > y, and secrets.\n" + toolRule},
+		"the word in a step's name": {rulesStep, "      - name: No secrets here, only the rules\n"},
+		"a comment behind the key":  {"RELEASE_SIGNING_KEY }}\n", "RELEASE_SIGNING_KEY }} # of this environment\n"},
+		"a timeout":                 {jobStart, jobStart + "    timeout-minutes: 20\n"},
+	} {
+		changed := strings.Replace(string(b), change[0], change[1], 1)
+		if changed == string(b) {
+			t.Errorf("%s: nothing changed", name)
+		}
+		for _, p := range problems(changed) {
+			t.Errorf("%s: %s", name, p)
+		}
+	}
+}
+
+func otherKeys(where string, other map[string]any) (problems []string) {
+	for k := range other {
+		problems = append(problems, fmt.Sprintf("%s has the key %q, which can change what the signing job runs. If it can't, add it to the types in this test", where, k))
+	}
+	return problems
+}
+
+// script returns what the shell runs of a step: lines that end in \ joined
+// with the next, and no comment lines. A # within quotes starts no comment.
+func script(run string) string {
+	kept, joined := "", false
+	for _, l := range strings.Split(run, "\n") {
+		quoted := strings.Count(kept, `"`)%2 != 0 || strings.Count(kept, "'")%2 != 0
+		if !joined && !quoted && strings.HasPrefix(strings.TrimSpace(l), "#") {
+			continue
+		}
+		joined = strings.HasSuffix(l, `\`) && !strings.HasSuffix(l, `\\`)
+		if joined {
+			kept += strings.TrimSuffix(l, `\`) + " "
+		} else {
+			kept += l + "\n"
+		}
+	}
+	return strings.TrimSuffix(kept, "\n")
 }
 
 // secretProblems looks through the whole file: the signing key is the only
 // secret in it, and only the step Sign gets it.
 func secretProblems(file string) (problems []string) {
-	const key = "          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}"
 	step, found := "", 0
 	for i, l := range strings.Split(file, "\n") {
 		if strings.HasPrefix(l, "      - ") {
 			step = l
 		}
-		if strings.HasPrefix(strings.TrimSpace(l), "#") || !strings.Contains(strings.ToLower(l), "secrets") {
+		// In a script, an expression is filled in within a comment too.
+		comment := strings.HasPrefix(strings.TrimSpace(l), "#") && !strings.Contains(l, "${{")
+		if comment || !usesSecrets.MatchString(l) {
 			continue
 		}
-		if found++; l != key || step != "      - name: Sign" {
+		if found++; !keyLine.MatchString(l) || step != "      - name: Sign" {
 			problems = append(problems, fmt.Sprintf("line %d: only the step Sign may name a secret, and only the signing key", i+1))
 		}
 	}
@@ -162,11 +246,11 @@ func TestSigningJobChecksAgain(t *testing.T) {
 		if s.Name == "Sign" {
 			break
 		}
-		before += s.Run + "\n"
+		before += script(s.Run) + "\n"
 	}
 	for _, want := range []string{
 		`at=$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME" "refs/tags/$GITHUB_REF_NAME^{}" | tail -n 1 | cut -f 1)`,
-		`test "$at" = "$GITHUB_SHA"`,
+		`echo "The tag points to ${at:-nothing}, and this job signs $GITHUB_SHA"` + "\n" + `test "$at" = "$GITHUB_SHA"`,
 		`git show "$GITHUB_SHA:release/security.json" | cmp - dist/security-notice.json`,
 		`"$RUNNER_TEMP/tool/releasesign" patch-rule --tag "$GITHUB_REF_NAME"`,
 		`"$RUNNER_TEMP/tool/releasesign" branch-rule --tag "$GITHUB_REF_NAME"`,
@@ -180,11 +264,16 @@ func TestSigningJobChecksAgain(t *testing.T) {
 
 func parseJobs(t *testing.T, b []byte) map[string]workflowJob {
 	t.Helper()
-	var w struct{ Jobs map[string]workflowJob }
+	return parseWorkflow(t, b).Jobs
+}
+
+func parseWorkflow(t *testing.T, b []byte) workflow {
+	t.Helper()
+	var w workflow
 	if err := yaml.Unmarshal(b, &w); err != nil {
 		t.Fatal(err)
 	}
-	return w.Jobs
+	return w
 }
 
 const (
@@ -197,14 +286,20 @@ const (
 var (
 	readsOnly   = regexp.MustCompile(`^(mkdir|cmp|test|for|done|echo|sha256sum -c|tail|cut|git show|git ls-remote|gh release create|"\$RUNNER_TEMP/tool/releasesign")( |$)|^[a-z]+=$`)
 	mayCopy     = regexp.MustCompile(`^cp "\$RUNNER_TEMP/artifact/(dist/\$f" dist/|release-notes\.md" "\$RUNNER_TEMP/")$`)
+	usesSecrets = regexp.MustCompile(`(?i)\bsecrets\s*(\.\s*[\w*]|\[)|\(\s*secrets\s*[,)]|\bsecrets:\s*inherit`)
+	keyLine     = regexp.MustCompile(`^ {10}RELEASE_SIGNING_KEY: \$\{\{ secrets\.RELEASE_SIGNING_KEY \}\}( +#.*)?$`)
 	nextCommand = regexp.MustCompile("[;&|\n`(]+( *do )?")
 )
 
 func signingJobProblems(job workflowJob) (problems []string) {
 	built, unpacked, checked := false, false, false
+	problems = otherKeys("the signing job", job.Other)
 	for i, s := range job.Steps {
 		bad := func(format string, args ...any) {
 			problems = append(problems, fmt.Sprintf("step %d (%s%s): ", i+1, s.Name, s.Uses)+fmt.Sprintf(format, args...))
+		}
+		for _, p := range otherKeys("it", s.Other) {
+			bad("%s", p)
 		}
 		switch {
 		case strings.HasPrefix(s.Uses, "actions/download-artifact@"):
@@ -220,7 +315,7 @@ func signingJobProblems(job workflowJob) (problems []string) {
 		case s.Uses != "":
 			bad("no action may run once the artifact is there")
 		default:
-			run := strings.ReplaceAll(s.Run, "\\\n", " ")
+			run := script(s.Run)
 			if strings.Contains(run, ">") {
 				bad("it writes a file")
 			}

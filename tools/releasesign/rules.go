@@ -324,11 +324,13 @@ func noticeRule(dir, tag string) (warnings []string, err error) {
 		return nil, fmt.Errorf("the list has a new serial (%d), and nothing changed since %s", n.Serial, lastTag)
 	}
 
+	var settled map[string]map[string]harmlessMark // of the list before
 	if last != nil {
-		was, _, err := parseOrigins(originFiles[lastTag])
+		was, marks, err := parseOrigins(originFiles[lastTag])
 		if err != nil {
 			return nil, fmt.Errorf("%s: %s: %w", lastTag, originsFile, err)
 		}
+		settled = marks
 		for _, f := range last.Fixes {
 			// A correction keeps the title or a commit.
 			if fixOf(n, f.ID).Title != f.Title && !slices.ContainsFunc(was[f.ID], func(c string) bool { return slices.Contains(origins[f.ID], c) }) {
@@ -346,7 +348,7 @@ func noticeRule(dir, tag string) (warnings []string, err error) {
 	}
 	row, with := "", tagsWith(dir)
 	for _, f := range n.Fixes {
-		w, err := checkCopies(origins[f.ID], harmless[f.ID], picks, tags, with)
+		w, err := checkCopies(dir, origins[f.ID], harmless[f.ID], settled[f.ID], picks, tags, with)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.ID, err)
 		}
@@ -580,43 +582,117 @@ func checkChange(was *release.Fix, f release.Fix, lastTag string, origins, tags 
 }
 
 // checkCopies wants every cherry-pick of a commit that brought the flaw in
-// to be named: as one that brought it in too, or as harmless, because the
-// release that got it got the correction with it. Nothing can prove that, so
-// it warns of each.
-func checkCopies(origins []string, harmless map[string]string, picks map[string][]string, tags []string, with func(string) ([]string, error)) (warnings []string, err error) {
+// to be named: as one that brought it in too, or as harmless, because every
+// release that has it has its correction too. Whether that commit really is
+// the correction, nothing can prove, so it warns of each mark that the list
+// before did not have.
+func checkCopies(dir string, origins []string, harmless, settled map[string]harmlessMark, picks map[string][]string, tags []string, with func(string) ([]string, error)) (warnings []string, err error) {
 	copyOf := map[string]string{}
 	for _, c := range origins {
 		for _, p := range picks[c] {
 			copyOf[p] = c
-			if !slices.Contains(origins, p) && harmless[p] == "" {
+			if _, ok := harmless[p]; !ok && !slices.Contains(origins, p) {
 				return nil, fmt.Errorf("commit %s is a cherry-pick of %.12s, which brought the flaw in. Add it to %s", p, c, originsFile)
 			}
 		}
 	}
 	for _, p := range slices.Sorted(maps.Keys(harmless)) {
+		m := harmless[p]
 		if slices.Contains(origins, p) {
 			return nil, fmt.Errorf("%s says that commit %s brought the flaw in, and that it is harmless", originsFile, p)
 		}
 		if copyOf[p] == "" {
 			return nil, fmt.Errorf("%s calls commit %s harmless, and no release has it as a cherry-pick of a commit that brought the flaw in", originsFile, p)
 		}
+		if m.correction != p && (slices.Contains(origins, m.correction) || copyOf[m.correction] != "") {
+			return nil, fmt.Errorf("%s names commit %s as the correction of %.12s, and it is the faulty commit or a copy of it", originsFile, m.correction, p)
+		}
 		has, err := with(p)
 		if err != nil {
 			return nil, err
 		}
 		has = slices.DeleteFunc(slices.Clone(tags), func(t string) bool { return !slices.Contains(has, t) })
-		warnings = append(warnings, fmt.Sprintf("commit %.12s is a copy of %.12s, which brought the flaw in, and is marked harmless: \"%s\". It is in %s. Check that the first of them has the correction too.",
-			p, copyOf[p], plain(harmless[p]), strings.Join(has, ", ")))
+		corrected, as, err := correctedIn(dir, p, m.correction, picks, has, with)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range has {
+			if !slices.Contains(corrected, t) {
+				return nil, fmt.Errorf("%s has commit %.12s, which %s calls harmless, and after it neither the correction %.12s nor a cherry-pick of that made with -x", t, p, originsFile, m.correction)
+			}
+		}
+		if settled[p] == m {
+			continue
+		}
+		correction := fmt.Sprintf("its correction %.12s", m.correction)
+		switch {
+		case m.correction == p:
+			correction = "the correction that it is said to hold itself"
+		case !slices.Equal(as, []string{m.correction}):
+			correction += " (there as " + shortCommits(as) + ")"
+		default:
+			var from []string
+			for _, o := range slices.Sorted(maps.Keys(picks)) {
+				if slices.Contains(picks[o], m.correction) {
+					from = append(from, o)
+				}
+			}
+			if from != nil {
+				correction += " (a copy of " + shortCommits(from) + ")"
+			}
+		}
+		warnings = append(warnings, fmt.Sprintf("commit %.12s is a copy of %.12s, which brought the flaw in, and is newly marked harmless: \"%s\". It is in %s, with %s. Check that this really corrects the flaw: if not, servers on those releases are told that they are safe.",
+			p, copyOf[p], plain(m.reason), strings.Join(has, ", "), correction))
 	}
 	return warnings, nil
 }
 
+// correctedIn returns which of tags have the correction of commit p, and as
+// which commits. An older minor usually gets a correction by "git
+// cherry-pick -x", so a copy recorded that way is as good as the commit
+// itself. One that p was made on top of corrects nothing in p.
+func correctedIn(dir, p, correction string, picks map[string][]string, tags []string, with func(string) ([]string, error)) (corrected, as []string, err error) {
+	if correction == p {
+		return tags, []string{p}, nil
+	}
+	for _, c := range append([]string{correction}, picks[correction]...) {
+		in, err := with(c)
+		if err != nil {
+			return nil, nil, fmt.Errorf("the correction %s: %w", c, err)
+		}
+		in = slices.DeleteFunc(slices.Clone(tags), func(t string) bool { return !slices.Contains(in, t) })
+		if len(in) == 0 {
+			continue
+		}
+		after, err := git(dir, "rev-list", "-1", c, "^"+p)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(after) > 0 {
+			corrected, as = append(corrected, in...), append(as, c)
+		}
+	}
+	return corrected, as, nil
+}
+
+func shortCommits(commits []string) string {
+	var short []string
+	for _, c := range commits {
+		short = append(short, fmt.Sprintf("%.12s", c))
+	}
+	return strings.Join(short, ", ")
+}
+
+// harmlessMark says why a copy of a faulty commit did not bring the flaw in.
+type harmlessMark struct{ correction, reason string }
+
 // parseOrigins reads release/security-origins.txt: for each flaw, a line with
 // its id and the commit that brought it in. A flaw that came in more than
-// once has more lines. "harmless" and a reason behind the commit say that it
-// is a copy that did not bring the flaw in; those are returned by commit.
-func parseOrigins(b []byte) (origins map[string][]string, harmless map[string]map[string]string, err error) {
-	origins, harmless = map[string][]string{}, map[string]map[string]string{}
+// once has more lines. One with "harmless", the correction and a reason
+// behind the commit names a copy that did not bring the flaw in; those are
+// returned by commit.
+func parseOrigins(b []byte) (origins map[string][]string, harmless map[string]map[string]harmlessMark, err error) {
+	origins, harmless = map[string][]string{}, map[string]map[string]harmlessMark{}
 	for i, l := range strings.Split(string(b), "\n") {
 		f := strings.Fields(l)
 		if len(f) == 0 || strings.HasPrefix(l, "#") {
@@ -625,13 +701,16 @@ func parseOrigins(b []byte) (origins map[string][]string, harmless map[string]ma
 		switch {
 		case len(f) == 2 && commitRe.MatchString(f[1]):
 			origins[f[0]] = append(origins[f[0]], f[1])
-		case len(f) > 3 && commitRe.MatchString(f[1]) && f[2] == "harmless":
+		case len(f) > 4 && commitRe.MatchString(f[1]) && f[2] == "harmless" && commitRe.MatchString(f[3]):
 			if harmless[f[0]] == nil {
-				harmless[f[0]] = map[string]string{}
+				harmless[f[0]] = map[string]harmlessMark{}
 			}
-			harmless[f[0]][f[1]] = strings.Join(f[3:], " ")
+			if _, ok := harmless[f[0]][f[1]]; ok {
+				return nil, nil, fmt.Errorf("line %d marks a commit harmless for the second time", i+1)
+			}
+			harmless[f[0]][f[1]] = harmlessMark{f[3], strings.Join(f[4:], " ")}
 		default:
-			return nil, nil, fmt.Errorf("line %d is not an id and a full commit, or those with \"harmless\" and a reason", i+1)
+			return nil, nil, fmt.Errorf("line %d is not an id and a full commit, or those with \"harmless\", the full commit of the correction and a reason", i+1)
 		}
 	}
 	return origins, harmless, nil
