@@ -62,7 +62,7 @@ const (
 	keptRecent       = "recent_deployment" // one of a service's newest deployments
 	keptResource     = "resource"          // a managed resource's
 	keptUsed         = "used_recently"     // used within cleanupWindow
-	keptUnknown      = "unknown_use"       // no record of it, and none long or sure enough to say it was not used
+	keptUnknown      = "unknown_use"       // the record does not yet say whether it was used within cleanupWindow
 	keptNoRef        = "no_own_ref"        // no tag or digest of SheerGlass's to remove
 	keptRefused      = "refused"           // the engine, or the last check before the removal
 	keptNextRun      = "next_run"          // the pass ended first: its time was up, or work waited
@@ -72,7 +72,7 @@ const (
 type cleanupInput struct {
 	Images  []runtime.Image // what the engine lists now
 	Book    []imageRecord   // the image record
-	Since   time.Time       // when the record began; zero: not known
+	Covered bool            // the record holds every use within cleanupWindow
 	History model.CleanupPlanInput
 	Current *model.Assignment // what the node holds; nil keeps everything
 	Keep    int               // deployments kept per service
@@ -222,10 +222,11 @@ func planCleanup(in cleanupInput) (items []cleanupItem, kept map[string]int) {
 				why = keptRecent
 			case recorded && (rec.LastUsed.IsZero() || in.Now.Sub(rec.LastUsed) < cleanupWindow):
 				why = keptUsed
-			case !recorded && (in.Since.IsZero() || in.Now.Sub(in.Since) < cleanupWindow || len(incomplete) > 0):
-				// When it was last used is not known until the record has
-				// covered the window, nor by which app while one's history
-				// misses images.
+			case !in.Covered || (!recorded && len(incomplete) > 0):
+				// Until the record has covered the window, a use may be
+				// missing, of an image it has too (its LastUsed is then too
+				// old). And which app used an image it does not have is not
+				// known while one's history misses images.
 				why = keptUnknown
 			case len(own) == 0:
 				why = keptNoRef
@@ -340,9 +341,6 @@ func (a *Agent) runCleanup(ctx context.Context) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// Saved from the start, so the time the record began is kept also
-		// on a node where nothing is applied for days.
-		a.imageSaved(a.imageRecordBook().save())
 		for c.clk.Sleep(ctx, cleanupEvery) == nil {
 			c.check(ctx)
 		}
@@ -418,6 +416,9 @@ func (c *cleaner) check(ctx context.Context) {
 			c.logOnce("panic", fmt.Sprintf("recovered from a panic: %v", p))
 		}
 	}()
+	// Also where nothing is applied for days: the file says the record was
+	// being kept, and a save that failed is tried again.
+	c.a.imageSaved(c.a.imageRecordBook().save())
 	// The last run's report goes first: until the server has it, its
 	// request is still pending and would run again.
 	if !c.send(ctx) {
@@ -609,7 +610,7 @@ func (c *cleaner) pass(ctx context.Context, book *imageBook, hist model.CleanupP
 	// Never changed in place (heldAssignment): the same pointer is the same
 	// assignment, and the plan checked every ref it names.
 	current := c.a.heldAssignment()
-	items, kept := planCleanup(cleanupInput{Images: images, Book: book.records(), Since: book.covers(), History: hist,
+	items, kept := planCleanup(cleanupInput{Images: images, Book: book.records(), Covered: book.covers(cleanupWindow), History: hist,
 		Current: current, Keep: keep, Now: begun})
 	res.Kept = kept
 	listed := map[string]bool{}

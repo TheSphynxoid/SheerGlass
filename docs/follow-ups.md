@@ -1662,6 +1662,15 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   The agent does not remember that the day's timed run was due or under
   way, so it waits for the next `cleanup.time`; "clean up now" works at
   once. Fix: store the last timed run in the state dir.
+- **A wrong clock can hold image cleanup back, and one case is not seen.**
+  The image record never moves its beginning back, so a node whose clock
+  once stood far ahead removes nothing until 7 days after that time;
+  deleting `images.json` in the state dir while the agent is stopped starts
+  the record again. The other
+  way, a clock that was behind for a whole boot and is right after the next
+  one looks like a node that was switched off: the record then counts the
+  time between as covered. Fix: compare with the server's time in its
+  answers.
 - **A cleanup cut off by a crash is missing from the audit log.** A run the
   agent's stop cuts short is still reported; one a crash cuts short is
   only in the agent's log, and not even there until the run ended. Fix:

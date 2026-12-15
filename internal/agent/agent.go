@@ -139,6 +139,9 @@ type Agent struct {
 	imagesOnce sync.Once
 	images     *imageBook
 	imageClock clock.Clock
+	// imageUptime is the uptime the record checks its clock against
+	// (uptime when nil, unless imageClock is set: then none).
+	imageUptime func() (boot string, up time.Duration)
 	// imageErrKind is the kind of the last failed save logged ("" after a
 	// save that worked), so a failing save is not logged every reconcile.
 	imageErrMu   sync.Mutex
@@ -216,6 +219,9 @@ func (a *Agent) logf(format string, args ...any) {
 // persisted assignment, so a crash between persisting and applying is
 // finished on the next start.
 func (a *Agent) Run(ctx context.Context) error {
+	// First: whether the image record goes on is told by last-report, which
+	// the first report overwrites; what it found is saved before that.
+	a.imageSaved(a.imageRecordBook().save())
 	ring, created, err := loadKeys(a.StateDir, a.logf)
 	if err != nil {
 		return err

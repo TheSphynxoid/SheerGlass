@@ -120,6 +120,7 @@ type cleanupRig struct {
 	logs *logLines
 	mu   sync.Mutex
 	refs []string // untagged
+	stop func()   // restart's agent
 }
 
 const rigRef = "example.net/shop/web:old"
@@ -143,6 +144,7 @@ func newCleanupRig(t *testing.T, at time.Time) *cleanupRig {
 		return true, nil
 	}
 	r.a.imageRecordBook().note(runtime.ImageUse{Ref: rigRef, ID: "i1", Pulled: true, Service: "run:run"}, at.Add(-longAgo))
+	r.a.images.since = at.Add(-longAgo) // a record that has covered the window
 	return r
 }
 
@@ -548,23 +550,17 @@ func TestCleanupNewRecordWaitsTheWindow(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			restart := func() (stop func()) {
-				r.a.images, r.a.imagesOnce = nil, sync.Once{}
-				m := r.clk.Mark()
-				stop = r.a.runCleanup(context.Background())
-				r.clk.BlockUntilNew(m, 1)
-				return stop
-			}
-			stop := restart()
+			r.restart()
+			t.Cleanup(r.end)
 			r.request("cr-1")
 			r.check()
-			stop()
+			r.reported(r.a.Version)
+			r.end()
 			if got := r.s.got(); len(got) != 1 || len(got[0].Removed) != 0 || got[0].Kept[keptUnknown] != 1 {
 				t.Fatalf("first run %+v, want the image kept as %s", got, keptUnknown)
 			}
 			r.clk.Advance(cleanupWindow - 2*cleanupEvery)
-			stop = restart()
-			t.Cleanup(func() { stop() })
+			r.restart()
 			r.request("cr-2") // at the window's end
 			r.check()
 			if got := r.s.got(); len(got) != 2 || !slices.Equal(r.untagged(), []string{webRef(1)}) {

@@ -1591,11 +1591,14 @@ sheerglass platform cleanup run box             # clean up node box's images now
   or when a deployment in the node's history names its exact ref. So an
   image another tool pulled or built under a ref that one of your older
   deployments named is removed too, once nothing keeps it; any other
-  image of another tool stays. An image the agent has no record of stays
-  until the record is 7 days old (and while an app's history is
-  incomplete): after the upgrade to v0.18.0, or when a node's record is
-  lost, a cleanup frees little for the first week and counts those images
-  as `unknown_use`. Nothing is removed while the record or the history
+  image of another tool stays. A cleanup removes nothing until the agent's
+  record of used images covers 7 days without a gap, and counts the images
+  it would have judged as `unknown_use`. The 7 days start at the upgrade to
+  v0.18.0, and again when the record is lost or could not be saved, after
+  an agent older than v0.18.0 ran on the node, or when the node's clock was
+  set forward; a node that was only switched off keeps its record. An
+  image the agent has no record of also stays while an app's history is
+  incomplete. Nothing is removed while the record or the history
   cannot be read. A run starts no removal after 20 seconds, nor once a
   deploy, run or backup waits: that waits for the engine call under way
   (normally well under a second, 30 seconds at most on a hung engine), and

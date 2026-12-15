@@ -275,7 +275,10 @@ code:
   `TestCleanupHoldIsBoundedAndReleased` and `TestWorkLockNeverLocks` keep
   work's wait for it bounded, to the engine call under way;
   `TestCleanupKeepsARollbacksImage` keeps the image of an assignment that
-  arrives during it;
+  arrives during it; `TestCleanupCoverageOverARestart`,
+  `TestCleanupLostUseEndsTheCoverage` and `TestCleanupClockBehindAtStart`
+  keep every image until the record covers the whole window, which a gap
+  in it starts again;
   `TestUntagImageKeeps` and `TestCleanupNeverForces` keep a removal to one
   exact ref, checked again right before, never forced, never pruning.
 

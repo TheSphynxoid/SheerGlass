@@ -33,6 +33,16 @@ import (
 // ImagesFile is the image record inside the state dir.
 const ImagesFile = "images.json"
 
+// ImagesWholeFile, beside the record, says the record's file holds every use
+// the agent noted. It is removed when a save fails or the record cannot be
+// read (a removal works on a full disk too) and made again by the next save
+// that works, so a start that does not find it knows uses may be missing.
+const ImagesWholeFile = "images.whole"
+
+// clockJump is how far the clock may move ahead of the uptime before it
+// counts as having been set.
+const clockJump = 5 * time.Minute
+
 // imageUsesKept is how many uses an image keeps per (organisation, app,
 // service): the newest.
 const imageUsesKept = 10
@@ -84,8 +94,27 @@ type imageBookFile struct {
 	Version int `json:"version"`
 	// Since is when the record began: every image SheerGlass used from then
 	// on is in it.
-	Since  time.Time     `json:"since,omitzero"`
+	Since time.Time `json:"since,omitzero"`
+	// Alive is when the file was last written, at least every
+	// imageTouchStep while an agent that records runs; Agent is that
+	// agent's version and Clock its clock then.
+	Alive  time.Time     `json:"alive,omitzero"`
+	Agent  string        `json:"agent,omitempty"`
+	Clock  clockMark     `json:"clock,omitzero"`
 	Images []imageRecord `json:"images"`
+}
+
+// clockMark is the clock and the uptime of one moment.
+type clockMark struct {
+	Boot string        `json:"boot,omitempty"` // uptime's boot id
+	Up   time.Duration `json:"up,omitempty"`
+	Wall time.Time     `json:"wall,omitzero"`
+}
+
+// jumped says whether the clock was set forward between m and later. Over a
+// reboot that cannot be told, and it says no.
+func (m clockMark) jumped(later clockMark) bool {
+	return m.Boot != "" && m.Boot == later.Boot && later.Wall.Sub(m.Wall)-(later.Up-m.Up) > clockJump
 }
 
 // imageBook is the image record in memory.
@@ -93,7 +122,7 @@ type imageBookFile struct {
 // Locks: mu guards byID, dirty and unread; saveMu orders the reads and
 // writes of the file (saveMu before mu). Both are leaves: their holders
 // take no other lock and make no engine or network call, mu's only for
-// in-memory work. So they may be taken under any other lock (a.mu, the
+// in-memory work and a look at the clock and the uptime. So they may be taken under any other lock (a.mu, the
 // work lock's shared hold, a run's locks), and image cleanup may take mu
 // under the work lock's exclusive hold: mu's holders never wait for
 // anything.
@@ -107,6 +136,16 @@ type imageBook struct {
 	// image without a record was not used by SheerGlass since then, and
 	// before it nothing is known.
 	since time.Time
+	// alive is the file's Alive, as last written; mark the clock when it
+	// was last looked at (tick).
+	alive time.Time
+	mark  clockMark
+	// agent is the running agent's version. now is the clock (time.Now when
+	// nil) and up the uptime (nil: jumps of the clock are not looked for).
+	agent string
+	now   func() time.Time
+	up    func() (boot string, up time.Duration)
+	whole bool // ImagesWholeFile is there
 	// unread: the file is there but could not be read (not a parse
 	// failure: an I/O or permission error). Nothing is written over it
 	// until a read succeeds; each save tries the read again first.
@@ -169,29 +208,107 @@ func loadImageBook(path string) (*imageBook, error) {
 		return b, fmt.Errorf("%w; keeping the image record in memory until it can be read", err)
 	}
 	b.merge(f.Images)
-	b.since = f.Since
+	b.since, b.alive, b.mark, b.agent = f.Since, f.Alive, f.Clock, f.Agent
 	return b, err
 }
 
-// begin says the record holds every use from now on: it began now, unless
-// its file says when it did. A file that is missing (a node new to the
-// record, as each is on its upgrade to v0.18.0), corrupt or without the
-// time is a new beginning, and so is a time still to come (the clock was
-// wrong).
-func (b *imageBook) begin(now time.Time) {
+// begin starts the record for this run of the agent, version agent. The
+// coverage the file claims goes on only when every sign says nothing was
+// missed since it was written: the file has the times, ImagesWholeFile is
+// there, and last-report, which every agent writes when it reached the
+// server (before it takes on new work), is of the agent that wrote the file
+// and no later than imageTouchStep after it. Any other is an agent that does
+// not record (v0.17, after a rollback) at work in between. A node that was
+// only switched off keeps its coverage. Otherwise the record begins now.
+//
+// last is last-report as it was before this agent wrote it; lastErr says it
+// could not be read.
+func (b *imageBook) begin(agent string, last LastReport, lastErr error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.since.IsZero() || b.since.After(now) {
-		b.since = now.UTC()
+	wrote := b.agent
+	b.agent = agent
+	b.whole = false
+	if b.path != "" {
+		_, err := os.Stat(b.wholePath())
+		b.whole = err == nil
+	}
+	goesOn := !b.unread && b.whole && !b.since.IsZero() && !b.alive.IsZero() &&
+		lastErr == nil && !last.At.IsZero() && last.Version == wrote && !last.At.After(b.alive.Add(imageTouchStep))
+	now := b.tick()
+	if !goesOn {
+		// Not before the latest time known to have been: with the clock
+		// behind it, now is wrong.
+		b.startOver(now)
+		b.startOver(b.alive)
+		b.startOver(last.At)
+	}
+	b.dirty = true
+}
+
+// startOver moves the record's beginning to at, never back. The caller
+// holds mu.
+func (b *imageBook) startOver(at time.Time) {
+	if at.After(b.since) {
+		b.since = at.Round(0).UTC()
 		b.dirty = true
 	}
 }
 
-// covers says since when the record is whole (zero: not known).
-func (b *imageBook) covers() time.Time {
+// tick looks at the clock. When it was set forward since the last look, or
+// since the file was written in this boot, the times noted before are too
+// early, so the record begins now. The caller holds mu.
+func (b *imageBook) tick() time.Time {
+	now := time.Now()
+	if b.now != nil {
+		now = b.now()
+	}
+	now = now.Round(0).UTC() // the clock's time alone: Sub must see it being set
+	m := clockMark{Wall: now}
+	if b.up != nil {
+		m.Boot, m.Up = b.up()
+	}
+	if b.mark.jumped(m) {
+		b.startOver(now)
+	}
+	b.mark = m
+	return now
+}
+
+// covers says whether the record holds every use of the last window. It is
+// false while a time it holds is ahead of the clock: which of the two is
+// wrong is not known.
+func (b *imageBook) covers(window time.Duration) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.since
+	now := b.tick()
+	return !b.unread && !b.since.IsZero() && !now.Before(b.alive) && now.Sub(b.since) >= window
+}
+
+// wholePath is ImagesWholeFile beside the record.
+func (b *imageBook) wholePath() string { return filepath.Join(filepath.Dir(b.path), ImagesWholeFile) }
+
+// setWhole makes or removes ImagesWholeFile. The caller holds saveMu.
+func (b *imageBook) setWhole(whole bool) {
+	b.mu.Lock()
+	same := b.whole == whole
+	b.mu.Unlock()
+	var err error
+	switch {
+	case whole && !same:
+		err = WriteFileAtomic(b.wholePath(), nil)
+	case !whole: // also when not known to be there
+		if err = os.Remove(b.wholePath()); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		} else if err == nil {
+			syncDir(filepath.Dir(b.path))
+		}
+	}
+	if err == nil {
+		b.mu.Lock()
+		b.whole = whole
+		b.mu.Unlock()
+	}
 }
 
 // merge adds recs, read from the file, to the record, restoring what note
@@ -256,7 +373,7 @@ func (b *imageBook) note(u runtime.ImageUse, at time.Time) {
 	if u.ID == "" {
 		return
 	}
-	at = at.UTC()
+	at = at.Round(0).UTC() // the clock's time alone, as the file has it
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r, ok := b.byID[u.ID]
@@ -387,7 +504,9 @@ func (b *imageBook) prune(listed map[string]bool) {
 	}
 }
 
-// save writes the record when it changed since the last write. While the
+// save writes the record when it changed since the last write, or when the
+// file's Alive is about to be older than imageTouchStep: the cleaner calls
+// it every cleanupEvery. Only a write that worked moves Alive. While the
 // file could not be read (unread) it writes nothing, and returns nil,
 // until a read of it succeeds: what was read is merged in first. Writes
 // are ordered (saveMu), each of what the record holds at its turn, so the
@@ -406,6 +525,7 @@ func (b *imageBook) save() error {
 		f, err := readImageFile(b.path)
 		var still errImageFileUnread
 		if errors.As(err, &still) {
+			b.setWhole(false)
 			return nil
 		}
 		if err != nil && b.logf != nil {
@@ -413,20 +533,22 @@ func (b *imageBook) save() error {
 			b.logf("sheerglass-agent: image record: %v", err)
 		}
 		b.mu.Lock()
-		b.merge(f.Images)
-		if !f.Since.IsZero() && f.Since.Before(b.since) {
-			b.since = f.Since // the file's record goes on in this one
-		}
+		b.merge(f.Images) // not its times: the record begins at the load
 		b.unread = false
 		b.dirty = true
 		b.mu.Unlock()
 	}
 	b.mu.Lock()
-	if !b.dirty || b.path == "" {
+	now := b.tick()
+	if b.path == "" || (!b.dirty && now.Add(cleanupEvery).Sub(b.alive) < imageTouchStep) {
 		b.mu.Unlock()
 		return nil
 	}
-	f := imageBookFile{Version: imageBookVersion, Since: b.since, Images: make([]imageRecord, 0, len(b.byID))}
+	alive := b.alive // never back
+	if now.After(alive) {
+		alive = now
+	}
+	f := imageBookFile{Version: imageBookVersion, Since: b.since, Alive: alive, Agent: b.agent, Clock: b.mark, Images: make([]imageRecord, 0, len(b.byID))}
 	for _, r := range b.byID {
 		f.Images = append(f.Images, r.clone())
 	}
@@ -445,14 +567,19 @@ func (b *imageBook) save() error {
 		b.mu.Lock()
 		b.dirty = true
 		b.mu.Unlock()
+		b.setWhole(false)
 		return fmt.Errorf("write %s: %w", filepath.Base(b.path), err)
 	}
+	b.mu.Lock()
+	b.alive = alive
+	b.mu.Unlock()
+	b.setWhole(true)
 	return nil
 }
 
 // imageRecordBook is the agent's image record, loaded from the state dir
-// on first use; a record that could not be loaded is logged and starts
-// empty.
+// on first use (Run's, before anything writes last-report: begin); a record
+// that could not be loaded is logged and starts empty.
 func (a *Agent) imageRecordBook() *imageBook {
 	a.imagesOnce.Do(func() {
 		path := ""
@@ -464,7 +591,15 @@ func (a *Agent) imageRecordBook() *imageBook {
 			a.logf("sheerglass-agent: image record: %v", err)
 		}
 		b.logf = a.logf
-		b.begin(a.imageClk().Now())
+		b.now, b.up = a.imageClk().Now, a.imageUptime
+		if b.up == nil && a.imageClock == nil {
+			b.up = uptime
+		}
+		last, err := ReadLastReport(filepath.Join(a.StateDir, LastReportFile))
+		if last == nil {
+			last = &LastReport{}
+		}
+		b.begin(a.Version, *last, err)
 		a.images = b
 	})
 	return a.images
