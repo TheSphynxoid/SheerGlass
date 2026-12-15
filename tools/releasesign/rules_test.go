@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,7 +22,8 @@ type testRepo struct {
 	dir string
 	n   int
 
-	origins string // release/security-origins.txt, in every release made
+	flaws   []string // lines of release/security-origins.txt, for the flaws in the list
+	origins string   // more of it, whatever the list says
 }
 
 func newTestRepo(t *testing.T) *testRepo {
@@ -47,11 +49,23 @@ func (r *testRepo) release(tag string) {
 	r.t.Helper()
 	r.n++
 	r.put("work.txt", fmt.Sprint(r.n))
-	if r.origins != "" {
-		r.put("release/security-origins.txt", "# who\n"+r.origins)
+	if b, err := os.ReadFile(filepath.Join(r.dir, "release", "security.json")); err == nil {
+		origins := "# who\n"
+		for _, l := range r.flaws {
+			if strings.Contains(string(b), strings.Fields(l)[0]) {
+				origins += l
+			}
+		}
+		r.put("release/security-origins.txt", origins+r.origins)
 	}
 	gitIn(r.t, r.dir, "add", "-A")
-	gitIn(r.t, r.dir, "commit", "-q", "-m", "work")
+	// Each commit is a minute after the one before it.
+	cmd := exec.Command("git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "work")
+	cmd.Dir = r.dir
+	cmd.Env = append(os.Environ(), fmt.Sprintf("GIT_COMMITTER_DATE=%d +0000", 1767225600+60*r.n))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		r.t.Fatalf("git commit: %v\n%s", err, out)
+	}
 	gitIn(r.t, r.dir, "tag", "-a", "-m", tag, tag)
 }
 
@@ -59,11 +73,16 @@ func (r *testRepo) release(tag string) {
 func (r *testRepo) flaw(id string) {
 	r.t.Helper()
 	gitIn(r.t, r.dir, "commit", "-q", "--allow-empty", "-m", id)
-	out, err := git(r.dir, "rev-parse", "HEAD")
+	r.flaws = append(r.flaws, id+" "+r.commit("HEAD")+"\n")
+}
+
+func (r *testRepo) commit(ref string) string {
+	r.t.Helper()
+	out, err := git(r.dir, "rev-parse", ref+"^{commit}")
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.origins += id + " " + string(out)
+	return strings.TrimSpace(string(out))
 }
 
 // push makes branch on the remote what HEAD is.
@@ -341,15 +360,17 @@ func TestNoticeRuleReadsTheOrigins(t *testing.T) {
 	t.Parallel()
 	r := newTestRepo(t)
 	r.flaw("SG-2026-001")
-	right := r.origins
+	right := r.flaws[0]
+	r.flaws = nil
 	r.release("v0.17.3")
 	r.put("release/security.json", list(1, entry("SG-2026-001", span("v0.17.3", "v0.17.3"), `"v0.17.4"`)))
 	r.put("docs/releasing.md", row("v0.17.4", "SG-2026-001"))
 	for origins, want := range map[string]string{
-		right:                      "",
-		"SG-2026-002" + right[11:]: "does not name the commit",
-		right[:30] + "\n":          "line 2 is not an id and a full commit",
-		"SG-2026-001\n":            "line 2 is not an id and a full commit",
+		right:                             "",
+		"# " + right:                      "does not name the commit",
+		right + "SG-2026-01" + right[11:]: `names "SG-2026-01"`,
+		right[:30] + "\n":                 "line 2 is not an id and a full commit",
+		"SG-2026-001\n":                   "line 2 is not an id and a full commit",
 		"SG-2026-001 " + strings.Repeat("0", 40) + "\n": "git for-each-ref",
 	} {
 		r.origins = origins
@@ -363,17 +384,151 @@ func TestNoticeRuleReadsTheOrigins(t *testing.T) {
 	}
 }
 
+// A faulty commit on main that was copied to the older minor, as
+// docs/releasing.md says to copy fixes, is in that minor too.
+func TestNoticeRuleFollowsCherryPicks(t *testing.T) {
+	t.Parallel()
+	r := newTestRepo(t)
+	r.release("v0.18.0")
+	r.release("v0.19.0")
+	r.flaw("SG-2026-001")
+	picked := r.commit("HEAD")
+	r.release("v0.19.1")
+	r.branch("release/v0.18", "v0.18.0")
+	gitIn(t, r.dir, "cherry-pick", "-x", "--allow-empty", picked)
+	theCopy := "SG-2026-001 " + r.commit("HEAD") + "\n"
+	r.release("v0.18.1")
+
+	older, newer := span("v0.18.1", "v0.18.1"), span("v0.19.1", "v0.19.1")
+	for _, c := range []struct{ origins, entry, want string }{
+		{"", entry("SG-2026-001", newer, `"v0.19.2"`), "is a cherry-pick of " + picked[:12]},
+		{theCopy, entry("SG-2026-001", newer, `"v0.19.2"`), "v0.18.1 has the flaw"},
+		{theCopy, entry("SG-2026-001", older+","+newer, `"v0.18.2","v0.19.0","v0.19.2"`), ""},
+	} {
+		r.origins = c.origins
+		for branch, tag := range map[string]string{"release/v0.18": "v0.18.2", "main": "v0.19.2"} {
+			r.checkout(branch)
+			r.put("docs/releasing.md", row(tag, "SG-2026-001"))
+			r.put("release/security.json", list(1, c.entry))
+			r.release(tag)
+		}
+		for _, tag := range []string{"v0.18.2", "v0.19.2"} {
+			if c.want == "" {
+				r.passes("notice-rule", tag)
+			} else {
+				r.refuses("notice-rule", tag, c.want)
+			}
+		}
+		if c.want != "" {
+			gitIn(t, r.dir, "tag", "-d", "v0.18.2", "v0.19.2")
+		}
+	}
+}
+
+// What nobody can prove is shown to whoever approves the release.
+func TestNoticeRuleWarnsOfClaims(t *testing.T) {
+	t.Parallel()
+	r := newTestRepo(t)
+	r.flaw("SG-2026-001")
+	r.release("v0.17.3")
+	r.release("v0.17.4")
+	r.put("release/security.json", list(1, first))
+	r.flaw("SG-2026-002")
+	r.release("v0.18.0")
+	r.release("v0.19.0")
+	r.passes("notice-rule", "v0.19.0")
+
+	r.branch("release/v0.18", "v0.18.0")
+	r.put("docs/releasing.md", row("v0.18.1", "SG-2026-002"))
+	r.put("release/security.json", list(2, first, entry("SG-2026-002", span("v0.18.0", "v0.18.0"), `"v0.18.1","v0.19.0"`)))
+	r.release("v0.18.1")
+	r.warns("notice-rule", "v0.18.1", "SG-2026-002 is said to be fixed in v0.19.0, which was out before")
+	if sum, _ := r.rule("notice-rule", "v0.18.1"); strings.Contains(sum, "fixed in v0.18.1") || strings.Contains(sum, "SG-2026-001") {
+		t.Errorf("a warning too many: %s", sum)
+	}
+	gitIn(t, r.dir, "tag", "-d", "v0.18.1")
+
+	// The first entry loses a version it had, for one that had the flaw.
+	r.put("release/security.json", list(2, entry("SG-2026-001", span("v0.17.3", "v0.17.3"), `"v0.17.4"`)))
+	r.put("docs/releasing.md", row("v0.18.1", "x"))
+	r.release("v0.18.1")
+	r.passes("notice-rule", "v0.18.1") // v0.13.1 to v0.17.2 have no tags here
+	gitIn(t, r.dir, "tag", "-d", "v0.18.1")
+	r.checkout("main")
+	r.put("release/security.json", list(2, first, entry("SG-2026-002", span("v0.18.0", "v0.19.0"), "")))
+	r.put("docs/releasing.md", row("v0.20.0", "SG-2026-002"))
+	gitIn(t, r.dir, "tag", "-d", "v0.19.0")
+	r.release("v0.19.0")
+	r.put("release/security.json", list(3, first, entry("SG-2026-002", span("v0.18.0", "v0.18.0"), `"v0.19.0"`)))
+	r.release("v0.20.0")
+	r.warns("notice-rule", "v0.20.0", "SG-2026-002 no longer calls v0.19.0 affected, as the list of v0.19.0 did")
+}
+
+func TestNoticeRuleKeepsAnIDToItsFlaw(t *testing.T) {
+	t.Parallel()
+	r := newTestRepo(t)
+	r.flaw("SG-2026-001")
+	r.release("v0.17.3")
+	r.release("v0.17.4")
+	r.put("release/security.json", list(1, first))
+	r.release("v0.18.0")
+	old := r.flaws[0]
+	retitled := strings.Replace(first, `"title":"T"`, `"title":"Other"`, 1)
+	for _, c := range map[string]struct {
+		entry string
+		moved bool // it names another commit
+		want  string
+	}{
+		"another title and commit": {retitled, true, "is another flaw"},
+		"only the title":           {retitled, false, ""},
+		"only the commit":          {strings.Replace(first, `"allows":"A."`, `"allows":"B."`, 1), true, ""},
+	} {
+		r.flaws = []string{old}
+		if c.moved {
+			r.flaws = []string{"SG-2026-001 " + r.commit("v0.17.3") + "\n"}
+		}
+		r.put("release/security.json", list(2, c.entry))
+		r.release("v0.18.1")
+		if c.want == "" {
+			r.passes("notice-rule", "v0.18.1")
+		} else {
+			r.refuses("notice-rule", "v0.18.1", c.want)
+		}
+		gitIn(t, r.dir, "tag", "-d", "v0.18.1")
+		gitIn(t, r.dir, "reset", "-q", "--hard", "v0.18.0")
+	}
+}
+
+// A maintenance branch that did not get the notice made a release.
+func TestNoticeRuleWarnsOfAReleaseWithoutList(t *testing.T) {
+	t.Parallel()
+	r := newTestRepo(t)
+	r.flaw("SG-2026-001")
+	r.release("v0.17.3")
+	r.release("v0.17.4")
+	r.release("v0.18.0")
+	r.put("release/security.json", list(1, first))
+	r.release("v0.19.0")
+	r.passes("notice-rule", "v0.19.0")
+	r.branch("release/v0.18", "v0.18.0")
+	r.release("v0.18.1")
+	r.checkout("main")
+	r.release("v0.19.1")
+	r.warns("notice-rule", "v0.19.1", "v0.18.1 has no security notice, and was made after v0.19.0")
+}
+
 func TestNoticeRuleWarnsOfSize(t *testing.T) {
 	t.Parallel()
 	r := newTestRepo(t)
+	origins := ""
 	for i := range noticeWarnFixes + 1 {
 		if i == 1 {
 			continue
 		}
-		r.origins += fmt.Sprintf("SG-2026-%03d HEAD\n", i)
+		origins += fmt.Sprintf("SG-2026-%03d HEAD\n", i)
 	}
 	r.flaw("SG-2026-001")
-	r.origins = strings.ReplaceAll(r.origins, "HEAD", r.origins[len(r.origins)-41:len(r.origins)-1])
+	origins = strings.ReplaceAll(origins, "HEAD", r.commit("HEAD"))
 	for _, v := range []string{"v0.17.3", "v0.17.4"} {
 		r.release(v)
 	}
@@ -385,6 +540,7 @@ func TestNoticeRuleWarnsOfSize(t *testing.T) {
 	for i := range noticeWarnFixes + 1 {
 		many = append(many, strings.Replace(first, "SG-2026-001", fmt.Sprintf("SG-2026-%03d", i), 1))
 	}
+	r.origins = origins
 	r.put("release/security.json", list(1, many...))
 	gitIn(t, r.dir, "tag", "-d", "v0.19.0")
 	r.release("v0.19.0")

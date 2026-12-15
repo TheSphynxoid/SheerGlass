@@ -141,13 +141,12 @@ is in. Every release carries it as `security-notice.json`, signed through
 
 1. Find the commit that brought it in, and add a line with the flaw's id and
    that commit to `release/security-origins.txt`. Did it come back after a
-   fix, or come into an older minor by a commit of its own? Add a line for
-   that commit too.
+   fix, or was it copied to an older minor? Add a line for that commit too.
 2. `affected`: ranges with both ends included, from the first release with
    that commit up to the release before each fix.
 3. `fixed`: the first release with the fix in each minor that gets one. Also
-   vX.Y.0, if that minor had the fix from the start and `fixed_from` names it,
-   or an affected release of that minor comes later.
+   vX.Y.0, if it does not have the flaw and `fixed_from` names it, or an affected
+   release of that minor comes later.
 4. `fixed_from`: look at the newest tag. If it doesn't have the fix, write
    `""`. Otherwise name the release in which the newest minor got it. From
    there on, every higher version counts as safe.
@@ -163,18 +162,38 @@ is in. Every release carries it as `security-notice.json`, signed through
 - servers on the release being made, or on any release of the two newest
   minors, must be able to tell whether they are affected;
 - `fixed_from` may be `""` only while one of those two minors is still affected;
-- every key must be one the format has;
+- a `git cherry-pick -x` of a commit that brought the flaw in must be in
+  `security-origins.txt` too;
+- every key must be one the format has, and every id in `security-origins.txt`
+  one of the list;
 - `serial` is one higher than in the list before it if anything changed, and
-  the same if nothing did. No entry is gone, and no other tag has a newer list;
+  the same if nothing did. No entry is gone or has become another flaw (another
+  title and other commits), and no other tag has a newer list;
 - a fixed release's row in the table names the flaw.
 
-It warns, in the summary of the workflow's run, at 128 KiB and at 250 fixes,
-half of what servers accept.
+It warns, in the summary of the workflow's run, so read that before approving:
+
+- an entry newly names as fixed a release that was out before and has the
+  flaw's commit;
+- an entry no longer calls a release affected that the list before it did;
+- a release has no list, though it was made after the first one that has;
+- the list reaches 128 KiB or 250 fixes, half of what servers accept.
 
 **What it cannot prove, so check it yourself:** that the commits in
 `security-origins.txt` are the right ones and none is missing, above all when a
 flaw came back in a later patch, and that each release in `fixed` really has the
-fix. A cherry-picked fix leaves no trace that a tool could follow.
+fix. A copy made without `cherry-pick -x`, or rewritten, leaves no trace that a
+tool could follow.
+
+**Tags.** The rules compare with the tags there are:
+
+- They can't see a tag that was deleted or moved. On GitHub, let only the owner
+  create, move or delete `v*` tags.
+- A stray tag with a high version can refuse a release, or keep one from
+  becoming GitHub's "Latest", which the quick check of servers on v0.17 reads.
+  The same happens while a newer tag exists whose release failed. Delete a stray
+  tag; after a failed release, finish that one first or mark the latest release
+  by hand.
 
 `releasesign notice-notes --tag <tag>` prints the security section for the
 release's notes.
@@ -238,7 +257,11 @@ To rotate the root key (rare; do it before the old one is lost or suspected):
 add the new root public key as a second line of `internal/release/rootkeys.txt`
 and ship a release (a box trusts either root while both are listed), sign the
 bundle with the new root key, wait until the boxes have upgraded, then remove
-the old line. A box that pins `root_keys` in `release.yaml` needs that
+the old line. `scripts/compat-release.sh` signs with keys of its own, so it
+does not notice when older servers no longer trust the real ones. After any
+change to the root keys or the bundle, check by hand that a root key built into
+each release that should still upgrade has signed `release/signing-keys.pub`.
+A box that pins `root_keys` in `release.yaml` needs that
 file edited by hand. A lost root key with no second root means every box needs
 its pinned key changed by hand (see the follow-ups).
 

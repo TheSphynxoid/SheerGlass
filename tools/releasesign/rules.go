@@ -271,6 +271,20 @@ func noticeRule(dir, tag string) (warnings []string, err error) {
 		return nil, fmt.Errorf("%s: %s: %w", tag, noticeFile, err)
 	}
 
+	originFiles, err := filesIn(dir, originsFile, tags...)
+	if err != nil {
+		return nil, err
+	}
+	origins, err := parseOrigins(originFiles[tag])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %s: %w", tag, originsFile, err)
+	}
+	for id := range origins {
+		if fixOf(n, id) == nil {
+			return nil, fmt.Errorf("%s: %s names %q, which is not in the list", tag, originsFile, id)
+		}
+	}
+
 	var last *release.Notice // the one before n
 	lastTag := ""
 	for _, t := range tags {
@@ -288,9 +302,18 @@ func noticeRule(dir, tag string) (warnings []string, err error) {
 		case o.Serial == n.Serial && !bytes.Equal(b, ob):
 			return nil, fmt.Errorf("the list changed since %s without a higher serial (%d)", t, n.Serial)
 		case o.Serial < n.Serial:
+			was, err := parseOrigins(originFiles[t])
+			if err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", t, originsFile, err)
+			}
 			for _, f := range o.Fixes {
-				if !slices.ContainsFunc(n.Fixes, func(g release.Fix) bool { return g.ID == f.ID }) {
+				g := fixOf(n, f.ID)
+				if g == nil {
 					return nil, fmt.Errorf("%s is in the list of %s and is gone from %s", f.ID, t, tag)
+				}
+				// A correction keeps the title or a commit.
+				if g.Title != f.Title && !slices.ContainsFunc(was[f.ID], func(c string) bool { return slices.Contains(origins[f.ID], c) }) {
+					return nil, fmt.Errorf("%s is another flaw than in the list of %s: its title and its commits are all different. Give a new flaw a new id", f.ID, t)
 				}
 			}
 			if last == nil || o.Serial > last.Serial {
@@ -309,12 +332,29 @@ func noticeRule(dir, tag string) (warnings []string, err error) {
 		return nil, fmt.Errorf("the list has a new serial (%d), and nothing changed since %s", n.Serial, lastTag)
 	}
 
-	origins, err := originsIn(dir, tag)
+	if warnings, err = withoutList(dir, tags, lists); err != nil {
+		return nil, err
+	}
+	picks, err := cherryPicks(dir)
 	if err != nil {
 		return nil, err
 	}
 	row, with := "", tagsWith(dir)
 	for _, f := range n.Fixes {
+		for _, c := range origins[f.ID] {
+			for _, p := range picks[c] {
+				if !slices.Contains(origins[f.ID], p) {
+					return nil, fmt.Errorf("%s: commit %s is a cherry-pick of %.12s, which brought the flaw in. Add it to %s", f.ID, p, c, originsFile)
+				}
+			}
+		}
+		if last != nil {
+			w, err := checkChange(fixOf(last, f.ID), f, lastTag, origins[f.ID], tags, lists, with)
+			if err != nil {
+				return nil, err
+			}
+			warnings = append(warnings, w...)
+		}
 		if err := checkHistory(f, origins[f.ID], tags, with); err != nil {
 			return nil, fmt.Errorf("%s: %w", f.ID, err)
 		}
@@ -375,8 +415,8 @@ func covers(f release.Fix, version string) bool {
 // checkHistory compares f with the history of every release. A release has
 // the flaw if it has a commit that brought it in (origins) and, after that
 // commit, no version listed as fixed. A higher number proves nothing:
-// v0.19.0 is older than v0.18.5. A fix that was cherry-picked leaves no
-// proof, so the release that got it is listed as fixed itself, which nothing
+// v0.19.0 is older than v0.18.5. A fix that was cherry-picked is another
+// commit, so the release that got it is listed as fixed itself, which nothing
 // can check. with returns the release tags that have a commit or tag.
 func checkHistory(f release.Fix, origins, tags []string, with func(string) ([]string, error)) error {
 	if len(origins) == 0 {
@@ -454,26 +494,121 @@ func checkAnswers(f release.Fix, tag string, tags []string) error {
 	return nil
 }
 
-// originsIn reads the tag's release/security-origins.txt: for each flaw, a
-// line with its id and the commit that brought it in. A flaw that came in
-// more than once has more lines.
-func originsIn(dir, tag string) (map[string][]string, error) {
-	files, err := filesIn(dir, originsFile, tag)
+func fixOf(n *release.Notice, id string) *release.Fix {
+	if i := slices.IndexFunc(n.Fixes, func(f release.Fix) bool { return f.ID == id }); i >= 0 {
+		return &n.Fixes[i]
+	}
+	return nil
+}
+
+// withoutList warns of releases made after the first one with a list, and
+// without one themselves: a maintenance branch that did not get the notice.
+func withoutList(dir string, tags []string, lists map[string][]byte) (warnings []string, err error) {
+	// The commit's date: the first is of a plain tag, the second of an
+	// annotated one.
+	out, err := git(dir, "for-each-ref", "--format=%(refname:strip=2) %(committerdate:unix) %(*committerdate:unix)", "refs/tags")
 	if err != nil {
 		return nil, err
 	}
+	made := map[string]int64{}
+	for _, l := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(l); len(f) > 1 {
+			if made[f[0]], err = strconv.ParseInt(f[len(f)-1], 10, 64); err != nil {
+				return nil, fmt.Errorf("%s has no date", f[0])
+			}
+		}
+	}
+	first := ""
+	for _, t := range tags {
+		if lists[t] != nil && (first == "" || made[t] < made[first]) {
+			first = t
+		}
+	}
+	for _, t := range tags {
+		if lists[t] == nil && made[t] > made[first] {
+			warnings = append(warnings, fmt.Sprintf("%s has no security notice, and was made after %s, which has one. Its branch lacks the notice and the release tools of today.", t, first))
+		}
+	}
+	return warnings, nil
+}
+
+// checkChange warns of what nobody can prove about a change to an entry. was
+// is the entry in the list before, of lastTag, or nil.
+func checkChange(was *release.Fix, f release.Fix, lastTag string, origins, tags []string, lists map[string][]byte, with func(string) ([]string, error)) (warnings []string, err error) {
+	if was != nil {
+		var lost []string
+		for _, v := range tags {
+			if covers(*was, v) && !covers(f, v) {
+				lost = append(lost, v)
+			}
+		}
+		if len(lost) > 0 {
+			warnings = append(warnings, fmt.Sprintf("%s no longer calls %s affected, as the list of %s did. Check that it was wrong.", f.ID, strings.Join(lost, ", "), lastTag))
+		}
+	}
+	for _, v := range f.Fixed {
+		if was != nil && slices.Contains(was.Fixed, v) || !slices.Contains(tags, v) {
+			continue
+		}
+		// A release made as a fix names itself in its own list.
+		if lists[v] != nil {
+			own, err := release.ParseNotice(lists[v])
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", v, err)
+			}
+			if g := fixOf(own, f.ID); g != nil && slices.Contains(g.Fixed, v) {
+				continue
+			}
+		}
+		for _, c := range origins {
+			has, err := with(c)
+			if err != nil {
+				return nil, err
+			}
+			if slices.Contains(has, v) {
+				warnings = append(warnings, fmt.Sprintf("%s is said to be fixed in %s, which was out before this entry and has commit %.12s that brought the flaw in. Check that it really has the fix.", f.ID, v, c))
+				break
+			}
+		}
+	}
+	return warnings, nil
+}
+
+// parseOrigins reads release/security-origins.txt: for each flaw, a line with
+// its id and the commit that brought it in. A flaw that came in more than
+// once has more lines.
+func parseOrigins(b []byte) (map[string][]string, error) {
 	origins := map[string][]string{}
-	for i, l := range strings.Split(string(files[tag]), "\n") {
+	for i, l := range strings.Split(string(b), "\n") {
 		f := strings.Fields(l)
 		if len(f) == 0 || strings.HasPrefix(l, "#") {
 			continue
 		}
 		if len(f) != 2 || !commitRe.MatchString(f[1]) {
-			return nil, fmt.Errorf("%s: %s: line %d is not an id and a full commit", tag, originsFile, i+1)
+			return nil, fmt.Errorf("line %d is not an id and a full commit", i+1)
 		}
 		origins[f[0]] = append(origins[f[0]], f[1])
 	}
 	return origins, nil
+}
+
+var pickedRe = regexp.MustCompile(`\(cherry picked from commit ([0-9a-f]{40})\)`)
+
+// cherryPicks returns, by commit, its copies in the history of any tag that
+// git cherry-pick -x made. A copy of a copy names both.
+func cherryPicks(dir string) (map[string][]string, error) {
+	out, err := git(dir, "log", "--tags", "--fixed-strings", "--grep=(cherry picked from commit ", "--format=%H%n%B%x00")
+	if err != nil {
+		return nil, err
+	}
+	picks := map[string][]string{}
+	for _, c := range strings.Split(string(out), "\x00") {
+		commit, message, _ := strings.Cut(strings.TrimSpace(c), "\n")
+		for _, m := range pickedRe.FindAllStringSubmatch(message, -1) {
+			picks[m[1]] = append(picks[m[1]], commit)
+		}
+	}
+	return picks, nil
 }
 
 // tagsWith returns a function that lists the tags that have a commit or
