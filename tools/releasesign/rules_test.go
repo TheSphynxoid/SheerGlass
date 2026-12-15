@@ -426,8 +426,8 @@ func TestNoticeRuleFollowsCherryPicks(t *testing.T) {
 }
 
 // The older minor took the faulty commit and its correction together, so it
-// never had the flaw. Nothing can prove that, so the approver is told, as
-// also when it isn't true.
+// never had the flaw. The mark names the correction, and every release with
+// the copy must have that too. The approver is told of a new mark only.
 func TestNoticeRuleTakesAHarmlessCopy(t *testing.T) {
 	t.Parallel()
 	r := newTestRepo(t)
@@ -438,11 +438,22 @@ func TestNoticeRuleTakesAHarmlessCopy(t *testing.T) {
 	r.release("v0.19.1")
 	gitIn(t, r.dir, "commit", "-q", "--allow-empty", "-m", "the correction")
 	correction := r.commit("HEAD")
+	pick := func(c string) string {
+		gitIn(t, r.dir, "cherry-pick", "-x", "--allow-empty", c)
+		return r.commit("HEAD")
+	}
 	r.branch("release/v0.18", "v0.18.1")
-	gitIn(t, r.dir, "cherry-pick", "-x", "--allow-empty", faulty)
-	theCopy := r.commit("HEAD")
+	theCopy := pick(faulty)
 	gitIn(t, r.dir, "branch", "without", "HEAD")
-	gitIn(t, r.dir, "cherry-pick", "-x", "--allow-empty", correction)
+	picked := pick(correction)
+	// The correction came first, so the copy brought the flaw in after all.
+	r.branch("wrong-order", "v0.18.1")
+	early := pick(correction)
+	late := pick(faulty)
+	// The correction was made again by hand, and nothing records that.
+	r.branch("by-hand", "without")
+	gitIn(t, r.dir, "commit", "-q", "--allow-empty", "-m", "the correction, by hand")
+	byHand := r.commit("HEAD")
 
 	both := func(older, origins string) {
 		r.origins = origins
@@ -454,28 +465,62 @@ func TestNoticeRuleTakesAHarmlessCopy(t *testing.T) {
 		}
 	}
 	undo := func() { gitIn(t, r.dir, "tag", "-d", "v0.18.2", "v0.19.2") }
-	mark := "SG-2026-001 " + theCopy + " harmless"
-	for _, older := range []string{"release/v0.18", "without"} { // the second mark is false
-		both(older, mark+" v0.18.2 has the *correction* too\n")
+	mark := func(of, correction string) string {
+		return "SG-2026-001 " + of + " harmless " + correction + " both came in *one* PR\n"
+	}
+	for _, c := range []struct{ older, correction, want string }{
+		{"release/v0.18", correction, "its correction " + correction[:12] + " (there as " + picked[:12] + ")."},
+		{"release/v0.18", picked, "its correction " + picked[:12] + " (a copy of " + correction[:12] + ")."},
+		{"by-hand", byHand, "its correction " + byHand[:12] + ". Check"},
+		{"without", theCopy, "the correction that it is said to hold itself."},
+	} {
+		both(c.older, mark(theCopy, c.correction))
 		for _, tag := range []string{"v0.18.2", "v0.19.2"} {
 			r.warns("notice-rule", tag, "SG-2026-001: commit "+theCopy[:12]+" is a copy of "+faulty[:12])
-			r.warns("notice-rule", tag, `harmless: "v0.18.2 has the \*correction\* too". It is in v0.18.2.`)
+			r.warns("notice-rule", tag, `harmless: "both came in \*one\* PR". It is in v0.18.2, with `+c.want)
 		}
 		undo()
 	}
-	for origins, want := range map[string]string{
-		"":          "is a cherry-pick of",
-		mark + "\n": "line 3 is not",
-		"SG-2026-001 " + theCopy + " safe because I say so\n":    "line 3 is not",
-		mark + " x\nSG-2026-001 " + theCopy + "\n":               "brought the flaw in, and that it is harmless",
-		mark + " x\nSG-2026-001 " + correction + " harmless x\n": "no release has it as a cherry-pick",
-		mark + " x\nSG-2026-002 " + theCopy + " harmless x\n":    "not in the list",
+	good := mark(theCopy, correction)
+	for _, c := range []struct{ older, origins, want string }{
+		{"without", good, "v0.18.2 has commit " + theCopy[:12]},
+		{"by-hand", good, "v0.18.2 has commit " + theCopy[:12]},
+		{"wrong-order", mark(late, correction), "v0.18.2 has commit " + late[:12]},
+		{"wrong-order", mark(late, early), "v0.18.2 has commit " + late[:12]},
+		{"without", mark(theCopy, faulty), "is the faulty commit or a copy of it"},
+		{"release/v0.18", mark(theCopy, strings.Repeat("1", 40)), "the correction 1111"},
+		{"release/v0.18", "", "is a cherry-pick of"},
+		{"release/v0.18", "SG-2026-001 " + theCopy + " harmless\n", "line 3 is not"},
+		{"release/v0.18", "SG-2026-001 " + theCopy + " harmless because I say so\n", "line 3 is not"},
+		{"release/v0.18", "SG-2026-001 " + theCopy + " harmless " + correction + "\n", "line 3 is not"},
+		{"release/v0.18", strings.Replace(good, "harmless", "safe", 1), "line 3 is not"},
+		{"release/v0.18", good + good, "line 4 marks a commit harmless for the second time"},
+		{"release/v0.18", good + "SG-2026-001 " + theCopy + "\n", "brought the flaw in, and that it is harmless"},
+		{"release/v0.18", good + mark(correction, correction), "no release has it as a cherry-pick"},
+		{"release/v0.18", good + strings.Replace(good, "SG-2026-001", "SG-2026-002", 1), "not in the list"},
 	} {
-		both("release/v0.18", origins)
-		r.refuses("notice-rule", "v0.18.2", want)
-		r.refuses("notice-rule", "v0.19.2", want)
+		both(c.older, c.origins)
+		r.refuses("notice-rule", "v0.18.2", c.want)
+		r.refuses("notice-rule", "v0.19.2", c.want)
 		undo()
 	}
+
+	// The next list has the mark too: nothing new to look at, until the mark
+	// changes. It is still checked, also in an older minor's new release.
+	both("release/v0.18", good)
+	next := func(branch, tag, origins string) {
+		r.origins = origins
+		r.checkout(branch)
+		r.put("release/security.json", list(2, strings.Replace(entry("SG-2026-001", span("v0.19.1", "v0.19.1"), `"v0.19.2"`), `"A."`, `"B."`, 1)))
+		r.release(tag)
+	}
+	next("main", "v0.19.3", good)
+	r.passes("notice-rule", "v0.19.3")
+	next("main", "v0.19.4", mark(theCopy, picked))
+	r.warns("notice-rule", "v0.19.4", "newly marked harmless")
+	gitIn(t, r.dir, "tag", "-d", "v0.19.4")
+	next("without", "v0.18.3", good)
+	r.refuses("notice-rule", "v0.18.3", "v0.18.3 has commit "+theCopy[:12])
 }
 
 // What nobody can prove is shown to whoever approves the release.
