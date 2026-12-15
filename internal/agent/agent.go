@@ -91,6 +91,11 @@ type Agent struct {
 	// rolled back from A2b) refused started_at: it is not sent again until
 	// the agent restarts.
 	startedRefused bool
+	// exitRefused is set once a server older than the fields refused
+	// restart_count, exit_code or finished_at, and disksRefused once one
+	// refused disks: they are not sent again until the agent restarts.
+	exitRefused  bool
+	disksRefused bool
 	// orgRefused is set once a server older than the field refused a backup
 	// result's org: it is not sent again until the agent restarts.
 	orgRefused atomic.Bool
@@ -142,6 +147,25 @@ type Agent struct {
 	// lists the node's containers for new ones (defaultLogRelist when 0).
 	logKeepAlive time.Duration
 	logRelist    time.Duration
+	// mu is held by Run's loop except while it waits (the long poll's
+	// request, a back-off): the watcher (watch.go) takes it to report, so
+	// its reports never interleave with an apply or another report.
+	mu     sync.Mutex
+	locked bool // Run's loop holds mu (touched only by mu's holder)
+	// reportStarts counts the reports begun; reportOK is the count of the
+	// last one that reached the server, and reported its containers'
+	// shape (watch.go's backstop compares against it).
+	reportStarts, reportOK atomic.Int64
+	reported               atomic.Pointer[shape]
+	// watchSent and watchSkipped count the watcher's reports sent and
+	// those it left out because a later report carried the change.
+	watchSent, watchSkipped atomic.Int64
+	// disks is the last measured disk use, carried by every report.
+	disks atomic.Pointer[[]api.DiskUsage]
+	// watchClock is the watcher's clock (clock.Real when nil); a fake in
+	// tests.
+	watchClock clock.Clock
+
 	// logReadTimeout bounds a log read's engine calls (defaultLogReadTimeout
 	// when 0).
 	logReadTimeout time.Duration
@@ -212,6 +236,14 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.copyWG.Wait()
 	defer a.logWG.Wait()
 	a.adoptRuns(ctx)
+	// The watcher reports container changes between polls. Run's loop
+	// holds a.mu from here on except while it waits; the deferred unlock
+	// runs before the watcher is stopped, so a watcher waiting for the lock
+	// is never left waiting.
+	defer a.runWatch(ctx)()
+	a.mu.Lock()
+	a.locked = true
+	defer func() { a.locked = false; a.mu.Unlock() }()
 	backoff := a.Backoff
 	var reconcile *time.Ticker
 	defer func() {
@@ -293,10 +325,16 @@ func (a *Agent) Run(ctx context.Context) error {
 // poll long-polls for an assignment newer than seen; it also returns the
 // version the server asks the agent to follow ("" for none).
 func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
+	var (
+		ans api.PollAnswer
+		err error
+	)
 	pctx, cancel := context.WithTimeout(ctx, a.PollTimeout)
 	defer cancel()
 	a.refreshStaged()
-	ans, err := a.Client.PollKey(pctx, a.NodeID, a.seen, a.Version, a.keys != nil && a.keys.Next != nil)
+	seen, next := a.seen, a.keys != nil && a.keys.Next != nil
+	// The long poll waits without the lock, so the watcher may report.
+	a.unlocked(func() { ans, err = a.Client.PollKey(pctx, a.NodeID, seen, a.Version, next) })
 	if err == nil {
 		rotate := a.keys != nil && a.keys.Next != nil
 		a.noChallenge = rotate && ans.KeyChallenge == ""
@@ -307,23 +345,50 @@ func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
 }
 
 // wait sleeps d, re-applying the current assignment on every reconcile tick.
+// It waits without a.mu, and takes it back for each apply and to return.
 func (a *Agent) wait(ctx context.Context, d time.Duration, tick <-chan time.Time) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
+	ended := a.runEnded()
 	for {
-		select {
-		case <-ctx.Done():
+		var fired int
+		a.unlocked(func() {
+			select {
+			case <-ctx.Done():
+			case <-t.C:
+				fired = 1
+			case <-tick:
+				fired = 2
+			case <-ended:
+				fired = 3
+			}
+		})
+		switch fired {
+		case 0:
 			return ctx.Err()
-		case <-t.C:
+		case 1:
 			return nil
-		case <-tick:
+		case 2:
 			if a.current != nil {
 				a.apply(ctx, a.current)
 			}
-		case <-a.runEnded():
+		case 3:
 			a.reapplyHeld(ctx)
 		}
 	}
+}
+
+// unlocked runs f with a.mu released, when Run's loop holds it (from the
+// watcher's start on), and takes it back after.
+func (a *Agent) unlocked(f func()) {
+	if !a.locked {
+		f()
+		return
+	}
+	a.locked = false
+	a.mu.Unlock()
+	defer func() { a.mu.Lock(); a.locked = true }()
+	f()
 }
 
 // runEnded fires when a run ends (never before Run starts the worker).
@@ -468,8 +533,12 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 // volume usage, within ReportTimeout. Failure keeps the events for the next
 // report.
 func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
+	seq := a.reportStarts.Add(1)
 	r := api.Report{Generation: a.applied, Seen: a.seen, Containers: states, Events: a.pending,
 		Volumes: a.volumeUsage(ctx)}
+	if !a.disksRefused {
+		r.Disks = a.lastDisks()
+	}
 	r.RegistryHosts = a.registryHosts()
 	r.EdgeGateway = a.edgeGateway(ctx)
 	r.PublicKey, r.KeyProof = a.reportKey()
@@ -492,6 +561,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	}
 	if a.startedRefused {
 		clearStarted(r.Containers)
+	}
+	if a.exitRefused {
+		clearExit(r.Containers)
 	}
 	if r.Events == nil {
 		r.Events = []api.Event{}
@@ -551,10 +623,41 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
-	dropUnknownKey()
-	dropUnknownGateway()
-	dropUnknownBuild()
-	dropUnknownStarted()
+	// A server older than restart_count, exit_code and finished_at (a box
+	// rolled back from v0.18) refuses them the same way, all three
+	// together; so does one older than disks.
+	dropUnknownExit := func() {
+		if err != nil && !a.exitRefused && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			(strings.Contains(ae.Message, `unknown field "restart_count"`) ||
+				strings.Contains(ae.Message, `unknown field "exit_code"`) ||
+				strings.Contains(ae.Message, `unknown field "finished_at"`)) {
+			a.exitRefused = true
+			a.logf("sheerglass-agent: the server is older than restart_count, exit_code and finished_at and refused them; they are not sent again until the agent restarts")
+			clearExit(r.Containers)
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
+	dropUnknownDisks := func() {
+		if err != nil && !a.disksRefused && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "disks"`) {
+			a.disksRefused = true
+			a.logf("sheerglass-agent: the server is older than disks and refused them; they are not sent again until the agent restarts")
+			r.Disks = nil
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
+	dropUnknown := func() {
+		dropUnknownKey()
+		dropUnknownGateway()
+		dropUnknownBuild()
+		dropUnknownStarted()
+		dropUnknownExit()
+		dropUnknownDisks()
+	}
+	dropUnknown()
+	// A server reports only the first unknown field: the newer ones may
+	// come out one at a time, in any order.
+	dropUnknown()
 	if err != nil && outcome != nil && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && !keyProofRequired(ae) {
 		// The outcome must never block reports: send the same report
 		// without it at once, and offer the outcome again at the next poll,
@@ -575,10 +678,8 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 		r.Upgrade = nil
 		err = a.Client.Report(ctx, a.NodeID, r)
 	}
-	dropUnknownKey()
-	dropUnknownGateway()
-	dropUnknownBuild()
-	dropUnknownStarted()
+	dropUnknown()
+	dropUnknown()
 	if err != nil && r.PublicKey != "" && errors.As(err, &ae) && ae.Status == http.StatusBadRequest && keyProofRequired(ae) {
 		// The server holds another key for this node and will take a new
 		// one only from a node that can prove it holds that key. The
@@ -611,6 +712,11 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) {
 	}
 	a.keyProof = "" // a proof is good for one report
 	a.pending = nil
+	if !r.ContainersUnknown {
+		sh := shapeOf(r.Containers)
+		a.reported.Store(&sh)
+	}
+	a.reportOK.Store(seq)
 	a.lastReport()
 	if outcome != nil {
 		outcome.Reported = true
@@ -639,7 +745,8 @@ func (a *Agent) registryHosts() []string {
 }
 
 // toStates converts observed containers. It copies only names, states,
-// engine messages and the build version label: nothing from a
+// engine messages, restart counts, exit codes and times, and the build
+// version label: nothing from a
 // model.Container's Env reaches a report. A container without the label
 // (built before U1, exactly as build 1 builds it) is build 1; an unreadable
 // label is 0.
@@ -654,7 +761,8 @@ func toStates(obs []runtime.Observed) []api.ContainerState {
 			}
 			bv = n
 		}
-		st := api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error, BuildVersion: bv}
+		st := api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error, BuildVersion: bv,
+			RestartCount: o.RestartCount, ExitCode: o.ExitCode, FinishedAt: o.FinishedAt}
 		if o.State == runtime.StateRunning {
 			st.StartedAt = o.StartedAt // zero when the runtime could not read it
 		}
@@ -667,6 +775,14 @@ func toStates(obs []runtime.Observed) []api.ContainerState {
 func clearStarted(states []api.ContainerState) {
 	for i := range states {
 		states[i].StartedAt = time.Time{}
+	}
+}
+
+// clearExit zeroes the restart count, exit code and finish time of every
+// state, so none is sent.
+func clearExit(states []api.ContainerState) {
+	for i := range states {
+		states[i].RestartCount, states[i].ExitCode, states[i].FinishedAt = 0, 0, time.Time{}
 	}
 }
 

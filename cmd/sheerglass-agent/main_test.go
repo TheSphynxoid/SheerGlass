@@ -307,6 +307,13 @@ func (idleRuntime) Apply(context.Context, *model.Assignment) (runtime.Report, er
 func (idleRuntime) Running(context.Context) ([]runtime.Observed, error)  { return nil, nil }
 func (idleRuntime) Runs(context.Context) ([]runtime.RunContainer, error) { return nil, nil }
 
+// Watch has no events: it waits for ctx to end. Disks measures nothing.
+func (idleRuntime) Watch(ctx context.Context, _ func()) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+func (idleRuntime) Disks(context.Context) ([]runtime.Disk, error) { return nil, nil }
+
 // keyPlane is a control plane with a short long-poll that counts assignment
 // polls, and a joined node.
 type keyPlane struct {

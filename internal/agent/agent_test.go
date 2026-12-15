@@ -43,6 +43,28 @@ type fakeRuntime struct {
 	followNames []string                 // containers FollowLogs was asked for
 	followSince map[string]time.Time     // the since FollowLogs was last given, by container
 	lists       int                      // calls of Running
+
+	// watch, when set, is Watch; unset, Watch blocks until ctx ends.
+	// disks is what Disks returns.
+	watch func(ctx context.Context, changed func()) error
+	disks []runtime.Disk
+}
+
+func (f *fakeRuntime) Watch(ctx context.Context, changed func()) error {
+	f.mu.Lock()
+	w := f.watch
+	f.mu.Unlock()
+	if w != nil {
+		return w(ctx, changed)
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (f *fakeRuntime) Disks(context.Context) ([]runtime.Disk, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]runtime.Disk(nil), f.disks...), nil
 }
 
 func (f *fakeRuntime) Apply(_ context.Context, a *model.Assignment) (runtime.Report, error) {
@@ -201,6 +223,9 @@ type fakeServer struct {
 	// noKeyField makes a report that carries a key answer 400 "unknown
 	// field", as a server from before node keys does.
 	noKeyField bool
+	// hangPoll makes a poll with nothing to serve wait until the client
+	// gives up, as a real long poll does.
+	hangPoll bool
 }
 
 func (fs *fakeServer) reportCount() int {
@@ -254,8 +279,13 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		} else if fs.always != nil && !(fs.respectAfter && fs.always.Generation <= after) {
 			next = fs.always
 		}
+		hang := fs.hangPoll
 		fs.mu.Unlock()
 		if next == nil {
+			if hang {
+				<-r.Context().Done()
+				return
+			}
 			select { // a short long-poll
 			case <-time.After(20 * time.Millisecond):
 			case <-r.Context().Done():

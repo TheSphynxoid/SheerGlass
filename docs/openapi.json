@@ -96,6 +96,13 @@
             "description": "why it could not be applied or started",
             "type": "string"
           },
+          "exit_code": {
+            "type": "integer"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "health": {
             "description": "\"\" (no check), \"starting\", \"healthy\", \"unhealthy\"",
             "type": "string"
@@ -105,6 +112,10 @@
           },
           "node": {
             "type": "string"
+          },
+          "restart_count": {
+            "description": "RestartCount is how often the engine restarted the container under its restart policy; ExitCode and FinishedAt are its last exit (zero, and left out, when it never exited or the agent could not read them). An agent older than the fields never sends them. A server older than them refuses them; the agent then drops all three and stops sending them (dropUnknownExit).",
+            "type": "integer"
           },
           "started_at": {
             "description": "StartedAt is when the running container last started (the engine's State.StartedAt); zero, and left out, for one not running or whose start could not be read. A server older than the field refuses it; the agent then drops it and stops sending it (dropUnknownStarted).",
@@ -535,12 +546,23 @@
             "description": "why it could not be applied or started",
             "type": "string"
           },
+          "exit_code": {
+            "type": "integer"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "health": {
             "description": "\"\" (no check), \"starting\", \"healthy\", \"unhealthy\"",
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "restart_count": {
+            "description": "RestartCount is how often the engine restarted the container under its restart policy; ExitCode and FinishedAt are its last exit (zero, and left out, when it never exited or the agent could not read them). An agent older than the fields never sends them. A server older than them refuses them; the agent then drops all three and stops sending them (dropUnknownExit).",
+            "type": "integer"
           },
           "started_at": {
             "description": "StartedAt is when the running container last started (the engine's State.StartedAt); zero, and left out, for one not running or whose start could not be read. A server older than the field refuses it; the agent then drops it and stops sending it (dropUnknownStarted).",
@@ -766,6 +788,22 @@
             "type": "string"
           },
           "size_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "DiskUsage": {
+        "description": "DiskUsage is one filesystem's measured use, in bytes.",
+        "properties": {
+          "name": {
+            "description": "\"docker\" or \"data\"",
+            "type": "string"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "used_bytes": {
             "type": "integer"
           }
         },
@@ -1905,6 +1943,13 @@
           "containers_unknown": {
             "description": "ContainersUnknown says the agent could not list its containers; Containers is then empty and means \"no information\", not \"nothing running\".",
             "type": "boolean"
+          },
+          "disks": {
+            "description": "Disks is the latest measured use of the node's Docker root (\"docker\") and data root (\"data\") filesystems; every report carries the last figures measured, as each report replaces the stored one. Absent from an older agent and from a node that cannot measure them. A server older than the field refuses it; the agent then stops sending it.",
+            "items": {
+              "$ref": "#/components/schemas/DiskUsage"
+            },
+            "type": "array"
           },
           "edge_gateway": {
             "description": "EdgeGateway is sg-edge's IPv4 gateway as Docker has it on the node (\"\" when the network does not exist or the agent cannot tell; absent from an older agent). The public entry is routed only to it.",

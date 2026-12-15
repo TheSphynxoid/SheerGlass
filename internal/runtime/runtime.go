@@ -72,6 +72,23 @@ type Runtime interface {
 	// returns nil when the container's stream ends and ctx's error when ctx
 	// ends; the checks, framing and errors are ContainerLogs's.
 	FollowLogs(ctx context.Context, name string, since time.Time, w io.Writer) error
+
+	// Watch calls changed on each die, start, restart or health_status
+	// event of a managed (sheerglass.managed=true) container that is not a
+	// run container. It returns when ctx ends (ctx's error) or the event
+	// stream breaks (the error that broke it); the caller watches again.
+	// changed must not block. Events carry no env: nothing of one is kept.
+	Watch(ctx context.Context, changed func()) error
+	// Disks measures the filesystems of Docker's root directory ("docker")
+	// and of the data root ("data"). A runtime that cannot measure them
+	// returns nil.
+	Disks(ctx context.Context) ([]Disk, error)
+}
+
+// Disk is one filesystem's use, in bytes.
+type Disk struct {
+	Name                  string // "docker" or "data"
+	UsedBytes, TotalBytes int64
 }
 
 // ErrNoContainer is wrapped by ContainerLogs when there is no such container.
@@ -114,11 +131,16 @@ type RunContainer struct {
 // Observed is one managed container as the engine sees it. Error is built
 // from engine error messages only, never from env or secret values.
 // StartedAt is when the running container last started (zero when it is
-// not running): a live rename leaves it unchanged.
+// not running): a live rename leaves it unchanged. RestartCount is how
+// often the engine restarted it under its restart policy, ExitCode and
+// FinishedAt its last exit (zero when it never exited or the runtime could
+// not read them).
 type Observed struct {
 	Name, State, Health, ConfigHash, Error string
 	Labels                                 map[string]string
 	StartedAt                              time.Time
+	RestartCount, ExitCode                 int
+	FinishedAt                             time.Time
 }
 
 // Report is the outcome of an Apply.

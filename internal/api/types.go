@@ -497,6 +497,15 @@ type ContainerState struct {
 	// start could not be read. A server older than the field refuses it;
 	// the agent then drops it and stops sending it (dropUnknownStarted).
 	StartedAt time.Time `json:"started_at,omitzero"`
+	// RestartCount is how often the engine restarted the container under
+	// its restart policy; ExitCode and FinishedAt are its last exit (zero,
+	// and left out, when it never exited or the agent could not read
+	// them). An agent older than the fields never sends them. A server
+	// older than them refuses them; the agent then drops all three and
+	// stops sending them (dropUnknownExit).
+	RestartCount int       `json:"restart_count,omitempty"`
+	ExitCode     int       `json:"exit_code,omitempty"`
+	FinishedAt   time.Time `json:"finished_at,omitzero"`
 }
 
 // Event is something the agent wants the owner to know, e.g. a rejected
@@ -543,6 +552,19 @@ type Report struct {
 	// ("" when the network does not exist or the agent cannot tell; absent
 	// from an older agent). The public entry is routed only to it.
 	EdgeGateway string `json:"edge_gateway,omitempty"`
+	// Disks is the latest measured use of the node's Docker root ("docker")
+	// and data root ("data") filesystems; every report carries the last
+	// figures measured, as each report replaces the stored one. Absent from
+	// an older agent and from a node that cannot measure them. A server
+	// older than the field refuses it; the agent then stops sending it.
+	Disks []DiskUsage `json:"disks,omitempty"`
+}
+
+// DiskUsage is one filesystem's measured use, in bytes.
+type DiskUsage struct {
+	Name       string `json:"name"` // "docker" or "data"
+	UsedBytes  int64  `json:"used_bytes"`
+	TotalBytes int64  `json:"total_bytes"`
 }
 
 // VolumeUsage is one volume's measured use.

@@ -1793,10 +1793,10 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 			ConfigHash: c.Labels[resolve.LabelConfigHash], Labels: maps.Clone(c.Labels),
 		})
 		i := len(out) - 1
-		if c.State == container.StateRunning {
-			id := c.ID
-			work = append(work, func() { out[i].StartedAt = d.startedAt(ctx, id) })
-		}
+		// Stopped containers too: their exit code, finish time and restart
+		// count are what the control plane alerts on.
+		id := c.ID
+		work = append(work, func() { d.inspectState(ctx, id, &out[i]) })
 		if c.Health != nil && c.Health.Status != container.NoHealthcheck {
 			out[i].Health = string(c.Health.Status)
 		} else if chk, ok := checks[out[i].Name]; ok && c.State == container.StateRunning {
@@ -1817,15 +1817,32 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 // once.
 const ObserveParallel = 8
 
-// startedAt is when running container id last started, from inspect; zero
-// when it cannot be told (gone since the listing, an engine error, or a
-// time Docker leaves unset). It never fails the listing.
-func (d *Driver) startedAt(ctx context.Context, id string) time.Time {
+// inspectState fills o's StartedAt (when container id runs), RestartCount,
+// ExitCode and FinishedAt from inspect. What cannot be told (gone since the
+// listing, an engine error, or a time Docker leaves unset) stays zero; it
+// never fails the listing. Only the state is read: nothing of the
+// container's config (its env) is kept.
+func (d *Driver) inspectState(ctx context.Context, id string, o *runtime.Observed) {
 	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
-	if err != nil || r.Container.State == nil || !r.Container.State.Running {
-		return time.Time{}
+	if err != nil {
+		return
 	}
-	t, err := time.Parse(time.RFC3339Nano, r.Container.State.StartedAt)
+	o.RestartCount = r.Container.RestartCount
+	st := r.Container.State
+	if st == nil {
+		return
+	}
+	o.ExitCode = st.ExitCode
+	o.FinishedAt = engineTime(st.FinishedAt)
+	if st.Running {
+		o.StartedAt = engineTime(st.StartedAt)
+	}
+}
+
+// engineTime parses an engine timestamp; zero when it does not parse or is
+// Docker's unset time (year 1).
+func engineTime(s string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil || t.Year() <= 1 {
 		return time.Time{}
 	}
