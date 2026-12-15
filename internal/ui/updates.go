@@ -53,7 +53,7 @@ func updateView(info *api.UpdateInfo, owner bool, now time.Time) pages.UpdateVie
 		v.Security = &s
 		// Doubt must stand beside the time, also when the server's own
 		// check is current: that one is not signed.
-		v.Doubt = info.Security.Reason != "" && release.ValidVersion(info.Running)
+		v.Doubt = info.Security.CheckFailed && release.ValidVersion(info.Running)
 		v.Never = info.CheckedAt.IsZero()
 	}
 	if info.LatestPatch != "" && info.LatestPatch != info.Latest {

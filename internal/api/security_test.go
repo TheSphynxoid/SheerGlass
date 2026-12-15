@@ -492,7 +492,7 @@ func TestInstallVersion(t *testing.T) {
 		{"a later patch has it too", "v0.4.0", []string{"v0.4.6", "v0.4.5"}, nil, "v0.4.6", false, "", "Install v0.4.6"},
 		{"only a new minor", "v0.4.0", []string{"v0.5.1", "v0.5.0", "v0.4.4"}, nil, "v0.5.1", true, "v0.4.5", "needs a person"},
 		{"the new minor is affected too", "v0.4.0", []string{"v0.5.0", "v0.4.4"}, nil, "", false, "v0.4.5", "v0.4.5 fixes this and is being published."},
-		{"no fix yet", "v0.4.0", []string{"v0.4.4"}, func(m map[string]any) { m["fixed"], m["fixed_from"] = []string{}, "" }, "", false, "", "There is no release to install for this yet."},
+		{"no fix yet", "v0.4.0", []string{"v0.4.4"}, func(m map[string]any) { m["fixed"], m["fixed_from"] = []string{}, "" }, "", false, "", "No release fixes this yet."},
 		{"limited", "v0.4.4", []string{"v0.4.4"}, func(m map[string]any) {
 			m["fixed"], m["fixed_from"], m["limited"] = []string{}, "", []string{"v0.4.4"}
 		}, "", false, "", "limits the problem"},
@@ -932,5 +932,92 @@ func TestAlertSaysWhatToInstallFirst(t *testing.T) {
 	text := securityText("v0.4.0", f)
 	if i := strings.Index(text, "Install v0.4.5"); i < 0 || i > strings.Index(text, "What it allows") {
 		t.Errorf("at %d:\n%s", i, text)
+	}
+}
+
+// While every release has some known problem: the advice for a lesser one
+// never leads away from that for a greater one, what is published and not
+// advised is named with the reason, and what automatic updates install is
+// what AutoUpdate then asks for.
+func TestAdviceMatchesWhatIsInstalled(t *testing.T) {
+	high := flaw(func(m map[string]any) {
+		m["id"] = "SG-2026-001"
+		m["affected"] = []map[string]string{{"from": "v0.4.0", "to": "v0.4.4"}, {"from": "v0.5.0", "to": "v0.5.9"}}
+		m["fixed"], m["fixed_from"] = []string{"v0.4.5", "v0.6.0"}, "v0.6.0"
+	})
+	low := entry("SG-2026-002", "low", "v0.4.0", "v0.4.9", "v0.5.0")
+	one := entry("SG-2026-003", "high", "v0.4.0", "v0.4.4", "v0.4.5")
+	asBad := entry("SG-2026-004", "high", "v0.4.5", "v0.4.9", "v0.5.0")
+	worse := entry("SG-2026-005", "critical", "v0.4.5", "v0.4.9", "v0.5.0")
+	const all = "Automatic updates will install v0.4.5 all the same."
+	for _, tc := range []struct {
+		name     string
+		fixes    []map[string]any
+		versions []string
+		auto     string   // what AutoUpdate asks for; "" with automatic updates off
+		next     []string // of each problem, the worst first, without the command
+	}{
+		{"a lesser problem", []map[string]any{low, high}, []string{"v0.5.1", "v0.4.5"}, "", []string{
+			"Install v0.4.5. It still has other known problems: no release is free of them all yet.",
+			"v0.5.1 fixes this, but has another known problem that is worse."}},
+		{"as bad", []map[string]any{one, asBad}, []string{"v0.4.5"}, "", []string{
+			"v0.4.5 fixes this, but has another known problem that is as bad."}},
+		{"worse", []map[string]any{one, worse}, []string{"v0.4.5"}, "", []string{
+			"v0.4.5 fixes this, but has another known problem that is worse."}},
+		{"as bad, by itself", []map[string]any{one, asBad}, []string{"v0.4.5"}, "v0.4.5", []string{
+			"v0.4.5 fixes this, but has another known problem that is as bad. " + all}},
+		{"a new minor is free of all", []map[string]any{one, asBad}, []string{"v0.5.1", "v0.4.5"}, "v0.4.5", []string{
+			"v0.5.1 fixes this. It is a new minor version, so it needs a person. " + all + " It fixes this, but has other known problems."}},
+		{"a patch without the fix", []map[string]any{one}, []string{"v0.4.4"}, "v0.4.4", []string{
+			"v0.4.5 fixes this and is being published. Automatic updates will install v0.4.4 all the same. It does not fix this."}},
+		{"a lesser problem, by itself", []map[string]any{low, high}, []string{"v0.5.1", "v0.4.5"}, "v0.4.5", []string{
+			"SheerGlass will install v0.4.5 by itself. It still has other known problems: no release is free of them all yet.",
+			"v0.5.1 fixes this, but has another known problem that is worse. " + all + " It does not fix this."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSecFixture(t, "v0.4.0", map[string]any{"updates.auto_patch": tc.auto != ""})
+			s.write(t, noticeJSON(t, 2, tc.fixes...), nil, tc.versions...)
+			st := s.state(t)
+			var got []string
+			for _, f := range st.Fixes {
+				got = append(got, f.Says("v0.4.0"))
+				if next := f.Next("v0.4.0"); strings.Contains(next, "sheerglass upgrade --to") != (f.InstallVersion != "") ||
+					f.InstallVersion == "" && next != f.Says("v0.4.0") {
+					t.Errorf("next: %q", next)
+				}
+				// The banner's short form leaves nothing of it out.
+				if f.AlsoInstalled != "" && !strings.Contains(f.Short(), f.AlsoInstalled) {
+					t.Errorf("short: %q", f.Short())
+				}
+			}
+			if !slices.Equal(got, tc.next) {
+				t.Errorf("says\n%q, want\n%q", got, tc.next)
+			}
+			v, err := s.svc.AutoUpdate(context.Background(), org)
+			if err != nil || v != tc.auto {
+				t.Errorf("AutoUpdate = %q, %v; want %q", v, err, tc.auto)
+			}
+		})
+	}
+}
+
+// A check that works is not said to fail, whatever else is open.
+func TestCheckIsBlamedOnlyForAFault(t *testing.T) {
+	const blame = "The check for security problems does not work."
+	s := newSecFixture(t, "v0.4.0", nil)
+	gone := entry("SG-2026-001", "low", "v0.4.0", "v0.4.4", "v0.4.5")
+	s.write(t, noticeJSON(t, 2, gone, flaw(nil)), nil, "v0.4.5")
+	s.pass(t)
+	s.write(t, noticeJSON(t, 3, flaw(nil)), nil, "v0.4.5")
+	st := s.state(t)
+	_, check := s.warnings(t)
+	if st.State != "affected" || st.CheckFailed || len(check) != 1 || strings.Contains(check[0].Message, blame) ||
+		!strings.Contains(check[0].Message, "can't settle") || !strings.Contains(check[0].Message, "SG-2026-001") {
+		t.Errorf("a good check: %+v, %+v", st, check)
+	}
+	s.write(t, noticeJSON(t, 3, flaw(nil)), func(f *upgrade.SecurityFile) { f.Problem = "signature" }, "v0.4.5")
+	st = s.state(t)
+	if _, check = s.warnings(t); !st.CheckFailed || len(check) != 1 || !strings.Contains(check[0].Message, blame) {
+		t.Errorf("a fault: %+v, %+v", st, check)
 	}
 }

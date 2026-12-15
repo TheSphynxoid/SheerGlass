@@ -2388,6 +2388,10 @@
             "description": "what an attacker could do",
             "type": "string"
           },
+          "also_installed": {
+            "description": "what automatic updates will install instead of InstallVersion",
+            "type": "string"
+          },
           "automatic": {
             "description": "the server installs InstallVersion by itself",
             "type": "boolean"
@@ -2429,6 +2433,10 @@
           },
           "title": {
             "type": "string"
+          },
+          "why_not": {
+            "description": "with no InstallVersion: which published version fixes it, and why it is not advised",
+            "type": "string"
           }
         },
         "type": "object"
@@ -2436,6 +2444,10 @@
       "SecurityState": {
         "description": "SecurityState says whether the running version has a known security problem.",
         "properties": {
+          "check_failed": {
+            "description": "CheckFailed says that the check can't be relied on, or that the first one is still to come. Without it a Reason is about the list.",
+            "type": "boolean"
+          },
           "checked_at": {
             "description": "CheckedAt is the last check that was in order.",
             "format": "date-time",

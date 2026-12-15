@@ -1889,8 +1889,11 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   security list.** The server remembers its serial in the database, and the
   root side keeps the list itself. With a database from before that list and
   no file, only the built-in list and open alerts are left to tell an older
-  list from the newest. Fix: none known; it needs somebody who can also hide
-  the newer releases.
+  list from the newest. The same goes for a server that installs a new version
+  and goes back to the old one before any check has fetched the newer list:
+  for up to 3 days after its last good check, the old version can say that it
+  has no known problem. The next check, within 6 hours, puts that right. Fix:
+  none known; to last, it needs somebody who can also hide the newer releases.
 - **The watcher's `seen/` rows are never deleted.** A small row stays for each
   backup job and target that never ran, after the job is gone. Fix: drop
   those no assignment names, as the service rows are.

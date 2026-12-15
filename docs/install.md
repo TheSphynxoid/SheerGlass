@@ -1421,11 +1421,12 @@ runs.
 - A published release was deleted: servers that run it, or saw its list, say
   `older`. Upgrade them to a release that is there.
 - A list with far too high a serial was signed, by mistake or with a stolen
-  key: servers that saw it refuse every lower one. Publish a release whose
-  list has a higher serial still, and they accept it by themselves. Where no
-  higher one is possible, each server has to forget the number, which it also
-  keeps in its database. Stop it, delete both, and start it again (it needs
-  the `sqlite3` package):
+  key: servers that saw it refuse every lower one. First take that release off
+  GitHub: while it is there, the next check takes its list again. Then publish
+  a release whose list has a higher serial still, and they accept it by
+  themselves. Where no higher one is possible, each server has to forget the
+  number, which it also keeps in its database. Stop it, delete both, and start
+  it again (it needs the `sqlite3` package):
 
   ```sh
   sudo systemctl stop sheerglassd.socket sheerglassd.service
@@ -1438,6 +1439,14 @@ runs.
   Do that only when you know why: the number also keeps anyone from showing
   the server an old list. A list built into the running release stays in
   force, so if that one is wrong, install a corrected release first.
+
+  An alert for a problem that only the wrong list names stays open. While the
+  server is stopped, clear it by its id, here `SG-2026-999`:
+
+  ```sh
+  sudo -u sheerglass sqlite3 /var/lib/sheerglassd/state.db \
+    "DELETE FROM notify_state WHERE key='box/security.affected///SG-2026-999'"
+  ```
 
 What the server makes of it, and what to do, is in "Security updates" below.
 

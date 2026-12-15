@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,7 +61,7 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 			if info.Security != nil && len(info.Security.Fixes) > 0 && info.Security.Fixes[0].NotYours {
 				return nil // the server tells this organisation no release
 			}
-			if info.Security != nil && info.Security.Reason != "" {
+			if info.Security != nil && info.Security.CheckFailed {
 				fmt.Fprintln(c.Stdout, "no newer release is known, but there may be one: see above")
 				return nil
 			}
@@ -68,6 +69,10 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 			return nil
 		}
 		target = info.Latest
+		if s := info.Security; s != nil && len(s.Fixes) > 0 &&
+			!slices.ContainsFunc(s.Fixes, func(f api.SecurityFix) bool { return f.InstallVersion == target }) {
+			fmt.Fprintf(c.Stdout, "Without --to, this command installs the newest release: %s.\n", target)
+		}
 	}
 	fmt.Fprintf(c.Stdout, "%s -> %s\n", orDash(info.Running), target)
 	if to == "" && info.LatestPatch != "" && info.LatestPatch != target && info.LatestPatch != named {
@@ -125,12 +130,8 @@ func (c *CLI) printSecurity(info *api.UpdateInfo) (named string) {
 		}
 		say("  ", "Id: "+f.ID)
 	}
-	if s.Reason != "" {
-		if s.State == "affected" {
-			say("", "The check for security problems does not work. "+s.Reason)
-		} else {
-			say("", "It is not known whether this version has a security problem. "+s.Reason)
-		}
+	if d := s.Doubt(); d != "" {
+		say("", d)
 	}
 	return named
 }

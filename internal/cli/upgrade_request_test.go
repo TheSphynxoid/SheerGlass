@@ -469,7 +469,7 @@ func TestUpgradeExplainsDoubt(t *testing.T) {
 		for _, state := range []string{"unknown", "affected"} {
 			h := newHarness(t)
 			i := affected(latest, "", api.SecurityFix{})
-			i.Security.State, i.Security.Reason = state, reason
+			i.Security.State, i.Security.Reason, i.Security.CheckFailed = state, reason, true
 			if state == "unknown" {
 				i.Security.Fixes = nil
 			}
@@ -532,6 +532,46 @@ func TestUpgradeSaysThatOthersRemain(t *testing.T) {
 	for _, want := range []string{"still has other known problems", "limits the problem"} {
 		if !strings.Contains(h.stdout.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, h.stdout)
+		}
+	}
+}
+
+// The check is blamed only for a fault, and then not by the command itself:
+// the server's reason says it.
+func TestUpgradeBlamesNoWorkingCheck(t *testing.T) {
+	h := newHarness(t)
+	i := affected("v0.18.0", "", api.SecurityFix{})
+	i.Security.Reason = "The list of security problems can't settle one that this server was warned of."
+	(&fakeBox{infos: []api.UpdateInfo{i}}).install(h)
+	if code := h.run("upgrade", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	out := h.stdout.String()
+	if strings.Contains(out, "does not work") || !strings.Contains(out, i.Security.Reason) || !strings.Contains(out, "no newer release is known; the box checks every 6 hours") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// Where the newest release is not the one advised, the command says that it
+// installs it, before it does.
+func TestUpgradeSaysWhatItInstalls(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fix  api.SecurityFix
+		want bool
+	}{
+		"not advised": {api.SecurityFix{WhyNot: "v0.18.5 fixes this, but has another known problem that is as bad."}, true},
+		"advised":     {api.SecurityFix{InstallVersion: "v0.18.5"}, false},
+	} {
+		h := newHarness(t)
+		box := &fakeBox{infos: []api.UpdateInfo{affected("v0.18.5", "v0.18.5", tc.fix)}}
+		box.install(h)
+		if code := h.run("upgrade", "--yes", "--no-wait"); code != 0 || len(box.posted) != 1 || box.posted[0] != "v0.18.5" {
+			t.Fatalf("%s: exit %d, posted %v: %s", name, code, box.posted, h.stderr)
+		}
+		out := h.stdout.String()
+		i := strings.Index(out, "Without --to, this command installs the newest release: v0.18.5.")
+		if (i >= 0) != tc.want || i > strings.Index(out, "v0.18.0 -> v0.18.5") || !strings.Contains(out, tc.fix.WhyNot) {
+			t.Errorf("%s:\n%s", name, out)
 		}
 	}
 }

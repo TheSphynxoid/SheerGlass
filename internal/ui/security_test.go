@@ -290,3 +290,16 @@ func TestSecurityOnTheOverviews(t *testing.T) {
 		t.Errorf("the overview names the problem %d times, want once, in the banner", n)
 	}
 }
+
+// The list does not say whether this version is affected, though the check
+// is in order: the time beside the newest release is not called in doubt.
+func TestUpdatesPageBlamesNoWorkingCheck(t *testing.T) {
+	f := flawedFixture(t, "v0.4.5", func(sf *upgrade.SecurityFile) {
+		sf.Notice = json.RawMessage(`{"format":1,"serial":7,"issued":"2026-12-15","fixes":[{"id":"SG-2026-002","severity":"low","title":"t","allows":"a","do":"d",
+			"affected":[{"from":"v0.3.0","to":"v0.3.1"}],"fixed":["v0.3.2"],"fixed_from":""}]}`)
+	}, "v0.4.5")
+	b := html.UnescapeString(f.page(t, "/settings/updates"))
+	if !strings.Contains(b, "does not say whether this version is affected") || strings.Contains(b, "was not in order") {
+		t.Error("the page blames a check that works, or gives no reason")
+	}
+}
