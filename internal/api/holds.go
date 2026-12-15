@@ -376,14 +376,20 @@ func (s *Service) ApprovalState(ctx context.Context, a Actor, id string) (Approv
 	if !own {
 		return ApprovalStateView{}, serviceErr(KindNotFound, "no approval %q", id)
 	}
-	state, now := h.State, time.Now()
+	return approvalView(h, time.Now()), nil
+}
+
+// approvalView is hold h as its requester sees it at now: a hold past its
+// time reads as expired whether or not it has been swept.
+func approvalView(h store.ApprovalHold, now time.Time) ApprovalStateView {
+	state := h.State
 	if state == "used" && h.Method == fillMethod {
 		state = "set" // the person typed the value; the agent has nothing to re-send
 	}
 	if (state == "pending" && !h.ExpiresAt.After(now)) || (state == "approved" && !h.TicketUntil.After(now)) {
 		state = "expired"
 	}
-	return ApprovalStateView{ID: h.ID, State: state, Summary: h.Summary, ExpiresAt: h.ExpiresAt, TicketUntil: h.TicketUntil}, nil
+	return ApprovalStateView{ID: h.ID, State: state, Summary: h.Summary, ExpiresAt: h.ExpiresAt, TicketUntil: h.TicketUntil}
 }
 
 const (

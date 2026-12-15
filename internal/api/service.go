@@ -214,6 +214,9 @@ type Service struct {
 	// service's clock (ciClock).
 	ci     *ciauth.Verifier
 	ciWake chan struct{} // Options.CIWake
+	// ciQueueMu keeps CIQueueTick's passes from overlapping (the loop's
+	// interval and its wakes).
+	ciQueueMu sync.Mutex
 }
 
 // NewService returns a Service over opts.

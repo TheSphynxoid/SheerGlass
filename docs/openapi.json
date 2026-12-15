@@ -466,6 +466,66 @@
         },
         "type": "object"
       },
+      "CIFollowView": {
+        "description": "CIFollowView is what a CI deploy's follow handle reads (GET /v1/ci/follow): the deploy's state (queued, held, started, unchanged, superseded, expired or failed) and its error, its deployment once it started, and its approval hold while it is held.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "approval": {
+            "$ref": "#/components/schemas/ApprovalStateView"
+          },
+          "deployment": {
+            "$ref": "#/components/schemas/DeploymentStatus"
+          },
+          "error": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CIProvenance": {
+        "description": "CIProvenance is what a deployment made by a CI deploy records of the run that made it: the trust rule, the repository, ref and commit, the workflow, its environment, event and GitHub actor, and the run's page. It never carries the token.",
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string"
+          },
+          "run_attempt": {
+            "type": "integer"
+          },
+          "run_url": {
+            "type": "string"
+          },
+          "sha": {
+            "type": "string"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CIRuleRequest": {
         "description": "CIRuleRequest is the body of POST /v1/ci/rules and PUT /v1/ci/rules/{id}: a trust rule, every field of it (an update replaces them all). RepositoryID and OwnerID are given together or not at all: none at creation asks GitHub for a public repository's (a private one is pinned by its first matching token); none on an update keeps the rule's pin unless the repository changes. Apps are app names. Zero Events, MaxPerHour and Mode take the defaults (push, workflow_dispatch and release; 30; images). Code is a current authenticator code of the person making the change; it is never echoed, logged or audited.",
         "properties": {
@@ -844,6 +904,9 @@
           "app": {
             "type": "string"
           },
+          "ci": {
+            "$ref": "#/components/schemas/CIProvenance"
+          },
           "commit": {
             "type": "string"
           },
@@ -862,6 +925,10 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "source": {
+            "description": "Source and CI are as DeploymentStatus's.",
+            "type": "string"
           },
           "spec_version": {
             "type": "integer"
@@ -883,10 +950,17 @@
           "app": {
             "type": "string"
           },
+          "ci": {
+            "$ref": "#/components/schemas/CIProvenance"
+          },
           "error": {
             "type": "string"
           },
           "id": {
+            "type": "string"
+          },
+          "source": {
+            "description": "Source is what made it: the actor's audit source (cli, ui, oauth, ci; cli for a deployment from before sources were recorded). CI is the run's provenance, for a deployment a CI deploy made (nil otherwise).",
             "type": "string"
           },
           "state": {
@@ -5456,6 +5530,41 @@
         },
         "security": [],
         "summary": "Deploy from a GitHub Actions workflow: its OIDC token is the bearer, matched against the organisation's trust rules.",
+        "tags": [
+          "ci"
+        ],
+        "x-sheerglass-check": "none",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/ci/follow": {
+      "get": {
+        "description": "The handle (sgf_…) comes in the answer of POST /v1/ci/deploy and works 30 minutes; an unknown or expired one is 401. It is no token on any other route.",
+        "operationId": "CIFollow",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CIFollowView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "security": [],
+        "summary": "Follow one CI deploy: its follow handle is the bearer, and reads that deploy, its deployment and its approval only.",
         "tags": [
           "ci"
         ],

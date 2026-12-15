@@ -1658,3 +1658,14 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   already counts, that time is too early and the next call is refused
   again with a later one. Fix: send the time the count drops below the
   rule's limit (the (n-max+1)th oldest).
+- **An app's summary and status carry a CI deployment's source, not its
+  run.** `GET /v1/apps/{app}/deployments` and `GET /v1/deployments/{id}`
+  give a CI deployment's `ci` provenance; the latest deployment in
+  `GET /v1/apps` and `GET /v1/status` gives `source` only. Fix: read the
+  CI rows of those deployments too, if the UI or the CLI needs the run
+  there.
+- **An unchanged CI deploy compares the images and the spec only.** A
+  person's env change since the live deployment (for the next deploy) is
+  not applied by a CI deploy whose images and spec equal the live ones;
+  it is `unchanged`. Fix, if it surprises: compare the app's env and
+  overrides' versions too.

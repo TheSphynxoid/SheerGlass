@@ -241,6 +241,8 @@ var methodTable = map[string]methodDecl{
 	// It checks its own credential (a workflow's OIDC token, matched
 	// against the trust rules): no principal, so no agent, ever calls it.
 	"DeployFromCI": {check: noCheck(), risk: notRisky},
+	"FollowCI":     {check: noCheck(), risk: notRisky, reads: true}, // it checks its own handle
+	"CIQueueTick":  {check: operatorCheck(), risk: notRisky},        // the server starts queued CI deploys
 
 	// The platform: upgrades and what SheerGlass does on its own.
 	"AutoUpdate": {check: operatorCheck(), risk: notRisky},

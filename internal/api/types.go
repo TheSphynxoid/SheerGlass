@@ -213,6 +213,12 @@ type DeploymentStatus struct {
 	State    string   `json:"state"`
 	Error    string   `json:"error,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
+	// Source is what made it: the actor's audit source (cli, ui, oauth,
+	// ci; cli for a deployment from before sources were recorded). CI is
+	// the run's provenance, for a deployment a CI deploy made (nil
+	// otherwise).
+	Source string        `json:"source"`
+	CI     *CIProvenance `json:"ci,omitempty"`
 }
 
 // EnvResponse is the env view of an app.
@@ -242,6 +248,9 @@ type Deployment struct {
 	Commit      string            `json:"commit,omitempty"`
 	StartedAt   time.Time         `json:"started_at"`
 	FinishedAt  time.Time         `json:"finished_at"`
+	// Source and CI are as DeploymentStatus's.
+	Source string        `json:"source"`
+	CI     *CIProvenance `json:"ci,omitempty"`
 }
 
 // AppStatus is one app in /v1/status.
@@ -970,4 +979,17 @@ type CIProvenance struct {
 	Actor       string `json:"actor"`
 	RunURL      string `json:"run_url"`
 	RunAttempt  int    `json:"run_attempt"`
+}
+
+// CIFollowView is what a CI deploy's follow handle reads (GET
+// /v1/ci/follow): the deploy's state (queued, held, started, unchanged,
+// superseded, expired or failed) and its error, its deployment once it
+// started, and its approval hold while it is held.
+type CIFollowView struct {
+	ID         string             `json:"id"`
+	App        string             `json:"app"`
+	State      string             `json:"state"`
+	Deployment *DeploymentStatus  `json:"deployment,omitempty"`
+	Approval   *ApprovalStateView `json:"approval,omitempty"`
+	Error      string             `json:"error,omitempty"`
 }

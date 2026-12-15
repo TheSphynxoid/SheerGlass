@@ -76,7 +76,9 @@ v0.16.x or older sends no `code`; a client then has only the status.
   `api`, `capabilities` or `routes`.
 - `capabilities` names features beyond the routes. `error_codes`: every
   error answer carries a `code`. `ci_deploy`: `POST /v1/ci/deploy` takes a
-  GitHub Actions workflow's deploy, proved by its OIDC token.
+  GitHub Actions workflow's deploy, proved by its OIDC token, and
+  `GET /v1/ci/follow` reads that deploy with the follow handle its answer
+  carries.
 - `routes` lists every route the listener that answered serves, as
   `METHOD /pattern`. Before using a route newer than the oldest server it
   talks to, a client checks it is listed. A listener answers a route it does

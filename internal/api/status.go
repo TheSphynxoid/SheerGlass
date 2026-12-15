@@ -17,7 +17,17 @@ import (
 
 func toDeployment(d store.Deployment) *Deployment {
 	return &Deployment{ID: d.ID, App: d.App, SpecVersion: d.SpecVersion, Images: d.Images, State: d.State,
-		Error: d.Error, Actor: d.Actor, Commit: d.Commit, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt}
+		Error: d.Error, Actor: d.Actor, Commit: d.Commit, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt,
+		Source: deploymentSource(d)}
+}
+
+// deploymentSource is what made d: its recorded source, or cli for a
+// deployment from before sources were recorded.
+func deploymentSource(d store.Deployment) string {
+	if d.Source == "" {
+		return audit.SourceCLI
+	}
+	return d.Source
 }
 
 // recoveryKeyWarning is Status's warning until the recovery key is confirmed.

@@ -282,6 +282,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"DELETE /v1/grants/{id}":               {kind: scopeMember, vars: map[string]string{"id": olgaAgent.GrantID}},
 		"POST /v1/signin":                      skipTokenless,
 		"POST /v1/ci/deploy":                   skipTokenless,
+		"GET /v1/ci/follow":                    skipTokenless, // its handle reads one CI deploy (TestFollowCIReadsOnlyItsRow)
 		"POST /v1/invites/accept":              skipTokenless,
 		"POST /v1/account/totp":                skipTokenless,
 		"POST /v1/account/totp/rotate":         skipAccount,

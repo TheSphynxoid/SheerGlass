@@ -274,9 +274,20 @@ func (s *Service) deployments(ctx context.Context, sc *store.Scoped, app string,
 	if err != nil {
 		return nil, err
 	}
+	ids := make([]string, len(ds))
+	for i, d := range ds {
+		ids[i] = d.ID
+	}
+	made, err := sc.CIDeploysOf(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]Deployment, len(ds))
 	for i, d := range ds {
 		out[i] = *toDeployment(d)
+		if row, ok := made[d.ID]; ok {
+			out[i].CI = ciProvenance(row)
+		}
 	}
 	return out, nil
 }

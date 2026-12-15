@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -231,6 +232,11 @@ type redeploy struct {
 	// domainChange: the redeploy applies a domain change, so the tunnel's
 	// routes are rewritten whatever the domains before and after.
 	domainChange bool
+	// ci is the queued CI deploy this deploy starts (ciqueue.go): in the
+	// deploy's transaction it must still be queued (errCIStale otherwise),
+	// and it is marked started with the deployment's id; deploy.start
+	// carries the run's provenance.
+	ci *ciStart
 }
 
 // deployPerm is the permission a deploy's handle is scoped with: a domain
@@ -491,6 +497,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 
 	sum := sha256.Sum256([]byte(req.Spec))
 	digest := "sha256:" + hex.EncodeToString(sum[:])
+	// What made the deployment: the actor's audit source.
+	source := audit.SourceFrom(ctx)
+	if source == "" {
+		source = audit.DerivedSource(a.Name)
+	}
 	var gens map[string]int64
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
@@ -644,6 +655,21 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if err := recordMade(ctx, txs, app, nm); err != nil {
 			return err
 		}
+		if rd.ci != nil {
+			// The CI deploy is still this deploy's to start: a newer one
+			// accepted since may have superseded it.
+			row, err := txs.CIDeploy(ctx, rd.ci.row.ID)
+			if errors.Is(err, store.ErrNotFound) || err == nil && row.State != store.CIQueued {
+				return errCIStale
+			}
+			if err != nil {
+				return err
+			}
+			row.State, row.DeploymentID, row.UpdatedAt = store.CIStarted, depID, s.now()
+			if err := txs.PutCIDeploy(ctx, row); err != nil {
+				return err
+			}
+		}
 		if err := s.supersede(ctx, tx, txs, a, app, depID); err != nil {
 			return err
 		}
@@ -663,7 +689,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		}
 		now := time.Now()
 		d := store.Deployment{ID: depID, OrgID: a.Org, App: app, SpecVersion: version, Images: req.Images, Commit: req.Commit,
-			State: DeployRunning, Actor: a.Name, StartedAt: now}
+			State: DeployRunning, Actor: a.Name, StartedAt: now, Source: source}
 		if len(frags) == 0 { // nothing to run: complete at once
 			d.State, d.FinishedAt = DeployDone, now
 		}
@@ -683,6 +709,16 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		}
 		if rd.of != "" {
 			start["redeploy_of"] = rd.of
+		}
+		if rd.ci != nil {
+			prov, err := provenanceData(rd.ci.prov)
+			if err != nil {
+				return err
+			}
+			start["source"], start["ci"] = audit.SourceCI, prov
+			if n, err := strconv.Atoi(rd.ci.prov.RunAttempt); err == nil && n > 1 {
+				start["rerun"] = "attempt " + rd.ci.prov.RunAttempt
+			}
 		}
 		_, err = log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.start", Target: app, App: app, Data: start})
 		return err
@@ -771,7 +807,21 @@ func (s *Service) Deployment(ctx context.Context, a Actor, id string) (Deploymen
 	if err != nil {
 		return DeploymentStatus{}, err
 	}
-	return DeploymentStatus{ID: d.ID, App: d.App, State: d.State, Error: d.Error, Warnings: d.Warnings}, nil
+	return deploymentStatus(ctx, sc, d)
+}
+
+// deploymentStatus is d as DeploymentStatus, with the run's provenance
+// when a CI deploy (read through sc) made it.
+func deploymentStatus(ctx context.Context, sc *store.Scoped, d store.Deployment) (DeploymentStatus, error) {
+	out := DeploymentStatus{ID: d.ID, App: d.App, State: d.State, Error: d.Error, Warnings: d.Warnings, Source: deploymentSource(d)}
+	made, err := sc.CIDeploysOf(ctx, []string{d.ID})
+	if err != nil {
+		return DeploymentStatus{}, err
+	}
+	if row, ok := made[d.ID]; ok {
+		out.CI = ciProvenance(row)
+	}
+	return out, nil
 }
 
 // supersede fails every running deployment of app other than depID: the new

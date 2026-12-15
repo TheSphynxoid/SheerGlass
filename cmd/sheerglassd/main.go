@@ -321,6 +321,8 @@ func runServe(args []string) error {
 	go runOAuthSweep(ctx, srv.Service(), time.Hour)
 	go runRenames(ctx, srv.Service(), s.opts.RenameWake, renameEvery, renameSettle, clock.Real)
 	go runSettle(ctx, srv.Service(), settleEvery, clock.Real)
+	go runCIQueue(ctx, srv.Service(), s.opts.CIWake, ciQueueEvery, clock.Real)
+	go runJTISweep(ctx, s.st, jtiSweepEvery, clock.Real)
 	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on %s\n", s.cfg.Listen)
 	if ph != nil {
 		fmt.Fprintf(os.Stderr, "sheerglassd: serving the public entry on http://%s (the ingress proxies' pinned addresses only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)
@@ -669,6 +671,9 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 		ServerPin: func() string { return localPin(cfg.StateDir) },
 		// The prefix rename's loop (rename.go) runs a pass when woken.
 		RenameWake: make(chan struct{}, 1),
+		// The CI queue's loop (ciqueue.go) runs a pass when a CI deploy is
+		// accepted.
+		CIWake: make(chan struct{}, 1),
 		NewCloudflare: func(cf settings.Cloudflare, org string) ingress.Cloudflare {
 			// The token is read from the org's vault on every call.
 			e, _ := settings.Lookup("cloudflare.api_token")

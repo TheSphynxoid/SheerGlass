@@ -34,6 +34,7 @@ const (
 var uiExempt = map[string]string{
 	"AutoUpdate":        exemptMachinery, // the server's own update check, on its schedule
 	"DeployFromCI":      exemptMachinery, // a GitHub Actions workflow deploys with its OIDC token (POST /v1/ci/deploy)
+	"CIQueueTick":       exemptMachinery, // the server starts queued CI deploys
 	"ExchangeCode":      exemptMachinery, // the OAuth token endpoint: a client trades its code
 	"JobTick":           exemptMachinery, // the server's job scheduler
 	"PollDevice":        exemptMachinery, // the OAuth device flow: the client polls (the person consents at /device)
