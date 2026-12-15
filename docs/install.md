@@ -1423,11 +1423,21 @@ runs.
 - A list with far too high a serial was signed, by mistake or with a stolen
   key: servers that saw it refuse every lower one. Publish a release whose
   list has a higher serial still, and they accept it by themselves. Where no
-  higher one is possible, delete `security.json` on each server and start
-  `sheerglass-update-check.service`. Do that only when you know why: the file
-  also keeps anyone from showing the server an old list. A list built into
-  the running release stays in force, so if that one is wrong, install a
-  corrected release first.
+  higher one is possible, each server has to forget the number, which it also
+  keeps in its database. Stop it, delete both, and start it again (it needs
+  the `sqlite3` package):
+
+  ```sh
+  sudo systemctl stop sheerglassd.socket sheerglassd.service
+  sudo rm /var/lib/sheerglass-update/security.json
+  sudo -u sheerglass sqlite3 /var/lib/sheerglassd/state.db \
+    "DELETE FROM notify_state WHERE key='seen/security-serial'"
+  sudo systemctl start sheerglassd.socket sheerglassd.service sheerglass-update-check.service
+  ```
+
+  Do that only when you know why: the number also keeps anyone from showing
+  the server an old list. A list built into the running release stays in
+  force, so if that one is wrong, install a corrected release first.
 
 What the server makes of it, and what to do, is in "Security updates" below.
 
@@ -2031,7 +2041,8 @@ address shows a red banner that can't be closed. Both last until the server runs
 a version without the problem.
 
 1. Read what the problem allows and what to do about it, on the Updates page or
-   in `sheerglass upgrade`. Both name the version that fixes it.
+   in `sheerglass upgrade`. Both name the version that fixes it. If that version
+   still has another known problem, they say so.
 2. Install that version, with the page's button or:
 
    ```sh
@@ -2070,6 +2081,9 @@ journalctl -u sheerglass-update-check -n 50
 - Any other problem: the table under "How a box upgrades itself" says what it
   means. `format`: upgrade. `signature` or `older`: find out why before you
   install anything; "When `older` stays" there has the harmless causes.
+- An older list than one seen before, or a file that is gone: the server
+  remembers, warns at once, and keeps an open alert open until the newest list
+  is back.
 - A development build is never called safe. Install a release.
 
 If the box can't be made to check, compare by hand, from any computer:
