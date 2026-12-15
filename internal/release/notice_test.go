@@ -270,9 +270,12 @@ func truth(tags []tag, from string) (ranges [][2]tag, fixed []tag) {
 
 // For histories made at random: a truthful list is right about every release
 // there is, and no list calls a release safe that has the flaw, also one
-// made after it, and also when the author forgot a part. Only a first range
-// that starts too late is left out: to the list, what comes before it is
-// older than the flaw.
+// made after it, and also when the author forgot a part.
+//
+// It leaves out what no list can show (see the package comment): a first
+// range that is missing or starts too late, a flaw that comes back after its
+// fix, and a version said to have the fix that doesn't, "fixed_from"
+// included. notice-rule in tools/releasesign looks for those.
 func TestForgettingIsNeverSafe(t *testing.T) {
 	rnd := rand.New(rand.NewPCG(3, 4))
 	truthful, forgot, unknown, refused := 0, 0, 0, 0

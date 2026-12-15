@@ -26,19 +26,23 @@
 //   - Ranges follow the tags, also one that was never released: someone may
 //     have built it.
 //   - "fixed" names the first version with the fix in each minor that got it.
-//     Such a version vouches for the later ones of its own minor only.
-//   - "fixed_from" is required. It names the version in which the newest minor
-//     got the fix, and claims that every higher version, in any minor, has it.
-//     Fixes go to main first, so it is normally the highest one in "fixed". It
-//     is "" only while the newest minor has no fix, or the flaw came back
-//     there. Where it is "" without need, later minors are "unknown".
+//     Such a version vouches for the later ones of its own minor only. It
+//     also names vX.Y.0, if the minor had the fix from the start and
+//     "fixed_from" names it, or an affected version of that minor comes
+//     later.
+//   - "fixed_from" is required. Look at the newest tag: if it doesn't have
+//     the fix, write "". Otherwise name the version in which the newest minor
+//     got it. It claims that every higher version, in any minor, has the fix.
+//     Where it is "" without need, later minors are "unknown".
 //
 // A version that no range covers is safe only before the first range, from
-// "fixed_from" on, or from a fix in its own minor on. So a range, a fix or a
-// "fixed_from" that was forgotten gives "unknown" or "affected", or the list
-// is refused. Two mistakes no server can see: a first range that starts too
-// late, as what comes before it counts as older than the flaw, and a
-// "fixed_from" that isn't true. Check both against the tags.
+// "fixed_from" on, or from a fix in its own minor on. Most mistakes
+// therefore give "unknown" or "affected", or the list is refused. What no
+// server can see: a lowest range that is missing or starts too late; a flaw
+// that came back in a minor after its fix, where the new range is missing or
+// starts too late; and a version in "fixed" or "fixed_from" that doesn't
+// have the fix. "releasesign notice-rule" compares the list with the history
+// of every tag; docs/releasing.md says what it can't prove.
 package release
 
 import (
