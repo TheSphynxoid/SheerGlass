@@ -35,9 +35,15 @@ func (k Key) HashMatches(purpose, stored, text string) bool {
 }
 
 // OldHash is an unkeyed hash, as SheerGlass stored them before v0.19.0,
-// that the server has just computed itself from the full content. Never
-// convert a string that came from a request, a node or a database to one.
-type OldHash string
+// that the server has just computed itself from the full content. Only
+// NewOldHash makes one: no conversion, constant, JSON or database row can.
+// The zero OldHash matches nothing.
+type OldHash struct{ text string }
+
+// NewOldHash says that the server has just computed the hash text itself.
+// Never give it a string that came from a request, a node or a database.
+// TestOldHashCallersListed lists its callers, each with its reason.
+func NewOldHash(text string) OldHash { return OldHash{text} }
 
 // MatchesOldOrKeyed reports whether stored is computed itself, or its Hash.
 // It is only for a stored hash that can't be converted to the keyed form
@@ -46,12 +52,12 @@ type OldHash string
 // converted by the migration and uses HashMatches.
 //
 // Whoever knows an old stored hash could send it back and match, so no
-// request may choose computed. TestOldHashCallersListed lists the callers,
-// each with its reason. An empty or a keyed computed never matches.
+// request may choose computed (see NewOldHash). An empty or a keyed
+// computed never matches.
 func (k Key) MatchesOldOrKeyed(purpose, stored string, computed OldHash) bool {
-	keyed := k.HashMatches(purpose, stored, string(computed))
-	if computed == "" || strings.HasPrefix(string(computed), hashPrefix) {
+	keyed := k.HashMatches(purpose, stored, computed.text)
+	if computed.text == "" || strings.HasPrefix(computed.text, hashPrefix) {
 		return false
 	}
-	return keyed || subtle.ConstantTimeCompare([]byte(stored), []byte(computed)) == 1
+	return keyed || subtle.ConstantTimeCompare([]byte(stored), []byte(computed.text)) == 1
 }

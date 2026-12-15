@@ -1,6 +1,8 @@
 package atrest
 
 import (
+	"database/sql"
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -73,7 +75,7 @@ func TestMatchesOldOrKeyed(t *testing.T) {
 		if got := k.HashMatches(c.purpose, c.stored, text); got != c.keyed {
 			t.Errorf("%s: HashMatches = %v, want %v", c.what, got, c.keyed)
 		}
-		if got := k.MatchesOldOrKeyed(c.purpose, c.stored, OldHash(text)); got != c.old {
+		if got := k.MatchesOldOrKeyed(c.purpose, c.stored, NewOldHash(text)); got != c.old {
 			t.Errorf("%s: MatchesOldOrKeyed = %v, want %v", c.what, got, c.old)
 		}
 	}
@@ -93,34 +95,47 @@ func TestHashMatchesOnlyKeyed(t *testing.T) {
 		if k.HashMatches(purpose, h, h) {
 			t.Errorf("HashMatches, %s: a stored hash matches itself", purpose)
 		}
-		if k.MatchesOldOrKeyed(purpose, h, OldHash(h)) {
+		if k.MatchesOldOrKeyed(purpose, h, NewOldHash(h)) {
 			t.Errorf("MatchesOldOrKeyed, %s: a stored keyed hash matches itself", purpose)
 		}
 	}
-	if k.HashMatches("email-code", "", "") || k.MatchesOldOrKeyed("email-code", "", "") {
+	if k.HashMatches("email-code", "", "") || k.MatchesOldOrKeyed("email-code", "", OldHash{}) ||
+		k.MatchesOldOrKeyed("email-code", "", NewOldHash("")) {
 		t.Error("nothing matches nothing")
 	}
 }
 
-// oldHashCallers are the functions that may use OldHash or
-// MatchesOldOrKeyed, each with its reason. None yet.
+// Nothing that decodes outside text can fill an OldHash.
+func TestOldHashIsNotDecoded(t *testing.T) {
+	var v struct{ H OldHash }
+	for _, in := range []string{`{"H":"made-up"}`, `{"H":{"text":"made-up"}}`} {
+		_ = json.Unmarshal([]byte(in), &v)
+		if v.H != (OldHash{}) {
+			t.Errorf("%s filled an OldHash", in)
+		}
+	}
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow("SELECT 'made-up'").Scan(&v.H); err == nil || v.H != (OldHash{}) {
+		t.Errorf("a row was scanned into an OldHash: %v", err)
+	}
+}
+
+// oldHashCallers are the functions and variables that may use NewOldHash,
+// each with its reason. None yet.
 var oldHashCallers = map[string]string{}
 
-// oldHashUses returns the declarations of f that name OldHash or
-// MatchesOldOrKeyed, as "Type.method", "function" or "a package variable or type".
-func oldHashUses(f *ast.File) []string {
+// oldHashMakers returns what in f names NewOldHash: "Type.method",
+// "function" or "var name".
+func oldHashMakers(f *ast.File) []string {
 	var out []string
-	for _, d := range f.Decls {
-		name := "a package variable or type"
-		if fd, ok := d.(*ast.FuncDecl); ok {
-			name = fd.Name.Name
-			if fd.Recv != nil && len(fd.Recv.List) > 0 {
-				name = strings.TrimPrefix(types.ExprString(fd.Recv.List[0].Type), "*") + "." + name
-			}
-		}
+	check := func(name string, n ast.Node) {
 		used := false
-		ast.Inspect(d, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && (id.Name == "OldHash" || id.Name == "MatchesOldOrKeyed") {
+		ast.Inspect(n, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Name == "NewOldHash" {
 				used = true
 			}
 			return true
@@ -129,21 +144,38 @@ func oldHashUses(f *ast.File) []string {
 			out = append(out, name)
 		}
 	}
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			name := d.Name.Name
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				name = strings.TrimPrefix(types.ExprString(d.Recv.List[0].Type), "*") + "." + name
+			}
+			check(name, d)
+		case *ast.GenDecl:
+			for _, sp := range d.Specs {
+				if v, ok := sp.(*ast.ValueSpec); ok {
+					check("var "+v.Names[0].Name, v)
+				}
+			}
+		}
+	}
 	return out
 }
 
-// MatchesOldOrKeyed takes an unkeyed hash for an answer, so each caller is
-// listed with the reason why its hash is the server's own work.
+// An OldHash matches a stored unkeyed hash, so everything that makes one is
+// listed with the reason why the text is the server's own work.
 func TestOldHashCallersListed(t *testing.T) {
 	probe, err := parser.ParseFile(token.NewFileSet(), "probe.go", `package p
-func (s *S) m() { s.k.MatchesOldOrKeyed("config", "", "") }
-func f() { _ = atrest.OldHash("x") }
-func g() {}
-var v atrest.OldHash`, 0)
+func (s *S) m() { s.k.MatchesOldOrKeyed("config", "", atrest.NewOldHash("x")) }
+func f() { g(atrest.NewOldHash) }
+func g(h atrest.OldHash) {}
+var a, b = 1, 2
+var c = atrest.NewOldHash`, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := oldHashUses(probe); !slices.Equal(got, []string{"S.m", "f", "a package variable or type"}) {
+	if got := oldHashMakers(probe); !slices.Equal(got, []string{"S.m", "f", "var c"}) {
 		t.Fatalf("the check finds %q in its probe", got)
 	}
 
@@ -165,7 +197,7 @@ var v atrest.OldHash`, 0)
 			if err != nil {
 				return err
 			}
-			for _, name := range oldHashUses(f) {
+			for _, name := range oldHashMakers(f) {
 				callers[rel+" "+name] = true
 			}
 			return nil
@@ -176,12 +208,12 @@ var v atrest.OldHash`, 0)
 	}
 	for c := range callers {
 		if oldHashCallers[c] == "" {
-			t.Errorf("%s uses OldHash or MatchesOldOrKeyed but is not in oldHashCallers: give the reason why no request can choose the hash, or use HashMatches", c)
+			t.Errorf("%s uses NewOldHash but is not in oldHashCallers: give the reason why no request can choose the hash, or use HashMatches", c)
 		}
 	}
 	for c := range oldHashCallers {
 		if !callers[c] {
-			t.Errorf("oldHashCallers lists %s, which uses neither: remove it", c)
+			t.Errorf("oldHashCallers lists %s, which does not use NewOldHash: remove it", c)
 		}
 	}
 }

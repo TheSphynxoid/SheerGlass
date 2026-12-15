@@ -290,9 +290,12 @@ func TestSealedRefusesPlain(t *testing.T) {
 	}
 }
 
-// A value of a later format version is told apart from damage, so that the
-// message can say what to do. Nothing of it is repeated.
+// A value that names a later format version has its own error, which says
+// that it may as well be damaged. Nothing of the value is repeated.
 func TestNewerVersionIsItsOwnError(t *testing.T) {
+	if got := ErrNewerVersion.Error(); got != "atrest: in a later format, or damaged" {
+		t.Errorf("the error says %q", got)
+	}
 	k := testKey(t)
 	good := stored(t, seal(t, k, testPlace(), "v"))
 	for _, c := range []struct {
@@ -516,7 +519,7 @@ func TestZeroKeyIsRefused(t *testing.T) {
 	for what, f := range map[string]func(){
 		"Hash":              func() { k.Hash("request", "text") },
 		"HashMatches":       func() { k.HashMatches("request", "text", "text") },
-		"MatchesOldOrKeyed": func() { k.MatchesOldOrKeyed("request", "text", "text") },
+		"MatchesOldOrKeyed": func() { k.MatchesOldOrKeyed("request", "text", NewOldHash("text")) },
 	} {
 		func() {
 			defer func() {

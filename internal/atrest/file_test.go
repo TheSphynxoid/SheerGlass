@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/iotest"
 )
@@ -426,13 +425,21 @@ func TestRewrapTwiceAtOnceWithoutLock(t *testing.T) {
 	onlyFile(t, path)
 }
 
-// With the folder's lock, rewraps run one after the other, and what a
-// killed one left is removed.
+// While one rewrap holds the folder's lock another fails at once and
+// touches nothing, also not the first one's temporary file. The next holder
+// removes what a killed one left, but not a folder with such a name.
 func TestRewrapLocksTheFolder(t *testing.T) {
 	old, next := testSecret(), otherMaster()
 	plain := testText(plainChunk + 7)
 	path := filepath.Join(t.TempDir(), "state.db.enc")
-	if err := os.WriteFile(path, encryptFile(t, plain, old, testLabel), 0o600); err != nil {
+	enc := encryptFile(t, plain, old, testLabel)
+	leftover, folder := path+".rewrap-123", path+".rewrap-folder"
+	for p, b := range map[string][]byte{path: enc, leftover: []byte("partial")} {
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(folder, "full"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	unlock, err := lockDir(filepath.Dir(path))
@@ -442,32 +449,27 @@ func TestRewrapLocksTheFolder(t *testing.T) {
 	if unlock == nil {
 		t.Skip("no folder locks on ", runtime.GOOS)
 	}
+	err = RewrapFile(path, old, next, testLabel)
+	if err == nil || !strings.Contains(err.Error(), "another rewrap is running") {
+		t.Errorf("with the lock held: %v", err)
+	}
+	if !bytes.Equal(read(t, path), enc) || string(read(t, leftover)) != "partial" {
+		t.Error("the refused rewrap touched the folder")
+	}
 	unlock()
-	if err := os.WriteFile(path+".rewrap-123", []byte("partial"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
-	var renames atomic.Int32
-	defer func() { rename = os.Rename }()
-	rename = func(from, to string) error {
-		renames.Add(1)
-		return os.Rename(from, to)
-	}
-	errs := make(chan error)
-	for range 8 {
-		go func() { errs <- RewrapFile(path, old, next, testLabel) }()
-	}
-	for range 8 {
-		if err := <-errs; err != nil {
-			t.Error(err)
-		}
-	}
-	if n := renames.Load(); n != 1 {
-		t.Errorf("%d rewraps changed the file, want 1", n)
+	if err := RewrapFile(path, old, next, testLabel); err != nil {
+		t.Fatalf("with the lock free: %v", err)
 	}
 	var out bytes.Buffer
 	if err := DecryptFile(&out, bytes.NewReader(read(t, path)), next, testLabel); err != nil || !bytes.Equal(out.Bytes(), plain) {
 		t.Errorf("the file is damaged: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, "full")); err != nil {
+		t.Errorf("the folder named like a leftover: %v", err)
+	}
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
 	}
 	onlyFile(t, path)
 }

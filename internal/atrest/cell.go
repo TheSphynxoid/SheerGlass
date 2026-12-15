@@ -82,10 +82,17 @@ const (
 // another key, and a value that is NULL.
 var ErrCannotOpen = errors.New("atrest: cannot be opened: altered, moved, or encrypted with another key")
 
-// ErrNewerVersion is returned for a value or a file in a later version of
-// the format, which this build can't read. It isn't an ErrCannotOpen: the
-// answer is to upgrade, not to look for damage.
-var ErrNewerVersion = errors.New("atrest: written by a newer version of SheerGlass")
+// ErrNewerVersion is returned for a value or a file whose version byte is
+// a later one's. Either a newer SheerGlass wrote it or the byte is damaged;
+// the two can't be told apart. It isn't an ErrCannotOpen.
+//
+// The rule for callers: a value that gives this error doesn't open. Never
+// skip it as someone else's, and never delete a key after it.
+//
+// Every new format version comes with a migration. An older build then
+// refuses the whole database (store.Open) before it meets such a value, so
+// in a database this error nearly always means damage.
+var ErrNewerVersion = errors.New("atrest: in a later format, or damaged")
 
 // KeyID names a key. It isn't secret.
 type KeyID [8]byte

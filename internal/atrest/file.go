@@ -126,8 +126,9 @@ var (
 		}
 		return err
 	}
-	// lockDir waits for the folder's lock and returns the func that
-	// releases it, or nil where there are no such locks.
+	// lockDir takes the folder's lock, or fails at once when another holds
+	// it. It returns the func that releases it, or nil where there are no
+	// such locks.
 	lockDir = lockFolder
 )
 
@@ -142,8 +143,9 @@ var (
 // run it again. A file already under next is left as it is, and only the
 // folder is flushed, so an interrupted rotation can be run again.
 //
-// On Linux it holds the folder's lock (flock), so two at once run one after
-// the other, and removes what a killed one left. The file keeps its
+// On Linux it holds the folder's lock (flock), and removes what a killed
+// rewrap left. While anyone else holds that lock it fails at once with
+// "another rewrap is running" and changes nothing. The file keeps its
 // permission bits; its owner becomes the caller.
 func RewrapFile(path string, old, next []byte, label string) error {
 	oldKey, err := MasterKey(old)
@@ -158,7 +160,7 @@ func RewrapFile(path string, old, next []byte, label string) error {
 	tmpPrefix := filepath.Base(path) + ".rewrap-"
 	unlock, err := lockDir(dir)
 	if err != nil {
-		return fmt.Errorf("atrest: rewrap: lock the folder: %w", err)
+		return fmt.Errorf("atrest: rewrap: %w", err)
 	}
 	if unlock != nil {
 		defer unlock()
@@ -223,8 +225,8 @@ func removeLeftovers(dir, prefix string) error {
 		return err
 	}
 	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), prefix) {
-			continue
+		if !strings.HasPrefix(e.Name(), prefix) || e.IsDir() {
+			continue // a rewrap leaves no folders
 		}
 		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
 			return err
