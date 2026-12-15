@@ -25,6 +25,8 @@ import (
 var agentDoors = map[string]string{
 	"Server.perm":         "HTTP: holdGate → agentGate",
 	"Service.judgeAction": "proposal: agentGate on doorProposal judges each action of a proposal; nothing runs",
+	"Service.startAction": "proposal worker: agentGate(doorProposal) judges an approved action again, then runAction",
+	"Service.runAction":   "proposal worker: agentGate(doorProposal) → dispatchAs (startAction judged it just before)",
 }
 
 // gateDoor is the door a request came through.

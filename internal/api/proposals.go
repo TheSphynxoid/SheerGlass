@@ -53,23 +53,23 @@ type ProposedAction struct {
 
 // ProposalView is a stored proposal as its agent and its person see it.
 type ProposalView struct {
-	ID         string               `json:"id"`
-	App        string               `json:"app"`
-	AppID      string               `json:"app_id"`
-	GrantID    string               `json:"grant_id"`
-	Label      string               `json:"label"`
-	Client     string               `json:"client"`
-	Diagnosis  string               `json:"diagnosis"`
+	ID        string `json:"id"`
+	App       string `json:"app"`
+	AppID     string `json:"app_id"`
+	GrantID   string `json:"grant_id"`
+	Label     string `json:"label"`
+	Client    string `json:"client"`
+	Diagnosis string `json:"diagnosis"`
 	// DiagnosisOmitted says why Diagnosis is empty: the reader lacks
 	// logs.read on the app, and the diagnosis quotes its logs (Call 12).
-	DiagnosisOmitted string `json:"diagnosis_omitted,omitempty"`
-	State      string               `json:"state"`
-	CreatedAt  time.Time            `json:"created_at"`
-	ExpiresAt  time.Time            `json:"expires_at"`
-	DecidedAt  time.Time            `json:"decided_at,omitzero"`
-	DecidedBy  string               `json:"decided_by,omitempty"`
-	FinishedAt time.Time            `json:"finished_at,omitzero"`
-	Actions    []ProposalActionView `json:"actions"`
+	DiagnosisOmitted string               `json:"diagnosis_omitted,omitempty"`
+	State            string               `json:"state"`
+	CreatedAt        time.Time            `json:"created_at"`
+	ExpiresAt        time.Time            `json:"expires_at"`
+	DecidedAt        time.Time            `json:"decided_at,omitzero"`
+	DecidedBy        string               `json:"decided_by,omitempty"`
+	FinishedAt       time.Time            `json:"finished_at,omitzero"`
+	Actions          []ProposalActionView `json:"actions"`
 }
 
 // ProposalActionView is one action of a proposal: its route, the request

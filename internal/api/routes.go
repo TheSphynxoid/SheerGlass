@@ -267,7 +267,7 @@ var routeTable = []route{
 	{pattern: "GET /v1/proposals", access: needsAny(authz.AppRead), class: ClassPublic, method: "Proposals", h: (*Server).handleProposals,
 		doc: routeDoc{Summary: "Agents' proposals on the apps the caller reads, newest first.", Out: []any{[]ProposalView{}},
 			Query: []queryParam{q("app", "string", "Only this app's proposals."), q("open", "boolean", "true: only proposals still waiting for a decision.")},
-			Note: "The diagnosis is left out (diagnosis_omitted) on an app where the caller lacks logs.read."}},
+			Note:  "The diagnosis is left out (diagnosis_omitted) on an app where the caller lacks logs.read."}},
 	{pattern: "GET /v1/proposals/{id}", access: needsAny(authz.AppRead), class: ClassPublic, method: "ProposalByID", h: (*Server).handleProposal,
 		doc: routeDoc{Summary: "One agent proposal.", Out: []any{ProposalView{}}}},
 	{pattern: "POST /v1/proposals/{id}/decide", access: member, class: ClassPublic, method: "DecideProposal", h: (*Server).handleDecideProposal,

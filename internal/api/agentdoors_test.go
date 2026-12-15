@@ -163,7 +163,7 @@ var (
 	// through a door.
 	agentPrincipalCallers = map[string]map[string]bool{
 		"agentPrincipal":  {"Service.tokenPrincipal": true},
-		"accessPrincipal": {"Service.agentPrincipal": true},
+		"accessPrincipal": {"Service.agentPrincipal": true, "Service.actionActor": true},
 	}
 )
 

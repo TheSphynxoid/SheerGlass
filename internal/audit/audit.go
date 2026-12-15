@@ -75,6 +75,20 @@ func WithAgentEnvHint(ctx context.Context) context.Context {
 	return context.WithValue(ctx, agentEnvKey{}, true)
 }
 
+type proposalKey struct{}
+
+type proposalInfo struct {
+	id     string
+	action int
+}
+
+// WithProposal returns ctx marking the request as action (its 1-based
+// number) of the agent proposal id, which the server's worker runs:
+// Append adds proposal_id and action to every entry's Data.
+func WithProposal(ctx context.Context, id string, action int) context.Context {
+	return context.WithValue(ctx, proposalKey{}, proposalInfo{id, action})
+}
+
 // DerivedSource derives the source of an entry from its actor: owner is the
 // CLI, node:<name> an agent, anything else the system.
 func DerivedSource(actor string) string {
@@ -196,6 +210,14 @@ func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 		}
 		data["client_id"], data["client_name"], data["grant"] = ag.clientID, ag.clientName, ag.grant
 		data["agent_label"], data["mode"] = ag.label, ag.mode
+		e.Data = data
+	}
+	if pr, ok := ctx.Value(proposalKey{}).(proposalInfo); ok && pr.id != "" {
+		data := make(map[string]any, len(e.Data)+2)
+		for k, v := range e.Data {
+			data[k] = v
+		}
+		data["proposal_id"], data["action"] = pr.id, pr.action
 		e.Data = data
 	}
 	if hint, _ := ctx.Value(agentEnvKey{}).(bool); hint {

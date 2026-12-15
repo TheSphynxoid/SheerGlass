@@ -43,6 +43,7 @@ var uiExempt = map[string]string{
 	"ResealAll":         exemptMachinery, // the server reseals every node at start; no API route or CLI command calls it
 	"RevokeOAuthToken":  exemptMachinery, // the OAuth revocation endpoint, for a client (a person revokes a grant: POST /grants/{id}/revoke)
 	"SettleApps":        exemptMachinery, // the server settles apps' states
+	"RunProposals":      exemptMachinery, // the server runs approved proposals
 	"StartDevice":       exemptMachinery, // the OAuth device flow: the client asks for a code
 	"SweepOAuth":        exemptMachinery, // the server sweeps expired OAuth codes and grants
 	"RevealSecret":      exemptCredential,

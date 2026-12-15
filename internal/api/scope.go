@@ -104,6 +104,7 @@ var systemScopeCallers = map[string]string{
 	"Service.deploy":           "composition and the domain clash check read every app placed on the nodes; the app's own writes use the caller's scope",
 	"Service.renameGate":       "the prefix rename waits for the default organisation's upgrade.completed record, an organisation-level audit entry",
 	"Service.RenamePrefixes":   "the box's prefix rename pass renames every legacy app's containers, of every organisation, and composes their nodes",
+	"Service.RunProposals":     "the proposal worker runs every organisation's approved proposals, each action as its agent through the gate and the route's handler",
 	"Service.SettleApps":       "the settling pass finds the apps of every organisation left renaming or moving (a crash after the change's commit) and settles each",
 	"Service.settleApp":        "an app's rename or move is settled by composing its nodes and the ingress node again, which carry every app placed on them, and clearing its state",
 	"Service.moveTx":           "a move reads and writes one app's rows in both organisations, for an operator who owns both",

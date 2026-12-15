@@ -255,6 +255,10 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 		if _, err := own.ExpireAppHolds(ctx, id, now); err != nil {
 			return err
 		}
+		// Its open and approved proposals name it by its old name: void.
+		if _, err := own.VoidAppProposals(ctx, id, now); err != nil {
+			return err
+		}
 		if err := own.SetAppState(ctx, to, store.AppRenaming, now); err != nil {
 			return err
 		}
@@ -909,6 +913,11 @@ func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Sc
 	if err != nil {
 		return nil, err
 	}
+	// Its open and approved proposals stay with the source, void (Ruling 21).
+	voided, err := from.VoidAppProposals(ctx, id, now)
+	if err != nil {
+		return nil, err
+	}
 	accountName := func(id string) (string, error) {
 		acc, err := tx.Account(ctx, id)
 		if err != nil {
@@ -956,6 +965,9 @@ func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Sc
 	}
 	for _, i := range d.Invites {
 		lines = append(lines, "invite "+i)
+	}
+	if voided > 0 {
+		lines = append(lines, fmt.Sprintf("%d agent proposals voided", voided))
 	}
 	if d.Holds > 0 {
 		lines = append(lines, fmt.Sprintf("%d approvals expired", d.Holds))

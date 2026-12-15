@@ -281,7 +281,8 @@ var methodTable = map[string]methodDecl{
 	// The box's one-time prefix rename pass (sheerglassd's loop).
 	"RenamePrefixes": {check: operatorCheck(), risk: notRisky},
 	// The settling of apps left renaming or moving (sheerglassd's loop).
-	"SettleApps": {check: operatorCheck(), risk: notRisky},
+	"SettleApps":   {check: operatorCheck(), risk: notRisky},
+	"RunProposals": {check: operatorCheck(), risk: notRisky},
 	// The hourly clean-up of agent access (the scheduler's).
 	"SweepOAuth": {check: operatorCheck(), risk: notRisky},
 	// A join token (with replace, for a registered name) can take over a

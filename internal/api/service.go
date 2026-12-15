@@ -142,9 +142,15 @@ type Service struct {
 	sealChecked  sealChecks       // nodes found sealed in full (sealing.go)
 	renames      renameState      // the prefix rename's lock and sends (rename.go)
 	renameWake   chan struct{}    // Options.RenameWake
-	unchecked    uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)
-	clock        func() time.Time // Options.Now; nil means time.Now (now)
-	hashSem      chan struct{}    // argon2id slots (signin.go)
+	// dispatchTo is the dispatcher the proposal worker runs actions
+	// through (a dispatcherBox), set by NewServer.
+	dispatchTo atomic.Value
+	// proposalsStarted is set by RunProposals' first pass, which ends
+	// what a server restart cut short (Ruling 13).
+	proposalsStarted atomic.Bool
+	unchecked        uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)
+	clock            func() time.Time // Options.Now; nil means time.Now (now)
+	hashSem          chan struct{}    // argon2id slots (signin.go)
 	// Counts, for tests: password checks (dummy ones included), checks of
 	// an account's own password, and password hashes.
 	pwChecks, pwEvaluated, pwHashes atomic.Int64

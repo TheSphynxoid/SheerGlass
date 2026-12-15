@@ -31,8 +31,8 @@ type DecideRequest struct {
 }
 
 var (
-	errNoProposal      = serviceErr(KindNotFound, "no such proposal")
-	errProposalDecided = serviceErr(KindConflict, "This proposal is no longer waiting for a decision: it was decided, withdrawn, replaced or it ran out.")
+	errNoProposal       = serviceErr(KindNotFound, "no such proposal")
+	errProposalDecided  = serviceErr(KindConflict, "This proposal is no longer waiting for a decision: it was decided, withdrawn, replaced or it ran out.")
 	errActionNotAllowed = serviceErr(KindForbidden,
 		"forbidden: your access no longer allows one of these actions, so it cannot be approved")
 )

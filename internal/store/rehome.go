@@ -65,7 +65,10 @@ type SecretsRehomer interface {
 // secrets, re-encrypted by the SecretsRehomer RehomeApp is given, and its
 // known commands on a rename (knownCommands). The audit log (by the app's
 // id) and access (bindings, tokens, grants: revoked by the caller) are not
-// among them.
+// among them. Nor are the agent proposals (agent_proposals and
+// agent_proposal_actions, by the app's id): they stay with the old
+// organisation, whose agent wrote them and whose person decided them, and
+// the move voids the open ones first (Ruling 21).
 var rehomeByName = []string{
 	"specs", "overrides", "deployments", "app_fragments", "imports", "runs", "job_state",
 	"backup_requests",
