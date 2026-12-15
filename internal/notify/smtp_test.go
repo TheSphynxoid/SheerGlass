@@ -9,12 +9,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"io"
 	"math/big"
 	"mime"
 	"mime/multipart"
 	"net"
 	"net/mail"
+	"net/smtp"
 	"net/textproto"
 	"strconv"
 	"strings"
@@ -59,11 +61,13 @@ type fakeSMTP struct {
 	noTLSExt  bool             // do not offer STARTTLS
 	mailReply string           // the answer to MAIL FROM ("" : 250)
 	rcptReply string           // the answer to RCPT TO ("" : 250)
+	authMechs string           // the AUTH mechanisms offered ("" : PLAIN)
 
 	port string
 	mu   sync.Mutex
 	cmds []string
 	data string
+	auth []string // the mechanism, then a LOGIN's user and password
 	done chan struct{}
 }
 
@@ -130,7 +134,7 @@ func (f *fakeSMTP) serve(c net.Conn) {
 			if conf != nil && !secure && !f.noTLSExt {
 				ext = append(ext, "STARTTLS")
 			}
-			ext = append(ext, "AUTH PLAIN", "8BITMIME")
+			ext = append(ext, "AUTH "+or(f.authMechs, "PLAIN"), "8BITMIME")
 			for i, e := range ext {
 				sep := "-"
 				if i == len(ext)-1 {
@@ -147,6 +151,23 @@ func (f *fakeSMTP) serve(c net.Conn) {
 			c, secure = tc, true
 			tp = textproto.NewConn(c)
 		case "AUTH":
+			mech := strings.Fields(line)[1]
+			f.mu.Lock()
+			f.auth = append(f.auth, mech)
+			f.mu.Unlock()
+			if mech == "LOGIN" {
+				for _, q := range []string{"Username:", "Password:"} {
+					tp.PrintfLine("334 %s", base64.StdEncoding.EncodeToString([]byte(q)))
+					a, err := tp.ReadLine()
+					if err != nil {
+						return
+					}
+					b, _ := base64.StdEncoding.DecodeString(a)
+					f.mu.Lock()
+					f.auth = append(f.auth, string(b))
+					f.mu.Unlock()
+				}
+			}
 			tp.PrintfLine("235 2.7.0 accepted")
 		case "MAIL":
 			tp.PrintfLine("%s", or(f.mailReply, "250 2.1.0 ok"))
@@ -336,5 +357,41 @@ func TestMailSubjectOneLine(t *testing.T) {
 	}
 	if msg.Header.Get("Bcc") != "" {
 		t.Error("the subject added a header")
+	}
+}
+
+// A server that offers LOGIN and not PLAIN (as Microsoft 365) is signed in
+// to with LOGIN, over TLS only; one that offers both gets PLAIN.
+func TestMailLOGIN(t *testing.T) {
+	cert, pool := selfSigned(t)
+	s := &Senders{Egress: loopback(), roots: pool}
+	f := &fakeSMTP{cert: &cert, authMechs: "LOGIN XOAUTH2"}
+	f.start(t)
+	if o := s.Mail(context.Background(), mailConf(f, SMTPStartTLS), "ann@example.net", mailMsg); !o.OK {
+		t.Fatalf("LOGIN: %+v", o)
+	}
+	f.commands()
+	if strings.Join(f.auth, ",") != "LOGIN,mailer,pw-s3cret" {
+		t.Errorf("LOGIN exchange = %v", f.auth)
+	}
+	f = &fakeSMTP{cert: &cert, authMechs: "LOGIN PLAIN"}
+	f.start(t)
+	if o := s.Mail(context.Background(), mailConf(f, SMTPStartTLS), "ann@example.net", mailMsg); !o.OK {
+		t.Fatalf("both: %+v", o)
+	}
+	f.commands()
+	if strings.Join(f.auth, ",") != "PLAIN" {
+		t.Errorf("both offered: signed in with %v", f.auth)
+	}
+	// LOGIN never sends the password without TLS.
+	a := &loginAuth{user: "mailer", pass: "pw-s3cret", host: "127.0.0.1"}
+	if _, _, err := a.Start(&smtp.ServerInfo{Name: "127.0.0.1", TLS: false, Auth: []string{"LOGIN"}}); err == nil {
+		t.Error("LOGIN started without TLS")
+	}
+	if _, _, err := a.Start(&smtp.ServerInfo{Name: "other.example.net", TLS: true}); err == nil {
+		t.Error("LOGIN started to another server")
+	}
+	if _, err := a.Next([]byte("Something else:"), true); err == nil {
+		t.Error("LOGIN answered an unknown question")
 	}
 }

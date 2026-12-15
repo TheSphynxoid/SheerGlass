@@ -604,6 +604,10 @@ type SettingView struct {
 	UpdatedBy string          `json:"updated_by,omitempty"`
 	UpdatedAt time.Time       `json:"updated_at,omitzero"`
 	Warning   string          `json:"warning,omitempty"`
+	// Masked: the value is shown to operators only (a setting such as
+	// notify.allowed_private_hosts); Value is null and Set says whether
+	// it is set.
+	Masked bool `json:"masked,omitempty"`
 }
 
 // SettingsResponse answers GET /v1/settings: every setting in group order,

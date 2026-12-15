@@ -325,7 +325,8 @@ func fieldFor(v api.SettingView, form url.Values, errMsg string) pages.SettingFi
 	case v.ReadOnly:
 		f.Kind = pages.FieldReadOnly
 		f.On = string(v.Value) == "true"
-	case v.Secret:
+	case v.Secret || v.Masked:
+		// A masked value is an operator's, and only operators change it.
 		f.Kind = pages.FieldSecret
 	case v.Type == "bool":
 		f.Kind = pages.FieldBool

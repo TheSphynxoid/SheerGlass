@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -32,7 +33,7 @@ func TestClassify(t *testing.T) {
 			if o.OK || o.Class != class || o.Status != code {
 				t.Errorf("%s answering %d: outcome %+v, want class %s", tg.Kind, code, o, class)
 			}
-			if !strings.HasPrefix(o.Detail, "HTTP "+http.StatusText(code)) && !strings.Contains(o.Detail, "nope") {
+			if !strings.HasPrefix(o.Detail, fmt.Sprintf("HTTP %d %s", code, http.StatusText(code))) || !strings.Contains(o.Detail, "nope") {
 				t.Errorf("%s answering %d: detail %q", tg.Kind, code, o.Detail)
 			}
 		}
@@ -277,5 +278,45 @@ func TestShoutrrrMessage(t *testing.T) {
 	}
 	if got := shoutrrrMessage(Message{Subject: "[Acme] t", Text: "t\n"}); got != "[Acme] t" {
 		t.Errorf("message = %q", got)
+	}
+}
+
+// The services whose URL names an API host (or, for teams, its host=
+// query) have that host checked at save, and shown.
+func TestValidateTargetChecksAPIHosts(t *testing.T) {
+	cases := []struct{ url, host string }{
+		{"googlechat://chat.googleapis.com/v1/spaces/FOO/messages?key=bar&token=baz", "chat.googleapis.com"},
+		{"lark://open.larksuite.com/abc123", "open.larksuite.com"},
+		{"opsgenie://api.opsgenie.com/eb243592-faa2-4ba2-a551q-1afdf565c889", "api.opsgenie.com"},
+		{"pagerduty://events.pagerduty.com/eb243592faa24ba2a5511afdf565c889", "events.pagerduty.com"},
+		{"teams://?host=https%3A%2F%2Fprod-00.westus.logic.azure.com%2Fworkflows%2Fabc123%2Ftriggers%2Fmanual%2Fpaths%2Finvoke%3Fsig%3DXXXX",
+			"prod-00.westus.logic.azure.com"},
+	}
+	ctx := context.Background()
+	for _, c := range cases {
+		service := c.url[:strings.Index(c.url, ":")]
+		public := Egress{Resolver: &fakeResolver{answers: map[string][][]netip.Addr{c.host: {addrs("203.0.113.9")}}}}
+		svc, display, err := ValidateTarget(ctx, public, Target{Kind: KindShoutrrr, URL: c.url})
+		if err != nil || svc != service || display != service+" · "+c.host {
+			t.Errorf("%s public: %q, %q, %v", service, svc, display, err)
+		}
+		private := Egress{Resolver: &fakeResolver{answers: map[string][][]netip.Addr{c.host: {addrs("10.0.0.3")}}}}
+		_, _, err = ValidateTarget(ctx, private, Target{Kind: KindShoutrrr, URL: c.url})
+		if err == nil || err.Error() != "host "+c.host+" resolves to a private address; an operator may allow it with the server setting notify.allowed_private_hosts" {
+			t.Errorf("%s private: err %v", service, err)
+		}
+	}
+}
+
+// Userinfo is redacted however short it is.
+func TestShortUserinfoRedacted(t *testing.T) {
+	secrets := urlSecrets("ntfy://ab:x9@ntfy.example.net/alerts", false)
+	for _, want := range []string{"ab", "x9"} {
+		if !slices.Contains(secrets, want) {
+			t.Errorf("%q is not redacted: %v", want, secrets)
+		}
+	}
+	if d := scrub("refused for ab with x9", secrets...); strings.Contains(d, "ab ") || strings.Contains(d, "x9") {
+		t.Errorf("detail %q", d)
 	}
 }

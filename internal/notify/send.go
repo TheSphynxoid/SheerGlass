@@ -157,9 +157,10 @@ func timeout(err error) bool {
 		(errors.As(err, &ne) && ne.Timeout())
 }
 
-// minSecretPart is the shortest URL part redacted on its own: shorter
-// ones (a query flag such as "yes" or "1") are no secret, and redacting
-// them would garble the detail.
+// minSecretPart is the shortest path segment or query value redacted on
+// its own: shorter ones (a query flag such as "yes" or "1") are no secret,
+// and redacting them would garble the detail. Userinfo is redacted
+// whatever its length.
 const minSecretPart = 4
 
 // urlSecrets lists the parts of rawURL no output may carry: the URL, its
@@ -186,9 +187,13 @@ func urlSecrets(rawURL string, host bool) []string {
 		}
 	}
 	if u.User != nil {
-		add(u.User.String(), u.User.Username())
-		if p, ok := u.User.Password(); ok {
-			add(p)
+		// Always, however short: the user and password are credentials.
+		user := u.User.Username()
+		pass, _ := u.User.Password()
+		for _, s := range []string{u.User.String(), user, pass, url.QueryEscape(user), url.QueryEscape(pass)} {
+			if s != "" {
+				parts = append(parts, s)
+			}
 		}
 	}
 	if host {

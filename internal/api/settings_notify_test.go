@@ -105,3 +105,40 @@ func TestSMTPSystemInDefaultOrg(t *testing.T) {
 		}
 	}
 }
+
+// The allowed private hosts are shown to operators only: anyone else sees
+// whether the list is set.
+func TestAllowedPrivateHostsMasked(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"notify.allowed_private_hosts": []string{"relay.lan"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	svc := f.srv.Service()
+	member := func(name string, operator bool) Actor {
+		acc := putMember(t, f.st, org, name, RoleAdmin, operator)
+		return Actor{Org: org, Name: name, Account: acc.ID, Source: SourceCLI, Access: testAccess(org, acc.ID, RoleAdmin), Operator: operator}
+	}
+	for _, c := range []struct {
+		a      Actor
+		masked bool
+	}{{member("opal", true), false}, {member("dana", false), true}} {
+		v, err := svc.Setting(ctx, c.a, "notify.allowed_private_hosts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := svc.Settings(ctx, c.a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range all.Settings {
+			if w.Key == v.Key && string(w.Value) != string(v.Value) {
+				t.Errorf("%s: Settings and Setting differ: %s, %s", c.a.Name, w.Value, v.Value)
+			}
+		}
+		leaks := strings.Contains(string(v.Value), "relay.lan")
+		if v.Masked != c.masked || leaks == c.masked || !v.Set {
+			t.Errorf("%s operator=%v: masked %v, value %s, set %v", c.a.Name, c.a.Operator, v.Masked, v.Value, v.Set)
+		}
+	}
+}

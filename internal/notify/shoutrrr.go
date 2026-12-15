@@ -92,13 +92,35 @@ var ChannelServices = func() []string {
 	return append(s, KindWebhook)
 }()
 
-// hostServices are the services whose URL names the server they send to
-// (a self-hosted one, possibly private): its host is checked at save and
-// shown in the channel's display. Every other service sends to its
-// provider's fixed host, and its URL's host part is often a token.
+// hostServices are the services whose URL's host is the server they send
+// to (a self-hosted one, possibly private, or the provider's API host the
+// person chose): it is checked at save and shown in the channel's
+// display. teams names its server in its host= query (targetHost). Every
+// other service sends to its provider's fixed host, and its URL's host
+// part is often a token.
 var hostServices = map[string]bool{
-	"bark": true, "generic": true, "gotify": true, "matrix": true, "mattermost": true,
-	"ntfy": true, "rocketchat": true, "signal": true, "zulip": true,
+	"bark": true, "generic": true, "googlechat": true, "gotify": true, "lark": true, "matrix": true,
+	"mattermost": true, "ntfy": true, "opsgenie": true, "pagerduty": true, "rocketchat": true,
+	"signal": true, "zulip": true,
+}
+
+// targetHost is the host service's URL u sends to when the URL names it,
+// or "" when the service sends to its provider's fixed host (or its
+// default, for an empty host).
+func targetHost(service string, u *url.URL) string {
+	if hostServices[service] {
+		return u.Hostname()
+	}
+	if service == "teams" {
+		h := u.Query().Get("host")
+		if w, err := url.Parse(h); err == nil && w.Hostname() != "" {
+			return w.Hostname()
+		}
+		if w, err := url.Parse("https://" + h); err == nil {
+			return w.Hostname()
+		}
+	}
+	return ""
 }
 
 // Fixed refusals of a Shoutrrr URL; none names a part of it.
@@ -195,13 +217,11 @@ func ValidateTarget(ctx context.Context, e Egress, t Target) (service, display s
 		}
 	}
 	display = service
-	if hostServices[service] {
-		if h := u.Hostname(); h != "" {
-			if err := checkHost(ctx, e, h); err != nil {
-				return "", "", err
-			}
-			display += " · " + strings.ToLower(h)
+	if h := targetHost(service, u); h != "" {
+		if err := checkHost(ctx, e, h); err != nil {
+			return "", "", err
 		}
+		display += " · " + strings.ToLower(h)
 	}
 	return service, display, nil
 }

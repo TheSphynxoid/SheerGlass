@@ -2435,7 +2435,7 @@ Example: `tls`
 
 Private hosts notifications may reach. Type: list. Default: `[]`. Scope: server. Applies: live.
 
-Host names (or addresses) that notifications may reach though they are or resolve to a private address. Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is loopback, private, link-local, CGNAT (Tailscale included), multicast or a cloud metadata address, checked when it is saved and again at each connection. List a host here only if it is yours.
+Host names (or addresses) that notifications may reach though they are or resolve to a private address. Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is loopback, private, link-local, CGNAT (Tailscale included), multicast or a cloud metadata address, checked when it is saved and again at each connection. The list is the box's: every organisation's channels and mail servers may then reach a listed host, so list a host here only if any organisation on the box may use it. Only operators see the list; others see whether it is set.
 
 System setting: an operator saves it.
 

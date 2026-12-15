@@ -1997,6 +1997,10 @@
           "key": {
             "type": "string"
           },
+          "masked": {
+            "description": "Masked: the value is shown to operators only (a setting such as notify.allowed_private_hosts); Value is null and Set says whether it is set.",
+            "type": "boolean"
+          },
           "read_only": {
             "type": "boolean"
           },

@@ -15,6 +15,7 @@ import (
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -104,7 +105,7 @@ func (s *Senders) Mail(ctx context.Context, cfg SMTP, to string, m Message) Outc
 		}
 	}
 	if mode != SMTPNone && cfg.Username != "" {
-		if err := c.Auth(smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)); err != nil {
+		if err := c.Auth(signIn(c, cfg)); err != nil {
 			return s.mailFailure(ctx, "AUTH", err, secrets)
 		}
 	}
@@ -130,6 +131,51 @@ func (s *Senders) Mail(ctx context.Context, cfg SMTP, to string, m Message) Outc
 	}
 	_ = c.Quit() // the message is accepted; a failed goodbye changes nothing
 	return Outcome{OK: true, Status: 250}
+}
+
+// signIn is how Mail signs in to c: PLAIN, or LOGIN when the server
+// offers LOGIN and not PLAIN (Microsoft 365 does). Both refuse to send the
+// password over a connection without TLS.
+func signIn(c *smtp.Client, cfg SMTP) smtp.Auth {
+	if _, mechs := c.Extension("AUTH"); !slices.Contains(strings.Fields(strings.ToUpper(mechs)), "PLAIN") &&
+		slices.Contains(strings.Fields(strings.ToUpper(mechs)), "LOGIN") {
+		return &loginAuth{user: cfg.Username, pass: cfg.Password, host: cfg.Host}
+	}
+	return smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
+}
+
+// loginAuth is the LOGIN mechanism: the server asks for the user, then
+// the password, each in a challenge of its own.
+type loginAuth struct{ user, pass, host string }
+
+var (
+	errLoginNoTLS    = errors.New("smtp: LOGIN needs a TLS connection")
+	errLoginHost     = errors.New("smtp: LOGIN to a server of another name")
+	errLoginQuestion = errors.New("smtp: the server asked LOGIN something other than the user or the password")
+)
+
+func (a *loginAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	// As PLAIN in this package: TLS only, localhost included.
+	if !server.TLS {
+		return "", nil, errLoginNoTLS
+	}
+	if server.Name != a.host {
+		return "", nil, errLoginHost
+	}
+	return "LOGIN", nil, nil
+}
+
+func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	switch q := strings.ToLower(strings.TrimSpace(string(fromServer))); {
+	case strings.HasPrefix(q, "username"):
+		return []byte(a.user), nil
+	case strings.HasPrefix(q, "password"):
+		return []byte(a.pass), nil
+	}
+	return nil, errLoginQuestion
 }
 
 // mailFailure is the outcome of a refused or failed step: a server reply

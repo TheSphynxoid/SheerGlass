@@ -90,11 +90,14 @@ type Entry struct {
 	ReadOnly bool
 	// System marks an org-scoped setting the installation itself runs on:
 	// in the default organisation only an operator saves it (IsSystem).
-	System    bool
-	Action    string
-	VaultName string
-	Explain   string // plain language, a sentence or two
-	Example   string
+	System bool
+	// OperatorValue settings show their value to operators only; anyone
+	// else sees whether it is set (SettingView.Masked).
+	OperatorValue bool
+	Action        string
+	VaultName     string
+	Explain       string // plain language, a sentence or two
+	Example       string
 	// Validate checks one value on its own. It takes the decoded Go value,
 	// any value that marshals to the right JSON, or the JSON itself
 	// (json.RawMessage). Cross-key rules are in Snapshot.Check.
@@ -300,7 +303,7 @@ var registry = []Entry{
 			"It needs public.hostname and the ingress node, which must be the box sheerglassd runs on, and `public_listen` " +
 			"set in sheerglassd.yaml. Turning it on is refused until every owner, admin and operator account has confirmed " +
 			"two-factor sign-in. Platform, server settings, upgrades and node registration stay on the private listener; " +
-				"an organisation's own settings are on both.",
+			"an organisation's own settings are on both.",
 	}, "", validPublicMode, func(s *Snapshot, v string) { s.Public.Mode = v }),
 	def(Entry{
 		Key: "public.hostname", Title: "Public hostname", Group: GroupPublic, Scope: ScopeServer, Apply: ApplyRecompose,
@@ -411,11 +414,13 @@ var registry = []Entry{
 	}, "", validMailTLS, func(s *Snapshot, v string) { s.SMTP.TLS = v }),
 	def(Entry{
 		Key: "notify.allowed_private_hosts", Title: "Private hosts notifications may reach", Group: GroupNotify, Scope: ScopeServer, Apply: ApplyLive,
-		Type: "list", Default: []string{}, Example: `["ntfy.lan.example.net", "10.0.0.25"]`,
+		Type: "list", Default: []string{}, Example: `["ntfy.lan.example.net", "10.0.0.25"]`, OperatorValue: true,
 		Explain: "Host names (or addresses) that notifications may reach though they are or resolve to a private address. " +
 			"Every other notification connection (a chat channel, a webhook, a mail server) is refused when its host is " +
 			"loopback, private, link-local, CGNAT (Tailscale included), multicast or a cloud metadata address, " +
-			"checked when it is saved and again at each connection. List a host here only if it is yours.",
+			"checked when it is saved and again at each connection. The list is the box's: every organisation's channels " +
+			"and mail servers may then reach a listed host, so list a host here only if any organisation on the box may use it. " +
+			"Only operators see the list; others see whether it is set.",
 	}, "a list of host names", validAllowedHosts, func(s *Snapshot, v []string) { s.NotifyAllowedPrivateHosts = v }),
 
 	// Telemetry.
