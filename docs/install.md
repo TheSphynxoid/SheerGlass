@@ -2315,7 +2315,7 @@ Example: `ghcr.io/example`
 
 Registry user. Type: string. Default: `""`. Scope: org. Applies: live.
 
-The user nodes log in to the registry as to pull your images, with the pull token below. Empty works on ghcr.io only (which takes any user with a token); other registries need it.
+The user nodes log in to the registry as to pull your images, with the pull token below. Empty works on ghcr.io only (which takes any user with a token); other registries need it. Changing it, or the registry's host, needs the pull token again in the same save.
 
 Example: `octocat`
 
@@ -2323,7 +2323,7 @@ Example: `octocat`
 
 Registry pull token. Type: secret. Default: secret, set-only. Scope: org. Applies: live.
 
-A token that may read your images (for ghcr.io, a GitHub token with read:packages). Nodes fetch it from the control plane at each pull, so a new token is used at once; a node's own docker login is still tried when this one fails. It is kept in the vault and can be replaced but never shown.
+A token that may read your images (for ghcr.io, a GitHub token with read:packages). Nodes fetch it from the control plane at each pull, so a new token is used at once; a node's own docker login is still tried when this one fails. It stays with the registry host and user it was given for: changing either needs it again in the same save. It is kept in the vault and can be replaced but never shown.
 
 #### `ui.checklist.dismissed`
 

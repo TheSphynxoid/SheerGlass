@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -348,25 +349,77 @@ func (s *Service) pullLogin(ctx context.Context, all *store.Scoped, image string
 	if !snap.RegistryTokenSet || snap.Registry == "" {
 		return nil, nil
 	}
-	host, err := sgregistry.Host(snap.Registry)
+	host, user, err := pullDestination(snap.Registry, snap.RegistryUser)
 	if err != nil {
 		return nil, err
 	}
-	if h, err := sgregistry.Host(image); err != nil || h != host {
+	if h, err := sgregistry.Host(image); err != nil || h != host || user == "" {
 		return nil, nil
-	}
-	user := snap.RegistryUser
-	if user == "" {
-		if host != "ghcr.io" {
-			return nil, nil
-		}
-		user = DefaultRegistryUser
 	}
 	token, err := s.vault.Resolve(ctx, all, backup.PlatformApp, settings.RegistryPullTokenVault)
 	if err != nil {
 		return nil, fmt.Errorf("registry pull token: %w", err)
 	}
 	return &model.RegistryAuth{Host: host, Username: user, Password: token}, nil
+}
+
+// pullDestination is the registry host a pull token goes to and the user it
+// goes with, from the settings registry and registry.username. No user means
+// that nobody signs in there.
+func pullDestination(registry, username string) (host, user string, err error) {
+	if registry == "" {
+		return "", "", nil
+	}
+	if host, err = sgregistry.Host(registry); err != nil {
+		return "", "", err
+	}
+	if username == "" && host == "ghcr.io" {
+		username = DefaultRegistryUser
+	}
+	return host, username, nil
+}
+
+// checkPullToken refuses a save that changes where a stored
+// registry.pull_token would be sent (pullDestination) without giving the
+// token again: whoever can change the settings but does not know the token
+// could otherwise have the nodes send it to a registry of their own. cur is
+// the snapshot the save replaces, proposed the one it makes. The namespace
+// alone changes nothing of that. A save after which nobody signs in (no
+// registry, or no user for one that needs it) passes: setting either later
+// is a change that needs the token.
+func checkPullToken(values map[string]json.RawMessage, cur, proposed *settings.Snapshot) error {
+	if _, given := values["registry.pull_token"]; given || !cur.RegistryTokenSet {
+		return nil
+	}
+	registry, username := cur.Registry, cur.RegistryUser
+	host, user, err := pullDestination(registry, username)
+	if err != nil {
+		host, user = "", "" // sent nowhere now
+	}
+	var changed []string
+	for _, k := range []string{"registry", "registry.username"} {
+		if _, ok := values[k]; !ok {
+			continue
+		}
+		if k == "registry" {
+			registry = proposed.Registry
+		} else {
+			username = proposed.RegistryUser
+		}
+		h, u, err := pullDestination(registry, username)
+		if err != nil {
+			return serviceErr(KindInvalid, "registry: %v", err)
+		}
+		if h != host || u != user {
+			changed = append(changed, k)
+		}
+		host, user = h, u
+	}
+	if len(changed) == 0 || user == "" {
+		return nil
+	}
+	return serviceErr(KindInvalid, "%s: changing where the pull token is sent needs the token again: give registry.pull_token in the same save",
+		strings.Join(changed, ", "))
 }
 
 // DefaultRegistryUser is the pull login's user on ghcr.io when
