@@ -12,11 +12,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
@@ -42,6 +44,7 @@ type fakeGH struct {
 	loop     bool // api: asset endpoint redirects to itself
 	back     bool // blob: redirect back to the API host
 	backAuth []string
+	direct   bool // api: name each asset's download address
 }
 
 func sumHex(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -97,7 +100,11 @@ func newFake(t *testing.T) *fakeGH {
 		case r.URL.Path == "/repos/o/r/releases/tags/v1.2.3":
 			var as []string
 			for n, id := range f.names {
-				as = append(as, fmt.Sprintf(`{"id":%d,"name":%q,"size":%d}`, id, n, len(f.assets[id])))
+				addr := ""
+				if f.direct {
+					addr = fmt.Sprintf("%s/blob/%d", f.blob.URL, id)
+				}
+				as = append(as, fmt.Sprintf(`{"id":%d,"name":%q,"size":%d,"browser_download_url":%q}`, id, n, len(f.assets[id]), addr))
 			}
 			fmt.Fprintf(w, `{"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[%s]}`, strings.Join(as, ","))
 		case r.URL.Path == "/repos/o/r/releases":
@@ -598,13 +605,18 @@ func TestVersionsNewestFirst(t *testing.T) {
 		}
 	}
 	var many []string
-	for i := range 3 * MaxVersions {
+	for i := range MaxVersions {
 		many = append(many, fmt.Sprintf(`{"tag_name":"v0.%d.0"}`, i))
 	}
 	f.listJSON = "[" + strings.Join(many, ",") + "]"
 	got, err = f.source().Versions(context.Background())
-	if err != nil || len(got) != MaxVersions || got[0] != fmt.Sprintf("v0.%d.0", 3*MaxVersions-1) {
-		t.Fatalf("got %d versions, first %v, %v", len(got), got[:1], err)
+	if err != nil || len(got) != MaxVersions || got[0] != fmt.Sprintf("v0.%d.0", MaxVersions-1) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	// More than was asked for.
+	f.listJSON = "[" + strings.Join(append(many, `{"tag_name":"v9.0.0"}`), ",") + "]"
+	if got, err := f.source().Versions(context.Background()); err == nil {
+		t.Fatalf("%d versions", len(got))
 	}
 }
 
@@ -750,15 +762,147 @@ func TestFetchNoticeTokenOnlyToAPIHost(t *testing.T) {
 	}
 }
 
-// What a server answers goes to the journal: no line breaks or escapes.
-func TestErrorBodyIsOneLine(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(500)
-		fmt.Fprint(w, "oops\nupgrade request: forged \x1b[31mred\u202e")
-	}))
+// What a server answers goes to the journal, and for an upgrade to
+// status.json: whatever part of the answer it was, it is one line, of
+// limited length, with nothing a terminal acts on.
+func TestErrorsAreOneLine(t *testing.T) {
+	const evil = "oops\nrelease check: forged \x1b[31mred\u202e"
+	var answer func(w http.ResponseWriter, r *http.Request)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answer(w, r) }))
 	defer srv.Close()
-	_, err := Source{APIURL: srv.URL, Repo: "o/r"}.Versions(context.Background())
-	if err == nil || strings.ContainsAny(err.Error(), "\n\x1b\u202e") || !strings.Contains(err.Error(), "forged") {
-		t.Fatalf("err = %q", err)
+	raw := func(w http.ResponseWriter, head string) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		fmt.Fprintf(c, "%s\r\nContent-Length: 0\r\n\r\n", head)
+		c.Close()
+	}
+	for name, f := range map[string]func(w http.ResponseWriter, r *http.Request){
+		"body": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500); fmt.Fprint(w, evil) },
+		"path of a redirect": func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/x") {
+				w.WriteHeader(500)
+				return
+			}
+			w.Header().Set("Location", "/x"+url.PathEscape(evil))
+			w.WriteHeader(302)
+		},
+		"a long path": func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/x") {
+				w.WriteHeader(500)
+				return
+			}
+			w.Header().Set("Location", "/x"+strings.Repeat("y", 50000))
+			w.WriteHeader(302)
+		},
+		"status text": func(w http.ResponseWriter, r *http.Request) { raw(w, "HTTP/1.1 500 \x1b[31mred\u202e") },
+		"a bad Location": func(w http.ResponseWriter, r *http.Request) {
+			raw(w, "HTTP/1.1 302 Found\r\nLocation: http://[\x1b\u202e")
+		},
+		"a malformed head": func(w http.ResponseWriter, r *http.Request) { raw(w, "HTTP/1.1 \x1b[31m\u202e") },
+	} {
+		for _, token := range []string{testToken, ""} {
+			answer = f
+			s := Source{APIURL: srv.URL, Repo: "o/r", Token: token}
+			_, verr := s.Versions(context.Background())
+			_, nerr := s.FetchNotice(context.Background(), "v1.2.3")
+			_, ferr := s.Fetch(context.Background(), "v1.2.3", nil, t.TempDir())
+			for _, err := range []error{verr, nerr, ferr} {
+				if err == nil || len(err.Error()) > 1100 || strings.ContainsFunc(err.Error(), func(r rune) bool { return !unicode.IsPrint(r) }) {
+					t.Errorf("%s: %.300q", name, fmt.Sprint(err))
+				}
+			}
+		}
+	}
+}
+
+// An answer within the size limit can hold millions of small elements, each
+// many times larger in memory.
+func TestAnswersWithTooManyElements(t *testing.T) {
+	many := "[" + strings.Repeat("{},", int(maxAPI)/3-2) + "{}]"
+	cases := map[string]func() error{
+		"releases": func() error { _, err := parseReleases([]byte(many)); return err },
+		"assets of a release": func() error {
+			_, err := parseRelease([]byte(`{"tag_name":"v1.2.3","assets":` + many + `}`))
+			return err
+		},
+	}
+	for name, parse := range cases {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		err := parse()
+		runtime.ReadMemStats(&after)
+		if err == nil || !strings.Contains(err.Error(), "too many") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 150 {
+			t.Errorf("%s: %d MiB", name, used)
+		}
+	}
+	// The assets in the list of releases are not read at all.
+	before := runtime.MemStats{}
+	runtime.ReadMemStats(&before)
+	rels, err := parseReleases([]byte(`[{"tag_name":"v1.2.3","assets":` + many + `}]`))
+	after := runtime.MemStats{}
+	runtime.ReadMemStats(&after)
+	if err != nil || len(rels) != 1 || (after.TotalAlloc-before.TotalAlloc)>>20 > 150 {
+		t.Errorf("assets in the list: %d, %v, %d MiB", len(rels), err, (after.TotalAlloc-before.TotalAlloc)>>20)
+	}
+	for _, bad := range []string{``, `{}`, `[{}`, `[{}] x`, `[1]`} {
+		if _, err := parseReleases([]byte(bad)); err == nil {
+			t.Errorf("%q: parsed", bad)
+		}
+	}
+	if rel, err := parseRelease([]byte(`{"tag_name":"v1.2.3","assets":null}`)); err != nil || len(rel.Assets) != 0 {
+		t.Errorf("no assets: %v", err)
+	}
+}
+
+// GitHub counts API requests, 60 an hour without a token, and not downloads.
+func TestFetchNoticeSparesTheAPI(t *testing.T) {
+	get := func(f *fakeGH, token string) (api, blob int, err error) {
+		f.set("security-notice.json", []byte("x"))
+		f.resign()
+		s := f.source()
+		s.Token = token
+		_, err = s.FetchNotice(context.Background(), "v1.2.3")
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, a := range f.blobAuth {
+			if a != "" {
+				t.Errorf("the storage host saw Authorization %q", a)
+			}
+		}
+		return len(f.apiAuth), len(f.blobAuth), err
+	}
+	f := newFake(t)
+	f.direct = true
+	if api, blob, err := get(f, ""); err != nil || api != 1 || blob != 6 {
+		t.Errorf("%d API requests, %d downloads, %v", api, blob, err)
+	}
+	// A private repository's files come through the API only.
+	f = newFake(t)
+	f.direct = true
+	if api, _, err := get(f, testToken); err != nil || api != 7 {
+		t.Errorf("with a token: %d API requests, %v", api, err)
+	}
+}
+
+func TestDownloadAddress(t *testing.T) {
+	for _, c := range []struct{ api, token, address, want string }{
+		{"https://api.example.com", "", "https://example.com/a", "https://example.com/a"},
+		{"https://api.example.com", "t", "https://example.com/a", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"https://api.example.com/", "", "", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"https://api.example.com", "", "http://example.com/a", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"https://api.example.com", "", "file:///etc/passwd", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"http://127.0.0.1:1", "", "http://127.0.0.1:2/a", "http://127.0.0.1:2/a"},
+		{"http://127.0.0.1:1", "", "http://example.com/a", "http://127.0.0.1:1/repos/o/r/releases/assets/7"},
+	} {
+		s := Source{APIURL: c.api, Repo: "o/r", Token: c.token}
+		if got := s.downloadURL(ghAsset{ID: 7, Address: c.address}); got != c.want {
+			t.Errorf("%+v: got %s", c, got)
+		}
 	}
 }
