@@ -2,13 +2,16 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -618,8 +621,8 @@ func keepPlatformDeployments(ctx context.Context, node *store.NodeScoped, a *mod
 }
 
 // stampRestarts puts each service's restart generation (RestartService)
-// into the containers of app's fragment f that run it, and hashes those
-// again: the changed hash has the agent replace them through their update
+// into the containers of app's fragment f that run it, and derives their
+// hash from the stored one (restartHash): the changed hash has the agent replace them through their update
 // mode. A service never restarted (generation 0) is left as stored, so its
 // hash is the one its deploy computed.
 func stampRestarts(ctx context.Context, all *store.Scoped, app string, f *model.Assignment) error {
@@ -642,9 +645,21 @@ func stampRestarts(ctx context.Context, all *store.Scoped, app string, f *model.
 		}
 		c.Restart = gen
 		c.Labels = maps.Clone(c.Labels)
-		if err := resolve.SetConfigHash(c); err != nil {
-			return err
+		if c.Labels == nil {
+			c.Labels = map[string]string{}
 		}
+		c.ConfigHash = restartHash(c.ConfigHash, gen)
+		c.Labels[resolve.LabelConfigHash] = c.ConfigHash
 	}
 	return nil
+}
+
+// restartHash is the config hash of a container whose stored hash is
+// stored, restarted gen times: derived from the stored hash alone, never
+// from the container's labels, so a rename or a move (which relabels the
+// stored fragment and keeps its hash) leaves it as it was and recreates
+// nothing.
+func restartHash(stored string, gen int64) string {
+	sum := sha256.Sum256([]byte(stored + "\x00restart\x00" + strconv.FormatInt(gen, 10)))
+	return hex.EncodeToString(sum[:])
 }

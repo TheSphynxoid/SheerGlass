@@ -48,6 +48,7 @@ func seedRehome(t *testing.T) *Store {
 		exec(`INSERT INTO apps(id,org_id,name,created_at,names,data_org,data_name) VALUES(?,?,?,7,'legacy',?,?)`, id, o, app, o, a.dataName)
 		exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,created_at) VALUES(?,?,'container','web',?,1)`, o, id, "sg-"+o+"-"+app+"-web")
 		exec(`INSERT INTO objects(org_id,app_id,kind,ref,name,created_at) VALUES(?,?,'volume','data',?,1)`, o, id, "sg-"+o+"-"+app+"-data")
+		exec(`INSERT INTO service_restarts(org_id,app_id,service,gen,at,by_name) VALUES(?,?,'web',3,1,?)`, o, id, mk("restart"))
 		for v := 1; v <= 2; v++ {
 			exec(`INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES(?,?,?,?,?,1)`, o, app, v, []byte(mk(fmt.Sprint("spec", v))), mk("digest"))
 		}
@@ -99,7 +100,7 @@ var rehomeCut = time.Unix(0, 1000)
 // rehomeSeeded is how many rows each table holds for one app of the world.
 var rehomeSeeded = map[string]int{
 	"apps": 1, "specs": 2, "overrides": 1, "deployments": 1, "app_fragments": 2, "imports": 2, "runs": 2, "job_state": 1,
-	"approved_commands": 1, "objects": 2, "volume_usage": 2, "backup_runs": 2, "backup_requests": 2, "secrets": 1,
+	"approved_commands": 1, "objects": 2, "volume_usage": 2, "service_restarts": 1, "backup_runs": 2, "backup_requests": 2, "secrets": 1,
 }
 
 // rawSecrets is the rehome tests' SecretsRehomer: it moves the app's
@@ -178,7 +179,7 @@ func appWhere(table, org, name, id, volume string) string {
 	switch {
 	case table == "apps":
 		return fmt.Sprintf("id='%s'", id)
-	case table == "objects":
+	case table == "objects" || table == "service_restarts":
 		return fmt.Sprintf("app_id='%s'", id)
 	case table == "volume_usage":
 		return fmt.Sprintf("name='%s'", volume)
@@ -348,7 +349,7 @@ func TestRehomeRenameInPlace(t *testing.T) {
 		t.Fatalf("RehomeApp: %v", err)
 	}
 	want := maps.Clone(rehomeRows)
-	want["objects"], want["volume_usage"] = 0, 0
+	want["objects"], want["volume_usage"], want["service_restarts"] = 0, 0, 0
 	want[knownCommands], want[RowsDroppedCommands] = 1, 0 // a rename keeps them
 	if got.AppID != id || !maps.Equal(got.Rows, want) {
 		t.Errorf("Rehomed = %+v, want %s %v", got, id, want)
