@@ -1114,7 +1114,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   mode `spec` and whose spec changes the app riskily (a domain, secret
   names, a job, a health command, a mount, a network, the update mode, or
   the env of an app that holds secrets; new image digests alone never are)
-  is held: `POST /v1/ci/deploy` answers 403 `approval_required` with
+  is held: `POST /v1/ci/deploy` answers 403 with code `approval_required`,
+  an `error` that says it waits for approval and names `approval_url`, and
   `approval_id`, `approval_url` and the deploy's `follow` handle, which
   reads it `held` with the approval `pending`. It is on the Approvals page
   of every member who holds `deploy` on the app and `ci.manage` (no one

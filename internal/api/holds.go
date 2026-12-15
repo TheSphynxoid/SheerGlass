@@ -374,7 +374,9 @@ type ApprovalStateView struct {
 }
 
 // ApprovalState reports a hold: for the agent whose grant it is held under,
-// or the person whose grant that is. Anyone else is told it does not exist.
+// or the person whose grant that is; a CI hold, for who may decide it and
+// who decided it while they hold deploy on its app. Anyone else is told it
+// does not exist.
 // A hold past its time reads as expired whether or not it has been swept.
 func (s *Service) ApprovalState(ctx context.Context, a Actor, id string) (ApprovalStateView, error) {
 	if err := needMember(a); err != nil {
@@ -392,9 +394,13 @@ func (s *Service) ApprovalState(ctx context.Context, a Actor, id string) (Approv
 		own = own && h.GrantID == a.GrantID
 	}
 	if h.CIRule != "" {
-		// A CI hold: for who may decide it, and who did.
+		// A CI hold: for who may decide it, and who did while they still
+		// hold deploy on its app (a decider narrowed to another app is
+		// told it does not exist).
+		decided := h.DecidedBy == a.Account && h.AppID != "" &&
+			authorizer.Can(ctx, authz.Request{Principal: a.Access, Permission: authz.Deploy, Org: a.Org, App: h.AppID}).Allow
 		own = h.OrgID == a.Org && a.Account != "" && !a.IsAgent() &&
-			(h.DecidedBy == a.Account || ciMayDecide(ctx, a.Access, a.Org, h.AppID))
+			(decided || ciMayDecide(ctx, a.Access, a.Org, h.AppID))
 	}
 	if !own {
 		return ApprovalStateView{}, serviceErr(KindNotFound, "no approval %q", id)

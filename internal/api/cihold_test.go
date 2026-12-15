@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -54,6 +55,9 @@ func ciHeldAnswer(t *testing.T, a ciAnswer) ciHeldWire {
 	if a.status != http.StatusForbidden || json.Unmarshal(a.body, &b) != nil || b.Code != CodeApprovalRequired ||
 		b.ApprovalID == "" || !strings.HasPrefix(b.Follow, "sgf_") || b.State != store.CIHeld || b.ID == "" {
 		t.Fatalf("answer %d %s, want 403 approval_required with an approval id and a follow handle", a.status, a.body)
+	}
+	if b.Error != ciHeldMessage(b.ApprovalURL) || !strings.Contains(b.Error, b.ApprovalURL) {
+		t.Errorf("a held answer's error is %q, want a message naming %s", b.Error, b.ApprovalURL)
 	}
 	if cc := a.header.Get("Cache-Control"); cc != "no-store" {
 		t.Errorf("a held answer, which carries the follow handle, has Cache-Control %q", cc)
@@ -410,4 +414,104 @@ func TestCIHoldNeverLogsSecrets(t *testing.T) {
 			t.Error("the held answer carries a part of the token")
 		}
 	}
+}
+
+// TestCIHoldPinnedByItsToken: an unpinned spec-mode rule whose first
+// token is risky is pinned and held by it; the hold records the rule as
+// pinned (its version after the pin), so once approved the re-send with
+// a fresh token and the approval queues the deploy.
+func TestCIHoldPinnedByItsToken(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	c.specRule(t, func(r *store.CIRule) { r.RepositoryID, r.OwnerID = "", "" })
+	ada := c.person(t, "ada", RoleAdmin, "")
+	req := specReq(ciShopDomainSpec, "v2")
+	b := c.holdReq(t, req)
+	rule, err := c.sc.CIRule(ctx, "cr-deploy-shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rule.RepositoryID != ciRepoID || rule.OwnerID != ciOwnerID {
+		t.Fatalf("the first token left the rule %+v, want it pinned", rule)
+	}
+	h, err := c.f.st.Hold(ctx, b.ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "cr-deploy-shop:" + strconv.FormatInt(rule.Version, 10); h.CIRule != want {
+		t.Errorf("the hold records the rule as %q, want %q (its version after the pin)", h.CIRule, want)
+	}
+	if err := c.svc.ApproveHold(ctx, ada, ada.SessionHash, b.ApprovalID); err != nil {
+		t.Fatal(err)
+	}
+	got := c.resend(t, b.ApprovalID, nil, req).accepted(t)
+	if got.ID != b.ID || got.State != store.CIQueued {
+		t.Errorf("the re-send answered %+v, want the held deploy %s queued", got, b.ID)
+	}
+	c.wantState(t, b.ID, store.CIQueued)
+}
+
+// TestCIApprovalStateDeciderNarrowed: whoever decided a CI hold reads its
+// state while they still hold deploy on its app, even without ci.manage;
+// once narrowed to another app they are told it does not exist.
+func TestCIApprovalStateDeciderNarrowed(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	c.specRule(t, nil)
+	ada := c.person(t, "ada", RoleAdmin, "")
+	b := c.holdShop(t)
+	if err := c.svc.ApproveHold(ctx, ada, ada.SessionHash, b.ApprovalID); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.sc.SetBindings(ctx, ada.Account, []store.RoleBinding{{RoleID: string(RoleDeployer), ScopeKind: store.ScopeKindOrg}}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := c.svc.ApprovalState(ctx, c.actorOf(t, "ada", ada.Account), b.ApprovalID); err != nil || st.State != "approved" {
+		t.Errorf("the decider, a deployer now, reads the approval as %+v, %v; want approved", st, err)
+	}
+	if err := c.sc.SetBindings(ctx, ada.Account, []store.RoleBinding{{RoleID: string(RoleOwner), ScopeKind: store.ScopeKindApp,
+		ScopeID: c.blogID}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.svc.ApprovalState(ctx, c.actorOf(t, "ada", ada.Account), b.ApprovalID)
+	var se *ServiceError
+	if !errors.As(err, &se) || se.Kind != KindNotFound {
+		t.Errorf("the decider narrowed to blog reads the approval: %v, want not found", err)
+	}
+}
+
+// TestCIHoldDeniedResendRefused: the re-send of a denied hold is refused
+// (holdRefused), and its row stays held.
+func TestCIHoldDeniedResendRefused(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	c.specRule(t, nil)
+	ada := c.person(t, "ada", RoleAdmin, "")
+	req := specReq(ciShopDomainSpec, "v2")
+	b := c.holdReq(t, req)
+	if err := c.svc.DenyHold(ctx, ada, ada.SessionHash, b.ApprovalID); err != nil {
+		t.Fatal(err)
+	}
+	wantApprovalRefused(t, "a denied hold's re-send", c.resend(t, b.ApprovalID, nil, req))
+	c.wantState(t, b.ID, store.CIHeld)
+	if h, err := c.f.st.Hold(ctx, b.ApprovalID); err != nil || h.State != "denied" {
+		t.Errorf("hold = %+v, %v; want still denied", h, err)
+	}
+}
+
+// TestCIHoldExpiredTicketRefused: an approved hold's ticket past ticketFor
+// is refused (holdRefused), and its row stays held.
+func TestCIHoldExpiredTicketRefused(t *testing.T) {
+	c := newCIFixture(t, nil)
+	ctx := context.Background()
+	c.specRule(t, nil)
+	ada := c.person(t, "ada", RoleAdmin, "")
+	req := specReq(ciShopDomainSpec, "v2")
+	b := c.holdReq(t, req)
+	if err := c.svc.ApproveHold(ctx, ada, ada.SessionHash, b.ApprovalID); err != nil {
+		t.Fatal(err)
+	}
+	c.clock.Add(ticketFor + time.Second)
+	wantApprovalRefused(t, "an expired ticket", c.resend(t, b.ApprovalID, nil, req))
+	c.wantState(t, b.ID, store.CIHeld)
 }
