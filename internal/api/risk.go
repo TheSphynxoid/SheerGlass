@@ -303,8 +303,9 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 }
 
 // deployRisk judges putting sp (the spec as sent, before the domain
-// overrides) with images live in app: risky when a service's image is not
-// one running now, a service's domain changes, the set of secret names of a
+// overrides) with images live in app: risky when a service is removed, its
+// image is not one running now, a volume or database is removed or changed
+// (resourceChanges), a service's domain changes, the set of secret names of a
 // service changes, where one runs does (placementOf, nodeChange), a network's
 // pinned address range does (subnetChanges), or one of the changes below. TargetGen is the app's current deployment.
 func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, images map[string]string) (Risk, error) {
@@ -324,11 +325,16 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	}
 	deps, live, was, next := pl.deps, pl.live, pl.was, pl.next
 	var changes []string
-	// A service with a domain that the new spec drops loses its public
-	// host: the ingress is rewritten on every deploy.
+	// A service the new spec drops stops, and its domain is served no more:
+	// the ingress is rewritten on every deploy.
 	for _, sn := range slices.Sorted(maps.Keys(was)) {
-		if _, ok := next.Services[sn]; !ok && domainOf(was[sn]) != "" {
-			changes = append(changes, fmt.Sprintf("%s is removed and its domain %s goes", sn, domainOf(was[sn])))
+		if _, ok := next.Services[sn]; ok {
+			continue
+		}
+		if d := domainOf(was[sn]); d != "" {
+			changes = append(changes, fmt.Sprintf("service %s is removed and its domain %s goes", sn, d))
+		} else {
+			changes = append(changes, fmt.Sprintf("service %s is removed", sn))
 		}
 	}
 	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
@@ -388,6 +394,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 			changes = append(changes, fmt.Sprintf("the mounts of %s change", sn))
 		}
 	}
+	changes = append(changes, resourceChanges(pl.prev, next)...)
 	changes = append(changes, subnetChanges(pl.prev, next)...)
 	moves, err := s.nodeChange(ctx, sc, app, next)
 	if err != nil {
@@ -401,7 +408,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	if r.Risky {
 		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
 	} else {
-		r.Summary = fmt.Sprintf("%s %s: no new image, domain, secret, job, health command, update mode, mount, network, placement, node, address range or (with secrets) env", verb, app)
+		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, secret, job, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, app)
 	}
 	return r, nil
 }
@@ -534,6 +541,46 @@ func updateMode(s spec.Service) string {
 		return "start-first"
 	}
 	return "stop-first"
+}
+
+// resourceKind is what a person calls r.
+func resourceKind(r spec.Resource) string {
+	if r.Postgres != "" {
+		return "database"
+	}
+	return "volume"
+}
+
+// resourceChanges says what next does to the volumes and databases of prev
+// (nil for a new app): one removed, its backups turned off or their policy
+// changed, a volume's owner or a database's version changed. A volume's size
+// is a figure nothing enforces, so it is no change, and a new one is none.
+func resourceChanges(prev, next *spec.App) []string {
+	if prev == nil {
+		return nil
+	}
+	var out []string
+	for _, rn := range slices.Sorted(maps.Keys(prev.Resources)) {
+		old := prev.Resources[rn]
+		r, ok := next.Resources[rn]
+		if !ok {
+			out = append(out, fmt.Sprintf("%s %s is removed", resourceKind(old), rn))
+			continue
+		}
+		if r.Postgres != old.Postgres {
+			out = append(out, fmt.Sprintf("the postgres version of %s changes", rn))
+		}
+		if (r.Volume == nil) != (old.Volume == nil) || (r.Volume != nil && r.Volume.Owner != old.Volume.Owner) {
+			out = append(out, fmt.Sprintf("the volume of %s changes", rn))
+		}
+		switch {
+		case r.Backup != nil && r.Backup.Off && (old.Backup == nil || !old.Backup.Off):
+			out = append(out, fmt.Sprintf("the backups of %s are turned off", rn))
+		case (r.Backup == nil) != (old.Backup == nil) || (r.Backup != nil && *r.Backup != *old.Backup):
+			out = append(out, fmt.Sprintf("the backup policy of %s changes", rn))
+		}
+	}
+	return out
 }
 
 // subnetChanges says which address ranges next's networks pin that prev's
