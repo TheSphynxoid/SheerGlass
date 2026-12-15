@@ -400,6 +400,10 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			refused = fmt.Sprintf("import %s is a %s import into %s/%s", ir.id, ir.spec.Kind, ir.app, ir.resource)
 			return nil
 		}
+		res.Mismatched = takeList(res.Mismatched, tableForm)
+		if !backup.ValidSnapshotID(res.Snapshot) {
+			res.Snapshot = ""
+		}
 		res.App = ir.app // stored, and shown, under the app's name
 		res.Error = s.takeToolText(ctx, s.eventScope(ir.org, tx), ir.app, in.Error)
 		raw, err := json.Marshal(res)

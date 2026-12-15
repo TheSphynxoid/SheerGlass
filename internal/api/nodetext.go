@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -118,6 +119,84 @@ type (
 		Error outsideText `json:"error,omitempty"`
 	}
 )
+
+// The strings a node sends that are no outsideText. Each is checked
+// against its form here, at the intake, or where plainNodeStrings
+// (nodetext_guard_test.go) says; one that does not have it is left out.
+var (
+	dockerName  = re(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$`)
+	hostForm    = re(`^(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9]([A-Za-z0-9.-]{0,252}))(:[0-9]{1,5})?$`)
+	versionForm = re(`^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$`)
+	pathForm    = re(`^/[A-Za-z0-9._/@+:-]{0,255}$`)
+	archForm    = re(`^[a-z0-9_]{1,16}$`)
+	labelForm   = re(`^[\p{L}\p{N}][\p{L}\p{N} .,_()/+-]{0,63}$`)
+	tableForm   = re(`^[\p{L}_"][\p{L}\p{N}_$."-]{0,199}$`)
+	requestForm = re(`^br-[0-9a-f]{1,32}$`)
+	imageRef    = re(`^(\[[0-9A-Fa-f:.]{2,45}\])?[A-Za-z0-9:][A-Za-z0-9._:/@-]*$`)
+	imageID     = re(`^(sha256:)?[0-9a-f]{1,64}$`)
+)
+
+// Docker's container and health states.
+var (
+	containerStates = []string{"created", "running", "paused", "restarting", "removing", "exited", "dead"}
+	healthStates    = []string{"none", "starting", "healthy", "unhealthy"}
+	eventKinds      = []string{"assignment.rejected", "apply.failed", eventKindRuntime} // the agent's
+	diskNames       = []string{"docker", "data"}
+)
+
+// unknownState stands for a container state or an event kind that is none
+// of those listed.
+const unknownState = "unknown"
+
+// formed is v when it has form, else "".
+func formed(v string, form *regexp.Regexp) string {
+	if form.MatchString(v) {
+		return v
+	}
+	return ""
+}
+
+// listed is v when it is empty or one of known, else other.
+func listed(v string, known []string, other string) string {
+	if v == "" || slices.Contains(known, v) {
+		return v
+	}
+	return other
+}
+
+// takeList is the values of in that have form; nil stays nil.
+func takeList(in []string, form *regexp.Regexp) []string {
+	if in == nil {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(in), func(v string) bool { return !form.MatchString(v) })
+}
+
+// takeDisks is the first figures of each disk an agent measures.
+func takeDisks(in []DiskUsage) []DiskUsage {
+	var out []DiskUsage
+	for _, d := range in {
+		if slices.Contains(diskNames, d.Name) && !slices.ContainsFunc(out, func(o DiskUsage) bool { return o.Name == d.Name }) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// takeNodeInfo is what a registering node says of itself; its name and
+// arch are checked by the handler, which refuses a wrong one.
+func takeNodeInfo(n NodeInfo) NodeInfo {
+	n.Location = formed(n.Location, labelForm)
+	n.Availability = listed(n.Availability, []string{"always-on", "best-effort"}, "")
+	n.Disks, n.GPUs = slices.Clone(n.Disks), slices.Clone(n.GPUs)
+	for i := range n.Disks {
+		n.Disks[i].Mount = formed(n.Disks[i].Mount, pathForm)
+	}
+	for i := range n.GPUs {
+		n.GPUs[i].Model = formed(n.GPUs[i].Model, labelForm)
+	}
+	return n
+}
 
 // eventUnknown stands for an event no form matches.
 const eventUnknown = "The node sent an event that SheerGlass does not recognise. The agent's journal does not hold its text."
@@ -244,8 +323,17 @@ func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string
 	}
 	for i, c := range in.Containers {
 		subj, _ := k.container(c.Name, rep.Generation)
-		rep.Containers[i] = c.ContainerState
-		rep.Containers[i].Error = takeContainerError(c.Error, subj, k.names)
+		st := c.ContainerState
+		st.Error = takeContainerError(c.Error, subj, k.names)
+		st.State, st.Health = listed(st.State, containerStates, unknownState), listed(st.Health, healthStates, "")
+		rep.Containers[i] = st
+	}
+	rep.Containers = slices.DeleteFunc(rep.Containers, func(c ContainerState) bool { return !dockerName.MatchString(c.Name) })
+	rep.Volumes = slices.DeleteFunc(slices.Clone(in.Volumes), func(v VolumeUsage) bool { return !dockerName.MatchString(v.Name) })
+	rep.RegistryHosts = takeList(in.RegistryHosts, hostForm)
+	rep.Disks = takeDisks(in.Disks)
+	if gw, err := netip.ParseAddr(in.EdgeGateway); err != nil || !gw.Is4() {
+		rep.EdgeGateway = ""
 	}
 	if in.Events != nil {
 		rep.Events = make([]Event, len(in.Events))
@@ -253,6 +341,7 @@ func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string
 	for i, e := range in.Events {
 		rep.Events[i] = e.Event
 		rep.Events[i].Message = k.takeEvent(e)
+		rep.Events[i].Kind = listed(e.Kind, eventKinds, unknownState)
 	}
 	return rep
 }
@@ -439,6 +528,7 @@ func copyRefusal(msg string) string {
 // the box's own secrets.
 func (s *Service) takeUpgrade(ctx context.Context, in upgradeRecordIn) *UpgradeRecord {
 	up := in.UpgradeRecord
+	up.From, up.To, up.Backup = formed(up.From, versionForm), formed(up.To, versionForm), formed(up.Backup, pathForm)
 	up.Error = s.redactError(ctx, s.eventScope(s.settings.DefaultOrg(), nil), "", in.Error.raw())
 	return &up
 }

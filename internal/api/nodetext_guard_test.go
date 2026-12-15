@@ -238,7 +238,8 @@ func nodeHandlers() []string {
 // decoded is what handlers read of a request.
 type decoded struct {
 	bodies map[string]types.Type // what JSON is decoded into, by the type's name
-	other  map[string]string     // any other read of the body or the headers: where
+	other  map[string]string     // any other read of the request, and what cannot be followed: where
+	query  map[string]bool       // the parameters of nodeQueries it reads
 }
 
 // nodeHeaders are the headers a node handler may read, with the reason
@@ -246,6 +247,29 @@ type decoded struct {
 var nodeHeaders = map[string]string{
 	"Authorization": "a token, compared by its hash",
 	HeaderCopyKind:  "file or tar, else refused",
+}
+
+// nodeQueries are the query parameters a node handler may read, with the
+// reason each holds no free text.
+var nodeQueries = map[string]string{
+	"after":           "a number",
+	"max":             "a number",
+	"offset":          "a number",
+	"version":         "release.ValidVersion, else taken as none (followers.seen)",
+	"image":           "matched against what the node runs, neither kept nor logged",
+	"org":             "matched against the organisations the node is granted to",
+	rotateQuery:       "compared with 1",
+	sealCapability:    "compared with 1",
+	rollingCapability: "compared with 1",
+	renameCapability:  "compared with 1",
+}
+
+// requestParts are what else of a request a node handler may use: none
+// holds anything the node words.
+var requestParts = map[string]string{
+	"Context":   "the server's",
+	"Method":    "the route's",
+	"PathValue": "an id, looked up among the node's own records",
 }
 
 // nodeRawBodies are the functions that read a node's body as it is, with
@@ -257,10 +281,12 @@ var nodeRawBodies = map[string]string{
 }
 
 // decodes follows the handlers (methods of Server) through every function
-// of this package that they hand the request to, or its body.
+// of this package that they hand the request to, or a part of it. Handing
+// it to anything else (a function in a variable, an instantiated generic,
+// another package's) or keeping it in a variable is an other read.
 func (p *typedAPI) decodes(t *testing.T, handlers []string) decoded {
 	t.Helper()
-	out := decoded{bodies: map[string]types.Type{}, other: map[string]string{}}
+	out := decoded{bodies: map[string]types.Type{}, other: map[string]string{}, query: map[string]bool{}}
 	server := p.pkg.Scope().Lookup("Server").Type()
 	isRequest := func(t types.Type) bool { return t != nil && t.String() == "*net/http.Request" }
 	ofRequest := func(e ast.Expr, field string) bool {
@@ -291,6 +317,31 @@ func (p *typedAPI) decodes(t *testing.T, handlers []string) decoded {
 			return
 		}
 		seen[obj] = true
+		if p.file(fd) == intakeFile {
+			return // what it reads, it takes
+		}
+		// partOf reports whether e is the request or reaches into it.
+		partOf := func(e ast.Expr) bool {
+			for {
+				switch x := ast.Unparen(e).(type) {
+				case *ast.SelectorExpr:
+					if isRequest(p.info.TypeOf(x.X)) && requestParts[x.Sel.Name] != "" {
+						return false
+					}
+					e = x.X
+				case *ast.CallExpr:
+					e = x.Fun
+				case *ast.UnaryExpr:
+					e = x.X
+				case *ast.StarExpr:
+					e = x.X
+				case *ast.Ident:
+					return isRequest(p.info.TypeOf(x))
+				default:
+					return false
+				}
+			}
+		}
 		ok := map[ast.Expr]bool{} // reads already told
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
 			switch n := n.(type) {
@@ -301,6 +352,28 @@ func (p *typedAPI) decodes(t *testing.T, handlers []string) decoded {
 						ok[sel.X] = true
 					}
 				}
+				if sel, isSel := ast.Unparen(n.Fun).(*ast.SelectorExpr); isSel && sel.Sel.Name == "Get" && len(n.Args) == 1 {
+					if q, isCall := ast.Unparen(sel.X).(*ast.CallExpr); isCall {
+						if qs, isSel := ast.Unparen(q.Fun).(*ast.SelectorExpr); isSel && qs.Sel.Name == "Query" && ofRequest(qs.X, "URL") {
+							if v := p.info.Types[n.Args[0]].Value; v != nil && nodeQueries[constant.StringVal(v)] != "" {
+								ok[qs.X], out.query[constant.StringVal(v)] = true, true
+							}
+						}
+					}
+				}
+				for _, a := range n.Args {
+					if !partOf(a) {
+						continue
+					}
+					ok[ast.Unparen(a)] = isRequest(p.info.TypeOf(a))
+					if fn, isFunc := obj.(*types.Func); !isFunc || (fn.Name() != "readJSON" && p.funcs[fn] == nil) {
+						if nodeRawBodies[fd.Name.Name] == "" {
+							out.other[fd.Name.Name+" hands the request to what cannot be followed"] = p.at(n)
+						}
+					} else if fn.Name() != "readJSON" {
+						visit(fn)
+					}
+				}
 				if obj == nil || obj.Pkg() == nil {
 					return true
 				}
@@ -309,16 +382,20 @@ func (p *typedAPI) decodes(t *testing.T, handlers []string) decoded {
 					note(n.Args[2])
 				case obj.Pkg().Path() == "encoding/json" && (obj.Name() == "Decode" || obj.Name() == "Unmarshal"):
 					note(n.Args[len(n.Args)-1])
-				case obj.Pkg() == p.pkg:
-					for _, a := range n.Args {
-						if isRequest(p.info.TypeOf(a)) || ofRequest(a, "Body") || ofRequest(a, "Header") {
-							visit(obj)
-						}
-					}
+				}
+			case *ast.Ident:
+				if p.info.Uses[n] != nil && isRequest(p.info.TypeOf(n)) && !ok[n] {
+					out.other[fd.Name.Name+" keeps the request where it cannot be followed"] = p.at(n)
 				}
 			case *ast.SelectorExpr:
-				if p.file(n) == intakeFile || ok[n] {
+				if isRequest(p.info.TypeOf(n.X)) {
+					ok[ast.Unparen(n.X)] = true
+				}
+				if ok[n] {
 					return true
+				}
+				if isRequest(p.info.TypeOf(n.X)) && requestParts[n.Sel.Name] == "" && n.Sel.Name != "Body" && n.Sel.Name != "Header" {
+					out.other[fd.Name.Name+" reads "+n.Sel.Name+" of the request (a query parameter is listed in nodeQueries)"] = p.at(n)
 				}
 				if ofRequest(n, "Body") && nodeRawBodies[fd.Name.Name] == "" {
 					out.other[fd.Name.Name+" reads the body as it is"] = p.at(n)
@@ -422,50 +499,66 @@ func (p *typedAPI) shape(typ types.Type, path string, out map[string]string, in 
 }
 
 // plainNodeStrings lists every string a node sends that is no outsideText,
-// with the reason it is no free text.
+// with the check that keeps free text out of it: the name of a function or
+// a form of this package, and what it does. TestPlainNodeStringsAreChecked
+// tries every one with a hostile value.
 var plainNodeStrings = map[string]string{
-	"RegisterRequest.node.name":          "the node's name, checked at registration",
-	"RegisterRequest.node.arch":          "a constant of the agent's build",
-	"RegisterRequest.node.location":      "the operator's setting for the node",
-	"RegisterRequest.node.availability":  "the operator's setting for the node",
-	"RegisterRequest.node.disks[].mount": "hardware as the system lists it, no message",
-	"RegisterRequest.node.gpus[].model":  "hardware as the system lists it, no message",
-	"RegisterRequest.public_key":         "a key, decoded or refused",
-	"reportIn.public_key":                "a key, decoded or dropped, never stored with the report",
-	"reportIn.key_proof":                 "a challenge's answer, never stored",
-	"reportIn.containers[].name":         "a Docker object's name",
-	"reportIn.containers[].state":        "one of Docker's container states",
-	"reportIn.containers[].health":       "one of Docker's health states",
-	"reportIn.events[].kind":             "a constant of the agent's",
-	"reportIn.volumes[].name":            "a volume's name",
-	"reportIn.registry_hosts[]":          "host names of the node's registry logins",
-	"reportIn.upgrade.event":             "one of upgradeEvents, else the record is dropped",
-	"reportIn.upgrade.node":              "replaced by the node's own id",
-	"reportIn.upgrade.from":              "a version",
-	"reportIn.upgrade.to":                "a version",
-	"reportIn.upgrade.server":            "replaced by nothing",
-	"reportIn.upgrade.agent":             "one of upgradeParts, else the record is dropped",
-	"reportIn.upgrade.backup":            "a directory on the box",
-	"reportIn.edge_gateway":              "an address, parsed",
-	"reportIn.disks[].name":              "docker or data",
-	"backupResultIn.request_id":          "an id this server gave",
-	"backupResultIn.org":                 "matched against the node's jobs",
-	"backupResultIn.app":                 "matched against the node's jobs",
-	"backupResultIn.resource":            "matched against the node's jobs",
-	"backupResultIn.target":              "matched against the node's jobs",
-	"backupResultIn.kind":                "one of the kinds of run",
-	"importResultIn.request_id":          "an id this server gave",
-	"importResultIn.app":                 "matched against the import",
-	"importResultIn.resource":            "matched against the import",
-	"importResultIn.kind":                "matched against the import",
-	"importResultIn.mismatched[]":        "names of the app's own tables",
-	"importResultIn.snapshot":            "a restic snapshot's id",
-	"runFinishIn.state":                  "one of the end states, else refused",
-	"cleanupResultIn.run_id":             "checked against cleanupIDRe",
-	"cleanupResultIn.request_id":         "checked against cleanupIDRe",
-	"cleanupResultIn.removed[].ref":      "an image's reference",
-	"cleanupResultIn.removed[].id":       "an image's id",
-	"cleanupResultIn.kept{key}":          "checked against cleanupReasonRe",
+	"RegisterRequest.node.name":          "appNameRe: else refused",
+	"RegisterRequest.node.arch":          "archForm: else refused",
+	"RegisterRequest.node.location":      "takeNodeInfo: labelForm, else none",
+	"RegisterRequest.node.availability":  "takeNodeInfo: one of two, else none",
+	"RegisterRequest.node.disks[].mount": "takeNodeInfo: pathForm, else none",
+	"RegisterRequest.node.gpus[].model":  "takeNodeInfo: labelForm, else none",
+	"RegisterRequest.public_key":         "handleRegister: a key, decoded or refused",
+	"reportIn.public_key":                "handleReport: a key, decoded or dropped, never stored with the report",
+	"reportIn.key_proof":                 "handleReport: a challenge's answer, never stored",
+	"reportIn.containers[].name":         "dockerName: else the container is left out",
+	"reportIn.containers[].state":        "containerStates: else unknown",
+	"reportIn.containers[].health":       "healthStates: else none",
+	"reportIn.events[].kind":             "eventKinds: else unknown",
+	"reportIn.volumes[].name":            "dockerName: else the volume is left out",
+	"reportIn.registry_hosts[]":          "hostForm: else left out",
+	"reportIn.upgrade.event":             "upgradeEvents: else the record is dropped",
+	"reportIn.upgrade.node":              "handleReport: replaced by the node's own id",
+	"reportIn.upgrade.from":              "versionForm: else none",
+	"reportIn.upgrade.to":                "versionForm: else none",
+	"reportIn.upgrade.server":            "handleReport: replaced by nothing",
+	"reportIn.upgrade.agent":             "upgradeParts: else the record is dropped",
+	"reportIn.upgrade.backup":            "pathForm: else none",
+	"reportIn.edge_gateway":              "takeReport: an IPv4 address, else none",
+	"reportIn.disks[].name":              "takeDisks: docker or data, once each",
+	"backupResultIn.request_id":          "requestForm: else none",
+	"backupResultIn.org":                 "resultJob: one of the node's jobs, else refused",
+	"backupResultIn.app":                 "resultJob: one of the node's jobs, else refused",
+	"backupResultIn.resource":            "resultJob: one of the node's jobs, else refused",
+	"backupResultIn.target":              "handleBackupResult: one of the job's targets, else refused",
+	"backupResultIn.kind":                "handleBackupResult: one of the kinds of run, else refused",
+	"importResultIn.request_id":          "nodeImportRow: an import of the node's, else refused",
+	"importResultIn.app":                 "handleImportResult: the import's, else refused",
+	"importResultIn.resource":            "handleImportResult: the import's, else refused",
+	"importResultIn.kind":                "handleImportResult: the import's, else refused",
+	"importResultIn.mismatched[]":        "tableForm: else left out",
+	"importResultIn.snapshot":            "handleImportResult: backup.ValidSnapshotID, else none",
+	"runFinishIn.state":                  "finishRun: one of the end states, else refused",
+	"cleanupResultIn.run_id":             "cleanupIDRe: else refused",
+	"cleanupResultIn.request_id":         "cleanupIDRe: else refused",
+	"cleanupResultIn.removed[].ref":      "imageRef: else refused",
+	"cleanupResultIn.removed[].id":       "imageID: else refused",
+	"cleanupResultIn.kept{key}":          "cleanupReasonRe: else refused",
+}
+
+// declares reports whether the package has a function, a method or a
+// variable of that name.
+func (p *typedAPI) declares(name string) bool {
+	if p.pkg.Scope().Lookup(name) != nil {
+		return true
+	}
+	for obj := range p.funcs {
+		if obj.Name() == name {
+			return true
+		}
+	}
+	return false
 }
 
 // freeTexts lists the paths of d's bodies that may hold free text and are
@@ -496,10 +589,14 @@ func TestNodeBodiesHoldNoFreeText(t *testing.T) {
 	for what, where := range d.other {
 		t.Errorf("%s: %s: list it with its reason, or take it at the intake (%s)", where, what, intakeFile)
 	}
+	if want := slices.Sorted(maps.Keys(nodeQueries)); !slices.Equal(slices.Sorted(maps.Keys(d.query)), want) {
+		t.Errorf("the node handlers read the parameters %v, listed are %v", slices.Sorted(maps.Keys(d.query)), want)
+	}
 	found := p.freeTexts(d)
 	for path, kind := range found {
-		if plainNodeStrings[path] == "" {
-			t.Errorf("%s is text a node sends (%s): make it an outsideText (%s), or list it here with the reason it is no free text", path, kind, intakeFile)
+		check, _, _ := strings.Cut(plainNodeStrings[path], ":")
+		if !p.declares(check) {
+			t.Errorf("%s is text a node sends (%s): make it an outsideText (%s), or list it here with the check that keeps free text out of it", path, kind, intakeFile)
 		}
 	}
 	for path := range plainNodeStrings {
@@ -528,7 +625,21 @@ func (s *Server) handlePlanted(w http.ResponseWriter, r *http.Request, p princip
 	plantedRaw(r.Body)
 	_ = r.Header.Get("X-Why")
 	_ = r.Header
+	plantedQuery(r)
+	plantedForm(r)
+	plantedVar(w, r)
+	plantedKeep(r)
+	plantedGeneric[ImportResult](r)
+	plantedAnyOf(r, &a)
+	plantedOut(r)
 }
+func plantedQuery(r *http.Request) { _ = r.URL.Query().Get("why"); _ = r.URL.Query().Get("after"); _ = r.PathValue("id") }
+func plantedForm(r *http.Request) { _ = r.FormValue("why") }
+func plantedVar(w http.ResponseWriter, r *http.Request) { read := readJSON; var m map[string]string; read(w, r, &m) }
+func plantedKeep(r *http.Request) { kept := r; _ = kept.Context() }
+func plantedGeneric[T any](r *http.Request) T { var v T; return v }
+func plantedAnyOf[T any](r *http.Request, v *T) { _ = readJSON(nil, r, v) }
+func plantedOut(r *http.Request) { _ = r.Write(nil); _, _ = http.DefaultClient.Do(r) }
 func plantedHelp(r *http.Request) { var b plantedBody; _ = json.NewDecoder(r.Body).Decode(&b) }
 func plantedRaw(b io.Reader) { var c []string; _ = json.NewDecoder(b).Decode(&c) }
 `
@@ -536,7 +647,7 @@ func plantedRaw(b io.Reader) { var c []string; _ = json.NewDecoder(b).Decode(&c)
 	d = p.decodes(t, []string{"handlePlanted"})
 	found = p.freeTexts(d)
 	for _, path := range []string{"ImportResult.error", "plantedBody.error", "plantedBody.Raw", "plantedBody.Bytes", "plantedBody.Any",
-		"plantedBody.Deep{key}", "plantedBody.Deep{}[].why", "[]string[]"} {
+		"plantedBody.Deep{key}", "plantedBody.Deep{}[].why", "[]string[]", "T"} {
 		if found[path] == "" {
 			t.Errorf("the guard does not see %s in %v", path, slices.Sorted(maps.Keys(found)))
 		}
@@ -546,7 +657,11 @@ func plantedRaw(b io.Reader) { var c []string; _ = json.NewDecoder(b).Decode(&c)
 			t.Errorf("the guard takes %s for free text", path)
 		}
 	}
-	for _, what := range []string{"plantedHelp reads the body as it is", "handlePlanted reads the body as it is", "handlePlanted reads a header that is not in nodeHeaders"} {
+	const asQuery = " of the request (a query parameter is listed in nodeQueries)"
+	for _, what := range []string{"plantedHelp reads the body as it is", "handlePlanted reads the body as it is", "handlePlanted reads a header that is not in nodeHeaders",
+		"plantedQuery reads URL" + asQuery, "plantedForm reads FormValue" + asQuery, "plantedOut reads Write" + asQuery,
+		"plantedVar hands the request to what cannot be followed", "plantedOut hands the request to what cannot be followed",
+		"handlePlanted hands the request to what cannot be followed", "plantedKeep keeps the request where it cannot be followed"} {
 		if d.other[what] == "" {
 			t.Errorf("the guard does not see that %s: %v", what, d.other)
 		}

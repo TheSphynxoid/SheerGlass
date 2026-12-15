@@ -119,10 +119,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("node name %q must match %s", req.Node.Name, appNameRe))
 		return
 	}
-	if req.Node.Arch == "" {
-		writeError(w, http.StatusBadRequest, "node arch is required")
+	if !archForm.MatchString(req.Node.Arch) {
+		writeError(w, http.StatusBadRequest, "node arch is required: lower case letters, digits and underscores")
 		return
 	}
+	req.Node = takeNodeInfo(req.Node)
 	keyID := ""
 	if req.PublicKey != "" {
 		k, err := seal.DecodePublic(req.PublicKey)
