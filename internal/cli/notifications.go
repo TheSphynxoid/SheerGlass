@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
@@ -60,16 +62,19 @@ func (c *CLI) notifications(ctx context.Context, args []string) error {
 	return t.Flush()
 }
 
-// oneLineCell is s on one line, for a table cell.
+// oneLineCell is s on one line, for a table cell: a space for each break
+// and tab, and without other control and format characters, which a
+// terminal would act on.
 func oneLineCell(s string) string {
-	out := []rune{}
-	for _, r := range s {
-		if r == '\n' || r == '\r' || r == '\t' {
-			r = ' '
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t' || r == '\u2028' || r == '\u2029':
+			return ' '
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			return -1
 		}
-		out = append(out, r)
-	}
-	return string(out)
+		return r
+	}, strings.ToValidUTF8(s, ""))
 }
 
 func (c *CLI) notificationsRead(ctx context.Context, args []string) error {
