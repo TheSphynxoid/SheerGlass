@@ -64,7 +64,10 @@ type Risk struct {
 // RiskRule judges a request to one *Service method made by actor a. An
 // error means the request could not be judged (the store failed), not that
 // it is refused: a request its method would refuse anyway (a body that does
-// not parse, an unknown app) is not risky, since it does nothing.
+// not parse, an unknown app) is not risky, since it does nothing. The one
+// exception is a request that holding would itself put in the wrong place (a
+// password in an image): the rule returns a *ServiceError, and the gate
+// answers with it.
 type RiskRule func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error)
 
 // always makes a rule that holds every request of its method.
@@ -272,7 +275,23 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	if err != nil {
 		return Risk{}, nil
 	}
-	return s.deployRisk(ctx, a, req.Path["app"], "deploy", sp, body.Images)
+	app := req.Path["app"]
+	sc, err := s.ruleScope(ctx, a, authz.Deploy)
+	if sc == nil || err != nil {
+		return Risk{}, err
+	}
+	// Refused here, not only by the deploy: the hold's summary and the audit
+	// log name the image.
+	prev, err := storedApp(ctx, sc, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	if msg, err := newImagesRefusal(ctx, sc, app, prev, sp, body.Images); err != nil {
+		return Risk{}, err
+	} else if msg != "" {
+		return Risk{}, serviceErr(KindInvalid, "%s", msg)
+	}
+	return s.deployRisk(ctx, a, app, "deploy", sp, body.Images)
 }
 
 func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
@@ -792,7 +811,15 @@ func specSecretNames(s spec.Service) []string {
 // env values are secret fields.
 func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	var body RunRequest
-	if !decodeBody(req, &body) || len(body.Command) == 0 {
+	if !decodeBody(req, &body) {
+		return Risk{}, nil
+	}
+	// Refused here, not only by the run: the hold's summary and the audit log
+	// name the image.
+	if err := checkRunImage(body.Image); err != nil {
+		return Risk{}, err
+	}
+	if len(body.Command) == 0 {
 		return Risk{}, nil
 	}
 	app := req.Path["app"]

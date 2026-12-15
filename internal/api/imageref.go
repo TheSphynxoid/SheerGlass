@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -55,4 +56,15 @@ func newImagesRefusal(ctx context.Context, sc *store.Scoped, app string, prev, s
 		return "", nil
 	}
 	return fmt.Sprintf("the image of service %q %s", slices.Min(names), oddAt), nil
+}
+
+// checkRunImage refuses an image that a run may not be given. "" is no image.
+func checkRunImage(image string) error {
+	if strings.ContainsFunc(image, func(r rune) bool { return r <= ' ' || r == 0x7f }) || len(image) > 512 {
+		return serviceErr(KindInvalid, "the image is not an image reference")
+	}
+	if !plainImageRef.MatchString(image) {
+		return serviceErr(KindInvalid, "the image %s", oddAt)
+	}
+	return nil
 }

@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -69,4 +71,65 @@ func TestImageReferenceTakesNoPassword(t *testing.T) {
 	}
 	_, err = f.owner.Deploy(ctx, "blog", with(strings.Replace(bad, "blog:1", "blog:2", 1)), nil)
 	refused("another reference with a password", err)
+}
+
+// An agent's request is refused for its image before it is held: the hold's
+// summary and the audit log's approval.held name the image.
+func TestHeldRequestTakesNoPasswordInAnImage(t *testing.T) {
+	const password = "hunter2-in-the-image"
+	const bad = "me:" + password + "@registry.example.net/blog:2"
+	logs := captureLog(t)
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	if _, err := h.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, h.fixture, "blog")
+	badSpec := strings.Replace(blogSpec, "nginx:1.27", bad, 1)
+	requests := []struct{ name, path, body string }{
+		{"a deploy", "/v1/apps/blog/deploy", toJSON(t, DeployRequest{Spec: badSpec})},
+		{"a deploy with the image beside the spec", "/v1/apps/blog/deploy", toJSON(t, DeployRequest{Spec: blogSpec, Images: map[string]string{"site": bad}})},
+		{"a new app", "/v1/apps/blog2/deploy", toJSON(t, DeployRequest{Spec: strings.Replace(badSpec, "name: blog", "name: blog2", 1)})},
+		{"a run", "/v1/apps/blog/runs", toJSON(t, RunRequest{Service: "site", Image: bad, Command: []string{"true"}})},
+		{"a run of no command", "/v1/apps/blog/runs", toJSON(t, RunRequest{Service: "site", Image: bad})},
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, r := range requests {
+			code, _, answer := h.call(t, h.agent.Token, http.MethodPost, r.path, r.body, nil)
+			if code != http.StatusBadRequest || !strings.Contains(answer, "not followed by a digest") || strings.Contains(answer, password) {
+				t.Errorf("%s, %s: %d %s, want 400 that says why", when, r.name, code, strings.ReplaceAll(answer, password, "<the password>"))
+			}
+		}
+		holds, err := h.srv.Service().Approvals(ctx, Actor{Org: org, Name: "dana", Account: h.person.ID, Source: SourceUI, Access: adminOf(org).Access})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(holds) != 0 {
+			t.Errorf("%s: %d requests are held", when, len(holds))
+		}
+		var kept int
+		if err := storetest.Read(t, h.st).QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_holds WHERE instr(summary, ?) OR instr(masked_request, ?)`, password, password).Scan(&kept); err != nil || kept != 0 {
+			t.Errorf("%s: %d holds keep the password, %v", when, kept, err)
+		}
+		if strings.Contains(toJSON(t, h.auditActions(t)), password) {
+			t.Errorf("%s: the audit log has the password", when)
+		}
+		if strings.Contains(logs.String(), password) {
+			t.Errorf("%s: the log has the password", when)
+		}
+	}
+	check("by the rules")
+	// An organisation that holds every deploy and run.
+	if _, err := h.srv.Service().SaveSettings(ctx, OwnerActor(org, "test"), SettingsRequest{Values: map[string]json.RawMessage{"agents.extra_risky": json.RawMessage(`["Deploy","StartRun"]`)}}, false); err != nil {
+		t.Fatal(err)
+	}
+	check("with extra_risky")
+
+	// The images that may be used are held as before.
+	for _, r := range requests[:4:4] {
+		if code, _, answer := h.call(t, h.agent.Token, http.MethodPost, r.path, strings.ReplaceAll(r.body, "me:"+password+"@", ""), nil); code != http.StatusForbidden || !strings.Contains(answer, "approval_required") {
+			t.Errorf("%s with a plain image: %d %s, want it held", r.name, code, answer)
+		}
+	}
 }

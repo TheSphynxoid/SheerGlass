@@ -382,10 +382,8 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		if image = ri.live[req.Service]; image == "" {
 			return RunInfo{}, serviceErr(KindConflict, "%s/%s has no live image (no finished deployment): deploy the app first or give an image", app, req.Service)
 		}
-	} else if strings.ContainsFunc(image, func(r rune) bool { return r <= ' ' || r == 0x7f }) || len(image) > 512 {
-		return RunInfo{}, serviceErr(KindInvalid, "the image is not an image reference")
-	} else if !plainImageRef.MatchString(image) {
-		return RunInfo{}, serviceErr(KindInvalid, "the image %s", oddAt)
+	} else if err := checkRunImage(image); err != nil {
+		return RunInfo{}, err
 	}
 	// 3. The command.
 	if len(req.Command) == 0 {
