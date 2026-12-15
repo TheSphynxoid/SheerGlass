@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/netip"
 	"strings"
 	"testing"
@@ -174,12 +175,127 @@ func TestMailPasswordStaysWithItsServer(t *testing.T) {
 	wantInvalid(t, "a password saved meanwhile", saveAs(t, f, a, map[string]any{"smtp.host": "other.example.net"}, false), "smtp.password")
 }
 
+// A stored registry pull token stays with the registry host and user it was
+// given for: a save that changes where nodes send it gives the token again,
+// whoever saves and in whichever order, and a node is never handed the old
+// one for the new place.
+func TestPullTokenStaysWithItsRegistry(t *testing.T) {
+	const old, fresh = "pull-t0ken-old", "pull-t0ken-new"
+	ctx := context.Background()
+	f := newFixture(t, time.Second)
+	a := operatorOf(org)
+	// Images on both hosts run on the node, so each may be asked for.
+	deployImage(t, f.owner, "here", "ghcr.io/example/x:1")
+	deployImage(t, f.owner, "there", "registry.example/team/x:1")
+	handed := func(image string) string {
+		t.Helper()
+		l, err := loginFor(ctx, f.node, f.nodeID, image, org)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l == nil {
+			return ""
+		}
+		return l.Username + ":" + l.Password
+	}
+	reset := func() {
+		t.Helper()
+		if err := saveAs(t, f, a, map[string]any{"registry": "ghcr.io/example", "registry.username": "bot", "registry.pull_token": old}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reset()
+	const again = "registry.pull_token in the same save"
+	for name, c := range map[string]struct {
+		values map[string]any
+		names  string
+	}{
+		"the host":          {map[string]any{"registry": "registry.example/team"}, "registry:"},
+		"the user":          {map[string]any{"registry.username": "eve"}, "registry.username:"},
+		"no user, ghcr.io":  {map[string]any{"registry.username": ""}, "registry.username:"},
+		"the user reset":    {map[string]any{"registry.username": nil}, "registry.username:"},
+		"both in one save":  {map[string]any{"registry": "registry.example/team", "registry.username": "eve"}, "registry, registry.username:"},
+		"a port":            {map[string]any{"registry": "ghcr.io:5000/example"}, "registry:"},
+		"with another save": {map[string]any{"registry": "registry.example/team", "domain": "example.com"}, "registry:"},
+	} {
+		for _, dry := range []bool{true, false} {
+			err := saveAs(t, f, a, c.values, dry)
+			wantInvalid(t, name, err, c.names, again)
+			if err != nil && strings.Contains(err.Error(), old) {
+				t.Errorf("%s: the refusal carries the token: %v", name, err)
+			}
+		}
+		if got := handed("ghcr.io/example/x:1"); got != "bot:"+old {
+			t.Errorf("%s: a refused save changed the login to %q", name, got)
+		}
+		with := maps.Clone(c.values)
+		with["registry.pull_token"] = fresh
+		if err := saveAs(t, f, a, with, false); err != nil {
+			t.Errorf("%s with the token: %v", name, err)
+		}
+		for _, image := range []string{"ghcr.io/example/x:1", "registry.example/team/x:1"} {
+			if got := handed(image); strings.Contains(got, old) {
+				t.Errorf("%s: %s is handed the old token", name, image)
+			}
+		}
+		reset()
+	}
+	// What changes neither needs no token: the namespace alone, the same
+	// values again, another setting.
+	for name, values := range map[string]map[string]any{
+		"the namespace":   {"registry": "ghcr.io/other"},
+		"the same values": {"registry": "ghcr.io/other", "registry.username": "bot"},
+		"another setting": {"domain": "example.net"},
+	} {
+		if err := saveAs(t, f, a, values, false); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// On ghcr.io no user and its name are the same user.
+	reset()
+	if err := saveAs(t, f, a, map[string]any{"registry.username": DefaultRegistryUser, "registry.pull_token": old}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAs(t, f, a, map[string]any{"registry.username": ""}, false); err != nil {
+		t.Errorf("no user in place of %s on ghcr.io: %v", DefaultRegistryUser, err)
+	}
+	// By way of a registry nobody signs in to, it is refused all the same.
+	if err := saveAs(t, f, a, map[string]any{"registry": "registry.example/team"}, false); err != nil {
+		t.Errorf("a registry with no user: %v", err)
+	}
+	if got := handed("registry.example/team/x:1"); got != "" {
+		t.Errorf("no user, but handed %q", got)
+	}
+	wantInvalid(t, "the user afterwards", saveAs(t, f, a, map[string]any{"registry.username": "eve"}, false), "registry.username:", again)
+	// An organisation of its own, and its admin: the same.
+	b := adminOf("acme")
+	if err := saveAs(t, f, b, map[string]any{"registry": "ghcr.io/acme", "registry.pull_token": old}, false); err != nil {
+		t.Fatal(err)
+	}
+	wantInvalid(t, "acme's host", saveAs(t, f, b, map[string]any{"registry": "registry.example/acme", "registry.username": "eve"}, false), again)
+
+	// A token saved between the check and the save is not carried off.
+	svc := f.srv.Service()
+	late := adminOf("late")
+	if err := saveAs(t, f, late, map[string]any{"registry": "ghcr.io/late"}, false); err != nil {
+		t.Fatal(err)
+	}
+	hook := func() {
+		svc.beforeSettingsSave.Store(nil)
+		if err := saveAs(t, f, late, map[string]any{"registry.pull_token": old}, false); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.beforeSettingsSave.Store(&hook)
+	wantInvalid(t, "a token saved meanwhile", saveAs(t, f, late, map[string]any{"registry": "registry.example/late", "registry.username": "eve"}, false), again)
+}
+
 // Every secret setting says what keeps it from being sent somewhere it was
 // not given for.
 func TestEverySecretSettingHasItsDestinationChecked(t *testing.T) {
 	how := map[string]string{
 		"smtp.password":        "checkMailPassword: needed again when its server changes",
-		"registry.pull_token":  "sent to the registry, which an agent changes only with approval",
+		"registry.pull_token":  "checkPullToken: needed again when its registry host or user changes",
 		"cloudflare.api_token": "sent to Cloudflare's own address only, which is no setting",
 		"public.dns01_token":   "sent to the DNS provider's own address only, which is no setting",
 	}

@@ -188,7 +188,8 @@ var registry = []Entry{
 		Key: "registry.username", Title: "Registry user", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
 		Type: "string", Default: "", Example: "octocat",
 		Explain: "The user nodes log in to the registry as to pull your images, with the pull token below. " +
-			"Empty works on ghcr.io only (which takes any user with a token); other registries need it.",
+			"Empty works on ghcr.io only (which takes any user with a token); other registries need it. " +
+			"Changing it, or the registry's host, needs the pull token again in the same save.",
 	}, "", validRegistryUser, func(s *Snapshot, v string) { s.RegistryUser = v }),
 	def(Entry{
 		Key: "registry.pull_token", Title: "Registry pull token", Group: GroupGeneral, Scope: ScopeOrg, Apply: ApplyLive,
@@ -196,6 +197,7 @@ var registry = []Entry{
 		Explain: "A token that may read your images (for ghcr.io, a GitHub token with read:packages). " +
 			"Nodes fetch it from the control plane at each pull, so a new token is used at once; a node's own docker " +
 			"login is still tried when this one fails. " +
+			"It stays with the registry host and user it was given for: changing either needs it again in the same save. " +
 			"It is kept in the vault and can be replaced but never shown.",
 	}, "", validSecret, func(s *Snapshot, v string) { s.RegistryTokenSet = true }),
 	def(Entry{

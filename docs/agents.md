@@ -367,7 +367,11 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
 
 Nodes pull the images using the `registry.pull_token` setting (and
 `registry.username`, needed on any registry but ghcr.io). If neither is set,
-they use a `docker login` on the node.
+they use a `docker login` on the node. A stored pull token stays with the
+registry host and user it was given for: a save that changes the host of
+`registry`, or `registry.username`, gives the token again
+(`sheerglass settings set registry=<host>/<namespace> registry.pull_token`,
+the token on stdin), or it is refused.
 On a node shared by several organisations, each organisation's images are
 pulled with its own login only. The node's `docker login` and the images
 already on the node serve the default organisation (the box's owner); for
@@ -1092,7 +1096,11 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   changed domain, a changed set of secret names for a service, a job added
   or changed (its service, command, secrets or env), a changed health
   command, update mode (`update`), mounts, network or placement
-  (`placement`, any part of it) of a service, a network's
+  (`placement`, any part of it) of a service, a node that would not be the
+  one the app runs on (its node's labels or name changed, say, though the
+  spec did not), a service, a volume or a database removed, backups turned
+  off or their schedule or off-box target changed, a database's version or a
+  volume's `owner` changed, a network's
   pinned address range (`ipv4_subnet`, `ipv6_subnet`) added, changed or
   dropped, on the `default` network too, or (in
   an app that holds secrets) a changed env of a service; runs a one-off
@@ -1536,7 +1544,11 @@ after a failed deployment, a container it left down raises no `service.down`:
 `deploy.failed` said it. If it is still down then, `service.down` follows, so
 an app that a second failed deployment takes down is told of though that
 failure is not (see "How often"). While a node applies a deployment it sends no
-report, so nothing is raised of any app on it until it is done. An alert about a service that was removed is closed
+report, so nothing is raised of any app on it until it is done; the time a
+service was down before that counts on afterwards, so frequent deploys delay
+an alert but do not prevent it, and SheerGlass ends this after 2 hours without
+a break. `service.down` says `Down since deployment <id> failed.` when that is
+known. An alert about a service that was removed is closed
 with no recovery. A token is named `<name> (<id>)`. `disk.low`,
 `service.restarting` and the exit code in `service.down` need the node's
 agent on v0.18.0 or later.

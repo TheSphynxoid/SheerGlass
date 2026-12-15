@@ -1348,7 +1348,7 @@ func TestRegistryLoginIsServedForTheRegistryOnly(t *testing.T) {
 			t.Errorf("%s: %+v %v", other, l, err)
 		}
 	}
-	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"registry.username": "bot"}), false); err != nil {
+	if _, err := f.owner.PutSettings(ctx, rawValues(t, map[string]any{"registry.username": "bot", "registry.pull_token": token}), false); err != nil {
 		t.Fatal(err)
 	}
 	if l, _ = loginFor(ctx, f.node, f.nodeID, img, org); l == nil || l.Username != "bot" {
