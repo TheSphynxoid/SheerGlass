@@ -4518,7 +4518,7 @@
     },
     "/v1/apps/{app}/diagnose": {
       "get": {
-        "description": "A section the caller may not read is left out and named in omitted (\"needs logs.read\"). Logs and probe output an agent reads have the app's vault values redacted. At most 256 KiB: logs are cut first, oldest lines first, and truncated is set.",
+        "description": "A section the caller may not read is left out and named in omitted (\"needs logs.read\"). Logs and probe output an agent reads have the app's vault values redacted. At most 256 KiB: logs are cut first, oldest lines first, then the open proposals' request bodies, older health probes and audit entries, then whole sections (named in omitted), and truncated is set; a diagnosis still over is refused (502).",
         "operationId": "Diagnose",
         "parameters": [
           {

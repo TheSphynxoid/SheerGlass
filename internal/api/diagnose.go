@@ -534,44 +534,129 @@ func (s *Service) diagNodes(ctx context.Context, sc *store.Scoped, app string, n
 	return out, nil
 }
 
-// capDiagnosis keeps d within MaxDiagnosis bytes of JSON: it cuts log
-// lines, oldest first, from the service with the most log bytes, until
-// it fits, and sets Truncated when it cut any.
+// capDiagnosis keeps d within MaxDiagnosis bytes of JSON. It cuts log
+// lines first, oldest first, from the service with the most log bytes,
+// down to one line a service. If that is not enough it then, in turn,
+// leaves out the open proposals' request bodies and plans, keeps only
+// each container's newest health probe, leaves out the proposals'
+// diagnoses, cuts the oldest audit entries, and finally leaves out the
+// logs, health, audit and open proposals whole (each named in Omitted).
+// Truncated is set when it cut anything. A diagnosis still over the cap
+// after all that is refused (KindUnavailable), never answered oversize.
 func capDiagnosis(d *Diagnosis) error {
-	for {
+	size := func() (int, error) {
 		b, err := json.Marshal(d)
-		if err != nil {
-			return err
-		}
-		over := len(b) - MaxDiagnosis
-		if over <= 0 {
-			return nil
-		}
-		cut := false
-		for over > 0 {
-			big, size := -1, 0
-			for i, l := range d.Logs {
-				n := 0
-				for _, line := range l.Lines {
-					n += len(line)
-				}
-				if len(l.Lines) > 1 && n > size {
-					big, size = i, n
-				}
-			}
-			if big < 0 {
-				break
-			}
-			l := &d.Logs[big]
-			over -= len(l.Lines[0]) + 3
-			l.Lines = l.Lines[1:]
-			l.Truncated = true
-			cut = true
-		}
-		if !cut {
-			// Nothing more to cut from the logs: answer what there is.
-			return nil
-		}
-		d.Truncated = true
+		return len(b), err
 	}
+	n, err := size()
+	if err != nil || n <= MaxDiagnosis {
+		return err
+	}
+	d.Truncated = true
+	// Log lines, oldest first, from the largest service, down to one line
+	// a service.
+	for over := n - MaxDiagnosis; over > 0; {
+		big, bytes := -1, 0
+		for i, l := range d.Logs {
+			k := 0
+			for _, line := range l.Lines {
+				k += len(line)
+			}
+			if len(l.Lines) > 1 && k > bytes {
+				big, bytes = i, k
+			}
+		}
+		if big < 0 {
+			break
+		}
+		l := &d.Logs[big]
+		over -= len(l.Lines[0]) + 3
+		l.Lines = l.Lines[1:]
+		l.Truncated = true
+		if over <= 0 {
+			if n, err = size(); err != nil || n <= MaxDiagnosis {
+				return err
+			}
+			over = n - MaxDiagnosis
+		}
+	}
+	omit := func(section, why string) {
+		if d.Omitted == nil {
+			d.Omitted = map[string]string{}
+		}
+		if _, ok := d.Omitted[section]; !ok {
+			d.Omitted[section] = why
+		}
+	}
+	const cut = "cut to fit the diagnosis's size"
+	steps := []func(){
+		func() {
+			for i := range d.Proposals.Open {
+				for j := range d.Proposals.Open[i].Actions {
+					a := &d.Proposals.Open[i].Actions[j]
+					a.Request, a.Plan = nil, nil
+				}
+			}
+		},
+		func() {
+			for i := range d.Health {
+				if p := d.Health[i].Probes; len(p) > 1 {
+					d.Health[i].Probes = p[len(p)-1:]
+				}
+			}
+		},
+		func() {
+			for i := range d.Proposals.Open {
+				if d.Proposals.Open[i].Diagnosis != "" {
+					d.Proposals.Open[i].Diagnosis, d.Proposals.Open[i].DiagnosisOmitted = "", cut
+				}
+			}
+		},
+		func() {
+			if len(d.Audit) > 1 {
+				d.Audit = d.Audit[:len(d.Audit)/2]
+			}
+		},
+		func() {
+			if d.Logs != nil {
+				d.Logs = nil
+				omit("logs", cut)
+			}
+		},
+		func() {
+			if d.Health != nil {
+				d.Health = nil
+				omit("health", cut)
+			}
+		},
+		func() {
+			if d.Audit != nil {
+				d.Audit = nil
+				omit("audit", cut)
+			}
+		},
+		func() {
+			if len(d.Proposals.Open) > 0 {
+				d.Proposals.Open = []ProposalView{}
+				omit("proposals", cut+"; read them with GET /v1/proposals")
+			}
+		},
+	}
+	for _, step := range steps {
+		for {
+			before, err := size()
+			if err != nil || before <= MaxDiagnosis {
+				return err
+			}
+			step()
+			after, err := size()
+			if err != nil || after <= MaxDiagnosis {
+				return err
+			}
+			if after >= before {
+				break // this step has nothing more to cut
+			}
+		}
+	}
+	return serviceErr(KindUnavailable, "the diagnosis of %s is over %d bytes even cut to its smallest; read its parts (app, logs, audit) apart", d.App, MaxDiagnosis)
 }

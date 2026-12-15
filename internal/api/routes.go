@@ -102,7 +102,7 @@ var routeTable = []route{
 		doc: routeDoc{Summary: "Everything about one app in one read: deployments, spec diffs, containers, health, metrics, logs, runs, backups, audit, nodes and proposals.",
 			Out:   []any{Diagnosis{}},
 			Query: []queryParam{q("since", "string", "How far back logs and events go, as a duration (1h, 15m); 1h by default, at most 24h.")},
-			Note:  "A section the caller may not read is left out and named in omitted (\"needs logs.read\"). Logs and probe output an agent reads have the app's vault values redacted. At most 256 KiB: logs are cut first, oldest lines first, and truncated is set."}},
+			Note:  "A section the caller may not read is left out and named in omitted (\"needs logs.read\"). Logs and probe output an agent reads have the app's vault values redacted. At most 256 KiB: logs are cut first, oldest lines first, then the open proposals' request bodies, older health probes and audit entries, then whole sections (named in omitted), and truncated is set; a diagnosis still over is refused (502)."}},
 	{pattern: "GET /v1/apps/{app}/metrics", access: needsApp(authz.AppRead), class: ClassPublic, method: "Metrics", h: (*Server).handleMetrics,
 		doc: routeDoc{Summary: "An app's metrics: the latest values, or a series over a range.",
 			Out: []any{MetricsSummary{}, Series{}}, Query: []queryParam{q("range", "string", "A duration (1h, 24h): answer the series over it.")},

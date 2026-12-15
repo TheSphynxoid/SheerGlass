@@ -1243,7 +1243,12 @@ its nodes (reporting, last seen, disks) and its open proposals.
   as they do in every other read.
 - **It is at most 256 KiB.** Each service keeps at most 200 lines and
   32 KiB of logs, its newest; past 256 KiB in all, the oldest lines go,
-  evenly across services, and `truncated` is set.
+  evenly across services, down to one line each. If that is not enough,
+  the open proposals' request bodies, all but each container's newest
+  health probe, the proposals' diagnoses and the older audit entries go,
+  then whole sections (each named in `omitted`: read it apart). `truncated`
+  is set whenever anything was cut. A diagnosis still over the cap is
+  refused (`502`): read its parts apart.
 - Without `--json` it prints the sections as headed plain text.
 
 ### Proposals

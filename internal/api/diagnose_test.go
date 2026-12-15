@@ -175,3 +175,54 @@ func TestDiagnoseOutOfScopeIsUnknown(t *testing.T) {
 		t.Errorf("out of scope %v; unknown %v", err, unknown)
 	}
 }
+
+// When the logs alone cannot bring a diagnosis under the cap (one line a
+// service is all that is left), the other sections are cut in turn, and
+// the answer still fits; past every cut it is refused, never oversize.
+func TestDiagnoseCapBeyondLogs(t *testing.T) {
+	big := json.RawMessage(`{"value":"` + strings.Repeat("v", 100<<10) + `"}`)
+	probe := HealthProbe{Output: strings.Repeat("p", 2<<10)}
+	d := Diagnosis{App: "galerie"}
+	for i := range 20 {
+		d.Logs = append(d.Logs, DiagLogs{Service: fmt.Sprintf("svc%02d", i), Lines: []string{"newest " + strings.Repeat("l", 1<<10)}})
+	}
+	for i := range 3 {
+		p := ProposalView{ID: fmt.Sprint("p", i), Diagnosis: strings.Repeat("d", 16<<10)}
+		for range 10 {
+			p.Actions = append(p.Actions, ProposalActionView{Method: "SetEnv", Request: big})
+		}
+		d.Proposals.Open = append(d.Proposals.Open, p)
+	}
+	for i := range 50 {
+		d.Health = append(d.Health, DiagHealth{Service: fmt.Sprint("svc", i), Probes: []HealthProbe{probe, probe, probe, probe, probe}})
+	}
+	for range 20 {
+		d.Audit = append(d.Audit, AuditEntry{Action: "app.deploy", Data: map[string]any{"x": strings.Repeat("a", 4<<10)}})
+	}
+	if err := capDiagnosis(&d); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(d)
+	if len(b) > MaxDiagnosis || !d.Truncated {
+		t.Errorf("%d bytes (cap %d), truncated %v", len(b), MaxDiagnosis, d.Truncated)
+	}
+	for _, p := range d.Proposals.Open {
+		for _, a := range p.Actions {
+			if a.Request != nil {
+				t.Fatal("an open proposal kept its request bodies")
+			}
+		}
+	}
+	if len(d.Logs) != 20 {
+		t.Errorf("%d services' logs kept, want 20: the logs are cut last", len(d.Logs))
+	}
+
+	// Thousands of containers: nothing left to cut, so it is refused.
+	huge := Diagnosis{App: "galerie"}
+	for i := range 4000 {
+		huge.Containers = append(huge.Containers, DiagContainer{Service: fmt.Sprint("svc", i), Error: strings.Repeat("e", 100)})
+	}
+	if err := capDiagnosis(&huge); kindOf(err) != KindUnavailable {
+		t.Errorf("an uncuttable diagnosis: %v, want unavailable", err)
+	}
+}
