@@ -1614,3 +1614,21 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   known". Fix: a read-only service method returning the deploy's own plan
   (`deployImages` and resource changes), shared by the UI, the hold and
   the CLI.
+
+## Deploy from Git (v0.19.0)
+
+- **A rule pinned by its first token raises no notification.** The pin is
+  audited (`ci.rule.pinned`), but nothing tells the organisation's owners
+  and admins that a private repository's rule now trusts that repository
+  id. Fix: once notifications land (`internal/notify`), raise
+  `ci.rule_pinned` (severity warning, to owner and admin) beside the audit
+  entry.
+- **A refusal at the audience, time or claims checks audits no token
+  claims.** The verifier returns no claims on a refusal, so
+  `ci.deploy.refused` carries the repository, ref, commit and run only once
+  the whole token verified, though the signature already held at those
+  checks. Fix: have `ciauth.Verify` return the signed claims beside such a
+  refusal, for the audit alone.
+- **A malformed or oversized body is refused before the organisation is
+  known**, so no audit entry records it (it is counted against the
+  address's refusal limit and answered as any refusal).

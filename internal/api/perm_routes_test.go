@@ -137,11 +137,11 @@ func routeHandlerName(h any) string {
 // for no person and hold no permission, so they are only checked to sit
 // under /v1/nodes/ (the reach is by name, and store methods share names
 // with the service's). The tokenless routes are node registration,
-// sign-in, accepting an invite and confirming TOTP: each checks its own
-// credential. Operator routes (which admit a platform token, of no org)
+// sign-in, accepting an invite, confirming TOTP and the CI routes
+// (ciRoutes): each checks its own credential. Operator routes (which admit a platform token, of no org)
 // need the operator flag alone and sit under /v1/platform/.
 func TestRoutePermCoversReachedMethods(t *testing.T) {
-	tokenless := []string{"POST /v1/nodes/register", "POST /v1/signin", "POST /v1/invites/accept", "POST /v1/account/totp"}
+	tokenless := append([]string{"POST /v1/nodes/register", "POST /v1/signin", "POST /v1/invites/accept", "POST /v1/account/totp"}, ciRoutes...)
 	ix := apiIndex(t)
 	for k := range apiNotServiceCalls {
 		if fn, _, _ := strings.Cut(k, " "); !ix.Has(fn) {

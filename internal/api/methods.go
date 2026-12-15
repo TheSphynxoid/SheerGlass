@@ -238,6 +238,9 @@ var methodTable = map[string]methodDecl{
 	"CreateCIRule": {check: orgCheck(authz.CIManage), risk: always("create a CI trust rule"), notForAgents: "manage CI trust rules"},
 	"UpdateCIRule": {check: orgCheck(authz.CIManage), risk: always("change a CI trust rule"), notForAgents: "manage CI trust rules"},
 	"DeleteCIRule": {check: orgCheck(authz.CIManage), risk: always("delete a CI trust rule"), notForAgents: "manage CI trust rules"},
+	// It checks its own credential (a workflow's OIDC token, matched
+	// against the trust rules): no principal, so no agent, ever calls it.
+	"DeployFromCI": {check: noCheck(), risk: notRisky},
 
 	// The platform: upgrades and what SheerGlass does on its own.
 	"AutoUpdate": {check: operatorCheck(), risk: notRisky},

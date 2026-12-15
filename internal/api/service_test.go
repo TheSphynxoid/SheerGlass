@@ -123,7 +123,7 @@ func TestErrorStatusHidesInternal(t *testing.T) {
 	}
 	for kind, want := range map[Kind]int{
 		KindInvalid: http.StatusBadRequest, KindNotFound: http.StatusNotFound, KindConflict: http.StatusConflict,
-		KindForbidden: http.StatusForbidden, KindUnavailable: http.StatusBadGateway,
+		KindForbidden: http.StatusForbidden, KindUnavailable: http.StatusBadGateway, KindRateLimited: http.StatusTooManyRequests,
 	} {
 		err := fmt.Errorf("wrapped: %w", &ServiceError{Kind: kind, Message: "why"})
 		if code, msg := ErrorStatus(err); code != want || msg != "why" {

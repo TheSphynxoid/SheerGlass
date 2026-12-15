@@ -68,13 +68,16 @@ func WithAgent(ctx context.Context, clientID, clientName, grantID string) contex
 }
 
 // DerivedSource derives the source of an entry from its actor: owner is the
-// CLI, node:<name> an agent, anything else the system.
+// CLI, node:<name> an agent, ci:<rule> a CI deploy, anything else the
+// system.
 func DerivedSource(actor string) string {
 	switch {
 	case actor == "owner":
 		return SourceCLI
 	case strings.HasPrefix(actor, "node:"):
 		return SourceAgent
+	case strings.HasPrefix(actor, "ci:"):
+		return SourceCI
 	}
 	return SourceSystem
 }

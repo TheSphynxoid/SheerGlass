@@ -87,6 +87,8 @@ var systemScopeCallers = map[string]string{
 	"Service.AssignHost":           "an operator's assignment is refused while any app of the default organisation serves the host (an operator route; it reads only hosts)",
 	"Service.UnassignHost":         "an operator's unassign is refused while any app of the holding organisation serves the host (an operator route; it reads only hosts)",
 	"Service.orgServes":            "whether any app of the holding organisation serves an assigned host, for the operator's view of it (it reads only hosts)",
+	"Service.DeployFromCI":         "a CI deploy matches the organisation's trust rules before any principal exists: the request names the organisation, and only its rules and app ids are read",
+	"Service.acceptCI":             "DeployFromCI's transaction: the matched rule is read again, pinned or renamed, and the deploy queued for the app the rule names, before any principal exists",
 	"Service.platformNodeSettings": "an operator's revoke of the default organisation's grant reads its stored settings (the platform nodes) in the revoke's transaction; the settings and their secret names are the organisation's, not an app's",
 	"Service.PublicHostnameReady":  "the box's check that every owner and admin, at any scope, has an authenticator reads each account's bindings in every organisation",
 

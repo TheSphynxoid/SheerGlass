@@ -50,6 +50,7 @@ message.
 | `key_proof_required` | 400 | A new node key needs a proof of possession of the current key. |
 | `agent_too_old` | 409 | The node's agent lacks a capability this needs. Upgrade the agent. |
 | `join_token_expired` | 401 | The join token is past its lifetime. |
+| `ci_refused` | 403 | No trust rule allows this CI deploy (`POST /v1/ci/deploy`). One text whatever failed, with a request id the organisation's audit log names. |
 
 The first eleven are general: an error with no specific meaning carries its
 status's general code. New codes may be added in any release, so a client
@@ -74,7 +75,8 @@ v0.16.x or older sends no `code`; a client then has only the status.
 - `api` is the API's major version. A server of v0.16.x or older sends no
   `api`, `capabilities` or `routes`.
 - `capabilities` names features beyond the routes. `error_codes`: every
-  error answer carries a `code`.
+  error answer carries a `code`. `ci_deploy`: `POST /v1/ci/deploy` takes a
+  GitHub Actions workflow's deploy, proved by its OIDC token.
 - `routes` lists every route the listener that answered serves, as
   `METHOD /pattern`. Before using a route newer than the oldest server it
   talks to, a client checks it is listed. A listener answers a route it does

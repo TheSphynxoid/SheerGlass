@@ -281,6 +281,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/grants":                       {kind: scopeList},
 		"DELETE /v1/grants/{id}":               {kind: scopeMember, vars: map[string]string{"id": olgaAgent.GrantID}},
 		"POST /v1/signin":                      skipTokenless,
+		"POST /v1/ci/deploy":                   skipTokenless,
 		"POST /v1/invites/accept":              skipTokenless,
 		"POST /v1/account/totp":                skipTokenless,
 		"POST /v1/account/totp/rotate":         skipAccount,

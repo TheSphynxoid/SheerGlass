@@ -122,6 +122,7 @@ func takesWriter(fd *ast.FuncDecl) bool {
 var answerHelpers = map[string]bool{
 	"writeJSON": true, "writeOnce": true, "writeError": true, "writeErrorCode": true,
 	"serviceError": true, "internalError": true, "unknownRoute": true, "readJSON": true,
+	"readCIJSON": true,
 }
 
 // queryHelpers are the functions that read a query parameter named by an
@@ -246,7 +247,7 @@ func scanHandler(fd *ast.FuncDecl, consts, results map[string]string) *handlerFa
 				}
 			}
 			switch name {
-			case "readJSON":
+			case "readJSON", "readCIJSON":
 				if len(n.Args) == 3 {
 					if u, ok := n.Args[2].(*ast.UnaryExpr); ok {
 						add(&hf.in, typeOf(u.X))

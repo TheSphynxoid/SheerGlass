@@ -560,7 +560,7 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			return []result{res(sc.PinCIRule(ctx, "rule-o2", "acme/new", "1", "2")), res(sc.PinCIRule(ctx, "rule-x", "acme/new", "1", "2"))}
 		},
 		"RenameCIRuleRepo": func(sc *Scoped) []result {
-			return []result{res(sc.RenameCIRuleRepo(ctx, "rule-o2", "acme/new")), res(sc.RenameCIRuleRepo(ctx, "rule-x", "acme/new"))}
+			return []result{res(sc.RenameCIRuleRepo(ctx, "rule-o2", "acme/new", "42")), res(sc.RenameCIRuleRepo(ctx, "rule-x", "acme/new", "42"))}
 		},
 		"TouchCIRule": func(sc *Scoped) []result {
 			return []result{res(sc.TouchCIRule(ctx, "rule-o2", at)), res(sc.TouchCIRule(ctx, "rule-x", at))}

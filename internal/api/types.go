@@ -929,3 +929,45 @@ type CIRuleView struct {
 type CodeRequest struct {
 	Code string `json:"code"`
 }
+
+// CIDeployRequest is the body of POST /v1/ci/deploy, sent by a GitHub
+// Actions workflow with its OIDC token as the bearer. Images are service
+// to image by digest (<ref>@sha256:<64 lowercase hex>). Spec, when given,
+// is the app's sheerglass.yaml: a rule of mode images needs it to equal the
+// app's stored spec; one of mode spec deploys it. The commit recorded is
+// the token's, never a field of the request.
+type CIDeployRequest struct {
+	Org    string            `json:"org"` // the organisation's id
+	App    string            `json:"app"`
+	Images map[string]string `json:"images"`
+	Spec   string            `json:"spec,omitempty"`
+}
+
+// CIDeployResponse answers an accepted CI deploy. Follow is the deploy's
+// follow handle (sgf_…), valid 30 minutes: shown once, here, and stored
+// only as its hash.
+type CIDeployResponse struct {
+	ID          string   `json:"id"`     // the CI deploy (a ci_deploys row)
+	State       string   `json:"state"`  // queued, unchanged or held
+	Follow      string   `json:"follow"` // sgf_…; shown once
+	ApprovalID  string   `json:"approval_id,omitempty"`
+	ApprovalURL string   `json:"approval_url,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+// CIProvenance is what a deployment made by a CI deploy records of the
+// run that made it: the trust rule, the repository, ref and commit, the
+// workflow, its environment, event and GitHub actor, and the run's page.
+// It never carries the token.
+type CIProvenance struct {
+	Rule        string `json:"rule"`
+	Repository  string `json:"repository"`
+	Ref         string `json:"ref"`
+	SHA         string `json:"sha"`
+	Workflow    string `json:"workflow"`
+	Environment string `json:"environment"`
+	Event       string `json:"event"`
+	Actor       string `json:"actor"`
+	RunURL      string `json:"run_url"`
+	RunAttempt  int    `json:"run_attempt"`
+}

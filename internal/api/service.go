@@ -94,6 +94,14 @@ type Options struct {
 	// nil: ciauth.DefaultIssuers() (GitHub Actions alone). Tests point
 	// GitHub's issuer at a fake.
 	CIIssuers map[string]string
+	// CIWake is sent to (never blocking) when a CI deploy is accepted:
+	// sheerglassd's queue loop runs CIQueueTick at once rather than at its
+	// next interval. nil: no wake is sent.
+	CIWake chan struct{}
+	// CIHTTP is the client CI deploys' key fetches (an issuer's discovery
+	// document and JWKS) use; nil: a plain client. Tests give the fake
+	// issuer's.
+	CIHTTP *http.Client
 	// MoveFault, when set (tests), is called by MoveApp after each step of
 	// its transaction (grant, drops, rows, secrets, hosts, boundaries,
 	// spec, fragments, state, audit): an error fails the move there, and
@@ -201,6 +209,10 @@ type Service struct {
 	github *github.Client
 	// ciIssuers is Options.CIIssuers, or ciauth.DefaultIssuers().
 	ciIssuers map[string]string
+	// ci verifies CI deploys' OIDC tokens against ciIssuers, on the
+	// service's clock (ciClock).
+	ci     *ciauth.Verifier
+	ciWake chan struct{} // Options.CIWake
 }
 
 // NewService returns a Service over opts.
@@ -228,6 +240,8 @@ func NewService(opts Options) *Service {
 	if s.ciIssuers == nil {
 		s.ciIssuers = ciauth.DefaultIssuers()
 	}
+	s.ci = ciauth.NewVerifier(s.ciIssuers, opts.CIHTTP, ciClock{s})
+	s.ciWake = opts.CIWake
 	s.edgeGW.load(opts.EdgeGatewaysFile)
 	s.publicAct = opts.PublicActivity
 	s.publicWatch.Store(s.now().UnixNano())
@@ -383,6 +397,7 @@ const (
 	KindConflict                    // 409
 	KindForbidden                   // 403
 	KindUnavailable                 // 502
+	KindRateLimited                 // 429
 )
 
 func (k Kind) status() int {
@@ -397,6 +412,8 @@ func (k Kind) status() int {
 		return http.StatusForbidden
 	case KindUnavailable:
 		return http.StatusBadGateway
+	case KindRateLimited:
+		return http.StatusTooManyRequests
 	}
 	return http.StatusInternalServerError
 }

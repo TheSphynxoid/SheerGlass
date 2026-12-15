@@ -96,7 +96,7 @@ func TestCIRuleVersionBumps(t *testing.T) {
 // TestPinOnlyWhileUnpinned: PinCIRule sets an unpinned rule's IDs (and
 // its shown name) and raises its version; a second pin with other IDs
 // changes nothing and returns nil. RenameCIRuleRepo changes the shown
-// name only.
+// name and the owner id only.
 func TestPinOnlyWhileUnpinned(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
@@ -120,14 +120,28 @@ func TestPinOnlyWhileUnpinned(t *testing.T) {
 	if err := sc.PinCIRule(ctx, "nope", "acme/shop", "1", "2"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("pin of an unknown rule: %v, want ErrNotFound", err)
 	}
-	if err := sc.RenameCIRuleRepo(ctx, "r1", "acme/store"); err != nil {
+	if err := sc.RenameCIRuleRepo(ctx, "r1", "acme/store", "222"); err != nil {
 		t.Fatal(err)
 	}
 	renamed, _ := sc.CIRule(ctx, "r1")
-	if renamed.Repository != "acme/store" || renamed.RepositoryID != "111" || renamed.Version != 2 {
+	if renamed.Repository != "acme/store" || renamed.RepositoryID != "111" || renamed.OwnerID != "222" || renamed.Version != 2 {
 		t.Errorf("after the rename: %+v; want acme/store, IDs kept, version 2", renamed)
 	}
-	if err := sc.RenameCIRuleRepo(ctx, "nope", "x/y"); !errors.Is(err, ErrNotFound) {
+	// A transfer: the repository's id stays, its owner's changes.
+	if err := sc.RenameCIRuleRepo(ctx, "r1", "beta/store", "555"); err != nil {
+		t.Fatal(err)
+	}
+	moved, _ := sc.CIRule(ctx, "r1")
+	if moved.Repository != "beta/store" || moved.RepositoryID != "111" || moved.OwnerID != "555" || moved.Version != 2 {
+		t.Errorf("after the transfer: %+v; want beta/store, repository id 111, owner id 555, version 2", moved)
+	}
+	if err := sc.RenameCIRuleRepo(ctx, "r1", "beta/store", ""); err == nil {
+		t.Error("a rename with no owner id: nil, want a refusal")
+	}
+	if again, _ := sc.CIRule(ctx, "r1"); !reflect.DeepEqual(again, moved) {
+		t.Errorf("a refused rename changed the rule: %+v, was %+v", again, moved)
+	}
+	if err := sc.RenameCIRuleRepo(ctx, "nope", "x/y", "1"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("rename of an unknown rule: %v, want ErrNotFound", err)
 	}
 	// Another organisation's rule of the same id is not pinned.
@@ -409,7 +423,7 @@ func TestDeleteOrgTakesCIRows(t *testing.T) {
 
 // TestRenameOnlyPinned: RenameCIRuleRepo changes nothing on an unpinned
 // rule (it matches by that name) and returns nil; on a pinned one it sets
-// the shown name.
+// the shown name and the owner id.
 func TestRenameOnlyPinned(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
@@ -418,7 +432,7 @@ func TestRenameOnlyPinned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sc.RenameCIRuleRepo(ctx, "r1", "evil/shop"); err != nil {
+	if err := sc.RenameCIRuleRepo(ctx, "r1", "evil/shop", "999"); err != nil {
 		t.Fatalf("rename of an unpinned rule: %v, want nil", err)
 	}
 	if got, _ := sc.CIRule(ctx, "r1"); !reflect.DeepEqual(got, before) {
@@ -427,11 +441,11 @@ func TestRenameOnlyPinned(t *testing.T) {
 	if err := sc.PinCIRule(ctx, "r1", "acme/shop", "111", "222"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sc.RenameCIRuleRepo(ctx, "r1", "acme/store"); err != nil {
+	if err := sc.RenameCIRuleRepo(ctx, "r1", "acme/store", "777"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := sc.CIRule(ctx, "r1"); got.Repository != "acme/store" {
-		t.Errorf("pinned rule after the rename: %q, want acme/store", got.Repository)
+	if got, _ := sc.CIRule(ctx, "r1"); got.Repository != "acme/store" || got.OwnerID != "777" {
+		t.Errorf("pinned rule after the rename: %q (owner id %s), want acme/store (777)", got.Repository, got.OwnerID)
 	}
 }
 

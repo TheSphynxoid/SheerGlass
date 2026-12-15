@@ -414,6 +414,58 @@
         },
         "type": "object"
       },
+      "CIDeployRequest": {
+        "description": "CIDeployRequest is the body of POST /v1/ci/deploy, sent by a GitHub Actions workflow with its OIDC token as the bearer. Images are service to image by digest (<ref>@sha256:<64 lowercase hex>). Spec, when given, is the app's sheerglass.yaml: a rule of mode images needs it to equal the app's stored spec; one of mode spec deploys it. The commit recorded is the token's, never a field of the request.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "images": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "org": {
+            "description": "the organisation's id",
+            "type": "string"
+          },
+          "spec": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CIDeployResponse": {
+        "description": "CIDeployResponse answers an accepted CI deploy. Follow is the deploy's follow handle (sgf_…), valid 30 minutes: shown once, here, and stored only as its hash.",
+        "properties": {
+          "approval_id": {
+            "type": "string"
+          },
+          "approval_url": {
+            "type": "string"
+          },
+          "follow": {
+            "description": "sgf_…; shown once",
+            "type": "string"
+          },
+          "id": {
+            "description": "the CI deploy (a ci_deploys row)",
+            "type": "string"
+          },
+          "state": {
+            "description": "queued, unchanged or held",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "CIRuleRequest": {
         "description": "CIRuleRequest is the body of POST /v1/ci/rules and PUT /v1/ci/rules/{id}: a trust rule, every field of it (an update replaces them all). RepositoryID and OwnerID are given together or not at all: none at creation asks GitHub for a public repository's (a private one is pinned by its first matching token); none on an update keeps the rule's pin unless the repository changes. Apps are app names. Zero Events, MaxPerHour and Mode take the defaults (push, workflow_dispatch and release; 30; images). Code is a current authenticator code of the person making the change; it is never echoed, logged or audited.",
         "properties": {
@@ -947,7 +999,8 @@
               "plan_changed",
               "key_proof_required",
               "agent_too_old",
-              "join_token_expired"
+              "join_token_expired",
+              "ci_refused"
             ],
             "type": "string"
           },
@@ -5363,6 +5416,51 @@
         "x-sheerglass-permissions": [
           "secrets.write"
         ]
+      }
+    },
+    "/v1/ci/deploy": {
+      "post": {
+        "description": "The token's audience must be https://<public.hostname>/ci. Before a rule matches, every refusal is one 403 ci_refused; a spent token is 409, too many refusals 429. The answer's follow handle is shown once.",
+        "operationId": "CIDeploy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CIDeployRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CIDeployResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "security": [],
+        "summary": "Deploy from a GitHub Actions workflow: its OIDC token is the bearer, matched against the organisation's trust rules.",
+        "tags": [
+          "ci"
+        ],
+        "x-sheerglass-check": "none",
+        "x-sheerglass-class": "public"
       }
     },
     "/v1/ci/rules": {

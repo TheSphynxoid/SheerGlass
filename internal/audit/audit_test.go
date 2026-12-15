@@ -875,3 +875,16 @@ func TestNewAppOnFreedNameAuditClean(t *testing.T) {
 		}
 	}
 }
+
+// TestDerivedSource: an entry's source, when it carries none, follows its
+// actor: owner is the CLI, node:<name> an agent, ci:<rule> a CI deploy,
+// anything else the system.
+func TestDerivedSource(t *testing.T) {
+	for actor, want := range map[string]string{
+		"owner": SourceCLI, "node:box": SourceAgent, "ci:deploy-shop": SourceCI, "dana": SourceSystem, "ci": SourceSystem,
+	} {
+		if got := DerivedSource(actor); got != want {
+			t.Errorf("DerivedSource(%q) = %q, want %q", actor, got, want)
+		}
+	}
+}

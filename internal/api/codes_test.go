@@ -37,7 +37,7 @@ func TestCodesAreUniqueAndMatchTheirStatus(t *testing.T) {
 			t.Errorf("status %d gives %q, listed with status %d", status, code, got)
 		}
 	}
-	for _, k := range []Kind{KindInvalid, KindNotFound, KindConflict, KindForbidden, KindUnavailable} {
+	for _, k := range []Kind{KindInvalid, KindNotFound, KindConflict, KindForbidden, KindUnavailable, KindRateLimited} {
 		if _, body := errorAnswer(&ServiceError{Kind: k, Message: "m"}); codeStatus(body.Code) != k.status() {
 			t.Errorf("kind %d answers code %q of another status", k, body.Code)
 		}

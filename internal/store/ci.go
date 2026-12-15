@@ -313,14 +313,21 @@ func (sc *Scoped) PinCIRule(ctx context.Context, id, repository, repoID, ownerID
 	})
 }
 
-// RenameCIRuleRepo sets a pinned rule's shown repository name, and nothing
-// else: a pinned rule matches by its IDs, so its version stays. An
-// unpinned rule matches by that name, so it is left as it is: nil, and
-// nothing changes. An unknown rule is ErrNotFound.
-func (sc *Scoped) RenameCIRuleRepo(ctx context.Context, id, repository string) error {
+// RenameCIRuleRepo sets a pinned rule's shown repository name and owner
+// id (a rename or a transfer of its repository, which keeps the
+// repository's id), and nothing else: a pinned rule matches by its
+// repository id, so its version stays. An unpinned rule matches by that
+// name, so it is left as it is: nil, and nothing changes. An empty owner
+// id is refused (a pinned rule always has one). An unknown rule is
+// ErrNotFound.
+func (sc *Scoped) RenameCIRuleRepo(ctx context.Context, id, repository, ownerID string) error {
+	if ownerID == "" {
+		return errors.New("store: a pinned rule's rename needs an owner id")
+	}
 	return sc.Tx(ctx, func(tx *Scoped) error {
-		res, err := tx.Q().ExecContext(ctx, `UPDATE ci_rules SET repository=@repository
-			WHERE org_id=@sg_org AND id=@id AND repository_id<>''`, sql.Named("repository", repository), sql.Named("id", id))
+		res, err := tx.Q().ExecContext(ctx, `UPDATE ci_rules SET repository=@repository, owner_id=@owner_id
+			WHERE org_id=@sg_org AND id=@id AND repository_id<>'' AND owner_id<>''`,
+			sql.Named("repository", repository), sql.Named("owner_id", ownerID), sql.Named("id", id))
 		if err != nil {
 			return err
 		}
