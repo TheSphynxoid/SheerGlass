@@ -87,68 +87,135 @@ type imageBookFile struct {
 
 // imageBook is the image record in memory.
 //
-// Locks: mu guards byID and dirty; saveMu orders the writes of the file
-// (saveMu before mu). Both are leaves: their holders take no other lock and
-// make no engine or network call, mu's only for in-memory work. So they may
-// be taken under any other lock (a.mu, the work lock's shared hold, a run's
-// locks), and image cleanup may take mu under the work lock's exclusive
-// hold: mu's holders never wait for anything.
+// Locks: mu guards byID, dirty and unread; saveMu orders the reads and
+// writes of the file (saveMu before mu). Both are leaves: their holders
+// take no other lock and make no engine or network call, mu's only for
+// in-memory work. So they may be taken under any other lock (a.mu, the
+// work lock's shared hold, a run's locks), and image cleanup may take mu
+// under the work lock's exclusive hold: mu's holders never wait for
+// anything.
 type imageBook struct {
 	path   string // "" keeps it in memory only
 	saveMu sync.Mutex
 	mu     sync.Mutex
 	byID   map[string]*imageRecord
 	dirty  bool // changed since the last write
+	// unread: the file is there but could not be read (not a parse
+	// failure: an I/O or permission error). Nothing is written over it
+	// until a read succeeds; each save tries the read again first.
+	unread bool
+	// write replaces the file (WriteFileAtomic when nil; tests fail it).
+	write func(path string, data []byte) error
 }
 
-// loadImageBook reads the record at path. A missing file is an empty
-// record. A file that cannot be read or parsed also gives an empty record,
-// never nil, with an error saying so (the caller logs it): a corrupt file
-// is moved aside to <path>.corrupt first, so the next save starts afresh.
-// The error carries no content of the file.
-func loadImageBook(path string) (*imageBook, error) {
-	b := &imageBook{path: path, byID: map[string]*imageRecord{}}
-	if path == "" {
-		return b, nil
-	}
+// errImageFileUnread wraps a read of the record that failed for a reason
+// other than its absence or its content.
+type errImageFileUnread struct{ err error }
+
+func (e errImageFileUnread) Error() string { return e.err.Error() }
+func (e errImageFileUnread) Unwrap() error { return e.err }
+
+// readImageFile reads the records at path: none when there is no file. A
+// file that does not parse, or of another version, is moved aside to
+// <path>.corrupt and gives no records, with an error saying so. An unknown
+// version is set aside on purpose: it is a newer agent's file after a
+// downgrade, which this agent cannot read safely; the record is rebuilt
+// from the next applies (and an image missing from it is one cleanup
+// leaves alone). A read that fails otherwise returns errImageFileUnread
+// and leaves the file where it is. No error carries the file's content.
+func readImageFile(path string) ([]imageRecord, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return b, nil
+		return nil, nil
 	}
 	if err != nil {
-		return b, fmt.Errorf("read %s: %w; starting an empty image record", filepath.Base(path), err)
+		return nil, errImageFileUnread{fmt.Errorf("read %s: %w", filepath.Base(path), err)}
 	}
 	var f imageBookFile
 	if err := json.Unmarshal(data, &f); err != nil || f.Version != imageBookVersion {
 		aside := path + ".corrupt"
 		if rerr := os.Rename(path, aside); rerr != nil {
-			return b, fmt.Errorf("%s is corrupt and could not be set aside (%v); starting an empty image record", filepath.Base(path), rerr)
+			return nil, fmt.Errorf("%s is corrupt or of another version and could not be set aside (%v); starting an empty image record", filepath.Base(path), rerr)
 		}
 		syncDir(filepath.Dir(path))
-		return b, fmt.Errorf("%s is corrupt; set aside as %s, starting an empty image record", filepath.Base(path), filepath.Base(aside))
+		return nil, fmt.Errorf("%s is corrupt or of another version; set aside as %s, starting an empty image record", filepath.Base(path), filepath.Base(aside))
 	}
-	for i := range f.Images {
-		r := f.Images[i].clone()
-		if r.ID == "" {
+	return f.Images, nil
+}
+
+// loadImageBook reads the record at path. A missing file is an empty
+// record. Otherwise it always gives a usable record, never nil, with an
+// error the caller logs: a corrupt file starts an empty record
+// (readImageFile), and a file that cannot be read keeps the record in
+// memory only until a read succeeds (unread), so it is never written over.
+func loadImageBook(path string) (*imageBook, error) {
+	b := &imageBook{path: path, byID: map[string]*imageRecord{}}
+	if path == "" {
+		return b, nil
+	}
+	recs, err := readImageFile(path)
+	var unread errImageFileUnread
+	if errors.As(err, &unread) {
+		b.unread = true
+		return b, fmt.Errorf("%w; keeping the image record in memory until it can be read", err)
+	}
+	b.merge(recs)
+	return b, err
+}
+
+// merge adds recs, read from the file, to the record, restoring what note
+// keeps: no empty ID, one record per ID, a ref on one record only and at
+// most imageUsesKept uses per (Org, App, Service). A ref recs put on two
+// images is dropped from both (which one it names is unknown; the next
+// use restores it), and a ref the record already gives another image stays
+// there (what is in memory is newer). The caller holds mu, or is the only
+// one to know b.
+func (b *imageBook) merge(recs []imageRecord) {
+	owner := map[string]string{} // ref -> the one ID recs give it, "" when several
+	for _, r := range recs {
+		for _, ref := range r.Refs {
+			if id, ok := owner[ref]; ok && id != r.ID {
+				owner[ref] = ""
+			} else if !ok {
+				owner[ref] = r.ID
+			}
+		}
+	}
+	held := map[string]string{} // ref -> the ID holding it in b
+	for id, r := range b.byID {
+		for _, ref := range r.Refs {
+			held[ref] = id
+		}
+	}
+	for i := range recs {
+		in := recs[i].clone()
+		if in.ID == "" {
 			continue
 		}
-		if old, ok := b.byID[r.ID]; ok { // a duplicate: merged
-			for _, u := range r.Uses {
-				old.addUse(u)
+		var refs []string
+		for _, ref := range in.Refs {
+			if owner[ref] != in.ID {
+				continue
 			}
-			old.Refs = union(old.Refs, r.Refs)
-			old.Digests = union(old.Digests, r.Digests)
-			old.Pulled = old.Pulled || r.Pulled
-			if r.LastUsed.After(old.LastUsed) {
-				old.LastUsed = r.LastUsed
+			if id, ok := held[ref]; ok && id != in.ID {
+				continue
 			}
-			continue
+			refs = append(refs, ref)
 		}
-		r.Refs = union(nil, r.Refs)
-		r.Digests = union(nil, r.Digests)
-		b.byID[r.ID] = &r
+		r, ok := b.byID[in.ID]
+		if !ok {
+			r = &imageRecord{ID: in.ID}
+			b.byID[in.ID] = r
+		}
+		r.Refs = union(r.Refs, refs)
+		r.Digests = union(r.Digests, in.Digests)
+		r.Pulled = r.Pulled || in.Pulled
+		if in.LastUsed.After(r.LastUsed) {
+			r.LastUsed = in.LastUsed
+		}
+		r.Uses = append(r.Uses, in.Uses...)
+		r.trimUses()
 	}
-	return b, nil
 }
 
 // note records u at time at: its image's ID, ref and digests, whether it
@@ -200,10 +267,7 @@ func (b *imageBook) note(u runtime.ImageUse, at time.Time) {
 // (Org, App, Service) are cut to the newest imageUsesKept. It reports
 // whether r changed.
 func (r *imageRecord) addUse(u imageUse) bool {
-	same := func(o imageUse) bool {
-		return o.Org == u.Org && o.App == u.App && o.Service == u.Service && o.Deployment == u.Deployment
-	}
-	if i := slices.IndexFunc(r.Uses, same); i >= 0 {
+	if i := slices.IndexFunc(r.Uses, func(o imageUse) bool { return o.key() == u.key() }); i >= 0 {
 		if u.At.Sub(r.Uses[i].At) < imageTouchStep {
 			return false
 		}
@@ -211,22 +275,33 @@ func (r *imageRecord) addUse(u imageUse) bool {
 	} else {
 		r.Uses = append(r.Uses, u)
 	}
-	// Oldest first; equal times keep their order.
-	slices.SortStableFunc(r.Uses, func(x, y imageUse) int { return x.At.Compare(y.At) })
-	n := 0
-	for _, o := range r.Uses {
-		if o.Org == u.Org && o.App == u.App && o.Service == u.Service {
-			n++
-		}
-	}
-	for i := 0; n > imageUsesKept; i++ {
-		if o := r.Uses[i]; o.Org == u.Org && o.App == u.App && o.Service == u.Service {
-			r.Uses = slices.Delete(r.Uses, i, i+1)
-			i--
-			n--
-		}
-	}
+	r.trimUses()
 	return true
+}
+
+// key is the deployment's use u stands for.
+func (u imageUse) key() [4]string { return [4]string{u.Org, u.App, u.Service, u.Deployment} }
+
+// trimUses orders r's uses oldest first (equal times keep their order),
+// keeps one per deployment (the newest) and the newest imageUsesKept per
+// (Org, App, Service).
+func (r *imageRecord) trimUses() {
+	slices.SortStableFunc(r.Uses, func(x, y imageUse) int { return x.At.Compare(y.At) })
+	seen := map[[4]string]bool{}
+	per := map[[3]string]int{}
+	var kept []imageUse
+	for i := len(r.Uses) - 1; i >= 0; i-- {
+		u := r.Uses[i]
+		g := [3]string{u.Org, u.App, u.Service}
+		if seen[u.key()] || per[g] >= imageUsesKept {
+			continue
+		}
+		seen[u.key()] = true
+		per[g]++
+		kept = append(kept, u)
+	}
+	slices.Reverse(kept)
+	r.Uses = kept
 }
 
 // union is a with b's values it lacks, sorted, without "" or duplicates.
@@ -254,13 +329,33 @@ func (b *imageBook) records() []imageRecord {
 	return out
 }
 
-// save writes the record when it changed since the last write. Writes
+// save writes the record when it changed since the last write. While the
+// file could not be read (unread) it writes nothing, and returns nil,
+// until a read of it succeeds: what was read is merged in first. Writes
 // are ordered (saveMu), each of what the record holds at its turn, so the
 // last one written is the newest. A failed write keeps the change for the
 // next save.
 func (b *imageBook) save() error {
 	b.saveMu.Lock()
 	defer b.saveMu.Unlock()
+	b.mu.Lock()
+	unread := b.unread
+	b.mu.Unlock()
+	if unread && b.path != "" {
+		// The file could not be read: read it again before anything is
+		// written over it. Still unreadable: stay in memory (quietly; the
+		// load logged it).
+		recs, err := readImageFile(b.path)
+		var still errImageFileUnread
+		if errors.As(err, &still) {
+			return nil
+		}
+		b.mu.Lock()
+		b.merge(recs)
+		b.unread = false
+		b.dirty = true
+		b.mu.Unlock()
+	}
 	b.mu.Lock()
 	if !b.dirty || b.path == "" {
 		b.mu.Unlock()
@@ -275,7 +370,11 @@ func (b *imageBook) save() error {
 	slices.SortFunc(f.Images, func(x, y imageRecord) int { return cmp.Compare(x.ID, y.ID) })
 	data, err := json.Marshal(f)
 	if err == nil {
-		err = WriteFileAtomic(b.path, data)
+		write := b.write
+		if write == nil {
+			write = WriteFileAtomic
+		}
+		err = write(b.path, data)
 	}
 	if err != nil {
 		b.mu.Lock()
@@ -329,7 +428,28 @@ func (a *Agent) noteImages(uses []runtime.ImageUse) {
 	for _, u := range uses {
 		b.note(u, now)
 	}
-	if err := b.save(); err != nil {
-		a.logf("sheerglass-agent: image record: %v", err)
+	a.imageSaved(b.save())
+}
+
+// imageSaved logs a failed save of the image record once per kind of
+// failure (its innermost error: "no space left on device"), not on every
+// apply that retries it, and once when saving works again.
+func (a *Agent) imageSaved(err error) {
+	a.imageErrMu.Lock()
+	defer a.imageErrMu.Unlock()
+	if err == nil {
+		if a.imageErrKind != "" {
+			a.logf("sheerglass-agent: image record: saved again")
+			a.imageErrKind = ""
+		}
+		return
+	}
+	inner := err
+	for u := errors.Unwrap(inner); u != nil; u = errors.Unwrap(inner) {
+		inner = u
+	}
+	if kind := inner.Error(); kind != a.imageErrKind {
+		a.imageErrKind = kind
+		a.logf("sheerglass-agent: image record: %v (logged once until it changes or a save works)", err)
 	}
 }

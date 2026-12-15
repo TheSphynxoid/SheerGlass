@@ -139,6 +139,10 @@ type Agent struct {
 	imagesOnce sync.Once
 	images     *imageBook
 	imageClock clock.Clock
+	// imageErrKind is the kind of the last failed save logged ("" after a
+	// save that worked), so a failing save is not logged every reconcile.
+	imageErrMu   sync.Mutex
+	imageErrKind string
 
 	runs      *runWorker    // set by Run
 	runClock  clock.Clock   // the run worker's clock (clock.Real when nil); a fake in tests

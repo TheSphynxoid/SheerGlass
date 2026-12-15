@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -130,8 +131,8 @@ func TestEnsureImagesReportsWhatItHas(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "container d") {
 		t.Fatalf("err = %v, want container d's pull failure", err)
 	}
-	if len(images) != 2 || images["present:1"].Pulled || !images["fresh:1"].Pulled ||
-		images["fresh:1"].ID != imageID("fresh:1") {
+	if len(images.byRef) != 2 || images.byRef["present:1"].Pulled || !images.byRef["fresh:1"].Pulled ||
+		images.byRef["fresh:1"].ID != imageID("fresh:1") {
 		t.Errorf("images = %+v, want present:1 found and fresh:1 pulled", images)
 	}
 	uses := imageUses(cs, images)
@@ -141,6 +142,46 @@ func TestEnsureImagesReportsWhatItHas(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"present:1/o1", "fresh:1/o1", "fresh:1/o2"}) {
 		t.Errorf("uses = %v", names)
+	}
+}
+
+// A container whose organisation was refused an image on the node, or
+// was never checked for it because an organisation before it was
+// refused, has no image use: another organisation's access never stands
+// for its own.
+func TestImageUsesOnlyForOrgsWithAccess(t *testing.T) {
+	org := func(o string) map[string]string { return map[string]string{resolve.LabelOrg: o} }
+	for _, c := range []struct {
+		name  string
+		order []string // organisations, in cs's order
+		want  []string
+	}{
+		{"refused after the owner", []string{"default", "o-acme"}, []string{"present:1/default"}},
+		{"refused first, the owner never checked", []string{"o-acme", "default"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// The registry check (distribution inspect) is refused.
+			f := &imageDaemon{have: map[string]bool{"present:1": true}}
+			d := newDriver(f.client(t), t.TempDir())
+			d.PullLogin = func(_ context.Context, _, o string) (*model.RegistryAuth, bool, error) {
+				return nil, o == "default", nil
+			}
+			var cs []model.Container
+			for i, o := range c.order {
+				cs = append(cs, model.Container{Name: fmt.Sprint("c", i), Image: "present:1", Labels: org(o)})
+			}
+			images, err := d.ensureImages(context.Background(), cs)
+			if err == nil {
+				t.Fatal("o-acme used the image without access")
+			}
+			var got []string
+			for _, u := range imageUses(cs, images) {
+				got = append(got, u.Ref+"/"+u.Org)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("uses %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 

@@ -365,7 +365,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		for _, n := range c.Networks {
 			force = force || forced[n]
 		}
-		act, why := decide(c, ex, images[c.Image].ID, force)
+		act, why := decide(c, ex, images.byRef[c.Image].ID, force)
 		// A kept container joins and leaves networks live: the deploy hash
 		// leaves networks out, so an app coming or going restarts nothing
 		// that shares a network with it (the box's Caddy and collector). A
@@ -920,14 +920,15 @@ func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err
 const PullParallel = 3
 
 // ensureImages returns every image cs runs (its local id, digests and
-// whether it was pulled), by ref, pulling the missing ones, PullParallel
-// images at a time. On failure it still returns the images it has. The organisations that run
-// one image are taken in turn, in cs's order, as one after another, so an
-// image's checks for each organisation see what the one before did. A
-// failure names the first container (in cs's order) whose organisation
-// could not have its image.
-func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (map[string]imageFound, error) {
-	type use struct{ ref, org string }
+// whether it was pulled), by ref, with the organisations each was ensured
+// for, pulling the missing ones, PullParallel images at a time. On failure
+// it still returns the images it has. The organisations that run one image
+// are taken in turn, in cs's order, as one after another, so an image's
+// checks for each organisation see what the one before did. A failure
+// names the first container (in cs's order) whose organisation could not
+// have its image.
+func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (ensuredImages, error) {
+	type use = imageOrg
 	var refs []string
 	orgs := map[string][]string{}
 	seen := map[use]bool{}
@@ -943,6 +944,7 @@ func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (map[st
 		orgs[u.ref] = append(orgs[u.ref], u.org)
 	}
 	found := make([]imageFound, len(refs))
+	okOrgs := make([][]string, len(refs)) // the organisations each ref passed for
 	var mu sync.Mutex
 	failed := map[use]error{}
 	each(len(refs), PullParallel, func(i int) {
@@ -957,12 +959,16 @@ func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (map[st
 			// Pulled by any organisation's turn is pulled.
 			f.Pulled = f.Pulled || found[i].Pulled
 			found[i] = f
+			okOrgs[i] = append(okOrgs[i], org)
 		}
 	})
-	images := map[string]imageFound{}
+	images := ensuredImages{byRef: map[string]imageFound{}, ok: map[imageOrg]bool{}}
 	for i, ref := range refs {
 		if found[i].ID != "" {
-			images[ref] = found[i]
+			images.byRef[ref] = found[i]
+		}
+		for _, org := range okOrgs[i] {
+			images.ok[imageOrg{ref, org}] = true
 		}
 	}
 	for _, c := range cs {

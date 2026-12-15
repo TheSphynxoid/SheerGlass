@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
@@ -188,20 +190,130 @@ func TestImageBookConcurrentNotes(t *testing.T) {
 
 // A save that cannot write keeps the change for the next one.
 func TestImageBookFailedSaveRetries(t *testing.T) {
-	dir := t.TempDir()
-	blocker := filepath.Join(dir, "state")
-	os.WriteFile(blocker, []byte("a file, not a directory"), 0o600)
-	b, _ := loadImageBook(filepath.Join(blocker, ImagesFile))
+	path := filepath.Join(t.TempDir(), ImagesFile)
+	b, _ := loadImageBook(path)
+	b.write = func(string, []byte) error { return errors.New("no space left on device") }
 	b.note(webUse("sha256:one", "dp-1"), imageT0)
 	if err := b.save(); err == nil {
-		t.Fatal("saved under a file")
+		t.Fatal("a failed write was not reported")
 	}
-	b.path = filepath.Join(dir, ImagesFile)
+	b.write = nil
 	if err := b.save(); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := loadImageBook(b.path); len(again.records()) != 1 {
+	if again, _ := loadImageBook(path); len(again.records()) != 1 {
 		t.Errorf("the retried save lost the change: %+v", again.records())
+	}
+}
+
+// A record file that is there but cannot be read (not a parse failure) is
+// never written over: the record stays in memory, saves write nothing, and
+// once a read works what it holds is merged with what was noted since.
+func TestImageBookUnreadableNeverOverwritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ImagesFile)
+	// A directory where the file should be: every read fails.
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, err := loadImageBook(path)
+	if err == nil || !strings.Contains(err.Error(), "in memory") {
+		t.Fatalf("load error %v, want one saying the record stays in memory", err)
+	}
+	b.note(webUse("sha256:new", "dp-2"), imageT0)
+	if err := b.save(); err != nil {
+		t.Fatalf("save while unreadable = %v, want nil (nothing written)", err)
+	}
+	if st, err := os.Stat(path); err != nil || !st.IsDir() {
+		t.Fatalf("the unreadable path was replaced: %v, %v", st, err)
+	}
+	if _, err := os.Stat(path + ".corrupt"); err == nil {
+		t.Error("an unreadable file was set aside as corrupt")
+	}
+	// It becomes readable, holding an older record.
+	os.RemoveAll(path)
+	old, _ := loadImageBook(path)
+	old.note(webUse("sha256:old", "dp-1"), imageT0)
+	if err := old.save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.save(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := loadImageBook(path)
+	if err != nil || len(again.records()) != 2 {
+		t.Errorf("after the read worked: %+v, %v; want the old and the new image", again.records(), err)
+	}
+}
+
+// A file that breaks note's rules (a hand edit, or one that still parses
+// after damage) loads with them restored: a ref on two images is on
+// neither, and a group keeps its newest 10 uses, one per deployment.
+func TestImageBookLoadRestoresInvariants(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ImagesFile)
+	var uses []imageUse
+	for i := 1; i <= 12; i++ {
+		uses = append(uses, imageUse{Org: "o-acme", App: "shop", Service: "web", Deployment: fmt.Sprintf("dp-%d", i), At: imageT0.Add(time.Duration(i) * time.Hour)})
+	}
+	uses = append(uses, imageUse{Org: "o-acme", App: "shop", Service: "web", Deployment: "dp-12", At: imageT0})
+	f := imageBookFile{Version: imageBookVersion, Images: []imageRecord{
+		{ID: "sha256:a", Refs: []string{"example.net/shop:latest", "example.net/shop:a"}, Uses: uses},
+		{ID: "sha256:b", Refs: []string{"example.net/shop:latest"}},
+		{ID: "", Refs: []string{"example.net/shop:none"}},
+	}}
+	data, _ := json.Marshal(f)
+	os.WriteFile(path, data, 0o600)
+	b, err := loadImageBook(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.records(); len(got) != 2 {
+		t.Fatalf("records %+v, want sha256:a and sha256:b", got)
+	}
+	a := recordOf(t, b, "sha256:a")
+	if !slices.Equal(a.Refs, []string{"example.net/shop:a"}) || len(recordOf(t, b, "sha256:b").Refs) != 0 {
+		t.Errorf("refs a %v, b %v; want the shared ref on neither", a.Refs, recordOf(t, b, "sha256:b").Refs)
+	}
+	var deps []string
+	for _, u := range a.Uses {
+		deps = append(deps, u.Deployment)
+	}
+	if want := []string{"dp-3", "dp-4", "dp-5", "dp-6", "dp-7", "dp-8", "dp-9", "dp-10", "dp-11", "dp-12"}; !slices.Equal(deps, want) {
+		t.Errorf("uses %v, want %v", deps, want)
+	}
+}
+
+// A save that keeps failing is logged once per kind of failure, not on
+// every apply, and once when it works again.
+func TestFailedImageSaveLoggedOnce(t *testing.T) {
+	a := newTestAgent(t, "http://127.0.0.1:1", t.TempDir(), &fakeRuntime{})
+	var lines []string
+	a.Logf = func(f string, args ...any) { lines = append(lines, fmt.Sprintf(f, args...)) }
+	b := a.imageRecordBook()
+	fail := func(kind string) {
+		b.write = func(p string, _ []byte) error {
+			return fmt.Errorf("write %s: %w", p+".tmp-"+fmt.Sprint(len(lines)), errors.New(kind))
+		}
+	}
+	fail("no space left on device")
+	for i := range 5 {
+		a.noteImages([]runtime.ImageUse{webUse(fmt.Sprintf("sha256:%d", i), "dp-1")})
+	}
+	fail("input/output error")
+	a.noteImages([]runtime.ImageUse{webUse("sha256:io", "dp-1")})
+	b.write = nil
+	a.noteImages([]runtime.ImageUse{webUse("sha256:ok", "dp-1")})
+	a.noteImages([]runtime.ImageUse{webUse("sha256:ok2", "dp-1")})
+	count := func(sub string) int {
+		n := 0
+		for _, l := range lines {
+			if strings.Contains(l, sub) {
+				n++
+			}
+		}
+		return n
+	}
+	if count("no space left") != 1 || count("input/output") != 1 || count("saved again") != 1 || len(lines) != 3 {
+		t.Errorf("log %q, want each failure once and one recovery", lines)
 	}
 }
 
@@ -211,7 +323,13 @@ type imagedRuntime struct{ *fakeRuntime }
 
 func (f imagedRuntime) Apply(ctx context.Context, a *model.Assignment) (runtime.Report, error) {
 	rep, err := f.fakeRuntime.Apply(ctx, a)
-	for _, c := range a.Containers {
+	cs := a.Containers
+	if err != nil {
+		// As the driver does when a later pull fails: only the images it
+		// had are reported.
+		cs = cs[:1]
+	}
+	for _, c := range cs {
 		svc := c.Labels["sheerglass.service"]
 		rep.Images = append(rep.Images, runtime.ImageUse{Ref: c.Image, ID: "sha256:" + svc, Pulled: true,
 			Org: c.Labels["sheerglass.org"], App: c.Labels["sheerglass.app"], Service: svc, Deployment: c.Labels["sheerglass.deployment"]})
@@ -229,7 +347,9 @@ func twoServices(gen int64, deployment string) *model.Assignment {
 }
 
 // After an apply of two services the record holds both images with their
-// deployment, in the state dir; a failed apply still records what it had.
+// deployment, in the state dir. A failed apply (reported as failed) still
+// records the images its report says it had, and no other: web gets
+// dp-2's use, worker does not.
 func TestApplyRecordsImages(t *testing.T) {
 	fs := newFakeServer(t)
 	rt := imagedRuntime{&fakeRuntime{}}
@@ -258,9 +378,18 @@ func TestApplyRecordsImages(t *testing.T) {
 			}
 			deps = append(deps, u.Deployment)
 		}
-		if !slices.Equal(deps, []string{"dp-1", "dp-2"}) {
-			t.Errorf("%s deployments %v, want dp-1 and dp-2", svc, deps)
+		want := []string{"dp-1", "dp-2"}
+		if svc == "worker" {
+			want = want[:1]
 		}
+		if !slices.Equal(deps, want) {
+			t.Errorf("%s deployments %v, want %v", svc, deps, want)
+		}
+	}
+	if !slices.ContainsFunc(fs.events(), func(e api.Event) bool {
+		return e.Kind == EventApplyFailed && strings.Contains(e.Message, "generation 2")
+	}) {
+		t.Errorf("events %+v, want generation 2's apply failure", fs.events())
 	}
 }
 
@@ -268,13 +397,8 @@ func TestApplyRecordsImages(t *testing.T) {
 // the apply reports as it would.
 func TestApplyNeverFailsOnTheRecord(t *testing.T) {
 	fs := newFakeServer(t)
-	dir := t.TempDir()
-	// The record's path is a directory: every write fails.
-	if err := os.MkdirAll(filepath.Join(dir, ImagesFile, "x"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	rt := imagedRuntime{&fakeRuntime{}}
-	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
 	var mu sync.Mutex
 	var lines []string
 	a.Logf = func(f string, args ...any) {
@@ -282,6 +406,7 @@ func TestApplyNeverFailsOnTheRecord(t *testing.T) {
 		defer mu.Unlock()
 		lines = append(lines, fmt.Sprintf(f, args...))
 	}
+	a.imageRecordBook().write = func(string, []byte) error { return errors.New("no space left on device") }
 	a.mu.Lock()
 	a.apply(context.Background(), twoServices(1, "dp-1"))
 	a.mu.Unlock()
@@ -295,7 +420,7 @@ func TestApplyNeverFailsOnTheRecord(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "image record") }) {
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "image record: write images.json") }) {
 		t.Errorf("log %q, want the record's failure", lines)
 	}
 }
