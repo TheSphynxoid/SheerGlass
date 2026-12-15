@@ -127,23 +127,45 @@ the workflow's run, when an older minor gets a patch after the 30 days that
 
 `release/security.json` lists every security fix and the versions each flaw
 is in. Every release carries it as `security-notice.json`, signed through
-`SHA256SUMS`, and it is built into the server. For a security fix:
+`SHA256SUMS`, and it is built into the server. The comment at the top of
+`internal/release/sign.go` says what may change in its format. To add a flaw:
 
-- add an entry and raise `serial` by one. Never take an entry out;
-- list what is affected as ranges with both ends included, one for each minor
-  that gets its own fix, up to the release before that fix;
-- list as fixed the first release of each minor without the flaw, also one that
-  had the fix before the older minor did;
-- name the entry's id in the fixed release's row in the table above;
-- while an entry has no fix, every new release extends its range.
+1. Find the commit that brought it in, and add a line with the flaw's id and
+   that commit to `release/security-origins.txt`. Did it come back after a
+   fix, or come into an older minor by a commit of its own? Add a line for
+   that commit too.
+2. `affected`: ranges with both ends included, from the first release with
+   that commit up to the release before each fix.
+3. `fixed`: the first release with the fix in each minor that gets one. Also
+   vX.Y.0, if that minor had the fix from the start and `fixed_from` names it,
+   or an affected release of that minor comes later.
+4. `fixed_from`: look at the newest tag. If it doesn't have the fix, write
+   `""`. Otherwise name the release in which the newest minor got it. From
+   there on, every higher version counts as safe.
+5. Raise `serial` by one. Never take an entry out. While a flaw has no fix,
+   every new release extends its range.
+6. Name the id in the fixed release's row in the table above.
 
-`releasesign notice-rule` compares the list with the one in every other
-release tag and fails the build if one of these is wrong, if the list has a
-key the format does not know, or if servers on some release would be told
-without proof that they are not affected. Proof is that the list names the
-release as fixed, or that its git history has a release named as fixed. A
-higher number is none: v0.19.0 may be older than the fix in v0.18.5.
-It warns at 128 KiB and at 250 fixes, half of what servers accept.
+`releasesign notice-rule` fails the build if the list does not fit the tags:
+
+- a release whose history has the flaw's commit, and no version listed as fixed
+  after it, must be in a range, and no other release may be. A higher number is
+  no proof of a fix: v0.19.0 may be older than the fix in v0.18.5;
+- servers on the release being made, or on any release of the two newest
+  minors, must be able to tell whether they are affected;
+- `fixed_from` may be `""` only while one of those two minors is still affected;
+- every key must be one the format has;
+- `serial` is one higher than in the list before it if anything changed, and
+  the same if nothing did. No entry is gone, and no other tag has a newer list;
+- a fixed release's row in the table names the flaw.
+
+It warns, in the summary of the workflow's run, at 128 KiB and at 250 fixes,
+half of what servers accept.
+
+**What it cannot prove, so check it yourself:** that the commits in
+`security-origins.txt` are the right ones and none is missing, above all when a
+flaw came back in a later patch, and that each release in `fixed` really has the
+fix. A cherry-picked fix leaves no trace that a tool could follow.
 
 `releasesign notice-notes --tag <tag>` prints the security section for the
 release's notes.
@@ -158,9 +180,9 @@ A serious security fix also goes to the minor before the newest, for 30 days.
    from main, and nothing that changes what a server does.
 2. Fix on `main` first, then `git cherry-pick -x` onto the branch. A fix that
    differs there gets its own review.
-3. Commit the same `release/security.json`, byte for byte, on both branches,
-   and the release's row in the table above, in version order. On `main` add
-   the older minor's row too.
+3. Commit the same `release/security.json`, byte for byte, and
+   `release/security-origins.txt` on both branches, and the release's row in
+   the table above, in version order. On `main` add the older minor's row too.
 4. Push both branches, then both tags together. Approve the older minor first.
    It is published without becoming GitHub's "Latest" release.
 5. After 30 days the branch takes no more fixes. It stays.

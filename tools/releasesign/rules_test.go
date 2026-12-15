@@ -1,10 +1,10 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +20,8 @@ type testRepo struct {
 	t   *testing.T
 	dir string
 	n   int
+
+	origins string // release/security-origins.txt, in every release made
 }
 
 func newTestRepo(t *testing.T) *testRepo {
@@ -45,9 +47,23 @@ func (r *testRepo) release(tag string) {
 	r.t.Helper()
 	r.n++
 	r.put("work.txt", fmt.Sprint(r.n))
+	if r.origins != "" {
+		r.put("release/security-origins.txt", "# who\n"+r.origins)
+	}
 	gitIn(r.t, r.dir, "add", "-A")
 	gitIn(r.t, r.dir, "commit", "-q", "-m", "work")
 	gitIn(r.t, r.dir, "tag", "-a", "-m", tag, tag)
+}
+
+// flaw commits the flaw id.
+func (r *testRepo) flaw(id string) {
+	r.t.Helper()
+	gitIn(r.t, r.dir, "commit", "-q", "--allow-empty", "-m", id)
+	out, err := git(r.dir, "rev-parse", "HEAD")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.origins += id + " " + string(out)
 }
 
 // push makes branch on the remote what HEAD is.
@@ -99,9 +115,18 @@ func (r *testRepo) refuses(name, tag, want string) {
 	}
 }
 
+// entry is a flaw in the list. The last fixed version is the one from which
+// on all have the fix, unless more says otherwise.
 func entry(id, affected, fixed string, more ...string) string {
-	return fmt.Sprintf(`{"id":%q,"severity":"high","title":"T","allows":"A.","do":"D.","affected":[%s],"fixed":[%s]%s}`,
-		id, affected, fixed, strings.Join(more, ""))
+	from := `""`
+	if fixed != "" {
+		from = fixed[strings.LastIndex(fixed, ",")+1:]
+	}
+	if len(more) > 0 {
+		from = strconv.Quote(more[0])
+	}
+	return fmt.Sprintf(`{"id":%q,"severity":"high","title":"T","allows":"A.","do":"D.","affected":[%s],"fixed":[%s],"fixed_from":%s}`,
+		id, affected, fixed, from)
 }
 
 func span(from, to string) string { return fmt.Sprintf(`{"from":%q,"to":%q}`, from, to) }
@@ -122,7 +147,10 @@ var (
 func TestNoticeRule(t *testing.T) {
 	t.Parallel()
 	r := newTestRepo(t)
+	r.flaw("SG-2026-001")
+	r.release("v0.17.3")
 	r.release("v0.17.4")
+	r.flaw("SG-2026-002")
 	r.release("v0.18.0")
 	r.refuses("notice-rule", "v0.18.0", "has no release/security.json")
 
@@ -171,7 +199,10 @@ func TestNoticeRule(t *testing.T) {
 func TestNoticeRuleAcrossBranches(t *testing.T) {
 	t.Parallel()
 	r := newTestRepo(t)
+	r.flaw("SG-2026-001")
+	r.release("v0.17.3")
 	r.release("v0.17.4")
+	r.flaw("SG-2026-002")
 	r.put("release/security.json", list(1, first))
 	r.release("v0.18.0")
 	r.release("v0.19.0")
@@ -207,93 +238,142 @@ func TestNoticeRuleFirstSerial(t *testing.T) {
 	r.refuses("notice-rule", "v0.19.0", "want 1")
 }
 
-// A flaw that came after an older minor is no reason to call that minor
-// affected, but whoever approves the release is told.
-func TestNoticeRuleOpenProblemInANewerMinor(t *testing.T) {
+func TestListAgainstHistory(t *testing.T) {
 	t.Parallel()
-	r := newTestRepo(t)
-	r.put("release/security.json", list(1, entry("SG-2026-001", span("v0.19.0", "v0.19.0"), "")))
-	r.release("v0.18.5")
-	r.warns("notice-rule", "v0.18.5", "SG-2026-001")
-}
-
-func TestNoticeGaps(t *testing.T) {
-	t.Parallel()
-	released := []string{"v0.13.0", "v0.13.1", "v0.17.2", "v0.17.3", "v0.17.4", "v0.18.0", "v0.18.4", "v0.18.5", "v0.18.6", "v0.19.0", "v0.19.1", "v0.19.2", "v0.20.0"}
-	// v0.18.5 and v0.18.6 come from release/v0.18, after v0.19.0.
-	within := func(v string) (has []string, _ error) {
-		for _, x := range released {
-			branched := x == "v0.18.5" || x == "v0.18.6"
+	tags := []string{"v0.13.0", "v0.13.1", "v0.17.3", "v0.17.4", "v0.18.0", "v0.18.4", "v0.18.5", "v0.18.6", "v0.18.7", "v0.19.0", "v0.19.1", "v0.19.2", "v0.20.0"}
+	// The releases with x in their history. Those of v0.18 from v0.18.5 on
+	// come from release/v0.18, after v0.19.0. A flaw's commit is named by
+	// the first release with it.
+	with := func(x string) (has []string, _ error) {
+		x = strings.TrimPrefix(x, "refs/tags/")
+		branched := semver.MajorMinor(x) == "v0.18" && semver.Compare(x, "v0.18.5") >= 0
+		for _, v := range tags {
 			if semver.Compare(x, v) <= 0 && (!branched || semver.MajorMinor(v) == "v0.18") {
-				has = append(has, x)
+				has = append(has, v)
 			}
 		}
 		return has, nil
 	}
-	for name, c := range map[string]struct{ affected, fixed, want string }{
-		"one line":                      {span("v0.13.1", "v0.17.3"), `"v0.17.4"`, ""},
-		"two lines":                     {span("v0.13.1", "v0.18.4") + "," + span("v0.19.0", "v0.19.0"), `"v0.18.5","v0.19.1"`, ""},
-		"one release":                   {span("v0.20.0", "v0.20.0"), ``, ""},
-		"before a fix":                  {span("v0.13.1", "v0.17.2"), `"v0.17.4"`, "v0.17.3"},
-		"the newer line is forgotten":   {span("v0.13.1", "v0.18.4"), `"v0.18.5","v0.19.1"`, "v0.19.0"},
-		"fixed in the older line only":  {span("v0.13.1", "v0.18.4"), `"v0.18.5"`, "v0.19.0"},
-		"the newer line had the fix":    {span("v0.13.1", "v0.18.4"), `"v0.18.5","v0.19.0"`, ""},
-		"no fix yet, and a new release": {span("v0.13.1", "v0.19.2"), ``, "v0.20.0"},
-		"a minor without a fix":         {span("v0.13.1", "v0.18.6"), `"v0.20.0"`, "v0.19.0"},
-		"the flaw came back":            {span("v0.18.0", "v0.18.0") + "," + span("v0.18.5", "v0.18.5"), `"v0.18.4"`, "v0.18.6"},
-		"never in between":              {span("v0.13.1", "v0.17.3") + "," + span("v0.18.4", "v0.19.2"), `"v0.17.4","v0.18.5","v0.20.0"`, ""},
+	old, both := span("v0.13.1", "v0.18.4"), span("v0.13.1", "v0.18.4")+","+span("v0.19.0", "v0.19.0")
+	again := span("v0.13.1", "v0.17.3") + "," + span("v0.19.0", "v0.19.0")
+	const silent, unclear, extra = " has the flaw", " could not tell", "affected, and no commit"
+	for name, c := range map[string]struct{ origins, affected, fixed, from, tag, want string }{
+		"one line":                          {"v0.13.1", span("v0.13.1", "v0.17.3"), `"v0.17.4"`, "v0.17.4", "v0.20.0", ""},
+		"two lines":                         {"v0.13.1", both, `"v0.18.5","v0.19.1"`, "v0.19.1", "v0.20.0", ""},
+		"two lines, the older":              {"v0.13.1", both, `"v0.18.5","v0.19.1"`, "v0.19.1", "v0.18.7", ""},
+		"fixed in the older line only":      {"v0.13.1", old, `"v0.18.5"`, "", "v0.18.5", "v0.19.0" + silent},
+		"and said to be in all later":       {"v0.13.1", old, `"v0.18.5"`, "v0.18.5", "v0.18.5", "v0.19.0" + silent},
+		"the newer line had it before":      {"v0.13.1", old, `"v0.18.5","v0.19.0"`, "v0.19.0", "v0.20.0", ""},
+		"no claim, the newest is open":      {"v0.13.1", old + "," + span("v0.19.0", "v0.20.0"), `"v0.18.5"`, "", "v0.18.6", ""},
+		"no claim, all supported fixed":     {"v0.13.1", both, `"v0.18.5","v0.19.1","v0.20.0"`, "", "v0.20.0", "every supported minor"},
+		"no claim, a later minor":           {"v0.13.1", both, `"v0.18.5","v0.19.1"`, "", "v0.20.0", "v0.20.0" + unclear},
+		"no fix yet, the tag is silent":     {"v0.13.1", span("v0.13.1", "v0.19.2"), ``, "", "v0.20.0", "v0.20.0" + silent},
+		"no fix yet, the tag is covered":    {"v0.13.1", span("v0.13.1", "v0.20.0"), ``, "", "v0.20.0", ""},
+		"no fix yet, older than it":         {"v0.20.0", span("v0.20.0", "v0.20.0"), ``, "", "v0.18.7", ""},
+		"the range starts late":             {"v0.13.0", span("v0.13.1", "v0.17.3"), `"v0.17.4"`, "v0.17.4", "v0.20.0", "v0.13.0" + silent},
+		"the range starts early":            {"v0.13.1", span("v0.13.0", "v0.17.3"), `"v0.17.4"`, "v0.17.4", "v0.20.0", "v0.13.0 " + extra},
+		"the lowest range is missing":       {"v0.13.1", span("v0.18.0", "v0.18.4"), `"v0.18.5","v0.19.0"`, "v0.19.0", "v0.20.0", "v0.13.1" + silent},
+		"no origin":                         {"", span("v0.13.1", "v0.17.3"), `"v0.17.4"`, "v0.17.4", "v0.20.0", "does not name"},
+		"an unsupported minor is forgotten": {"v0.13.1 v0.19.0", again, `"v0.17.4","v0.19.1"`, "v0.19.1", "v0.20.0", ""},
+		"and gets a release":                {"v0.13.1 v0.19.0", again, `"v0.17.4","v0.19.1"`, "v0.19.1", "v0.18.6", "v0.18.6" + unclear},
+		// The flaw of v0.18.4 is fixed in v0.18.5 and comes back in v0.18.6.
+		"it came back": {"v0.18.4 v0.18.6", span("v0.18.4", "v0.18.4") + "," + span("v0.18.6", "v0.18.6"), `"v0.18.5","v0.18.7","v0.19.0"`, "v0.19.0",
+			"v0.20.0", ""},
+		"it came back, and the list is silent": {"v0.18.4 v0.18.6", span("v0.18.4", "v0.18.4"), `"v0.18.5","v0.19.0"`, "v0.19.0", "v0.20.0", "v0.18.6" + silent},
+		"it came back, without a commit": {"v0.18.4", span("v0.18.4", "v0.18.4") + "," + span("v0.18.6", "v0.18.6"), `"v0.18.5","v0.18.7","v0.19.0"`, "v0.19.0",
+			"v0.20.0", "v0.18.6 " + extra},
 	} {
-		// Not through ParseNotice, which refuses some of these by itself.
-		var f release.Fix
-		if err := json.Unmarshal([]byte(entry("SG-2026-001", c.affected, c.fixed)), &f); err != nil {
+		n, err := release.ParseNotice([]byte(list(1, entry("SG-2026-001", c.affected, c.fixed, c.from))))
+		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if got, _ := noticeGap(f, released, within); got != c.want {
-			t.Errorf("%s: gap %q, want %q", name, got, c.want)
+		err = checkHistory(n.Fixes[0], strings.Fields(c.origins), tags, with)
+		if err == nil {
+			err = checkAnswers(n.Fixes[0], c.tag, tags)
+		}
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
 	}
-
-	// And the rule compares with the tags there are.
-	r := newTestRepo(t)
-	for _, v := range []string{"v0.17.4", "v0.18.0"} {
-		r.release(v)
-	}
-	r.put("release/security.json", list(1, entry("SG-2026-001", span("v0.13.1", "v0.17.4"), `"v0.19.0"`)))
-	r.put("docs/releasing.md", row("v0.19.0", "SG-2026-001"))
-	r.release("v0.19.0")
-	r.refuses("notice-rule", "v0.19.0", "v0.18.0")
 }
 
-// A flaw fixed only in v0.18.5, while v0.19.0 is out without the fix. A
-// cherry-pick leaves no proof in the history, so a person gives the answer.
-func TestNoticeRuleWantsProofOfTheFix(t *testing.T) {
+// A flaw fixed in v0.18.5, while v0.19.0 is out without the fix, with a real
+// history. Each branch runs its own copy of the rule, on its own tag.
+func TestNoticeRuleOnBothBranches(t *testing.T) {
 	t.Parallel()
 	r := newTestRepo(t)
+	r.release("v0.18.3")
+	r.flaw("SG-2026-001")
 	r.release("v0.18.4")
 	r.release("v0.19.0")
-	r.branch("release/v0.18", "v0.18.4")
-	r.put("docs/releasing.md", row("v0.18.5", "SG-2026-001"))
-	r.put("release/security.json", list(1, entry("SG-2026-001", span("v0.13.1", "v0.18.4"), `"v0.18.5"`)))
-	r.release("v0.18.5")
-	r.refuses("notice-rule", "v0.18.5", "v0.19.0")
+	gitIn(t, r.dir, "branch", "release/v0.18", "v0.18.4")
+	old, newer := span("v0.18.4", "v0.18.4"), span("v0.19.0", "v0.19.0")
+	for _, c := range []struct{ name, entry, want string }{
+		{"whole", entry("SG-2026-001", old+","+newer, `"v0.18.5","v0.19.1"`), ""},
+		{"the newer minor is forgotten", entry("SG-2026-001", old, `"v0.18.5"`, ""), "v0.19.0 has the flaw"},
+		{"a false fixed_from", entry("SG-2026-001", old, `"v0.18.5"`), "v0.19.0 has the flaw"},
+		{"no fixed_from", entry("SG-2026-001", old+","+newer, `"v0.18.5","v0.19.1"`, ""), "every supported minor"},
+		{"no fix yet", entry("SG-2026-001", old+","+newer, ``), "v0.18.5 has the flaw"},
+		{"an unknown key", strings.Replace(entry("SG-2026-001", old+","+newer, `"v0.18.5","v0.19.1"`), `"fixed"`, `"limitted":[],"fixed"`, 1), "limitted"},
+	} {
+		for branch, tag := range map[string]string{"release/v0.18": "v0.18.5", "main": "v0.19.1"} {
+			r.checkout(branch)
+			r.put("docs/releasing.md", row(tag, "SG-2026-001"))
+			r.put("release/security.json", list(1, c.entry))
+			r.release(tag)
+		}
+		for _, tag := range []string{"v0.18.5", "v0.19.1"} {
+			if c.want == "" {
+				r.passes("notice-rule", tag)
+			} else {
+				r.refuses("notice-rule", tag, c.want)
+			}
+		}
+		gitIn(t, r.dir, "tag", "-d", "v0.18.5", "v0.19.1")
+		for _, branch := range []string{"release/v0.18", "main"} {
+			r.checkout(branch)
+			gitIn(t, r.dir, "reset", "-q", "--hard", "HEAD~1")
+		}
+	}
+}
 
-	gitIn(t, r.dir, "tag", "-d", "v0.18.5")
-	r.put("release/security.json", list(1, entry("SG-2026-001", span("v0.13.1", "v0.18.4"), `"v0.18.5","v0.19.0"`)))
-	r.release("v0.18.5")
-	r.passes("notice-rule", "v0.18.5")
-
-	// v0.19.1 has v0.19.0 in its history, and v0.18.6 has v0.18.5.
-	r.release("v0.18.6")
-	r.passes("notice-rule", "v0.18.6")
-	r.checkout("main")
-	r.put("release/security.json", list(1, entry("SG-2026-001", span("v0.13.1", "v0.18.4"), `"v0.18.5","v0.19.0"`)))
-	r.release("v0.19.1")
-	r.passes("notice-rule", "v0.19.1")
+func TestNoticeRuleReadsTheOrigins(t *testing.T) {
+	t.Parallel()
+	r := newTestRepo(t)
+	r.flaw("SG-2026-001")
+	right := r.origins
+	r.release("v0.17.3")
+	r.put("release/security.json", list(1, entry("SG-2026-001", span("v0.17.3", "v0.17.3"), `"v0.17.4"`)))
+	r.put("docs/releasing.md", row("v0.17.4", "SG-2026-001"))
+	for origins, want := range map[string]string{
+		right:                      "",
+		"SG-2026-002" + right[11:]: "does not name the commit",
+		right[:30] + "\n":          "line 2 is not an id and a full commit",
+		"SG-2026-001\n":            "line 2 is not an id and a full commit",
+		"SG-2026-001 " + strings.Repeat("0", 40) + "\n": "git for-each-ref",
+	} {
+		r.origins = origins
+		r.release("v0.17.4")
+		if want == "" {
+			r.passes("notice-rule", "v0.17.4")
+		} else {
+			r.refuses("notice-rule", "v0.17.4", want)
+		}
+		gitIn(t, r.dir, "tag", "-d", "v0.17.4")
+	}
 }
 
 func TestNoticeRuleWarnsOfSize(t *testing.T) {
 	t.Parallel()
 	r := newTestRepo(t)
+	for i := range noticeWarnFixes + 1 {
+		if i == 1 {
+			continue
+		}
+		r.origins += fmt.Sprintf("SG-2026-%03d HEAD\n", i)
+	}
+	r.flaw("SG-2026-001")
+	r.origins = strings.ReplaceAll(r.origins, "HEAD", r.origins[len(r.origins)-41:len(r.origins)-1])
 	for _, v := range []string{"v0.17.3", "v0.17.4"} {
 		r.release(v)
 	}
@@ -434,7 +514,7 @@ func TestNoticeNotes(t *testing.T) {
 	r := newTestRepo(t)
 	r.put("release/security.json", list(2, first,
 		`{"id":"SG-2026-002","advisory":"GHSA-aaaa-bbbb-cccc","severity":"low","title":"A <b> title","allows":"Read *all*.","do":"Upgrade.",
-		"affected":[`+span("v0.18.0", "v0.18.1")+","+span("v0.19.0", "v0.19.0")+`],"fixed":["v0.18.2","v0.19.1"],"limited":["v0.18.1"]}`))
+		"affected":[`+span("v0.18.0", "v0.18.1")+","+span("v0.19.0", "v0.19.0")+`],"fixed":["v0.18.2","v0.19.1"],"fixed_from":"v0.19.1","limited":["v0.18.1"]}`))
 	for _, v := range []string{"v0.18.1", "v0.18.2", "v0.18.3"} {
 		r.release(v)
 	}

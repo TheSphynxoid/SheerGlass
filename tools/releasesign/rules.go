@@ -27,6 +27,7 @@ import (
 const (
 	noticeFile  = "release/security.json" // in the repository
 	noticeAsset = "security-notice.json"  // in a release
+	originsFile = "release/security-origins.txt"
 
 	// Released servers refuse a list over 256 KiB or 500 fixes, whatever
 	// a later version accepts. Half of either leaves years to act.
@@ -114,12 +115,12 @@ func contains(dir, ref, commit string) (bool, error) {
 // releaseTags returns the release tags, oldest version first. tag must be
 // one of them.
 func releaseTags(dir, tag string) ([]string, error) {
-	out, err := git(dir, "for-each-ref", "--format=%(refname:strip=2)", "refs/tags")
+	all, err := tagNames(dir)
 	if err != nil {
 		return nil, err
 	}
 	var tags []string
-	for _, t := range strings.Fields(string(out)) {
+	for _, t := range all {
 		if release.ValidVersion(t) {
 			tags = append(tags, t)
 		}
@@ -147,7 +148,7 @@ func branchRule(dir, tag string, now time.Time) (warnings []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	has, err := tagsWithin(dir)(tag)
+	has, err := tagNames(dir, "--merged=refs/tags/"+tag)
 	if err != nil {
 		return nil, err
 	}
@@ -205,11 +206,11 @@ func branchRule(dir, tag string, now time.Time) (warnings []string, err error) {
 	return warnings, nil
 }
 
-// noticesIn returns the security notice in each of tags that has one.
-func noticesIn(dir string, tags ...string) (map[string][]byte, error) {
+// filesIn returns the file name of each of tags that has it.
+func filesIn(dir, name string, tags ...string) (map[string][]byte, error) {
 	var ask strings.Builder
 	for _, t := range tags {
-		ask.WriteString("refs/tags/" + t + ":" + noticeFile + "\n")
+		ask.WriteString("refs/tags/" + t + ":" + name + "\n")
 	}
 	out, err := gitInput(dir, ask.String(), "cat-file", "--batch")
 	if err != nil {
@@ -226,11 +227,11 @@ func noticesIn(dir string, tags ...string) (map[string][]byte, error) {
 		}
 		f := strings.Fields(string(line))
 		if !ok || len(f) != 3 || f[1] != "blob" {
-			return nil, fmt.Errorf("%s: %s is not a file", t, noticeFile)
+			return nil, fmt.Errorf("%s: %s is not a file", t, name)
 		}
 		size, err := strconv.Atoi(f[2])
 		if err != nil || size < 0 || size >= len(rest) {
-			return nil, fmt.Errorf("%s: reading %s failed", t, noticeFile)
+			return nil, fmt.Errorf("%s: reading %s failed", t, name)
 		}
 		found[t], out = rest[:size], rest[size+1:]
 	}
@@ -257,7 +258,7 @@ func noticeRule(dir, tag string) (warnings []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	lists, err := noticesIn(dir, tags...)
+	lists, err := filesIn(dir, noticeFile, tags...)
 	if err != nil {
 		return nil, err
 	}
@@ -308,17 +309,17 @@ func noticeRule(dir, tag string) (warnings []string, err error) {
 		return nil, fmt.Errorf("the list has a new serial (%d), and nothing changed since %s", n.Serial, lastTag)
 	}
 
-	row, within := "", tagsWithin(dir)
+	origins, err := originsIn(dir, tag)
+	if err != nil {
+		return nil, err
+	}
+	row, with := "", tagsWith(dir)
 	for _, f := range n.Fixes {
-		v, err := noticeGap(f, tags, within)
-		if err != nil {
-			return nil, err
+		if err := checkHistory(f, origins[f.ID], tags, with); err != nil {
+			return nil, fmt.Errorf("%s: %w", f.ID, err)
 		}
-		if v != "" {
-			return nil, fmt.Errorf("%s: servers on %s would be told they are not affected, and nothing shows that it has the fix: cover it with a range, or list it as fixed if it does", f.ID, v)
-		}
-		if len(f.Fixed) == 0 && !covers(f, tag) {
-			warnings = append(warnings, fmt.Sprintf("%s has no fix yet, and the list says that %s is older than the flaw. Check that it is.", f.ID, tag))
+		if err := checkAnswers(f, tag, tags); err != nil {
+			return nil, fmt.Errorf("%s: %w", f.ID, err)
 		}
 		if !slices.Contains(f.Fixed, tag) {
 			continue
@@ -355,7 +356,8 @@ func onlyKnownKeys(b []byte) error {
 		Fixes                  []struct {
 			ID, Advisory, Severity, Title, Allows, Do, Fixed, Limited any
 
-			Affected []struct{ From, To any }
+			FixedFrom any `json:"fixed_from"`
+			Affected  []struct{ From, To any }
 		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -370,54 +372,131 @@ func covers(f release.Fix, version string) bool {
 	})
 }
 
-// noticeGap returns the first of released that f calls not affected without
-// proof, or "". Past the end of a range a version has the flaw until a fix,
-// so it must be covered, be listed as fixed, or have one of the fixed
-// versions after that range in its history. A higher number proves nothing:
-// v0.19.0 is older than v0.18.5. A fix that was cherry-picked, or a flaw
-// that went away by itself, cannot be told from the history; the person who
-// knows lists the first version without the flaw as fixed. within returns
-// the release tags in a version's history.
-func noticeGap(f release.Fix, released []string, within func(version string) ([]string, error)) (string, error) {
-	for _, v := range released {
-		if covers(f, v) || slices.Contains(f.Fixed, v) {
-			continue
+// checkHistory compares f with the history of every release. A release has
+// the flaw if it has a commit that brought it in (origins) and, after that
+// commit, no version listed as fixed. A higher number proves nothing:
+// v0.19.0 is older than v0.18.5. A fix that was cherry-picked leaves no
+// proof, so the release that got it is listed as fixed itself, which nothing
+// can check. with returns the release tags that have a commit or tag.
+func checkHistory(f release.Fix, origins, tags []string, with func(string) ([]string, error)) error {
+	if len(origins) == 0 {
+		return fmt.Errorf("%s does not name the commit that brought the flaw in", originsFile)
+	}
+	flawed := map[string]string{} // the commit that brought it in, by release
+	for _, c := range origins {
+		in, err := with(c)
+		if err != nil {
+			return err
 		}
-		end := "" // of the last range before v
-		for _, r := range f.Affected {
-			if semver.Compare(r.To, v) < 0 && (end == "" || semver.Compare(r.To, end) > 0) {
-				end = r.To
+		var cured []string
+		for _, x := range f.Fixed {
+			if !slices.Contains(in, x) {
+				continue // older than c, or not tagged yet
+			}
+			has, err := with("refs/tags/" + x)
+			if err != nil {
+				return err
+			}
+			cured = append(cured, has...)
+		}
+		for _, v := range in {
+			if !slices.Contains(cured, v) {
+				flawed[v] = c
 			}
 		}
-		if end == "" {
-			continue // older than the flaw
-		}
-		has, err := within(v)
-		if err != nil {
-			return "", err
-		}
-		if !slices.ContainsFunc(f.Fixed, func(x string) bool { return semver.Compare(x, end) > 0 && slices.Contains(has, x) }) {
-			return v, nil
+	}
+	for _, v := range tags {
+		c, has := flawed[v]
+		switch {
+		case has && !covers(f, v):
+			return fmt.Errorf("%s has the flaw of commit %.12s and no version listed as fixed after it, and the list does not call it affected: cover it with a range, or list it as fixed if it has the fix", v, c)
+		case !has && covers(f, v):
+			return fmt.Errorf("the list calls %s affected, and no commit in %s brought the flaw into it, or not since its last fix", v, originsFile)
 		}
 	}
-	return "", nil
+	return nil
 }
 
-// tagsWithin returns a function that lists the tags in a tag's history,
-// asking git once for each.
-func tagsWithin(dir string) func(string) ([]string, error) {
-	known := map[string][]string{}
-	return func(tag string) ([]string, error) {
-		if has, ok := known[tag]; ok {
-			return has, nil
-		}
-		out, err := git(dir, "for-each-ref", "--merged=refs/tags/"+tag, "--format=%(refname:strip=2)", "refs/tags")
-		if err != nil {
-			return nil, err
-		}
-		known[tag] = strings.Fields(string(out))
-		return known[tag], nil
+// checkAnswers checks that servers could tell from f whether they have the
+// flaw: the release being made, and those of the minors that get fixes.
+func checkAnswers(f release.Fix, tag string, tags []string) error {
+	// The server's own comparison, for this flaw alone: in the whole list
+	// another flaw can hide that this one is unknown.
+	b, err := json.Marshal(release.Notice{Format: release.NoticeFormat, Serial: 1, Issued: "2026-12-15", Fixes: []release.Fix{f}})
+	if err != nil {
+		return err
 	}
+	alone, err := release.ParseNotice(b)
+	if err != nil {
+		return err
+	}
+	state := func(v string) release.State { return alone.Check(v).State }
+
+	supported := map[string]string{} // the newest release of the two newest minors
+	for _, t := range slices.Backward(tags) {
+		if m := semver.MajorMinor(t); supported[m] == "" && len(supported) < 2 {
+			supported[m] = t
+		}
+	}
+	for _, v := range tags {
+		if (v == tag || supported[semver.MajorMinor(v)] != "") && state(v) == release.Unknown {
+			return fmt.Errorf("servers on %s could not tell whether they are affected: \"fixed_from\" must name the version from which on all have the fix, or \"fixed\" the first of that minor", v)
+		}
+	}
+	if f.FixedFrom == "" {
+		for _, v := range supported {
+			if state(v) != release.NotAffected {
+				return nil
+			}
+		}
+		return errors.New("every supported minor has the fix, so \"fixed_from\" must name the version from which on all have it")
+	}
+	return nil
+}
+
+// originsIn reads the tag's release/security-origins.txt: for each flaw, a
+// line with its id and the commit that brought it in. A flaw that came in
+// more than once has more lines.
+func originsIn(dir, tag string) (map[string][]string, error) {
+	files, err := filesIn(dir, originsFile, tag)
+	if err != nil {
+		return nil, err
+	}
+	origins := map[string][]string{}
+	for i, l := range strings.Split(string(files[tag]), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 0 || strings.HasPrefix(l, "#") {
+			continue
+		}
+		if len(f) != 2 || !commitRe.MatchString(f[1]) {
+			return nil, fmt.Errorf("%s: %s: line %d is not an id and a full commit", tag, originsFile, i+1)
+		}
+		origins[f[0]] = append(origins[f[0]], f[1])
+	}
+	return origins, nil
+}
+
+// tagsWith returns a function that lists the tags that have a commit or
+// another tag in their history. It asks git once for each.
+func tagsWith(dir string) func(string) ([]string, error) {
+	known := map[string][]string{}
+	return func(of string) ([]string, error) {
+		if tags, ok := known[of]; ok {
+			return tags, nil
+		}
+		tags, err := tagNames(dir, "--contains="+of)
+		if err == nil {
+			known[of] = tags
+		}
+		return tags, err
+	}
+}
+
+// tagNames returns the names of the tags that a filter of git for-each-ref
+// lets through.
+func tagNames(dir string, filter ...string) ([]string, error) {
+	out, err := git(dir, append(append([]string{"for-each-ref", "--format=%(refname:strip=2)"}, filter...), "refs/tags")...)
+	return strings.Fields(string(out)), err
 }
 
 // releasingRow is the tag's row of the table in docs/releasing.md, as it is
@@ -438,7 +517,7 @@ func releasingRow(dir, tag string) (string, error) {
 // noticeNotes is the security section of the tag's release notes: the
 // entries it fixes or limits. It is empty if there are none.
 func noticeNotes(dir, tag string) (string, error) {
-	lists, err := noticesIn(dir, tag)
+	lists, err := filesIn(dir, noticeFile, tag)
 	if err != nil {
 		return "", err
 	}
@@ -478,6 +557,8 @@ func noticeNotes(dir, tag string) (string, error) {
 	}
 	return s.String(), nil
 }
+
+var commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 var markdownRe = regexp.MustCompile("[\\\\`*_{}\\[\\]<>#|~]")
 
