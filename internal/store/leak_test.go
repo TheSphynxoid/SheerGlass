@@ -304,6 +304,7 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			return []result{res(err1, s), res(err2, a)}
 		},
 		"DeleteGrant": func(sc *Scoped) []result { return []result{res(sc.DeleteGrant(ctx, "grant-o2"))} },
+		"SetGrantMode": func(sc *Scoped) []result { return []result{res(sc.SetGrantMode(ctx, "grant-o2", ModeAuto, []string{"restart"}))} },
 		"RevokeGrants": func(sc *Scoped) []result {
 			n, err := sc.RevokeGrants(ctx, "o2only")
 			return []result{res(err, n)}
@@ -764,7 +765,7 @@ func seedLeakWorld(t *testing.T) *Store {
 			"h-lo-"+o, "tok-lo-"+o, o, org+"-legacy")
 		exec(`INSERT INTO api_tokens(hash,id,org_id,account_id,kind,name,scopes,created_by,created_at,grant_id,apps) VALUES(?,?,?,?,'agent',?,'read',?,1,?,?)`,
 			"h-ag-"+o, "tok-ag-"+o, o, o+"only", org+"-agent", o+"only", "grant-"+o, `["id-`+o+`-a1"]`)
-		exec(`INSERT INTO agent_grants(id,org_id,account_id,client_id,scopes,created_at,expires_at,apps) VALUES(?,?,?,?,'read',1,?,'')`,
+		exec(`INSERT INTO agent_access(id,org_id,account_id,client_id,scopes,created_at,expires_at,apps) VALUES(?,?,?,?,'read',1,?,'')`,
 			"grant-"+o, o, o+"only", org+"-client", leakFar)
 		exec(`INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,summary,request_hash,state,created_at,expires_at,app_id)
 			VALUES(?,?,?,?,'M',?,'x','pending',1,?,?)`, "hold-"+o, o, "grant-"+o, o+"only", org+"-hold", leakFar, "id-"+o+"-a2")

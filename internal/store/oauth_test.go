@@ -368,7 +368,7 @@ func TestDeleteOrgTakesAgentTables(t *testing.T) {
 	if err := s.DeleteOrg(ctx, o.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"agent_grants", "oauth_codes", "approval_holds", "approved_commands"} {
+	for _, table := range []string{"agent_access", "oauth_codes", "approval_holds", "approved_commands"} {
 		if n := count(t, s, `SELECT COUNT(*) FROM `+table+` WHERE org_id=?`, o.ID); n != 0 {
 			t.Errorf("%s: %d rows left", table, n)
 		}
@@ -410,7 +410,7 @@ func TestRevokeAccountGrants(t *testing.T) {
 	if n, err := s.RevokeAccountGrants(ctx, "a1"); err != nil || n != 1 {
 		t.Fatalf("revoke account = %d %v", n, err)
 	}
-	if n := count(t, s, `SELECT COUNT(*) FROM agent_grants`); n != 1 {
+	if n := count(t, s, `SELECT COUNT(*) FROM agent_access`); n != 1 {
 		t.Errorf("grants = %d", n)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens`); n != 1 {
@@ -432,7 +432,7 @@ func TestPersonRevocationEndsGrants(t *testing.T) {
 	if _, err := scopeAll(s, "o1").RevokeTokens(ctx, "a1"); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(t, s, `SELECT COUNT(*) FROM agent_grants`); n != 1 {
+	if n := count(t, s, `SELECT COUNT(*) FROM agent_access`); n != 1 {
 		t.Errorf("grants after RevokeTokens = %d", n)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM refresh_tokens`); n != 0 {
@@ -441,7 +441,7 @@ func TestPersonRevocationEndsGrants(t *testing.T) {
 	if _, err := s.RevokeAccountTokens(ctx, "a1"); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(t, s, `SELECT COUNT(*) FROM agent_grants`); n != 0 {
+	if n := count(t, s, `SELECT COUNT(*) FROM agent_access`); n != 0 {
 		t.Errorf("grants after RevokeAccountTokens = %d", n)
 	}
 }
@@ -537,7 +537,7 @@ func TestApproveCode(t *testing.T) {
 		State: "pending", ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApproveCode(ctx, "d", "o1", "a1", []string{"deploy"}, []string{"app-x"}, 3600); err != nil {
+	if err := s.ApproveCode(ctx, "d", "o1", "a1", []string{"deploy"}, []string{"app-x"}, 3600, "", ModeCareful, nil); err != nil {
 		t.Fatal(err)
 	}
 	c, err := s.CodeByHash(ctx, "d")
@@ -553,7 +553,7 @@ func TestApproveCode(t *testing.T) {
 			ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.ApproveCode(ctx, h, "o1", "a1", []string{"read"}, apps, 60); err != nil {
+		if err := s.ApproveCode(ctx, h, "o1", "a1", []string{"read"}, apps, 60, "", ModeCareful, nil); err != nil {
 			t.Fatal(err)
 		}
 		got, err := s.CodeByHash(ctx, h)
@@ -562,10 +562,10 @@ func TestApproveCode(t *testing.T) {
 		}
 	}
 	// Only a pending code is approved.
-	if err := s.ApproveCode(ctx, "d", "o2", "a2", []string{"admin"}, nil, 1); !errors.Is(err, ErrNotFound) {
+	if err := s.ApproveCode(ctx, "d", "o2", "a2", []string{"admin"}, nil, 1, "", ModeCareful, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("approve twice: %v, want ErrNotFound", err)
 	}
-	if err := s.ApproveCode(ctx, "none", "o1", "a1", nil, nil, 1); !errors.Is(err, ErrNotFound) {
+	if err := s.ApproveCode(ctx, "none", "o1", "a1", nil, nil, 1, "", ModeCareful, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("approve unknown: %v, want ErrNotFound", err)
 	}
 }
@@ -666,7 +666,7 @@ func TestDeleteExpiredGrantsAndAgentTokens(t *testing.T) {
 	now := time.Now()
 	old := mkGrant(t, s, "gold", "o1", "a1", "c1")
 	live := mkGrant(t, s, "glive", "o1", "a1", "c1")
-	if _, err := s.q.ExecContext(ctx, `UPDATE agent_grants SET expires_at=? WHERE id=?`, now.Add(-time.Second).UnixNano(), old.ID); err != nil {
+	if _, err := s.q.ExecContext(ctx, `UPDATE agent_access SET expires_at=? WHERE id=?`, now.Add(-time.Second).UnixNano(), old.ID); err != nil {
 		t.Fatal(err)
 	}
 	for i, tok := range []APIToken{
@@ -694,7 +694,7 @@ func TestDeleteExpiredGrantsAndAgentTokens(t *testing.T) {
 	if n, err := s.DeleteExpiredAgentTokens(ctx, now); err != nil || n != 1 {
 		t.Fatalf("expired agent tokens = %d %v", n, err)
 	}
-	if n := count(t, s, `SELECT COUNT(*) FROM agent_grants WHERE id=?`, old.ID) + count(t, s, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`, old.ID) +
+	if n := count(t, s, `SELECT COUNT(*) FROM agent_access WHERE id=?`, old.ID) + count(t, s, `SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`, old.ID) +
 		count(t, s, `SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`, old.ID); n != 0 {
 		t.Errorf("rows left of the expired grant = %d", n)
 	}

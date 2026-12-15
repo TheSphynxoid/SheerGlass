@@ -179,7 +179,7 @@ func (w dropWorld) access(t *testing.T, org string) access {
 	}
 	a.Invites = strs(`SELECT hash FROM invites WHERE org_id=?`)
 	a.Codes = strs(`SELECT hash FROM oauth_codes WHERE org_id=?`)
-	a.Refresh = strs(`SELECT hash FROM refresh_tokens WHERE grant_id IN (SELECT id FROM agent_grants WHERE org_id=?)`)
+	a.Refresh = strs(`SELECT hash FROM refresh_tokens WHERE grant_id IN (SELECT id FROM agent_access WHERE org_id=?)`)
 	hs, err := sc.Holds(ctx, "")
 	if err != nil {
 		t.Fatal(err)

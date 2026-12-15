@@ -714,7 +714,7 @@ func (s *Store) DeleteOrg(ctx context.Context, id string) error {
 			return err
 		}
 		for _, table := range []string{"settings", "secrets", "secret_data_keys", "members", "invites", "api_tokens",
-			"sessions", "agent_grants", "oauth_codes", "approval_holds", "approved_commands",
+			"sessions", "agent_access", "oauth_codes", "approval_holds", "approved_commands",
 			"apps", "roles", "role_bindings", "node_grants", "host_assignments", "objects"} {
 			if _, err := tx.q.ExecContext(ctx, `DELETE FROM `+table+` WHERE org_id=?`, id); err != nil {
 				return err

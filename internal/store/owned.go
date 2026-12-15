@@ -48,7 +48,7 @@ var OwnedTables = map[string]Owned{
 	"role_bindings":    {},
 	"roles":            {},
 	"api_tokens":       {},
-	"agent_grants":     {},
+	"agent_access":     {},
 	"approval_holds":   {},
 	"host_assignments": {},
 	"role_permissions": {Through: "roles"},
@@ -71,4 +71,6 @@ var ExceptionTables = map[string]string{
 	"node_grants":       "box: which organisations may use a node",
 	"sessions":          "looked up by hash before a principal exists",
 	"oauth_codes":       "looked up by hash before a principal exists",
+	"agent_grants": "frozen: emptied by migration N1 so a release before v0.21.0 refuses every agent token; " +
+		"read and written only by those releases",
 }

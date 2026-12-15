@@ -24,7 +24,16 @@ type OAuthClient struct {
 	CreatedAt             time.Time
 }
 
-// AgentGrant is one person's consent for one client in one organisation.
+// The modes of an agent access: careful holds every write for its
+// person; auto also runs the allowlisted fixes at once.
+const (
+	ModeCareful = "careful"
+	ModeAuto    = "auto"
+)
+
+// AgentGrant is one agent access: one person's consent for one client (and
+// label) in one organisation, stored in agent_access. (agent_grants, the
+// table of the releases before, is kept empty: see migration N1.)
 type AgentGrant struct {
 	ID, OrgID, AccountID, ClientID string
 	Scopes                         []string
@@ -32,6 +41,14 @@ type AgentGrant struct {
 	// non-nil slice is no app at all.
 	Apps                           []string
 	CreatedAt, ExpiresAt, LastUsed time.Time
+	// Label tells two agents of one client apart (the client's name by
+	// default). Mode is ModeCareful or ModeAuto: a row with any other
+	// value reads as ModeCareful. AutoActions are the auto entries the
+	// person ticked (never nil). SetByUpgrade marks an access the upgrade
+	// made from a grant, until its person sets its mode.
+	Label, Mode  string
+	AutoActions  []string
+	SetByUpgrade bool
 }
 
 // OAuthCode is an authorisation code (Kind "code") or a device code (Kind
@@ -46,6 +63,10 @@ type OAuthCode struct {
 	LifetimeS                                            int64
 	Used                                                 bool
 	ExpiresAt, LastPoll                                  time.Time
+	// Label, Mode and AutoActions are what the person chose on the
+	// consent page, for the access the code issues.
+	Label, Mode string
+	AutoActions []string
 }
 
 // ApprovalHold is a held risky request. State is pending, approved,
@@ -124,7 +145,7 @@ func (s *Store) OAuthClient(ctx context.Context, id string) (OAuthClient, error)
 func (s *Store) CountUngrantedClients(ctx context.Context) (int, error) {
 	var n int
 	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM oauth_clients WHERE first_party=0
-		AND id NOT IN (SELECT client_id FROM agent_grants)`).Scan(&n)
+		AND id NOT IN (SELECT client_id FROM agent_access)`).Scan(&n)
 	return n, err
 }
 
@@ -132,7 +153,7 @@ func (s *Store) CountUngrantedClients(ctx context.Context) (int, error) {
 // created before before, and returns how many there were.
 func (s *Store) DeleteStaleClients(ctx context.Context, before time.Time) (int, error) {
 	return s.execCount(ctx, `DELETE FROM oauth_clients WHERE first_party=0 AND created_at<?
-		AND id NOT IN (SELECT client_id FROM agent_grants)`, before.UnixNano())
+		AND id NOT IN (SELECT client_id FROM agent_access)`, before.UnixNano())
 }
 
 // ---- grants ----
@@ -146,11 +167,17 @@ func (sc *Scoped) PutGrant(ctx context.Context, g AgentGrant) error {
 	if g.CreatedAt.IsZero() {
 		g.CreatedAt = time.Now().UTC()
 	}
-	_, err := sc.Q().ExecContext(ctx, `INSERT INTO agent_grants(id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used,apps)
-		VALUES(@id,@sg_org,@account,@client,@scopes,@created,@expires,@used,@apps)`,
+	auto, err := joinAuto(g.AutoActions)
+	if err != nil {
+		return err
+	}
+	_, err = sc.Q().ExecContext(ctx, `INSERT INTO agent_access(id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used,apps,
+		label,mode,auto_actions,set_by_upgrade)
+		VALUES(@id,@sg_org,@account,@client,@scopes,@created,@expires,@used,@apps,@label,@mode,@auto,@upgrade)`,
 		sql.Named("id", g.ID), sql.Named("account", g.AccountID), sql.Named("client", g.ClientID), sql.Named("scopes", joinScopes(g.Scopes)),
 		sql.Named("created", ts(g.CreatedAt)), sql.Named("expires", ts(g.ExpiresAt)), sql.Named("used", ts(g.LastUsed)),
-		sql.Named("apps", joinApps(g.Apps)))
+		sql.Named("apps", joinApps(g.Apps)), sql.Named("label", g.Label), sql.Named("mode", grantMode(g.Mode)),
+		sql.Named("auto", auto), sql.Named("upgrade", g.SetByUpgrade))
 	if isUnique(err) {
 		return fmt.Errorf("%w: grant", ErrExists)
 	}
@@ -160,23 +187,65 @@ func (sc *Scoped) PutGrant(ctx context.Context, g AgentGrant) error {
 	return nil
 }
 
-const grantCols = `id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used,apps`
+const grantCols = `id,org_id,account_id,client_id,scopes,created_at,expires_at,last_used,apps,label,mode,auto_actions,set_by_upgrade`
 
 // grantColsQ is grantCols through a handle, apps qualified (a column named
 // like an owned table must be).
-const grantColsQ = `agent_grants.id,agent_grants.org_id,agent_grants.account_id,agent_grants.client_id,agent_grants.scopes,
-	agent_grants.created_at,agent_grants.expires_at,agent_grants.last_used,agent_grants.apps`
+const grantColsQ = `agent_access.id,agent_access.org_id,agent_access.account_id,agent_access.client_id,agent_access.scopes,
+	agent_access.created_at,agent_access.expires_at,agent_access.last_used,agent_access.apps,agent_access.label,agent_access.mode,
+	agent_access.auto_actions,agent_access.set_by_upgrade`
+
+// grantMode is a stored mode as the store returns it: ModeAuto only when it
+// says so, ModeCareful otherwise (an empty or unknown mode fails closed).
+func grantMode(m string) string {
+	if m == ModeAuto {
+		return ModeAuto
+	}
+	return ModeCareful
+}
+
+// joinAuto is auto entries as stored: a JSON array, [] for none.
+func joinAuto(a []string) (string, error) {
+	if a == nil {
+		a = []string{}
+	}
+	b, err := json.Marshal(a)
+	if err != nil {
+		return "", fmt.Errorf("store: auto actions: %w", err)
+	}
+	return string(b), nil
+}
+
+// splitAuto reads stored auto entries; never nil.
+func splitAuto(s string) ([]string, error) {
+	out := []string{}
+	if s == "" {
+		return out, nil
+	}
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil, fmt.Errorf("store: auto actions: %w", err)
+	}
+	if out == nil {
+		out = []string{}
+	}
+	return out, nil
+}
 
 func scanGrant(r rowScanner) (AgentGrant, error) {
 	var g AgentGrant
-	var scopes, apps string
+	var scopes, apps, auto string
 	var created, exp, used int64
-	if err := r.Scan(&g.ID, &g.OrgID, &g.AccountID, &g.ClientID, &scopes, &created, &exp, &used, &apps); err != nil {
+	if err := r.Scan(&g.ID, &g.OrgID, &g.AccountID, &g.ClientID, &scopes, &created, &exp, &used, &apps,
+		&g.Label, &g.Mode, &auto, &g.SetByUpgrade); err != nil {
 		return AgentGrant{}, err
 	}
 	g.Scopes = splitScopes(scopes)
+	g.Mode = grantMode(g.Mode)
 	var err error
 	if g.Apps, err = splitApps(apps); err != nil {
+		return AgentGrant{}, err
+	}
+	if g.AutoActions, err = splitAuto(auto); err != nil {
 		return AgentGrant{}, err
 	}
 	g.CreatedAt, g.ExpiresAt, g.LastUsed = fromTS(created), fromTS(exp), fromTS(used)
@@ -185,7 +254,7 @@ func scanGrant(r rowScanner) (AgentGrant, error) {
 
 // Grant returns a grant by id; ErrNotFound if there is none.
 func (s *Store) Grant(ctx context.Context, id string) (AgentGrant, error) {
-	g, err := scanGrant(s.q.QueryRowContext(ctx, `SELECT `+grantCols+` FROM agent_grants WHERE id=?`, id))
+	g, err := scanGrant(s.q.QueryRowContext(ctx, `SELECT `+grantCols+` FROM agent_access WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentGrant{}, ErrNotFound
 	}
@@ -195,7 +264,7 @@ func (s *Store) Grant(ctx context.Context, id string) (AgentGrant, error) {
 // Grants lists the handle's organisation's grants, oldest first; account
 // "" lists all of them.
 func (sc *Scoped) Grants(ctx context.Context, account string) ([]AgentGrant, error) {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT `+grantColsQ+` FROM agent_grants
+	rows, err := sc.Q().QueryContext(ctx, `SELECT `+grantColsQ+` FROM agent_access
 		WHERE org_id=@sg_org AND (@account='' OR account_id=@account) ORDER BY created_at, id`, sql.Named("account", account))
 	if err != nil {
 		return nil, err
@@ -212,6 +281,31 @@ func (sc *Scoped) Grants(ctx context.Context, account string) ([]AgentGrant, err
 	return out, rows.Err()
 }
 
+// SetGrantMode sets the mode and auto entries of the handle's
+// organisation's access id, and clears its set_by_upgrade mark (its
+// person has chosen). A mode other than ModeCareful or ModeAuto is
+// refused; ErrNotFound if there is no such access there.
+func (sc *Scoped) SetGrantMode(ctx context.Context, id, mode string, auto []string) error {
+	if mode != ModeCareful && mode != ModeAuto {
+		return fmt.Errorf("store: unknown agent mode %q", mode)
+	}
+	a, err := joinAuto(auto)
+	if err != nil {
+		return err
+	}
+	res, err := sc.Q().ExecContext(ctx, `UPDATE agent_access SET mode=@mode, auto_actions=@auto, set_by_upgrade=0
+		WHERE org_id=@sg_org AND id=@id`, sql.Named("mode", mode), sql.Named("auto", a), sql.Named("id", id))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // deleteGrantRows deletes a grant's agent tokens, refresh tokens, codes
 // and open holds, then the grant, in the current executor.
 func (s *Store) deleteGrantRows(ctx context.Context, id string) error {
@@ -220,7 +314,7 @@ func (s *Store) deleteGrantRows(ctx context.Context, id string) error {
 		`DELETE FROM refresh_tokens WHERE grant_id=?`,
 		`DELETE FROM oauth_codes WHERE grant_id=?`,
 		`UPDATE approval_holds SET state='expired' WHERE grant_id=? AND state IN ('pending','approved')`,
-		`DELETE FROM agent_grants WHERE id=?`,
+		`DELETE FROM agent_access WHERE id=?`,
 	} {
 		if _, err := s.q.ExecContext(ctx, q, id); err != nil {
 			return err
@@ -235,7 +329,7 @@ func (s *Store) deleteGrantRows(ctx context.Context, id string) error {
 func (sc *Scoped) DeleteGrant(ctx context.Context, id string) error {
 	return sc.Tx(ctx, func(tx *Scoped) error {
 		var n int
-		if err := tx.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_grants WHERE org_id=@sg_org AND id=@grant`,
+		if err := tx.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_access WHERE org_id=@sg_org AND id=@grant`,
 			sql.Named("grant", id)).Scan(&n); err != nil {
 			return err
 		}
@@ -251,7 +345,7 @@ func (sc *Scoped) DeleteGrant(ctx context.Context, id string) error {
 func (s *Store) revokeGrantsWhere(ctx context.Context, where string, args ...any) (int, error) {
 	var n int
 	err := s.Tx(ctx, func(tx *Store) error {
-		rows, err := tx.q.QueryContext(ctx, `SELECT id FROM agent_grants WHERE `+where, args...)
+		rows, err := tx.q.QueryContext(ctx, `SELECT id FROM agent_access WHERE `+where, args...)
 		if err != nil {
 			return err
 		}
@@ -298,7 +392,7 @@ func (s *Store) DeleteExpiredAgentTokens(ctx context.Context, now time.Time) (in
 func (sc *Scoped) RevokeGrants(ctx context.Context, account string) (int, error) {
 	var n int
 	err := sc.Tx(ctx, func(tx *Scoped) error {
-		rows, err := tx.Q().QueryContext(ctx, `SELECT id FROM agent_grants WHERE org_id=@sg_org AND account_id=@account`,
+		rows, err := tx.Q().QueryContext(ctx, `SELECT id FROM agent_access WHERE org_id=@sg_org AND account_id=@account`,
 			sql.Named("account", account))
 		if err != nil {
 			return err
@@ -337,8 +431,8 @@ func (sc *Scoped) deleteGrantRows(ctx context.Context, id string) error {
 		return fmt.Errorf("%w: a handle needs an organisation", ErrOutOfScope)
 	}
 	for _, q := range []string{
-		`DELETE FROM refresh_tokens WHERE grant_id IN (SELECT id FROM agent_grants WHERE org_id=@sg_org AND id=@grant)`,
-		`DELETE FROM oauth_codes WHERE grant_id IN (SELECT id FROM agent_grants WHERE org_id=@sg_org AND id=@grant)`,
+		`DELETE FROM refresh_tokens WHERE grant_id IN (SELECT id FROM agent_access WHERE org_id=@sg_org AND id=@grant)`,
+		`DELETE FROM oauth_codes WHERE grant_id IN (SELECT id FROM agent_access WHERE org_id=@sg_org AND id=@grant)`,
 	} {
 		if _, err := sc.st.q.ExecContext(ctx, q, sql.Named("sg_org", sc.scope.org), sql.Named("grant", id)); err != nil {
 			return err
@@ -347,7 +441,7 @@ func (sc *Scoped) deleteGrantRows(ctx context.Context, id string) error {
 	for _, q := range []string{
 		`DELETE FROM api_tokens WHERE org_id=@sg_org AND grant_id=@grant`,
 		`UPDATE approval_holds SET state='expired' WHERE org_id=@sg_org AND grant_id=@grant AND state IN ('pending','approved')`,
-		`DELETE FROM agent_grants WHERE org_id=@sg_org AND id=@grant`,
+		`DELETE FROM agent_access WHERE org_id=@sg_org AND id=@grant`,
 	} {
 		if _, err := sc.Q().ExecContext(ctx, q, sql.Named("grant", id)); err != nil {
 			return err
@@ -369,10 +463,14 @@ func (s *Store) RevokeAccountGrants(ctx context.Context, account string) (int, e
 
 // PutCode stores an authorisation or device code (already hashed).
 func (s *Store) PutCode(ctx context.Context, c OAuthCode) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO oauth_codes(hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll,apps)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	auto, err := joinAuto(c.AutoActions)
+	if err != nil {
+		return err
+	}
+	_, err = s.q.ExecContext(ctx, `INSERT INTO oauth_codes(hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll,apps,label,mode,auto_actions)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.Hash, c.Kind, c.UserCodeHash, c.ClientID, c.OrgID, c.AccountID, joinScopes(c.Scopes), c.RedirectURI, c.Challenge, c.Resource,
-		c.LifetimeS, c.State, c.GrantID, c.Used, ts(c.ExpiresAt), ts(c.LastPoll), joinApps(c.Apps))
+		c.LifetimeS, c.State, c.GrantID, c.Used, ts(c.ExpiresAt), ts(c.LastPoll), joinApps(c.Apps), c.Label, grantMode(c.Mode), auto)
 	if isUnique(err) { // a taken code or user code: the caller draws again
 		return fmt.Errorf("%w: code", ErrExists)
 	}
@@ -382,19 +480,23 @@ func (s *Store) PutCode(ctx context.Context, c OAuthCode) error {
 	return nil
 }
 
-const codeCols = `hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll,apps`
+const codeCols = `hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll,apps,label,mode,auto_actions`
 
 func scanCode(r rowScanner) (OAuthCode, error) {
 	var c OAuthCode
-	var scopes, apps string
+	var scopes, apps, auto string
 	var exp, poll int64
 	if err := r.Scan(&c.Hash, &c.Kind, &c.UserCodeHash, &c.ClientID, &c.OrgID, &c.AccountID, &scopes, &c.RedirectURI,
-		&c.Challenge, &c.Resource, &c.LifetimeS, &c.State, &c.GrantID, &c.Used, &exp, &poll, &apps); err != nil {
+		&c.Challenge, &c.Resource, &c.LifetimeS, &c.State, &c.GrantID, &c.Used, &exp, &poll, &apps, &c.Label, &c.Mode, &auto); err != nil {
 		return OAuthCode{}, err
 	}
 	c.Scopes = splitScopes(scopes)
+	c.Mode = grantMode(c.Mode)
 	var err error
 	if c.Apps, err = splitApps(apps); err != nil {
+		return OAuthCode{}, err
+	}
+	if c.AutoActions, err = splitAuto(auto); err != nil {
 		return OAuthCode{}, err
 	}
 	c.ExpiresAt, c.LastPoll = fromTS(exp), fromTS(poll)
@@ -457,11 +559,18 @@ func (s *Store) SetCodeState(ctx context.Context, h, state, grantID string) erro
 
 // ApproveCode approves a pending code for a person: the organisation, the
 // account, the scopes they allowed, the apps (ids; nil: every app, when
-// none were asked for) and the grant's lifetime in seconds. A code that is
-// not pending (or unknown) is ErrNotFound.
-func (s *Store) ApproveCode(ctx context.Context, h, org, account string, scopes, apps []string, lifetimeS int64) error {
-	n, err := s.execCount(ctx, `UPDATE oauth_codes SET state='approved', org_id=?, account_id=?, scopes=?, lifetime_s=?, apps=?
-		WHERE hash=? AND state='pending'`, org, account, joinScopes(scopes), lifetimeS, joinApps(apps), h)
+// none were asked for), the grant's lifetime in seconds, and the access's
+// label, mode and auto entries. A code that is not pending (or unknown) is
+// ErrNotFound.
+func (s *Store) ApproveCode(ctx context.Context, h, org, account string, scopes, apps []string, lifetimeS int64,
+	label, mode string, auto []string) error {
+	a, err := joinAuto(auto)
+	if err != nil {
+		return err
+	}
+	n, err := s.execCount(ctx, `UPDATE oauth_codes SET state='approved', org_id=?, account_id=?, scopes=?, lifetime_s=?, apps=?,
+		label=?, mode=?, auto_actions=?
+		WHERE hash=? AND state='pending'`, org, account, joinScopes(scopes), lifetimeS, joinApps(apps), label, grantMode(mode), a, h)
 	if err != nil {
 		return err
 	}

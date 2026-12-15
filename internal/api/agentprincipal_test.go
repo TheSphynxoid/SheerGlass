@@ -121,7 +121,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	if _, err := svc.authenticate(ctx, c.Token); err != nil {
 		t.Fatalf("live grant: %v", err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM agent_grants WHERE id=?`, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM agent_access WHERE id=?`, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -141,7 +141,7 @@ func TestAgentTokenRefusedAfterGrantEnds(t *testing.T) {
 	if _, err := svc.authenticate(ctx, c.Token); err != nil {
 		t.Fatalf("live grant: %v", err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE agent_grants SET expires_at=0 WHERE id=?`, c.GrantID); err != nil {
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE agent_access SET expires_at=0 WHERE id=?`, c.GrantID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.authenticate(ctx, c.Token); !errors.Is(err, errNoToken) {
@@ -375,7 +375,7 @@ func TestRevocationEndsGrants(t *testing.T) {
 			}
 			return n
 		}
-		return count(`SELECT COUNT(*) FROM agent_grants WHERE id=?`),
+		return count(`SELECT COUNT(*) FROM agent_access WHERE id=?`),
 			count(`SELECT COUNT(*) FROM api_tokens WHERE grant_id=?`),
 			count(`SELECT COUNT(*) FROM refresh_tokens WHERE grant_id=?`)
 	}

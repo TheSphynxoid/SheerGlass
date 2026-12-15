@@ -546,8 +546,17 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 	}
 	// The grant's apps are those consented to (ids; nil when none were
 	// asked for: every app the person reaches).
+	// The access is labelled with its client's name (a client row that is
+	// gone: its id) and starts careful, with no auto entry.
+	label := c.ClientID
+	if cl, err := s.st.OAuthClient(ctx, c.ClientID); err == nil {
+		label = cl.Name
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return OAuthTokens{}, err
+	}
 	g := store.AgentGrant{ID: id, OrgID: c.OrgID, AccountID: c.AccountID, ClientID: c.ClientID, Scopes: c.Scopes, Apps: c.Apps,
-		CreatedAt: now.UTC(), ExpiresAt: now.Add(time.Duration(c.LifetimeS) * time.Second).UTC()}
+		CreatedAt: now.UTC(), ExpiresAt: now.Add(time.Duration(c.LifetimeS) * time.Second).UTC(),
+		Label: label, Mode: store.ModeCareful, AutoActions: []string{}}
 	actx, actor, err := s.agentCtx(ctx, g)
 	if err != nil {
 		return OAuthTokens{}, err

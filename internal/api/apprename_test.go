@@ -367,7 +367,7 @@ func TestRenameKeepsAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := putAgent(t, f.st, org, ada.ID, []string{"read"}, time.Time{})
-	for _, q := range []string{`UPDATE agent_grants SET apps=? WHERE id=?`, `UPDATE api_tokens SET apps=? WHERE grant_id=?`} {
+	for _, q := range []string{`UPDATE agent_access SET apps=? WHERE id=?`, `UPDATE api_tokens SET apps=? WHERE grant_id=?`} {
 		if _, err := store.Unscoped(f.st, "test: an agent limited to the app").ExecContext(ctx, q, `["`+id+`"]`, agent.GrantID); err != nil {
 			t.Fatal(err)
 		}

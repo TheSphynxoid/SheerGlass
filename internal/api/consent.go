@@ -413,7 +413,7 @@ func (s *Service) ConsentDevice(ctx context.Context, a Actor, userCode string, c
 		return err
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
-		if err := tx.ApproveCode(ctx, code.Hash, c.Org, a.Account, got.scopes, got.appIDs, got.lifetimeS); err != nil {
+		if err := tx.ApproveCode(ctx, code.Hash, c.Org, a.Account, got.scopes, got.appIDs, got.lifetimeS, "", store.ModeCareful, nil); err != nil {
 			return err
 		}
 		return s.auditConsent(ctx, tx, a, c.Org, client, "device", true, got)
