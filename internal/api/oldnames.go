@@ -388,3 +388,53 @@ func (s *Service) movedAway(ctx context.Context, st *store.Store, a Actor, name 
 	}
 	return out, nil
 }
+
+// nextAfterRename is what a rename or a move from old to now leaves to do,
+// "" for a move that kept the name.
+func nextAfterRename(old, now string) string {
+	if old == now {
+		return ""
+	}
+	return fmt.Sprintf("change the name in the project's sheerglass.yaml to %q (name: %s) and commit it; until then, a deploy under %q is refused", now, now, old)
+}
+
+// staleNameFor is how long an app says that its project may still have its
+// former name.
+const staleNameFor = 30 * 24 * time.Hour
+
+// staleName is the name that sc's app called name had before, and until
+// when, while its project may still have that: for staleNameFor, or until a
+// spec is deployed under the name now (a redeploy sends none). "" else.
+func (s *Service) staleName(ctx context.Context, sc *store.Scoped, name string) (old string, at time.Time, err error) {
+	data, err := sc.AppData(ctx, name)
+	if errors.Is(err, store.ErrNotFound) || err == nil && data.Name == name {
+		return "", at, nil // gone, or never renamed (or back)
+	}
+	if err != nil {
+		return "", at, err
+	}
+	id, err := readAppID(ctx, sc, name)
+	if err != nil || id == "" {
+		return "", at, err
+	}
+	changes, err := s.nameChanges(ctx, sc, s.st, id)
+	if err != nil {
+		return "", at, err
+	}
+	for _, c := range changes[id] {
+		if c.to == name && c.from != name {
+			old, at = c.from, c.at
+		}
+	}
+	if old == "" || s.now().Sub(at) > staleNameFor {
+		return "", time.Time{}, nil
+	}
+	deploys, err := s.log.List(ctx, sc, audit.Filter{Action: "deploy.start", AppID: id, Since: at})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if slices.ContainsFunc(deploys, func(e audit.Entry) bool { return e.Data["redeploy_of"] == nil }) {
+		return "", time.Time{}, nil
+	}
+	return old, at, nil
+}

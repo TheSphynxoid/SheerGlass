@@ -269,7 +269,7 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 			Data: map[string]any{"from": app, "to": to, "secrets": secrets}}); err != nil {
 			return err
 		}
-		res = RenameResult{From: app, To: to, Secrets: len(secrets), State: store.AppRenaming}
+		res = RenameResult{From: app, To: to, Secrets: len(secrets), State: store.AppRenaming, Next: nextAfterRename(app, to)}
 		return nil
 	})
 	if err != nil {
@@ -381,7 +381,7 @@ func (s *Service) MoveApp(ctx context.Context, a Actor, app string, req MoveRequ
 	if err != nil {
 		return MoveResult{}, err
 	}
-	res := MoveResult{App: app, To: p.To, Name: p.Name, Plan: p, Secrets: len(p.Secrets), State: store.AppMoving}
+	res := MoveResult{App: app, To: p.To, Name: p.Name, Plan: p, Secrets: len(p.Secrets), State: store.AppMoving, Next: nextAfterRename(app, p.Name)}
 	s.unchecked.move(m.src, app, m.dst, p.Name)
 	if s.moveFault != nil {
 		if err := s.moveFault("settle"); err != nil {

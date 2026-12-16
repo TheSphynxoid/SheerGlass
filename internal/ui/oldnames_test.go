@@ -91,3 +91,19 @@ func TestDeployDialogUnderAnOldName(t *testing.T) {
 		t.Error("the preview of a new app")
 	}
 }
+
+// The app's page says that its project may still have the old name, until a
+// spec is deployed under the new one.
+func TestAppPageSaysTheOldName(t *testing.T) {
+	f, owner := renamedFixture(t)
+	const says = "This app was called storefront until "
+	if !strings.Contains(getPage(t, f, "/apps/shop"), says) {
+		t.Error("the page of a renamed app does not say so")
+	}
+	if _, err := f.svc.Deploy(context.Background(), owner, "shop", api.DeployRequest{Spec: oldNameSpec("shop")}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(getPage(t, f, "/apps/shop"), says) {
+		t.Error("the page still says so after a deploy under the new name")
+	}
+}

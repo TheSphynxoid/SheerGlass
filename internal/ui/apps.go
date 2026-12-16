@@ -175,6 +175,9 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	p.Layout.Context = pages.AppNav(app, sec)
 	p.Actions = u.appActions(r, q, app)
 	p.StatusKind, p.Status = appStatus(api.AppStatus{LatestDeployment: d.LatestDeployment}, states[app])
+	if d.RenamedFrom != "" {
+		p.RenamedFrom, p.RenamedAt = d.RenamedFrom, when(*d.RenamedAt)
+	}
 	if p.Domain == "" {
 		p.Domain = "—"
 	}

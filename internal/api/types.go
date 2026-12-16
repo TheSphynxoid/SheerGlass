@@ -103,12 +103,14 @@ type RenameRequest struct {
 
 // RenameResult answers a rename: the names from and to, how many secrets
 // followed the app, and its state: "" once its nodes are composed again,
-// else "renaming" (the settling pass finishes it).
+// else "renaming" (the settling pass finishes it). Next says what is left to
+// do in the project.
 type RenameResult struct {
 	From    string `json:"from"`
 	To      string `json:"to"`
 	Secrets int    `json:"secrets"`
 	State   string `json:"state,omitempty"`
+	Next    string `json:"next,omitempty"`
 }
 
 // MoveRequest asks to move an app into the organisation To (a slug), as
@@ -161,7 +163,8 @@ type MovePlan struct {
 // slug (To) and the app's name there (Name), the plan the move carried out
 // (its digest the one confirmed), how many secrets followed the app, and
 // its state: "" once its nodes are composed again, else "moving" (the
-// settling pass finishes it).
+// settling pass finishes it). Next says what is left to do in the project,
+// "" when the app kept its name.
 type MoveResult struct {
 	App     string   `json:"app"`
 	To      string   `json:"to"`
@@ -169,6 +172,7 @@ type MoveResult struct {
 	Plan    MovePlan `json:"plan"`
 	Secrets int      `json:"secrets"`
 	State   string   `json:"state,omitempty"`
+	Next    string   `json:"next,omitempty"`
 }
 
 // ImageChange is one service's image moving from one reference to another.
@@ -723,6 +727,11 @@ type AppDetail struct {
 	// StateSince is when it was set; nil when State is "".
 	State      string     `json:"state,omitempty"`
 	StateSince *time.Time `json:"state_since,omitempty"`
+	// RenamedFrom is the name the app had until RenamedAt, while its project
+	// may still have it: for 30 days, or until a spec is deployed under the
+	// name now.
+	RenamedFrom string     `json:"renamed_from,omitempty"`
+	RenamedAt   *time.Time `json:"renamed_at,omitempty"`
 }
 
 // JobInfo is one scheduled job of the app's latest spec. Next is the next

@@ -153,7 +153,7 @@ func TestAppRenameRecreatesNothing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if *res != (RenameResult{From: "galerie", To: "perline", Secrets: 1}) {
+			if *res != (RenameResult{From: "galerie", To: "perline", Secrets: 1, Next: nextAfterRename("galerie", "perline")}) {
 				t.Errorf("result %+v", *res)
 			}
 

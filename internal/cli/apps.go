@@ -86,6 +86,9 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 	if d.LatestDeployment != nil && d.LatestDeployment.Commit != "" {
 		fmt.Fprintf(c.Stdout, "commit: %s\n", shortCommit(d.LatestDeployment.Commit))
 	}
+	if d.RenamedFrom != "" {
+		fmt.Fprintf(c.Stdout, "renamed: it was %s until %s; a project whose %s still says so can't deploy to it\n", d.RenamedFrom, when(*d.RenamedAt), SpecFile)
+	}
 	if len(d.Domains) > 0 {
 		fmt.Fprintf(c.Stdout, "domains: %s\n", strings.Join(d.Domains, ", "))
 	}
@@ -170,8 +173,9 @@ func (c *CLI) waitSettled(ctx context.Context, cl *api.Client, app string) error
 
 // appsRename renames an app inside the organisation. Nothing restarts.
 func (c *CLI) appsRename(ctx context.Context, args []string) error {
-	f := c.newFlags("apps rename", "apps rename <app> <new> [--yes]")
-	yes := f.Bool("yes", false, "rename without asking")
+	f := c.newFlags("apps rename", "apps rename <app> <new> [--yes] [--keep-spec]")
+	yes := f.Bool("yes", false, "rename without asking, and change the name in ./"+SpecFile+" if it has the old one")
+	keep := f.Bool("keep-spec", false, "leave ./"+SpecFile+" as it is")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -188,7 +192,7 @@ func (c *CLI) appsRename(ctx context.Context, args []string) error {
 	fmt.Fprintln(c.Stdout, "  nothing restarts; the app's containers, volumes and data keep their names")
 	fmt.Fprintln(c.Stdout, "  its logs, metrics and history stay with the app")
 	fmt.Fprintf(c.Stdout, "  the name %s is free for another app at once\n", app)
-	fmt.Fprintf(c.Stdout, "  change the spec's `name:` to %s by hand before the next deploy: one under %s does not reach this app\n", name, app)
+	fmt.Fprintf(c.Stdout, "  the project's %s has to say name: %s before the next deploy; a deploy under %s is refused\n", SpecFile, name, app)
 	if !*yes {
 		if err := c.confirm(c.Stdout, fmt.Sprintf("rename %s to %s?", app, name)); err != nil {
 			return err
@@ -198,11 +202,10 @@ func (c *CLI) appsRename(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.waitSettled(ctx, cl, res.To); err != nil {
-		return err
-	}
+	settled := c.waitSettled(ctx, cl, res.To)
 	fmt.Fprintf(c.Stdout, "renamed %s to %s (%d secrets followed)\n", res.From, res.To, res.Secrets)
-	return nil
+	c.specFollows(c.Stdout, res.From, res.To, *yes, *keep)
+	return settled
 }
 
 // printMovePlan prints everything the move will do, plainly.
@@ -240,10 +243,11 @@ func printMovePlan(w io.Writer, p *api.MovePlan) {
 // appsMove moves an app into another organisation: it fetches the plan,
 // shows it, asks, and sends the digest of that plan.
 func (c *CLI) appsMove(ctx context.Context, args []string) error {
-	f := c.newFlags("apps move", "apps move <app> --to <org> [--name N] [--yes] [--json]")
+	f := c.newFlags("apps move", "apps move <app> --to <org> [--name N] [--yes] [--keep-spec] [--json]")
 	to := f.String("to", "", "the organisation (slug) to move the app into")
 	name := f.String("name", "", "the app's name there (default: unchanged)")
-	yes := f.Bool("yes", false, "move without asking")
+	yes := f.Bool("yes", false, "move without asking, and change the name in ./"+SpecFile+" if it has the old one")
+	keep := f.Bool("keep-spec", false, "leave ./"+SpecFile+" as it is")
 	jsonOut := f.Bool("json", false, "print the result as JSON")
 	pos, err := f.parse(args)
 	if err != nil {
@@ -286,11 +290,13 @@ func (c *CLI) appsMove(ctx context.Context, args []string) error {
 		if res.State != "" {
 			fmt.Fprintf(c.Stderr, "%s is still %s; run sheerglass org use %s, then sheerglass apps or ps to watch it\n", res.Name, res.State, res.To)
 		}
+		c.specFollows(c.Stderr, res.App, res.Name, *yes, *keep)
 		return printJSON(c.Stdout, res)
 	}
 	fmt.Fprintf(c.Stdout, "moved %s to %s as %s (%d secrets followed)\n", res.App, res.To, res.Name, res.Secrets)
 	if res.State != "" {
 		fmt.Fprintf(c.Stdout, "%s is still %s; run sheerglass org use %s, then sheerglass apps or ps to watch it\n", res.Name, res.State, res.To)
 	}
+	c.specFollows(c.Stdout, res.App, res.Name, *yes, *keep)
 	return nil
 }

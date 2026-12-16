@@ -217,6 +217,7 @@ type MoveDoneView struct {
 	Secrets               int
 	Settling              bool
 	CSRF                  string
+	Next                  string // what is left to do in the project
 }
 
 // has reports whether the app's Actions menu has an item.
@@ -245,6 +246,11 @@ templ AppHeader(p AppProps, sub string) {
 		}
 	</div>
 	@SectionNotice(p.Notice, "app")
+	if p.RenamedFrom != "" {
+		@components.Banner(components.BannerWarn, "Renamed", nil) {
+			{ "This app was called " + p.RenamedFrom + " until " + p.RenamedAt + ". If its project's sheerglass.yaml still says so, change it to name: " + p.Name + ": a deploy under the old name is refused." }
+		}
+	}
 	if p.Actions.CanDeploy {
 		if p.Actions.Deploy != nil {
 			@DeployDialog(*p.Actions.Deploy)
@@ -273,7 +279,8 @@ templ RenameDialog(app, csrf string) {
 			<p class="modal-note">
 				The app takes the new name in this organisation, and its old name is free at once. Only records change:
 				no container is stopped, recreated or renamed, and its data, backups, logs and history stay with it.
-				Approvals waiting for it expire.
+				Approvals waiting for it expire. Afterwards, change <code>name:</code> in the project's sheerglass.yaml to the
+				new name: a deploy under the old one is refused until then.
 			</p>
 			<label class="field">
 				<span class="label">New name</span>
@@ -440,6 +447,9 @@ templ MoveDone(v MoveDoneView) {
 		</p>
 		if v.Settling {
 			<p class="panel-note">Its nodes are still being composed with the new records; it settles on its own shortly.</p>
+		}
+		if v.Next != "" {
+			<p class="panel-note">{ "Still to do: " + v.Next + "." }</p>
 		}
 		<p class="panel-note">It is no longer in this organisation: switch to { v.ToName } to see it.</p>
 	</div>

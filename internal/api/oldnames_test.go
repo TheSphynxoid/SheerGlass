@@ -633,3 +633,43 @@ func TestOldNameAfterAMove(t *testing.T) {
 		t.Errorf("boutique in acme: %s", msg)
 	}
 }
+
+// TestProjectMayHaveTheOldName: the answer of a rename says what is left to
+// do, and the app says its former name for 30 days, or until a spec is
+// deployed under the new one; a redeploy, which sends none, changes nothing.
+func TestProjectMayHaveTheOldName(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	from := func() string {
+		t.Helper()
+		d, err := svc.App(ctx, owner, "shop")
+		if err != nil || (d.RenamedFrom == "") != (d.RenamedAt == nil) {
+			t.Fatalf("%q %v, %v", d.RenamedFrom, d.RenamedAt, err)
+		}
+		return d.RenamedFrom
+	}
+	res, err := svc.RenameApp(ctx, owner, "storefront", RenameRequest{Name: "shop"})
+	want := `change the name in the project's sheerglass.yaml to "shop" (name: shop) and commit it; until then, a deploy under "storefront" is refused`
+	if err != nil || res.Next != want {
+		t.Errorf("next %q, %v", res.Next, err)
+	}
+	if got := from(); got != "storefront" {
+		t.Errorf("after the rename: %q", got)
+	}
+	if _, err := svc.Redeploy(ctx, owner, "shop", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := from(); got != "storefront" {
+		t.Errorf("after a redeploy: %q", got)
+	}
+	svc.clock = func() time.Time { return time.Now().Add(staleNameFor + time.Hour) }
+	if got := from(); got != "" {
+		t.Errorf("after 30 days: %q", got)
+	}
+	svc.clock = nil
+	markDone(t, f, "shop")
+	deployPlain(t, f, "shop")
+	if got := from(); got != "" {
+		t.Errorf("after a deploy under the new name: %q", got)
+	}
+}

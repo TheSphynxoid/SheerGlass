@@ -1473,8 +1473,14 @@ an app moves at most once: a move back into its original organisation is
 refused, so check the target before you confirm.
 
 After either, change `name:` in the project's `sheerglass.yaml` to the new
-name and commit it: a deploy under the old name does not reach this app. It is
-refused or, once another app has taken that name, goes to the other app.
+name and commit it; a deploy under the old name is refused until then. Run in
+a folder whose `sheerglass.yaml` has the old name, `apps rename` and
+`apps move` offer to change it, with `--yes` they do and say so, and with
+`--keep-spec` they leave it. They change the name alone and never commit. The
+API's answer says what is left to do in `next`. For 30 days, or until a spec
+is deployed under the new name, the app's page, `sheerglass app` and the API
+(`renamed_from`, `renamed_at`) say that its project may still have the old
+one.
 
 In the web UI both are in the app page's Actions menu, shown only to whoever
 may use them: Rename to a person with `app.manage` on the organisation,

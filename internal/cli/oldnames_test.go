@@ -249,3 +249,64 @@ func TestWhatAnAgentReads(t *testing.T) {
 		t.Errorf("apps %+v, %v", as, err)
 	}
 }
+
+// byteReader hands out one byte at a time, as a terminal does a line: the
+// command's second question finds its own answer.
+type byteReader struct{ r io.Reader }
+
+func (b byteReader) Read(p []byte) (int, error) { return b.r.Read(p[:min(len(p), 1)]) }
+
+// TestRenameTakesTheProjectAlong: a rename, and a move with a new name, in a
+// folder whose spec has the old name, change it once told yes or with --yes;
+// --keep-spec, a no, another app's spec and none leave the folder and say
+// what is left to do. The command succeeds either way: the app is renamed.
+func TestRenameTakesTheProjectAlong(t *testing.T) {
+	const spec = "name: \"galerie\" # galerie\r\nservices:\n  web:\n    image: galerie\n"
+	changed := strings.Replace(spec, `"galerie"`, `"perline"`, 1)
+	other := strings.Replace(spec, `"galerie"`, "blog", 1)
+	rename, move := "apps rename galerie perline", "apps move galerie --to acme --name perline"
+	for _, c := range []struct{ name, args, answers, spec, want, says string }{
+		{"--yes", rename + " --yes", "", spec, changed, "still has to be committed"},
+		{"asked", rename, "y\ny\n", spec, changed, "still has to be committed"},
+		{"told no", rename, "y\nn\n", spec, spec, "left to do"},
+		{"--keep-spec", rename + " --yes --keep-spec", "", spec, spec, "left to do"},
+		{"another app's", rename + " --yes", "", other, other, "left to do"},
+		{"no spec", rename + " --yes", "", "", "", "left to do"},
+		{"move", move + " --yes", "", spec, changed, "still has to be committed"},
+		{"move --json", move + " --yes --json", "", spec, changed, "still has to be committed"},
+		{"move --keep-spec", move + " --yes --keep-spec", "", spec, spec, "left to do"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			var posted []api.MoveRequest
+			var renamed []string
+			serveMove(t, h, &posted, &renamed)
+			dir := t.TempDir()
+			if c.spec != "" {
+				dir = writeSpec(t, c.spec)
+			}
+			t.Chdir(dir)
+			if c.answers != "" {
+				h.onTerminal(t, "")
+				h.cli.Stdin = byteReader{strings.NewReader(c.answers)}
+			}
+			if code := h.run(strings.Fields(c.args)...); code != 0 {
+				t.Fatalf("exit %d: %s", code, h.stderr)
+			}
+			if b, _ := os.ReadFile(SpecFile); string(b) != c.want {
+				t.Errorf("the file is now %q", b)
+			}
+			out := h.stdout.String()
+			if strings.Contains(c.args, "--json") {
+				var res api.MoveResult
+				if err := json.Unmarshal([]byte(out), &res); err != nil {
+					t.Errorf("stdout is not the result alone: %s", out)
+				}
+				out = h.stderr.String()
+			}
+			if !strings.Contains(out, c.says) {
+				t.Errorf("output lacks %q: %s", c.says, out)
+			}
+		})
+	}
+}
