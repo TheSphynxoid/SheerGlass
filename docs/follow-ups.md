@@ -118,6 +118,11 @@ listed.
   a 5-minute interval holds the deploy that long. Above 10 minutes the
   service is replaced stop-first instead. Fix if it matters: clamp the
   interval of the new container.
+- **Docker before 25 does not create a container on more than one
+  network.** The agent names all of a container's networks when it creates
+  it, which API 1.44 was the first to take. docs/install.md asks for Docker
+  25. Fix if it matters: below 1.44, create it on the first network and
+  connect the others before it starts (services and runs).
 - **A roll can wait about twice the health wait.** The new container has
   the health wait (2 min) to get healthy, then up to the health wait again
   to pass its check after it rejoins its networks; a deploy with several
