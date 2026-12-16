@@ -193,7 +193,7 @@ func (u *Upgrader) encryptOldBackup(ctx context.Context, dir string, named bool,
 				return false, fmt.Errorf("%s was left as it is: %w", dir, err)
 			}
 		}
-		if err := encryptDB(plain, dir, master, m.Label); err != nil {
+		if err := encryptDB(plain, filepath.Join(dir, encryptedDB), master, m.Label); err != nil {
 			return false, fmt.Errorf("%s was left as it is: encrypt its database: %w", dir, err)
 		}
 	}

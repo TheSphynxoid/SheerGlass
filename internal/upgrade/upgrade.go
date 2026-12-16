@@ -197,6 +197,8 @@ type Upgrader struct {
 	workInMemory bool
 	rehearsal    Rehearsal
 	lastStart    startup.Progress // what the progress file said before the restart
+	dbMark       string           // the live database as it was copied (dbMark)
+	checkedAt    time.Time        // when it was last seen to be so
 	outcome      Outcome          // what the last Run did
 }
 
@@ -376,7 +378,6 @@ func (u *Upgrader) Run(ctx context.Context) error {
 		return fmt.Errorf("copy aside: %w (nothing was changed)", err)
 	}
 	u.step("backed up")
-	u.leaveWork()
 	// From here on the box changes: finish (or roll back) whatever happens
 	// to the caller.
 	work := context.WithoutCancel(ctx)
@@ -387,9 +388,6 @@ func (u *Upgrader) Run(ctx context.Context) error {
 	}
 	u.logf("release installed in %s", rel)
 	u.logf("copied the current release (%s) aside to %s", orUnknown(u.from), dir)
-	if err := u.prune(dir, !p.server); err != nil {
-		u.logf("warning: pruning old backups and releases: %v", err)
-	}
 	if p.server {
 		if err := u.upgradeServer(work, p, dir, m); err != nil {
 			if p.agent {
@@ -425,6 +423,11 @@ func orUnknown(v string) string {
 // (through the release now running) and returns err.
 func (u *Upgrader) finish(ctx context.Context, dir string, m *manifest, err error) error {
 	u.outcome = Outcome{Backup: dir, Server: m.Server, Agent: m.Agent}
+	// Only now: until the switch, the server writes, and a rollback must find
+	// what it needs.
+	if perr := u.prune(dir, m.AgentOnly); perr != nil {
+		u.logf("warning: pruning old backups and releases: %v", perr)
+	}
 	if werr := writeManifest(dir, m); werr != nil {
 		u.logf("warning: saving the outcome in %s: %v", dir, werr)
 	}
@@ -642,8 +645,8 @@ func (u *Upgrader) unfinished() string {
 // directory. The folder gets its name once it is whole, so one that has it can
 // be rolled back to. Nothing is left after an error.
 //
-// The server runs meanwhile. What it writes between the copy and its restart,
-// some moments later, is lost on a rollback.
+// The server runs meanwhile. swapServer copies the database again right before
+// the switch if the server wrote since (freshenDB).
 func (u *Upgrader) backup(ctx context.Context, p *plan, rel string) (_ string, _ *manifest, err error) {
 	now := u.Now().UTC()
 	if err := os.MkdirAll(u.Paths.Backups, 0o700); err != nil {
@@ -930,6 +933,7 @@ func (u *Upgrader) upgradeServer(ctx context.Context, p *plan, dir string, m *ma
 	u.logf("server: switching to the new release")
 	m.Server = PartUpgrading
 	err := u.swapServer(ctx, p, dir, m)
+	u.leaveWork()
 	if err == nil {
 		err = u.healthy(ctx)
 	}
@@ -1019,20 +1023,47 @@ func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manif
 		defer u.step("linked")
 		return linkBinary(filepath.Join(m.Release, ServerBin), filepath.Join(u.Paths.Bin, ServerBin))
 	}
+	// fresh takes the copy of the database again when the server wrote since.
+	// The new release hasn't run, so after an error the database needs no
+	// restoring.
+	fresh := func() (bool, error) {
+		again, err := u.freshenDB(ctx, dir, m)
+		if err != nil {
+			m.DB = false
+			return false, fmt.Errorf("take the copy of the database again: %w", err)
+		}
+		return again, nil
+	}
 	if m.Socket && !p.changes(units.Socket) && !p.changes(units.PublicSocket) {
 		// The socket holds the address: switch the binary, and restart while
-		// requests wait in the socket's backlog.
+		// requests wait in the socket's backlog. The server runs until then,
+		// so its database is copied again for as long as it wrote meanwhile,
+		// three times at most.
+		for range 3 {
+			if again, err := fresh(); err != nil {
+				return err
+			} else if !again {
+				break
+			}
+		}
 		if err := link(); err != nil {
 			return err
 		}
 		if err := u.Systemd.Systemctl(ctx, "restart", units.Server); err != nil {
 			return err
 		}
+		if m.DB {
+			u.logf("server: a rollback loses at most what the old server wrote in the %s between the last look at its database and its restart",
+				u.Now().Sub(u.checkedAt).Round(time.Millisecond))
+		}
 	} else {
 		// A first move onto the socket, or a changed socket (new listen):
 		// stop both, then start the new socket and server. Requests are
 		// refused briefly.
 		if err := u.Systemd.Systemctl(ctx, append([]string{"stop"}, u.serverStopSet(ctx)...)...); err != nil {
+			return err
+		}
+		if _, err := fresh(); err != nil {
 			return err
 		}
 		if err := link(); err != nil {

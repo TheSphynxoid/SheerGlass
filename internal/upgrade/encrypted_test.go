@@ -694,6 +694,8 @@ func TestStoppedAtEachStep(t *testing.T) {
 	steps := map[string][]string{
 		"upgrade": {"rehearsal copied", "rehearsed", "release installed", "binaries copied", "database copied", "database encrypted", "manifest written",
 			"backed up", "units written", "linked", "daemon-reload", "restart " + units.Server, "started", "enable " + units.Socket + " " + units.Server},
+		// The server wrote after its database was copied: it is copied again.
+		"written":  {"database copied again", "linked", "restart " + units.Server},
 		"rollback": {"backup opened", "stop " + units.Socket + " " + units.Server, "new server stopped", "WAL folded", "WAL removed", "database replaced", "binary back", "started"},
 	}
 	for kind, list := range steps {
@@ -702,6 +704,9 @@ func TestStoppedAtEachStep(t *testing.T) {
 				t.Parallel()
 				b := oldBox(t)
 				before := rows(t, b.paths.StateDB)
+				if kind == "written" {
+					before = rowsWritten(t, b.paths.StateDB)
+				}
 				cmd := exec.Command(os.Args[0], "-test.run=^TestStoppedAtEachStep$")
 				cmd.Env = append(os.Environ(), "SG_KILL_ROOT="+filepath.Dir(b.paths.Bin), "SG_KILL_AT="+step, "SG_KILL_KIND="+kind)
 				out, err := cmd.CombinedOutput()
@@ -715,7 +720,7 @@ func TestStoppedAtEachStep(t *testing.T) {
 					t.Fatal("the old release would start with another database")
 				}
 				u := b.upgrader(true, false)
-				if kind == "upgrade" {
+				if kind != "rollback" {
 					must(t, u.Run(context.Background()))
 					if !b.runsNew() {
 						t.Error("the next upgrade did not get there")
@@ -743,7 +748,10 @@ func killedRun(t *testing.T) {
 	rolling := false
 	stop := func(step string) {
 		rolling = rolling || step == "backup opened"
-		if step == at && (kind == "upgrade" || rolling) {
+		if kind == "written" && step == "backed up" {
+			writeMeanwhile(t, b.paths.StateDB)
+		}
+		if step == at && (kind != "rollback" || rolling) {
 			os.Exit(77)
 		}
 	}
@@ -850,4 +858,82 @@ func TestBackupThatDoesntReadBackStops(t *testing.T) {
 		t.Errorf("something changed: %v", b.dirs())
 	}
 	b.noLeftovers(t)
+}
+
+// writeMeanwhile is a write of the old server's after its database was copied.
+func writeMeanwhile(t *testing.T, path string) {
+	t.Helper()
+	onDB(t, path, func(db *sql.DB) {
+		for _, q := range []string{`CREATE TABLE IF NOT EXISTS written_meanwhile(x)`, `INSERT INTO written_meanwhile VALUES ('a deploy')`} {
+			_, err := db.Exec(q)
+			must(t, err)
+		}
+	})
+}
+
+// rowsWritten is rows of the database at path once writeMeanwhile has written.
+func rowsWritten(t *testing.T, path string) string {
+	t.Helper()
+	cp := filepath.Join(t.TempDir(), "copy.db")
+	must(t, os.WriteFile(cp, readFile(t, path), 0o600))
+	writeMeanwhile(t, cp)
+	return rows(t, cp)
+}
+
+func readFile(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	must(t, err)
+	return b
+}
+
+// What the old server writes after its database was copied is in the backup:
+// with the socket it is copied again right before the restart; without, after
+// the server stopped.
+func TestWritesDuringTheUpgradeAreKept(t *testing.T) {
+	for name, socket := range map[string]bool{"with the socket": true, "stopped first": false} {
+		t.Run(name, func(t *testing.T) {
+			b := oldBox(t)
+			b.sd.active[units.Socket] = socket
+			want := rowsWritten(t, b.paths.StateDB)
+			var log bytes.Buffer
+			u := b.upgrader(true, false)
+			u.Log = &log
+			copies := 0
+			u.at = func(step string) {
+				switch step {
+				case "backed up":
+					writeMeanwhile(t, b.paths.StateDB)
+				case "database copied", "database copied again":
+					copies++
+				}
+			}
+			must(t, u.Run(context.Background()))
+			if copies != 2 {
+				t.Errorf("copied %d times", copies)
+			}
+			if socket && !strings.Contains(log.String(), "a rollback loses at most what the old server wrote in the") {
+				t.Errorf("log:\n%s", log.String())
+			}
+			u = b.upgrader(true, false)
+			rp, err := u.PlanRollback("", true, false)
+			must(t, err)
+			must(t, u.Rollback(context.Background(), rp))
+			if rows(t, b.paths.StateDB) != want {
+				t.Error("the rollback lost what was written after the first copy")
+			}
+		})
+	}
+}
+
+// Without a write, the copy isn't taken again.
+func TestNoWriteNoSecondCopy(t *testing.T) {
+	b := oldBox(t)
+	u := b.upgrader(true, false)
+	again := false
+	u.at = func(step string) { again = again || step == "database copied again" }
+	must(t, u.Run(context.Background()))
+	if again {
+		t.Error("copied again")
+	}
 }

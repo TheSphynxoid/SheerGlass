@@ -1356,7 +1356,13 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    `manifest.v2.json` (`manifest.json` for an agent-only upgrade) what was done.
 6. Upgrades the server. It writes the units, switches the link and restarts
    sheerglassd. The socket holds the address meanwhile, so requests wait
-   instead of failing. It then waits up to 60 seconds
+   instead of failing. Right before the switch it looks whether the server has
+   written to its database since the copy of step 5, and if so copies it again,
+   up to three times while it still runs. So a rollback loses only what the
+   server wrote between that last look and its restart: usually well under a
+   second, and `upgrade.log` says how long it was. Where the socket is new or
+   changes, the server is stopped first and copied then, so nothing is lost.
+   Older backups and releases are pruned only after the switch. It then waits up to 60 seconds
    (`--health-timeout` on the box) for the API to answer with the new
    version and the audit chain to verify, and checks that the server is
    still running 3 seconds later. While the new server brings its database up to

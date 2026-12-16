@@ -1035,6 +1035,34 @@ func TestReportRaisesGenerationAfterReset(t *testing.T) {
 	}
 }
 
+// A rollback of the server's upgrade can lose a deploy that a node has already
+// applied: the restored database's counter is behind the node. The node's next
+// report raises it, also when the node refused an assignment as not newer
+// meanwhile, and the deploy after that is applied.
+func TestRollbackThatLostADeployStopsNoNode(t *testing.T) {
+	f := newFixture(t, 50*time.Millisecond)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.node.Assignment(ctx, f.nodeID, 0)
+	if err != nil || a == nil || a.Generation != 1 {
+		t.Fatalf("first assignment = %+v, %v", a, err)
+	}
+	// The node applied generation 2, a deploy that the rollback lost, and
+	// refused a 2 that the server, back at 1, offered meanwhile.
+	if err := f.node.Report(ctx, f.nodeID, Report{Generation: 2, Seen: 2, Containers: []ContainerState{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, err = f.node.Assignment(ctx, f.nodeID, 2)
+	if err != nil || a == nil || a.Generation <= 2 || !slices.Contains(containerNames(a), objName(t, f.st, org, "blog", "site")) {
+		t.Fatalf("assignment after the report = %+v, %v; want one newer than 2", a, err)
+	}
+}
+
 func TestReportRaisesGenerationToSeen(t *testing.T) {
 	// The agent applied 7 and rejected 9; the next assignment must be 10.
 	f := newFixture(t, 50*time.Millisecond)

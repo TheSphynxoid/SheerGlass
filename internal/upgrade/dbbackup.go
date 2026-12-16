@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
@@ -103,8 +104,7 @@ func (u *Upgrader) backupDB(ctx context.Context, dir string, m *manifest) error 
 	}
 	plain := filepath.Join(u.work, plainDB)
 	defer os.Remove(plain)
-	mctx, done := u.watchMemory(ctx)
-	if err := done(u.snapshot(mctx, plain)); err != nil {
+	if err := u.copyDB(ctx, plain); err != nil {
 		return err
 	}
 	u.step("database copied")
@@ -116,7 +116,7 @@ func (u *Upgrader) backupDB(ctx context.Context, dir string, m *manifest) error 
 		return fmt.Errorf("check the copy of the database: %w", err)
 	}
 	m.Format, m.KeyID, m.Label = formatV2, id, newLabel()
-	if err := encryptDB(plain, dir, u.master, m.Label); err != nil {
+	if err := encryptDB(plain, filepath.Join(dir, encryptedDB), u.master, m.Label); err != nil {
 		return fmt.Errorf("encrypt the copy of the database: %w", err)
 	}
 	u.step("database encrypted")
@@ -124,18 +124,113 @@ func (u *Upgrader) backupDB(ctx context.Context, dir string, m *manifest) error 
 	return nil
 }
 
+// copyDB copies the live database to plain, and notes how it was just before.
+func (u *Upgrader) copyDB(ctx context.Context, plain string) error {
+	mark, err := dbMark(u.Paths.StateDB)
+	if err != nil {
+		return err
+	}
+	at := u.Now()
+	mctx, done := u.watchMemory(ctx)
+	if err := done(u.snapshot(mctx, plain)); err != nil {
+		return err
+	}
+	u.dbMark, u.checkedAt = mark, at
+	return nil
+}
+
+// dbMark changes whenever the database at path is written to: the change
+// counter in its header, the size and time of its file, and, while its WAL holds
+// anything, the WAL's size and time and the change counter, frame count and salt
+// in the WAL index. A reader changes none of them.
+func dbMark(path string) (string, error) {
+	part := func(p string, head int, fields ...[2]int) (string, int64, error) {
+		fi, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			return "-", 0, nil
+		} else if err != nil {
+			return "", 0, err
+		}
+		if !fi.Mode().IsRegular() {
+			return "", 0, fmt.Errorf("%s is not a regular file", p)
+		}
+		out := fmt.Sprintf("%d/%d", fi.Size(), fi.ModTime().UnixNano())
+		if head > 0 {
+			b, err := readHead(p, head)
+			if err != nil {
+				return "", 0, err
+			}
+			for _, f := range fields {
+				if f[1] <= len(b) {
+					out += fmt.Sprintf("/%x", b[f[0]:f[1]])
+				}
+			}
+		}
+		return out, fi.Size(), nil
+	}
+	db, _, err := part(path, 28, [2]int{24, 28})
+	if err != nil {
+		return "", err
+	}
+	wal, size, err := part(path+"-wal", 0)
+	if err != nil || size == 0 {
+		return db, err // without a WAL, every write is in the file
+	}
+	shm, _, err := part(path+"-shm", 40, [2]int{8, 12}, [2]int{16, 20}, [2]int{32, 40})
+	return strings.Join([]string{db, wal, shm}, " "), err
+}
+
+// freshenDB takes the copy of the database in the backup dir again when the
+// server has written to it since the copy was taken, so that a rollback loses
+// none of that. It reports whether it did. dir is a whole backup at every
+// moment: the new copy takes the old one's place once it reads back.
+func (u *Upgrader) freshenDB(ctx context.Context, dir string, m *manifest) (bool, error) {
+	if !m.DB {
+		return false, nil
+	}
+	mark, err := dbMark(u.Paths.StateDB)
+	if err != nil {
+		return false, err
+	}
+	if mark == u.dbMark {
+		u.checkedAt = u.Now()
+		return false, nil
+	}
+	plain := filepath.Join(u.work, plainDB)
+	defer os.Remove(plain)
+	if err := u.copyDB(ctx, plain); err != nil {
+		return false, err
+	}
+	if err := store.CheckKey(ctx, plain, u.DBOptions(u.master)); err != nil {
+		return false, fmt.Errorf("check the copy of the database: %w", err)
+	}
+	next := filepath.Join(dir, "."+encryptedDB+".next")
+	if err := encryptDB(plain, next, u.master, m.Label); err != nil {
+		return false, fmt.Errorf("encrypt the copy of the database: %w", err)
+	}
+	if err := os.Rename(next, filepath.Join(dir, encryptedDB)); err != nil {
+		return false, errors.Join(err, os.Remove(next))
+	}
+	if err := syncDir(dir); err != nil {
+		return false, err
+	}
+	u.step("database copied again")
+	m.DBTime = u.checkedAt.UTC()
+	return true, writeManifest(dir, m)
+}
+
 // encryptWritten is called once encryptDB has written its file; for tests.
 var encryptWritten = func(path string) {}
 
-// encryptDB writes plain to dir's encryptedDB, flushed, reads it back, and
-// compares. After an error there is none.
-func encryptDB(plain, dir string, master []byte, label string) error {
+// encryptDB writes plain to dst, encrypted as the encryptedDB of the backup
+// with label, flushed, reads it back, and compares. After an error there is
+// none.
+func encryptDB(plain, dst string, master []byte, label string) error {
 	in, err := os.Open(plain)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	dst := filepath.Join(dir, encryptedDB)
 	r, w := io.Pipe()
 	go func() { w.CloseWithError(atrest.EncryptFile(w, in, master, label+"/"+encryptedDB)) }()
 	err = writeFrom(dst, r, 0o600)
@@ -289,4 +384,25 @@ func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 	}
 	u.step("database replaced")
 	return syncDir(filepath.Dir(db))
+}
+
+// readHead reads the first n bytes of path, or fewer if it is shorter, as
+// readSmallFile does: no link is followed, and only a regular file is read.
+func readHead(path string, n int) ([]byte, error) {
+	f, err := openNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	b := make([]byte, n)
+	k, err := io.ReadFull(f, b)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	return b[:k], nil
 }
