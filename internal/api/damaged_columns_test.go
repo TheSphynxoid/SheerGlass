@@ -18,6 +18,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -500,6 +501,32 @@ func (b *columnBox) nodeWorks(t *testing.T, d damage) {
 	}
 }
 
+// downIsTold wants each organisation told that the node is down, whatever
+// is damaged: before the node sends anything that would replace it. What a
+// start composed again is work the node may be silent for (nodeWorkMax), but a
+// damaged report is no work.
+func (b *columnBox) downIsTold(t *testing.T, d damage) {
+	t.Helper()
+	ctx, svc := context.Background(), b.srv.Service()
+	now := time.Now()
+	restartWatch(svc)
+	after := nodeWorkMax + time.Minute
+	if d.table == "node_reports" {
+		after = nodeDownAfter + time.Minute
+	}
+	for _, at := range []time.Time{now, now.Add(after)} {
+		if err := svc.NotifyWatch(ctx, at); err != nil {
+			t.Logf("the watch pass: %v", err)
+		}
+	}
+	for _, o := range []string{org, b.acme.ID} {
+		if es := pendingOf(t, b.fixture, o, false, notify.NodeDown); len(es) != 1 {
+			t.Errorf("%s was told %d times that the node is down, want once", o, len(es))
+		}
+	}
+	restartWatch(svc)
+}
+
 // readsWork wants what an organisation's people see, and the server's own
 // passes, to go on: orgs without the one whose settings can't be read.
 func (b *columnBox) readsWork(t *testing.T, d damage, orgs ...string) {
@@ -648,6 +675,7 @@ func TestDamagedValueStopsOnlyItsOwn(t *testing.T) {
 							t.Errorf("at the start: %v", err)
 						}
 					}
+					b.downIsTold(t, d)
 					if d.table == "assignments" && stops == stopsTheBox {
 						// Nothing is composed: the node keeps what it runs.
 						for _, a := range b.apps {

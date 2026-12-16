@@ -236,10 +236,10 @@ func (s *Service) nodeWorks(ctx context.Context, n store.Node, now time.Time) (b
 		Seen       int64 `json:"seen"`
 	}
 	body, _, err := s.st.NodeReportOf(ctx, n.ID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err != nil && !errors.Is(err, store.ErrNotFound) && !unreadable(err) {
 		return false, err
 	}
-	if err == nil && json.Unmarshal([]byte(body), &rep) != nil {
+	if unreadable(err) || err == nil && json.Unmarshal([]byte(body), &rep) != nil {
 		rep.Generation = gen // it says nothing: no reason to wait
 	}
 	if max(rep.Generation, rep.Seen) >= gen {
