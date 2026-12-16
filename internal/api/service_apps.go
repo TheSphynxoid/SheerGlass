@@ -126,6 +126,17 @@ func (s *Service) undeployed(ctx context.Context, sc *store.Scoped, app string) 
 	return len(ms) > 0, err
 }
 
+// noSpec is the answer for what needs the spec of app, which has none: that it
+// was never deployed, if sc reaches such an app, else that there is none.
+func (s *Service) noSpec(ctx context.Context, sc *store.Scoped, app string) error {
+	if ok, err := s.undeployed(ctx, sc, app); err != nil {
+		return err
+	} else if ok {
+		return serviceErr(KindConflict, "app %q was never deployed: deploy it first", app)
+	}
+	return serviceErr(KindNotFound, "app %q has no spec", app)
+}
+
 // undeployedSummary is the summary of an app that was never deployed.
 func undeployedSummary(app string) AppSummary {
 	return AppSummary{Name: app, Status: StatusNone, Domains: []string{}}
