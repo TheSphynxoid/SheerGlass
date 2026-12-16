@@ -274,6 +274,61 @@ func TestThemeInPlace(t *testing.T) {
 	}
 }
 
+// Every full page follows the browser's choice, on both listeners, signed in
+// and out: also the ones outside the shell, which have no switch.
+func TestThemeOnEveryPage(t *testing.T) {
+	f := newSecretsFixture(t)
+	p := newPublicFixtureOver(t, f.uiFixture)
+	p.signInPublic(t)
+	paths := map[string]string{"GET /device": "/device", "GET /oauth/authorize": "/oauth/authorize"}
+	for key, path := range readRoutes {
+		paths[key] = path
+	}
+	for _, l := range []struct {
+		name, url, cookie string
+		served            []Route
+		client            *http.Client
+	}{
+		{"private", f.hs.URL, "sg_theme=light", f.ui.Served(), f.client},
+		{"public", p.pub.URL, "__Host-sg_theme=light", p.ui.Served(), p.client},
+	} {
+		served := map[Route]bool{}
+		for _, r := range l.served {
+			served[r] = true
+		}
+		for _, rt := range routes {
+			if rt.Method != http.MethodGet || rt.guard == stream || !served[rt.Route] ||
+				rt.Pattern == "/settings/updates/status" { // a part of the Updates page
+				continue
+			}
+			path, ok := paths[routeKey(rt.Route)]
+			if !ok {
+				continue // TestNoSecretsInPages wants a sample or a reason
+			}
+			full := 0
+			anon := &http.Client{Transport: l.client.Transport, CheckRedirect: l.client.CheckRedirect} // no jar, no session
+			for who, c := range map[string]*http.Client{"signed in": l.client, "signed out": anon} {
+				req, err := http.NewRequest(http.MethodGet, l.url+path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Cookie", l.cookie)
+				s := fetch(t, c, req)
+				if !strings.HasPrefix(s.header.Get("Content-Type"), "text/html") || s.status >= 300 && s.status < 400 {
+					continue
+				}
+				full++
+				if !strings.Contains(s.body, "<html") || !strings.Contains(htmlTag(t, s.body), `data-theme="light"`) {
+					t.Errorf("%s, %s, %s: the page does not follow the theme: %.80q", l.name, path, who, s.body)
+				}
+			}
+			if full == 0 && (rt.guard == public || publicOnly[rt.Pattern]) {
+				t.Errorf("%s, %s: no page to check", l.name, path)
+			}
+		}
+	}
+}
+
 // An operator of no organisation chooses a theme too.
 func TestThemePlatformSession(t *testing.T) {
 	f := newUIFixture(t)
