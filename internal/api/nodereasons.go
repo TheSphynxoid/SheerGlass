@@ -3,6 +3,7 @@ package api
 import (
 	"net"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -460,12 +461,85 @@ type about struct {
 	unlogged bool     // the agent does not write it to its journal
 }
 
+// reasonNeeds is reasonWords of each of dockerReasons. Looking for them first
+// makes findReason many times faster on a long text.
+var reasonNeeds = func() [][]string {
+	out := make([][]string, len(dockerReasons))
+	for i, r := range dockerReasons {
+		out[i] = reasonWords(r.match)
+	}
+	return out
+}()
+
+// foldWords is text as reasonWords spells its words: in lower case, where
+// (?i) takes two more letters for an s and a k.
+func foldWords(text string) string {
+	return strings.ReplaceAll(strings.ToLower(text), "\u017f", "s")
+}
+
+// hasWord reports whether words (foldWords') has one of any, or any is empty.
+func hasWord(words string, any []string) bool {
+	return len(any) == 0 || slices.ContainsFunc(any, func(w string) bool { return strings.Contains(words, w) })
+}
+
+// reasonWords are texts of which every match of e has at least one, read off
+// the expression itself; nil when there are none.
+func reasonWords(e *regexp.Regexp) []string {
+	tree, err := syntax.Parse(e.String(), syntax.Perl)
+	if err != nil {
+		return nil // regexp compiled it
+	}
+	return needs(tree)
+}
+
+func needs(t *syntax.Regexp) []string {
+	switch t.Op {
+	case syntax.OpLiteral:
+		return []string{foldWords(string(t.Rune))}
+	case syntax.OpCapture, syntax.OpPlus:
+		return needs(t.Sub[0])
+	case syntax.OpRepeat:
+		if t.Min > 0 {
+			return needs(t.Sub[0])
+		}
+	case syntax.OpAlternate:
+		var all []string
+		for _, s := range t.Sub {
+			n := needs(s)
+			if n == nil {
+				return nil
+			}
+			all = append(all, n...)
+		}
+		return all
+	case syntax.OpConcat:
+		// The part whose shortest text is the longest is the rarest.
+		var best []string
+		for _, s := range t.Sub {
+			if n := needs(s); n != nil && (best == nil || shortest(n) > shortest(best)) {
+				best = n
+			}
+		}
+		return best
+	}
+	return nil
+}
+
+func shortest(words []string) int {
+	n := len(words[0])
+	for _, w := range words {
+		n = min(n, len(w))
+	}
+	return n
+}
+
 // findReason is the one reason that plain (plainText's) has.
 func findReason(plain string) (dockerReason, bool) {
 	var best dockerReason
 	one := false
-	for _, r := range dockerReasons {
-		if r.strength < best.strength || !r.match.MatchString(plain) || r.not != nil && r.not.MatchString(plain) {
+	words := foldWords(plain)
+	for i, r := range dockerReasons {
+		if r.strength < best.strength || !hasWord(words, reasonNeeds[i]) || !r.match.MatchString(plain) || r.not != nil && r.not.MatchString(plain) {
 			continue
 		}
 		one = r.strength > best.strength // a second one of this strength clears it
