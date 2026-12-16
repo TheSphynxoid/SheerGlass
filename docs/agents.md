@@ -365,7 +365,8 @@ the old one. An app with any record of a deployment is refused. It needs
 `app.manage` and `secrets.write` on the organisation. API: `GET
 /v1/apps/{app}/remove` answers the plan and its `digest`, `POST` with
 `{"plan":"<digest>"}` carries it out, or answers `409 plan_changed`. Audited as
-`app.remove`.
+`app.remove`. A first deploy that is refused takes back the app it made, so it
+leaves none to remove.
 
 ### Deploy an app
 

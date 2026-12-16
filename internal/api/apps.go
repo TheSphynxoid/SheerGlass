@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
@@ -246,7 +247,7 @@ func deployPerm(domainChange bool) authz.Permission {
 }
 
 // deploy is Deploy and Redeploy's shared path.
-func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployRequest, rd redeploy) (DeployResponse, error) {
+func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployRequest, rd redeploy) (_ DeployResponse, err error) {
 	ctx = a.with(ctx)
 	if err := checkApp(app); err != nil {
 		return DeployResponse{}, err
@@ -261,10 +262,17 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// anything is made for it (its tunnel, a password), and again in the
 	// transaction. A new app (no id yet) is made below (deployData), and
 	// its id read then.
+	defer s.deploying.begin(a.Org, app)()
 	early, err := readAppID(ctx, sc, app)
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	made := "" // the id of the app, when this deploy made it
+	defer func() {
+		if err != nil && made != "" {
+			s.dropRefusedApp(context.WithoutCancel(ctx), a.Org, app, made)
+		}
+	}()
 	if early != "" {
 		if err := s.refuseChanging(ctx, sc, app, early); err != nil {
 			return DeployResponse{}, err
@@ -372,6 +380,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	appID, err := readAppID(ctx, sc, app)
 	if err != nil {
 		return DeployResponse{}, err
+	}
+	if early == "" {
+		made = appID
 	}
 	// The app's names: recorded ones kept, new ones recorded below, in the
 	// deploy's transaction, which reads them again (namesRead): a rename
@@ -762,6 +773,81 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		}
 	}
 	return DeployResponse{DeploymentID: depID, Warnings: warnings}, nil
+}
+
+// deploys counts the deploys under way, by organisation and app, so that
+// one that was refused doesn't take the app away from under another.
+type deploys struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+// begin counts a deploy of org's app; its result ends it.
+func (d *deploys) begin(org, app string) func() {
+	key := org + "\x00" + app
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.n == nil {
+		d.n = map[string]int{}
+	}
+	d.n[key]++
+	return func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.n[key]--; d.n[key] == 0 {
+			delete(d.n, key)
+		}
+	}
+}
+
+// dropRefusedApp removes org's app app (id), which a deploy made for itself
+// and then was refused: the refusal leaves nothing behind but its entry in
+// the audit log. The app stays if it holds anything but the passwords
+// SheerGlass made for that deploy, or if another deploy of it is under way
+// (one that begins meanwhile waits until this is done). An app that stays is
+// listed, and can be removed by hand, so a failure is only logged.
+func (s *Service) dropRefusedApp(ctx context.Context, org, app, id string) {
+	s.deploying.mu.Lock()
+	defer s.deploying.mu.Unlock()
+	if s.deploying.n[org+"\x00"+app] > 1 {
+		return
+	}
+	err := s.systemScope(org).Tx(ctx, func(own *store.Scoped) error {
+		recs, err := own.AppRecords(ctx, app)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if recs.ID != id || len(recs.Deployed)+len(recs.Overrides)+len(recs.RulesRemoved)+len(recs.RulesNarrowed)+recs.Mutes > 0 {
+			return nil
+		}
+		d, err := own.AppAccess(ctx, id)
+		if err != nil {
+			return err
+		}
+		if len(d.Bindings)+len(d.Tokens)+len(d.Grants)+len(d.Invites)+d.Holds > 0 {
+			return nil
+		}
+		ms, err := s.vault.List(ctx, own, app)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(ms, func(m secrets.Masked) bool { return m.Source != secrets.SourceGenerated }) {
+			return nil
+		}
+		for _, m := range ms {
+			if _, err := s.vault.Delete(ctx, own, app, m.Name, auditSystemActor); err != nil {
+				return err
+			}
+		}
+		_, err = own.RemoveApp(ctx, app)
+		return err
+	})
+	if err != nil {
+		log.Printf("sheerglassd: api: app %s stays after its refused first deploy: %v", app, err)
+	}
 }
 
 // deletedSince is a secret that a deploy of sp has read and that app no

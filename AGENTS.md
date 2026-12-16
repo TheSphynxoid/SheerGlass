@@ -293,7 +293,8 @@ code:
   refuses for a record in any table only a deployment fills.
   `TestRemoveApp` keeps access limited to the app revoked, never every app's,
   and `TestWorkAfterTheAppWasRemoved` keeps work that began before from
-  bringing it back.
+  bringing it back. `TestRefusedFirstDeployLeavesNothing` takes back the app a
+  refused first deploy made, and nothing somebody else put there.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in

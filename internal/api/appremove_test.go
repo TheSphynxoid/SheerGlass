@@ -370,3 +370,79 @@ func TestAppWithoutSecretsStaysListed(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// refusedSpec is an app with a database, refused only once its password is
+// made: its domain is another app's.
+const refusedSpec = "name: fresh\nservices:\n  web:\n    image: nginx:1.27\n    expose:\n      port: 80\n      domain: shop.example.com\nresources:\n  db:\n    postgres: \"17\"\n"
+
+// A first deploy that is refused leaves no app and no password behind, and
+// the audit log says that it failed. Who deploys may be allowed no more than
+// that.
+func TestRefusedFirstDeployLeavesNothing(t *testing.T) {
+	ctx := context.Background()
+	start := func(t *testing.T) *fixture {
+		f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
+			o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
+		})
+		if _, err := f.owner.Deploy(ctx, "shop", "name: shop\nservices:\n  web:\n    image: nginx:1.27\n    expose:\n      port: 80\n      domain: shop.example.com\n", nil); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	refuse := func(t *testing.T, f *fixture) {
+		t.Helper()
+		dee := appActor(org, "dee", RoleDeployer, "")
+		dee.Access = testAccess(org, "dee", RoleDeployer)
+		_, err := f.srv.Service().Deploy(ctx, dee, "fresh", DeployRequest{Spec: refusedSpec})
+		if err == nil || !strings.Contains(err.Error(), "already exposed") {
+			t.Fatalf("the deploy = %v, want a refusal for its domain", err)
+		}
+	}
+	t.Run("alone", func(t *testing.T) {
+		f := start(t)
+		refuse(t, f)
+		if appThere(t, f, "fresh") || hasSecret(t, f, "fresh", "DB_PASSWORD") {
+			t.Error("the refused deploy left an app or its password")
+		}
+		if n := len(auditActions(t, f, "secret.delete")); n != 1 {
+			t.Errorf("%d passwords were taken back, want 1: the test proves nothing", n)
+		}
+		if es := auditActions(t, f, "deploy.failed"); len(es) != 1 || es[0].Target != "fresh" {
+			t.Errorf("deploy.failed: %+v", es)
+		}
+	})
+	// What somebody else put there meanwhile keeps the app, whole.
+	for name, put := range map[string]func(t *testing.T, f *fixture){
+		"secret": func(t *testing.T, f *fixture) { setSecrets(t, f, "fresh", "API_KEY") },
+		"env": func(t *testing.T, f *fixture) {
+			if err := f.owner.SetEnv(ctx, "fresh", "web.MODE", "x"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"role":   func(t *testing.T, f *fixture) { scopedAdmin(t, f, "fresh") },
+		"deploy": func(t *testing.T, f *fixture) { t.Cleanup(f.srv.Service().deploying.begin(org, "fresh")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := start(t)
+			svc := f.srv.Service()
+			hook := func(stage, app string) {
+				if stage == heldRead && app == "fresh" {
+					svc.beforeHeldTx.Store(nil)
+					if _, err := allApps(f.st, org).EnsureApp(ctx, "fresh"); err != nil {
+						t.Fatal(err)
+					}
+					put(t, f)
+				}
+			}
+			svc.beforeHeldTx.Store(&hook)
+			refuse(t, f)
+			if !appThere(t, f, "fresh") || !hasSecret(t, f, "fresh", "DB_PASSWORD") {
+				t.Error("the app was taken away")
+			}
+			// It can be removed by hand.
+			if _, err := f.owner.RemoveApp(ctx, "fresh", removePlan(t, f, "fresh").Digest); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}

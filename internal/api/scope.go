@@ -100,6 +100,7 @@ var systemScopeCallers = map[string]string{
 	// Composition: a node's assignment, the ingress routes and the hosts
 	// in use span every app of the organisation.
 	"Service.deploy":           "composition and the domain clash check read every app placed on the nodes; the app's own writes use the caller's scope",
+	"Service.dropRefusedApp":   "a refused first deploy takes back the app it made, which its caller may deploy but not remove",
 	"Service.renameGate":       "the prefix rename waits for the default organisation's upgrade.completed record, an organisation-level audit entry",
 	"Service.RenamePrefixes":   "the box's prefix rename pass renames every legacy app's containers, of every organisation, and composes their nodes",
 	"Service.SettleApps":       "the settling pass finds the apps of every organisation left renaming or moving (a crash after the change's commit) and settles each",
