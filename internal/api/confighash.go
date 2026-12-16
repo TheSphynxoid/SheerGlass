@@ -168,8 +168,8 @@ func (h *nodeHashes) keyHash(c *model.Container, olds []*model.Container) {
 // record has. A deploy that failed, or that the node never got, leaves the
 // container before it running, and once it is taken back that container must
 // be kept. Until the node has applied a generation stored since v0.19.0, only
-// its labels tell what that was. Sending the unkeyed hash then costs nothing:
-// the next change of the container is keyed.
+// its labels tell what that was. Sending the unkeyed hash then costs little:
+// once such a generation is applied, the next change of the container is keyed.
 func (h *nodeHashes) mayBeUnkeyed(c model.Container) bool {
 	stored := previous(h.stored, c)
 	if stored != nil && atrest.IsKeyed(stored.ConfigHash) {
@@ -192,7 +192,10 @@ func (h *nodeHashes) mayBeUnkeyed(c model.Container) bool {
 // it only adds the containers that had no record, so that each has one.
 func noteApplied(ctx context.Context, tx *store.Store, nodeID string, gen, raised int64, told Report, failed bool) error {
 	rec, err := tx.AppliedHashes(ctx, nodeID)
-	if err != nil && !unreadable(err) {
+	if unreadable(err) && !damaged(err) {
+		return nil // it may open again: nothing is written over it
+	}
+	if err != nil && !damaged(err) {
 		return err
 	}
 	if raised > 0 {
@@ -206,8 +209,24 @@ func noteApplied(ctx context.Context, tx *store.Store, nodeID string, gen, raise
 		rec.NotApplied = raised
 		return tx.PutAppliedHashes(ctx, nodeID, rec)
 	}
-	if gen == 0 || told.Generation != gen || told.ContainersUnknown {
+	if gen == 0 {
 		return nil
+	}
+	if told.ContainersUnknown || told.Generation != gen {
+		switch {
+		case failed && told.Generation == gen:
+			// Told once: no later report of the generation says it again.
+			if rec == nil {
+				rec = &store.AppliedHashes{First: gen}
+			}
+			if rec.NotApplied == gen {
+				return nil
+			}
+			rec.NotApplied = gen
+		case rec == nil || told.ContainersUnknown || !followRenames(ctx, tx, nodeID, rec, told):
+			return nil
+		}
+		return tx.PutAppliedHashes(ctx, nodeID, rec)
 	}
 	if rec == nil {
 		rec = &store.AppliedHashes{First: gen}
@@ -264,6 +283,35 @@ func noteApplied(ctx context.Context, tx *store.Store, nodeID string, gen, raise
 	return tx.PutAppliedHashes(ctx, nodeID, &next)
 }
 
+// followRenames has rec follow the prefix renames that told shows made though it
+// is of another generation than the stored one: a change was stored while the
+// node renamed. Once the names are confirmed, nothing else says which container
+// of rec is the renamed one. It reports whether rec changed. An assignment that
+// can't be read now tells no renames.
+func followRenames(ctx context.Context, tx *store.Store, nodeID string, rec *store.AppliedHashes, told Report) bool {
+	if !slices.ContainsFunc(told.Containers, func(c ContainerState) bool { _, known := rec.Containers[c.Name]; return !known }) {
+		return false
+	}
+	body, _, err := tx.Assignment(ctx, nodeID)
+	var a model.Assignment
+	if err != nil || json.Unmarshal(body, &a) != nil {
+		return false
+	}
+	changed := false
+	for _, c := range a.Containers {
+		old, ok := rec.Containers[c.PriorName]
+		_, known := rec.Containers[c.Name]
+		if !ok || known || !slices.ContainsFunc(told.Containers, func(s ContainerState) bool { return s.Name == c.Name && s.State != "" }) {
+			continue
+		}
+		old.PriorName = c.PriorName
+		rec.Containers[c.Name] = old
+		delete(rec.Containers, c.PriorName)
+		changed = true
+	}
+	return changed
+}
+
 // repairAssignment composes nodeID's stored assignment again when it can't be
 // opened, from the fragments and the applied record. It is stored as a new
 // generation, which makes no container again: each gets the hash text it was
@@ -276,7 +324,7 @@ func noteApplied(ctx context.Context, tx *store.Store, nodeID string, gen, raise
 // It returns nothing: what needs the assignment reads it next, and fails as
 // it did.
 func (s *Service) repairAssignment(ctx context.Context, nodeID string) {
-	if _, _, err := s.st.Assignment(ctx, nodeID); !unreadable(err) {
+	if _, _, err := s.st.Assignment(ctx, nodeID); !damaged(err) {
 		return
 	}
 	gen, err := s.composeLost(ctx, nodeID)
@@ -305,7 +353,7 @@ func (s *Service) composeLost(ctx context.Context, nodeID string) (gen int64, er
 	in.repair = true
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		gen = 0
-		if _, _, err := tx.Assignment(ctx, nodeID); !unreadable(err) {
+		if _, _, err := tx.Assignment(ctx, nodeID); !damaged(err) {
 			return err
 		}
 		a, kept, err := s.compose(ctx, tx, nodeID, in)

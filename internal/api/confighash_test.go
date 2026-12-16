@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -58,6 +59,7 @@ type simNode struct {
 	id   string
 	runs map[string]simContainer
 	gen  int64 // the generation applied, or tried
+	mute bool  // its reports don't get through
 }
 
 type simContainer struct {
@@ -190,13 +192,31 @@ func (s *simNode) fail() {
 	delete(s.runs, "sg-stray")
 }
 
+// failUnknown is fail where the report of the failure got through late, while
+// Docker didn't answer: it names no container.
+func (s *simNode) failUnknown() {
+	s.t.Helper()
+	s.gen = s.stored().Generation
+	s.send(Report{Generation: s.gen, ContainersUnknown: true, RegistryHosts: []string{},
+		Events: []Event{{Kind: "apply.failed", Message: fmt.Sprintf("generation %d: pull image nginx:9: not found", s.gen)}}})
+	s.report(nil)
+}
+
 // report sends what runs, as of the generation last applied or tried.
 func (s *simNode) report(events []Event) {
 	s.t.Helper()
+	if s.mute {
+		return
+	}
 	rep := Report{Generation: s.gen, Events: events, RegistryHosts: []string{}}
 	for _, name := range slices.Sorted(maps.Keys(s.runs)) {
 		rep.Containers = append(rep.Containers, ContainerState{Name: name, State: StateRunning, Health: HealthOK, BuildVersion: 1})
 	}
+	s.send(rep)
+}
+
+func (s *simNode) send(rep Report) {
+	s.t.Helper()
 	b, err := json.Marshal(rep)
 	if err != nil {
 		s.t.Fatal(err)
@@ -446,6 +466,7 @@ func TestChangedBackBeforeApplied(t *testing.T) {
 			keyedAtTheEnd bool
 		}{
 			{"a generation applied, then away", settled, func(*simNode) {}, 0, false},
+			{"a generation applied, B failed while Docker didn't answer", settled, func(s *simNode) { s.failUnknown() }, 0, false},
 			{"a generation applied, B failed", settled, func(s *simNode) { s.fail() }, 0, false},
 			{"from before the node rolled, then away", rolled, func(*simNode) {}, 0, false},
 			{"from before the node rolled, B failed", rolled, func(s *simNode) { s.fail() }, 0, false},
@@ -474,6 +495,67 @@ func TestChangedBackBeforeApplied(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A change is stored while the node makes the prefix rename, and its report of
+// the rename is of the generation before. The change then fails and is taken
+// back: the renamed container, from before the node rolled, is kept.
+func TestRenameReportedAfterAChangeWasStored(t *testing.T) {
+	b := newReleaseBox(t, "v0_15_3")
+	ctx, box := context.Background(), b.sims["box"]
+	o, err := b.st.Org(ctx, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &renameRig{t: t, ctx: ctx, st: b.st, srv: b.srv, svc: b.svc, box: box.id, far: b.sims["far"].id, prefix: o.Prefix}
+	b.start(t)
+	owner := OwnerActor(org, SourceCLI)
+	if _, err := b.svc.Redeploy(ctx, owner, "galerie", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	b.applyAll(t, "upgrade", "sg-otel", "sg-galerie-api")
+	deployDone(t, b.st, org, "galerie")
+	r.complete(renameVersion)
+	r.renamesOn(r.box, r.far)
+	r.pass(time.Now())
+	b.applyAll(t, "the routes name both")
+	r.pass(later(0))
+	web := r.newName("galerie", "web")
+	if r.priorNames(r.box)[web] == "" {
+		t.Fatal("fixture: no rename is under way")
+	}
+	box.mute = true
+	box.apply("renamed")
+	box.mute = false
+
+	deps, err := allApps(b.st, org).Deployments(ctx, "galerie")
+	if err != nil || len(deps) == 0 {
+		t.Fatal(err)
+	}
+	raw, _, err := allApps(b.st, org).LatestSpec(ctx, "galerie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deploy := func(image string) {
+		t.Helper()
+		images := maps.Clone(deps[0].Images)
+		if image != "" {
+			images["web"] = image
+		}
+		if _, err := b.svc.Deploy(ctx, owner, "galerie", DeployRequest{Spec: string(raw), Images: images}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deploy("ghcr.io/x/galerie-web@sha256:eee")
+	box.report(nil) // of the generation before
+	if p := r.priorNames(r.box); len(p) != 0 {
+		t.Fatalf("fixture: still being renamed: %v", p)
+	}
+	box.fail()
+	deploy("")
+	if made := box.apply("taken back"); len(made) != 0 {
+		t.Errorf("made again: %v", made)
 	}
 }
 
