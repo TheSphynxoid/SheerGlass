@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"slices"
 
@@ -172,7 +173,11 @@ func (u *UI) answerPage(w http.ResponseWriter, r *http.Request, q *request, code
 	}
 	body, err := u.overviewBody(r.Context(), q.actor, q.csrf())
 	if err != nil {
-		internalError(w, err)
+		// The write went through; only the page could not be read back.
+		log.Printf("sheerglassd: ui: %s %s: reading the page after the action: %v", r.Method, routeOf(r), err)
+		w.Header().Set("HX-Retarget", "#overview-notice")
+		w.Header().Set("HX-Reswap", "innerHTML")
+		render(w, r, http.StatusOK, templ.Join(pages.NoticeLine(pages.Notice{Message: "Done. Reload the page to see it."}), pages.OverviewNotices(notices)))
 		return
 	}
 	render(w, r, code, templ.Join(pages.OverviewContent(body), pages.OverviewNoticesOOB(notices)))
