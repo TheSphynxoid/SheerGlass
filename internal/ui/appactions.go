@@ -172,7 +172,7 @@ var errNotConfirmed = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick th
 // path, target what the answer replaces.
 func secretDeleteView(q *request, action, target string, plan api.SecretDeletePlan) *pages.SecretDeleteView {
 	v := &pages.SecretDeleteView{Action: action, Target: target, CSRF: q.csrf(),
-		Name: plan.Name, After: plan.After, Digest: plan.Digest, Open: true}
+		Name: plan.Name, After: plan.After, Digest: plan.Digest}
 	for _, u := range plan.Uses {
 		v.Uses = append(v.Uses, u.Text)
 	}
@@ -199,6 +199,7 @@ func (u *UI) deleteSecretPage(w http.ResponseWriter, r *http.Request, q *request
 		appFailed(w, err)
 		return
 	}
+	v.Open = true
 	p.SecretDelete = v
 	render(w, r, http.StatusOK, pages.App(p))
 }
@@ -367,7 +368,7 @@ func (u *UI) removeAppPage(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	v := &pages.AppRemoveView{App: app, CSRF: q.csrf(), Secrets: plan.Secrets, Overrides: plan.Overrides, Dropped: plan.Dropped,
-		Rules: plan.Rules, Mutes: plan.Mutes, Approvals: plan.Approvals, Digest: plan.Digest, Open: true}
+		Rules: plan.Rules, Mutes: plan.Mutes, Approvals: plan.Approvals, Digest: plan.Digest}
 	if isHTMX(r) {
 		render(w, r, http.StatusOK, pages.AppRemoveDialog(*v))
 		return
@@ -377,6 +378,7 @@ func (u *UI) removeAppPage(w http.ResponseWriter, r *http.Request, q *request) {
 		appFailed(w, err)
 		return
 	}
+	v.Open = true
 	p.Actions.Remove = v
 	render(w, r, http.StatusOK, pages.App(p))
 }

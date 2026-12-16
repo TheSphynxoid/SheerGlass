@@ -83,6 +83,7 @@ func (u *UI) askOwnSecret(w http.ResponseWriter, r *http.Request, q *request, pl
 		render(w, r, http.StatusOK, pages.SecretDeleteDialog(*v))
 		return
 	}
+	v.Open = true
 	u.secretsPageWith(w, r, q, http.StatusOK, nil, v)
 }
 
