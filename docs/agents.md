@@ -1488,7 +1488,7 @@ now is.
 ```
 $ sheerglass logs storefront
 sheerglass: sheerglassd: 404: "storefront" was renamed to "shop" on 2026-12-15. Nothing was done. If you mean that app, use the name "shop"
-for shop the command is: sheerglass logs shop
+if you mean shop, the command is: sheerglass logs shop
 ```
 
 Every command, route and page answers so for each name an app had before,

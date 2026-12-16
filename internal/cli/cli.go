@@ -260,7 +260,7 @@ func (c *CLI) exitCode(err error) int {
 		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
 		if re := (*api.Error)(nil); errors.As(err, &re) && re.Code == api.CodeAppRenamed {
 			if cmd := commandNow(c.args, re); cmd != "" {
-				fmt.Fprintf(c.Stderr, "for %s the command is: %s\n", re.RenamedTo, cmd)
+				fmt.Fprintf(c.Stderr, "if you mean %s, the command is: %s\n", re.RenamedTo, cmd)
 			}
 		}
 		return code

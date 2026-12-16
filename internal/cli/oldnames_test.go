@@ -69,7 +69,7 @@ func TestOldNameNamesTheCommand(t *testing.T) {
 				t.Errorf("exit %d, want %d", code, exitNotFound)
 			}
 			got := h.stderr.String()
-			if !strings.Contains(got, oldNameMsg) || !strings.HasSuffix(strings.TrimSpace(got), "for shop the command is: "+strings.TrimSpace(c.want)) {
+			if !strings.Contains(got, oldNameMsg) || !strings.HasSuffix(strings.TrimSpace(got), "if you mean shop, the command is: "+strings.TrimSpace(c.want)) {
 				t.Errorf("stderr %s", got)
 			}
 			if strings.Contains(got, "s3cret") {
@@ -228,9 +228,9 @@ func TestWhatAnAgentReads(t *testing.T) {
 	day := time.Now().UTC().Format(time.DateOnly)
 	head := `sheerglass: sheerglassd: 404: "storefront" was renamed to "shop" on ` + day + `. Nothing was done. If you mean that app, use the name "shop"`
 	for _, c := range []struct{ args, want string }{
-		{"app storefront", head + "\nfor shop the command is: sheerglass app shop\n"},
-		{"logs storefront", head + "\nfor shop the command is: sheerglass logs shop\n"},
-		{"env storefront", head + "\nfor shop the command is: sheerglass env shop\n"},
+		{"app storefront", head + "\nif you mean shop, the command is: sheerglass app shop\n"},
+		{"logs storefront", head + "\nif you mean shop, the command is: sheerglass logs shop\n"},
+		{"env storefront", head + "\nif you mean shop, the command is: sheerglass env shop\n"},
 		{"deploy --dir " + dir, head + ".\nTo deploy to it, change the name in " + filepath.Join(dir, SpecFile) + ` to "shop" (name: shop; ask first if the project isn't yours), then deploy again.` +
 			"\nOnly if a second, empty app called \"storefront\" is wanted: sheerglass deploy --new-app\n"},
 	} {
