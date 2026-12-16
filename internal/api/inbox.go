@@ -197,7 +197,7 @@ func (s *Service) Inbox(ctx context.Context, a Actor, q InboxQuery) ([]Notificat
 		}
 	}
 	if q.App != "" && !appFound {
-		return nil, appNotFound(q.App)
+		return nil, s.orOldName(ctx, a, q.App, appNotFound(q.App))
 	}
 	slices.SortStableFunc(out, func(x, y Notification) int {
 		if c := y.At.Compare(x.At); c != 0 {
@@ -361,7 +361,7 @@ func (s *Service) SetMute(ctx context.Context, a Actor, req MuteRequest) (MuteVi
 	if req.App != "" {
 		id, err := sc.AppIDByName(ctx, req.App)
 		if errors.Is(err, store.ErrNotFound) {
-			return MuteView{}, appNotFound(req.App)
+			return MuteView{}, s.orOldName(ctx, a, req.App, appNotFound(req.App))
 		}
 		if err != nil {
 			return MuteView{}, err

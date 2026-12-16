@@ -240,7 +240,10 @@ func TestRemoveAppSeesWhatChangedMeanwhile(t *testing.T) {
 			if _, err := f.owner.RenameApp(ctx, "shop", "store"); err != nil {
 				t.Fatal(err)
 			}
-			undeployed(t, f, "shop")
+			// Another app under the former name is made on purpose.
+			if err := f.owner.MakeApp(ctx, "shop", "API_KEY", "v4lue-of-shop"); err != nil {
+				t.Fatal(err)
+			}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -205,6 +205,8 @@ var dockerReasons = []dockerReason{
 		say: said("The agent is not allowed to use Docker on the node."), whole: said("the agent is not allowed to use Docker on the node.")},
 	{name: "versions apart", strength: isExact, match: re(`client version \S+ is too (new|old)|requires api version \S+, but the docker daemon`),
 		say: said("The agent and the node's Docker have no version in common."), whole: said("the agent and the node's Docker have no version in common.")},
+	{name: "docker too old", strength: isExact, match: re(`container cannot be connected to network endpoints`),
+		say: said("The node's Docker is too old: before Docker 25 it cannot create a container on more than one network. Upgrade Docker on the node.")},
 	{name: "no address left", strength: isExact, match: re(`no available ipv[46] addresses`),
 		say: said("Its network has no free address left.")},
 	{name: "fixed address taken", strength: isExact, match: re(`(join network \S+: |container networking: |daemon: )(error response from daemon: )?(failed to set up container networking: )?address already in use`),

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
@@ -276,7 +277,13 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 				if need.kind == api.CheckApp {
 					app = r.PathValue("app")
 				}
-				for _, c := range need.checks() {
+				checks := need.checks()
+				if name := r.PathValue("app"); name != "" && app == "" && !checksOldName[rt.Pattern] {
+					// A route on the organisation that names an app (rename,
+					// move): its former name is refused too.
+					app, checks = name, append(checks, api.Check{Kind: api.CheckApp, Perm: authz.AppRead})
+				}
+				for _, c := range checks {
 					err := u.svc.Admit(r.Context(), q.actor, c, app)
 					if err == nil {
 						continue
@@ -286,7 +293,7 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 						internalError(w, err)
 						return
 					}
-					if need.isWrite() {
+					if need.isWrite() && !api.IsOldName(err) {
 						permission := string(c.Perm)
 						if c.Kind == api.CheckOperator {
 							permission = "operator"
@@ -305,6 +312,22 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 		}
 		h(u, w, r, q)
 	})
+}
+
+// checksOldName are the routes whose handler answers for an app's former
+// name itself (oldNameAnswer): what a refused first deploy left under one is
+// no app, but can be removed.
+var checksOldName = map[string]bool{"/apps/{app}/remove": true}
+
+// oldNameAnswer answers err, if it refuses an app's former name, as every
+// other route of an app does, and reports whether it did.
+func oldNameAnswer(w http.ResponseWriter, err error) bool {
+	if !api.IsOldName(err) {
+		return false
+	}
+	code, msg := api.ErrorStatus(err)
+	http.Error(w, msg, code)
+	return true
 }
 
 // csrfOK checks a state-changing request: its Origin is this server and it

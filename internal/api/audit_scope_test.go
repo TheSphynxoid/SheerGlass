@@ -337,6 +337,9 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := allApps(f.st, shopOrg).PutSpec(ctx, "x", []byte(plainSpec("x")), "d"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.log.Append(ctx, audit.Entry{OrgID: shopOrg, Actor: "owner", Action: "deploy.start", Target: "x", App: "x"}); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +371,6 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 	}{
 		{"z's member", z, AuditQuery{}, wantZ},
 		{"z's member filtering on z", z, AuditQuery{App: "z"}, wantZ},
-		{"z's member filtering on x", z, AuditQuery{App: "x"}, []string{}},
 		{"the new x's member", nx, AuditQuery{}, wantNewX},
 		{"the new x's member filtering on x", nx, AuditQuery{App: "x"}, wantNewX},
 		{"the new x's member filtering on z", nx, AuditQuery{App: "z"}, []string{}},
@@ -379,6 +381,10 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 		if got := seqsAs(c.a, c.q); !slices.Equal(got, c.want) {
 			t.Errorf("%s: sees %v, want %v", c.name, got, c.want)
 		}
+	}
+	// x is z's former name to z's member, who cannot tell that a new app has it.
+	if _, err := svc.Audit(ctx, z, AuditQuery{App: "x"}); !IsOldName(err) {
+		t.Errorf("z's member filtering on x: %v, want its name now", err)
 	}
 	// The other organisation's x still sees its own, and nothing of shop's.
 	ox := memberActor(t, f.st, orgs[1], "dee-ox", RoleViewer)

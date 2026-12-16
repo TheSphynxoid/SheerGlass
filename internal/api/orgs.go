@@ -808,7 +808,7 @@ func (s *Service) SetMemberAccess(ctx context.Context, a Actor, account string, 
 	}
 	ids, names, err := resolveApps(ctx, s.st, a, authz.MembersManage, req.Apps)
 	if err != nil {
-		return MemberChange{}, err
+		return MemberChange{}, s.orOldNames(ctx, a, req.Apps, err)
 	}
 	if err := needPerm(a, authz.MembersManage); err != nil {
 		return MemberChange{}, err
@@ -870,7 +870,7 @@ func (s *Service) RemoveMemberAccess(ctx context.Context, a Actor, account, app 
 	}
 	ids, _, err := resolveApps(ctx, s.st, a, authz.MembersManage, appNames)
 	if err != nil {
-		return MemberChange{}, err
+		return MemberChange{}, s.orOldNames(ctx, a, appNames, err)
 	}
 	if err := needPerm(a, authz.MembersManage); err != nil {
 		return MemberChange{}, err
@@ -1071,7 +1071,7 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, req InviteRequest) 
 	}
 	ids, names, err := resolveApps(ctx, s.st, a, authz.MembersInvite, req.Apps)
 	if err != nil {
-		return "", err
+		return "", s.orOldNames(ctx, a, req.Apps, err)
 	}
 	if err := needPerm(a, authz.MembersInvite); err != nil {
 		return "", err
@@ -1224,7 +1224,7 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		return err
 	})
 	if err != nil {
-		return "", memberErr("create token", err)
+		return "", memberErr("create token", s.orOldNames(ctx, a, req.Apps, err))
 	}
 	return tok, nil
 }

@@ -119,6 +119,33 @@ listed.
   a 5-minute interval holds the deploy that long. Above 10 minutes the
   service is replaced stop-first instead. Fix if it matters: clamp the
   interval of the new container.
+- **Docker before 25 does not create a container on more than one
+  network.** The agent names all of a container's networks when it creates
+  it, which API 1.44 was the first to take. docs/install.md asks for Docker
+  25 and the agent's log says that Docker is too old, but an app whose own
+  containers run is still `done` while `sg-caddy` is missing, and neither
+  `sheerglass status` nor `ps` says why. Fix:
+  fail or warn at the deploy when the ingress node's Docker is too old (the
+  node would have to report its API version).
+- **Before Docker 29 one failed inspect can look like a recovery.** The list
+  has no health there, so when the inspect of an unhealthy container fails
+  while the list works, the report has none for it and the server may send
+  `service.recovered` and alert again later. Fix: report such a health as
+  unknown.
+- **Docker before 29 hides the gateway of an `sg-edge` made before
+  0.11.1.** It names a gateway it picked itself only once Docker has
+  restarted, so until then the agent reports none, the public entry is not
+  routed and `status` warns `edge-gateway-unknown`. Restarting Docker
+  helps. Fix if it matters: read the gateway from a container on the
+  network.
+- **Docker 24 to 26 lists a stopped container as running for a moment.**
+  The list follows the inspect by some milliseconds. A report made at the
+  stop's event can still say running, and the 60 s check corrects it; an
+  apply in that moment keeps the stopped container instead of starting it.
+  Four tests of the Docker driver that stop a container and apply at once
+  fail there. Fix: take the state from the inspect too. The same moment
+  before Docker 29 can report a container that has just stopped as running
+  and unhealthy; no alert and no finished deployment comes of it.
 - **A roll can wait about twice the health wait.** The new container has
   the health wait (2 min) to get healthy, then up to the health wait again
   to pass its check after it rejoins its networks; a deploy with several
@@ -1663,7 +1690,21 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   (its id and data name) is made before its spec is resolved, since its
   names and data paths depend on it; a deploy refused after that (a bad
   resolve, a clash, a full or exposed check) leaves an apps row with no
-  spec. It holds no objects and no data; its next deploy reuses it.
+  spec. It holds no objects and no data; its next deploy reuses it. Under
+  another app's former name it counts as no app, unless the deploy that left
+  it asked for a new one (`new_app`).
+- **A rename inside another request's window can still make a second app.**
+  While a first deploy, secret or override for `fresh` runs, somebody makes an
+  app `fresh` and renames it: the first request then makes `fresh` again,
+  since it asked for former names before that. Likewise a rename onto a name
+  whose app is being made with `new_app` at that moment takes the name, and
+  that deploy is refused. Fix: ask again in the transaction that makes the
+  row.
+- **An agent's sign-in limited to an app by its former name is not told.**
+  `login --agent --app <former name>` ends on the consent page with "The agent
+  asked for an app you cannot give it access to", as for an unknown app: that
+  text never tells which apps exist. Fix: say the name now to a person who may
+  read the app.
 - **The web UI does not show an import's progress.** An import from the
   Resources section answers with its request id and points at the audit
   log, where `import.request` and its result land; `sheerglass resource

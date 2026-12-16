@@ -234,7 +234,10 @@ func TestSetSecretAfterTheAppIsGone(t *testing.T) {
 		"secret": func() error { return svc.SetSecret(ctx, owner, "shop", "LATE", "v4lue") },
 		"env":    func() error { return svc.SetEnv(ctx, owner, "shop", "web.MODE", "x") },
 	} {
-		undeployed(t, f, "shop")
+		// The second time shop is the first one's former name: made on purpose.
+		if err := svc.MakeApp(ctx, owner, "shop", "API_KEY", "v4lue-of-shop"); err != nil {
+			t.Fatal(err)
+		}
 		onHeld(t, f, heldTx, 1, func() {
 			if _, err := store.Unscoped(f.st, "test: a rename commits meanwhile").ExecContext(ctx,
 				`UPDATE apps SET name=? WHERE org_id=? AND name='shop'`, "gone-"+name, org); err != nil {

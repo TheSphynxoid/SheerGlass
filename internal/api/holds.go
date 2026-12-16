@@ -139,7 +139,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 	risk, err := s.assessRisk(ctx, a, method, req)
 	var refused *ServiceError
 	if errors.As(err, &refused) {
-		if method == "Deploy" || method == "Redeploy" {
+		if (method == "Deploy" || method == "Redeploy") && refused.Kind == KindInvalid { // what the method records too
 			if err := s.auditAgentRefusal(ctx, a, req.Path["app"], refused.Message); err != nil {
 				internalError(w, err)
 				return nil, false

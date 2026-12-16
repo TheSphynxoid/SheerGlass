@@ -238,7 +238,9 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, p principa
 // warnings and never undo the deploy. Cloudflare is never called inside
 // the transaction.
 func (s *Service) Deploy(ctx context.Context, a Actor, app string, req DeployRequest) (DeployResponse, error) {
-	return s.deploy(ctx, a, app, req, redeploy{})
+	res, err := s.deploy(ctx, a, app, req, redeploy{})
+	// Renamed while it was being deployed: say so, not only that it is gone.
+	return res, s.orOldName(ctx, a, app, err)
 }
 
 // deployData is app's data identity, read through sc; an app with no apps
@@ -307,13 +309,22 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			return DeployResponse{}, err
 		}
 	}
+	// A former name of another app makes no new one by accident. Asked after
+	// the id is read: a rename committed since is seen by refuseChanging.
+	fresh, err := s.checkNewApp(ctx, s.st, a, app, req.NewApp)
+	if err != nil {
+		return DeployResponse{}, err
+	}
 	s.heldHook(heldRead, app)
 	depID, err := newDeploymentID()
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	// The app a new_app deploy is to make has its row: only a refusal from
+	// then on marks the row as made on purpose.
+	claimed := false
 	failCode := func(kind Kind, code, msg string) (DeployResponse, error) {
-		err := s.auditDeployFailed(ctx, a, app, depID, msg)
+		err := s.auditDeployFailed(ctx, a, app, depID, msg, claimed)
 		if err != nil {
 			return DeployResponse{}, err
 		}
@@ -383,6 +394,14 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// gone since (renamed or moved), its name is not this deploy's to take.
 	var dataID store.DataIdentity
 	if early == "" {
+		if req.NewApp {
+			// Somebody else's app, made since, is not the new one.
+			if id, err := readAppID(ctx, sc, app); err != nil {
+				return DeployResponse{}, err
+			} else if id != "" {
+				return DeployResponse{}, appExists(app)
+			}
+		}
 		dataID, err = deployData(ctx, sc, app)
 	} else if dataID, err = sc.AppData(ctx, app); errors.Is(err, store.ErrNotFound) {
 		err = appGone(app)
@@ -404,6 +423,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if early == "" {
 		made = appID
 	}
+	claimed = req.NewApp
 	// The app's names: recorded ones kept, new ones recorded below, in the
 	// deploy's transaction, which reads them again (namesRead): a rename
 	// sent or confirmed meanwhile must not be undone by this deploy. Read
@@ -792,7 +812,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			log.Printf("sheerglassd: api: keep warnings of %s: %v", depID, err)
 		}
 	}
-	return DeployResponse{DeploymentID: depID, Warnings: warnings}, nil
+	return DeployResponse{DeploymentID: depID, Warnings: warnings, NewApp: fresh}, nil
 }
 
 // deploys are the deploys under way, by organisation and app. endDeploy
@@ -1099,7 +1119,7 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 	if err != nil {
 		return err
 	}
-	id, err := readAppID(ctx, sc, app)
+	id, err := s.idToWrite(ctx, a, sc, app)
 	if err != nil {
 		return err
 	}
@@ -1122,7 +1142,7 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 	}
 	s.heldHook(heldTx, app)
 	return s.st.Tx(ctx, func(tx *store.Store) error {
-		if id != "" { // as for a secret: never made again
+		if id != "" { // never made again
 			if err := s.sameApp(ctx, sc.In(tx), app, id); err != nil {
 				return err
 			}
@@ -1200,8 +1220,9 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 }
 
 // MakeApp makes the app called app with its first secret, as SetSecret does
-// for a name nobody has, and never replaces anything: if there is an app of
-// that name, or a secret under it, it is refused (KindConflict). The check
+// for a name nobody has (another app's former name too, which SetSecret
+// refuses), and never replaces anything: if there is an app of that name, or
+// a secret under it, it is refused (KindConflict). The check
 // and the write are one transaction, so of two requests at the same moment
 // one makes the app.
 func (s *Service) MakeApp(ctx context.Context, a Actor, app, name, value string) error {
@@ -1270,6 +1291,9 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 		return err
 	}
 	id, err := readAppID(ctx, sc, app)
+	if err == nil && !newApp {
+		err = s.oldName(ctx, s.st, a, app)
+	}
 	if err != nil {
 		return err
 	}
@@ -1278,14 +1302,22 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 	// the same transaction, so the app is in every scoped list. An app that
 	// was there when this began is never made again: renamed or removed
 	// since, its name is not this secret's to take.
-	return sc.Tx(ctx, func(tx *store.Scoped) error {
+	return s.st.Tx(ctx, func(tx *store.Store) error {
+		txs := sc.In(tx)
 		switch {
 		case newApp:
-			now, err := readAppID(ctx, tx, app)
+			// The row that a refused first deploy left under a former name
+			// is no app, and the name is asked for here.
+			if err := s.oldName(ctx, tx, a, app); IsOldName(err) {
+				break
+			} else if err != nil {
+				return err
+			}
+			now, err := readAppID(ctx, txs, app)
 			if err != nil {
 				return err
 			}
-			held, err := s.vault.List(ctx, tx, app)
+			held, err := s.vault.List(ctx, txs, app)
 			if err != nil {
 				return err
 			}
@@ -1293,14 +1325,14 @@ func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value strin
 				return serviceErr(KindConflict, "there is an app called %s already; its secrets are set on the app itself", app)
 			}
 		case id != "":
-			if err := s.sameApp(ctx, tx, app, id); err != nil {
+			if err := s.sameApp(ctx, txs, app, id); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.EnsureApp(ctx, app); err != nil {
+		if _, err := txs.EnsureApp(ctx, app); err != nil {
 			return err
 		}
-		return s.vault.Set(ctx, tx, app, name, value, a.Name)
+		return s.vault.Set(ctx, txs, app, name, value, a.Name)
 	})
 }
 
@@ -1385,10 +1417,14 @@ func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, sc *store.Sc
 		backup.PlatformApp, backup.LocalPasswordSecret)
 }
 
-// auditDeployFailed records a refused deploy or redeploy as deploy.failed.
-func (s *Service) auditDeployFailed(ctx context.Context, a Actor, app, depID, msg string) error {
-	_, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed", Target: app, App: app,
-		Data: map[string]any{"deployment": depID, "error": msg}})
+// auditDeployFailed records a refused deploy or redeploy as deploy.failed;
+// newApp: it was to make a new app, whose row it leaves (newAppKey).
+func (s *Service) auditDeployFailed(ctx context.Context, a Actor, app, depID, msg string, newApp bool) error {
+	data := map[string]any{"deployment": depID, "error": msg}
+	if newApp {
+		data[newAppKey] = true
+	}
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.failed", Target: app, App: app, Data: data})
 	return err
 }
 

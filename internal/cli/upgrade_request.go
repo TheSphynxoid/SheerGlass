@@ -148,10 +148,11 @@ func (c *CLI) followUpgrade(ctx context.Context, cl *api.Client, target string, 
 		}
 		downSince = time.Time{}
 		s := info.Last
-		// This request's status: newer than the one before the request, for
-		// this target, or a refusal (failed, no target) of a request the
-		// root side could not even read.
-		mine := s != nil && s.At.After(prevAt) && (s.To == target || (s.To == "" && s.State == upgrade.StateFailed))
+		// This request's status: not the one before the request (whose date
+		// may lie in the future, if the box's clock was wrong), for this
+		// target, or a refusal (failed, no target) of a request the root side
+		// could not even read.
+		mine := s != nil && !s.At.Equal(prevAt) && (s.To == target || (s.To == "" && s.State == upgrade.StateFailed))
 		if !mine {
 			pending := info.Pending != nil && info.Pending.Version == target
 			if pending && lastState == "" {

@@ -183,8 +183,9 @@ func (u *updater) upgradeRunning() bool {
 	return err == nil && upgrade.Running(s, u.now())
 }
 
-// expireStale marks a running status older than upgrade.StaleAfter as failed: the
-// upgrade that wrote it was killed or the box rebooted.
+// expireStale marks a running status as failed when it is older than
+// upgrade.StaleAfter or dated in the future: the upgrade that wrote it was
+// killed or the box rebooted.
 func (u *updater) expireStale() {
 	s, err := upgrade.ReadStatus(u.paths.status())
 	if err != nil || !upgrade.IsRunningState(s.State) || upgrade.Running(s, u.now()) {
@@ -218,8 +219,10 @@ func (u *updater) request(ctx context.Context) error {
 	// in between is removed unread. The journal line below names the one
 	// acted on, so that case is at least visible.
 	req, err := upgrade.TakeRequest(u.paths.Request)
-	u.expireStale()
 	if errors.Is(err, os.ErrNotExist) {
+		// A request writes a status of its own. Marking the one before as
+		// failed first would tell whoever follows the request that it failed.
+		u.expireStale()
 		u.logf("upgrade request: none at %s; nothing to do", u.paths.Request)
 		return nil
 	}

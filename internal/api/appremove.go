@@ -247,7 +247,7 @@ func (s *Service) PlanRemoveApp(ctx context.Context, a Actor, app string) (AppRe
 		p, _, err = s.planRemoveApp(ctx, tx, all.In(tx), app)
 		return err
 	})
-	return p, err
+	return p, s.orOldName(ctx, a, app, err)
 }
 
 // RemoveApp removes a's organisation's app app, which was never deployed,
@@ -302,7 +302,7 @@ func (s *Service) RemoveApp(ctx context.Context, a Actor, app, plan string) (App
 	if err != nil {
 		var se *ServiceError
 		if errors.As(err, &se) {
-			return AppRemovePlan{}, err
+			return AppRemovePlan{}, s.orOldName(ctx, a, app, err)
 		}
 		return AppRemovePlan{}, fmt.Errorf("api: remove app %s: %w", app, err)
 	}

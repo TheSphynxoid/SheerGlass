@@ -195,7 +195,7 @@ func (c *CLI) appsRename(ctx context.Context, args []string) error {
 	fmt.Fprintln(c.Stdout, "  nothing restarts; the app's containers, volumes and data keep their names")
 	fmt.Fprintln(c.Stdout, "  its logs, metrics and history stay with the app")
 	fmt.Fprintf(c.Stdout, "  the name %s is free for another app at once\n", app)
-	fmt.Fprintf(c.Stdout, "  update the spec's `name:` to %s before the next deploy, or it makes a new app\n", name)
+	fmt.Fprintf(c.Stdout, "  change the spec's `name:` to %s by hand before the next deploy: one under %s does not reach this app\n", name, app)
 	if !*yes {
 		if err := c.confirm(c.Stdout, fmt.Sprintf("rename %s to %s?", app, name)); err != nil {
 			return err

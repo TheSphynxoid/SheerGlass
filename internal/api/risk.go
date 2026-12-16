@@ -209,7 +209,8 @@ func fewNames(names []string) string {
 // wrong in the request itself, so that it could never go through (a spec that
 // Validate refuses, an image that isn't one), the rule refuses with the
 // method's own *ServiceError, which the gate answers with: nobody is asked
-// about it, and no hold shows its text.
+// about it, and no hold shows its text. So it does with an app's former name,
+// which could become an app again before the method runs.
 type RiskRule func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error)
 
 // always makes a rule that holds every request of its method.
@@ -456,6 +457,11 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	if sc == nil || err != nil {
 		return Risk{}, err
 	}
+	// The name before the spec, as the method asks.
+	fresh, err := s.checkNewApp(ctx, s.st, a, app, body.NewApp)
+	if err != nil {
+		return Risk{}, err
+	}
 	snap, err := s.snapshot(ctx, a.Org)
 	if err != nil {
 		return Risk{}, err
@@ -473,7 +479,24 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	} else if msg != "" {
 		return Risk{}, serviceErr(KindInvalid, "%s", msg)
 	}
-	return s.deployRisk(ctx, a, app, "deploy", sp, body.Images)
+	r, err := s.deployRisk(ctx, a, app, "deploy", sp, body.Images)
+	if err != nil || !fresh {
+		return r, err
+	}
+	// Whoever approves it must see that it makes an app, and whose name that
+	// was. Asking for one (new_app) is always held.
+	r.Risky = r.Risky || body.NewApp
+	was, err := s.whoseName(ctx, a, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	head := "deploy " + code(app)
+	makes := head + ": this makes a new app" + was
+	if rest := strings.TrimPrefix(strings.TrimPrefix(r.Summary, head), ": "); rest != "" {
+		makes += "; " + rest
+	}
+	r.Summary = makes
+	return r, nil
 }
 
 func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
@@ -1157,8 +1180,25 @@ func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (R
 	app, name := req.Path["app"], req.Path["name"]
 	r := secretWriteRule(req, code(app), app == backup.PlatformApp,
 		"set the secret "+code(name)+" of the platform itself")
-	if r.Risky || app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
+	if app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
 		return r, nil
+	}
+	var body SecretValueRequest
+	newApp := decodeBody(req, &body) && body.NewApp
+	if err := s.oldName(ctx, s.st, a, app); newApp && IsOldName(err) {
+		// A second app under another's former name, as a deploy's new_app:
+		// whoever approves it must see whose name it was.
+		was, err := s.whoseName(ctx, a, app)
+		if err != nil {
+			return r, err
+		}
+		if !r.Risky {
+			r.Risky, r.Summary = true, "set the secret "+code(name)+" of "+code(app)
+		}
+		r.Summary += ": this makes a new app" + was
+		return r, nil
+	} else if err != nil || r.Risky {
+		return r, err
 	}
 	sc, err := s.ruleScope(ctx, a, authz.SecretsWrite)
 	if sc == nil || err != nil {

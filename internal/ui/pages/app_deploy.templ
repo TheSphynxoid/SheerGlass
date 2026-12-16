@@ -26,6 +26,7 @@ func AppDeployPath(app string) string { return appPath(app, "/deploy") }
 type DeployDialogView struct {
 	App, CSRF, Action string
 	Spec, Images      string
+	NewApp            bool // a new app is wanted under another's former name
 	Preview           *DeployPreview
 	Notice            *Notice
 	Open              bool
@@ -34,9 +35,12 @@ type DeployDialogView struct {
 // DeployPreview is what deploying the spec would change, as the redeploy
 // preview shows it: each service's image now and after. Problems are what
 // stands in its way (no confirmation while there are any); Digest is what
-// the confirmation sends.
+// the confirmation sends. NewApp: it makes the app; Renamed: its name was
+// another app's before, so making it is asked for on its own.
 type DeployPreview struct {
 	App      string
+	NewApp   bool
+	Renamed  bool
 	Changes  []DeployChangeRow
 	Problems []string
 	Digest   string
@@ -107,6 +111,12 @@ templ DeployDialog(v DeployDialogView) {
 				</label>
 				@SectionNotice(v.Notice, SecDeploy)
 				if v.Preview != nil {
+					if v.Preview.Renamed {
+						<label class="check">
+							<input type="checkbox" name="new_app" value="yes" checked?={ v.NewApp }/>
+							<span>{ "Make a second, empty app called " + v.Preview.App }</span>
+						</label>
+					}
 					@deployPreview(*v.Preview)
 				}
 				<div class="modal-actions">
@@ -127,6 +137,9 @@ templ DeployDialog(v DeployDialogView) {
 // deployPreview is the preview's table of image changes and its problems.
 templ deployPreview(pv DeployPreview) {
 	<div class="deploy-preview" data-deploy-preview>
+		if pv.NewApp {
+			<p><b>{ "This makes a new app, " + pv.App + "." }</b></p>
+		}
 		if len(pv.Changes) > 0 {
 			<table class="tbl" data-deploy-changes>
 				<thead>

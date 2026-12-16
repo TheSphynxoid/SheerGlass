@@ -28,7 +28,7 @@ import (
 //   - service.restarting when its restart count rose by more than
 //     restartLimit within restartWindow;
 //   - service.unhealthy when its health check says unhealthy for
-//     serviceRecheck;
+//     serviceRecheck while it is not down;
 //   - service.recovered once all three clear: running, healthy or with no
 //     check, and no restart for restartWindow.
 //
@@ -606,7 +606,9 @@ func (s *Service) watchContainer(ctx context.Context, sc *store.Scoped, w contai
 	}
 
 	down := !w.present || (cs.State != StateRunning && cs.State != "restarting")
-	unhealthy := w.present && cs.Health == "unhealthy"
+	// Docker calls every stopped or paused container with a check unhealthy:
+	// that one is down, and alerts as that alone.
+	unhealthy := !down && cs.Health == "unhealthy"
 	// Lately after a failed deployment, its down containers were alerted as
 	// deploy.failed: held until one is seen running.
 	up := w.present && cs.State == StateRunning

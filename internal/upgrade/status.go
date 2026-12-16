@@ -278,15 +278,23 @@ func orUnknownAgent(v string) string {
 // marked interrupted.
 const StaleAfter = 75 * time.Minute
 
+// ClockSlack is how far ahead a stored time may be and still count as now:
+// the clock was set back a little since. One further ahead is from when the
+// clock was wrong, or it is wrong now.
+const ClockSlack = 5 * time.Minute
+
 // Running reports whether s says an upgrade is in progress: fetching,
-// verified or upgrading, and younger than StaleAfter at now.
+// verified or upgrading, younger than StaleAfter at now and not more than
+// ClockSlack ahead. It is for what is shown and for refusing early: only the
+// upgrade lock (Lock) keeps two upgrades apart.
 func Running(s *Status, now time.Time) bool {
 	if s == nil {
 		return false
 	}
 	switch s.State {
 	case StateFetching, StateVerified, StateUpgrading:
-		return now.Sub(s.At) < StaleAfter
+		age := now.Sub(s.At)
+		return age >= -ClockSlack && age < StaleAfter
 	}
 	return false
 }

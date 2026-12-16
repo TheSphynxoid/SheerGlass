@@ -288,7 +288,17 @@ code:
   app); `TestMoveDropsSourceAppBindings` drops the source's roles on the
   app. `TestMoveNeverLogsSecrets` and `TestRenameNeverLogsSecrets` keep
   secret values, ciphertexts, passwords and tokens out of answers, plans,
-  logs and audit entries. `TestMoveEndToEndFromV0153` takes the v0.15.3
+  logs and audit entries. An app's former name
+  (`internal/api/oldnames.go`) makes no second app:
+  `TestOldNameOnEveryRoute` (and `TestOldNamePages` in `internal/ui`) has
+  every route with `{app}` refuse it, `TestDeployUnderAnOldName` and
+  `TestAgentDeployUnderAnOldName` need `new_app` for a new one,
+  `TestNewAppAlwaysHeld` and `TestAgentNeverMarksALeftoverRow` keep an agent
+  from that without an approval, and
+  `TestOldNameTellsOnlyWhoSeesTheApp` keeps it from whoever may not read the
+  app. `TestRemoveUnderAnOldName` (API and UI) removes nothing under a former
+  name, and `TestNewAppSecretUnderAnOldName` lets `secret set --new-app` make
+  a second app there. `TestMoveEndToEndFromV0153` takes the v0.15.3
   fixture through the upgrade, a move, a deploy and a rename.
 - `internal/api` guards deleting. `TestDeleteSecretSeesWhatChangedMeanwhile`
   and `TestDeployWithASecretDeletedMeanwhile` keep a secret's deletion to the

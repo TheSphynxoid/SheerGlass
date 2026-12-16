@@ -375,6 +375,9 @@ func (u *UI) renameApp(w http.ResponseWriter, r *http.Request, q *request) {
 func (u *UI) removeAppPage(w http.ResponseWriter, r *http.Request, q *request) {
 	app := r.PathValue("app")
 	plan, err := u.svc.PlanRemoveApp(r.Context(), q.actor, app)
+	if oldNameAnswer(w, err) {
+		return
+	}
 	if err != nil {
 		u.appRefused(w, r, q, app, "#"+secApp+"-notice", err)
 		return
@@ -399,9 +402,14 @@ func (u *UI) removeAppPage(w http.ResponseWriter, r *http.Request, q *request) {
 // plan, confirm), and goes to the apps.
 func (u *UI) removeApp(w http.ResponseWriter, r *http.Request, q *request) {
 	app := r.PathValue("app")
-	err := error(&api.ServiceError{Kind: api.KindInvalid, Message: "Tick the box to confirm. Nothing was removed."})
+	var err error
 	if formValue(r, "confirm") == "yes" {
 		_, err = u.svc.RemoveApp(r.Context(), u.actor(q), app, formValue(r, "plan"))
+	} else if _, err = u.svc.PlanRemoveApp(r.Context(), q.actor, app); !api.IsOldName(err) {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the box to confirm. Nothing was removed."}
+	}
+	if oldNameAnswer(w, err) {
+		return
 	}
 	if err != nil {
 		u.appRefused(w, r, q, app, "#app-remove-notice", err)

@@ -51,11 +51,12 @@ func (u *UI) nodeSources(q *request) bool {
 // spec and images posted and of every row of the preview made from them
 // (what runs now included), so an edit after the preview, or a deploy
 // that changed what runs, is previewed again rather than deployed unseen.
-func deployDigest(specText, images string, rows []pages.DeployChangeRow) string {
+func deployDigest(f deployForm, rows []pages.DeployChangeRow) string {
 	h := sha256.New()
-	for _, part := range []string{specText, images} {
+	for _, part := range []string{f.spec, f.images} {
 		fmt.Fprintf(h, "%d:%s", len(part), part)
 	}
+	fmt.Fprintf(h, "|%t", f.newApp)
 	for _, c := range rows {
 		fmt.Fprintf(h, "|%q %q %q %q %q", c.Service, c.From, c.To, c.Change, strings.Join(c.Domains, ","))
 	}
@@ -81,15 +82,18 @@ func parseImages(text string) (map[string]string, error) {
 	return out, nil
 }
 
-// deployForm is a deploy form's input: the spec, the images, and the
-// spec's app name ("" when it has none or does not parse).
+// deployForm is a deploy form's input: the spec, the images, the spec's
+// app name ("" when it has none or does not parse), and whether a new app is
+// wanted under another's former name.
 type deployForm struct {
 	spec, images string
 	app          string
+	newApp       bool
 }
 
 func readDeployForm(r *http.Request) deployForm {
-	f := deployForm{spec: strings.ReplaceAll(r.PostFormValue("spec"), "\r\n", "\n"), images: strings.ReplaceAll(r.PostFormValue("images"), "\r\n", "\n")}
+	f := deployForm{spec: strings.ReplaceAll(r.PostFormValue("spec"), "\r\n", "\n"), images: strings.ReplaceAll(r.PostFormValue("images"), "\r\n", "\n"),
+		newApp: formValue(r, "new_app") == "yes"}
 	if sp, err := spec.Parse([]byte(f.spec)); err == nil {
 		f.app = sp.Name
 	}
@@ -101,8 +105,11 @@ func readDeployForm(r *http.Request) deployForm {
 // deployment, a built one or else its spec's image line; and the domains
 // each exposed service answers on. unknown names the services whose image
 // cannot be told here (their image line is in a spec older than the
-// latest, which the UI does not read). A new app has none of these.
+// latest, which the UI does not read). A new app has none of these (fresh);
+// renamed says what its name is the former name of, "" for nothing.
 type liveApp struct {
+	fresh   bool
+	renamed string
 	images  map[string]string
 	unknown map[string]bool
 	domains map[string][]string
@@ -115,7 +122,12 @@ func (u *UI) liveOf(r *http.Request, q *request, app string) (liveApp, error) {
 	if err != nil {
 		var se *api.ServiceError
 		if errors.As(err, &se) && (se.Kind == api.KindNotFound || se.Kind == api.KindInvalid) {
-			return l, nil // a new app (or a name the deploy refuses)
+			// A new app (or a name the deploy refuses).
+			l.fresh = se.Kind == api.KindNotFound
+			if err := u.svc.Admit(r.Context(), q.actor, api.Check{Kind: api.CheckApp, Perm: authz.AppRead}, app); api.IsOldName(err) {
+				_, l.renamed = api.ErrorStatus(err)
+			}
+			return l, nil
 		}
 		return l, err
 	}
@@ -161,7 +173,10 @@ func (u *UI) liveOf(r *http.Request, q *request, app string) (liveApp, error) {
 // domains it stops serving); and what stands in its way that can be told
 // here (the service validates the rest when it deploys).
 func deployPreview(app string, f deployForm, now liveApp) *pages.DeployPreview {
-	pv := &pages.DeployPreview{App: app}
+	pv := &pages.DeployPreview{App: app, NewApp: now.fresh, Renamed: now.renamed != ""}
+	if pv.Renamed && !f.newApp {
+		pv.Problems = append(pv.Problems, now.renamed)
+	}
 	sp, err := spec.Parse([]byte(f.spec))
 	if err != nil {
 		pv.Problems = append(pv.Problems, err.Error())
@@ -225,7 +240,7 @@ func deployPreview(app string, f deployForm, now liveApp) *pages.DeployPreview {
 // deployView is the Deploy dialog for f posted to action, with its preview
 // (or why there is none) and open.
 func (u *UI) deployView(r *http.Request, q *request, action, app string, f deployForm, n *pages.Notice) *pages.DeployDialogView {
-	v := &pages.DeployDialogView{App: app, CSRF: q.csrf(), Action: action, Spec: f.spec, Images: f.images, Notice: n, Open: true}
+	v := &pages.DeployDialogView{App: app, CSRF: q.csrf(), Action: action, Spec: f.spec, Images: f.images, NewApp: f.newApp, Notice: n, Open: true}
 	if app != "" {
 		now, err := u.liveOf(r, q, app)
 		if err != nil {
@@ -236,7 +251,7 @@ func (u *UI) deployView(r *http.Request, q *request, action, app string, f deplo
 		}
 		v.Preview = deployPreview(app, f, now)
 		if len(v.Preview.Problems) == 0 {
-			v.Preview.Digest = deployDigest(f.spec, f.images, v.Preview.Changes)
+			v.Preview.Digest = deployDigest(f, v.Preview.Changes)
 		}
 	}
 	return v
@@ -256,7 +271,7 @@ func (u *UI) previewDigest(r *http.Request, q *request, app string, f deployForm
 	if len(pv.Problems) > 0 {
 		return ""
 	}
-	return deployDigest(f.spec, f.images, pv.Changes)
+	return deployDigest(f, pv.Changes)
 }
 
 // deployApp deploys a new spec of the app (form: spec, images). A post
@@ -331,7 +346,7 @@ func (u *UI) deployNew(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	images, _ := parseImages(f.images)
-	res, err := u.svc.Deploy(r.Context(), u.actor(q), f.app, api.DeployRequest{Spec: f.spec, Images: images})
+	res, err := u.svc.Deploy(r.Context(), u.actor(q), f.app, api.DeployRequest{Spec: f.spec, Images: images, NewApp: f.newApp})
 	if err != nil {
 		code, _ := api.ErrorStatus(err)
 		if code == http.StatusInternalServerError {

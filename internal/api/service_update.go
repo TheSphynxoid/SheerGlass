@@ -230,7 +230,8 @@ const autoRetryAfter = 24 * time.Hour
 // latest in its From or To, so a manual rollback sticks, except a failure
 // to install latest that changed nothing (no backup: a refusal, a
 // download that failed), which it retries once autoRetryAfter has passed
-// since it. It never acts on a completed upgrade to something newer than
+// since it, or at once when its date is in the future, from when the clock was
+// wrong. It never acts on a completed upgrade to something newer than
 // running (the box has not restarted into it yet).
 func autoPatchDecision(running string, published []string, last *upgrade.Status, pending, enabled bool, now time.Time, skipped map[string]bool) (string, bool) {
 	latest := newestPatch(running, published)
@@ -241,10 +242,11 @@ func autoPatchDecision(running string, published []string, last *upgrade.Status,
 		if upgrade.Running(last, now) {
 			return "", false
 		}
+		age := now.Sub(last.At)
 		switch last.State {
 		case upgrade.StateCompleted, upgrade.StateFailed, upgrade.StateRolledBack:
 			retry := last.State == upgrade.StateFailed && last.Backup == "" && last.To == latest && last.From != latest &&
-				now.Sub(last.At) >= autoRetryAfter
+				(age >= autoRetryAfter || age < -upgrade.ClockSlack)
 			if (last.From == latest || last.To == latest) && !retry {
 				return "", false
 			}

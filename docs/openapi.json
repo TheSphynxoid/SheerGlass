@@ -767,6 +767,10 @@
             "description": "service -> image by digest",
             "type": "object"
           },
+          "new_app": {
+            "description": "NewApp makes the app, also under a name that another app had before, and is refused if there is an app of that name.",
+            "type": "boolean"
+          },
           "spec": {
             "type": "string"
           }
@@ -774,10 +778,13 @@
         "type": "object"
       },
       "DeployResponse": {
-        "description": "DeployResponse answers a deploy. Warnings report what the deploy could not do outside the machines (tunnel routes, DNS records); they never undo it.",
+        "description": "DeployResponse answers a deploy. Warnings report what the deploy could not do outside the machines (tunnel routes, DNS records); they never undo it. NewApp says that the deploy made the app.",
         "properties": {
           "deployment_id": {
             "type": "string"
+          },
+          "new_app": {
+            "type": "boolean"
           },
           "warnings": {
             "items": {
@@ -890,6 +897,9 @@
         "properties": {
           "deployment_id": {
             "type": "string"
+          },
+          "new_app": {
+            "type": "boolean"
           },
           "old_record_deleted": {
             "type": "boolean"
@@ -1020,6 +1030,10 @@
           },
           "error_id": {
             "description": "On a 500: the id of the server's log line for this error, to quote when reporting it.",
+            "type": "string"
+          },
+          "renamed_to": {
+            "description": "Only with not_found, when the name asked for is an app's former one: the app's name now. Empty when the name was several apps', or the app was moved to another organisation (error says which).",
             "type": "string"
           }
         },
@@ -2284,6 +2298,9 @@
         "properties": {
           "deployment_id": {
             "type": "string"
+          },
+          "new_app": {
+            "type": "boolean"
           },
           "plan": {
             "$ref": "#/components/schemas/RedeployPlan"
