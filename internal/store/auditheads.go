@@ -369,12 +369,16 @@ func (s *Store) DurableTx(ctx context.Context, fn func(*Store) error) (err error
 		return err
 	}
 	defer conn.Close()
+	var was int
+	if err := conn.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&was); err != nil {
+		return err
+	}
 	// The setting is the connection's, and can't change inside a transaction.
 	if _, err := conn.ExecContext(ctx, `PRAGMA synchronous=FULL`); err != nil {
 		return err
 	}
 	defer func() {
-		if _, perr := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA synchronous=NORMAL`); perr != nil {
+		if _, perr := conn.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA synchronous=%d`, was)); perr != nil {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn }) // never back into the pool
 		}
 	}()

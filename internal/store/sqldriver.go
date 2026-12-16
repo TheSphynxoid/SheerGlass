@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"reflect"
@@ -42,6 +43,19 @@ func TriggersForTest(t testing.TB, open ...*Store) {
 	}
 }
 
+// unsyncedForTest: connections don't wait for the disk.
+var unsyncedForTest atomic.Bool
+
+// UnsyncedForTest has every database that is opened from now on in this test
+// binary do without waiting for the disk (package storetest). DurableTx still
+// waits. No production code calls it.
+func UnsyncedForTest() {
+	if !testing.Testing() {
+		panic("store: UnsyncedForTest outside a test")
+	}
+	unsyncedForTest.Store(true)
+}
+
 // harden sets a new connection's switches. The driver has no public way to all
 // of them, so this reads the connection's handle from it. Should a later driver
 // keep it elsewhere, no database opens, which every test shows.
@@ -78,6 +92,10 @@ func harden(conn sqlite.ExecQuerierContext, _ string) error {
 		if rc := sqlite3.Xsqlite3_db_config(tls, uintptr(h.Uint()), s.op, libc.VaList(args, on, uintptr(0))); rc != sqlite3.SQLITE_OK {
 			return fmt.Errorf("store: set up a connection: SQLite's answer is %d", rc)
 		}
+	}
+	if unsyncedForTest.Load() {
+		// An error is left to the statement that comes next.
+		_, _ = conn.ExecContext(context.Background(), `PRAGMA synchronous=OFF`, nil)
 	}
 	return nil
 }

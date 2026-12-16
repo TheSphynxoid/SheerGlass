@@ -26,6 +26,11 @@ import (
 // own: fixed, made up, and never to be changed by a test.
 var Master = bytes.Repeat([]byte{7}, 32)
 
+// A test's database need not outlive a power cut, so in a test binary
+// SQLite does not wait for the disk: on a slow or busy one that was most of
+// the tests' time.
+func init() { store.UnsyncedForTest() }
+
 // template is the bytes of a database with every migration applied, made
 // by store.Open itself and copied out with Backup (VACUUM INTO), so it is
 // one consistent file with no WAL beside it.

@@ -447,14 +447,15 @@ func TestMoveIsDurable(t *testing.T) {
 		must(t, q.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&n))
 		return n
 	}
+	before := level(store.Unscoped(b.st, "look"))
 	must(t, b.st.DurableTx(ctx, func(tx *store.Store) error {
 		if n := level(store.Unscoped(tx, "look")); n != 2 {
 			t.Errorf("synchronous is %d in the transaction, want 2 (FULL)", n)
 		}
 		return nil
 	}))
-	if n := level(store.Unscoped(b.st, "look")); n != 1 {
-		t.Errorf("synchronous is %d after it, want 1 (NORMAL)", n)
+	if n := level(store.Unscoped(b.st, "look")); n != before {
+		t.Errorf("synchronous is %d after it, and was %d", n, before)
 	}
 	if err := b.st.Tx(ctx, func(tx *store.Store) error { return b.l.In(tx).MoveKey(ctx) }); err == nil {
 		t.Error("the key moved inside another transaction, which may yet be rolled back")
