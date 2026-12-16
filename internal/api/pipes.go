@@ -158,9 +158,9 @@ func secretWriteRule(req HeldRequest, to string, riskyValue bool, valueSummary s
 			return r // the call refuses it: it does nothing
 		}
 		r.Risky = true
-		r.Summary = "copy " + name + " from " + app + " to " + to
+		r.Summary = "copy " + code(name) + " from " + code(app) + " to " + to
 		if target := req.Path["name"]; target != "" && target != name {
-			r.Summary += " as " + target
+			r.Summary += " as " + code(target)
 		}
 		return r
 	}
@@ -184,7 +184,7 @@ func fillRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, er
 	if len(bytes.TrimSpace(req.Body)) > 0 {
 		return Risk{}, nil // refused by the route: a fill-in request carries no value, so none is ever held
 	}
-	return Risk{Risky: true, Summary: fmt.Sprintf("ask you to fill in the secret %s of %s", name, app)}, nil
+	return Risk{Risky: true, Summary: fmt.Sprintf("ask you to fill in the secret %s of %s", code(name), code(app))}, nil
 }
 
 // handleSecretFill answers POST /v1/apps/{app}/secrets/{name}/fill

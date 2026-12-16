@@ -25,13 +25,13 @@ func TestDeployRiskCodeAndData(t *testing.T) {
 		t.Errorf("job removed: risky (%s)", r.Summary)
 	}
 	cases := []struct{ name, spec, want string }{
-		{"add job", base + "  other:\n    service: api\n    command: [env]\n    schedule: \"0 5 * * *\"\n    secrets: [EXTRA]\n", "job other is added"},
-		{"job command", strings.Replace(base, "[rake, nightly]", "[env]", 1), "job nightly changes (command)"},
-		{"job secrets", strings.Replace(base, "secrets: [EXTRA]", "secrets: [EXTRA, SESSION_SECRET]", 1), "job nightly changes (secrets)"},
-		{"job env", strings.Replace(base, jobEnvValue, "other", 1), "job nightly changes (env)"},
-		{"job service", strings.Replace(base, "service: api\n    command: [rake", "service: web\n    command: [rake", 1), "job nightly changes (service)"},
-		{"health cmd", strings.Replace(base, "    mounts:\n      /data: media\n", "    mounts:\n      /data: media\n    health:\n      cmd: [\"true\"]\n", 1), "health command of api"},
-		{"mounts", strings.Replace(base, "/data: media", "/srv: media", 1), "mounts of api"},
+		{"add job", base + "  other:\n    service: api\n    command: [env]\n    schedule: \"0 5 * * *\"\n    secrets: [EXTRA]\n", "job `other` is added"},
+		{"job command", strings.Replace(base, "[rake, nightly]", "[env]", 1), "job `nightly` changes (command)"},
+		{"job secrets", strings.Replace(base, "secrets: [EXTRA]", "secrets: [EXTRA, SESSION_SECRET]", 1), "job `nightly` changes (secrets)"},
+		{"job env", strings.Replace(base, jobEnvValue, "other", 1), "job `nightly` changes (env)"},
+		{"job service", strings.Replace(base, "service: api\n    command: [rake", "service: web\n    command: [rake", 1), "job `nightly` changes (service)"},
+		{"health cmd", strings.Replace(base, "    mounts:\n      /data: media\n", "    mounts:\n      /data: media\n    health:\n      cmd: [\"true\"]\n", 1), "health command of `api`"},
+		{"mounts", strings.Replace(base, "/data: media", "/srv: media", 1), "mounts of `api`"},
 	}
 	for _, c := range cases {
 		if c.spec == base {
@@ -113,7 +113,7 @@ func TestAgentDeployChangingUpdateIsHeld(t *testing.T) {
 	if r := deploy(with("stop-first")); r.Risky {
 		t.Errorf("unchanged update mode: risky (%s)", r.Summary)
 	}
-	if r := deploy(with("start-first")); !r.Risky || !strings.Contains(r.Summary, "the update mode of api changes") {
+	if r := deploy(with("start-first")); !r.Risky || !strings.Contains(r.Summary, "the update mode of `api` changes") {
 		t.Errorf("changed update mode: %+v", r)
 	}
 }
@@ -147,7 +147,7 @@ func TestAgentDeployComparesTheEffectiveUpdateMode(t *testing.T) {
 	if r := deploy(with("")); r.Risky {
 		t.Errorf("start-first to none (start-first with a health check): risky (%s)", r.Summary)
 	}
-	if r := deploy(with("stop-first")); !r.Risky || !strings.Contains(r.Summary, "the update mode of api changes") {
+	if r := deploy(with("stop-first")); !r.Risky || !strings.Contains(r.Summary, "the update mode of `api` changes") {
 		t.Errorf("start-first to stop-first: %+v", r)
 	}
 }

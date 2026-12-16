@@ -235,19 +235,19 @@ templ Approval(p ApprovalProps) {
 						<tbody>
 							for _, im := range p.Row.Images {
 								<tr>
-									<td><b>{ im.Service }</b></td>
+									<td><code>{ im.Service }</code></td>
 									<td class="cell-muted">
 										if im.Old == "" {
 											none
 										} else {
-											{ im.Old }
+											<code>{ im.Old }</code>
 										}
 									</td>
 									<td class="cell-muted">
 										if im.New == "" {
 											removed
 										} else {
-											{ im.New }
+											<code>{ im.New }</code>
 										}
 									</td>
 									<td>

@@ -51,7 +51,7 @@ func TestPipeCopiesWithoutShowingValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hold.Summary != "copy KEY from api to web" {
+	if hold.Summary != "copy `KEY` from `api` to `web`" {
 		t.Errorf("summary = %q", hold.Summary)
 	}
 	if _, err := h.vault.Resolve(context.Background(), allApps(h.st, org), "web", "KEY"); err == nil {
@@ -103,7 +103,7 @@ func TestPipeCopyToBackupSecretIsHeldAndMasked(t *testing.T) {
 	h.putSecret(t, "api", "KEY", pipeValue)
 	id := h.heldID(t, "PUT", "/v1/backups/secrets/TARGET_PASSWORD", `{"from":"api/KEY"}`)
 	hold, _ := h.st.Hold(context.Background(), id)
-	if !strings.HasPrefix(hold.Summary, "copy KEY from api to ") {
+	if !strings.HasPrefix(hold.Summary, "copy `KEY` from `api` to ") {
 		t.Errorf("summary = %q", hold.Summary)
 	}
 	// A backup secret sent as a value is held masked too: no value is stored.

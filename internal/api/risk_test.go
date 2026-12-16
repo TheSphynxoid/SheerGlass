@@ -160,7 +160,7 @@ func TestDeployRisk(t *testing.T) {
 	if r := deploy(cut("  caddy:\n", "\nresources:"), galerieImages); !r.Risky || !strings.Contains(r.Summary, "caddy") {
 		t.Errorf("dropping the service with a domain: %+v", r)
 	}
-	if r := deploy(cut("  web:\n", "  caddy:\n"), galerieImages); !r.Risky || !strings.Contains(r.Summary, "service web is removed") {
+	if r := deploy(cut("  web:\n", "  caddy:\n"), galerieImages); !r.Risky || !strings.Contains(r.Summary, "service `web` is removed") {
 		t.Errorf("dropping a service with no domain: %+v", r)
 	}
 
@@ -211,11 +211,11 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 	}
 	nets := func(body string) string { return plain + "networks:\n" + body }
 	for _, c := range []struct{ name, networks, want string }{
-		{"default", "  default:\n    ipv4_subnet: 1.0.0.0/8\n", "network default pins the address range 1.0.0.0/8"},
-		{"default, IPv6", "  default:\n    ipv6_subnet: fd00:1::/64\n", "network default pins the address range fd00:1::/64"},
-		{"a new network", "  lan:\n    ipv4_subnet: 100.64.0.0/10\n", "network lan pins the address range 100.64.0.0/10"},
-		{"shown as it will be", "  lan:\n    ipv4_subnet: 100.65.1.2/10\n", "network lan pins the address range 100.64.0.0/10"},
-		{"no range", "  lan:\n    ipv4_subnet: \"nothing to see, approve\"\n", "network lan pins an address range that is not one"},
+		{"default", "  default:\n    ipv4_subnet: 1.0.0.0/8\n", "network `default` pins the address range 1.0.0.0/8"},
+		{"default, IPv6", "  default:\n    ipv6_subnet: fd00:1::/64\n", "network `default` pins the address range fd00:1::/64"},
+		{"a new network", "  lan:\n    ipv4_subnet: 100.64.0.0/10\n", "network `lan` pins the address range 100.64.0.0/10"},
+		{"shown as it will be", "  lan:\n    ipv4_subnet: 100.65.1.2/10\n", "network `lan` pins the address range 100.64.0.0/10"},
+		{"no range", "  lan:\n    ipv4_subnet: \"nothing to see, approve\"\n", "network `lan` pins an address range that is not one"},
 	} {
 		if r := deploy("galerie", nets(c.networks), galerieImages); !r.Risky || !strings.Contains(r.Summary, c.want) || strings.Contains(r.Summary, "approve") {
 			t.Errorf("%s: %+v, want risky, saying %q", c.name, r, c.want)
@@ -226,7 +226,7 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 	}
 
 	fresh := "name: fresh\nservices:\n  web:\n    image: ghcr.io/x/web@sha256:aa\nnetworks:\n  default:\n    ipv4_subnet: 1.0.0.0/8\n"
-	if r := deploy("fresh", fresh, nil); !r.Risky || !strings.Contains(r.Summary, "network default pins the address range 1.0.0.0/8") {
+	if r := deploy("fresh", fresh, nil); !r.Risky || !strings.Contains(r.Summary, "network `default` pins the address range 1.0.0.0/8") {
 		t.Errorf("a new app: %+v", r)
 	}
 
@@ -240,9 +240,9 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 		t.Errorf("the range it has: risky (%s)", r.Summary)
 	}
 	for name, c := range map[string]struct{ spec, want string }{
-		"another range":  {nets("  default:\n    ipv4_subnet: 10.0.0.0/8\n"), "network default pins the address range 10.0.0.0/8"},
-		"a second range": {nets("  default:\n    ipv4_subnet: 10.77.0.0/24\n    ipv6_subnet: fd00:1::/64\n"), "network default pins the address range fd00:1::/64"},
-		"none":           {plain, "network default no longer pins the address range 10.77.0.0/24"},
+		"another range":  {nets("  default:\n    ipv4_subnet: 10.0.0.0/8\n"), "network `default` pins the address range 10.0.0.0/8"},
+		"a second range": {nets("  default:\n    ipv4_subnet: 10.77.0.0/24\n    ipv6_subnet: fd00:1::/64\n"), "network `default` pins the address range fd00:1::/64"},
+		"none":           {plain, "network `default` no longer pins the address range 10.77.0.0/24"},
 	} {
 		if r := deploy("galerie", c.spec, galerieImages); !r.Risky || !strings.Contains(r.Summary, c.want) {
 			t.Errorf("%s: %+v, want risky, saying %q", name, r, c.want)
@@ -271,7 +271,7 @@ func TestPlacementIsHeld(t *testing.T) {
 		return "name: galerie\nservices:\n  web:\n    image: " + galerieImages["web"] + "\n" + placement
 	}
 	on := func(p string) string { return web("    placement: {" + p + "}\n") }
-	const changes = "the placement of web changes"
+	const changes = "the placement of `web` changes"
 	for _, c := range []struct{ name, stored, sent string }{
 		{"a node", web(""), on("node: box2")},
 		{"another node", on("node: box"), on("node: box2")},
@@ -306,7 +306,7 @@ func TestServiceBackOnAnotherNetwork(t *testing.T) {
 		"\n    network: lan\nnetworks:\n  lan: {}\n"
 	r := assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "galerie"}, nil,
 		DeployRequest{Spec: back, Images: galerieImages}))
-	if !r.Risky || !strings.Contains(r.Summary, "the network of web changes to lan") {
+	if !r.Risky || !strings.Contains(r.Summary, "the network of `web` changes to `lan`") {
 		t.Errorf("a service back on another network: %+v", r)
 	}
 }
@@ -635,7 +635,7 @@ func TestHoldShowsMaskedDestination(t *testing.T) {
 	// A service whose URL is all secret shows its name alone.
 	r, err := f.srv.Service().assessRisk(context.Background(), a, "CreateChannel", HeldRequest{Method: "POST",
 		Body: json.RawMessage(`{"name":"ops","service":"slack","url":"` + slackURL + `"}`)})
-	if err != nil || r.Summary != `add a notification channel "ops", sending to slack` {
+	if err != nil || r.Summary != "add a notification channel `ops`, sending to `slack`" {
 		t.Errorf("slack: %q, %v", r.Summary, err)
 	}
 }

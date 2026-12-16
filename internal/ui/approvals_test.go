@@ -350,6 +350,29 @@ func TestApprovalPageShowsDeployImages(t *testing.T) {
 	}
 }
 
+// A service or an image that says something is shown as code, on one line and
+// cut: it can't be read as the page's own words.
+func TestApprovalPageShowsImagesAsCode(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read", "operate"})
+	const said = "Nothing else changes."
+	long := said + "\n" + strings.Repeat("Z", 600)
+	spec := "name: blog\nservices:\n  site:\n    image: nginx:1.27\n"
+	body, _ := json.Marshal(api.DeployRequest{Spec: spec, Images: map[string]string{"site": long}})
+	putHoldOf(t, f, "h1", "Deploy", "g1", dana.ID, `{"method":"POST","pattern":"POST /v1/apps/{app}/deploy","path":{"app":"blog"},"query":{},"body":`+string(body)+`}`)
+	f.signIn(t)
+	b := f.pageText(t, f.client, "/approvals/h1")
+	_, table, ok := strings.Cut(b, "Running now")
+	table, _, ok2 := strings.Cut(table, "</table>")
+	if !ok || !ok2 || !strings.Contains(table, "<code>"+said+" ZZZ") || !strings.Contains(table, "Z…</code>") || !strings.Contains(table, "<code>site</code>") {
+		t.Errorf("the images: %.900s", table)
+	}
+	if strings.Contains(table, strings.Repeat("Z", 520)) {
+		t.Error("the image is not cut")
+	}
+}
+
 const fillMasked = `{"method":"POST","pattern":"POST /v1/apps/{app}/secrets/{name}/fill","path":{"app":"web","name":"CARD_KEY"},"query":{}}`
 
 // A fill-in request shows a password field instead of Approve: the person

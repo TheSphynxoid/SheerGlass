@@ -208,6 +208,9 @@ func deployPreview(app string, f deployForm, now liveApp) *pages.DeployPreview {
 		default:
 			c.Change = "changed"
 		}
+		if in && c.To != "" && c.To != c.From && !now.unknown[sn] && !spec.IsImage(c.To) {
+			pv.Problems = append(pv.Problems, fmt.Sprintf("the image of %s is not an image reference: give one like ghcr.io/acme/web:1.2", sn))
+		}
 		pv.Changes = append(pv.Changes, c)
 	}
 	for svc := range images {

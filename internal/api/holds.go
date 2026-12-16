@@ -137,6 +137,11 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 	a := p.as(ctx)
 	req := heldRequest(r, pattern, body)
 	risk, err := s.assessRisk(ctx, a, method, req)
+	var refused *ServiceError
+	if errors.As(err, &refused) {
+		serviceError(w, refused)
+		return nil, false
+	}
 	if err != nil {
 		internalError(w, err)
 		return nil, false
@@ -474,7 +479,12 @@ func (s *Service) holdImages(ctx context.Context, sc *store.Scoped, h store.Appr
 	if err != nil || pl.next == nil {
 		return nil
 	}
-	return deployImages(pl, images)
+	out := deployImages(pl, images)
+	for i := range out {
+		h := &out[i]
+		h.Service, h.Old, h.New = shorten(h.Service, maxCode), shorten(h.Old, maxShownImage), shorten(h.New, maxShownImage)
+	}
+	return out
 }
 
 // Approvals lists the pending holds of the person's agents; an owner also

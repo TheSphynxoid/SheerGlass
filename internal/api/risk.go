@@ -58,7 +58,9 @@ type HeldRequest struct {
 // nil, is a plan's (plannedRisk): what follows from the call, each on a line
 // of its own below Summary, with every name in both between backticks.
 //
-// A rule needn't clean what an agent wrote: holdSummary does, for all.
+// A name or a value that came from the request stands in Summary only as code,
+// codeImage or codeHost make it (TestRequestTextIsCode asks every rule).
+// holdSummary takes its line breaks, for all.
 type Risk struct {
 	Risky        bool
 	Summary      string
@@ -70,10 +72,10 @@ type Risk struct {
 // holdSummary is r's summary as an approval keeps it and shows it, to whoever
 // decides by it. Text that an agent wrote can't begin a line, and only a
 // plan has more than the one: a break in it is a space here, whichever rule
-// it comes from, and a backtick of a rule that has no plan is none.
+// it comes from.
 func holdSummary(r Risk) string {
 	if r.Lines == nil {
-		return strings.ReplaceAll(oneLine(r.Summary), "`", "'")
+		return oneLine(r.Summary)
 	}
 	out := []string{oneLine(r.Summary)}
 	for _, l := range r.Lines {
@@ -83,10 +85,14 @@ func holdSummary(r Risk) string {
 }
 
 // oneLine is s with every run of white space, line breaks too, as one space,
-// and without characters that aren't seen but move or hide others.
+// and without characters that aren't seen but move or hide others, or take
+// room as a space does without being one.
 func oneLine(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if !unicode.IsSpace(r) && unicode.In(r, unicode.Cc, unicode.Cf) {
+		switch {
+		case unicode.IsSpace(r), r == '\u2800': // an empty braille cell
+			return ' '
+		case unicode.In(r, unicode.Cc, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
 			return -1
 		}
 		return r
@@ -95,20 +101,40 @@ func oneLine(s string) string {
 }
 
 // fewMax is how many names a plan shows of what an agent can make many of,
-// maxCode how much of one name.
+// maxCode how much of one name. An image has maxCodeImage in a sentence and
+// maxShownImage, all of any real one, in the approval's list of images. A
+// host is shown whole (DNS allows 253): its end says whose it is.
 const (
-	fewMax  = 3
-	maxCode = 64
+	fewMax        = 3
+	maxCode       = 64
+	maxCodeImage  = 160
+	maxShownImage = 512
+	maxCodeHost   = 253
 )
+
+// shorten is s on one line and at most n characters long, "…" after what is
+// cut.
+func shorten(s string, n int) string {
+	s = oneLine(s)
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
 
 // code is name, which somebody chose, set off from the words of SheerGlass
 // around it, between backticks: the web UI shows it as code.
-func code(name string) string {
-	name = strings.ReplaceAll(oneLine(name), "`", "'")
-	if r := []rune(name); len(r) > maxCode {
-		name = string(r[:maxCode]) + "…"
-	}
-	return "`" + name + "`"
+func code(name string) string { return codeUpTo(name, maxCode) }
+
+// codeImage is code for an image reference, codeHost for a host name.
+func codeImage(image string) string { return codeUpTo(image, maxCodeImage) }
+func codeHost(host string) string   { return codeUpTo(host, maxCodeHost) }
+
+// codeIn is a part of an app, "app/part".
+func codeIn(app, part string) string { return codeUpTo(app+"/"+part, 2*maxCode) }
+
+func codeUpTo(s string, n int) string {
+	return "`" + shorten(strings.ReplaceAll(s, "`", "'"), n) + "`"
 }
 
 // codes is code of each name.
@@ -131,7 +157,9 @@ func fewNames(names []string) string {
 // RiskRule judges a request to one *Service method made by actor a. An
 // error means the request could not be judged (the store failed), not that
 // it is refused: a request its method would refuse anyway (a body that does
-// not parse, an unknown app) is not risky, since it does nothing.
+// not parse, an unknown app) is not risky, since it does nothing. An image
+// that isn't one is refused by the rule itself, with a *ServiceError that the
+// gate answers with: the hold would show it.
 type RiskRule func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error)
 
 // always makes a rule that holds every request of its method.
@@ -180,24 +208,25 @@ func channelSummary(summary string, req HeldRequest) string {
 	ok := decodeBody(req, &body)
 	name := req.Path["name"]
 	if name != "" {
-		summary += " " + name
+		summary += " " + code(name)
 	}
 	if !ok {
 		return summary
 	}
 	if body.Name != nil {
 		if name == "" {
-			summary += " " + strconv.Quote(*body.Name)
+			summary += " " + code(*body.Name)
 		} else {
-			summary += ", rename it to " + strconv.Quote(*body.Name)
+			summary += ", rename it to " + code(*body.Name)
 		}
 	}
 	if body.URL != nil {
 		to, err := notify.Describe(*body.URL)
 		if err != nil {
-			to = "a URL that does not parse"
+			summary += ", sending to a URL that does not parse"
+		} else {
+			summary += ", sending to " + codeHost(to)
 		}
-		summary += ", sending to " + to
 	}
 	if body.Enabled != nil {
 		summary += map[bool]string{true: ", turn it on", false: ", turn it off"}[*body.Enabled]
@@ -339,7 +368,24 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	if err != nil {
 		return Risk{}, nil
 	}
-	return s.deployRisk(ctx, a, req.Path["app"], "deploy", sp, body.Images)
+	app := req.Path["app"]
+	if checkApp(app) != nil {
+		return Risk{}, nil
+	}
+	sc, err := s.ruleScope(ctx, a, authz.Deploy)
+	if sc == nil || err != nil {
+		return Risk{}, err
+	}
+	prev, err := storedApp(ctx, sc, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	if msg, err := newNoImages(ctx, sc, app, prev, sp, body.Images); err != nil {
+		return Risk{}, err
+	} else if msg != "" {
+		return Risk{}, serviceErr(KindInvalid, "%s", msg)
+	}
+	return s.deployRisk(ctx, a, app, "deploy", sp, body.Images)
 }
 
 func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
@@ -400,9 +446,9 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 			continue
 		}
 		if d := domainOf(was[sn]); d != "" {
-			changes = append(changes, fmt.Sprintf("service %s is removed and its domain %s goes", sn, d))
+			changes = append(changes, fmt.Sprintf("service %s is removed and its domain %s goes", code(sn), codeHost(d)))
 		} else {
-			changes = append(changes, fmt.Sprintf("service %s is removed", sn))
+			changes = append(changes, fmt.Sprintf("service %s is removed", code(sn)))
 		}
 	}
 	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
@@ -412,14 +458,14 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 			img = svc.Image
 		}
 		if img != "" && img != live[sn] {
-			changes = append(changes, fmt.Sprintf("%s image changes to %s", sn, img))
+			changes = append(changes, fmt.Sprintf("%s image changes to %s", code(sn), codeImage(img)))
 		}
 		old := was[sn]
 		if domainOf(svc) != domainOf(old) {
-			changes = append(changes, fmt.Sprintf("%s domain changes to %s", sn, orNone(domainOf(svc))))
+			changes = append(changes, fmt.Sprintf("%s domain changes to %s", code(sn), hostOrNone(domainOf(svc))))
 		}
 		if !slices.Equal(specSecretNames(svc), specSecretNames(old)) {
-			changes = append(changes, fmt.Sprintf("the secret names of %s change", sn))
+			changes = append(changes, fmt.Sprintf("the secret names of %s change", code(sn)))
 		}
 	}
 	// Code that runs and data it reaches: a job added or changed (it runs
@@ -439,27 +485,27 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
 		svc, old := next.Services[sn], was[sn]
 		if secrets && !maps.Equal(svc.Env, old.Env) {
-			changes = append(changes, fmt.Sprintf("the env of %s changes", sn))
+			changes = append(changes, fmt.Sprintf("the env of %s changes", code(sn)))
 		}
 		if netOf(svc) != netOf(old) {
-			changes = append(changes, fmt.Sprintf("the network of %s changes to %s", sn, netOf(svc)))
+			changes = append(changes, fmt.Sprintf("the network of %s changes to %s", code(sn), code(netOf(svc))))
 		}
 		// In any app, and for a service the stored spec does not name too:
 		// it decides which host gets the app's networks, data and secrets.
 		if placementOf(svc) != placementOf(old) {
-			changes = append(changes, fmt.Sprintf("the placement of %s changes to %s", sn, placementOf(svc)))
+			changes = append(changes, fmt.Sprintf("the placement of %s changes to %s", code(sn), placementOf(svc)))
 		}
 		// A service that existed is compared by the mode its spec gives
 		// (updateMode), so a change from no update to the mode it already
 		// had is no change; a new one, by what it sets.
 		if _, existed := was[sn]; (existed && updateMode(svc) != updateMode(old)) || (!existed && svc.Update != "") {
-			changes = append(changes, fmt.Sprintf("the update mode of %s changes", sn))
+			changes = append(changes, fmt.Sprintf("the update mode of %s changes", code(sn)))
 		}
 		if !slices.Equal(healthCmd(svc), healthCmd(old)) {
-			changes = append(changes, fmt.Sprintf("the health command of %s changes", sn))
+			changes = append(changes, fmt.Sprintf("the health command of %s changes", code(sn)))
 		}
 		if !maps.Equal(svc.Mounts, old.Mounts) {
-			changes = append(changes, fmt.Sprintf("the mounts of %s change", sn))
+			changes = append(changes, fmt.Sprintf("the mounts of %s change", code(sn)))
 		}
 	}
 	changes = append(changes, resourceChanges(pl.prev, next)...)
@@ -474,9 +520,9 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		r.TargetGen = deps[0].ID
 	}
 	if r.Risky {
-		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
+		r.Summary = fmt.Sprintf("%s %s: %s", verb, code(app), strings.Join(changes, "; "))
 	} else {
-		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, secret, job, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, app)
+		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, secret, job, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, code(app))
 	}
 	return r, nil
 }
@@ -577,7 +623,7 @@ func deployImages(pl deployPlan, images map[string]string) []HoldImage {
 func jobChange(j spec.Job, was map[string]spec.Job, jn string) string {
 	old, ok := was[jn]
 	if !ok {
-		return fmt.Sprintf("job %s is added", jn)
+		return fmt.Sprintf("job %s is added", code(jn))
 	}
 	var what []string
 	if j.Service != old.Service {
@@ -595,7 +641,7 @@ func jobChange(j spec.Job, was map[string]spec.Job, jn string) string {
 	if len(what) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("job %s changes (%s)", jn, strings.Join(what, ", "))
+	return fmt.Sprintf("job %s changes (%s)", code(jn), strings.Join(what, ", "))
 }
 
 // updateMode is how the spec has s replaced: its update, or with none,
@@ -632,20 +678,20 @@ func resourceChanges(prev, next *spec.App) []string {
 		old := prev.Resources[rn]
 		r, ok := next.Resources[rn]
 		if !ok {
-			out = append(out, fmt.Sprintf("%s %s is removed", resourceKind(old), rn))
+			out = append(out, fmt.Sprintf("%s %s is removed", resourceKind(old), code(rn)))
 			continue
 		}
 		if r.Postgres != old.Postgres {
-			out = append(out, fmt.Sprintf("the postgres version of %s changes", rn))
+			out = append(out, fmt.Sprintf("the postgres version of %s changes", code(rn)))
 		}
 		if (r.Volume == nil) != (old.Volume == nil) || (r.Volume != nil && r.Volume.Owner != old.Volume.Owner) {
-			out = append(out, fmt.Sprintf("the volume of %s changes", rn))
+			out = append(out, fmt.Sprintf("the volume of %s changes", code(rn)))
 		}
 		switch {
 		case r.Backup != nil && r.Backup.Off && (old.Backup == nil || !old.Backup.Off):
-			out = append(out, fmt.Sprintf("the backups of %s are turned off", rn))
+			out = append(out, fmt.Sprintf("the backups of %s are turned off", code(rn)))
 		case (r.Backup == nil) != (old.Backup == nil) || (r.Backup != nil && *r.Backup != *old.Backup):
-			out = append(out, fmt.Sprintf("the backup policy of %s changes", rn))
+			out = append(out, fmt.Sprintf("the backup policy of %s changes", code(rn)))
 		}
 	}
 	return out
@@ -676,9 +722,9 @@ func subnetChanges(prev, next *spec.App) []string {
 			switch {
 			case p[0] == p[1]:
 			case p[1] == "":
-				out = append(out, fmt.Sprintf("network %s no longer pins %s", n, rangeText(p[0])))
+				out = append(out, fmt.Sprintf("network %s no longer pins %s", code(n), rangeText(p[0])))
 			default:
-				out = append(out, fmt.Sprintf("network %s pins %s", n, rangeText(p[1])))
+				out = append(out, fmt.Sprintf("network %s pins %s", code(n), rangeText(p[1])))
 			}
 		}
 	}
@@ -710,25 +756,24 @@ func domainOf(s spec.Service) string {
 	return s.Expose.Domain
 }
 
-func orNone(s string) string {
+func hostOrNone(s string) string {
 	if s == "" {
 		return "none"
 	}
-	return s
+	return codeHost(s)
 }
 
 // placementOf is where the spec has s run, "any node" when it does not say.
-// Its values are quoted: nothing has checked them yet, so they may be any
-// text.
+// Nothing has checked its values yet, so they may be any text.
 func placementOf(s spec.Service) string {
 	var out []string
 	for _, v := range [][2]string{{"node", s.Placement.Node}, {"arch", s.Placement.Arch}, {"location", s.Placement.Location}} {
 		if v[1] != "" {
-			out = append(out, fmt.Sprintf("%s %q", v[0], v[1]))
+			out = append(out, v[0]+" "+code(v[1]))
 		}
 	}
 	if len(s.Placement.Needs) > 0 {
-		out = append(out, fmt.Sprintf("needs %q", s.Placement.Needs))
+		out = append(out, "needs "+fewNames(s.Placement.Needs))
 	}
 	if out == nil {
 		return "any node"
@@ -763,7 +808,7 @@ func (s *Service) nodeChange(ctx context.Context, sc *store.Scoped, app string, 
 			continue
 		}
 		if i := has(nodes, id); i >= 0 {
-			from = append(from, "node "+nodes[i].Name)
+			from = append(from, "node "+code(nodes[i].Name))
 		} else {
 			from = append(from, "a node that is no longer the organisation's")
 		}
@@ -772,7 +817,7 @@ func (s *Service) nodeChange(ctx context.Context, sc *store.Scoped, app string, 
 		return nil, nil
 	}
 	for _, n := range chosen {
-		to = append(to, n.Name)
+		to = append(to, code(n.Name))
 	}
 	return []string{fmt.Sprintf("the app moves from %s to %s", strings.Join(from, ", "), strings.Join(to, ", "))}, nil
 }
@@ -843,7 +888,7 @@ func envRule(verb string) RiskRule {
 		if err != nil || !held {
 			return Risk{}, err
 		}
-		return Risk{Risky: true, Summary: fmt.Sprintf("%s the env variable %s of %s, an app that holds secrets", verb, name, app)}, nil
+		return Risk{Risky: true, Summary: fmt.Sprintf("%s the env variable %s of %s, an app that holds secrets", verb, code(name), code(app))}, nil
 	}
 }
 
@@ -863,10 +908,13 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 		return Risk{}, nil
 	}
 	app := req.Path["app"]
+	if err := checkRunForm(body.Image); err != nil {
+		return Risk{}, err
+	}
 	r := Risk{SecretFields: secretPaths("env", body.Env)}
-	target := app + "/" + body.Service
+	target := codeIn(app, body.Service)
 	if body.Image != "" {
-		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s with the image %s", target, body.Image)
+		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s with the image %s", target, codeImage(body.Image))
 		return r, nil
 	}
 	known := false
@@ -900,11 +948,11 @@ func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, 
 		}
 		if probe.Validate() != nil {
 			// Shown to the person as it is only once it is well formed.
-			return Risk{Risky: true, Summary: fmt.Sprintf("restore %s/%s from a backup, replacing what it holds", req.Path["app"], req.Path["resource"])}, nil
+			return Risk{Risky: true, Summary: fmt.Sprintf("restore %s from a backup, replacing what it holds", codeIn(req.Path["app"], req.Path["resource"]))}, nil
 		}
-		return Risk{Risky: true, Summary: fmt.Sprintf("restore %s/%s from backup target %s, replacing what it holds", req.Path["app"], req.Path["resource"], body.FromBackup)}, nil
+		return Risk{Risky: true, Summary: fmt.Sprintf("restore %s from backup target %s, replacing what it holds", codeIn(req.Path["app"], req.Path["resource"]), code(body.FromBackup))}, nil
 	}
-	return Risk{Risky: true, Summary: fmt.Sprintf("import into %s/%s, replacing what it holds", req.Path["app"], req.Path["resource"])}, nil
+	return Risk{Risky: true, Summary: fmt.Sprintf("import into %s, replacing what it holds", codeIn(req.Path["app"], req.Path["resource"]))}, nil
 }
 
 // setSecretRule holds the secrets of the platform itself (the tunnel token,
@@ -916,8 +964,8 @@ func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, 
 // The value is a secret field.
 func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	app, name := req.Path["app"], req.Path["name"]
-	r := secretWriteRule(req, app, app == backup.PlatformApp,
-		"set the secret "+name+" of the platform itself")
+	r := secretWriteRule(req, code(app), app == backup.PlatformApp,
+		"set the secret "+code(name)+" of the platform itself")
 	if r.Risky || app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
 		return r, nil
 	}
@@ -929,7 +977,7 @@ func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (R
 	if err != nil || !used {
 		return r, err
 	}
-	r.Risky, r.Summary = true, fmt.Sprintf("replace the secret %s of %s, which the app already uses", name, app)
+	r.Risky, r.Summary = true, fmt.Sprintf("replace the secret %s of %s, which the app already uses", code(name), code(app))
 	return r, nil
 }
 
@@ -968,14 +1016,14 @@ func (s *Service) secretInUse(ctx context.Context, sc *store.Scoped, app, name s
 // setBackupSecretRule holds every write of a backup target's password, a
 // value or a copy; the value is a secret field.
 func setBackupSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	return secretWriteRule(req, "the backup secret "+req.Path["name"], true, "set the password of a backup target"), nil
+	return secretWriteRule(req, "the backup secret "+code(req.Path["name"]), true, "set the password of a backup target"), nil
 }
 
 // setPlatformSecretRule holds every write of a secret of the box itself.
 // Agents cannot reach the route (it is the operator's), but a held request
 // must never store the value: it is a secret field, masked and hashed.
 func setPlatformSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	return Risk{Risky: true, Summary: "set the platform secret " + req.Path["name"], SecretFields: []string{"value"}}, nil
+	return Risk{Risky: true, Summary: "set the platform secret " + code(req.Path["name"]), SecretFields: []string{"value"}}, nil
 }
 
 // revokeTokenRule holds revoking a token that is not the person's own.
@@ -1046,9 +1094,9 @@ func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest)
 		return r, nil // nothing is saved
 	}
 	if len(risky) > 0 {
-		r.Risky, r.Summary = true, "change the settings "+strings.Join(risky, ", ")
+		r.Risky, r.Summary = true, "change the settings "+strings.Join(codes(risky), ", ")
 	} else {
-		r.Summary = "change the settings " + strings.Join(all, ", ")
+		r.Summary = "change the settings " + fewNames(all)
 	}
 	return r, nil
 }

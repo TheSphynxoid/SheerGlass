@@ -756,7 +756,7 @@ func TestDeletionSaysTheCostliestFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"The value can't be brought back.", "If a backup target used it before, the backups there can't be opened without it.",
-		"Still used by 7 agents' requests that wait for approval: one that sets a new value for the secret; and 6 more."}
+		"Still used by 7 agents' requests that wait for approval: each sets a new value for the secret."}
 	if got := lines("/v1/backups/secrets/OLD_PW?" + url.Values{"plan": {own.Digest}}.Encode()); !slices.Equal(got, want) {
 		t.Errorf("the backup password's approval:\n%s", strings.Join(got, "\n"))
 	}

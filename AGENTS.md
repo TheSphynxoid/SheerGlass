@@ -181,6 +181,11 @@ code:
   (`TestDeployToAnotherNodeIsHeld`) or takes something away or changes what
   keeps the data (`TestDeployThatTakesAwayIsHeld`), and for any mount of a
   new service (`TestRemovedVolumeMountedAgainIsHeld`).
+  What an approval shows of a request's names and values stands as code, on
+  one line and cut (`TestRequestTextIsCode` asks every rule;
+  `TestApprovalPageShowsImagesAsCode`). An image that is no image reference
+  is refused, never held (`TestNoImageIsNotHeld`), but an app that has one
+  already keeps deploying (`TestDeployRefusesNoImage`).
 - `internal/api` guards the rings (what only an operator may change).
   `TestSystemSettingsNeedOperator` and `TestSelfTargetEntryNeedsOperator`
   keep the system settings (every server setting, the default

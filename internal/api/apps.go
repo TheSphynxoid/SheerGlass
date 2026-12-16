@@ -326,6 +326,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if msg := addedSecretsRefusal(mayReadSecrets, prev, sp); msg != "" {
 		return failKind(KindForbidden, msg)
 	}
+	if rd == (redeploy{}) { // a redeploy's images are all stored ones
+		if msg, err := newNoImages(ctx, sc, app, prev, sp, req.Images); err != nil {
+			return DeployResponse{}, err
+		} else if msg != "" {
+			return fail(msg)
+		}
+	}
 	overrideWarnings := domainOverrideWarnings(prev, sp, ovr)
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())

@@ -1172,7 +1172,13 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   changes a notification channel (the approval shows the service and host it
   would send to); or saves a setting, whichever it is, except
   `ui.checklist.dismissed` and `cleanup.time`. A summary names what
-  changes, never values.
+  changes, never values. Names and images that came from the request stand
+  between backticks in it, and a long one is cut.
+- **An image is an image reference.** A deploy or a run whose image isn't one
+  (`[registry[:port]/]name[:tag][@sha256:...]`, the name in lower case) is
+  refused with 400, an agent's before it is held. An app whose stored spec,
+  latest deployment or running service has such an image already can go on
+  deploying that one; a run's own image must always be one.
 - **Each query parameter once.** An agent's request that gives a query
   parameter more than once is refused (400) before it is judged or held.
 - **Env changes are held for an app that holds secrets.** An env value

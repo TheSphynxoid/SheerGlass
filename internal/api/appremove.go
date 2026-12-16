@@ -204,13 +204,17 @@ func itThey(n int, one, more string) string {
 	return more
 }
 
-// fewOf is the first few different whats, and how many more there are.
+// fewOf is the first few different whats, and how many more there are, if they
+// aren't all alike.
 func fewOf(whats []string) string {
 	var said []string
 	for _, w := range whats {
 		if len(said) < fewMax && !slices.Contains(said, w) {
 			said = append(said, w)
 		}
+	}
+	if len(slices.Compact(slices.Sorted(slices.Values(whats)))) == 1 {
+		return said[0] // all alike: their number was said
 	}
 	if n := len(whats) - len(said); n > 0 {
 		return strings.Join(said, ", ") + fmt.Sprintf(" and %d more", n)

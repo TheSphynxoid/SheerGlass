@@ -402,6 +402,10 @@ func (s *Service) holdUses(ctx context.Context, sc *store.Scoped, u *secretUses,
 	case 1:
 		u.uses = append(u.uses, SecretUse{Kind: UseApproval, Count: 1, Text: "an agent's request that waits for approval: it " + whats[0]})
 	default:
+		if len(slices.Compact(slices.Sorted(slices.Values(whats)))) == 1 { // all alike
+			u.uses = append(u.uses, SecretUse{Kind: UseApproval, Count: n, Text: fmt.Sprintf("%d agents' requests that wait for approval: each %s", n, whats[0])})
+			return nil
+		}
 		var said []string
 		for _, w := range whats {
 			if w = "one that " + w; len(said) < fewMax && !slices.Contains(said, w) {

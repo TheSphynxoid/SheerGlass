@@ -4,15 +4,36 @@ import (
 	"context"
 	"encoding/json"
 	"go/ast"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/astcheck"
 )
 
+// Requests that are all alike are said once, with their number and without
+// "more", which would read as other things.
+func TestRequestsAllAlike(t *testing.T) {
+	twelve := slices.Repeat([]string{"the secret `STRIPE_KEY`"}, 12)
+	for _, c := range []struct {
+		whats []string
+		want  string
+	}{
+		{twelve, "the secret `STRIPE_KEY`"},
+		{twelve[:1], "the secret `STRIPE_KEY`"},
+		{append(twelve[:2:2], "the secret `A`"), "the secret `STRIPE_KEY`, the secret `A` and 1 more"},
+		{[]string{"a", "b"}, "a and b"},
+		{[]string{"a", "b", "c", "d"}, "a, b, c and 1 more"},
+	} {
+		if got := fewOf(c.whats); got != c.want {
+			t.Errorf("%q, want %q", got, c.want)
+		}
+	}
+}
+
 // No text of an agent's begins a line of its own in an approval, whichever
-// rule it goes through: a deploy's image, a run's, a setting's value and a
-// channel's name.
+// rule it goes through: a deploy's network, a run's service, a setting's value
+// and a channel's name. It stands as code, with no backtick of its own.
 func TestHeldTextStaysOnItsLine(t *testing.T) {
 	h := newHoldFixture(t)
 	ctx := context.Background()
@@ -23,11 +44,11 @@ func TestHeldTextStaysOnItsLine(t *testing.T) {
 		body         any
 		shown        string // what of it the summary shows; "" for nothing
 	}{
-		"deploy": {"POST", "/v1/apps/shop/deploy", DeployRequest{Spec: strings.Replace(usesShop, "nginx:1.27", `"good/y:2\n`+said+`"`, 1)}, "good/y:2 " + said},
-		"run": {"POST", "/v1/apps/shop/runs", RunRequest{Service: "web", Command: []string{"true\n" + said}, Image: "good/y:2\r\n\u2028`" + said + "`"},
-			"good/y:2 '" + said + "'"},
+		"deploy": {"POST", "/v1/apps/shop/deploy", DeployRequest{Spec: strings.Replace(usesShop, "    env:\n", `    network: "lan\n`+said+"\"\n    env:\n", 1)}, "`lan " + said + "`"},
+		"run": {"POST", "/v1/apps/shop/runs", RunRequest{Service: "web\r\n\u2028`" + said + "`", Command: []string{"true\n" + said}, Image: "good/y:2"},
+			"`shop/web '" + said + "'`"},
 		"setting": {"PUT", "/v1/settings", map[string]any{"values": map[string]string{"smtp.host": "mail.example.net\n" + said}}, ""},
-		"channel": {"POST", "/v1/notify/channels", map[string]any{"name": "ops\n" + said, "service": "ntfy", "url": "ntfy://ntfy.example.net/ops"}, said},
+		"channel": {"POST", "/v1/notify/channels", map[string]any{"name": "ops\n" + said, "service": "ntfy", "url": "ntfy://ntfy.example.net/ops"}, "`ops " + said + "`"},
 	} {
 		code, _, out := h.call(t, h.agent.Token, r.method, r.path, jsonBody(r.body), nil)
 		if code != 403 || !strings.Contains(out, CodeApprovalRequired) {
@@ -39,7 +60,7 @@ func TestHeldTextStaysOnItsLine(t *testing.T) {
 			t.Fatalf("%s: holds = %+v, %v", what, hs, err)
 		}
 		sum := hs[0].Summary
-		if strings.ContainsAny(sum, "\n\r\u2028`") || !strings.Contains(sum, r.shown) {
+		if strings.ContainsAny(sum, "\n\r\u2028") || !strings.Contains(sum, r.shown) {
 			t.Errorf("%s: summary = %q", what, sum)
 		}
 		for _, e := range auditActions(t, h.fixture, "approval.held") {
@@ -57,7 +78,7 @@ func TestHeldTextStaysOnItsLine(t *testing.T) {
 // The summary of every rule is cleaned where the hold is made, and only a
 // plan's has lines: a rule added later can't go round either.
 func TestOnlyPlansHaveLines(t *testing.T) {
-	if got := holdSummary(Risk{Summary: "a\u202eb\x1b[1m\u0085c `d`"}); got != "ab[1m c 'd'" {
+	if got := holdSummary(Risk{Summary: "a\u202eb\x1b[1m\u0085c `d`"}); got != "ab[1m c `d`" {
 		t.Errorf("a rule's summary = %q", got)
 	}
 	if got := holdSummary(Risk{Summary: "a\nb `c`", Lines: []string{"d\ne", "f"}}); got != "a b `c`\nd e\nf" {
