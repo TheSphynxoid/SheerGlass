@@ -1637,11 +1637,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## Notifications (v0.18.0)
 
-- **On Docker 29 a stopped service with a Docker health check alerts twice.**
-  Docker calls a stopped or paused container with a check unhealthy, and
-  lists it so from API 1.52 on, so `service.unhealthy` follows
-  `service.down`. Before Docker 29 the agent takes the health of a running
-  container only. Fix: do so on every Docker (`Driver.Running`).
 - **An operator of no organisation reads the box's inbox only in the web
   UI.** The inbox routes (`/v1/notifications`) are member routes, so a
   platform token (an operator with no membership) cannot list or mark the
