@@ -1741,7 +1741,12 @@ sheerglass platform cleanup run box             # clean up node box's images now
   share one filesystem, counted once. "Set aside" adds up the containers'
   limits; it is not what they use, and a container without a limit may use
   any amount ("No limit"). `platform nodes show <node>` gives each
-  organisation's volume use as one sum, never a volume's name.
+  organisation's volume use as one sum, never a volume's name. Ages are
+  counted from the server's clock. The tables are for reading: they keep to
+  80 columns, so a node with a long name or many organisations takes more
+  than one line, and `platform nodes` no longer has a LAST SEEN column (STATE
+  says for how long a node is offline). A script uses `--json`, which has
+  `last_seen` and every other figure.
 
 - **The box's channels** are where the box's own events go: a disk filling, a
   cleanup or a control plane backup failed, a certificate expiring, a release

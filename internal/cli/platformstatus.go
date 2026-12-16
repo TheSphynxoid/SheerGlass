@@ -25,6 +25,20 @@ const outputWidth = 80
 // unknownWord stands for a figure that isn't known.
 const unknownWord = "unknown"
 
+// serverNow returns what now is for cl's next answer: the server's time, as
+// the answer says it, so ages are right when the local clock is not. The
+// local clock stands in for an answer that has none.
+func (c *CLI) serverNow(cl *api.Client) func() time.Time {
+	var at time.Time
+	cl.Dated = func(t time.Time) { at = t }
+	return func() time.Time {
+		if at.IsZero() {
+			return c.now()
+		}
+		return at
+	}
+}
+
 // platformStatus shows the box at once: what needs attention, its nodes,
 // worst first, and the sums (operators only).
 func (c *CLI) platformStatus(ctx context.Context, args []string) error {
@@ -41,6 +55,7 @@ func (c *CLI) platformStatus(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	now := c.serverNow(cl)
 	o, err := cl.PlatformOverview(ctx)
 	if err != nil {
 		return err
@@ -48,7 +63,7 @@ func (c *CLI) platformStatus(ctx context.Context, args []string) error {
 	if *jsonOut {
 		return printJSON(c.Stdout, o)
 	}
-	printPlatformStatus(c.Stdout, o, c.now())
+	printPlatformStatus(c.Stdout, o, now())
 	return nil
 }
 
@@ -183,6 +198,7 @@ func (c *CLI) platformNodeShow(ctx context.Context, f *flags, node string, jsonO
 	if err != nil {
 		return err
 	}
+	now := c.serverNow(cl)
 	d, err := cl.PlatformNode(ctx, node)
 	if err != nil {
 		return err
@@ -190,7 +206,7 @@ func (c *CLI) platformNodeShow(ctx context.Context, f *flags, node string, jsonO
 	if jsonOut {
 		return printJSON(c.Stdout, d)
 	}
-	printPlatformNode(c.Stdout, d, c.now())
+	printPlatformNode(c.Stdout, d, now())
 	return nil
 }
 
@@ -361,7 +377,10 @@ func diskCells(n api.PlatformNode, now time.Time) (docker, data string) {
 	a, b := nodeDisks(n)
 	docker, data = cell(a), cell(b)
 	if b != nil && a == b {
-		data = percent(*b) + " (same disk)" // its age is beside Docker's
+		data = percent(*b) + " (same disk)"
+		if old := staleAge(n, now); old != "" {
+			data = percent(*b) + " (same disk, " + strings.Trim(old, " ()") + ")"
+		}
 	}
 	return docker, data
 }
@@ -438,8 +457,9 @@ func noLimits(w io.Writer, memory, cpu int) {
 func field(w io.Writer, label, text string) { labelled(w, label, 15, text) }
 
 // labelled prints label in a column of the given width, and text beside it,
-// broken between words.
+// broken between words. Both may hold what a server sent (oneLineCell).
 func labelled(w io.Writer, label string, width int, text string) {
+	label, text = oneLineCell(label), oneLineCell(text)
 	for _, l := range wrap(text, outputWidth-width) {
 		fmt.Fprintf(w, "%-*s%s\n", width, label, l)
 		label = ""
@@ -477,16 +497,20 @@ func wrap(text string, width int) []string {
 // narrowTable prints rows, the first one the heads, within outputWidth: the
 // last column is broken between words, and when a long name leaves it too
 // little room, each first cell has a line of its own and the rest is under
-// it.
+// it; the last one too when even that is too little. Cells may hold what a
+// server sent (oneLineCell).
 func narrowTable(w io.Writer, rows [][]string) {
 	const gap = 2
 	last := len(rows[0]) - 1
 	widths := make([]int, last+1)
-	for _, r := range rows {
-		for i, c := range r {
-			widths[i] = max(widths[i], utf8.RuneCountInString(c))
+	clean := make([][]string, len(rows))
+	for i, r := range rows {
+		for j, c := range r {
+			clean[i] = append(clean[i], oneLineCell(c))
+			widths[j] = max(widths[j], utf8.RuneCountInString(clean[i][j]))
 		}
 	}
+	rows = clean
 	left := 0
 	for _, n := range widths[:last] {
 		left += n + gap
@@ -502,6 +526,10 @@ func narrowTable(w io.Writer, rows [][]string) {
 	if stacked {
 		left += gap - (widths[0] + gap)
 	}
+	apart := left+need > outputWidth
+	if apart {
+		left = 2 * gap
+	}
 	for _, r := range rows {
 		var b strings.Builder
 		cells := r[:last]
@@ -515,6 +543,11 @@ func narrowTable(w io.Writer, rows [][]string) {
 				i++
 			}
 			b.WriteString(c + strings.Repeat(" ", widths[i]-utf8.RuneCountInString(c)+gap))
+		}
+		if apart {
+			fmt.Fprintln(w, strings.TrimRight(b.String(), " "))
+			b.Reset()
+			b.WriteString(strings.Repeat(" ", left))
 		}
 		for i, l := range wrap(r[last], max(outputWidth-left, need)) {
 			if i > 0 {

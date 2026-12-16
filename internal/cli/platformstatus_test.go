@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -65,9 +66,17 @@ func statusHarness(t *testing.T, o api.PlatformOverview) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.cli.clk = clock.NewFake(statusNow)
-	h.mux.HandleFunc("GET /v1/platform/overview", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, o) })
-	h.mux.HandleFunc("GET /v1/platform/nodes", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, o.Nodes) })
+	h.mux.HandleFunc("GET /v1/platform/overview", answer(o))
+	h.mux.HandleFunc("GET /v1/platform/nodes", answer(o.Nodes))
 	return h
+}
+
+// answer answers v at statusNow.
+func answer(v any) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", statusNow.Format(http.TimeFormat))
+		writeJSON(w, v)
+	}
 }
 
 // output runs the command and returns what it printed, checking that no
@@ -246,8 +255,25 @@ roomy   online        20%           30%              3     acme, default
 	o.Nodes = []api.PlatformNode{{Name: "wedged", Orgs: []string{"default"}, Online: true, Stale: true, DockerSilent: true, LastSeen: statusNow, ReportedAt: statusNow,
 		Disks: []api.PlatformDisk{{Name: "docker+data", UsedBytes: 97, TotalBytes: 100}}}}
 	out = statusHarness(t, o).output(t, "platform", "nodes")
-	if !strings.Contains(out, "wedged  online  97% (old)    97% (same disk)") {
+	if !strings.Contains(out, "wedged  online  97% (old)    97% (same disk, old)") {
 		t.Errorf("platform nodes with a silent Docker:\n%s", out)
+	}
+
+	// One filesystem's figure has its age in both columns.
+	o.Nodes[0].DockerSilent, o.Nodes[0].ReportedAt = false, statusNow.Add(-3*time.Hour)
+	out = statusHarness(t, o).output(t, "platform", "nodes")
+	if !strings.Contains(out, "97% (3h ago)  97% (same disk, 3h ago)") {
+		t.Errorf("a stale filesystem:\n%s", out)
+	}
+	// Everything at its widest, with the longest names.
+	const long = "a-name-of-the-longest-that-is-ok"
+	o.Nodes[0].Name, o.Nodes[0].Orgs = long[:31], []string{long[:31], "b" + long[1:31]}
+	o.Nodes[0].Online, o.Nodes[0].LastSeen = false, statusNow.Add(-3*time.Hour)
+	out = statusHarness(t, o).output(t, "platform", "nodes")
+	for _, w := range []string{"\n" + long[:31] + "\n", "\n    " + long[:31] + ", b" + long[1:31] + "\n"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("no %q in:\n%s", w, out)
+		}
 	}
 
 	// A server older than the figures sends none: the state isn't offline
@@ -271,7 +297,7 @@ func TestPlatformNodesShow(t *testing.T) {
 		"older":  {Node: o.Nodes[2], Volumes: []api.OrgVolumes{}},
 		"single": {Node: o.Nodes[3], Volumes: []api.OrgVolumes{}},
 	}
-	h.mux.HandleFunc("GET /v1/platform/nodes/{node}", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, details[r.PathValue("node")]) })
+	h.mux.HandleFunc("GET /v1/platform/nodes/{node}", func(w http.ResponseWriter, r *http.Request) { answer(details[r.PathValue("node")])(w, r) })
 	for name, want := range map[string]string{
 		"full": `Node           full
 State          online
@@ -391,6 +417,60 @@ func TestPlatformNodesShowUnknown(t *testing.T) {
 	}
 	if out := h.output(t, "platform", "status"); !strings.Contains(out, "\nNODE") || !strings.Contains(out, "box   never seen  unknown") {
 		t.Errorf("platform status:\n%s", out)
+	}
+}
+
+// Ages are counted from the server's time, which its answer has: a wrong
+// local clock makes no old figure look new. Without one, the local clock
+// counts.
+func TestPlatformAgesFromTheServer(t *testing.T) {
+	o := platformBox()
+	detail := api.PlatformNodeDetail{Node: o.Nodes[1], Volumes: []api.OrgVolumes{{Org: "acme", UsedBytes: 1, At: statusNow.Add(-3 * time.Hour)}}}
+	for _, off := range []time.Duration{-4 * time.Hour, 0, 30 * 24 * time.Hour} {
+		h := statusHarness(t, o)
+		h.mux.HandleFunc("GET /v1/platform/nodes/{node}", answer(detail))
+		h.cli.clk = clock.NewFake(statusNow.Add(off))
+		for _, args := range [][]string{{"platform", "status"}, {"platform", "nodes"}, {"platform", "nodes", "show", "gone"}} {
+			out := h.output(t, args...)
+			if !strings.Contains(out, "(3h ago)") || strings.Contains(out, "<1m") || strings.Contains(out, "30d") {
+				t.Errorf("a clock off by %v, %v:\n%s", off, args, out)
+			}
+		}
+	}
+	for _, date := range []string{"", "yesterday"} {
+		h := newHarness(t)
+		h.cli.clk = clock.NewFake(statusNow)
+		h.mux.HandleFunc("GET /v1/platform/nodes", func(w http.ResponseWriter, r *http.Request) {
+			w.Header()["Date"] = nil
+			if date != "" {
+				w.Header().Set("Date", date)
+			}
+			writeJSON(w, o.Nodes)
+		})
+		if out := h.output(t, "platform", "nodes"); !strings.Contains(out, "62% (3h ago)") {
+			t.Errorf("Date %q:\n%s", date, out)
+		}
+	}
+}
+
+// What a server sends is printed without the characters a terminal acts on.
+func TestPlatformControlCharacters(t *testing.T) {
+	const evil = "e\x1b[2J\u009bvi\u202el\r\nx"
+	o := platformBox()
+	o.Nodes[0].Name, o.Nodes[0].Orgs, o.Nodes[0].Agent = evil, []string{evil}, evil
+	o.Attention[0].Severity, o.Attention[0].Message = evil, evil
+	o.SelfBackup = api.PlatformSelfBackup{State: "failed", Target: evil}
+	o.Certificate.State, o.Release.Running, o.Release.Newest, o.NoAuthenticator = evil, evil, evil, []string{evil}
+	h := statusHarness(t, o)
+	h.mux.HandleFunc("GET /v1/platform/nodes/{node}", answer(api.PlatformNodeDetail{Node: o.Nodes[0], Volumes: []api.OrgVolumes{{Org: evil}}}))
+	for _, args := range [][]string{{"platform", "status"}, {"platform", "nodes"}, {"platform", "nodes", "show", "box"}} {
+		out := h.output(t, args...)
+		if i := strings.IndexFunc(out, func(r rune) bool { return r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) }); i >= 0 {
+			t.Errorf("%v prints a control character at %d: %q", args, i, out)
+		}
+		if !strings.Contains(out, "e[2Jvil") {
+			t.Errorf("%v: the rest of the name is gone: %q", args, out)
+		}
 	}
 }
 

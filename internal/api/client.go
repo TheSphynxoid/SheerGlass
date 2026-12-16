@@ -47,6 +47,9 @@ type Client struct {
 	// Notice, if set, receives a "notice: <text>" line for every
 	// Sheerglass-Notice header of a successful answer (the CLI's stderr).
 	Notice io.Writer
+	// Dated, if set, receives the server's time of every successful answer
+	// that has one (its Date header, to the second).
+	Dated func(time.Time)
 	// ApprovalWait, if set, makes a request an agent's grant holds for a
 	// person's approval wait for it: the client prints "approval needed:
 	// <url>" there, polls the approval, and sends the request again with
@@ -181,6 +184,11 @@ func (c *Client) finish(resp *http.Response, method, path string, out any) (bool
 	if c.Notice != nil {
 		if n := strings.TrimSpace(resp.Header.Get("Sheerglass-Notice")); n != "" {
 			fmt.Fprintf(c.Notice, "notice: %s\n", n)
+		}
+	}
+	if c.Dated != nil {
+		if at, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+			c.Dated(at)
 		}
 	}
 	if resp.StatusCode == http.StatusNoContent {
