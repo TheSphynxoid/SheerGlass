@@ -1298,9 +1298,9 @@ func TestBrowserButtonLabels(t *testing.T) {
 
 // The messages a failed request shows.
 const (
-	toastError     = "Something went wrong. Nothing was shown as saved; reload to see the current state."
+	toastError     = "Something went wrong. Reload to see whether it was saved."
 	toastForbidden = "You can't do that, or your session changed. Reload the page."
-	toastNoAnswer  = "SheerGlass didn't answer. Check the connection."
+	toastNoAnswer  = "SheerGlass didn't answer. It may still have done it: check the connection, then reload."
 )
 
 // failing makes SheerGlass's answer to a POST the one t.server(name) chose
@@ -1315,18 +1315,22 @@ func failing(o browseOpts) browseOpts {
 	var next atomic.Value
 	next.Store("500")
 	answers := map[string]answer{
-		"500":       {status: 500, kind: text, body: "internal error (error 1f in the server's log)"},
-		"403":       {status: 403, kind: text, body: "forbidden: missing or invalid CSRF token or Origin"},
-		"422":       {status: 422, kind: text, body: "name is taken\n"},
-		"404":       {status: 404, kind: text, body: "no such app"},
-		"300":       {status: 422, kind: text, body: strings.Repeat("a word ", 42) + "at 300"},
-		"301":       {status: 422, kind: text, body: strings.Repeat("a word ", 42) + "at 301."},
-		"long":      {status: 422, kind: text, body: strings.Repeat("x", 5000)},
-		"empty":     {status: 422, kind: text, body: " \n"},
-		"page":      {status: 422, kind: page, body: "<p>name is taken</p>"},
-		"markup":    {status: 422, kind: text, body: `<img src=x onerror="window.ran = true">`},
-		"secret":    {status: 422, kind: text, body: "the value hunter2-typed is refused"},
-		"elsewhere": {status: 422, kind: page, body: "<p id=\"put\">name is taken</p>", header: "HX-Retarget", val: "#secrets_new-notice"},
+		"500":         {status: 500, kind: text, body: "internal error (error 1f in the server's log)"},
+		"403":         {status: 403, kind: text, body: "forbidden: missing or invalid CSRF token or Origin"},
+		"422":         {status: 422, kind: text, body: "name is taken\n"},
+		"404":         {status: 404, kind: text, body: "no such app"},
+		"300":         {status: 422, kind: text, body: strings.Repeat("a word ", 42) + "at 300"},
+		"301":         {status: 422, kind: text, body: strings.Repeat("a word ", 42) + "at 301."},
+		"long":        {status: 422, kind: text, body: strings.Repeat("x", 5000)},
+		"empty":       {status: 422, kind: text, body: " \n"},
+		"page":        {status: 422, kind: page, body: "<p>name is taken</p>"},
+		"markup":      {status: 422, kind: text, body: `<img src=x onerror="window.ran = true">`},
+		"secret":      {status: 422, kind: text, body: "the value hunter2-typed is refused"},
+		"unknown":     {status: 404, kind: text, body: "404 page not found\n"}, // Go's own
+		"notthere":    {status: 422, kind: page, body: `<div class="banner"><span class="badge">Refused</span><div class="banner-text">name is taken</div></div>`, header: "HX-Retarget", val: "#not-on-this-page"},
+		"behind":      {status: 200, kind: page, body: `<div role="status"><p class="panel-note">It was set. Reload the page to see it.</p></div>`, header: "HX-Retarget", val: "#main"},
+		"behindtyped": {status: 400, kind: page, body: `<div class="banner-text">the value hunter2-typed is refused</div>`, header: "HX-Retarget", val: "#main"},
+		"elsewhere":   {status: 422, kind: page, body: "<p id=\"put\">name is taken</p>", header: "HX-Retarget", val: "#secrets_new-notice"},
 	}
 	o.Do = map[string]func(){}
 	for name := range answers {
@@ -1382,7 +1386,7 @@ func TestBrowserErrorToast(t *testing.T) {
 	f := browserFixture(t)
 	got := browse(t, f.uiFixture, f.client, "/secrets", failing(browseOpts{Script: post + `
 		out.before = toasts().length;
-		for (const answer of ["500", "403", "422", "404", "300", "301", "long", "empty", "page", "markup", "secret"]) {
+		for (const answer of ["500", "403", "422", "404", "300", "301", "long", "empty", "page", "markup", "secret", "unknown", "notthere"]) {
 			await submit(answer);
 			out[answer] = toasts().join(" | ");
 			if (answer === "markup") out.elements = region.querySelectorAll("img").length + " " + window.ran;
@@ -1400,7 +1404,7 @@ func TestBrowserErrorToast(t *testing.T) {
 	want := map[string]string{
 		"before": "0", "500": toastError, "403": toastForbidden, "422": "name is taken", "404": "no such app",
 		"300": strings.Repeat("a word ", 42) + "at 300", "301": toastError, "long": toastError, "empty": toastError, "page": toastError,
-		"markup": `<img src=x onerror="window.ran = true">`, "elements": "0 undefined", "secret": toastError,
+		"markup": `<img src=x onerror="window.ran = true">`, "elements": "0 undefined", "secret": toastError, "unknown": toastError, "notthere": "name is taken",
 		"elsewhere": "true", "cut": toastNoAnswer, "live": "Offline",
 	}
 	for _, a := range []string{"500", "403", "422", "long", "markup"} {
@@ -1580,4 +1584,146 @@ func TestBrowserToastReadable(t *testing.T) {
 			wantOut(t, got, map[string]string{"solid": "true", "bad": "", "word": "Failed true", "edge": "true"})
 		})
 	}
+}
+
+// A failure is told also when the button that was pressed, and the form
+// around it, have been replaced meanwhile, as the Overview's stream does.
+func TestBrowserToastWithoutTheButton(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	for _, tc := range []struct{ name, text, live string }{{"refused", toastError, "Live"}, {"cut", toastNoAnswer, "Offline"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gone, came := make(chan struct{}), make(chan struct{})
+			var first sync.Once // a browser may send a request again whose connection was cut
+			got := browse(t, f.uiFixture, f.client, "/secrets", browseOpts{
+				Do: map[string]func(){"came": func() { <-came }, "answer": func() { close(gone) }},
+				Answer: func(w http.ResponseWriter, r *http.Request) bool {
+					if r.Method != http.MethodPost {
+						return false
+					}
+					_, _ = io.Copy(io.Discard, r.Body)
+					first.Do(func() { close(came) })
+					<-gone
+					if tc.name == "cut" {
+						panic(http.ErrAbortHandler)
+					}
+					http.Error(w, "internal error", http.StatusInternalServerError)
+					return true
+				},
+				Script: post + `
+					send.id = "send-it";
+					fill();
+					send.focus();
+					send.click();
+					await t.server("came");
+					const section = document.querySelector("#secrets_new"), fresh = section.cloneNode(true);
+					fresh.querySelector("button").disabled = false;
+					section.replaceWith(fresh);
+					await t.server("answer");
+					await t.until(() => toasts().length);
+					out.text = toasts().join(" | ");
+					out.live = document.querySelector("[data-live-word]").textContent;
+					out.focus = document.activeElement === fresh.querySelector("button");`})
+			wantOut(t, got, map[string]string{"text": tc.text, "live": tc.live, "focus": "true"})
+		})
+	}
+}
+
+// refusedForms opens every dialog of a page whose form htmx sends, sends the
+// form without what it needs, and looks for the server's own refusal in the
+// dialog: behind it nobody would see it.
+const refusedForms = `
+	const bad = [];
+	for (const dialog of document.querySelectorAll("dialog:has(form[hx-post])")) {
+		const form = dialog.querySelector("form[hx-post]"), region = document.querySelector("#toasts");
+		form.noValidate = true;
+		form.querySelectorAll("input:not([name=csrf]):not([name=name]):not([name=app])").forEach((e) => {
+			if (/checkbox|radio/.test(e.type)) e.checked = false;
+			else e.value = e.name === "resource" ? "no-such-resource" : "";
+		});
+		const button = form.querySelector('button[type="submit"]'), answer = {};
+		button.addEventListener("click", () => { out.sent = Number(out.sent || 0) + 1; });
+		form.addEventListener("htmx:beforeRequest", (e) => e.detail.xhr.addEventListener("load", (l) => { answer.status = l.target.status; answer.to = l.target.getResponseHeader("HX-Retarget"); }));
+		dialog.showModal();
+		await t.until(() => dialog.contains(region));
+		button.click();
+		await t.until(() => answer.status);
+		await new Promise((done) => setTimeout(done));
+		const name = dialog.id + " (" + answer.status + " to " + answer.to + ")";
+		if (answer.status < 400) bad.push(name + " was not refused");
+		else if (!dialog.open) bad.push(name + " closed");
+		else {
+			const place = document.querySelector(answer.to);
+			const shown = region.children.length === 1 ? region.querySelector("[data-toast-text]").textContent : "";
+			if (dialog.contains(place) ? !place.textContent.trim() : !shown) bad.push(name + " says nothing in the dialog");
+			if (!dialog.contains(place)) {
+				out.behind = Number(out.behind || 0) + 1;
+				if (/^Something went|\s{2}/.test(shown)) bad.push(name + " says: " + shown);
+				if (region.textContent.includes("RefusedRefused")) bad.push(name + " repeats its badge");
+			}
+			if (dialog.id.includes("SESSION_SECRET")) out.rotate = shown;
+		}
+		region.querySelectorAll("[data-dismiss]").forEach((b) => b.click());
+		dialog.close();
+		await t.until(() => !dialog.contains(region));
+	}
+	return bad;`
+
+// A refusal never lands behind the dialog that asked, for every form in one.
+func TestBrowserRefusalInItsDialog(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := eachPage(t, f, []string{"/apps/galerie/env", "/apps/galerie/domains", "/apps/galerie/backups", "/apps/galerie/runs", "/apps/galerie/settings", "/backups", "/secrets"},
+		browseOpts{}, refusedForms)
+	wantOut(t, got, map[string]string{"rotate": "secret value is empty"})
+	if n := got.Out["behind"]; n == "" || n == "1" {
+		t.Errorf("%q refusals were for a place behind the dialog: too few", n)
+	}
+}
+
+// An answer for a place behind the dialog that went well says so too, not as
+// a failure; and what was typed as a secret is not repeated there either.
+func TestBrowserAnswerBehindADialog(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/apps/galerie/env", failing(browseOpts{Script: post + `
+		const dialog = document.querySelector('dialog:has(form[hx-post] input[type="password"])');
+		dialog.showModal();
+		await t.until(() => dialog.contains(region));
+		const press = async (answer) => {
+			await t.server(answer);
+			dialog.querySelector('input[type="password"]').value = "hunter2-typed";
+			const over = ended();
+			dialog.querySelector('button[type="submit"]').click();
+			await over;
+			const said = [...region.children].map((e) => e.querySelector(".badge").textContent.trim() + ": " + e.querySelector("[data-toast-text]").textContent).join(" | ");
+			dismiss();
+			return said;
+		};
+		out.well = await press("behind");
+		out.typed = await press("behindtyped");
+		out.main = !!document.querySelector("main h1");`}))
+	wantOut(t, got, map[string]string{"well": "Done: It was set. Reload the page to see it.", "typed": "Failed: " + toastError, "main": "true"})
+}
+
+// Dismiss leaves the focus where the person is, unless that is the message.
+func TestBrowserDismissKeepsTheFocus(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/secrets", failing(browseOpts{Script: post + `
+		const field = form.elements.name;
+		await submit("500");
+		field.focus();
+		const button = region.querySelector("[data-dismiss]");
+		// A mouse's press would move the focus to the button.
+		out.press = button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+		button.click();
+		out.mouse = document.activeElement === field;
+		await submit("500");
+		field.focus();
+		region.querySelector("[data-dismiss]").focus();
+		region.querySelector("[data-dismiss]").click();
+		out.keyboard = document.activeElement === send;`}))
+	wantOut(t, got, map[string]string{"press": "false", "mouse": "true", "keyboard": "true"})
 }

@@ -159,14 +159,16 @@ func TestLayoutHasToasts(t *testing.T) {
 			t.Errorf("the place for messages is not empty or lacks %s: %q", want, tag)
 		}
 	}
-	_, after, _ := strings.Cut(out, `<template id="toast-err">`)
-	message, _, ok := strings.Cut(after, "</template>")
-	if !ok {
-		t.Fatal("no template for a message")
-	}
-	for _, want := range []string{"<svg", ">Failed<", "data-toast-text", "data-dismiss", ">Dismiss<"} {
-		if !strings.Contains(message, want) {
-			t.Errorf("a message lacks %s: %s", want, message)
+	for id, word := range map[string]string{"toast-err": ">Failed<", "toast-done": ">Done<"} {
+		_, after, _ := strings.Cut(out, `<template id="`+id+`">`)
+		message, _, ok := strings.Cut(after, "</template>")
+		if !ok {
+			t.Errorf("no template %s", id)
+		}
+		for _, want := range []string{"<svg", word, "data-toast-text", "data-dismiss", ">Dismiss<"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("%s lacks %s: %s", id, want, message)
+			}
 		}
 	}
 }

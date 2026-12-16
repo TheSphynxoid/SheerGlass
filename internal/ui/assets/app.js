@@ -206,13 +206,17 @@
   });
 
   // A refused action answers with its status and HX-Retarget, and htmx
-  // swaps an error answer only when told: swap the ones that name where.
+  // swaps an error answer only when told: swap the ones that name where. One
+  // for a place behind an open dialog isn't put there, where nobody sees it:
+  // its words become a message in the dialog (settled).
   document.addEventListener("htmx:beforeSwap", function (e) {
     var x = e.detail && e.detail.xhr;
-    if (x && x.status >= 400 && x.getResponseHeader("HX-Retarget")) {
-      e.detail.shouldSwap = true;
-      e.detail.isError = false;
-    }
+    if (!x || !x.getResponseHeader("HX-Retarget")) return;
+    var dialog = openDialog();
+    x._placed = !dialog || dialog.contains(e.detail.target);
+    if (!x._placed) e.detail.shouldSwap = false;
+    else if (x.status >= 400) e.detail.shouldSwap = true;
+    e.detail.isError = false;
   });
 
   // Messages: toast(text, kind) shows text in #toasts until it is dismissed or
@@ -234,10 +238,13 @@
   }
   // While a modal dialog is open nothing outside it can be reached or is
   // announced, so the messages are in it. An answer may take the dialog away.
+  function openDialog() {
+    var open = document.querySelectorAll("dialog:modal");
+    return open.length ? open[open.length - 1] : null;
+  }
   function placeToasts() {
     if (!toasts) return;
-    var open = document.querySelectorAll("dialog:modal");
-    var to = open.length ? open[open.length - 1] : toastHome;
+    var to = openDialog() || toastHome;
     if (toasts.parentNode === to) return;
     to.appendChild(toasts);
     makeRoom();
@@ -265,26 +272,31 @@
       toasts.scrollTop = toasts.scrollHeight;
     }
     makeRoom();
-    // hx-disabled-elt took the focus from the button; it is enabled again
-    // only after this event.
-    setTimeout(function () {
-      if (!from || !document.contains(from)) return;
-      var a = document.activeElement;
-      if (!a || a === document.body) from.focus({ preventScroll: true });
-      var r = from.getBoundingClientRect(), t = toasts.getBoundingClientRect();
-      if (r.bottom > t.top && r.top < t.bottom) from.scrollIntoView({ block: "nearest" });
-    });
+    // hx-disabled-elt took the focus from the button.
+    from = onPage(from);
+    if (!from) return;
+    var a = document.activeElement;
+    if (!a || a === document.body) from.focus({ preventScroll: true });
+    var r = from.getBoundingClientRect(), t = toasts.getBoundingClientRect();
+    if (r.bottom > t.top && r.top < t.bottom) from.scrollIntoView({ block: "nearest" });
   }
-  // Dismiss gives the focus to the next message, else to what had asked. Only
-  // the keyboard's press (detail 0) may scroll the page to it.
+  // onPage is el, or what replaced it: action buttons have stable ids.
+  function onPage(el) {
+    if (!el || document.contains(el)) return el;
+    return el.id ? document.getElementById(el.id) : null;
+  }
+  // A mouse's press on Dismiss leaves the focus where the person is. With the
+  // focus in the message, Dismiss gives it to the next one, else to what had
+  // asked.
+  document.addEventListener("mousedown", function (e) {
+    if (e.target.closest("[data-dismiss]")) e.preventDefault();
+  });
   document.addEventListener("click", function (e) {
     var btn = e.target.closest("[data-dismiss]");
     if (!btn) return;
-    var el = btn.closest(".toast");
+    var el = btn.closest(".toast"), had = el.contains(document.activeElement);
     el.remove();
-    var next = toasts.querySelector("[data-dismiss]") || el._from;
-    if (!next || !document.contains(next)) next = document.getElementById("main");
-    next.focus({ preventScroll: e.detail > 0 });
+    if (had) (toasts.querySelector("[data-dismiss]") || onPage(el._from) || document.getElementById("main")).focus();
   });
 
   // repeatsSecret is whether text holds something typed in a field of el's
@@ -301,26 +313,61 @@
       });
     });
   }
+  var wentWrong = "Something went wrong. Reload to see whether it was saved.";
   // refusal is what an error answer tells the person: the server's own words
-  // when it refused with a short plain text.
+  // when it refused with a short plain text. The text of an address that is
+  // not there is Go's, not SheerGlass's.
   function refusal(xhr, el) {
     if (xhr.status === 401 || xhr.status === 403) return "You can't do that, or your session changed. Reload the page.";
     var text = (xhr.responseText || "").trim();
     var plain = /^text\/plain\b/i.test(xhr.getResponseHeader("Content-Type") || "");
-    if (xhr.status < 500 && plain && text && text.length <= 300 && !repeatsSecret(text, el)) return text;
-    return "Something went wrong. Nothing was shown as saved; reload to see the current state.";
+    if (xhr.status < 500 && plain && text && text !== "404 page not found" && text.length <= 300 && !repeatsSecret(text, el)) return text;
+    return wentWrong;
   }
-  // Only what a person did gets a message. A request the page sends by itself
-  // has no event behind it: the Updates page asks every 2 seconds, also while
-  // the box restarts, and the live badge tells of that.
-  function failedRequest(text) {
-    return function (e) {
-      var sent = e.detail.requestConfig, by = sent.triggeringEvent;
-      if (by) toast(text(e.detail.xhr, sent.elt), "err", by.submitter || sent.elt);
-    };
+  // noticeText is the words of an answer that is a notice (NoticeLine and the
+  // like), without its badge. The parsed copy never joins the page.
+  function noticeText(xhr, el) {
+    var doc = new DOMParser().parseFromString(xhr.responseText || "", "text/html");
+    var parts = doc.querySelectorAll(".banner-text");
+    if (!parts.length) parts = doc.querySelectorAll(".panel-note");
+    var text = Array.prototype.map.call(parts, function (p) { return p.textContent.replace(/\s+/g, " ").trim(); }).join(" ");
+    if (!text || repeatsSecret(text, el)) return wentWrong;
+    return text.length <= 300 ? text : text.slice(0, 299) + "…";
   }
-  document.addEventListener("htmx:responseError", failedRequest(refusal));
-  document.addEventListener("htmx:sendError", failedRequest(function () { return "SheerGlass didn't answer. Check the connection."; }));
+  // settled looks at a request that is over, and says what the page does not
+  // show. It hears it from the request itself: htmx tells the element that
+  // sent it, which a live swap may have taken off the page meanwhile.
+  function settled(xhr, sent) {
+    setLive(xhr.status > 0);
+    // Only what a person did gets a message. A request the page sends by
+    // itself has no event behind it: the Updates page asks every 2 seconds,
+    // also while the box restarts, and the live badge tells of that.
+    var by = sent.triggeringEvent;
+    if (!by) return;
+    var from = by.submitter || sent.elt;
+    if (!xhr.status) {
+      toast("SheerGlass didn't answer. It may still have done it: check the connection, then reload.", "err", from);
+      return;
+    }
+    if (["HX-Redirect", "HX-Location", "HX-Refresh"].some(function (h) { return xhr.getResponseHeader(h); })) return;
+    if (xhr.getResponseHeader("HX-Retarget")) {
+      if (!xhr._placed) toast(noticeText(xhr, sent.elt), xhr.status >= 400 ? "err" : "done", from);
+    } else if (xhr.status >= 400) {
+      toast(refusal(xhr, sent.elt), "err", from);
+    }
+  }
+  // An answer for a place that is not on the page: htmx would stop with an
+  // error and leave the button disabled.
+  function checkPlace(e) {
+    var to = e.detail.xhr.getResponseHeader("HX-Retarget");
+    if (to && to !== "this" && !document.querySelector(to)) e.preventDefault();
+  }
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var xhr = e.detail.xhr, sent = e.detail.requestConfig, aborted = false;
+    xhr.addEventListener("abort", function () { aborted = true; });
+    xhr.addEventListener("loadend", function () { if (!aborted) settled(xhr, sent); });
+    sent.elt.addEventListener("htmx:beforeOnLoad", checkPlace);
+  });
 
   // After htmx swaps something in, a block marked data-autofocus (a
   // preview to confirm, a saved notice) takes focus, so a keyboard or
@@ -405,12 +452,8 @@
   }
   window.addEventListener("online", function () { setLive(true); });
   window.addEventListener("offline", function () { setLive(false); });
-  document.addEventListener("htmx:sendError", function () { setLive(false); });
   document.addEventListener("htmx:sseError", function () { setLive(false); });
   document.addEventListener("htmx:sseOpen", function () { setLive(true); });
-  document.addEventListener("htmx:afterRequest", function (e) {
-    if (e.detail && e.detail.xhr && e.detail.xhr.status > 0) setLive(true);
-  });
 
   // Bars: <i data-width="41.5"> gets that percentage as its width. Set
   // through the CSSOM, which the CSP allows (style attributes it does not).

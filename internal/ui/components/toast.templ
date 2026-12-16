@@ -1,17 +1,24 @@
 package components
 
 // Toasts is the place for messages about a failed request, at the bottom of
-// the page's column: app.js copies the template into it, sets the text, and
+// the page's column: app.js copies one of the templates into it, sets the text, and
 // moves the place into a dialog while one is open. It is there, empty, from
 // the start, as screen readers announce only what comes into a place they
 // know; aria-atomic keeps a new message from repeating the ones before it.
 templ Toasts() {
 	<div id="toasts" class="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
 	<template id="toast-err">
-		<div class="toast toast-err">
-			@Badge(BadgeErr, "Failed")
-			<p class="toast-text" data-toast-text></p>
-			<button type="button" class="btn" data-dismiss>Dismiss</button>
-		</div>
+		@toast("toast toast-err", StatusFailed)
 	</template>
+	<template id="toast-done">
+		@toast("toast", StatusDone)
+	</template>
+}
+
+templ toast(class string, s Status) {
+	<div class={ class }>
+		@StatusBadge(s)
+		<p class="toast-text" data-toast-text></p>
+		<button type="button" class="btn" data-dismiss>Dismiss</button>
+	</div>
 }
