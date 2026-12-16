@@ -48,6 +48,9 @@ type browseOpts struct {
 	Height        int  // the window's; 0 is 800
 	Light         bool // the computer is set to light, else to dark
 	ReducedMotion bool // the computer asks for less motion
+	Print         bool // the page as it is printed
+	// Early runs on every page before its own scripts.
+	Early         string
 	ForcedColours bool // the computer forces its own few colours (Windows contrast themes)
 	// Do are what t.server(name) runs in the test.
 	Do map[string]func()
@@ -193,7 +196,7 @@ func browseAt(t *testing.T, target string, c *http.Client, path string, o browse
 	mux.HandleFunc("GET /__test/driver.js", func(w http.ResponseWriter, _ *http.Request) { js(w, string(driver)) })
 	mux.HandleFunc("GET /__test/{script}", func(w http.ResponseWriter, r *http.Request) {
 		n := strings.TrimSuffix(strings.TrimPrefix(r.PathValue("script"), "script-"), ".js")
-		js(w, "window.__test.run("+n+", "+fmt.Sprint(o.Width)+", async function (out, visit, t) {\n"+o.Script+"\n});\n")
+		js(w, o.Early+"\nwindow.__test.run("+n+", "+fmt.Sprint(o.Width)+", async function (out, visit, t) {\n"+o.Script+"\n});\n")
 	})
 	mux.HandleFunc("POST /__test/out", func(w http.ResponseWriter, r *http.Request) {
 		var a answer
@@ -400,7 +403,10 @@ func openPage(ctx context.Context, profile, u string, o browseOpts) error {
 			}
 		}
 	}
-	scheme, motion, forced := "dark", "no-preference", "none"
+	scheme, motion, forced, media := "dark", "no-preference", "none", ""
+	if o.Print {
+		media = "print"
+	}
 	if o.Light {
 		scheme = "light"
 	}
@@ -420,7 +426,7 @@ func openPage(ctx context.Context, profile, u string, o browseOpts) error {
 		params map[string]any
 	}{
 		{"Emulation.setDeviceMetricsOverride", map[string]any{"width": o.Width, "height": o.Height, "deviceScaleFactor": 1, "mobile": false}},
-		{"Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{
+		{"Emulation.setEmulatedMedia", map[string]any{"media": media, "features": []map[string]string{
 			{"name": "prefers-color-scheme", "value": scheme}, {"name": "prefers-reduced-motion", "value": motion},
 			{"name": "forced-colors", "value": forced}}}},
 		{"Page.navigate", map[string]any{"url": u}},
@@ -1726,4 +1732,85 @@ func TestBrowserDismissKeepsTheFocus(t *testing.T) {
 		region.querySelector("[data-dismiss]").click();
 		out.keyboard = document.activeElement === send;`}))
 	wantOut(t, got, map[string]string{"press": "false", "mouse": "true", "keyboard": "true"})
+}
+
+// agoClock is a clock that only the script moves, five years ahead of the
+// server's, and what the page asks to be run again and again.
+const agoClock = `
+	window.passed = 0;
+	const ahead = Date.now() + 5 * 365 * 86400000;
+	Date.now = () => ahead + window.passed;
+	performance.now = () => 1000 + window.passed;
+	window.repeated = [];
+	const realInterval = window.setInterval;
+	window.setInterval = (run, ms) => { window.repeated.push({ run, ms }); return realInterval(() => {}, 1e9); };
+`
+
+// app.js words a time as the server does, whatever the person's clock says,
+// and goes on doing so each minute and when the page is looked at again.
+func TestBrowserAgo(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	table, err := os.ReadFile("components/testdata/ago.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := browse(t, f.uiFixture, f.client, "/apps/galerie/deployments", browseOpts{Early: agoClock, Script: `
+		const table = ` + string(table) + `;
+		const box = document.createElement("div");
+		document.querySelector("main").append(box);
+		const add = (ago, age = 0) => {
+			const e = document.createElement("time");
+			e.dateTime = new Date(Date.parse(table.now) - ago * 1000).toISOString().replace(".000", "");
+			e.setAttribute("data-ago", ago - age);
+			e.textContent = "not yet";
+			box.append(e);
+			return e;
+		};
+		const bad = [];
+		// Each as it comes, and each a day younger when it came.
+		const now = table.cases.map((c) => [add(c.ago), c]), later = table.cases.map((c) => [add(c.ago, 86400), c]);
+		htmx.trigger(box, "htmx:load", { elt: box });
+		for (const [e, c] of now) if (e.textContent !== c.want) bad.push(c.ago + " s: " + e.textContent + ", want " + c.want);
+		passed += 86400000;
+		const minute = repeated.filter((r) => r.ms === 60000);
+		out.minute = minute.length;
+		minute.forEach((r) => r.run());
+		for (const [e, c] of later) if (e.textContent !== c.want) bad.push("a day later, " + c.ago + " s: " + e.textContent + ", want " + c.want);
+		out.bad = bad.join("; ");
+		const one = now[0][0];
+		out.day = one.textContent;
+		passed += 86400000;
+		document.dispatchEvent(new Event("visibilitychange"));
+		out.back = one.textContent;
+		// A clock set back does not make it younger.
+		passed -= 3 * 86400000;
+		performance.now = () => 1000 + 2 * 86400000;
+		minute.forEach((r) => r.run());
+		out.setBack = one.textContent;
+		// A word that stays is not written again.
+		let changes = 0;
+		new MutationObserver((m) => { changes += m.length; }).observe(box, { subtree: true, childList: true, characterData: true });
+		minute.forEach((r) => r.run());
+		await new Promise((done) => setTimeout(done));
+		out.changes = changes;
+		// On the page itself nothing announces the change, and the exact time shows.
+		const real = document.querySelector("#deployments time[data-ago]");
+		out.announced = !!real.closest("[aria-live], [role=status], [role=alert], [role=log]");
+		const exact = real.parentElement.querySelector(".time-exact");
+		out.exact = exact.checkVisibility() && /^\d{4}-\d\d-\d\d \d\d:\d\d UTC$/.test(exact.textContent);`})
+	wantOut(t, got, map[string]string{"minute": "1", "bad": "", "day": "yesterday", "back": "2 days ago", "setBack": "2 days ago",
+		"announced": "false", "changes": "0", "exact": "true"})
+}
+
+// On paper "18 min ago" says nothing: the exact time stands alone.
+func TestBrowserPrintedTime(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/apps/galerie/deployments", browseOpts{Print: true, Script: `
+		const ago = document.querySelector("#deployments time[data-ago]");
+		out.print = matchMedia("print").matches;
+		out.ago = ago.checkVisibility();
+		out.exact = ago.parentElement.querySelector(".time-exact").checkVisibility();`})
+	wantOut(t, got, map[string]string{"print": "true", "ago": "false", "exact": "true"})
 }

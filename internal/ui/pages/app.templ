@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 )
@@ -22,6 +23,7 @@ type DeployRow struct {
 	SpecVersion int
 	Actor       string
 	Started     string
+	At          time.Time // when it started, for the timeline
 	Took        string
 	Error       string
 	// Commit is the git commit the deployment came from, shortened; "—"
@@ -115,6 +117,7 @@ type AppProps struct {
 	// was built by an older SheerGlass ("" otherwise).
 	OlderBuild  string
 	Deployments []DeployRow
+	Now time.Time // what the deployments' ages count from
 	// Live is whether the latest deployment is still running: only then
 	// does the timeline connect to its event stream.
 	Live      bool
@@ -352,11 +355,11 @@ templ DeploymentsPanel(p AppProps) {
 		</div>
 		if p.Live {
 			<div id="deployments" hx-ext="sse" sse-connect={ p.EventsURL } sse-swap="deployment" sse-close="finished">
-				@DeploymentTimeline(TimelineProps{App: p.Name, CSRF: p.CSRF, Rows: p.Deployments})
+				@DeploymentTimeline(TimelineProps{App: p.Name, CSRF: p.CSRF, Now: p.Now, Rows: p.Deployments})
 			</div>
 		} else {
 			<div id="deployments">
-				@DeploymentTimeline(TimelineProps{App: p.Name, CSRF: p.CSRF, Rows: p.Deployments})
+				@DeploymentTimeline(TimelineProps{App: p.Name, CSRF: p.CSRF, Now: p.Now, Rows: p.Deployments})
 			</div>
 		}
 	</section>
@@ -682,6 +685,7 @@ templ logTail(url string) {
 // redeploy action of each row.
 type TimelineProps struct {
 	App, CSRF string
+	Now       time.Time
 	Rows      []DeployRow
 }
 
@@ -716,7 +720,7 @@ templ DeploymentTimeline(t TimelineProps) {
 						</td>
 						<td class="cell-muted">v{ strconv.Itoa(d.SpecVersion) }</td>
 						<td class="cell-muted"><code>{ d.Commit }</code></td>
-						<td class="cell-muted whitespace-nowrap">{ d.Started }</td>
+						<td class="cell-muted whitespace-nowrap">@components.Time(d.At, t.Now)</td>
 						<td class="cell-muted">{ d.Took }</td>
 						<td class="cell-muted">{ d.Actor }</td>
 						<td class="cell-end">

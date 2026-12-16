@@ -202,7 +202,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	if err != nil {
 		return p, err
 	}
-	p.Deployments = deploymentRows(ds)
+	p.Deployments, p.Now = deploymentRows(ds), u.now()
 	p.Live = len(ds) > 0 && ds[0].State == api.DeployRunning
 	p.EventsURL = "/apps/" + url.PathEscape(app) + "/events"
 
@@ -411,7 +411,7 @@ func deploymentRows(ds []api.Deployment) []pages.DeployRow {
 	rows := make([]pages.DeployRow, 0, len(ds))
 	for _, d := range ds {
 		row := pages.DeployRow{ID: d.ID, State: d.State, SpecVersion: d.SpecVersion, Actor: d.Actor,
-			Started: when(d.StartedAt), Error: d.Error, Commit: shortCommit(d.Commit)}
+			Started: when(d.StartedAt), At: d.StartedAt.UTC(), Error: d.Error, Commit: shortCommit(d.Commit)}
 		switch d.State {
 		case api.DeployRunning:
 			row.Kind, row.Word = components.StatusDeploying.Badge()
@@ -486,18 +486,22 @@ func (u *UI) appKnown(w http.ResponseWriter, r *http.Request, a api.Actor, app s
 	return true
 }
 
-// renderTimeline is the deployment timeline as the fragment an event
-// carries, with whether the latest deployment is still running.
-func (u *UI) renderTimeline(ctx context.Context, a api.Actor, app, csrf string) (string, bool, error) {
+// timeline is an app's deployments as the timeline's rows, with whether the
+// latest is still running.
+func (u *UI) timeline(ctx context.Context, a api.Actor, app string) ([]pages.DeployRow, bool, error) {
 	ds, err := u.svc.Deployments(ctx, a, app, timelineDeployments)
 	if err != nil {
-		return "", false, err
+		return nil, false, err
 	}
+	return deploymentRows(ds), len(ds) > 0 && ds[0].State == api.DeployRunning, nil
+}
+
+// renderTimeline is rows as the fragment an event carries. Its relative
+// times change as time goes by, so the stream compares rows, never this.
+func (u *UI) renderTimeline(ctx context.Context, app, csrf string, rows []pages.DeployRow) (string, error) {
 	var buf bytes.Buffer
-	if err := pages.DeploymentTimeline(pages.TimelineProps{App: app, CSRF: csrf, Rows: deploymentRows(ds)}).Render(ctx, &buf); err != nil {
-		return "", false, err
-	}
-	return buf.String(), len(ds) > 0 && ds[0].State == api.DeployRunning, nil
+	err := pages.DeploymentTimeline(pages.TimelineProps{App: app, CSRF: csrf, Now: u.now(), Rows: rows}).Render(ctx, &buf)
+	return buf.String(), err
 }
 
 // appEvents streams the deployment timeline: a `deployment` event with the
@@ -515,7 +519,12 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 	if !u.appKnown(w, r, q.actor, app) {
 		return
 	}
-	last, running, err := u.renderTimeline(r.Context(), q.actor, app, q.csrf())
+	last, running, err := u.timeline(r.Context(), q.actor, app)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	page, err := u.renderTimeline(r.Context(), app, q.csrf(), last)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -524,7 +533,7 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 	if !ok {
 		return
 	}
-	if s.event("deployment", last) != nil {
+	if s.event("deployment", page) != nil {
 		return
 	}
 	if !running {
@@ -550,7 +559,10 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
 				return
 			}
-			cur, running, err := u.renderTimeline(r.Context(), q.actor, app, q.csrf())
+			cur, running, err := u.timeline(r.Context(), q.actor, app)
+			if err == nil {
+				page, err = u.renderTimeline(r.Context(), app, q.csrf(), cur)
+			}
 			if err != nil {
 				if msg := err.Error(); msg != lastErr {
 					lastErr = msg
@@ -563,9 +575,9 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 				continue
 			}
 			lastErr = ""
-			if cur != last {
+			if !slices.Equal(cur, last) {
 				last = cur
-				if s.event("deployment", cur) != nil {
+				if s.event("deployment", page) != nil {
 					return
 				}
 			}

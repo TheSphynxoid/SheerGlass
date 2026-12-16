@@ -88,6 +88,21 @@ code:
   keeps every service write reached by a UI route, or in `uiExempt` as
   machinery, a credential or an agent-only flow. A new write fails it
   until the UI does it.
+- `internal/ui` guards how the UI looks. Colours are tokens in
+  `styles/input.css`, with values for dark and light:
+  `TestNoColourOutsideTokens` refuses one written anywhere else,
+  `TestContrastDark` and `TestContrastLight` keep text at 4.5:1 and control
+  borders at 3:1, and `TestLightThemesAgree` and `TestPrintIsLight` keep the
+  copies of the light values the same.
+- `TestBadgeWordsAreListed` (`internal/ui/components`) keeps every badge's
+  word in one list, `components/status.go`, with one colour: a state reads the
+  same on every page, and a value no page knows is `StatusUnknown`. Its
+  failure says what to do with a new word.
+- `TestAgo` and `TestBrowserAgo` run one table, `components/testdata/ago.json`,
+  so that the server and `app.js` word a relative time alike.
+- Among the browser tests, `TestBrowserRefusalInItsDialog` sends every htmx
+  form that stands in a dialog on the pages it lists, and wants the server's
+  refusal shown in that dialog. Add a page that gets such a form to its list.
 - `internal/cli` and `cmd/sheerglassd` check that every command is named in
   `docs/agents.md`. Document a new command there.
 - The docs ship inside the binaries (`docs.go` at the root embeds them;

@@ -481,6 +481,14 @@ use, or 7 days after sign-in, whichever comes first. In the **Account**
 menu, **Sign out** ends this browser's session; **Sign out everywhere** ends every session of your
 account, in every organisation.
 
+The same menu holds the **theme**: **System** (the default) follows the
+computer's light or dark setting, **Dark** and **Light** stay as chosen. The
+choice is kept in this browser only. A page always prints in light.
+
+When a change fails, a message says why, and stays until you dismiss it or
+open another page. If it asks you to reload, the change may have been saved:
+look before you do it again.
+
 An invite for an organisation you are not yet in can be accepted with the
 account you have: open its link while signed in and choose **Join with
 this account** (or run `sheerglass accept-invite <code>` signed in). Your

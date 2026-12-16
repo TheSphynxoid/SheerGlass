@@ -1641,6 +1641,11 @@
     font-size: 11px;
     word-break: break-word;
   }
+  /* The exact time below a relative one (components.Time). */
+  .time-exact {
+    display: block;
+    font-size: 11px;
+  }
   .explain {
     max-width: 52ch;
     font-size: 12.5px;
@@ -2172,6 +2177,13 @@
   .night,
   .sg-log {
     background: var(--color-bg);
+  }
+}
+
+/* Paper doesn't count on: it has the exact time alone. */
+@media print {
+  [data-ago] {
+    display: none;
   }
 }
 

@@ -1029,9 +1029,21 @@ listed.
 
 ## UI
 
-- **Failed htmx requests without a retarget show nothing.** Fix: a
-  `htmx:responseError` handler that shows a generic banner; on 403, ask the
-  user to reload.
+- **A page without htmx that can't be read again after a change shows only
+  "internal error".** The change is done, but nothing says so, and a new
+  token is never shown: it has to be revoked and made again. Fix: show the
+  change's answer (the token above all) when the rest can't be read.
+- **The plain error pages (404, 403, 500) follow no theme.** They are bare
+  text.
+- **A phone's on-screen keyboard may cover a message.** It stands at the
+  window's bottom edge, which iOS and Chrome on Android leave behind the
+  keyboard. Not tried on a phone. Fix: place it by `visualViewport`.
+- **"Waiting" stays for ever on an app without services.** The spec allows
+  one (resources alone, or nothing), and an app whose nodes report no
+  container of it is Waiting (`DeriveAppStatus`). Fix: a word of its own for
+  an app that has nothing to run.
+- **Only the deployment history has relative times.** Other tables show
+  exact ones, in the server's zone or in UTC.
 - **Streams retry forever after sign-out or a 409.** They back off to 64s.
   Fix: on `sseError`, check for a redirect to `/sign-in` and stop after N
   failures.
@@ -1048,17 +1060,10 @@ listed.
   Extend it to `pages` and `components`.
 - **The `TestParity` call check accepts any call in the handler body.** This
   is a limit of the guard.
-- **Badge words disagree across screens.** Use "Deploying" in the timeline
-  and "Protected off-box" for the self row.
-- **Reduced transparency misses some surfaces.** `.tab`, `.night`, `.sg-log`
-  and `.checklist-dismissed` stay translucent.
 - **The dismiss and restore race on the checklist** is cosmetic and heals
   itself.
 - **Multi-line env values can't be entered in the UI.** The CLI can.
-- **Accessibility polish:**
-  - Escape doesn't return focus from menus.
-  - `--dim` contrast on small text is low.
-  - The bar chart has no aria-label.
+- **The bar chart has no aria-label.**
 - **The stream code depends on vendored htmx and sse-extension internals.**
   The hidden-tab pause and focus restore rely on htmx 2.0.11 and sse 2.2.4.
   Re-check them on any upgrade.
@@ -1091,8 +1096,8 @@ listed.
 - **Themes.** The brand (`internal/brand`: the pixel SG icon and the
   SheerGlass wordmark) borrows from a control-room look: labelled plates,
   annunciator tiles, uppercase monospaced labels, a hazard stripe. The UI
-  itself does not. A theme setting could offer that look for the whole UI
-  (the status tiles fit the Overview), next to today's.
+  itself does not. The theme switch could offer that look for the whole UI
+  (the status tiles fit the Overview), next to System, Dark and Light.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 

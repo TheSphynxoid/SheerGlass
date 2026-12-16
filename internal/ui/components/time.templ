@@ -1,0 +1,54 @@
+package components
+
+import (
+	"math"
+	"strconv"
+	"time"
+)
+
+// exactTime is t to the minute, in UTC.
+func exactTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+
+// agoSeconds is how many whole seconds t is before now.
+func agoSeconds(t, now time.Time) int { return int(math.Floor(now.Sub(t).Seconds())) }
+
+// Ago is how long before now t was: "18 min ago", "yesterday", from 30 days
+// the date. A clock may be a little ahead of another, so a time up to a
+// minute in the future is "just now"; any later one is exact. Zero is a dash.
+// agoText in app.js has the same rules: TestAgo and TestBrowserAgo run one table.
+func Ago(t, now time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	const minute, hour, day = 60, 60 * 60, 24 * 60 * 60
+	switch s := agoSeconds(t, now); {
+	case s <= -minute:
+		return exactTime(t)
+	case s < minute:
+		return "just now"
+	case s < hour:
+		return strconv.Itoa(s/minute) + " min ago"
+	case s < day:
+		return strconv.Itoa(s/hour) + " h ago"
+	case s < 2*day:
+		return "yesterday"
+	case s < 30*day:
+		return strconv.Itoa(s/day) + " days ago"
+	}
+	return t.UTC().Format("2006-01-02")
+}
+
+// Time is t as Ago says it, and the exact time small below it: not in a
+// title, which needs a mouse. data-ago is the age in seconds by the server's
+// clock; app.js counts on from it, so the person's clock may be wrong. Paper
+// has the exact time alone.
+templ Time(t, now time.Time) {
+	if t.IsZero() {
+		{ Ago(t, now) }
+	} else if ago := Ago(t, now); ago == exactTime(t) {
+		<time datetime={ t.UTC().Format(time.RFC3339) }>{ ago }</time>
+	} else {
+		<time datetime={ t.UTC().Format(time.RFC3339) } data-ago={ strconv.Itoa(agoSeconds(t, now)) }>{ ago }</time>
+		<span class="time-exact">{ exactTime(t) }</span>
+	}
+}

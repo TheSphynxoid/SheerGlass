@@ -57,7 +57,8 @@ type UI struct {
 	// every and heartbeat are how often the Overview stream re-renders and
 	// sends a comment; spark shares metrics series between its clients.
 	every, heartbeat time.Duration
-	shutdown         <-chan struct{} // nil: never
+	now              func() time.Time // what a relative time counts from
+	shutdown         <-chan struct{}  // nil: never
 	spark            sparkCache
 	// series fetches the Overview's sparkline series; nil is the
 	// service's MetricsSeries (a test records what is asked).
@@ -392,7 +393,7 @@ var routes = []struct {
 // New builds the UI over o.
 func New(o Options) *UI {
 	u := &UI{svc: o.Service, sessions: o.Sessions, assets: o.Assets, version: o.Version, listen: o.Listen, mux: http.NewServeMux(), pages: map[string]bool{}, surface: o.Surface, publicHost: o.PublicHost,
-		every: o.StreamEvery, heartbeat: o.Heartbeat, zonesTimeout: o.ZonesTimeout, actorOf: nil}
+		every: o.StreamEvery, heartbeat: o.Heartbeat, zonesTimeout: o.ZonesTimeout, now: time.Now, actorOf: nil}
 	u.actorOf = u.sessionActor
 	if o.Shutdown != nil {
 		u.shutdown = o.Shutdown.Done()

@@ -608,6 +608,35 @@
     }, function () { setLive(false); });
   });
 
+  // Relative times: <time datetime data-ago="1080"> was 1080 seconds old by
+  // the server's clock when it came, and its words are kept right as time goes
+  // by. Only the time since then is the browser's, so a wrong clock does no
+  // harm; of its two clocks the one further on counts, as one may stand still
+  // while the computer sleeps and the other may be set back.
+  // The rules are Ago's, in components/time.templ.
+  function agoText(s, iso) {
+    var minute = 60, hour = 60 * minute, day = 24 * hour;
+    if (s <= -minute) return iso.slice(0, 10) + " " + iso.slice(11, 16) + " UTC";
+    if (s < minute) return "just now";
+    if (s < hour) return Math.floor(s / minute) + " min ago";
+    if (s < day) return Math.floor(s / hour) + " h ago";
+    if (s < 2 * day) return "yesterday";
+    if (s < 30 * day) return Math.floor(s / day) + " days ago";
+    return iso.slice(0, 10);
+  }
+  function refreshTimes() {
+    document.querySelectorAll("time[data-ago]").forEach(function (el) {
+      if (!el._came) el._came = { ago: Number(el.getAttribute("data-ago")), date: Date.now(), run: performance.now() };
+      var since = Math.max(Date.now() - el._came.date, performance.now() - el._came.run);
+      var text = agoText(el._came.ago + Math.floor(since / 1000), el.getAttribute("datetime"));
+      if (el.textContent !== text) el.textContent = text;
+    });
+  }
+  document.addEventListener("htmx:load", refreshTimes);
+  // A hidden tab's timers may be held back.
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) refreshTimes(); });
+  setInterval(refreshTimes, 60000);
+
   // Log tail: <div data-log> receives one line per event (htmx-ext-sse
   // appends it). Keep the last 500 lines, and follow the tail unless the
   // reader scrolled up.
@@ -676,6 +705,7 @@
     sizeBars(document);
     initCharts(document);
     initLogs(document);
+    refreshTimes();
     if (navigator.onLine === false) setLive(false);
   }
   if (document.readyState === "loading") {
