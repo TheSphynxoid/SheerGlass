@@ -1037,6 +1037,46 @@ func TestPlatformOverviewNamesNoContent(t *testing.T) {
 	}
 }
 
+// A node's detail names the organisations it could be granted to: each one
+// that doesn't have it, by slug, and none that has.
+func TestPlatformNodeOtherOrgs(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	ctx := context.Background()
+	id := overNode(t, f, "box1", clock.Now()) // the default organisation's
+	overNode(t, f, "box2", clock.Now())
+	orgs := map[string]string{}
+	for _, slug := range []string{"zinc", "acme", "bluebird"} {
+		o, err := f.st.CreateOrg(ctx, slug, "The "+slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orgs[slug] = o.ID
+	}
+	want := func(when, node string, others ...OrgName) {
+		t.Helper()
+		d, err := f.srv.Service().PlatformNodeDetail(ctx, grantOp(), node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.OtherOrgs == nil || !slices.Equal(d.OtherOrgs, others) {
+			t.Errorf("%s: %s could be granted to %v, want %v", when, node, d.OtherOrgs, others)
+		}
+	}
+	acme, blue, zinc := OrgName{"acme", "The acme"}, OrgName{"bluebird", "The bluebird"}, OrgName{"zinc", "The zinc"}
+	want("at first", "box1", acme, blue, zinc)
+	if err := f.st.GrantNode(ctx, id, orgs["bluebird"], "test", clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	want("granted to bluebird", "box1", acme, zinc)
+	want("granted to bluebird", "box2", acme, blue, zinc) // another node's grant
+	for _, slug := range []string{"acme", "zinc"} {
+		if err := f.st.GrantNode(ctx, id, orgs[slug], "test", clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want("granted to all", "box1")
+}
+
 // A read is written to the platform log at most once an hour for each
 // operator, action and node; one that could not be written is tried again.
 func TestPlatformOverviewAudited(t *testing.T) {
