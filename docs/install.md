@@ -230,9 +230,10 @@ So:
 - keep `master.key` apart from every copy of `state.db`, and keep both 0600,
   owned by `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
   `UMask=0077`, so files it creates stay that way;
-- still treat a copy of `state.db` as private, and one from before v0.19.0, in
-  an older backup say, as plain text. SheerGlass's own backup of it goes only to restic
-  repositories, which encrypt; keep off-box restic repositories' passwords in
+- still treat a copy of `state.db` as private, and one from before v0.19.0 as
+  plain text. The upgrade to v0.19.0 encrypts those in its own older backups
+  ("Upgrading"); one that you copied elsewhere stays as it is. SheerGlass's own
+  backup of the database goes only to restic repositories, which encrypt; keep off-box restic repositories' passwords in
   the vault, not beside them;
 - anyone who is root on the box can read both files, and so every secret.
 
@@ -1369,6 +1370,26 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    to the agent (`upgraded`, `unchanged`, `rolled_back`, `rollback_failed`,
    `not_attempted`), both versions and the backup directory. A release from
    before these records cannot write them; `upgrade.log` still has them.
+9. Once the server runs the new release, looks at the older backups of upgrades
+   to releases before v0.19.0. They hold the database as plain text, with a copy
+   of the master key beside it. Removing that copy leaves the recovery key as
+   the only way back when `master.key` is lost, so it happens only after you
+   have shown that you have the recovery key:
+
+   ```sh
+   sudo sheerglassd check-recovery-key     # type or paste the recovery key; it isn't shown
+   ```
+
+   It compares the key with `/var/lib/sheerglassd/master.key` and changes
+   nothing if they differ. If they match, it encrypts those backups in place
+   (`state.db` becomes `state.db.enc`) and removes the copies of the key, and
+   every later upgrade does the same for this key. Until then the upgrade leaves
+   them as they are and says so, with how many there are. **From then on only
+   `/var/lib/sheerglassd/master.key` and your recovery key open the database and
+   its backups.** `sheerglass rollback` goes back to them as before. One with
+   another master key in it, or that SheerGlass may not have made, stays as it
+   is; `upgrade.log` and `warnings` in the manifest name it. On an SSD the old
+   blocks keep their contents until they are used again.
 
 Apps keep running throughout: they run in Docker, not inside sheerglassd or
 the agent. **What an upgrade restarts:** sheerglassd and the agent, and no
@@ -1834,8 +1855,9 @@ may still be good.
 
 1. Get the key, in one of two ways:
 
-   - **From the newest upgrade backup that has one.** A backup of an upgrade
-     of only the agent has no key, so look for the file itself:
+   - **From an upgrade backup, if one has it.** Only upgrades to a release before
+     v0.19.0 put it there, and the upgrade to v0.19.0 removes it again. So this is
+     for a box that didn't get that far, or a backup that was left as it was:
 
      ```sh
      ls -d /root/sheerglass-backups/*/master.key | tail -n 1     # the newest
@@ -1966,8 +1988,8 @@ gone. If `state.db` is a link to another disk, check that the disk is mounted.
 Otherwise:
 
 - **If SheerGlass ran on this box,** put the database back, with its own key.
-  Either take both from the newest upgrade backup that has a `state.db`
-  ("Rolling back by hand"), or move every file of the state directory aside
+  Either take it from the newest upgrade backup that has a `state.db.enc`, or a
+  `state.db` with its `master.key` ("Rolling back by hand"), or move every file of the state directory aside
   and restore the off-box backup ("Recovering a lost box"). Keep the files you
   moved until the box works again.
 - **On a new box,** where nothing has run yet, run `sheerglassd init` in an
@@ -2238,7 +2260,7 @@ changing records only: see "Rename or move an app" in
 - **Rolling back to v0.16.x needs the pre-upgrade database snapshot
   restored**, not only the old binaries over the v0.17.0 database. The
   upgrade copies the database aside before it migrates it, to
-  `/root/sheerglass-backups/<UTC time>/state.db`, and `sheerglass
+  `/root/sheerglass-backups/<UTC time>/`, and `sheerglass
   rollback` restores it with the binaries: every rename and move made
   since is forgotten, with anything else done since. The containers a
   rename or a move left running still carry the labels they were made
@@ -2346,15 +2368,27 @@ request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.
 
 **Rolling back by hand.** Only if `sheerglassd rollback` itself cannot run:
-`manifest.json` in the backup directory names the release directory each
-binary linked to before (`links`). With everything stopped:
+`manifest.v2.json` in the backup directory (`manifest.json` in one of an upgrade
+to a release before v0.19.0) names the release directory that the upgrade
+installed (`release`), and the one each binary linked to before (`links`). The
+database in it is encrypted. Write it to a file first, with the `sheerglassd` of
+v0.19.0 or later, while the server still runs:
+
+```sh
+b=/root/sheerglass-backups/<UTC time>
+/usr/local/lib/sheerglass/releases/<installed>/sheerglassd decrypt-backup $b --out /var/lib/sheerglassd/state.db.back
+```
+
+It uses the box's master key. If that is lost, add `--recovery-key-stdin`, and
+type or paste the recovery key. It needs `manifest.v2.json` in the same folder,
+because the label that opens the database is in it; the folder may have another
+name or be on another computer. Then, as root:
 
 ```sh
 systemctl stop sheerglassd.socket sheerglassd
-b=/root/sheerglass-backups/<UTC time>
 rm -f /var/lib/sheerglassd/state.db-wal /var/lib/sheerglassd/state.db-shm
-install -m 0600 -o sheerglass -g sheerglass $b/state.db /var/lib/sheerglassd/state.db
-install -m 0600 -o sheerglass -g sheerglass $b/master.key /var/lib/sheerglassd/master.key
+chown sheerglass:sheerglass /var/lib/sheerglassd/state.db.back
+mv /var/lib/sheerglassd/state.db.back /var/lib/sheerglassd/state.db
 ln -sfn /usr/local/lib/sheerglass/releases/<previous>/sheerglassd /usr/local/bin/sheerglassd
 #   (or, before release directories: install -m 0755 $b/sheerglassd /usr/local/bin/sheerglassd)
 install -m 0644 $b/sheerglassd.service /etc/systemd/system/
@@ -2365,8 +2399,10 @@ systemctl daemon-reload
 systemctl start sheerglassd.socket sheerglassd   # or just sheerglassd, without a socket
 ```
 
-Skip the `state.db` lines when `$b` has no `state.db` (the upgrade stopped
-before the server's turn: the database was never touched). Use the paths in
+Skip the lines about `state.db` when the manifest says `"db": false`: the
+database was never touched. A backup that has a `state.db` and a `master.key` is
+from before v0.19.0 and isn't encrypted: `install -m 0600 -o sheerglass -g
+sheerglass` both into `/var/lib/sheerglassd` instead of the line with `mv`. Use the paths in
 your `sheerglassd.yaml` if `state_dir` differs. The agent
 rolls back the same way, from its link (or `$b/sheerglass-agent`) and
 `$b/sheerglass-agent.service`.
@@ -3156,7 +3192,7 @@ secret and backup password. **After this the backups in
 password you kept in step 1**, or after restoring the control plane from its own
 off-box backup with the recovery key ("Recovering a lost box"). **With neither,
 all of them are lost.** `/root/sheerglass-backups` holds copies of the same
-database and key, made by upgrades.
+database, made by upgrades, which nothing opens without the key.
 
 ```sh
 rm -rf /var/lib/sheerglassd /root/sheerglass-backups

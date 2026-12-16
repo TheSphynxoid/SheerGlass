@@ -232,6 +232,9 @@ type manifest struct {
 	KeyID  string `json:"key_id,omitempty"`
 	Label  string `json:"label,omitempty"`
 	Schema int    `json:"schema,omitempty"`
+	// OldFiles: the backup is of before v0.19.0 and was encrypted later
+	// (encryptOldBackup), and its old files are still to be removed.
+	OldFiles bool `json:"old_files,omitempty"`
 	// Warnings are problems that did not fail the upgrade (the update units
 	// could not be enabled, say).
 	Warnings []string `json:"warnings,omitempty"`
@@ -349,6 +352,9 @@ func (u *Upgrader) Run(ctx context.Context) error {
 	}
 	if !p.server && !p.agent {
 		u.logf("already up to date: the installed binaries and units match the staged release")
+		if u.Opts.Server {
+			u.protectOldBackups(ctx, &manifest{})
+		}
 		return nil
 	}
 	if err := u.checkCurrent(ctx, p); err != nil {
@@ -430,6 +436,14 @@ func (u *Upgrader) finish(ctx context.Context, dir string, m *manifest, err erro
 		u.logf("upgrade done; the previous release stays in %s", dir)
 	}
 	u.record(ctx, u.Check, ev, m, dir)
+	if n := len(m.Warnings); m.Server == PartUpgraded {
+		u.protectOldBackups(ctx, m)
+		if len(m.Warnings) > n {
+			if werr := writeManifest(dir, m); werr != nil {
+				u.logf("warning: saving the outcome in %s: %v", dir, werr)
+			}
+		}
+	}
 	return err
 }
 

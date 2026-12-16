@@ -1237,6 +1237,10 @@ listed.
     is no command that sets one setting while it is stopped.
   - The box's own secrets (the tunnel token, the DNS challenge token) stop
     every composition until they are set again.
+- **After a rollback to a release before v0.19.0, that release's own `rollback`
+  can't go back further.** It doesn't know the encrypted backups. Use the newer
+  `sheerglassd` (`/usr/local/lib/sheerglass/releases/<version>/sheerglassd rollback
+  --backup <folder>`), or upgrade again.
 - **Containers from before v0.19.0 keep an unkeyed config hash** as a label
   until their config changes, and the server compares with it in one place
   (`sameConfig`). On a node that was upgraded, the first change is still sent

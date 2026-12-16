@@ -138,6 +138,9 @@ func (b *box) backups() []string {
 	ents, _ := os.ReadDir(b.paths.Backups)
 	var out []string
 	for _, e := range ents {
+		if !e.IsDir() {
+			continue // recovery-key-checked
+		}
 		out = append(out, e.Name())
 	}
 	return out

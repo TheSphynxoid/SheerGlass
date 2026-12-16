@@ -75,6 +75,10 @@ subcommands:
   restore --repo REPO [--snapshot ID] [--repo-password-file FILE]
                                on a new box where init never ran: restore the state database from
                                its off-box backup, with the recovery key read on stdin
+  check-recovery-key           check the recovery key, read on stdin, against the master key; then
+                               encrypt the older upgrade backups and remove their copies of the key
+  decrypt-backup FOLDER --out FILE [--recovery-key-stdin]
+                               write the encrypted database of an upgrade's backup to a file
   scrub                        remove the plain text of before v0.19.0 from the state database, when
                                the server gave it up; as the server's user, with the server stopped
   version                      print the build's version
@@ -138,6 +142,10 @@ func runCommand(args []string, out io.Writer) error {
 		return runRollback(args[1:], out)
 	case "restore":
 		return runRestore(args[1:], out)
+	case "check-recovery-key":
+		return runCheckRecoveryKey(args[1:], out)
+	case "decrypt-backup":
+		return runDecryptBackup(args[1:], out)
 	case "scrub":
 		return runScrub(args[1:], out)
 	case "version", "--version":
@@ -866,7 +874,7 @@ func readState(cfgPath string) (*stateFiles, error) {
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	if fi, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) || err == nil && fi.Size() == 0 {
 		return nil, fmt.Errorf("the master key is there, but the state database %s is missing or empty; nothing was started or changed. "+
-			"If SheerGlass ran here, put the database back: from the newest upgrade backup that has a state.db, or from the off-box backup with "+
+			"If SheerGlass ran here, put the database back: from the newest upgrade backup (`sheerglassd decrypt-backup` writes it to a file; one of before v0.19.0 has it as state.db, beside its key), or from the off-box backup with "+
 			"`sheerglassd restore`, once you moved this folder's files aside. On a new box, run `sheerglassd init` in an empty folder: "+
 			"see \"The state database is missing\" in docs/install.md", dbPath)
 	} else if err != nil {

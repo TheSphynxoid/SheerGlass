@@ -2006,6 +2006,20 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   `starting`: ask again after `Retry-After`. The first start of v0.19.0 can take
   minutes; how far it is, is in the answer and in
   `<state_dir>/start-progress.json`.
+- `sudo sheerglassd check-recovery-key` reads the recovery key (the person types
+  it; never ask for it in a chat) and compares it with the box's master key.
+  Only if they match does it encrypt the older upgrade backups and remove their
+  copies of the master key. After that only `master.key` and the recovery key
+  open the database and its backups, so tell the person so before they run it.
+  A wrong key changes nothing.
+- `sudo sheerglassd decrypt-backup <folder> --out <file>` writes the database of an
+  upgrade's backup (`/root/sheerglass-backups/<UTC time>`) to a file that must not
+  exist yet, with the box's master key, or with the recovery key on stdin
+  (`--recovery-key-stdin`; then it works on any computer). It changes nothing
+  else. Use `rollback` to go back; this is for looking something up, and for a
+  rollback by hand ("Rolling back by hand" in install.md). Never ask for the
+  recovery key in a chat: the person types it. Env values of before v0.19.0 are
+  plain text in that file, so remove it afterwards.
 - `sudo -u sheerglass sheerglassd scrub` removes the plain text of before
   v0.19.0 from the state database's file. `serve` does that once by itself, so it
   is needed only when the log says that it gave up. It refuses while the server
@@ -2340,6 +2354,10 @@ each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
    database included.
 5. Records `upgrade.started`, then `upgrade.completed` or `upgrade.failed`,
    in the audit log.
+6. Leaves the older backups of upgrades to releases before v0.19.0 as they are
+   (plain database, a copy of the master key) until the recovery key has been
+   checked with `sudo sheerglassd check-recovery-key`; then it encrypts them and
+   removes those copies.
 
 An upgrade of SheerGlass, of the server or of an agent, restarts no app
 container. A change in how SheerGlass builds containers applies to an app
