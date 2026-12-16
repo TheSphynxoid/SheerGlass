@@ -13,8 +13,9 @@ func exactTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC
 func agoSeconds(t, now time.Time) int { return int(math.Floor(now.Sub(t).Seconds())) }
 
 // Ago is how long before now t was: "18 min ago", "yesterday", from 30 days
-// the date. A clock may be a little ahead of another, so a time up to a
-// minute in the future is "just now"; any later one is exact. Zero is a dash.
+// the exact time. A clock may be a little ahead of another, so a time up to
+// a minute in the future is "just now"; any later one is exact. Zero is a
+// dash.
 // agoText in app.js has the same rules: TestAgo and TestBrowserAgo run one table.
 func Ago(t, now time.Time) string {
 	if t.IsZero() {
@@ -35,7 +36,7 @@ func Ago(t, now time.Time) string {
 	case s < 30*day:
 		return strconv.Itoa(s/day) + " days ago"
 	}
-	return t.UTC().Format("2006-01-02")
+	return exactTime(t)
 }
 
 // Time is t as Ago says it, and the exact time small below it: not in a

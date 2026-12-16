@@ -1031,8 +1031,8 @@ listed.
 
 - **A page without htmx that can't be read again after a change shows only
   "internal error".** The change is done, but nothing says so. What is shown
-  only once (a token, an invite, a new authenticator) is shown all the same.
-  Fix: show every change's note when the rest can't be read.
+  only once (a token, an invite, a webhook's secret, a new
+  authenticator) is shown all the same. Fix: show every change's note when the rest can't be read.
 - **The plain error pages (404, 403, 500) follow no theme.** They are bare
   text.
 - **A phone's on-screen keyboard may cover a message.** It stands at the

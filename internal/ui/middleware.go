@@ -179,8 +179,9 @@ func internalError(w http.ResponseWriter, err error) {
 }
 
 // notRead logs err, met while reading the page around something shown only
-// once: a new token, an invite, an authenticator. The page then shows that
-// alone, as the caller cannot get it again, and says what it lacks.
+// once: a new token, an invite, an authenticator, a webhook's secret. The
+// page then shows that alone, as the caller cannot get it again, and says
+// what it lacks.
 func notRead(r *http.Request, err error) bool {
 	log.Printf("sheerglassd: ui: %s %s: reading the page after the action: %v", r.Method, routeOf(r), err)
 	return true

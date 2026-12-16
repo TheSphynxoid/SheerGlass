@@ -61,6 +61,8 @@ type NotifyProps struct {
 	// the box's are under /platform/notify/channels), ChannelNote the
 	// panel's text in place of the organisation's.
 	ChannelBase, ChannelNote string
+	// NotRead is set when only what is shown once could be shown.
+	NotRead bool
 }
 
 // channelBase is p's channels' path, without a trailing slash.
@@ -123,8 +125,12 @@ templ Notify(p NotifyProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Notifications", p.Layout.Org)
 		@notifyAnswers(p)
-		@notifyChannels(p)
-		@notifyRules(p)
+		if p.NotRead {
+			@notReadNote("The channels and rules", "/notify")
+		} else {
+			@notifyChannels(p)
+			@notifyRules(p)
+		}
 	}
 }
 

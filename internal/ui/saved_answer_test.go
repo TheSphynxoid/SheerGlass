@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -78,6 +79,21 @@ func TestShownOnceIsShown(t *testing.T) {
 		}, func(w http.ResponseWriter, r *http.Request) {
 			f.ui.platformAccountsWith(w, r, q, http.StatusOK, nil, nil, nil, nil)
 		}},
+		{"webhook secret", `href="/notify"`, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.notifyPageWith(w, r, q, http.StatusOK, rotatedAnswer(w, "ops", secret))
+		}, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.notifyPageWith(w, r, q, http.StatusOK, notifyAnswer{})
+		}},
+		{"new webhook", `href="/notify"`, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.notifyPageWith(w, r, q, http.StatusOK, channelCreatedAnswer(w, api.ChannelCreated{WebhookSecret: secret}))
+		}, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.notifyPageWith(w, r, q, http.StatusOK, notifyAnswer{})
+		}},
+		{"box webhook secret", `href="/platform/notify"`, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.platformNotifyWith(w, r, q, http.StatusOK, rotatedAnswer(w, "ops", secret))
+		}, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.platformNotifyWith(w, r, q, http.StatusOK, notifyAnswer{})
+		}},
 		{"authenticator", `href="/account"`, func(w http.ResponseWriter, r *http.Request) {
 			f.ui.accountPageWith(w, r, q, http.StatusOK, nil, &pages.NewSeed{Key: secret, URI: "otpauth://totp/x"})
 		}, func(w http.ResponseWriter, r *http.Request) { f.ui.accountPageWith(w, r, q, http.StatusOK, nil, nil) }},
@@ -90,7 +106,7 @@ func TestShownOnceIsShown(t *testing.T) {
 			if w.Code != http.StatusOK || !strings.Contains(main, secret) || !strings.Contains(main, "could not be read") || !strings.Contains(main, tc.list) {
 				t.Errorf("%d: the answer lacks the secret, the note or the link to the list: %s", w.Code, main)
 			}
-			if strings.Contains(main, "No token yet") || strings.Contains(main, "<table") {
+			if strings.Contains(main, "No token yet") || strings.Contains(main, "No channel yet") || strings.Contains(main, "No rule") || strings.Contains(main, "<table") {
 				t.Error("the answer shows a list that was not read")
 			}
 			w = httptest.NewRecorder()

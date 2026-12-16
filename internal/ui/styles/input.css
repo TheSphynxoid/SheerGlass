@@ -50,7 +50,6 @@
   --color-err: #ff3d6e; /* --err */
   --color-accent: #ff8a3d; /* --acc */
   --color-accent-2: #c2571b; /* --acc2 */
-  --color-accent-3: #4a2108; /* --acc3 */
   --color-on-err: #000; /* text on err */
   --color-on-accent: #fff; /* text on primary */
   --color-on-tick: #000; /* a tick or a knob on accent: white has 2.3:1 there */
@@ -60,8 +59,6 @@
   --color-series-violet: #a78bfa;
 
   /* Glass */
-  --color-glass: rgba(255, 255, 255, 0.035); /* --glass */
-  --color-glass-2: rgba(255, 255, 255, 0.06); /* --glass2 */
   --color-edge: rgba(255, 255, 255, 0.075); /* --edge */
   --color-highlight: rgba(255, 255, 255, 0.11); /* --hi */
   --color-shade: rgba(0, 0, 0, 0.35); /* the sidebar's and inputs' darkened glass */
@@ -127,14 +124,11 @@
     --color-err: #be123c;
     --color-accent: #b93c0a;
     --color-accent-2: #9a3412;
-    --color-accent-3: #fbe3d6;
     --color-on-err: #ffffff;
     --color-on-accent: #ffffff;
     --color-on-tick: #ffffff;
     --color-series-blue: #0369a1;
     --color-series-violet: #6d28d9;
-    --color-glass: rgba(255, 255, 255, 0.62);
-    --color-glass-2: rgba(255, 255, 255, 0.75);
     --color-edge: rgba(9, 9, 11, 0.13);
     --color-highlight: rgba(255, 255, 255, 0.9);
     --color-shade: rgba(255, 255, 255, 0.62);
@@ -175,14 +169,11 @@
       --color-err: #be123c;
       --color-accent: #b93c0a;
       --color-accent-2: #9a3412;
-      --color-accent-3: #fbe3d6;
       --color-on-err: #ffffff;
       --color-on-accent: #ffffff;
       --color-on-tick: #ffffff;
       --color-series-blue: #0369a1;
       --color-series-violet: #6d28d9;
-      --color-glass: rgba(255, 255, 255, 0.62);
-      --color-glass-2: rgba(255, 255, 255, 0.75);
       --color-edge: rgba(9, 9, 11, 0.13);
       --color-highlight: rgba(255, 255, 255, 0.9);
       --color-shade: rgba(255, 255, 255, 0.62);
@@ -227,14 +218,11 @@
       --color-err: #be123c;
       --color-accent: #b93c0a;
       --color-accent-2: #9a3412;
-      --color-accent-3: #fbe3d6;
       --color-on-err: #ffffff;
       --color-on-accent: #ffffff;
       --color-on-tick: #ffffff;
       --color-series-blue: #0369a1;
       --color-series-violet: #6d28d9;
-      --color-glass: rgba(255, 255, 255, 0.62);
-      --color-glass-2: rgba(255, 255, 255, 0.75);
       --color-edge: rgba(9, 9, 11, 0.13);
       --color-highlight: rgba(255, 255, 255, 0.9);
       --color-shade: rgba(255, 255, 255, 0.62);

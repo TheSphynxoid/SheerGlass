@@ -618,13 +618,12 @@
   // The rules are Ago's, in components/time.templ.
   function agoText(s, iso) {
     var minute = 60, hour = 60 * minute, day = 24 * hour;
-    if (s <= -minute) return iso.slice(0, 10) + " " + iso.slice(11, 16) + " UTC";
+    if (s <= -minute || s >= 30 * day) return iso.slice(0, 10) + " " + iso.slice(11, 16) + " UTC";
     if (s < minute) return "just now";
     if (s < hour) return Math.floor(s / minute) + " min ago";
     if (s < day) return Math.floor(s / hour) + " h ago";
     if (s < 2 * day) return "yesterday";
-    if (s < 30 * day) return Math.floor(s / day) + " days ago";
-    return iso.slice(0, 10);
+    return Math.floor(s / day) + " days ago";
   }
   function refreshTimes() {
     document.querySelectorAll("time[data-ago]").forEach(function (el) {
@@ -632,6 +631,12 @@
       var since = Math.max(Date.now() - el._came.date, performance.now() - el._came.run);
       var text = agoText(el._came.ago + Math.floor(since / 1000), el.getAttribute("datetime"));
       if (el.textContent !== text) el.textContent = text;
+      // Grown so old that it is exact by itself: it is said once.
+      var exact = el.nextElementSibling;
+      if (exact && exact.matches(".time-exact") && exact.textContent === text) {
+        exact.remove();
+        el.removeAttribute("data-ago");
+      }
     });
   }
   document.addEventListener("htmx:load", refreshTimes);

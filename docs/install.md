@@ -483,7 +483,8 @@ account, in every organisation.
 
 The same menu holds the **theme**: **System** (the default) follows the
 computer's light or dark setting, **Dark** and **Light** stay as chosen. The
-choice is kept in this browser only. A page always prints in light.
+choice is kept in this browser, for the address you opened: the private and
+the public address each have their own. A page always prints in light.
 
 When a change fails, a message says why, and stays until you dismiss it or
 open another page. If it asks you to reload, the change may have been saved:

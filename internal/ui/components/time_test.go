@@ -51,6 +51,9 @@ func TestTime(t *testing.T) {
 	if got, want := renderString(t, Time(now.Add(2*time.Hour), now)), `<time datetime="2026-12-15T16:20:00Z">2026-12-15 16:20 UTC</time>`; got != want {
 		t.Errorf("in 2 hours: %s\nwant %s", got, want)
 	}
+	if got, want := renderString(t, Time(now.Add(-39*24*time.Hour), now)), `<time datetime="2026-11-06T14:20:00Z">2026-11-06 14:20 UTC</time>`; got != want {
+		t.Errorf("39 days ago: %s\nwant %s", got, want)
+	}
 	if got := renderString(t, Time(time.Time{}, now)); got != "—" {
 		t.Errorf("no time: %q, want a dash", got)
 	}

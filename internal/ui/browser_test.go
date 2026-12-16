@@ -1777,6 +1777,19 @@ func TestBrowserAgo(t *testing.T) {
 		passed += 86400000;
 		const minute = repeated.filter((r) => r.ms === 60000);
 		out.minute = minute.length;
+		// One that grows 30 days old has its exact time once, like the server's.
+		const old = add(2592000, 86400), exactly = document.createElement("span");
+		old.textContent = "29 days ago";
+		exactly.className = "time-exact";
+		exactly.textContent = "2026-11-15 14:20 UTC";
+		const cell = document.createElement("div");
+		cell.append(old, exactly);
+		box.append(cell);
+		htmx.trigger(box, "htmx:load", { elt: box });
+		passed += 86400000;
+		minute.forEach((r) => r.run());
+		out.old = cell.textContent;
+		passed -= 86400000;
 		minute.forEach((r) => r.run());
 		for (const [e, c] of later) if (e.textContent !== c.want) bad.push("a day later, " + c.ago + " s: " + e.textContent + ", want " + c.want);
 		out.bad = bad.join("; ");
@@ -1801,7 +1814,7 @@ func TestBrowserAgo(t *testing.T) {
 		out.announced = !!real.closest("[aria-live], [role=status], [role=alert], [role=log]");
 		const exact = real.parentElement.querySelector(".time-exact");
 		out.exact = exact.checkVisibility() && /^\d{4}-\d\d-\d\d \d\d:\d\d UTC$/.test(exact.textContent);`})
-	wantOut(t, got, map[string]string{"minute": "1", "bad": "", "day": "yesterday", "back": "2 days ago", "setBack": "2 days ago",
+	wantOut(t, got, map[string]string{"minute": "1", "bad": "", "old": "2026-11-15 14:20 UTC", "day": "yesterday", "back": "2 days ago", "setBack": "2 days ago",
 		"announced": "false", "changes": "0", "exact": "true"})
 }
 
