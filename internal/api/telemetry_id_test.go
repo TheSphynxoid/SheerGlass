@@ -386,7 +386,7 @@ func TestMovedAppTelemetry(t *testing.T) {
 		perline = append(perline, "after:"+n)
 	}
 
-	if _, err := r.owner.Deploy(ctx, "galerie", freshGalerieSpec, nil); err != nil {
+	if _, err := r.owner.DeployNew(ctx, "galerie", freshGalerieSpec, nil, ""); err != nil {
 		t.Fatalf("the new galerie's deploy: %v", err)
 	}
 	var fresh []string
