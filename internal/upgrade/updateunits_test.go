@@ -216,8 +216,11 @@ func TestChangedUpdateUnitsAreRewrittenAndRestored(t *testing.T) {
 	}
 }
 
-// A box from before the check's path unit gets that one, enabled; what the
-// owner did with the others stays. A rollback takes it away again.
+const timerEnabled = "is-enabled --quiet " + units.CheckTimer
+
+// A box from before the check's path unit gets that one, enabled only where
+// the check timer is: who turned the others off has decided. A rollback takes
+// it away again.
 func TestTheCheckPathUnitIsAddedToTheOthers(t *testing.T) {
 	old := func(b *box) {
 		for _, u := range updateUnits(t) {
@@ -229,8 +232,35 @@ func TestTheCheckPathUnitIsAddedToTheOthers(t *testing.T) {
 	b := newBox(t)
 	old(b)
 	must(t, b.upgrader(true, false).Run(context.Background()))
-	if got := b.callsAbout("sheerglass-update"); len(got) != 1 || got[0] != "enable --now "+units.CheckPath {
+	if got := b.callsAbout("sheerglass-update"); len(got) != 2 || got[0] != timerEnabled || got[1] != "enable --now "+units.CheckPath {
 		t.Fatalf("calls = %v", got)
+	}
+	// The timer is off.
+	b = newBox(t)
+	old(b)
+	b.sd.fail[timerEnabled] = errors.New("exit status 1")
+	var log bytes.Buffer
+	u := b.upgrader(true, false)
+	u.Log = &log
+	must(t, u.Run(context.Background()))
+	if got := b.callsAbout("sheerglass-update"); len(got) != 1 || got[0] != timerEnabled {
+		t.Fatalf("calls = %v", got)
+	}
+	if !fileExists(filepath.Join(b.paths.UnitDir, units.CheckPath)) {
+		t.Error("the unit is not installed")
+	}
+	if !strings.Contains(log.String(), "systemctl enable --now "+units.CheckPath) || strings.Contains(log.String(), "warning") {
+		t.Errorf("log: %s", log.String())
+	}
+	// Once there and off, it stays off, whatever the timer is.
+	b.sd.calls = nil
+	delete(b.sd.fail, timerEnabled)
+	write(t, filepath.Join(b.paths.UnitDir, units.CheckPath), "older")
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	for _, c := range b.callsAbout(units.CheckPath) {
+		if strings.HasPrefix(c, "enable") {
+			t.Errorf("enabled later: %s", c)
+		}
 	}
 	b = newBox(t)
 	old(b)
