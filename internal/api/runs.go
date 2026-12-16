@@ -5,12 +5,15 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"maps"
 	"net/http"
+	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +38,8 @@ import (
 // cleared. The node reports the start, posts the output in chunks at their
 // byte offset, and reports the end once. Owners follow the output by
 // offset with a long-poll. Run records, listings, audit entries and errors
-// carry env and secret names, never their values.
+// carry env and secret names, never their values. The command is in the run
+// alone: an audit entry has its program and a fingerprint.
 
 const (
 	// maxRunChunk caps one output chunk the node posts.
@@ -309,7 +313,7 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request, p princi
 }
 
 // StartRun queues a one-off run of req.Command in a container of
-// req.Service of app, audits run.started (names only) and wakes the node.
+// req.Service of app, audits run.started (names only, and of the command its program) and wakes the node.
 // It refuses, in order: an unknown app or service (KindNotFound); no live
 // image and none given (KindConflict); an empty command or one with NUL
 // (KindInvalid); a bad env name, one the service lists as a secret, or a
@@ -481,6 +485,10 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if run.CreatedAt.IsZero() {
 		run.CreatedAt = time.Now()
 	}
+	fp, err := s.commandFingerprint(ctx, a.Org, run.Command)
+	if err != nil {
+		return RunInfo{}, err
+	}
 	s.heldHook(heldTx, app)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := s.refuseChanging(ctx, sc.In(tx), app, appID); err != nil {
@@ -497,7 +505,8 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		if o.trigger == store.TriggerSchedule {
 			return nil // audited only if it fails (finishRun)
 		}
-		data := map[string]any{"run": id, "app": app, "service": req.Service, "image": shownImage(image), "command": run.Command,
+		data := map[string]any{"run": id, "app": app, "service": req.Service, "image": shownImage(image),
+			"program": program(run.Command), "command_fp": fp,
 			"env": nonNil(envNames), "secrets": nonNil(secretNames), "timeout": timeout.String(), "trigger": o.trigger,
 			"node": setup.NodeID}
 		if o.job != "" {
@@ -512,6 +521,40 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	}
 	s.wake.notify(nodeKey(setup.NodeID)) // the node fetches it now, not at its next poll
 	return runInfo(run), nil
+}
+
+// programForm is a program's name or path as one is written: anything else in
+// its place may be a whole command line.
+var programForm = regexp.MustCompile(`^[A-Za-z0-9._+/-]*[A-Za-z0-9._+-]$`)
+
+// program is the name of the program that argv starts, for the audit log, ""
+// for one that isn't a plain name. An argument may be a secret, and an audit
+// entry stays for good: the run itself has the whole command.
+func program(argv []string) string {
+	if len(argv) == 0 || !programForm.MatchString(argv[0]) || strings.HasPrefix(argv[0], "-") {
+		return ""
+	}
+	if name := path.Base(argv[0]); len(name) <= 64 {
+		return name
+	}
+	return ""
+}
+
+// hashAuditCommand is what an audit entry's command_fp is of.
+const hashAuditCommand = "audit-command"
+
+// commandFingerprint tells in org's audit log whether two runs had the same
+// command. It is keyed: without the server nobody can test a guess with it.
+func (s *Service) commandFingerprint(ctx context.Context, org string, argv []string) (string, error) {
+	k, err := s.st.HashKey(ctx)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal([]any{org, argv})
+	if err != nil {
+		return "", err
+	}
+	return k.Hash(hashAuditCommand, string(b)), nil
 }
 
 func nonNil(v []string) []string {
