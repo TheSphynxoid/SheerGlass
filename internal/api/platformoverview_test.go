@@ -753,9 +753,17 @@ func TestPlatformCertificate(t *testing.T) {
 		if got := itemsOf(o, AttentionCertificate); !slices.Equal(got, []string{"warning : the public entry's certificate could not be read; when last read, it was to expire " + day}) {
 			t.Errorf("items = %q", got)
 		}
-		// Near its end that is what matters, and it still says so.
+		alerts := func() []store.NotifyEvent { return ofKind(outbox(t, f, org, true), string(notify.CertExpiring)) }
+		if es := alerts(); len(es) != 0 {
+			t.Errorf("cert.expiring with 15 days left: %+v", es)
+		}
+		// Near its end that is what matters, and it still says so. The alert
+		// is raised from the same date.
 		clock.Add(2 * 24 * time.Hour)
 		o = pass(t, f, clock)
+		if es := alerts(); len(es) != 1 || es[0].Subject != entryHost || !strings.HasSuffix(es[0].Title, "expires "+day) {
+			t.Errorf("cert.expiring with 13 days left = %+v", es)
+		}
 		if c := o.Certificate; c.State != CertExpiring || !c.Expires.Equal(expires) || !c.ReadAt.Equal(read) || !c.LastTryFailed {
 			t.Errorf("13 days left: %+v", c)
 		}
@@ -1107,6 +1115,132 @@ func TestPlatformOverviewAudited(t *testing.T) {
 		}
 	}
 	want("the list of nodes", append(all, "alice platform.nodes "+platformOrg, "alice platform.nodes "+platformOrg)...)
+}
+
+// The limit counts for each credential: somebody who reads with a stolen
+// token leaves a trace of their own, named by the token, also while the
+// owner's page and the owner's other token read all the time.
+func TestPlatformOverviewAuditedPerCredential(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	overNode(t, f, "box1", clock.Now())
+	opal := putMember(t, f.st, org, "opal", RoleOwner, true)
+	own := putToken(t, f.st, org, opal.ID, kindPersonal, "laptop", []string{"admin"}, time.Time{})
+	stolen := putToken(t, f.st, org, opal.ID, kindPersonal, "old-laptop", []string{"admin"}, time.Time{})
+	ui := func() {
+		t.Helper()
+		a, err := svc.SessionActor(ctx, opal.ID, org)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.SessionHash = "a-session"
+		if _, err := svc.PlatformOverview(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.PlatformNodeDetail(ctx, a, "box1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cli := func(tok string) {
+		t.Helper()
+		cl := testClient(t, f.http.URL, tok)
+		if _, err := cl.PlatformOverview(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cl.PlatformNode(ctx, "box1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := func(tok string) string {
+		t.Helper()
+		row, err := f.st.APIToken(ctx, hashToken(tok))
+		if err != nil || row.ID == "" {
+			t.Fatalf("token: %+v %v", row, err)
+		}
+		return row.ID
+	}
+	want := func(when string, entries ...string) {
+		t.Helper()
+		for _, action := range []string{"platform.overview", "platform.node"} {
+			var got []string
+			for _, e := range platformEntries(t, f, action) {
+				if e.Actor != "opal" {
+					t.Errorf("%s: an entry of %s", when, e.Actor)
+				}
+				tok, _ := e.Data["token"].(string)
+				got = append(got, e.Source+" "+tok)
+			}
+			if !slices.Equal(got, entries) {
+				t.Errorf("%s: %s entries %q, want %q", when, action, got, entries)
+			}
+		}
+	}
+	ui()
+	cli(own)
+	clock.Add(time.Minute)
+	ui()
+	cli(stolen)
+	log := []string{"ui ", "cli " + id(own), "cli " + id(stolen)}
+	want("the stolen token", log...)
+	for range 3 {
+		clock.Add(time.Minute)
+		ui()
+		cli(own)
+		cli(stolen)
+	}
+	want("within the hour", log...)
+	if raw := toJSON(t, platformEntries(t, f, "")); strings.Contains(raw, stolen) || strings.Contains(raw, hashToken(stolen)) || strings.Contains(raw, "a-session") {
+		t.Error("the log holds a token, its hash or a session")
+	}
+}
+
+// A clock set back hides no read, and the time of a read is taken with the
+// lock held: a read that began first and is written last is no clock set
+// back.
+func TestPlatformOverviewAuditedClock(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	svc := f.srv.Service()
+	entries := func() int { return len(platformEntries(t, f, "platform.overview")) }
+	overviewOf(t, f)
+	clock.Add(-24 * time.Hour)
+	overviewOf(t, f)
+	if n := entries(); n != 2 {
+		t.Errorf("%d entries after the clock was set back a day, want 2", n)
+	}
+	overviewOf(t, f)
+	if n := entries(); n != 2 {
+		t.Errorf("%d entries on the clock set back, want 2", n)
+	}
+
+	// A second read runs whole while the first one is between its start and
+	// its entry.
+	clock.Add(48 * time.Hour)
+	calls, lockedAt := 0, 0
+	svc.clock = func() time.Time {
+		calls++
+		at := clock.Now()
+		if svc.audited.mu.TryLock() {
+			svc.audited.mu.Unlock()
+		} else {
+			lockedAt = calls
+		}
+		if calls == 1 {
+			outer := svc.clock
+			svc.clock = clock.Now
+			clock.Add(time.Second)
+			overviewOf(t, f)
+			svc.clock = outer
+		}
+		return at
+	}
+	overviewOf(t, f)
+	if lockedAt < 2 {
+		t.Errorf("the entry's time was not taken with the lock held (%d times asked)", calls)
+	}
+	if n := entries(); n != 3 {
+		t.Errorf("%d entries after two reads at once, want 3", n)
+	}
 }
 
 // Reads at the same time write one entry.

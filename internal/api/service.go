@@ -324,6 +324,9 @@ type Actor struct {
 	// audited.
 	TokenHash   string `json:"-"`
 	SessionHash string `json:"-"`
+	// TokenID is the id of the API token the call came with, as the list of
+	// tokens shows it; "" for a UI session.
+	TokenID string `json:"-"`
 	// GrantID, ClientID and ClientName are set when an agent holds the
 	// grant the call acts under: the person is Name and Account, the agent
 	// is the client. Never serialised.

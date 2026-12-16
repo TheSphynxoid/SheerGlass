@@ -73,6 +73,7 @@ const lastUsedEvery = time.Minute
 type principal struct {
 	org, accountID, name string
 	tokenHash            string // of a personal token only
+	tokenID              string // of any API token; "" for a node's
 	access               authz.Principal
 	operator             bool
 	kind                 string
@@ -97,7 +98,7 @@ func (p principal) actor() string {
 // operator powers stay on the private listener, whatever credential
 // reached the public one.
 func (p principal) as(ctx context.Context) Actor {
-	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Access: p.access, Operator: p.operator && !IsPublic(ctx), Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash,
+	return Actor{Org: p.org, Name: p.actor(), Account: p.accountID, Access: p.access, Operator: p.operator && !IsPublic(ctx), Source: audit.SourceFrom(ctx), TokenHash: p.tokenHash, TokenID: p.tokenID,
 		GrantID: p.grantID, ClientID: p.clientID, ClientName: p.clientName}
 }
 
@@ -277,6 +278,7 @@ func (s *Service) authenticate(ctx context.Context, tok string) (principal, erro
 			return principal{}, err
 		}
 		s.touchToken(ctx, t, time.Now())
+		p.tokenID = t.ID
 		if t.Kind == kindPersonal && t.AccountID != "" {
 			p.tokenHash = h
 		}
