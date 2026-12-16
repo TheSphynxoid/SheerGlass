@@ -38,8 +38,11 @@ release you know. The whole story of a release is in
 ## v0.18.1
 
 - An app's former name does nothing any more: a command, deploy, secret or
-  override under it is refused (404), and the answer names the app's present
-  name. Use that one, and correct `name:` in the project's `sheerglass.yaml`.
+  override under it is refused, and the answer names the app's present
+  name: still a 404 with the code `not_found`, and `renamed_to` holds the
+  present name (empty when it can't be told, as after a move to another
+  organisation). Use that name, and correct `name:` in the project's
+  `sheerglass.yaml`.
 - A new app on a name that another app once had needs
   `sheerglass deploy --new-app` (`"new_app": true` in the API), and an agent's
   waits for approval. A script that renames an app and deploys a new one under
