@@ -36,14 +36,22 @@ func (u *UI) security(ctx context.Context, a api.Actor) *api.SecurityState {
 // securityBanner is the shell's banner for a, nil without a known problem.
 func (u *UI) securityBanner(ctx context.Context, a api.Actor) *components.SecurityBanner {
 	st := u.security(ctx, a)
-	if st == nil || len(st.Fixes) == 0 {
+	if st == nil {
 		return nil
 	}
-	worst := st.Fixes[0]
+	agents := st.AgentsShort()
+	if len(st.Fixes) == 0 && agents == "" {
+		return nil
+	}
 	b := &components.SecurityBanner{Href: "/platform#platform-update-h"}
 	if o, ok := u.orgReads(a); ok && a.Org != "" && o.isDefault() {
 		b.Href = "/settings/updates"
 	}
+	if len(st.Fixes) == 0 {
+		b.Text = agents + " Agents follow the server by themselves, mostly within minutes. See what to do if one does not."
+		return b
+	}
+	worst := st.Fixes[0]
 	b.Text = "This server has a known security problem (" + worst.Severity + "): " + worst.TitleText() + ". "
 	if n := len(st.Fixes); n > 1 {
 		b.Text = fmt.Sprintf("This server has %d known security problems, the worst of them (%s): %s. ", n, worst.Severity, worst.TitleText())
@@ -55,6 +63,9 @@ func (u *UI) securityBanner(ctx context.Context, a api.Actor) *components.Securi
 		}
 	}
 	b.Text += next
+	if agents != "" {
+		b.Text += " " + agents
+	}
 	return b
 }
 
@@ -69,12 +80,15 @@ func securityView(st *api.SecurityState, running string) pages.SecurityView {
 		v.Checked = when(*st.CheckedAt)
 	}
 	switch {
-	case len(st.Fixes) > 0:
+	case st.State == release.Affected.String():
 		v.Kind, v.Word = components.BadgeErr, "Affected"
 	case st.State == release.NotAffected.String():
 		v.Kind, v.Word = components.BadgeOK, "No known problem"
 	default:
 		v.Kind, v.Word = components.BadgeWarn, "Not known"
+	}
+	for _, a := range st.Agents {
+		v.Agents = append(v.Agents, noBackticks(a.Message))
 	}
 	for _, f := range st.Fixes {
 		v.Problems = append(v.Problems, pages.SecurityProblem{ID: f.ID, Severity: f.Severity, Title: f.Title,

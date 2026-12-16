@@ -58,6 +58,9 @@ type UpdateInfo struct {
 	Stuck     bool            `json:"stuck"`
 	Last      *upgrade.Status `json:"last"`
 	AutoPatch bool            `json:"auto_patch"`
+	// AutoPatchPaused says why automatic updates install nothing although
+	// AutoPatch is on, and what to do; "" when nothing keeps them.
+	AutoPatchPaused string `json:"auto_patch_paused,omitempty"`
 	// Security is whether the running version has a known security problem;
 	// null for whoever may not see it.
 	Security *SecurityState `json:"security"`
@@ -152,12 +155,15 @@ func (s *Service) UpdateInfo(ctx context.Context, a Actor) (*UpdateInfo, error) 
 	out := &UpdateInfo{Running: s.version, AutoPatch: snap.AutoPatchUpdates}
 	if org != s.settings.DefaultOrg() {
 		out = &UpdateInfo{Running: s.version} // updates belong to the default org
-		out.Security, _ = s.securityFor(ctx, a, true)
-		return out, nil
+		out.Security, _, err = s.securityFor(ctx, a, true)
+		return out, err
 	}
 	versions, at := s.published(ctx, true)
 	// After the list was read again, so that it names what is out now.
-	out.Security, _ = s.securityFor(ctx, a, true)
+	if out.Security, _, err = s.securityFor(ctx, a, true); err != nil {
+		return nil, err
+	}
+	out.AutoPatchPaused = s.autoPatchPaused(org, out.AutoPatch)
 	out.Latest, out.LatestPatch, out.CheckedAt = newestRelease(versions), newestPatch(s.version, versions), at
 	out.Last = s.lastUpgrade(s.now())
 	out.Pending = readOptional(s.updatePaths.Request, upgrade.ReadRequest)
@@ -474,6 +480,20 @@ func (c *Client) Update(ctx context.Context) (*UpdateInfo, error) {
 func (c *Client) RequestUpdate(ctx context.Context, version string) error {
 	_, err := c.do(ctx, http.MethodPost, "/v1/update", c.Token, UpdateRequest{Version: version}, nil)
 	return err
+}
+
+// autoPatchPaused says why automatic updates, when on, install nothing, to
+// org's readers: the list of versions to skip can't be read. "" otherwise,
+// and for an organisation that updates don't belong to.
+func (s *Service) autoPatchPaused(org string, on bool) string {
+	if !on || !s.UpdatesOrg(org) || s.updatePaths.Skipped == "" {
+		return ""
+	}
+	if _, err := upgrade.SkippedSet(s.updatePaths.Skipped); err == nil {
+		return ""
+	}
+	return "Automatic updates are paused: the list of versions that they must skip can't be read. On the box, run `sudo rm " + s.updatePaths.Skipped +
+		"`; they then go on, and may try a version again that failed before. An upgrade by hand works all the same."
 }
 
 // skippedSet is the versions automatic updates must not install; an

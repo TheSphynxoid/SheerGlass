@@ -43,12 +43,12 @@ const (
 const SecurityCheckHint = "To check again, run `sudo systemctl start sheerglass-update-check.service` on the box; " +
 	"`journalctl -u sheerglass-update-check` says what went wrong."
 
-// SecurityState says whether the running version has a known security
-// problem.
+// SecurityState says whether the running version, or an agent on a node, has
+// a known security problem.
 type SecurityState struct {
-	State string `json:"state"` // affected, not_affected, unknown
-	// Reason says why the answer is unknown and what to do, or, beside
-	// "affected", what is wrong with the check, or that the first one is
+	State string `json:"state"` // affected, not_affected, unknown; the worst of the server's and the agents'
+	// Reason says why the server's own answer is unknown and what to do (each
+	// agent has a message of its own), or, beside "affected", what is wrong with the check, or that the first one is
 	// still to come.
 	Reason string `json:"reason,omitempty"`
 	// CheckFailed says that the check has a fault. That the first one is
@@ -57,6 +57,9 @@ type SecurityState struct {
 	// CheckedAt is the last check that was in order.
 	CheckedAt *time.Time    `json:"checked_at,omitempty"`
 	Fixes     []SecurityFix `json:"fixes"` // the problems this version has, the worst first
+	// Agents are the nodes whose agent has a problem that this version does
+	// not have, or may have one, the worst first. They count in State.
+	Agents []SecurityAgent `json:"agents"`
 }
 
 // SecurityFix is a problem the running version has, and what fixes it.
@@ -73,6 +76,8 @@ type SecurityFix struct {
 	Automatic      bool   `json:"automatic"`                 // the server installs InstallVersion by itself
 	PatchVersion   string `json:"patch_version,omitempty"`   // a patch of the running minor that fixes it too, when InstallVersion is a new minor
 	PatchLeaves    string `json:"patch_leaves,omitempty"`    // what PatchVersion leaves open, to go on after its name
+	Limits         bool   `json:"limits"`                    // InstallVersion only limits it: no published version fixes it
+	PatchLimits    bool   `json:"patch_limits"`              // PatchVersion only limits it
 	PendingVersion string `json:"pending_version,omitempty"` // has the fix, and is not published yet
 	OthersRemain   bool   `json:"others_remain"`             // InstallVersion has other known problems: no published version is free of all
 	WhyNot         string `json:"why_not,omitempty"`         // with no InstallVersion: which published version fixes it, and why it is not advised
@@ -86,7 +91,7 @@ func (st *SecurityState) Doubt() string {
 	switch {
 	case st.Reason == "":
 		return ""
-	case st.State != release.Affected.String():
+	case len(st.Fixes) == 0:
 		return "It is not known whether this version has a security problem. " + st.Reason
 	case st.CheckFailed:
 		return "The check for security problems does not work. " + st.Reason
@@ -102,6 +107,9 @@ func (f SecurityFix) patch() string {
 	if f.PatchVersion == "" {
 		return ""
 	}
+	if f.PatchLimits {
+		return " " + f.PatchVersion + " limits this without a new minor version, but does not fix it."
+	}
 	return " " + f.PatchVersion + " fixes this too without a new minor version, but " + f.PatchLeaves + "."
 }
 
@@ -116,9 +124,9 @@ func (f SecurityFix) also() string {
 func (f SecurityFix) short() string {
 	switch {
 	case f.Automatic:
-		return "SheerGlass will install " + f.InstallVersion + " by itself." + f.others()
+		return "SheerGlass will install " + f.InstallVersion + " by itself." + f.onlyLimits() + f.others()
 	case f.InstallVersion != "":
-		return "Install " + f.InstallVersion + "." + f.others()
+		return "Install " + f.InstallVersion + "." + f.onlyLimits() + f.others()
 	case f.WhyNot != "":
 		return f.WhyNot
 	case f.PendingVersion != "":
@@ -126,6 +134,17 @@ func (f SecurityFix) short() string {
 	}
 	return "No release fixes this yet."
 }
+
+// onlyLimits says that InstallVersion is no fix.
+func (f SecurityFix) onlyLimits() string {
+	if !f.Limits {
+		return ""
+	}
+	return " It" + limitsOnly
+}
+
+// limitsOnly follows the name of a version that only limits a problem.
+const limitsOnly = " limits this problem, but does not fix it: a fix is still to come."
 
 // others says that InstallVersion does not end it all.
 func (f SecurityFix) others() string {
@@ -146,7 +165,11 @@ func (f SecurityFix) limited() string {
 // WithoutNewMinor is Next for a patch beside a newer minor, with the
 // command last.
 func (f SecurityFix) WithoutNewMinor() string {
-	return f.limited() + f.InstallVersion + " fixes it without a new minor version." + f.others() + " Run `sheerglass upgrade --to " + f.InstallVersion + "`." + f.also()
+	does := " fixes it without a new minor version."
+	if f.Limits {
+		does = limitsOnly
+	}
+	return f.limited() + f.InstallVersion + does + f.others() + " Run `sheerglass upgrade --to " + f.InstallVersion + "`." + f.also()
 }
 
 // Says is Short in full, for a server running running.
@@ -167,7 +190,13 @@ func (f SecurityFix) says(running string, command bool) string {
 		case f.Automatic:
 			run = " To install it now, run "
 		case f.ByHand:
-			out = f.InstallVersion + " fixes this. It is a new minor version, so it needs a person." + f.others()
+			does := " fixes this."
+			if f.Limits {
+				does = limitsOnly
+			}
+			out = f.InstallVersion + does + " It is a new minor version, so it needs a person." + f.others()
+		case f.Limits:
+			out = f.InstallVersion + limitsOnly + f.others()
 		}
 		switch {
 		case command && f.NotYours:
@@ -183,7 +212,11 @@ func (f SecurityFix) says(running string, command bool) string {
 		}
 	}
 	if f.PendingVersion != "" && (f.InstallVersion != "" || f.WhyNot != "") {
-		out += " " + f.PendingVersion + " fixes this too and is being published."
+		too := " too"
+		if f.Limits {
+			too = ""
+		}
+		out += " " + f.PendingVersion + " fixes this" + too + " and is being published."
 	}
 	return f.limited() + out + f.also()
 }
@@ -422,13 +455,19 @@ func (s *Service) securityStateAt(ctx context.Context, c securityCheck, now time
 // severityRank orders the notice's severities, the worst first.
 var severityRank = []string{"critical", "high", "medium", "low"}
 
-// remaining are the severities, the worst first and as their rank, of the
-// problems of n that version is not known to be free of.
+// remaining are the severities, the worst first, of the problems of n that
+// version is not known to be free of: twice the rank of each, and one more
+// for one that version limits, which is better than having it whole and worse
+// than any of the next severity.
 func remaining(n *release.Notice, version string) []int {
 	var out []int
 	for _, f := range n.Fixes {
 		if f.Check(version) != release.NotAffected {
-			out = append(out, slices.Index(severityRank, f.Severity))
+			r := 2 * slices.Index(severityRank, f.Severity)
+			if slices.Contains(f.Limited, version) {
+				r++
+			}
+			out = append(out, r)
 		}
 	}
 	slices.Sort(out)
@@ -487,24 +526,33 @@ func (s *Service) securityFixes(ctx context.Context, n *release.Notice, fixes []
 	for _, f := range fixes {
 		v := SecurityFix{ID: f.ID, Severity: f.Severity, Title: f.Title, Allows: f.Allows, Do: f.Do, Limited: slices.Contains(f.Limited, base)}
 		if f.Advisory != "" {
-			v.AdvisoryURL = "https://github.com/" + release.DefaultRepo + "/security/advisories/" + f.Advisory
+			v.AdvisoryURL = advisoryURL(f)
 		}
 		rank := slices.Index(severityRank, f.Severity)
-		// leaves says what p, which fixes f and is not free of all, leaves open.
+		// leaves says what p, which fixes or limits f, leaves open beside it.
 		leaves := func(p string) string {
 			switch l := left[p]; {
-			case len(l) > 0 && l[0] < rank:
+			case len(l) > 0 && l[0]/2 < rank:
 				return "has another known problem that is worse"
-			case len(l) > 0 && l[0] == rank:
+			case len(l) > 0 && l[0]/2 == rank:
 				return "has another known problem that is as bad"
 			case len(l) == 1:
 				return "has another known problem that is less severe"
 			}
 			return "has other known problems that are less severe"
 		}
-		fixedIn, patch := "", "" // the best version that fixes f, and the best patch that does
+		fixedIn, patch := "", ""      // the best version that fixes f, and the best patch that does
+		limiter, ownLimiter := "", "" // the same of those that limit it, where this one does not
 		ownFix, otherFix := false, false
 		for p := range left {
+			if !v.Limited && slices.Contains(f.Limited, p) {
+				if better(p, limiter) {
+					limiter = p
+				}
+				if own(p) && better(p, ownLimiter) {
+					ownLimiter = p
+				}
+			}
 			if f.Check(p) != release.NotAffected {
 				continue
 			}
@@ -517,12 +565,19 @@ func (s *Service) securityFixes(ctx context.Context, n *release.Notice, fixes []
 			}
 		}
 		switch {
+		case fixedIn == "" && limiter == "":
+		case fixedIn == "" && limiter == best:
+			v.InstallVersion, v.Limits = best, true
+			v.OthersRemain = len(left[best]) > 1
 		case fixedIn == "":
+			v.WhyNot = limiter + " limits this problem, but does not fix it, and " + leaves(limiter) + "."
 		case fixedIn == best:
 			v.InstallVersion = best
 			v.OthersRemain = len(left[best]) > 0
 			if patch != "" && !own(best) && !build && patch != auto {
 				v.PatchVersion, v.PatchLeaves = patch, leaves(patch)
+			} else if patch == "" && ownLimiter != "" && !own(best) && !build && ownLimiter != auto {
+				v.PatchVersion, v.PatchLimits = ownLimiter, true
 			}
 		default:
 			v.WhyNot = fixedIn + " fixes this, but " + leaves(fixedIn) + "."
@@ -530,6 +585,8 @@ func (s *Service) securityFixes(ctx context.Context, n *release.Notice, fixes []
 		if auto != "" && auto != v.InstallVersion {
 			v.AlsoInstalled = "Automatic updates will install " + auto + " all the same."
 			switch {
+			case !v.Limited && slices.Contains(f.Limited, auto):
+				v.AlsoInstalled += " It limits this problem, but does not fix it."
 			case f.Check(auto) != release.NotAffected:
 				v.AlsoInstalled += " It does not fix this."
 			case auto != fixedIn || v.InstallVersion != "":
@@ -557,6 +614,11 @@ func (s *Service) securityFixes(ctx context.Context, n *release.Notice, fixes []
 		return cmp.Compare(slices.Index(severityRank, a.Severity), slices.Index(severityRank, b.Severity))
 	})
 	return out
+}
+
+// advisoryURL is f's advisory on GitHub; f has one.
+func advisoryURL(f release.Fix) string {
+	return "https://github.com/" + release.DefaultRepo + "/security/advisories/" + f.Advisory
 }
 
 // installsItself is the patch of versions that automatic updates are
@@ -601,7 +663,9 @@ func (s *Service) installsItself(ctx context.Context, versions []string, now tim
 func (s *Service) securityNow(ctx context.Context) (st *SecurityState, quiet bool) {
 	now := s.now()
 	c := s.securityCheckAt(ctx, now)
-	return s.securityStateAt(ctx, c, now), c.quiet
+	st = s.securityStateAt(ctx, c, now)
+	s.addAgents(ctx, st, c.notice, now) // st says what can't be read
+	return st, c.quiet
 }
 
 // forOrg marks st's fixes for somebody in org: only the default
@@ -622,6 +686,9 @@ func (s *Service) Security(ctx context.Context, org string) (*SecurityState, err
 		return nil, nil
 	}
 	st, _ := s.securityNow(ctx)
+	if err := s.hideNodes(ctx, st, org); err != nil {
+		return nil, err
+	}
 	return st, nil
 }
 
@@ -640,21 +707,26 @@ func (s *Service) BoxSecurity(ctx context.Context, a Actor) (*SecurityState, err
 
 // securityFor is Security or BoxSecurity, for whom a is: nil for anyone who
 // may see neither. reads says that a reads its whole organisation.
-func (s *Service) securityFor(ctx context.Context, a Actor, reads bool) (st *SecurityState, quiet bool) {
+func (s *Service) securityFor(ctx context.Context, a Actor, reads bool) (st *SecurityState, quiet bool, err error) {
 	if IsPublic(ctx) || !a.Operator && !(reads && s.UpdatesOrg(a.Org)) {
-		return nil, false
+		return nil, false, nil
 	}
 	st, quiet = s.securityNow(ctx)
-	return s.forOrg(st, a.Org), quiet
+	if !a.Operator {
+		if err := s.hideNodes(ctx, st, a.Org); err != nil {
+			return nil, false, err
+		}
+	}
+	return s.forOrg(st, a.Org), quiet, nil
 }
 
-// securityWarnings is Status's: one for each known problem, and one when
-// the check can't be relied on. That the first check is still to come is
+// securityWarnings is Status's: one for each known problem, one when the
+// check can't be relied on, and one for each agent with a problem of its own. That the first check is still to come is
 // not one.
-func (s *Service) securityWarnings(ctx context.Context, a Actor, reads bool) []Warning {
-	st, quiet := s.securityFor(ctx, a, reads)
-	if st == nil {
-		return nil
+func (s *Service) securityWarnings(ctx context.Context, a Actor, reads bool) ([]Warning, error) {
+	st, quiet, err := s.securityFor(ctx, a, reads)
+	if st == nil || err != nil {
+		return nil, err
 	}
 	var out []Warning
 	for _, f := range st.Fixes {
@@ -666,12 +738,17 @@ func (s *Service) securityWarnings(ctx context.Context, a Actor, reads bool) []W
 	default:
 		out = append(out, Warning{Kind: WarnSecurityCheck, Message: st.Doubt()})
 	}
-	return out
+	for _, g := range st.Agents {
+		if !g.Waiting {
+			out = append(out, Warning{Kind: WarnSecurityAgent, Key: g.Node, Message: g.Message})
+		}
+	}
+	return out, nil
 }
 
 // watchSecurity raises security.affected, a box event, for each known
-// problem of the running version, and security.fixed once it has it no
-// longer. It closes an alert only when a check that is in order says so: an
+// problem of the running version, or of an agent that did not follow it
+// (watchAgents), and security.fixed once neither has it. It closes an alert only when a check that is in order says so: an
 // answer that went from affected to unknown closes nothing, and the alert
 // comes again as before. It also notes the newest list's serial, and since
 // when the first check is missing.
@@ -688,21 +765,35 @@ func (s *Service) watchSecurity(ctx context.Context, now time.Time) error {
 	if c.quiet {
 		errs = append(errs, s.noteMissingCheck(ctx, sc, now))
 	}
+	raised := map[string]bool{} // one event for each problem
+	raise := func(e notify.Event) error {
+		if raised[e.Subject] {
+			return nil
+		}
+		raised[e.Subject] = true
+		return s.raiseIfDue(ctx, sc, e, now)
+	}
 	affected := func(id, body string) {
-		errs = append(errs, s.raiseIfDue(ctx, sc, notify.Event{Kind: notify.SecurityAffected, Box: true, Subject: id, Body: body, Link: "/platform"}, now))
+		errs = append(errs, raise(notify.Event{Kind: notify.SecurityAffected, Box: true, Subject: id, Body: body, Link: "/platform"}))
 	}
 	st := s.securityStateAt(ctx, c, now)
+	agentsErr := s.addAgents(ctx, st, c.notice, now)
 	for _, f := range st.Fixes {
 		affected(f.ID, securityText(s.version, f))
 	}
 	for _, id := range c.unsettled(s.version) {
 		affected(id, "It is not known whether this server, which runs SheerGlass "+s.version+", still has the problem.\n"+st.Reason)
 	}
-	if c.fault == "" {
+	var onAgents map[string]bool
+	if agentsErr == nil {
+		onAgents, agentsErr = s.watchAgents(ctx, sc, c, st, now, raise)
+	}
+	errs = append(errs, agentsErr)
+	if c.fault == "" && agentsErr == nil {
 		for _, f := range c.notice.Fixes {
-			if f.Check(s.version) == release.NotAffected {
+			if f.Check(s.version) == release.NotAffected && !onAgents[f.ID] {
 				errs = append(errs, s.raiseIfDue(ctx, sc, notify.Event{Kind: notify.SecurityFixed, Box: true, Subject: f.ID,
-					Body: "This server runs " + s.version + ", which does not have the problem.", Link: "/platform"}, now))
+					Body: "This server runs " + s.version + ", which does not have the problem, and no agent has it.", Link: "/platform"}, now))
 			}
 		}
 	}

@@ -67,7 +67,11 @@ func (s *Service) Status(ctx context.Context, a Actor) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out.Warnings = append(s.securityWarnings(ctx, a, all), out.Warnings...)
+	sec, err := s.securityWarnings(ctx, a, all)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(sec, out.Warnings...)
 	return out, nil
 }
 
@@ -200,6 +204,9 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 	snap, err := s.snapshot(ctx, org)
 	if err != nil {
 		return Status{}, err
+	}
+	if m := s.autoPatchPaused(org, snap.AutoPatchUpdates); m != "" {
+		out.Warnings = append(out.Warnings, Warning{Kind: WarnAutoPatchPaused, Message: m})
 	}
 	if !snap.RecoveryKeyConfirmed {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnRecoveryKey, Message: recoveryKeyWarning,

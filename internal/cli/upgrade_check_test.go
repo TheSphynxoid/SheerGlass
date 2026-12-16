@@ -71,6 +71,7 @@ func TestUpgradeCheckFollowsItToItsEnd(t *testing.T) {
 	}
 }
 
+// A refused check is not followed: the one look is for the security answer.
 func TestUpgradeCheckRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -85,7 +86,7 @@ func TestUpgradeCheckRefusals(t *testing.T) {
 		h := newHarness(t)
 		b := &checkBox{fakeBox: fakeBox{infos: []api.UpdateInfo{checked("done", "", "v0.5.0")}}}
 		b.install(h, tc.status, tc.answer)
-		if code := h.run("upgrade", "--check"); code == 0 || !strings.Contains(h.stderr.String(), tc.want) || b.gets != 0 {
+		if code := h.run("upgrade", "--check"); code == 0 || !strings.Contains(h.stderr.String(), tc.want) || b.gets != 1 {
 			t.Errorf("%d: exit %d, gets %d: %s", tc.status, code, b.gets, h.stderr)
 		}
 	}
@@ -105,5 +106,20 @@ func TestUpgradeCheckNoWait(t *testing.T) {
 	b.install(h, http.StatusAccepted, api.UpdateCheck{State: "running", StartedAt: t0.Add(time.Minute)})
 	if code := h.run("upgrade", "--check", "--no-wait"); code != 0 || b.gets != 0 || !strings.Contains(h.stdout.String(), "already") {
 		t.Fatalf("exit %d, gets %d: %s %s", code, b.gets, h.stdout, h.stderr)
+	}
+}
+
+// A known problem is shown also when the check ends badly, can't be asked
+// for, or never answers.
+func TestUpgradeCheckShowsAKnownProblemAnyway(t *testing.T) {
+	info := affected("v0.18.0", "", api.SecurityFix{InstallVersion: "v0.18.5"})
+	info.Check = &api.UpdateCheck{State: "failed", Message: "GitHub gave no usable answer."}
+	for name, status := range map[string]int{"it failed": http.StatusAccepted, "it is refused": http.StatusConflict, "an older box": http.StatusNotFound} {
+		h := newHarness(t)
+		b := &checkBox{fakeBox: fakeBox{infos: []api.UpdateInfo{info}}}
+		b.install(h, status, map[string]string{"error": "its unit is missing", "state": "asked"})
+		if code := h.run("upgrade", "--check"); code == 0 || strings.Count(h.stdout.String(), "known security problem") != 1 || h.stderr.String() == "" {
+			t.Errorf("%s: exit %d\n%s\n%s", name, code, h.stdout, h.stderr)
+		}
 	}
 }

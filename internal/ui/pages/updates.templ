@@ -32,6 +32,8 @@ type UpdateView struct {
 	Check CheckView
 	// AutoPatch is the automatic patch updates setting.
 	AutoPatch bool
+	// AutoPaused says why automatic updates install nothing though they are on.
+	AutoPaused string
 	// Active: a request waits or an upgrade runs, so the status polls.
 	Active bool
 	// Pending is the version a waiting request names.
@@ -68,6 +70,7 @@ type SecurityView struct {
 	Kind            components.BadgeKind
 	Word            string
 	Checked, Reason string
+	Agents          []string // what is known of each agent with a problem, and what to do
 	Problems        []SecurityProblem
 }
 
@@ -147,6 +150,9 @@ templ Updates(p UpdatesProps) {
 							@components.Badge(components.BadgeNeutral, "Off")
 						}
 						<a href="/settings/general">Change in Settings</a>
+						if p.View.AutoPaused != "" {
+							<p class="panel-note">{ p.View.AutoPaused }</p>
+						}
 					</dd>
 					<dt>Last check</dt>
 					<dd>
@@ -223,6 +229,9 @@ templ SecurityStatus(v SecurityView) {
 	</p>
 	if v.Reason != "" {
 		<p class="panel-note">{ v.Reason }</p>
+	}
+	for _, a := range v.Agents {
+		<p class="panel-note">{ a }</p>
 	}
 	for _, f := range v.Problems {
 		<p class="panel-note">

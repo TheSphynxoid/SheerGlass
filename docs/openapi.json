@@ -2377,6 +2377,47 @@
         },
         "type": "object"
       },
+      "SecurityAgent": {
+        "description": "SecurityAgent is a node whose agent has a known security problem that the server does not have, or may have one.",
+        "properties": {
+          "last_seen": {
+            "description": "when the node last polled; null for never",
+            "format": "date-time",
+            "type": "string"
+          },
+          "message": {
+            "description": "Message says which node it is, what is known, and what to do.",
+            "type": "string"
+          },
+          "node": {
+            "description": "\"\" for a node that the caller's organisation is not granted",
+            "type": "string"
+          },
+          "problems": {
+            "description": "Problems are the ids of the problems it has, and Severity is the worst one's; empty for an unknown one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "state": {
+            "description": "affected, unknown",
+            "type": "string"
+          },
+          "version": {
+            "description": "as last heard; \"\" when not known",
+            "type": "string"
+          },
+          "waiting": {
+            "description": "Waiting: the node polled moments ago, and not yet since SheerGlass started. There is no warning of it.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "SecurityFix": {
         "description": "SecurityFix is a problem the running version has, and what fixes it.",
         "properties": {
@@ -2415,6 +2456,10 @@
             "description": "the running version limits the problem",
             "type": "boolean"
           },
+          "limits": {
+            "description": "InstallVersion only limits it: no published version fixes it",
+            "type": "boolean"
+          },
           "not_yours": {
             "description": "the caller can't request it: updates belong to the default organisation",
             "type": "boolean"
@@ -2426,6 +2471,10 @@
           "patch_leaves": {
             "description": "what PatchVersion leaves open, to go on after its name",
             "type": "string"
+          },
+          "patch_limits": {
+            "description": "PatchVersion only limits it",
+            "type": "boolean"
           },
           "patch_version": {
             "description": "a patch of the running minor that fixes it too, when InstallVersion is a new minor",
@@ -2450,8 +2499,15 @@
         "type": "object"
       },
       "SecurityState": {
-        "description": "SecurityState says whether the running version has a known security problem.",
+        "description": "SecurityState says whether the running version, or an agent on a node, has a known security problem.",
         "properties": {
+          "agents": {
+            "description": "Agents are the nodes whose agent has a problem that this version does not have, or may have one, the worst first. They count in State.",
+            "items": {
+              "$ref": "#/components/schemas/SecurityAgent"
+            },
+            "type": "array"
+          },
           "check_failed": {
             "description": "CheckFailed says that the check has a fault. That the first one is still to come is none.",
             "type": "boolean"
@@ -2469,11 +2525,11 @@
             "type": "array"
           },
           "reason": {
-            "description": "Reason says why the answer is unknown and what to do, or, beside \"affected\", what is wrong with the check, or that the first one is still to come.",
+            "description": "Reason says why the server's own answer is unknown and what to do (each agent has a message of its own), or, beside \"affected\", what is wrong with the check, or that the first one is still to come.",
             "type": "string"
           },
           "state": {
-            "description": "affected, not_affected, unknown",
+            "description": "affected, not_affected, unknown; the worst of the server's and the agents'",
             "type": "string"
           }
         },
@@ -2686,7 +2742,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "Warnings are what needs the owner's attention (WarnSelfBackup, WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable, WarnSecurityProblem, WarnSecurityCheck, WarnJobFailed).",
+            "description": "Warnings are what needs the owner's attention (WarnSelfBackup, WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable, WarnSecurityProblem, WarnSecurityCheck, WarnSecurityAgent, WarnAutoPatchPaused, WarnJobFailed).",
             "items": {
               "$ref": "#/components/schemas/Warning"
             },
@@ -2812,6 +2868,10 @@
         "properties": {
           "auto_patch": {
             "type": "boolean"
+          },
+          "auto_patch_paused": {
+            "description": "AutoPatchPaused says why automatic updates install nothing although AutoPatch is on, and what to do; \"\" when nothing keeps them.",
+            "type": "string"
           },
           "check": {
             "$ref": "#/components/schemas/UpdateCheck",

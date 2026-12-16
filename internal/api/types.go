@@ -379,7 +379,8 @@ type Status struct {
 	Backups          []BackupStatus `json:"backups"`
 	// Warnings are what needs the owner's attention (WarnSelfBackup,
 	// WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable,
-	// WarnSecurityProblem, WarnSecurityCheck, WarnJobFailed).
+	// WarnSecurityProblem, WarnSecurityCheck, WarnSecurityAgent,
+	// WarnAutoPatchPaused, WarnJobFailed).
 	Warnings []Warning `json:"warnings"`
 }
 
@@ -409,6 +410,13 @@ const (
 	// so it is not known whether the running version has one (or has more).
 	// Message says why, and what to run on the box.
 	WarnSecurityCheck = "security-check"
+	// WarnSecurityAgent: a node's agent has a known security problem that
+	// the server does not have, or it is not known whether it has one. Key
+	// is the node, "" for one that the reader's organisation is not granted.
+	WarnSecurityAgent = "security-agent"
+	// WarnAutoPatchPaused: automatic patch updates are on and install
+	// nothing, because the list of versions to skip can't be read.
+	WarnAutoPatchPaused = "auto-patch-paused"
 	// WarnJobFailed: a job's latest finished run failed or timed out.
 	// Message names the job, when, the exit code and the run to read.
 	WarnJobFailed = "job-failed"

@@ -638,3 +638,25 @@ func TestUpgradeBeforeTheFirstCheck(t *testing.T) {
 		}
 	}
 }
+
+// The agents on other nodes are named, and that automatic updates stand
+// still.
+func TestUpgradeNamesAgentsAndAPause(t *testing.T) {
+	h := newHarness(t)
+	i := affected("v0.18.0", "", api.SecurityFix{})
+	i.Security.Fixes, i.Security.State = nil, "affected"
+	i.Security.Agents = []api.SecurityAgent{{Node: "nas", State: "affected", Message: "Node nas: its agent runs v0.17.0."}}
+	i.AutoPatchPaused = "Automatic updates are paused."
+	(&fakeBox{infos: []api.UpdateInfo{i}}).install(h)
+	if code := h.run("upgrade", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	for _, want := range []string{"Node nas: its agent runs v0.17.0.", "Automatic updates are paused."} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("no %q in\n%s", want, h.stdout)
+		}
+	}
+	if strings.Contains(h.stdout.String(), "does not work") {
+		t.Errorf("the check is blamed:\n%s", h.stdout)
+	}
+}

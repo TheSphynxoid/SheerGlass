@@ -33,9 +33,10 @@ listed.
   (`ProtectSystem=strict`, `NoNewPrivileges`), and the whole swap on a node
   whose `/usr/local/bin/sheerglass-agent` is a plain file. Fix: one
   supervised run on a second node before relying on it.
-- **Each node's agent version is only in the server's memory.** It is
-  refilled by the next polls after a restart, but `status` and the UI do not
-  show it. Fix: store it with the node and show it on the Nodes page.
+- **Each node's agent version is shown only with a security problem.** It is in
+  the server's memory, refilled by the next polls after a restart; what the
+  watcher notes of it serves the security answer alone. Fix: store it with the
+  node and show it on the Nodes page.
 - **A node's failure record can be lost in a race.** The agent rewrites
   `upgrade-result.json` (marking an outcome reported) while a root
   `self-upgrade --to` may be writing a new failure; the later write wins, so
@@ -1978,6 +1979,14 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **The watcher's `seen/` rows are never deleted.** A small row stays for each
   backup job and target that never ran, after the job is gone. Fix: drop
   those no assignment names, as the service rows are.
+- **An agent that stays behind an open alert raises no second one at once.** The
+  alert of the problem stays open and comes again after 7 days; the banner and
+  `status` name the node meanwhile. Fix: send it again once the agent has been
+  behind for an hour.
+- **Two readers of GitHub's release list.** `fetchVersions` in
+  `internal/api/service_update_check.go` and `Source.Versions` in
+  `internal/release/fetch.go` have the same filter and limits, written twice, so
+  a later change can miss one. Fix: let the server use `Source.Versions`.
 - **Small clean-ups in the code.** The SMTP TLS names and the default port are
   declared in both `internal/notify` and `internal/settings`; the Shoutrrr
   recorder reads up to 4 KiB of an answer with its lock held, and words a

@@ -72,7 +72,17 @@ func newSecFixture(t *testing.T, running string, settings map[string]any) *secFi
 	})
 	s.now = time.Now().UTC().Truncate(time.Second)
 	s.svc.clock = func() time.Time { return s.now }
+	s.follows(t, running)
 	return s
+}
+
+// follows makes the fixture's own node one that was last heard from as
+// version, whatever the clock does after that.
+func (s *secFixture) follows(t *testing.T, version string) {
+	t.Helper()
+	if err := allApps(s.st, org).PutNotifyState(context.Background(), store.NotifyState{Key: agentVersionKey(s.nodeID), Data: []byte(version)}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // write leaves security.json as a good check a minute ago would.
@@ -365,6 +375,7 @@ func TestAffectedRaisesOnce(t *testing.T) {
 	}
 	// Not affected: each is closed, once.
 	s.svc.version = "v0.4.5"
+	s.follows(t, "v0.4.5")
 	restartWatch(s.svc)
 	if got := s.pass(t); !slices.Equal(got, []string{"security.fixed:" + flawID, "security.fixed:SG-2026-003"}) {
 		t.Errorf("after the update: raised %v", got)
@@ -496,6 +507,18 @@ func TestInstallVersion(t *testing.T) {
 		{"limited", "v0.4.4", []string{"v0.4.4"}, func(m map[string]any) {
 			m["fixed"], m["fixed_from"], m["limited"] = []string{}, "", []string{"v0.4.4"}
 		}, "", false, "", "limits the problem"},
+		{"a patch limits it", "v0.4.0", []string{"v0.4.4", "v0.4.3"}, func(m map[string]any) {
+			m["fixed"], m["fixed_from"], m["limited"] = []string{}, "", []string{"v0.4.3", "v0.4.4"}
+		}, "v0.4.4", false, "", "v0.4.4 limits this problem, but does not fix it: a fix is still to come. Run `sheerglass upgrade --to v0.4.4`."},
+		{"a patch limits it, the fix is coming", "v0.4.0", []string{"v0.4.4"}, func(m map[string]any) {
+			m["fixed"], m["fixed_from"], m["limited"] = []string{"v0.6.0"}, "v0.6.0", []string{"v0.4.4"}
+		}, "v0.4.4", false, "v0.6.0", "a fix is still to come. Run `sheerglass upgrade --to v0.4.4`. v0.6.0 fixes this and is being published."},
+		{"a new minor limits it", "v0.4.0", []string{"v0.5.0", "v0.4.4"}, func(m map[string]any) {
+			m["fixed"], m["fixed_from"], m["limited"] = []string{}, "", []string{"v0.5.0"}
+		}, "v0.5.0", true, "", "v0.5.0 limits this problem, but does not fix it: a fix is still to come. It is a new minor version, so it needs a person. Run"},
+		{"fixed in a new minor, limited in the own one", "v0.4.0", []string{"v0.6.0", "v0.4.4"}, func(m map[string]any) {
+			m["fixed"], m["fixed_from"], m["limited"] = []string{"v0.6.0"}, "v0.6.0", []string{"v0.4.4"}
+		}, "v0.6.0", true, "", "v0.4.4 limits this without a new minor version, but does not fix it. To install that instead, run `sheerglass upgrade --to v0.4.4`."},
 		{"a development build", "v0.4.4+2.gabc1234", []string{"v0.4.5"}, nil, "v0.4.5", true, "", "Install v0.4.5 by hand"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -507,6 +530,9 @@ func TestInstallVersion(t *testing.T) {
 			}
 			if next := f.Next(tc.running); !strings.Contains(next, tc.next) {
 				t.Errorf("next: %q, want %q", next, tc.next)
+			}
+			if f.Limits != strings.Contains(tc.name, "limits it") {
+				t.Errorf("limits = %v", f.Limits)
 			}
 			if f.Limited != (tc.name == "limited") {
 				t.Errorf("limited = %v", f.Limited)
@@ -756,6 +782,7 @@ func TestAnOlderListClosesNothing(t *testing.T) {
 
 	// The newest list again, and the update: closed.
 	s.svc.version = "v0.4.5"
+	s.follows(t, "v0.4.5")
 	s.checkedLater(t, time.Hour)
 	s.write(t, noticeJSON(t, 5, other, flaw(nil)), nil, "v0.4.5")
 	if got := s.pass(t); !slices.Equal(got, []string{"security.fixed:" + flawID}) {
@@ -1049,5 +1076,85 @@ func TestFirstCheckIsNotBlamed(t *testing.T) {
 	s.svc.version = "v0.4.5"
 	if st = s.state(t); st.State != "unknown" || st.CheckFailed || !strings.HasPrefix(st.Reason, "The first check has not finished yet.") {
 		t.Errorf("unknown: %+v", st)
+	}
+}
+
+// A patch that only limits a problem is offered as that, by hand and by
+// itself, and never beside advice that is better for a worse problem.
+func TestLimitingPatch(t *testing.T) {
+	limited := flaw(func(m map[string]any) {
+		m["fixed"], m["fixed_from"], m["limited"] = []string{}, "", []string{"v0.4.4"}
+	})
+	worse := entry("SG-2026-009", "critical", "v0.4.4", "v0.4.9", "v0.5.0")
+	asBad := entry("SG-2026-008", "critical", "v0.4.0", "v0.4.4", "v0.4.5")
+	for _, tc := range []struct {
+		name  string
+		auto  bool
+		fixes []map[string]any
+		pub   []string
+		want  []string // Says, the worst first
+		short string   // of the last
+	}{
+		{"by hand", false, []map[string]any{limited}, []string{"v0.4.4"},
+			[]string{"v0.4.4 limits this problem, but does not fix it: a fix is still to come."},
+			"Install v0.4.4. It limits this problem, but does not fix it: a fix is still to come."},
+		{"by itself", true, []map[string]any{limited}, []string{"v0.4.4"},
+			[]string{"SheerGlass will install v0.4.4 by itself. It limits this problem, but does not fix it: a fix is still to come."},
+			"SheerGlass will install v0.4.4 by itself. It limits this problem, but does not fix it: a fix is still to come."},
+		{"it brings a worse one", false, []map[string]any{limited, worse}, []string{"v0.4.4"},
+			[]string{"v0.4.4 limits this problem, but does not fix it, and has another known problem that is worse."},
+			"v0.4.4 limits this problem, but does not fix it, and has another known problem that is worse."},
+		{"another version is better", true, []map[string]any{limited, asBad}, []string{"v0.4.5", "v0.4.4"},
+			[]string{"SheerGlass will install v0.4.5 by itself. It still has other known problems: no release is free of them all yet.",
+				"v0.4.4 limits this problem, but does not fix it, and has another known problem that is worse. Automatic updates will install v0.4.5 all the same. It does not fix this."},
+			"v0.4.4 limits this problem, but does not fix it, and has another known problem that is worse. Automatic updates will install v0.4.5 all the same. It does not fix this."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSecFixture(t, "v0.4.0", map[string]any{"updates.auto_patch": tc.auto})
+			s.write(t, noticeJSON(t, 2, tc.fixes...), nil, tc.pub...)
+			var got []string
+			for _, f := range s.state(t).Fixes {
+				got = append(got, f.Says("v0.4.0"))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("says\n%q, want\n%q", got, tc.want)
+			}
+			fs := s.state(t).Fixes
+			if got := fs[len(fs)-1].Short(); got != tc.short {
+				t.Errorf("short %q", got)
+			}
+		})
+	}
+}
+
+// A damaged skipped.json is said where the person looks.
+func TestDamagedSkippedIsSaid(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		s := newSecFixture(t, "v0.4.0", map[string]any{"updates.auto_patch": auto})
+		s.write(t, noticeJSON(t, 2, flaw(nil)), nil, "v0.4.5")
+		said := func() (string, int) {
+			info, err := s.svc.UpdateInfo(context.Background(), adminOf(org))
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := s.svc.Status(context.Background(), adminOf(org))
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := warningsOf(st.Warnings, WarnAutoPatchPaused)
+			if len(w) == 1 && w[0].Message != info.AutoPatchPaused {
+				t.Errorf("status %q, update %q", w[0].Message, info.AutoPatchPaused)
+			}
+			return info.AutoPatchPaused, len(w)
+		}
+		if m, n := said(); m != "" || n != 0 {
+			t.Errorf("in order: %q, %d", m, n)
+		}
+		if err := os.WriteFile(s.paths.Skipped, []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if m, n := said(); (n == 1) != auto || strings.Contains(m, "sudo rm ") != auto {
+			t.Errorf("damaged, automatic updates %v: %q, %d", auto, m, n)
+		}
 	}
 }

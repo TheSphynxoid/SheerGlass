@@ -16,6 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
@@ -331,5 +332,52 @@ func TestThePatchHasItsButton(t *testing.T) {
 	got := fixesFirst([]api.SecurityFix{{InstallVersion: "v0.5.1", PatchVersion: "v0.4.5"}}, []string{"v0.5.1", "v0.4.6"})
 	if !slices.Equal(got, []string{"v0.5.1", "v0.4.5", "v0.4.6"}) {
 		t.Errorf("targets: %v", got)
+	}
+}
+
+// An agent with the problem keeps the banner, and the panel names its node.
+func TestBannerForAnAgent(t *testing.T) {
+	f := flawedFixture(t, "v0.4.5", nil, "v0.4.5")
+	join, err := api.CreateJoinToken(context.Background(), f.st, f.log, fixtureOrg, "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := api.NewClient(f.hs.URL, "").Register(context.Background(), join, api.NodeInfo{Name: "nas", Arch: "amd64", CPUs: 4, MemoryMB: 8192}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := f.page(t, "/settings/updates"); strings.Contains(b, "No known problem") {
+		t.Error("an agent never heard from reads as safe")
+	}
+	// The poll is a long one: what it says of the agent counts at once.
+	ctx, cancel := context.WithCancel(context.Background())
+	polled := make(chan struct{})
+	defer func() { cancel(); <-polled }()
+	req, err := http.NewRequestWithContext(ctx, "GET", f.hs.URL+"/v1/nodes/"+resp.NodeID+"/assignment?version=v0.4.4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+resp.NodeToken)
+	go func() {
+		defer close(polled)
+		if res, err := http.DefaultClient.Do(req); err == nil {
+			res.Body.Close()
+		}
+	}()
+	var b string
+	testwait.For(t, "the banner", func() bool {
+		b = html.UnescapeString(f.page(t, "/settings/updates"))
+		return strings.Contains(b, bannerTag)
+	})
+	if !strings.Contains(b, "Node nas: its agent has a known security problem (high).") ||
+		!strings.Contains(b, "Node nas: its agent runs v0.4.4") || strings.Contains(b, "No known problem") {
+		t.Errorf("the page:\n%s", b)
+	}
+}
+
+func TestUpdatesPageSaysAPause(t *testing.T) {
+	v := updateView(&api.UpdateInfo{Running: "v0.4.0", AutoPatch: true, AutoPatchPaused: "Paused: run `sudo rm x`."}, true)
+	if v.AutoPaused != "Paused: run sudo rm x." {
+		t.Errorf("paused: %q", v.AutoPaused)
 	}
 }

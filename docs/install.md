@@ -1558,7 +1558,10 @@ failed or was rolled back after it began changing the box (it has a
 backup), or that `sheerglassd rollback` rolled back from. Nor do they install
 an older patch instead, even when that release was withdrawn: they wait for a
 newer one. A manual upgrade is not blocked by it. Delete the file, or an entry in it, to allow
-automatic retries. Apart from that list, they look only at the last
+automatic retries. If the file is damaged, automatic updates are paused, and
+`sheerglass status`, `sheerglass upgrade` and the Updates page say so. Delete it
+(`sudo rm /var/lib/sheerglass-update/skipped.json`): the next failed upgrade
+writes a new one. Until then a version that failed before may be tried once more. Apart from that list, they look only at the last
 `status.json`: they do not ask again for the version it names (as `from`
 or `to`) when it completed, rolled back or failed, except a failure before
 anything changed (no `backup`: a refusal, a download or verification that
@@ -2196,7 +2199,8 @@ on Windows). Delete that too, and the token file that `token_file` in
 
 Every release carries a signed list of all security fixes so far, with the
 versions each problem is in. Every 6 hours the box reads the newest list, checks
-its signatures, and the server compares its own version with it. The release a
+its signatures, and the server compares its own version, and that of the agent
+on each node, with it. The release a
 server runs has a list built in too, so a server that never reaches the internet
 still knows every problem published before its own release.
 
@@ -2205,8 +2209,8 @@ status` warns of the first and the last:
 
 | Answer | It means | What to do |
 |---|---|---|
-| Affected (`affected`) | This version has a known security problem | Update: "When a server is affected" |
-| No known problem (`not_affected`) | The list says that this version has none of its problems, and a check was in order in the last 3 days | Nothing |
+| Affected (`affected`) | This version, or the agent on a node, has a known security problem | Update: "When a server is affected", or "When an agent is affected" |
+| No known problem (`not_affected`) | The list says that this version and every agent have none of its problems, and a check was in order in the last 3 days | Nothing |
 | Not known (`unknown`) | Nobody can say. It never means safe | "When the answer is not known" |
 
 Operators see it, and whoever reads the whole default organisation. The public
@@ -2230,14 +2234,44 @@ a version without the problem.
    has the fix, read its part under "Upgrading" first: it may change more.
 3. Do what the text says beyond that. Some fixes reach an app only at its next
    deploy; `sheerglass status` names the apps that still wait for one.
-4. Check that the banner is gone. Within minutes a message (`security.fixed`)
-   ends the alert, or later, once a check is in order.
+4. Check that the banner is gone. The agents on other nodes follow within
+   minutes, and until the last one has, the banner names them. Then a message
+   (`security.fixed`) ends the alert, or later, once a check is in order.
 
 If the upgrade fails, it goes back to the version before it, which is still
 affected, and says why ("Upgrading"). Once an upgrade has failed that way,
 automatic patches don't try that version again; you can, with the same command.
 If no version fixes the problem yet, the text says how to limit it, and the
-banner stays until there is one.
+banner stays until there is one. A patch that only limits the problem is offered
+as that: install it, and the fix when it comes.
+
+**When an agent is affected.** The agent runs as root on every node, and has the
+same list of problems as the server. `sheerglass status`, `sheerglass upgrade`
+and the Updates page name each node whose agent has a problem that the server no
+longer has, with the agent's version. Agents follow the server by themselves
+("Agents on other nodes"), so the alert comes only when one has stayed behind for
+an hour. An alert that is open already stays open.
+
+- The agent stays on its old version: `journalctl -u sheerglass-agent -u
+  sheerglass-agent-update` on the node says why. To upgrade it by hand, see
+  "Agents on other nodes".
+- "has not been heard from": the node is off or can't reach the server, and its
+  agent was last heard from with the problem, or never. That counts as not known.
+  Start the node.
+- "does not say which release it runs": a development build, or an agent too old
+  to follow. Install a release by hand, as above.
+- The node is gone for good: move its apps to another node or delete them, then
+  take the node from every organisation that has it. From then on it counts only
+  if its agent polls again:
+
+  ```sh
+  sheerglass platform nodes                      # which organisations have it
+  sheerglass platform nodes revoke <node> <org>
+  ```
+
+Whoever reads the default organisation without being an operator sees only that
+a node of another organisation is affected, not which one. Other organisations
+see nothing of it, also when they use the node.
 
 **When the answer is not known.** The Updates page gives the reason. Mostly the
 check failed: no network, a firewall, or a signature that is wrong. Run it again

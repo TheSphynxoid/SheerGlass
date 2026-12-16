@@ -25,6 +25,9 @@ func (c *CLI) upgradeCheck(ctx context.Context, f *flags, noWait bool) error {
 		return err
 	}
 	got, err := cl.RequestUpdateCheck(ctx)
+	if err != nil {
+		c.showSecurity(ctx, cl)
+	}
 	var ae *api.Error
 	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
 		return errors.New("this server is from before v0.19.0 and can't be asked to check; on the box, run `sudo systemctl start " + units.CheckService + "`")
@@ -42,9 +45,11 @@ func (c *CLI) upgradeCheck(ctx context.Context, f *flags, noWait bool) error {
 	}
 	info, err := c.followCheck(ctx, cl)
 	if err != nil {
+		c.showSecurity(ctx, cl)
 		return err
 	}
 	if info.Check.State != api.UpdateCheckDone {
+		c.printSecurity(info)
 		return errors.New(info.Check.Message)
 	}
 	fmt.Fprintf(c.Stdout, "done at %s\n", info.Check.EndedAt.Format(time.RFC3339))
@@ -59,6 +64,17 @@ func (c *CLI) upgradeCheck(ctx context.Context, f *flags, noWait bool) error {
 			info.LatestPatch, semver.MajorMinor(info.Running), info.LatestPatch)
 	}
 	return nil
+}
+
+// showSecurity prints what the server knows of its security although the
+// check did not go well. The error that follows is the check's; one of this
+// look is not added to it.
+func (c *CLI) showSecurity(ctx context.Context, cl *api.Client) {
+	ctx, cancel := context.WithTimeout(ctx, defaultUpgradeCall)
+	defer cancel()
+	if info, err := cl.Update(ctx); err == nil {
+		c.printSecurity(info)
+	}
 }
 
 // followCheck polls the box until the check ends, and prints each state it

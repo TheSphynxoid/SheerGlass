@@ -72,6 +72,9 @@ func Title(e Event) string {
 		t = "SheerGlass " + s + " is available"
 	case SecurityAffected:
 		t = "this server has a known security problem, " + s
+		if node != "" {
+			t = "agent on " + node + ": known security problem, " + s
+		}
 	case SecurityFixed:
 		t = "security problem " + s + " is fixed"
 	default:

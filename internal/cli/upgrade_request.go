@@ -52,6 +52,9 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 		return err
 	}
 	c.printLastUpgrade(info.Last)
+	if info.AutoPatchPaused != "" {
+		fmt.Fprintln(c.Stdout, oneLineCell(info.AutoPatchPaused))
+	}
 	target := to
 	named := ""
 	if target == "" {
@@ -135,6 +138,9 @@ func (c *CLI) printSecurity(info *api.UpdateInfo) (named string) {
 	}
 	if d := s.Doubt(); d != "" {
 		say("", d)
+	}
+	for _, a := range s.Agents {
+		say("", a.Message)
 	}
 	return named
 }
