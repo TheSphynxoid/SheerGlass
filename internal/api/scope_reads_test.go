@@ -231,7 +231,14 @@ func TestFiltersReturnOnlyScopedApps(t *testing.T) {
 	if s := r.leaks(t, "Apps", apps); len(apps) != 1 || apps[0].Name != "x" {
 		t.Errorf("Apps = %s, want x alone", s)
 	}
-	// galerie holds a secret, from the fixture, and was never deployed.
+	// galerie holds a secret and was never deployed. Set here, as the
+	// fixture stores it without the app's row.
+	if err := r.f.owner.SetSecret(ctx, "galerie", "SESSION_SECRET", sessionSecret); err != nil {
+		t.Fatal(err)
+	}
+	if apps, err := svc.Apps(ctx, dee); err != nil || len(apps) != 1 {
+		t.Errorf("beside an app that was never deployed, Apps = %+v, %v, want x alone", apps, err)
+	}
 	if all, err := svc.Apps(ctx, owner); err != nil || len(all) != 3 {
 		t.Errorf("the owner's Apps = %+v, %v", all, err)
 	}
