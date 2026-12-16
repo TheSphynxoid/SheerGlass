@@ -582,10 +582,11 @@ type VolumeUsage struct {
 }
 
 // AuditEntry is one audit record. In one from before v0.18.0, a reason that
-// may quote Docker or another tool is replaced (OldReasonHidden). PrevHash and
-// Hash are empty for an entry whose digest has no salt (up to version 3), with
-// which a guess of such a reason could be tested, and for a reader limited to
-// some apps: the chain is the whole organisation's.
+// may quote Docker or another tool is replaced (OldReasonHidden). A hash from
+// before v0.19.0 has no salt, and a guess of such a reason could be tested with
+// it: so PrevHash and Hash are empty for those entries, as is the PrevHash of
+// the first one after them. Both are empty for a reader limited to some apps:
+// the chain is the whole organisation's.
 type AuditEntry struct {
 	Seq      int64          `json:"seq"`
 	Actor    string         `json:"actor"`
@@ -608,11 +609,19 @@ type AuditResponse struct {
 	FirstBad int64        `json:"first_bad,omitempty"`
 }
 
-// AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when the
-// whole chain checks out, else FirstBad is the seq of the first broken entry.
+// AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when every
+// hash and every signature checks out, else FirstBad is the seq of the first
+// entry that nothing vouches for (which may be gone, or not written yet) and
+// Reason says why, in one of a few fixed sentences.
+//
+// OldEntries is how many entries, the first ones, were there when the log was
+// first signed, or when a break was accepted. Of them the check proves only that
+// they have not changed since.
 type AuditVerifyResponse struct {
-	Verified bool  `json:"verified"`
-	FirstBad int64 `json:"first_bad,omitempty"`
+	Verified   bool   `json:"verified"`
+	FirstBad   int64  `json:"first_bad,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	OldEntries int64  `json:"old_entries,omitempty"`
 }
 
 // SettingView is one platform setting as the CLI and the UI show it: what

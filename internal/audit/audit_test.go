@@ -46,6 +46,15 @@ func add(t *testing.T, l *Log, org, action string) Entry {
 	return e
 }
 
+// firstBad is Verify's first bad entry.
+func firstBad(l *Log, ctx context.Context, sc *store.Scoped) (int64, error) {
+	r, err := l.Verify(ctx, sc)
+	if (r.FirstBad == 0) != (r.Reason == "") {
+		return r.FirstBad, fmt.Errorf("first bad entry %d, with the reason %q", r.FirstBad, r.Reason)
+	}
+	return r.FirstBad, err
+}
+
 func TestChainLinks(t *testing.T) {
 	l, st := newLog(t)
 	e1 := add(t, l, "default", "spec.put")
@@ -63,7 +72,7 @@ func TestChainLinks(t *testing.T) {
 	if o.Seq != 1 {
 		t.Fatalf("other org seq %d", o.Seq)
 	}
-	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 0 {
+	if bad, err := firstBad(l, context.Background(), every(st, "default")); err != nil || bad != 0 {
 		t.Fatalf("verify %d %v", bad, err)
 	}
 	got, err := l.List(context.Background(), every(st, "default"), Filter{Action: "deploy.start"})
@@ -80,7 +89,7 @@ func TestVerifyDetectsEditedEntry(t *testing.T) {
 	if err := storetest.Exec(context.Background(), st, `UPDATE audit SET data='{"n":2}' WHERE org_id='default' AND seq=2`); err != nil {
 		t.Fatal(err)
 	}
-	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 2 {
+	if bad, err := firstBad(l, context.Background(), every(st, "default")); err != nil || bad != 2 {
 		t.Fatalf("firstBad=%d err=%v", bad, err)
 	}
 }
@@ -93,7 +102,7 @@ func TestVerifyDetectsDeletedEntry(t *testing.T) {
 	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `DELETE FROM audit WHERE org_id='default' AND seq=2`); err != nil {
 		t.Fatal(err)
 	}
-	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 2 {
+	if bad, err := firstBad(l, context.Background(), every(st, "default")); err != nil || bad != 2 {
 		t.Fatalf("firstBad=%d err=%v", bad, err)
 	}
 }
@@ -111,7 +120,7 @@ func TestConcurrentAppendsStayLinked(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 0 {
+	if bad, err := firstBad(l, context.Background(), every(st, "default")); err != nil || bad != 0 {
 		t.Fatalf("firstBad=%d err=%v", bad, err)
 	}
 	all, _ := l.List(context.Background(), every(st, "default"), Filter{})
@@ -185,7 +194,7 @@ func TestOldChainStillVerifies(t *testing.T) {
 	}
 	add(t, l, "default", "deploy.start")
 	add(t, l, "default", "deploy.done")
-	if bad, err := l.Verify(ctx, every(st, "default")); err != nil || bad != 0 {
+	if bad, err := firstBad(l, ctx, every(st, "default")); err != nil || bad != 0 {
 		t.Fatalf("verify %d %v", bad, err)
 	}
 	es, err := l.List(ctx, every(st, "default"), Filter{})
@@ -198,7 +207,7 @@ func TestOldChainStillVerifies(t *testing.T) {
 		}
 		wantVer := DigestV1
 		if i >= 3 {
-			wantVer = DigestV3
+			wantVer = DigestV4
 		}
 		if es[i].DigestVersion != wantVer {
 			t.Errorf("entry %d digest version %d, want %d", i+1, es[i].DigestVersion, wantVer)
@@ -209,16 +218,16 @@ func TestOldChainStillVerifies(t *testing.T) {
 func TestSourceIsHashed(t *testing.T) {
 	l, st := newLog(t)
 	e, err := l.Append(WithSource(context.Background(), SourceUI), Entry{OrgID: "default", Actor: "owner", Action: "spec.put", Target: "x"})
-	if err != nil || e.Source != SourceUI || e.DigestVersion != DigestV3 {
+	if err != nil || e.Source != SourceUI || e.DigestVersion != DigestV4 {
 		t.Fatalf("append %+v %v", e, err)
 	}
-	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 0 {
+	if bad, err := firstBad(l, context.Background(), every(st, "default")); err != nil || bad != 0 {
 		t.Fatalf("verify before tamper %d %v", bad, err)
 	}
 	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET source='cli' WHERE org_id='default' AND seq=1`); err != nil {
 		t.Fatal(err)
 	}
-	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 1 {
+	if bad, err := firstBad(l, context.Background(), every(st, "default")); err != nil || bad != 1 {
 		t.Fatalf("verify after tamper %d %v", bad, err)
 	}
 }
@@ -231,14 +240,14 @@ func TestDowngradeDetected(t *testing.T) {
 	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET digest_version=1 WHERE org_id='default' AND seq=2`); err != nil {
 		t.Fatal(err)
 	}
-	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 2 {
+	if bad, err := firstBad(l, context.Background(), every(st, "default")); err != nil || bad != 2 {
 		t.Fatalf("downgrade: %d %v", bad, err)
 	}
 	// A genuine v1 row (hash valid) after a v2 row is reported as well.
 	l2, st2 := newLog(t)
 	e := add(t, l2, "default", "spec.put")
 	insertV1(t, st2, e.Hash, 2, "owner", "x")
-	if bad, err := l2.Verify(context.Background(), every(st2, "default")); err != nil || bad != 2 {
+	if bad, err := firstBad(l2, context.Background(), every(st2, "default")); err != nil || bad != 2 {
 		t.Fatalf("v1 after v2: %d %v", bad, err)
 	}
 }
@@ -249,7 +258,7 @@ func TestV1RowWithSourceDetected(t *testing.T) {
 	if _, err := store.Unscoped(st, "test").ExecContext(context.Background(), `UPDATE audit SET source='ui' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
-	if bad, err := l.Verify(context.Background(), every(st, "default")); err != nil || bad != 1 {
+	if bad, err := firstBad(l, context.Background(), every(st, "default")); err != nil || bad != 1 {
 		t.Fatalf("v1 with source: %d %v", bad, err)
 	}
 }
@@ -338,8 +347,8 @@ func TestDigestV3CoversAppID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Seq != 3 || e.DigestVersion != DigestV3 || e.AppID != x.ID {
-		t.Fatalf("appended %+v, want seq 3, v3, app_id %s", e, x.ID)
+	if e.Seq != 3 || e.DigestVersion != DigestV4 || e.AppID != x.ID {
+		t.Fatalf("appended %+v, want seq 3, v4, app_id %s", e, x.ID)
 	}
 	for _, app := range []string{"nope", "_platform", ""} {
 		e, err := l.Append(ctx, Entry{OrgID: "default", Actor: "owner", Action: "a", Target: app, App: app})
@@ -349,7 +358,7 @@ func TestDigestV3CoversAppID(t *testing.T) {
 	}
 	verify := func(want int64) {
 		t.Helper()
-		if bad, err := l.Verify(ctx, every(st, "default")); err != nil || bad != want {
+		if bad, err := firstBad(l, ctx, every(st, "default")); err != nil || bad != want {
 			t.Fatalf("Verify = %d, %v; want %d", bad, err, want)
 		}
 	}
@@ -378,7 +387,7 @@ func TestDigestV3CoversAppID(t *testing.T) {
 	l2, st2 := newLog(t)
 	e2 := add(t, l2, "default", "spec.put")
 	insertV2(t, st2, e2.Hash, 2, "x")
-	if bad, err := l2.Verify(ctx, every(st2, "default")); err != nil || bad != 2 {
+	if bad, err := firstBad(l2, ctx, every(st2, "default")); err != nil || bad != 2 {
 		t.Fatalf("v2 after v3: %d %v", bad, err)
 	}
 }
@@ -450,7 +459,7 @@ func TestWithAppendsThroughTheHandle(t *testing.T) {
 	if err != nil || len(es) != 2 {
 		t.Fatalf("List = %+v, %v; want 2 entries", es, err)
 	}
-	if bad, err := l.Verify(ctx, all); err != nil || bad != 0 {
+	if bad, err := firstBad(l, ctx, all); err != nil || bad != 0 {
 		t.Fatalf("Verify = %d, %v", bad, err)
 	}
 }
@@ -597,7 +606,7 @@ func TestListOnAnAppHandle(t *testing.T) {
 		t.Errorf("every app of other lists %s", got)
 	}
 	for _, sc := range []*store.Scoped{all, oall} {
-		if bad, err := l.Verify(ctx, sc); err != nil || bad != 0 {
+		if bad, err := firstBad(l, ctx, sc); err != nil || bad != 0 {
 			t.Errorf("%s's chain: Verify = %d, %v", sc.Org(), bad, err)
 		}
 	}
@@ -835,7 +844,7 @@ func TestAuditFilterByAppID(t *testing.T) {
 		}
 	}
 	for _, sc := range []*store.Scoped{o1, o2} {
-		if bad, err := w.l.Verify(context.Background(), sc); err != nil || bad != 0 {
+		if bad, err := firstBad(w.l, context.Background(), sc); err != nil || bad != 0 {
 			t.Errorf("%s's chain: Verify = %d, %v", sc.Org(), bad, err)
 		}
 	}
@@ -913,24 +922,39 @@ func TestAuditChainOverEncryptedData(t *testing.T) {
 			first = e
 		}
 	}
-	if first.Seq != last.Seq+1 || first.PrevHash != last.Hash {
+	var lastHash string
+	if err := storetest.Read(t, st).QueryRowContext(ctx, `SELECT hash FROM audit WHERE org_id='default' AND seq=?`, last.Seq).Scan(&lastHash); err != nil {
+		t.Fatal(err)
+	}
+	if first.Seq != last.Seq+1 || first.PrevHash != lastHash {
 		t.Fatalf("entry %d doesn't follow entry %d", first.Seq, last.Seq)
 	}
 	check := func(what string, want int64) {
 		t.Helper()
-		if bad, err := l.Verify(ctx, every(st, "default")); err != nil || bad != want {
+		if bad, err := firstBad(l, ctx, every(st, "default")); err != nil || bad != want {
 			t.Errorf("%s: Verify = %d, %v; want %d", what, bad, err, want)
 		}
 	}
 	check("old and new entries", 0)
 	var n int
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE hash<>'' OR prev_hash<>'' OR old_hashes_enc IS NULL`).Scan(&n); err != nil || n != 0 {
-		t.Errorf("%d entries have a hash in the clear, %v", n, err)
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE digest_version<4 AND (hash<>'' OR prev_hash<>'' OR old_hashes_enc IS NULL)
+		OR digest_version=4 AND (prev_hash='')<>(old_hashes_enc IS NOT NULL) OR old_hashes_enc IS NOT NULL AND seq>?`, first.Seq).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d entries have a hash without a salt in the clear, or a salted one that is not, %v", n, err)
+	}
+	// Nor does the list have one.
+	es, err := l.List(ctx, every(st, "default"), Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range es {
+		if (e.Hash != "") != (e.Seq >= first.Seq) || (e.PrevHash != "") != (e.Seq > first.Seq) {
+			t.Errorf("entry %d is listed with the hashes %q and %q", e.Seq, e.PrevHash, e.Hash)
+		}
 	}
 
 	boom := errors.New("rolled back")
 	const flip = `CAST(substr(%[1]s,1,length(%[1]s)-1)||CASE WHEN substr(%[1]s,-1)=x'00' THEN x'01' ELSE x'00' END AS BLOB)`
-	for _, at := range []int64{2, first.Seq + 1} { // an old entry and a new one
+	for _, at := range []int64{2, first.Seq} { // an old entry and the first new one
 		for _, col := range []string{"data_enc", "old_hashes_enc"} {
 			for what, set := range map[string]string{
 				"altered": col + `=` + fmt.Sprintf(flip, col),
@@ -941,7 +965,7 @@ func TestAuditChainOverEncryptedData(t *testing.T) {
 						return err
 					}
 					sc := every(st, "default").In(tx)
-					if bad, err := l.With(sc).Verify(ctx, sc); err != nil || bad != at {
+					if bad, err := firstBad(l.With(sc), ctx, sc); err != nil || bad != at {
 						t.Errorf("%s %s of entry %d: Verify = %d, %v", what, col, at, bad, err)
 					}
 					// The list still holds every entry, the damaged one marked.
@@ -969,7 +993,7 @@ func TestAuditChainOverEncryptedData(t *testing.T) {
 	check("after the roll-backs", 0)
 
 	// The last entry damaged: work goes on, and Verify names the entry.
-	if _, err := q.ExecContext(ctx, `UPDATE audit SET old_hashes_enc=`+fmt.Sprintf(flip, "old_hashes_enc")+` WHERE org_id='default' AND seq=?`, first.Seq+2); err != nil {
+	if _, err := q.ExecContext(ctx, `UPDATE audit SET hash='x' WHERE org_id='default' AND seq=?`, first.Seq+2); err != nil {
 		t.Fatal(err)
 	}
 	var logged bytes.Buffer

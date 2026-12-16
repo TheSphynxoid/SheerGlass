@@ -54,7 +54,7 @@ var plainColumns = []struct{ why, columns string }{
 	{"a keyed hash (keyedHashes): without the hash key nobody can test a guess", `
 		approval_holds.request_hash approved_commands.argv_hash email_verifications.token_hash email_verifications.code_hash
 		oauth_codes.user_code_hash`},
-	{"'' since 0024, and no hash of plain text after it: Task 33 keys it", `audit.hash audit.prev_hash audit_heads.hash`},
+	{"a hash with a salt that needs the hash key (audit.DigestV4); '' for an entry whose hash has none", `audit.hash audit.prev_hash audit_heads.hash`},
 	{"a public key, or a signature", `nodes.public_key audit_epochs.public_key audit_epochs.prev_hash audit_epochs.logs_hash
 		audit_epochs.signature audit_heads.signature`},
 	{"a data key, encrypted with the master key", `data_keys.wrapped`},

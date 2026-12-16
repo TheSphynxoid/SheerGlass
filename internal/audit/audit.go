@@ -1,13 +1,14 @@
 // Package audit is the append-only, hash-chained change log. The chain is per
-// organisation: each entry's hash covers the previous entry's hash.
+// organisation: each entry's hash covers the previous entry's hash, and a
+// signature covers the newest one (signer.go). The signing key moves on and the
+// old one is erased (epoch.go), so not even the server can sign another past.
+// boxcheck.go checks all of it.
 package audit
 
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,7 +35,7 @@ const (
 )
 
 // Digest versions. v1 does not cover the source; v2 does; v3 also covers
-// the app's id.
+// the app's id; DigestV4 has a salt.
 const (
 	DigestV1 = 1
 	DigestV2 = 2
@@ -112,7 +113,11 @@ type Entry struct {
 	DigestVersion                int
 	Data                         map[string]any
 	At                           time.Time
-	PrevHash, Hash               string
+	// PrevHash and Hash are the chain's. List leaves out a hash without a
+	// salt: both of an entry up to digest v3, and the PrevHash of the entry
+	// after the last such one. With them, a guess of a text that List hides
+	// could be tested.
+	PrevHash, Hash string
 	// Unreadable says that the entry's encrypted part does not open (List):
 	// Data, PrevHash and Hash are then empty, and Verify reports the entry.
 	Unreadable bool
@@ -148,52 +153,61 @@ type Log struct {
 	st *store.Store
 	// sc, when set (With), is the handle appends write through, in its
 	// transaction.
-	sc *store.Scoped
+	sc     *store.Scoped
+	signer Signer
+	state  *logState // shared by every Log made from one New
 }
 
+// Option is an option of New.
+type Option func(*Log)
+
+// WithSigner signs every log's head with s. Without it nothing is signed, and
+// a check asks for no signature in a database that has none: for tests alone.
+func WithSigner(s Signer) Option { return func(l *Log) { l.signer = s } }
+
 // New returns a Log over st.
-func New(st *store.Store) *Log { return &Log{st: st} }
+func New(st *store.Store, opts ...Option) *Log {
+	l := &Log{st: st, state: &logState{}}
+	for _, o := range opts {
+		o(l)
+	}
+	return l
+}
 
 // In returns a Log bound to st, typically the tx-bound store passed to a
 // store.Tx callback. Use it inside store.Tx so Append joins the transaction
 // instead of waiting on it.
-func (l *Log) In(st *store.Store) *Log { return &Log{st: st} }
+func (l *Log) In(st *store.Store) *Log { return &Log{st: st, signer: l.signer, state: l.state} }
 
 // With returns a Log whose appends join sc's transaction (a handle from
 // sc.Tx) and write through sc: the entry must be about one of sc's apps,
 // or, on a handle reaching every app, about anything in its organisation.
 // The chain's head is still read across the whole organisation.
-func (l *Log) With(sc *store.Scoped) *Log { return &Log{st: l.st, sc: sc} }
+func (l *Log) With(sc *store.Scoped) *Log {
+	return &Log{st: l.st, sc: sc, signer: l.signer, state: l.state}
+}
 
 // likeEscaper makes a value literal inside LIKE ... ESCAPE '\'.
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 func atString(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
-// digest computes sha256(prevHash || canonical JSON). data is the already
-// canonical JSON text of the entry data; map keys are sorted by encoding/json.
-// v2 adds the version and the source to v1's fields, v3 the app's id.
+// digest is an entry's hash up to digest v3: sha256(prevHash || canonical
+// JSON). data is the already canonical JSON text of the entry data; map keys
+// are sorted by encoding/json. v2 adds the version and the source to v1's
+// fields, v3 the app's id.
 func digest(version int, prev string, seq int64, org, actor, source, action, target, appID, data string, at time.Time) (string, error) {
-	m := map[string]any{
-		"seq": seq, "org_id": org, "actor": actor, "action": action,
-		"target": target, "data": json.RawMessage(data), "at": atString(at),
-	}
-	if version >= DigestV2 {
-		m["v"], m["source"] = version, source
-	}
-	if version >= DigestV3 {
-		m["app_id"] = appID
-	}
-	b, err := json.Marshal(m)
+	b, err := entryText(version, seq, org, actor, source, action, target, appID, data, at)
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(append([]byte(prev), b...))
-	return hex.EncodeToString(sum[:]), nil
+	return hexSum(append([]byte(prev), b...)), nil
 }
 
 // Append adds e to its organisation's chain, assigning Seq, At (if zero),
-// AppID, PrevHash and Hash. Appends are serialised through the store's
+// AppID, PrevHash and Hash, and signs the chain's new head in the same
+// transaction. When the head can't be signed, the entry is written all the
+// same and Verify reports it. Appends are serialised through the store's
 // transaction. On a Log from With, e must be of the handle's organisation
 // and the handle must reach its app (store.ErrOutOfScope otherwise).
 func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
@@ -223,7 +237,7 @@ func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 	if e.Source = SourceFrom(ctx); e.Source == "" {
 		e.Source = DerivedSource(e.Actor)
 	}
-	e.DigestVersion, e.AppID = DigestV3, ""
+	e.DigestVersion, e.AppID = DigestV4, ""
 	// The chain is the organisation's, across every app: its head and the
 	// app's id are read through a handle on every app of e's organisation.
 	chain := store.NewScope(e.OrgID, store.AppSet{All: true})
@@ -232,11 +246,11 @@ func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 			return Entry{}, fmt.Errorf("audit: an entry of another organisation than the handle's: %w", store.ErrOutOfScope)
 		}
 		err = l.sc.Tx(ctx, func(tx *store.Scoped) error {
-			return appendIn(ctx, tx, tx.Rescope(chain), &e, string(raw))
+			return l.appendIn(ctx, tx, tx.Rescope(chain), &e, string(raw))
 		})
 	} else {
 		err = l.st.For(chain).Tx(ctx, func(tx *store.Scoped) error {
-			return appendIn(ctx, tx, tx, &e, string(raw))
+			return l.appendIn(ctx, tx, tx, &e, string(raw))
 		})
 	}
 	if err != nil {
@@ -245,88 +259,145 @@ func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 	return e, nil
 }
 
-// appendIn appends e inside a transaction: the app's id and the chain's
-// head are read through chain (every app), the entry written through w
+// appendIn appends e inside a transaction, and signs it: the app's id and the
+// chain's head are read through chain (every app), the entry written through w
 // (which refuses an app it does not reach).
-func appendIn(ctx context.Context, w, chain *store.Scoped, e *Entry, raw string) error {
+func (l *Log) appendIn(ctx context.Context, w, chain *store.Scoped, e *Entry, raw string) error {
+	before, err := l.insert(ctx, w, chain, e, raw)
+	if err != nil {
+		return err
+	}
+	return l.sign(ctx, chain, before, e)
+}
+
+// end is the newest entry of a log; the zero end is an empty log's.
+type end struct {
+	seq  int64
+	hash string // "" if it can't be read
+	old  bool   // its hash has no salt
+}
+
+func newest(ctx context.Context, chain *store.Scoped) (end, error) {
+	var at end
+	var ver any
+	var h storedHashes
+	// A row whose seq was made no number is damaged, and would come first.
+	err := chain.Q().QueryRowContext(ctx, `SELECT seq, digest_version, prev_hash, hash, old_hashes_enc FROM audit WHERE org_id=@sg_org
+		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND typeof(seq)='integer' ORDER BY seq DESC LIMIT 1`).
+		Scan(&at.seq, &ver, &h.prev, &h.hash, &h.sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return end{}, nil
+	}
+	if err != nil {
+		return end{}, err
+	}
+	v, _ := ver.(int64)
+	at.old = v < DigestV4
+	if !at.old && isHash(h.hash) {
+		// It is there in the clear, also when the rest is damaged.
+		at.hash = h.hash
+		return at, nil
+	}
+	_, hash, err := h.open(ctx, chain, at.seq, int(v))
+	if err != nil && !unreadable(err) {
+		return end{}, err
+	}
+	at.hash = hash
+	return at, nil
+}
+
+// errNotEncrypted is an entry that can't be encrypted: its organisation's key is
+// lost. Nothing was written then.
+var errNotEncrypted = errors.New("the entry can't be encrypted")
+
+// insert writes e after the newest entry, which it returns.
+func (l *Log) insert(ctx context.Context, w, chain *store.Scoped, e *Entry, raw string) (end, error) {
 	if e.App != "" && !strings.HasPrefix(e.App, "_") {
 		err := chain.Q().QueryRowContext(ctx, `SELECT id FROM apps WHERE org_id=@sg_org AND name=@app
 			AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids)))`, sql.Named("app", e.App)).Scan(&e.AppID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+			return end{}, err
 		}
 	}
-	e.Seq, e.PrevHash = 1, GenesisHash
-	var seq int64
-	var head storedHashes
-	row := chain.Q().QueryRowContext(ctx, `SELECT seq, prev_hash, hash, old_hashes_enc FROM audit WHERE org_id=@sg_org
-		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) ORDER BY seq DESC LIMIT 1`)
-	switch err := row.Scan(&seq, &head.prev, &head.hash, &head.sealed); {
-	case err == nil:
-		e.Seq = seq + 1
-		switch _, hash, err := head.open(ctx, chain, seq); {
-		case err == nil:
-			e.PrevHash = hash
-		case unreadable(err):
-			// It stops no work: the entry starts from GenesisHash again, and
-			// Verify reports the head. Logged here, for a server's owner who
-			// never runs it; a retried transaction can log it twice.
-			log.Printf("audit: organisation %s: entry %d can't be opened, so the hash chain starts again at entry %d; sheerglass audit --verify reports it",
-				e.OrgID, seq, e.Seq)
-		default:
-			return err
-		}
-	case !errors.Is(err, sql.ErrNoRows):
-		return err
-	}
-	h, err := digest(DigestV3, e.PrevHash, e.Seq, e.OrgID, e.Actor, e.Source, e.Action, e.Target, e.AppID, raw, e.At)
+	before, err := newest(ctx, chain)
 	if err != nil {
-		return err
+		return end{}, err
 	}
-	e.Hash = h
+	e.Seq, e.PrevHash = before.seq+1, GenesisHash
+	switch {
+	case before.hash != "":
+		e.PrevHash = before.hash
+	case before.seq != 0:
+		// It stops no work: the entry starts from GenesisHash again, and
+		// Verify reports the head. Logged here, for a server's owner who
+		// never runs it; a retried transaction can log it twice.
+		log.Printf("audit: organisation %s: entry %d can't be opened, so the hash chain starts again at entry %d; sheerglass audit --verify reports it",
+			e.OrgID, before.seq, e.Seq)
+	}
+	salt, err := l.salt(ctx, e.OrgID, e.Seq)
+	if err != nil {
+		return end{}, err
+	}
+	text, err := entryText(DigestV4, e.Seq, e.OrgID, e.Actor, e.Source, e.Action, e.Target, e.AppID, raw, e.At)
+	if err != nil {
+		return end{}, err
+	}
+	e.Hash = linkHash(e.PrevHash, contentHash(salt, text))
 	key, err := store.RowKey(e.Seq)
 	if err != nil {
-		return err
+		return end{}, err
 	}
 	data, err := w.Seal(ctx, "audit", "data_enc", key, []byte(raw))
 	if err != nil {
-		return err
+		return end{}, fmt.Errorf("%w: %w", errNotEncrypted, err)
 	}
-	// The digest has no key: in the clear, it would let anyone with the file
-	// test a guess of the entry.
-	hashes, err := w.Seal(ctx, "audit", "old_hashes_enc", key, store.JoinHashes(e.Hash, e.PrevHash))
-	if err != nil {
-		return err
+	// The hash of an older entry has no salt: in the clear, it would let
+	// anyone with the file test a guess of that entry.
+	prev, hashes := e.PrevHash, atrest.Sealed{}
+	if before.old && before.hash != "" {
+		if hashes, err = w.Seal(ctx, "audit", "old_hashes_enc", key, store.JoinHashes(e.Hash, e.PrevHash)); err != nil {
+			return end{}, err
+		}
+		prev = ""
 	}
 	_, err = w.Q().ExecContext(ctx,
 		`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, app_id, data_enc, at, prev_hash, hash, old_hashes_enc)
-		VALUES (@sg_org, @seq, @actor, @source, @v, @action, @target, @app_id, @data, @at, '', '', @hashes)`,
+		VALUES (@sg_org, @seq, @actor, @source, @v, @action, @target, @app_id, @data, @at, @prev, @hash, @hashes)`,
 		sql.Named("seq", e.Seq), sql.Named("actor", e.Actor), sql.Named("source", e.Source), sql.Named("v", e.DigestVersion),
 		sql.Named("action", e.Action), sql.Named("target", e.Target), sql.Named("app_id", e.AppID), sql.Named("data", data),
-		sql.Named("at", e.At.UnixNano()), sql.Named("hashes", hashes))
-	return err
+		sql.Named("at", e.At.UnixNano()), sql.Named("prev", prev), sql.Named("hash", e.Hash), sql.Named("hashes", hashes))
+	return before, err
 }
 
-// storedHashes is an entry's hash columns as stored: the plain ones are empty
-// and sealed (old_hashes_enc) holds both.
+// storedHashes is an entry's hash columns as stored. Up to digest v3 the plain
+// ones are empty and sealed (old_hashes_enc) holds both. From v4 on they are in
+// the clear, but for the first such entry after older ones: there prev is empty,
+// and sealed holds both again.
 type storedHashes struct {
 	prev, hash string
 	sealed     []byte // scanned by open, so that a damaged one is the entry's fault
 }
 
-// errHashes is an entry whose hashes are not sealed: whoever can write to the
-// file could make such ones.
+// errHashes is an entry whose hashes are not where its version has them:
+// whoever can write to the file could make such ones.
 var errHashes = fmt.Errorf("audit: the entry's hashes are not as they were stored: %w", atrest.ErrCannotOpen)
 
-func (h storedHashes) open(ctx context.Context, sc *store.Scoped, seq int64) (prev, hash string, err error) {
-	if h.sealed == nil || h.prev != "" || h.hash != "" {
+func (h storedHashes) open(ctx context.Context, sc *store.Scoped, seq int64, version int) (prev, hash string, err error) {
+	salted := version >= DigestV4
+	if salted && h.sealed == nil {
+		if !isHash(h.prev) || !isHash(h.hash) {
+			return "", "", errHashes
+		}
+		return h.prev, h.hash, nil
+	}
+	if h.sealed == nil || h.prev != "" || (h.hash != "") != salted {
 		return "", "", errHashes
 	}
 	b, err := openCell(ctx, sc, "old_hashes_enc", seq, h.sealed)
 	if err != nil {
 		return "", "", err
 	}
-	if hash, prev = store.SplitHashes(b); hash == "" {
+	if hash, prev = store.SplitHashes(b); hash == "" || salted && hash != h.hash {
 		return "", "", errHashes
 	}
 	return prev, hash, nil
@@ -351,73 +422,7 @@ func openCell(ctx context.Context, sc *store.Scoped, column string, seq int64, r
 
 // unreadable reports an entry that is stored and can't be opened, as against
 // a database that can't be read now.
-func unreadable(err error) bool {
-	return errors.Is(err, atrest.ErrCannotOpen) || errors.Is(err, atrest.ErrNewerVersion)
-}
-
-// Verify walks the chain of the handle's organisation and returns the seq
-// of the first entry that is altered, out of sequence (including a deleted
-// one), mislinked, or whose encrypted data or hashes don't open (also one
-// moved from another entry). Also reported: an unknown digest version; an entry of
-// a lower version than one before it (a downgrade); a v1 entry with a
-// stored source; and an entry before v3 with an app id, which its digest
-// does not cover. 0 means intact. The walk needs the whole chain: a handle
-// that does not reach every app is refused (store.ErrOutOfScope).
-// Removal of the newest entries cannot be detected without an external anchor.
-func (l *Log) Verify(ctx context.Context, sc *store.Scoped) (int64, error) {
-	if !sc.AppSet().All {
-		return 0, fmt.Errorf("audit: verify walks the whole chain: %w", store.ErrOutOfScope)
-	}
-	org := sc.Org()
-	rows, err := sc.Q().QueryContext(ctx,
-		`SELECT seq, actor, source, digest_version, action, target, app_id, data_enc, at, prev_hash, hash, old_hashes_enc FROM audit
-		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) ORDER BY seq`)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	want, prev, top := int64(1), GenesisHash, DigestV1
-	for rows.Next() {
-		var seq, at int64
-		var ver int
-		var actor, source, action, target, appID string
-		var sealed []byte
-		var hashes storedHashes
-		if err := rows.Scan(&seq, &actor, &source, &ver, &action, &target, &appID, &sealed, &at, &hashes.prev, &hashes.hash, &hashes.sealed); err != nil {
-			return 0, err
-		}
-		if seq != want {
-			return want, nil
-		}
-		ph, h, err := hashes.open(ctx, sc, seq)
-		if unreadable(err) || err == nil && ph != prev {
-			return seq, nil
-		}
-		if err != nil {
-			return 0, err
-		}
-		data, err := openCell(ctx, sc, "data_enc", seq, sealed)
-		if unreadable(err) {
-			return seq, nil
-		}
-		if err != nil {
-			return 0, err
-		}
-		switch {
-		case ver < DigestV1 || ver > DigestV3, ver < top,
-			ver == DigestV1 && source != "", ver < DigestV3 && appID != "":
-			return seq, nil
-		}
-		top = ver
-		calc, err := digest(ver, prev, seq, org, actor, source, action, target, appID, string(data), time.Unix(0, at))
-		if err != nil || calc != h {
-			return seq, nil
-		}
-		prev = h
-		want++
-	}
-	return 0, rows.Err()
-}
+func unreadable(err error) bool { return store.IsUnreadable(err) }
 
 // RenameAction is the action of an app's rename; its data's "from" is the
 // app's former name and "to" its new one. Nothing reads former names from
@@ -478,7 +483,7 @@ func (l *Log) Has(ctx context.Context, sc *store.Scoped, action string) (bool, e
 // an app's: an entry from before app ids is matched to an app by name only
 // when its action is in none of these families.
 var OrgActionFamilies = []string{
-	"account", "approval", "auth", "cleanup", "dns", "host", "invite", "member", "node", "notify", "oauth", "operator",
+	"account", "approval", "audit", "auth", "cleanup", "dns", "host", "invite", "member", "node", "notify", "oauth", "operator",
 	"org", "platform", "ps", "recovery_key", "settings", "signin", "token", "tunnel", "ui", "upgrade",
 }
 
@@ -623,19 +628,31 @@ func listRows(ctx context.Context, sc *store.Scoped, before time.Time, q string,
 		var e Entry
 		var sealed []byte
 		var hashes storedHashes
-		var at int64
-		if err := rows.Scan(&e.Seq, &e.OrgID, &e.Actor, &e.Source, &e.DigestVersion, &e.Action, &e.Target, &e.AppID,
-			&sealed, &at, &hashes.prev, &hashes.hash, &hashes.sealed); err != nil {
+		var numbers [3]any // a damaged one may be text
+		if err := rows.Scan(&numbers[0], &e.OrgID, &e.Actor, &e.Source, &numbers[1], &e.Action, &e.Target, &e.AppID,
+			&sealed, &numbers[2], &hashes.prev, &hashes.hash, &hashes.sealed); err != nil {
 			return nil, err
 		}
-		prev, hash, err := hashes.open(ctx, sc, e.Seq)
+		seq, ok1 := numbers[0].(int64)
+		version, ok2 := numbers[1].(int64)
+		at, ok3 := numbers[2].(int64)
+		e.Seq, e.DigestVersion = seq, int(version)
+		prev, hash, err := hashes.open(ctx, sc, e.Seq, e.DigestVersion)
+		if err == nil && !(ok1 && ok2 && ok3) {
+			err = errHashes
+		}
 		var data []byte
 		if err == nil {
 			data, err = openCell(ctx, sc, "data_enc", e.Seq, sealed)
 		}
 		switch {
 		case err == nil:
-			e.PrevHash, e.Hash = prev, hash
+			if e.DigestVersion >= DigestV4 {
+				e.Hash = hash
+				if hashes.sealed == nil {
+					e.PrevHash = prev
+				}
+			}
 			if err := json.Unmarshal(data, &e.Data); err != nil {
 				return nil, err
 			}

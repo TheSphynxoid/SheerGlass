@@ -128,7 +128,8 @@ func (o orgReader) setting(ctx context.Context, key string) (api.SettingView, er
 // verifyAudit is the first bad seq of the organisation's audit chain, 0
 // when it verifies.
 func (o orgReader) verifyAudit(ctx context.Context) (int64, error) {
-	return o.u.svc.VerifyAudit(ctx, o.a)
+	res, err := o.u.svc.VerifyAudit(ctx, o.a)
+	return res.FirstBad, err
 }
 
 // appReadNeeds are what an appReader needs on its app: the viewer's

@@ -233,8 +233,8 @@ func TestAgentAuditNamesAgent(t *testing.T) {
 	if !seen {
 		t.Error("no entry by dana's own token with source cli")
 	}
-	if v, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || v != 0 {
-		t.Errorf("verify = %d, %v", v, err)
+	if v, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || v.FirstBad != 0 {
+		t.Errorf("verify = %+v, %v", v, err)
 	}
 }
 

@@ -71,10 +71,17 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 		}
 	}
 	if !v.Verified {
-		return errors.Join(fmt.Errorf("audit chain broken at seq %d", v.FirstBad), listErr)
+		err := fmt.Errorf("audit chain broken at seq %d", v.FirstBad)
+		if v.Reason != "" {
+			err = fmt.Errorf("%w: %s", err, v.Reason)
+		}
+		return errors.Join(err, listErr)
 	}
 	if !*jsonOut {
 		fmt.Fprintln(c.Stdout, "audit chain intact")
+		if v.OldEntries > 0 {
+			fmt.Fprintf(c.Stdout, "Entries 1 to %d were there before the log was signed (audit.sealed): the check proves that they have not changed since then, not before.\n", v.OldEntries)
+		}
 	}
 	return listErr
 }

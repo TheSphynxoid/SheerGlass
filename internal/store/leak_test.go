@@ -111,6 +111,23 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 	ctx := context.Background()
 	at := time.Unix(0, 5)
 	fixtures := map[string]func(*Scoped) []result{
+		// The periods are the box's, and hold no organisation's data.
+		"AuditPeriod": func(sc *Scoped) []result {
+			p, ok, err := sc.AuditPeriod(ctx, 0)
+			if err == nil && (!ok || p.Number != 1) {
+				err = fmt.Errorf("AuditPeriod = %+v, %v", p, ok)
+			}
+			return []result{res(err, p)}
+		},
+		"AuditHead": func(sc *Scoped) []result {
+			h, ok, err := sc.AuditHead(ctx)
+			return []result{res(err, h, ok)}
+		},
+		// The head it names is the other organisation's: only its own is written.
+		"PutAuditHead": func(sc *Scoped) []result {
+			return []result{res(sc.PutAuditHead(ctx, AuditHead{Org: "o2", Period: 1, Seq: 9, Hash: "new", Signature: make([]byte, 64)})),
+				res(sc.PutAuditHead(ctx, AuditHead{Org: "o2", Period: 2, Seq: 9, Hash: "new", Signature: make([]byte, 64)}))}
+		},
 		"Seal": func(sc *Scoped) []result {
 			// The value is never in the answer, and an app outside the handle
 			// gets none.
@@ -995,6 +1012,7 @@ func seedLeakWorld(t *testing.T) *Store {
 			}
 		}
 		org := mk("org")
+		exec(`INSERT INTO audit_heads(org_id,epoch,seq,hash,signature) VALUES(?,1,?,?,zeroblob(64))`, o, seq, org+"-head")
 		exec(`INSERT INTO audit(org_id,seq,actor,action,target,data,at,prev_hash,hash,app_id) VALUES(?,?,'x','org.x',?,'{}',1,'','','')`, o, seq, org)
 		exec(`INSERT INTO host_assignments(host,subtree,org_id,created_at,created_by) VALUES(?,1,?,1,?)`, org+"-host", o, org+"-host-by")
 		exec(`INSERT INTO settings(org_id,key,value,updated_at,updated_by) VALUES(?,'k',?,1,'x')`, o, `"`+org+`"`)
@@ -1060,6 +1078,7 @@ func seedLeakWorld(t *testing.T) *Store {
 		exec(`INSERT INTO notify_state(org_id,key,open,severity,pending_since,last_sent_at,data) VALUES(?,?,1,'critical',1,1,?)`,
 			o, "svc/id-"+o+"-a1/web", mk("org-state"))
 	}
+	exec(`INSERT INTO audit_epochs(epoch,kind,public_key,prev_hash,logs_hash,signature,started_at) VALUES(1,'first',zeroblob(32),zeroblob(32),zeroblob(32),zeroblob(64),1)`)
 	// The box's nodes: n1 granted to o1, n2 to o1 and o2. A node's own rows
 	// are marked as o1's (o1 holds both).
 	for _, n := range leakNodes {

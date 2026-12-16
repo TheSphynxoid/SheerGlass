@@ -1132,8 +1132,8 @@ func TestAuditSourceFromTransport(t *testing.T) {
 	if e, ok := findEntry(f.platformActions(t), "node.event"); !ok || e.Source != audit.SourceAgent {
 		t.Errorf("node.event = %+v (found %v)", e, ok)
 	}
-	if bad, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || bad != 0 {
-		t.Errorf("verify %d %v", bad, err)
+	if bad, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || bad.FirstBad != 0 {
+		t.Errorf("verify %+v %v", bad, err)
 	}
 	// The API exposes source and filters on it, newest first, with a cursor.
 	res, err := f.owner.AuditList(ctx, AuditQuery{Source: "agent", Newest: true})
