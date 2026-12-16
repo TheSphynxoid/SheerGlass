@@ -100,8 +100,40 @@ func (s *Service) summary(ctx context.Context, sc *store.Scoped, app string, raw
 	return sum, nil
 }
 
+// undeployedApps lists sc's apps that hold a secret and have no spec, by
+// name: apps that exist and were never deployed. An apps row alone is not
+// enough, as a refused first deploy leaves one behind.
+func (s *Service) undeployedApps(ctx context.Context, sc *store.Scoped, deployed []string) ([]string, error) {
+	held, err := s.vault.Apps(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(held, func(app string) bool {
+		return strings.HasPrefix(app, "_") || slices.Contains(deployed, app)
+	}), nil
+}
+
+// undeployed reports whether app, which has no spec, is one of
+// undeployedApps.
+func (s *Service) undeployed(ctx context.Context, sc *store.Scoped, app string) (bool, error) {
+	if strings.HasPrefix(app, "_") {
+		return false, nil
+	}
+	ms, err := s.vault.List(ctx, sc, app)
+	if errors.Is(err, store.ErrOutOfScope) {
+		return false, nil
+	}
+	return len(ms) > 0, err
+}
+
+// undeployedSummary is the summary of an app that was never deployed.
+func undeployedSummary(app string) AppSummary {
+	return AppSummary{Name: app, Status: StatusNone, Domains: []string{}}
+}
+
 // Apps lists the apps a may read (app.read), by name, each with its
-// status, node, domains and latest deployment.
+// status, node, domains and latest deployment. An app that only holds
+// secrets so far is among them, with StatusNone.
 func (s *Service) Apps(ctx context.Context, a Actor) ([]AppSummary, error) {
 	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
@@ -116,7 +148,14 @@ func (s *Service) apps(ctx context.Context, sc *store.Scoped) ([]AppSummary, err
 	if err != nil {
 		return nil, err
 	}
+	waiting, err := s.undeployedApps(ctx, sc, apps)
+	if err != nil {
+		return nil, err
+	}
 	out := []AppSummary{}
+	for _, app := range waiting {
+		out = append(out, undeployedSummary(app))
+	}
 	if len(apps) == 0 {
 		return out, nil
 	}
@@ -142,13 +181,35 @@ func (s *Service) apps(ctx context.Context, sc *store.Scoped) ([]AppSummary, err
 		}
 		out = append(out, sum)
 	}
+	slices.SortFunc(out, func(a, b AppSummary) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
+}
+
+// undeployedDetail is the detail of an app that was never deployed.
+func undeployedDetail(ctx context.Context, sc *store.Scoped, app string) (AppDetail, error) {
+	d := AppDetail{AppSummary: undeployedSummary(app), Spec: []SpecField{}, Exposed: []ExposedDomain{},
+		Containers: []AppContainer{}, Resources: []string{}, Deployments: []Deployment{}}
+	return d, setAppState(ctx, sc, &d)
+}
+
+// setAppState reads into d what is being done to its app as a whole.
+func setAppState(ctx context.Context, sc *store.Scoped, d *AppDetail) error {
+	state, since, err := sc.AppState(ctx, d.Name)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if state != store.AppStateNone {
+		d.State, d.StateSince = state, timePtr(since)
+	}
+	return nil
 }
 
 // App returns one app: its summary, the latest spec with an explanation
 // of each value, the containers its nodes report, its last
 // DefaultDeployments deployments and its own warnings (WarnOlderBuild).
 // An app a may not read (app.read) is KindNotFound, as an unknown one is.
+// One that only holds secrets so far has StatusNone, spec version 0 and
+// nothing else.
 func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, error) {
 	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
@@ -156,7 +217,12 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 	}
 	raw, version, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
-		return AppDetail{}, serviceErr(KindNotFound, "app %q not found", app)
+		if ok, err := s.undeployed(ctx, sc, app); err != nil {
+			return AppDetail{}, err
+		} else if !ok {
+			return AppDetail{}, serviceErr(KindNotFound, "app %q not found", app)
+		}
+		return undeployedDetail(ctx, sc, app)
 	}
 	if err != nil {
 		return AppDetail{}, err
@@ -233,14 +299,7 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 	if d.Warnings, err = olderBuildWarningsOf(ctx, s.st, sc, app); err != nil {
 		return AppDetail{}, err
 	}
-	state, since, err := sc.AppState(ctx, app)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return AppDetail{}, err
-	}
-	if state != store.AppStateNone {
-		d.State, d.StateSince = state, timePtr(since)
-	}
-	return d, nil
+	return d, setAppState(ctx, sc, &d)
 }
 
 // Deployments lists an app's deployments, newest first: limit of them, 0
@@ -266,7 +325,12 @@ func (s *Service) deployments(ctx context.Context, sc *store.Scoped, app string,
 		limit = MaxDeployments
 	}
 	if _, _, err := sc.LatestSpec(ctx, app); errors.Is(err, store.ErrNotFound) {
-		return nil, serviceErr(KindNotFound, "app %q not found", app)
+		if ok, err := s.undeployed(ctx, sc, app); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, serviceErr(KindNotFound, "app %q not found", app)
+		}
+		return []Deployment{}, nil
 	} else if err != nil {
 		return nil, err
 	}
