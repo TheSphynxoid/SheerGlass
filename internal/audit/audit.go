@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -94,6 +96,41 @@ func hideOldText(data map[string]any) {
 			data[k] = OldReasonHidden
 		}
 	}
+}
+
+// programForm is a program's name or path as one is written: anything else in
+// its place may be a whole command line.
+var programForm = regexp.MustCompile(`^[A-Za-z0-9._+/-]*[A-Za-z0-9._+-]$`)
+
+// Program is the name of the program that argv starts, "" for one that isn't a
+// plain name or path. It is all an entry tells of a command: an argument may be
+// a secret, and an entry stays for good. The run itself has the whole command.
+func Program(argv []string) string {
+	if len(argv) == 0 || !programForm.MatchString(argv[0]) || strings.HasPrefix(argv[0], "-") {
+		return ""
+	}
+	if name := path.Base(argv[0]); len(name) <= 64 {
+		return name
+	}
+	return ""
+}
+
+// hideCommand puts the program in place of the whole command that the entry of
+// a run has from before v0.19.0. The stored entry keeps it: Verify checks the
+// real one.
+func hideCommand(data map[string]any) {
+	old, ok := data["command"]
+	if !ok {
+		return
+	}
+	var first []string
+	if argv, ok := old.([]any); ok && len(argv) > 0 {
+		if s, ok := argv[0].(string); ok {
+			first = []string{s}
+		}
+	}
+	delete(data, "command")
+	data["program"] = Program(first)
 }
 
 // Entry is one audit record. For entries written before digest v2 Source is
@@ -611,7 +648,7 @@ func (f Filter) where() (string, []any) {
 }
 
 // listRows runs q, a SELECT of entryCols, through sc. The reason of an entry
-// from before before is hidden.
+// from before before is hidden, and so is every command.
 func listRows(ctx context.Context, sc *store.Scoped, before time.Time, q string, args []any, f Filter) ([]Entry, error) {
 	rows, err := sc.Q().QueryContext(ctx, q, args...)
 	if err != nil {
@@ -648,6 +685,7 @@ func listRows(ctx context.Context, sc *store.Scoped, before time.Time, q string,
 		if e.At.Before(before) {
 			hideOldText(e.Data)
 		}
+		hideCommand(e.Data)
 		if e.Source == "" {
 			e.Source = DerivedSource(e.Actor)
 		}

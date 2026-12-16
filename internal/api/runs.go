@@ -12,8 +12,6 @@ import (
 	"log"
 	"maps"
 	"net/http"
-	"path"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -506,7 +504,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 			return nil // audited only if it fails (finishRun)
 		}
 		data := map[string]any{"run": id, "app": app, "service": req.Service, "image": shownImage(image),
-			"program": program(run.Command), "command_fp": fp,
+			"program": audit.Program(run.Command), "command_fp": fp,
 			"env": nonNil(envNames), "secrets": nonNil(secretNames), "timeout": timeout.String(), "trigger": o.trigger,
 			"node": setup.NodeID}
 		if o.job != "" {
@@ -521,23 +519,6 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	}
 	s.wake.notify(nodeKey(setup.NodeID)) // the node fetches it now, not at its next poll
 	return runInfo(run), nil
-}
-
-// programForm is a program's name or path as one is written: anything else in
-// its place may be a whole command line.
-var programForm = regexp.MustCompile(`^[A-Za-z0-9._+/-]*[A-Za-z0-9._+-]$`)
-
-// program is the name of the program that argv starts, for the audit log, ""
-// for one that isn't a plain name. An argument may be a secret, and an audit
-// entry stays for good: the run itself has the whole command.
-func program(argv []string) string {
-	if len(argv) == 0 || !programForm.MatchString(argv[0]) || strings.HasPrefix(argv[0], "-") {
-		return ""
-	}
-	if name := path.Base(argv[0]); len(name) <= 64 {
-		return name
-	}
-	return ""
 }
 
 // hashAuditCommand is what an audit entry's command_fp is of.

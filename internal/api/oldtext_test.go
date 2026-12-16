@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,52 @@ func TestUpgradeFromV0174(t *testing.T) {
 	checkOldTexts(t, st, "ahead", 5010)
 	if strings.Contains(storetest.Text(t, st), quoted) {
 		t.Error("a part of an old message is left")
+	}
+}
+
+// A run's entry from before v0.19.0 is shown with its program, as a new one
+// is, to everyone who reads the log. What is stored stays, and verifies.
+func TestOldRunEntriesShowNoCommand(t *testing.T) {
+	st := upgraded(t, oldDB(t, "v0_18_0", func(func(string, ...any), int64) {}))
+	ctx := context.Background()
+	log := audit.New(st)
+	orgs, err := st.Orgs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var programs []string
+	for _, o := range orgs {
+		sc := allApps(st, o.ID)
+		// Whatever was written in place of a program.
+		for _, command := range []any{[]string{"/bin/rake", "db:migrate", quoted}, []string{"psql postgres://app:" + quoted + "@db/app"}, []string{}, quoted, []any{1}, nil} {
+			if _, err := log.Append(ctx, audit.Entry{OrgID: o.ID, Actor: "owner", Action: "run.started", Target: "x/y", Data: map[string]any{"command": command}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		es, err := log.List(ctx, sc, audit.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range es {
+			if b := toJSON(t, e); e.Data["command"] != nil || strings.Contains(b, "marker-command") || strings.Contains(b, quoted) {
+				t.Errorf("entry %d shows %s", e.Seq, b)
+			}
+			if e.Action == "run.started" {
+				p, _ := e.Data["program"].(string)
+				programs = append(programs, p)
+			}
+		}
+		if bad, err := log.Verify(ctx, sc); err != nil || bad != 0 {
+			t.Errorf("the log of %s: entry %d doesn't verify, %v", o.Slug, bad, err)
+		}
+		stored, err := storetest.Plain(ctx, st, "audit", "data", "org_id=? AND action='run.started'", o.ID)
+		if err != nil || !strings.Contains(strings.Join(stored, ""), "marker-command") {
+			t.Errorf("the stored entries of %s lost their command, %v", o.Slug, err)
+		}
+	}
+	slices.Sort(programs)
+	if want := []string{"", "", "", "", "", "", "", "", "", "", "echo", "rake", "rake", "sh"}; !slices.Equal(programs, want) {
+		t.Errorf("the programs shown are %q, want %q", programs, want)
 	}
 }
 

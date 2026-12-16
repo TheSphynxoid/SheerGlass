@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -161,11 +162,11 @@ func TestProgramIsAPlainName(t *testing.T) {
 		"rake": "rake", "/usr/bin/psql": "psql", "./run.sh": "run.sh", "g++": "g++",
 		"PGPASSWORD=x psql": "", "psql postgres://app:pw@db/app": "", "sh -c x": "", "": "", "/": "", "--token=x": "",
 	} {
-		if got := program([]string{arg}); got != want {
+		if got := audit.Program([]string{arg}); got != want {
 			t.Errorf("program(%q) = %q, want %q", arg, got, want)
 		}
 	}
-	if program(nil) != "" {
+	if audit.Program(nil) != "" {
 		t.Error("no command has a program")
 	}
 }

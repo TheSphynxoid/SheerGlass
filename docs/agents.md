@@ -750,8 +750,8 @@ routes:
   hold names only. Of the command, the audit entry has the `program` (its
   name, or `""` when the first argument isn't a plain name or path) and
   `command_fp`, a fingerprint that is the same for the same command; the run
-  itself shows the whole command. Entries from before v0.19.0 have the
-  `command`.
+  itself shows the whole command. An entry from before v0.19.0 is shown with
+  its `program` alone; the stored one still has the whole command, encrypted.
 - `POST /v1/apps/{app}/jobs/{job}/run` runs a job of the app's latest spec
   now, with its service, command, env, secrets and timeout (trigger `job`,
   audited as `run.started` and, when it ends, `run.finished`). It ignores
