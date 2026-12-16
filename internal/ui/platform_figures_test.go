@@ -173,7 +173,8 @@ var (
 
 // wordsOf is what html says: its text without the tags.
 func wordsOf(html string) string {
-	return strings.TrimSpace(strings.ReplaceAll(blanks.ReplaceAllString(anyTag.ReplaceAllString(html, " "), " "), "&#39;", "'"))
+	said := blanks.ReplaceAllString(anyTag.ReplaceAllString(html, " "), " ")
+	return strings.TrimSpace(strings.NewReplacer("&#39;", "'", " ,", ",").Replace(said))
 }
 
 // between is what stands in html after from, up to to.
@@ -240,7 +241,7 @@ func TestPlatformPage(t *testing.T) {
 		t.Error("96% has no badge in the error colour")
 	}
 	wantWords(t, "north-2's Docker disk", nodeCell(t, page, "north-2", "Docker disk"), "71%", "29 GB free")
-	wantWords(t, "north-2's memory", nodeCell(t, page, "north-2", "Memory set aside"), "24 of 32 GB", "1 without a limit")
+	wantWords(t, "north-2's memory", nodeCell(t, page, "north-2", "Memory set aside"), "24 of 32 GB", "1 unlimited")
 	wantWords(t, "north-2's cores", nodeCell(t, page, "north-2", "Cores set aside"), "5.5 of 8")
 	wantWords(t, "north-2's containers", nodeCell(t, page, "north-2", "Containers"), "11 running")
 	wantWords(t, "north-2's organisations", nodeCell(t, page, "north-2", "Organisations"), "bluebird, northwind")

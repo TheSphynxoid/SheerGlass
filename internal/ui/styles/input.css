@@ -1974,7 +1974,7 @@
   .meter-old line {
     stroke-dasharray: 3px 3px;
   }
-  .meter-big {
+  .meter-big .meter {
     height: 12px;
     margin: 10px 0 8px;
   }
@@ -2034,6 +2034,76 @@
   }
   .node-link:hover {
     text-decoration-color: currentColor;
+  }
+
+  /* A node's own page. */
+  .node-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--color-edge);
+  }
+  .node-head h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
+    overflow-wrap: anywhere;
+  }
+  .node-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .node-waits {
+    margin: 0;
+    padding: 12px 16px 0;
+    font-size: 13px;
+    color: var(--color-muted);
+  }
+  .node-reported {
+    padding-top: 12px;
+  }
+  .node-reported .time-exact {
+    display: inline;
+    margin-left: 6px;
+  }
+  .node-disks {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    margin-top: 12px;
+    border-top: 1px solid var(--color-edge);
+  }
+  .node-disk {
+    padding: 14px 16px;
+  }
+  .node-disk + .node-disk {
+    border-left: 1px solid var(--color-edge);
+  }
+  .node-disk-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    font-size: 13px;
+  }
+  .node-disk-head h3 {
+    margin: 0 auto 0 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .node-disk .cell-note {
+    margin: 0;
+  }
+  .node-disk .cell-note b {
+    font-weight: 600;
+    color: var(--color-fg);
+  }
+  .tbl.space-tbl td {
+    height: 44px;
   }
 
   /* What needs attention: the gravest first. */
@@ -2348,11 +2418,11 @@
   }
   /* A node is a block of its own, each figure under its name: no disk is out
      of sight, as it would be in a table that scrolls. */
-  .nodes-tbl,
-  .nodes-tbl tbody {
+  :is(.nodes-tbl, .space-tbl),
+  :is(.nodes-tbl, .space-tbl) tbody {
     display: block;
   }
-  .nodes-tbl thead {
+  :is(.nodes-tbl, .space-tbl) thead {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -2389,6 +2459,38 @@
   }
   .stat {
     padding: 12px;
+  }
+  .node-disk + .node-disk {
+    border-top: 1px solid var(--color-edge);
+    border-left: 0;
+  }
+  .node-reported {
+    padding: 0 16px;
+  }
+  /* What and its size on one line, the disk and the time below. */
+  .tbl.space-tbl tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 16px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--color-edge);
+  }
+  .tbl.space-tbl td {
+    height: auto;
+    padding: 0;
+    border: 0;
+  }
+  .space-tbl td:nth-child(2) {
+    order: 1;
+    grid-column: 1 / -1;
+    color: var(--color-muted);
+  }
+  .space-tbl td:nth-child(2)::after {
+    content: " disk";
+  }
+  .space-tbl td:nth-child(4) {
+    order: 2;
+    grid-column: 1 / -1;
   }
   /* A message's text has the whole width, under its badge and Dismiss. */
   .toast-text {

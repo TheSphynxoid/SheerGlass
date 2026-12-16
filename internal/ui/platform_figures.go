@@ -176,7 +176,7 @@ func noLimitNote(n int) []string {
 	if n == 0 {
 		return nil
 	}
-	return []string{strconv.Itoa(n) + " without a limit"}
+	return []string{strconv.Itoa(n) + " unlimited"}
 }
 
 func memorySetAside(n api.PlatformNode) pages.Figure {

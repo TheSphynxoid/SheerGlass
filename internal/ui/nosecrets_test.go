@@ -85,6 +85,7 @@ var readRoutes = map[string]string{
 	"GET /platform/accounts":       "/platform/accounts",
 	"GET /platform/audit":          "/platform/audit",
 	"GET /platform/nodes":          "/platform/nodes",
+	"GET /platform/nodes/{node}":   "/platform/nodes/box",
 	"GET /platform/hosts":          "/platform/hosts",
 	"GET /platform/notify":         "/platform/notify",
 	"GET /platform/cleanup":        "/platform/cleanup",

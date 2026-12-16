@@ -911,7 +911,8 @@ func TestBrowserNoCSPErrors(t *testing.T) {
 var browserPages = []string{"/", "/apps", "/apps/galerie", "/apps/galerie/deployments", "/apps/galerie/domains", "/apps/galerie/env",
 	"/apps/galerie/resources", "/apps/galerie/backups", "/apps/galerie/logs", "/apps/galerie/settings", "/apps/galerie/audit", "/apps/galerie/runs",
 	"/backups", "/logs", "/secrets", "/nodes", "/settings/general", "/settings/backups", "/settings/updates", "/notify", "/notifications",
-	"/audit", "/members", "/tokens", "/approvals", "/account", "/platform", "/platform/nodes", "/platform/accounts"}
+	"/audit", "/members", "/tokens", "/approvals", "/account", "/platform", "/platform/nodes", "/platform/nodes/box",
+	"/platform/accounts"}
 
 // eachPage runs look, the body of a function that returns what is wrong on
 // the page, on each of pages in one browser, and fails for each that has
@@ -1777,7 +1778,7 @@ func TestBrowserAgo(t *testing.T) {
 		for (const [e, c] of now) if (e.textContent !== c.want) bad.push(c.ago + " s: " + e.textContent + ", want " + c.want);
 		passed += 86400000;
 		const minute = repeated.filter((r) => r.ms === 60000);
-		out.minute = minute.length;
+		out.minute = minute.length; // the ages, and the figures of a page that has some
 		// One that grows 30 days old has its exact time once, like the server's.
 		const old = add(2592000, 86400), exactly = document.createElement("span");
 		old.textContent = "29 days ago";
@@ -1815,7 +1816,7 @@ func TestBrowserAgo(t *testing.T) {
 		out.announced = !!real.closest("[aria-live], [role=status], [role=alert], [role=log]");
 		const exact = real.parentElement.querySelector(".time-exact");
 		out.exact = exact.checkVisibility() && /^\d{4}-\d\d-\d\d \d\d:\d\d UTC$/.test(exact.textContent);`})
-	wantOut(t, got, map[string]string{"minute": "1", "bad": "", "old": "2026-11-15 14:20 UTC", "day": "yesterday", "back": "2 days ago", "setBack": "2 days ago",
+	wantOut(t, got, map[string]string{"minute": "2", "bad": "", "old": "2026-11-15 14:20 UTC", "day": "yesterday", "back": "2 days ago", "setBack": "2 days ago",
 		"announced": "false", "changes": "0", "exact": "true"})
 }
 

@@ -133,7 +133,10 @@ func opPages(t *testing.T) (*secretsFixture, []string) {
 	silent := fiveNodes()[1]
 	silent.name, silent.dockerSilent = "south-2", true
 	nodes := append(fiveNodes(), long, silent)
-	pages := []string{"/platform"}
+	pages := []string{"/platform", "/platform/nodes"}
+	for _, n := range nodes {
+		pages = append(pages, "/platform/nodes/"+n.name)
+	}
 	return &secretsFixture{uiFixture: newBox(t, nodes)}, pages
 }
 
