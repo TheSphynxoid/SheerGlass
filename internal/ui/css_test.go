@@ -264,6 +264,127 @@ func TestPanelsAreSolid(t *testing.T) {
 	}
 }
 
+// glassTokens are the translucent grounds a part of the page may have.
+var glassTokens = regexp.MustCompile(`var\(--color-(?:glass[\w-]*|shade|bar|btn)\)`)
+
+const reducedTransparency = "@media (prefers-reduced-transparency: reduce)"
+
+// selectors are the parts of a rule's selector list.
+func selectors(r cssRule) []string {
+	parts := strings.Split(r.selector, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
+}
+
+// TestReducedTransparencyCoversGlass keeps every part with glass in the
+// block for people who asked for less transparency: a blur is off there, and
+// a translucent ground has another.
+func TestReducedTransparencyCoversGlass(t *testing.T) {
+	glass, solid := map[[2]string]bool{}, map[[2]string]string{}
+	for _, r := range cssRules(t) {
+		reduced := slices.Contains(r.within, reducedTransparency)
+		if !reduced && strings.Contains(strings.Join(r.within, " "), "@media") {
+			continue
+		}
+		for _, d := range r.decls {
+			prop := strings.TrimSuffix(d[0], "-color")
+			if prop != "backdrop-filter" && prop != "background" {
+				continue
+			}
+			for _, s := range selectors(r) {
+				switch {
+				case reduced:
+					solid[[2]string{s, prop}] = d[1]
+				case prop == "backdrop-filter" || glassTokens.MatchString(d[1]):
+					glass[[2]string{s, prop}] = true
+				}
+			}
+		}
+	}
+	if len(glass) == 0 {
+		t.Fatal("no glass found: the test looks at nothing")
+	}
+	for g := range glass {
+		got := solid[g]
+		if got == "" || glassTokens.MatchString(got) || g[1] == "backdrop-filter" && got != "none" {
+			t.Errorf("%s has glass (%s), and with reduced transparency %q", g[0], g[1], got)
+		}
+	}
+}
+
+// TestGlassOnlyOnTheFrame keeps blurred glass to what frames the page: the
+// sidebar, the top bar and the ground behind a dialog.
+func TestGlassOnlyOnTheFrame(t *testing.T) {
+	for _, r := range cssRules(t) {
+		for _, d := range r.decls {
+			if d[0] != "backdrop-filter" || d[1] == "none" {
+				continue
+			}
+			for _, s := range selectors(r) {
+				if !slices.Contains([]string{".sidebar", ".topbar", ".modal::backdrop"}, s) {
+					t.Errorf("%s sets backdrop-filter", s)
+				}
+			}
+		}
+	}
+}
+
+func TestReducedMotionStopsAll(t *testing.T) {
+	for _, r := range cssRules(t) {
+		if !slices.Equal(r.within, []string{"@media (prefers-reduced-motion: reduce)"}) ||
+			!slices.Equal(selectors(r), []string{"*", "*::before", "*::after"}) {
+			continue
+		}
+		for _, prop := range []string{"animation", "transition"} {
+			if !slices.Contains(r.decls, [2]string{prop, "none !important"}) {
+				t.Errorf("reduced motion does not set %s: none !important on everything: %v", prop, r.decls)
+			}
+		}
+		return
+	}
+	t.Error("no rule stops all motion when the computer asks for less")
+}
+
+// TestFocusNeverRemoved keeps the focus visible: only the page's main part
+// and a dialog, which take it by script, or a control whose wrapper shows it,
+// may go without an outline.
+func TestFocusNeverRemoved(t *testing.T) {
+	var within []string
+	for _, r := range cssRules(t) {
+		for _, s := range selectors(r) {
+			if w, _, ok := strings.Cut(s, ":focus-within"); ok {
+				within = append(within, w)
+			}
+		}
+	}
+	for _, r := range cssRules(t) {
+		for _, d := range r.decls {
+			if d[0] != "outline" && d[0] != "outline-style" && d[0] != "outline-width" ||
+				!slices.Contains([]string{"none", "0", "0px"}, strings.TrimSuffix(d[1], " !important")) {
+				continue
+			}
+			for _, s := range selectors(r) {
+				name, _, _ := strings.Cut(s, ":")
+				if name == "dialog" || name == "main" || slices.ContainsFunc(within, func(w string) bool { return strings.HasPrefix(s, w+" ") }) {
+					continue
+				}
+				t.Errorf("%s { %s: %s } removes the focus", s, d[0], d[1])
+			}
+		}
+	}
+	for _, f := range cssInputs(t) {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(f, ".templ") && regexp.MustCompile(`\boutline-(?:none|hidden|0)\b`).Match(b) {
+			t.Errorf("%s removes an outline by class", f)
+		}
+	}
+}
+
 // grounds are the opaque colours text and controls sit on.
 var grounds = []string{"bg", "surface-1", "surface-2"}
 

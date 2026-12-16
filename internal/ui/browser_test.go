@@ -45,8 +45,10 @@ type browseOpts struct {
 	// pages from 1; t is driver.js's window.__test.
 	Script        string
 	Width         int  // the page's, in CSS pixels; 0 is 1280
+	Height        int  // the window's; 0 is 800
 	Light         bool // the computer is set to light, else to dark
 	ReducedMotion bool // the computer asks for less motion
+	ForcedColours bool // the computer forces its own few colours (Windows contrast themes)
 	// Do are what t.server(name) runs in the test.
 	Do map[string]func()
 }
@@ -114,6 +116,9 @@ func browseAt(t *testing.T, target string, c *http.Client, path string, o browse
 
 	if o.Width == 0 {
 		o.Width = 1280
+	}
+	if o.Height == 0 {
+		o.Height = 800
 	}
 
 	type answer struct {
@@ -390,12 +395,15 @@ func openPage(ctx context.Context, profile, u string, o browseOpts) error {
 			}
 		}
 	}
-	scheme, motion := "dark", "no-preference"
+	scheme, motion, forced := "dark", "no-preference", "none"
 	if o.Light {
 		scheme = "light"
 	}
 	if o.ReducedMotion {
 		motion = "reduce"
+	}
+	if o.ForcedColours {
+		forced = "active"
 	}
 	conn, err := dialDevTools(ctx, page)
 	if err != nil {
@@ -406,9 +414,10 @@ func openPage(ctx context.Context, profile, u string, o browseOpts) error {
 		method string
 		params map[string]any
 	}{
-		{"Emulation.setDeviceMetricsOverride", map[string]any{"width": o.Width, "height": 800, "deviceScaleFactor": 1, "mobile": false}},
+		{"Emulation.setDeviceMetricsOverride", map[string]any{"width": o.Width, "height": o.Height, "deviceScaleFactor": 1, "mobile": false}},
 		{"Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{
-			{"name": "prefers-color-scheme", "value": scheme}, {"name": "prefers-reduced-motion", "value": motion}}}},
+			{"name": "prefers-color-scheme", "value": scheme}, {"name": "prefers-reduced-motion", "value": motion},
+			{"name": "forced-colors", "value": forced}}}},
 		{"Page.navigate", map[string]any{"url": u}},
 	} {
 		if err := conn.call(c.method, c.params); err != nil {
@@ -880,34 +889,50 @@ func TestBrowserNoCSPErrors(t *testing.T) {
 	}
 }
 
-// No page scrolls sideways, at the widths of a computer, a tablet and a
-// phone: a table wider than its panel scrolls inside it.
-func TestBrowserFitsAt1280(t *testing.T) {
-	t.Parallel()
-	f := browserFixture(t)
-	if _, err := f.svc.CreateToken(context.Background(), apiActor(f.uiFixture, f.dana), api.TokenRequest{Name: "ci", Scopes: []api.Scope{api.ScopeRead}}); err != nil {
-		t.Fatal(err)
-	}
-	pages := []string{"/", "/apps", "/apps/galerie", "/apps/galerie/deployments", "/apps/galerie/domains", "/apps/galerie/env",
-		"/apps/galerie/resources", "/apps/galerie/backups", "/apps/galerie/logs", "/apps/galerie/settings", "/apps/galerie/audit", "/apps/galerie/runs",
-		"/backups", "/logs", "/secrets", "/nodes", "/settings/general", "/settings/backups", "/settings/updates", "/notify", "/notifications",
-		"/audit", "/members", "/tokens", "/approvals", "/account", "/platform", "/platform/nodes", "/platform/accounts"}
+// browserPages are pages of every kind a signed-in person opens.
+var browserPages = []string{"/", "/apps", "/apps/galerie", "/apps/galerie/deployments", "/apps/galerie/domains", "/apps/galerie/env",
+	"/apps/galerie/resources", "/apps/galerie/backups", "/apps/galerie/logs", "/apps/galerie/settings", "/apps/galerie/audit", "/apps/galerie/runs",
+	"/backups", "/logs", "/secrets", "/nodes", "/settings/general", "/settings/backups", "/settings/updates", "/notify", "/notifications",
+	"/audit", "/members", "/tokens", "/approvals", "/account", "/platform", "/platform/nodes", "/platform/accounts"}
+
+// eachPage runs look, the body of a function that returns what is wrong on
+// the page, on each of pages in one browser, and fails for each that has
+// something.
+func eachPage(t *testing.T, f *secretsFixture, pages []string, o browseOpts, look string) browserResult {
+	t.Helper()
 	list, err := json.Marshal(pages)
 	if err != nil {
 		t.Fatal(err)
 	}
+	o.Script = `
+		const pages = ` + string(list) + `;
+		const look = async () => {` + look + `};
+		out["page " + pages[visit - 1]] = location.pathname === pages[visit - 1] ? (await look()).join("; ") : "is " + location.pathname;
+		if (visit < pages.length) { location.href = pages[visit]; await t.leaves(); }`
+	got := browse(t, f.uiFixture, f.client, pages[0], o)
+	for _, p := range pages {
+		if v, ok := got.Out["page "+p]; !ok || v != "" {
+			t.Errorf("%s: %q", p, v)
+		}
+	}
+	return got
+}
+
+// No page scrolls sideways, at the widths of a computer, a tablet and a
+// phone: a table wider than its panel scrolls inside it.
+func TestBrowserFitsAt1280(t *testing.T) {
+	t.Parallel()
+	f := wideTable(t)
 	for _, width := range []int{1280, 900, 390} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			t.Parallel()
-			got := browse(t, f.uiFixture, f.client, pages[0], browseOpts{Width: width, Script: `
-				const pages = ` + string(list) + `;
+			got := eachPage(t, f, browserPages, browseOpts{Width: width}, `
 				const root = document.documentElement;
 				out.width = innerWidth;
 				const bad = [];
 				const title = document.querySelector("main h1"), content = document.querySelector(".content");
 				if (!title || !title.textContent.trim() || !title.getClientRects().length) bad.push("has no title: is it empty?");
 				if (content && content.scrollWidth > content.clientWidth) bad.push("has content " + content.scrollWidth + " px wide, cut off at " + content.clientWidth);
-				if (location.pathname !== pages[visit - 1]) bad.push("is " + location.pathname);
 				if (root.scrollWidth > innerWidth) {
 					const wide = [...document.querySelectorAll("main *, header *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5);
 					bad.push("is " + root.scrollWidth + " px wide, with " + wide.slice(0, 4).map((e) => e.tagName + "." + e.className).join(", "));
@@ -921,17 +946,267 @@ func TestBrowserFitsAt1280(t *testing.T) {
 					else if (box.getBoundingClientRect().right > innerWidth + 0.5) bad.push("has a table whose panel is wider than the screen");
 					else out.scrolling = Number(out.scrolling || 0) + 1;
 				}
-				out["page " + pages[visit - 1]] = bad.join("; ");
-				if (visit < pages.length) { location.href = pages[visit]; await t.leaves(); }`})
+				return bad;`)
 			wantOut(t, got, map[string]string{"width": fmt.Sprint(width)})
-			for _, p := range pages {
-				if v, ok := got.Out["page "+p]; !ok || v != "" {
-					t.Errorf("%s: %q", p, v)
-				}
-			}
 			if width == 390 && got.Out["scrolling"] == "" {
 				t.Error("no page had a table wider than the screen: the test looked at nothing")
 			}
 		})
 	}
+}
+
+// wideTable is a client's UI with a token, whose table is wider than its
+// panel in a window of 920 px.
+func wideTable(t *testing.T) *secretsFixture {
+	t.Helper()
+	f := browserFixture(t)
+	if _, err := f.svc.CreateToken(context.Background(), apiActor(f.uiFixture, f.dana), api.TokenRequest{Name: "ci", Scopes: []api.Scope{api.ScopeRead}}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// Every control can be hit: it is at least 24 by 24 px. A label is part of
+// its checkbox's target, and a link within a sentence is as high as its line.
+func TestBrowserTargets(t *testing.T) {
+	t.Parallel()
+	f := wideTable(t)
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			t.Parallel()
+			got := eachPage(t, f, browserPages, browseOpts{Width: width}, `
+				const bad = [];
+				for (const e of document.querySelectorAll("a[href], button, input:not([type=hidden]), select, textarea, summary")) {
+					if (!e.checkVisibility({ visibilityProperty: true }) || e.matches(".skip-link")) continue;
+					const inText = [...e.parentElement.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+					if (e.matches("a") && getComputedStyle(e).display === "inline" && inText) continue;
+					const r = (e.matches("input") && e.closest("label") || e).getBoundingClientRect();
+					out.looked = Number(out.looked || 0) + 1;
+					if (r.width < 23.99 || r.height < 23.99) bad.push(e.tagName + "." + e.className + " " + r.width + "x" + r.height + " " + e.textContent.trim().slice(0, 30));
+				}
+				return bad;`)
+			if n := got.Out["looked"]; len(n) < 3 {
+				t.Errorf("looked at %q controls: too few", n)
+			}
+		})
+	}
+}
+
+// Escape closes an open menu and gives its button the focus, unless the
+// person has moved on to something else.
+func TestBrowserMenuEscape(t *testing.T) {
+	t.Parallel()
+	f := newUIFixture(t)
+	c := f.signIn(t)
+	got := browse(t, f, c, "/tokens", browseOpts{Script: `
+		const menu = document.querySelector(".tbl details[data-menu]") || document.querySelector("main details[data-menu]") || document.querySelector("details[data-menu]");
+		const button = menu.querySelector("summary");
+		const escape = (from) => from.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		const item = menu.querySelector(".menu-list button, .menu-list a");
+		button.click();
+		item.focus();
+		out.opened = menu.open && document.activeElement === item;
+		escape(item);
+		out.closed = !menu.open;
+		out.focus = document.activeElement === button;
+		button.click();
+		button.blur();
+		escape(document.body);
+		out.fromPage = !menu.open && document.activeElement === button;
+		menu.open = true;
+		const other = document.querySelector(".nav-item");
+		other.focus();
+		escape(other);
+		out.elsewhere = !menu.open && document.activeElement === other;`})
+	wantOut(t, got, map[string]string{"opened": "true", "closed": "true", "focus": "true", "fromPage": "true", "elsewhere": "true"})
+}
+
+// A table scrolled to a row's Actions stays where it is as the menu opens, at
+// any width, and the whole menu can be reached. A table that fits does not
+// grow for it.
+func TestBrowserRowMenuKeepsTheTable(t *testing.T) {
+	t.Parallel()
+	f := wideTable(t)
+	for _, tc := range []struct {
+		width int
+		wide  bool
+	}{{390, true}, {920, true}, {1280, false}} {
+		t.Run(fmt.Sprint(tc.width), func(t *testing.T) {
+			t.Parallel()
+			got := browse(t, f.uiFixture, f.client, "/tokens", browseOpts{Width: tc.width, Script: `
+				const button = document.querySelector(".tbl .row-menu > summary");
+				const box = button.closest(".table-wrap, .panel");
+				const height = box.offsetHeight;
+				box.scrollLeft = 9999;
+				const scrolled = box.scrollLeft, left = button.getBoundingClientRect().left;
+				out.wide = scrolled > 0;
+				button.click();
+				await t.until(() => button.parentElement.open);
+				const list = button.parentElement.querySelector(".menu-list").getBoundingClientRect();
+				const hit = document.elementFromPoint(list.left + 8, list.bottom - 8);
+				out.stays = box.scrollLeft === scrolled && Math.abs(button.getBoundingClientRect().left - left) < 1;
+				out.reached = !!hit && button.parentElement.contains(hit);
+				out.grew = box.offsetHeight > height;`})
+			wantOut(t, got, map[string]string{"wide": fmt.Sprint(tc.wide), "stays": "true", "reached": "true", "grew": fmt.Sprint(tc.wide)})
+		})
+	}
+}
+
+// On a phone every menu of the top bar and of a page's head opens within the
+// window.
+func TestBrowserMenusFitThePhone(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := eachPage(t, f, browserPages, browseOpts{Width: 390}, `
+		const bad = [];
+		for (const menu of document.querySelectorAll(".topbar .menu, .page-head-row .menu")) {
+			menu.open = true;
+			const r = menu.querySelector(".menu-list").getBoundingClientRect();
+			out.menus = Number(out.menus || 0) + 1;
+			if (r.width < 100 || r.left < 0 || r.right > innerWidth) bad.push(menu.querySelector("summary").textContent.trim() + " opens from " + r.left + " to " + r.right);
+			menu.open = false;
+		}
+		return bad;`)
+	if n := got.Out["menus"]; len(n) < 2 {
+		t.Errorf("looked at %q menus: too few", n)
+	}
+}
+
+// What stands in the Overview's email panel and first-run list keeps clear of
+// the panel's edges, and buttons beside each other are equally high.
+func TestBrowserOverviewPanels(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			t.Parallel()
+			got := browse(t, f.uiFixture, f.client, "/", browseOpts{Width: width, Script: `
+				const bad = [];
+				const email = document.querySelector('[aria-labelledby="email-prompt-h"]'), list = document.querySelector(".checklist");
+				out.done = !!list.querySelector("#checklist-done");
+				const look = () => {
+					for (const panel of [email, list]) {
+						const p = panel.getBoundingClientRect();
+						for (const e of panel.querySelectorAll(".btn, .badge, summary, b, p")) {
+							if (!e.checkVisibility()) continue;
+							const range = document.createRange();
+							range.selectNodeContents(e);
+							const r = (e.matches(".btn, .badge") ? e : range).getBoundingClientRect();
+							const gap = Math.min(r.left - p.left, p.right - r.right, r.top - p.top, p.bottom - r.bottom);
+							if (gap < 8) bad.push(e.textContent.trim() + " is " + gap + " px from the edge");
+						}
+					}
+				};
+				look();
+				list.querySelectorAll("details").forEach((d) => { d.open = true; });
+				look();
+				out.bad = bad.join("; ");
+				out.heights = new Set([...email.querySelectorAll(".btn")].map((b) => b.offsetHeight)).size;`})
+			wantOut(t, got, map[string]string{"done": "true", "bad": "", "heights": "1"})
+		})
+	}
+}
+
+// On a short window the sidebar shows the entry of the page it is on, and the
+// page itself has not moved.
+func TestBrowserActiveEntryInView(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			t.Parallel()
+			got := eachPage(t, f, []string{"/platform/audit", "/apps/galerie/audit", "/tokens", "/"}, browseOpts{Width: width, Height: 360}, `
+				const nav = document.querySelector(".nav"), e = nav.querySelector('[aria-current="page"]');
+				const n = nav.getBoundingClientRect(), r = e.getBoundingClientRect();
+				const bad = [];
+				if (nav.scrollTop > 0) out.scrolled = true;
+				if (r.top < n.top || r.bottom > n.bottom) bad.push(e.textContent.trim() + " is at " + r.top + " to " + r.bottom + ", the list at " + n.top + " to " + n.bottom);
+				if (scrollY !== 0) bad.push("the page moved to " + scrollY);
+				if (location.pathname === "/" && nav.scrollTop !== 0) bad.push("the list moved for an entry in view");
+				return bad;`)
+			wantOut(t, got, map[string]string{"scrolled": "true"})
+		})
+	}
+}
+
+// What tells a control's state has a contrast of 3:1, in both themes and with
+// the computer's own colours.
+func TestBrowserControlStates(t *testing.T) {
+	t.Parallel()
+	f := newUIFixture(t)
+	c := f.signIn(t)
+	for _, tc := range []struct {
+		name          string
+		light, forced bool
+	}{{"dark", false, false}, {"light", true, false}, {"forced, dark", false, true}, {"forced, light", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := browse(t, f, c, "/apps", browseOpts{Light: tc.light, ForcedColours: tc.forced, ReducedMotion: true, Script: `
+				const panel = document.createElement("section");
+				panel.className = "panel";
+				panel.innerHTML = '<label class="check"><input type="checkbox" checked id="tick"><input type="radio" checked id="radio"><input type="radio" id="radio-off"></label>' +
+					'<label class="switch"><input type="checkbox" checked id="on"></label><label class="switch"><input type="checkbox" id="off"></label>' +
+					'<div class="bar"><i id="fill"></i></div>';
+				document.querySelector("main").append(panel);
+				const style = (e, pseudo) => getComputedStyle(typeof e === "string" ? document.getElementById(e) : e, pseudo);
+				const pen = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+				// seen is what colours, each painted over the one before, come to on the panel.
+				const seen = (...colours) => {
+					for (const colour of [style(panel).backgroundColor, ...colours]) { pen.fillStyle = colour; pen.fillRect(0, 0, 1, 1); }
+					return [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3);
+				};
+				const lum = (rgb) => rgb.map((v) => v / 255).map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+				const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+				const want = (name, a, b) => { const r = ratio(a, b); out[name] = r >= 3 ? "ok" : r.toFixed(2) + " of " + a + " on " + b; };
+				const ground = (id, pseudo) => style(id, pseudo).backgroundColor;
+				out.forced = matchMedia("(forced-colors: active)").matches;
+				want("tick", seen(ground("tick"), style("tick", "::after").borderRightColor), seen(ground("tick")));
+				for (const id of ["on", "off"]) {
+					want("knob " + id, seen(ground(id), ground(id, "::after")), seen(ground(id)));
+					want("border " + id, seen(style(id).borderTopColor), seen());
+				}
+				out["knob moves"] = style("on", "::after").transform !== style("off", "::after").transform;
+				// A ring of the ground's colour, then the dot: two inset shadows.
+				const shadows = style("radio").boxShadow.match(/(?:rgba?|color|oklab)\([^)]*\)/g) || [];
+				out["radio has a dot"] = shadows.length;
+				want("radio", seen(ground("radio"), shadows[1] || "transparent"), seen(ground("radio")));
+				out["radio off"] = style("radio-off").boxShadow;
+				const bar = document.querySelector("main .bar");
+				want("bar", seen(ground("fill")), seen());
+				want("bar on its track", seen(ground(bar), ground("fill")), seen(ground(bar)));
+				out.track = matchMedia("(forced-colors: active)").matches ? style(bar).borderTopWidth !== "0px" : true;`})
+			wantOut(t, got, map[string]string{
+				"forced": fmt.Sprint(tc.forced), "tick": "ok", "knob on": "ok", "knob off": "ok", "border on": "ok", "border off": "ok",
+				"knob moves": "true", "radio has a dot": "2", "radio": "ok", "radio off": "none", "bar": "ok", "bar on its track": "ok", "track": "true",
+			})
+		})
+	}
+}
+
+// Buttons read as they are written, and one with a long name in it stays in
+// its dialog or panel on a phone.
+func TestBrowserButtonLabels(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/apps/galerie/env", browseOpts{Width: 390, Script: `
+		const styles = [...document.querySelectorAll(".btn, .menu-item, .link")].map((e) => getComputedStyle(e));
+		out.case = [...new Set(styles.map((s) => s.textTransform))].join();
+		out.font = [...new Set(styles.map((s) => s.fontFamily.split(",")[0].replaceAll('"', "")))].join();
+		const long = "Move " + "a-long-app-name-of-thirty-chars" + " to " + "a-long-organisation-name-of-40-characters" + " as " + "another-app-name-of-thirty-char";
+		const bad = [];
+		const dialog = document.querySelector("dialog:has(.modal-actions .btn-primary)");
+		dialog.showModal();
+		const form = document.createElement("section");
+		form.className = "panel";
+		form.innerHTML = '<form class="action-form"><button type="button" class="btn">x</button></form>';
+		document.querySelector("main").append(form);
+		for (const [box, b] of [[dialog, dialog.querySelector(".modal-actions .btn-primary")], [form, form.querySelector(".btn")]]) {
+			b.textContent = long;
+			const p = box.getBoundingClientRect(), r = b.getBoundingClientRect();
+			if (r.left < p.left || r.right > p.right || b.scrollWidth > b.clientWidth) bad.push(box.tagName + ": " + r.left + " to " + r.right + " in " + p.left + " to " + p.right);
+		}
+		const cancel = dialog.querySelector("[data-close-dialog]");
+		if (cancel.offsetHeight > 40) bad.push("Cancel is broken over lines");
+		out.bad = bad.join("; ");`})
+	wantOut(t, got, map[string]string{"case": "none", "font": "Inter", "bad": ""})
 }

@@ -12,8 +12,23 @@
   document.addEventListener("click", function (e) {
     closeMenus(e.target.closest("details[data-menu]"));
   });
+  // Escape gives the focus back to the menu's button, unless it has moved on
+  // to something outside the menu.
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") closeMenus(null);
+    if (e.key !== "Escape" || e.isComposing) return;
+    var a = document.activeElement;
+    var open = document.querySelector("details[data-menu][open]");
+    closeMenus(null);
+    if (open && (!a || a === document.body || open.contains(a))) open.querySelector("summary").focus();
+  });
+
+  // A table too wide for its panel is marked before a row's menu opens in it:
+  // it then goes on scrolling (data-wide in input.css). Any other lets the
+  // menu out over its edge. The keys that open a menu click its button too.
+  document.addEventListener("click", function (e) {
+    var button = e.target.closest(".tbl .row-menu > summary");
+    var box = button && button.closest(".table-wrap, .panel");
+    if (box && !button.parentElement.open) box.toggleAttribute("data-wide", box.scrollWidth > box.clientWidth);
   });
 
   // Modals are <dialog>: data-open-dialog="id" opens one, data-close-dialog
@@ -496,7 +511,18 @@
   }
   document.addEventListener("htmx:load", function (e) { initLogs(e.detail && e.detail.elt); });
 
+  // On a short window the entry of this page may be below the sidebar's edge:
+  // the list alone is scrolled to it, never the page.
+  function showActiveEntry() {
+    var nav = document.querySelector(".nav");
+    var entry = nav && nav.querySelector('[aria-current="page"]');
+    if (!entry) return;
+    var n = nav.getBoundingClientRect(), r = entry.getBoundingClientRect();
+    if (r.top < n.top || r.bottom > n.bottom) nav.scrollTop += r.top - n.top - (nav.clientHeight - r.height) / 2;
+  }
+
   function ready() {
+    showActiveEntry();
     sizeBars(document);
     initCharts(document);
     initLogs(document);

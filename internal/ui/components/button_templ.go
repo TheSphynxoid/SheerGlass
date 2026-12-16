@@ -13,9 +13,9 @@ import templruntime "github.com/a-h/templ/runtime"
 type ButtonKind int
 
 const (
-	// ButtonDefault is neutral frosted glass.
+	// ButtonDefault is neutral.
 	ButtonDefault ButtonKind = iota
-	// ButtonPrimary is frosted glass tinted with the accent.
+	// ButtonPrimary is tinted with the accent.
 	ButtonPrimary
 )
 
@@ -44,7 +44,7 @@ func (p ButtonProps) typ() string {
 	return p.Type
 }
 
-// Button is a frosted-glass button.
+// Button is a button with a label and, if set, an icon.
 func Button(p ButtonProps) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context

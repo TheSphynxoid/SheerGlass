@@ -4,9 +4,9 @@ package components
 type ButtonKind int
 
 const (
-	// ButtonDefault is neutral frosted glass.
+	// ButtonDefault is neutral.
 	ButtonDefault ButtonKind = iota
-	// ButtonPrimary is frosted glass tinted with the accent.
+	// ButtonPrimary is tinted with the accent.
 	ButtonPrimary
 )
 
@@ -35,7 +35,7 @@ func (p ButtonProps) typ() string {
 	return p.Type
 }
 
-// Button is a frosted-glass button.
+// Button is a button with a label and, if set, an icon.
 templ Button(p ButtonProps) {
 	<button type={ p.typ() } class={ p.Kind.class() } { p.Attrs... }>
 		if p.Icon != "" {
