@@ -188,6 +188,7 @@ type Upgrader struct {
 	memFree    func() (int64, bool)
 	sameDisk   func(a, b string) bool
 	writeSpeed func(dir string, size int64) (float64, error)
+	foldWAL    func(ctx context.Context, path string) error
 
 	from         string // the running server's version
 	master       []byte
@@ -313,6 +314,9 @@ func (u *Upgrader) defaults() {
 	}
 	if u.sameDisk == nil {
 		u.sameDisk = sameDisk
+	}
+	if u.foldWAL == nil {
+		u.foldWAL = store.FoldWAL
 	}
 	if u.writeSpeed == nil {
 		u.writeSpeed = writeSpeed

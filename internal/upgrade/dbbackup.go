@@ -124,6 +124,9 @@ func (u *Upgrader) backupDB(ctx context.Context, dir string, m *manifest) error 
 	return nil
 }
 
+// encryptWritten is called once encryptDB has written its file; for tests.
+var encryptWritten = func(path string) {}
+
 // encryptDB writes plain to dir's encryptedDB, flushed, reads it back, and
 // compares. After an error there is none.
 func encryptDB(plain, dir string, master []byte, label string) error {
@@ -136,6 +139,9 @@ func encryptDB(plain, dir string, master []byte, label string) error {
 	r, w := io.Pipe()
 	go func() { w.CloseWithError(atrest.EncryptFile(w, in, master, label+"/"+encryptedDB)) }()
 	err = writeFrom(dst, r, 0o600)
+	if err == nil {
+		encryptWritten(dst)
+	}
 	r.CloseWithError(errors.New("stopped")) // else the other side waits for ever
 	if err != nil {
 		return err
@@ -268,7 +274,7 @@ func writeBesideDB(db string, write func(io.Writer) error) (string, error) {
 // every moment until it is replaced.
 func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 	db := u.Paths.StateDB
-	if err := store.FoldWAL(ctx, db); err != nil {
+	if err := u.foldWAL(ctx, db); err != nil {
 		u.logf("warning: %v; the database is replaced all the same", err)
 	}
 	u.step("WAL folded")

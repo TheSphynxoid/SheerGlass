@@ -793,3 +793,61 @@ func TestUnfinishedUpgradeIsNamed(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// Where the old WAL can't be folded into the old database, it still goes before
+// the backup takes its place: SQLite would apply it to the backup's file.
+func TestRollbackRemovesAWALThatWontFold(t *testing.T) {
+	b := oldBox(t)
+	before := rows(t, b.paths.StateDB)
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	var wal []byte
+	onDB(t, b.paths.StateDB, func(db *sql.DB) {
+		for _, q := range []string{`PRAGMA wal_autocheckpoint=0`, `CREATE TABLE written_since(x)`, `INSERT INTO written_since VALUES ('new')`} {
+			_, err := db.Exec(q)
+			must(t, err)
+		}
+		wal = b.read(b.paths.StateDB + "-wal")
+	})
+	if len(wal) == 0 {
+		t.Fatal("no WAL to try it with")
+	}
+	must(t, os.WriteFile(b.paths.StateDB+"-wal", wal, 0o600))
+	u := b.upgrader(true, false)
+	u.foldWAL = func(context.Context, string) error { return errors.New("it can't be folded") }
+	rp, err := u.PlanRollback("", false, false)
+	must(t, err)
+	must(t, u.Rollback(context.Background(), rp))
+	if fi, err := os.Stat(b.paths.StateDB + "-wal"); err == nil && fi.Size() > 0 {
+		t.Error("the old WAL is still there")
+	}
+	if rows(t, b.paths.StateDB) != before {
+		t.Error("the database is not what it was")
+	}
+}
+
+// A backup that doesn't read back as what was copied stops the upgrade before
+// anything changed.
+func TestBackupThatDoesntReadBackStops(t *testing.T) {
+	b := oldBox(t)
+	before := b.state()
+	old := encryptWritten
+	t.Cleanup(func() { encryptWritten = old })
+	encryptWritten = func(p string) {
+		body := b.read(p)
+		body[len(body)/2] ^= 1
+		must(t, os.WriteFile(p, body, 0o600))
+	}
+	err := b.upgrader(true, false).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "read it back") || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, c := range b.sd.calls {
+		if strings.HasPrefix(c, "stop") || strings.HasPrefix(c, "restart") {
+			t.Errorf("%s was called", c)
+		}
+	}
+	if b.state() != before || len(b.dirs()) != 0 {
+		t.Errorf("something changed: %v", b.dirs())
+	}
+	b.noLeftovers(t)
+}

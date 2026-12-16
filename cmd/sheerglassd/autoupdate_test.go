@@ -154,3 +154,19 @@ func TestARefusalBeforeTheBoxChangedIsNotSkipped(t *testing.T) {
 		t.Fatal("a refusal before the box changed was skipped")
 	}
 }
+
+// What the upgrade says on its way is in the status file, the release token
+// not.
+func TestProgressIsInTheStatus(t *testing.T) {
+	dir := t.TempDir()
+	r := &statusReporter{path: filepath.Join(dir, "status.json"), base: upgrade.Status{From: "v0.4.0", To: "v0.4.2", Auto: true}}
+	r.addSecret("tok-123")
+	r.progress("The control plane is encrypting its database, 3 of 9 (tok-123). Apps keep running.")
+	s, err := upgrade.ReadStatus(filepath.Join(dir, "status.json"))
+	if err != nil || s.State != upgrade.StateUpgrading || s.From != "v0.4.0" || s.To != "v0.4.2" || !s.Auto {
+		t.Fatalf("status = %+v, %v", s, err)
+	}
+	if s.Message != "The control plane is encrypting its database, 3 of 9 (***). Apps keep running." {
+		t.Errorf("message %q", s.Message)
+	}
+}
