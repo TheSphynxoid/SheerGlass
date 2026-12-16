@@ -976,8 +976,9 @@ func wideTable(t *testing.T) *secretsFixture {
 	return f
 }
 
-// Every control can be hit: it is at least 24 by 24 px. A label is part of
-// its checkbox's target, and a link within a sentence is as high as its line.
+// Every control can be hit: it is at least 24 by 24 px, also in a menu, a
+// disclosure or a dialog once that is open. A label is part of its checkbox's
+// target, and a link within a sentence is as high as its line.
 func TestBrowserTargets(t *testing.T) {
 	t.Parallel()
 	f := wideTable(t)
@@ -985,18 +986,39 @@ func TestBrowserTargets(t *testing.T) {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			t.Parallel()
 			got := eachPage(t, f, browserPages, browseOpts{Width: width}, `
-				const bad = [];
-				for (const e of document.querySelectorAll("a[href], button, input:not([type=hidden]), select, textarea, summary")) {
-					if (!e.checkVisibility({ visibilityProperty: true }) || e.matches(".skip-link")) continue;
-					const inText = [...e.parentElement.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
-					if (e.matches("a") && getComputedStyle(e).display === "inline" && inText) continue;
-					const r = (e.matches("input") && e.closest("label") || e).getBoundingClientRect();
-					out.looked = Number(out.looked || 0) + 1;
-					if (r.width < 23.99 || r.height < 23.99) bad.push(e.tagName + "." + e.className + " " + r.width + "x" + r.height + " " + e.textContent.trim().slice(0, 30));
+				const bad = new Set(), seen = new Set();
+				const look = (root, where) => {
+					for (const e of root.querySelectorAll("a[href], button, input:not([type=hidden]), select, textarea, summary")) {
+						if (seen.has(e) || !e.checkVisibility({ visibilityProperty: true }) || e.matches(".skip-link")) continue;
+						seen.add(e);
+						out[where] = Number(out[where] || 0) + 1;
+						const inText = [...e.parentElement.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+						if (e.matches("a") && getComputedStyle(e).display === "inline" && inText) continue;
+						const r = (e.matches("input") && e.closest("label") || e).getBoundingClientRect();
+						if (r.width < 23.99 || r.height < 23.99) bad.add(where + ": " + e.tagName + "." + e.className + " " + r.width + "x" + r.height + " " + e.textContent.trim().slice(0, 30));
+					}
+				};
+				const open = (root) => root.querySelectorAll("details").forEach((d) => { d.open = true; });
+				look(document, "page");
+				open(document);
+				look(document, "menus");
+				for (const d of document.querySelectorAll("dialog")) {
+					if (d.open) d.close();
+					// One in a closed part of the page shows nothing: all are open now.
+					d.showModal();
+					const before = seen.size;
+					look(d, "dialogs");
+					if (seen.size === before) bad.add("dialog " + d.id + " shows no control");
+					d.close();
 				}
-				return bad;`)
-			if n := got.Out["looked"]; len(n) < 3 {
-				t.Errorf("looked at %q controls: too few", n)
+				for (const e of document.querySelectorAll("a[href], button, input:not([type=hidden]), select, textarea, summary")) {
+					if (!seen.has(e) && !e.matches(".skip-link") && !e.closest("template")) bad.add("never shown: " + e.tagName + "." + e.className + " " + e.textContent.trim().slice(0, 30));
+				}
+				return [...bad];`)
+			for _, where := range []string{"page", "menus", "dialogs"} {
+				if n := got.Out[where]; len(n) < 2 {
+					t.Errorf("looked at %q controls in the %s: too few", n, where)
+				}
 			}
 		})
 	}
