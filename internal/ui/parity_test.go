@@ -46,6 +46,8 @@ var parity = []parityRow{
 		APIRoute: "PUT /v1/settings", APIHandler: "handlePutSettings", CLI: "settings set"},
 	{UIRoute: "POST /settings/updates", UIHandler: "updatesUpgrade", ServiceMethod: "RequestUpdate",
 		APIRoute: "POST /v1/update", APIHandler: "handleRequestUpdate", CLI: "upgrade"},
+	{UIRoute: "POST /settings/updates/check", UIHandler: "updatesAskCheck", ServiceMethod: "RequestUpdateCheck",
+		APIRoute: "POST /v1/update/check", APIHandler: "handleRequestUpdateCheck", CLI: "upgrade"},
 	{UIRoute: "POST /recovery-key/confirm", UIHandler: "confirmRecoveryKey", ServiceMethod: "ConfirmRecoveryKey",
 		APIRoute: "POST /v1/recovery-key/confirm", APIHandler: "handleConfirmRecoveryKey", CLI: "recovery-key confirm"},
 	{UIRoute: "POST /apps/{app}/env", UIHandler: "setEnv", ServiceMethod: "SetEnv",

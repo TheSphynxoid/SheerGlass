@@ -28,6 +28,8 @@ import (
 const (
 	// defaultRequestFile is written by the unprivileged sheerglassd.
 	defaultRequestFile = "/var/lib/sheerglassd/upgrade-request.json"
+	// checkRequestFile too; root only watches it (units.CheckPath).
+	checkRequestFile = "/var/lib/sheerglassd/check-request.json"
 	// updateStateDir is root's: status.json, latest.json, security.json,
 	// check.json and stage-* dirs.
 	updateStateDir = "/var/lib/sheerglass-update"

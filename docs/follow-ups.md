@@ -1381,7 +1381,7 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   plane through the public hostname. It waits for bring-your-own-node (its
   node routes, guard and tests exist but stay unreachable).
 - **The operator routes outside `/v1/platform/` move in R2.** `POST
-  /v1/upgrades`, `POST /v1/update` and `POST /v1/join-tokens` need an
+  /v1/upgrades`, `POST /v1/update`, `POST /v1/update/check` and `POST /v1/join-tokens` need an
   operator but live outside the prefix; `TestPlatformRoutesNeedOperator`
   lists them and fails on any other. Fix: move them under `/v1/platform/`.
 - **`_platform` on the apps secrets route stops being accepted in R2.** It

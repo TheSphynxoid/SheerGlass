@@ -38,7 +38,12 @@ func newUpdatesFixtureWith(t *testing.T, releaseConfig string) *updatesFixture {
 	dir := t.TempDir()
 	paths := api.UpdatePaths{Request: filepath.Join(dir, "upgrade-request.json"),
 		Status: filepath.Join(dir, "status.json"), Latest: filepath.Join(dir, "latest.json"),
+		CheckRequest: filepath.Join(dir, "check-request.json"), CheckUnit: filepath.Join(dir, "check.path"), Check: filepath.Join(dir, "check.json"),
 		ReleaseConfig: releaseConfig}
+	unit := "[Path]\nPathChanged=" + paths.CheckRequest + "\nUnit=sheerglass-update-check.service\n"
+	if err := os.WriteFile(paths.CheckUnit, []byte(unit), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	f := newUIFixtureWith(t, func(o *api.Options) { o.Version = "v0.4.0"; o.UpdatePaths = paths })
 	f.signIn(t)
 	return &updatesFixture{uiFixture: f, paths: paths}
@@ -335,7 +340,7 @@ func TestUpdatesNonDefaultOrg(t *testing.T) {
 	f.signInAs(t, olga)
 	for _, path := range []string{"/apps", "/settings/updates"} {
 		b := f.page(t, path)
-		for _, bad := range []string{"is available", "Upgrade to", "Automatic patch updates", "/settings/updates\">Updates"} {
+		for _, bad := range []string{"is available", "Upgrade to", "Automatic patch updates", "/settings/updates\">Updates", "Check now", "Last check"} {
 			if strings.Contains(b, bad) {
 				t.Errorf("%s shows %q to another org", path, bad)
 			}
@@ -350,6 +355,88 @@ func TestUpdatesNonDefaultOrg(t *testing.T) {
 	}
 	if _, err := os.Stat(f.paths.Request); err == nil {
 		t.Error("a request was written for another org")
+	}
+}
+
+// Check now asks the box once, and the page says how the check stands: never
+// done before it is.
+func TestUpdatesCheckNow(t *testing.T) {
+	f := newUpdatesFixture(t)
+	const form, poll = `action="/settings/updates/check"`, `hx-get="/settings/updates/check"`
+	hx := map[string]string{"HX-Request": "true"}
+	shows := func(want []string, not ...string) {
+		t.Helper()
+		b := f.page(t, "/settings/updates")
+		for _, w := range want {
+			if !strings.Contains(b, w) {
+				t.Errorf("page lacks %q", w)
+			}
+		}
+		for _, n := range not {
+			if strings.Contains(b, n) {
+				t.Errorf("page has %q", n)
+			}
+		}
+	}
+	run := func(r upgrade.CheckRun) {
+		t.Helper()
+		if err := upgrade.WriteCheckRun(f.paths.Check, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shows([]string{form, "Check now"}, poll)
+	res := f.post(t, "/settings/updates/check", nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/settings/updates" {
+		t.Fatalf("post: %d", res.StatusCode)
+	}
+	if n := len(f.auditOf(t, "upgrade.check_requested")); n != 1 {
+		t.Fatalf("%d audit entries", n)
+	}
+	shows([]string{poll, "Waiting for the box"}, form, "Finished")
+	run(upgrade.CheckRun{StartedAt: time.Now()})
+	shows([]string{poll, "Checking"}, form, "Finished")
+	if res := f.get(t, f.client, "/settings/updates/check", hx); res.Header.Get("HX-Refresh") != "" {
+		t.Error("refreshed while it runs")
+	}
+	run(upgrade.CheckRun{StartedAt: time.Now(), EndedAt: time.Now()})
+	if res := f.get(t, f.client, "/settings/updates/check", hx); res.Header.Get("HX-Refresh") != "true" {
+		t.Error("not refreshed at its end")
+	}
+	shows([]string{form, "Finished"}, poll)
+	// Too soon: the page says so.
+	res = f.post(t, "/settings/updates/check", nil)
+	if b := body(t, res); res.StatusCode != http.StatusTooManyRequests || !strings.Contains(b, "less than a minute ago") {
+		t.Errorf("again: %d", res.StatusCode)
+	}
+	run(upgrade.CheckRun{StartedAt: time.Now(), EndedAt: time.Now(), Failed: true})
+	shows([]string{"Failed", "journalctl -u sheerglass-update-check"}, poll)
+	// Units of an older release: what to run instead, and no button.
+	if err := os.Remove(f.paths.CheckUnit); err != nil {
+		t.Fatal(err)
+	}
+	shows([]string{"sudo systemctl start sheerglass-update-check.service"}, form)
+	if res := f.post(t, "/settings/updates/check", nil); res.StatusCode != http.StatusConflict {
+		t.Errorf("without the unit: %d", res.StatusCode)
+	}
+}
+
+// Who is no operator sees how the last check went, and no button.
+func TestUpdatesCheckNowIsTheOperators(t *testing.T) {
+	f := newUpdatesFixture(t)
+	ctx := context.Background()
+	code, err := f.svc.CreateInvite(ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), api.InviteRequest{Role: api.RoleOwner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.signInAs(t, f.confirmed(t, code, "ada"))
+	if b := f.page(t, "/settings/updates"); strings.Contains(b, "Check now") || !strings.Contains(b, "Last check") {
+		t.Error("the button is shown, or the last check is not")
+	}
+	if res := f.post(t, "/settings/updates/check", nil); res.StatusCode != http.StatusForbidden {
+		t.Errorf("post: %d", res.StatusCode)
+	}
+	if _, err := os.Stat(f.paths.CheckRequest); err == nil {
+		t.Error("a request was written")
 	}
 }
 

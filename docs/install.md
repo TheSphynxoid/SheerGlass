@@ -111,10 +111,10 @@ From the laptop, copy `bin/linux-<arch>/sheerglassd` and
 install -m 0755 sheerglassd sheerglass-agent /usr/local/bin/
 sheerglassd install-units
 sheerglassd release-config
-systemd-analyze verify /etc/systemd/system/sheerglassd.socket   /etc/systemd/system/sheerglassd.service /etc/systemd/system/sheerglass-agent.service   /etc/systemd/system/sheerglass-update.path /etc/systemd/system/sheerglass-update.service   /etc/systemd/system/sheerglass-update-check.timer /etc/systemd/system/sheerglass-update-check.service
+systemd-analyze verify /etc/systemd/system/sheerglassd.socket   /etc/systemd/system/sheerglassd.service /etc/systemd/system/sheerglass-agent.service   /etc/systemd/system/sheerglass-update.path /etc/systemd/system/sheerglass-update.service   /etc/systemd/system/sheerglass-update-check.timer /etc/systemd/system/sheerglass-update-check.service   /etc/systemd/system/sheerglass-update-check.path
 ```
 
-`install-units` writes seven units and reloads systemd:
+`install-units` writes eight units and reloads systemd:
 
 - `sheerglassd.socket`, which holds the `listen` address,
   `sheerglassd.service` and `sheerglass-agent.service`. The socket keeps the
@@ -140,8 +140,10 @@ systemd-analyze verify /etc/systemd/system/sheerglassd.socket   /etc/systemd/sys
   runs); an upgrade does not revive a failed path unit. `sheerglass-update-check.timer` starts
   `sheerglass-update-check.service` (`sheerglassd upgrade --check`, as root)
   10 minutes after boot and then every 6 hours, with a random delay of up to
-  an hour, to record the latest release and the list of security fixes. Both services keep their state in
-  `/var/lib/sheerglass-update/`. Only the path unit and the timer are
+  an hour, to record the latest release and the list of security fixes.
+  `sheerglass-update-check.path` starts the same service when sheerglassd
+  asks for a check (see "Checking now"). Both services keep their state in
+  `/var/lib/sheerglass-update/`. Only the path units and the timer are
   enabled; the services are started by them.
 
 `release-config` writes `/etc/sheerglass/release.yaml` (root, 0644) unless
@@ -358,10 +360,10 @@ The node keeps its id; its previous node token stops working.
 ```sh
 systemctl enable --now sheerglass-agent
 journalctl -u sheerglass-agent -n 20
-systemctl enable --now sheerglass-update.path sheerglass-update-check.timer
+systemctl enable --now sheerglass-update.path sheerglass-update-check.timer sheerglass-update-check.path
 ```
 
-The last line turns on upgrades on request and the regular release check;
+The last line turns on upgrades on request, and the release check, regular and on request;
 leave it out (or `systemctl disable --now` them later) to upgrade only from
 the laptop.
 
@@ -1318,21 +1320,25 @@ staged release.
 `/etc/sheerglass/release.yaml` with the release's defaults when the box has
 none (as `sheerglassd release-config` does; an existing file is never
 touched, and a failure to write it is a warning, not a failed upgrade). A
-server upgrade installs the four update units (see step 4) with the
+server upgrade installs the five update units (see step 4) with the
 server's own units, and copies them aside the same way. Once the new server
-is healthy, it enables and starts `sheerglass-update.path` and
-`sheerglass-update-check.timer` if this upgrade installed them; units that
+is healthy, it enables and starts `sheerglass-update.path`,
+`sheerglass-update-check.timer` and `sheerglass-update-check.path`, each
+only if this upgrade installed it; units that
 were already there are only rewritten when they changed (and restarted if
 running), never enabled again, so a disabled one stays off. If enabling
 them fails, the upgrade still succeeds: `upgrade.log` and `manifest.json`
 (`warnings`) say so, and `systemctl enable --now sheerglass-update.path
-sheerglass-update-check.timer` finishes the job. A rollback disables and
+sheerglass-update-check.timer sheerglass-update-check.path` finishes the job. A rollback disables and
 removes the update units the upgrade installed, and puts back those that
 were there before (a unit it cannot put back is a warning; the server's
 rollback goes on). Deleting the unit files does not opt a box out: the next
 server upgrade installs them again, and `systemctl mask` is undone the same
 way (the upgrade rewrites the unit file). `systemctl disable --now
-sheerglass-update.path sheerglass-update-check.timer` is the opt-out. An
+sheerglass-update.path sheerglass-update-check.timer
+sheerglass-update-check.path` is the opt-out. The last one is new in
+v0.19.0: an upgrade to it enables that unit also where the others are
+disabled. It does nothing until an operator asks for a check. An
 `--agent-only` upgrade does not touch them.
 
 **How a box upgrades itself.** Once the update units run, a box can upgrade
@@ -1414,6 +1420,32 @@ if every release could be checked; otherwise it is `unreachable`, or what else
 went wrong. A missing running release always counts. Only a development build can find no list
 at all without a problem; `problem` is then empty and `ok_at` is not set. Two
 checks never run at once: the second ends without doing anything.
+
+**Checking now.** A new release can be out for hours before the regular check
+sees it. An operator asks for a check with "Check now" on the Updates page, or:
+
+```sh
+sheerglass upgrade --check        # follows the check and says what it found; installs nothing
+```
+
+sheerglassd writes `/var/lib/sheerglassd/check-request.json`, and
+`sheerglass-update-check.path` starts `sheerglass-update-check.service`, the
+same check as the regular one. Root only sees that the file was written and
+never opens it, so nothing in it can choose a source, a version or a file. The
+page and the command show the check as requested, running, finished or failed,
+with the reason; `/var/lib/sheerglass-update/check.json` has when the last one
+began and ended, however it was started. Only one check runs at a time, and a
+new one can be asked for a minute after the last.
+
+If the box doesn't begin within a minute, or its units can't take the request
+(an older release's, or changed by hand), the page and the command say so. Then
+run the check on the box, and turn the unit on again if you want to:
+
+```sh
+sudo systemctl start sheerglass-update-check.service
+sudo sheerglassd install-units                                  # only if the unit is missing or was changed
+sudo systemctl enable --now sheerglass-update-check.path
+```
 
 **When `older` stays.** Compare the releases on GitHub with the one the server
 runs.
@@ -2153,7 +2185,8 @@ banner stays until there is one.
 
 **When the answer is not known.** The Updates page gives the reason. Mostly the
 check failed: no network, a firewall, or a signature that is wrong. Run it again
-on the box, and read what it says:
+with "Check now" or `sheerglass upgrade --check`, or on the box, where the
+journal says more:
 
 ```sh
 sudo systemctl start sheerglass-update-check.service

@@ -1,0 +1,214 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/units"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
+)
+
+// A release check on request. The check is the root side's, the one its
+// timer starts: this server asks for it by writing a file that
+// sheerglass-update-check.path watches, and reads in check.json how it goes.
+
+// UpdateCheck is the last release check, or the one asked for or running.
+type UpdateCheck struct {
+	// State is "asked", "running", "done", "failed" or "not_started" (asked
+	// for, and the box did not begin); "" when nothing is known of any.
+	State     string    `json:"state"`
+	AskedAt   time.Time `json:"asked_at"`   // the last request of this server; zero for none
+	StartedAt time.Time `json:"started_at"` // zero when it did not begin, or its time is not known
+	EndedAt   time.Time `json:"ended_at"`   // zero until it ends
+	// Message says why it failed or did not start, and what to run.
+	Message string `json:"message"`
+	// ByHand is set when this box can't be asked: why, and what to run
+	// there instead.
+	ByHand string `json:"by_hand"`
+}
+
+// The states of an UpdateCheck.
+const (
+	UpdateCheckAsked      = "asked"
+	UpdateCheckRunning    = "running"
+	UpdateCheckDone       = "done"
+	UpdateCheckFailed     = "failed"
+	UpdateCheckNotStarted = "not_started"
+)
+
+const (
+	// updateCheckEvery is the least time between two checks on request.
+	updateCheckEvery = time.Minute
+	// updateCheckPickup is how long the box may take to begin one; it takes
+	// a second.
+	updateCheckPickup = time.Minute
+	// updateCheckLimit is how long one can run: the service's
+	// TimeoutStartSec, and the time systemd gives it to stop.
+	updateCheckLimit = 17 * time.Minute
+)
+
+const (
+	updateCheckRun     = "To check now, run `sudo systemctl start " + units.CheckService + "` on the box"
+	updateCheckJournal = "`journalctl -u " + units.CheckService + "` on the box says what went wrong."
+	updateCheckNoState = "Checking on request needs state_dir /var/lib/sheerglassd; set it in sheerglassd.yaml and run sheerglassd install-units."
+	updateCheckNoUnit  = "This box can't be asked to check: its unit " + units.CheckPath + " is missing (an older release's units), or was changed by hand. " +
+		updateCheckRun + ". To be able to ask, write the units anew: `sudo sheerglassd install-units && sudo systemctl enable --now " + units.CheckPath + "`."
+	updateCheckNotStarted = "The box did not begin the check within a minute: " + units.CheckPath + " is off, or has stopped. " +
+		updateCheckRun + ". To be able to ask again: `sudo systemctl enable --now " + units.CheckPath + "`."
+)
+
+// updateCheckAt tells from the files how the last check stands at now: req
+// is this server's request, run and sec what the root side wrote; nil for
+// none. A time in the future says nothing: the clock was wrong then, or is.
+func updateCheckAt(now time.Time, req *upgrade.CheckRequest, run *upgrade.CheckRun, sec *upgrade.SecurityFile) *UpdateCheck {
+	out := &UpdateCheck{}
+	if req != nil && req.AskedAt.After(now) {
+		req = nil
+	}
+	if run != nil && (run.StartedAt.After(now) || run.EndedAt.After(now)) {
+		run = nil
+	}
+	if sec != nil && (sec.CheckedAt.IsZero() || sec.CheckedAt.After(now)) {
+		sec = nil
+	}
+	if req != nil {
+		out.AskedAt = req.AskedAt
+	}
+	running := run != nil && run.EndedAt.IsZero() && now.Sub(run.StartedAt) < updateCheckLimit
+	// One that was about to end when it was asked for counts too: the box
+	// doesn't begin a second one meanwhile.
+	answered := req == nil || run != nil && (!run.StartedAt.Before(req.AskedAt) || !run.EndedAt.Before(req.AskedAt))
+	if !running && !answered {
+		out.State = UpdateCheckAsked
+		if now.Sub(req.AskedAt) >= updateCheckPickup {
+			out.State, out.Message = UpdateCheckNotStarted, updateCheckNotStarted
+		}
+		return out
+	}
+	problem := ""
+	switch {
+	case run == nil && sec == nil:
+		return out
+	case run == nil: // the last check was an older release's
+		out.EndedAt, problem = sec.CheckedAt, sec.Problem
+		if problem == "" {
+			out.State = UpdateCheckDone
+			return out
+		}
+	default:
+		out.StartedAt, out.EndedAt = run.StartedAt, run.EndedAt
+		switch {
+		case running:
+			out.State = UpdateCheckRunning
+			return out
+		case run.EndedAt.IsZero():
+			out.State, out.Message = UpdateCheckFailed, "The check did not finish. "+updateCheckJournal
+			return out
+		case !run.Failed:
+			out.State = UpdateCheckDone
+			return out
+		}
+		if sec != nil && !sec.CheckedAt.Before(run.StartedAt) {
+			problem = sec.Problem
+		}
+	}
+	out.State = UpdateCheckFailed
+	switch problem {
+	case "":
+		out.Message = "The check failed."
+	case upgrade.SecurityUnreachable:
+		out.Message = "GitHub gave no usable answer, or release.yaml or its token could not be read."
+	default:
+		out.Message = problemText(problem)
+	}
+	out.Message += " " + updateCheckJournal
+	return out
+}
+
+// updateCheckByHand says why the box can't be asked for a check and what to
+// run instead; "" when it can. It reads the unit that takes the request:
+// one of an older release is not there, and one that is masked or changed
+// may not name the file.
+func (s *Service) updateCheckByHand() string {
+	if s.updatePaths.CheckRequest == "" {
+		return updateCheckNoState
+	}
+	b, err := os.ReadFile(s.updatePaths.CheckUnit)
+	if err != nil {
+		return updateCheckNoUnit
+	}
+	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	if !slices.Contains(lines, "PathChanged="+s.updatePaths.CheckRequest) || !slices.Contains(lines, "Unit="+units.CheckService) {
+		return updateCheckNoUnit
+	}
+	return ""
+}
+
+// updateCheck is how the last check stands, for the default org.
+func (s *Service) updateCheck(now time.Time) *UpdateCheck {
+	p := s.updatePaths
+	out := updateCheckAt(now, readOptional(p.CheckRequest, upgrade.ReadCheckRequest), readOptional(p.Check, upgrade.ReadCheckRun),
+		readOptional(p.Security, upgrade.ReadSecurity))
+	out.ByHand = s.updateCheckByHand()
+	return out
+}
+
+// RequestUpdateCheck asks the box to look for releases now, and answers how
+// the check stands. One that was asked for or runs is not asked for again;
+// within a minute of the last one, however it was started, it refuses.
+func (s *Service) RequestUpdateCheck(ctx context.Context, a Actor) (*UpdateCheck, error) {
+	if a.Org != s.settings.DefaultOrg() {
+		return nil, serviceErr(KindForbidden, "updates belong to the default org")
+	}
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	now := time.Now().UTC()
+	c := s.updateCheck(now)
+	if c.ByHand != "" {
+		if s.updatePaths.CheckRequest == "" {
+			return nil, serviceErr(KindUnavailable, "%s", c.ByHand)
+		}
+		return nil, serviceErr(KindConflict, "%s", c.ByHand)
+	}
+	if c.State == UpdateCheckAsked || c.State == UpdateCheckRunning {
+		return c, nil
+	}
+	last := c.AskedAt
+	if c.StartedAt.After(last) {
+		last = c.StartedAt
+	}
+	if wait := updateCheckEvery - now.Sub(last); !last.IsZero() && wait > 0 {
+		return nil, serviceErr(KindRateLimited, "The box checked less than a minute ago. Ask again in %d seconds.", int(wait/time.Second)+1)
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "upgrade.check_requested", Target: "sheerglass"}); err != nil {
+		return nil, err
+	}
+	if err := upgrade.WriteCheckRequest(s.updatePaths.CheckRequest, upgrade.CheckRequest{AskedAt: now}); err != nil {
+		return nil, err
+	}
+	return s.updateCheck(now), nil
+}
+
+func (s *Server) handleRequestUpdateCheck(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.RequestUpdateCheck(r.Context(), p.as(r.Context()))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, out)
+}
+
+// RequestUpdateCheck asks the box to look for releases now
+// (POST /v1/update/check).
+func (c *Client) RequestUpdateCheck(ctx context.Context) (*UpdateCheck, error) {
+	var out UpdateCheck
+	if _, err := c.do(ctx, http.MethodPost, "/v1/update/check", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

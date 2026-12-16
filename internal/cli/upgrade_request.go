@@ -64,7 +64,7 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 				fmt.Fprintln(c.Stdout, "no newer release is known, but there may be one: see above")
 				return nil
 			}
-			fmt.Fprintln(c.Stdout, "no newer release is known; the box checks every 6 hours")
+			fmt.Fprintln(c.Stdout, "no newer release is known; the box checks every 6 hours, or now with sheerglass upgrade --check")
 			return nil
 		}
 		target = info.Latest

@@ -41,6 +41,34 @@ func updateState(state string) (components.BadgeKind, string) {
 	return components.BadgeNeutral, state
 }
 
+// checkView is the last release check as the page shows it.
+func checkView(c *api.UpdateCheck, operator bool) pages.CheckView {
+	if c == nil {
+		return pages.CheckView{}
+	}
+	var v pages.CheckView
+	switch c.State {
+	case api.UpdateCheckAsked:
+		v = pages.CheckView{Kind: components.BadgeAccent, Word: "Requested", Line: "Waiting for the box to begin.", Active: true}
+	case api.UpdateCheckRunning:
+		v = pages.CheckView{Kind: components.BadgeAccent, Word: "Checking", Line: "since " + when(c.StartedAt), Active: true}
+	case api.UpdateCheckDone:
+		v = pages.CheckView{Kind: components.BadgeOK, Word: "Finished", Line: when(c.EndedAt)}
+	case api.UpdateCheckFailed:
+		v = pages.CheckView{Kind: components.BadgeErr, Word: "Failed", Line: c.Message}
+		if !c.EndedAt.IsZero() {
+			v.Line = when(c.EndedAt) + ". " + c.Message
+		}
+	case api.UpdateCheckNotStarted:
+		v = pages.CheckView{Kind: components.BadgeErr, Word: "Not started", Line: c.Message}
+	}
+	if operator {
+		v.ByHand = c.ByHand
+		v.CanAsk = c.ByHand == "" && !v.Active
+	}
+	return v
+}
+
 // updateView is info as the page shows it.
 func updateView(info *api.UpdateInfo, owner bool, now time.Time) pages.UpdateView {
 	v := pages.UpdateView{Running: info.Running, AutoPatch: info.AutoPatch, Owner: owner}
@@ -121,7 +149,9 @@ func (u *UI) updatesProps(r *http.Request, q *request) (pages.UpdatesProps, erro
 	if err != nil {
 		return pages.UpdatesProps{}, err
 	}
-	return pages.UpdatesProps{Layout: u.shell(r, q, "Updates", "settings"), CSRF: q.csrf(), View: updateView(info, u.svc.UpdatesOrg(q.sess.Org), time.Now())}, nil
+	v := updateView(info, u.svc.UpdatesOrg(q.sess.Org), time.Now())
+	v.Check = checkView(info.Check, u.actor(q).Operator)
+	return pages.UpdatesProps{Layout: u.shell(r, q, "Updates", "settings"), CSRF: q.csrf(), View: v}, nil
 }
 
 // updatesPage shows the Updates page.
@@ -154,8 +184,34 @@ func (u *UI) updatesStatus(w http.ResponseWriter, r *http.Request, q *request) {
 // service refuses what it must (not the default org, a request or upgrade
 // already under way, a version that is not newer); the page then says why.
 func (u *UI) updatesUpgrade(w http.ResponseWriter, r *http.Request, q *request) {
-	version := formValue(r, "version")
-	if err := u.svc.RequestUpdate(r.Context(), u.actor(q), version); err != nil {
+	u.updatesAnswer(w, r, q, u.svc.RequestUpdate(r.Context(), u.actor(q), formValue(r, "version")))
+}
+
+// updatesAskCheck asks the box to look for releases now.
+func (u *UI) updatesAskCheck(w http.ResponseWriter, r *http.Request, q *request) {
+	_, err := u.svc.RequestUpdateCheck(r.Context(), u.actor(q))
+	u.updatesAnswer(w, r, q, err)
+}
+
+// updatesCheck is the last check's fragment, polled while one is under way.
+func (u *UI) updatesCheck(w http.ResponseWriter, r *http.Request, q *request) {
+	info, err := u.svc.UpdateInfo(r.Context(), u.actor(q))
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	v := checkView(info.Check, u.actor(q).Operator)
+	if isHTMX(r) && !v.Active {
+		// It ended: the releases, the security panel and the button change too.
+		w.Header().Set("HX-Refresh", "true")
+	}
+	render(w, r, http.StatusOK, pages.CheckStatus(v))
+}
+
+// updatesAnswer ends a post of the Updates page: the page again, with why
+// when err is a refusal.
+func (u *UI) updatesAnswer(w http.ResponseWriter, r *http.Request, q *request, err error) {
+	if err != nil {
 		code, _ := api.ErrorStatus(err)
 		n := appNotice("update", err)
 		if code == http.StatusInternalServerError {

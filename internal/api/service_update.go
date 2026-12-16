@@ -27,6 +27,10 @@ type UpdatePaths struct {
 	// Security is security.json, the root side's list of every published
 	// release, beside the security notice.
 	Security string
+	// CheckRequest is the file this server writes to ask for a release check,
+	// CheckUnit the unit that watches it, and Check where the root side says
+	// how the last check went.
+	CheckRequest, CheckUnit, Check string
 	// ReleaseConfig is release.yaml, which the on-demand release check
 	// reads for the repository and API URL; empty turns the check off.
 	ReleaseConfig string
@@ -54,6 +58,9 @@ type UpdateInfo struct {
 	// Security is whether the running version has a known security problem;
 	// null for whoever may not see it.
 	Security *SecurityState `json:"security"`
+	// Check is the last release check, or the one under way; null for an
+	// organisation that updates don't belong to.
+	Check *UpdateCheck `json:"check"`
 }
 
 // UpdateStuckAfter is how long a request file may wait before it counts as
@@ -137,6 +144,7 @@ func (s *Service) UpdateInfo(ctx context.Context, a Actor) (*UpdateInfo, error) 
 	if _, stuck, err := s.requestState(time.Now()); err == nil {
 		out.Stuck = stuck
 	}
+	out.Check = s.updateCheck(time.Now())
 	return out, nil
 }
 

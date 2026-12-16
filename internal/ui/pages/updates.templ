@@ -28,6 +28,8 @@ type UpdateView struct {
 	// Doubt: the signed check can't be relied on, which the time in Checked
 	// does not tell. Never: no check was in order, so there is no time.
 	Doubt, Never bool
+	// Check is the last release check, and Check now.
+	Check CheckView
 	// AutoPatch is the automatic patch updates setting.
 	AutoPatch bool
 	// Active: a request waits or an upgrade runs, so the status polls.
@@ -44,6 +46,19 @@ type UpdateView struct {
 	Word            string
 	From, To        string
 	Message, Backup string
+}
+
+// CheckView is the last release check: its state as a badge and a line on it.
+type CheckView struct {
+	Kind       components.BadgeKind
+	Word, Line string
+	// Active: one was asked for or runs, so the state polls.
+	Active bool
+	// CanAsk shows the Check now button: an operator, a box that takes the
+	// request, and no check under way. ByHand is why the box can't be asked
+	// and what to run there instead, for an operator.
+	CanAsk bool
+	ByHand string
 }
 
 // SecurityView is the security panel: the answer as a badge, the last check
@@ -133,8 +148,23 @@ templ Updates(p UpdatesProps) {
 						}
 						<a href="/settings/general">Change in Settings</a>
 					</dd>
+					<dt>Last check</dt>
+					<dd>
+						@CheckStatus(p.View.Check)
+					</dd>
 				}
 			</dl>
+			if p.View.Check.ByHand != "" {
+				<p class="panel-note">{ p.View.Check.ByHand }</p>
+			}
+			if p.View.Check.CanAsk {
+				<form method="post" action="/settings/updates/check">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<div class="setting-actions">
+						<button type="submit" class="btn">Check now</button>
+					</div>
+				</form>
+			}
 			if len(p.View.Targets) > 0 {
 				<div class="setting-actions">
 					for i, v := range p.View.Targets {
@@ -155,6 +185,29 @@ templ Updates(p UpdatesProps) {
 				@UpdateStatus(p.View)
 			</section>
 		}
+	}
+}
+
+// CheckStatus is how the last release check stands: the fragment the page
+// holds and the check's route answers. It polls while one is under way.
+templ CheckStatus(v CheckView) {
+	if v.Active {
+		<div id="update-check" hx-get="/settings/updates/check" hx-trigger="every 2s" hx-swap="outerHTML">
+			@checkStatusBody(v)
+		</div>
+	} else {
+		<div id="update-check">
+			@checkStatusBody(v)
+		</div>
+	}
+}
+
+templ checkStatusBody(v CheckView) {
+	if v.Word == "" {
+		<span class="cell-muted">None yet</span>
+	} else {
+		@components.Badge(v.Kind, v.Word)
+		<span class="cell-muted">{ v.Line }</span>
 	}
 }
 

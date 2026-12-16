@@ -10,6 +10,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
 
 func TestInstallUnitsWritesTheSocketFromListen(t *testing.T) {
@@ -81,6 +82,24 @@ func TestReleaseConfigWritesOnlyIfAbsent(t *testing.T) {
 	if err := run([]string{"release-config", "--path", filepath.Join(t.TempDir(), "nodir", "release.yaml")}, out); err == nil {
 		t.Fatal("a missing directory was not an error")
 	}
+}
+
+// The server writes the file that the unit watches, and looks for that unit.
+func TestTheCheckUnitWatchesTheServersRequest(t *testing.T) {
+	all, err := units.All("127.0.0.1:7700", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := serverUpdatePaths("/var/lib/sheerglassd")
+	if p.CheckUnit != "/etc/systemd/system/sheerglass-update-check.path" || p.Check != "/var/lib/sheerglass-update/check.json" {
+		t.Fatalf("%+v", p)
+	}
+	for _, u := range all {
+		if u.Name == units.CheckPath && strings.Contains(u.Content, "\nPathChanged="+p.CheckRequest+"\n") {
+			return
+		}
+	}
+	t.Fatalf("no unit watches %s", p.CheckRequest)
 }
 
 func TestInstallUnitsWritesTheUpdateUnits(t *testing.T) {

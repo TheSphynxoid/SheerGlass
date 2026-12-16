@@ -129,7 +129,7 @@ These come before everything else in this guide.
   takes `--server <url>` and `--token-file <path>` to override it.
   Each API route needs a permission (see Permissions and roles below), on
   the app it names or at organisation scope, or the operator flag for
-  `POST /v1/update`, `POST /v1/upgrades`, `POST /v1/join-tokens` and
+  `POST /v1/update`, `POST /v1/update/check`, `POST /v1/upgrades`, `POST /v1/join-tokens` and
   `POST /v1/platform/invites`; a run whose env holds secrets (given with
   `--secret`, or its service's own: its `secrets:` and env from a secret or
   a database url) needs `secrets.read` too, to start by hand and to read
@@ -2009,7 +2009,7 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   current pin: `sheerglassd join-token` says so, and that node needs
   `pins add <staged pin>` before the activation.
 - `sheerglassd install-units` writes the systemd units, the update units
-  (`sheerglass-update.path`/`.service`, `sheerglass-update-check.timer`/`.service`)
+  (`sheerglass-update.path`/`.service`, `sheerglass-update-check.timer`/`.path`/`.service`)
   included. It enables none of them.
 - `sheerglassd release-config [--path FILE]` writes
   `/etc/sheerglass/release.yaml` (the release repository, the API and the
@@ -2023,7 +2023,7 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   in `/var/lib/sheerglass-update/status.json`; the log in
   `journalctl -u sheerglass-update`.
 - `sheerglassd upgrade --check` is what `sheerglass-update-check.service`
-  runs every 6 hours: it records the latest published release in
+  runs, every 6 hours and when an operator asks (below): it records the latest published release in
   `/var/lib/sheerglass-update/latest.json`, and the signed list of security
   fixes in `security.json` beside it (`problem` there says why the last check
   could not bring it up to date). `sheerglassd` (unprivileged) takes the
@@ -2061,6 +2061,16 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   attempt completed, failed or rolled back, except a failure before
   anything changed (no `backup`), which it asks for again 24 hours after
   it. A manual upgrade can still install it. Only the default org may request updates.
+- `POST /v1/update/check` (no body, operator permission, 202) asks the box to
+  run that check now. The answer, and `check` in `GET /v1/update`, say how it
+  stands: `state` (`asked`, `running`, `done`, `failed`, or `not_started`: the
+  box did not begin within a minute; empty when none is known), `asked_at`,
+  `started_at`, `ended_at`, `message` (why it failed or did not start, and what
+  to run) and `by_hand` (set when this box can't be asked: what to run there
+  instead). While one is asked for or runs, a second request answers the same
+  one; within a minute of the last it answers 429, and 409 with the command to
+  run when the box's units are an older release's or were changed by hand. An
+  agent is refused it, as it is refused an update.
 - `security` in `GET /v1/update` says whether the running version has a known
   security problem: `state` (`affected`, `not_affected` or `unknown`),
   `reason` (why it is unknown, or what is wrong with the check, and what to
@@ -2198,6 +2208,7 @@ pin. `sheerglassd tls` reference: "Nodes and tokens" above.
 ```sh
 sheerglass upgrade                             # ask the box to install the latest signed release, and follow it
 sheerglass upgrade --to v1.2.3 --yes           # a named release, without the question
+sheerglass upgrade --check                     # look for new releases now; installs nothing
 sheerglass rollback --ssh ubuntu@box           # shows the plan, then asks
 ```
 
@@ -2226,12 +2237,20 @@ stops following, the upgrade may still run: `sheerglass upgrade` shows the last
 request's status before it asks, and `journalctl -u sheerglass-update` on the
 box has the log.
 
+**`upgrade --check`** asks the box to look for releases now instead of within
+6 hours. It prints `asked` and `running` while the box does, then the time it
+was done and the newer release, if any. It exits non-zero with the reason when
+the check failed, did not start within a minute, or can't be asked for (within
+a minute of the last one, or on a box with older units). `--no-wait` returns
+once the box is asked. Needs an operator.
+
 The web UI does the same: when the box saw a newer release every page shows
 "SheerGlass vX is available — Update", linking to `/settings/updates`, and
 names the newest patch of the running minor too when vX is of a newer one. That page
 shows the running and latest release (and that patch), the last attempt (state, message,
 backup directory) and the `updates.auto_patch` setting, and an "Upgrade to vX"
-button for each (confirm dialog, then it follows the state every 2 seconds). Only the
+button for each (confirm dialog, then it follows the state every 2 seconds).
+It also shows the last check, with a "Check now" button for an operator. Only the
 default org sees more than the running version. The deployments list shows
 each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
 - `--to vX.Y.Z` names the release (default: the latest). The box refuses one

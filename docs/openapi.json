@@ -2774,11 +2774,48 @@
         },
         "type": "object"
       },
+      "UpdateCheck": {
+        "description": "UpdateCheck is the last release check, or the one asked for or running.",
+        "properties": {
+          "asked_at": {
+            "description": "the last request of this server; zero for none",
+            "format": "date-time",
+            "type": "string"
+          },
+          "by_hand": {
+            "description": "ByHand is set when this box can't be asked: why, and what to run there instead.",
+            "type": "string"
+          },
+          "ended_at": {
+            "description": "zero until it ends",
+            "format": "date-time",
+            "type": "string"
+          },
+          "message": {
+            "description": "Message says why it failed or did not start, and what to run.",
+            "type": "string"
+          },
+          "started_at": {
+            "description": "zero when it did not begin, or its time is not known",
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "description": "State is \"asked\", \"running\", \"done\", \"failed\" or \"not_started\" (asked for, and the box did not begin); \"\" when nothing is known of any.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateInfo": {
         "description": "UpdateInfo answers GET /v1/update: what runs, the newest release the box saw and the newest patch of the running minor, the request waiting for the root side, and the last request's progress. Fields the box has no file for are empty.",
         "properties": {
           "auto_patch": {
             "type": "boolean"
+          },
+          "check": {
+            "$ref": "#/components/schemas/UpdateCheck",
+            "description": "Check is the last release check, or the one under way; null for an organisation that updates don't belong to."
           },
           "checked_at": {
             "format": "date-time",
@@ -9921,6 +9958,39 @@
           }
         },
         "summary": "Ask the box to install a release.",
+        "tags": [
+          "update"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/update/check": {
+      "post": {
+        "operationId": "RequestUpdateCheck",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateCheck"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Ask the box to look for new releases now, at most once a minute.",
         "tags": [
           "update"
         ],

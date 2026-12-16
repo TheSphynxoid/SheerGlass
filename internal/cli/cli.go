@@ -152,6 +152,7 @@ commands:
   resource import postgres <app>/<db> --from-container <name> --database <name> --user <user> [--replace]
   resource import volume <app>/<volume> --from-path <dir> [--replace]
   upgrade [--to vX.Y.Z] [--yes] [--no-wait]   (ask the box to install a signed release; default: the latest)
+  upgrade --check [--no-wait]    (ask the box to look for new releases now; installs nothing)
   upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--from <dir>]
                                  (recovery: copy this build over SSH, as before)
   self-update [--check] [--to vX.Y.Z] [--yes] [--json]

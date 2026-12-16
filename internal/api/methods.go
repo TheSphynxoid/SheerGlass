@@ -328,7 +328,9 @@ var methodTable = map[string]methodDecl{
 	"RecordSelfBackup":    {check: operatorCheck(), risk: notRisky},
 	"RecordUpgrade":       {check: operatorCheck(), risk: notRisky},
 	"RequestUpdate":       {check: operatorCheck(), risk: always("update the box")},
-	"SelfBackupTarget":    {check: operatorCheck(), risk: notRisky, reads: true},
+	// Installs nothing; an agent is refused it like every operator method.
+	"RequestUpdateCheck": {check: operatorCheck(), risk: always("make the box look for releases")},
+	"SelfBackupTarget":   {check: operatorCheck(), risk: notRisky, reads: true},
 }
 
 // methodsWhere is f of each method of methodTable for which f says so.
