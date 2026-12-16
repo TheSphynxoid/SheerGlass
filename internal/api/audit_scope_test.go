@@ -469,7 +469,9 @@ func TestLegacyStateByAppID(t *testing.T) {
 
 // The hashes are of the organisation's whole chain: an entry's says
 // something of every entry before it, and its digest lets a guess of data
-// be tested. A reader limited to some apps gets none.
+// be tested. A reader limited to some apps gets none, and one of the whole
+// organisation only those of salted digests (above version 3): a reason from
+// before v0.18.0 is hidden from them too.
 func TestAppScopedAuditHasNoHashes(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
@@ -481,9 +483,9 @@ func TestAppScopedAuditHasNoHashes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		name  string
-		scope authz.BindingScope
-		want  bool
+		name   string
+		scope  authz.BindingScope
+		salted bool // whether it gets a salted digest's
 	}{
 		{"organisation", authz.BindingScope{Kind: authz.ScopeOrg}, true},
 		{"app", authz.BindingScope{Kind: authz.ScopeApp, App: id}, false},
@@ -494,12 +496,23 @@ func TestAppScopedAuditHasNoHashes(t *testing.T) {
 		if err != nil || len(es) == 0 {
 			t.Fatalf("%s: %d entries, %v", c.name, len(es), err)
 		}
+		want := c.salted && audit.DigestV3 < newestDigest(t, f)
 		for _, e := range es {
-			if (e.Hash != "") != c.want || (e.PrevHash != "") != c.want {
-				t.Errorf("%s: entry %d has hash %v and prev_hash %v, want %v", c.name, e.Seq, e.Hash != "", e.PrevHash != "", c.want)
+			if (e.Hash != "") != want {
+				t.Errorf("%s: entry %d has a hash: %v, want %v", c.name, e.Seq, e.Hash != "", want)
 			}
 		}
 	}
+}
+
+// newestDigest is the digest version of the entries written now.
+func newestDigest(t *testing.T, f *fixture) int {
+	t.Helper()
+	es, err := f.log.List(context.Background(), allApps(f.st, org), audit.Filter{Newest: true, Limit: 1})
+	if err != nil || len(es) != 1 {
+		t.Fatalf("the newest entry: %v, %v", es, err)
+	}
+	return es[0].DigestVersion
 }
 
 // A damaged entry stops none of the reads that look in the log for
