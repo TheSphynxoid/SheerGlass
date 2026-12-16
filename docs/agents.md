@@ -1679,7 +1679,7 @@ both, for a while (`--for`) or until removed. It stops email only: the
 inbox always gets the event, a critical one above all. A mute is audited
 as `notify.mute` and `notify.unmute`.
 
-In the web UI the bell beside the sign-out menu shows how many are unread
+In the web UI the bell beside the Account menu shows how many are unread
 ("99+" above 99) and opens the Inbox page, which filters by organisation,
 app and severity, marks all read, and lists, adds and removes your mutes.
 

@@ -146,25 +146,121 @@ func TestContrastMaths(t *testing.T) {
 	}
 }
 
-var colourLiteral = regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl)a?\(`)
+// colourNames are CSS's named colours. transparent and currentColor are not
+// among them: they carry no colour of their own.
+const colourNames = `aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet
+brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue
+darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange
+darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise
+darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia
+gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo
+ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan
+lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue
+lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon
+mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue
+mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin
+navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen
+paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red
+rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue
+slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white
+whitesmoke yellow yellowgreen`
+
+var (
+	colourLiteral = regexp.MustCompile(`(?i)#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(|\b(?:` +
+		strings.Join(strings.Fields(colourNames), "|") + `)\b`)
+	// cssReference is what may hold a colour's name without being one: a
+	// custom property or a file.
+	cssReference = regexp.MustCompile(`--[\w-]+|url\([^)]*\)`)
+)
+
+// colourIn is the first colour written out in a value, or "".
+func colourIn(value string) string {
+	return colourLiteral.FindString(cssReference.ReplaceAllString(value, ""))
+}
+
+func TestColourIn(t *testing.T) {
+	for _, v := range []string{"#fff", "#0F0F0F", "RGB(0 0 0)", "rgba(0, 0, 0, 0.3)", "hsl(0 0% 0%)", "hwb(0 0% 0%)",
+		"lab(0 0 0)", "oklch(0 0 0)", "color(srgb 0 0 0)", "white", "1px solid Orange", "color-mix(in srgb, white 6%, black)"} {
+		if colourIn(v) == "" {
+			t.Errorf("%q holds a colour that was not seen", v)
+		}
+	}
+	for _, v := range []string{"transparent", "currentColor", "var(--color-ok)", "var(--red)", `url("/assets/white.svg")`,
+		"color-mix(in srgb, var(--color-fg) 6%, transparent)", "nowrap"} {
+		if m := colourIn(v); m != "" {
+			t.Errorf("%q holds no colour, %q was seen", v, m)
+		}
+	}
+}
 
 // TestNoColourOutsideTokens keeps every colour of the UI a token, so that a
-// theme is a set of values: a literal may stand only in @theme or in a rule
-// that sets nothing but custom properties (and the color-scheme that goes
-// with them).
+// theme is a set of values: a colour is written out only as a --color- token
+// of the one @theme and of the light blocks.
 func TestNoColourOutsideTokens(t *testing.T) {
+	themes := 0
 	for _, r := range cssRules(t) {
-		values := !slices.ContainsFunc(r.decls, func(d [2]string) bool {
-			return !strings.HasPrefix(d[0], "--") && d[0] != "color-scheme"
-		})
-		if strings.HasPrefix(r.selector, "@theme") || values {
+		if strings.HasPrefix(r.selector, "@theme") {
+			if themes++; r.selector != "@theme static" || themes > 1 {
+				t.Errorf("%s: keep every token in the one @theme static, which the theme tests read", r.selector)
+			}
+		}
+		values := slices.Contains([]string{"@theme static", lightForced, lightSystem, lightPrint}, r.selector)
+		for _, d := range r.decls {
+			if m := colourIn(d[1]); m != "" && !(values && strings.HasPrefix(d[0], "--color-")) {
+				t.Errorf("%s { %s: %s }: the colour %q is not a --color- token", r.selector, d[0], d[1], m)
+			}
+		}
+	}
+}
+
+// arbitraryValue is a Tailwind class that writes its value out: bg-[#fff].
+var arbitraryValue = regexp.MustCompile(`-\[[^\]\s]+\]`)
+
+// TestNoColourInTemplates keeps the templates and app.js to the same tokens.
+// With Tailwind's own palette switched off, a class such as bg-white makes
+// no rule.
+func TestNoColourInTemplates(t *testing.T) {
+	if got := cssBlock(t, "@theme static")["--color-*"]; got != "initial" {
+		t.Errorf("@theme static sets --color-* to %q, want initial: Tailwind's palette is on", got)
+	}
+	for _, f := range cssInputs(t) {
+		if !strings.HasSuffix(f, ".templ") && !strings.HasSuffix(f, ".js") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range arbitraryValue.FindAllString(string(b), -1) {
+			if m := colourIn(strings.ReplaceAll(c, "_", " ")); m != "" {
+				t.Errorf("%s: the class value %s writes out the colour %q", f, c, m)
+			}
+		}
+	}
+}
+
+// TestPanelsAreSolid keeps the page's glow from shining through a panel: the
+// contrast of the text on it is measured on surface-1.
+func TestPanelsAreSolid(t *testing.T) {
+	found := false
+	for _, r := range cssRules(t) {
+		if r.selector != ".panel" {
 			continue
 		}
 		for _, d := range r.decls {
-			if m := colourLiteral.FindString(d[1]); m != "" {
-				t.Errorf("%s { %s: %s }: the colour %q is not a token", r.selector, d[0], d[1], m)
+			switch d[0] {
+			case "background":
+				found = true
+				if d[1] != "var(--color-surface-1)" {
+					t.Errorf(".panel's background is %s, want var(--color-surface-1)", d[1])
+				}
+			case "backdrop-filter", "opacity":
+				t.Errorf(".panel sets %s", d[0])
 			}
 		}
+	}
+	if !found {
+		t.Error(".panel has no background")
 	}
 }
 
@@ -187,6 +283,37 @@ func wantContrast(t *testing.T, block map[string]string) {
 		check("field", g, 3)
 	}
 	check("on-err", "err", 4.5)
+	// A table row under the pointer: its text, and a badge's word on its own
+	// colour at 8%.
+	row := hovered(t, block)
+	for _, fg := range []string{"fg", "muted", "dim", "accent", "ok", "warn", "err"} {
+		c := hexColour(t, block, fg)
+		if got := contrast(c, row); got < 4.5 {
+			t.Errorf("%s on a hovered row: contrast %.2f, want at least 4.5", fg, got)
+		}
+		if fg != "accent" && fg != "ok" && fg != "warn" {
+			continue
+		}
+		if got := contrast(c, mixed(c, row, 0.08)); got < 4.5 {
+			t.Errorf("a %s badge on a hovered row: contrast %.2f, want at least 4.5", fg, got)
+		}
+	}
+}
+
+var rgbaToken = regexp.MustCompile(`^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$`)
+
+// hovered is a panel's ground with the hover token over it.
+func hovered(t *testing.T, block map[string]string) color.RGBA {
+	t.Helper()
+	m := rgbaToken.FindStringSubmatch(block["--color-hover"])
+	if m == nil {
+		t.Fatalf("--color-hover is %q, want rgba(r, g, b, a)", block["--color-hover"])
+	}
+	var v [4]float64
+	for i := range v {
+		v[i], _ = strconv.ParseFloat(m[i+1], 64)
+	}
+	return mixed(color.RGBA{uint8(v[0]), uint8(v[1]), uint8(v[2]), 0xff}, hexColour(t, block, "surface-1"), v[3])
 }
 
 // lightForced and lightSystem are the selectors of the light values: chosen,
@@ -239,6 +366,10 @@ func TestContrastLight(t *testing.T) {
 			t.Errorf("on-accent on %s: contrast %.2f, want at least 4.5", g, got)
 		}
 	}
+	// A disabled primary button still reads: its form may be at work.
+	if got := contrast(hexColour(t, block, "on-primary-off"), hexColour(t, block, "primary-off")); got < 4.5 {
+		t.Errorf("on-primary-off on primary-off: contrast %.2f, want at least 4.5", got)
+	}
 	// A badge's word stands on its own colour at 8%.
 	ground := hexColour(t, block, "surface-2")
 	for _, c := range []string{"accent", "ok", "warn"} {
@@ -267,7 +398,7 @@ func TestLightThemesAgree(t *testing.T) {
 		}
 	}
 	for k := range cssBlock(t, "@theme static") {
-		if strings.HasPrefix(k, "--color-") && forced[k] == "" {
+		if strings.HasPrefix(k, "--color-") && k != "--color-*" && forced[k] == "" {
 			t.Errorf("%s has no light value", k)
 		}
 	}

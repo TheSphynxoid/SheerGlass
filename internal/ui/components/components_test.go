@@ -276,3 +276,25 @@ func TestNavOfAppScoped(t *testing.T) {
 		t.Error("NavOf(false, false) is not all of Nav")
 	}
 }
+
+// TestAccountMenu keeps the menu that holds the theme switch named for what
+// it is, with both ways to sign out named in full inside it.
+func TestAccountMenu(t *testing.T) {
+	out := renderString(t, Topbar(layoutProps("overview")))
+	i := strings.Index(out, `class="seg"`)
+	if i < 0 {
+		t.Fatal("the top bar has no theme switch")
+	}
+	start := strings.LastIndex(out[:i], "<details")
+	menu := out[start:]
+	menu = menu[:strings.Index(menu, "</details>")]
+	summary, items, _ := strings.Cut(menu, "</summary>")
+	if !strings.Contains(summary, "<span>Account</span>") || strings.Contains(summary, "Sign out") {
+		t.Errorf("the menu's button is not Account: %s", summary)
+	}
+	for _, want := range []string{">Sign out</button>", ">Sign out everywhere</button>"} {
+		if !strings.Contains(items, want) {
+			t.Errorf("the menu lacks %s", want)
+		}
+	}
+}

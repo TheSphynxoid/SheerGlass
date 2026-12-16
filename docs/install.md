@@ -477,8 +477,8 @@ code), choose a name and a password, add the secret shown (as a QR code and
 as text, once) to an authenticator app, and confirm with a code from it.
 Signing in starts a session in your first organisation (by name) in that
 browser; the password is not kept. A session ends after 12 hours without
-use, or 7 days after sign-in, whichever comes first. **Sign out** ends this
-browser's session; **Sign out everywhere** ends every session of your
+use, or 7 days after sign-in, whichever comes first. In the **Account**
+menu, **Sign out** ends this browser's session; **Sign out everywhere** ends every session of your
 account, in every organisation.
 
 An invite for an organisation you are not yet in can be accepted with the

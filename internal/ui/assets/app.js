@@ -392,12 +392,17 @@
   });
   // When the theme changes under a page, CSS changes the rest; the charts,
   // drawn on a canvas, are drawn again. It changes with the computer's, with
-  // data-theme on <html>, and for print, which is always light.
+  // data-theme on <html>, and for print, which is always light. What the
+  // person changed on a chart stays: its zoom, and the series hidden.
   function redrawCharts() {
     document.querySelectorAll("[data-metrics]").forEach(function (el) {
       if (!el._plot) return;
+      var x = el._plot.scales.x, from = x.min, to = x.max;
+      var shown = el._plot.series.map(function (s) { return s.show; });
       dropChart(el);
       drawChart(el, el._doc);
+      if (from != null && to != null) el._plot.setScale("x", { min: from, max: to });
+      shown.forEach(function (show, i) { if (i > 0 && !show) el._plot.setSeries(i, { show: false }); });
     });
   }
   window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", redrawCharts);
