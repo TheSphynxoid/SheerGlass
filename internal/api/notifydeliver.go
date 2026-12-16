@@ -337,8 +337,11 @@ func (s *Service) deliverOne(ctx context.Context, sc *store.Scoped, org string, 
 			if errors.Is(err, store.ErrNotFound) {
 				return s.giveUp(ctx, sc, d, "the channel has no URL")
 			}
-			if unreadable(err) {
+			if damaged(err) {
 				return s.giveUpChannel(ctx, sc, e, d, c, channelURLName(c.ID), urlUnreadable, now)
+			}
+			if unreadable(err) {
+				return s.settle(ctx, sc, org, e, d, nil, notOpened, now)
 			}
 			return err
 		}
@@ -347,8 +350,11 @@ func (s *Service) deliverOne(ctx context.Context, sc *store.Scoped, org string, 
 				if errors.Is(err, store.ErrNotFound) {
 					return s.giveUp(ctx, sc, d, "the webhook has no secret")
 				}
-				if unreadable(err) {
+				if damaged(err) {
 					return s.giveUpChannel(ctx, sc, e, d, c, channelSigningName(c.ID), signingUnreadable, now)
+				}
+				if unreadable(err) {
+					return s.settle(ctx, sc, org, e, d, nil, notOpened, now)
 				}
 				return err
 			}
@@ -443,6 +449,10 @@ const (
 	signingUnreadable = "turned off because its stored signing secret can't be read: make a new secret"
 )
 
+// notOpened is a delivery whose channel's URL or secret can't be opened now and
+// may be later: tried again as any failure is, while the others go on.
+var notOpened = notify.Outcome{Class: notify.FailTransient, Detail: "what is stored of the channel can't be opened now"}
+
 // giveUpChannel ends d, of event e, and everything else that waits for channel c, whose
 // vault value name can't be opened: trying again can't help until a person
 // sets it again. c is turned off with why, which its list shows, and
@@ -458,7 +468,7 @@ func (s *Service) giveUpChannel(ctx context.Context, sc *store.Scoped, e notify.
 		if err != nil {
 			return err
 		}
-		if _, err := s.vault.Resolve(ctx, tx, notifyVaultApp, name); !unreadable(err) {
+		if _, err := s.vault.Resolve(ctx, tx, notifyVaultApp, name); !damaged(err) {
 			return err
 		}
 		cur.Enabled, cur.DisabledReason = false, why

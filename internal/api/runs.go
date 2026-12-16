@@ -943,6 +943,8 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 			continue
 		case !r.FetchedAt.IsZero():
 			continue // delivered already; the node reports it
+		case r.Unopened:
+			continue // its key may be back before it runs out
 		case limit >= 0 && len(out.Runs) >= limit:
 			continue // no free slot: stays queued
 		}

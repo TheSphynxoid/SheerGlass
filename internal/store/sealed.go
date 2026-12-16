@@ -278,20 +278,35 @@ func IsUnreadable(err error) bool {
 	return errors.Is(err, atrest.ErrCannotOpen) || errors.Is(err, atrest.ErrNewerVersion) || errors.Is(err, ErrWrongMasterKey)
 }
 
+// IsDamaged reports the error of a value that will never open: it was altered
+// or moved. Only that is a reason to give something up for good, or to write
+// over it. Any other value that IsUnreadable may open again: its key is missing
+// or wrapped by another master key just now, or it is of a later format.
+func IsDamaged(err error) bool {
+	return errors.Is(err, atrest.ErrCannotOpen) && !errors.Is(err, errKeyMissing) && !errors.Is(err, ErrWrongMasterKey)
+}
+
 var unreadableLogged sync.Map // by the value's place
 
 // openRecord is openText for the text of a record that work goes on without
 // (an error, an output, a notice): one that can't be opened stops nothing. ok
 // is then false, the text Unreadable, and its place is logged once.
 func (s *Store) openRecord(ctx context.Context, table, column, org string, v atrest.Sealed, key ...any) (text string, ok bool, err error) {
+	text, why, err := s.openRecordWhy(ctx, table, column, org, v, key...)
+	return text, err == nil && why == nil, err
+}
+
+// openRecordWhy is openRecord that tells why the text can't be opened, for
+// IsDamaged.
+func (s *Store) openRecordWhy(ctx context.Context, table, column, org string, v atrest.Sealed, key ...any) (text string, why, err error) {
 	text, err = s.openText(ctx, table, column, org, v, key...)
 	if !IsUnreadable(err) {
-		return text, err == nil, err
+		return text, nil, err
 	}
 	if _, seen := unreadableLogged.LoadOrStore(fmt.Sprint(table, ".", column, "/", org, "/", key), true); !seen {
 		log.Printf("sheerglassd: %s.%s of %v (organisation %q) can't be opened; it is left out", table, column, key, org)
 	}
-	return Unreadable, false, nil
+	return Unreadable, err, nil
 }
 
 // JoinHashes is the text audit.old_hashes_enc holds for an entry: its hash,

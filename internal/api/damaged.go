@@ -29,6 +29,13 @@ func unreadable(err error) bool {
 	return store.IsUnreadable(err)
 }
 
+// damaged reports a value that will never open again, the only reason to give
+// up for good what needs it, or to write over it (store.IsDamaged). One that is
+// merely unreadable may open once its key is back.
+func damaged(err error) bool {
+	return store.IsDamaged(err)
+}
+
 // readableRows is rows without the damaged ones, for a list that can do
 // without them.
 func readableRows(rows []fragmentRow, err error) ([]fragmentRow, error) {

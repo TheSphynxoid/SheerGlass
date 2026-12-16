@@ -50,7 +50,9 @@ var ErrRunFinished = errors.New("store: run already finished")
 type Run struct {
 	// Damaged: the command or the env it waits with can't be opened, so it
 	// can't be started.
-	Damaged                                                   bool
+	Damaged bool
+	// Unopened: the same, but it may open later (IsDamaged).
+	Unopened                                                  bool
 	Org, ID, App, Service, Job, Trigger, Actor, NodeID, Image string
 	Command, EnvNames, SecretNames                            []string
 	PendingEnv                                                map[string]string
@@ -99,13 +101,15 @@ func (s *Store) scanRun(ctx context.Context, r rowScanner) (Run, error) {
 		d     *string
 		needs string // what stands in for one that the run can't do without
 	}{{"command_enc", cmdEnc, &cmd, `["` + Unreadable + `"]`}, {"pending_env_enc", pendEnc, &pend, ""}, {"error_enc", errEnc, &x.Error, Unreadable}} {
-		var ok bool
-		if *p.d, ok, err = s.openRecord(ctx, "runs", p.col, x.Org, p.v, x.ID); err != nil {
+		var why error
+		if *p.d, why, err = s.openRecordWhy(ctx, "runs", p.col, x.Org, p.v, x.ID); err != nil {
 			return Run{}, err
 		}
-		if !ok {
+		if why != nil {
 			*p.d = p.needs
-			x.Damaged = x.Damaged || p.col != "error_enc"
+			if p.col != "error_enc" {
+				x.Damaged, x.Unopened = x.Damaged || IsDamaged(why), x.Unopened || !IsDamaged(why)
+			}
 		}
 	}
 	for _, p := range []struct {

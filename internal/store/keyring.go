@@ -16,6 +16,11 @@ import (
 // own keys.
 var ErrWrongMasterKey = errors.New("the master key is not this database's")
 
+// errKeyMissing is a value whose key isn't in the database. It may be there
+// again later, from a backup, or the value may have been read in the middle of a
+// rotation.
+var errKeyMissing = errors.New("its key is not in the database")
+
 // keyring is a store's keys: the master key, and the data keys opened with
 // it so far, by id. A key's id and secret never change, so an opened one
 // stays right.
@@ -268,7 +273,7 @@ func (s *Store) keyByID(ctx context.Context, id atrest.KeyID, org, purpose strin
 		var wrapped atrest.Sealed
 		err := s.q.QueryRowContext(ctx, `SELECT org_id, purpose, wrapped FROM data_keys WHERE id=?`, id.String()).Scan(&rowOrg, &rowPurpose, &wrapped)
 		if errors.Is(err, sql.ErrNoRows) {
-			return atrest.Key{}, fmt.Errorf("%w: its key %v is not in the database", atrest.ErrCannotOpen, id)
+			return atrest.Key{}, fmt.Errorf("%w: %w: %v", atrest.ErrCannotOpen, errKeyMissing, id)
 		}
 		if err != nil {
 			return atrest.Key{}, fmt.Errorf("read the key %v: %w", id, err)
