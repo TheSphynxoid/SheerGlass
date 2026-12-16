@@ -437,6 +437,89 @@ func TestRenameBackOverALeftoverRow(t *testing.T) {
 	}
 }
 
+// TestNoNewAccessOnALeftoverRow: a role, a token, an invite or an agent's
+// consent can't be limited to the row that a refused first deploy left under
+// a former name. It is refused as if the row weren't there.
+func TestNoNewAccessOnALeftoverRow(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	renameTo(t, f, "storefront", "shop")
+	if _, err := allApps(f.st, org).EnsureApp(ctx, "storefront"); err != nil {
+		t.Fatal(err)
+	}
+	memberActor(t, f.st, org, "eve", RoleViewer)
+	apps := []string{"storefront"}
+	_, err := svc.SetMemberAccess(ctx, owner, "eve", AccessRequest{Role: RoleDeployer, Apps: apps})
+	renamed(t, "role", err, "shop")
+	_, err = svc.CreateInvite(ctx, owner, InviteRequest{Role: RoleDeployer, Apps: apps})
+	renamed(t, "invite", err, "shop")
+	_, err = svc.CreateToken(ctx, memberActor(t, f.st, org, "ada", RoleAdmin), TokenRequest{Name: "ci", Scopes: []Scope{ScopeDeploy}, Apps: apps})
+	renamed(t, "token", err, "shop")
+	for app, reached := range map[string]bool{"storefront": false, "shop": true} {
+		if id, err := svc.consentAppID(ctx, owner.Access, org, app); err != nil || (id != "") != reached {
+			t.Errorf("consent on %s: %q, %v", app, id, err)
+		}
+	}
+}
+
+// TestRenameBackOverGivenAccess: access given on a left-over row before that
+// was refused is never left tied to a deleted row, and never widened. A role,
+// a token and an agent's access refuse the rename until somebody who may has
+// taken them away; an invite, which nobody can take away, goes with the row.
+func TestRenameBackOverGivenAccess(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	renameTo(t, f, "storefront", "shop")
+	all := allApps(f.st, org)
+	row, err := all.EnsureApp(ctx, "storefront")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shop, far := appIDOf(t, f.st, org, "shop"), time.Now().Add(time.Hour)
+	eve := memberActor(t, f.st, org, "eve", RoleViewer)
+	if err := errors.Join(
+		all.SetBindings(ctx, eve.Account, []store.RoleBinding{{RoleID: string(RoleViewer), ScopeKind: store.ScopeKindOrg},
+			{RoleID: string(RoleDeployer), ScopeKind: store.ScopeKindApp, ScopeID: row.ID}}),
+		all.PutGrant(ctx, store.AgentGrant{ID: "g1", OrgID: org, AccountID: eve.Account, ClientID: "c1", Scopes: []string{"read"}, Apps: []string{row.ID}, ExpiresAt: far}),
+		all.PutInvite(ctx, store.Invite{Hash: "only", OrgID: org, Role: string(RoleViewer), Apps: []string{row.ID}, ExpiresAt: far}),
+		all.PutInvite(ctx, store.Invite{Hash: "other", OrgID: org, Role: string(RoleViewer), Apps: []string{shop}, ExpiresAt: far}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := all.PutAPIToken(ctx, store.APIToken{ID: "t1", Hash: "h1", AccountID: eve.Account, Kind: "personal", Name: "ci", Scopes: []string{"read"}, Apps: []string{row.ID, shop}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		tied string
+		take func() error
+	}{
+		{"1 role, 1 token, 1 agent's access", func() error { _, err := svc.RemoveMemberAccess(ctx, owner, "eve", "storefront"); return err }},
+		{"1 token, 1 agent's access", func() error { return svc.RevokeToken(ctx, owner, "t1") }},
+		{"1 agent's access", func() error { return svc.RevokeGrant(ctx, owner, "g1") }},
+	} {
+		_, err := svc.RenameApp(ctx, owner, "shop", RenameRequest{Name: "storefront"})
+		if CodeOf(err) != CodeConflict || !strings.Contains(err.Error(), "("+step.tied+")") {
+			t.Errorf("with %s: %v", step.tied, err)
+		}
+		if got := appNamesOf(t, f); got != "shop storefront" {
+			t.Errorf("a refused rename changed the apps: %s", got)
+		}
+		if err := step.take(); err != nil {
+			t.Fatalf("taking away from %s: %v", step.tied, err)
+		}
+	}
+	renameTo(t, f, "shop", "storefront")
+	if _, err := f.st.TakeInvite(ctx, "only", time.Now()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the invite limited to the row: %v", err)
+	}
+	if inv, err := f.st.TakeInvite(ctx, "other", time.Now()); err != nil || !slices.Equal(inv.Apps, []string{shop}) {
+		t.Errorf("the other invite: %+v, %v", inv, err)
+	}
+	if bs, err := all.Bindings(ctx, eve.Account); err != nil || len(bs) != 1 || bs[0].ScopeKind != store.ScopeKindOrg {
+		t.Errorf("eve's roles: %+v, %v", bs, err)
+	}
+}
+
 // TestRenamedWhileDeploying: the deploy that loses to a rename says the new
 // name, and makes nothing.
 func TestRenamedWhileDeploying(t *testing.T) {
