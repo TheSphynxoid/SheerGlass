@@ -55,6 +55,7 @@ var readRoutes = map[string]string{
 	"GET /apps/{app}/logs/stream":           "/apps/galerie/logs/stream?service=api&since=1h",
 	"GET /apps/{app}/metrics.json":          "/apps/galerie/metrics.json?range=1h",
 	"GET /apps/{app}/move":                  "/apps/galerie/move",
+	"GET /apps/{app}/remove":                "/apps/fresh/remove",
 	"GET /apps/{app}/secrets/{name}/delete": "/apps/galerie/secrets/SESSION_SECRET/delete",
 	"GET /secrets/{name}/delete":            "/secrets/OLD_TARGET_PASSWORD/delete",
 	"GET /secrets/box/{name}/delete":        "/secrets/box/TUNNEL_TOKEN/delete",
@@ -103,8 +104,8 @@ var moreReadPaths = map[string][]string{
 // seedRead stores what some of readRoutes' samples need beside the fixture.
 func (f *secretsFixture) seedRead(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"OLD_TARGET_PASSWORD", "TUNNEL_TOKEN"} {
-		if err := f.svc.SetSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), backup.PlatformApp, name, f.secretValues["backup password"]); err != nil {
+	for _, x := range [][2]string{{backup.PlatformApp, "OLD_TARGET_PASSWORD"}, {backup.PlatformApp, "TUNNEL_TOKEN"}, {"fresh", "API_KEY"}} {
+		if err := f.svc.SetSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), x[0], x[1], f.secretValues["backup password"]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -552,6 +553,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/secrets":               {form: url.Values{"name": {"bad name!"}, "value": {app}}},
 		"POST /secrets/{app}":                    {form: url.Values{"name": {"bad name!"}, "value": {app}}},
 		"POST /apps/{app}/secrets/{name}/delete": {path: "/apps/galerie/secrets/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/remove":                {path: "/apps/galerie/remove", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
 		"POST /secrets/{name}/delete":            {path: "/secrets/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
 		"POST /secrets/box/{name}/delete":        {path: "/secrets/box/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
 		"POST /nodes/join-token":                 {form: url.Values{"replace": {"no-such-node"}}},

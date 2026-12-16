@@ -217,6 +217,48 @@
         },
         "type": "object"
       },
+      "AppRemovePlan": {
+        "description": "AppRemovePlan is everything that goes with an app that was never deployed: its secrets and dashboard overrides by name, the access limited to it (lines as a move's plan has them), the notification rules, how many people's mutes, and how many requests that wait for approval are refused. Digest is of all that but the approvals; the removal carries it. Never a value.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "approvals": {
+            "type": "integer"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "dropped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mutes": {
+            "type": "integer"
+          },
+          "overrides": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "secrets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "AppState": {
         "description": "AppState is an app's name, status and node.",
         "properties": {
@@ -1919,6 +1961,15 @@
             "type": "string"
           },
           "node_token": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RemoveAppRequest": {
+        "description": "RemoveAppRequest is the body of POST /v1/apps/{app}/remove: the digest of the plan that was confirmed.",
+        "properties": {
+          "plan": {
             "type": "string"
           }
         },
@@ -5072,6 +5123,109 @@
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "deploy"
+        ]
+      }
+    },
+    "/v1/apps/{app}/remove": {
+      "get": {
+        "operationId": "PlanRemoveApp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppRemovePlan"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What removing an app that was never deployed takes with it, and the digest the removal needs; nothing is written.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write",
+          "app.manage"
+        ]
+      },
+      "post": {
+        "description": "An app that was deployed is refused. Refused with nothing changed unless the plan still has the digest.",
+        "operationId": "RemoveApp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveAppRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppRemovePlan"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Remove an app that was never deployed, carrying out the plan whose digest the request names.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write",
+          "app.manage"
         ]
       }
     },

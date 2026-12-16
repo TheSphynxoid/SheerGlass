@@ -92,9 +92,11 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		"GET /apps/{app}/secrets/{name}/delete": skip, "GET /secrets/{name}/delete": org,
 		// An operator's: refused for the flag, whatever the scope.
 		"GET /secrets/box/{name}/delete": skip,
-		// Moving an app is an organisation act: refused before the app is read.
-		"GET /apps/{app}/move": org,
-		"GET /members":         org, "GET /nodes": org, "GET /dns": org, "GET /settings": org,
+		// Moving or removing an app is an organisation act: refused before
+		// the app is read.
+		"GET /apps/{app}/remove": org,
+		"GET /apps/{app}/move":   org,
+		"GET /members":           org, "GET /nodes": org, "GET /dns": org, "GET /settings": org,
 		"GET /settings/updates": org, "GET /settings/updates/status": org, "GET /settings/{group}": org,
 	}
 	for _, rt := range routes {

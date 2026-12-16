@@ -145,3 +145,28 @@ func TestSecretDelete(t *testing.T) {
 		}
 	}
 }
+
+// apps remove shows what goes with an app that was never deployed, and asks.
+func TestAppsRemove(t *testing.T) {
+	h, _ := operatorServer(t)
+	h.cli.Stdin = strings.NewReader("v4lue-of-the-test")
+	if code := h.run("secret", "set", "shpo", "API_KEY"); code != 0 {
+		t.Fatal(h.stderr)
+	}
+	h.cli.Stdin = strings.NewReader("")
+	h.stdout.Reset()
+	if code := h.run("apps", "remove", "shpo"); code != 1 || !strings.Contains(h.stdout.String(), "1 secrets\n    API_KEY\n") || !strings.Contains(h.stderr.String(), "--yes") {
+		t.Errorf("without --yes: %d %s %s", code, h.stdout, h.stderr)
+	}
+	h.stdout.Reset()
+	if code := h.run("apps", "remove", "shpo", "--yes"); code != 0 || !strings.Contains(h.stdout.String(), "removed shpo (1 secrets went with it)") {
+		t.Errorf("--yes: %d %s %s", code, h.stdout, h.stderr)
+	}
+	h.stdout.Reset()
+	if h.run("apps"); strings.Contains(h.stdout.String(), "shpo") {
+		t.Errorf("still listed: %s", h.stdout)
+	}
+	if code := h.run("apps", "remove", "shpo", "--yes"); code != exitNotFound {
+		t.Errorf("again: exit %d, want %d", code, exitNotFound)
+	}
+}

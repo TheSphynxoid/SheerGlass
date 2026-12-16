@@ -1048,10 +1048,8 @@ listed.
   Created.** Fix: a word such as "Not running".
 - **"Protected off-box" means less for the control plane.** An app's backup
   was checked too; the control plane's only went off-box within a day.
-- **An app made by mistake can't be deleted.** One made by a typing error in
-  New app or `secret set` stays listed as "Not deployed"; it can only be
-  renamed. Fix: remove an app that was never deployed, saying before what
-  goes with it.
+- **An app that was deployed can't be removed.** Only one that never was can:
+  nothing stops the containers of an app and deletes its volumes and backups.
 - **A setting's secret can't be cleared.** `cloudflare.api_token`,
   `public.dns01_token`, `registry.pull_token` and `smtp.password` can be
   replaced, not taken out, and `secret delete` refuses them. Fix: let a save

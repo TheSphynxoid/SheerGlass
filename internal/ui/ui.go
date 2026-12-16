@@ -357,6 +357,8 @@ var routes = []struct {
 	// and the service checks the operator flag and the target). A refusal
 	// without scripts answers with the app page.
 	{Route{http.MethodPost, "/apps/{app}/rename", api.ClassPublic}, action, needsOrg(authz.AppManage, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).renameApp},
+	{Route{http.MethodGet, "/apps/{app}/remove", api.ClassPublic}, page, needsOrg(authz.AppManage, authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).removeAppPage},
+	{Route{http.MethodPost, "/apps/{app}/remove", api.ClassPublic}, action, needsOrg(authz.AppManage, authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).removeApp},
 	{Route{http.MethodGet, "/apps/{app}/move", api.ClassPublic}, page, needsOrg(authz.AppMove, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).movePage},
 	{Route{http.MethodPost, "/apps/{app}/move", api.ClassPublic}, action, needsOrg(authz.AppMove, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).moveApp},
 	{Route{http.MethodPost, "/checklist/{item}/dismiss", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead), (*UI).dismissChecklist},

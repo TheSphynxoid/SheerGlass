@@ -196,6 +196,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	p.Actions = u.appActions(r, q, app)
 	if p.NotDeployed {
 		p.Actions.Targets = nil // a move is for a deployed app
+		p.Actions.CanRemove = q.actor.HoldsAll(authz.SetOf(authz.AppManage, authz.SecretsWrite))
 	}
 	p.StatusKind, p.Status = appStatus(api.AppStatus{LatestDeployment: d.LatestDeployment}, states[app])
 	if p.Domain == "" {

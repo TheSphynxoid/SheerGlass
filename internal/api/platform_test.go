@@ -68,6 +68,7 @@ func memberOnlyCalls(svc *Service, a Actor) map[string]func(context.Context) err
 			}
 			return err
 		},
+		"PlanRemoveApp": func(ctx context.Context) error { _, err := svc.PlanRemoveApp(ctx, a, "galerie"); return err },
 		"PlanDeleteSecret": func(ctx context.Context) error {
 			_, err := svc.PlanDeleteSecret(ctx, a, "galerie", "SESSION_SECRET")
 			return err

@@ -1091,6 +1091,26 @@ func (c *Client) RenameApp(ctx context.Context, app, name string) (*RenameResult
 	return &out, nil
 }
 
+// PlanRemoveApp says what removing app, which was never deployed, takes
+// with it, changing nothing.
+func (c *Client) PlanRemoveApp(ctx context.Context, app string) (*AppRemovePlan, error) {
+	var out AppRemovePlan
+	if _, err := c.do(ctx, http.MethodGet, "/v1/apps/"+seg(app)+"/remove", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RemoveApp removes app, provided that still takes with it what the plan of
+// digest plan (PlanRemoveApp) says; it returns what went.
+func (c *Client) RemoveApp(ctx context.Context, app, plan string) (*AppRemovePlan, error) {
+	var out AppRemovePlan
+	if _, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/remove", c.Token, RemoveAppRequest{Plan: plan}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // PlanMove says what moving app into organisation to (a slug), as name
 // ("" keeps its name), would do, changing nothing (operators only).
 func (c *Client) PlanMove(ctx context.Context, app, to, name string) (*MovePlan, error) {

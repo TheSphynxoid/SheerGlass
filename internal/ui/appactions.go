@@ -356,6 +356,46 @@ func (u *UI) renameApp(w http.ResponseWriter, r *http.Request, q *request) {
 	redirect(w, r, pages.SectionPath(res.To, pages.SecOverview))
 }
 
+// removeAppPage asks before an app that was never deployed is removed, with
+// everything that goes with it. htmx gets the dialog alone, a page without
+// scripts the app's page with it open. Nothing is written.
+func (u *UI) removeAppPage(w http.ResponseWriter, r *http.Request, q *request) {
+	app := r.PathValue("app")
+	plan, err := u.svc.PlanRemoveApp(r.Context(), q.actor, app)
+	if err != nil {
+		u.appRefused(w, r, q, app, "#"+secApp+"-notice", err)
+		return
+	}
+	v := &pages.AppRemoveView{App: app, CSRF: q.csrf(), Secrets: plan.Secrets, Overrides: plan.Overrides, Dropped: plan.Dropped,
+		Rules: plan.Rules, Mutes: plan.Mutes, Approvals: plan.Approvals, Digest: plan.Digest, Open: true}
+	if isHTMX(r) {
+		render(w, r, http.StatusOK, pages.AppRemoveDialog(*v))
+		return
+	}
+	p, err := u.appProps(r, q, app, pages.SecOverview)
+	if err != nil {
+		appFailed(w, err)
+		return
+	}
+	p.Actions.Remove = v
+	render(w, r, http.StatusOK, pages.App(p))
+}
+
+// removeApp removes the app, as the question the person ticked said (form:
+// plan, confirm), and goes to the apps.
+func (u *UI) removeApp(w http.ResponseWriter, r *http.Request, q *request) {
+	app := r.PathValue("app")
+	err := error(&api.ServiceError{Kind: api.KindInvalid, Message: "Tick the box to confirm. Nothing was removed."})
+	if formValue(r, "confirm") == "yes" {
+		_, err = u.svc.RemoveApp(r.Context(), u.actor(q), app, formValue(r, "plan"))
+	}
+	if err != nil {
+		u.appRefused(w, r, q, app, "#app-remove-notice", err)
+		return
+	}
+	redirect(w, r, "/apps")
+}
+
 // movePage is the Move dialog: with to set (?to=&name=), the plan of
 // moving the app there (PlanMove), every line of it, with the confirmation
 // carrying its digest. htmx gets the plan (or the refusal) alone; a page

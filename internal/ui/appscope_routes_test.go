@@ -123,7 +123,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /apps/{app}/resources/{resource}/import": path, "POST /apps/{app}/volumes/{volume}/copy": path,
 		"POST /apps/{app}/domains/preview": path, "POST /apps/{app}/domains": path, "POST /apps/{app}/domains/reset": path,
 		"POST /apps/{app}/jobs/{job}/run": path, "POST /apps/{app}/runs/{id}/stop": path,
-		"POST /apps/{app}/rename": orgPath, "GET /apps/{app}/move": orgPath, "POST /apps/{app}/move": orgPath,
+		"GET /apps/{app}/remove": orgPath, "POST /apps/{app}/remove": orgPath, "POST /apps/{app}/rename": orgPath, "GET /apps/{app}/move": orgPath, "POST /apps/{app}/move": orgPath,
 		"POST /checklist/{item}/dismiss": org, "POST /checklist/{item}/restore": org, "POST /recovery-key/confirm": org,
 		"GET /nodes": org, "POST /nodes/join-token": org,
 		"POST /backups/run": form, "POST /backups/check": form, "POST /backups/secrets": org,

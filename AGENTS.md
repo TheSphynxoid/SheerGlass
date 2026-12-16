@@ -285,6 +285,15 @@ code:
   keep the passwords without which a database or the backups can't be opened.
   `TestDeleteSecretHeldForAgents` holds every deletion of an agent's, and
   voids the approval once the uses changed.
+  Removing an app that was never deployed:
+  `TestRemoveAppClassifiesEveryTable` (`internal/store`) wants every table
+  that can name an app, or an organisation, to say what the removal does with
+  it, and `TestRemoveAppLeavesNothing` finds no row of the app afterwards but
+  the audit log's and the decided approvals'. `TestRemoveAppRefusesADeployedOne`
+  refuses for a record in any table only a deployment fills.
+  `TestRemoveApp` keeps access limited to the app revoked, never every app's,
+  and `TestWorkAfterTheAppWasRemoved` keeps work that began before from
+  bringing it back.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in

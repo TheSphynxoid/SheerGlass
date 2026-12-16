@@ -168,6 +168,10 @@ type OrgOption struct{ Slug, Name string }
 // (a page without scripts asked for a plan).
 type AppActions struct {
 	CanRename bool
+	// CanRemove offers Remove: the app was never deployed. Remove, when set,
+	// is its question, shown open.
+	CanRemove bool
+	Remove    *AppRemoveView
 	Targets   []OrgOption
 	Move      *MoveDialogView
 	// CanDeploy offers Deploy a new spec and Run a command (deploy on the
@@ -220,7 +224,23 @@ type MoveDoneView struct {
 }
 
 // has reports whether the app's Actions menu has an item.
-func (a AppActions) has() bool { return a.CanRename || len(a.Targets) > 0 || a.CanDeploy }
+func (a AppActions) has() bool {
+	return a.CanRename || len(a.Targets) > 0 || a.CanDeploy || a.CanRemove
+}
+
+// AppRemoveView is the question before an app that was never deployed is
+// removed: everything that goes with it, as the service's plan says, and
+// the plan's digest, which the form sends.
+type AppRemoveView struct {
+	App, CSRF                          string
+	Secrets, Overrides, Dropped, Rules []string
+	Mutes, Approvals                   int
+	Digest                             string
+	Open                               bool
+}
+
+// AppRemovePath is the question's page for app.
+func AppRemovePath(app string) string { return appPath(app, "/remove") }
 
 // AppHeader is the app page's title, and its Actions menu with the
 // Rename and Move dialogs for whoever may use them.
@@ -242,6 +262,9 @@ templ AppHeader(p AppProps, sub string) {
 					if len(p.Actions.Targets) > 0 {
 						@components.ActionItem("app-move", "Move to another organisation…")
 					}
+					if p.Actions.CanRemove {
+						@components.ActionLink("app-remove-open", AppRemovePath(p.Name), "#app-remove-slot", "Remove…")
+					}
 				}
 			</div>
 		}
@@ -259,6 +282,13 @@ templ AppHeader(p AppProps, sub string) {
 	}
 	if p.Actions.CanRename {
 		@RenameDialog(p.Name, p.CSRF)
+	}
+	if p.Actions.CanRemove {
+		<div id="app-remove-slot">
+			if p.Actions.Remove != nil {
+				@AppRemoveDialog(*p.Actions.Remove)
+			}
+		</div>
 	}
 	if len(p.Actions.Targets) > 0 {
 		if p.Actions.Move != nil {
@@ -288,6 +318,66 @@ templ RenameDialog(app, csrf string) {
 				<button type="submit" id="app-rename-submit" class="btn btn-primary">Rename</button>
 			}
 		</form>
+	}
+}
+
+// AppRemoveDialog asks before an app that was never deployed is removed.
+templ AppRemoveDialog(v AppRemoveView) {
+	<dialog id="app-remove" class="modal modal-narrow" data-auto-open open?={ v.Open } aria-labelledby="app-remove-h">
+		<div class="modal-body">
+			<h3 id="app-remove-h" class="modal-title">Remove { v.App }</h3>
+			<form class="dialog-form" method="post" action={ templ.SafeURL(AppRemovePath(v.App)) } hx-post={ AppRemovePath(v.App) } hx-target="#app-remove-notice" hx-swap="innerHTML" hx-disabled-elt="find button">
+				<input type="hidden" name="csrf" value={ v.CSRF }/>
+				<input type="hidden" name="plan" value={ v.Digest }/>
+				<p class="modal-note">
+					{ v.App + " was never deployed, so nothing of it runs. Its name is free at once, and the audit log stays." }
+				</p>
+				@removeGoes(countOf(len(v.Secrets), "secret goes", "secrets go")+" with it. The values can't be brought back.", v.Secrets)
+				if len(v.Overrides) > 0 {
+					@removeGoes("So do these environment values:", v.Overrides)
+				}
+				if len(v.Dropped) > 0 {
+					@removeGoes("Access that is only for this app, or limited to it, ends:", v.Dropped)
+				}
+				if len(v.Rules) > 0 {
+					@removeGoes("Notification rules that name it:", v.Rules)
+				}
+				if v.Mutes > 0 {
+					<p class="modal-note">{ countOf(v.Mutes, "mute of its notifications ends.", "mutes of its notifications end.") }</p>
+				}
+				if v.Approvals > 0 {
+					<p class="modal-note">{ countOf(v.Approvals, "request that waits for approval is refused.", "requests that wait for approval are refused.") }</p>
+				}
+				<label class="check">
+					<input type="checkbox" name="confirm" value="yes" required/>
+					<span>{ "Remove " + v.App + " for good" }</span>
+				</label>
+				<div id="app-remove-notice" aria-live="polite"></div>
+				@components.DialogButtons("app-remove") {
+					<button type="submit" class="btn btn-danger">Remove app</button>
+				}
+			</form>
+		</div>
+	</dialog>
+}
+
+// countOf is n with the words for one or for another number.
+func countOf(n int, one, more string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + more
+}
+
+// removeGoes is a sentence and the names it is about.
+templ removeGoes(sentence string, names []string) {
+	<p class="modal-note">{ sentence }</p>
+	if len(names) > 0 {
+		<ul class="changes">
+			for _, n := range names {
+				<li><code>{ n }</code></li>
+			}
+		</ul>
 	}
 }
 

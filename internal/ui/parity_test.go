@@ -165,6 +165,8 @@ var parity = []parityRow{
 		APIRoute: "DELETE /v1/org", APIHandler: "handleDeleteOrg", CLI: "orgs delete"},
 	// Last: a valid rename or move in the no-secrets sweep takes galerie
 	// away from the rows after it.
+	{UIRoute: "POST /apps/{app}/remove", UIHandler: "removeApp", ServiceMethod: "RemoveApp",
+		APIRoute: "POST /v1/apps/{app}/remove", APIHandler: "handleRemoveApp", CLI: "apps remove"},
 	{UIRoute: "POST /apps/{app}/rename", UIHandler: "renameApp", ServiceMethod: "RenameApp",
 		APIRoute: "POST /v1/apps/{app}/rename", APIHandler: "handleRenameApp", CLI: "apps rename"},
 	{UIRoute: "POST /apps/{app}/move", UIHandler: "moveApp", ServiceMethod: "MoveApp",
@@ -233,11 +235,13 @@ var parityForm = map[string]url.Values{
 	"POST /apps/{app}/backups/run": {"resource": {"db"}},
 	// Refused: the sample path names no secret that is there.
 	"POST /apps/{app}/secrets/{name}/delete": {"plan": {"sha256:x"}, "confirm": {"yes"}},
-	"POST /secrets/{name}/delete":            {"plan": {"sha256:x"}, "confirm": {"yes"}},
-	"POST /secrets/box/{name}/delete":        {"plan": {"sha256:x"}, "confirm": {"yes"}},
-	"POST /apps/{app}/backups/check":         {"resource": {"db"}},
-	"POST /backups/run":                      {"app": {"galerie"}, "resource": {"db"}},
-	"POST /backups/check":                    {"app": {"galerie"}, "resource": {"db"}, "full": {"true"}},
+	// Refused: galerie was deployed.
+	"POST /apps/{app}/remove":         {"plan": {"sha256:x"}, "confirm": {"yes"}},
+	"POST /secrets/{name}/delete":     {"plan": {"sha256:x"}, "confirm": {"yes"}},
+	"POST /secrets/box/{name}/delete": {"plan": {"sha256:x"}, "confirm": {"yes"}},
+	"POST /apps/{app}/backups/check":  {"resource": {"db"}},
+	"POST /backups/run":               {"app": {"galerie"}, "resource": {"db"}},
+	"POST /backups/check":             {"app": {"galerie"}, "resource": {"db"}, "full": {"true"}},
 	// A box secret's name in the default organisation: refused (an
 	// operator sets it), and the value is not echoed.
 	"POST /backups/secrets":            {"name": {"TUNNEL_TOKEN"}, "value": {"backup-v4lue-0001"}},

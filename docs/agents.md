@@ -352,7 +352,20 @@ true` in the API's body) is refused if there is an app of that name, so it never
 replaces another app's secret; New app does the same. Until its first deploy its status is `none` ("Not
 deployed" in the web UI), it has no spec, node, domain or deployment
 (`latest_deployment` is null), and nothing warns of it. It can be renamed, not
-moved.
+moved. It stays listed after its last secret is deleted.
+
+**Removing an app** is for one that was never deployed, such as one made by a
+typing error: `sheerglass apps remove <app>` (asks, or `--yes`), or **Remove…**
+in the Actions of its page. It first says what goes with the app: its secrets
+by name, its environment overrides, the roles on it, the notification rules and
+mutes for it, and every token, agent grant and invite limited to it (revoked,
+never narrowed; a member left without any role leaves the organisation). The
+audit log stays, the name is free at once, and a new app with it has nothing of
+the old one. An app with any record of a deployment is refused. It needs
+`app.manage` and `secrets.write` on the organisation. API: `GET
+/v1/apps/{app}/remove` answers the plan and its `digest`, `POST` with
+`{"plan":"<digest>"}` carries it out, or answers `409 plan_changed`. Audited as
+`app.remove`.
 
 ### Deploy an app
 
@@ -1124,7 +1137,7 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   copies one secret into another; sets a new value for a secret the app
   already holds or its spec names (a first value of a secret nothing names
   yet is not held); deletes a secret (the approval names what still uses it,
-  and is void once that changed); copies files out of a volume (`cp`);
+  and is void once that changed); removes an app; copies files out of a volume (`cp`);
   changes or resets an app's domain, or deletes a DNS record; changes a
   member's role, removes a member, creates, leaves or deletes an
   organisation; creates a token or an invite; deploys or redeploys with a new image, a

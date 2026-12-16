@@ -2027,3 +2027,56 @@ func TestBrowserNewApp(t *testing.T) {
 	wantOut(t, got, map[string]string{"opened": "true ", "name": "false",
 		"refused": "true There is an app called galerie already. Set its secrets on its own page.", "kept": "galerie ", "made": "/apps/shop Not deployed"})
 }
+
+// Deleting a secret asks in a dialog that the server makes: the menu closes,
+// Cancel gives the focus back to its button, and the deletion needs the tick.
+func TestBrowserDeleteSecret(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/apps/galerie/env", browseOpts{Width: 390, Script: `
+		const item = () => document.getElementById("delete-SESSION_SECRET");
+		const dialog = () => document.getElementById("secret-delete");
+		const ask = async () => {
+			item().closest("details").querySelector("summary").click();
+			item().click();
+			await t.until(() => dialog() && dialog().matches(":modal"));
+		};
+		await ask();
+		out.asked = item().closest("details").open + " " + dialog().querySelector(".changes").textContent.trim();
+		out.fits = dialog().getBoundingClientRect().width <= innerWidth && dialog().scrollWidth <= dialog().clientWidth;
+		document.getElementById("secret-delete-cancel").click();
+		await t.until(() => document.activeElement === item().closest("details").querySelector("summary"));
+		out.back = document.activeElement.getAttribute("aria-label");
+		await ask();
+		const form = dialog().querySelector("form");
+		out.untold = form.checkValidity();
+		form.querySelector('[name="confirm"]').click();
+		form.querySelector(".btn-danger").click();
+		await t.until(() => !item());
+		out.done = document.getElementById("secrets-notice").textContent.trim() + " " + location.pathname;`})
+	wantOut(t, got, map[string]string{"asked": "false service api, as SESSION_SECRET", "fits": "true", "back": "Actions for SESSION_SECRET",
+		"untold": "false", "done": "SESSION_SECRET was deleted. /apps/galerie/env"})
+}
+
+// Removing an app that was never deployed asks in the same way, and leads to
+// the apps that are left.
+func TestBrowserRemoveApp(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	if err := f.svc.SetSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), "shpo", "API_KEY", "v4lue-typed-02"); err != nil {
+		t.Fatal(err)
+	}
+	got := browse(t, f.uiFixture, f.client, "/apps/shpo", browseOpts{Script: `
+		if (visit === 1) {
+			document.getElementById("app-actions-menu").click();
+			document.getElementById("app-remove-open").click();
+			await t.until(() => document.getElementById("app-remove") && document.getElementById("app-remove").matches(":modal"));
+			const form = document.querySelector("#app-remove form");
+			out.asked = form.checkValidity() + " " + form.querySelector(".changes").textContent.trim();
+			form.querySelector('[name="confirm"]').click();
+			form.querySelector(".btn-danger").click();
+			await t.leaves();
+		}
+		out.left = location.pathname + " " + Array.from(document.querySelectorAll("tbody b"), (b) => b.textContent).join(" ");`})
+	wantOut(t, got, map[string]string{"asked": "false API_KEY", "left": "/apps galerie"})
+}

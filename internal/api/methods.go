@@ -229,6 +229,11 @@ var methodTable = map[string]methodDecl{
 	"RenameOrg": {check: orgCheck(authz.OrgWrite), risk: notRisky},
 	// A rename frees one name and takes another in the whole organisation.
 	"RenameApp": {check: orgCheck(authz.AppManage), risk: always("rename an app")},
+	// Removing an app that was never deployed: what goes with it, and the
+	// removal, which names that plan. Both need secrets.write too, and check
+	// it themselves.
+	"PlanRemoveApp": {check: orgCheck(authz.AppManage), risk: notRisky, reads: true, member: true},
+	"RemoveApp":     {check: orgCheck(authz.AppManage), risk: removeAppRule},
 	// A move's plan reads both organisations' state for the app (the
 	// method also needs the operator flag and app.move in the target). The
 	// plan writes nothing (its transaction is rolled back).

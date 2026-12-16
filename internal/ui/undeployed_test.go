@@ -116,3 +116,57 @@ func TestUndeployedAppScopedUI(t *testing.T) {
 		t.Errorf("/secrets: %d, want 403", res.StatusCode)
 	}
 }
+
+// An app that was never deployed can be removed on every one of its pages.
+// The question says how many secrets go with it and needs its tick.
+func TestRemoveAppUI(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	owner := api.OwnerActor(fixtureOrg, api.SourceUI)
+	for _, name := range []string{"API_KEY", "SECOND"} {
+		if err := f.svc.SetSecret(ctx, owner, "shpo", name, "v4lue-0001"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"", "/settings"} {
+		if page := getPage(t, f, "/apps/shpo"+path); !strings.Contains(page, `hx-get="/apps/shpo/remove"`) {
+			t.Errorf("/apps/shpo%s has no Remove", path)
+		}
+	}
+	if page := getPage(t, f, "/apps/galerie"); strings.Contains(page, "/remove") {
+		t.Error("a deployed app has Remove")
+	}
+	res, d := f.hxGet(t, "/apps/shpo/remove")
+	if res.StatusCode != http.StatusOK || strings.Contains(d, "<html") || strings.Contains(d, "v4lue") {
+		t.Fatalf("the question: %d %s", res.StatusCode, d)
+	}
+	for _, want := range []string{"2 secrets go with it", "API_KEY", "SECOND", "audit log stays", "btn-danger"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("the question lacks %q: %s", want, d)
+		}
+	}
+	if page := getPage(t, f, "/apps/shpo/remove"); !strings.Contains(page, "<html") || !strings.Contains(page, `<dialog id="app-remove"`) {
+		t.Error("the page without scripts doesn't show the question")
+	}
+	plan := regexp.MustCompile(`name="plan" value="([^"]+)"`).FindStringSubmatch(d)[1]
+	for what, form := range map[string]url.Values{"no tick": {"plan": {plan}}, "another plan": {"plan": {"sha256:x"}, "confirm": {"yes"}}} {
+		res, b := f.hxPost(t, "/apps/shpo/remove", form)
+		if res.StatusCode < 400 || res.StatusCode >= 500 || res.Header.Get("HX-Retarget") != "#app-remove-notice" {
+			t.Errorf("%s: %d %s", what, res.StatusCode, b)
+		}
+	}
+	if res := f.post(t, "/apps/shpo/remove", url.Values{"plan": {plan}, "confirm": {"yes"}}); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/apps" {
+		t.Errorf("the removal: %d to %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	if page := getPage(t, f, "/apps"); strings.Contains(page, "shpo") {
+		t.Error("still listed")
+	}
+	if res := f.get(t, f.client, "/apps/shpo", nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("its page: %d", res.StatusCode)
+	}
+	// A deployed one is refused, in words.
+	res, b := f.hxGet(t, "/apps/galerie/remove")
+	if res.StatusCode != http.StatusConflict || !strings.Contains(b, "was deployed") {
+		t.Errorf("galerie: %d %s", res.StatusCode, b)
+	}
+}

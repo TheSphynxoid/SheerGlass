@@ -21,7 +21,11 @@ func healthyGalerie(t *testing.T, f *fixture, gen int64) Report {
 func TestAppsAndApp(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	// The fixture sets galerie's secret before its first deploy.
+	// The fixture stores galerie's secret before its first deploy, without
+	// the app's row, which setting one over the API makes.
+	if err := f.owner.SetSecret(ctx, "galerie", "SESSION_SECRET", sessionSecret); err != nil {
+		t.Fatal(err)
+	}
 	if apps, err := f.owner.Apps(ctx); err != nil || len(apps) != 1 || apps[0].Status != StatusNone {
 		t.Fatalf("before the first deploy: %+v, %v", apps, err)
 	}

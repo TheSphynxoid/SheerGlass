@@ -42,6 +42,7 @@ commands:
   apps [--json]
   apps rename <app> <new> [--yes]
                                  (rename an app in this organisation; nothing restarts; its data keeps its name)
+  apps remove <app> [--yes]      (remove an app that was never deployed, with its secrets; shows what goes with it first)
   apps move <app> --to <org> [--name N] [--yes] [--json]
                                  (operators who own both: move an app and its records to another organisation; nothing restarts)
   app <app> [--json]
