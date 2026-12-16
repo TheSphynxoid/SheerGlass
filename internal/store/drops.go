@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -40,6 +41,10 @@ type Dropped struct {
 	// Invites are the invites whose app limit holds the app, by inviteRef;
 	// deleted.
 	Invites []string
+	// Also are the other apps that a dropped token, grant or invite serves,
+	// as their limit holds them too: app ids, by the token's or grant's id
+	// or the invite's ref. They lose it with this app.
+	Also map[string][]string
 	// Holds is how many of the app's holds were pending or approved:
 	// expired (ExpireAppHolds).
 	Holds int
@@ -202,6 +207,9 @@ func (sc *Scoped) appAccess(ctx context.Context, appID string) (Dropped, error) 
 	for _, h := range hashes {
 		d.Invites = append(d.Invites, inviteRef(h))
 	}
+	if d.Also, err = sc.alsoServes(ctx, appID); err != nil {
+		return Dropped{}, err
+	}
 	slices.Sort(d.Invites)
 	if err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approval_holds
 		WHERE org_id=@sg_org AND app_id=@app AND state IN ('pending','approved')`, sql.Named("app", appID)).Scan(&d.Holds); err != nil {
@@ -271,6 +279,45 @@ func (sc *Scoped) appTokens(ctx context.Context, appID string) (map[string]strin
 		out[id] = name
 	}
 	return out, rows.Err()
+}
+
+// alsoServes is Dropped.Also for appID.
+func (sc *Scoped) alsoServes(ctx context.Context, appID string) (map[string][]string, error) {
+	var out map[string][]string
+	for _, t := range []struct {
+		table, key string
+		ref        func(string) string
+	}{{"api_tokens", "id", nil}, {"agent_grants", "id", nil}, {"invites", "hash", inviteRef}} {
+		rows, err := sc.Q().QueryContext(ctx, `SELECT `+t.key+`, `+t.table+`.apps FROM `+t.table+` WHERE org_id=@sg_org AND `+holdsApp(t.table), sql.Named("app", appID))
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var key, limit string
+			var ids []string
+			if err = rows.Scan(&key, &limit); err == nil {
+				err = json.Unmarshal([]byte(limit), &ids)
+			}
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if t.ref != nil {
+				key = t.ref(key)
+			}
+			if ids = withoutApp(ids, appID); len(ids) > 0 {
+				if out == nil {
+					out = map[string][]string{}
+				}
+				slices.Sort(ids)
+				out[key] = ids
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // appStrings runs q (one text column; @app bound to appID) and returns

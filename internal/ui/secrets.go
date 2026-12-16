@@ -88,11 +88,11 @@ func (u *UI) askOwnSecret(w http.ResponseWriter, r *http.Request, q *request, pl
 }
 
 // deleteOwnSecret deletes one of the organisation's own secrets, as the
-// question the person ticked said (form: plan, confirm).
+// question the person answered said (form: plan, and confirm for a used one).
 func (u *UI) deleteOwnSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	name := r.PathValue("name")
-	var err error = errNotConfirmed
-	if formValue(r, "confirm") == "yes" {
+	now, err := u.svc.PlanDeleteBackupSecret(r.Context(), q.actor, name)
+	if err = secretConfirmed(r, name, now, err); err == nil {
 		err = u.svc.DeleteBackupSecret(r.Context(), u.actor(q), name, formValue(r, "plan"))
 	}
 	u.ownSecretAnswer(w, r, q, "#"+pages.SecretDeleteNotice, name+" was deleted.", err)
@@ -101,8 +101,8 @@ func (u *UI) deleteOwnSecret(w http.ResponseWriter, r *http.Request, q *request)
 // deleteBoxSecret is deleteOwnSecret for one of the box's own.
 func (u *UI) deleteBoxSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	name := r.PathValue("name")
-	var err error = errNotConfirmed
-	if formValue(r, "confirm") == "yes" {
+	now, err := u.svc.PlanDeletePlatformSecret(r.Context(), q.actor, name)
+	if err = secretConfirmed(r, name, now, err); err == nil {
 		err = u.svc.DeletePlatformSecret(r.Context(), u.actor(q), name, formValue(r, "plan"))
 	}
 	u.ownSecretAnswer(w, r, q, "#"+pages.SecretDeleteNotice, name+" was deleted.", err)

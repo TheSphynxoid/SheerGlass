@@ -235,6 +235,7 @@ type AppRemoveView struct {
 	App, CSRF                          string
 	Secrets, Overrides, Dropped, Rules []string
 	Mutes, Approvals                   int
+	Requests                           []string
 	Digest                             string
 	Open                               bool
 }
@@ -337,7 +338,7 @@ templ AppRemoveDialog(v AppRemoveView) {
 					@removeGoes("So do these environment values:", v.Overrides)
 				}
 				if len(v.Dropped) > 0 {
-					@removeGoes("Access that is only for this app, or limited to it, ends:", v.Dropped)
+					@removeGoes("This access ends, for other apps too where it says so:", v.Dropped)
 				}
 				if len(v.Rules) > 0 {
 					@removeGoes("Notification rules that name it:", v.Rules)
@@ -347,6 +348,9 @@ templ AppRemoveDialog(v AppRemoveView) {
 				}
 				if v.Approvals > 0 {
 					<p class="modal-note">{ countOf(v.Approvals, "request that waits for approval is refused.", "requests that wait for approval are refused.") }</p>
+				}
+				if len(v.Requests) > 0 {
+					@removeGoes("These stay, and wait for approval:", v.Requests)
 				}
 				<label class="check">
 					<input type="checkbox" name="confirm" value="yes" required/>

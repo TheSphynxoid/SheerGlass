@@ -1553,6 +1553,10 @@
     text-transform: uppercase;
     color: var(--color-muted);
   }
+  /* What follows from a request that waits for approval, below its title. */
+  .approval-more {
+    padding: 8px 16px 4px;
+  }
   .nights {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));

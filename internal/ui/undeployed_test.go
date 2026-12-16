@@ -172,11 +172,19 @@ func TestRemoveAppUI(t *testing.T) {
 			t.Errorf("%s: %d %s", what, res.StatusCode, b)
 		}
 	}
-	if res := f.post(t, "/apps/shpo/remove", url.Values{"plan": {plan}, "confirm": {"yes"}}); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/apps" {
+	if res := f.post(t, "/apps/shpo/remove", url.Values{"plan": {plan}, "confirm": {"yes"}}); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/apps?removed=shpo" {
 		t.Errorf("the removal: %d to %q", res.StatusCode, res.Header.Get("Location"))
 	}
 	if page := getPage(t, f, "/apps"); strings.Contains(page, "shpo") {
 		t.Error("still listed")
+	}
+	if page := getPage(t, f, "/apps?removed=shpo"); !strings.Contains(page, "shpo was removed.") {
+		t.Error("the apps don't say that it was removed")
+	}
+	for _, not := range []string{"galerie", "<b>x", "Not+an+app"} {
+		if page := getPage(t, f, "/apps?removed="+not); strings.Contains(page, "was removed") {
+			t.Errorf("?removed=%s says that something was removed", not)
+		}
 	}
 	if res := f.get(t, f.client, "/apps/shpo", nil); res.StatusCode != http.StatusNotFound {
 		t.Errorf("its page: %d", res.StatusCode)

@@ -936,7 +936,9 @@ func (s *Service) dropAccess(ctx context.Context, tx *store.Store, sc *store.Sco
 }
 
 // accessLines says what dropAccess drops for app (d, read before it does),
-// in the organisation slug: sorted lines, the approvals aside.
+// in the organisation slug: sorted lines, the approvals aside. A token, a
+// grant or an invite that serves other apps too is named with them, as they
+// lose it as well.
 func (s *Service) accessLines(ctx context.Context, tx *store.Store, sc *store.Scoped, app, slug string, d store.Dropped) ([]string, error) {
 	grants, err := sc.Grants(ctx, "")
 	if err != nil {
@@ -945,6 +947,23 @@ func (s *Service) accessLines(ctx context.Context, tx *store.Store, sc *store.Sc
 	clientOf := map[string]string{}
 	for _, g := range grants {
 		clientOf[g.ID] = g.ClientID
+	}
+	appName, err := appNames(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	also := func(key string) string {
+		var others []string
+		for _, id := range d.Also[key] {
+			if n := appName[id]; n != "" { // not an app that is gone
+				others = append(others, n)
+			}
+		}
+		if len(others) == 0 {
+			return ""
+		}
+		slices.Sort(others)
+		return " (also serves " + joinAnd(others) + ")"
 	}
 	accountName := func(id string) (string, error) {
 		acc, err := tx.Account(ctx, id)
@@ -972,7 +991,7 @@ func (s *Service) accessLines(ctx context.Context, tx *store.Store, sc *store.Sc
 		if tname == "" {
 			tname = tid
 		}
-		lines = append(lines, "token "+tname)
+		lines = append(lines, "token "+tname+also(tid))
 	}
 	for _, t := range d.GrantTokens {
 		lines = append(lines, "agent token "+t)
@@ -986,10 +1005,10 @@ func (s *Service) accessLines(ctx context.Context, tx *store.Store, sc *store.Sc
 		case err != nil && !errors.Is(err, store.ErrNotFound):
 			return nil, err
 		}
-		lines = append(lines, "agent grant "+client)
+		lines = append(lines, "agent grant "+client+also(g))
 	}
 	for _, i := range d.Invites {
-		lines = append(lines, "invite "+i)
+		lines = append(lines, "invite "+i+also(i))
 	}
 	slices.Sort(lines)
 	return lines, nil

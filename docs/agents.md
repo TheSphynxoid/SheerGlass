@@ -361,7 +361,10 @@ typing error: `sheerglass apps remove <app>` (asks, or `--yes`), or **Remove…*
 in the Actions of its page. It first says what goes with the app: its secrets
 by name, its environment overrides, the roles on it, the notification rules and
 mutes for it, and every token, agent grant and invite limited to it (revoked,
-never narrowed; a member left without any role leaves the organisation). The
+never narrowed; one that serves other apps too is named with them, `token ci
+(also serves blog)`, as they lose it as well; a member left without any role
+leaves the organisation). It also names agents' requests that outlive the app,
+such as a copy of its secret into another one. The
 audit log stays, the name is free at once, and a new app with it has nothing of
 the old one. An app with any record of a deployment is refused. It needs
 `app.manage` and `secrets.write` on the organisation. API: `GET
@@ -479,8 +482,11 @@ until it is set again or the spec no longer names it. A copy made from it with
 secret nothing uses; one that is used needs `--force`, or its name typed on a
 terminal. The password of a managed database (`<RESOURCE>_PASSWORD`) is never
 deleted: its data can't be opened without it, also after the spec dropped the
-database. On the web it is **Delete…** in the secret's Actions, on
-`/apps/<app>/env` and `/secrets`.
+database. If an older spec can't be read, a password you set counts as used, as
+it may be a database's. One that SheerGlass made can go once it is sure that no
+database was made with it, as after a first deploy that was refused. On the web
+it is **Delete…** in the secret's Actions, on `/apps/<app>/env` and `/secrets`;
+a used secret needs its name typed there too.
 
 API: `GET /v1/apps/{app}/secrets/{name}/delete` answers the plan (`uses`,
 `after`, `digest`), and `DELETE /v1/apps/{app}/secrets/{name}?plan=<digest>`
@@ -1139,8 +1145,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   reveals a secret; sets a secret of the platform or a backup target, or
   copies one secret into another; sets a new value for a secret the app
   already holds or its spec names (a first value of a secret nothing names
-  yet is not held); deletes a secret (the approval names what still uses it,
-  and is void once that changed); removes an app; copies files out of a volume (`cp`);
+  yet is not held); deletes a secret or removes an app (the approval says all
+  that the plan says, and is void once that changed); copies files out of a volume (`cp`);
   changes or resets an app's domain, or deletes a DNS record; changes a
   member's role, removes a member, creates, leaves or deletes an
   organisation; creates a token or an invite; deploys or redeploys with a new image, a

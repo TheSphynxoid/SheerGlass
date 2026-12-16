@@ -1,6 +1,10 @@
 package pages
 
-import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
+import (
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
 
 // ApprovalRow is one request an agent holds for approval. Body is the
 // request as a person may see it: every secret value is already masked.
@@ -65,6 +69,23 @@ func askedChange(change string) components.Status {
 	return s.Asked()
 }
 
+// summaryLines are a request's summary, what is asked first, then each thing
+// that follows from it. Every line is shown, wherever a summary is: somebody
+// decides by it.
+func summaryLines(s string) []string { return strings.Split(s, "\n") }
+
+// approvalSummary is a request's summary at the top of its page.
+templ approvalSummary(s string) {
+	<h2 id="approval-h" class="section-title">{ summaryLines(s)[0] }</h2>
+	if more := summaryLines(s)[1:]; len(more) > 0 {
+		<ul class="changes approval-more">
+			for _, l := range more {
+				<li>{ l }</li>
+			}
+		</ul>
+	}
+}
+
 // Approvals lists the requests waiting for a decision.
 templ Approvals(p ApprovalsProps) {
 	@components.Layout(p.Layout) {
@@ -91,7 +112,10 @@ templ Approvals(p ApprovalsProps) {
 						for _, r := range p.Rows {
 							<tr>
 								<td>
-									<b>{ r.Summary }</b>
+									<b>{ summaryLines(r.Summary)[0] }</b>
+									for _, l := range summaryLines(r.Summary)[1:] {
+										<div class="cell-sub">{ l }</div>
+									}
 									<div class="cell-muted">{ r.ID }</div>
 									if !r.CanDecide {
 										<div class="cell-sub">{ "for " + r.Person }</div>
@@ -131,13 +155,13 @@ templ Approval(p ApprovalProps) {
 		@SectionNotice(p.Notice, "approvals")
 		if p.Row == nil {
 			<section class="panel" aria-labelledby="approval-h">
-				<h2 id="approval-h" class="section-title">{ p.Summary }</h2>
+				@approvalSummary(p.Summary)
 				<p class="panel-note">{ "This request is " + p.State + "." }</p>
 				<p><a class="link" href="/approvals">Back to approvals</a></p>
 			</section>
 		} else {
 			<section class="panel" aria-labelledby="approval-h">
-				<h2 id="approval-h" class="section-title">{ p.Row.Summary }</h2>
+				@approvalSummary(p.Row.Summary)
 				<dl class="kv">
 					if p.Row.App != "" {
 						<dt>App</dt>

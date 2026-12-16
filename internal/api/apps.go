@@ -269,7 +269,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	made := "" // the id of the app, when this deploy made it
 	defer func() {
-		if err != nil && made != "" {
+		if err != nil {
 			s.dropRefusedApp(context.WithoutCancel(ctx), a.Org, app, made)
 		}
 	}()
@@ -775,43 +775,67 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	return DeployResponse{DeploymentID: depID, Warnings: warnings}, nil
 }
 
-// deploys counts the deploys under way, by organisation and app, so that
-// one that was refused doesn't take the app away from under another.
+// deploys are the deploys under way, by organisation and app.
 type deploys struct {
-	mu sync.Mutex
-	n  map[string]int
+	mu    sync.Mutex
+	under map[string]*deployed
 }
+
+// deployed is how many deploys of an app are under way, and the id of the
+// app if one of them made it and was refused ("" else).
+type deployed struct {
+	n    int
+	made string
+}
+
+func deployKey(org, app string) string { return org + "\x00" + app }
 
 // begin counts a deploy of org's app; its result ends it.
 func (d *deploys) begin(org, app string) func() {
-	key := org + "\x00" + app
+	key := deployKey(org, app)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.n == nil {
-		d.n = map[string]int{}
+	if d.under[key] == nil {
+		if d.under == nil {
+			d.under = map[string]*deployed{}
+		}
+		d.under[key] = &deployed{}
 	}
-	d.n[key]++
+	d.under[key].n++
 	return func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if d.n[key]--; d.n[key] == 0 {
-			delete(d.n, key)
+		if d.under[key].n--; d.under[key].n == 0 {
+			delete(d.under, key)
 		}
 	}
 }
 
-// dropRefusedApp removes org's app app (id), which a deploy made for itself
-// and then was refused: the refusal leaves nothing behind but its entry in
-// the audit log. The app stays if it holds anything but the passwords
-// SheerGlass made for that deploy, or if another deploy of it is under way
-// (one that begins meanwhile waits until this is done). An app that stays is
-// listed, and can be removed by hand, so a failure is only logged.
-func (s *Service) dropRefusedApp(ctx context.Context, org, app, id string) {
+// underWay reports whether a deploy of org's app is.
+func (d *deploys) underWay(org, app string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.under[deployKey(org, app)] != nil
+}
+
+// dropRefusedApp removes org's app app after a deploy of it was refused, if
+// that deploy made it (made is its id, "" if it was there) or one beside it
+// did: a refusal leaves nothing behind but its entry in the audit log. While
+// another deploy of the app is under way it is left to that one, the last;
+// one that begins meanwhile waits until this is done. The app stays if it
+// holds anything but the passwords SheerGlass made for its deploys. It is
+// listed then, and can be removed by hand, so a failure is only logged.
+func (s *Service) dropRefusedApp(ctx context.Context, org, app, made string) {
 	s.deploying.mu.Lock()
 	defer s.deploying.mu.Unlock()
-	if s.deploying.n[org+"\x00"+app] > 1 {
+	d := s.deploying.under[deployKey(org, app)]
+	if made != "" {
+		d.made = made
+	}
+	if d.made == "" || d.n > 1 {
 		return
 	}
+	id := d.made
 	err := s.systemScope(org).Tx(ctx, func(own *store.Scoped) error {
 		recs, err := own.AppRecords(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
@@ -852,8 +876,9 @@ func (s *Service) dropRefusedApp(ctx context.Context, org, app, id string) {
 
 // deletedSince is a secret that a deploy of sp has read and that app no
 // longer has ("" for none), read through tx, the deploy's transaction: a
-// service's, or a managed database's password that was there before the
-// deploy read any (before). One the deploy made itself can't be deleted.
+// service's, or a job's or a managed database's password that was there
+// before the deploy read any (before). A job may name a secret that isn't
+// set yet, and a password the deploy makes itself can't be deleted.
 func (s *Service) deletedSince(ctx context.Context, tx *store.Scoped, app string, sp *spec.App, before []secrets.Masked) (string, error) {
 	ms, err := s.vault.List(ctx, tx, app)
 	if err != nil {
@@ -865,6 +890,13 @@ func (s *Service) deletedSince(ctx context.Context, tx *store.Scoped, app string
 	for _, sn := range slices.Sorted(maps.Keys(sp.Services)) {
 		for _, n := range sp.Services[sn].Secrets {
 			if !has(ms, n) {
+				return n, nil
+			}
+		}
+	}
+	for _, jn := range slices.Sorted(maps.Keys(sp.Jobs)) {
+		for _, n := range sp.Jobs[jn].Secrets {
+			if has(before, n) && !has(ms, n) {
 				return n, nil
 			}
 		}

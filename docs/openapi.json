@@ -218,7 +218,7 @@
         "type": "object"
       },
       "AppRemovePlan": {
-        "description": "AppRemovePlan is everything that goes with an app that was never deployed: its secrets and dashboard overrides by name, the access limited to it (lines as a move's plan has them), the notification rules, how many people's mutes, and how many requests that wait for approval are refused. Digest is of all that but the approvals; the removal carries it. Never a value.",
+        "description": "AppRemovePlan is everything that goes with an app that was never deployed: its secrets and dashboard overrides by name, the access limited to it (lines as a move's plan has them), the notification rules, how many people's mutes, and how many requests that wait for approval are refused. Requests are those that outlive the app, and what becomes of them. Digest is of all that but the approvals; the removal carries it. Never a value.",
         "properties": {
           "app": {
             "type": "string"
@@ -239,6 +239,12 @@
             "type": "integer"
           },
           "overrides": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "requests": {
             "items": {
               "type": "string"
             },

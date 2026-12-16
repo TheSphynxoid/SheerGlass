@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -165,8 +166,19 @@ func (u *UI) setSecret(w http.ResponseWriter, r *http.Request, q *request) {
 		note: fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04"))}, err)
 }
 
-// errNotConfirmed refuses a deletion whose box was not ticked.
-var errNotConfirmed = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the box to confirm. Nothing was deleted."}
+// secretConfirmed refuses the deletion of the secret name that the form asks
+// for while something uses it, unless its name was typed. plan and err are
+// what its deletion does now. One that changed since the form was shown is
+// left to the deletion to refuse.
+func secretConfirmed(r *http.Request, name string, plan api.SecretDeletePlan, err error) error {
+	if err != nil {
+		return err
+	}
+	if len(plan.Uses) > 0 && plan.Digest == formValue(r, "plan") && formValue(r, "confirm") != name {
+		return &api.ServiceError{Kind: api.KindInvalid, Message: "Type " + name + " to confirm: it is still used. Nothing was deleted."}
+	}
+	return nil
+}
 
 // secretDeleteView is plan as the question shows it; action is its own
 // path, target what the answer replaces.
@@ -205,11 +217,11 @@ func (u *UI) deleteSecretPage(w http.ResponseWriter, r *http.Request, q *request
 }
 
 // deleteSecret deletes one of the app's secrets, as the question the person
-// ticked said (form: plan, confirm).
+// answered said (form: plan, and confirm for a used one).
 func (u *UI) deleteSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	app, name := r.PathValue("app"), r.PathValue("name")
-	var err error = errNotConfirmed
-	if formValue(r, "confirm") == "yes" {
+	now, err := u.svc.PlanDeleteSecret(r.Context(), q.actor, app, name)
+	if err = secretConfirmed(r, name, now, err); err == nil {
 		err = u.svc.DeleteSecret(r.Context(), u.actor(q), app, name, formValue(r, "plan"))
 	}
 	u.appAnswer(w, r, q, app, answered{section: secSecrets, errTo: "#" + pages.SecretDeleteNotice, note: name + " was deleted."}, err)
@@ -368,7 +380,7 @@ func (u *UI) removeAppPage(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	v := &pages.AppRemoveView{App: app, CSRF: q.csrf(), Secrets: plan.Secrets, Overrides: plan.Overrides, Dropped: plan.Dropped,
-		Rules: plan.Rules, Mutes: plan.Mutes, Approvals: plan.Approvals, Digest: plan.Digest}
+		Rules: plan.Rules, Mutes: plan.Mutes, Approvals: plan.Approvals, Requests: plan.Requests, Digest: plan.Digest}
 	if isHTMX(r) {
 		render(w, r, http.StatusOK, pages.AppRemoveDialog(*v))
 		return
@@ -395,7 +407,7 @@ func (u *UI) removeApp(w http.ResponseWriter, r *http.Request, q *request) {
 		u.appRefused(w, r, q, app, "#app-remove-notice", err)
 		return
 	}
-	redirect(w, r, "/apps")
+	redirect(w, r, "/apps?removed="+url.QueryEscape(app))
 }
 
 // movePage is the Move dialog: with to set (?to=&name=), the plan of

@@ -39,7 +39,7 @@ func TestDeleteSecretUI(t *testing.T) {
 	if res.StatusCode != http.StatusOK || strings.Contains(d, "<html") {
 		t.Fatalf("the question: %d %s", res.StatusCode, d)
 	}
-	for _, want := range []string{"still used by", "SESSION_SECRET", "keeps the value it has. The next deploy fails", "can't be brought back", "although it is used", "btn-danger", "data-auto-open"} {
+	for _, want := range []string{"still used by", "SESSION_SECRET", "keeps the value it has. The next deploy fails", "can't be brought back", "Type SESSION_SECRET to delete it although it is used", "btn-danger", "data-auto-open"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("the question lacks %q: %s", want, d)
 		}
@@ -52,14 +52,17 @@ func TestDeleteSecretUI(t *testing.T) {
 
 	there := func() bool { _, err := storedValue(f, "galerie", "SESSION_SECRET"); return err == nil }
 	res, b := f.hxPost(t, action, url.Values{"plan": {plan}})
-	if res.StatusCode != http.StatusBadRequest || res.Header.Get("HX-Retarget") != "#secret-delete-notice" || !strings.Contains(b, "Tick the box") || !there() {
-		t.Errorf("without the tick: %d %s", res.StatusCode, b)
+	if res.StatusCode != http.StatusBadRequest || res.Header.Get("HX-Retarget") != "#secret-delete-notice" || !strings.Contains(b, "Type SESSION_SECRET to confirm") || !there() {
+		t.Errorf("without its name: %d %s", res.StatusCode, b)
+	}
+	if res, _ = f.hxPost(t, action, url.Values{"plan": {plan}, "confirm": {"yes"}}); res.StatusCode != http.StatusBadRequest || !there() {
+		t.Errorf("with another word: %d", res.StatusCode)
 	}
 	res, b = f.hxPost(t, action, url.Values{"plan": {"sha256:old"}, "confirm": {"yes"}})
 	if res.StatusCode != http.StatusConflict || !strings.Contains(b, "changed since you looked") || !there() {
 		t.Errorf("with another plan: %d %s", res.StatusCode, b)
 	}
-	res, b = f.hxPost(t, action, url.Values{"plan": {plan}, "confirm": {"yes"}})
+	res, b = f.hxPost(t, action, url.Values{"plan": {plan}, "confirm": {"SESSION_SECRET"}})
 	if res.StatusCode != http.StatusOK || !strings.Contains(b, "SESSION_SECRET was deleted.") || !strings.Contains(b, `id="secrets-panel"`) || there() {
 		t.Errorf("the deletion: %d %s", res.StatusCode, b)
 	}
@@ -87,8 +90,12 @@ func TestDeleteOwnSecretUI(t *testing.T) {
 	if !strings.Contains(html.UnescapeString(page), "If a backup target used it before") {
 		t.Error("the question doesn't speak of backups")
 	}
+	// Nothing uses it: the button alone.
 	action, plan := deleteForm(t, page)
-	res := f.post(t, action, url.Values{"plan": {plan}, "confirm": {"yes"}})
+	if _, d, _ := strings.Cut(page, `<dialog id="secret-delete"`); strings.Contains(d[:strings.Index(d, "</dialog>")], `name="confirm"`) {
+		t.Error("an unused secret asks for more than the button")
+	}
+	res := f.post(t, action, url.Values{"plan": {plan}})
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/secrets" {
 		t.Errorf("the deletion: %d to %q", res.StatusCode, res.Header.Get("Location"))
 	}
@@ -113,7 +120,10 @@ func TestDeleteBoxSecretUI(t *testing.T) {
 		t.Fatalf("the question: %d %s", res.StatusCode, d)
 	}
 	action, plan := deleteForm(t, d)
-	res, b := f.hxPost(t, action, url.Values{"plan": {plan}, "confirm": {"yes"}})
+	if res, _ := f.hxPost(t, action, url.Values{"plan": {plan}}); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("without its name: %d", res.StatusCode)
+	}
+	res, b := f.hxPost(t, action, url.Values{"plan": {plan}, "confirm": {"TUNNEL_TOKEN"}})
 	if res.StatusCode != http.StatusOK || !strings.Contains(b, "TUNNEL_TOKEN was deleted.") || strings.Contains(b, "<b>TUNNEL_TOKEN</b>") {
 		t.Errorf("the deletion: %d %s", res.StatusCode, b)
 	}

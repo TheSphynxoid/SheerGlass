@@ -188,7 +188,7 @@ func TestRemoveAppLeavesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := AppRecords{ID: removeID, Overrides: []string{"web.env.MODE"}, RulesRemoved: []string{"only-shop"}, RulesNarrowed: []string{"both"}, Mutes: 1}
+	want := AppRecords{ID: removeID, Overrides: []string{"web.env.MODE"}, OverridesAt: []time.Time{fromTS(1)}, RulesRemoved: []string{"only-shop"}, RulesNarrowed: []string{"both"}, Mutes: 1}
 	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
 		t.Errorf("removed %+v, want %+v", got, want)
 	}

@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -64,6 +65,16 @@ func (u *UI) appsPage(w http.ResponseWriter, r *http.Request, q *request) {
 	u.appsPageWith(w, r, q, http.StatusOK, nil, v)
 }
 
+// removedNote says that the app ?removed= names was removed, where its
+// removal leads; nil when it names none, or one that is there.
+func removedNote(r *http.Request, apps []api.AppSummary) *pages.Notice {
+	app := r.URL.Query().Get("removed")
+	if !regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`).MatchString(app) || contains(appNames(apps), app) {
+		return nil
+	}
+	return &pages.Notice{Section: "apps", Message: app + " was removed."}
+}
+
 // appsPageWith renders the Apps page; with d, its Deploy dialog open (a
 // preview, or a refusal), with v its New app dialog.
 func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, d *pages.DeployDialogView, v *pages.NewAppView) {
@@ -98,7 +109,7 @@ func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, co
 	}
 	// Deploying a spec from here names its app in the spec: offered to
 	// whoever deploys on the organisation.
-	p := pages.AppsProps{Layout: u.shell(r, q, "Apps", "apps"), Rows: rows, CSRF: q.csrf(),
+	p := pages.AppsProps{Layout: u.shell(r, q, "Apps", "apps"), Rows: rows, CSRF: q.csrf(), Notice: removedNote(r, apps),
 		CanDeploy: q.actor.HoldsAll(authz.SetOf(authz.Deploy)), Deploy: d}
 	// A new app starts with its first secret, which somebody sets who may
 	// set any app's.

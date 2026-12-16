@@ -78,8 +78,8 @@ func TestRemoveApp(t *testing.T) {
 
 	p := removePlan(t, f, "shop")
 	want := AppRemovePlan{App: "shop", Secrets: []string{"API_KEY", "SECOND"}, Overrides: []string{"web.env.MODE"},
-		Dropped: []string{"dee: deployer on shop", "token ci-both", "token ci-shop", "vera: removed from " + org, "vera: viewer on shop"},
-		Rules:   []string{"only-shop is deleted: it is for this app alone", "both stays, for its other apps"}, Digest: p.Digest}
+		Dropped: []string{"dee: deployer on shop", "token ci-both (also serves blog)", "token ci-shop", "vera: removed from " + org, "vera: viewer on shop"},
+		Rules:   []string{"only-shop is deleted: it is for this app alone", "both stays, for its other apps"}, Requests: []string{}, Digest: p.Digest}
 	if jsonBody(p) != jsonBody(want) || p.Digest == "" {
 		t.Errorf("plan = %s\nwant   %s", jsonBody(p), jsonBody(want))
 	}
@@ -123,7 +123,7 @@ func TestRemoveApp(t *testing.T) {
 	if err := json.Unmarshal([]byte(blogPlan), &b); err != nil {
 		t.Fatal(err)
 	}
-	b.Dropped = slices.DeleteFunc(b.Dropped, func(l string) bool { return l == "token ci-both" })
+	b.Dropped = slices.DeleteFunc(b.Dropped, func(l string) bool { return l == "token ci-both (also serves shop)" })
 	b.Dropped = append(b.Dropped, "dee: removed from "+org)
 	slices.Sort(b.Dropped)
 	b.Rules = []string{"both is deleted: it is for this app alone"}
@@ -328,7 +328,7 @@ func TestRemoveAppHeldForAgents(t *testing.T) {
 	first := body()
 	id := h.heldID(t, "POST", path, first)
 	hold, err := h.st.Hold(ctx, id)
-	if err != nil || hold.Summary != "remove the app shop, which was never deployed, for good, with 1 secret (API_KEY)" {
+	if err != nil || hold.Summary != "remove the app shop, which was never deployed, for good\n1 secret deleted, whose values can't be brought back: API_KEY." {
 		t.Errorf("hold = %+v, %v", hold, err)
 	}
 	h.approve(t, id)
@@ -442,10 +442,199 @@ func TestRefusedFirstDeployLeavesNothing(t *testing.T) {
 			if !appThere(t, f, "fresh") || !hasSecret(t, f, "fresh", "DB_PASSWORD") {
 				t.Error("the app was taken away")
 			}
+			// Its password opens nothing, as no database was made, so it may go;
+			// not while a deploy may be making one.
+			plan, err := f.owner.PlanDeleteSecret(ctx, "fresh", "DB_PASSWORD")
+			if name == "deploy" {
+				if kindOfHTTP(err) != http.StatusConflict || !strings.Contains(err.Error(), "may be making right now") {
+					t.Errorf("the password during a deploy: %v", err)
+				}
+			} else if err != nil {
+				t.Errorf("the password: %v", err)
+			} else if err := f.owner.DeleteSecret(ctx, "fresh", "DB_PASSWORD", plan.Digest); err != nil {
+				t.Errorf("the password: %v", err)
+			}
 			// It can be removed by hand.
 			if _, err := f.owner.RemoveApp(ctx, "fresh", removePlan(t, f, "fresh").Digest); err != nil {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+// A refused deploy of an app that was there before, empty, leaves it there:
+// it didn't make it.
+func TestRefusedDeployLeavesAnAppThatWasThere(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "shop", strings.Replace(refusedSpec, "name: fresh", "name: shop", 1), nil); err != nil {
+		t.Fatal(err)
+	}
+	a, err := allApps(f.st, org).EnsureApp(ctx, "fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Deploy(ctx, "fresh", refusedSpec, nil); err == nil || !strings.Contains(err.Error(), "already exposed") {
+		t.Fatalf("the deploy = %v, want a refusal for its domain", err)
+	}
+	if id := appIDOf(t, f.st, org, "fresh"); id != a.ID {
+		t.Errorf("the app is %q now, was %q", id, a.ID)
+	}
+	// Nor does another app's id take it away.
+	end := f.srv.Service().deploying.begin(org, "fresh")
+	f.srv.Service().dropRefusedApp(ctx, org, "fresh", "another-id")
+	end()
+	if !appThere(t, f, "fresh") {
+		t.Error("removed for another app's id")
+	}
+}
+
+// Of two first deploys that overlap and are both refused, the last takes
+// back what the first made.
+func TestOverlappingRefusedFirstDeploys(t *testing.T) {
+	f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
+		o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
+	})
+	ctx := context.Background()
+	svc, owner := f.srv.Service(), OwnerActor(org, SourceCLI)
+	if _, err := f.owner.Deploy(ctx, "shop", "name: shop\nservices:\n  web:\n    image: nginx:1.27\n    expose:\n      port: 80\n      domain: shop.example.com\n", nil); err != nil {
+		t.Fatal(err)
+	}
+	first, cancel := context.WithCancel(ctx)
+	defer cancel()
+	secondIn, firstOut, secondDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	hook := func(stage, app string) {
+		if app != "fresh" {
+			return
+		}
+		if stage == heldTx { // the first: its app is made; the second begins, and the first is given up
+			go func() {
+				_, err := svc.Deploy(ctx, owner, "fresh", DeployRequest{Spec: refusedSpec})
+				secondDone <- err
+			}()
+			<-secondIn
+			cancel()
+			return
+		}
+		if first.Err() == nil && appThere(t, f, "fresh") { // the second: it has found the app there
+			close(secondIn)
+			<-firstOut
+		}
+	}
+	svc.beforeHeldTx.Store(&hook)
+	defer svc.beforeHeldTx.Store(nil)
+	if _, err := svc.Deploy(first, owner, "fresh", DeployRequest{Spec: strings.Replace(refusedSpec, "shop.example.com", "fresh.example.com", 1)}); err == nil {
+		t.Fatal("the first deploy was not given up")
+	}
+	if !appThere(t, f, "fresh") {
+		t.Error("the first took the app from under the second")
+	}
+	close(firstOut)
+	if err := <-secondDone; err == nil {
+		t.Fatal("the second deploy was not refused")
+	}
+	if appThere(t, f, "fresh") || hasSecret(t, f, "fresh", "DB_PASSWORD") {
+		t.Error("the second left the app or its password")
+	}
+}
+
+// Who approves a removal reads all that goes, as at the dialog.
+func TestRemoveAppApprovalSaysEverything(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	svc, owner := h.srv.Service(), OwnerActor(org, SourceCLI)
+	undeployed(t, h.fixture, "shop")
+	undeployed(t, h.fixture, "blog")
+	if err := h.owner.SetEnv(ctx, "shop", "web.MODE", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveRule(ctx, owner, "shop-alerts", RuleRequest{Apps: []string{"shop"}, Roles: []string{string(RoleOwner)}}); err != nil {
+		t.Fatal(err)
+	}
+	all := allApps(h.st, org)
+	shop, blog := appIDOf(t, h.st, org, "shop"), appIDOf(t, h.st, org, "blog")
+	if _, err := all.PutAPIToken(ctx, store.APIToken{Hash: "h-ci", ID: "ci", OrgID: org, AccountID: h.person.ID, Kind: kindIntegration,
+		Name: "blog-ci\nNothing else goes.", Scopes: []string{"read"}, Apps: []string{shop, blog}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := all.PutNotifyMute(ctx, store.NotifyMute{ID: "m", AccountID: h.person.ID, AppID: shop, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	h.heldID(t, "PUT", "/v1/apps/blog/secrets/COPY", `{"from":"shop/API_KEY"}`)
+	p := removePlan(t, h.fixture, "shop")
+	id := h.heldID(t, "POST", "/v1/apps/shop/remove", `{"plan":"`+p.Digest+`"}`)
+	hold, err := h.st.Hold(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `remove the app shop, which was never deployed, for good
+1 secret deleted, whose values can't be brought back: API_KEY.
+Environment values deleted: web.env.MODE.
+Access that ends: token blog-ci Nothing else goes. (also serves blog).
+Notification rule shop-alerts is deleted: it is for this app alone.
+1 mute of its notifications deleted.
+Stays: an agent's request copies the secret into blog (API_KEY): it fails.`
+	if hold.Summary != want {
+		t.Errorf("summary:\n%s\nwant:\n%s", hold.Summary, want)
+	}
+}
+
+// A request that outlives the app is said: a copy of its secret, and one
+// for a value made before the app was there.
+func TestRemovePlanNamesWhatOutlivesTheApp(t *testing.T) {
+	h := newHoldFixture(t)
+	h.heldID(t, "POST", "/v1/apps/shop/secrets/API_KEY/fill", "")
+	undeployed(t, h.fixture, "shop")
+	p := removePlan(t, h.fixture, "shop")
+	if len(p.Requests) != 1 || !strings.Contains(p.Requests[0], "from before the app was there, for its secret API_KEY: granting it makes an app of this name again") || p.Approvals != 0 {
+		t.Errorf("plan = %s", jsonBody(p))
+	}
+}
+
+// The digest is of this app and of what is in it now: a changed override
+// and another app under the name have another one.
+func TestRemoveDigest(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	undeployed(t, f, "shop")
+	set := func(v string) string {
+		if err := f.owner.SetEnv(ctx, "shop", "web.MODE", v); err != nil {
+			t.Fatal(err)
+		}
+		return removePlan(t, f, "shop").Digest
+	}
+	if set("x") == set("y") {
+		t.Error("an override's new value doesn't change the digest")
+	}
+	if _, err := allApps(f.st, org).EnsureApp(ctx, "bare"); err != nil {
+		t.Fatal(err)
+	}
+	was := removePlan(t, f, "bare").Digest
+	if _, err := f.owner.RemoveApp(ctx, "bare", was); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := allApps(f.st, org).EnsureApp(ctx, "bare"); err != nil {
+		t.Fatal(err)
+	}
+	if removePlan(t, f, "bare").Digest == was {
+		t.Error("another app of the name has the same digest")
+	}
+}
+
+// Moving an app names the other apps that its access serves, too.
+func TestMovePlanNamesWhatAccessAlsoServes(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	all := allApps(r.st, org)
+	blog, err := all.EnsureApp(ctx, "blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := all.PutAPIToken(ctx, store.APIToken{Hash: "h-both", ID: "both", OrgID: org, AccountID: "x", Kind: kindIntegration, Name: "ci-both",
+		Scopes: []string{"read"}, Apps: []string{appIDOf(t, r.st, org, "galerie"), blog.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if p := r.plan(t, "perline"); !slices.Contains(p.Dropped, "token ci-both (also serves blog)") {
+		t.Errorf("dropped: %q", p.Dropped)
 	}
 }

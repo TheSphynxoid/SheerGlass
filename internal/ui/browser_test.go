@@ -2075,7 +2075,7 @@ func TestBrowserDeleteSecret(t *testing.T) {
 		await ask();
 		const form = dialog().querySelector("form");
 		out.untold = form.checkValidity();
-		form.querySelector('[name="confirm"]').click();
+		form.querySelector('[name="confirm"]').value = "SESSION_SECRET";
 		form.querySelector(".btn-danger").click();
 		await t.until(() => !item());
 		out.done = document.getElementById("secrets-notice").textContent.trim() + " " + location.pathname;`})
@@ -2102,8 +2102,9 @@ func TestBrowserRemoveApp(t *testing.T) {
 			form.querySelector(".btn-danger").click();
 			await t.leaves();
 		}
+		out.said = document.getElementById("apps-notice").textContent.trim();
 		out.left = location.pathname + " " + Array.from(document.querySelectorAll("tbody b"), (b) => b.textContent).join(" ");`})
-	wantOut(t, got, map[string]string{"asked": "false API_KEY", "left": "/apps galerie"})
+	wantOut(t, got, map[string]string{"asked": "false API_KEY", "said": "shpo was removed.", "left": "/apps galerie"})
 }
 
 // A link that is all there is in a note stands in line with the text above it.

@@ -1054,6 +1054,10 @@ listed.
   `public.dns01_token`, `registry.pull_token` and `smtp.password` can be
   replaced, not taken out, and `secret delete` refuses them. Fix: let a save
   of null clear one, once the setting that needs it is off.
+- **An agent's request outlives a removed app** if it isn't held on the app: a
+  copy of its secret into another app, and a request for a value from before the
+  app was there. The removal names them. Answering the second makes the app
+  again. Fix: expire both with the app.
 - **A managed database's password stays for good,** also after the spec
   dropped the database and its volume was deleted by hand: SheerGlass doesn't
   know that the volume is gone. Fix: delete both when a volume can be deleted.

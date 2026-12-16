@@ -199,6 +199,9 @@ func TestDeletePlanKnowsWhatStillRuns(t *testing.T) {
 	if len(got) != 1 || !strings.HasPrefix(got[0], "service web, as API_KEY and TOKEN_URL, in the deployment that last finished") {
 		t.Errorf("uses = %q", got)
 	}
+	if after := deletePlan(t, f, "shop", "API_KEY").After; len(after) != 1 || after[0] != "What runs now keeps the value it has. The next deploy doesn't need it." {
+		t.Errorf("what follows: %q", after)
+	}
 	markDone(t, f, "shop")
 	if got := useTexts(deletePlan(t, f, "shop", "API_KEY")); len(got) != 0 {
 		t.Errorf("once the newest is done: %q", got)
@@ -401,12 +404,13 @@ func TestDatabasePasswordIsNotDeleted(t *testing.T) {
 	})
 	ctx := context.Background()
 	const name = "DB_PASSWORD"
+	says := "can't be opened without it"
 	refused := func(when string) {
 		t.Helper()
 		_, err := f.owner.PlanDeleteSecret(ctx, "shop", name)
 		del := f.owner.DeleteSecret(ctx, "shop", name, "sha256:0")
 		for _, err := range []error{err, del} {
-			if kindOfHTTP(err) != http.StatusConflict || !strings.Contains(err.Error(), "can't be opened without it") {
+			if kindOfHTTP(err) != http.StatusConflict || !strings.Contains(err.Error(), says) {
 				t.Errorf("%s: %v, want a refusal", when, err)
 			}
 		}
@@ -414,7 +418,9 @@ func TestDatabasePasswordIsNotDeleted(t *testing.T) {
 	const db = "name: shop\nservices:\n  web:\n    image: nginx:1.27\n    env:\n      DB: ${resources.db.url}\n"
 	onHeld(t, f, heldTx, 1, func() {
 		f.srv.Service().beforeHeldTx.Store(nil)
+		says = "may be making right now"
 		refused("during the first deploy")
+		says = "can't be opened without it"
 	})
 	if _, err := f.owner.Deploy(ctx, "shop", db+"resources:\n  db:\n    postgres: \"17\"\n", nil); err != nil {
 		t.Fatal(err)
@@ -428,6 +434,38 @@ func TestDatabasePasswordIsNotDeleted(t *testing.T) {
 	}
 	markDone(t, f, "shop")
 	refused("once the spec dropped it")
+	// The recorded volume alone tells, whatever became of the old spec.
+	db1, err := allApps(f.st, org).Spec(ctx, "shop", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setSpec := func(raw []byte) {
+		t.Helper()
+		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE specs SET raw=? WHERE app='shop' AND version=1`, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setSpec([]byte("{"))
+	refused("with its volume recorded and a spec that can't be read")
+	setSpec(db1)
+	// Without the volume's record, as for a database dropped before v0.16.0,
+	// the older specs tell.
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM objects WHERE kind='volume'`); err != nil {
+		t.Fatal(err)
+	}
+	refused("dropped before its volume was recorded")
+	// With an older spec that can't be read it isn't known, and said so.
+	setSpec([]byte("{"))
+	p := deletePlan(t, f, "shop", name)
+	if len(p.Uses) != 1 || p.Uses[0].Kind != UseUnknown || !strings.Contains(p.Uses[0].Text, "a database, perhaps") {
+		t.Errorf("with a spec that can't be read: %+v", p.Uses)
+	}
+	// One that SheerGlass made is a database's, so it stays then.
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE secrets SET source='generated' WHERE app='shop'`); err != nil {
+		t.Fatal(err)
+	}
+	says = "it isn't known whether the database is there"
+	refused("made by SheerGlass, with a spec that can't be read")
 	if !hasSecret(t, f, "shop", name) {
 		t.Error("the password is gone")
 	}
@@ -509,6 +547,9 @@ func TestDeleteOwnSecrets(t *testing.T) {
 	if err := admin.DeleteBackupSecret(ctx, "OLD_PW", p.Digest); err != nil {
 		t.Error(err)
 	}
+	if _, err := f.srv.Service().PlanDeletePlatformSecret(WithPublic(ctx), OwnerActor(org, SourceCLI), "TUNNEL_TOKEN"); kindOf(err) != KindForbidden {
+		t.Errorf("a box secret on the public listener: %v", err)
+	}
 	if p, err = f.owner.PlanDeletePlatformSecret(ctx, "TUNNEL_TOKEN"); err != nil || len(p.Uses) != 1 || p.Uses[0].Kind != UseTunnel {
 		t.Fatalf("the plan of the tunnel token = %+v, %v", p, err)
 	}
@@ -556,13 +597,17 @@ func TestDeleteSecretHeldForAgents(t *testing.T) {
 	}
 	// Unused: held all the same.
 	id := h.heldID(t, "DELETE", path(deletePlan(t, h.fixture, "shop", "IDLE")), "")
-	if hold, err := h.st.Hold(ctx, id); err != nil || hold.Summary != "delete the secret IDLE of shop for good" {
+	if hold, err := h.st.Hold(ctx, id); err != nil || hold.Summary != "delete the secret IDLE of shop for good\nThe value can't be brought back." {
 		t.Errorf("hold = %+v, %v", hold, err)
 	}
 	used := path(deletePlan(t, h.fixture, "shop", "API_KEY"))
 	id = h.heldID(t, "DELETE", used, "")
 	hold, err := h.st.Hold(ctx, id)
-	if err != nil || !strings.Contains(hold.Summary, "still used by service web, as API_KEY and TOKEN_URL") {
+	if err != nil || hold.Summary != `delete the secret API_KEY of shop for good
+Still used by service web, as API_KEY and TOKEN_URL.
+What runs now keeps the value it has. The next deploy fails until the secret is set again or the spec no longer names it.
+Runs and scheduled jobs that need it fail from now on, until it is set again.
+The value can't be brought back.` {
 		t.Errorf("hold = %+v, %v", hold, err)
 	}
 	h.approve(t, id)
@@ -604,8 +649,95 @@ func TestDeleteSecretHeldForAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.heldID(t, "DELETE", "/v1/backups/secrets/OLD_PW?"+url.Values{"plan": {p.Digest}}.Encode(), "")
+	id = h.heldID(t, "DELETE", "/v1/backups/secrets/OLD_PW?"+url.Values{"plan": {p.Digest}}.Encode(), "")
+	if hold, _ := h.st.Hold(ctx, id); !strings.Contains(hold.Summary, "If a backup target used it before, the backups there can't be opened without it.") {
+		t.Errorf("the approval doesn't speak of the backups: %q", hold.Summary)
+	}
 	if !vaultHas(t, h.fixture, org, "OLD_PW") {
 		t.Error("deleted before its approval")
+	}
+}
+
+// The same for a password somebody set by hand: deleted while the first
+// deploy is on its way, the database doesn't go live with it, and so does a
+// job with its secret.
+func TestFirstDeployWithWhatWasDeletedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	for name, spec := range map[string]string{
+		"DB_PASSWORD": shopV1 + "resources:\n  db:\n    postgres: \"17\"\n",
+		"JOB_KEY":     strings.Replace(strings.Replace(usesShop, "    secrets: [API_KEY]\n", "", 1), "    env:\n      TOKEN_URL: https://api.example.net/${secrets.API_KEY}\n", "", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixtureWith(t, time.Second, func(o *fixtureConf) {
+				o.Data = postgres.New(o.Vault.Orgs(func(org string) *store.Scoped { return allApps(o.Store, org) }), postgres.Options{})
+			})
+			if err := f.owner.SetSecret(ctx, "shop", name, deletedValue); err != nil {
+				t.Fatal(err)
+			}
+			p := deletePlan(t, f, "shop", name)
+			if len(p.Uses) != 0 {
+				t.Fatalf("uses before the first deploy: %q", useTexts(p))
+			}
+			onHeld(t, f, heldTx, 1, func() {
+				f.srv.Service().beforeHeldTx.Store(nil)
+				if err := f.owner.DeleteSecret(ctx, "shop", name, p.Digest); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if _, err := f.owner.Deploy(ctx, "shop", spec, nil); kindOfHTTP(err) != http.StatusConflict || !strings.Contains(err.Error(), name) {
+				t.Errorf("the deploy = %v, want a conflict naming %s", err, name)
+			}
+			if len(rawFragments(t, f, "shop")) != 0 {
+				t.Error("something went live")
+			}
+		})
+	}
+}
+
+// A request whose time is over is no use any more, and another request that
+// does the same is another plan.
+func TestDeletePlanApprovalsThatCount(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	usedShop(t, f)
+	put := func(id, state string, expires, ticket time.Duration) {
+		t.Helper()
+		if err := allApps(f.st, org).PutHold(ctx, store.ApprovalHold{ID: id, OrgID: org, GrantID: "g", AccountID: "a", Method: "RevealSecret", RequestHash: "h",
+			State: state, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(expires), TicketUntil: time.Now().Add(ticket),
+			MaskedRequest: json.RawMessage(`{"path":{"app":"shop","name":"IDLE"}}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("late", "pending", -time.Hour, 0)
+	put("spent", "approved", time.Hour, -time.Hour)
+	if p := deletePlan(t, f, "shop", "IDLE"); len(p.Uses) != 0 {
+		t.Errorf("uses = %q, want none: both are over", useTexts(p))
+	}
+	put("one", "pending", time.Hour, 0)
+	was := deletePlan(t, f, "shop", "IDLE")
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM approval_holds WHERE id='one'`); err != nil {
+		t.Fatal(err)
+	}
+	put("two", "pending", time.Hour, 0)
+	if now := deletePlan(t, f, "shop", "IDLE"); len(now.Uses) != 1 || now.Digest == was.Digest {
+		t.Errorf("another request with the same words: %+v has the digest of the one before", now)
+	}
+}
+
+// What follows for the tunnel: with Cloudflare on, the next deploy of a
+// domain gets the token again, and SheerGlass's own address may use it.
+func TestTunnelAfter(t *testing.T) {
+	var snap settings.Snapshot
+	say := func() string { return strings.Join(tunnelAfter(&snap), " ") }
+	if s := say(); !strings.Contains(s, "until the token is set again") || strings.Contains(s, "gets the token") || strings.Contains(s, "own public address") {
+		t.Errorf("Cloudflare off: %s", s)
+	}
+	snap.Cloudflare.Enabled = true
+	if s := say(); !strings.Contains(s, "The next deploy of an app with a domain gets the token from Cloudflare again") || strings.Contains(s, "until") {
+		t.Errorf("Cloudflare on: %s", s)
+	}
+	snap.Public.Mode, snap.Public.Hostname = settings.PublicTunnel, "sg.example.net"
+	if s := say(); !strings.Contains(s, "nor SheerGlass's own public address, sg.example.net,") {
+		t.Errorf("with the public entry: %s", s)
 	}
 }

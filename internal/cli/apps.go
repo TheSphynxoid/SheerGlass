@@ -245,6 +245,9 @@ func (c *CLI) appsRemove(ctx context.Context, args []string) error {
 	if p.Approvals > 0 {
 		fmt.Fprintf(c.Stdout, "  %d requests that wait for approval\n", p.Approvals)
 	}
+	for _, r := range p.Requests {
+		fmt.Fprintf(c.Stdout, "  stays: %s\n", r)
+	}
 	fmt.Fprintf(c.Stdout, "  the audit log stays, and the name %s is free at once\n", p.App)
 	if !*yes {
 		if err := c.confirm(c.Stdout, fmt.Sprintf("remove %s? It can't be undone.", p.App)); err != nil {

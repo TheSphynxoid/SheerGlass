@@ -295,6 +295,9 @@ code:
   and `TestWorkAfterTheAppWasRemoved` keeps work that began before from
   bringing it back. `TestRefusedFirstDeployLeavesNothing` takes back the app a
   refused first deploy made, and nothing somebody else put there.
+  `TestRemoveAppApprovalSaysEverything`, `TestDeleteSecretHeldForAgents` and
+  `TestApprovalShowsALongSummaryWhole` (`internal/ui`) keep an approval saying
+  all that the plan says.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in

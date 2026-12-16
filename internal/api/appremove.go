@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -34,7 +35,7 @@ const removePlanChanged = "what removing app %q takes with it changed since you 
 // deployed: its secrets and dashboard overrides by name, the access limited
 // to it (lines as a move's plan has them), the notification rules, how many
 // people's mutes, and how many requests that wait for approval are refused.
-// Digest is of all that but the approvals; the removal carries it. Never a
+// Requests are those that outlive the app, and what becomes of them. Digest is of all that but the approvals; the removal carries it. Never a
 // value.
 type AppRemovePlan struct {
 	App       string   `json:"app"`
@@ -44,6 +45,7 @@ type AppRemovePlan struct {
 	Rules     []string `json:"rules"`
 	Mutes     int      `json:"mutes"`
 	Approvals int      `json:"approvals"`
+	Requests  []string `json:"requests"`
 	Digest    string   `json:"digest"`
 }
 
@@ -95,6 +97,9 @@ func (s *Service) planRemoveApp(ctx context.Context, tx *store.Store, own *store
 	for _, m := range ms {
 		p.Secrets, set = append(p.Secrets, m.Name), append(set, m.SetAt)
 	}
+	if p.Requests, err = s.outliving(ctx, own, app, recs.ID, p.Secrets); err != nil {
+		return AppRemovePlan{}, "", err
+	}
 	org, err := tx.Org(ctx, own.Org())
 	if err != nil {
 		return AppRemovePlan{}, "", err
@@ -109,14 +114,50 @@ func (s *Service) planRemoveApp(ctx context.Context, tx *store.Store, own *store
 	// The approvals are shown, and not in the digest: the request of an
 	// agent to remove the app is one of them.
 	if p.Digest, err = digestOf(struct {
-		Plan  AppRemovePlan
-		AppID string
-		Set   []time.Time
-	}{p, recs.ID, set}); err != nil {
+		Plan           AppRemovePlan
+		AppID          string
+		Set, Overrides []time.Time
+	}{p, recs.ID, set, recs.OverridesAt}); err != nil {
 		return AppRemovePlan{}, "", err
 	}
 	p.Approvals = d.Holds
 	return p, recs.ID, nil
+}
+
+// outliving are the agents' requests that wait for approval, or are approved
+// and not yet used, and concern app (id, its secrets secrets) without being
+// held on it, so that they don't expire with it: a copy of one of its
+// secrets into another app, and one made before the app was there.
+func (s *Service) outliving(ctx context.Context, own *store.Scoped, app, id string, secrets []string) ([]string, error) {
+	hs, err := own.Holds(ctx, "", "pending", "approved")
+	if err != nil {
+		return nil, err
+	}
+	names, err := appNames(ctx, own)
+	if err != nil {
+		return nil, err
+	}
+	out, now := []string{}, s.now()
+	for _, h := range hs {
+		if h.AppID == id || !holdWaits(h, now) {
+			continue
+		}
+		for _, name := range secrets {
+			if what, needs := holdNames(h, app, name, nil); needs {
+				if in := names[h.AppID]; in != "" {
+					what += " into " + in
+				}
+				out = append(out, "an agent's request "+what+" ("+name+"): it fails")
+			}
+		}
+		var doc struct {
+			Path map[string]string `json:"path"`
+		}
+		if json.Unmarshal(h.MaskedRequest, &doc) == nil && doc.Path["app"] == app && (h.Method == fillMethod || h.Method == "SetSecret") {
+			out = append(out, "an agent's request, from before the app was there, for its secret "+doc.Path["name"]+": granting it makes an app of this name again")
+		}
+	}
+	return out, nil
 }
 
 // PlanRemoveApp says what removing a's organisation's app app, which was
@@ -206,8 +247,8 @@ func (s *Service) RemoveApp(ctx context.Context, a Actor, app, plan string) (App
 	return p, nil
 }
 
-// removeAppRule holds every removal of an app. The summary says what goes
-// with it, and the approval is void once that changed. A request without a
+// removeAppRule holds every removal of an app. The summary says everything
+// that goes with it, as the plan does, and the approval is void once that changed. A request without a
 // plan is refused by its method whatever is stored.
 func removeAppRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	var body RemoveAppRequest
@@ -216,18 +257,38 @@ func removeAppRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (R
 		return Risk{}, nil
 	}
 	p, err := s.PlanRemoveApp(ctx, a, app)
-	summary := "remove the app " + app + ", which was never deployed, for good"
+	var lines []string
 	if err == nil {
-		var with []string
-		if len(p.Secrets) > 0 {
-			with = append(with, plural(len(p.Secrets), "secret")+" ("+strings.Join(p.Secrets, ", ")+")")
-		}
-		with = append(with, p.Dropped...)
-		if len(with) > 0 {
-			summary += ", with " + strings.Join(with, "; ")
-		}
+		lines = p.lines()
 	}
-	return plannedRisk(summary, body.Plan, p.Digest, err)
+	return plannedRisk("remove the app "+app+", which was never deployed, for good", lines, body.Plan, p.Digest, err)
+}
+
+// lines says p in sentences, all of it, for who reads no dialog.
+func (p AppRemovePlan) lines() []string {
+	var out []string
+	if len(p.Secrets) > 0 {
+		out = append(out, plural(len(p.Secrets), "secret")+" deleted, whose values can't be brought back: "+strings.Join(p.Secrets, ", ")+".")
+	}
+	if len(p.Overrides) > 0 {
+		out = append(out, "Environment values deleted: "+strings.Join(p.Overrides, ", ")+".")
+	}
+	for _, d := range p.Dropped {
+		out = append(out, "Access that ends: "+d+".")
+	}
+	for _, r := range p.Rules {
+		out = append(out, "Notification rule "+r+".")
+	}
+	if p.Mutes > 0 {
+		out = append(out, plural(p.Mutes, "mute")+" of its notifications deleted.")
+	}
+	if p.Approvals > 0 {
+		out = append(out, plural(p.Approvals, "request")+" that wait for approval refused.")
+	}
+	for _, r := range p.Requests {
+		out = append(out, "Stays: "+r+".")
+	}
+	return out
 }
 
 // handlePlanRemoveApp answers GET /v1/apps/{app}/remove

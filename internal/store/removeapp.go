@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Removing an app that was never deployed. What keeps its rows under an
@@ -68,8 +69,10 @@ var removeOtherwise = map[string]string{
 type AppRecords struct {
 	ID       string
 	Deployed []string
-	// Overrides are the paths of its dashboard overrides.
-	Overrides []string
+	// Overrides are the paths of its dashboard overrides, OverridesAt when
+	// each was last set.
+	Overrides   []string
+	OverridesAt []time.Time
 	// RulesRemoved are the notification rules on this app alone,
 	// RulesNarrowed those that name other apps too, by name.
 	RulesRemoved, RulesNarrowed []string
@@ -117,8 +120,8 @@ func (sc *Scoped) AppRecords(ctx context.Context, app string) (AppRecords, error
 		r.Deployed = append(r.Deployed, "objects")
 	}
 	// The paths alone: a value is not needed, whatever became of it.
-	if r.Overrides, err = sc.appStrings(ctx, `SELECT path FROM overrides WHERE org_id=@sg_org AND `+AppPredicate("app")+` AND app=@app`, app); err != nil {
-		return AppRecords{}, err
+	if err := sc.overridePaths(ctx, app, &r); err != nil {
+		return AppRecords{}, fmt.Errorf("store: app records: overrides: %w", err)
 	}
 	rules, err := sc.NotifyRules(ctx)
 	if err != nil {
@@ -137,6 +140,25 @@ func (sc *Scoped) AppRecords(ctx context.Context, app string) (AppRecords, error
 		return AppRecords{}, err
 	}
 	return r, nil
+}
+
+// overridePaths reads into r the paths of app's overrides and their times.
+func (sc *Scoped) overridePaths(ctx context.Context, app string, r *AppRecords) error {
+	rows, err := sc.Q().QueryContext(ctx, `SELECT path, at FROM overrides WHERE org_id=@sg_org AND `+AppPredicate("app")+` AND app=@app ORDER BY path`,
+		sql.Named("app", app))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path string
+		var at int64
+		if err := rows.Scan(&path, &at); err != nil {
+			return err
+		}
+		r.Overrides, r.OverridesAt = append(r.Overrides, path), append(r.OverridesAt, fromTS(at))
+	}
+	return rows.Err()
 }
 
 // withoutApp is ids without id.
