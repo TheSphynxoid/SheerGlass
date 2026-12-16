@@ -215,6 +215,113 @@
     }
   });
 
+  // Messages: toast(text, kind) shows text in #toasts until it is dismissed or
+  // another page loads. kind names the template toast-<kind>; from, if known,
+  // is the control that asked, which the message must not cover.
+  var toasts = document.getElementById("toasts");
+  var toastHome = toasts && toasts.parentNode;
+  var toastsMost = 3;
+  var roomIn = null;
+  // What takes the focus is scrolled clear of the messages, and then of the
+  // top bar too: on a phone little is left between the two.
+  function makeRoom() {
+    var box = toasts.closest("dialog") || document.documentElement;
+    if (roomIn && roomIn !== box) roomIn.style.scrollPadding = "";
+    roomIn = box;
+    var bar = box === document.documentElement && document.querySelector(".topbar");
+    var top = bar ? bar.offsetHeight + 8 : 0;
+    box.style.scrollPadding = toasts.offsetHeight ? top + "px 0 " + (toasts.offsetHeight + 8) + "px" : "";
+  }
+  // While a modal dialog is open nothing outside it can be reached or is
+  // announced, so the messages are in it. An answer may take the dialog away.
+  function placeToasts() {
+    if (!toasts) return;
+    var open = document.querySelectorAll("dialog:modal");
+    var to = open.length ? open[open.length - 1] : toastHome;
+    if (toasts.parentNode === to) return;
+    to.appendChild(toasts);
+    makeRoom();
+  }
+  if (toasts) {
+    new MutationObserver(placeToasts).observe(document.body, { subtree: true, attributeFilter: ["open"] });
+    new ResizeObserver(makeRoom).observe(toasts);
+    document.addEventListener("htmx:afterSettle", placeToasts);
+    document.addEventListener("htmx:sseMessage", placeToasts);
+  }
+  function toastText(el) { return el.querySelector("[data-toast-text]"); }
+  function toast(text, kind, from) {
+    if (!toasts) return;
+    placeToasts();
+    // The same message again takes the old one's place, as the newest, and is
+    // announced again. One whose Dismiss has the focus stays where it is.
+    var same = Array.prototype.find.call(toasts.children, function (el) { return toastText(el).textContent === text; });
+    if (!same || !same.contains(document.activeElement)) {
+      if (same) same.remove();
+      var el = document.getElementById("toast-" + kind).content.firstElementChild.cloneNode(true);
+      toastText(el).textContent = text;
+      el._from = from;
+      toasts.appendChild(el);
+      while (toasts.childElementCount > toastsMost) toasts.firstElementChild.remove();
+      toasts.scrollTop = toasts.scrollHeight;
+    }
+    makeRoom();
+    // hx-disabled-elt took the focus from the button; it is enabled again
+    // only after this event.
+    setTimeout(function () {
+      if (!from || !document.contains(from)) return;
+      var a = document.activeElement;
+      if (!a || a === document.body) from.focus({ preventScroll: true });
+      var r = from.getBoundingClientRect(), t = toasts.getBoundingClientRect();
+      if (r.bottom > t.top && r.top < t.bottom) from.scrollIntoView({ block: "nearest" });
+    });
+  }
+  // Dismiss gives the focus to the next message, else to what had asked. Only
+  // the keyboard's press (detail 0) may scroll the page to it.
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-dismiss]");
+    if (!btn) return;
+    var el = btn.closest(".toast");
+    el.remove();
+    var next = toasts.querySelector("[data-dismiss]") || el._from;
+    if (!next || !document.contains(next)) next = document.getElementById("main");
+    next.focus({ preventScroll: e.detail > 0 });
+  });
+
+  // repeatsSecret is whether text holds something typed in a field of el's
+  // form that may be a secret. The server doesn't repeat one; should it ever,
+  // the message is not shown. Of KEY=value the value counts.
+  function repeatsSecret(text, el) {
+    var form = el.closest("form");
+    if (!form) return false;
+    var fields = form.querySelectorAll('input[type="password"], input[autocomplete="one-time-code"], input[name="value"], textarea');
+    return Array.prototype.some.call(fields, function (f) {
+      return f.value.split("\n").some(function (line) {
+        var v = line.slice(line.indexOf("=") + 1).trim();
+        return v.length > 3 && text.indexOf(v) >= 0;
+      });
+    });
+  }
+  // refusal is what an error answer tells the person: the server's own words
+  // when it refused with a short plain text.
+  function refusal(xhr, el) {
+    if (xhr.status === 401 || xhr.status === 403) return "You can't do that, or your session changed. Reload the page.";
+    var text = (xhr.responseText || "").trim();
+    var plain = /^text\/plain\b/i.test(xhr.getResponseHeader("Content-Type") || "");
+    if (xhr.status < 500 && plain && text && text.length <= 300 && !repeatsSecret(text, el)) return text;
+    return "Something went wrong. Nothing was shown as saved; reload to see the current state.";
+  }
+  // Only what a person did gets a message. A request the page sends by itself
+  // has no event behind it: the Updates page asks every 2 seconds, also while
+  // the box restarts, and the live badge tells of that.
+  function failedRequest(text) {
+    return function (e) {
+      var sent = e.detail.requestConfig, by = sent.triggeringEvent;
+      if (by) toast(text(e.detail.xhr, sent.elt), "err", by.submitter || sent.elt);
+    };
+  }
+  document.addEventListener("htmx:responseError", failedRequest(refusal));
+  document.addEventListener("htmx:sendError", failedRequest(function () { return "SheerGlass didn't answer. Check the connection."; }));
+
   // After htmx swaps something in, a block marked data-autofocus (a
   // preview to confirm, a saved notice) takes focus, so a keyboard or
   // screen reader user lands on it.

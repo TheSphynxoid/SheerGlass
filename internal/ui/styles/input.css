@@ -944,6 +944,47 @@
     background: linear-gradient(180deg, color-mix(in srgb, var(--color-err) 14%, transparent), color-mix(in srgb, var(--color-err) 5%, transparent)) var(--color-surface-1);
   }
 
+  /* ---------- messages ---------- */
+
+  /* A failed request's messages stand at the window's bottom edge, and take
+     their own room at the end of the page (or of the dialog they are in), so
+     that everything can be scrolled clear of them. An open menu comes over
+     them. */
+  .toasts {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    flex: none;
+    max-height: 50vh;
+    margin-top: auto;
+    overflow-y: auto;
+  }
+  .toast {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 10px 16px;
+    font-size: 13px;
+    border-top: 1px solid var(--color-line-2);
+    background: var(--color-surface-1);
+  }
+  .toast-err {
+    border-top-color: var(--color-err);
+    border-left: 3px solid var(--color-err);
+    background: color-mix(in srgb, var(--color-err) 8%, var(--color-surface-1));
+  }
+  .toast-text {
+    flex: 1;
+    min-width: 24ch;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .toast .btn {
+    flex: none;
+    margin-left: auto;
+  }
+
   /* ---------- buttons ---------- */
 
   /* A faint ground and a thin line. No blur, sheen, rim light or glow. */
@@ -2022,7 +2063,7 @@
   }
 }
 
-/* A phone: the top bar's buttons take lines of their own, so its menus open
+/* A phone. The top bar's buttons take lines of their own, so its menus open
    from the bar's right edge, not from their button's. */
 @media (max-width: 600px) {
   .topbar .menu {
@@ -2031,6 +2072,11 @@
   .topbar .menu-list {
     top: 100%;
     right: 16px;
+  }
+  /* A message's text has the whole width, under its badge and Dismiss. */
+  .toast-text {
+    order: 1;
+    flex-basis: 100%;
   }
 }
 

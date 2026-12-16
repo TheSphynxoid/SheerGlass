@@ -146,6 +146,31 @@ func TestLayoutTopBar(t *testing.T) {
 	}
 }
 
+// TestLayoutHasToasts keeps one place for messages in the layout, empty and
+// announced: a failed request's message is put in it by app.js.
+func TestLayoutHasToasts(t *testing.T) {
+	out := renderString(t, Layout(layoutProps("overview")))
+	if n := strings.Count(out, `id="toasts"`); n != 1 {
+		t.Fatalf("%d elements with the id toasts, want 1", n)
+	}
+	tag := regexp.MustCompile(`<div id="toasts"[^>]*></div>`).FindString(out)
+	for _, want := range []string{`role="status"`, `aria-live="polite"`, `aria-atomic="false"`} {
+		if !strings.Contains(tag, want) {
+			t.Errorf("the place for messages is not empty or lacks %s: %q", want, tag)
+		}
+	}
+	_, after, _ := strings.Cut(out, `<template id="toast-err">`)
+	message, _, ok := strings.Cut(after, "</template>")
+	if !ok {
+		t.Fatal("no template for a message")
+	}
+	for _, want := range []string{"<svg", ">Failed<", "data-toast-text", "data-dismiss", ">Dismiss<"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("a message lacks %s: %s", want, message)
+		}
+	}
+}
+
 var (
 	scriptTag = regexp.MustCompile(`<script[^>]*>`)
 	onAttr    = regexp.MustCompile(` on[a-z]+=`)

@@ -51,6 +51,9 @@ type browseOpts struct {
 	ForcedColours bool // the computer forces its own few colours (Windows contrast themes)
 	// Do are what t.server(name) runs in the test.
 	Do map[string]func()
+	// Answer, when set, may answer a request in SheerGlass's place: it
+	// returns false to leave it to SheerGlass.
+	Answer func(http.ResponseWriter, *http.Request) bool
 }
 
 // browserResult is the page as the script left it, and what it wrote.
@@ -228,7 +231,9 @@ func browseAt(t *testing.T, target string, c *http.Client, path string, o browse
 			step("silent on " + r.URL.Path)
 			<-r.Context().Done()
 		default:
-			sheerglass.ServeHTTP(w, r)
+			if o.Answer == nil || !o.Answer(w, r) {
+				sheerglass.ServeHTTP(w, r)
+			}
 		}
 	})
 	proxy := serve(mux)
@@ -747,6 +752,8 @@ func TestBrowserThemeWithoutAnAnswer(t *testing.T) {
 	got := browse(t, f, c, "/tokens?kept=1", browseOpts{Script: choose + `
 		const live = () => document.querySelector("[data-live-word]").textContent;
 		const state = () => [visit, root.dataset.theme, pressed(), location.pathname + location.search].join(" ");
+		// The badge says it: a message beside it would say it twice.
+		const toasts = () => document.querySelectorAll("#toasts > *").length;
 		// The limit's clock is the test's: it runs out when the script says.
 		let limit, runOut;
 		AbortSignal.timeout = (ms) => {
@@ -766,6 +773,7 @@ func TestBrowserThemeWithoutAnAnswer(t *testing.T) {
 		choose("light");
 		await t.until(() => live() === "Offline");
 		out.cut = state();
+		out["toasts cut"] = toasts();
 		out["after cut"] = await works("light");
 		await t.network("silent");
 		choose("dark");
@@ -774,11 +782,13 @@ func TestBrowserThemeWithoutAnAnswer(t *testing.T) {
 		runOut();
 		await t.until(() => live() === "Offline");
 		out.silent = state();
-		out["after silent"] = await works("dark");`})
+		out["after silent"] = await works("dark");
+		out.toasts = toasts();`})
 	wantOut(t, got, map[string]string{
 		"before": "1  system /tokens?kept=1 Live",
 		"cut":    "1  system /tokens?kept=1", "after cut": "1 light light /tokens?kept=1",
 		"limit": "10000", "silent": "1 light light /tokens?kept=1", "after silent": "1 dark dark /tokens?kept=1",
+		"toasts cut": "0", "toasts": "0",
 	})
 }
 
@@ -1262,4 +1272,290 @@ func TestBrowserButtonLabels(t *testing.T) {
 		if (cancel.offsetHeight > 40) bad.push("Cancel is broken over lines");
 		out.bad = bad.join("; ");`})
 	wantOut(t, got, map[string]string{"case": "none", "font": "Inter", "bad": ""})
+}
+
+// The messages a failed request shows.
+const (
+	toastError     = "Something went wrong. Nothing was shown as saved; reload to see the current state."
+	toastForbidden = "You can't do that, or your session changed. Reload the page."
+	toastNoAnswer  = "SheerGlass didn't answer. Check the connection."
+)
+
+// failing makes SheerGlass's answer to a POST the one t.server(name) chose
+// last.
+func failing(o browseOpts) browseOpts {
+	type answer struct {
+		status      int
+		kind, body  string
+		header, val string
+	}
+	const text, page = "text/plain; charset=utf-8", "text/html; charset=utf-8"
+	var next atomic.Value
+	next.Store("500")
+	answers := map[string]answer{
+		"500":       {status: 500, kind: text, body: "internal error (error 1f in the server's log)"},
+		"403":       {status: 403, kind: text, body: "forbidden: missing or invalid CSRF token or Origin"},
+		"422":       {status: 422, kind: text, body: "name is taken\n"},
+		"404":       {status: 404, kind: text, body: "no such app"},
+		"300":       {status: 422, kind: text, body: strings.Repeat("a word ", 42) + "at 300"},
+		"301":       {status: 422, kind: text, body: strings.Repeat("a word ", 42) + "at 301."},
+		"long":      {status: 422, kind: text, body: strings.Repeat("x", 5000)},
+		"empty":     {status: 422, kind: text, body: " \n"},
+		"page":      {status: 422, kind: page, body: "<p>name is taken</p>"},
+		"markup":    {status: 422, kind: text, body: `<img src=x onerror="window.ran = true">`},
+		"secret":    {status: 422, kind: text, body: "the value hunter2-typed is refused"},
+		"elsewhere": {status: 422, kind: page, body: "<p id=\"put\">name is taken</p>", header: "HX-Retarget", val: "#secrets_new-notice"},
+	}
+	o.Do = map[string]func(){}
+	for name := range answers {
+		o.Do[name] = func() { next.Store(name) }
+	}
+	o.Answer = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path == "/theme" {
+			return false
+		}
+		a := answers[next.Load().(string)]
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", a.kind)
+		if a.header != "" {
+			w.Header().Set(a.header, a.val)
+			w.Header().Set("HX-Reswap", "innerHTML")
+		}
+		w.WriteHeader(a.status)
+		_, _ = io.WriteString(w, a.body)
+		return true
+	}
+	return o
+}
+
+// post is the script's functions that send the form of /secrets as a person
+// does and read the messages shown.
+const post = `
+const form = document.querySelector("#secrets_new form"), send = form && form.querySelector("button");
+const region = document.querySelector("#toasts");
+const toasts = () => [...region.children].map((e) => e.querySelector("[data-toast-text]").textContent);
+const dismiss = () => region.querySelectorAll("[data-dismiss]").forEach((b) => b.click());
+// ended resolves once the next request is over and what follows it has run.
+const ended = () => new Promise((done) => document.addEventListener("htmx:afterOnLoad", () => setTimeout(() => setTimeout(done)), { once: true }));
+const fill = () => {
+  form.elements.app.value = "storefront";
+  form.elements.name.value = "API_KEY";
+  form.elements.value.value = "hunter2-typed";
+};
+const submit = async (answer) => {
+  await t.server(answer);
+  fill();
+  send.focus();
+  const over = ended();
+  send.click();
+  await over;
+};
+`
+
+// A request that fails says why, in words: the server's own when it refused
+// with a short plain text, else one of three sentences. Nothing of it becomes
+// an element, and what was typed as a secret is never repeated.
+func TestBrowserErrorToast(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/secrets", failing(browseOpts{Script: post + `
+		out.before = toasts().length;
+		for (const answer of ["500", "403", "422", "404", "300", "301", "long", "empty", "page", "markup", "secret"]) {
+			await submit(answer);
+			out[answer] = toasts().join(" | ");
+			if (answer === "markup") out.elements = region.querySelectorAll("img").length + " " + window.ran;
+			dismiss();
+			out["after " + answer] = toasts().length;
+		}
+		await submit("elsewhere");
+		out.elsewhere = !!document.querySelector("#put") && toasts().length === 0;
+		await t.network("cut");
+		fill();
+		send.click();
+		await t.until(() => toasts().length);
+		out.cut = toasts().join(" | ");
+		out.live = document.querySelector("[data-live-word]").textContent;`}))
+	want := map[string]string{
+		"before": "0", "500": toastError, "403": toastForbidden, "422": "name is taken", "404": "no such app",
+		"300": strings.Repeat("a word ", 42) + "at 300", "301": toastError, "long": toastError, "empty": toastError, "page": toastError,
+		"markup": `<img src=x onerror="window.ran = true">`, "elements": "0 undefined", "secret": toastError,
+		"elsewhere": "true", "cut": toastNoAnswer, "live": "Offline",
+	}
+	for _, a := range []string{"500", "403", "422", "long", "markup"} {
+		want["after "+a] = "0"
+	}
+	wantOut(t, got, want)
+}
+
+// The same failure again is one message, and different ones are at most
+// three, the newest last.
+func TestBrowserToastsDoNotPile(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/secrets", failing(browseOpts{Script: post + `
+		for (let i = 0; i < 4; i++) await submit("500");
+		out.same = toasts().length;
+		await submit("422");
+		await submit("500");
+		out.again = toasts().map((s) => s.slice(0, 9)).join(" | ");
+		await submit("403");
+		await submit("404");
+		out.many = toasts().map((s) => s.slice(0, 9)).join(" | ");`}))
+	wantOut(t, got, map[string]string{"same": "1", "again": "name is t | Something", "many": "Something | You can't | no such a"})
+}
+
+// What the page asks by itself, as the Updates page does while the box
+// restarts into a release, fails without a message: nobody pressed anything.
+func TestBrowserNoToastForAPoll(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/secrets", browseOpts{Script: post + `
+		const poll = document.createElement("div");
+		poll.setAttribute("hx-get", "/settings/updates/status");
+		poll.setAttribute("hx-trigger", "every 10ms");
+		let failed = 0;
+		document.addEventListener("htmx:sendError", () => { failed++; });
+		await t.network("cut");
+		document.querySelector("main").append(poll);
+		htmx.process(poll);
+		await t.until(() => failed > 1);
+		out.toasts = toasts().length;
+		out.live = document.querySelector("[data-live-word]").textContent;`})
+	wantOut(t, got, map[string]string{"toasts": "0", "live": "Offline"})
+}
+
+// A message never keeps a person from a button: what they pressed is in view
+// beside it, whatever takes the focus comes clear of it, and at the page's
+// end nothing is left under it. The keyboard reaches Dismiss, which gives the
+// focus back.
+func TestBrowserToastCoversNothing(t *testing.T) {
+	t.Parallel()
+	f := wideTable(t)
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			t.Parallel()
+			got := browse(t, f.uiFixture, f.client, "/secrets", failing(browseOpts{Width: width, Height: 500, Script: post + `
+				const free = (e) => {
+					const r = e.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+					return r.top >= 0 && r.bottom <= region.getBoundingClientRect().top && !!hit && e.contains(hit);
+				};
+				const bottom = () => scrollTo(0, document.documentElement.scrollHeight);
+				const extra = document.createElement("section");
+				extra.innerHTML = '<button type="button" class="btn">One more</button>'.repeat(30);
+				extra.className = "panel";
+				document.querySelector("main").append(extra);
+				// The pressed button stands at the window's edge, where the message comes.
+				fill();
+				await t.server("300");
+				scrollBy(0, send.getBoundingClientRect().bottom - innerHeight + 2);
+				send.focus({ preventScroll: true });
+				const over = ended();
+				send.click();
+				await over;
+				const r = region.getBoundingClientRect();
+				out.shown = r.height > 30 && r.height <= innerHeight / 2 && r.left >= 0 && r.right <= innerWidth && Math.abs(r.bottom - innerHeight) < 1;
+				out.pressed = free(send);
+				out.focus = document.activeElement === send;
+				const bad = [];
+				const reach = [...document.querySelectorAll("main a[href], main button, main input:not([type=hidden]), main summary")].filter((e) => e.checkVisibility());
+				for (const e of reach) {
+					scrollTo(0, 0);
+					e.focus();
+					if (!free(e)) bad.push(e.textContent.trim() || e.name);
+				}
+				out.covered = bad.join(", ");
+				out.reach = reach.length > 30;
+				bottom();
+				out.end = free(extra.lastElementChild);
+				const button = region.querySelector("[data-dismiss]");
+				button.focus();
+				const b = button.getBoundingClientRect();
+				out.target = document.activeElement === button && b.width >= 24 && b.height >= 24 && b.right <= innerWidth;
+				button.click();
+				out.gone = toasts().length === 0 && region.offsetHeight === 0;
+				out.back = document.activeElement === send;
+				out.wide = document.documentElement.scrollWidth > innerWidth;`}))
+			wantOut(t, got, map[string]string{"shown": "true", "pressed": "true", "focus": "true", "covered": "", "reach": "true",
+				"end": "true", "target": "true", "gone": "true", "back": "true", "wide": "false"})
+		})
+	}
+}
+
+// Over an open dialog everything else on the page is out of reach, so the
+// message is in the dialog, clear of its buttons, and stays when it closes.
+func TestBrowserToastInADialog(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	for _, height := range []int{800, 360} {
+		t.Run(fmt.Sprint(height), func(t *testing.T) {
+			t.Parallel()
+			got := browse(t, f.uiFixture, f.client, "/apps/galerie/settings", failing(browseOpts{Width: 390, Height: height, Script: post + `
+				const dialog = document.querySelector("#app-rename"), rename = dialog.querySelector("#app-rename-submit");
+				document.querySelector('[data-open-dialog="app-rename"]').click();
+				await t.until(() => dialog.open && dialog.contains(region));
+				out.moved = true;
+				dialog.querySelector('[name="name"]').value = "shop";
+				await t.server("422");
+				rename.focus();
+				const over = ended();
+				rename.click();
+				await over;
+				out.text = toasts().join(" | ");
+				const b = region.querySelector("[data-dismiss]").getBoundingClientRect();
+				const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+				out.reached = !!hit && region.contains(hit);
+				const r = rename.getBoundingClientRect();
+				out.clear = r.bottom <= region.getBoundingClientRect().top && r.top >= dialog.getBoundingClientRect().top;
+				dialog.close();
+				await t.until(() => !dialog.contains(region));
+				out.after = toasts().join(" | ") + ", " + region.checkVisibility() + ", " + region.parentElement.className;
+				// A dialog that an answer takes away gives the region back too.
+				document.querySelector('[data-open-dialog="app-rename"]').click();
+				await t.until(() => dialog.contains(region));
+				dialog.remove();
+				document.dispatchEvent(new CustomEvent("htmx:afterSettle", { detail: {} }));
+				out.removed = region.isConnected && toasts().length === 1;`}))
+			wantOut(t, got, map[string]string{"moved": "true", "text": "name is taken", "reached": "true", "clear": "true",
+				"after": "name is taken, true, shell-main", "removed": "true"})
+		})
+	}
+}
+
+// A message can be read in both themes and with the computer's own colours,
+// and nothing of the page shows through it.
+func TestBrowserToastReadable(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	for _, tc := range []struct {
+		name          string
+		light, forced bool
+	}{{"dark", false, false}, {"light", true, false}, {"forced, dark", false, true}, {"forced, light", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := browse(t, f.uiFixture, f.client, "/secrets", failing(browseOpts{Light: tc.light, ForcedColours: tc.forced, Width: 390, Script: post + `
+				await submit("500");
+				const toast = region.firstElementChild, style = getComputedStyle(toast);
+				const pen = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+				const seen = (...colours) => {
+					pen.clearRect(0, 0, 1, 1);
+					for (const colour of colours) { pen.fillStyle = colour; pen.fillRect(0, 0, 1, 1); }
+					return [...pen.getImageData(0, 0, 1, 1).data];
+				};
+				const lum = (rgb) => rgb.slice(0, 3).map((v) => v / 255).map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+				const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+				const ground = style.backgroundColor;
+				out.solid = seen(ground)[3] === 255 && style.backgroundImage === "none";
+				const bad = [];
+				const badge = toast.querySelector(".badge"), button = toast.querySelector(".btn");
+				for (const [name, e, on] of [["text", toast.querySelector("[data-toast-text]"), []], ["badge", badge, [getComputedStyle(badge).backgroundColor]],
+					["button", button, [getComputedStyle(button).backgroundColor]]]) {
+					const r = ratio(seen(ground, ...on, getComputedStyle(e).color), seen(ground, ...on));
+					if (r < 4.5) bad.push(name + " " + r.toFixed(2));
+				}
+				out.bad = bad.join("; ");
+				out.word = badge.textContent.trim() + " " + !!badge.querySelector("svg");
+				out.edge = style.borderTopWidth !== "0px";`}))
+			wantOut(t, got, map[string]string{"solid": "true", "bad": "", "word": "Failed true", "edge": "true"})
+		})
+	}
 }
