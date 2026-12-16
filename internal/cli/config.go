@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -24,6 +25,9 @@ type Config struct {
 	// through them (any one; list the old and the new during `sheerglassd
 	// tls rotate`), never the system roots. `login --pin` adds one.
 	ServerPins []string `yaml:"server_pins"`
+	// SelfUpdate is what happens when this program is older than the
+	// server: remind (the default, ""), auto or off.
+	SelfUpdate string `yaml:"self_update"`
 }
 
 // DefaultConfigPath is cli.yaml under the user config directory:
@@ -51,6 +55,9 @@ func loadConfig(path string) (Config, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return cfg, fmt.Errorf("config %s: %w", path, err)
+	}
+	if !slices.Contains([]string{"", selfRemind, selfAuto, selfOff}, cfg.SelfUpdate) {
+		return cfg, fmt.Errorf("config %s: self_update: want remind, auto or off", path)
 	}
 	return cfg, nil
 }

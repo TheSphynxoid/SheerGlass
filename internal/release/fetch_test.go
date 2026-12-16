@@ -916,3 +916,23 @@ func TestDownloadAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestHasAsset(t *testing.T) {
+	f := newFake(t)
+	ctx := context.Background()
+	for name, want := range map[string]bool{"sheerglass-linux-amd64": true, "sheerglass-plan9-386": false} {
+		if got, err := f.source().HasAsset(ctx, "v1.2.3", name); err != nil || got != want {
+			t.Errorf("HasAsset(%s) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	if _, err := f.source().HasAsset(ctx, "v9.9.9", "sheerglass-linux-amd64"); !errors.Is(err, ErrNoRelease) {
+		t.Errorf("a version nobody published: %v, want ErrNoRelease", err)
+	}
+	if _, err := f.source().HasAsset(ctx, "v1.2.3/../x", "sheerglass-linux-amd64"); err == nil || errors.Is(err, ErrNoRelease) {
+		t.Errorf("an invalid version: %v", err)
+	}
+	f.api.Close()
+	if _, err := f.source().HasAsset(ctx, "v1.2.3", "sheerglass-linux-amd64"); err == nil || errors.Is(err, ErrNoRelease) {
+		t.Errorf("no connection: %v, want an error that doesn't say the release is missing", err)
+	}
+}

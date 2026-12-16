@@ -201,6 +201,9 @@ var (
 	ErrNotVerified = errors.New("the release does not match its signatures")
 )
 
+// ErrNoRelease: the repository has no published release of that version.
+var ErrNoRelease = errors.New("no such release")
+
 // FetchNotice returns the security notice of a release: the exact bytes that
 // were checked against the whole signature chain, not parsed. It writes no
 // file.
@@ -300,6 +303,10 @@ func (s Source) fetchNotice(ctx context.Context, version string) ([]byte, error)
 // assets asks the API for the assets of a published release, by name.
 func (s Source) assets(ctx context.Context, version string) (map[string]ghAsset, error) {
 	b, err := s.get(ctx, "/repos/"+s.Repo+"/releases/tags/"+version, "application/vnd.github+json", maxRelease)
+	var se statusError
+	if errors.As(err, &se) && se.code == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %w", ErrNoRelease, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +325,26 @@ func (s Source) assets(ctx context.Context, version string) (map[string]ghAsset,
 		assets[a.Name] = a
 	}
 	return assets, nil
+}
+
+// HasAsset reports whether the published release has a file of that name. The
+// answer is not signed: it is for saying early what Fetch would find. With no
+// such release the error is ErrNoRelease.
+func (s Source) HasAsset(ctx context.Context, version, name string) (bool, error) {
+	if !ValidVersion(version) {
+		return false, errors.New("invalid release version")
+	}
+	if err := s.check(); err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
+	assets, err := s.assets(ctx, version)
+	if err != nil {
+		return false, s.scrub(err)
+	}
+	_, ok := assets[name]
+	return ok, nil
 }
 
 func (s Source) apiURL(path string) string { return strings.TrimSuffix(s.APIURL, "/") + path }
@@ -630,6 +657,14 @@ func redact(raw string) string {
 	return u.Scheme + "://" + u.Host + u.EscapedPath()
 }
 
+// statusError is an answer that is no success.
+type statusError struct {
+	code int
+	text string
+}
+
+func (e statusError) Error() string { return e.text }
+
 func statusErr(resp *http.Response, token string) error {
 	// Read past the cut so a token straddling it is replaced whole, then cut.
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody+4096))
@@ -646,16 +681,16 @@ func statusErr(resp *http.Response, token string) error {
 		where = " for " + resp.Request.Method + " " + redact(resp.Request.URL.String())
 	}
 	if msg == "" {
-		return fmt.Errorf("GitHub returned %s%s", resp.Status, where)
+		return statusError{resp.StatusCode, fmt.Sprintf("GitHub returned %s%s", resp.Status, where)}
 	}
-	return fmt.Errorf("GitHub returned %s%s: %s", resp.Status, where, msg)
+	return statusError{resp.StatusCode, fmt.Sprintf("GitHub returned %s%s: %s", resp.Status, where, msg)}
 }
 
 // scrub makes an error fit for the journal and status.json. Any part of it
 // can come from outside (a path, a header, a status text, a body), so it
 // removes the token, then makes the whole one line of limited length with
-// nothing that a terminal acts on. Of what err wraps, only ErrNoNotice and
-// ErrNotVerified can still be told.
+// nothing that a terminal acts on. Of what err wraps, only ErrNoNotice,
+// ErrNotVerified and ErrNoRelease can still be told.
 func (s Source) scrub(err error) error {
 	if err == nil {
 		return nil
@@ -674,7 +709,7 @@ func (s Source) scrub(err error) error {
 		text = strings.ToValidUTF8(text[:maxErr], "") + " (cut)"
 	}
 	e := scrubbed{text: text}
-	for _, kind := range []error{ErrNoNotice, ErrNotVerified} {
+	for _, kind := range []error{ErrNoNotice, ErrNotVerified, ErrNoRelease} {
 		if errors.Is(err, kind) {
 			e.kind = kind
 		}
@@ -684,7 +719,7 @@ func (s Source) scrub(err error) error {
 
 type scrubbed struct {
 	text string
-	kind error // ErrNoNotice, ErrNotVerified or nil: never the error scrubbed
+	kind error // ErrNoNotice, ErrNotVerified, ErrNoRelease or nil: never the error scrubbed
 }
 
 func (e scrubbed) Error() string { return e.text }

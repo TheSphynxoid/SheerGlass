@@ -2317,6 +2317,44 @@ Flags:
 
   See docs/install.md, "Upgrading to v0.15.0".
 
+### Update the CLI itself
+
+```sh
+sheerglass self-update --check                 # what it would do; changes nothing
+sheerglass self-update --yes                   # the newest signed release
+sheerglass self-update --to v1.2.3 --yes       # that release; it may be older than this one
+```
+
+**`self-update`** replaces the `sheerglass` program it runs from, on the
+computer it runs on. It touches no server and reads no token. The program is
+the person's: ask them before you run it without `--check`.
+
+- Without a terminal it needs `--yes`. `--json` needs `--yes` or `--check`.
+- `--check --json` prints `running`, `target`, `action` (`none`, `update` or
+  `refused`), `older` and `message`, and exits 0. `reason` says why it is
+  refused: `package_manager` (with the `command` to run instead),
+  `development_build`, `no_permission`, `not_published`, `no_file`,
+  `in_the_way` (a file or folder that isn't sheerglass's, or isn't this
+  user's) or `still_running` (the program the last update replaced). Without
+  `--check` each of these exits 1, with the same text.
+- After `--yes --json`, `action` is `updated`.
+- On a failure the old program is still in place. The one exception is named
+  in the message: where Windows needs two steps and the second failed, the
+  program may only be there as `sheerglass-self-update-old.exe`. Start that
+  once, and it takes its name back. "another sheerglass self-update is
+  running" means just that: wait, and don't delete files.
+- A command may end with a line on stderr saying that this `sheerglass` is
+  older than the server. It comes once a day at most, and never with
+  `--json` or when stderr is no terminal. The command itself worked.
+- `self_update` in the person's `cli.yaml` (`remind`, `auto` or `off`)
+  decides about that line. With `auto`, the program updates itself to the
+  server's version where that line would come, so never in a script, a pipe
+  or with `--json`. Leave the key as it is unless they ask.
+
+See "Updating the CLI on your computer" in docs/install.md.
+
+### Upgrading over SSH without a terminal
+
 Run `upgrade --ssh` in the foreground with a terminal, or with stdin closed
 (`< /dev/null`). A copy that is suspended because it lost its terminal
 stalls before the upgrade starts, and the box keeps its old release.
