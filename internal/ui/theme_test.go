@@ -258,6 +258,22 @@ func TestThemeCookieNames(t *testing.T) {
 	}
 }
 
+// app.js changes the theme without loading the page again, which would lose
+// what it shows once. It tells a kept choice from a lost session by the
+// status, which needs the answers htmx gets.
+func TestThemeInPlace(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	form := url.Values{"csrf": {f.csrf()}, "theme": {"light"}, "back": {"/tokens"}}
+	hx := map[string]string{"HX-Request": "true"}
+	if res := f.postForm(t, f.client, "/theme", f.origin(), form, hx); res.StatusCode != http.StatusOK || themeSet(res) == nil {
+		t.Errorf("signed in: status %d, cookie %v; want 200 and a cookie", res.StatusCode, themeSet(res))
+	}
+	if res := f.postForm(t, newClient(t), "/theme", f.origin(), form, hx); res.StatusCode != http.StatusUnauthorized || themeSet(res) != nil {
+		t.Errorf("signed out: status %d, cookie %v; want 401 and none", res.StatusCode, themeSet(res))
+	}
+}
+
 // An operator of no organisation chooses a theme too.
 func TestThemePlatformSession(t *testing.T) {
 	f := newUIFixture(t)

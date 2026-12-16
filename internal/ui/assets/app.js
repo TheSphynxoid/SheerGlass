@@ -409,6 +409,36 @@
   window.matchMedia("print").addEventListener("change", redrawCharts);
   new MutationObserver(redrawCharts).observe(document.documentElement, { attributeFilter: ["data-theme"] });
 
+  // The theme switch changes the theme in place: loading the page again would
+  // lose a token it shows once, what was typed, and the query. The header
+  // makes a kept choice a 200 and a lost session a 401. Any answer but a 200
+  // sends the form as without JavaScript. With no answer at all the theme
+  // stays, as leaving the page would lose just as much. One at a time, so the
+  // last choice is the one kept.
+  var themeTurn = Promise.resolve();
+  document.addEventListener("submit", function (e) {
+    var form = e.target, btn = e.submitter;
+    if (!form.matches('form[action="/theme"]') || !btn || form.hasAttribute("data-reload")) return;
+    e.preventDefault();
+    var body = new URLSearchParams(new FormData(form));
+    body.set("theme", btn.value);
+    themeTurn = themeTurn.then(function () {
+      return fetch("/theme", { method: "POST", credentials: "same-origin", headers: { "HX-Request": "true" }, body: body });
+    }).then(function (r) {
+      setLive(true);
+      if (r.status !== 200) {
+        form.setAttribute("data-reload", "");
+        form.requestSubmit(btn);
+        return;
+      }
+      if (btn.value === "system") document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", btn.value);
+      form.querySelectorAll("button[aria-pressed]").forEach(function (b) {
+        b.setAttribute("aria-pressed", String(b === btn));
+      });
+    }, function () { setLive(false); });
+  });
+
   // Log tail: <div data-log> receives one line per event (htmx-ext-sse
   // appends it). Keep the last 500 lines, and follow the tail unless the
   // reader scrolled up.
