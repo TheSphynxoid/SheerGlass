@@ -488,3 +488,38 @@ func (l *lockedBuffer) String() string {
 	defer l.mu.Unlock()
 	return l.b.String()
 }
+
+// Over the assembled listeners, only the private one tells its version in a
+// header, and only to a caller with a valid token.
+func TestServerVersionStaysOffThePublicListener(t *testing.T) {
+	old := version
+	version = "v1.2.3"
+	defer func() { version = old }()
+	f := newPublicFixture(t, "auto")
+	stop := f.serve(t)
+	defer stop()
+	f.waitUp(t, f.private)
+	f.waitUp(t, f.public)
+	told := func(addr, path, token string) string {
+		hdr := map[string]string{"X-Forwarded-For": "203.0.113.9"}
+		if token != "" {
+			hdr["Authorization"] = "Bearer " + token
+		}
+		return f.get(t, addr, path, hdr).Header.Get(api.ServerVersionHeader)
+	}
+	if got := told(f.private, "/v1/info", f.box); got != "v1.2.3" {
+		t.Errorf("the private listener tells a signed-in caller %q", got)
+	}
+	for _, path := range []string{"/v1/info", "/v1/status", "/v1/update", "/sign-in", "/llms.txt", "/nope"} {
+		for _, token := range []string{"", "wrong", f.box} {
+			if got := told(f.public, path, token); got != "" {
+				t.Errorf("public GET %s (token %v) tells %q", path, token != "", got)
+			}
+		}
+		for _, token := range []string{"", "wrong"} {
+			if got := told(f.private, path, token); got != "" {
+				t.Errorf("private GET %s without a valid token tells %q", path, got)
+			}
+		}
+	}
+}

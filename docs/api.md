@@ -14,6 +14,10 @@ does.
   sends only the fields of the server's version (check `GET /v1/info`).
 - A token goes in `Authorization: Bearer <token>`.
 - A success is `200` with a JSON body, or `204` with none.
+- On the private listener, a success for a token that an organisation,
+  account or operator route admits carries the server's version in
+  `Sheerglass-Server-Version`. A refusal never does, and the public entry
+  never does.
 
 ## Errors
 

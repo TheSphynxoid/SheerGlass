@@ -171,7 +171,8 @@ commands:
 
 Every command takes --server <url> and --token-file <path>. They override
 server and token_file in sheerglass/cli.yaml under the user config directory
-(~/.config on Linux, %AppData% on Windows).
+(~/.config on Linux, %AppData% on Windows). self_update there says what happens
+when this sheerglass is older than the server: remind (default), auto or off.
 `
 
 // DefaultPollInterval is how often deploy and resource import poll.
@@ -211,6 +212,10 @@ type CLI struct {
 
 	// self is what self-update works on.
 	self selfUpdater
+	// seen is what the server told of its version.
+	seen seenServer
+	// updateAsked: this command already asked about a self-update.
+	updateAsked bool
 }
 
 func (c *CLI) version() string {
@@ -240,7 +245,11 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 	if runtime.GOOS == "windows" {
 		c.tidySelf()
 	}
-	return c.exitCode(c.dispatch(ctx, args[0], args[1:]))
+	code := c.exitCode(c.dispatch(ctx, args[0], args[1:]))
+	if code == 0 {
+		c.afterCommand(ctx)
+	}
+	return code
 }
 
 // ExitError ends the command with exit code Code and prints nothing: the
@@ -514,6 +523,7 @@ func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 	}
 	cl := api.NewClient(cfg.Server, token)
 	cl.Notice = c.Stderr
+	cl.ServerVersion = func(v string) { c.noteServer(cfg.Server, v) }
 	switch u.Scheme {
 	case "https":
 		if len(cfg.ServerPins) == 0 {

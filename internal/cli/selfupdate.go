@@ -97,6 +97,9 @@ func (c *CLI) selfUpdateCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if note := c.serverNote(f, plan.Target); note != "" && plan.Action == selfUpdate {
+		plan.Message += "\n" + note
+	}
 	if plan.Action == selfRefused && !*check {
 		return errors.New(plan.Message)
 	}

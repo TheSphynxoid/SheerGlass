@@ -375,6 +375,11 @@ func (s *Service) Info(ctx context.Context, a Actor) (Info, error) {
 	return info, nil
 }
 
+// ServerVersionHeader carries the server's version, which the CLI compares
+// with its own. Only a caller with a valid token gets it, only with an answer
+// that is no refusal, and never on the public listener.
+const ServerVersionHeader = "Sheerglass-Server-Version"
+
 type handler func(w http.ResponseWriter, r *http.Request, p principal)
 
 // perm admits an API token passing a's check; a node token passes none. A
@@ -452,7 +457,17 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 				return
 			}
 		}
+		s.tellVersion(w, r)
 		h(w, r, p)
+	}
+}
+
+// tellVersion puts the server's version on the answer to a caller whose
+// token and rights were checked. If the handler refuses the request after
+// all, writeJSON takes it off again.
+func (s *Server) tellVersion(w http.ResponseWriter, r *http.Request) {
+	if s.version != "" && !s.public && !IsPublic(r.Context()) {
+		w.Header().Set(ServerVersionHeader, s.version)
 	}
 }
 
@@ -504,6 +519,7 @@ func (s *Server) account(h handler) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "forbidden: this needs your own sign-in token (sheerglass login)")
 			return
 		}
+		s.tellVersion(w, r)
 		h(w, r.WithContext(audit.WithSource(r.Context(), audit.SourceCLI)), p)
 	}
 }
@@ -538,6 +554,9 @@ func (s *Server) auth(w http.ResponseWriter, r *http.Request) (principal, bool) 
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	if code >= http.StatusBadRequest {
+		w.Header().Del(ServerVersionHeader)
+	}
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
