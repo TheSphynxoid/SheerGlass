@@ -1711,7 +1711,7 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   nothing about their age, and no server can change that. Update it once by
   hand.
 - **The documents' text tells a careful reader the release.** On the public
-  address nobody without a token is told the version, but the documents are
+  address nobody who isn't signed in is told the version, but the documents are
   the same for everybody: the newest row of docs/releasing.md, the README's
   status line and any sentence about a new command show about which release
   runs, and the fingerprint can be compared with that of a published release.

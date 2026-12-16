@@ -34,7 +34,7 @@ See [Agent access](docs/agents.md#agent-access).
 ## Operating
 
 - [Operating guide for agents](docs/agents.md): rules, workflows and commands
-- [What changed](docs/changes.md): for each release, what you must do differently (needs a token on a public address)
+- [What changed](docs/changes.md): for each release, what you must do differently (on a public address, for whoever is signed in)
 - [Agent access](docs/agents.md#agent-access): `sheerglass login --agent`, grants, revoking
 - [Runs, jobs and copying files out](docs/agents.md#runs-jobs-and-copying-files-out): one-off commands, scheduled jobs and `sheerglass cp`
 - [DNS and domains](docs/agents.md#cloudflare-zones): managed Cloudflare zones, and changing an app's domain with `sheerglass domain set` (see [An app's domain](docs/agents.md#an-apps-domain)), and listing or deleting the DNS records SheerGlass created with `sheerglass dns list` and `sheerglass dns delete` (see [DNS records and tunnel routes](docs/agents.md#dns-records-and-tunnel-routes))

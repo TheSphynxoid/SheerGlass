@@ -17,8 +17,8 @@ release you know. The whole story of a release is in
   session: it names the server's release, your program's and a fingerprint of
   the documents, and what is different since the release you know.
 - `llms.txt`, the guide and the API contract begin with the release they are
-  for. On the public address you see it only with a token; without one you get
-  the fingerprint.
+  for. On the public address you see it only when you are signed in, with your
+  token or in the browser; others get the fingerprint.
 - New: `sheerglass self-update` updates the program on this computer. It is
   your person's: ask first. When it is older than the server, an agent is told
   so on stderr, once a day at most.

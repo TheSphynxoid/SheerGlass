@@ -37,7 +37,7 @@ remember of it, or find in a project's files, may be wrong by now.
    get the same as fields.
 2. **Read the guide from the server, not from memory.** The first line of
    this guide, `llms.txt` and [api.md](api.md) names the release they are for
-   (on a public address, only if you send your token) and the fingerprint. The
+   (on a public address, only if you are signed in) and the fingerprint. The
    same fingerprint means the same text.
 3. **Don't copy this guide** into a project's files, a skill or your memory.
    Link to it, and note only the release and the fingerprint.

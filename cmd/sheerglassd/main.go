@@ -479,8 +479,9 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 	// is), behind the same session, CSRF and Origin checks.
 	mux.Handle("/oauth/authorize", u.Handler())
 	mux.Handle("/assets/", u.AssetHandler())
+	signedIn := func(r *http.Request) bool { return public.SignedIn(r) || u.SignedIn(r) }
 	for _, m := range docs.Mounts {
-		mux.Handle(m, docs.Handler(version, public.SignedIn))
+		mux.Handle(m, docs.Handler(version, signedIn))
 	}
 	mux.Handle("/", u.Handler())
 	return api.PublicEntry{Peers: peers, Host: host, Mode: mode, Activity: s.opts.PublicActivity}.Wrap(mux), nil

@@ -22,7 +22,7 @@ does.
 - `GET /llms.txt` and the documents it links need no token. This page,
   `llms.txt` and the guide begin with one line that names their release and a
   fingerprint of the documents' text. On the public entry a caller without a
-  valid token gets only the fingerprint, and `/docs/changes.md` (what changed
+  valid token or a browser that is signed in gets only the fingerprint, and `/docs/changes.md` (what changed
   in each release) answers `401`.
 
 ## Errors

@@ -234,3 +234,26 @@ func TestReadmeStatusIsNewestRelease(t *testing.T) {
 		t.Errorf("README.md says %s; the newest release in docs/releasing.md is %s", status[1], newest)
 	}
 }
+
+// A cache on the way keeps the answers apart by everything they depend on.
+func TestHandlerVary(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tell func(*http.Request) bool
+		want string
+	}{
+		"private": {nil, "Accept"},
+		"public":  {func(r *http.Request) bool { return r.Header.Get("Authorization") != "" }, "Accept, Authorization, Cookie"},
+	} {
+		for _, p := range []string{"/llms.txt", "/docs/agents.md", "/" + ChangesPath, "/docs/openapi.json"} {
+			for _, token := range []string{"", "Bearer x"} {
+				req := httptest.NewRequest(http.MethodGet, p, nil)
+				req.Header.Set("Authorization", token)
+				rec := httptest.NewRecorder()
+				Handler("v1.2.3", tc.tell).ServeHTTP(rec, req)
+				if got := rec.Header().Get("Vary"); got != tc.want {
+					t.Errorf("%s, GET %s, %q: Vary %q, want %q", name, p, token, got, tc.want)
+				}
+			}
+		}
+	}
+}

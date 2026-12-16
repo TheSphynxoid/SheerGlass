@@ -45,9 +45,10 @@ func contentType(name string) string {
 	return "text/plain; charset=utf-8"
 }
 
-// signInForChanges answers a stranger on the public address who asks for the
-// list of changes.
-const signInForChanges = "Sign in to read what changed between releases: run sheerglass docs changes, or send your token.\n"
+// SignInForChanges is how the answer to a stranger on the public address who
+// asks for the list of changes begins. The CLI knows a server of SheerGlass by
+// it, also one of another release, so it must not change.
+const SignInForChanges = "Sign in to read what changed between releases"
 
 // Handler answers GET and HEAD for the shipped files, as a server that runs
 // version. A path ending in "/" that names a shipped directory gets a
@@ -84,14 +85,15 @@ func Handler(version string, tell func(*http.Request) bool) http.Handler {
 		}
 		told := tell == nil || tell(r)
 		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Vary", "Accept")
 		if tell != nil {
 			// No cache on the way may give one caller's answer to another.
 			w.Header().Set("Cache-Control", "private, no-cache")
+			w.Header().Set("Vary", "Accept, Authorization, Cookie")
 		}
-		w.Header().Set("Vary", "Accept, Authorization")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if name == ChangesPath && !told {
-			http.Error(w, strings.TrimSpace(signInForChanges), http.StatusUnauthorized)
+			http.Error(w, SignInForChanges+": in the browser, with sheerglass docs changes, or with your token.", http.StatusUnauthorized)
 			return
 		}
 		if Stamped(name) {
