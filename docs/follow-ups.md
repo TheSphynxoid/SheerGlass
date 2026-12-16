@@ -1715,6 +1715,8 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   the same for everybody: the newest row of docs/releasing.md, the README's
   status line and any sentence about a new command show about which release
   runs, and the fingerprint can be compared with that of a published release.
+  The web UI's files do the same: the sign-in page loads them, and their
+  addresses hold a hash of their content.
   Fix: serve strangers only what they need to sign in, if it ever matters.
 - **An agent that uses a person's own token is taken for that person,** so
   it gets no line about an old CLI when stderr is no terminal. Agents are

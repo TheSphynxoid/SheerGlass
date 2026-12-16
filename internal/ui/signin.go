@@ -34,10 +34,19 @@ func render(w http.ResponseWriter, r *http.Request, code int, c templ.Component)
 	}
 }
 
+// versionForAnyone is the version as a page that needs no session shows it:
+// empty on the public surface, where it isn't told to strangers.
+func (u *UI) versionForAnyone() string {
+	if u.surface.IsPublic() {
+		return ""
+	}
+	return u.version
+}
+
 // signInProps is the sign-in page's props: the box's state decides whether
 // it points at claim-owner.
 func (u *UI) signInProps(r *http.Request) pages.SignInProps {
-	p := pages.SignInProps{Assets: u.assets, Version: u.version}
+	p := pages.SignInProps{Assets: u.assets, Version: u.versionForAnyone()}
 	has, err := u.svc.HasAccounts(r.Context())
 	if err != nil {
 		log.Printf("sheerglassd: ui: %v", err)

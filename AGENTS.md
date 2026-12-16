@@ -97,9 +97,12 @@ code:
   `docs/releasing.md`. Write there what an agent must do differently, also
   when a command's meaning changes or something is newly refused: no test
   sees that.
-- The public listener tells nobody without a valid token its version: not in
-  a header (`TestServerVersionOnlyToSignedInCallers`), nor by how the docs are
-  served (`TestDocsTellStrangersNoVersion` in `cmd/sheerglassd`). The docs'
+- The public listener tells nobody who isn't signed in its version. In
+  `cmd/sheerglassd`, `TestStrangersLearnNoVersion` compares everything a
+  stranger can get there from two versions, whole bodies and all headers. A
+  new route that answers without a sign-in needs a case in `strangerCases`, and
+  a new mount of `publicHandler` its routes. `TestServerVersionOnlyToSignedInCallers`
+  holds the header, `TestDocsTellStrangersNoVersion` the docs. The docs'
   fingerprint covers only files that everybody can read
   (`TestFingerprintCoversTheOperatingDocs`).
 - The docs ship inside the binaries (`docs.go` at the root embeds them;
