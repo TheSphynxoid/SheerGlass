@@ -67,7 +67,7 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 	)
 	cases := map[string]string{
 		"GET /sign-in": public, "GET /invite": public, "GET /invite/{code}": public, "GET /enrol": public,
-		"GET /account": served, "GET /tokens": served, "GET /approvals": served, "GET /notify": served, "GET /notifications": served,
+		"GET /account": served, "GET /tokens": served, "GET /approvals": served, "GET /notify": served, "GET /notifications": served, "GET /notifications/unread": served,
 		"GET /account/email/verify": served,
 		// A hold's page needs a hold; TestApprovalsShowTheHoldsApp.
 		"GET /approvals/{id}": skip,
@@ -76,7 +76,7 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		"GET /platform/accounts": hidden, "GET /platform/audit": hidden,
 		"GET /platform/nodes": hidden, "GET /platform/hosts": hidden, "GET /platform/notify": hidden, "GET /platform/cleanup": hidden,
 		"GET /{$}": served, "GET /apps": served, "GET /audit": served, "GET /logs": served,
-		"GET /backups": served, "GET /secrets": served,
+		"GET /backups": served, "GET /secrets": org,
 		// Streams and chart data: TestAppScopedMemberUIRoutesHideOtherApps
 		// reads each for x, y and an unknown app.
 		"GET /events/overview": skip, "GET /logs/stream": skip, "GET /logs/metrics.json": skip,
@@ -125,8 +125,8 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		for _, m := range navLinkRE.FindAllStringSubmatch(b, -1) {
 			links = append(links, m[1])
 		}
-		if got := strings.Join(links, " "); strings.Contains(b, `aria-label="Main"`) && got != "/apps /notify /tokens /approvals" {
-			t.Errorf("GET %s: the sidebar links %q, want /apps /notify /tokens /approvals", path, got)
+		if got := strings.Join(links, " "); strings.Contains(b, `aria-label="Main"`) && got != "/apps /notifications /tokens /approvals" {
+			t.Errorf("GET %s: the sidebar links %q, want /apps /notifications /tokens /approvals", path, got)
 		}
 	}
 	for pattern, want := range cases {

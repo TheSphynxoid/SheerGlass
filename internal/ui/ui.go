@@ -107,9 +107,10 @@ const (
 	sameOrigin
 	// page routes need a session.
 	page
-	// stream routes are page routes for event streams: a session, checked
-	// without touching it, so a stream (and its reconnects) never keeps an
-	// idle session alive.
+	// stream routes are page routes for event streams, and for what a page
+	// asks by itself: a session, checked without touching it, so a page left
+	// open (its stream, the reconnects, its questions) never keeps an idle
+	// session alive.
 	stream
 	// action routes change state: a session, the CSRF token and the
 	// Origin.
@@ -271,6 +272,9 @@ var routes = []struct {
 	// organisation: the box's), and their mutes in the session's
 	// organisation (a member's: the service checks it).
 	{Route{http.MethodGet, "/notifications", api.ClassPublic}, page, needSession, (*UI).inboxPage},
+	// Their unread count, which every page asks again now and then: a
+	// stream route, so that a page left open keeps no session alive.
+	{Route{http.MethodGet, "/notifications/unread", api.ClassPublic}, stream, needSession, (*UI).unreadNow},
 	{Route{http.MethodPost, "/notifications/read", api.ClassPublic}, action, needSession, (*UI).markRead},
 	{Route{http.MethodPost, "/notifications/mutes", api.ClassPublic}, action, needMember, (*UI).setMute},
 	{Route{http.MethodPost, "/notifications/mutes/{id}/delete", api.ClassPublic}, action, needMember, (*UI).deleteMute},
@@ -365,7 +369,7 @@ var routes = []struct {
 	{Route{http.MethodPost, "/backups/secrets", api.ClassPublic}, action, needsOrg(authz.SecretsWrite, authz.AppRead), (*UI).backupsSetSecret},
 	{Route{http.MethodGet, "/dns", api.ClassPrivate}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).dnsPage},
 	{Route{http.MethodPost, "/dns/delete", api.ClassPrivate}, action, needsOrg(authz.DNSWrite, authz.AppRead, authz.OrgRead), (*UI).dnsDelete},
-	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).secretsPage},
+	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).secretsPage},
 	{Route{http.MethodPost, "/secrets/{app}", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead), (*UI).setSecretPage},
 	// Notifications: the organisation's channels (changed with
 	// notify.manage on the organisation) and rules (with notify.manage

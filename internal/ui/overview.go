@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -223,6 +224,19 @@ func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.
 		}
 		b.Apps = append(b.Apps, row)
 	}
+	// An app never deployed is in the list, and in no figure above.
+	all, err := u.svc.Apps(ctx, a)
+	if err != nil {
+		return b, err
+	}
+	for _, s := range all {
+		if neverDeployed(s) && !slices.Contains(names, s.Name) {
+			row := pages.AppRow{Name: s.Name, Href: "/apps/" + s.Name, Domain: "—", Memory: "—", LastBackup: "—"}
+			row.StatusKind, row.Status = components.StatusNotDeployed.Badge()
+			b.Apps = append(b.Apps, row)
+		}
+	}
+	slices.SortStableFunc(b.Apps, func(x, y pages.AppRow) int { return strings.Compare(x.Name, y.Name) })
 	return b, nil
 }
 

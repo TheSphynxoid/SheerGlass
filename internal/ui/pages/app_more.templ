@@ -232,7 +232,9 @@ templ AppHeader(p AppProps, sub string) {
 				@components.RowActions("app-actions-menu", "Actions for "+p.Name) {
 					if p.Actions.CanDeploy {
 						@components.ActionItem(DeployDialogID, "Deploy a new spec…")
-						@components.ActionItem("app-run", "Run a command…")
+						if !p.NotDeployed {
+							@components.ActionItem("app-run", "Run a command…")
+						}
 					}
 					if p.Actions.CanRename {
 						@components.ActionItem("app-rename", "Rename…")
@@ -251,7 +253,9 @@ templ AppHeader(p AppProps, sub string) {
 		} else {
 			@DeployDialog(DeployDialogView{App: p.Name, CSRF: p.CSRF, Action: AppDeployPath(p.Name)})
 		}
-		@RunDialog(p)
+		if !p.NotDeployed {
+			@RunDialog(p)
+		}
 	}
 	if p.Actions.CanRename {
 		@RenameDialog(p.Name, p.CSRF)

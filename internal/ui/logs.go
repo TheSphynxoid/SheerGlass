@@ -77,11 +77,17 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		internalError(w, err)
 		return
 	}
-	names := make([]string, len(apps))
-	for i, a := range apps {
-		names[i] = a.Name
-	}
 	app := r.URL.Query().Get("app")
+	var names []string
+	for _, a := range apps {
+		if !neverDeployed(a) {
+			names = append(names, a.Name)
+		} else if a.Name == app {
+			// Its own page says that it has none yet.
+			http.Redirect(w, r, pages.SectionPath(app, pages.SecLogs), http.StatusSeeOther)
+			return
+		}
+	}
 	switch {
 	case app == "" && len(names) > 0:
 		app = names[0]

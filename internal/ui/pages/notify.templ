@@ -124,6 +124,7 @@ func onOff(on bool) string {
 templ Notify(p NotifyProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Notifications", p.Layout.Org)
+		@notifyTabs(false)
 		@notifyAnswers(p)
 		if p.NotRead {
 			@notReadNote("The channels and rules", "/notify")

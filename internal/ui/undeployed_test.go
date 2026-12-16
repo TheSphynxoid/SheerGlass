@@ -1,0 +1,118 @@
+package ui
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// rowOf is the table row of page whose first cell names app, "" for none.
+func rowOf(page, app string) string {
+	for _, r := range regexp.MustCompile(`(?s)<tr>.*?</tr>`).FindAllString(page, -1) {
+		if strings.Contains(r, "<td><b>"+app+"</b></td>") {
+			return r
+		}
+	}
+	return ""
+}
+
+// An app that was never deployed is in the lists among the others, Not
+// deployed and without figures, and every one of its pages opens.
+func TestUndeployedAppPages(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	if err := f.svc.SetSecret(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), "shop", "API_KEY", "sh0p-v4lue-0001"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/", "/apps"} {
+		page := getPage(t, f, path)
+		row := rowOf(page, "shop")
+		if !strings.Contains(row, ">Not deployed<") || !strings.Contains(row, "badge-neutral") || !strings.Contains(row, `href="/apps/shop"`) {
+			t.Errorf("%s: shop's row = %q", path, row)
+		}
+		if regexp.MustCompile(`>\s*0[^<]*<|never`).MatchString(row) {
+			t.Errorf("%s: shop has figures: %s", path, row)
+		}
+		if strings.Index(page, "<td><b>galerie</b>") > strings.Index(page, "<td><b>shop</b>") {
+			t.Errorf("%s: the apps are not in order", path)
+		}
+	}
+	for path, want := range map[string][]string{
+		"": {"Not deployed", "sheerglass deploy", "name: shop", `href="/apps/shop/env"`}, "/env": {"API_KEY", "Rotate", `action="/apps/shop/secrets"`},
+		"/settings": {"People with access", "first deploy"}, "/audit": {"secret.set"},
+		"/deployments": {"deployed first"}, "/domains": {"deployed first"}, "/resources": {"deployed first"}, "/backups": {"deployed first"},
+		"/runs": {"deployed first"}, "/logs": {"deployed first"},
+	} {
+		res := f.get(t, f.client, "/apps/shop"+path, nil)
+		page := body(t, res)
+		if res.StatusCode != http.StatusOK {
+			t.Errorf("/apps/shop%s: %d", path, res.StatusCode)
+		}
+		for _, w := range want {
+			if !strings.Contains(page, w) {
+				t.Errorf("/apps/shop%s lacks %q", path, w)
+			}
+		}
+		for _, nope := range []string{`href="/apps/shop/deployments"`, `href="/apps/shop/logs"`, "/redeploy", "spec v0", "app-run", "app-move", "banner-err"} {
+			if strings.Contains(page, nope) {
+				t.Errorf("/apps/shop%s has %q", path, nope)
+			}
+		}
+	}
+	// Its secrets are set on its page, as any app's.
+	res, b := f.hxPost(t, "/apps/shop/secrets", url.Values{"name": {"SECOND"}, "value": {"sh0p-v4lue-0002"}})
+	if res.StatusCode != http.StatusOK || !strings.Contains(b, "SECOND") || strings.Contains(b, "sh0p-v4lue") {
+		t.Errorf("set: %d %s", res.StatusCode, b)
+	}
+	// The logs page offers it no logs, and leads to its own.
+	if page := getPage(t, f, "/logs"); strings.Contains(page, `value="shop"`) {
+		t.Error("/logs offers shop")
+	}
+	if res := f.get(t, f.client, "/logs?app=shop", nil); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/apps/shop/logs" {
+		t.Errorf("/logs?app=shop: %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+}
+
+// A member of one app sees a not deployed one only if it is theirs.
+func TestUndeployedAppScopedUI(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	for _, app := range []string{"shop", "blog"} {
+		if err := f.svc.SetSecret(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), app, "API_KEY", "v4lue-0001"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := allApps(f.st, fixtureOrg)
+	id, err := all.AppIDByName(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dee := f.account(t, "dee", api.RoleDeployer)
+	if err := all.SetBindings(ctx, dee.ID, []store.RoleBinding{{RoleID: string(api.RoleDeployer), ScopeKind: store.ScopeKindApp, ScopeID: id}}); err != nil {
+		t.Fatal(err)
+	}
+	c := f.signInAs(t, dee)
+	for _, path := range []string{"/", "/apps", "/apps/shop", "/apps/shop/env", "/apps/shop/settings"} {
+		res := f.get(t, c, path, nil)
+		page := body(t, res)
+		if res.StatusCode != http.StatusOK || !strings.Contains(page, "shop") {
+			t.Errorf("%s: %d", path, res.StatusCode)
+		}
+		if strings.Contains(page, "blog") || strings.Contains(page, "galerie") || strings.Contains(page, `href="/secrets"`) || strings.Contains(page, `id="new-app"`) {
+			t.Errorf("%s shows another app, Secrets or New app", path)
+		}
+	}
+	other, unknown := f.get(t, c, "/apps/blog", nil), f.get(t, c, "/apps/nosuch", nil)
+	if a, b := body(t, other), body(t, unknown); other.StatusCode != http.StatusNotFound || strings.ReplaceAll(a, "blog", "nosuch") != b {
+		t.Errorf("/apps/blog: %d %q, an unknown app %q", other.StatusCode, a, b)
+	}
+	if res := f.get(t, c, "/secrets", nil); res.StatusCode != http.StatusForbidden {
+		t.Errorf("/secrets: %d, want 403", res.StatusCode)
+	}
+}

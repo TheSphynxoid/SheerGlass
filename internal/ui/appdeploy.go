@@ -317,7 +317,7 @@ func (u *UI) deployNew(w http.ResponseWriter, r *http.Request, q *request) {
 				v.Preview = &pages.DeployPreview{Problems: []string{"the spec has no name: give it one (name: …), the app's name"}}
 			}
 		}
-		u.appsPageWith(w, r, q, code, v)
+		u.appsPageWith(w, r, q, code, v, nil)
 	}
 	if f.app == "" || confirm == "" || confirm != u.previewDigest(r, q, f.app, f) {
 		var n *pages.Notice

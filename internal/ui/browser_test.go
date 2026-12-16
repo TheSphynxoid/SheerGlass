@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // The tests here run the UI in an installed Chrome, Chromium or Edge:
@@ -1337,7 +1339,7 @@ func failing(o browseOpts) browseOpts {
 		"behind":       {status: 200, kind: page, body: `<div role="status"><p class="panel-note">It was set. Reload the page to see it.</p></div>`, header: "HX-Retarget", val: "#main"},
 		"behindspaces": {status: 400, kind: page, body: `<div class="banner-text">the value two  spaces  typed is refused</div>`, header: "HX-Retarget", val: "#main"},
 		"behindtyped":  {status: 400, kind: page, body: `<div class="banner-text">the value hunter2-typed is refused</div>`, header: "HX-Retarget", val: "#main"},
-		"elsewhere":    {status: 422, kind: page, body: "<p id=\"put\">name is taken</p>", header: "HX-Retarget", val: "#secrets_new-notice"},
+		"elsewhere":    {status: 422, kind: page, body: "<p id=\"put\">name is taken</p>", header: "HX-Retarget", val: "#secrets-_platform-notice"},
 	}
 	o.Do = map[string]func(){}
 	for name := range answers {
@@ -1364,14 +1366,13 @@ func failing(o browseOpts) browseOpts {
 // post is the script's functions that send the form of /secrets as a person
 // does and read the messages shown.
 const post = `
-const form = document.querySelector("#secrets_new form"), send = form && form.querySelector("button");
+const form = document.querySelector("#secrets-_platform > form"), send = form && form.querySelector("button");
 const region = document.querySelector("#toasts");
 const toasts = () => [...region.children].map((e) => e.querySelector("[data-toast-text]").textContent);
 const dismiss = () => region.querySelectorAll("[data-dismiss]").forEach((b) => b.click());
 // ended resolves once the next request is over and what follows it has run.
 const ended = () => new Promise((done) => document.addEventListener("htmx:afterOnLoad", () => setTimeout(() => setTimeout(done)), { once: true }));
 const fill = () => {
-  form.elements.app.value = "storefront";
   form.elements.name.value = "API_KEY";
   form.elements.value.value = "hunter2-typed";
 };
@@ -1624,14 +1625,14 @@ func TestBrowserToastWithoutTheButton(t *testing.T) {
 					send.focus();
 					send.click();
 					await t.server("came");
-					const section = document.querySelector("#secrets_new"), fresh = section.cloneNode(true);
-					fresh.querySelector("button").disabled = false;
+					const section = document.querySelector("#secrets-_platform"), fresh = section.cloneNode(true);
+					fresh.querySelector("#send-it").disabled = false;
 					section.replaceWith(fresh);
 					await t.server("answer");
 					await t.until(() => toasts().length);
 					out.text = toasts().join(" | ");
 					out.live = document.querySelector("[data-live-word]").textContent;
-					out.focus = document.activeElement === fresh.querySelector("button");`})
+					out.focus = document.activeElement === fresh.querySelector("#send-it");`})
 			wantOut(t, got, map[string]string{"text": tc.text, "live": tc.live, "focus": "true"})
 		})
 	}
@@ -1855,4 +1856,174 @@ func TestBrowserNamesAndValues(t *testing.T) {
 				return bad;`)
 		})
 	}
+}
+
+// withUnread gives dana a notification of each severity.
+func withUnread(t *testing.T, f *secretsFixture, severities ...string) {
+	t.Helper()
+	sc := allApps(f.st, fixtureOrg)
+	for i, sev := range severities {
+		e := store.NotifyEvent{ID: fmt.Sprintf("ev-%d-%s", i, sev), Kind: "node.down", Severity: sev, Title: "Node box is down", Link: "/nodes",
+			DedupKey: fmt.Sprint(i, sev), At: time.Now()}
+		if err := sc.PutNotifyEvent(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
+		if err := sc.AddInbox(context.Background(), f.dana.ID, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The sign for unread notifications stands out from what is around it, in
+// both themes, with the computer's own colours and on a phone, where the
+// sidebar has no words; a critical one differs by more than its colour.
+func TestBrowserUnreadStandsOut(t *testing.T) {
+	t.Parallel()
+	plain, critical := browserFixture(t), browserFixture(t)
+	withUnread(t, plain, "warning", "info")
+	withUnread(t, critical, append([]string{"critical"}, slices.Repeat([]string{"warning"}, 99)...)...)
+	for _, width := range []int{1280, 390} {
+		for _, light := range []bool{false, true} {
+			for _, forced := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%d, light %t, forced %t", width, light, forced), func(t *testing.T) {
+					t.Parallel()
+					looks := map[string]string{}
+					for name, f := range map[string]*secretsFixture{"plain": plain, "critical": critical} {
+						got := browse(t, f.uiFixture, f.client, "/tokens", browseOpts{Width: width, Light: light, ForcedColours: forced, Script: `
+							const pen = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+							const rgb = (colour) => { pen.clearRect(0, 0, 1, 1); pen.fillStyle = colour; pen.fillRect(0, 0, 1, 1); return [...pen.getImageData(0, 0, 1, 1).data]; };
+							const lum = (c) => c.slice(0, 3).map((v) => v / 255).map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+							const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+							const bad = [], signs = [...document.querySelectorAll("[data-unread]")];
+							const ground = rgb(getComputedStyle(document.body).backgroundColor);
+							for (const e of signs) {
+								const s = getComputedStyle(e), r = e.getBoundingClientRect(), box = e.closest("a").getBoundingClientRect();
+								const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+								if (!hit || !e.contains(hit) || r.width < 10) bad.push("is not seen");
+								if (r.left < box.left - 0.5 || r.right > box.right + 0.5) bad.push("leaves its link: " + r.left + " to " + r.right);
+								if (rgb(s.backgroundColor)[3] !== 255 || ratio(rgb(s.backgroundColor), ground) < 3) bad.push("does not stand out: " + s.backgroundColor);
+								if (ratio(rgb(s.color), rgb(s.backgroundColor)) < 4.5) bad.push("cannot be read: " + s.color);
+								if (e.closest("[aria-live], [role=status], [role=alert]")) bad.push("is announced");
+							}
+							out.signs = signs.length;
+							out.bad = bad.join("; ");
+							out.look = getComputedStyle(signs[0]).backgroundColor;
+							out.sign = signs.map((e) => e.querySelector("[data-unread-sign]").checkVisibility()).join();
+							out.name = signs.map((e) => e.closest("a").textContent.replace(/\s+/g, " ").trim()).join(" | ");
+							out.title = document.title;`})
+						want := map[string]string{"signs": "2", "bad": "", "sign": "false,false", "title": "(2) Tokens · SheerGlass",
+							"name": "Notifications 2 unread | Inbox 2 unread"}
+						if name == "critical" {
+							want["sign"], want["title"] = "true,true", "(99+) Tokens · SheerGlass"
+							want["name"] = "Notifications 99+ unread, at least one critical | Inbox 99+ unread, at least one critical"
+						}
+						wantOut(t, got, want)
+						looks[name] = got.Out["look"]
+					}
+					if !forced && looks["plain"] == looks["critical"] {
+						t.Errorf("a critical one has the colour of an ordinary one: %s", looks["plain"])
+					}
+				})
+			}
+		}
+	}
+}
+
+// The sign changes while the page is open, within a minute and as it is
+// looked at again. When asking fails the page keeps what it has and says
+// nothing.
+func TestBrowserUnreadWhileOpen(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/tokens", browseOpts{
+		Early: `
+			window.repeated = [];
+			const realInterval = window.setInterval;
+			window.setInterval = (run, ms) => { window.repeated.push({ run, ms }); return realInterval(() => {}, 1e9); };`,
+		Do: map[string]func(){
+			"warning":  func() { withUnread(t, f, "warning") },
+			"critical": func() { withUnread(t, f, "critical") },
+			"read": func() {
+				if err := f.svc.MarkRead(context.Background(), apiActor(f.uiFixture, f.dana), api.MarkReadRequest{All: true}); err != nil {
+					t.Error(err)
+				}
+			},
+			"end": func() {
+				if err := f.sessions.End(context.Background(), f.cookie); err != nil {
+					t.Error(err)
+				}
+			},
+		},
+		Script: `
+			const signs = () => [...document.querySelectorAll("[data-unread]")];
+			const state = () => signs().map((e) => e.checkVisibility() ? e.textContent.replace(/\s+/g, " ").trim() + (e.classList.contains("unread-critical") ? "!" : "") : "-").join(" | ") + " / " + document.title;
+			const asks = [], real = window.fetch;
+			window.fetch = (to, o) => { const p = real(to, o); if (to === "/notifications/unread") asks.push(p.then(() => {}, () => {})); return p; };
+			// asked resolves once the answer, or none, has been dealt with.
+			const asked = async () => { await asks.at(-1); for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done)); };
+			const timers = repeated.filter((r) => r.ms === 30000);
+			const tick = async () => { timers.forEach((r) => r.run()); await asked(); };
+			out.timers = timers.length;
+			out.before = state();
+			await t.server("warning");
+			await tick();
+			await t.until(() => signs()[0].checkVisibility());
+			out.warning = state();
+			await t.server("critical");
+			document.dispatchEvent(new Event("visibilitychange"));
+			await t.until(() => document.title.startsWith("(2)"));
+			out.critical = state();
+			await t.network("cut");
+			await tick();
+			out.cut = state();
+			await t.network("up");
+			await t.server("read");
+			await tick();
+			await t.until(() => !signs()[0].checkVisibility());
+			out.read = state();
+			await t.server("end");
+			await tick();
+			out.ended = state() + " " + location.pathname;
+			out.messages = document.querySelectorAll("#toasts > *").length;
+			out.live = document.querySelector("[data-live-word]").textContent;
+			out.asks = asks.length;`})
+	wantOut(t, got, map[string]string{
+		"timers": "1", "before": "- | - / Tokens · SheerGlass",
+		"warning": "1 unread | 1 unread / (1) Tokens · SheerGlass", "critical": "2 unread, at least one critical! | 2 unread, at least one critical! / (2) Tokens · SheerGlass",
+		"cut":  "2 unread, at least one critical! | 2 unread, at least one critical! / (2) Tokens · SheerGlass",
+		"read": "- | - / Tokens · SheerGlass", "ended": "- | - / Tokens · SheerGlass /tokens", "messages": "0", "live": "Live", "asks": "5",
+	})
+}
+
+// New app is a button that opens its dialog, and a link without scripts; what
+// is refused is said in the dialog, over the page.
+func TestBrowserNewApp(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/apps", browseOpts{Width: 390, Script: `
+		const dialog = document.querySelector("#new-app");
+		const fill = (app) => {
+			dialog.querySelector('[name="app"]').value = app;
+			dialog.querySelector('[name="name"]').value = "API_KEY";
+			dialog.querySelector('[name="value"]').value = "v4lue-typed-01";
+		};
+		if (visit === 1) {
+			document.querySelector('[data-open-dialog="new-app"]').click();
+			out.opened = dialog.matches(":modal") + " " + location.search;
+			fill("Shop");
+			out.name = dialog.querySelector("form").checkValidity();
+			fill("galerie");
+			dialog.querySelector(".btn-primary").click();
+			await t.leaves();
+		}
+		if (visit === 2) {
+			out.refused = dialog.matches(":modal") + " " + dialog.querySelector(".banner-text").textContent.trim();
+			out.kept = dialog.querySelector('[name="app"]').value + " " + dialog.querySelector('[name="value"]').value;
+			fill("shop");
+			dialog.querySelector(".btn-primary").click();
+			await t.leaves();
+		}
+		out.made = location.pathname + " " + document.querySelector("main .badge").textContent.trim();`})
+	wantOut(t, got, map[string]string{"opened": "true ", "name": "false",
+		"refused": "true There is an app called galerie already. Set its secrets on its own page.", "kept": "galerie ", "made": "/apps/shop Not deployed"})
 }

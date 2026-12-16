@@ -490,6 +490,15 @@ When a change fails, a message says why, and stays until you dismiss it or
 open another page. If it asks you to reload, the change may have been saved:
 look before you do it again.
 
+**New app** on the Apps page makes an app from a name and a first secret, for
+one that needs its secrets before its first deploy. It is listed as "Not
+deployed" until then. **Secrets** holds only what SheerGlass itself uses for
+the organisation; an app's own are on its page.
+
+The bell and the sidebar's **Notifications** show how many of your
+notifications are unread, and open your inbox; the organisation's channels and
+rules are beside it.
+
 An invite for an organisation you are not yet in can be accepted with the
 account you have: open its link while signed in and choose **Join with
 this account** (or run `sheerglass accept-invite <code>` signed in). Your
@@ -514,14 +523,15 @@ your role and leaves the organisation. A control shows only to a session
 whose role allows it, and the server checks every action again.
 
 A member whose roles are all on apps (app-scoped) sees a shorter sidebar:
-**Apps**, **Tokens** and **Approvals**, with **Account** in the top bar.
+**Apps**, **Notifications**, **Tokens** and **Approvals**, with **Account** in
+the top bar.
 Their apps' pages work as for anyone with their role; every other app
 answers 404, as one that does not exist. Nothing of the organisation
 itself is shown to them: not the node, the update notice, the setup
 checklist (beyond deploying a first app), the control plane's own backup,
 the audit chain's badge, the platform's secrets, the managed zones (the
 domain form takes a whole host) or who else has access; Members, Nodes,
-DNS and Settings answer 403. The CLI and the API answer them the same way:
+DNS, Secrets and Settings answer 403. The CLI and the API answer them the same way:
 lists (`apps`, `status`, `backup list`, `audit`, `tokens`, `grants`) hold
 only their apps, any other app is `app "<name>" not found`, and an
 organisation route answers 403 `forbidden: this needs the <perm>

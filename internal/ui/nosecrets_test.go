@@ -72,6 +72,7 @@ var readRoutes = map[string]string{
 	"GET /tokens":                  "/tokens",
 	"GET /notify":                  "/notify",
 	"GET /notifications":           "/notifications",
+	"GET /notifications/unread":    "/notifications/unread",
 	"GET /approvals":               "/approvals",
 	"GET /account":                 "/account",
 	"GET /account/email/verify":    "/account/email/verify",
