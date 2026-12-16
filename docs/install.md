@@ -1368,7 +1368,8 @@ then runs `sheerglassd upgrade --request` as root, which:
 Its progress is in `/var/lib/sheerglass-update/status.json` (`state` is
 `fetching`, `verified`, `upgrading`, then `completed`, `failed` or
 `rolled_back`, with `from`, `to`, a `message` saying why, and the `backup`
-directory once there is one). A refused request leaves the service
+directory once there is one). The web UI shows `fetching` as Downloading,
+`verified` as Release verified and `completed` as Done. A refused request leaves the service
 successful, with the reason in `status.json`; nothing on the box changes
 before step 4. A `fetching`, `verified` or `upgrading` status older than 75
 minutes (the service's 60-minute limit plus time to stop) never finished: the next request or check

@@ -584,7 +584,7 @@ sheerglass dns delete old.example.com --yes
   In any other organisation, `dns list` and the DNS page list the hosts
   assigned to it (`ASSIGNED HOST`, `SUBTREE`, in use or unused), read from
   SheerGlass without a Cloudflare call: the box publishes them, and their
-  records are the box's.
+  records are the box's. The web UI shows an unused one as "Not in use".
 - **Deleting needs the owner's yes** (rule 4), and only an unused, tagged
   record in a managed zone can go. A record in use is refused, naming the
   app: change the app's domain first. An untagged record is refused; leave
@@ -738,7 +738,8 @@ routes:
   the job's `concurrency` and leaves its schedule alone.
 - `GET /v1/apps/{app}/runs?job=` lists the app's runs, newest first;
   `GET /v1/runs/{id}` shows one (state `queued`, `running`, `succeeded`,
-  `failed`, `timed_out`, `stopped` or `skipped`, and the exit code).
+  `failed`, `timed_out`, `stopped` or `skipped`, and the exit code). The web
+  UI shows `running` as In progress and `succeeded` as Done.
 - `GET /v1/runs/{id}/output?from=&wait=` returns the output from byte
   offset `from` (the last 256 KiB are kept), waiting up to `wait` (at most
   25 s) for new bytes; `done` is true once the run has finished. The
