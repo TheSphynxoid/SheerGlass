@@ -94,9 +94,11 @@ tests the code (the plain run, the race detector, and the tests tagged
 `sh scripts/release.sh build <tag>`: every binary, `release.json`, the
 security notice and an unsigned `SHA256SUMS`, and checks that servers on
 v0.17.4 and v0.18.0 would take the result (`sh scripts/compat-release.sh`).
+Other jobs run the race detector, and the CLI's tests on Windows and macOS,
+where `sheerglass self-update` replaces a running program.
 
-A second job, the only one that sees the signing key, starts once the owner
-approves. It runs nothing that the build made, because a bad test or dependency
+A last job, the only one that sees the signing key, starts once all of them have
+ended well (`TestPublishWaitsForEveryJob`) and the owner approves. It runs nothing that the build made, because a bad test or dependency
 there could otherwise take the key: it builds the release tool from the tag
 before it fetches the build, unpacks that outside the checkout and takes the
 release's files by name (`TestSigningJobRunsNothingFromTheBuild`). It keeps the
@@ -337,11 +339,13 @@ git switch release/v0.18 && git switch main
    cd ../sg-fix
    ```
 
-   These are the commands of the jobs before `publish` in `.github/workflows/release.yml`;
-   if the tag's own file has others (an older minor has no `test-shards.sh`), run
-   those. Go on only when every tag says `ready`, and
-   read the warnings of `notice-rule`. After a `STOP`, delete both tags
-   (`git tag -d`) and `../sg-fix-check`, correct it, and repeat this step.
+   These are the commands of the jobs before `publish` in
+   `.github/workflows/release.yml`; if the tag's own file has others, run those.
+   Only the job `cli` is missing: it needs Windows and macOS. If the fix touches
+   the CLI, run its two commands on such a computer too. Go on only when every tag
+   says `ready`, and read the warnings of `notice-rule`. After a `STOP`, delete
+   both tags (`git tag -d`) and `../sg-fix-check`, correct it, and repeat this
+   step.
 4. **Push everything at once:**
 
    ```sh
@@ -352,10 +356,15 @@ git switch release/v0.18 && git switch main
    both tags (`git tag -d`) and `../sg-fix-check`, take their commits in, and
    repeat step 3: the old tags don't hold their commits.
 
-   **Approve nothing until the build of every tag is green.** Then approve all of
-   them, the older minor first. A release on its own would name a problem that
-   the other version still has. If a job fails after all, the fix is public
-   without a release, so be quick. "When a release is bad, or a job fails", above,
+   **Approve nothing until every job before `publish` is green, for every tag.**
+   GitHub asks for the approval of a tag only then. Wait until it asks for all of
+   them, and also until the `test` run of both branches is green: it has checks
+   that the release doesn't repeat, such as the one for known vulnerabilities. A
+   red one there is for you to judge. Then approve all of them, the older minor
+   first. A release on its own would name a problem that the other version still
+   has.
+
+   If a job fails after all, the fix is public without a release, so be quick. "When a release is bad, or a job fails", above,
    says whether "Re-run failed jobs" is enough. If the commit must change, delete
    that tag on GitHub and in the clone, and `../sg-fix-check`, correct it, and
    repeat steps 3 and 4 for it. Never delete a release that is published. Leave
@@ -456,63 +465,80 @@ A serious security fix also goes to the minor before the newest, for 30 days.
 
 #### The branch for v0.18
 
-v0.18.0 is from before the security notice, so its branch needs the notice and
-today's release tools first. They change nothing that a server does. Do this on the
-day v0.19.0 is released, when its tag is there:
+The v0.18 releases are from before the security notice, so their branch needs the
+notice and today's release tools first. They change nothing that a server does. Do
+this on the day v0.19.0 is released, when its tag is there, on a Linux machine with
+Go and a C compiler. Run all the blocks in the same shell. The first one begins at
+the newest v0.18 tag, whichever that is:
 
 ```sh
 git clone https://github.com/TheSphynxoid/SheerGlass.git sg-branch && cd sg-branch &&
-git switch -c release/v0.18 v0.18.0 &&
+old=$(git tag -l 'v0.18.*' --sort=-v:refname | head -n 1) &&
+next=v0.18.$((${old##*.} + 1)) &&
+git switch -c release/v0.18 "$old" &&
 git checkout v0.19.0 -- \
   .github/workflows/release.yml .github/workflows/test.yml \
   scripts/release.sh scripts/compat-release.sh scripts/advisory.sh \
-  tools/releasesign docs.go \
+  scripts/test-shards.sh internal/store/storetest/storetest.go \
+  tools/releasesign tools/testshards docs.go \
   release/security.json release/security-origins.txt \
   internal/release/notice.go internal/release/notice_test.go \
   internal/release/testdata/notice_format1.json internal/release/sign.go &&
-sed -i '/^  # The CLI runs on people/,/^$/d' .github/workflows/test.yml &&
-git add .github/workflows/test.yml &&
+for f in release.yml test.yml; do
+  sed -i -e '/^  # The CLI runs on people/,/^$/d' \
+    -e '/^    needs:/s/, cli\]/]/' .github/workflows/$f
+done &&
+git add .github/workflows &&
+echo "from $old, for $next" &&
 git diff --cached --name-only -- '*.go' ':!tools' ':!*_test.go'
 ```
 
-Instead of v0.18.0, name the newest v0.18 tag, if there is a later one. The last
-command must print these three names and no other:
+After the line with the two versions, it must print these four names and no other:
 
 ```
 docs.go
 internal/release/notice.go
 internal/release/sign.go
+internal/store/storetest/storetest.go
 ```
 
 - `docs.go` builds the list in, `notice.go` reads it, and no program of v0.18 uses
-  either. `sign.go` differs only in its comment.
+  either. `sign.go` differs only in its comment. `storetest.go` is for tests alone:
+  they no longer wait for the disk, and the workflows' time limits count on that.
 - **Never take all of `internal/release`.** Its `fetch.go` is the code that
   downloads an upgrade as root, and v0.19's is another one. If `fetch.go` or any
   other name is printed, start again in a new clone.
-- The `sed` takes out the job for `sheerglass self-update`, which v0.18 doesn't
-  have.
+- The `sed` takes out the job `cli`, for `sheerglass self-update`, which v0.18
+  doesn't have. `publish` then no longer waits for it.
 - `docs/releasing.md` stays v0.18's own and gets only rows. The guide to follow is
   the one on `main`.
 
-Then check, commit, and try the rules as if v0.18.1 were made now. The tag is only
-for the trial and is never pushed:
+Then check, commit, and try the rules as if the next v0.18 release were made now.
+The tag is only for the trial and is never pushed:
 
 ```sh
 go vet ./... && GOOS=linux go vet ./cmd/... ./internal/upgrade/ &&
-  go test ./tools/releasesign/ ./internal/release/ ./internal/docs/ &&
+  go test ./tools/... ./internal/release/ ./internal/docs/ &&
+  sh scripts/test-shards.sh -race ./internal/names 2 &&
   sh scripts/compat-release.sh &&
   git commit -s -m "release: the security notice and today's release tools" &&
-  git tag v0.18.1 && git clone . ../sg-branch-check && cd ../sg-branch-check &&
-  go run ./tools/releasesign patch-rule --tag v0.18.1 &&
-  go run ./tools/releasesign branch-rule --tag v0.18.1 &&
-  go run ./tools/releasesign notice-rule --tag v0.18.1 && echo ready
+  git tag "$next" && git clone . ../sg-branch-check && cd ../sg-branch-check &&
+  go run ./tools/releasesign patch-rule --tag "$next" &&
+  go run ./tools/releasesign branch-rule --tag "$next" &&
+  go run ./tools/releasesign notice-rule --tag "$next" && echo ready
 ```
 
-If it says `ready`, go back, delete the trial and push the branch, by its name
-alone:
+`TestWorkflowsNameWhatIsThere` in it checks that every script and package the
+workflows run has come along. If it names one, v0.19.0's workflows have grown since
+this list was written: start again with that file in the list.
+
+If it says `ready`, run the whole build once, while there is no hurry: the loop of
+step 3 in "The order of a security fix", with `for t in "$next"`, in
+`sg-branch-check`. It needs Docker as well. Then go back,
+delete the trial and push the branch, by its name alone:
 
 ```sh
-cd ../sg-branch && git tag -d v0.18.1 && rm -rf ../sg-branch-check &&
+cd ../sg-branch && git tag -d "$next" && rm -rf ../sg-branch-check &&
   git push origin release/v0.18
 ```
 
