@@ -36,6 +36,14 @@ them with `go test -tags docker ./internal/runtime/docker/ ./internal/ingress/`.
 Run them too after changing the Docker driver or the ingress, on a machine
 with Docker (they touch only what they labelled).
 
+Tests that run the UI in a real browser (`internal/ui/browser_test.go`)
+carry the build tag `browser`; CI runs them with
+`go test -tags browser ./internal/ui/ -run TestBrowser`. Run them too after
+changing `app.js`, `input.css` or a template. They start an installed Chrome,
+Chromium or Edge (or the one `SG_BROWSER` names) with a profile of its own,
+and end only that one. A test's script waits with `t.until`, never for a
+span of time.
+
 Run all three before saying a change is done. Some tests guard more than
 code:
 
