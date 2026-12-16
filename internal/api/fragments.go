@@ -501,6 +501,7 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 				return nil, nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
 			}
 			if r.carried {
+				s.logDamaged(org, r)
 				for i := range f.Containers {
 					if err := fit(&f.Containers[i], rolling, renames); err != nil {
 						return nil, nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
@@ -537,6 +538,10 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			}
 			out.Backups = append(out.Backups, jobs...)
 		}
+		for _, app := range kept.specs {
+			s.logDamagedSpec(p.all.Org(), app)
+		}
+		kept.specs = nil
 	}
 	plat := in.box
 	if plat != nil && plat.nodeID == nodeID {

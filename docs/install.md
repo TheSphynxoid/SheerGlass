@@ -1639,15 +1639,17 @@ key to check against: the upgrade then takes whatever master key is there.
 Make sure that it is the one your recovery key gives.
 
 **A damaged record.** When the stored state or the latest spec of an app can't
-be opened, the server's log names the app, and only that app is affected. Its
+be opened, only that app is affected, and the server's log names it. Its
 containers keep running as they are, and other apps deploy as before. Deploy
 the app again from its `sheerglass.yaml`: that replaces the record. Compare the
 file with what runs first, because SheerGlass can't tell what a deploy over a
 damaged spec takes away. An agent's deploy is held for that reason.
-`sheerglass redeploy` needs the stored spec, so it is refused. When a backup password can't
-be opened, the deploys of its organisation are refused, and the message names
-it: set the same password again. `RESTIC_LOCAL_PASSWORD` was generated. If
-nobody kept a copy, it is in the backups of the state database.
+`sheerglass redeploy` needs the stored spec, so it is refused.
+
+When a backup password can't be opened, the deploys of its organisation are
+refused, and the message names it: set the same password again.
+`RESTIC_LOCAL_PASSWORD` was generated. If nobody kept a copy, it is in the
+backups of the state database.
 
 If the node's stored assignment can't stand in for the app's record, no other
 app on that node can be deployed until this one is, because its containers

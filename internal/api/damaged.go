@@ -47,6 +47,13 @@ func (s *Service) logDamaged(org string, r fragmentRow) {
 	}
 }
 
+// logDamagedSpec is logDamaged for the latest spec of org's app.
+func (s *Service) logDamagedSpec(org, app string) {
+	if _, seen := s.damagedSeen.LoadOrStore("spec/"+org+"/"+app, true); !seen {
+		log.Printf("sheerglassd: the stored spec of app %s (organisation %s) can't be read; the app keeps what it runs, and its next deploy replaces it", app, org)
+	}
+}
+
 // carriedNodeFragments is nodeFragments with each damaged fragment replaced
 // by the app's part of nodeID's stored assignment. One that can't be replaced
 // keeps damaged set, which says why. st is the store that all is bound to.
@@ -194,6 +201,7 @@ func carriedPart(ctx context.Context, st *store.Store, sc *store.Scoped, r fragm
 type carried struct {
 	containers map[int]bool // by their place in the assignment
 	targets    map[targetKey]bool
+	specs      []string // the apps whose latest spec can't be read, of the organisation at hand
 }
 
 // targetKey is a backup target of one resource's job.
@@ -294,6 +302,7 @@ func carriedJobs(ctx context.Context, st *store.Store, all *store.Scoped, app, n
 		}
 		out = append(out, j)
 	}
+	kept.specs = append(kept.specs, app)
 	if len(out) == 0 && len(f.Volumes) > 0 {
 		return nil, errNotCarried{"it has no backup job of the app"}
 	}

@@ -603,3 +603,22 @@ func TestDamagedAppOnANodeThatStopsRolling(t *testing.T) {
 		}
 	}
 }
+
+// Composition logs what it carries over, once, by name.
+func TestCarriedRecordIsLogged(t *testing.T) {
+	f, acme, _ := damagedBox(t)
+	damageFragmentOf(t, f, org, "galerie")
+	damageSpecOf(t, f, acme.ID, "shop")
+	logs := captureLog(t)
+	for range 2 {
+		if _, err := tryDeploy(f, org, "shop", exposedSpec("shop", "shop.example.test"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"the stored fragment of app galerie (organisation default)", "the stored spec of app shop (organisation " + acme.ID + ")"} {
+		if n := strings.Count(logs.String(), want); n != 1 {
+			t.Errorf("%q logged %d times, want once", want, n)
+		}
+	}
+	noneIn(t, "the log", logs.String(), []string{sessionSecret, dbPassword, "shop.acme.test"})
+}
