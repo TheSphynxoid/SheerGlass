@@ -39,23 +39,26 @@ func backupsRows(st api.Status, schedule string) (pages.SelfBackupRow, []pages.B
 	return self, rows
 }
 
-// selfBadge is the badge of the control plane's own backup state: failure,
+// selfBadge is the badge of selfStatus.
+func selfBadge(state string) (components.BadgeKind, string) { return selfStatus(state).Badge() }
+
+// selfStatus is the control plane's own backup state in words: failure,
 // staleness and a run that never happened are each named, never folded into
 // "on-box only" (which is only the state with no off-box target).
-func selfBadge(state string) (components.BadgeKind, string) {
+func selfStatus(state string) components.Status {
 	switch state {
 	case backup.SelfProtected:
-		return components.StatusProtected.Badge()
+		return components.StatusProtected
 	case backup.SelfFailed:
-		return components.StatusFailed.Badge()
+		return components.StatusFailed
 	case backup.SelfStale:
-		return components.StatusStale.Badge()
+		return components.StatusStale
 	case backup.SelfNever:
-		return components.StatusNeverRun.Badge()
+		return components.StatusNeverRun
 	case backup.SelfNone:
-		return components.StatusOnBoxOnly.Badge()
+		return components.StatusOnBoxOnly
 	}
-	return components.StatusUnknown.Badge()
+	return components.StatusUnknown
 }
 
 // backupSchedule is the backup.schedule setting's value, "" when it cannot

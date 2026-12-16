@@ -53,55 +53,47 @@ func (u *UI) platformShell(r *http.Request, q *request, title, active string) co
 	return l
 }
 
-// platformOverview is /platform.
+// platformOverview is /platform. To app.js, which asks for it once a minute,
+// it answers with the parts that show figures alone.
 func (u *UI) platformOverview(w http.ResponseWriter, r *http.Request, q *request) {
+	if isHTMX(r) {
+		u.platformParts(w, r, q)
+		return
+	}
 	u.platformOverviewWith(w, r, q, http.StatusOK, nil)
 }
 
 // platformOverviewWith renders the overview with a note or a refusal (of
 // setting a box secret).
 func (u *UI) platformOverviewWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice) {
-	ctx := r.Context()
-	orgs, err := u.svc.PlatformOrgs(ctx, q.actor)
+	o, err := u.svc.PlatformOverview(r.Context(), q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	accounts, err := u.svc.Accounts(ctx, q.actor)
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	pending, err := u.svc.PendingInvites(ctx, q.actor)
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	_, missing := u.svc.PublicHostnameReady(ctx)
-	p := pages.PlatformProps{
-		Layout: u.platformShell(r, q, "Platform", "platform"),
-		Orgs:   len(orgs), Accounts: len(accounts), Pending: pending, Missing: missing,
-		CSRF: q.csrf(), Notice: n,
-	}
-	// The release notice is read as the shell reads it: an orgReader (an
-	// operator of no organisation, or one reading the session's).
+	p := pages.PlatformProps{Layout: u.platformShell(r, q, "Platform", "platform"), CSRF: q.csrf(), Notice: n}
 	// The box's secrets to suggest: the tunnel token, and the password
 	// of the target backup.self_target names (the names SetPlatformSecret
 	// takes), read from the box's organisation's settings only when the
 	// session is in it.
 	p.BoxSecretNames = []string{ingress.TunnelTokenSecret}
-	if o, ok := u.orgReads(q.actor); ok {
-		p.Update = o.boxUpdateNotice()
-		if o.isDefault() {
-			if name := o.selfTargetPassword(r); name != "" && name != ingress.TunnelTokenSecret {
-				p.BoxSecretNames = append(p.BoxSecretNames, name)
-			}
+	if b, ok := u.orgReads(q.actor); ok && b.isDefault() {
+		if name := b.selfTargetPassword(r); name != "" && name != ingress.TunnelTokenSecret {
+			p.BoxSecretNames = append(p.BoxSecretNames, name)
 		}
 	}
-	if !p.Layout.PlatformOnly {
-		p.UpdateHref = "/settings/updates"
-	}
+	p.Figures = platformFigures(o, u.boxLinks(q), u.now())
 	render(w, r, code, pages.PlatformOverview(p))
+}
+
+// platformParts answers the Platform page's refresh.
+func (u *UI) platformParts(w http.ResponseWriter, r *http.Request, q *request) {
+	o, err := u.svc.PlatformOverview(r.Context(), q.actor)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	render(w, r, http.StatusOK, pages.PlatformParts(platformFigures(o, u.boxLinks(q), u.now())))
 }
 
 // stateCounts is the apps' states counted, "Failed 1, Running 2", in the

@@ -36,7 +36,7 @@ func TestContainerStatus(t *testing.T) {
 // A value these pages do not know is Unknown, never one that looks fine.
 func TestUnknownWordsAreNeverFine(t *testing.T) {
 	for name, status := range map[string]func(string) components.Status{
-		"deployChange": deployChange, "severityStatus": severityStatus, "loginStatus": loginStatus,
+		"deployChange": deployChange, "SeverityStatus": SeverityStatus, "loginStatus": loginStatus,
 	} {
 		if got := status("a-new-state"); got != components.StatusUnknown {
 			t.Errorf("%s: %v, want Unknown", name, got)

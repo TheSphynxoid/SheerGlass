@@ -174,6 +174,9 @@ type OrgVolumes struct {
 	At        time.Time `json:"at"`
 }
 
+// Old is whether v's figures are, at now, as old as a report that is stale.
+func (v OrgVolumes) Old(now time.Time) bool { return now.Sub(v.At) >= reportStaleAfter }
+
 // PlatformCleanup is a node's image cleanup run, counted: no image is
 // named.
 type PlatformCleanup struct {
@@ -560,6 +563,14 @@ func platformDisks(ds []DiskUsage) []PlatformDisk {
 
 // oneDisk is the name of a filesystem that holds both roots.
 const oneDisk = "docker+data"
+
+// Level is how full d is, in whole percent, and the severity of its alert at
+// that: "critical", "warning" or "" for none. It is for a fresh figure: a
+// stale one raises no alert.
+func (d PlatformDisk) Level() (percent int, severity string) {
+	pct, sev, _ := diskLevel(d.UsedBytes, d.TotalBytes)
+	return pct, string(sev)
+}
 
 // full is how full d is, from 0 to 1.
 func (d PlatformDisk) full() float64 { return float64(d.UsedBytes) / float64(d.TotalBytes) }

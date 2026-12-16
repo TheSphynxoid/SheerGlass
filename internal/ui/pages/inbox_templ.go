@@ -131,8 +131,8 @@ func notifyTabs(inbox bool) templ.Component {
 	})
 }
 
-// severityStatus is how grave a notification is.
-func severityStatus(s string) components.Status {
+// SeverityStatus is how grave a notification is.
+func SeverityStatus(s string) components.Status {
 	switch s {
 	case "critical":
 		return components.StatusCritical
@@ -383,7 +383,7 @@ func Inbox(p InboxProps) templ.Component {
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
-					templ_7745c5c3_Err = components.StatusBadge(severityStatus(n.Severity)).Render(ctx, templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = components.StatusBadge(SeverityStatus(n.Severity)).Render(ctx, templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}

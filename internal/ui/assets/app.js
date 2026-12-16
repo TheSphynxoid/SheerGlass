@@ -678,6 +678,74 @@
   document.addEventListener("visibilitychange", function () { if (!document.hidden) askUnread(); });
   window.addEventListener("pageshow", function (e) { if (e.persisted) askUnread(); });
 
+  // Figures that are read again: <div data-refresh="/platform"> holds parts
+  // (data-part, each with an id), and once a minute the address answers with
+  // the same parts. One that says something new takes the old one's place. It
+  // is a help, not an action: nothing is announced, the focus and what is on
+  // the screen stay where they are, and no answer, or one that isn't the parts
+  // (the session is over), changes nothing: the page goes on saying when its
+  // figures were read. It waits a turn while a menu or a dialog is open, text
+  // is selected or a button is held.
+  var refreshing = false;
+  function refreshWaits(box) {
+    var marked = window.getSelection();
+    return document.hidden || document.querySelector("details[data-menu][open], dialog[open]") !== null || box.matches(":active") ||
+      marked && !marked.isCollapsed && marked.containsNode(box, true);
+  }
+  // saying is a part as the server made it, without what changes by itself:
+  // the ages, which refreshTimes keeps, and what the person opened.
+  function saying(part) {
+    var copy = part.cloneNode(true);
+    copy.querySelectorAll("time[data-ago]").forEach(function (el) {
+      el.removeAttribute("data-ago");
+      el.textContent = "";
+    });
+    copy.querySelectorAll("details[open]").forEach(function (el) { el.removeAttribute("open"); });
+    return copy.innerHTML;
+  }
+  function replacePart(old, part) {
+    var a = document.activeElement, had = old.contains(a), id = had && a.id;
+    var wrap = old.querySelector(".table-wrap"), left = wrap ? wrap.scrollLeft : 0;
+    old.replaceWith(part);
+    restoreOpen();
+    wrap = part.querySelector(".table-wrap");
+    if (wrap) wrap.scrollLeft = left;
+    if (!had) return;
+    // What had the focus may be gone: then its part takes it.
+    var to = id && document.getElementById(id);
+    if (!to || !part.contains(to)) {
+      to = part;
+      part.tabIndex = -1;
+    }
+    to.focus({ preventScroll: true });
+  }
+  function refreshFigures() {
+    var box = document.querySelector("[data-refresh]");
+    if (!box || refreshing || refreshWaits(box)) return;
+    refreshing = true;
+    var stop = new AbortController(), limit = setTimeout(function () { stop.abort(); }, 20000);
+    fetch(box.getAttribute("data-refresh"), { credentials: "same-origin", redirect: "error", headers: { "HX-Request": "true" }, signal: stop.signal })
+      .then(function (r) { if (!r.ok) throw new Error("figures " + r.status); return r.text(); })
+      .then(function (text) {
+        if (refreshWaits(box)) return;
+        var doc = new DOMParser().parseFromString(text, "text/html");
+        var olds = Array.prototype.slice.call(box.querySelectorAll("[data-part]"));
+        var parts = olds.map(function (old) { return doc.getElementById(old.id); });
+        if (parts.some(function (part) { return !part; })) return;
+        // The topmost thing in sight stays at its height.
+        var mark = olds.find(function (old) { return old.getBoundingClientRect().bottom > 0; });
+        var id = mark && mark.id, top = mark && mark.getBoundingClientRect().top;
+        olds.forEach(function (old, i) {
+          if (saying(old) !== saying(parts[i])) replacePart(old, document.importNode(parts[i], true));
+        });
+        refreshTimes();
+        if (window.scrollY > 0 && id) window.scrollBy({ top: document.getElementById(id).getBoundingClientRect().top - top, behavior: "instant" });
+      })
+      .catch(function () {})
+      .then(function () { clearTimeout(limit); refreshing = false; });
+  }
+  setInterval(refreshFigures, 60000);
+
   // Log tail: <div data-log> receives one line per event (htmx-ext-sse
   // appends it). Keep the last 500 lines, and follow the tail unless the
   // reader scrolled up.

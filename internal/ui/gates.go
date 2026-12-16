@@ -93,15 +93,6 @@ func (o orgReader) org() string {
 // organisation, "" for none.
 func (o orgReader) updateNotice() string { return o.releaseNotice(o.org()) }
 
-// boxUpdateNotice is the box's own notice of a newer release, for the
-// operator's platform overview: "" for anyone else.
-func (o orgReader) boxUpdateNotice() string {
-	if !o.a.Operator {
-		return ""
-	}
-	return o.releaseNotice("")
-}
-
 // releaseNotice names the newest release and, beside a newer minor, the
 // newest patch of the running one.
 func (o orgReader) releaseNotice(org string) string {

@@ -52,8 +52,8 @@ templ notifyTabs(inbox bool) {
 	</nav>
 }
 
-// severityStatus is how grave a notification is.
-func severityStatus(s string) components.Status {
+// SeverityStatus is how grave a notification is.
+func SeverityStatus(s string) components.Status {
 	switch s {
 	case "critical":
 		return components.StatusCritical
@@ -137,7 +137,7 @@ templ Inbox(p InboxProps) {
 								<tr data-notification={ n.ID }>
 									<td class="cell-muted">{ n.When }</td>
 									<td>
-										@components.StatusBadge(severityStatus(n.Severity))
+										@components.StatusBadge(SeverityStatus(n.Severity))
 									</td>
 									<td>
 										<span class="badge badge-neutral">{ n.Where }</span>

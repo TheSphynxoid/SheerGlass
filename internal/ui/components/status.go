@@ -54,6 +54,16 @@ var (
 	StatusLoggedIn    = Status{BadgeOK, "Logged in"}
 	StatusNotLoggedIn = Status{BadgeWarn, "Not logged in"}
 
+	// A disk that fills: at 95% it is StatusCritical.
+	StatusNearlyFull = Status{BadgeWarn, "Nearly full"}
+
+	// The public entry's certificate, and SheerGlass's own release.
+	StatusValid           = Status{BadgeOK, "Valid"}
+	StatusExpiresSoon     = Status{BadgeWarn, "Expires soon"}
+	StatusExpired         = Status{BadgeErr, "Expired"}
+	StatusNewest          = Status{BadgeOK, "Newest"}
+	StatusUpdateAvailable = Status{BadgeWarn, "Update available"}
+
 	// What the backups protect.
 	StatusProtected  = Status{BadgeOK, "Protected off-box"}
 	StatusOnBoxOnly  = Status{BadgeWarn, "On-box only"}
@@ -100,6 +110,7 @@ var Statuses = []Status{
 	StatusQueued, StatusRequested, StatusDeploying, StatusInProgress, StatusDownloading, StatusReleaseVerified,
 	StatusUpgrading, StatusDone, StatusFailed, StatusTimedOut, StatusStopped, StatusSkipped, StatusRolledBack,
 	StatusOnline, StatusOffline, StatusLoggedIn, StatusNotLoggedIn,
+	StatusNearlyFull, StatusValid, StatusExpiresSoon, StatusExpired, StatusNewest, StatusUpdateAvailable,
 	StatusProtected, StatusOnBoxOnly, StatusUnverified, StatusStale, StatusNeverRun,
 	StatusOn, StatusOff,
 	StatusInUse, StatusNotInUse, StatusUnused, StatusAssigned, StatusNotManaged,
