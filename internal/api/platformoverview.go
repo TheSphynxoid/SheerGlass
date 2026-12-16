@@ -190,10 +190,18 @@ type PlatformCleanup struct {
 // Volumes are largest first; an organisation of the node that is not among
 // them has no measured volume there. Cleanup is the node's last image
 // cleanup (null: there was none, or the node's Unreadable has "cleanup").
+// OtherOrgs are the organisations it is not granted to, by slug.
 type PlatformNodeDetail struct {
-	Node    PlatformNode     `json:"node"`
-	Volumes []OrgVolumes     `json:"volumes"`
-	Cleanup *PlatformCleanup `json:"cleanup"`
+	Node      PlatformNode     `json:"node"`
+	Volumes   []OrgVolumes     `json:"volumes"`
+	Cleanup   *PlatformCleanup `json:"cleanup"`
+	OtherOrgs []OrgName        `json:"other_orgs"`
+}
+
+// OrgName is an organisation by its slug and name.
+type OrgName struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
 }
 
 // PlatformOverview is what an operator can know of the box at once: every
@@ -273,11 +281,15 @@ func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) 
 	if i < 0 {
 		return PlatformNodeDetail{}, serviceErr(KindNotFound, "no node named %q", typedName(node))
 	}
-	slugs, err := s.orgSlugs(ctx)
+	orgs, err := s.st.Orgs(ctx)
 	if err != nil {
 		return fail(err)
 	}
-	out := PlatformNodeDetail{Volumes: []OrgVolumes{}}
+	slugs := make(map[string]string, len(orgs))
+	for _, o := range orgs {
+		slugs[o.ID] = o.Slug
+	}
+	out := PlatformNodeDetail{Volumes: []OrgVolumes{}, OtherOrgs: []OrgName{}}
 	if out.Node, err = s.platformNode(ctx, nodes[i], slugs, now); err != nil {
 		return fail(err)
 	}
@@ -285,6 +297,12 @@ func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) 
 	if err != nil {
 		return fail(err)
 	}
+	for _, o := range orgs {
+		if !slices.Contains(grants, o.ID) {
+			out.OtherOrgs = append(out.OtherOrgs, OrgName{Slug: o.Slug, Name: o.Name})
+		}
+	}
+	slices.SortFunc(out.OtherOrgs, func(a, b OrgName) int { return strings.Compare(a.Slug, b.Slug) })
 	for _, o := range grants {
 		used, at, err := s.systemScope(o).NodeVolumeUse(ctx, nodes[i].ID)
 		if errors.Is(err, store.ErrNotFound) {

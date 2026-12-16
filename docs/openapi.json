@@ -1739,6 +1739,18 @@
         },
         "type": "object"
       },
+      "OrgName": {
+        "description": "OrgName is an organisation by its slug and name.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "OrgView": {
         "description": "OrgView is an organisation as the API shows it.",
         "properties": {
@@ -2034,13 +2046,19 @@
         "type": "object"
       },
       "PlatformNodeDetail": {
-        "description": "PlatformNodeDetail is the answer of GET /v1/platform/nodes/{node}. Volumes are largest first; an organisation of the node that is not among them has no measured volume there. Cleanup is the node's last image cleanup (null: there was none, or the node's Unreadable has \"cleanup\").",
+        "description": "PlatformNodeDetail is the answer of GET /v1/platform/nodes/{node}. Volumes are largest first; an organisation of the node that is not among them has no measured volume there. Cleanup is the node's last image cleanup (null: there was none, or the node's Unreadable has \"cleanup\"). OtherOrgs are the organisations it is not granted to, by slug.",
         "properties": {
           "cleanup": {
             "$ref": "#/components/schemas/PlatformCleanup"
           },
           "node": {
             "$ref": "#/components/schemas/PlatformNode"
+          },
+          "other_orgs": {
+            "items": {
+              "$ref": "#/components/schemas/OrgName"
+            },
+            "type": "array"
           },
           "volumes": {
             "items": {

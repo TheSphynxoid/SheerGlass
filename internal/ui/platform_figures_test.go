@@ -241,7 +241,7 @@ func TestPlatformPage(t *testing.T) {
 		t.Error("96% has no badge in the error colour")
 	}
 	wantWords(t, "north-2's Docker disk", nodeCell(t, page, "north-2", "Docker disk"), "71%", "29 GB free")
-	wantWords(t, "north-2's memory", nodeCell(t, page, "north-2", "Memory set aside"), "24 of 32 GB", "1 unlimited")
+	wantWords(t, "north-2's memory", nodeCell(t, page, "north-2", "Memory set aside"), "24 of 32 GB")
 	wantWords(t, "north-2's cores", nodeCell(t, page, "north-2", "Cores set aside"), "5.5 of 8")
 	wantWords(t, "north-2's containers", nodeCell(t, page, "north-2", "Containers"), "11 running")
 	wantWords(t, "north-2's organisations", nodeCell(t, page, "north-2", "Organisations"), "bluebird, northwind")
@@ -268,7 +268,7 @@ func TestPlatformPage(t *testing.T) {
 
 	totals := between(t, page, `id="platform-totals"`, "</section>")
 	wantWords(t, "the totals", totals, "4 of 5 online", "2 shared between organisations", "800 GB of 2.3 TB", "3 of 5 nodes counted",
-		"71 GB of 128 GB", "not their use", "37 running", "1 failed", "4 of 5 nodes counted")
+		"71 GB of 128 GB", "not their use", "5 containers without a memory limit", "37 running", "1 failed", "4 of 5 nodes counted")
 
 	need := between(t, page, `id="platform-attention"`, "</section>")
 	wantWords(t, "what needs attention", need, "north-2: the data disk is 96% full", "20 GB free of 500 GB. 11 apps are there.", "Open north-2",
@@ -474,12 +474,15 @@ func TestPlatformSelfFacts(t *testing.T) {
 		{"certificate: tunnel", "Certificate", api.PlatformOverview{Certificate: api.PlatformCertificate{State: api.CertCloudflare}}, all, "", []string{"Cloudflare's"}, nil},
 		{"certificate: none", "Certificate", api.PlatformOverview{Certificate: api.PlatformCertificate{State: api.CertOff}}, all, "badge-neutral", []string{"Off", "There is no public entry"}, nil},
 		{"certificate: a new state", "Certificate", api.PlatformOverview{Certificate: api.PlatformCertificate{State: "a-new-state"}}, all, "badge-neutral", []string{"Unknown"}, nil},
-		{"release: newest", "Server", api.PlatformOverview{Release: api.PlatformRelease{Running: "v0.18.0", Newest: "v0.18.0"}}, all, "badge-ok", []string{"Newest", "v0.18.0"}, nil},
-		{"release: a newer one", "Server", api.PlatformOverview{Release: api.PlatformRelease{Running: "v0.18.0", Newest: "v0.19.0", Available: "v0.19.0", Patch: "v0.18.3"}}, all,
-			"badge-warn", []string{"Update available", "runs v0.18.0", "v0.19.0 is out", "So is the patch v0.18.3", "Updates"}, []string{"sheerglass upgrade"}},
+		{"release: newest", "Server", api.PlatformOverview{Release: api.PlatformRelease{Running: "v0.18.0", Newest: "v0.18.0", CheckedAt: ago(47)}}, all, "badge-ok", []string{"Newest", "v0.18.0", "Checked yesterday"}, nil},
+		{"release: newest, by an old check", "Server", api.PlatformOverview{Release: api.PlatformRelease{Running: "v0.18.0", Newest: "v0.18.0", CheckedAt: ago(30*24 - 1)}}, all, "badge-neutral",
+			[]string{"Unknown", "v0.18.0", "It was the newest when last checked", "Checked 29 days ago"}, []string{"Newest"}},
+		{"release: ahead of the newest", "Server", api.PlatformOverview{Release: api.PlatformRelease{Running: "v0.19.0", Newest: "v0.18.0", CheckedAt: ago(3)}}, all, "", []string{"The newest release is v0.18.0", "Checked 3 h ago"}, nil},
+		{"release: a newer one", "Server", api.PlatformOverview{Release: api.PlatformRelease{Running: "v0.18.0", Newest: "v0.19.0", Available: "v0.19.0", Patch: "v0.18.3", CheckedAt: ago(3)}}, all,
+			"badge-warn", []string{"Update available", "runs v0.18.0", "v0.19.0 is out", "So is the patch v0.18.3", "Checked 3 h ago", "Updates"}, []string{"sheerglass upgrade"}},
 		{"release: a newer one, no Updates page", "Server", api.PlatformOverview{Release: api.PlatformRelease{Running: "v0.18.0", Newest: "v0.19.0", Available: "v0.19.0"}}, boxLinks{},
 			"badge-warn", []string{"v0.19.0 is out", "sheerglass upgrade"}, []string{"patch"}},
-		{"release: not known", "Server", api.PlatformOverview{Release: api.PlatformRelease{Running: "v0.18.0"}}, all, "", []string{"v0.18.0", "The newest release is not known"}, []string{"Newest "}},
+		{"release: not known", "Server", api.PlatformOverview{Release: api.PlatformRelease{Running: "v0.18.0"}}, all, "", []string{"v0.18.0", "The newest release is not known", "Not checked yet"}, []string{"Newest "}},
 		{"authenticators: not known", "Authenticators", api.PlatformOverview{}, all, "badge-neutral", []string{"Unknown", "It can't be told who has none"}, nil},
 		{"authenticators: all", "Authenticators", api.PlatformOverview{NoAuthenticator: []string{}}, all, "badge-ok", []string{"Confirmed"}, nil},
 		{"authenticators: some lack one", "Authenticators", api.PlatformOverview{NoAuthenticator: []string{"a1", "b2", "c3", "d4", "e5", "f6", "g7"}}, all,

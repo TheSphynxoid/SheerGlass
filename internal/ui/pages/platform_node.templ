@@ -38,7 +38,9 @@ type NodeView struct {
 	Machine    []Fact
 	Cleanup    []Fact
 	NoCleanup  string // in place of an empty Cleanup
-	WaitsForIt bool   // a cleanup asked for waits for the node to be back
+	// Warning is what stands at the top of the page; nil for nothing.
+	Warning    *AttentionItem
+	WaitsForIt bool // a cleanup asked for waits for the node to be back
 }
 
 // PlatformNodeProps is /platform/nodes/{node} and the answers of its
@@ -68,6 +70,7 @@ templ PlatformNode(p PlatformNodeProps) {
 				@readAt("node-read", p.Node.Now)
 			</div>
 			@SectionNotice(p.Notice, "platform")
+			@nodeWarningPart(p.Node)
 			<section class="panel" aria-labelledby="node-h">
 				<div class="node-head">
 					<h1 id="node-h">{ p.Node.Name }</h1>
@@ -78,7 +81,7 @@ templ PlatformNode(p PlatformNodeProps) {
 							@fromNode()
 							<button id="node-clean" type="submit" class="btn">Clean up images now</button>
 						</form>
-						@nodeActions(0, p.Row, p.CSRF, true)
+						@nodeMenuPart(p)
 					</div>
 				</div>
 				@nodeFactsPart(p.Node)
@@ -88,13 +91,35 @@ templ PlatformNode(p PlatformNodeProps) {
 	}
 }
 
-// PlatformNodeParts are the parts of a node's page with figures, for its
+// PlatformNodeParts are the parts of a node's page that change, for its
 // refresh (data-refresh).
-templ PlatformNodeParts(n NodeView) {
-	@readAt("node-read", n.Now)
-	@nodeStatePart(n)
-	@nodeFactsPart(n)
-	@nodePanels(n)
+templ PlatformNodeParts(p PlatformNodeProps) {
+	@readAt("node-read", p.Node.Now)
+	@nodeWarningPart(p.Node)
+	@nodeStatePart(p.Node)
+	@nodeMenuPart(p)
+	@nodeFactsPart(p.Node)
+	@nodePanels(p.Node)
+}
+
+templ nodeWarningPart(n NodeView) {
+	<div id="node-warning" data-part>
+		if n.Warning != nil {
+			<section class="panel need need-warn" aria-label="Needs attention">
+				<ul class="need-list">
+					@attentionItem(*n.Warning)
+				</ul>
+			</section>
+		}
+	</div>
+}
+
+// nodeMenuPart is the Actions menu with its dialogs: what it offers follows
+// from the organisations among the facts, so the two are read together.
+templ nodeMenuPart(p PlatformNodeProps) {
+	<div id="node-menu" data-part>
+		@nodeActions(0, p.Row, p.CSRF, true)
+	</div>
 }
 
 templ nodeStatePart(n NodeView) {

@@ -110,7 +110,7 @@ templ nodeActions(i int, n PlatformNodeRow, csrf string, own bool) {
 					</select>
 				</label>
 				@components.DialogButtons(rowDialog("node", i, "grant")) {
-					<button type="submit" class="btn btn-primary">Grant</button>
+					<button id={ rowDialog("node", i, "grant-send") } type="submit" class="btn btn-primary">Grant</button>
 				}
 			</form>
 		}
@@ -136,7 +136,7 @@ templ nodeActions(i int, n PlatformNodeRow, csrf string, own bool) {
 					<span>{ "Revoke " + n.Name + " from the organisation" }</span>
 				</label>
 				@components.DialogButtons(rowDialog("node", i, "revoke")) {
-					<button type="submit" class="btn btn-danger">Revoke</button>
+					<button id={ rowDialog("node", i, "revoke-send") } type="submit" class="btn btn-danger">Revoke</button>
 				}
 			</form>
 		}

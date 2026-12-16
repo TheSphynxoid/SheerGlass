@@ -153,6 +153,98 @@ func TestPlatformNodeUnknown(t *testing.T) {
 	}
 }
 
+// What an offline node said is old, however short it is away.
+func TestPlatformNodeJustOffline(t *testing.T) {
+	n := fiveNodes()[4]
+	n.away = 5 * time.Minute
+	f := newBox(t, []boxNode{n})
+	wantWords(t, "the volumes", spaceRow(t, okPage(t, f, "/platform/nodes/north-2"), "Volumes of northwind"), "Old:", "min ago")
+}
+
+// Where Docker doesn't answer, the node's own page says so first, in the
+// words of the Platform page.
+func TestPlatformNodeSilentDocker(t *testing.T) {
+	n := fiveNodes()[4]
+	n.dockerSilent = true
+	f := newBox(t, []boxNode{n, fiveNodes()[0]})
+	page := okPage(t, f, "/platform/nodes/north-2")
+	says := "north-2: Docker doesn't answer Its disks and containers can't be read until it does. The data disk was 96% full when last read, which may be the cause."
+	wantWords(t, "the warning", between(t, page, `id="node-warning"`, "</section>"), "Warning "+says)
+	wantWords(t, "the Platform page", between(t, okPage(t, f, "/platform"), `id="platform-attention"`, "</section>"), says)
+	if strings.Index(page, `id="node-warning"`) > strings.Index(page, "<h1") {
+		t.Error("the warning isn't at the top")
+	}
+	if strings.Contains(okPage(t, f, "/platform/nodes/north-1"), "Docker doesn't answer") {
+		t.Error("a node whose Docker answers has the warning")
+	}
+}
+
+// Opening a node's page is one read in the platform log. The menu and the
+// facts come from it together, also in the refresh.
+func TestPlatformNodeOneRead(t *testing.T) {
+	f := newBox(t, fiveNodes()[:2])
+	before := len(f.platformEntries(t, ""))
+	page := okPage(t, f, "/platform/nodes/north-1")
+	if es := f.platformEntries(t, "")[before:]; len(es) != 1 || es[0].Action != "platform.node" {
+		t.Errorf("opening the page wrote %+v, want one platform.node", es)
+	}
+	const grant = `<option value="atlas">Atlas (atlas)</option>`
+	if !strings.Contains(page, grant) {
+		t.Fatal("no grant to atlas is offered")
+	}
+	ctx := context.Background()
+	id, err := f.st.NodeIDByName(ctx, "north-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgs, err := f.st.Orgs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range orgs {
+		if o.Slug == "atlas" {
+			if err := f.st.GrantNode(ctx, id, o.ID, "test", f.clock.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	part := body(t, f.get(t, f.client, "/platform/nodes/north-1", map[string]string{"HX-Request": "true"}))
+	wantWords(t, "the facts", factOf(t, part, "Organisations"), "atlas, northwind")
+	if menu := between(t, part, `id="node-menu"`, `id="node-facts"`); strings.Contains(menu, grant) || !strings.Contains(menu, `<option value="atlas">atlas</option>`) {
+		t.Error("the menu doesn't follow the facts")
+	}
+}
+
+// The minute's refresh is no use of the session: an operator's page left open
+// is signed out 12 hours after the person did something last.
+func TestPlatformRefreshLetsTheSessionEnd(t *testing.T) {
+	for _, path := range []string{"/platform", "/platform/nodes/north-1"} {
+		t.Run(path, func(t *testing.T) {
+			f := newBox(t, fiveNodes()[:1])
+			start := f.now
+			okPage(t, f, path)
+			hx := map[string]string{"HX-Request": "true"}
+			for h := 1; h <= 11; h++ {
+				f.now = start.Add(time.Duration(h) * time.Hour)
+				if res := f.get(t, f.client, path, hx); res.StatusCode != http.StatusOK {
+					t.Fatalf("the refresh after %d h: %d", h, res.StatusCode)
+				}
+			}
+			f.now = start.Add(13 * time.Hour)
+			if res := f.get(t, f.client, path, hx); res.StatusCode != http.StatusUnauthorized {
+				t.Errorf("the refresh after 13 h: %d, want 401", res.StatusCode)
+			}
+			// Opening the page is a use.
+			f.signIn(t)
+			start = f.now
+			f.now = start.Add(11 * time.Hour)
+			okPage(t, f, path)
+			f.now = start.Add(22 * time.Hour)
+			okPage(t, f, path)
+		})
+	}
+}
+
 // What the page changes goes to the routes of the lists, and is answered
 // with the node's page again.
 func TestPlatformNodeWrites(t *testing.T) {
@@ -219,7 +311,7 @@ func TestPlatformNodeRefresh(t *testing.T) {
 	if got, want := ids(part), ids(page); len(want) < 4 || !slices.Equal(got, want) {
 		t.Errorf("the refresh has the parts %q, the page %q", got, want)
 	}
-	if !strings.Contains(page, `data-refresh="/platform/nodes/north-2"`) || strings.Contains(part, "<form") || strings.Contains(part, "<html") {
+	if !strings.Contains(page, `data-refresh="/platform/nodes/north-2"`) || strings.Contains(part, "<html") || strings.Contains(part, "<nav") {
 		t.Error("the refresh isn't the figures alone")
 	}
 	if got := len(f.platformEntries(t, "")); got != before {

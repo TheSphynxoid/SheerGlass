@@ -725,7 +725,13 @@
     refreshing = true;
     var stop = new AbortController(), limit = setTimeout(function () { stop.abort(); }, 20000);
     fetch(box.getAttribute("data-refresh"), { credentials: "same-origin", redirect: "error", headers: { "HX-Request": "true" }, signal: stop.signal })
-      .then(function (r) { if (!r.ok) throw new Error("figures " + r.status); return r.text(); })
+      .then(function (r) {
+        // Signed out, no operator any more, or no such node: asking again
+        // is of no use.
+        if (r.status === 401 || r.status === 404) box.removeAttribute("data-refresh");
+        if (!r.ok) throw new Error("figures " + r.status);
+        return r.text();
+      })
       .then(function (text) {
         if (refreshWaits(box)) return;
         var doc = new DOMParser().parseFromString(text, "text/html");

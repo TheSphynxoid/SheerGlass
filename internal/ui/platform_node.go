@@ -24,7 +24,7 @@ func (u *UI) platformNodePage(w http.ResponseWriter, r *http.Request, q *request
 		return
 	}
 	if d, ok := u.nodeDetail(w, r, q); ok {
-		render(w, r, http.StatusOK, pages.PlatformNodeParts(nodeView(d, u.now())))
+		render(w, r, http.StatusOK, pages.PlatformNodeParts(u.nodeProps(q, d)))
 	}
 }
 
@@ -49,13 +49,18 @@ func (u *UI) platformNodeWith(w http.ResponseWriter, r *http.Request, q *request
 	if !ok {
 		return
 	}
-	orgs, err := u.platformOrgChoices(r, q)
-	if err != nil {
-		internalError(w, err)
-		return
+	p := u.nodeProps(q, d)
+	p.Layout, p.Notice = u.platformShell(r, q, d.Node.Name, "platform-nodes"), n
+	render(w, r, code, pages.PlatformNode(p))
+}
+
+// nodeProps are what the page and its refresh show of d.
+func (u *UI) nodeProps(q *request, d api.PlatformNodeDetail) pages.PlatformNodeProps {
+	orgs := make([]pages.OrgOption, 0, len(d.OtherOrgs))
+	for _, o := range d.OtherOrgs {
+		orgs = append(orgs, pages.OrgOption{Slug: o.Slug, Name: o.Name})
 	}
-	render(w, r, code, pages.PlatformNode(pages.PlatformNodeProps{Layout: u.platformShell(r, q, d.Node.Name, "platform-nodes"),
-		CSRF: q.csrf(), Notice: n, Row: platformNodeRow(d.Node, orgs), Node: nodeView(d, u.now())}))
+	return pages.PlatformNodeProps{CSRF: q.csrf(), Row: platformNodeRow(d.Node, orgs), Node: nodeView(d, u.now())}
 }
 
 // answerOn is the page an action on a node answers with: the node's own when
@@ -80,6 +85,11 @@ func nodeView(d api.PlatformNodeDetail, now time.Time) pages.NodeView {
 	state := nodeState(n, now)
 	v := pages.NodeView{Now: now, Name: n.Name, State: state.Status, WaitsForIt: !n.Online, Reported: reported(n, now),
 		Facts: nodeFacts(n, now), Space: spaceRows(d, now), Machine: machineFacts(n)}
+	if n.DockerSilent {
+		w := pages.AttentionItem{Status: components.StatusWarning}
+		w.Title, w.Detail = dockerSilentWords(n)
+		v.Warning = &w
+	}
 	docker, data := nodeDisks(n)
 	if docker != nil && docker == data {
 		v.Disks = []pages.DiskPanel{{Title: "One disk for Docker and the data", DiskView: diskView("Disk", data, n, now)}}
@@ -136,11 +146,10 @@ func nodeFacts(n api.PlatformNode, now time.Time) []pages.Fact {
 const notMeasured = "Agents don't measure it"
 
 func machineFacts(n api.PlatformNode) []pages.Fact {
-	// The containers without a limit have a fact of their own here.
 	memory, cores := memorySetAside(n), coresSetAside(n)
 	limits := unknown(noAssignmentWhy)
 	if n.NoLimit != nil && n.NoCPULimit != nil {
-		memory.Notes, cores.Notes = []string{"The containers' limits, not their use"}, nil
+		memory.Notes = []string{"The containers' limits, not their use"}
 		limits = pages.Figure{Text: "No container"}
 		if *n.NoLimit+*n.NoCPULimit > 0 {
 			limits.Text = fmt.Sprintf("%d for memory, %d for processor", *n.NoLimit, *n.NoCPULimit)

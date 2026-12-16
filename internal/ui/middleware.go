@@ -215,7 +215,10 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 		case page, stream, action, platform:
 			cookie := cookieValue(r)
 			lookup := u.sessions.Lookup
-			if g == stream {
+			if g == stream || g == platform && rt.Method == http.MethodGet && isHTMX(r) {
+				// What a page asks by itself doesn't keep the session alive:
+				// a stream, and the refresh of an operator's page, which
+				// alone asks for one with HX-Request.
 				lookup = u.sessions.Valid
 			}
 			sess, err := lookup(r.Context(), cookie)

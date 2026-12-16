@@ -172,13 +172,6 @@ func ofTotal(part, total, unit string) string {
 	return strings.TrimSpace(part + " of " + total + " " + unit)
 }
 
-func noLimitNote(n int) []string {
-	if n == 0 {
-		return nil
-	}
-	return []string{strconv.Itoa(n) + " unlimited"}
-}
-
 func memorySetAside(n api.PlatformNode) pages.Figure {
 	if n.MemorySetAsideMB == nil {
 		return unknown(noAssignmentWhy)
@@ -187,11 +180,7 @@ func memorySetAside(n api.PlatformNode) pages.Figure {
 	if n.MemoryMB != nil {
 		total = memoryGB(*n.MemoryMB)
 	}
-	f := pages.Figure{Text: ofTotal(memoryGB(*n.MemorySetAsideMB), total, "GB")}
-	if n.NoLimit != nil {
-		f.Notes = noLimitNote(*n.NoLimit)
-	}
-	return f
+	return pages.Figure{Text: ofTotal(memoryGB(*n.MemorySetAsideMB), total, "GB")}
 }
 
 func coresSetAside(n api.PlatformNode) pages.Figure {
@@ -201,9 +190,6 @@ func coresSetAside(n api.PlatformNode) pages.Figure {
 	f := pages.Figure{Text: ofTotal(decimal(*n.CoresSetAside), "", "cores")}
 	if n.Cores != nil {
 		f.Text = ofTotal(decimal(*n.CoresSetAside), strconv.Itoa(*n.Cores), "")
-	}
-	if n.NoCPULimit != nil {
-		f.Notes = noLimitNote(*n.NoCPULimit)
 	}
 	return f
 }
@@ -329,6 +315,9 @@ func platformTotals(o api.PlatformOverview) []pages.Total {
 		memory = pages.Total{Label: memory.Label, Value: memoryGB(m.MemorySetAsideMB) + " GB", Unit: "of " + memoryGB(m.MemoryMB) + " GB",
 			Meter: &pages.MeterView{Name: "Memory of all nodes counted", Says: decimal(pct) + "% set aside", Pct: pct},
 			Notes: []string{"The containers' limits, not their use"}}
+		if m.NoLimit > 0 {
+			memory.Notes = append(memory.Notes, count(m.NoLimit, "container", "containers")+" without a memory limit")
+		}
 		if m.NodesCounted < t.Nodes {
 			memory.Notes = append(memory.Notes, counted(m.NodesCounted, t.Nodes))
 		}
@@ -374,12 +363,7 @@ func attentionItems(o api.PlatformOverview, links boxLinks, now time.Time) []pag
 			switch {
 			case !isNode:
 			case n.DockerSilent:
-				it.Title, it.Detail = n.Name+": Docker doesn't answer", "Its disks and containers can't be read until it does."
-				if d, ok := fullest(n); ok {
-					if pct, sev := d.Level(); sev != "" {
-						it.Detail += fmt.Sprintf(" The %s was %d%% full when last read, which may be the cause.", diskWord(d), pct)
-					}
-				}
+				it.Title, it.Detail = dockerSilentWords(n)
 			case !n.Online && !n.LastSeen.IsZero():
 				it.Title = n.Name + " has not been heard from for " + span(now.Sub(n.LastSeen))
 				it.Detail = appsThere(n) + ", and their state is not known."
@@ -419,6 +403,18 @@ func attentionItems(o api.PlatformOverview, links boxLinks, now time.Time) []pag
 		out = append(out, it)
 	}
 	return out
+}
+
+// dockerSilentWords says that Docker doesn't answer on n, and how full its
+// fullest disk was when that may be the cause.
+func dockerSilentWords(n api.PlatformNode) (title, detail string) {
+	detail = "Its disks and containers can't be read until it does."
+	if d, ok := fullest(n); ok {
+		if pct, sev := d.Level(); sev != "" {
+			detail += fmt.Sprintf(" The %s was %d%% full when last read, which may be the cause.", diskWord(d), pct)
+		}
+	}
+	return n.Name + ": Docker doesn't answer", detail
 }
 
 // diskOfLevel is the k-th of n's disks whose level is severity: which disk
@@ -528,7 +524,7 @@ func certificateWords(c api.PlatformCertificate, now time.Time) (title, detail s
 // selfFacts are what is known of SheerGlass itself.
 func selfFacts(o api.PlatformOverview, links boxLinks, now time.Time) []pages.Fact {
 	return []pages.Fact{selfBackupFact(o.SelfBackup, links, now), certificateFact(o.Certificate, links, now),
-		serverFact(o.Release, links), agentsFact(o), authenticatorsFact(o.NoAuthenticator)}
+		serverFact(o.Release, links, now), agentsFact(o), authenticatorsFact(o.NoAuthenticator)}
 }
 
 func selfBackupFact(b api.PlatformSelfBackup, links boxLinks, now time.Time) pages.Fact {
@@ -596,8 +592,18 @@ func certificateFact(c api.PlatformCertificate, links boxLinks, now time.Time) p
 	return f
 }
 
-func serverFact(r api.PlatformRelease, links boxLinks) pages.Fact {
+// releaseCheckOld is how old the last check for releases may be for the
+// newest one it found to count as the newest still. The box looks at least
+// once a day.
+const releaseCheckOld = 48 * time.Hour
+
+// serverFact is the running release beside the newest one that the box saw,
+// with the time of that check, as the Updates page gives it.
+func serverFact(r api.PlatformRelease, links boxLinks, now time.Time) pages.Fact {
 	f := pages.Fact{Label: "Server", Figure: pages.Figure{Text: r.Running}, ID: "self-server"}
+	if r.Newest != "" {
+		f.When, f.At, f.Now = "Checked", r.CheckedAt, now
+	}
 	if r.Running == "" {
 		f.Text = "Its version is not known"
 	}
@@ -615,7 +621,10 @@ func serverFact(r api.PlatformRelease, links boxLinks) pages.Fact {
 			f.Notes = append(f.Notes, "Upgrade on the box: sheerglass upgrade")
 		}
 	case r.Newest == "":
-		f.Notes = []string{"The newest release is not known"}
+		f.Notes = []string{"The newest release is not known", "Not checked yet"}
+	case r.Newest == r.Running && now.Sub(r.CheckedAt) > releaseCheckOld:
+		f.Status = components.StatusUnknown
+		f.Notes = []string{"It was the newest when last checked"}
 	case r.Newest == r.Running:
 		f.Status = components.StatusNewest
 	default:

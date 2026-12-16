@@ -34,7 +34,13 @@ const holdTimers = `
 const ticks = `
 	let asks = [];
 	const real = window.fetch;
-	window.fetch = (to, o) => { const p = real(to, o); if (String(to).startsWith("/platform")) asks.push(p.then((r) => r.clone().text(), () => {}).catch(() => {})); return p; };
+	window.fetch = (to, o) => {
+		let p = real(to, o);
+		if (!String(to).startsWith("/platform")) return p;
+		if (window.mangle) p = p.then(async (r) => new Response(window.mangle(await r.text()), { status: r.status }));
+		asks.push(p.then((r) => r.clone().text(), () => {}).catch(() => {}));
+		return p;
+	};
 	const tick = async () => {
 		asks = [];
 		repeated.filter((r) => r.ms === 60000).forEach((r) => r.run());
@@ -101,6 +107,14 @@ func TestBrowserFiguresRefresh(t *testing.T) {
 			getSelection().selectAllChildren(document.querySelector("#platform-self"));
 			out.selected = await tick() + " " + cell("north-2");
 			getSelection().removeAllRanges();
+			Object.defineProperty(document, "hidden", { configurable: true, value: true });
+			out.hidden = await tick() + " " + cell("north-2");
+			delete document.hidden;
+			// Without one of the parts the answer changes nothing: figures of
+			// two reads never stand side by side.
+			window.mangle = (html) => html.replace('id="platform-self"', 'id="another"');
+			out.partMissing = await tick() + " " + cell("north-2");
+			window.mangle = null;
 			out.free = await tick() + " " + cell("north-2");
 			// Opened while the answer is under way.
 			await t.server("99");
@@ -121,13 +135,14 @@ func TestBrowserFiguresRefresh(t *testing.T) {
 			await t.network("up");
 			await t.server("end");
 			out.ended = await tick() + " " + cell("north-2") + " " + location.pathname;
+			out.stopped = await tick();
 			out.stillRead = read() === last;
 			out.messages = document.querySelectorAll("#toasts > *").length;
 			out.live = document.querySelector("[data-live-word]").textContent;
 			out.violations = t.violations.join("; ");`})
 	wantOut(t, got, map[string]string{"before": "96%", "scrolled": "true", "asked": "1", "after": "97%", "replaced": "true", "focus": "true", "moved": "0", "open": "true",
-		"readAgain": "true", "sameStays": "true", "menu": "0 97%", "dialog": "0 97%", "selected": "0 97%", "free": "1 98%", "meanwhile": "98% true",
-		"gone": "platform-attention", "cut": "1 50%", "ended": "1 50% /platform", "stillRead": "true", "messages": "0", "live": "Live", "violations": ""})
+		"readAgain": "true", "sameStays": "true", "menu": "0 97%", "dialog": "0 97%", "selected": "0 97%", "hidden": "0 97%", "partMissing": "1 97%", "free": "1 98%", "meanwhile": "98% true",
+		"gone": "platform-attention", "cut": "1 50%", "ended": "1 50% /platform", "stopped": "0", "stillRead": "true", "messages": "0", "live": "Live", "violations": ""})
 }
 
 // opPages are the operator's pages with figures, of a box in every state.
