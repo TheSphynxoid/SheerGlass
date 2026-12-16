@@ -28,8 +28,9 @@ version. Where we can, a patch that limits the problem comes first.
 
 Every release from v0.19.0 on carries a signed list of all security fixes so
 far, and the versions each problem is in. A server reads the newest list every
-6 hours. If its own version has a known problem, it alerts its operators and
-says so, with the version that fixes it, until it is updated. Servers set up
+6 hours. It compares its own version with it, and that of the agent on every
+node. If one of them has a known problem, it alerts its operators and says so,
+with the version that fixes it, until the server and the agents are updated. Servers set up
 with v0.19.0 or later install patch releases by themselves, unless an operator
 turned that off. See "Security updates" in [docs/install.md](docs/install.md).
 
