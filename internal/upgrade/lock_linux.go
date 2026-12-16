@@ -19,8 +19,12 @@ const LockFile = "/run/sheerglass-upgrade.lock"
 // Lock takes the box's upgrade lock without waiting; it fails at once when
 // another upgrade holds it. The returned func releases it. The file is
 // close-on-exec, so an exec'd process does not inherit it.
-func Lock() (func(), error) {
-	unlock, err := TryLock(LockFile)
+func Lock() (func(), error) { return lockUpgrade(LockFile) }
+
+// lockUpgrade is Lock with the file at path. The error of a held lock is
+// ErrLocked underneath: an upgrade request waits a moment for that one only.
+func lockUpgrade(path string) (func(), error) {
+	unlock, err := TryLock(path)
 	if errors.Is(err, ErrLocked) {
 		return nil, fmt.Errorf("another upgrade is already running on this box: %w", ErrLocked)
 	}
