@@ -228,6 +228,35 @@ func TestRemoveCopiesKeepsEverythingElse(t *testing.T) {
 	}
 }
 
+// A file that comes into the folder while it is looked at isn't removed unseen.
+func TestAFileThatArrivesMeanwhileStays(t *testing.T) {
+	state := t.TempDir()
+	dir := filepath.Join(state, "self-backup-3735928510")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sheerglass-state.db"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(dir, "notes.txt")
+	copyLooked = func(string) {
+		if err := os.WriteFile(notes, []byte("mine"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { copyLooked = func(string) {} })
+	did, err := removeCopies(state, time.Now().Add(time.Hour))
+	if err != nil || len(did.gone) != 0 || len(did.doubt) != 1 || !strings.Contains(did.doubt[0], dir+" was left alone") {
+		t.Errorf("%+v, %v", did, err)
+	}
+	if got, err := os.ReadFile(notes); err != nil || string(got) != "mine" {
+		t.Errorf("the new file: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sheerglass-state.db")); err == nil {
+		t.Error("the copy is still there")
+	}
+}
+
 // A restore that was stopped leaves a part of a database; a whole one of that
 // name is somebody's copy.
 func TestAWholeDatabaseIsSomebodysCopy(t *testing.T) {

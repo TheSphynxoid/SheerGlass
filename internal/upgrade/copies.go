@@ -24,8 +24,8 @@ const WhyNotOurs = "SheerGlass may not have made it"
 // RandomName reports whether s is certainly the number that os.CreateTemp and
 // os.MkdirTemp put into a name: a random one of 32 bits. at is when the file was
 // made. People number and date their copies, so a small number, a date, and a
-// time near at are in doubt, and then it is false. Of real ones, one in some
-// thousands is in doubt too.
+// time near at are in doubt, and then it is false. Of real ones, about one in a
+// thousand is in doubt too.
 func RandomName(s string, at time.Time) bool {
 	n, err := strconv.ParseUint(s, 10, 64)
 	if err != nil || n > math.MaxUint32 || s != strconv.FormatUint(n, 10) || len(s) < 7 {
@@ -38,9 +38,21 @@ func RandomName(s string, at time.Time) bool {
 			return false
 		}
 	}
-	for _, layout := range []string{"0601021504", "0201061504", "0102061504"} {
+	for _, layout := range []string{"0601021504", "0201061504", "0102061504", // to the minute
+		"2006010215", "0201200615", "0102200615", "06010215", "02010615", "01020615"} { // to the hour
 		if t, err := time.Parse(layout, s); err == nil && near(t) {
 			return false
+		}
+	}
+	for _, layout := range []string{"01021504", "02011504", "0102150405", "0201150405"} {
+		t, err := time.Parse(layout, s)
+		if err != nil {
+			continue
+		}
+		for year := at.Year() - 1; year <= at.Year()+1; year++ { // around New Year it is the nearest one
+			if near(time.Date(year, t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)) {
+				return false
+			}
 		}
 	}
 	return !near(time.Unix(int64(n), 0))

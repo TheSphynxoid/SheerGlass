@@ -25,13 +25,18 @@ const (
 )
 
 // spaceTenths is how many tenths of the database's size a step needs, its WAL
-// and temporary files included. Measured: 3.2 times the old database with its
-// WAL at most, for the migration; a little over 2 times what is in the
-// database (contentSize), for the scrub.
-var spaceTenths = map[SpaceStep]int64{SpaceToEncrypt: 40, SpaceToScrub: 25}
+// and temporary files included. Measured: up to 4.4 times the old database with
+// its WAL for the migration, with values of about 9 KB, and a little over 2
+// times what is in the database (contentSize) for the scrub. The scrub's check
+// comes after the migration. The file is then twice as large, and small entries
+// have grown by up to 70 %, so for both in one start it is up to 5.3 times. The
+// first figure is enough without the reserve, which hardly counts for a large
+// database.
+var spaceTenths = map[SpaceStep]int64{SpaceToEncrypt: 55, SpaceToScrub: 25}
 
-// maxSpaceReserve is the most that must stay free for everything else.
-const maxSpaceReserve = 1 << 30
+// maxSpaceReserve is the most that must stay free for everything else. Tests
+// replace it.
+var maxSpaceReserve int64 = 1 << 30
 
 // SpaceFor is what step needs for a database of size bytes, and what must be
 // free beyond that for the others on the disk: as much again, 1 GiB at most. So

@@ -244,7 +244,7 @@ waits for 10 seconds at most and is then refused with `503` and the code
 `starting`, which says how far the start is; nodes and browsers ask again by
 themselves. The same is in `/var/lib/sheerglassd/start-progress.json`.
 
-Both need free space beside the database for a while: up to 4 times its size, and
+Both need free space beside the database for a while: up to 5.5 times its size, and
 2.5 times what is in it for writing it anew alone. As much again must stay free
 for the apps on that disk, 1 GB at most. Old copies of the database (below) are
 removed first if they take that space. Without it:

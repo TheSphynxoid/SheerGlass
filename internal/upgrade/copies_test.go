@@ -19,9 +19,22 @@ func TestRandomName(t *testing.T) {
 		"2612161530": false, "1612261530": false, // with the time
 		"1797434000": false, "1797000000": false, // seconds, now
 		"1234567890": true, // seconds, in 2009
+		// Down to the hour, and without a year, near at.
+		"2026121615": false, "1612202615": false, "1216202615": false, "26121615": false, "16122615": false, "12162615": false,
+		"12161530": false, "16121530": false, "1216153012": false, "1612153012": false,
+		"2019121615": true, "1103153012": true, "11031530": true, // far from it
 	} {
 		if got := RandomName(s, at); got != want {
 			t.Errorf("%q: %v, want %v", s, got, want)
+		}
+	}
+	// Around New Year the year that is meant is the nearest one.
+	for s, at := range map[string]time.Time{
+		"12312359": time.Date(2027, 1, 1, 0, 5, 0, 0, time.UTC),
+		"31122359": time.Date(2027, 1, 1, 0, 5, 0, 0, time.UTC),
+	} {
+		if RandomName(s, at) {
+			t.Errorf("%q passes at %v", s, at)
 		}
 	}
 	// What the library makes passes: 1,000 of them, with the few in doubt.

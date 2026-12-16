@@ -38,8 +38,8 @@ func TestSpaceFor(t *testing.T) {
 		step                SpaceStep
 		size, need, reserve int64
 	}{
-		{SpaceToEncrypt, mb, 4 * mb, 4 * mb}, {SpaceToScrub, mb, 5 * mb / 2, 5 * mb / 2},
-		{SpaceToEncrypt, gb, 4 * gb, gb}, {SpaceToScrub, gb, 5 * gb / 2, gb},
+		{SpaceToEncrypt, mb, 11 * mb / 2, 11 * mb / 2}, {SpaceToScrub, mb, 5 * mb / 2, 5 * mb / 2},
+		{SpaceToEncrypt, gb, 11 * gb / 2, gb}, {SpaceToScrub, gb, 5 * gb / 2, gb},
 	} {
 		if need, reserve := SpaceFor(c.step, c.size); need != c.need || reserve != c.reserve {
 			t.Errorf("step %d of %d bytes: %d and %d, want %d and %d", c.step, c.size, need, reserve, c.need, c.reserve)
@@ -164,10 +164,16 @@ func TestScrubIsPutOffWithoutSpace(t *testing.T) {
 // enlarge adds n audit entries of about 2 KB, as by a release before v0.19.0.
 func enlarge(t *testing.T, path string, n int) {
 	t.Helper()
+	enlargeBy(t, path, n, 800)
+}
+
+// enlargeBy adds n audit entries that hold 2*half bytes each.
+func enlargeBy(t *testing.T, path string, n, half int) {
+	t.Helper()
 	onFile(t, path, func(db *sql.DB) {
 		mustExec(t, db, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash)
 			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
-			SELECT 'default', 1000000+i, 'a', 'cli', 3, 'x', 'y', '', '{"k":"'||hex(randomblob(800))||'"}', i, 'p', 'h' FROM n`, n)
+			SELECT 'default', 1000000+i, 'a', 'cli', 3, 'x', 'y', '', '{"k":"'||hex(randomblob(?))||'"}', i, 'p', 'h' FROM n`, n, half)
 	})
 }
 
@@ -224,6 +230,60 @@ func TestScrubFitsWhereTheMigrationDid(t *testing.T) {
 			}
 			if got := filesHold(t, path, gone...); len(got) > 0 {
 				t.Errorf("still there: %v", got)
+			}
+		})
+	}
+}
+
+// The reserve is for the others on the disk, so the figure alone must do for
+// both: of a large database the reserve is only a small part. Small entries
+// grow the most when they are encrypted, and those of 9 KB take the most space
+// in the migration.
+func TestSpaceToEncryptIsEnoughAlone(t *testing.T) {
+	old := maxSpaceReserve
+	maxSpaceReserve = 1 << 20
+	t.Cleanup(func() { maxSpaceReserve = old })
+	for name, c := range map[string]struct{ n, half int }{"the smallest entries": {60_000, 1}, "entries of 9 KB": {1500, 4500}} {
+		t.Run(name, func(t *testing.T) {
+			path, _ := usedCopy(t, "v0_18_0")
+			enlargeBy(t, path, c.n, c.half)
+			size, err := databaseSize(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			used := func() (all int64) {
+				es, err := os.ReadDir(filepath.Dir(path))
+				if err != nil {
+					t.Error(err)
+				}
+				for _, e := range es {
+					if fi, err := e.Info(); err == nil {
+						all += fi.Size()
+					}
+				}
+				return all
+			}
+			need, reserve := SpaceFor(SpaceToEncrypt, size)
+			start := used()
+			disk := start + need + reserve
+			var most atomic.Int64
+			freeIs(t, func() int64 {
+				n := used()
+				if n > most.Load() {
+					most.Store(n)
+				}
+				return disk - n
+			})
+			s, err := Open(path, fixtureOptions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			migration := most.Swap(0)
+			t.Logf("%d bytes; the migration took %.1f times that, and left %.1f times that free", size,
+				float64(migration-start)/float64(size), float64(disk-used())/float64(size))
+			if err := s.Scrub(context.Background(), false, nil); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

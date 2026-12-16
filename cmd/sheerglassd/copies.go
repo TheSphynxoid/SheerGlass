@@ -34,6 +34,9 @@ import (
 // it wrote it.
 const inUseFor = time.Minute
 
+// copyLooked is called between the look at a copy and its removal; for tests.
+var copyLooked = func(path string) {}
+
 // oldCopies is what removeCopies did.
 type oldCopies struct {
 	gone []string // the names removed
@@ -72,10 +75,11 @@ func removeCopies(stateDir string, now time.Time) (did oldCopies, err error) {
 			continue
 		}
 		why := ""
+		var files []string
 		if err == nil {
 			switch {
 			case isBackup:
-				why, err = notABackups(root, name, n, fi)
+				files, why, err = notABackups(root, name, n, fi)
 			case !fi.Mode().IsRegular():
 				why = notAFile(fi)
 			case isRollback:
@@ -92,10 +96,24 @@ func removeCopies(stateDir string, now time.Time) (did oldCopies, err error) {
 			did.doubt = append(did.doubt, upgrade.LeftAlone(path, why))
 			continue
 		}
-		if err == nil && isBackup {
-			err = root.RemoveAll(name)
-		} else if err == nil {
-			err = root.Remove(name)
+		if err == nil {
+			copyLooked(path)
+			// The folder itself goes only if it is empty by then, so a file that
+			// came meanwhile stays.
+			for _, f := range files {
+				if rerr := root.Remove(filepath.Join(name, f)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+					err = errors.Join(err, rerr)
+				}
+			}
+			if err == nil {
+				err = root.Remove(name)
+			}
+		}
+		if err != nil && isBackup {
+			if _, why, werr := notABackups(root, name, n, fi); werr == nil && why != "" {
+				did.doubt = append(did.doubt, upgrade.LeftAlone(path, why))
+				continue
+			}
 		}
 		if err != nil {
 			left = append(left, fmt.Errorf("%s: %w", path, err))
@@ -123,30 +141,30 @@ func notAFile(fi fs.FileInfo) string {
 }
 
 // notABackups is why the folder name, which ends in number, may not be one of
-// the server's own state backup; "" if it certainly is.
-func notABackups(root *os.Root, name, number string, fi fs.FileInfo) (string, error) {
+// the server's own state backup; "" if it certainly is, with the files in it.
+func notABackups(root *os.Root, name, number string, fi fs.FileInfo) (files []string, why string, err error) {
 	switch {
 	case fi.Mode()&os.ModeSymlink != 0:
-		return "it is a link, and SheerGlass makes none there", nil
+		return nil, "it is a link, and SheerGlass makes none there", nil
 	case !fi.IsDir():
-		return "it is no folder, and SheerGlass makes only a folder of that name", nil
+		return nil, "it is no folder, and SheerGlass makes only a folder of that name", nil
 	case !upgrade.RandomName(number, fi.ModTime()):
-		return upgrade.WhyNotOurs, nil
+		return nil, upgrade.WhyNotOurs, nil
 	}
-	files, err := namesIn(root, name)
+	files, err = namesIn(root, name)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	for _, f := range files {
 		fi, err := root.Lstat(filepath.Join(name, f))
 		if err != nil {
-			return "", err
+			return nil, "", err
 		}
 		if !slices.Contains(backup.SelfCopyFiles, f) || !fi.Mode().IsRegular() {
-			return "there is something in it that SheerGlass didn't put there", nil
+			return nil, "there is something in it that SheerGlass didn't put there", nil
 		}
 	}
-	return "", nil
+	return files, "", nil
 }
 
 // notARestores is why the file name may not be what a killed restore left; ""
