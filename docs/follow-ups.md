@@ -1049,10 +1049,19 @@ listed.
   Created.** Fix: a word such as "Not running".
 - **"Protected off-box" means less for the control plane.** An app's backup
   was checked too; the control plane's only went off-box within a day.
-- **A secret or an app can't be deleted.** An app made by mistake (a typing
-  error in New app or `secret set`) stays listed as "Not deployed"; it can
-  only be renamed. Fix: delete a secret, and an app that was never deployed
-  with its last one, saying so before.
+- **An app that was deployed can't be removed.** Only one that never was can:
+  nothing stops the containers of an app and deletes its volumes and backups.
+- **A setting's secret can't be cleared.** `cloudflare.api_token`,
+  `public.dns01_token`, `registry.pull_token` and `smtp.password` can be
+  replaced, not taken out, and `secret delete` refuses them. Fix: let a save
+  of null clear one, once the setting that needs it is off.
+- **An agent's request outlives a removed app** if it isn't held on the app: a
+  copy of its secret into another app, and a deploy, or a request to set a
+  value, from before the app was there. The removal says so. Approving one of
+  the second kind makes the app again. Fix: expire both with the app.
+- **A managed database's password stays for good,** also after the spec
+  dropped the database and its volume was deleted by hand: SheerGlass doesn't
+  know that the volume is gone. Fix: delete both when a volume can be deleted.
 - **An app that was never deployed can't be moved** to another organisation:
   a move is refused, and its secrets have to be set there again.
 - **`sheerglass status` leaves out apps that were never deployed;** `apps`

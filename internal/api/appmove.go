@@ -308,7 +308,7 @@ const (
 	movePreMoveWarning     = "backups taken before the move stay in %s's repositories: an operator can restore one held in an off-box target by hand " +
 		"(see \"Restoring a backup from before a move\" in docs/install.md), but not one held only in the node's local repository, " +
 		"whose password SheerGlass never shows; take a backup in the target right after the move"
-	moveNeedsPlan          = "a move needs the digest of its plan (plan): plan the move first, then confirm that plan"
+	moveNeedsPlan = "a move needs the digest of its plan (plan): plan the move first, then confirm that plan"
 )
 
 // appMoveAction is the audit action of a move.
@@ -895,12 +895,52 @@ func preMoveSnapshots(ctx context.Context, from *store.Scoped, app string) (int,
 }
 
 // moveDrops drops the access src (from, bound to tx) holds on app (id),
-// before its rows move: the bindings on it, every token, agent grant,
-// invite and code limited to it, its holds (DropAppAccess); then removes
-// each member left with no binding through removeMember (member.remove,
-// with move: true). It returns what went, as the plan's sorted lines.
+// before its rows move (dropAccess). It returns what went, as the plan's
+// sorted lines.
 func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Scoped, a Actor, app, id string, src store.Org, now time.Time) ([]string, error) {
-	grants, err := from.Grants(ctx, "")
+	d, err := from.AppAccess(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := s.accessLines(ctx, tx, from, app, src.Slug, d, func(n string) string { return n })
+	if err != nil {
+		return nil, err
+	}
+	if d.Holds > 0 {
+		lines = append(lines, fmt.Sprintf("%d approvals expired", d.Holds))
+		slices.Sort(lines)
+	}
+	return lines, s.dropAccess(ctx, tx, from, a, app, id, now, "move")
+}
+
+// dropAccess drops the access sc's organisation holds on its app app (id),
+// which moves away or is removed (why, the key its audit data says it
+// with): the bindings on it, every token, agent grant, invite and code
+// limited to it, its holds (DropAppAccess); then removes each member left
+// with no binding through removeMember (member.remove). sc is bound to tx.
+func (s *Service) dropAccess(ctx context.Context, tx *store.Store, sc *store.Scoped, a Actor, app, id string, now time.Time, why string) error {
+	d, err := sc.DropAppAccess(ctx, id, now)
+	if err != nil {
+		return err
+	}
+	for _, o := range d.Orphans {
+		acc, err := tx.Account(ctx, o)
+		if err != nil {
+			return fmt.Errorf("account %s: %w", o, err)
+		}
+		if _, err := s.removeMember(ctx, tx, sc, a, acc.Name, "member.remove", map[string]any{why: true, "app": app}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// accessLines says what dropAccess drops for app (d, read before it does),
+// in the organisation slug: sorted lines, the approvals aside. A token, a
+// grant or an invite that serves other apps too is named with them, as they
+// lose it as well.
+func (s *Service) accessLines(ctx context.Context, tx *store.Store, sc *store.Scoped, app, slug string, d store.Dropped, name func(string) string) ([]string, error) {
+	grants, err := sc.Grants(ctx, "")
 	if err != nil {
 		return nil, err
 	}
@@ -908,9 +948,22 @@ func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Sc
 	for _, g := range grants {
 		clientOf[g.ID] = g.ClientID
 	}
-	d, err := from.DropAppAccess(ctx, id, now)
+	appName, err := appNames(ctx, sc)
 	if err != nil {
 		return nil, err
+	}
+	also := func(key string) string {
+		var others []string
+		for _, id := range d.Also[key] {
+			if n := appName[id]; n != "" { // not an app that is gone
+				others = append(others, name(n))
+			}
+		}
+		if len(others) == 0 {
+			return ""
+		}
+		slices.Sort(others)
+		return " (also serves " + joinAnd(others) + ")"
 	}
 	accountName := func(id string) (string, error) {
 		acc, err := tx.Account(ctx, id)
@@ -919,32 +972,36 @@ func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Sc
 		}
 		return acc.Name, nil
 	}
-	lines := []string{}
+	more, lines := []string{}, []string{} // more: what other apps lose too
+	add := func(line, key string) {
+		if serves := also(key); serves != "" {
+			more = append(more, line+serves)
+		} else {
+			lines = append(lines, line)
+		}
+	}
 	for _, b := range d.Bindings {
 		n, err := accountName(b.Account)
 		if err != nil {
 			return nil, err
 		}
-		lines = append(lines, fmt.Sprintf("%s: %s on %s", n, b.Role, app))
+		lines = append(lines, fmt.Sprintf("%s: %s on %s", name(n), name(b.Role), name(app)))
 	}
 	for _, o := range d.Orphans {
 		n, err := accountName(o)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.removeMember(ctx, tx, from, a, n, "member.remove", map[string]any{"move": true, "app": app}); err != nil {
-			return nil, err
-		}
-		lines = append(lines, fmt.Sprintf("%s: removed from %s", n, src.Slug))
+		lines = append(lines, fmt.Sprintf("%s: removed from %s", name(n), name(slug)))
 	}
 	for tid, tname := range d.Tokens {
 		if tname == "" {
 			tname = tid
 		}
-		lines = append(lines, "token "+tname)
+		add("token "+name(tname), tid)
 	}
 	for _, t := range d.GrantTokens {
-		lines = append(lines, "agent token "+t)
+		lines = append(lines, "agent token "+name(t))
 	}
 	for _, g := range d.Grants {
 		client := clientOf[g]
@@ -955,16 +1012,14 @@ func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Sc
 		case err != nil && !errors.Is(err, store.ErrNotFound):
 			return nil, err
 		}
-		lines = append(lines, "agent grant "+client)
+		add("agent grant "+name(client), g)
 	}
 	for _, i := range d.Invites {
-		lines = append(lines, "invite "+i)
+		add("invite "+name(i), i)
 	}
-	if d.Holds > 0 {
-		lines = append(lines, fmt.Sprintf("%d approvals expired", d.Holds))
-	}
+	slices.Sort(more)
 	slices.Sort(lines)
-	return lines, nil
+	return slices.Concat(more, lines), nil
 }
 
 // hostServers maps each host the apps of sc (a handle on every app of an

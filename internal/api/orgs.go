@@ -303,6 +303,30 @@ func plural(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
+// refuseWithApps refuses to delete sc's organisation while it has an app,
+// deployed or not, and names them: their secrets would go with it.
+func refuseWithApps(ctx context.Context, sc *store.Scoped) error {
+	deployed, err := specApps(ctx, sc)
+	if err != nil {
+		return err
+	}
+	never, err := undeployedApps(ctx, sc, deployed)
+	if err != nil {
+		return err
+	}
+	if len(deployed)+len(never) == 0 {
+		return nil
+	}
+	msg := "the organisation still has " + plural(len(deployed)+len(never), "app")
+	if len(deployed) > 0 {
+		msg += "; deployed: " + strings.Join(deployed, ", ") + " (an operator can move one to another organisation: sheerglass apps move)"
+	}
+	if len(never) > 0 {
+		msg += "; never deployed: " + strings.Join(never, ", ") + " (remove each on its page, under Actions, or with sheerglass apps remove <app>)"
+	}
+	return serviceErr(KindConflict, "%s", msg)
+}
+
 // DeleteOrg deletes a's org with its settings, vault secrets and data key,
 // members, invites, tokens and sessions, in one transaction. It needs
 // PermDeleteOrg and is refused for the server's default org and while the
@@ -325,12 +349,8 @@ func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 		if err != nil {
 			return err
 		}
-		n, err := sc.In(tx).AppCount(ctx)
-		if err != nil {
+		if err := refuseWithApps(ctx, sc.In(tx)); err != nil {
 			return err
-		}
-		if n > 0 {
-			return serviceErr(KindConflict, "the organisation still has %s; delete them first", plural(n, "app"))
 		}
 		// A node held alone would lose its control plane; a node shared
 		// with other organisations (never named here) is taken away by an

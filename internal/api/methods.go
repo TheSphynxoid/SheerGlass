@@ -150,7 +150,7 @@ var methodTable = map[string]methodDecl{
 	"ListSecrets":        {check: appCheck(authz.AppRead), risk: notRisky, reads: true, member: true}, // names and masked values only
 	"Apps":               {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
 	"Status":             {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
-	"SecretApps":         {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
+	"UndeployedApps":     {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
 	"ReportedContainers": {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
 	"PS":                 {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
 	"DataVolumes":        {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
@@ -204,9 +204,16 @@ var methodTable = map[string]methodDecl{
 	// Secret values, and what may hold them. A person types the value an
 	// agent asked for (FillSecret), as setting one does; RequestSecretFill
 	// is the agent's route, which only ever holds.
-	"RevealSecret":      {check: appCheck(authz.SecretsRead), risk: always("reveal a secret's value"), member: true},
-	"CopyOut":           {check: appCheck(authz.SecretsRead), risk: always("copy files out of an app's volume"), member: true}, // a volume may hold keys and credentials
-	"SetSecret":         {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
+	"RevealSecret": {check: appCheck(authz.SecretsRead), risk: always("reveal a secret's value"), member: true},
+	"CopyOut":      {check: appCheck(authz.SecretsRead), risk: always("copy files out of an app's volume"), member: true}, // a volume may hold keys and credentials
+	"SetSecret":    {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
+	// What a secret's deletion does, and the deletion, which names that plan.
+	"PlanDeleteSecret":       {check: appCheck(authz.SecretsWrite), risk: notRisky, reads: true, member: true},
+	"DeleteSecret":           {check: appCheck(authz.SecretsWrite), risk: deleteSecretRule},
+	"PlanDeleteBackupSecret": {check: orgCheck(authz.SecretsWrite), risk: notRisky, reads: true, member: true},
+	"DeleteBackupSecret":     {check: orgCheck(authz.SecretsWrite), risk: deleteBackupSecretRule},
+
+	"MakeApp":           {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
 	"FillSecret":        {check: appCheck(authz.SecretsWrite), risk: always("type the value of a requested secret"), notForAgents: "type the value of a requested secret"},
 	"RequestSecretFill": {check: appCheck(authz.SecretsWrite), risk: fillRule},
 	// An organisation's own backup passwords; the box's own are the
@@ -222,6 +229,11 @@ var methodTable = map[string]methodDecl{
 	"RenameOrg": {check: orgCheck(authz.OrgWrite), risk: notRisky},
 	// A rename frees one name and takes another in the whole organisation.
 	"RenameApp": {check: orgCheck(authz.AppManage), risk: always("rename an app")},
+	// Removing an app that was never deployed: what goes with it, and the
+	// removal, which names that plan. Both need secrets.write too, and check
+	// it themselves.
+	"PlanRemoveApp": {check: orgCheck(authz.AppManage), risk: notRisky, reads: true, member: true},
+	"RemoveApp":     {check: orgCheck(authz.AppManage), risk: removeAppRule},
 	// A move's plan reads both organisations' state for the app (the
 	// method also needs the operator flag and app.move in the target). The
 	// plan writes nothing (its transaction is rolled back).
@@ -303,7 +315,9 @@ var methodTable = map[string]methodDecl{
 	"TestBoxChannel":         {check: operatorCheck(), risk: notRisky},
 	// The box's own platform secrets: the tunnel token and the self-backup
 	// target's password.
-	"SetPlatformSecret": {check: operatorCheck(), risk: setPlatformSecretRule},
+	"SetPlatformSecret":        {check: operatorCheck(), risk: setPlatformSecretRule},
+	"PlanDeletePlatformSecret": {check: operatorCheck(), risk: notRisky, reads: true},
+	"DeletePlatformSecret":     {check: operatorCheck(), risk: always("delete a platform secret")},
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": {check: operatorCheck(), risk: always("invite someone to the box"), notForAgents: "create platform invitations"},
 	"JobTick":              {check: operatorCheck(), risk: notRisky},

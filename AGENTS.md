@@ -22,6 +22,12 @@ go vet ./... && GOOS=linux go vet ./cmd/... ./internal/upgrade/
 go test ./...
 ```
 
+`internal/api` has many tests, and go test runs them one after the other.
+`sh scripts/test-shards.sh -race ./internal/api 6` runs them in six parts at
+once, `2/6` in place of `6` only the second part, and
+`sh scripts/test-shards.sh -race others ./internal/api` every other package. CI
+does the same; a new test needs nothing.
+
 No test depends on real time passing within a window. A wait for
 something to happen uses `testwait.For`; code with a deadline, timeout or
 interval takes a `clock.Clock`, and its tests use `clock.NewFake`
@@ -278,6 +284,36 @@ code:
   secret values, ciphertexts, passwords and tokens out of answers, plans,
   logs and audit entries. `TestMoveEndToEndFromV0153` takes the v0.15.3
   fixture through the upgrade, a move, a deploy and a rename.
+- `internal/api` guards deleting. `TestDeleteSecretSeesWhatChangedMeanwhile`
+  and `TestDeployWithASecretDeletedMeanwhile` keep a secret's deletion to the
+  plan that was shown (its uses and its value's time), whatever commits
+  meanwhile. `TestDatabasePasswordIsNotDeleted` and `TestDeleteOwnSecrets`
+  keep the passwords without which a database or the backups can't be opened.
+  `TestDeleteSecretHeldForAgents` holds every deletion of an agent's, and
+  voids the approval once the uses changed.
+  Removing an app that was never deployed:
+  `TestRemoveAppClassifiesEveryTable` (`internal/store`) wants every table
+  that can name an app, or an organisation, to say what the removal does with
+  it, and `TestRemoveAppLeavesNothing` finds no row of the app afterwards but
+  the audit log's and the decided approvals'. `TestRemoveAppRefusesADeployedOne`
+  refuses for a record in any table only a deployment fills.
+  `TestRemoveApp` keeps access limited to the app revoked, never every app's,
+  and `TestWorkAfterTheAppWasRemoved` keeps work that began before from
+  bringing it back. `TestRefusedFirstDeployLeavesNothing` takes back the app a
+  refused first deploy made, and nothing somebody else put there.
+  `TestRemoveAppApprovalSaysEverything`, `TestDeleteSecretHeldForAgents` and
+  `TestApprovalShowsALongSummaryWhole` (`internal/ui`) keep an approval saying
+  all that the plan says. `TestDeletionSaysTheCostliestFirst` and
+  `TestRemovalSaysTheCostliestFirst` keep what an agent can make many of (its
+  requests, runs, secrets) to one line, after what can't be brought back.
+  `TestHeldTextStaysOnItsLine` and `TestOnlyPlansHaveLines` keep an agent's
+  text from beginning a line in an approval: `holdSummary` cleans the summary
+  of every rule, only `plannedRisk` sets `Risk.Lines`, and a name somebody
+  chose goes through `code`, which the web UI shows as code.
+  `TestDeletionTakesNoLockInItsTransaction` keeps the lock on the deploys
+  under way out of store transactions, as `endDeploy` opens one while it has
+  it; `TestRefusedFirstDeploysEndTogether` keeps one of two refused deploys
+  the last.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in

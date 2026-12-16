@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -48,8 +49,8 @@ func when(t time.Time) string {
 	return t.Local().Format("Mon 2 Jan 15:04")
 }
 
-// neverDeployed reports whether a is an app that exists, as it holds a
-// secret, and was never deployed.
+// neverDeployed reports whether a is an app that exists and was never
+// deployed.
 func neverDeployed(a api.AppSummary) bool {
 	return a.Status == api.StatusNone && a.LatestDeployment == nil
 }
@@ -62,6 +63,16 @@ func (u *UI) appsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		v = &pages.NewAppView{Open: true}
 	}
 	u.appsPageWith(w, r, q, http.StatusOK, nil, v)
+}
+
+// removedNote says that the app ?removed= names was removed, where its
+// removal leads; nil when it names none, or one that is there.
+func removedNote(r *http.Request, apps []api.AppSummary) *pages.Notice {
+	app := r.URL.Query().Get("removed")
+	if !regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`).MatchString(app) || contains(appNames(apps), app) {
+		return nil
+	}
+	return &pages.Notice{Section: "apps", Message: app + " was removed."}
 }
 
 // appsPageWith renders the Apps page; with d, its Deploy dialog open (a
@@ -98,7 +109,7 @@ func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, co
 	}
 	// Deploying a spec from here names its app in the spec: offered to
 	// whoever deploys on the organisation.
-	p := pages.AppsProps{Layout: u.shell(r, q, "Apps", "apps"), Rows: rows, CSRF: q.csrf(),
+	p := pages.AppsProps{Layout: u.shell(r, q, "Apps", "apps"), Rows: rows, CSRF: q.csrf(), Notice: removedNote(r, apps),
 		CanDeploy: q.actor.HoldsAll(authz.SetOf(authz.Deploy)), Deploy: d}
 	// A new app starts with its first secret, which somebody sets who may
 	// set any app's.
@@ -196,6 +207,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	p.Actions = u.appActions(r, q, app)
 	if p.NotDeployed {
 		p.Actions.Targets = nil // a move is for a deployed app
+		p.Actions.CanRemove = q.actor.HoldsAll(authz.SetOf(authz.AppManage, authz.SecretsWrite))
 	}
 	p.StatusKind, p.Status = appStatus(api.AppStatus{LatestDeployment: d.LatestDeployment}, states[app])
 	if p.Domain == "" {

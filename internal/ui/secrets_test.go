@@ -24,6 +24,9 @@ func TestSecretsPageListsNames(t *testing.T) {
 			t.Errorf("the page lacks %q", want)
 		}
 	}
+	if !regexp.MustCompile(`<b>B2_RESTIC_PASSWORD</b>\s+<span class="badge`).MatchString(page) {
+		t.Error("the set-only badge touches the secret's name")
+	}
 	// No app's secrets, nor a form for one: they are on its own page.
 	for _, nope := range []string{"SESSION_SECRET", `action="/secrets/galerie"`, `action="/secrets/-"`, `href="/apps/galerie/env"`} {
 		if strings.Contains(page, nope) {
@@ -155,12 +158,15 @@ func TestPlatformLocalPasswordRefused(t *testing.T) {
 // Nothing offers to show a value: no route, no action, no link, no label.
 func TestNoRevealAnywhere(t *testing.T) {
 	f := newSecretsFixture(t)
+	f.seedRead(t)
 	for _, r := range f.ui.Routes() {
 		low := strings.ToLower(r.Pattern)
 		if strings.Contains(low, "reveal") {
 			t.Errorf("route %s %s", r.Method, r.Pattern)
 		}
-		if r.Method == http.MethodGet && (strings.HasPrefix(r.Pattern, "/secrets") || strings.Contains(r.Pattern, "/secrets")) &&
+		// The question before a deletion shows the service's plan, which has
+		// names only.
+		if r.Method == http.MethodGet && !strings.HasSuffix(r.Pattern, "/{name}/delete") && (strings.HasPrefix(r.Pattern, "/secrets") || strings.Contains(r.Pattern, "/secrets")) &&
 			(strings.Contains(r.Pattern, "{name}") || strings.Contains(low, "show") || strings.Contains(low, "value")) {
 			t.Errorf("a read route of secrets that could show a value: %s", r.Pattern)
 		}

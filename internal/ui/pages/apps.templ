@@ -19,6 +19,8 @@ type AppsProps struct {
 	Layout components.LayoutProps
 	Rows   []AppsRow
 	CSRF   string
+	// Notice says what led here: an app was removed.
+	Notice *Notice
 	// CanDeploy offers Deploy a spec; Deploy, when set, is its dialog
 	// shown open (a preview or a refusal).
 	CanDeploy bool
@@ -99,6 +101,11 @@ templ Apps(p AppsProps) {
 		}
 		if p.New != nil {
 			@NewAppDialog(*p.New)
+		}
+		if p.Notice != nil {
+			<section class="panel">
+				@SectionNotice(p.Notice, "apps")
+			</section>
 		}
 		if len(p.Rows) == 0 {
 			@components.Empty("box", "No apps yet", "Deploy one with sheerglass deploy; it shows up here.")

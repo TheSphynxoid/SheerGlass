@@ -336,6 +336,13 @@ func (v *Vault) Generate(ctx context.Context, sc *store.Scoped, app, name string
 		if !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
+		// Only for an app that is there: one made for an app removed
+		// meanwhile would wait under its name for the next app of it.
+		if !strings.HasPrefix(app, "_") {
+			if _, err := tx.AppIDByName(ctx, app); err != nil {
+				return fmt.Errorf("secrets: generate %s/%s/%s: the app: %w", org, app, name, err)
+			}
+		}
 		buf := make([]byte, n)
 		if _, err := io.ReadFull(rand.Reader, buf); err != nil {
 			return fmt.Errorf("secrets: generate %s/%s/%s: %w", org, app, name, err)

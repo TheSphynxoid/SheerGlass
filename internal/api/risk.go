@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
@@ -53,12 +54,78 @@ type HeldRequest struct {
 // value. TargetGen is the generation of what the call acts on when it was
 // judged (the app's current deployment id for a deploy), so that an
 // approval is void once the target moves. SecretFields are the JSON paths
-// (such as "value" or "env.TOKEN") whose values are secret.
+// (such as "value" or "env.TOKEN") whose values are secret. Lines, when not
+// nil, is a plan's (plannedRisk): what follows from the call, each on a line
+// of its own below Summary, with every name in both between backticks.
+//
+// A rule needn't clean what an agent wrote: holdSummary does, for all.
 type Risk struct {
 	Risky        bool
 	Summary      string
+	Lines        []string
 	TargetGen    string
 	SecretFields []string
+}
+
+// holdSummary is r's summary as an approval keeps it and shows it, to whoever
+// decides by it. Text that an agent wrote can't begin a line, and only a
+// plan has more than the one: a break in it is a space here, whichever rule
+// it comes from, and a backtick of a rule that has no plan is none.
+func holdSummary(r Risk) string {
+	if r.Lines == nil {
+		return strings.ReplaceAll(oneLine(r.Summary), "`", "'")
+	}
+	out := []string{oneLine(r.Summary)}
+	for _, l := range r.Lines {
+		out = append(out, oneLine(l))
+	}
+	return strings.Join(out, "\n")
+}
+
+// oneLine is s with every run of white space, line breaks too, as one space,
+// and without characters that aren't seen but move or hide others.
+func oneLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if !unicode.IsSpace(r) && unicode.In(r, unicode.Cc, unicode.Cf) {
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// fewMax is how many names a plan shows of what an agent can make many of,
+// maxCode how much of one name.
+const (
+	fewMax  = 3
+	maxCode = 64
+)
+
+// code is name, which somebody chose, set off from the words of SheerGlass
+// around it, between backticks: the web UI shows it as code.
+func code(name string) string {
+	name = strings.ReplaceAll(oneLine(name), "`", "'")
+	if r := []rune(name); len(r) > maxCode {
+		name = string(r[:maxCode]) + "…"
+	}
+	return "`" + name + "`"
+}
+
+// codes is code of each name.
+func codes(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = code(n)
+	}
+	return out
+}
+
+// fewNames is the first names, as code, and how many more there are.
+func fewNames(names []string) string {
+	if len(names) <= fewMax {
+		return joinAnd(codes(names))
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(codes(names[:fewMax]), ", "), len(names)-fewMax)
 }
 
 // RiskRule judges a request to one *Service method made by actor a. An

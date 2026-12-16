@@ -421,7 +421,10 @@ add the target to `backup.targets` and set `backup.self_target` to its name
 (step 11 and the reference below). Once `backup.self_target` names the
 target, and it is marked off-box (`"offbox": true`), its password is the
 box's own, and only an operator replaces it, with
-`sheerglass platform secret set <PASSWORD_SECRET>`. Its entry in
+`sheerglass platform secret set <PASSWORD_SECRET>`. A password can't be
+deleted while `backup.targets` names it; once no target does, `sheerglass
+backup secret delete <PASSWORD_SECRET>` deletes it, and the backups made with
+it can't be opened any more. Its entry in
 `backup.targets` needs an operator to change or remove whether or not it is
 marked off-box. No restart is needed. The off-box copy of
 `state.db` is a restic

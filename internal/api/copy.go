@@ -275,7 +275,7 @@ func (s *Service) copyVolume(ctx context.Context, sc *store.Scoped, app, volume 
 		return "", model.VolumeSpec{}, err
 	}
 	if sp == nil {
-		return "", model.VolumeSpec{}, serviceErr(KindNotFound, "app %q has no spec", app)
+		return "", model.VolumeSpec{}, s.noSpec(ctx, sc, app)
 	}
 	res, ok := sp.Resources[volume]
 	if !ok {

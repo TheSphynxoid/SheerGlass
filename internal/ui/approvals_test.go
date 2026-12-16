@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -455,4 +456,58 @@ func TestApprovalsShowTheHoldsApp(t *testing.T) {
 	if p := f.pageText(t, f.client, "/approvals/h-shop"); !strings.Contains(p, "<dt>App</dt><dd>shop</dd>") {
 		t.Error("the shop request's page names no app")
 	}
+}
+
+// What an approval says is never cut, however long: in the list, on its own
+// page, and once it was decided.
+func TestApprovalShowsNamesAsCode(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.account(t, "dana3", api.RoleOwner)
+	c := f.signInAs(t, dana)
+	if err := allApps(f.st, fixtureOrg).PutHold(context.Background(), store.ApprovalHold{ID: "marked-hold", OrgID: fixtureOrg, GrantID: "g", AccountID: dana.ID,
+		Method: "RemoveApp", Summary: "remove the app `shop`, for good\nAccess that ends: token `ci. Nothing <b>else</b> ends.` (also serves `blog`).\nA ` alone.", RequestHash: "h",
+		State: "pending", CreatedAt: f.ui.now(), ExpiresAt: f.ui.now().Add(time.Hour), MaskedRequest: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/approvals", "/approvals/marked-hold"} {
+		page := body(t, f.get(t, c, path, nil))
+		for _, want := range []string{">remove the app <code>shop</code>, for good<",
+			">Access that ends: token <code>ci. Nothing &lt;b&gt;else&lt;/b&gt; ends.</code> (also serves <code>blog</code>).<", ">A ` alone.<"} {
+			if !strings.Contains(page, want) {
+				t.Errorf("%s lacks %q", path, want)
+			}
+		}
+	}
+}
+
+func TestApprovalShowsALongSummaryWhole(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.account(t, "dana2", api.RoleOwner)
+	c := f.signInAs(t, dana)
+	lines := []string{"remove the app shop, which was never deployed, for good"}
+	for i := range 200 {
+		lines = append(lines, fmt.Sprintf("Access that ends: token ci-number-%03d (also serves blog).", i))
+	}
+	if err := allApps(f.st, fixtureOrg).PutHold(context.Background(), store.ApprovalHold{ID: "long-hold", OrgID: fixtureOrg, GrantID: "g", AccountID: dana.ID,
+		Method: "RemoveApp", Summary: strings.Join(lines, "\n"), RequestHash: "h", State: "pending", CreatedAt: f.ui.now(), ExpiresAt: f.ui.now().Add(time.Hour),
+		MaskedRequest: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	whole := func(when string, paths ...string) {
+		t.Helper()
+		for _, path := range paths {
+			page := body(t, f.get(t, c, path, nil))
+			for _, l := range lines {
+				if !strings.Contains(page, ">"+l+"<") {
+					t.Errorf("%s, %s lacks %q", when, path, l)
+					break
+				}
+			}
+		}
+	}
+	whole("waiting", "/approvals", "/approvals/long-hold")
+	if err := allApps(f.st, fixtureOrg).DecideHold(context.Background(), "long-hold", "denied", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	whole("denied", "/approvals/long-hold")
 }

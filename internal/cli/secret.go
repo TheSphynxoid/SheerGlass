@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -29,9 +30,92 @@ func (c *CLI) secret(ctx context.Context, args []string) error {
 			return c.secretList(ctx, args[1:])
 		case "reveal":
 			return c.secretReveal(ctx, args[1:])
+		case "delete":
+			return c.secretDelete(ctx, args[1:], "secret delete", "<app> <NAME>", 2,
+				func(cl *api.Client, p []string) (*api.SecretDeletePlan, error) {
+					return cl.PlanDeleteSecret(ctx, p[0], p[1])
+				},
+				func(cl *api.Client, p []string, plan string) error { return cl.DeleteSecret(ctx, p[0], p[1], plan) })
 		}
 	}
-	return errors.New("usage: sheerglass secret set|fill|reveal|list <app> [<NAME>]")
+	return errors.New("usage: sheerglass secret set|fill|reveal|list|delete <app> [<NAME>]")
+}
+
+// secretDelete is "<what> <args>" (n of them, the secret's name last): it
+// shows what still uses the secret and what follows (plan), asks, and has
+// del delete it with the digest of what it showed. --yes answers the
+// question for a secret nothing uses. One that is used needs --force, or its
+// name typed on a terminal.
+func (c *CLI) secretDelete(ctx context.Context, args []string, what, params string, n int,
+	plan func(*api.Client, []string) (*api.SecretDeletePlan, error), del func(*api.Client, []string, string) error) error {
+	f := c.newFlags(what, what+" "+params+" [--yes] [--force]")
+	yes := f.Bool("yes", false, "delete without asking, unless something still uses the secret")
+	force := f.Bool("force", false, "delete without asking, even if something still uses the secret")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != n {
+		return f.usageError()
+	}
+	name := pos[n-1]
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	p, err := plan(cl, pos)
+	if err != nil {
+		return err
+	}
+	of := ""
+	if n > 1 {
+		of = " of " + pos[0]
+	}
+	fmt.Fprintf(c.Stdout, "delete the secret %s%s, last set %s, for good\n", name, of, when(p.UpdatedAt))
+	for _, l := range p.Lost {
+		fmt.Fprintf(c.Stdout, "  %s\n", l)
+	}
+	if len(p.Uses) == 0 {
+		fmt.Fprintln(c.Stdout, "  nothing that SheerGlass knows of uses it")
+	} else {
+		fmt.Fprintln(c.Stdout, "  still used by:")
+		for _, u := range p.Uses {
+			fmt.Fprintf(c.Stdout, "    %s\n", u.Text)
+		}
+	}
+	for _, a := range p.After {
+		fmt.Fprintf(c.Stdout, "  %s\n", a)
+	}
+	switch {
+	case *force:
+	case len(p.Uses) > 0:
+		if err := c.confirmName(c.Stdout, name); err != nil {
+			return err
+		}
+	case !*yes:
+		if err := c.confirm(c.Stdout, fmt.Sprintf("delete %s%s? It can't be undone.", name, of)); err != nil {
+			return err
+		}
+	}
+	if err := del(cl, pos, p.Digest); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "secret %s%s deleted\n", name, of)
+	return nil
+}
+
+// confirmName asks for name on the terminal: the question of a deletion
+// that breaks something.
+func (c *CLI) confirmName(out io.Writer, name string) error {
+	if !stdinIsTerminal(c.Stdin) {
+		return fmt.Errorf("nothing deleted: %s is still used; pass --force to delete it all the same", name)
+	}
+	fmt.Fprintf(out, "It is still used, and this can't be undone. Type %s to delete it: ", name)
+	line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
+	if strings.TrimSpace(line) != name {
+		return errors.New("cancelled: nothing changed")
+	}
+	return nil
 }
 
 // secretFill asks the person to type the value of a secret in the web UI.
@@ -63,8 +147,9 @@ func (c *CLI) secretFill(ctx context.Context, args []string) error {
 // Any argument that could carry the value is refused before anything is
 // sent, and the refusal does not repeat it.
 func (c *CLI) secretSet(ctx context.Context, args []string) error {
-	f := c.newFlags("secret set", "secret set <app> <NAME> [--from <app>/<NAME>] (value on stdin, or copied from another secret)")
+	f := c.newFlags("secret set", "secret set <app> <NAME> [--from <app>/<NAME>] [--new-app] (value on stdin, or copied from another secret)")
 	from := f.String("from", "", "copy the value of another secret of this organisation, <app>/<NAME>, instead of reading stdin")
+	newApp := f.Bool("new-app", false, "make the app with this secret; refused if there is an app of that name")
 	pos, err := f.parse(args)
 	if errors.Is(err, errHelpShown) {
 		return err
@@ -76,6 +161,9 @@ func (c *CLI) secretSet(ctx context.Context, args []string) error {
 		return f.usageError()
 	}
 	app, name := pos[0], pos[1]
+	if *newApp && *from != "" {
+		return usageErr{"--new-app takes the value from stdin, not with --from"}
+	}
 	var value string
 	if *from == "" {
 		if value, err = c.readSecret(name); err != nil {
@@ -88,6 +176,8 @@ func (c *CLI) secretSet(ctx context.Context, args []string) error {
 	}
 	if *from != "" {
 		err = cl.CopySecret(ctx, app, name, *from)
+	} else if *newApp {
+		err = cl.MakeApp(ctx, app, name, value)
 	} else {
 		err = cl.SetSecret(ctx, app, name, value)
 	}
@@ -99,12 +189,19 @@ func (c *CLI) secretSet(ctx context.Context, args []string) error {
 }
 
 // secretScoped is "<what> set <NAME>" (what is "backup secret" or "platform
-// secret"): the value is read from stdin, never from arguments, and sent
+// secret") and "<what> delete <NAME>" (through plan and del, see
+// secretDelete). For set the value is read from stdin, never from arguments, and sent
 // through set. Anything that could carry the value is refused before
 // anything is sent, and the refusal does not repeat it.
-func (c *CLI) secretScoped(ctx context.Context, what string, args []string, set func(*api.Client, context.Context, string, string) error) error {
+func (c *CLI) secretScoped(ctx context.Context, what string, args []string, set func(*api.Client, context.Context, string, string) error,
+	plan func(*api.Client, context.Context, string) (*api.SecretDeletePlan, error), del func(*api.Client, context.Context, string, string) error) error {
+	if len(args) > 0 && args[0] == "delete" {
+		return c.secretDelete(ctx, args[1:], what+" delete", "<NAME>", 1,
+			func(cl *api.Client, p []string) (*api.SecretDeletePlan, error) { return plan(cl, ctx, p[0]) },
+			func(cl *api.Client, p []string, digest string) error { return del(cl, ctx, p[0], digest) })
+	}
 	if len(args) == 0 || args[0] != "set" {
-		return errors.New("usage: sheerglass " + what + " set <NAME> (value on stdin)")
+		return errors.New("usage: sheerglass " + what + " set <NAME> (value on stdin) | delete <NAME>")
 	}
 	f := c.newFlags(what+" set", what+" set <NAME> (value on stdin)")
 	pos, err := f.parse(args[1:])

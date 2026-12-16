@@ -276,7 +276,8 @@ func TestFillInRequest(t *testing.T) {
 }
 
 // resolveRef reads another secret: it may be called only from the two
-// methods that write a secret in SheerGlass, so no URL, registry or webhook
+// methods that write a secret in SheerGlass (setSecret is SetSecret's and
+// MakeApp's), so no URL, registry or webhook
 // field ever takes a reference.
 func TestPipesOnlyInward(t *testing.T) {
 	files, err := astcheck.ParseDir(".")
@@ -306,7 +307,7 @@ func TestPipesOnlyInward(t *testing.T) {
 		}
 	}
 	slices.Sort(callers)
-	if want := []string{"SetBackupSecret", "SetSecret"}; !slices.Equal(callers, want) {
+	if want := []string{"SetBackupSecret", "setSecret"}; !slices.Equal(callers, want) {
 		t.Errorf("resolveRef is called from %v, want only %v", callers, want)
 	}
 }

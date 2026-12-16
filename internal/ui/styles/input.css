@@ -1527,6 +1527,15 @@
     text-transform: uppercase;
     color: var(--color-muted);
   }
+  /* The rest of a long list of names in a question. */
+  .names-fold {
+    font-size: 13px;
+  }
+  .names-fold summary {
+    padding: 4px 0;
+    cursor: pointer;
+    color: var(--color-muted);
+  }
   .checklist-dismissed summary {
     padding: 10px 16px;
     cursor: pointer;
@@ -1552,6 +1561,10 @@
     letter-spacing: 0.9px;
     text-transform: uppercase;
     color: var(--color-muted);
+  }
+  /* What follows from a request that waits for approval, below its title. */
+  .approval-more {
+    padding: 8px 16px 4px;
   }
   .nights {
     display: grid;
@@ -1645,6 +1658,10 @@
   }
   .panel-note .link {
     margin-left: 8px;
+  }
+  /* A note that is only a link: CSS can't tell that no text stands before it. */
+  .note-link .link {
+    margin-left: 0;
   }
   .panel > .tbl {
     margin-top: 8px;

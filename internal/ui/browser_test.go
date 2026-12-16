@@ -1859,13 +1859,16 @@ func TestBrowserNamesAndValues(t *testing.T) {
 	}
 }
 
+// unreadMade numbers the notifications that withUnread makes.
+var unreadMade atomic.Int64
+
 // withUnread gives dana a notification of each severity.
 func withUnread(t *testing.T, f *secretsFixture, severities ...string) {
 	t.Helper()
 	sc := allApps(f.st, fixtureOrg)
 	for i, sev := range severities {
-		e := store.NotifyEvent{ID: fmt.Sprintf("ev-%d-%s", i, sev), Kind: "node.down", Severity: sev, Title: "Node box is down", Link: "/nodes",
-			DedupKey: fmt.Sprint(i, sev), At: time.Now()}
+		e := store.NotifyEvent{ID: fmt.Sprintf("ev-%d-%s-%d", i, sev, unreadMade.Add(1)), Kind: "node.down", Severity: sev, Title: "Node box is down", Link: "/nodes",
+			DedupKey: fmt.Sprint(i, sev, unreadMade.Load()), At: time.Now()}
 		if err := sc.PutNotifyEvent(context.Background(), e); err != nil {
 			t.Fatal(err)
 		}
@@ -1962,17 +1965,32 @@ func TestBrowserUnreadWhileOpen(t *testing.T) {
 			window.fetch = (to, o) => { const p = real(to, o); if (to === "/notifications/unread") asks.push(p.then(() => {}, () => {})); return p; };
 			// asked resolves once the answer, or none, has been dealt with.
 			const asked = async () => { await asks.at(-1); for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done)); };
-			const timers = repeated.filter((r) => r.ms === 30000);
-			const tick = async () => { timers.forEach((r) => r.run()); await asked(); };
-			out.timers = timers.length;
+			const timers = repeated.filter((r) => r.ms === 30000), slow = repeated.filter((r) => r.ms === 120000);
+			const tick = async (which = timers) => { which.forEach((r) => r.run()); await asked(); };
+			let hidden = false;
+			Object.defineProperty(document, "hidden", { get: () => hidden });
+			const look = (away) => { hidden = away; document.dispatchEvent(new Event("visibilitychange")); };
+			out.timers = timers.length + " " + slow.length;
 			out.before = state();
 			await t.server("warning");
 			await tick();
 			await t.until(() => signs()[0].checkVisibility());
 			out.warning = state();
-			await t.server("critical");
-			document.dispatchEvent(new Event("visibilitychange"));
+			// While it is looked at, the slow timer does nothing.
+			await tick(slow);
+			out.slow = asks.length;
+			// Looked away from it asks more seldom, for the tab's title.
+			look(true);
+			await t.server("warning");
+			await tick();
+			out.away = state() + " " + asks.length;
+			await tick(slow);
 			await t.until(() => document.title.startsWith("(2)"));
+			out.seldom = state() + " " + asks.length;
+			// Looked at again it asks at once.
+			await t.server("critical");
+			look(false);
+			await t.until(() => document.title.startsWith("(3)"));
 			out.critical = state();
 			await t.network("cut");
 			await tick();
@@ -1984,15 +2002,22 @@ func TestBrowserUnreadWhileOpen(t *testing.T) {
 			out.read = state();
 			await t.server("end");
 			await tick();
-			out.ended = state() + " " + location.pathname;
+			out.ended = state() + " " + location.pathname + " " + asks.length;
+			// Nobody is signed in any more: it asks no longer, looked at or not.
+			await tick();
+			look(true);
+			await tick(slow);
+			look(false);
 			out.messages = document.querySelectorAll("#toasts > *").length;
 			out.live = document.querySelector("[data-live-word]").textContent;
 			out.asks = asks.length;`})
 	wantOut(t, got, map[string]string{
-		"timers": "1", "before": "- | - / Tokens · SheerGlass",
-		"warning": "1 unread | 1 unread / (1) Tokens · SheerGlass", "critical": "2 unread, at least one critical! | 2 unread, at least one critical! / (2) Tokens · SheerGlass",
-		"cut":  "2 unread, at least one critical! | 2 unread, at least one critical! / (2) Tokens · SheerGlass",
-		"read": "- | - / Tokens · SheerGlass", "ended": "- | - / Tokens · SheerGlass /tokens", "messages": "0", "live": "Live", "asks": "5",
+		"timers": "1 1", "before": "- | - / Tokens · SheerGlass",
+		"warning": "1 unread | 1 unread / (1) Tokens · SheerGlass", "slow": "1",
+		"away": "1 unread | 1 unread / (1) Tokens · SheerGlass 1", "seldom": "2 unread | 2 unread / (2) Tokens · SheerGlass 2",
+		"critical": "3 unread, at least one critical! | 3 unread, at least one critical! / (3) Tokens · SheerGlass",
+		"cut":      "3 unread, at least one critical! | 3 unread, at least one critical! / (3) Tokens · SheerGlass",
+		"read":     "- | - / Tokens · SheerGlass", "ended": "- | - / Tokens · SheerGlass /tokens 6", "messages": "0", "live": "Live", "asks": "6",
 	})
 }
 
@@ -2027,4 +2052,80 @@ func TestBrowserNewApp(t *testing.T) {
 		out.made = location.pathname + " " + document.querySelector("main .badge").textContent.trim();`})
 	wantOut(t, got, map[string]string{"opened": "true ", "name": "false",
 		"refused": "true There is an app called galerie already. Set its secrets on its own page.", "kept": "galerie ", "made": "/apps/shop Not deployed"})
+}
+
+// Deleting a secret asks in a dialog that the server makes: the menu closes,
+// Cancel gives the focus back to its button, and the deletion needs the tick.
+func TestBrowserDeleteSecret(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	got := browse(t, f.uiFixture, f.client, "/apps/galerie/env", browseOpts{Width: 390, Script: `
+		const item = () => document.getElementById("delete-SESSION_SECRET");
+		const dialog = () => document.getElementById("secret-delete");
+		const ask = async () => {
+			item().closest("details").querySelector("summary").click();
+			item().click();
+			await t.until(() => dialog() && dialog().matches(":modal"));
+		};
+		await ask();
+		out.asked = item().closest("details").open + " " + dialog().querySelector(".changes").textContent.trim();
+		out.fits = dialog().getBoundingClientRect().width <= innerWidth && dialog().scrollWidth <= dialog().clientWidth;
+		document.getElementById("secret-delete-cancel").click();
+		await t.until(() => document.activeElement === item().closest("details").querySelector("summary"));
+		out.back = document.activeElement.getAttribute("aria-label");
+		await ask();
+		const form = dialog().querySelector("form");
+		out.untold = form.checkValidity();
+		form.querySelector('[name="confirm"]').value = "SESSION_SECRET";
+		form.querySelector(".btn-danger").click();
+		await t.until(() => !item());
+		out.done = document.getElementById("secrets-notice").textContent.trim() + " " + location.pathname;`})
+	wantOut(t, got, map[string]string{"asked": "false service api, as SESSION_SECRET", "fits": "true", "back": "Actions for SESSION_SECRET",
+		"untold": "false", "done": "SESSION_SECRET was deleted. /apps/galerie/env"})
+}
+
+// Removing an app that was never deployed asks in the same way, and leads to
+// the apps that are left.
+func TestBrowserRemoveApp(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	if err := f.svc.SetSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), "shpo", "API_KEY", "v4lue-typed-02"); err != nil {
+		t.Fatal(err)
+	}
+	got := browse(t, f.uiFixture, f.client, "/apps/shpo", browseOpts{Script: `
+		if (visit === 1) {
+			document.getElementById("app-actions-menu").click();
+			document.getElementById("app-remove-open").click();
+			await t.until(() => document.getElementById("app-remove") && document.getElementById("app-remove").matches(":modal"));
+			const form = document.querySelector("#app-remove form");
+			out.asked = form.checkValidity() + " " + form.querySelector(".changes").textContent.trim();
+			form.querySelector('[name="confirm"]').click();
+			form.querySelector(".btn-danger").click();
+			await t.leaves();
+		}
+		out.said = document.getElementById("apps-notice").textContent.trim();
+		out.left = location.pathname + " " + Array.from(document.querySelectorAll("tbody b"), (b) => b.textContent).join(" ");`})
+	wantOut(t, got, map[string]string{"asked": "false API_KEY", "said": "shpo was removed.", "left": "/apps galerie"})
+}
+
+// A link that is all there is in a note stands in line with the text above it.
+func TestBrowserLinkAloneInLine(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	if err := f.svc.SetSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), "shop", "API_KEY", "v4lue-0001"); err != nil {
+		t.Fatal(err)
+	}
+	got := eachPage(t, f, []string{"/apps/shop", "/apps/galerie", "/apps/galerie/audit"}, browseOpts{}, `
+		const bad = [];
+		for (const note of document.querySelectorAll("main .panel-note")) {
+			const link = note.querySelector(".link");
+			if (!link || !link.checkVisibility() || note.textContent.trim() !== link.textContent.trim()) continue;
+			out.looked = Number(out.looked || 0) + 1;
+			const off = link.getBoundingClientRect().left - note.getBoundingClientRect().left - parseFloat(getComputedStyle(note).paddingLeft);
+			if (Math.abs(off) > 0.5) bad.push(link.textContent.trim() + " is " + off + " px out of line");
+		}
+		return bad;`)
+	if got.Out["looked"] != "3" {
+		t.Errorf("looked at %q links alone in a note, want 3", got.Out["looked"])
+	}
 }

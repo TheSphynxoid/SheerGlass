@@ -378,6 +378,32 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			}
 			return append(out, res(err, d))
 		},
+		"AppRecords": func(sc *Scoped) []result {
+			// o2's a1 and a2 have o1's names; a2 is read only through a
+			// handle on every app, as its rules are the organisation's.
+			var out []result
+			for _, app := range []string{"a1", "a2"} {
+				r, err := sc.AppRecords(ctx, app)
+				if !sc.AppSet().All && !errors.Is(err, ErrOutOfScope) {
+					out = append(out, res(nil, leak(fmt.Sprintf("AppRecords(%s) = %+v, %v for a handle on a1", app, r, err))))
+				}
+				out = append(out, res(err, r))
+			}
+			return out
+		},
+		"RemoveApp": func(sc *Scoped) []result {
+			// Both apps of o1 were deployed, so nothing is removed, of o2's
+			// least of all; a handle on a1 removes nothing at all.
+			var out []result
+			for _, app := range []string{"a1", "a2", "o2only"} {
+				r, err := sc.RemoveApp(ctx, app)
+				if err == nil {
+					out = append(out, res(nil, leak(fmt.Sprintf("RemoveApp(%s) = %+v", app, r))))
+				}
+				out = append(out, res(err, r))
+			}
+			return out
+		},
 		"DropAppAccess": func(sc *Scoped) []result {
 			// o2's apps: not found (or out of scope), nothing dropped. o1's a1 (its agent
 			// token's limit; o1's a2 hold stays for ExpireAppHolds): dropped

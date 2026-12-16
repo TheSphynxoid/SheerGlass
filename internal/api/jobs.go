@@ -79,7 +79,7 @@ func (s *Service) RunJob(ctx context.Context, a Actor, app, job string) (RunInfo
 		return RunInfo{}, err
 	}
 	if sp == nil {
-		return RunInfo{}, serviceErr(KindNotFound, "app %q has no spec", app)
+		return RunInfo{}, s.noSpec(ctx, sc, app)
 	}
 	j, ok := sp.Jobs[job]
 	if !ok {

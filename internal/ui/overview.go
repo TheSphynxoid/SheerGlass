@@ -225,13 +225,15 @@ func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.
 		b.Apps = append(b.Apps, row)
 	}
 	// An app never deployed is in the list, and in no figure above.
-	all, err := u.svc.Apps(ctx, a)
+	// Its name is all there is to it: Apps would read every app's spec and
+	// deployment again.
+	never, err := u.svc.UndeployedApps(ctx, a)
 	if err != nil {
 		return b, err
 	}
-	for _, s := range all {
-		if neverDeployed(s) && !slices.Contains(names, s.Name) {
-			row := pages.AppRow{Name: s.Name, Href: "/apps/" + s.Name, Domain: "—", Memory: "—", LastBackup: "—"}
+	for _, name := range never {
+		if !slices.Contains(names, name) {
+			row := pages.AppRow{Name: name, Href: "/apps/" + name, Domain: "—", Memory: "—", LastBackup: "—"}
 			row.StatusKind, row.Status = components.StatusNotDeployed.Badge()
 			b.Apps = append(b.Apps, row)
 		}

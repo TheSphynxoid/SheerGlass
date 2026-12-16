@@ -35,6 +35,9 @@ import (
 type SecretValueRequest struct {
 	Value string `json:"value"`
 	From  string `json:"from,omitempty"`
+	// NewApp makes the app with this secret, its first, and is refused if
+	// there is an app of that name (the apps route only).
+	NewApp bool `json:"new_app,omitempty"`
 }
 
 type secretRefKey struct{}
@@ -59,16 +62,16 @@ func secretRefOf(ctx context.Context) (string, bool) {
 }
 
 // readSecretBody reads a secret write's body and puts a reference in ctx.
-func readSecretBody(w http.ResponseWriter, r *http.Request) (ctx context.Context, value string, ok bool) {
+func readSecretBody(w http.ResponseWriter, r *http.Request) (ctx context.Context, value string, newApp, ok bool) {
 	var req SecretValueRequest
 	if !readJSON(w, r, &req) {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	ctx = r.Context()
 	if req.From != "" {
 		ctx = withSecretRef(ctx, req.From)
 	}
-	return ctx, req.Value, true
+	return ctx, req.Value, req.NewApp, true
 }
 
 // parseRef splits "<app>/<NAME>" (this organisation's secret; no
