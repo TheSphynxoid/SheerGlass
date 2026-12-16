@@ -22,6 +22,12 @@ go vet ./... && GOOS=linux go vet ./cmd/... ./internal/upgrade/
 go test ./...
 ```
 
+`internal/api` has many tests, and go test runs them one after the other.
+`sh scripts/test-shards.sh -race ./internal/api 6` runs them in six parts at
+once, `2/6` in place of `6` only the second part, and
+`sh scripts/test-shards.sh -race others ./internal/api` every other package. CI
+does the same; a new test needs nothing.
+
 No test depends on real time passing within a window. A wait for
 something to happen uses `testwait.For`; code with a deadline, timeout or
 interval takes a `clock.Clock`, and its tests use `clock.NewFake`

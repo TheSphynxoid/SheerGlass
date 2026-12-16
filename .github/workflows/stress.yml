@@ -12,9 +12,15 @@ permissions: {}
 
 jobs:
   stress:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [1, 2]
     runs-on: ubuntu-latest
-    # internal/api takes about 6 minutes a race run; six runs of every
-    # package fit well inside this. A hung test reports at 120 minutes.
+    # Plain go test, not scripts/test-shards.sh: here the race detector
+    # watches SQLite and argon2 too, which takes internal/api several times as
+    # long. Three runs of every package fit well inside this. A hung test
+    # reports at 120 minutes.
     timeout-minutes: 180
     permissions:
       contents: read
@@ -26,6 +32,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test -race -count=3 -cpu=1,2 -timeout 120m ./...
+      - run: go test -race -count=3 -cpu=${{ matrix.cpu }} -timeout 120m ./...
         env:
           CGO_ENABLED: "1"
