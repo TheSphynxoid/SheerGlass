@@ -142,6 +142,7 @@ func TestChangedSchemaIsSeen(t *testing.T) {
 					}
 				}
 				b := attacked(t, running, qs...)
+				b.found(t) // before anything else is done
 				b.actedUnseen(t, "o1", "mallory")
 				b.act(t, "o1", "owner")
 				b.found(t)
@@ -197,6 +198,9 @@ func TestCutInTheSamePeriod(t *testing.T) {
 			b.sqlOn(t, qs...)
 			b.found(t)
 			b.add(t, name, 1)
+			if n := b.int(t, `SELECT COUNT(*) FROM audit_heads WHERE org_id=? AND epoch=2`, name); n != 0 {
+				t.Error("the server signed over the cut")
+			}
 			b.found(t)
 			if err := b.l.MoveKey(context.Background()); err == nil {
 				t.Error("the key moved over it")
@@ -411,4 +415,54 @@ func (b box) sqlOnV3(t testing.TB, org string) {
 	must(t, err)
 	must(t, execPlain(b, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,1,'owner','cli',3,'a','x','{}',?,?,?)`,
 		org, at.UnixNano(), GenesisHash, h))
+}
+
+// A table that drops a row without an error: the action fails, for no entry may
+// be lost without a word.
+func TestEntryThatIsDroppedFailsItsAction(t *testing.T) {
+	b := newBox(t)
+	b.add(t, "o1", 1)
+	must(t, b.st.Close())
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(b.dir, "state.db")))
+	must(t, err)
+	var made string
+	must(t, db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='audit'`).Scan(&made))
+	made = strings.Replace(strings.Replace(made, "PRIMARY KEY (org_id, seq)", "PRIMARY KEY (org_id, seq), UNIQUE (action) ON CONFLICT IGNORE", 1), "audit", "audit_new", 1)
+	for _, q := range []string{made, `INSERT INTO audit_new SELECT * FROM audit`, `DROP TABLE audit`, `ALTER TABLE audit_new RENAME TO audit`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("the attack: %v", err)
+		}
+	}
+	must(t, db.Close())
+	b = b.reopened(t)
+	ctx := context.Background()
+	if !b.act(t, "o1", "owner") {
+		t.Fatal("the first action with a name of its own fails")
+	}
+	if _, err := b.l.Append(ctx, Entry{OrgID: "o1", Actor: "owner", Action: "member.add", Target: "mallory"}); !errors.Is(err, store.ErrNotStored) {
+		t.Errorf("the second, whose entry is dropped: %v", err)
+	}
+	b.found(t)
+}
+
+// Between two keys, the older one missing for a moment: new entries could be
+// encrypted, and the chain is not begun again all the same.
+func TestMissingOlderKeyIsNoBreak(t *testing.T) {
+	ctx := context.Background()
+	b := openBox(t, t.TempDir())
+	b.sqlOnV3(t, "o1")
+	b.sqlOn(t, `UPDATE data_keys SET active=0 WHERE org_id='o1'`)
+	must(t, b.st.Tx(ctx, func(tx *store.Store) error { // the next value makes the next key
+		_, err := every(b.st, "o1").In(tx).Seal(ctx, "settings", "value_enc", []string{"k"}, []byte("v"))
+		return err
+	}))
+	must(t, b.st.Close())
+	b.sqlOn(t, `UPDATE data_keys SET id='0000000000000000' WHERE org_id='o1' AND active=0`)
+	b = b.reopened(t)
+	if b.act(t, "o1", "owner") {
+		t.Error("the chain began again")
+	}
+	if err := b.accept(t, "vera", "why"); !errors.Is(err, ErrLocked) {
+		t.Errorf("Accept = %v, want ErrLocked", err)
+	}
 }
