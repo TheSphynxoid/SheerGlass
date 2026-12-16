@@ -289,7 +289,8 @@ sheerglass logs galerie api --since 1h     # add -f to follow
 sheerglass metrics galerie        # CPU (100% is one CPU, over 2 minutes; "-" just after a start), memory, restarts
 sheerglass audit                  # the audit log
 sheerglass audit --app galerie    # the entries about one app
-sheerglass audit --verify         # also checks the hash chain
+sheerglass audit --verify         # also checks that the log is complete and unchanged
+sheerglass audit verify [--json]  # only that check
 sheerglass settings list
 sheerglass settings get registry
 sheerglass settings explain backup.schedule
@@ -311,9 +312,11 @@ member whose roles are on apps alone gets no hashes. A reason recorded before
 v0.18.0 may quote Docker or another tool. The log keeps it, and shows `This
 reason was recorded before v0.18.0 and is not shown.` in its place.
 
-`audit --verify` checks the hashes and the signatures on the server (`GET
-/v1/audit/verify`). `verified` is true only when all of them are right.
-Otherwise `first_bad` is the first entry that nothing vouches for: one that was
+`audit --verify` and `audit verify` check the hashes and the signatures on the
+server (`GET /v1/audit/verify`). `state` is `intact`, `broken`, or `unknown` when
+something can't be read, or only what all logs of the server share is wrong.
+`verified` is true only for `intact`. `log_id` names the log, `signed_to` is the
+newest signed entry. Otherwise `first_bad` is the first entry that nothing vouches for: one that was
 changed, is gone, has no signature, or isn't written yet when only the signing
 key is wrong. `reason` is one of a few fixed sentences. `old_entries` is how many
 entries were there before the log was signed: for them the check proves that they
@@ -1572,6 +1575,10 @@ the platform").
 | `disk.low` | warning | box | A node's Docker or data disk is 85% full; critical at 95%. |
 | `cleanup.failed` | warning | box | A node's image cleanup failed. |
 | `cert.expiring` | warning | box | The public entry's certificate (`public.mode: direct`) expires within 14 days. |
+| `audit.broken` | critical | organisation | The organisation's audit log does not check out. A warning while it only can't be checked, and critical after a day of that. |
+| `audit.accepted` | info | organisation | The check finds nothing wrong any more: the cause is gone, or an operator accepted the break. |
+| `audit.box_broken` | critical | box | The same for the platform's log, the signing keys, or what all logs share. Of the organisations it says only how many have a problem in their own log. |
+| `audit.box_accepted` | info | box | The same, once it is over. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 
 No service event is raised in the first 15 minutes of a deployment, a rename
@@ -1599,7 +1606,8 @@ have passed. `deploy.failed` and `deploy.succeeded` are sent at most every 15
 minutes for one app, `job.failed` and `notify.channel_disabled` for one job or
 channel, and `cleanup.failed` once a day for one node. The message of a
 deployment names its id. `token.expiring` is sent once per token and
-`upgrade.available` once per version. A `disk.low` that turns critical (from
+`upgrade.available` once per version. A problem of the audit log is sent once,
+and again when another one appears in it, at most once an hour for one log. A `disk.low` that turns critical (from
 85% to 95% full) is sent again at once, without waiting for the day. It has
 no recovery: once the daily repeat stops, the disk is below 85% again.
 
@@ -1739,6 +1747,8 @@ sheerglass platform accounts operator dana on --reason "second operator"   # or 
 sheerglass platform accounts unlock dana --reason "ticket 42"
 sheerglass platform accounts reset-totp dana --reason "lost phone"
 sheerglass platform audit [--action account.unlock]   # the _platform audit log
+sheerglass platform audit verify [--json]       # checks every audit log and the signing keys; fails unless all are intact
+sheerglass platform audit accept --reason "restored Monday's backup"   # accepts a break whose cause is known; a person's decision, never an agent's
 printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box secret; value on stdin
 sheerglass platform notify channels [--json]    # the box's channels: NAME SERVICE SENDS TO STATE, never a URL
 sheerglass platform notify channels add pager --service ntfy < url.txt    # the URL is read from stdin

@@ -69,10 +69,14 @@ type BoxResult struct {
 	Breaks   []Break
 	// Schema is what is foreign in the database (ReasonSchema).
 	Schema []store.SchemaChange
+	// Locked is true when an organisation's key is missing (ErrLocked).
+	Locked bool
 }
 
 // Result is the state of one log.
 type Result struct {
+	State State
+	LogID string
 	// FirstBad is the first entry that nothing vouches for, 0 when the log is
 	// intact. It may be one that is gone, or one that isn't there yet, when
 	// only the signing key is wrong.
@@ -654,6 +658,9 @@ func (s snapshot) String() string { return fmt.Sprintf("%x", s[:]) }
 // is held, so no write and no checkpoint waits for a check.
 const walkBatch = 1000
 
+// betweenBatches is called after each one, for a test that writes there.
+var betweenBatches = func() {}
+
 // stored is an entry as the walk reads it.
 type stored struct {
 	seq, at, version                     int64
@@ -740,6 +747,7 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 		if err != nil {
 			return out, err
 		}
+		betweenBatches()
 		for _, e := range es {
 			// What an accepted break left is as it is: the seal after it says
 			// whether it has changed since.
@@ -763,9 +771,6 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 			if err != nil {
 				return out, err
 			}
-			if h, ok := c.seen[org]; ok && h.Seq == e.seq && h.LogID == c.run.LogID && h.Hash != hash {
-				p.add(e.seq, e.seq, ReasonHead)
-			}
 			for len(heads) > 0 && heads[0].Seq <= e.seq {
 				if heads[0].Seq == e.seq && heads[0].Hash == hash {
 					out.signedTo = e.seq
@@ -773,6 +778,11 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 					p.add(matched+1, heads[0].Seq, ReasonHead)
 				}
 				matched, heads = heads[0].Seq, heads[1:]
+			}
+			// After the signed heads: what they report already isn't another
+			// problem, or a second look would find more than the first.
+			if h, ok := c.seen[org]; ok && h.Seq == e.seq && h.LogID == c.run.LogID && h.Hash != hash {
+				p.add(e.seq, e.seq, ReasonHead)
 			}
 			out.to = e.seq
 		}
@@ -786,7 +796,9 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 	}
 	switch {
 	case len(heads) > 0:
-		p.add(out.to+1, heads[len(heads)-1].Seq, ReasonMissing)
+		// From the first one that is gone, also when new entries have taken
+		// some of the numbers since.
+		p.add(matched+1, heads[len(heads)-1].Seq, ReasonMissing)
 	case c.signed && out.to > matched:
 		p.add(matched+1, out.to, ReasonUnsigned)
 	}
@@ -921,7 +933,7 @@ func (l *Log) Verify(ctx context.Context, sc *store.Scoped) (Result, error) {
 		p.add(at, at, b.Reason)
 	}
 	p.ps = append(p.ps, c.of(sc.Org()).ps...)
-	out := Result{SignedTo: w.signedTo, OldTo: max(0, c.seals[sc.Org()].seq-1)}
+	out := Result{State: c.stateOf(sc.Org()), LogID: c.run.LogID, SignedTo: w.signedTo, OldTo: max(0, c.seals[sc.Org()].seq-1)}
 	if first, ok := p.first(); ok {
 		out.FirstBad, out.Reason = first.From, first.Reason
 	}
@@ -1013,7 +1025,7 @@ func (c *check) walkAll(ctx context.Context) error {
 }
 
 func (c *check) result(ctx context.Context) (BoxResult, error) {
-	out := BoxResult{LogID: c.run.LogID, Problems: slices.Clone(c.box), Schema: c.schema}
+	out := BoxResult{LogID: c.run.LogID, Problems: slices.Clone(c.box), Schema: c.schema, Locked: len(c.locked) > 0}
 	for _, org := range slices.Sorted(maps.Keys(c.own)) {
 		out.Problems = append(out.Problems, c.own[org].ps...)
 	}

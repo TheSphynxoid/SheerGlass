@@ -442,7 +442,7 @@ func TestServerThatRestartsMovesItsKey(t *testing.T) {
 		clk := clock.NewFake(now)
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
-		go func() { defer close(done); c.l.KeepMoving(ctx, clk) }()
+		go func() { defer close(done); c.l.KeepMoving(ctx, clk, nil) }()
 		c.add(t, "o1", 1)
 		for range int(long / time.Minute) {
 			clk.BlockUntil(1)
@@ -503,7 +503,7 @@ func TestAcceptKeepsTheEvidence(t *testing.T) {
 	if strings.ContainsAny(said, "\x1b\r\u202e") {
 		t.Errorf("in the journal as it is: %q", said)
 	}
-	name, err := b.l.Accept(context.Background(), "vera", "why", false)
+	name, err := b.l.Accept(context.Background(), "vera", "why", b.checkAll(t).Fingerprint(), false)
 	must(t, err)
 	raw, err := os.ReadFile(filepath.Join(b.dir, name))
 	must(t, err)
@@ -548,7 +548,7 @@ func TestAcceptKeepsTheEvidence(t *testing.T) {
 		}
 		return nil
 	}
-	if name, err := b.l.Accept(context.Background(), "vera", "why", false); err == nil || name != "" {
+	if name, err := b.l.Accept(context.Background(), "vera", "why", b.checkAll(t).Fingerprint(), false); err == nil || name != "" {
 		t.Errorf("Accept = %q, %v", name, err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(b.dir, "audit.removed-*")); len(left) != 0 {

@@ -277,6 +277,7 @@ var routes = []struct {
 	{Route{http.MethodGet, "/platform/orgs/{slug}", api.ClassPrivate}, platform, needPlatform, (*UI).platformOrgPage},
 	{Route{http.MethodGet, "/platform/accounts", api.ClassPrivate}, platform, needPlatform, (*UI).platformAccountsPage},
 	{Route{http.MethodGet, "/platform/audit", api.ClassPrivate}, platform, needPlatform, (*UI).platformAuditPage},
+	{Route{http.MethodPost, "/platform/audit/accept", api.ClassPrivate}, platform, needPlatform, (*UI).platformAcceptAudit},
 	{Route{http.MethodGet, "/platform/nodes", api.ClassPrivate}, platform, needPlatform, (*UI).platformNodesPage},
 	{Route{http.MethodPost, "/platform/nodes/{node}/grant", api.ClassPrivate}, platform, needPlatform, (*UI).platformGrantNode},
 	{Route{http.MethodPost, "/platform/nodes/{node}/revoke", api.ClassPrivate}, platform, needPlatform, (*UI).platformRevokeNode},

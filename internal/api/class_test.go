@@ -17,6 +17,7 @@ var reviewedPrivate = []string{
 	"POST /v1/platform/invites", "GET /v1/platform/orgs", "GET /v1/platform/accounts",
 	"PUT /v1/platform/accounts/{account}/operator", "POST /v1/platform/accounts/{account}/unlock",
 	"POST /v1/platform/accounts/{account}/reset-totp", "GET /v1/platform/audit",
+	"GET /v1/platform/audit/verify", "GET /v1/platform/audit/proof", "POST /v1/platform/audit/accept",
 	"PUT /v1/platform/secrets/{name}",
 	"GET /v1/platform/nodes", "PUT /v1/platform/nodes/{node}/grants/{org}", "DELETE /v1/platform/nodes/{node}/grants/{org}",
 	"GET /v1/platform/hosts", "PUT /v1/platform/hosts/{host}", "DELETE /v1/platform/hosts/{host}",

@@ -369,6 +369,58 @@
         },
         "type": "object"
       },
+      "AuditLink": {
+        "description": "AuditLink is one entry of a proof. Content is \"\" for an entry that can't be opened.",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "entry": {
+            "description": "with entries=1: the exact text that was hashed",
+            "type": "string"
+          },
+          "salt": {
+            "description": "with entries=1",
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "AuditProof": {
+        "description": "AuditProof answers GET /v1/audit/proof: what each entry after After adds to the log's hash. Whoever remembers the hash of an entry computes the hash of the newest one from it, and so sees that the log only grew. After is the number asked for, or the first one that a proof can begin after. Start is that entry's hash, \"\" when the log doesn't have the entry.",
+        "properties": {
+          "after": {
+            "type": "integer"
+          },
+          "hash": {
+            "description": "its hash",
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/AuditLink"
+            },
+            "type": "array"
+          },
+          "log_id": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "seq": {
+            "description": "the newest entry",
+            "type": "integer"
+          },
+          "start": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "AuditResponse": {
         "description": "AuditResponse answers GET /v1/audit. Verified is set only with ?verify=1; FirstBad is the seq of the first broken entry (0 = intact).",
         "properties": {
@@ -397,13 +449,29 @@
             },
             "type": "array"
           },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "first_bad": {
             "type": "integer"
+          },
+          "log_id": {
+            "description": "LogID names the log: the fingerprint of its first signing key, \"\" before the first signature. A machine that remembers it sees when the server begins another log.",
+            "type": "string"
           },
           "old_entries": {
             "type": "integer"
           },
           "reason": {
+            "type": "string"
+          },
+          "signed_to": {
+            "description": "the newest signed entry",
+            "type": "integer"
+          },
+          "state": {
+            "description": "State is \"intact\", \"broken\" or \"unknown\": something can't be read, or only what all logs of the server share is wrong. Verified is true only for intact.",
             "type": "string"
           },
           "verified": {
@@ -1798,6 +1866,114 @@
           },
           "up": {
             "description": "since started_at, rounded to the second; \"\" when not running",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformAuditAcceptRequest": {
+        "description": "PlatformAuditAcceptRequest is POST /v1/platform/audit/accept's body: the log id and the problems as they were shown, and why they are right.",
+        "properties": {
+          "leave_out_locked": {
+            "description": "LeaveOutLocked accepts although an organisation's key is missing from the database, because it is lost for good.",
+            "type": "boolean"
+          },
+          "log_id": {
+            "type": "string"
+          },
+          "problems_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformAuditBreak": {
+        "description": "PlatformAuditBreak is a break that was accepted. By and Reason are empty when the entry that says so can't be read.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformAuditProblem": {
+        "description": "PlatformAuditProblem is entries From to To of an organisation's log that the check can't vouch for. Org is its slug, the platform's log \"_platform\", and \"\" for what concerns the keys or every log.",
+        "properties": {
+          "from": {
+            "type": "integer"
+          },
+          "org": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "to": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformAuditVerify": {
+        "description": "PlatformAuditVerify answers GET /v1/platform/audit/verify: the state of every log and of the signing keys. ProblemsID names exactly these problems, for accepting them.",
+        "properties": {
+          "breaks": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformAuditBreak"
+            },
+            "type": "array"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "foreign": {
+            "description": "what is in the database that SheerGlass didn't make",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "from_update": {
+            "description": "FromUpdate is true when the problem is most likely a fault of an update of SheerGlass, which accepting does not put right.",
+            "type": "boolean"
+          },
+          "last_intact": {
+            "description": "LastIntact is when the server's own check last found nothing; zero if it never did.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "locked": {
+            "description": "Locked is true when an organisation's key is missing from the database, so that accepting needs leave_out_locked.",
+            "type": "boolean"
+          },
+          "log_id": {
+            "type": "string"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformAuditProblem"
+            },
+            "type": "array"
+          },
+          "problems_id": {
+            "type": "string"
+          },
+          "removed_file": {
+            "description": "RemovedFile is, after accepting, the file of the server's state folder that has the text of what was removed from the database.",
+            "type": "string"
+          },
+          "state": {
             "type": "string"
           }
         },
@@ -5667,6 +5843,60 @@
         ]
       }
     },
+    "/v1/audit/proof": {
+      "get": {
+        "operationId": "AuditProof",
+        "parameters": [
+          {
+            "description": "The number of the last entry the caller knows (0: none).",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "1 adds each entry's text and salt.",
+            "in": "query",
+            "name": "entries",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditProof"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What each entry of the audit log since one adds to its hash, at most 5000 (500 with entries).",
+        "tags": [
+          "audit"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "audit.read"
+        ]
+      }
+    },
     "/v1/audit/verify": {
       "get": {
         "operationId": "VerifyAudit",
@@ -5692,7 +5922,7 @@
             "description": "An error."
           }
         },
-        "summary": "Verify the audit log's hash chain.",
+        "summary": "Verify the audit log's hashes and signatures.",
         "tags": [
           "audit"
         ],
@@ -8429,6 +8659,134 @@
           }
         },
         "summary": "The platform's audit log.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/audit/accept": {
+      "post": {
+        "description": "Never an agent's. Refused with nothing changed unless the problems are still the ones that problems_id names.",
+        "operationId": "AcceptAuditBreak",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformAuditAcceptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAuditVerify"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Accept the problems of the audit logs: they are sealed as they are, under a new log id.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/audit/proof": {
+      "get": {
+        "operationId": "PlatformAuditProof",
+        "parameters": [
+          {
+            "description": "The number of the last entry the caller knows (0: none).",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "1 adds each entry's text and salt.",
+            "in": "query",
+            "name": "entries",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditProof"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "GET /v1/audit/proof for the platform's audit log.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/audit/verify": {
+      "get": {
+        "operationId": "PlatformAuditVerify",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformAuditVerify"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Check every audit log and the signing keys.",
         "tags": [
           "platform"
         ],

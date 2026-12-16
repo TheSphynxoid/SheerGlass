@@ -290,6 +290,10 @@ func TestNeverForAgents(t *testing.T) {
 		"RevokeNodeGrant": func() error { return svc.RevokeNodeGrant(ctx, a, "box", org) },
 		"RequestCleanup":  func() error { _, err := svc.RequestCleanup(ctx, a, "box"); return err },
 		// Host assignments: an operator's alone.
+		"AcceptAuditBreak": func() error {
+			_, err := svc.AcceptAuditBreak(ctx, a, PlatformAuditAcceptRequest{Reason: "why"})
+			return err
+		},
 		"AssignHost": func() error {
 			_, err := svc.AssignHost(ctx, a, "perline.example.net", HostAssignRequest{Org: "acme"})
 			return err

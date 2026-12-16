@@ -91,7 +91,7 @@ func runAuditAccept(args []string, out io.Writer) error {
 	if u := os.Getenv("SUDO_USER"); u != "" {
 		by = "box (not proven: " + u + ")"
 	}
-	evidence, err := log.Accept(ctx, by, *reason, *leaveOut)
+	evidence, err := log.Accept(ctx, by, *reason, was.Fingerprint(), *leaveOut)
 	if evidence != "" {
 		fmt.Fprintf(out, "What was removed from the database is in %s.\n", filepath.Join(cfg.StateDir, evidence))
 	}

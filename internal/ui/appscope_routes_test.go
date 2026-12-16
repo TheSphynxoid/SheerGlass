@@ -95,7 +95,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /approvals": member, "GET /approvals/{id}": member, "POST /approvals/reauth": member,
 		"POST /approvals/{id}/approve": member, "POST /approvals/{id}/deny": member, "POST /approvals/{id}/fill": member,
 		"GET /platform": platform, "GET /platform/orgs": platform, "GET /platform/orgs/{slug}": platform,
-		"GET /platform/accounts": platform, "GET /platform/audit": platform, "POST /platform/invites": platform,
+		"GET /platform/accounts": platform, "GET /platform/audit": platform, "POST /platform/audit/accept": platform, "POST /platform/invites": platform,
 		"POST /platform/accounts/{account}/operator": platform, "POST /platform/accounts/{account}/unlock": platform,
 		"POST /platform/accounts/{account}/reset-totp": platform,
 		"GET /platform/nodes":                          platform, "POST /platform/nodes/{node}/grant": platform, "POST /platform/nodes/{node}/revoke": platform,

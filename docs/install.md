@@ -1779,6 +1779,14 @@ number and the hash of the newest entry of each log, and nothing secret. The
 server writes it once a minute while something is logged, when the key moves and
 when it stops, and compares the database with it when it starts.
 
+**The server checks by itself:** everything once it has run for a quarter of an
+hour and then once a day, and what is new every 15 minutes. Once the check of
+everything takes longer than a minute, it is done once a week, and daily only
+what came since. A break raises `audit.broken` to the owners and admins of the
+organisation whose log it is, and `audit.box_broken` to the operators. The Audit
+pages say when the log was last checked. Nothing else stops: deploys, backups
+and upgrades go on.
+
 **What the check finds.** Somebody who can write the database, but has neither
 the keys nor control of the server, can do damage, but not unseen:
 

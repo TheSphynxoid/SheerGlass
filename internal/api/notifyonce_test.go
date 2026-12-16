@@ -203,6 +203,10 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 				watchAt(t, r.svc, now)
 			}}
 		},
+		notify.AuditBroken:      func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, false)} },
+		notify.AuditBoxBroken:   func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, false)} },
+		notify.AuditAccepted:    func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, true)} },
+		notify.AuditBoxAccepted: func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, true)} },
 	}
 	for _, k := range notify.Kinds() {
 		t.Run(string(k), func(t *testing.T) {
@@ -226,5 +230,22 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 				t.Errorf("%s made twice in 8 minutes sent %d messages, want 1", k, sent)
 			}
 		})
+	}
+}
+
+// breakLog changes o1's log and has it checked; with mend, that was told of
+// before, and the entry is as it was again.
+func breakLog(t *testing.T, f auditFixture, mend bool) func(int, time.Time) {
+	return func(n int, now time.Time) {
+		if n == 1 {
+			f.sql(t, `UPDATE audit SET target='x' WHERE org_id=? AND seq=2`, f.o1)
+			if mend {
+				f.check(t, now.Add(-time.Hour).Sub(f.t0), 0, true)
+				f.sql(t, `UPDATE audit SET target='s3cret-target' WHERE org_id=? AND seq=2`, f.o1)
+			}
+		}
+		if err := f.svc.CheckAudit(context.Background(), now, 0, true); err != nil {
+			t.Error(err)
+		}
 	}
 }

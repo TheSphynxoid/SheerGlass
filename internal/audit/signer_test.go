@@ -120,7 +120,11 @@ func (b box) accept(t testing.TB, by, reason string) error {
 }
 
 func (b box) acceptFor(ctx context.Context, by, reason string, leaveOut bool) error {
-	_, err := b.l.Accept(ctx, by, reason, leaveOut)
+	seen, err := b.l.CheckAll(ctx, 0)
+	if err != nil {
+		return err
+	}
+	_, err = b.l.Accept(ctx, by, reason, seen.Fingerprint(), leaveOut)
 	return err
 }
 

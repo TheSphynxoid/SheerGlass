@@ -505,8 +505,6 @@ listed.
   stopped, and whoever controls it can start another log.
   Fix: the CLI and the nodes remember the last head they saw, and check that the
   log continues it.
-- **The audit log is checked only when somebody asks,** and by an upgrade. Fix: a
-  check after each start and once a day, with an alert.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
   organisation's settings, secrets, members, invites, tokens and sessions,
   but its audit chain is append-only and is kept, under an org id no

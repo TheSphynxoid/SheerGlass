@@ -617,6 +617,47 @@ func (c *Client) VerifyAudit(ctx context.Context) (*AuditVerifyResponse, error) 
 	return &out, nil
 }
 
+// AuditProof is what each entry of the organisation's log after after adds to
+// its hash, one page of it; entries adds the entries themselves.
+func (c *Client) AuditProof(ctx context.Context, after int64, entries bool) (*AuditProof, error) {
+	return c.auditProof(ctx, "/v1/audit/proof", after, entries)
+}
+
+// PlatformAuditProof is AuditProof for the platform's log (operators only).
+func (c *Client) PlatformAuditProof(ctx context.Context, after int64, entries bool) (*AuditProof, error) {
+	return c.auditProof(ctx, "/v1/platform/audit/proof", after, entries)
+}
+
+func (c *Client) auditProof(ctx context.Context, path string, after int64, entries bool) (*AuditProof, error) {
+	path += "?after=" + strconv.FormatInt(after, 10)
+	if entries {
+		path += "&entries=1"
+	}
+	var out AuditProof
+	if _, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PlatformAuditVerify checks every audit log on the server (operators only).
+func (c *Client) PlatformAuditVerify(ctx context.Context) (*PlatformAuditVerify, error) {
+	var out PlatformAuditVerify
+	if _, err := c.do(ctx, http.MethodGet, "/v1/platform/audit/verify", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AcceptAuditBreak accepts the problems that req names (operators only).
+func (c *Client) AcceptAuditBreak(ctx context.Context, req PlatformAuditAcceptRequest) (*PlatformAuditVerify, error) {
+	var out PlatformAuditVerify
+	if _, err := c.do(ctx, http.MethodPost, "/v1/platform/audit/accept", c.Token, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Backups returns every resource's backup state.
 func (c *Client) Backups(ctx context.Context) ([]BackupStatus, error) {
 	var out []BackupStatus

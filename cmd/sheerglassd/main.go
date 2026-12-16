@@ -472,7 +472,11 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	go runOAuthSweep(ctx, srv.Service(), time.Hour)
 	go runRenames(ctx, srv.Service(), s.opts.RenameWake, renameEvery, renameSettle, clock.Real)
 	go runSettle(ctx, srv.Service(), settleEvery, clock.Real)
-	go s.opts.Audit.KeepMoving(ctx, clock.Real)
+	go s.opts.Audit.KeepMoving(ctx, clock.Real, func(ctx context.Context, from int64, daily bool) {
+		if err := srv.Service().CheckAudit(ctx, time.Now(), from, daily); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(logw, "sheerglassd: %v\n", err)
+		}
+	})
 	go s.opts.Audit.KeepHeads(ctx, clock.Real)
 	defer func() { // before the database is closed
 		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

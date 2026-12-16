@@ -173,6 +173,8 @@ type Service struct {
 	deliver deliverState
 	// watch is the notification watcher's state (notifywatch.go).
 	watch watchState
+	// audits is what the checks of the audit logs remember.
+	audits auditWatch
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex

@@ -557,7 +557,7 @@ func TestIdleServerMovesDaily(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); b.l.KeepMoving(ctx, clk) }()
+	go func() { defer close(done); b.l.KeepMoving(ctx, clk, nil) }()
 	period := func() int64 { return b.int(t, `SELECT MAX(epoch) FROM audit_epochs`) }
 	wait := func(times int) {
 		for range times {

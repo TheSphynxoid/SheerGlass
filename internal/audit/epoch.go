@@ -588,6 +588,9 @@ func (l *Log) catchUp(ctx context.Context, sc *store.Scoped, w *walked, to int64
 	}
 }
 
+// ErrOtherProblems refuses to accept what the person didn't see.
+var ErrOtherProblems = errors.New("audit: the problems are not the ones that were shown")
+
 // ErrLocked refuses to accept a break while an organisation's key is missing.
 var ErrLocked = errors.New("audit: the key of these organisations' records is missing from the database, so their entries can't be judged")
 
@@ -597,7 +600,9 @@ var ErrIntact = errors.New("audit: the log is intact, so there is nothing to acc
 // Accept begins a new run of signing keys, with a new log id, over logs that
 // are broken or whose key is lost. Nothing is repaired: what is there is sealed
 // as it is, and every later check names the break with by and reason, which go
-// into the platform's log. by is a person; an AI agent must never get here.
+// into the platform's log. seen is the Fingerprint of what the person was shown:
+// with other problems by now, nothing changes (ErrOtherProblems). by is a
+// person; an AI agent must never get here.
 //
 // An organisation's key that is missing just now is no break to accept
 // (ErrLocked): its entries may be as they should. leaveOut is for one that is
@@ -606,7 +611,7 @@ var ErrIntact = errors.New("audit: the log is intact, so there is nothing to acc
 // What it takes out of the database is first written to a file of the state
 // folder, whose name it returns ("" for nothing): what a trigger did is the best
 // trace of who made it.
-func (l *Log) Accept(ctx context.Context, by, reason string, leaveOut bool) (evidence string, err error) {
+func (l *Log) Accept(ctx context.Context, by, reason, seen string, leaveOut bool) (evidence string, err error) {
 	by, reason = strings.TrimSpace(by), strings.TrimSpace(reason)
 	if l.signer == nil || by == "" || reason == "" {
 		return "", errors.New("audit: accepting a break needs a person and a reason")
@@ -624,6 +629,9 @@ func (l *Log) Accept(ctx context.Context, by, reason string, leaveOut bool) (evi
 	}
 	if len(was.Problems) == 0 {
 		return "", ErrIntact
+	}
+	if was.Fingerprint() != seen {
+		return "", ErrOtherProblems
 	}
 	if len(c.locked) > 0 && !leaveOut {
 		return "", fmt.Errorf("%w: %s", ErrLocked, store.Printed(strings.Join(c.locked, ", ")))
@@ -717,7 +725,11 @@ func (l *Log) forTheRecord(ctx context.Context, all []Problem) ([]recorded, stri
 // written, and once a day otherwise, until ctx ends. It counts its own waits, so
 // a clock that jumps changes nothing, except that a key which is more than a day
 // old when the server starts is moved after two minutes.
-func (l *Log) KeepMoving(ctx context.Context, clk clock.Clock) {
+//
+// check, if any, is called after each wait, so never before the key had its turn
+// to move, with the period that was the newest before it: what was written since
+// then is to be checked. daily is true once a day.
+func (l *Log) KeepMoving(ctx context.Context, clk clock.Clock, check func(ctx context.Context, from int64, daily bool)) {
 	starting := func(is bool) {
 		l.state.mu.Lock()
 		l.state.starting = is
@@ -725,33 +737,47 @@ func (l *Log) KeepMoving(ctx context.Context, clk clock.Clock) {
 	}
 	starting(true)
 	defer starting(false)
-	wait := l.firstWait(ctx)
-	for idle := 1; clk.Sleep(ctx, wait) == nil; idle++ {
+	wait, idle := l.firstWait(ctx), 0
+	for n := 1; clk.Sleep(ctx, wait) == nil; n++ {
+		idle++
+		from := l.newestPeriod(ctx)
 		due, err := l.due(ctx)
 		due = due || wait == moveSoon
 		wait = moveEvery
-		if err == nil && !due && idle < idleMoves {
-			starting(false)
-			continue
+		if err != nil || due || idle >= idleMoves {
+			if err == nil {
+				err = l.Start(ctx)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil || errors.Is(err, ErrNotErased) {
+				idle = 0
+			}
+			l.state.mu.Lock()
+			l.state.stale = idle >= staleMoves
+			l.state.mu.Unlock()
+			if err != nil {
+				l.note("", err.Error(), fmt.Sprintf("audit: the signing key didn't move on as it should: %v", err))
+			} else {
+				l.note("", "", "")
+			}
 		}
-		if err == nil {
-			err = l.Start(ctx)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if err == nil || errors.Is(err, ErrNotErased) {
-			idle = 0
-		}
-		l.state.mu.Lock()
-		l.state.stale, l.state.starting = idle >= staleMoves, false
-		l.state.mu.Unlock()
-		if err != nil {
-			l.note("", err.Error(), fmt.Sprintf("audit: the signing key didn't move on as it should: %v", err))
-		} else {
-			l.note("", "", "")
+		starting(false)
+		if check != nil {
+			check(ctx, from, n%idleMoves == 0)
 		}
 	}
+}
+
+// newestPeriod is the number of the newest signing period, 0 (check everything)
+// when there is none or it can't be read.
+func (l *Log) newestPeriod(ctx context.Context) int64 {
+	p, _, err := l.st.AuditPeriod(ctx, 0)
+	if err != nil {
+		return 0
+	}
+	return p.Number
 }
 
 // firstWait is how long after a start the key is looked at.

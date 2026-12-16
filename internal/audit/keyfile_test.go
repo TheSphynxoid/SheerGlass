@@ -75,7 +75,7 @@ func TestKeyThatStandsStill(t *testing.T) {
 	clk := clock.NewFake(time.Unix(0, 0))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); b.l.KeepMoving(ctx, clk) }()
+	go func() { defer close(done); b.l.KeepMoving(ctx, clk, nil) }()
 	wait := func(n int) {
 		for range n {
 			clk.BlockUntil(1)

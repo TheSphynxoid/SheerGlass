@@ -222,3 +222,14 @@ func periodsHash(ps []store.AuditPeriod) []byte {
 	sum := sha256.Sum256(parts(tagPeriods, hs...))
 	return sum[:]
 }
+
+// ReadEntry reads an entry's number, organisation and time from its text.
+func ReadEntry(text string) (seq int64, org string, at time.Time, err error) {
+	var e struct {
+		Seq int64     `json:"seq"`
+		Org string    `json:"org_id"`
+		At  time.Time `json:"at"`
+	}
+	err = json.Unmarshal([]byte(text), &e)
+	return e.Seq, e.Org, e.At, err
+}

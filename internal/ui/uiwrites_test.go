@@ -27,6 +27,7 @@ const (
 // uiExempt are the service writes no UI route reaches, each with its
 // reason.
 var uiExempt = map[string]string{
+	"CheckAudit":        exemptMachinery, // the server's own check of the audit logs, on its schedule
 	"AutoUpdate":        exemptMachinery, // the server's own update check, on its schedule
 	"ExchangeCode":      exemptMachinery, // the OAuth token endpoint: a client trades its code
 	"JobTick":           exemptMachinery, // the server's job scheduler

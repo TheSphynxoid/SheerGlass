@@ -74,6 +74,7 @@ commands:
   logs <app> [service|resource] [-f] [--since 1h]
   metrics <app> [--json]
   audit [--verify] [--json]
+  audit verify [--json]          (check that the audit log is complete and unchanged)
   recovery-key confirm           (after storing the recovery key off this box)
   join-token [--replace <node>]  (mint a node join token, shown once)
   orgs create <slug> [--name N]  (a new organisation; you become its owner)
@@ -132,6 +133,9 @@ commands:
                                  (a lost device: ends its sessions and tokens; it sets TOTP up again)
   platform secret set <NAME>     (operators: one of the box's own secrets; the value is read from stdin)
   platform audit [--action A]    (operators: the platform audit log)
+  platform audit verify [--json] (operators: check every audit log and the signing keys)
+  platform audit accept --reason "..." [--leave-out-locked]
+                                 (operators: accept a break whose cause you know; every later check still names it)
   platform notify channels [--json]
                                  (operators: the box's channels; every box event goes to each)
   platform notify channels add <name> --service S

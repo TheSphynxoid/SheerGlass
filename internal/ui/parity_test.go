@@ -118,6 +118,8 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/platform/accounts/{account}/unlock", APIHandler: "handleUnlockAccount", CLI: "platform accounts unlock"},
 	{UIRoute: "POST /platform/accounts/{account}/reset-totp", UIHandler: "platformResetTOTP", ServiceMethod: "ResetTOTP",
 		APIRoute: "POST /v1/platform/accounts/{account}/reset-totp", APIHandler: "handleResetTOTP", CLI: "platform accounts reset-totp"},
+	{UIRoute: "POST /platform/audit/accept", UIHandler: "platformAcceptAudit", ServiceMethod: "AcceptAuditBreak",
+		APIRoute: "POST /v1/platform/audit/accept", APIHandler: "handleAcceptAuditBreak", CLI: "platform audit accept"},
 	{UIRoute: "POST /platform/nodes/{node}/grant", UIHandler: "platformGrantNode", ServiceMethod: "GrantNode",
 		APIRoute: "PUT /v1/platform/nodes/{node}/grants/{org}", APIHandler: "handleGrantNode", CLI: "platform nodes grant"},
 	{UIRoute: "POST /platform/nodes/{node}/revoke", UIHandler: "platformRevokeNode", ServiceMethod: "RevokeNodeGrant",
@@ -278,6 +280,8 @@ var parityForm = map[string]url.Values{
 	"POST /platform/accounts/{account}/operator":   {"reason": {"covering the rota"}, "on": {"true"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/unlock":     {"reason": {"locked out"}, "confirm": {"yes"}},
 	"POST /platform/accounts/{account}/reset-totp": {"reason": {"lost phone"}, "confirm": {"yes"}},
+	// Nothing is wrong with the logs: refused.
+	"POST /platform/audit/accept": {"log_id": {"x"}, "problems_id": {"x"}, "reason": {"restored a backup"}},
 	// The fixture's node and host: the grant exists already; the revoke is
 	// refused while the organisation uses the node; the host lies in no
 	// managed zone. Each answer is the page with its note or refusal.

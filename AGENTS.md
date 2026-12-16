@@ -359,6 +359,22 @@ code:
   looking intact. `TestServerThatRestartsMovesItsKey` keeps the key moving.
   `cmd/sheerglassd` makes its logs with `newLog` alone, which signs
   (`TestEveryCommandSignsItsEntries`). Only the running server moves the key.
+- `internal/api` and `internal/audit` guard the check that runs by itself.
+  `TestBrokenLogAlertsByItself` raises a break with the organisation whose log
+  it is in, `TestOneAlertForAllLogs` what concerns every log once, with the
+  operators. `TestCouldNotCheckIsNotIntact` keeps a check that could not finish,
+  or a missing key, from counting as intact or as an attack, and makes it
+  critical after a day. `TestABreakKeepsItsName` and
+  `TestChangingBreakIsNoFlood` keep one break to one message, however many
+  entries are written after it. `TestAuditAlertHoldsNoContent` keeps entries out
+  of the messages, and `TestServerKeepsWorkingWithABrokenLog` keeps a break from
+  stopping any work. `TestDailyCheckStaysQuick` and `TestCheckHoldsUpNoWrite`
+  keep the check short and out of the way. Only a person accepts a break, with a
+  reason, and only what they were shown: `TestAcceptRefused`. A proof goes to a
+  member who reads the whole log (`TestProofNeedsWholeLog`) and gives nothing to
+  guess old entries with (`TestProofGivesNothingToGuessWith`).
+  `TestUpgradeJudgesTheAuditLog` (`cmd/sheerglassd`) stops an upgrade only for a
+  log that was intact before it.
 - `internal/notify` and `internal/api` guard notifications. A notifier never
   fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
   through `notify.Egress`, which refuses private addresses

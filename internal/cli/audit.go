@@ -10,11 +10,14 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
 
-// audit prints the audit log; with --verify it also checks the hash chain
-// and fails if it is broken.
+// audit prints the audit log; with --verify it also checks it as `audit verify`
+// does, and fails if it does not check out.
 func (c *CLI) audit(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "verify" {
+		return c.auditVerify(ctx, args[1:])
+	}
 	f := c.newFlags("audit", "audit [--verify] [--source cli|ui|agent|system] [--app NAME] [--json]")
-	verify := f.Bool("verify", false, "check the hash chain")
+	verify := f.Bool("verify", false, "check the log as well, as audit verify does")
 	source := f.String("source", "", "only entries from cli, ui, agent or system")
 	app := f.String("app", "", "only entries about this app")
 	jsonOut := f.Bool("json", false, "print JSON (with --verify, verified and first_bad too)")
@@ -52,16 +55,7 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
-	v, err := cl.VerifyAudit(ctx)
-	var he *api.Error
-	if errors.As(err, &he) && he.Status == http.StatusNotFound {
-		// An older server without /v1/audit/verify: ask the list instead.
-		old, lerr := cl.AuditList(ctx, api.AuditQuery{Limit: 1, Verify: true})
-		if lerr != nil {
-			return errors.Join(listErr, lerr)
-		}
-		v, err = &api.AuditVerifyResponse{Verified: old.Verified != nil && *old.Verified, FirstBad: old.FirstBad}, nil
-	}
+	v, err := verifyAudit(ctx, cl)
 	if err != nil {
 		return errors.Join(listErr, err)
 	}
@@ -71,32 +65,91 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 		}
 	}
 	if !*jsonOut {
-		for _, b := range v.Breaks {
-			if b.FirstBad > 0 {
-				fmt.Fprintf(c.Stdout, "! An operator accepted a break of this log on %s: it was broken from entry %d on.\n", when(b.At), b.FirstBad)
-			} else {
-				fmt.Fprintf(c.Stdout, "! An operator had the logs signed anew on %s, for a break that was not in this log.\n", when(b.At))
-			}
+		c.printAuditState(v)
+	}
+	return errors.Join(auditVerdict(v), listErr)
+}
+
+// verifyAudit asks the server to check the organisation's log.
+func verifyAudit(ctx context.Context, cl *api.Client) (*api.AuditVerifyResponse, error) {
+	v, err := cl.VerifyAudit(ctx)
+	var he *api.Error
+	if errors.As(err, &he) && he.Status == http.StatusNotFound {
+		// An older server without /v1/audit/verify: ask the list instead.
+		old, err := cl.AuditList(ctx, api.AuditQuery{Limit: 1, Verify: true})
+		if err != nil {
+			return nil, err
+		}
+		return &api.AuditVerifyResponse{Verified: old.Verified != nil && *old.Verified, FirstBad: old.FirstBad}, nil
+	}
+	return v, err
+}
+
+// auditVerify checks the organisation's log and fails unless it is intact.
+func (c *CLI) auditVerify(ctx context.Context, args []string) error {
+	f := c.newFlags("audit verify", "audit verify [--json]")
+	jsonOut := f.Bool("json", false, "print JSON")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	v, err := verifyAudit(ctx, cl)
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		if err := printJSON(c.Stdout, v); err != nil {
+			return err
+		}
+	} else {
+		c.printAuditState(v)
+	}
+	return auditVerdict(v)
+}
+
+// printAuditState prints the accepted breaks, and what an intact log proves.
+func (c *CLI) printAuditState(v *api.AuditVerifyResponse) {
+	for _, b := range v.Breaks {
+		if b.FirstBad > 0 {
+			fmt.Fprintf(c.Stdout, "! An operator accepted a break of this log on %s: it was broken from entry %d on.\n", when(b.At), b.FirstBad)
+		} else {
+			fmt.Fprintf(c.Stdout, "! An operator had the logs signed anew on %s, for a break that was not in this log.\n", when(b.At))
 		}
 	}
 	if !v.Verified {
-		err := fmt.Errorf("audit chain broken at seq %d", v.FirstBad)
-		if v.Reason != "" {
-			err = fmt.Errorf("%w: %s", err, v.Reason)
-		}
-		return errors.Join(err, listErr)
+		return
 	}
-	if !*jsonOut {
-		fmt.Fprintln(c.Stdout, "audit chain intact")
-		if v.OldEntries > 0 {
-			what := "the log was signed"
-			if len(v.Breaks) > 0 {
-				what = "the last accepted break"
-			}
-			fmt.Fprintf(c.Stdout, "Entries 1 to %d were there before %s: the check proves that they have not changed since then, not before.\n", v.OldEntries, what)
+	fmt.Fprintln(c.Stdout, "audit chain intact")
+	if v.OldEntries > 0 {
+		what := "the log was signed"
+		if len(v.Breaks) > 0 {
+			what = "the last accepted break"
 		}
+		fmt.Fprintf(c.Stdout, "Entries 1 to %d were there before %s: the check proves that they have not changed since then, not before.\n", v.OldEntries, what)
 	}
-	return listErr
+}
+
+// auditVerdict is nil for an intact log. A log that can't be checked is not
+// called broken.
+func auditVerdict(v *api.AuditVerifyResponse) error {
+	if v.Verified {
+		return nil
+	}
+	what, then := "audit chain broken", "A restored backup explains this as well as somebody changing the log. Ask an operator of this server; if nobody knows of a cause, treat it as a break-in"
+	if v.State == "unknown" {
+		what, then = "the audit log can't be checked", "Nothing says that this log was changed, but it can't be ruled out. An operator of this server sees more with `sheerglass platform audit verify`"
+	}
+	if v.Reason == "" {
+		return fmt.Errorf("%s at seq %d", what, v.FirstBad)
+	}
+	return fmt.Errorf("%s at seq %d: %s. %s", what, v.FirstBad, v.Reason, then)
 }
 
 // auditTarget is e's target as the tables print it, with a mark when the

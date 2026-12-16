@@ -622,6 +622,16 @@ type AuditVerifyResponse struct {
 	FirstBad   int64  `json:"first_bad,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	OldEntries int64  `json:"old_entries,omitempty"`
+	// State is "intact", "broken" or "unknown": something can't be read, or
+	// only what all logs of the server share is wrong. Verified is true only for
+	// intact.
+	State string `json:"state"`
+	// LogID names the log: the fingerprint of its first signing key, "" before
+	// the first signature. A machine that remembers it sees when the server
+	// begins another log.
+	LogID     string    `json:"log_id,omitempty"`
+	SignedTo  int64     `json:"signed_to,omitempty"` // the newest signed entry
+	CheckedAt time.Time `json:"checked_at,omitzero"`
 	// Breaks are the breaks that an operator accepted. They stay here for good,
 	// also while Verified is true.
 	Breaks []AuditBreak `json:"breaks,omitempty"`
@@ -633,6 +643,84 @@ type AuditVerifyResponse struct {
 type AuditBreak struct {
 	At       time.Time `json:"at"`
 	FirstBad int64     `json:"first_bad,omitempty"`
+}
+
+// AuditProof answers GET /v1/audit/proof: what each entry after After adds to
+// the log's hash. Whoever remembers the hash of an entry computes the hash of
+// the newest one from it, and so sees that the log only grew. After is the
+// number asked for, or the first one that a proof can begin after. Start is that
+// entry's hash, "" when the log doesn't have the entry.
+type AuditProof struct {
+	LogID string      `json:"log_id"`
+	Org   string      `json:"org"`
+	After int64       `json:"after"`
+	Start string      `json:"start"`
+	Links []AuditLink `json:"links"`
+	Seq   int64       `json:"seq"`  // the newest entry
+	Hash  string      `json:"hash"` // its hash
+}
+
+// AuditLink is one entry of a proof. Content is "" for an entry that can't be
+// opened.
+type AuditLink struct {
+	Seq     int64  `json:"seq"`
+	Content string `json:"content"`
+	Salt    string `json:"salt,omitempty"`  // with entries=1
+	Entry   string `json:"entry,omitempty"` // with entries=1: the exact text that was hashed
+}
+
+// PlatformAuditVerify answers GET /v1/platform/audit/verify: the state of every
+// log and of the signing keys. ProblemsID names exactly these problems, for
+// accepting them.
+type PlatformAuditVerify struct {
+	State     string    `json:"state"`
+	LogID     string    `json:"log_id,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
+	// LastIntact is when the server's own check last found nothing; zero if it
+	// never did.
+	LastIntact time.Time              `json:"last_intact,omitzero"`
+	Problems   []PlatformAuditProblem `json:"problems"`
+	ProblemsID string                 `json:"problems_id,omitempty"`
+	// Locked is true when an organisation's key is missing from the database, so
+	// that accepting needs leave_out_locked.
+	Locked bool `json:"locked,omitempty"`
+	// FromUpdate is true when the problem is most likely a fault of an update of
+	// SheerGlass, which accepting does not put right.
+	FromUpdate bool                 `json:"from_update,omitempty"`
+	Foreign    []string             `json:"foreign,omitempty"` // what is in the database that SheerGlass didn't make
+	Breaks     []PlatformAuditBreak `json:"breaks"`
+	// RemovedFile is, after accepting, the file of the server's state folder
+	// that has the text of what was removed from the database.
+	RemovedFile string `json:"removed_file,omitempty"`
+}
+
+// PlatformAuditProblem is entries From to To of an organisation's log that the
+// check can't vouch for. Org is its slug, the platform's log "_platform", and ""
+// for what concerns the keys or every log.
+type PlatformAuditProblem struct {
+	Org    string `json:"org,omitempty"`
+	From   int64  `json:"from,omitempty"`
+	To     int64  `json:"to,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// PlatformAuditBreak is a break that was accepted. By and Reason are empty when
+// the entry that says so can't be read.
+type PlatformAuditBreak struct {
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Reason string    `json:"reason"`
+}
+
+// PlatformAuditAcceptRequest is POST /v1/platform/audit/accept's body: the log
+// id and the problems as they were shown, and why they are right.
+type PlatformAuditAcceptRequest struct {
+	LogID      string `json:"log_id"`
+	ProblemsID string `json:"problems_id"`
+	Reason     string `json:"reason"`
+	// LeaveOutLocked accepts although an organisation's key is missing from the
+	// database, because it is lost for good.
+	LeaveOutLocked bool `json:"leave_out_locked,omitempty"`
 }
 
 // SettingView is one platform setting as the CLI and the UI show it: what

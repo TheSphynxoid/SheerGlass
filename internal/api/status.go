@@ -345,7 +345,8 @@ func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p pri
 		serviceError(w, err)
 		return
 	}
-	out := AuditVerifyResponse{Verified: res.FirstBad == 0, FirstBad: res.FirstBad, Reason: res.Reason, OldEntries: res.OldTo}
+	out := AuditVerifyResponse{Verified: res.FirstBad == 0, FirstBad: res.FirstBad, Reason: res.Reason, OldEntries: res.OldTo,
+		State: string(res.State), LogID: res.LogID, SignedTo: res.SignedTo, CheckedAt: s.now().UTC()}
 	for _, b := range res.Breaks {
 		out.Breaks = append(out.Breaks, AuditBreak{At: b.At, FirstBad: b.FirstBad})
 	}

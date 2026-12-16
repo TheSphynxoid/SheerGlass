@@ -53,6 +53,10 @@ const (
 	TokenExpiring     Kind = "token.expiring"
 	ChannelDisabled   Kind = "notify.channel_disabled"
 	UpgradeAvailable  Kind = "upgrade.available"
+	AuditBroken       Kind = "audit.broken"
+	AuditAccepted     Kind = "audit.accepted"
+	AuditBoxBroken    Kind = "audit.box_broken"
+	AuditBoxAccepted  Kind = "audit.box_accepted"
 )
 
 type kindInfo struct {
@@ -89,6 +93,7 @@ var kinds = []Kind{
 	NodeDown, NodeRecovered,
 	DiskLow, CleanupFailed, CertExpiring,
 	TokenExpiring, ChannelDisabled, UpgradeAvailable,
+	AuditBroken, AuditAccepted, AuditBoxBroken, AuditBoxAccepted,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -110,6 +115,10 @@ var kindTable = map[Kind]kindInfo{
 	TokenExpiring:     {severity: Info, scope: ScopeOrg, incident: true},
 	ChannelDisabled:   {severity: Warning, scope: ScopeOrg, window: window15},
 	UpgradeAvailable:  {severity: Info, scope: ScopeBox, incident: true},
+	AuditBroken:       {severity: Critical, scope: ScopeOrg, incident: true},
+	AuditAccepted:     {severity: Info, scope: ScopeOrg, recovers: []Kind{AuditBroken}},
+	AuditBoxBroken:    {severity: Critical, scope: ScopeBox, incident: true},
+	AuditBoxAccepted:  {severity: Info, scope: ScopeBox, recovers: []Kind{AuditBoxBroken}},
 }
 
 // Kinds lists every kind, in the spec's order.
@@ -122,7 +131,8 @@ func (k Kind) Valid() bool {
 }
 
 // Severity is the kind's severity in the spec's table. DiskLow is Warning;
-// its raiser sets Critical on the event at 95%.
+// its raiser sets Critical on the event at 95%. AuditBroken and AuditBoxBroken
+// are Critical; their raiser sets Warning while a log only can't be checked.
 func (k Kind) Severity() Severity { return kindTable[k].severity }
 
 // Scope is the kind's scope in the spec's table.
@@ -214,15 +224,18 @@ func (e Event) severity() Severity {
 }
 
 // Key is the event's dedup key. It names the app by its id, never its
-// name, so a new app on a freed name starts with no state. DiskLow's key
-// carries the severity, so a warning that turns critical is sent again.
+// name, so a new app on a freed name starts with no state. The key of a
+// kind whose severity varies (graded) carries it, so a warning that turns
+// critical is sent again.
 func (e Event) Key() string {
 	k := string(e.Kind) + "/" + e.AppID + "/" + e.Node + "/" + e.Subject
-	if e.Kind == DiskLow {
+	if e.Kind.graded() {
 		k += "/" + string(e.severity())
 	}
 	return k
 }
+
+func (k Kind) graded() bool { return k == DiskLow || k == AuditBroken || k == AuditBoxBroken }
 
 // ClearsKeys lists, for a recovery, the key of each kind it closes with the
 // event's app, node and subject; nil for any other kind.
@@ -233,7 +246,13 @@ func (e Event) ClearsKeys() []string {
 	}
 	keys := make([]string, 0, len(rec))
 	for _, k := range rec {
-		keys = append(keys, Event{Kind: k, AppID: e.AppID, Node: e.Node, Subject: e.Subject}.Key())
+		c := Event{Kind: k, AppID: e.AppID, Node: e.Node, Subject: e.Subject}
+		if k.graded() {
+			c.Severity = Warning
+			keys = append(keys, c.Key())
+			c.Severity = Critical
+		}
+		keys = append(keys, c.Key())
 	}
 	return keys
 }
