@@ -65,6 +65,16 @@ func TestUndeployedAppPages(t *testing.T) {
 			}
 		}
 	}
+	// Who may move a deployed app is not offered to move this one.
+	if _, err := f.svc.CreateOrg(ctx, apiActor(f.uiFixture, f.dana), "acme", "Acme"); err != nil {
+		t.Fatal(err)
+	}
+	if page := getPage(t, f, "/apps/galerie"); !strings.Contains(page, `id="app-move"`) {
+		t.Error("a deployed app cannot be moved: the test shows nothing")
+	}
+	if page := getPage(t, f, "/apps/shop"); strings.Contains(page, `id="app-move"`) || !strings.Contains(page, `id="app-rename"`) {
+		t.Error("shop offers a move, or no rename")
+	}
 	// Its secrets are set on its page, as any app's.
 	res, b := f.hxPost(t, "/apps/shop/secrets", url.Values{"name": {"SECOND"}, "value": {"sh0p-v4lue-0002"}})
 	if res.StatusCode != http.StatusOK || !strings.Contains(b, "SECOND") || strings.Contains(b, "sh0p-v4lue") {
@@ -114,5 +124,18 @@ func TestUndeployedAppScopedUI(t *testing.T) {
 	}
 	if res := f.get(t, c, "/secrets", nil); res.StatusCode != http.StatusForbidden {
 		t.Errorf("/secrets: %d, want 403", res.StatusCode)
+	}
+}
+
+// The Overview is drawn again every few seconds for each person who has it
+// open: it reads the apps once, with Status, and asks only for the names of
+// the others. Apps reads every app's spec and deployment again.
+func TestOverviewReadsTheAppsOnce(t *testing.T) {
+	files := parsePackage(t, ".")
+	if calls, found := callsMethod(files, "UI", "overviewBody", "Status"); !found || !calls {
+		t.Fatal("overviewBody does not read Status: the test looks at nothing")
+	}
+	if calls, _ := callsMethod(files, "UI", "overviewBody", "Apps"); calls {
+		t.Error("overviewBody calls Apps besides Status")
 	}
 }

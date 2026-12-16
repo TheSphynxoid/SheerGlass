@@ -346,7 +346,8 @@ An app exists from its first secret on: `sheerglass secret set`, or **New app**
 on the Apps page, makes it. Until its first deploy its status is `none` ("Not
 deployed" in the web UI), it has no spec, node, domain or deployment
 (`latest_deployment` is null), and nothing warns of it. It can be renamed, not
-moved. Neither a secret nor an app can be deleted.
+moved; a command that needs a deploy (`env`, `redeploy`, `run`) answers
+`app "<name>" was never deployed: deploy it first` (409). Neither a secret nor an app can be deleted.
 
 ### Deploy an app
 
@@ -1689,7 +1690,7 @@ as `notify.mute` and `notify.unmute`.
 In the web UI the bell beside the Account menu, the sidebar's Notifications
 and the tab's title show how many are unread ("99+" above 99), with a sign and
 another colour when one is critical; the count follows within a minute while a
-page is open. Both lead to the Inbox page, which filters by organisation,
+page is looked at, and at once when a tab is looked at again. Both lead to the Inbox page, which filters by organisation,
 app and severity, marks all read, and lists, adds and removes your mutes. Its
 tab **Channels and rules** opens the organisation's channels.
 

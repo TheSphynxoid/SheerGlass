@@ -1963,14 +1963,21 @@ func TestBrowserUnreadWhileOpen(t *testing.T) {
 			const asked = async () => { await asks.at(-1); for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done)); };
 			const timers = repeated.filter((r) => r.ms === 30000);
 			const tick = async () => { timers.forEach((r) => r.run()); await asked(); };
+			let hidden = false;
+			Object.defineProperty(document, "hidden", { get: () => hidden });
+			const look = (away) => { hidden = away; document.dispatchEvent(new Event("visibilitychange")); };
 			out.timers = timers.length;
 			out.before = state();
 			await t.server("warning");
 			await tick();
 			await t.until(() => signs()[0].checkVisibility());
 			out.warning = state();
+			// Looked away from it doesn't ask; looked at again it does, at once.
+			look(true);
 			await t.server("critical");
-			document.dispatchEvent(new Event("visibilitychange"));
+			await tick();
+			out.away = state() + " " + asks.length;
+			look(false);
 			await t.until(() => document.title.startsWith("(2)"));
 			out.critical = state();
 			await t.network("cut");
@@ -1983,15 +1990,19 @@ func TestBrowserUnreadWhileOpen(t *testing.T) {
 			out.read = state();
 			await t.server("end");
 			await tick();
-			out.ended = state() + " " + location.pathname;
+			out.ended = state() + " " + location.pathname + " " + asks.length;
+			// Nobody is signed in any more: it asks no longer, looked at or not.
+			await tick();
+			look(true);
+			look(false);
 			out.messages = document.querySelectorAll("#toasts > *").length;
 			out.live = document.querySelector("[data-live-word]").textContent;
 			out.asks = asks.length;`})
 	wantOut(t, got, map[string]string{
 		"timers": "1", "before": "- | - / Tokens · SheerGlass",
-		"warning": "1 unread | 1 unread / (1) Tokens · SheerGlass", "critical": "2 unread, at least one critical! | 2 unread, at least one critical! / (2) Tokens · SheerGlass",
+		"warning": "1 unread | 1 unread / (1) Tokens · SheerGlass", "away": "1 unread | 1 unread / (1) Tokens · SheerGlass 1", "critical": "2 unread, at least one critical! | 2 unread, at least one critical! / (2) Tokens · SheerGlass",
 		"cut":  "2 unread, at least one critical! | 2 unread, at least one critical! / (2) Tokens · SheerGlass",
-		"read": "- | - / Tokens · SheerGlass", "ended": "- | - / Tokens · SheerGlass /tokens", "messages": "0", "live": "Live", "asks": "5",
+		"read": "- | - / Tokens · SheerGlass", "ended": "- | - / Tokens · SheerGlass /tokens 5", "messages": "0", "live": "Live", "asks": "5",
 	})
 }
 
@@ -2026,4 +2037,26 @@ func TestBrowserNewApp(t *testing.T) {
 		out.made = location.pathname + " " + document.querySelector("main .badge").textContent.trim();`})
 	wantOut(t, got, map[string]string{"opened": "true ", "name": "false",
 		"refused": "true There is an app called galerie already. Set its secrets on its own page.", "kept": "galerie ", "made": "/apps/shop Not deployed"})
+}
+
+// A link that is all there is in a note stands in line with the text above it.
+func TestBrowserLinkAloneInLine(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	if err := f.svc.SetSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), "shop", "API_KEY", "v4lue-0001"); err != nil {
+		t.Fatal(err)
+	}
+	got := eachPage(t, f, []string{"/apps/shop", "/apps/galerie", "/apps/galerie/audit"}, browseOpts{}, `
+		const bad = [];
+		for (const note of document.querySelectorAll("main .panel-note")) {
+			const link = note.querySelector(".link");
+			if (!link || !link.checkVisibility() || note.textContent.trim() !== link.textContent.trim()) continue;
+			out.looked = Number(out.looked || 0) + 1;
+			const off = link.getBoundingClientRect().left - note.getBoundingClientRect().left - parseFloat(getComputedStyle(note).paddingLeft);
+			if (Math.abs(off) > 0.5) bad.push(link.textContent.trim() + " is " + off + " px out of line");
+		}
+		return bad;`)
+	if got.Out["looked"] != "3" {
+		t.Errorf("looked at %q links alone in a note, want 3", got.Out["looked"])
+	}
 }

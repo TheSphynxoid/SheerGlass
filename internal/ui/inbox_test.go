@@ -212,6 +212,16 @@ func TestUnreadSign(t *testing.T) {
 	if n, said, crit := ask(); n != "2" || !strings.Contains(said, "critical") || !crit {
 		t.Errorf("a critical one: asked %q %q %v", n, said, crit)
 	}
+	// Once the critical one is read, it counts no longer.
+	if res := f.post(t, "/notifications/read", url.Values{"id": {"ev-c"}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("mark read = %d", res.StatusCode)
+	}
+	if n, said, crit := ask(); n != "1" || said != " unread" || crit {
+		t.Errorf("the critical one read: asked %q %q %v", n, said, crit)
+	}
+	if h, crit := signs(body(t, f.get(t, c, "/tokens", nil))); h != 0 || crit != 0 {
+		t.Errorf("the critical one read: %d hidden and %d critical signs", h, crit)
+	}
 	// Somebody else has none of them.
 	eli := f.signInAs(t, f.account(t, "eli", api.RoleOwner))
 	if h, _ := signs(body(t, f.get(t, eli, "/tokens", nil))); h != 2 {
@@ -230,6 +240,15 @@ func TestUnreadSign(t *testing.T) {
 		if !regexp.MustCompile(`<a class="nav-item" href="/notifications"[^>]*aria-current="page"`).MatchString(page) {
 			t.Errorf("%s: Notifications is not the current entry", path)
 		}
+	}
+
+	// Who may read the channels, and change none, gets the tab to them.
+	vera := f.signInAs(t, f.account(t, "vera", api.RoleViewer))
+	if page := body(t, f.get(t, vera, "/notifications", nil)); !strings.Contains(page, `class="tab" href="/notify"`) {
+		t.Error("a viewer's inbox has no tab to the channels")
+	}
+	if res := f.get(t, vera, "/notify", nil); res.StatusCode != http.StatusOK {
+		t.Errorf("a viewer's /notify: %d", res.StatusCode)
 	}
 
 	// Asking is no use of the session: one left alone ends all the same.
