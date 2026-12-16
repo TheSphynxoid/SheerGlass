@@ -1068,9 +1068,11 @@ kept it.
    key decrypts the restored vault, and prints the next steps. It refuses
    to run over an existing `state.db` or master key, never creates a
    repository, and removes what it wrote if anything fails, as it does with a
-   wrong recovery key. If it is killed, it leaves an empty `state.db` and
-   `state.db.restore`, which can hold the whole database: remove both, then
-   run it again.
+   wrong recovery key. If it is killed, it leaves files that the next run
+   refuses: early, an empty `state.db` and `state.db.restore`, which can hold
+   the whole database; later, a whole `state.db`, perhaps with `state.db-wal`
+   and `state.db-shm`, and the master key. Make sure that no restore is still
+   running, remove those that are there, then run it again.
 3. **Bring the server up.** `chown -R sheerglass:sheerglass` and
    `chmod -R go=` the state directory, mint the box token with
    `sudo sheerglassd box-token`, and start `sheerglassd`. The TLS key is
@@ -1651,6 +1653,24 @@ If the node's stored assignment can't stand in for the app's record, no other
 app on that node can be deployed until this one is, because its containers
 would be removed. The deploy fails with an internal error, and the server's log
 names the app and the reason.
+
+**An organisation's key is lost.** Each organisation's records are encrypted
+with a key of their own, which is stored in the state database, encrypted with
+the master key. If that entry is gone or altered, the organisation's records
+can't be opened and nothing encrypted can be written for it, its audit entries
+included. So it can't deploy or change anything. No new key is made, because
+that would keep the old one from being put back. The other organisations go on.
+
+- **If a backup of the state database still has the key,** restore that backup:
+  from an upgrade ("Rolling back by hand") or from off-box ("Recovering a lost
+  box"). What was done since that backup is lost, for every organisation.
+- **If none has it,** the records stay closed for good. The containers that run,
+  their volumes and the snapshots in the backup repositories aren't encrypted
+  with this key. Create another organisation, deploy the apps there from their
+  `sheerglass.yaml` files, set their secrets again, and copy the data from the
+  volumes, or from the repositories with `restic` and their passwords. The old
+  organisation can't be emptied or deleted, and its apps keep their host names
+  and subnets, so the new ones need others.
 
 **The state database is missing.** `serve` doesn't start when
 `/var/lib/sheerglassd/state.db` is missing or empty while the master key is
