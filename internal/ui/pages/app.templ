@@ -301,7 +301,7 @@ templ undeployedSection(p AppProps) {
 						{ " You can also paste the file here: choose Deploy a new spec under Actions." }
 					}
 				</p>
-				<p class="panel-note">
+				<p class="panel-note note-link">
 					<a class="link" href={ templ.SafeURL(SectionPath(p.Name, SecEnv)) }>
 						<span>Its secrets</span>
 						@components.Icon("arrow-right")
@@ -392,7 +392,7 @@ templ NoticeLine(n Notice) {
 				<p class="panel-note">{ d }</p>
 			}
 			if n.Href != "" {
-				<p class="panel-note">
+				<p class="panel-note note-link">
 					<a class="link" href={ templ.SafeURL(n.Href) }>
 						<span>{ n.HrefText }</span>
 						@components.Icon("arrow-right")

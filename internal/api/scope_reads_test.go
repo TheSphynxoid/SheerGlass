@@ -217,7 +217,7 @@ func (r *scopedReads) leaks(t *testing.T, what string, v any) string {
 }
 
 // The filters answer an app-scoped member with its apps alone: Apps,
-// Status, SecretApps, ReportedContainers, DataVolumes and Backups name x,
+// Status, UndeployedApps, ReportedContainers, DataVolumes and Backups name x,
 // never y (or another organisation's apps); the owner's name y.
 func TestFiltersReturnOnlyScopedApps(t *testing.T) {
 	r := newScopedReads(t)
@@ -258,12 +258,15 @@ func TestFiltersReturnOnlyScopedApps(t *testing.T) {
 		t.Errorf("the owner's Status = %+v, %v", ost, err)
 	}
 
-	held, err := svc.SecretApps(ctx, dee)
+	never, err := svc.UndeployedApps(ctx, dee)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := r.leaks(t, "SecretApps", held); !slices.Equal(held, []string{"x"}) {
-		t.Errorf("SecretApps = %s, want [x]", s)
+	if s := r.leaks(t, "UndeployedApps", never); len(never) != 0 {
+		t.Errorf("UndeployedApps = %s, want none: x was deployed", s)
+	}
+	if all, err := svc.UndeployedApps(ctx, owner); err != nil || !slices.Equal(all, []string{"galerie"}) {
+		t.Errorf("the owner's UndeployedApps = %v, %v", all, err)
 	}
 
 	cs, err := svc.ReportedContainers(ctx, dee)

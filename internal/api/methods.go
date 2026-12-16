@@ -150,7 +150,7 @@ var methodTable = map[string]methodDecl{
 	"ListSecrets":        {check: appCheck(authz.AppRead), risk: notRisky, reads: true, member: true}, // names and masked values only
 	"Apps":               {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
 	"Status":             {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
-	"SecretApps":         {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
+	"UndeployedApps":     {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
 	"ReportedContainers": {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
 	"PS":                 {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},
 	"DataVolumes":        {check: filterCheck(authz.AppRead), risk: notRisky, reads: true},

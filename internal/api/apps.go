@@ -959,7 +959,7 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	}
 	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, serviceErr(KindNotFound, "app %q has no spec", app)
+		return nil, s.noSpec(ctx, sc, app)
 	}
 	if err != nil {
 		return nil, err

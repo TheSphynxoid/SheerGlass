@@ -182,7 +182,7 @@ func PlatformOverview(p PlatformProps) templ.Component {
 						return templ_7745c5c3_Err
 					}
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "</ul><p class=\"panel-note\"><a class=\"link\" href=\"/platform/accounts\">Accounts</a></p>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "</ul><p class=\"panel-note note-link\"><a class=\"link\" href=\"/platform/accounts\">Accounts</a></p>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

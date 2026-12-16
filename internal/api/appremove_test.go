@@ -366,6 +366,9 @@ func TestAppWithoutSecretsStaysListed(t *testing.T) {
 	if ss, err := f.owner.Secrets(ctx, "shop"); err != nil || len(ss) != 0 {
 		t.Errorf("its secrets = %v, %v; want none and no error", ss, err)
 	}
+	if _, err := f.owner.Env(ctx, "shop"); kindOfHTTP(err) != http.StatusConflict || !strings.Contains(err.Error(), `app "shop" was never deployed: deploy it first`) {
+		t.Errorf("its env: %v", err)
+	}
 	if _, err := f.owner.RemoveApp(ctx, "shop", removePlan(t, f, "shop").Digest); err != nil {
 		t.Error(err)
 	}

@@ -149,7 +149,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 	sc := s.systemScope(org)
 	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
-		return ch, serviceErr(KindNotFound, "app %q has no spec", app)
+		return ch, s.noSpec(ctx, sc, app)
 	}
 	if err != nil {
 		return ch, err

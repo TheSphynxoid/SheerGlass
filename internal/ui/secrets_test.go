@@ -24,6 +24,9 @@ func TestSecretsPageListsNames(t *testing.T) {
 			t.Errorf("the page lacks %q", want)
 		}
 	}
+	if !regexp.MustCompile(`<b>B2_RESTIC_PASSWORD</b>\s+<span class="badge`).MatchString(page) {
+		t.Error("the set-only badge touches the secret's name")
+	}
 	// No app's secrets, nor a form for one: they are on its own page.
 	for _, nope := range []string{"SESSION_SECRET", `action="/secrets/galerie"`, `action="/secrets/-"`, `href="/apps/galerie/env"`} {
 		if strings.Contains(page, nope) {

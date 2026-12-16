@@ -167,12 +167,12 @@ type runInputs struct {
 }
 
 // runInputs reads app's latest spec and what resolving one of its services
-// needs, through sc. KindNotFound for an app with no spec.
+// needs, through sc. An app with no spec is refused (noSpec).
 func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (*runInputs, error) {
 	org := sc.Org()
 	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, serviceErr(KindNotFound, "app %q has no spec", app)
+		return nil, s.noSpec(ctx, sc, app)
 	}
 	if err != nil {
 		return nil, err

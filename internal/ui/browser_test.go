@@ -1858,13 +1858,16 @@ func TestBrowserNamesAndValues(t *testing.T) {
 	}
 }
 
+// unreadMade numbers the notifications that withUnread makes.
+var unreadMade atomic.Int64
+
 // withUnread gives dana a notification of each severity.
 func withUnread(t *testing.T, f *secretsFixture, severities ...string) {
 	t.Helper()
 	sc := allApps(f.st, fixtureOrg)
 	for i, sev := range severities {
-		e := store.NotifyEvent{ID: fmt.Sprintf("ev-%d-%s", i, sev), Kind: "node.down", Severity: sev, Title: "Node box is down", Link: "/nodes",
-			DedupKey: fmt.Sprint(i, sev), At: time.Now()}
+		e := store.NotifyEvent{ID: fmt.Sprintf("ev-%d-%s-%d", i, sev, unreadMade.Add(1)), Kind: "node.down", Severity: sev, Title: "Node box is down", Link: "/nodes",
+			DedupKey: fmt.Sprint(i, sev, unreadMade.Load()), At: time.Now()}
 		if err := sc.PutNotifyEvent(context.Background(), e); err != nil {
 			t.Fatal(err)
 		}
@@ -1961,17 +1964,32 @@ func TestBrowserUnreadWhileOpen(t *testing.T) {
 			window.fetch = (to, o) => { const p = real(to, o); if (to === "/notifications/unread") asks.push(p.then(() => {}, () => {})); return p; };
 			// asked resolves once the answer, or none, has been dealt with.
 			const asked = async () => { await asks.at(-1); for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done)); };
-			const timers = repeated.filter((r) => r.ms === 30000);
-			const tick = async () => { timers.forEach((r) => r.run()); await asked(); };
-			out.timers = timers.length;
+			const timers = repeated.filter((r) => r.ms === 30000), slow = repeated.filter((r) => r.ms === 120000);
+			const tick = async (which = timers) => { which.forEach((r) => r.run()); await asked(); };
+			let hidden = false;
+			Object.defineProperty(document, "hidden", { get: () => hidden });
+			const look = (away) => { hidden = away; document.dispatchEvent(new Event("visibilitychange")); };
+			out.timers = timers.length + " " + slow.length;
 			out.before = state();
 			await t.server("warning");
 			await tick();
 			await t.until(() => signs()[0].checkVisibility());
 			out.warning = state();
-			await t.server("critical");
-			document.dispatchEvent(new Event("visibilitychange"));
+			// While it is looked at, the slow timer does nothing.
+			await tick(slow);
+			out.slow = asks.length;
+			// Looked away from it asks more seldom, for the tab's title.
+			look(true);
+			await t.server("warning");
+			await tick();
+			out.away = state() + " " + asks.length;
+			await tick(slow);
 			await t.until(() => document.title.startsWith("(2)"));
+			out.seldom = state() + " " + asks.length;
+			// Looked at again it asks at once.
+			await t.server("critical");
+			look(false);
+			await t.until(() => document.title.startsWith("(3)"));
 			out.critical = state();
 			await t.network("cut");
 			await tick();
@@ -1983,15 +2001,22 @@ func TestBrowserUnreadWhileOpen(t *testing.T) {
 			out.read = state();
 			await t.server("end");
 			await tick();
-			out.ended = state() + " " + location.pathname;
+			out.ended = state() + " " + location.pathname + " " + asks.length;
+			// Nobody is signed in any more: it asks no longer, looked at or not.
+			await tick();
+			look(true);
+			await tick(slow);
+			look(false);
 			out.messages = document.querySelectorAll("#toasts > *").length;
 			out.live = document.querySelector("[data-live-word]").textContent;
 			out.asks = asks.length;`})
 	wantOut(t, got, map[string]string{
-		"timers": "1", "before": "- | - / Tokens · SheerGlass",
-		"warning": "1 unread | 1 unread / (1) Tokens · SheerGlass", "critical": "2 unread, at least one critical! | 2 unread, at least one critical! / (2) Tokens · SheerGlass",
-		"cut":  "2 unread, at least one critical! | 2 unread, at least one critical! / (2) Tokens · SheerGlass",
-		"read": "- | - / Tokens · SheerGlass", "ended": "- | - / Tokens · SheerGlass /tokens", "messages": "0", "live": "Live", "asks": "5",
+		"timers": "1 1", "before": "- | - / Tokens · SheerGlass",
+		"warning": "1 unread | 1 unread / (1) Tokens · SheerGlass", "slow": "1",
+		"away": "1 unread | 1 unread / (1) Tokens · SheerGlass 1", "seldom": "2 unread | 2 unread / (2) Tokens · SheerGlass 2",
+		"critical": "3 unread, at least one critical! | 3 unread, at least one critical! / (3) Tokens · SheerGlass",
+		"cut":      "3 unread, at least one critical! | 3 unread, at least one critical! / (3) Tokens · SheerGlass",
+		"read":     "- | - / Tokens · SheerGlass", "ended": "- | - / Tokens · SheerGlass /tokens 6", "messages": "0", "live": "Live", "asks": "6",
 	})
 }
 
@@ -2079,4 +2104,26 @@ func TestBrowserRemoveApp(t *testing.T) {
 		}
 		out.left = location.pathname + " " + Array.from(document.querySelectorAll("tbody b"), (b) => b.textContent).join(" ");`})
 	wantOut(t, got, map[string]string{"asked": "false API_KEY", "left": "/apps galerie"})
+}
+
+// A link that is all there is in a note stands in line with the text above it.
+func TestBrowserLinkAloneInLine(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	if err := f.svc.SetSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), "shop", "API_KEY", "v4lue-0001"); err != nil {
+		t.Fatal(err)
+	}
+	got := eachPage(t, f, []string{"/apps/shop", "/apps/galerie", "/apps/galerie/audit"}, browseOpts{}, `
+		const bad = [];
+		for (const note of document.querySelectorAll("main .panel-note")) {
+			const link = note.querySelector(".link");
+			if (!link || !link.checkVisibility() || note.textContent.trim() !== link.textContent.trim()) continue;
+			out.looked = Number(out.looked || 0) + 1;
+			const off = link.getBoundingClientRect().left - note.getBoundingClientRect().left - parseFloat(getComputedStyle(note).paddingLeft);
+			if (Math.abs(off) > 0.5) bad.push(link.textContent.trim() + " is " + off + " px out of line");
+		}
+		return bad;`)
+	if got.Out["looked"] != "3" {
+		t.Errorf("looked at %q links alone in a note, want 3", got.Out["looked"])
+	}
 }

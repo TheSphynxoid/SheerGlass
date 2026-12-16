@@ -30,6 +30,9 @@ func TestUndeployedAppPages(t *testing.T) {
 	if err := f.svc.SetSecret(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), "shop", "API_KEY", "sh0p-v4lue-0001"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := allApps(f.st, fixtureOrg).EnsureApp(ctx, "bare"); err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{"/", "/apps"} {
 		page := getPage(t, f, path)
 		row := rowOf(page, "shop")
@@ -38,6 +41,10 @@ func TestUndeployedAppPages(t *testing.T) {
 		}
 		if regexp.MustCompile(`>\s*0[^<]*<|never`).MatchString(row) {
 			t.Errorf("%s: shop has figures: %s", path, row)
+		}
+		// Also one without a secret, which keeps its name until it is removed.
+		if row := rowOf(page, "bare"); !strings.Contains(row, ">Not deployed<") {
+			t.Errorf("%s: the row of an app without secrets = %q", path, row)
 		}
 		if strings.Index(page, "<td><b>galerie</b>") > strings.Index(page, "<td><b>shop</b>") {
 			t.Errorf("%s: the apps are not in order", path)
@@ -64,6 +71,16 @@ func TestUndeployedAppPages(t *testing.T) {
 				t.Errorf("/apps/shop%s has %q", path, nope)
 			}
 		}
+	}
+	// Who may move a deployed app is not offered to move this one.
+	if _, err := f.svc.CreateOrg(ctx, apiActor(f.uiFixture, f.dana), "acme", "Acme"); err != nil {
+		t.Fatal(err)
+	}
+	if page := getPage(t, f, "/apps/galerie"); !strings.Contains(page, `id="app-move"`) {
+		t.Error("a deployed app cannot be moved: the test shows nothing")
+	}
+	if page := getPage(t, f, "/apps/shop"); strings.Contains(page, `id="app-move"`) || !strings.Contains(page, `id="app-rename"`) {
+		t.Error("shop offers a move, or no rename")
 	}
 	// Its secrets are set on its page, as any app's.
 	res, b := f.hxPost(t, "/apps/shop/secrets", url.Values{"name": {"SECOND"}, "value": {"sh0p-v4lue-0002"}})
@@ -168,5 +185,18 @@ func TestRemoveAppUI(t *testing.T) {
 	res, b := f.hxGet(t, "/apps/galerie/remove")
 	if res.StatusCode != http.StatusConflict || !strings.Contains(b, "was deployed") {
 		t.Errorf("galerie: %d %s", res.StatusCode, b)
+	}
+}
+
+// The Overview is drawn again every few seconds for each person who has it
+// open: it reads the apps once, with Status, and asks only for the names of
+// the others. Apps reads every app's spec and deployment again.
+func TestOverviewReadsTheAppsOnce(t *testing.T) {
+	files := parsePackage(t, ".")
+	if calls, found := callsMethod(files, "UI", "overviewBody", "Status"); !found || !calls {
+		t.Fatal("overviewBody does not read Status: the test looks at nothing")
+	}
+	if calls, _ := callsMethod(files, "UI", "overviewBody", "Apps"); calls {
+		t.Error("overviewBody calls Apps besides Status")
 	}
 }

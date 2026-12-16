@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -136,6 +137,9 @@ func TestUndeployedAppScoped(t *testing.T) {
 	if err != nil || len(apps) != 1 || apps[0].Name != "shop" {
 		t.Errorf("apps = %+v, %v, want shop alone", apps, err)
 	}
+	if never, err := f.srv.Service().UndeployedApps(ctx, a); err != nil || !slices.Equal(never, []string{"shop"}) {
+		t.Errorf("never deployed: %v, %v, want shop alone", never, err)
+	}
 	_, unknown := f.srv.Service().App(ctx, a, "nosuch")
 	_, other := f.srv.Service().App(ctx, a, "blog")
 	var u, o *ServiceError
@@ -246,5 +250,53 @@ func TestSetSecretAfterTheAppIsGone(t *testing.T) {
 		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM secrets WHERE app='shop'`); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// What needs a deploy says so of an app that is listed. To who may not see the
+// app it is an unknown one.
+func TestUndeployedAppSaysSo(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	undeployed(t, f, "shop")
+	undeployed(t, f, "blog")
+	ask := map[string]func(a Actor, app string) error{
+		"Env":          func(a Actor, app string) error { _, err := svc.Env(ctx, a, app); return err },
+		"PlanRedeploy": func(a Actor, app string) error { _, err := svc.PlanRedeploy(ctx, a, app, ""); return err },
+		"Redeploy":     func(a Actor, app string) error { _, err := svc.Redeploy(ctx, a, app, RedeployRequest{}); return err },
+		"RunJob":       func(a Actor, app string) error { _, err := svc.RunJob(ctx, a, app, "nightly"); return err },
+		"StartRun": func(a Actor, app string) error {
+			_, err := svc.StartRun(ctx, a, app, RunRequest{Service: "web", Command: []string{"true"}})
+			return err
+		},
+		"CopyOut": func(a Actor, app string) error {
+			return svc.CopyOut(ctx, a, app, "media", "x", 1, io.Discard, func(string) {})
+		},
+	}
+	owner := OwnerActor(org, SourceCLI)
+	one := boundActor(t, f, "ann", store.RoleBinding{RoleID: string(RoleAdmin), ScopeKind: store.ScopeKindApp, ScopeID: appIDOf(t, f.st, org, "shop")})
+	for name, call := range ask {
+		for _, a := range []Actor{owner, one} {
+			err := call(a, "shop")
+			var se *ServiceError
+			if !errors.As(err, &se) || se.Kind != KindConflict || !strings.Contains(se.Message, `app "shop" was never deployed`) {
+				t.Errorf("%s of shop by %s: %v", name, a.Name, err)
+			}
+		}
+		other, unknown := call(one, "blog"), call(one, "nosuch")
+		var o, u *ServiceError
+		if !errors.As(other, &o) || !errors.As(unknown, &u) || o.Kind != KindNotFound || u.Kind != KindNotFound ||
+			strings.ReplaceAll(o.Message, "blog", "nosuch") != u.Message {
+			t.Errorf("%s of another's app: %v, of an unknown one: %v", name, other, unknown)
+		}
+		if err := call(owner, "nosuch"); !errors.As(err, &u) || u.Kind != KindNotFound {
+			t.Errorf("%s of an unknown app by the owner: %v", name, err)
+		}
+	}
+	_, err := svc.PlanDomainChange(ctx, org, "shop", "web", "shop.example.net")
+	var se *ServiceError
+	if !errors.As(err, &se) || se.Kind != KindConflict || !strings.Contains(se.Message, "never deployed") {
+		t.Errorf("a domain's change: %v", err)
 	}
 }

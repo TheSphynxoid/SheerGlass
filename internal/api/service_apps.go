@@ -104,7 +104,7 @@ func (s *Service) summary(ctx context.Context, sc *store.Scoped, app string, raw
 // never deployed. Each exists, whether or not it holds a secret: it can have
 // roles and tokens limited to it, and it holds its name, so it is listed
 // until it is removed (RemoveApp).
-func (s *Service) undeployedApps(ctx context.Context, sc *store.Scoped, deployed []string) ([]string, error) {
+func undeployedApps(ctx context.Context, sc *store.Scoped, deployed []string) ([]string, error) {
 	apps, err := sc.Apps(ctx)
 	if err != nil {
 		return nil, err
@@ -123,6 +123,17 @@ func (s *Service) undeployedApps(ctx context.Context, sc *store.Scoped, deployed
 func (s *Service) undeployed(ctx context.Context, sc *store.Scoped, app string) (bool, error) {
 	id, err := readAppID(ctx, sc, app)
 	return id != "", err
+}
+
+// noSpec is the answer for what needs the spec of app, which has none: that it
+// was never deployed, if sc reaches such an app, else that there is none.
+func (s *Service) noSpec(ctx context.Context, sc *store.Scoped, app string) error {
+	if ok, err := s.undeployed(ctx, sc, app); err != nil {
+		return err
+	} else if ok {
+		return serviceErr(KindConflict, "app %q was never deployed: deploy it first", app)
+	}
+	return serviceErr(KindNotFound, "app %q has no spec", app)
 }
 
 // undeployedSummary is the summary of an app that was never deployed.
@@ -147,7 +158,7 @@ func (s *Service) apps(ctx context.Context, sc *store.Scoped) ([]AppSummary, err
 	if err != nil {
 		return nil, err
 	}
-	waiting, err := s.undeployedApps(ctx, sc, apps)
+	waiting, err := undeployedApps(ctx, sc, apps)
 	if err != nil {
 		return nil, err
 	}
@@ -449,23 +460,17 @@ func settingsGroupOf(name string) string {
 	return ""
 }
 
-// SecretApps lists the apps that hold secrets, whether or not they have been
-// deployed (Apps lists only those with a spec), of those a may read
-// (app.read). The platform's own is not among them.
-func (s *Service) SecretApps(ctx context.Context, a Actor) ([]string, error) {
+// UndeployedApps lists, by name, the apps that exist and were never
+// deployed, of those a may read (app.read): those of Apps with StatusNone,
+// without reading what the others are.
+func (s *Service) UndeployedApps(ctx context.Context, a Actor) ([]string, error) {
 	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.vault.Apps(ctx, sc)
+	deployed, err := specApps(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(all))
-	for _, a := range all {
-		if a != backup.PlatformApp {
-			out = append(out, a)
-		}
-	}
-	return out, nil
+	return undeployedApps(ctx, sc, deployed)
 }

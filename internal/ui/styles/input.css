@@ -1646,6 +1646,10 @@
   .panel-note .link {
     margin-left: 8px;
   }
+  /* A note that is only a link: CSS can't tell that no text stands before it. */
+  .note-link .link {
+    margin-left: 0;
+  }
   .panel > .tbl {
     margin-top: 8px;
   }

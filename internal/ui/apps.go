@@ -48,8 +48,8 @@ func when(t time.Time) string {
 	return t.Local().Format("Mon 2 Jan 15:04")
 }
 
-// neverDeployed reports whether a is an app that exists, as it holds a
-// secret, and was never deployed.
+// neverDeployed reports whether a is an app that exists and was never
+// deployed.
 func neverDeployed(a api.AppSummary) bool {
 	return a.Status == api.StatusNone && a.LatestDeployment == nil
 }

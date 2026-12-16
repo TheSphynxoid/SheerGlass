@@ -169,7 +169,7 @@ func EmailVerify(p EmailVerifyProps) templ.Component {
 				}
 			}
 			if p.AccountPage {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "<p class=\"panel-note\"><a class=\"link\" href=\"/account#email\">Back to the Account page</a></p>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "<p class=\"panel-note note-link\"><a class=\"link\" href=\"/account#email\">Back to the Account page</a></p>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

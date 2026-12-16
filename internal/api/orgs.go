@@ -306,21 +306,13 @@ func plural(n int, noun string) string {
 // refuseWithApps refuses to delete sc's organisation while it has an app,
 // deployed or not, and names them: their secrets would go with it.
 func refuseWithApps(ctx context.Context, sc *store.Scoped) error {
-	apps, err := sc.Apps(ctx)
-	if err != nil {
-		return err
-	}
-	// Every app has its row; the specs are counted all the same, so that a
-	// deployed one without it is never deleted unseen.
 	deployed, err := specApps(ctx, sc)
 	if err != nil {
 		return err
 	}
-	var never []string
-	for _, a := range apps {
-		if !slices.Contains(deployed, a.Name) {
-			never = append(never, a.Name)
-		}
+	never, err := undeployedApps(ctx, sc, deployed)
+	if err != nil {
+		return err
 	}
 	if len(deployed)+len(never) == 0 {
 		return nil

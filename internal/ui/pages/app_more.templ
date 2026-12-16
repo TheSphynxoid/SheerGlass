@@ -133,7 +133,7 @@ templ AppAuditPanel(p AppProps) {
 	<section id="app-audit-panel" class="panel" aria-labelledby="app-audit-h">
 		<h2 id="app-audit-h" class="sr-only">Audit</h2>
 		@AuditEntries(p.Audit)
-		<p class="panel-note">
+		<p class="panel-note note-link">
 			<a class="link" href={ templ.SafeURL(p.AuditHref) }>
 				<span>Older entries and filters on the Audit page</span>
 				@components.Icon("arrow-right")
