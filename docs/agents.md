@@ -1183,7 +1183,11 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   what is in it (a spec that does not validate, a run in a service the app
   does not have, a channel's name or URL that is not one, a setting's value
   that is refused, a setting only an operator saves) answers with that reason
-  at once: nobody is asked to approve it.
+  at once: nobody is asked to approve it. A refused deploy is in the audit
+  log as `deploy.failed`, cut short: at most 5 of an agent's in 10 minutes,
+  none twice, and the next one says how many were not recorded
+  (`not_recorded`). A domain another app serves is refused with that app's
+  name only to who reaches the app.
 - **An image is an image reference.** A deploy or a run whose image isn't one
   (`[registry[:port]/]name[:tag][@sha256:...]`, the name in lower case) is
   refused with 400, an agent's before it is held. An app whose stored spec,

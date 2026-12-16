@@ -298,7 +298,7 @@ func TestUndeployedAppSaysSo(t *testing.T) {
 			t.Errorf("%s of an unknown app by the owner: %v", name, err)
 		}
 	}
-	_, err := svc.PlanDomainChange(ctx, org, "shop", "web", "shop.example.net")
+	_, err := svc.PlanDomainChange(ctx, OwnerActor(org, "test"), "shop", "web", "shop.example.net")
 	var se *ServiceError
 	if !errors.As(err, &se) || se.Kind != KindConflict || !strings.Contains(se.Message, "never deployed") {
 		t.Errorf("a domain's change: %v", err)

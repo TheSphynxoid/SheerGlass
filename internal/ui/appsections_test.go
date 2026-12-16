@@ -154,7 +154,7 @@ func TestDomainsSectionShowsPlanBeforeChange(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("preview: %d %s", res.StatusCode, b)
 	}
-	plan, err := f.svc.PlanDomainChange(context.Background(), fixtureOrg, "galerie", "caddy", "live.example.net")
+	plan, err := f.svc.PlanDomainChange(context.Background(), api.OwnerActor(fixtureOrg, "test"), "galerie", "caddy", "live.example.net")
 	if err != nil {
 		t.Fatal(err)
 	}

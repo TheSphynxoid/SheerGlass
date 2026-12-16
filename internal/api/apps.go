@@ -449,7 +449,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return DeployResponse{}, err
 	}
 	ingID := ingressNodeID(snap, plat)
-	msg, err = checkExposed(ctx, all, snap, sp, frags, nodes, ingID)
+	msg, err = s.checkExposed(ctx, s.st, a, all, snap, sp, frags, nodes, ingID)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -603,7 +603,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if ingressNodeID(cur, plat) != ingID {
 			return errDeployRetry{msg: fmt.Sprintf("the ingress node changed while app %s was deploying; deploy again", app)}
 		}
-		msg, err := checkExposed(ctx, all.In(tx), cur, sp, frags, nodes, ingID)
+		msg, err := s.checkExposed(ctx, tx, a, all.In(tx), cur, sp, frags, nodes, ingID)
 		if err != nil {
 			return err
 		}

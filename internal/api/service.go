@@ -104,6 +104,8 @@ type Service struct {
 
 	// deploying counts the deploys under way (dropRefusedApp).
 	deploying deploys
+	// refusals are the agents' deploys refused lately (auditAgentRefusal).
+	refusals agentRefusals
 
 	// boundaryMu orders the saves and revokes whose checks read another
 	// organisation's state: a cloudflare.zones save (no zone in two

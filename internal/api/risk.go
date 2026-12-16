@@ -826,7 +826,7 @@ func updateMode(s spec.Service) string {
 }
 
 // resourceLoss is what a deploy does to the volumes and databases an app has,
-// a line for each: those it removes, those whose owner or version it changes,
+// a line for each: those it removes (or makes the other kind), those whose owner or version it changes,
 // and those whose backups it turns off or (after them) whose policy it
 // changes.
 type resourceLoss struct {
@@ -852,11 +852,17 @@ func resourceChanges(prev, next *spec.App) resourceLoss {
 		case !ok:
 			out.volumes = append(out.volumes, fmt.Sprintf("volume %s is removed", code(rn)))
 			continue
+		case old.Postgres != "" && r.Postgres == "":
+			out.databases = append(out.databases, fmt.Sprintf("database %s is removed: a volume takes its name", code(rn)))
+			continue
+		case old.Postgres == "" && r.Postgres != "":
+			out.volumes = append(out.volumes, fmt.Sprintf("volume %s is removed: a database takes its name", code(rn)))
+			continue
 		}
 		if r.Postgres != old.Postgres {
 			out.altered = append(out.altered, fmt.Sprintf("the postgres version of %s changes", code(rn)))
 		}
-		if (r.Volume == nil) != (old.Volume == nil) || (r.Volume != nil && r.Volume.Owner != old.Volume.Owner) {
+		if r.Volume != nil && old.Volume != nil && r.Volume.Owner != old.Volume.Owner {
 			out.altered = append(out.altered, fmt.Sprintf("the volume of %s changes", code(rn)))
 		}
 		switch {

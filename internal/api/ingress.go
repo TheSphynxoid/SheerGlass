@@ -250,7 +250,7 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, a *model.Assignment) 
 // none of the default organisation's of that name). It reads the other
 // apps' routes through all, a handle on every app (bound to a deploy's
 // transaction, or not).
-func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node, ingID string) (string, error) {
+func (s *Service) checkExposed(ctx context.Context, tx *store.Store, by Actor, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node, ingID string) (string, error) {
 	exps := ingress.Exposures(a, nil)
 	if len(exps) == 0 {
 		return "", nil
@@ -292,7 +292,7 @@ func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapsho
 	for _, e := range exps {
 		for _, o := range others {
 			if o.route.Domain == e.Route.Domain {
-				return fmt.Sprintf("domain %s is already exposed by app %s", e.Route.Domain, o.app), nil
+				return s.hostTaken(ctx, tx, by, e.Route.Domain, o.app)
 			}
 		}
 	}

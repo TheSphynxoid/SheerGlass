@@ -46,10 +46,11 @@ func domainRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 		}
 	}
 	app, service := req.Path["app"], req.Path["service"]
-	plan, err := s.PlanDomainChange(ctx, a.Org, app, service, host)
+	ch, err := s.planDomain(ctx, a, app, service, host, false)
 	if err != nil {
 		return Risk{}, err
 	}
+	plan := ch.plan
 	what := "change the domain of " + codeIn(app, service)
 	if del, err := strconv.ParseBool(req.Query.Get("delete_old")); err == nil && del {
 		what += " and delete the DNS record of the old one:"

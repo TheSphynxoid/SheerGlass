@@ -159,7 +159,7 @@ func TestUnassignedHostRefusedAlike(t *testing.T) {
 
 		_, err = svc.SetDomain(ctx, acmeOwner, "shop", "web", host, false)
 		wantBoundary(t, "domain set "+host, err, want, d.Slug, "app galerie")
-		_, err = svc.PlanDomainChange(ctx, acme.ID, "shop", "web", host)
+		_, err = svc.PlanDomainChange(ctx, OwnerActor(acme.ID, "test"), "shop", "web", host)
 		wantBoundary(t, "domain set --dry-run "+host, err, want, d.Slug, "app galerie")
 	}
 	// shop kept its domain.
@@ -177,7 +177,7 @@ func TestUnassignedHostRefusedAlike(t *testing.T) {
 	// An assigned host (here under acme.test's subtree) passes, in any
 	// spelling, and its route carries the host in one form.
 	deployAs(t, f, acme.ID, "site", exposedSpec("site", "Site.Acme.Test."), nil)
-	if _, err := f.srv.Service().PlanDomainChange(ctx, acme.ID, "shop", "web", "Other.acme.test."); err != nil {
+	if _, err := f.srv.Service().PlanDomainChange(ctx, OwnerActor(acme.ID, "test"), "shop", "web", "Other.acme.test."); err != nil {
 		t.Errorf("domain set --dry-run Other.acme.test.: %v", err)
 	}
 	err = f.st.Tx(ctx, func(tx *store.Store) error {

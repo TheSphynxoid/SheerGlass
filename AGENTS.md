@@ -323,6 +323,11 @@ code:
   can have held, whose summary names what it changes, and
   `TestImpossibleRequestIsNotHeld` refuses at once what could never go
   through, with the reason the method itself gives.
+  `TestAgentsRefusedDeployIsAudited` keeps such a deploy in the audit log, cut
+  short and not without end. `TestTakenDomainNamesOnlyAReachableApp` and
+  `TestAgentIsNotToldOfAnUnmanagedRecord` keep a refused domain from telling
+  of an app out of reach, or of a record in Cloudflare before a person
+  approved.
   `TestDeletionTakesNoLockInItsTransaction` keeps the lock on the deploys
   under way out of store transactions, as `endDeploy` opens one while it has
   it; `TestRefusedFirstDeploysEndTogether` keeps one of two refused deploys

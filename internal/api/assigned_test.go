@@ -111,7 +111,7 @@ func TestAssignedHostReadOnlyForDefaultOrg(t *testing.T) {
 		_, err = svc.Deploy(ctx, d, "blog", DeployRequest{Spec: exposedSpec("blog", h)})
 		wantBoundary(t, "d deploys onto "+h, err, onto, "acme")
 		refusals = append(refusals, err)
-		_, err = svc.PlanDomainChange(ctx, org, "shop", "web", h)
+		_, err = svc.PlanDomainChange(ctx, OwnerActor(org, "test"), "shop", "web", h)
 		wantBoundary(t, "d plans a domain set onto "+h, err, onto, "acme")
 		_, err = svc.SetDomain(ctx, d, "shop", "web", h, false)
 		wantBoundary(t, "d sets a domain onto "+h, err, onto, "acme")

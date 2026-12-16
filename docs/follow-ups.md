@@ -1444,6 +1444,15 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   runs, and say so once on the page.
 - **A deploy's spec is one long line on an approval's page,** with `\n` for
   its line breaks. Fix: show it as the file it is.
+- **Some of what a held deploy loses has no line, or no name.** A removed job,
+  a job's new schedule and another `expose` port don't hold a deploy, and one
+  held for something else doesn't say them either. A service that was there
+  and loses a mount can be among the "N more". Fix: say these in a deploy that
+  is held, and name every such service.
+- **An agent can make the list of losses long.** New volumes and databases
+  aren't held, so it can add many, then remove them with one that matters
+  among them; the title counts them, and each has its line. Fix: one line for
+  a kind once there are many, or those that a service uses first.
 - **A dry run of a domain change by an agent is held like the change.** Its
   approval says the change, though nothing would change. Fix: judge it as a
   dry run of a redeploy is judged, not held.

@@ -41,7 +41,7 @@ func TestDeployThatTakesAwayIsHeld(t *testing.T) {
 		{"a backup policy dropped", full + "    backup: {offbox: nas}\n", full, []string{"the backup policy of `db` changes"}},
 		{"a volume's owner", full, strings.Replace(full, "1000:1000", "0:0", 1), []string{"the volume of `files` changes"}},
 		{"a database's version", full, strings.Replace(full, `"17"`, `"18"`, 1), []string{"the postgres version of `db` changes"}},
-		{"a volume made a database", web + res + files, web + res + "  files:\n    postgres: \"17\"\n", []string{"the postgres version of `files` changes", "the volume of `files` changes"}},
+		{"a volume made a database", web + res + files, web + res + "  files:\n    postgres: \"17\"\n", []string{"volume `files` is removed: a database takes its name"}},
 		{"a volume's size", full, strings.Replace(full, "1GB", "2GB", 1), nil},
 		{"a job", full + job, full, nil},
 		{"a new volume and a new database", web, web + res + files + db, nil},
