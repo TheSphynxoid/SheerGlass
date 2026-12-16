@@ -1673,11 +1673,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## `sheerglass self-update` (v0.19.0)
 
-- **No reminder through the public address.** The server tells its version
-  in a header on the private listener only, so a CLI that uses the public
-  hostname never hears it: no reminder, no `auto`, and no "newer than your
-  server" from `self-update`. `sheerglass self-update` works there as
-  everywhere.
 - **An older CLI refuses `self_update` in `cli.yaml`**, as it refuses every
   key it does not know. After going back to a release before v0.19.0, the
   line has to be removed by hand.
@@ -1709,6 +1704,23 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   hour per address without a token. Many people behind one address could
   reach that. `internal/release` can download from the files' plain
   addresses, as it does for the security notice.
+
+## Fresh documents for agents (v0.19.0)
+
+- **A CLI from before v0.19.0 still prints its own documents** and says
+  nothing about their age, and no server can change that. Update it once by
+  hand.
+- **The documents' text tells a careful reader the release.** On the public
+  address nobody without a token is told the version, but the documents are
+  the same for everybody: the newest row of docs/releasing.md, the README's
+  status line and any sentence about a new command show about which release
+  runs, and the fingerprint can be compared with that of a published release.
+  Fix: serve strangers only what they need to sign in, if it ever matters.
+- **An agent that uses a person's own token is taken for that person,** so
+  it gets no line about an old CLI when stderr is no terminal. Agents are
+  told to use `sheerglass login --agent`.
+- **The test that a new command is in the list of changes looks at commands,
+  not at flags**, and not at `sheerglassd`'s commands.
 
 ## Notifications (v0.18.0)
 

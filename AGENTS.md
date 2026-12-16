@@ -88,9 +88,23 @@ code:
   until the UI does it.
 - `internal/cli` and `cmd/sheerglassd` check that every command is named in
   `docs/agents.md`. Document a new command there.
+- `internal/cli`'s `TestChangesNameEveryCommand` keeps
+  `internal/cli/testdata/commands.txt`, the commands and the release that
+  brought or removed each, equal to the usage text, and wants each one since
+  v0.15.0 named in that release's entry in `docs/changes.md`. Add a line and
+  the entry with a new or removed command. `internal/docs`'s
+  `TestEveryReleaseHasItsChanges` wants an entry for every release in
+  `docs/releasing.md`. Write there what an agent must do differently, also
+  when a command's meaning changes or something is newly refused: no test
+  sees that.
+- The public listener tells nobody without a valid token its version: not in
+  a header (`TestServerVersionOnlyToSignedInCallers`), nor by how the docs are
+  served (`TestDocsTellStrangersNoVersion` in `cmd/sheerglassd`). The docs'
+  fingerprint covers only files that everybody can read
+  (`TestFingerprintCoversTheOperatingDocs`).
 - The docs ship inside the binaries (`docs.go` at the root embeds them;
-  `internal/docs` serves them at `/llms.txt` and prints them for
-  `sheerglass docs`). `internal/docs` checks that every relative link in
+  `internal/docs` serves them at `/llms.txt`, and `sheerglass docs` prints
+  the server's, or its own when there is none). `internal/docs` checks that every relative link in
   them names a shipped file. A new doc that `llms.txt` or a shipped doc
   links to must be added to the `//go:embed` list in `docs.go`.
   `TestCitedSectionsExist` keeps every section the code cites by title

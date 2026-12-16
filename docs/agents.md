@@ -6,10 +6,10 @@ box. You should not need to read the code to do any of that. Agents that
 **change the code** should read [`AGENTS.md`](../AGENTS.md) as well.
 
 **Where to read it.** Every box serves this guide and the docs it links,
-for the release it runs, at `http://<box>:7700/llms.txt` and
-`http://<box>:7700/docs/agents.md` (no sign-in; the server listens only on
-its private address). `sheerglass docs` prints the same offline: `sheerglass docs`
-lists the topics, and `sheerglass docs agents` prints this guide.
+for the release it runs, at `/docs/agents.md` and `/llms.txt`
+on its private address and, if it has one, its public address, without a
+sign-in. `sheerglass docs agents` prints this guide from the server in use,
+and `sheerglass docs` lists the topics.
 
 **If you are an AI agent working for a person,** sign in with
 `sheerglass login --agent` (see [Agent access](#agent-access)). You need no
@@ -19,6 +19,61 @@ themselves, and that is how the box knows whose agent you are. Never ask
 the person for their password, an authenticator code, or a token from
 `tokens create`: such a token skips the approvals your risky requests
 would wait for.
+
+## Stay up to date
+
+SheerGlass changes with each release, and so does this guide. What you
+remember of it, or find in a project's files, may be wrong by now.
+
+1. **Start each session with one command:**
+
+   ```sh
+   sheerglass docs changes --since v0.18.0   # the release you know; or the fingerprint you noted
+   ```
+
+   It prints the server's release, your program's, a fingerprint of the
+   server's documents, and what is different since the release you know. If
+   you know none, leave `--since` out and read this guide. With `--json` you
+   get the same as fields.
+2. **Read the guide from the server, not from memory.** The first line of
+   this guide, `llms.txt` and [api.md](api.md) names the release they are for
+   (on a public address, only if you send your token) and the fingerprint. The
+   same fingerprint means the same text.
+3. **Don't copy this guide** into a project's files, a skill or your memory.
+   Link to it, and note only the release and the fingerprint.
+4. **Read the live state right before you act** (`status`, `app <app>`,
+   `env <app>`). Never act on what an earlier session saw.
+5. **If `sheerglass` is older than the server,** it doesn't know the newer
+   commands. `docs changes` says so, and so does a line on stderr after a
+   command, once a day at most. The program is your person's: ask them, then run
+   `sheerglass self-update --yes`.
+6. **If a command or a route is unknown,** the message says which of the two is
+   older, when that is known. Look it up with `sheerglass docs changes`.
+
+`sheerglass docs <topic>` asks the server first. If it can't, you get the
+document built into your program, and the first line says so (for a JSON or
+YAML document, a line on stderr). `--offline` asks nobody. A `sheerglass` from
+before v0.19.0 always prints its own document and doesn't say so: read the
+guide from the server's address then.
+
+**For your person to paste** into an agent's instructions, with the address
+filled in:
+
+```text
+We run our apps on SheerGlass, at https://<address>. It changes often, so never
+work from memory or from a copied guide.
+- At the start of each session run: sheerglass docs changes --since <the
+  release you last worked with>. If you know none, run: sheerglass docs agents
+- If the release or the fingerprint is not the one you noted, read
+  "sheerglass docs agents" again before you do anything. Note only the release
+  and the fingerprint, never the text.
+- Right before you change something, read the live state (sheerglass status,
+  sheerglass app <app>). Don't rely on what an earlier session saw.
+- If sheerglass is older than the server, ask me before you run
+  sheerglass self-update --yes.
+- If "docs changes" is refused as wrong usage, sheerglass is older than
+  v0.19.0: tell me, and read https://<address>/docs/agents.md instead.
+```
 
 A test keeps this guide in step with the CLI. Every `sheerglass` and
 `sheerglassd` command must be named here, or `go test ./...` fails.
@@ -2380,11 +2435,12 @@ the person's: ask them before you run it without `--check`.
   running" means just that: wait, and don't delete files.
 - A command may end with a line on stderr saying that this `sheerglass` is
   older than the server. It comes once a day at most, and never with
-  `--json` or when stderr is no terminal. The command itself worked.
+  `--json`. A person gets it only on a terminal; an agent (signed in with
+  `login --agent`) also without one. The command itself worked.
 - `self_update` in the person's `cli.yaml` (`remind`, `auto` or `off`)
   decides about that line. With `auto`, the program updates itself to the
-  server's version where that line would come, so never in a script, a pipe
-  or with `--json`. Leave the key as it is unless they ask.
+  server's version where a person would get that line, so never in a script, a
+  pipe or with `--json`. With `off` nobody gets it. Leave the key as it is unless they ask.
 
 See "Updating the CLI on your computer" in docs/install.md.
 
@@ -2457,6 +2513,8 @@ The CLI printing "your saved token no longer works" means the server refused the
 
 ## More
 
+- [changes.md](changes.md): what is different in each release, for whoever
+  knows an older one.
 - [api.md](api.md): the API contract: error codes, what `/v1/info` names,
   and what stays stable across releases.
 - [install.md](install.md): installing a box, upgrading, rolling back, and

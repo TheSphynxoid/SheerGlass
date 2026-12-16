@@ -463,7 +463,8 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 		PublicHost: host,
 	})
 	mux := http.NewServeMux()
-	mux.Handle("/v1/", api.NewServer(srv.Service(), surface).Handler())
+	public := api.NewServer(srv.Service(), surface)
+	mux.Handle("/v1/", public.Handler())
 	// Agent access: the OAuth endpoints and their discovery documents, on
 	// the public entry only. The issuer follows public.hostname live.
 	oauth := api.RequireClientAddr(api.OAuthHandler(srv.Service(), func() string {
@@ -479,7 +480,7 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 	mux.Handle("/oauth/authorize", u.Handler())
 	mux.Handle("/assets/", u.AssetHandler())
 	for _, m := range docs.Mounts {
-		mux.Handle(m, docs.Handler())
+		mux.Handle(m, docs.Handler(version, public.SignedIn))
 	}
 	mux.Handle("/", u.Handler())
 	return api.PublicEntry{Peers: peers, Host: host, Mode: mode, Activity: s.opts.PublicActivity}.Wrap(mux), nil
@@ -509,7 +510,7 @@ func (s *server) handler(srv *api.Server) (http.Handler, error) {
 	mux.Handle("/.well-known/", api.OAuthPrivateHandler())
 	mux.Handle("/assets/", u.AssetHandler())
 	for _, m := range docs.Mounts {
-		mux.Handle(m, docs.Handler())
+		mux.Handle(m, docs.Handler(version, nil))
 	}
 	mux.Handle("/", u.Handler())
 	return mux, nil

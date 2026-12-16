@@ -52,7 +52,7 @@ func TestEveryLinkResolves(t *testing.T) {
 }
 
 func TestHandlerServesTheDocs(t *testing.T) {
-	hs := httptest.NewServer(Handler())
+	hs := httptest.NewServer(Handler("v1.2.3", nil))
 	defer hs.Close()
 	get := func(method, p string) (*http.Response, string) {
 		t.Helper()
@@ -102,14 +102,14 @@ func TestBrowsersGetPlainText(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/docs/agents.md", nil)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
 	rec := httptest.NewRecorder()
-	Handler().ServeHTTP(rec, req)
+	Handler("v1.2.3", nil).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
 		t.Errorf("browser GET: %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
 }
 
 func TestEveryMountServesSomething(t *testing.T) {
-	h := Handler()
+	h := Handler("v1.2.3", nil)
 	for _, m := range Mounts {
 		p := m
 		if strings.HasSuffix(p, "/") {
@@ -130,7 +130,7 @@ func TestTopics(t *testing.T) {
 			t.Errorf("topic %s listed twice", tp.Name)
 		}
 		seen[tp.Name] = true
-		if b, ok := Topic(tp.Name); !ok || len(b) == 0 {
+		if _, b, ok := Topic(tp.Name); !ok || len(b) == 0 {
 			t.Errorf("topic %s: not readable", tp.Name)
 		}
 	}
@@ -139,7 +139,7 @@ func TestTopics(t *testing.T) {
 			t.Errorf("no topic %s", want)
 		}
 	}
-	if _, ok := Topic("nope"); ok {
+	if _, _, ok := Topic("nope"); ok {
 		t.Error("Topic(nope) found")
 	}
 }

@@ -232,11 +232,19 @@ func removeLockIf(lock, id string) {
 // renewAgentToken renews the agent token in cfg's token file: it takes the
 // lock, reads the file again (another command may have renewed it while it
 // waited), and only if it still needs it exchanges the refresh token and
-// writes the new pair. Never prints or returns a token in an error.
-func (c *CLI) renewAgentToken(cfg Config) (tokenFile, error) {
+// writes the new pair. Never prints or returns a token in an error. It waits
+// for the lock no longer than wait; the exchange itself is never cut short,
+// as that could spend the refresh token and lose the new one.
+func (c *CLI) renewAgentToken(cfg Config, wait time.Duration) (tokenFile, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), lockWait+refreshTimeout)
 	defer cancel()
-	unlock, err := lockTokenFile(ctx, cfg.TokenFile, c.clock())
+	lctx := ctx
+	if wait < lockWait { // lockTokenFile ends at lockWait by itself
+		var lcancel context.CancelFunc
+		lctx, lcancel = withLimit(ctx, c.clock(), wait)
+		defer lcancel()
+	}
+	unlock, err := lockTokenFile(lctx, cfg.TokenFile, c.clock())
 	if err != nil {
 		return tokenFile{}, err
 	}

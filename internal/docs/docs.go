@@ -1,8 +1,9 @@
 // Package docs serves and lists the documentation shipped in the binaries
 // (the root package's Docs): sheerglassd answers it on its listener, at the
 // files' paths in the repository so their relative links work unchanged,
-// and `sheerglass docs` prints it offline. The docs hold no secrets, so
-// reading them needs no sign-in.
+// and `sheerglass docs` fetches it from there, or prints its own. The docs
+// hold no secrets, so reading them needs no sign-in. What they say of their
+// release, and the list of changes, do: see Handler.
 package docs
 
 import (
@@ -44,10 +45,19 @@ func contentType(name string) string {
 	return "text/plain; charset=utf-8"
 }
 
-// Handler answers GET and HEAD for the shipped files. A path ending in "/"
-// that names a shipped directory gets a markdown list of its files (the
-// docs link runbooks/ that way); anything else is 404.
-func Handler() http.Handler {
+// signInForChanges answers a stranger on the public address who asks for the
+// list of changes.
+const signInForChanges = "Sign in to read what changed between releases: run sheerglass docs changes, or send your token.\n"
+
+// Handler answers GET and HEAD for the shipped files, as a server that runs
+// version. A path ending in "/" that names a shipped directory gets a
+// markdown list of its files (the docs link runbooks/ that way); anything
+// else is 404.
+//
+// tell says who may know the version; nil is everybody (the private
+// address). Anybody else gets the same text under a fingerprint of it, which
+// tells no more than the text does, and not the list of changes.
+func Handler(version string, tell func(*http.Request) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -72,15 +82,31 @@ func Handler() http.Handler {
 			}
 			body = b
 		}
+		told := tell == nil || tell(r)
+		w.Header().Set("Cache-Control", "no-cache")
+		if tell != nil {
+			// No cache on the way may give one caller's answer to another.
+			w.Header().Set("Cache-Control", "private, no-cache")
+		}
+		w.Header().Set("Vary", "Accept, Authorization")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if name == ChangesPath && !told {
+			http.Error(w, strings.TrimSpace(signInForChanges), http.StatusUnauthorized)
+			return
+		}
+		if Stamped(name) {
+			release := ""
+			if told {
+				release = version
+			}
+			body = append([]byte(Stamp(release)), body...)
+		}
 		// A browser downloads text/markdown instead of showing it: give it
 		// the same bytes as plain text. Agents and curl get text/markdown.
 		if strings.Contains(r.Header.Get("Accept"), "text/html") && ctype != contentType(".txt") {
 			ctype = contentType(".txt")
 		}
 		w.Header().Set("Content-Type", ctype)
-		w.Header().Set("Vary", "Accept")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-cache")
 		if r.Method == http.MethodHead {
 			return
 		}
@@ -118,6 +144,7 @@ type Doc struct {
 var topics = []Doc{
 	{"llms", "llms.txt", "the index for agents: what SheerGlass is and where each doc is"},
 	{"agents", "docs/agents.md", "operating guide for agents: rules, workflows and commands"},
+	{"changes", ChangesPath, "what is different in each release since v0.15.0, for agents (better: docs changes --since)"},
 	{"api", "docs/api.md", "the API contract: errors and their codes, /v1/info, stability"},
 	{"openapi", "docs/openapi.json", "every API route, its parameters and its JSON types (OpenAPI 3.1)"},
 	{"install", "docs/install.md", "installing, upgrading, rolling back, and every setting"},
@@ -142,12 +169,12 @@ func Topics() []Doc {
 }
 
 // Topic returns the document called name.
-func Topic(name string) ([]byte, bool) {
+func Topic(name string) (Doc, []byte, bool) {
 	for _, t := range Topics() {
 		if t.Name == name {
 			b, err := fs.ReadFile(FS(), t.Path)
-			return b, err == nil
+			return t, b, err == nil
 		}
 	}
-	return nil, false
+	return Doc{}, nil, false
 }

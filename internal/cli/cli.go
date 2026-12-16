@@ -60,7 +60,9 @@ commands:
   dns list [--json]              (the DNS records and tunnel routes SheerGlass created)
   dns delete <host> [--yes]      (delete an unused DNS record SheerGlass created)
   zones [--json]                 (the Cloudflare zones the API token sees, and which are managed)
-  docs [<topic>]                 (the shipped docs, offline: the operating guide, install, runbooks)
+  docs [<topic>] [--offline]     (the docs of the server in use: the operating guide, install, runbooks; --offline: this program's own)
+  docs changes [--since vX.Y.Z] [--offline] [--json]
+                                 (the server's release and this program's, and what is different since the release you know)
   secret set <app> <NAME>       (the value is read from stdin)
   secret set <app> <NAME> --from <app>/<NAME>
                                  (copy another secret of the organisation: the value never leaves SheerGlass)
@@ -215,8 +217,14 @@ type CLI struct {
 	self selfUpdater
 	// seen is what the server told of its version.
 	seen seenServer
-	// updateAsked: this command already asked about a self-update.
+	// updateAsked: this command already spoke of an older program.
 	updateAsked bool
+	// agent: the command used an agent's token (login --agent).
+	agent bool
+	// used is the client of the server this command talked to.
+	used *api.Client
+	// args is the command line.
+	args []string
 }
 
 func (c *CLI) version() string {
@@ -242,7 +250,7 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		fmt.Fprint(c.Stderr, usage)
 		return exitUsage
 	}
-	c.jsonErrors = wantsJSON(args[1:])
+	c.args, c.jsonErrors = args, wantsJSON(args[1:])
 	if runtime.GOOS == "windows" {
 		c.tidySelf()
 	}
@@ -271,7 +279,7 @@ func (c *CLI) exitCode(err error) int {
 		return ee.Code
 	}
 	code := exitFor(err)
-	msg := explain(err)
+	msg := c.sayWhoIsOlder(explain(err))
 	if !c.jsonErrors {
 		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
 		return code
@@ -376,7 +384,7 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 	case "resource":
 		return c.resource(ctx, args)
 	}
-	return fmt.Errorf("unknown command %q; run sheerglass help", name)
+	return unknownCommand(name)
 }
 
 // flags is one command's flag set, with the connection flags every
@@ -480,7 +488,7 @@ func (c *CLI) client(f *flags) (*api.Client, error) {
 		return nil, err
 	}
 	if tf.needsRenewal(c.now()) {
-		if tf, err = c.renewAgentToken(cfg); err != nil {
+		if tf, err = c.renewAgentToken(cfg, lockWait); err != nil {
 			return nil, err
 		}
 	}
@@ -488,7 +496,7 @@ func (c *CLI) client(f *flags) (*api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	if tf.agent() {
+	if c.agent = tf.agent(); c.agent {
 		// An agent's request may be held for a person's approval: say where
 		// to approve it (on stderr, never stdout) and wait for the answer.
 		// Ctrl-C ends the wait through the command's context.
@@ -525,6 +533,7 @@ func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 	cl := api.NewClient(cfg.Server, token)
 	cl.Notice = c.Stderr
 	cl.ServerVersion = func(v string) { c.noteServer(cfg.Server, v) }
+	c.used = cl
 	switch u.Scheme {
 	case "https":
 		if len(cfg.ServerPins) == 0 {

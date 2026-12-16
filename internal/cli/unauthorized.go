@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -14,9 +15,16 @@ var errTokenRevoked = errors.New("your saved token no longer works (it may have 
 	"(after an authenticator reset, `sheerglass login --confirm`; if you belong to several organisations, `sheerglass org use <slug>` afterwards)")
 
 // errUnknownRoute is what an unknown route means: the server is older than
-// this CLI and lacks the command.
-var errUnknownRoute = errors.New("the server does not support this command; it is likely older than this CLI " +
-	"(upgrade sheerglassd, or use the CLI of the server's version)")
+// this CLI, or serves the route on its private address only. sayWhoIsOlder
+// adds what is known.
+var errUnknownRoute = errors.New("the server does not know this command at this address")
+
+// unknownCommand is the name of a command this program doesn't know.
+type unknownCommand string
+
+func (e unknownCommand) Error() string {
+	return fmt.Sprintf("unknown command %q; run sheerglass help", string(e))
+}
 
 // explain rewrites a 401 from the server into errTokenRevoked, and an
 // unknown route into errUnknownRoute. Every other error, and every other
