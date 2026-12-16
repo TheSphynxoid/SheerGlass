@@ -26,6 +26,9 @@ type Error struct {
 	Code string
 	// ErrorID names, on a 500, the server's log line of the error.
 	ErrorID string
+	// OldName and RenamedTo are ServiceError's.
+	OldName   bool
+	RenamedTo string
 	// held is the approval a 403 approval_required names.
 	held *heldAnswer
 }
@@ -212,6 +215,17 @@ func CodeOf(err error) string {
 	return ""
 }
 
+// IsOldName reports whether err, this package's or the client's, refuses an
+// app's former name.
+func IsOldName(err error) bool {
+	var ae *Error
+	if errors.As(err, &ae) {
+		return ae.OldName
+	}
+	var se *ServiceError
+	return errors.As(err, &se) && se.OldName
+}
+
 // responseError reads a non-2xx answer's {"error": ..., "code": ...} body.
 func responseError(resp *http.Response) *Error {
 	var eb struct {
@@ -223,7 +237,10 @@ func responseError(resp *http.Response) *Error {
 	if json.Unmarshal(raw, &eb) != nil || eb.Error == "" {
 		eb.Error = http.StatusText(resp.StatusCode)
 	}
-	e := &Error{Status: resp.StatusCode, Message: eb.Error, Code: eb.Code, ErrorID: eb.ErrorID}
+	e := &Error{Status: resp.StatusCode, Message: eb.Error, Code: eb.Code, ErrorID: eb.ErrorID, OldName: eb.RenamedTo != nil}
+	if e.OldName {
+		e.RenamedTo = *eb.RenamedTo
+	}
 	// A server before error codes says approval_required in the error
 	// text alone.
 	held := eb.Code == CodeApprovalRequired || (eb.Code == "" && eb.Error == "approval_required")
@@ -250,6 +267,15 @@ func (c *Client) DeployResult(ctx context.Context, app, spec string, images map[
 func (c *Client) DeployCommit(ctx context.Context, app, spec string, images map[string]string, commit string) (DeployResponse, error) {
 	var out DeployResponse
 	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/deploy", c.Token, DeployRequest{Spec: spec, Images: images, Commit: commit}, &out)
+	return out, err
+}
+
+// DeployNew is DeployCommit for a new app: it makes the app, also under a
+// name that another app had before, and is refused if there is one of that
+// name.
+func (c *Client) DeployNew(ctx context.Context, app, spec string, images map[string]string, commit string) (DeployResponse, error) {
+	var out DeployResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/deploy", c.Token, DeployRequest{Spec: spec, Images: images, Commit: commit, NewApp: true}, &out)
 	return out, err
 }
 

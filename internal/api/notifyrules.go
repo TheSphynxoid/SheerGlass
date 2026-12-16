@@ -282,7 +282,7 @@ func (s *Service) SaveRule(ctx context.Context, a Actor, name string, req RuleRe
 		return RuleView{}, serviceErr(KindConflict, "a rule named %q exists", name)
 	}
 	if err != nil {
-		return RuleView{}, err
+		return RuleView{}, s.orOldNames(ctx, a, req.Apps, err)
 	}
 	return out, nil
 }

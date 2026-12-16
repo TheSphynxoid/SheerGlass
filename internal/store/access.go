@@ -102,6 +102,19 @@ func (sc *Scoped) EnsureApp(ctx context.Context, name string) (App, error) {
 	return a, nil
 }
 
+// DropApp deletes the row of the handle's app called name with id, and
+// nothing else of it: for an app that holds nothing (the caller checks),
+// whose name a rename takes. Rows left under the name refuse that rename
+// (RehomeApp).
+func (sc *Scoped) DropApp(ctx context.Context, name, id string) error {
+	if _, err := sc.Q().ExecContext(ctx, `DELETE FROM apps
+		WHERE org_id=@sg_org AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids))) AND name=@name AND id=@id`,
+		sql.Named("name", name), sql.Named("id", id)); err != nil {
+		return fmt.Errorf("store: drop app: %w", err)
+	}
+	return nil
+}
+
 // Apps lists the handle's apps, by name.
 func (sc *Scoped) Apps(ctx context.Context) ([]App, error) {
 	rows, err := sc.Q().QueryContext(ctx, `SELECT id,org_id,name,data_org,data_name,created_at FROM apps

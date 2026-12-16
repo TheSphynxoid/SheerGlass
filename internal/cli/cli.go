@@ -37,7 +37,8 @@ commands:
   account email verify <code>    (verify the address with the mailed code)
   accept-invite <code> [--pin sha256:...]
                                  (create your account from an invite and set up its authenticator; signed in, join the invite's organisation with your account)
-  deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]
+  deploy [--dir .] [--image service=ref ...] [--new-app] [--no-wait] [--timeout 10m]
+                                 (--new-app makes a second app under another's former name, and is refused if there is an app of that name)
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
   apps [--json]
   apps rename <app> <new> [--yes]
@@ -201,6 +202,10 @@ type CLI struct {
 
 	// jsonErrors prints a failure as JSON (the command line has --json).
 	jsonErrors bool
+	// args is the command line and ran the flags of the command it runs,
+	// for the command a failure names (commandNow).
+	args []string
+	ran  *flags
 
 	// clk is the clock of the agent token refresh and its lock (nil:
 	// clock.Real); a fake in tests.
@@ -230,7 +235,7 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		fmt.Fprint(c.Stderr, usage)
 		return exitUsage
 	}
-	c.jsonErrors = wantsJSON(args[1:])
+	c.jsonErrors, c.args = wantsJSON(args[1:]), args
 	return c.exitCode(c.dispatch(ctx, args[0], args[1:]))
 }
 
@@ -255,12 +260,20 @@ func (c *CLI) exitCode(err error) int {
 	msg := explain(err)
 	if !c.jsonErrors {
 		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
+		if re := (*api.Error)(nil); errors.As(err, &re) && re.OldName {
+			if cmd := c.commandNow(re); cmd != "" {
+				fmt.Fprintf(c.Stderr, "if you mean %s, the command is: %s\n", re.RenamedTo, cmd)
+			}
+		}
 		return code
 	}
 	out := errorJSON{Error: msg.Error(), Exit: code}
 	var ae *api.Error
 	if errors.As(err, &ae) {
 		out.Code, out.Status, out.ErrorID = ae.Code, ae.Status, ae.ErrorID
+		if ae.OldName {
+			out.RenamedTo = &ae.RenamedTo
+		}
 	} else if code == exitUsage {
 		out.Code = "usage"
 	}
@@ -365,7 +378,8 @@ type flags struct {
 	usage             string
 	out               io.Writer
 	server, tokenFile string
-	pin               string // --pin, on the commands that take it
+	pin               string   // --pin, on the commands that take it
+	args              []string // what parse was given
 }
 
 // addPinFlag gives the command --pin: the server key to trust, saved to the
@@ -382,12 +396,14 @@ func (c *CLI) newFlags(name, usage string) *flags {
 	f := &flags{FlagSet: fs, usage: usage, out: c.Stdout}
 	fs.StringVar(&f.server, "server", "", "control plane URL (overrides the config file)")
 	fs.StringVar(&f.tokenFile, "token-file", "", "token file (overrides the config file)")
+	c.ran = f
 	return f
 }
 
 // parse parses flags anywhere among args and returns the other arguments;
 // everything after "--" is an argument.
 func (f *flags) parse(args []string) ([]string, error) {
+	f.args = args
 	var pos []string
 	for {
 		if err := f.Parse(args); err != nil {

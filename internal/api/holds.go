@@ -137,6 +137,12 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 	a := p.as(ctx)
 	req := heldRequest(r, pattern, body)
 	risk, err := s.assessRisk(ctx, a, method, req)
+	var refused *ServiceError
+	if errors.As(err, &refused) {
+		// The method would refuse it: nobody is asked to approve that.
+		serviceError(w, err)
+		return nil, false
+	}
 	if err != nil {
 		internalError(w, err)
 		return nil, false
