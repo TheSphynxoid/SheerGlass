@@ -342,7 +342,7 @@ func checklistItem(it ChecklistRow, csrf string) templ.Component {
 			return templ_7745c5c3_Err
 		}
 		if it.Done {
-			templ_7745c5c3_Err = components.Badge(components.BadgeOK, "Done").Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = components.StatusBadge(components.StatusDone).Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

@@ -106,9 +106,9 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 							</td>
 							<td>
 								if a.TOTP {
-									@components.Badge(components.BadgeOK, "On")
+									@components.StatusBadge(components.StatusConfirmed)
 								} else {
-									@components.Badge(components.BadgeWarn, "Not set up")
+									@components.StatusBadge(components.StatusNotConfirmed)
 								}
 							</td>
 							<td>
@@ -117,7 +117,7 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 								} else {
 									{ a.Email }
 									if !a.EmailVerified {
-										<span class="cell-muted">{ " (unverified)" }</span>
+										<span class="cell-muted">{ " (not verified)" }</span>
 									}
 								}
 							</td>

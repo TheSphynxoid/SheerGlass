@@ -45,15 +45,17 @@ func backupsRows(st api.Status, schedule string) (pages.SelfBackupRow, []pages.B
 func selfBadge(state string) (components.BadgeKind, string) {
 	switch state {
 	case backup.SelfProtected:
-		return components.BadgeOK, "Protected"
+		return components.StatusProtected.Badge()
 	case backup.SelfFailed:
-		return components.BadgeErr, "Failed"
+		return components.StatusFailed.Badge()
 	case backup.SelfStale:
-		return components.BadgeWarn, "Stale"
+		return components.StatusStale.Badge()
 	case backup.SelfNever:
-		return components.BadgeWarn, "Never run"
+		return components.StatusNeverRun.Badge()
+	case backup.SelfNone:
+		return components.StatusOnBoxOnly.Badge()
 	}
-	return components.BadgeWarn, "On-box only"
+	return components.StatusUnknown.Badge()
 }
 
 // backupSchedule is the backup.schedule setting's value, "" when it cannot

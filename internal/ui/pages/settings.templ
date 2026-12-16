@@ -289,9 +289,9 @@ templ settingField(f SettingField) {
 							}
 						case FieldBool:
 							if f.On {
-								@components.Badge(components.BadgeOK, "On")
+								@components.StatusBadge(components.StatusOn)
 							} else {
-								@components.Badge(components.BadgeNeutral, "Off")
+								@components.StatusBadge(components.StatusOff)
 							}
 						case FieldJSON, FieldZones:
 							<pre class="input json" id={ "f-" + f.Key } aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key }>{ f.Value }</pre>

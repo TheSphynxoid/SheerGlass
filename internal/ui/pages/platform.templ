@@ -44,12 +44,12 @@ templ PlatformOverview(p PlatformProps) {
 			<h2 id="platform-totp-h" class="section-title">Authenticators</h2>
 			if len(p.Missing) == 0 {
 				<p class="panel-note">
-					@components.Badge(components.BadgeOK, "Confirmed")
+					@components.StatusBadge(components.StatusConfirmed)
 					{ " Every owner, admin and operator has confirmed an authenticator." }
 				</p>
 			} else {
 				<p class="panel-note">
-					@components.Badge(components.BadgeWarn, "Missing")
+					@components.StatusBadge(components.StatusNotConfirmed)
 					{ " These accounts have no confirmed authenticator. The public hostname stays off until they do:" }
 				</p>
 				<ul class="plain-list">

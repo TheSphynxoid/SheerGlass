@@ -342,7 +342,7 @@ func TestApprovalPageShowsDeployImages(t *testing.T) {
 	putHoldOf(t, f, "h1", "Deploy", "g1", dana.ID, masked)
 	f.signIn(t)
 	b := f.pageText(t, f.client, "/approvals/h1")
-	for _, want := range []string{"ghcr.io/x/site@sha256:old", "ghcr.io/x/site@sha256:new", "changed", "ghcr.io/x/gone@sha256:g1", "removed", "nginx:1.28", "added", "unchanged", "Running now"} {
+	for _, want := range []string{"ghcr.io/x/site@sha256:old", "ghcr.io/x/site@sha256:new", ">Changed<", "ghcr.io/x/gone@sha256:g1", ">Removed<", "nginx:1.28", ">Added<", ">Same<", "Running now"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the deploy page lacks %q", want)
 		}

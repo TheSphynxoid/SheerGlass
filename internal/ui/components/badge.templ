@@ -45,6 +45,11 @@ func (k BadgeKind) icon() string {
 	return "minus"
 }
 
+// StatusBadge is the badge of a state.
+templ StatusBadge(s Status) {
+	@Badge(s.Kind, s.Word)
+}
+
 // Badge is an uppercase, letter-spaced status: always an icon and a word.
 templ Badge(kind BadgeKind, word string) {
 	<span class={ kind.class() }>

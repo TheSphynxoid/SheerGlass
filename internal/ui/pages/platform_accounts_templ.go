@@ -267,12 +267,12 @@ func PlatformAccounts(p PlatformAccountsProps) templ.Component {
 					return templ_7745c5c3_Err
 				}
 				if a.TOTP {
-					templ_7745c5c3_Err = components.Badge(components.BadgeOK, "On").Render(ctx, templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = components.StatusBadge(components.StatusConfirmed).Render(ctx, templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
 				} else {
-					templ_7745c5c3_Err = components.Badge(components.BadgeWarn, "Not set up").Render(ctx, templ_7745c5c3_Buffer)
+					templ_7745c5c3_Err = components.StatusBadge(components.StatusNotConfirmed).Render(ctx, templ_7745c5c3_Buffer)
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err
 					}
@@ -306,9 +306,9 @@ func PlatformAccounts(p PlatformAccountsProps) templ.Component {
 							return templ_7745c5c3_Err
 						}
 						var templ_7745c5c3_Var13 string
-						templ_7745c5c3_Var13, templ_7745c5c3_Err = templ.JoinStringErrs(" (unverified)")
+						templ_7745c5c3_Var13, templ_7745c5c3_Err = templ.JoinStringErrs(" (not verified)")
 						if templ_7745c5c3_Err != nil {
-							return templ.Error{Err: templ_7745c5c3_Err, FileName: `pages/platform_accounts.templ`, Line: 120, Col: 52}
+							return templ.Error{Err: templ_7745c5c3_Err, FileName: `pages/platform_accounts.templ`, Line: 120, Col: 54}
 						}
 						_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var13))
 						if templ_7745c5c3_Err != nil {

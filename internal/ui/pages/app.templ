@@ -631,16 +631,30 @@ func currentIf(on bool) string {
 	return "false"
 }
 
-func containerKind(c ContainerRow) components.BadgeKind {
+// containerStatus is what a container's state, health check and error come
+// to. Docker restarts one only after it ended, whatever else is said of it.
+func containerStatus(c ContainerRow) components.Status {
 	switch {
-	case c.Error != "", c.Health == "unhealthy", c.State == "dead", c.State == "exited":
-		return components.BadgeErr
-	case c.State == "restarting", c.Health == "starting", c.State == "created", c.State == "paused":
-		return components.BadgeWarn
+	case c.State == "restarting":
+		return components.StatusRestarting
+	case c.State == "dead":
+		return components.StatusDead
+	case c.State == "exited":
+		return components.StatusExited
+	case c.Health == "unhealthy":
+		return components.StatusUnhealthy
+	case c.Error != "":
+		return components.StatusFailed
+	case c.State == "created":
+		return components.StatusCreated
+	case c.State == "paused":
+		return components.StatusPaused
+	case c.State == "running" && c.Health == "starting":
+		return components.StatusStarting
 	case c.State == "running":
-		return components.BadgeOK
+		return components.StatusRunning
 	}
-	return components.BadgeNeutral
+	return components.StatusUnknown
 }
 
 // telemetryOff is what a panel that needs telemetry says without it.

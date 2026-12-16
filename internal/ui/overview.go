@@ -314,23 +314,25 @@ func lastBackup(bs []api.BackupStatus, app string) string {
 func appStatus(a api.AppStatus, st api.AppContainers) (components.BadgeKind, string) {
 	switch api.DeriveAppStatus(a.LatestDeployment, st) {
 	case api.StatusNone:
-		return components.BadgeNeutral, "Not deployed"
+		return components.StatusNotDeployed.Badge()
 	case api.StatusDeploying:
-		return components.BadgeAccent, "Deploying"
+		return components.StatusDeploying.Badge()
 	case api.StatusFailed:
-		return components.BadgeErr, "Failed"
+		return components.StatusFailed.Badge()
 	case api.StatusUnknown:
 		if st.Unknown {
-			return components.BadgeNeutral, "Unknown"
+			return components.StatusUnknown.Badge()
 		}
-		return components.BadgeNeutral, "Waiting"
+		return components.StatusWaiting.Badge()
 	case api.StatusDegraded:
 		if st.Failed > 0 {
-			return components.BadgeErr, "Unhealthy"
+			return components.StatusUnhealthy.Badge()
 		}
-		return components.BadgeWarn, "Restarting"
+		return components.StatusRestarting.Badge()
+	case api.StatusRunning:
+		return components.StatusRunning.Badge()
 	}
-	return components.BadgeOK, "Running"
+	return components.StatusUnknown.Badge()
 }
 
 // lastValue is the last real sample of v.

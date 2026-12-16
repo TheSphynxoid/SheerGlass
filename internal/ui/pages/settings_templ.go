@@ -896,12 +896,12 @@ func settingField(f SettingField) templ.Component {
 					}
 				case FieldBool:
 					if f.On {
-						templ_7745c5c3_Err = components.Badge(components.BadgeOK, "On").Render(ctx, templ_7745c5c3_Buffer)
+						templ_7745c5c3_Err = components.StatusBadge(components.StatusOn).Render(ctx, templ_7745c5c3_Buffer)
 						if templ_7745c5c3_Err != nil {
 							return templ_7745c5c3_Err
 						}
 					} else {
-						templ_7745c5c3_Err = components.Badge(components.BadgeNeutral, "Off").Render(ctx, templ_7745c5c3_Buffer)
+						templ_7745c5c3_Err = components.StatusBadge(components.StatusOff).Render(ctx, templ_7745c5c3_Buffer)
 						if templ_7745c5c3_Err != nil {
 							return templ_7745c5c3_Err
 						}

@@ -414,14 +414,14 @@ func deploymentRows(ds []api.Deployment) []pages.DeployRow {
 			Started: when(d.StartedAt), Error: d.Error, Commit: shortCommit(d.Commit)}
 		switch d.State {
 		case api.DeployRunning:
-			row.Kind, row.Word = components.BadgeAccent, "Running"
+			row.Kind, row.Word = components.StatusDeploying.Badge()
 			row.Took = "—"
 		case api.DeployDone:
-			row.Kind, row.Word = components.BadgeOK, "Done"
+			row.Kind, row.Word = components.StatusDone.Badge()
 		case api.DeployFailed:
-			row.Kind, row.Word = components.BadgeErr, "Failed"
+			row.Kind, row.Word = components.StatusFailed.Badge()
 		default:
-			row.Kind, row.Word = components.BadgeNeutral, d.State
+			row.Kind, row.Word = components.StatusUnknown.Badge()
 		}
 		if d.State != api.DeployRunning {
 			row.Took = "—"
@@ -439,17 +439,17 @@ func deploymentRows(ds []api.Deployment) []pages.DeployRow {
 func backupBadge(state string) (components.BadgeKind, string) {
 	switch state {
 	case backup.StateOff:
-		return components.BadgeNeutral, "Off"
+		return components.StatusOff.Badge()
 	case backup.StateFailed:
-		return components.BadgeErr, "Failed"
+		return components.StatusFailed.Badge()
 	case backup.StateUnverified:
-		return components.BadgeWarn, "Unverified"
+		return components.StatusUnverified.Badge()
 	case backup.StateProtectedOffbox:
-		return components.BadgeOK, "Protected off-box"
+		return components.StatusProtected.Badge()
 	case backup.StateOnBoxOnly:
-		return components.BadgeWarn, "On-box only"
+		return components.StatusOnBoxOnly.Badge()
 	}
-	return components.BadgeNeutral, state
+	return components.StatusUnknown.Badge()
 }
 
 // backupRow is backup status b as a row.

@@ -215,11 +215,12 @@ templ emailPanel(p AccountProps) {
 				<dt>State</dt>
 				<dd>
 					if p.Email.Verified {
-						@components.Badge(components.BadgeOK, "verified")
+						@components.StatusBadge(components.StatusVerified)
 					} else if p.Email.Pending {
-						@components.Badge(components.BadgeWarn, "waiting for the code")
+						@components.StatusBadge(components.StatusWaitingForCode)
 					} else {
-						@components.Badge(components.BadgeWarn, "not verified: set it again for a new code")
+						@components.StatusBadge(components.StatusNotVerified)
+						<span class="cell-muted">Set it again for a new code.</span>
 					}
 				</dd>
 			</dl>

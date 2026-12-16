@@ -47,9 +47,10 @@ func (u *UI) dnsProps(r *http.Request, q *request) pages.DNSProps {
 	}
 	p.BoxPublished = v.BoxPublished
 	for _, h := range v.AssignedHosts {
-		row := pages.DNSAssignedRow{Host: h.Host, Subtree: h.Subtree, Kind: components.BadgeNeutral, State: "Unused"}
+		row := pages.DNSAssignedRow{Host: h.Host, Subtree: h.Subtree}
+		row.Kind, row.State = components.StatusNotInUse.Badge()
 		if h.InUse {
-			row.Kind, row.State = components.BadgeOK, "In use"
+			row.Kind, row.State = components.StatusInUse.Badge()
 		}
 		p.Assigned = append(p.Assigned, row)
 	}
@@ -59,24 +60,26 @@ func (u *UI) dnsProps(r *http.Request, q *request) pages.DNSProps {
 			Assigned: rec.Assigned}
 		switch {
 		case !rec.Managed:
-			row.Kind, row.State = components.BadgeNeutral, "Not managed"
+			row.Kind, row.State = components.StatusNotManaged.Badge()
 		case rec.Assigned:
 			// Published for another organisation: never offered for deletion.
-			row.Kind, row.State = components.BadgeNeutral, "Assigned"
+			row.Kind, row.State = components.StatusAssigned.Badge()
 		case rec.InUse:
-			row.Kind, row.State = components.BadgeOK, "In use"
+			row.Kind, row.State = components.StatusInUse.Badge()
 		default:
-			row.Kind, row.State, row.Deletable = components.BadgeWarn, "Unused", true
+			row.Kind, row.State = components.StatusUnused.Badge()
+			row.Deletable = true
 		}
 		p.Records = append(p.Records, row)
 	}
 	for _, rt := range v.Routes {
-		row := pages.DNSRouteRow{Host: rt.Host, App: rt.App, UsedBy: rt.UsedBy, Kind: components.BadgeWarn, State: "Unused", Assigned: rt.Assigned}
+		row := pages.DNSRouteRow{Host: rt.Host, App: rt.App, UsedBy: rt.UsedBy, Assigned: rt.Assigned}
+		row.Kind, row.State = components.StatusUnused.Badge()
 		switch {
 		case rt.InUse:
-			row.Kind, row.State = components.BadgeOK, "In use"
+			row.Kind, row.State = components.StatusInUse.Badge()
 		case rt.Assigned:
-			row.Kind, row.State = components.BadgeNeutral, "Assigned"
+			row.Kind, row.State = components.StatusAssigned.Badge()
 		}
 		p.Routes = append(p.Routes, row)
 	}

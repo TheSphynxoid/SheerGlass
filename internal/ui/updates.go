@@ -23,21 +23,21 @@ import (
 func updateState(state string) (components.BadgeKind, string) {
 	switch state {
 	case upgrade.StateRequested:
-		return components.BadgeAccent, "Requested"
+		return components.StatusRequested.Badge()
 	case upgrade.StateFetching:
-		return components.BadgeAccent, "Downloading"
+		return components.StatusDownloading.Badge()
 	case upgrade.StateVerified:
-		return components.BadgeAccent, "Verified"
+		return components.StatusReleaseVerified.Badge()
 	case upgrade.StateUpgrading:
-		return components.BadgeAccent, "Upgrading"
+		return components.StatusUpgrading.Badge()
 	case upgrade.StateCompleted:
-		return components.BadgeOK, "Completed"
+		return components.StatusDone.Badge()
 	case upgrade.StateFailed:
-		return components.BadgeErr, "Failed"
+		return components.StatusFailed.Badge()
 	case upgrade.StateRolledBack:
-		return components.BadgeWarn, "Rolled back"
+		return components.StatusRolledBack.Badge()
 	}
-	return components.BadgeNeutral, state
+	return components.StatusUnknown.Badge()
 }
 
 // updateView is info as the page shows it.

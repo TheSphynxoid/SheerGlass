@@ -172,16 +172,7 @@ templ Approval(p ApprovalProps) {
 										}
 									</td>
 									<td>
-										switch im.Change {
-											case "changed":
-												@components.Badge(components.BadgeWarn, "changed")
-											case "added":
-												@components.Badge(components.BadgeWarn, "added")
-											case "removed":
-												@components.Badge(components.BadgeWarn, "removed")
-											default:
-												@components.Badge(components.BadgeNeutral, "unchanged")
-										}
+										@components.StatusBadge(deployChange(im.Change))
 									</td>
 								</tr>
 							}

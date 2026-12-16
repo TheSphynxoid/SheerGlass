@@ -87,7 +87,7 @@ templ ContainersPanel(p AppProps) {
 							<td><b>{ c.Name }</b></td>
 							<td class="cell-muted">{ c.Node }</td>
 							<td>
-								@components.Badge(containerKind(c), c.State)
+								@components.StatusBadge(containerStatus(c))
 								if c.Error != "" {
 									<div class="cell-muted cell-sub">{ c.Error }</div>
 								}

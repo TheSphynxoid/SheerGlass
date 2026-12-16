@@ -174,7 +174,7 @@ templ PlatformHosts(p PlatformHostsProps) {
 						<tr>
 							<th scope="col">Host</th>
 							<th scope="col">Organisation</th>
-							<th scope="col">In use</th>
+							<th scope="col">State</th>
 							<th scope="col">Assigned</th>
 							<th scope="col"><span class="sr-only">Actions</span></th>
 						</tr>
@@ -191,9 +191,9 @@ templ PlatformHosts(p PlatformHostsProps) {
 								<td>{ h.Org }</td>
 								<td>
 									if h.InUse {
-										@components.Badge(components.BadgeOK, "Served")
+										@components.StatusBadge(components.StatusInUse)
 									} else {
-										<span class="cell-muted">no</span>
+										@components.StatusBadge(components.StatusNotInUse)
 									}
 								</td>
 								<td class="cell-muted">{ h.Created + " by " + h.CreatedBy }</td>

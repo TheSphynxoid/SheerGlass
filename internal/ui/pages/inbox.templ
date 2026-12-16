@@ -42,15 +42,17 @@ type InboxProps struct {
 	Notice     *Notice
 }
 
-// severityBadge is a severity's badge kind.
-func severityBadge(s string) components.BadgeKind {
+// severityStatus is how grave a notification is.
+func severityStatus(s string) components.Status {
 	switch s {
 	case "critical":
-		return components.BadgeErr
+		return components.StatusCritical
 	case "warning":
-		return components.BadgeWarn
+		return components.StatusWarning
+	case "info":
+		return components.StatusInfo
 	}
-	return components.BadgeNeutral
+	return components.StatusUnknown
 }
 
 // Inbox is the Inbox page.
@@ -122,7 +124,7 @@ templ Inbox(p InboxProps) {
 								<tr data-notification={ n.ID }>
 									<td class="cell-muted">{ n.When }</td>
 									<td>
-										@components.Badge(severityBadge(n.Severity), n.Severity)
+										@components.StatusBadge(severityStatus(n.Severity))
 									</td>
 									<td>
 										<span class="badge badge-neutral">{ n.Where }</span>

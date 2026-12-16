@@ -104,7 +104,7 @@ func (u *UI) platformOverviewWith(w http.ResponseWriter, r *http.Request, q *req
 	render(w, r, code, pages.PlatformOverview(p))
 }
 
-// stateCounts is the apps' states counted, "running 2, failed 1", in the
+// stateCounts is the apps' states counted, "Failed 1, Running 2", in the
 // order the states first appear by name.
 func stateCounts(apps []api.AppState) string {
 	var order []string
@@ -123,23 +123,25 @@ func stateCounts(apps []api.AppState) string {
 	return strings.Join(parts, ", ")
 }
 
-// statusWord is an app status as the org's own pages word it.
+// statusWord is an app status in the words of the app's own pages. The API
+// tells an operator less than those pages know: two of its values stand for
+// two words each.
 func statusWord(s string) string {
 	switch s {
 	case api.StatusNone:
-		return "Not deployed"
+		return components.StatusNotDeployed.Word
 	case api.StatusDeploying:
-		return "Deploying"
+		return components.StatusDeploying.Word
 	case api.StatusFailed:
-		return "Failed"
+		return components.StatusFailed.Word
 	case api.StatusDegraded:
-		return "Degraded"
+		return components.StatusUnhealthy.Word + " or " + strings.ToLower(components.StatusRestarting.Word)
 	case api.StatusRunning:
-		return "Running"
+		return components.StatusRunning.Word
 	case api.StatusUnknown:
-		return "Unknown"
+		return components.StatusUnknown.Word + " or " + strings.ToLower(components.StatusWaiting.Word)
 	}
-	return s
+	return components.StatusUnknown.Word
 }
 
 // platformOrgsPage is /platform/orgs.
@@ -178,7 +180,7 @@ func (u *UI) platformOrgPage(w http.ResponseWriter, r *http.Request, q *request)
 		p.Members = append(p.Members, pages.PlatformMember{Account: m.Account, Role: m.Role})
 	}
 	for _, a := range o.Apps {
-		p.Apps = append(p.Apps, pages.PlatformApp{Name: a.Name, Status: a.Status, Node: a.Node})
+		p.Apps = append(p.Apps, pages.PlatformApp{Name: a.Name, Status: statusWord(a.Status), Node: a.Node})
 	}
 	mine, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
 	if err != nil {
