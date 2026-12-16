@@ -19,7 +19,7 @@ func serverUpdatePaths(stateDir string) api.UpdatePaths {
 		return api.UpdatePaths{}
 	}
 	return api.UpdatePaths{Request: defaultRequestFile, Status: updateStateDir + "/" + statusName, Latest: updateStateDir + "/" + latestName, Security: updateStateDir + "/" + securityName, Skipped: updateStateDir + "/" + skippedName,
-		CheckRequest: checkRequestFile, CheckUnit: units.Dir + "/" + units.CheckPath, Check: updateStateDir + "/" + checkRunName,
+		CheckRequest: checkRequestFile, CheckUnit: units.Dir + "/" + units.CheckPath, Check: updateStateDir + "/" + checkRunName, CheckLock: updateStateDir + "/" + checkLockName,
 		ReleaseConfig: config.DefaultReleaseFile}
 }
 

@@ -29,8 +29,8 @@ type UpdatePaths struct {
 	Security string
 	// CheckRequest is the file this server writes to ask for a release check,
 	// CheckUnit the unit that watches it, and Check where the root side says
-	// how the last check went.
-	CheckRequest, CheckUnit, Check string
+	// how the last check went. CheckLock is the lock a check holds meanwhile.
+	CheckRequest, CheckUnit, Check, CheckLock string
 	// ReleaseConfig is release.yaml, which the on-demand release check
 	// reads for the repository and API URL; empty turns the check off.
 	ReleaseConfig string

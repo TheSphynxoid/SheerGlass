@@ -51,7 +51,10 @@ func checkView(c *api.UpdateCheck, operator bool) pages.CheckView {
 	case api.UpdateCheckAsked:
 		v = pages.CheckView{Kind: components.BadgeAccent, Word: "Requested", Line: "Waiting for the box to begin.", Active: true}
 	case api.UpdateCheckRunning:
-		v = pages.CheckView{Kind: components.BadgeAccent, Word: "Checking", Line: "since " + when(c.StartedAt), Active: true}
+		v = pages.CheckView{Kind: components.BadgeAccent, Word: "Checking", Active: true}
+		if !c.StartedAt.IsZero() {
+			v.Line = "since " + when(c.StartedAt)
+		}
 	case api.UpdateCheckDone:
 		v = pages.CheckView{Kind: components.BadgeOK, Word: "Finished", Line: when(c.EndedAt)}
 	case api.UpdateCheckFailed:

@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -47,7 +49,7 @@ const (
 	// updateCheckPickup is how long the box may take to begin one; it takes
 	// a second.
 	updateCheckPickup = time.Minute
-	// updateCheckLimit is how long one can run: the service's
+	// updateCheckLimit is how long one can run, where the lock can't tell: the service's
 	// TimeoutStartSec, and the time systemd gives it to stop.
 	updateCheckLimit = 17 * time.Minute
 )
@@ -58,14 +60,27 @@ const (
 	updateCheckNoState = "Checking on request needs state_dir /var/lib/sheerglassd; set it in sheerglassd.yaml and run sheerglassd install-units."
 	updateCheckNoUnit  = "This box can't be asked to check: its unit " + units.CheckPath + " is missing (an older release's units), or was changed by hand. " +
 		updateCheckRun + ". To be able to ask, write the units anew: `sudo sheerglassd install-units && sudo systemctl enable --now " + units.CheckPath + "`."
-	updateCheckNotStarted = "The box did not begin the check within a minute: " + units.CheckPath + " is off, or has stopped. " +
-		updateCheckRun + ". To be able to ask again: `sudo systemctl enable --now " + units.CheckPath + "`."
+	updateCheckOff = "This box can't be asked to check: its unit " + units.CheckPath + " is off. " +
+		updateCheckRun + ". To be able to ask, turn it on: `sudo systemctl enable --now " + units.CheckPath + "`."
+	updateCheckNotStarted = "The box did not say within a minute that it began: " + units.CheckPath + " has stopped, or the check can't write what it does (the disk is full, say). " +
+		updateCheckRun + "; `journalctl -u " + units.CheckService + "` says what went wrong. If the unit has stopped: `sudo systemctl enable --now " + units.CheckPath + "`."
+)
+
+// checkLock says whether the root side's check holds its lock. It holds it
+// from beginning to end, also when it is killed or can't write check.json.
+type checkLock int
+
+const (
+	lockUnknown checkLock = iota
+	lockHeld
+	lockFree
 )
 
 // updateCheckAt tells from the files how the last check stands at now: req
 // is this server's request, run and sec what the root side wrote; nil for
-// none. A time in the future says nothing: the clock was wrong then, or is.
-func updateCheckAt(now time.Time, req *upgrade.CheckRequest, run *upgrade.CheckRun, sec *upgrade.SecurityFile) *UpdateCheck {
+// none. lock must have been read before run, or a check that ended in between
+// looks killed. A time in the future says nothing: the clock was wrong then, or is.
+func updateCheckAt(now time.Time, req *upgrade.CheckRequest, run *upgrade.CheckRun, sec *upgrade.SecurityFile, lock checkLock) *UpdateCheck {
 	out := &UpdateCheck{}
 	if req != nil && req.AskedAt.After(now) {
 		req = nil
@@ -79,10 +94,19 @@ func updateCheckAt(now time.Time, req *upgrade.CheckRequest, run *upgrade.CheckR
 	if req != nil {
 		out.AskedAt = req.AskedAt
 	}
-	running := run != nil && run.EndedAt.IsZero() && now.Sub(run.StartedAt) < updateCheckLimit
+	running := run != nil && run.EndedAt.IsZero() && lock != lockFree && now.Sub(run.StartedAt) < updateCheckLimit
 	// One that was about to end when it was asked for counts too: the box
 	// doesn't begin a second one meanwhile.
 	answered := req == nil || run != nil && (!run.StartedAt.Before(req.AskedAt) || !run.EndedAt.Before(req.AskedAt))
+	if !running && !answered && lock == lockHeld {
+		out.State = UpdateCheckRunning // it has not written that it began, or can't
+		return out
+	}
+	// What a check found is written even if its beginning or its end was not.
+	if sec != nil && !running && (!answered && !sec.CheckedAt.Before(req.AskedAt) ||
+		run != nil && run.EndedAt.IsZero() && !sec.CheckedAt.Before(run.StartedAt)) {
+		run, answered = nil, true
+	}
 	if !running && !answered {
 		out.State = UpdateCheckAsked
 		if now.Sub(req.AskedAt) >= updateCheckPickup {
@@ -94,7 +118,7 @@ func updateCheckAt(now time.Time, req *upgrade.CheckRequest, run *upgrade.CheckR
 	switch {
 	case run == nil && sec == nil:
 		return out
-	case run == nil: // the last check was an older release's
+	case run == nil: // the last check was an older release's, or could not write check.json
 		out.EndedAt, problem = sec.CheckedAt, sec.Problem
 		if problem == "" {
 			out.State = UpdateCheckDone
@@ -143,8 +167,16 @@ func (s *Service) updateCheckByHand() string {
 		return updateCheckNoUnit
 	}
 	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
-	if !slices.Contains(lines, "PathChanged="+s.updatePaths.CheckRequest) || !slices.Contains(lines, "Unit="+units.CheckService) {
-		return updateCheckNoUnit
+	const target = "multi-user.target"
+	for _, l := range []string{"PathChanged=" + s.updatePaths.CheckRequest, "Unit=" + units.CheckService, "WantedBy=" + target} {
+		if !slices.Contains(lines, l) {
+			return updateCheckNoUnit
+		}
+	}
+	// What `systemctl enable` makes and `disable` takes away.
+	dir, name := filepath.Split(s.updatePaths.CheckUnit)
+	if _, err := os.Lstat(filepath.Join(dir, target+".wants", name)); errors.Is(err, os.ErrNotExist) {
+		return updateCheckOff
 	}
 	return ""
 }
@@ -152,8 +184,14 @@ func (s *Service) updateCheckByHand() string {
 // updateCheck is how the last check stands, for the default org.
 func (s *Service) updateCheck(now time.Time) *UpdateCheck {
 	p := s.updatePaths
+	lock := lockUnknown
+	if held, known := upgrade.LockHeld(p.CheckLock); known && held {
+		lock = lockHeld
+	} else if known {
+		lock = lockFree
+	}
 	out := updateCheckAt(now, readOptional(p.CheckRequest, upgrade.ReadCheckRequest), readOptional(p.Check, upgrade.ReadCheckRun),
-		readOptional(p.Security, upgrade.ReadSecurity))
+		readOptional(p.Security, upgrade.ReadSecurity), lock)
 	out.ByHand = s.updateCheckByHand()
 	return out
 }

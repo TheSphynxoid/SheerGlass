@@ -20,7 +20,15 @@ func (u *updFixture) withCheck(t *testing.T) *updFixture {
 	u.paths.CheckRequest = filepath.Join(filepath.Dir(u.paths.Request), "check-request.json")
 	u.paths.Check = filepath.Join(root, "check.json")
 	u.paths.CheckUnit = filepath.Join(root, "sheerglass-update-check.path")
-	u.unit(t, "[Path]\nPathChanged="+u.paths.CheckRequest+"\nUnit=sheerglass-update-check.service\n")
+	u.unit(t, "[Path]\nPathChanged="+u.paths.CheckRequest+"\nUnit=sheerglass-update-check.service\n[Install]\nWantedBy=multi-user.target\n")
+	wants := filepath.Join(root, "multi-user.target.wants")
+	if err := os.MkdirAll(wants, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	u.wants = filepath.Join(wants, filepath.Base(u.paths.CheckUnit))
+	if err := os.WriteFile(u.wants, nil, 0o644); err != nil { // a link, on a box
+		t.Fatal(err)
+	}
 	u.srv.Service().updatePaths = u.paths
 	return u
 }
@@ -61,6 +69,7 @@ func TestUpdateCheckStates(t *testing.T) {
 		req   *upgrade.CheckRequest
 		run   *upgrade.CheckRun
 		sec   *upgrade.SecurityFile
+		lock  checkLock
 		state string
 		says  string
 	}{
@@ -80,19 +89,29 @@ func TestUpdateCheckStates(t *testing.T) {
 		// The reason there is an earlier check's.
 		"failed, unnamed": {run: ran(8*time.Second, 2*time.Second, true), sec: sec(time.Hour, upgrade.SecuritySignature),
 			state: UpdateCheckFailed, says: "journalctl -u sheerglass-update-check"},
-		"killed":              {run: runs(time.Hour), state: UpdateCheckFailed, says: "did not finish"},
-		"not started":         {req: ask(2 * time.Minute), state: UpdateCheckNotStarted, says: "sudo systemctl start sheerglass-update-check.service"},
-		"the timer's after":   {req: ask(time.Hour), run: ran(20*time.Minute, 19*time.Minute, false), state: UpdateCheckDone},
-		"before check.json":   {sec: sec(time.Hour, ""), state: UpdateCheckDone},
-		"a failure before it": {sec: sec(time.Hour, upgrade.SecurityOlder), state: UpdateCheckFailed, says: "older than what this server knows"},
+		"killed": {run: runs(time.Hour), state: UpdateCheckFailed, says: "did not finish"},
+		// The lock tells at once, however long ago it began.
+		"killed just now":   {req: ask(50 * time.Second), run: runs(49 * time.Second), lock: lockFree, state: UpdateCheckFailed, says: "did not finish"},
+		"asked after it":    {req: ask(5 * time.Second), run: runs(2 * time.Minute), lock: lockFree, state: UpdateCheckAsked},
+		"running, and held": {run: runs(14 * time.Minute), lock: lockHeld, state: UpdateCheckRunning},
+		// check.json can't be written.
+		"unrecorded, runs":      {req: ask(2 * time.Minute), run: ran(time.Hour, time.Hour, false), lock: lockHeld, state: UpdateCheckRunning},
+		"unrecorded, done":      {req: ask(2 * time.Minute), run: ran(time.Hour, time.Hour, false), sec: sec(time.Minute, ""), lock: lockFree, state: UpdateCheckDone},
+		"unrecorded, failed":    {req: ask(2 * time.Minute), sec: sec(time.Minute, upgrade.SecurityOlder), lock: lockFree, state: UpdateCheckFailed, says: "older than"},
+		"its end is unrecorded": {run: runs(2 * time.Minute), sec: sec(time.Minute, ""), lock: lockFree, state: UpdateCheckDone},
+		"nothing recorded":      {req: ask(2 * time.Minute), run: ran(time.Hour, time.Hour, false), sec: sec(time.Hour, ""), lock: lockFree, state: UpdateCheckNotStarted, says: "the disk is full"},
+		"not started":           {req: ask(2 * time.Minute), state: UpdateCheckNotStarted, says: "sudo systemctl start sheerglass-update-check.service"},
+		"the timer's after":     {req: ask(time.Hour), run: ran(20*time.Minute, 19*time.Minute, false), state: UpdateCheckDone},
+		"before check.json":     {sec: sec(time.Hour, ""), state: UpdateCheckDone},
+		"a failure before it":   {sec: sec(time.Hour, upgrade.SecurityOlder), state: UpdateCheckFailed, says: "older than what this server knows"},
 		// The clock went back: such a time says nothing.
 		"from the future": {req: ask(-time.Hour), run: runs(-time.Hour)},
 	} {
-		got := updateCheckAt(now, tc.req, tc.run, tc.sec)
+		got := updateCheckAt(now, tc.req, tc.run, tc.sec, tc.lock)
 		if got.State != tc.state || !strings.Contains(got.Message, tc.says) || (tc.says == "") != (got.Message == "") {
 			t.Errorf("%s: %+v, want %q %q", name, got, tc.state, tc.says)
 		}
-		if ended := got.State == UpdateCheckDone || got.State == UpdateCheckFailed && name != "killed"; ended != !got.EndedAt.IsZero() {
+		if ended := got.State == UpdateCheckDone || got.State == UpdateCheckFailed && !strings.HasPrefix(name, "killed"); ended != !got.EndedAt.IsZero() {
 			t.Errorf("%s: ended at %v", name, got.EndedAt)
 		}
 	}
@@ -183,14 +202,21 @@ func TestRequestUpdateCheckWithOtherUnits(t *testing.T) {
 	const run = "sudo systemctl start sheerglass-update-check.service"
 	for what, content := range map[string]string{
 		"masked":         "",
-		"another file":   "[Path]\nPathChanged=/tmp/x\nUnit=sheerglass-update-check.service\n",
-		"commented out":  "[Path]\n#PathChanged=" + u.paths.CheckRequest + "\nUnit=sheerglass-update-check.service\n",
+		"another file":   "[Path]\nPathChanged=/tmp/x\nUnit=sheerglass-update-check.service\n[Install]\nWantedBy=multi-user.target\n",
+		"commented out":  "[Path]\n#PathChanged=" + u.paths.CheckRequest + "\nUnit=sheerglass-update-check.service\n[Install]\nWantedBy=multi-user.target\n",
 		"another unit":   "[Path]\nPathChanged=" + u.paths.CheckRequest + "\nUnit=other.service\n",
-		"another choice": "[Path]\nPathExists=" + u.paths.CheckRequest + "\nUnit=sheerglass-update-check.service\n",
+		"another choice": "[Path]\nPathExists=" + u.paths.CheckRequest + "\nUnit=sheerglass-update-check.service\n[Install]\nWantedBy=multi-user.target\n",
 	} {
 		u.unit(t, content)
 		refused(what, run, http.StatusConflict)
 	}
+	u.unit(t, "[Path]\nPathChanged="+u.paths.CheckRequest+"\nUnit=sheerglass-update-check.service\n[Install]\nWantedBy=multi-user.target\n")
+	if err := os.Remove(u.wants); err != nil {
+		t.Fatal(err)
+	}
+	refused("turned off", "is off", http.StatusConflict)
+	refused("turned off", run, http.StatusConflict)
+	refused("turned off", "sudo systemctl enable --now sheerglass-update-check.path", http.StatusConflict)
 	if err := os.Remove(u.paths.CheckUnit); err != nil {
 		t.Fatal(err)
 	}

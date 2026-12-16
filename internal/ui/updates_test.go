@@ -40,9 +40,15 @@ func newUpdatesFixtureWith(t *testing.T, releaseConfig string) *updatesFixture {
 		Status: filepath.Join(dir, "status.json"), Latest: filepath.Join(dir, "latest.json"),
 		CheckRequest: filepath.Join(dir, "check-request.json"), CheckUnit: filepath.Join(dir, "check.path"), Check: filepath.Join(dir, "check.json"),
 		ReleaseConfig: releaseConfig}
-	unit := "[Path]\nPathChanged=" + paths.CheckRequest + "\nUnit=sheerglass-update-check.service\n"
-	if err := os.WriteFile(paths.CheckUnit, []byte(unit), 0o644); err != nil {
+	unit := "[Path]\nPathChanged=" + paths.CheckRequest + "\nUnit=sheerglass-update-check.service\n[Install]\nWantedBy=multi-user.target\n"
+	enabled := filepath.Join(dir, "multi-user.target.wants", "check.path")
+	if err := os.Mkdir(filepath.Dir(enabled), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	for _, p := range []string{paths.CheckUnit, enabled} {
+		if err := os.WriteFile(p, []byte(unit), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f := newUIFixtureWith(t, func(o *api.Options) { o.Version = "v0.4.0"; o.UpdatePaths = paths })
 	f.signIn(t)
@@ -410,6 +416,12 @@ func TestUpdatesCheckNow(t *testing.T) {
 	}
 	run(upgrade.CheckRun{StartedAt: time.Now(), EndedAt: time.Now(), Failed: true})
 	shows([]string{"Failed", "journalctl -u sheerglass-update-check"}, poll)
+	// Turned off: what to run, and no button.
+	enabled := filepath.Join(filepath.Dir(f.paths.CheckUnit), "multi-user.target.wants", "check.path")
+	if err := os.Remove(enabled); err != nil {
+		t.Fatal(err)
+	}
+	shows([]string{"sheerglass-update-check.path is off", "sudo systemctl enable --now sheerglass-update-check.path"}, form)
 	// Units of an older release: what to run instead, and no button.
 	if err := os.Remove(f.paths.CheckUnit); err != nil {
 		t.Fatal(err)

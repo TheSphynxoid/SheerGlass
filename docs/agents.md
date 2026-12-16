@@ -2064,12 +2064,12 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
 - `POST /v1/update/check` (no body, operator permission, 202) asks the box to
   run that check now. The answer, and `check` in `GET /v1/update`, say how it
   stands: `state` (`asked`, `running`, `done`, `failed`, or `not_started`: the
-  box did not begin within a minute; empty when none is known), `asked_at`,
+  box did not say within a minute that it began; empty when none is known), `asked_at`,
   `started_at`, `ended_at`, `message` (why it failed or did not start, and what
   to run) and `by_hand` (set when this box can't be asked: what to run there
   instead). While one is asked for or runs, a second request answers the same
   one; within a minute of the last it answers 429, and 409 with the command to
-  run when the box's units are an older release's or were changed by hand. An
+  run when the box's unit for it is off, an older release's or changed by hand. An
   agent is refused it, as it is refused an update.
 - `security` in `GET /v1/update` says whether the running version has a known
   security problem: `state` (`affected`, `not_affected` or `unknown`),

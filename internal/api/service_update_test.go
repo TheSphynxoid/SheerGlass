@@ -18,6 +18,7 @@ import (
 type updFixture struct {
 	*fixture
 	paths UpdatePaths
+	wants string // what says that the check's path unit is enabled
 }
 
 func newUpdateFixture(t *testing.T, running string, extra map[string]any) *updFixture {
