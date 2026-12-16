@@ -83,6 +83,11 @@ create`; notes from the tag's row in the table above, or "Release <tag>" if
 there is none). The script refuses a checkout that is not clean and exactly at
 the tag, and one where the build changed a tracked file.
 
+The runner has one version of Docker. After a change to the Docker driver, run
+its tagged tests on Docker 25 and 28 too, in throwaway Docker-in-Docker
+containers, before the tag: the list of containers and the inspect of one
+differ between versions.
+
 `sh scripts/release.sh <tag>` with `RELEASE_SIGNING_KEY` set builds and signs
 into `dist/` on your own machine; it does not publish.
 

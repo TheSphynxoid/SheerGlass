@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/versions"
 
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -91,6 +93,13 @@ type fakeEngine struct {
 	stopT      map[string]string // container id -> the stop timeout asked for ("t")
 	calls      []string
 	nextID     int
+	// api is the API version the engine speaks ("" is 1.52). One below
+	// 1.52 (Docker before 29) leaves health out of the container list, and
+	// one below 1.44 (before 25) refuses a container on two networks.
+	// gone are the containers (by id) listed but removed by the time they
+	// are inspected.
+	api  string
+	gone map[string]bool
 }
 
 var versioned = regexp.MustCompile(`^/v[0-9.]+`)
@@ -112,7 +121,8 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.calls = append(f.calls, r.Method+" "+p)
-		w.Header().Set("Api-Version", "1.52")
+		api := cmp.Or(f.api, "1.52")
+		w.Header().Set("Api-Version", api)
 		w.Header().Set("Content-Type", "application/json")
 		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		notFound := func() {
@@ -150,7 +160,7 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && p != "/containers/json" && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/json"):
 			i := find(id)
-			if i < 0 {
+			if i < 0 || f.gone[f.containers[i].ID] {
 				notFound()
 				return
 			}
@@ -196,7 +206,13 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && p == "/containers/json":
-			write(f.containers)
+			list := slices.Clone(f.containers)
+			if versions.LessThan(api, "1.52") {
+				for i := range list {
+					list[i].Health = nil
+				}
+			}
+			write(list)
 		case r.Method == http.MethodGet && p == "/networks":
 			var out []network.Summary
 			for _, n := range f.networks {
@@ -225,6 +241,11 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				NetworkingConfig *network.NetworkingConfig
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			if nc := body.NetworkingConfig; nc != nil && len(nc.EndpointsConfig) > 1 && versions.LessThan(api, "1.44") {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"message":"Container cannot be connected to network endpoints: n1, n2"}`))
+				return
+			}
 			cfg := body.Config
 			f.created = append(f.created, client.ContainerCreateOptions{Name: r.URL.Query().Get("name"),
 				Config: &cfg, HostConfig: body.HostConfig, NetworkingConfig: body.NetworkingConfig})
