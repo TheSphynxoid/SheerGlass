@@ -66,7 +66,7 @@ func (b box) copied(t testing.TB) box {
 	if err := b.st.Backup(context.Background(), filepath.Join(dir, "state.db")); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{KeyFile, NextKeyFile, HeadsFile} {
+	for _, name := range []string{KeyFile, NextKeyFile, HeadsFile, NextHeadsFile} {
 		raw, err := os.ReadFile(filepath.Join(b.dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -124,7 +124,7 @@ func (b box) acceptFor(ctx context.Context, by, reason string, leaveOut bool) er
 	if err != nil {
 		return err
 	}
-	_, err = b.l.Accept(ctx, by, reason, seen.Fingerprint(), leaveOut)
+	_, err = b.l.Accept(ctx, Acceptance{By: by, Reason: reason, Seen: seen.Fingerprint(), LeaveOutLocked: leaveOut})
 	return err
 }
 

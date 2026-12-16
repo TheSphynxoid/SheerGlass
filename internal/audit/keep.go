@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -30,6 +34,9 @@ import (
 const (
 	// HeadsFile is that file, in the state folder. It holds no secret.
 	HeadsFile = "audit.heads"
+	// NextHeadsFile is the first one of a new run of keys. It is written before
+	// the run is, so a run without any is one that lost it.
+	NextHeadsFile = HeadsFile + ".next"
 	// oldHeadsFile is one that could not be used, put aside.
 	oldHeadsFile = HeadsFile + ".damaged"
 
@@ -54,8 +61,11 @@ type kept struct {
 	Unsigned []keptRange `json:"unsigned,omitempty"`
 	// Lost: the file before this one was gone or damaged.
 	Lost bool `json:"lost,omitempty"`
-	// SQLite is the version under which the schema was last found right.
+	// SQLite is the version under which the schema was last found right, and
+	// Schema its text then (store.SchemaText), or what this server's own
+	// migrations have made of it since.
 	SQLite string `json:"sqlite,omitempty"`
+	Schema string `json:"schema,omitempty"`
 }
 
 type keptHead struct {
@@ -101,10 +111,21 @@ type periods interface {
 
 func (l *Log) headsPath() string { return filepath.Join(l.signer.Folder(), HeadsFile) }
 
-// readKept reads the file. ok is false when it says nothing about run, the
-// present one. An error other than errDamaged and fs.ErrNotExist may pass.
+// readKept reads the file, or if it says nothing about run, the present one, the
+// file that was written when run began. ok is false when neither does. An error
+// other than errDamaged and fs.ErrNotExist may pass.
 func (l *Log) readKept(ctx context.Context, q periods, run Run, present []byte) (k kept, ok bool, err error) {
-	b, err := readSmallFile(l.headsPath(), maxHeadsFile)
+	if k, ok, err = l.readKeptFile(ctx, q, HeadsFile, run, present); ok {
+		return k, true, nil
+	}
+	if next, ok, _ := l.readKeptFile(ctx, q, NextHeadsFile, run, present); ok {
+		return next, true, err // keep puts a damaged one aside
+	}
+	return k, false, err
+}
+
+func (l *Log) readKeptFile(ctx context.Context, q periods, name string, run Run, present []byte) (k kept, ok bool, err error) {
+	b, err := readSmallFile(filepath.Join(l.signer.Folder(), name), maxHeadsFile)
 	if err != nil {
 		return kept{}, false, err
 	}
@@ -165,9 +186,7 @@ func (l *Log) remember(ctx context.Context, q periods) error {
 		s.mu.Unlock()
 		l.note("heads", err.Error(), fmt.Sprintf("audit: the file with the newest entries' numbers can't be read: %v", err))
 		return nil
-	case now.Number == run.First:
-		k = kept{LogID: run.LogID} // it isn't written yet, or still of the run before
-	default:
+	default: // also in a run's first period: its first file is older than the run
 		k = kept{LogID: run.LogID, Lost: true}
 		l.note("heads", "lost", fmt.Sprintf("audit: %s is missing or damaged, so nobody can tell whether the newest entries are still there", l.headsPath()))
 	}
@@ -182,7 +201,10 @@ func (l *Log) remember(ctx context.Context, q periods) error {
 	if k.Lost {
 		s.lost = k.LogID
 	}
-	s.sqlite, s.keepErr, s.loaded = k.SQLite, "", true
+	s.sqlite, s.schemaText, s.keepErr, s.loaded = k.SQLite, k.Schema, "", true
+	if _, after := l.st.OpenedSchema(); k.Schema != after {
+		s.dirty = true // this process migrated it
+	}
 	return nil
 }
 
@@ -249,11 +271,15 @@ func (l *Log) Keep(ctx context.Context) error {
 	s := l.state
 	s.mu.Lock()
 	if !s.dirty || !s.loaded {
+		dirty := s.dirty
 		s.mu.Unlock()
+		if dirty {
+			return l.cantKeep(ctx)
+		}
 		return nil
 	}
 	s.dirty = false
-	mine := keptNow{maps.Clone(s.seen), maps.Clone(s.unsigned), s.lost, s.schema != ""}
+	mine := keptNow{maps.Clone(s.seen), maps.Clone(s.unsigned), s.lost}
 	s.mu.Unlock()
 	err := l.keep(ctx, mine)
 	s.mu.Lock()
@@ -267,12 +293,29 @@ func (l *Log) Keep(ctx context.Context) error {
 	return nil
 }
 
+// cantKeep is why there is something to keep and nothing to sign it with; nil
+// before the log's first signature, when the file has no purpose yet.
+func (l *Log) cantKeep(ctx context.Context) error {
+	if _, signed, err := l.st.AuditPeriod(ctx, 0); err != nil || !signed {
+		return err
+	}
+	_, _, err := l.signer.Present()
+	l.state.mu.Lock()
+	if unread := l.state.keepErr; err == nil && unread != "" {
+		err = errors.New(unread)
+	}
+	l.state.mu.Unlock()
+	if err == nil {
+		err = errOtherKey
+	}
+	return fmt.Errorf("audit: write %s: %w", l.headsPath(), err)
+}
+
 // keptNow is what this process has to say in the file.
 type keptNow struct {
-	seen        map[string]Head
-	unsigned    map[string]unsignedRange
-	lost        string
-	schemaRight bool
+	seen     map[string]Head
+	unsigned map[string]unsignedRange
+	lost     string
 }
 
 func (l *Log) keep(ctx context.Context, mine keptNow) error {
@@ -280,13 +323,19 @@ func (l *Log) keep(ctx context.Context, mine keptNow) error {
 	if err != nil {
 		return err
 	}
+	changes, err := l.st.SchemaChanges(ctx)
+	if err != nil {
+		return err
+	}
+	worded := len(changes) > 0 && l.worded(ctx, changes)
 	if err := l.st.Durable(ctx); err != nil {
 		return err
 	}
 	if err := afterStep("database flushed"); err != nil {
 		return err
 	}
-	return l.st.Tx(ctx, func(tx *store.Store) error {
+	sqlite, schema := "", ""
+	err = l.st.Tx(ctx, func(tx *store.Store) error {
 		if now, ok, err := tx.AuditPeriod(ctx, 0); err != nil {
 			return err
 		} else if ok {
@@ -294,7 +343,7 @@ func (l *Log) keep(ctx context.Context, mine keptNow) error {
 		}
 		present, run, err := l.signer.Present()
 		if err != nil {
-			return nil // reported as the key's problem
+			return err
 		}
 		was, _, err := l.readKept(ctx, tx, run, present)
 		if errors.Is(err, errDamaged) {
@@ -306,9 +355,22 @@ func (l *Log) keep(ctx context.Context, mine keptNow) error {
 			return err
 		}
 		out := mine.with(was, run.LogID)
-		if mine.schemaRight {
-			out.SQLite = version
+		// The text as it was found right. One that only the migrations of this
+		// process changed takes its place, with the version left as it was.
+		changes, err := tx.SchemaChanges(ctx)
+		if err != nil {
+			return err
 		}
+		text, err := tx.SchemaText(ctx)
+		if err != nil {
+			return err
+		}
+		if _, after := l.st.OpenedSchema(); len(changes) == 0 {
+			out.SQLite, out.Schema = version, text
+		} else if worded && text == after {
+			out.Schema = text
+		}
+		sqlite, schema = out.SQLite, out.Schema
 		body, err := json.Marshal(out)
 		if err != nil {
 			return err
@@ -317,8 +379,44 @@ func (l *Log) keep(ctx context.Context, mine keptNow) error {
 		if err != nil {
 			return err
 		}
-		return writeFile(l.signer.Folder(), HeadsFile, fmt.Appendf(nil, "%s%s\n%x %x\n", keptMagic, body, pub, sig))
+		if err := writeFile(l.signer.Folder(), HeadsFile, fmt.Appendf(nil, "%s%s\n%x %x\n", keptMagic, body, pub, sig)); err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Join(l.signer.Folder(), NextHeadsFile)) // the next run writes it anew
+		return nil
 	})
+	if err == nil {
+		l.state.mu.Lock()
+		l.state.sqlite, l.state.schemaText = sqlite, schema
+		l.state.mu.Unlock()
+	}
+	return err
+}
+
+// keepFirst writes what is known as a new run begins, in the transaction that
+// begins it, with the key that it begins with.
+func (l *Log) keepFirst(ctx context.Context, tx *store.Store, logID string, heads map[string]*Entry) error {
+	version, err := tx.SQLiteVersion(ctx)
+	if err != nil {
+		return err
+	}
+	text, err := tx.SchemaText(ctx)
+	if err != nil {
+		return err
+	}
+	out := kept{LogID: logID, SQLite: version, Schema: text, Heads: []keptHead{}}
+	for _, org := range slices.Sorted(maps.Keys(heads)) {
+		out.Heads = append(out.Heads, keptHead{org, heads[org].Seq, heads[org].Hash})
+	}
+	body, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	pub, sig, err := l.signer.SignNext(parts(tagKept, string(body)))
+	if err != nil {
+		return err
+	}
+	return writeFile(l.signer.Folder(), NextHeadsFile, fmt.Appendf(nil, "%s%s\n%x %x\n", keptMagic, body, pub, sig))
 }
 
 // with is what both was and m know of the run logID.
@@ -345,7 +443,7 @@ func (m keptNow) with(was kept, logID string) kept {
 		}
 		open[org] = keptRange{org, r.from, r.to}
 	}
-	out := kept{LogID: logID, Lost: was.Lost || m.lost == logID, SQLite: was.SQLite, Heads: []keptHead{}}
+	out := kept{LogID: logID, Lost: was.Lost || m.lost == logID, SQLite: was.SQLite, Schema: was.Schema, Heads: []keptHead{}}
 	for _, org := range slices.Sorted(maps.Keys(heads)) {
 		out.Heads = append(out.Heads, heads[org])
 	}
@@ -366,7 +464,11 @@ func writeFile(dir, name string, b []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := afterStep("heads written"); err != nil {
+	step := "heads written"
+	if name == NextHeadsFile {
+		step = "first heads written"
+	}
+	if err := afterStep(step); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
@@ -423,67 +525,217 @@ func (s *logState) keepProblem(logID string) bool {
 	return s.lost != "" && s.lost == logID || s.keepErr != "" || s.keepFails >= maxKeepFails
 }
 
-// worded reports whether only the text of tables and indexes differs, and was
-// right under another version of SQLite. That is most likely SheerGlass's own
-// fault: SQLite writes the text of a changed table itself, and another version
-// may do it in other words.
+// worded reports whether the tables are word for word as they were when this
+// server last found them right, but for what its own migrations did, and only
+// their text differs from what this version expects, which runs on another
+// SQLite. Then SheerGlass's idea of them has changed, and not they.
 func (l *Log) worded(ctx context.Context, changes []store.SchemaChange) bool {
+	if !l.updated(ctx, changes) {
+		return false
+	}
+	l.state.mu.Lock()
+	text := l.state.schemaText
+	l.state.mu.Unlock()
+	before, after := l.st.OpenedSchema()
+	now, err := l.st.SchemaText(ctx)
+	return err == nil && text != "" && now == after && (text == before || text == after)
+}
+
+// updated reports whether only the text of tables and indexes differs, and
+// SQLite is another version than the one under which they were last right.
+func (l *Log) updated(ctx context.Context, changes []store.SchemaChange) bool {
 	l.state.mu.Lock()
 	was := l.state.sqlite
 	l.state.mu.Unlock()
-	if was == "" || slices.ContainsFunc(changes, func(c store.SchemaChange) bool { return c.How != store.Changed }) {
+	if was == "" || len(changes) == 0 || slices.ContainsFunc(changes, func(c store.SchemaChange) bool { return c.How != store.Changed }) {
 		return false
 	}
 	now, err := l.st.SQLiteVersion(ctx)
 	return err == nil && now != was
 }
 
+// What a person is told beside a reason.
+const (
+	hintWorded = "The tables are word for word as they were when this server last found them right, so this is probably a fault of the last update of SheerGlass, and needn't be an attack. " +
+		"Please report it, and install the version that puts it right. Accepting doesn't help here."
+	hintUpdated = "SheerGlass was updated since the tables were last found right, and they have changed since as well. This can't tell whether the update did it or somebody else. " +
+		"Copy the state folder first and report it. If nobody can explain it, treat it as a break-in and put a backup of the database back."
+	hintClock = "If this server's clock is wrong, or was wrong when the key last moved, that explains it: set the clock. Otherwise start the server, or look in its journal for why the key doesn't move. " +
+		"It is over when the key has moved, so there is nothing to accept."
+)
+
+// hint is what to say beside the reasons ps; "" for nothing.
+func (l *Log) hint(ctx context.Context, ps []Problem, changes []store.SchemaChange) string {
+	has := func(r string) bool { return slices.ContainsFunc(ps, func(p Problem) bool { return p.Reason == r }) }
+	switch {
+	case has(ReasonWorded):
+		return hintWorded
+	case has(ReasonSchema) && l.updated(ctx, changes):
+		return hintUpdated
+	case has(ReasonStale):
+		return hintClock
+	}
+	return ""
+}
+
+// foundRight remembers that the schema is as this version expects it. A change
+// from here on is nobody's but somebody else's.
+func (l *Log) foundRight(ctx context.Context) {
+	version, err := l.st.SQLiteVersion(ctx)
+	if err != nil {
+		return
+	}
+	text, err := l.st.SchemaText(ctx)
+	if err != nil {
+		return
+	}
+	l.state.mu.Lock()
+	defer l.state.mu.Unlock()
+	l.state.sqlite, l.state.schemaText = version, text
+}
+
 // schemaText says what differs, for the server's journal.
 func (l *Log) schemaText(ctx context.Context, changes []store.SchemaChange) string {
+	reason, hint := ReasonSchema, ""
 	if l.worded(ctx, changes) {
-		return fmt.Sprintf("%s (%v). It began with an update of SheerGlass, so it is most likely a fault of that update and no attack; please report it",
-			ReasonWorded, changes[0])
+		reason, hint = ReasonWorded, hintWorded
+	} else if l.updated(ctx, changes) {
+		hint = hintUpdated
 	}
-	return fmt.Sprintf("%s (%v)", ReasonSchema, changes[0])
+	if hint != "" {
+		hint = ". " + hint
+	}
+	return fmt.Sprintf("%s (%v)%s", reason, changes[0], hint)
 }
 
 // removed is what an accepted break takes out of the database, with the text
-// that made it: the best trace of what it was for.
+// that made it: the best trace of what it was for. A text that is no valid
+// UTF-8 is in the other field, exactly.
 type removed struct {
-	Type  string `json:"type"`
-	Name  string `json:"name"`
-	Table string `json:"table,omitempty"`
-	How   string `json:"how"`
-	SQL   string `json:"sql,omitempty"` // its beginning, if it is long
-	Bytes int    `json:"sql_bytes"`
-	Hash  string `json:"sql_sha256"` // of all of it
+	Type   string `json:"type"`
+	Name   string `json:"name,omitempty"`
+	Name64 string `json:"name_base64,omitempty"`
+	Table  string `json:"table,omitempty"`
+	Tab64  string `json:"table_base64,omitempty"`
+	How    string `json:"how"`
+	SQL    string `json:"sql,omitempty"`
+	SQL64  string `json:"sql_base64,omitempty"`
+	Bytes  int    `json:"sql_bytes"`
+	Hash   string `json:"sql_sha256"`
+	Cut    bool   `json:"cut,omitempty"` // only the beginning is here
 }
 
+// maxEvidence is how much text can be kept whole: what is foreign in a database
+// is a few lines, unless somebody wants it to be too long to keep.
+var maxEvidence = 64 << 20
+
 const (
-	maxRemovedSQL  = 64 << 10 // of one, in the file
-	maxRemovedAll  = 8 << 20  // of all, in the file
+	maxPart        = 64 << 10 // of one text, where it can't be whole
 	maxRecordedSQL = 2000     // of one, in the entry
 	maxRecorded    = 20       // how many the entry has
 )
 
-func cut(s string, n int) string {
-	return string(bytes.ToValidUTF8([]byte(s[:min(len(s), n)]), []byte("?")))
+// ErrEvidence refuses to remove anything whose text can't be kept whole.
+var ErrEvidence = errors.New("audit: what would be removed from the database can't be kept whole, so nothing was removed")
+
+// exactly is s for a JSON text: as it is, or in base64 if that would change it.
+func exactly(s string) (text, b64 string) {
+	if utf8.ValidString(s) {
+		return s, ""
+	}
+	return "", base64.StdEncoding.EncodeToString([]byte(s))
 }
 
-func removals(changes []store.SchemaChange) []removed {
-	out, left := make([]removed, 0, len(changes)), maxRemovedAll
+func cut(s string, n int) string { return s[:min(len(s), n)] }
+
+// removals is changes with every text whole, or with at most part of each and
+// limit of all.
+func removals(changes []store.SchemaChange, part, limit int) []removed {
+	out := make([]removed, 0, len(changes))
 	for _, c := range changes {
-		r := removed{Type: cut(c.Type, 200), Name: cut(c.Name, 200), Table: cut(c.Table, 200), How: c.How,
-			SQL: cut(c.SQL, min(maxRemovedSQL, left)), Bytes: len(c.SQL), Hash: hexSum([]byte(c.SQL))}
-		left = max(left-len(r.SQL), 0)
+		sql := cut(c.SQL, min(part, limit))
+		name, table := cut(c.Name, part), cut(c.Table, part)
+		limit -= len(sql)
+		r := removed{Type: store.Printed(c.Type), How: c.How, Bytes: len(c.SQL), Hash: hexSum([]byte(c.SQL)),
+			Cut: len(sql)+len(name)+len(table) < len(c.SQL)+len(c.Name)+len(c.Table)}
+		r.Name, r.Name64 = exactly(name)
+		r.Table, r.Tab64 = exactly(table)
+		r.SQL, r.SQL64 = exactly(sql)
 		out = append(out, r)
 	}
 	return out
 }
 
-// keepEvidence writes rs to a new file of the state folder, and returns its name
-// and hash.
-func (l *Log) keepEvidence(rs []removed) (name, hash string, err error) {
+// forEntry is changes for the entry. Its texts are for reading: escaped as in Go, and cut.
+func forEntry(changes []store.SchemaChange) []removed {
+	out := []removed{}
+	for _, c := range changes[:min(len(changes), maxRecorded)] {
+		sql := cut(c.SQL, maxRecordedSQL)
+		q := strconv.Quote(sql)
+		out = append(out, removed{Type: store.Printed(c.Type), Name: store.Printed(c.Name), Table: store.Printed(c.Table), How: c.How,
+			SQL: q[1 : len(q)-1], Bytes: len(c.SQL), Hash: hexSum([]byte(c.SQL)), Cut: len(sql) < len(c.SQL)})
+	}
+	return out
+}
+
+// printable is JSON in which every character that a terminal may act on is
+// escaped.
+func printable(b []byte) []byte {
+	out := make([]byte, 0, len(b))
+	for _, r := range string(b) {
+		switch {
+		case r == '\n' || strconv.IsPrint(r):
+			out = utf8.AppendRune(out, r)
+		case r > 0xffff:
+			hi, lo := utf16.EncodeRune(r)
+			out = fmt.Appendf(out, "\\u%04x\\u%04x", hi, lo)
+		default:
+			out = fmt.Appendf(out, "\\u%04x", r)
+		}
+	}
+	return out
+}
+
+// keepEvidence writes what changes are to a new file of the state folder, and
+// returns its name and hash. It writes everything, or with partly, and only if
+// that can't be, as much as a sensible file has. whole is false then.
+func (l *Log) keepEvidence(changes []store.SchemaChange, partly bool) (name, hash string, whole bool, err error) {
+	size := 0
+	for _, c := range changes {
+		size += len(c.SQL) + len(c.Name) + len(c.Table)
+	}
+	if size <= maxEvidence {
+		if name, hash, err = l.writeEvidence(removals(changes, size, size)); err == nil {
+			return name, hash, true, nil
+		}
+	} else {
+		err = fmt.Errorf("it has %d MiB", size>>20)
+	}
+	if !partly {
+		return "", "", false, fmt.Errorf("%w: %v", ErrEvidence, err)
+	}
+	// Triggers and views first: they do something.
+	first := slices.Clone(changes)
+	slices.SortStableFunc(first, func(a, b store.SchemaChange) int {
+		active := func(c store.SchemaChange) int {
+			if c.Type == "trigger" || c.Type == "view" {
+				return 0
+			}
+			return 1
+		}
+		return active(a) - active(b)
+	})
+	if name, hash, err = l.writeEvidence(removals(first, maxPart, 8<<20)); err != nil {
+		l.note("evidence", err.Error(), fmt.Sprintf("audit: what is removed from the database could not be kept: %v", err))
+		return "", "", false, nil
+	}
+	return name, hash, false, nil
+}
+
+func (l *Log) writeEvidence(rs []removed) (name, hash string, err error) {
+	if err := afterStep("evidence"); err != nil {
+		return "", "", err
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // for a person to read
@@ -491,11 +743,12 @@ func (l *Log) keepEvidence(rs []removed) (name, hash string, err error) {
 	if err := enc.Encode(rs); err != nil {
 		return "", "", err
 	}
-	b := buf.Bytes()
+	b := printable(buf.Bytes())
 	hash = hexSum(b)
 	for n := 1; ; n++ {
 		name = fmt.Sprintf("audit.removed-%s-%d.json", timeNow().UTC().Format("20060102T150405Z"), n)
-		err := writeNew(filepath.Join(l.signer.Folder(), name), b)
+		path := filepath.Join(l.signer.Folder(), name)
+		err := writeNew(path, b)
 		if errors.Is(err, fs.ErrExist) && n < 1000 {
 			continue
 		}
@@ -503,7 +756,10 @@ func (l *Log) keepEvidence(rs []removed) (name, hash string, err error) {
 			err = syncFolder(l.signer.Folder())
 		}
 		if err != nil {
-			return "", "", fmt.Errorf("audit: keep what is removed from the database: %w", err)
+			if !errors.Is(err, fs.ErrExist) {
+				_ = os.Remove(path) // half a file
+			}
+			return "", "", err
 		}
 		return name, hash, nil
 	}

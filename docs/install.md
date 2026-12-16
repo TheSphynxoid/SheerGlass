@@ -1777,7 +1777,9 @@ after a long stop, moves after two minutes.)
 Beside the key is `/var/lib/sheerglassd/audit.heads`, signed with it. It has the
 number and the hash of the newest entry of each log, and nothing secret. The
 server writes it once a minute while something is logged, when the key moves and
-when it stops, and compares the database with it when it starts.
+when it stops, and compares the database with it when it starts. After the first
+signature, and after a break is accepted, the first one is `audit.heads.next`
+until `audit.heads` is written.
 
 **The server checks by itself:** everything once it has run for a quarter of an
 hour and then once a day, and what is new every 15 minutes. Once the check of
@@ -1817,7 +1819,11 @@ the keys nor control of the server, can do damage, but not unseen:
 - **What happened before the log was first signed.** The first signature vouches
   for the log as it was that day. Each log then has an entry `audit.sealed` with
   the number of entries and the first broken one, if any, and `--verify` says up
-  to which entry that goes.
+  to which entry that goes. The seal also makes one thing permanent: the time (in
+  the table `at_rest`) up to which old reasons for failures are hidden, because
+  they may hold secrets. Somebody who changed that time in the database before the
+  first seal has it sealed so, and whoever reads that organisation's log then sees
+  the old reasons.
 - **An old key that was left on the disk.** It is overwritten in its file, but an
   SSD, a copy-on-write file system or a snapshot of the disk may keep the old
   blocks. Whoever has those and the master key can sign for that period.
@@ -1836,8 +1842,9 @@ to do:
 - **`the log was never signed`:** if there is an `audit.key`, the database is from
   before v0.19.0, as after a rollback and a second upgrade. Accept the break.
 - **`the signing key has not moved for two days`:** the journal says why. Often the
-  file belongs to another user, or the disk is full. Nothing needs to be accepted:
-  it goes on by itself when the cause is gone.
+  file belongs to another user, or the disk is full. A wrong clock does it too,
+  when a command looks while the server is stopped. Nothing needs to be accepted,
+  and `audit-accept` refuses to: it goes on by itself when the cause is gone.
 - **`the file with the newest entries' numbers is missing, or can't be read or
   written`:** `audit.heads`. If you moved it, or it belongs to another user, put
   that right. If the disk is full, make room. A file that was gone or damaged when
@@ -1854,12 +1861,20 @@ to do:
   also when it is gone, until you accept that. Accepting removes what was added,
   and keeps the text that made it in a file `audit.removed-….json` in the state
   directory, which the entry names. The rows of an added table are gone then, so
-  copy the state directory first if you don't know where it came from. A table
-  that was changed can't be put right so: put a backup of the database back.
+  copy the state directory first if you don't know where it came from. If the
+  text can't be kept whole, because it is very long or the disk is full, nothing
+  is removed. Then copy the directory, with the server stopped, and go on with
+  `--without-text`; the entry says that the text is incomplete. A table that was
+  changed can't be put right so: put a backup of the database back.
 - **`this version of SheerGlass expects the database's tables in other words`:**
-  most likely a fault of the last update, and no attack. Nothing was lost, but
-  entries aren't signed until it is put right. Please report it. Go back with
-  `sheerglass rollback`, or wait for the next patch, and then accept the break.
+  the tables are word for word as they were when the server last found them right,
+  so it is probably a fault of the last update, and needn't be an attack. Nothing
+  was lost, but entries aren't signed until it is put right. Please report
+  it. Go back with `sheerglass rollback`, or wait for the next patch, and then
+  accept the break if it is still named. If the tables themselves changed around
+  an update, the server says `the database is not as SheerGlass made it` instead,
+  and that it can't tell who did it. Then copy the state directory, report it, and
+  treat it as a break-in if nobody can explain it.
 - **`the logs do not fit the list that was signed when the key moved`:** the list
   is one hash over all logs, so every organisation's check says this, also when
   only one log was changed.

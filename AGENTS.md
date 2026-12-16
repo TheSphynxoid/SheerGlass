@@ -357,6 +357,15 @@ code:
   `TestHeadsFileOlderThanTheDatabase` and `TestHeadsFileIsWholeOrOld` keep a crash
   and a full disk from looking like a break, `TestHeadsFileGone` a lost file from
   looking intact. `TestServerThatRestartsMovesItsKey` keeps the key moving.
+  `TestAttackIsNoFaultOfAnUpdate` keeps a changed table from being laid to an
+  update unless its text is word for word what was last found right.
+  `TestEvidenceIsWholeOrNothingGoes` keeps what an accepted break removes whole,
+  or removes nothing without a person's word; `TestEvidenceSpeaksToNoTerminal`
+  escapes it so that it can be turned back exactly, and
+  `TestAcceptTakesOnlyWhatWasShown` compares the schema again in the transaction.
+  `TestHeadsFileGoneInTheFirstPeriod`, `TestKeepWithoutAKey` and
+  `TestClockJumps` keep a lost file, a lost key and a wrong clock from being told
+  as something else.
   `cmd/sheerglassd` makes its logs with `newLog` alone, which signs
   (`TestEveryCommandSignsItsEntries`). Only the running server moves the key.
 - `internal/api` and `internal/audit` guard the check that runs by itself.

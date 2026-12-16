@@ -26,6 +26,9 @@ var errKeyMissing = errors.New("its key is not in the database")
 // it so far, by id. A key's id and secret never change, so an opened one
 // stays right.
 type keyring struct {
+	// What every copy of the Store shares besides: OpenedSchema.
+	schemaBefore, schemaAfter string
+
 	masters []atrest.Key // the next one too, while a rotation is unfinished
 	hash    atrest.Key   // set once, by openKeys
 

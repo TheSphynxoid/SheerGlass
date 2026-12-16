@@ -71,6 +71,8 @@ type BoxResult struct {
 	Schema []store.SchemaChange
 	// Locked is true when an organisation's key is missing (ErrLocked).
 	Locked bool
+	// Hint is a sentence or two to show beside the problems, or "".
+	Hint string
 }
 
 // Result is the state of one log.
@@ -125,18 +127,20 @@ type logState struct {
 	// whether there is more to write; lost, the log id of the run in which it
 	// was missing; keepErr, why it can't be read just now; keepFails, how many
 	// times in a row it could not be written.
-	load      sync.Mutex
-	loaded    bool
-	dirty     bool
-	lost      string
-	keepErr   string
-	keepFails int
-	sqlite    string // kept.SQLite
-	wake      chan struct{}
-	starting  bool             // the server runs, and hasn't come to move the key yet
-	schema    string           // the outline of the schema that was found right
-	stale     bool             // the key has not moved for staleMoves
-	oldTo     map[string]int64 // oldTexts.to
+	load       sync.Mutex
+	loaded     bool
+	dirty      bool
+	lost       string
+	keepErr    string
+	keepFails  int
+	sqlite     string // kept.SQLite
+	schemaText string // and its text then
+	moved      bool   // this process moved the key, so it needs no clock to tell its age
+	wake       chan struct{}
+	starting   bool             // the server runs, and hasn't come to move the key yet
+	schema     string           // the outline of the schema that was found right
+	stale      bool             // the key has not moved for staleMoves
+	oldTo      map[string]int64 // oldTexts.to
 }
 
 // saw remembers h, the signed head of a log.
@@ -416,6 +420,8 @@ func (l *Log) newCheck(ctx context.Context, from int64) (*check, error) {
 		} else {
 			c.wrong(ReasonSchema)
 		}
+	} else {
+		l.foundRight(ctx)
 	}
 	ps := state.Periods
 	if !stale && l.signer != nil {
@@ -1039,6 +1045,7 @@ func (c *check) result(ctx context.Context) (BoxResult, error) {
 		}
 		out.Breaks = append(out.Breaks, b)
 	}
+	out.Hint = c.l.hint(ctx, out.Problems, c.schema)
 	return out, nil
 }
 

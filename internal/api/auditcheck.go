@@ -349,7 +349,7 @@ func (s *Service) auditAnswer(ctx context.Context, c *shownAudit) (*PlatformAudi
 	for _, o := range orgs {
 		slug[o.ID] = o.Slug
 	}
-	out := &PlatformAuditVerify{State: string(r.State()), LogID: r.LogID, CheckedAt: c.at.UTC(), LastIntact: s.lastIntact(ctx), Locked: r.Locked,
+	out := &PlatformAuditVerify{State: string(r.State()), LogID: r.LogID, CheckedAt: c.at.UTC(), LastIntact: s.lastIntact(ctx), Locked: r.Locked, Hint: r.Hint,
 		Problems: []PlatformAuditProblem{}, Breaks: []PlatformAuditBreak{}}
 	for _, org := range append([]string{""}, r.Orgs()...) {
 		for _, p := range r.Findings(org) {
@@ -398,12 +398,18 @@ func (s *Service) AcceptAuditBreak(ctx context.Context, a Actor, req PlatformAud
 	} else if len(now.Problems) > 0 && now.LogID != req.LogID {
 		return nil, serviceErr(KindConflict, again)
 	}
-	removed, err := s.log.Accept(ctx, a.Name, req.Reason, req.ProblemsID, req.LeaveOutLocked)
+	removed, err := s.log.Accept(ctx, audit.Acceptance{By: a.Name, Reason: req.Reason, Seen: req.ProblemsID, LeaveOutLocked: req.LeaveOutLocked, WithoutText: req.WithoutText})
 	switch {
 	case errors.Is(err, audit.ErrOtherProblems):
 		return nil, serviceErr(KindConflict, again)
 	case errors.Is(err, audit.ErrIntact):
 		return nil, serviceErr(KindConflict, "the audit logs are intact: there is nothing to accept")
+	case errors.Is(err, audit.ErrStandsStill):
+		return nil, serviceErr(KindConflict, "the signing key only hasn't moved for two days, which accepting doesn't change. If the server's clock is wrong, set it; otherwise the server's journal says why the key doesn't move")
+	case errors.Is(err, audit.ErrEvidence):
+		log.Printf("sheerglassd: %v", err)
+		return nil, serviceErr(KindConflict, "what would be removed from the database can't be kept whole, because it is too large or the disk is full, so nothing was removed. "+
+			"Copy the server's state folder first, with the server stopped. Then make room on the disk, or go on without the whole text (--without-text)")
 	case errors.Is(err, audit.ErrLocked):
 		return nil, serviceErr(KindConflict, "the key of an organisation's records is missing from the database, so its entries can't be judged; nothing was changed. "+
 			"Put a backup back that has it, or, if it is lost for good, say so (--leave-out-locked)")

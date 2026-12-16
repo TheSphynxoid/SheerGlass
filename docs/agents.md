@@ -1749,6 +1749,7 @@ sheerglass platform accounts reset-totp dana --reason "lost phone"
 sheerglass platform audit [--action account.unlock]   # the _platform audit log
 sheerglass platform audit verify [--json]       # checks every audit log and the signing keys; fails unless all are intact
 sheerglass platform audit accept --reason "restored Monday's backup"   # accepts a break whose cause is known; a person's decision, never an agent's
+                                            # --without-text: go on if what it removes can't be kept whole (copy the state folder first)
 printf '%s' "$VALUE" | sheerglass platform secret set TUNNEL_TOKEN   # a box secret; value on stdin
 sheerglass platform notify channels [--json]    # the box's channels: NAME SERVICE SENDS TO STATE, never a URL
 sheerglass platform notify channels add pager --service ntfy < url.txt    # the URL is read from stdin

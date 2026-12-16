@@ -134,7 +134,7 @@ commands:
   platform secret set <NAME>     (operators: one of the box's own secrets; the value is read from stdin)
   platform audit [--action A]    (operators: the platform audit log)
   platform audit verify [--json] (operators: check every audit log and the signing keys)
-  platform audit accept --reason "..." [--leave-out-locked]
+  platform audit accept --reason "..." [--leave-out-locked] [--without-text]
                                  (operators: accept a break whose cause you know; every later check still names it)
   platform notify channels [--json]
                                  (operators: the box's channels; every box event goes to each)

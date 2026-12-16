@@ -65,3 +65,33 @@ func TestPlatformAuditAccept(t *testing.T) {
 		t.Errorf("printed %s", out)
 	}
 }
+
+// Refused because something came meanwhile: the person sees the new list.
+func TestPlatformAuditAcceptShowsWhatCame(t *testing.T) {
+	h := newHarness(t)
+	asked := 0
+	h.mux.HandleFunc("GET /v1/platform/audit/verify", func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		id, hint := "p1", "It can't tell."
+		if asked > 1 {
+			id, hint = "p2", "Set the clock."
+		}
+		answer(`{"state":"broken","log_id":"old","problems_id":"`+id+`","hint":"`+hint+`","checked_at":"2026-12-16T10:00:00Z","problems":[{"reason":"`+id+` is wrong"}],"breaks":[]}`)(w, r)
+	})
+	var sent map[string]any
+	h.mux.HandleFunc("POST /v1/platform/audit/accept", func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"look at them again"}`))
+	})
+	code := h.run("platform", "audit", "accept", "--reason", "a backup", "--without-text")
+	if code == 0 || sent["without_text"] != true || sent["problems_id"] != "p1" {
+		t.Errorf("exit %d, sent %v", code, sent)
+	}
+	out := h.stdout.String()
+	if first, then, ok := strings.Cut(out, "changed while you looked"); !ok || !strings.Contains(first, "It can't tell.") || !strings.Contains(then, "p2 is wrong") || !strings.Contains(then, "Set the clock.") {
+		t.Errorf("printed %s", out)
+	}
+}

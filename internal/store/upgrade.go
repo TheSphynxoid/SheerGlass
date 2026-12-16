@@ -81,6 +81,8 @@ func OpenCurrent(ctx context.Context, path string, o Options) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	s.noteSchema(ctx, &s.ring.schemaAfter)
+	s.ring.schemaBefore = s.ring.schemaAfter // it migrates nothing
 	s.logSchemaChanges(ctx)
 	return s, nil
 }

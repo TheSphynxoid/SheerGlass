@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -254,8 +255,9 @@ func (c *CLI) platformAuditVerify(ctx context.Context, args []string) error {
 // platformAuditAccept accepts what platform audit verify finds. Without a reason
 // it only shows that.
 func (c *CLI) platformAuditAccept(ctx context.Context, args []string) error {
-	f := c.newFlags("platform audit accept", "platform audit accept --reason \"...\" [--leave-out-locked]")
+	f := c.newFlags("platform audit accept", "platform audit accept --reason \"...\" [--leave-out-locked] [--without-text]")
 	reason := f.String("reason", "", "what caused the break (recorded in the platform audit log)")
+	withoutText := f.Bool("without-text", false, "go on although the text of what is removed from the database can't be kept whole; copy the state folder first")
 	leaveOut := f.Bool("leave-out-locked", false, "go on although an organisation's key is missing from the database, because it is lost for good")
 	pos, err := f.parse(args)
 	if err != nil {
@@ -279,8 +281,15 @@ func (c *CLI) platformAuditAccept(ctx context.Context, args []string) error {
 	if strings.TrimSpace(*reason) == "" {
 		return errors.New("nothing was changed. Find out first what happened, then accept it with --reason \"...\"")
 	}
-	now, err := cl.AcceptAuditBreak(ctx, api.PlatformAuditAcceptRequest{LogID: v.LogID, ProblemsID: v.ProblemsID, Reason: *reason, LeaveOutLocked: *leaveOut})
+	now, err := cl.AcceptAuditBreak(ctx, api.PlatformAuditAcceptRequest{LogID: v.LogID, ProblemsID: v.ProblemsID, Reason: *reason, LeaveOutLocked: *leaveOut, WithoutText: *withoutText})
 	if err != nil {
+		var he *api.Error
+		if errors.As(err, &he) && he.Status == http.StatusConflict {
+			if now, verr := cl.PlatformAuditVerify(ctx); verr == nil && now.ProblemsID != v.ProblemsID {
+				fmt.Fprintln(c.Stdout, "\nThis changed while you looked. What is there now:")
+				c.printPlatformAudit(now)
+			}
+		}
 		return err
 	}
 	fmt.Fprintf(c.Stdout, "Accepted. The logs are signed again from here on, under a new log id:\n  old: %s\n  new: %s\n", orDash(v.LogID), now.LogID)
@@ -325,8 +334,7 @@ func (c *CLI) printPlatformAudit(v *api.PlatformAuditVerify) {
 	if !v.LastIntact.IsZero() {
 		fmt.Fprintf(c.Stdout, "The server's last check that found nothing wrong was on %s.\n", when(v.LastIntact))
 	}
-	if v.FromUpdate {
-		fmt.Fprintln(c.Stdout, "This began with an update of SheerGlass, so it is most likely a fault of that update and no attack.\n"+
-			"Accepting doesn't help here. Please report it, and install the version that puts it right.")
+	if v.Hint != "" {
+		fmt.Fprintln(c.Stdout, v.Hint)
 	}
 }

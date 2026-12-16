@@ -684,7 +684,9 @@ type PlatformAuditVerify struct {
 	// Locked is true when an organisation's key is missing from the database, so
 	// that accepting needs leave_out_locked.
 	Locked bool `json:"locked,omitempty"`
-	// FromUpdate is true when the problem is most likely a fault of an update of
+	// Hint is a sentence or two to show beside the problems.
+	Hint string `json:"hint,omitempty"`
+	// FromUpdate is true when the problem is probably a fault of an update of
 	// SheerGlass, which accepting does not put right.
 	FromUpdate bool                 `json:"from_update,omitempty"`
 	Foreign    []string             `json:"foreign,omitempty"` // what is in the database that SheerGlass didn't make
@@ -721,6 +723,9 @@ type PlatformAuditAcceptRequest struct {
 	// LeaveOutLocked accepts although an organisation's key is missing from the
 	// database, because it is lost for good.
 	LeaveOutLocked bool `json:"leave_out_locked,omitempty"`
+	// WithoutText accepts although the text of what is removed from the database
+	// can't be kept whole.
+	WithoutText bool `json:"without_text,omitempty"`
 }
 
 // SettingView is one platform setting as the CLI and the UI show it: what

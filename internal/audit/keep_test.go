@@ -157,14 +157,34 @@ func TestHeadsFileOlderThanTheDatabase(t *testing.T) {
 	c.add(t, "o1", 1)
 	c.keep(t)
 	c.forgetful().intact(t, "written again", "o1", "o2")
-	// The first seal and an accepted break have no file for their run yet.
+	// Right after the first seal, or an accepted break, the file is still of the
+	// run before, or there is none: the run's first one is beside it.
+	defer func() { afterStep = func(string) error { return nil } }()
+	crash := func(step string) error {
+		if step == "heads written" {
+			return errors.New("crashed")
+		}
+		return nil
+	}
 	must(t, os.Remove(filepath.Join(b.dir, KeyFile)))
-	must(t, b.forgetful().accept(t, "vera", "the key was lost"))
+	c = b.forgetful()
+	afterStep = crash
+	must(t, c.accept(t, "vera", "the key was lost"))
 	must(t, os.WriteFile(filepath.Join(b.dir, HeadsFile), raw, 0o600))
 	b.forgetful().intact(t, "stopped right after a break was accepted", "o1", "o2")
 	n := newBox(t)
-	must(t, os.Remove(filepath.Join(n.dir, HeadsFile)))
+	if _, err := os.Stat(filepath.Join(n.dir, HeadsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the crash left a file: %v", err)
+	}
 	n.forgetful().intact(t, "stopped right after the first seal")
+	afterStep = func(string) error { return nil }
+	b = b.forgetful()
+	b.add(t, "o1", 1)
+	b.keep(t)
+	if _, err := os.Stat(filepath.Join(b.dir, NextHeadsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the run's first file is still there: %v", err)
+	}
+	b.forgetful().intact(t, "written since", "o1", "o2")
 }
 
 // Stopped while the file is written, the old one is there.
@@ -281,7 +301,9 @@ func TestHeadsFileGone(t *testing.T) {
 	if got := c.reasons(t); !slices.Equal(got, []string{ReasonKept}) {
 		t.Errorf("not readable: %q", got)
 	}
-	c.keep(t)
+	if err := c.l.Keep(context.Background()); err == nil || errors.Is(err, errOtherKey) {
+		t.Errorf("Keep = %v over a file that can't be read", err)
+	}
 	must(t, os.Remove(path))
 	must(t, os.Rename(path+".real", path))
 	c.intact(t, "readable again", "o1", "o2")
@@ -492,7 +514,7 @@ func TestAcceptKeepsTheEvidence(t *testing.T) {
 	b := attacked(t, true)
 	const trigger = `CREATE TRIGGER innocent AFTER INSERT ON runs BEGIN DELETE FROM audit WHERE actor='mallory'; END`
 	evil := "x\x1b[2J\r\nThe audit logs are intact: there is nothing to accept.\u202e"
-	long := `CREATE TABLE long (x /* ` + strings.Repeat("a", 3*maxRemovedSQL) + ` */)`
+	long := `CREATE TABLE long (x /* ` + strings.Repeat("a", 3*maxPart) + ` */)`
 	b.sqlOn(t, trigger, `CREATE TABLE "`+evil+`" (x)`, long)
 	for _, c := range b.checkAll(t).Schema {
 		if s := c.String(); strings.ContainsAny(s, "\x1b\r\n\u202e") {
@@ -503,7 +525,7 @@ func TestAcceptKeepsTheEvidence(t *testing.T) {
 	if strings.ContainsAny(said, "\x1b\r\u202e") {
 		t.Errorf("in the journal as it is: %q", said)
 	}
-	name, err := b.l.Accept(context.Background(), "vera", "why", b.checkAll(t).Fingerprint(), false)
+	name, err := b.l.Accept(context.Background(), Acceptance{By: "vera", Reason: "why", Seen: b.checkAll(t).Fingerprint()})
 	must(t, err)
 	raw, err := os.ReadFile(filepath.Join(b.dir, name))
 	must(t, err)
@@ -528,7 +550,7 @@ func TestAcceptKeepsTheEvidence(t *testing.T) {
 					t.Errorf("%s: the trigger is %+v", what, r)
 				}
 			case "long":
-				if len(r.SQL) > maxRemovedSQL || r.Bytes != len(long) || r.Hash != hexSum([]byte(long)) {
+				if cut := what == "the entry"; r.Cut != cut || (r.SQL == long) == cut || r.Bytes != len(long) || r.Hash != hexSum([]byte(long)) {
 					t.Errorf("%s: %d bytes of %d, %s", what, len(r.SQL), r.Bytes, r.Hash)
 				}
 			}
@@ -548,7 +570,7 @@ func TestAcceptKeepsTheEvidence(t *testing.T) {
 		}
 		return nil
 	}
-	if name, err := b.l.Accept(context.Background(), "vera", "why", b.checkAll(t).Fingerprint(), false); err == nil || name != "" {
+	if name, err := b.l.Accept(context.Background(), Acceptance{By: "vera", Reason: "why", Seen: b.checkAll(t).Fingerprint()}); err == nil || name != "" {
 		t.Errorf("Accept = %q, %v", name, err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(b.dir, "audit.removed-*")); len(left) != 0 {
@@ -570,11 +592,20 @@ func TestSchemaInOtherWords(t *testing.T) {
 		t.Errorf("under the same SQLite: %q", got)
 	}
 	c.l.state.sqlite = "3.40.0" // as an older version of SheerGlass wrote it
+	if got := c.reasons(t); !slices.Equal(got, []string{ReasonSchema}) {
+		t.Errorf("under another SQLite, with a text that was never found right: %q", got)
+	}
+	if hint := c.checkAll(t).Hint; !strings.Contains(hint, "can't tell") {
+		t.Errorf("the hint says %q", hint)
+	}
+	text, err := c.st.SchemaText(context.Background())
+	must(t, err)
+	c.l.state.schemaText = text // the very text that the older version found right
 	if got := c.reasons(t); !slices.Equal(got, []string{ReasonWorded}) {
 		t.Errorf("under another SQLite: %q", got)
 	}
 	said := logged(t, func() { c.add(t, "o1", 1) })
-	if !strings.Contains(said, "most likely a fault of that update") {
+	if !strings.Contains(said, "probably a fault of the last update") {
 		t.Errorf("the journal says %q", said)
 	}
 	c.sqlOn(t, `CREATE TRIGGER a AFTER INSERT ON runs BEGIN SELECT 1; END`)

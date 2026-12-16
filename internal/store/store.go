@@ -122,6 +122,7 @@ func Open(path string, o Options) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, q: db, ring: ring}
+	s.noteSchema(context.Background(), &s.ring.schemaBefore)
 	if err := s.migrate(context.Background(), migs, o); err != nil {
 		db.Close()
 		return nil, err
@@ -138,6 +139,7 @@ func Open(path string, o Options) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	s.noteSchema(context.Background(), &s.ring.schemaAfter)
 	s.logSchemaChanges(context.Background())
 	return s, nil
 }

@@ -174,7 +174,7 @@ func runInit(args []string, out io.Writer) error {
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	keyPath := filepath.Join(cfg.StateDir, masterKeyFile)
 	dbFiles := []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
-	auditKeys := []string{filepath.Join(cfg.StateDir, audit.KeyFile), filepath.Join(cfg.StateDir, audit.NextKeyFile), filepath.Join(cfg.StateDir, audit.HeadsFile)}
+	auditKeys := []string{filepath.Join(cfg.StateDir, audit.KeyFile), filepath.Join(cfg.StateDir, audit.NextKeyFile), filepath.Join(cfg.StateDir, audit.HeadsFile), filepath.Join(cfg.StateDir, audit.NextHeadsFile)}
 	found, err := existing(slices.Concat(dbFiles, []string{keyPath, *invitePath, *boxPath}, auditKeys)...)
 	if err != nil {
 		return err

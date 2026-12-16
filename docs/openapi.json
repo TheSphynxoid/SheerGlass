@@ -1886,6 +1886,10 @@
           },
           "reason": {
             "type": "string"
+          },
+          "without_text": {
+            "description": "WithoutText accepts although the text of what is removed from the database can't be kept whole.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -1945,8 +1949,12 @@
             "type": "array"
           },
           "from_update": {
-            "description": "FromUpdate is true when the problem is most likely a fault of an update of SheerGlass, which accepting does not put right.",
+            "description": "FromUpdate is true when the problem is probably a fault of an update of SheerGlass, which accepting does not put right.",
             "type": "boolean"
+          },
+          "hint": {
+            "description": "Hint is a sentence or two to show beside the problems.",
+            "type": "string"
           },
           "last_intact": {
             "description": "LastIntact is when the server's own check last found nothing; zero if it never did.",

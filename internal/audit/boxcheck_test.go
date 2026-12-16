@@ -17,7 +17,7 @@ func TestAcceptKeepsTheBreakVisible(t *testing.T) {
 	ctx := context.Background()
 	b := fivePeriods(t)
 	before := b.checkAll(t)
-	if _, err := b.l.Accept(ctx, "vera", "nothing happened", before.Fingerprint(), false); !errors.Is(err, ErrIntact) {
+	if _, err := b.l.Accept(ctx, Acceptance{By: "vera", Reason: "nothing happened", Seen: before.Fingerprint()}); !errors.Is(err, ErrIntact) {
 		t.Fatalf("an intact log: Accept = %v", err)
 	}
 	// Both at once: an entry changed, a log cut, and the key lost.
@@ -27,7 +27,7 @@ func TestAcceptKeepsTheBreakVisible(t *testing.T) {
 	b = b.forgetful()
 	b.add(t, "o1", 2) // not signed
 	for _, who := range [][2]string{{"", "why"}, {"vera", " "}} {
-		if _, err := b.l.Accept(ctx, who[0], who[1], b.checkAll(t).Fingerprint(), false); err == nil {
+		if _, err := b.l.Accept(ctx, Acceptance{By: who[0], Reason: who[1], Seen: b.checkAll(t).Fingerprint()}); err == nil {
 			t.Errorf("Accept takes %q", who)
 		}
 	}

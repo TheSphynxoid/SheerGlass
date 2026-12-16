@@ -274,7 +274,7 @@ var methodTable = map[string]methodDecl{
 	"AuditProof":          {check: orgCheck(authz.AuditRead), risk: notRisky, reads: true, member: true},
 	"PlatformAuditProof":  {check: operatorCheck(), risk: notRisky, reads: true},
 	"PlatformAuditVerify": {check: operatorCheck(), risk: notRisky, reads: true},
-	"LastPlatformAudit": {check: operatorCheck(), risk: notRisky, reads: true},
+	"LastPlatformAudit":   {check: operatorCheck(), risk: notRisky, reads: true},
 	"AcceptAuditBreak":    {check: operatorCheck(), risk: always("accept a break in the audit log"), notForAgents: "accept a break in the audit log"},
 	"CheckAudit":          {check: operatorCheck(), risk: notRisky}, // sheerglassd's loop: checks and raises
 	"PlatformOrgs":        {check: operatorCheck(), risk: notRisky, reads: true},

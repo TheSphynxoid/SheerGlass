@@ -32,6 +32,7 @@ func runAuditAccept(args []string, out io.Writer) error {
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	reason := fs.String("reason", "", "why the break is right; it is kept in the platform's audit log. Without it, nothing is changed")
 	leaveOut := fs.Bool("leave-out-locked", false, "accept although an organisation's key is missing from the database, because it is lost for good; that log stays unsigned")
+	withoutText := fs.Bool("without-text", false, "go on although the text of what is removed from the database can't be kept whole; copy the state folder first")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -58,29 +59,7 @@ func runAuditAccept(args []string, out io.Writer) error {
 		fmt.Fprintln(out, "The audit logs are intact: there is nothing to accept.")
 		return nil
 	}
-	fmt.Fprintln(out, "The audit logs can't be vouched for:")
-	for _, p := range was.Problems {
-		if p.Org == "" {
-			fmt.Fprintf(out, "  - %s\n", p.Reason)
-		} else {
-			fmt.Fprintf(out, "  - organisation %s, entries %d to %d: %s\n", store.Printed(p.Org), p.From, p.To, p.Reason)
-		}
-	}
-	// Each name quoted and cut: whoever made them may have written them for
-	// this terminal.
-	for _, s := range was.Schema[:min(len(was.Schema), 50)] {
-		fmt.Fprintf(out, "  - in the database: %v\n", s)
-	}
-	if n := len(was.Schema); n > 50 {
-		fmt.Fprintf(out, "  - in the database: and %d more\n", n-50)
-	}
-	if slices.ContainsFunc(was.Problems, func(p audit.Problem) bool { return p.Reason == audit.ReasonWorded }) {
-		fmt.Fprintln(out, "This began with an update of SheerGlass, so it is most likely a fault of that update and no attack.\n"+
-			"Accepting doesn't help here. Please report it, and install the version that puts it right.")
-	} else if len(was.Schema) > 0 {
-		fmt.Fprintln(out, "Accepting removes what was added to the database, with any rows in it. What made it is kept in a file of the state folder.\n"+
-			"Copy the state folder first if you don't know where it came from.")
-	}
+	printFound(out, was)
 	if strings.TrimSpace(*reason) == "" {
 		fmt.Fprintln(out, "Nothing was changed. Find out first what happened: see \"The audit log's signatures\" in docs/install.md.\n"+
 			"If you know the cause, accept it with --reason \"...\". The break stays named in every later check.")
@@ -91,11 +70,23 @@ func runAuditAccept(args []string, out io.Writer) error {
 	if u := os.Getenv("SUDO_USER"); u != "" {
 		by = "box (not proven: " + u + ")"
 	}
-	evidence, err := log.Accept(ctx, by, *reason, was.Fingerprint(), *leaveOut)
+	evidence, err := log.Accept(ctx, audit.Acceptance{By: by, Reason: *reason, Seen: was.Fingerprint(), LeaveOutLocked: *leaveOut, WithoutText: *withoutText})
 	if evidence != "" {
 		fmt.Fprintf(out, "What was removed from the database is in %s.\n", filepath.Join(cfg.StateDir, evidence))
 	}
+	if *withoutText && len(was.Schema) > 0 && err == nil {
+		fmt.Fprintln(out, "If its text could not be kept whole, the entry audit.break_accepted says so (foreign_incomplete).")
+	}
 	switch {
+	case errors.Is(err, audit.ErrOtherProblems):
+		if now, cerr := log.CheckAll(ctx, 0); cerr == nil {
+			fmt.Fprintln(out, "\nThis changed while you looked. What is there now:")
+			printFound(out, now)
+		}
+		return errors.New("audit-accept: nothing was changed, because the problems are not the ones that were shown above. Look at the new list, and run the command again if you still know the cause")
+	case errors.Is(err, audit.ErrEvidence):
+		return fmt.Errorf("audit-accept: %w. Copy the state folder first, with the server stopped: `sudo cp -a %s /root/sheerglassd-copy`. "+
+			"Then make room on the disk, or go on without the whole text with --without-text", err, cfg.StateDir)
 	case errors.Is(err, audit.ErrLocked):
 		return fmt.Errorf("audit-accept: %w. Nothing was changed. Put a backup back that has it, or, if it is lost for good, add --leave-out-locked", err)
 	case errors.Is(err, audit.ErrNotErased):
@@ -117,4 +108,31 @@ func orNone(s string) string {
 		return "none"
 	}
 	return s
+}
+
+// printFound lists what a check found.
+func printFound(out io.Writer, was audit.BoxResult) {
+	fmt.Fprintln(out, "The audit logs can't be vouched for:")
+	for _, p := range was.Problems {
+		if p.Org == "" {
+			fmt.Fprintf(out, "  - %s\n", p.Reason)
+		} else {
+			fmt.Fprintf(out, "  - organisation %s, entries %d to %d: %s\n", store.Printed(p.Org), p.From, p.To, p.Reason)
+		}
+	}
+	// Each name quoted and cut: whoever made them may have written them for
+	// this terminal.
+	for _, s := range was.Schema[:min(len(was.Schema), 50)] {
+		fmt.Fprintf(out, "  - in the database: %v\n", s)
+	}
+	if n := len(was.Schema); n > 50 {
+		fmt.Fprintf(out, "  - in the database: and %d more\n", n-50)
+	}
+	if was.Hint != "" {
+		fmt.Fprintln(out, was.Hint)
+	}
+	if len(was.Schema) > 0 && !slices.ContainsFunc(was.Problems, func(p audit.Problem) bool { return p.Reason == audit.ReasonWorded }) {
+		fmt.Fprintln(out, "Accepting removes what was added to the database, with any rows in it. What made it is kept whole in a file of the state folder.\n"+
+			"Copy the state folder first if you don't know where it came from.")
+	}
 }

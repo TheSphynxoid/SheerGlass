@@ -70,6 +70,8 @@ type Signer interface {
 	// database says. SignKept signs with it what is kept beside it (keep.go).
 	Present() (pub []byte, run Run, err error)
 	SignKept(text []byte) (pub, sig []byte, err error)
+	// SignNext is SignKept with the key that NewPeriod just made.
+	SignNext(text []byte) (pub, sig []byte, err error)
 	// Folder is the state folder.
 	Folder() string
 }
@@ -334,6 +336,17 @@ func (s *fileSigner) SignKept(text []byte) (pub, sig []byte, err error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrNoKey, err)
 	}
+	return k.pub, ed25519.Sign(k.priv, text), nil
+}
+
+func (s *fileSigner) SignNext(text []byte) (pub, sig []byte, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, err := s.read(NextKeyFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrNoKey, err)
+	}
+	defer clear(k.priv)
 	return k.pub, ed25519.Sign(k.priv, text), nil
 }
 

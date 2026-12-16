@@ -86,7 +86,7 @@ func TestABreakKeepsItsName(t *testing.T) {
 				t.Error("another break has the same name")
 			}
 			// It wasn't shown to the person, so nothing is accepted.
-			if _, err := b.l.Accept(context.Background(), "vera", "why", seen, false); !errors.Is(err, ErrOtherProblems) {
+			if _, err := b.l.Accept(context.Background(), Acceptance{By: "vera", Reason: "why", Seen: seen}); !errors.Is(err, ErrOtherProblems) {
 				t.Errorf("Accept = %v, want ErrOtherProblems", err)
 			}
 			if r := b.checkAll(t); len(r.Breaks) != 0 {

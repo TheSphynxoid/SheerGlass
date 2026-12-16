@@ -467,7 +467,7 @@ func (u *UI) platformAuditPage(w http.ResponseWriter, r *http.Request, q *reques
 // names.
 func (u *UI) platformAcceptAudit(w http.ResponseWriter, r *http.Request, q *request) {
 	v, err := u.svc.AcceptAuditBreak(r.Context(), q.actor, api.PlatformAuditAcceptRequest{LogID: formValue(r, "log_id"), ProblemsID: formValue(r, "problems_id"),
-		Reason: formValue(r, "reason"), LeaveOutLocked: formValue(r, "leave_out_locked") == "true"})
+		Reason: formValue(r, "reason"), LeaveOutLocked: formValue(r, "leave_out_locked") == "true", WithoutText: formValue(r, "without_text") == "true"})
 	if err != nil {
 		code, _ := api.ErrorStatus(err)
 		if code == http.StatusInternalServerError {
@@ -487,7 +487,7 @@ func (u *UI) platformAcceptAudit(w http.ResponseWriter, r *http.Request, q *requ
 // auditCheckProps is v as the page shows it.
 func auditCheckProps(v *api.PlatformAuditVerify) pages.AuditCheck {
 	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" }
-	c := pages.AuditCheck{LogID: v.LogID, ProblemsID: v.ProblemsID, CheckedAt: at(v.CheckedAt), Foreign: v.Foreign, Locked: v.Locked, Worded: v.FromUpdate}
+	c := pages.AuditCheck{LogID: v.LogID, ProblemsID: v.ProblemsID, CheckedAt: at(v.CheckedAt), Foreign: v.Foreign, Locked: v.Locked, Worded: v.FromUpdate, Hint: v.Hint}
 	c.Kind, c.Word = auditBadge(v.State)
 	if !v.LastIntact.IsZero() && v.State != "intact" {
 		c.LastIntact = at(v.LastIntact)
@@ -538,7 +538,7 @@ func (u *UI) platformAuditWith(w http.ResponseWriter, r *http.Request, q *reques
 	}
 	p := pages.PlatformAuditProps{Layout: u.platformShell(r, q, "Platform audit", "platform-audit"), Actor: actor, Action: action, CSRF: q.csrf(), Notice: n}
 	check := u.svc.LastPlatformAudit
-	if qs.Get("check") == "now" {
+	if qs.Get("check") == "now" || code == http.StatusConflict { // refused: it may have changed
 		check = u.svc.PlatformAuditVerify
 	}
 	if v, err := check(r.Context(), q.actor); err != nil {

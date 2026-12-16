@@ -241,9 +241,9 @@ func (l *Log) age(ctx context.Context, ps []store.AuditPeriod) (time.Duration, e
 // was just started hasn't had the time to move it.
 func (l *Log) standsStill(ctx context.Context, ps []store.AuditPeriod) (bool, error) {
 	l.state.mu.Lock()
-	starting := l.state.starting
+	starting, moved := l.state.starting, l.state.moved
 	l.state.mu.Unlock()
-	if starting || len(ps) == 0 && l.neverSigned() != nil {
+	if starting || moved || len(ps) == 0 && l.neverSigned() != nil {
 		return false, nil
 	}
 	age, err := l.age(ctx, ps)
@@ -345,7 +345,7 @@ func (l *Log) settled(ctx context.Context) error {
 	err := l.settle(ctx)
 	if err == nil || errors.Is(err, ErrNotErased) {
 		l.state.mu.Lock()
-		l.state.dirty = true
+		l.state.dirty, l.state.moved = true, true
 		l.state.mu.Unlock()
 		l.keepNow(ctx)
 	}
@@ -457,6 +457,11 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, leaveOut bool, s
 		if kind == kindAccepted {
 			// What the person was shown goes: left, it would go on changing
 			// what is written.
+			if changes, err := tx.SchemaChanges(ctx); err != nil {
+				return err
+			} else if !slices.Equal(changes, c.schema) {
+				return ErrOtherProblems
+			}
 			if err := tx.RestoreSchema(ctx); err != nil {
 				return err
 			}
@@ -551,9 +556,16 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, leaveOut bool, s
 			}
 		}
 		if said != nil {
-			if _, err := in.Append(ctx, said(p.Number)); err != nil {
+			e, err := in.Append(ctx, said(p.Number))
+			if err != nil {
 				return err
 			}
+			if entries[e.OrgID] != nil {
+				entries[e.OrgID] = &e
+			}
+		}
+		if err := l.keepFirst(ctx, tx, logID(first.PublicKey), entries); err != nil {
+			return err
 		}
 		return afterStep("period added")
 	})
@@ -594,6 +606,25 @@ var ErrOtherProblems = errors.New("audit: the problems are not the ones that wer
 // ErrLocked refuses to accept a break while an organisation's key is missing.
 var ErrLocked = errors.New("audit: the key of these organisations' records is missing from the database, so their entries can't be judged")
 
+// ErrStandsStill is the answer when the only problem is that the key hasn't moved
+// for two days: it moves by itself, or the cause is elsewhere.
+var ErrStandsStill = errors.New("audit: the signing key only hasn't moved for two days, which accepting doesn't change: start the server, and set its clock if it is wrong")
+
+// firstSigned is before any log was ever signed.
+var firstSigned = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// Acceptance is a person's yes to what a check found.
+type Acceptance struct {
+	By, Reason string
+	// Seen is the Fingerprint of what the person was shown.
+	Seen string
+	// LeaveOutLocked goes on although an organisation's key is missing.
+	LeaveOutLocked bool
+	// WithoutText goes on although the text of what is removed from the database
+	// can't be kept whole.
+	WithoutText bool
+}
+
 // ErrIntact refuses to accept a break where there is none.
 var ErrIntact = errors.New("audit: the log is intact, so there is nothing to accept")
 
@@ -611,8 +642,8 @@ var ErrIntact = errors.New("audit: the log is intact, so there is nothing to acc
 // What it takes out of the database is first written to a file of the state
 // folder, whose name it returns ("" for nothing): what a trigger did is the best
 // trace of who made it.
-func (l *Log) Accept(ctx context.Context, by, reason, seen string, leaveOut bool) (evidence string, err error) {
-	by, reason = strings.TrimSpace(by), strings.TrimSpace(reason)
+func (l *Log) Accept(ctx context.Context, a Acceptance) (evidence string, err error) {
+	by, reason, leaveOut := strings.TrimSpace(a.By), strings.TrimSpace(a.Reason), a.LeaveOutLocked
 	if l.signer == nil || by == "" || reason == "" {
 		return "", errors.New("audit: accepting a break needs a person and a reason")
 	}
@@ -630,8 +661,11 @@ func (l *Log) Accept(ctx context.Context, by, reason, seen string, leaveOut bool
 	if len(was.Problems) == 0 {
 		return "", ErrIntact
 	}
-	if was.Fingerprint() != seen {
+	if was.Fingerprint() != a.Seen {
 		return "", ErrOtherProblems
+	}
+	if !slices.ContainsFunc(was.Problems, func(p Problem) bool { return p.Reason != ReasonStale }) {
+		return "", ErrStandsStill
 	}
 	if len(c.locked) > 0 && !leaveOut {
 		return "", fmt.Errorf("%w: %s", ErrLocked, store.Printed(strings.Join(c.locked, ", ")))
@@ -643,24 +677,26 @@ func (l *Log) Accept(ctx context.Context, by, reason, seen string, leaveOut bool
 	data := map[string]any{"by": by, "reason": reason, "old_log_id": was.LogID,
 		"problems": ps, "problems_total": len(was.Problems), "problems_hash": hash, "foreign_total": len(was.Schema)}
 	if len(was.Schema) > 0 {
-		all := removals(was.Schema)
 		var sum string
-		if evidence, sum, err = l.keepEvidence(all); err != nil {
+		var whole bool
+		if evidence, sum, whole, err = l.keepEvidence(was.Schema, a.WithoutText); err != nil {
 			return "", err
 		}
 		name := evidence
 		defer func() {
 			// Nothing was removed then.
-			if now, ok, perr := l.st.AuditPeriod(context.WithoutCancel(ctx), 0); err != nil && perr == nil && (!ok || len(c.state.Periods) > 0 && now.Number == c.state.Periods[len(c.state.Periods)-1].Number) {
+			if now, ok, perr := l.st.AuditPeriod(context.WithoutCancel(ctx), 0); name != "" && err != nil && perr == nil && (!ok || len(c.state.Periods) > 0 && now.Number == c.state.Periods[len(c.state.Periods)-1].Number) {
 				_ = os.Remove(filepath.Join(l.signer.Folder(), name))
 				evidence = ""
 			}
 		}()
-		all = all[:min(len(all), maxRecorded)]
-		for i := range all {
-			all[i].SQL = cut(all[i].SQL, maxRecordedSQL)
+		data["foreign"] = forEntry(was.Schema)
+		if name != "" {
+			data["foreign_file"], data["foreign_file_sha256"] = name, sum
 		}
-		data["foreign"], data["foreign_file"], data["foreign_file_sha256"] = all, name, sum
+		if !whole {
+			data["foreign_incomplete"] = true
+		}
 	}
 	err = l.begin(ctx, kindAccepted, c, leaveOut, func(period int64) Entry {
 		data["period"] = period
@@ -791,6 +827,9 @@ func (l *Log) firstWait(ctx context.Context) time.Duration {
 		ps = append(ps, now)
 	}
 	age, err := l.age(ctx, ps)
+	if ok && err == nil && (age < -time.Hour || timeNow().Add(-age).Before(firstSigned)) {
+		l.note("clock", "wrong", "audit: the signing key was made at a time that can't be right, so this server's clock is wrong, or was then")
+	}
 	if err != nil || age < tooOld {
 		return moveEvery
 	}

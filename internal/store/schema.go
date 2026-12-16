@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -92,6 +93,35 @@ func readSchema(ctx context.Context, q Querier) (map[string]schemaObject, error)
 		out[o.typ+" "+o.name] = o
 	}
 	return out, rows.Err()
+}
+
+// SchemaText is the hash of the schema's text, as it is in the database: word for
+// word, whatever the migrations would make.
+func (s *Store) SchemaText(ctx context.Context) (string, error) {
+	have, err := readSchema(ctx, s.q)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, k := range slices.Sorted(maps.Keys(have)) {
+		o := have[k]
+		fmt.Fprintf(h, "%q %q %q %q\n", o.typ, o.name, o.table, o.raw)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// OpenedSchema is SchemaText as it was when this process opened the database,
+// before any migration, and after them. "" is one that could not be read.
+func (s *Store) OpenedSchema() (before, after string) { return s.ring.schemaBefore, s.ring.schemaAfter }
+
+// noteSchema sets to to the present SchemaText. A schema that can't be read is
+// SchemaChanges' to report.
+func (s *Store) noteSchema(ctx context.Context, to *string) {
+	text, err := s.SchemaText(ctx)
+	if err != nil {
+		text = ""
+	}
+	*to = text
 }
 
 // madeSchemas is the schema that each list of migrations makes, by its hash.

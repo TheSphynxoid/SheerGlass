@@ -134,7 +134,7 @@ func TestBrokenLogAlertsByItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.log.Accept(context.Background(), "dana", "why", v.ProblemsID, false); err != nil {
+	if _, err := f.log.Accept(context.Background(), audit.Acceptance{By: "dana", Reason: "why", Seen: v.ProblemsID}); err != nil {
 		t.Fatal(err)
 	}
 	f.check(t, 73*time.Hour, 0, true)
