@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,23 @@ func TestChannelSecretNeverShown(t *testing.T) {
 		if !strings.Contains(allAudit(t, f, org), action) {
 			t.Errorf("no %s audit entry", action)
 		}
+	}
+}
+
+// A channel's address is in the vault under a name that is no app's: the
+// list of apps that hold secrets leaves it out, or the Secrets page shows a
+// group that nobody can open.
+func TestSecretAppsLeavesChannelsOut(t *testing.T) {
+	f := notifyFixture(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	a := adminOf(org)
+	if _, err := svc.CreateChannel(ctx, a, ChannelRequest{Name: "ops", Service: "slack", URL: slackURL}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.SecretApps(ctx, a)
+	if err != nil || slices.Contains(got, notifyVaultApp) {
+		t.Fatalf("apps with secrets = %q, %v; want no %s", got, err, notifyVaultApp)
 	}
 }
 
