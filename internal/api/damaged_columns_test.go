@@ -400,7 +400,11 @@ func setSecretAgain(t *testing.T, b *columnBox, d damage) {
 		url := channelURL
 		err = svc.UpdateChannel(ctx, a, "c", ChannelUpdate{URL: &url})
 	case d.app == backup.PlatformApp && key != "":
-		_, err = svc.SaveSettings(ctx, a, settingsRequest(t, map[string]any{key: "set-again-value"}), false)
+		value := "set-again-value"
+		if d.name == "PUBLIC_DNS01_TOKEN" {
+			value = dnsToken // another one would make the public Caddy again
+		}
+		_, err = svc.SaveSettings(ctx, a, settingsRequest(t, map[string]any{key: value}), false)
 	default:
 		_, err = svc.SetSecret(ctx, a, d.app, d.name, "set-again-value")
 	}
