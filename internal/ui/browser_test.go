@@ -1816,3 +1816,30 @@ func TestBrowserPrintedTime(t *testing.T) {
 		out.exact = ago.parentElement.querySelector(".time-exact").checkVisibility();`})
 	wantOut(t, got, map[string]string{"print": "true", "ago": "false", "exact": "true"})
 }
+
+// A list of names and values keeps clear of its panel's edges, and a name
+// stands beside its value where there is room.
+func TestBrowserNamesAndValues(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	for _, width := range []int{1280, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			t.Parallel()
+			eachPage(t, f, []string{"/account", "/settings/updates"}, browseOpts{Width: width}, `
+				const bad = [], lists = document.querySelectorAll("dl.kv");
+				if (!lists.length) bad.push("has no list");
+				for (const list of lists) {
+					const p = list.closest(".panel").getBoundingClientRect();
+					for (const e of list.querySelectorAll("dt, dd")) {
+						const range = document.createRange();
+						range.selectNodeContents(e);
+						const r = range.getBoundingClientRect();
+						if (r.width && Math.min(r.left - p.left, p.right - r.right, p.bottom - r.bottom) < 8) bad.push(e.textContent.trim() + " is at the edge");
+					}
+					const dt = list.querySelector("dt").getBoundingClientRect(), dd = list.querySelector("dd").getBoundingClientRect();
+					if (dd.left < dt.right || dd.top >= dt.bottom) bad.push("the value is not beside its name");
+				}
+				return bad;`)
+		})
+	}
+}
