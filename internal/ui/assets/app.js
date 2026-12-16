@@ -412,9 +412,10 @@
   // The theme switch changes the theme in place: loading the page again would
   // lose a token it shows once, what was typed, and the query. The header
   // makes a kept choice a 200 and a lost session a 401. Any answer but a 200
-  // sends the form as without JavaScript. With no answer at all the theme
-  // stays, as leaving the page would lose just as much. One at a time, so the
-  // last choice is the one kept.
+  // sends the form as without JavaScript. With no answer within 10 seconds
+  // the theme stays, as leaving the page would lose just as much. One at a
+  // time, so the last choice is the one kept; the limit keeps one that gets
+  // no answer from holding up the next.
   var themeTurn = Promise.resolve();
   document.addEventListener("submit", function (e) {
     var form = e.target, btn = e.submitter;
@@ -423,7 +424,10 @@
     var body = new URLSearchParams(new FormData(form));
     body.set("theme", btn.value);
     themeTurn = themeTurn.then(function () {
-      return fetch("/theme", { method: "POST", credentials: "same-origin", headers: { "HX-Request": "true" }, body: body });
+      return fetch("/theme", {
+        method: "POST", credentials: "same-origin", headers: { "HX-Request": "true" }, body: body,
+        signal: AbortSignal.timeout(10000)
+      });
     }).then(function (r) {
       setLive(true);
       if (r.status !== 200) {

@@ -40,8 +40,9 @@
     leaves: function () { return new Promise(function () {}); },
     // server runs the function the test named, and returns when it is done.
     server: function (name) { return send("do/" + name); },
-    // cut(true) makes SheerGlass give no answer at all, cut(false) ends that.
-    cut: function (on) { return send("cut/" + on); },
+    // network("cut") ends every request to SheerGlass without an answer,
+    // network("silent") keeps it waiting for one, network("up") ends both.
+    network: function (state) { return send("network/" + state); },
     // run starts script once the page is loaded and as wide as the test asked.
     run: function (visit, width, script) {
       window.addEventListener("load", function () {

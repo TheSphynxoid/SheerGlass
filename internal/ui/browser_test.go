@@ -116,7 +116,8 @@ func browseAt(t *testing.T, target string, c *http.Client, path string, o browse
 		}
 	}
 	var visits atomic.Int32
-	var cut atomic.Bool
+	var network atomic.Value // what t.network was told last
+	network.Store("up")
 
 	sheerglass := &httputil.ReverseProxy{
 		Transport: c.Transport,
@@ -194,12 +195,18 @@ func browseAt(t *testing.T, target string, c *http.Client, path string, o browse
 		}
 		do()
 	})
-	mux.HandleFunc("POST /__test/cut/{on}", func(_ http.ResponseWriter, r *http.Request) { cut.Store(r.PathValue("on") == "true") })
+	mux.HandleFunc("POST /__test/network/{state}", func(_ http.ResponseWriter, r *http.Request) { network.Store(r.PathValue("state")) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if cut.Load() {
+		switch network.Load() {
+		case "cut":
 			panic(http.ErrAbortHandler) // the connection closes without an answer
+		case "silent":
+			_, _ = io.Copy(io.Discard, r.Body) // only then is the browser's giving up seen
+			step("silent on " + r.URL.Path)
+			<-r.Context().Done()
+		default:
+			sheerglass.ServeHTTP(w, r)
 		}
-		sheerglass.ServeHTTP(w, r)
 	})
 	proxy := serve(mux)
 	defer proxy.Close()
@@ -684,25 +691,48 @@ func TestBrowserThemeAfterTheSession(t *testing.T) {
 	wantOut(t, got, map[string]string{"path": "/sign-in", "form": "true"})
 }
 
-// With no answer at all the page and its theme stay, and say Offline; the
-// next choice works again.
+// With no answer at all, or none within the limit, the page and its theme
+// stay, and say Offline; the next choice works again.
 func TestBrowserThemeWithoutAnAnswer(t *testing.T) {
 	t.Parallel()
 	f := newUIFixture(t)
 	c := f.signIn(t)
 	got := browse(t, f, c, "/tokens?kept=1", browseOpts{Script: choose + `
 		const live = () => document.querySelector("[data-live-word]").textContent;
-		out.before = visit + " " + live();
-		await t.cut(true);
+		const state = () => [visit, root.dataset.theme, pressed(), location.pathname + location.search].join(" ");
+		// The limit's clock is the test's: it runs out when the script says.
+		let limit, runOut;
+		AbortSignal.timeout = (ms) => {
+			const c = new AbortController();
+			limit = ms;
+			runOut = () => c.abort(new DOMException("out of time", "TimeoutError"));
+			return c.signal;
+		};
+		const works = async (theme) => {
+			await t.network("up");
+			choose(theme);
+			await t.until(() => live() === "Live" && pressed() === theme);
+			return state();
+		};
+		out.before = state() + " " + live();
+		await t.network("cut");
 		choose("light");
 		await t.until(() => live() === "Offline");
-		out.offline = root.dataset.theme + " " + pressed() + " " + location.pathname + location.search;
-		await t.cut(false);
-		choose("light");
-		await t.until(() => live() === "Live");
-		await t.until(() => pressed() === "light");
-		out.after = visit + " " + root.dataset.theme;`})
-	wantOut(t, got, map[string]string{"before": "1 Live", "offline": "undefined system /tokens?kept=1", "after": "1 light"})
+		out.cut = state();
+		out["after cut"] = await works("light");
+		await t.network("silent");
+		choose("dark");
+		await t.until(() => runOut && limit);
+		out.limit = limit;
+		runOut();
+		await t.until(() => live() === "Offline");
+		out.silent = state();
+		out["after silent"] = await works("dark");`})
+	wantOut(t, got, map[string]string{
+		"before": "1  system /tokens?kept=1 Live",
+		"cut":    "1  system /tokens?kept=1", "after cut": "1 light light /tokens?kept=1",
+		"limit": "10000", "silent": "1 light light /tokens?kept=1", "after silent": "1 dark dark /tokens?kept=1",
+	})
 }
 
 // The charts are drawn on a canvas: they are drawn again in the colours of a

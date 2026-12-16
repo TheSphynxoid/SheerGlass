@@ -290,7 +290,7 @@ func TestThemeOnEveryPage(t *testing.T) {
 		client            *http.Client
 	}{
 		{"private", f.hs.URL, "sg_theme=light", f.ui.Served(), f.client},
-		{"public", p.pub.URL, "__Host-sg_theme=light", p.ui.Served(), p.client},
+		{"public", p.pub.URL, "__Host-sg_theme=light", p.pubUI.Served(), p.client},
 	} {
 		served := map[Route]bool{}
 		for _, r := range l.served {
