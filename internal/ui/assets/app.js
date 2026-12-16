@@ -648,14 +648,14 @@
   // The sign for unread notifications (components.UnreadMark), on the bell, in
   // the sidebar and before the tab's title. While the page is looked at it is
   // asked again every 30 seconds, and at once when the page is looked at or
-  // gone back to. A hidden tab doesn't ask, so its title keeps what it had. An
-  // answer that is none, or not the count, changes nothing and says nothing.
+  // gone back to. A hidden tab, of which only the title shows, asks every 2
+  // minutes. An answer that is none, or not the count, changes nothing and says nothing.
   // Once nobody is signed in any more (401) it isn't asked again: the page's
   // next click leads to the sign-in page.
   var titleNow = document.title.replace(/^\(\d+\+?\) /, "");
   var asking = false, signedOut = false;
   function askUnread() {
-    if (asking || signedOut || document.hidden || !document.querySelector("[data-unread]")) return;
+    if (asking || signedOut || !document.querySelector("[data-unread]")) return;
     asking = true;
     var stop = new AbortController(), limit = setTimeout(function () { stop.abort(); }, 20000);
     fetch("/notifications/unread", { credentials: "same-origin", redirect: "error", headers: { "HX-Request": "true" }, signal: stop.signal })
@@ -680,8 +680,9 @@
     var title = (n.count ? "(" + n.count + ") " : "") + titleNow;
     if (document.title !== title) document.title = title;
   }
-  setInterval(askUnread, 30000);
-  document.addEventListener("visibilitychange", askUnread);
+  setInterval(function () { if (!document.hidden) askUnread(); }, 30000);
+  setInterval(function () { if (document.hidden) askUnread(); }, 120000);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) askUnread(); });
   window.addEventListener("pageshow", function (e) { if (e.persisted) askUnread(); });
 
   // Log tail: <div data-log> receives one line per event (htmx-ext-sse
