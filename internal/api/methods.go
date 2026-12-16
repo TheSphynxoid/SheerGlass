@@ -204,9 +204,15 @@ var methodTable = map[string]methodDecl{
 	// Secret values, and what may hold them. A person types the value an
 	// agent asked for (FillSecret), as setting one does; RequestSecretFill
 	// is the agent's route, which only ever holds.
-	"RevealSecret":      {check: appCheck(authz.SecretsRead), risk: always("reveal a secret's value"), member: true},
-	"CopyOut":           {check: appCheck(authz.SecretsRead), risk: always("copy files out of an app's volume"), member: true}, // a volume may hold keys and credentials
-	"SetSecret":         {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
+	"RevealSecret": {check: appCheck(authz.SecretsRead), risk: always("reveal a secret's value"), member: true},
+	"CopyOut":      {check: appCheck(authz.SecretsRead), risk: always("copy files out of an app's volume"), member: true}, // a volume may hold keys and credentials
+	"SetSecret":    {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
+	// What a secret's deletion does, and the deletion, which names that plan.
+	"PlanDeleteSecret":       {check: appCheck(authz.SecretsWrite), risk: notRisky, reads: true, member: true},
+	"DeleteSecret":           {check: appCheck(authz.SecretsWrite), risk: deleteSecretRule},
+	"PlanDeleteBackupSecret": {check: orgCheck(authz.SecretsWrite), risk: notRisky, reads: true, member: true},
+	"DeleteBackupSecret":     {check: orgCheck(authz.SecretsWrite), risk: deleteBackupSecretRule},
+
 	"MakeApp":           {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
 	"FillSecret":        {check: appCheck(authz.SecretsWrite), risk: always("type the value of a requested secret"), notForAgents: "type the value of a requested secret"},
 	"RequestSecretFill": {check: appCheck(authz.SecretsWrite), risk: fillRule},
@@ -301,7 +307,9 @@ var methodTable = map[string]methodDecl{
 	"TestBoxChannel":         {check: operatorCheck(), risk: notRisky},
 	// The box's own platform secrets: the tunnel token and the self-backup
 	// target's password.
-	"SetPlatformSecret": {check: operatorCheck(), risk: setPlatformSecretRule},
+	"SetPlatformSecret":        {check: operatorCheck(), risk: setPlatformSecretRule},
+	"PlanDeletePlatformSecret": {check: operatorCheck(), risk: notRisky, reads: true},
+	"DeletePlatformSecret":     {check: operatorCheck(), risk: always("delete a platform secret")},
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": {check: operatorCheck(), risk: always("invite someone to the box"), notForAgents: "create platform invitations"},
 	"JobTick":              {check: operatorCheck(), risk: notRisky},

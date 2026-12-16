@@ -21,7 +21,7 @@ func (c *CLI) backup(ctx context.Context, args []string) error {
 		case "restore":
 			return c.backupRestore(ctx, args[1:])
 		case "secret":
-			return c.secretScoped(ctx, "backup secret", args[1:], (*api.Client).SetBackupSecret)
+			return c.secretScoped(ctx, "backup secret", args[1:], (*api.Client).SetBackupSecret, (*api.Client).PlanDeleteBackupSecret, (*api.Client).DeleteBackupSecret)
 		}
 	}
 	return errors.New("usage: sheerglass backup list|run|check|restore|secret set")

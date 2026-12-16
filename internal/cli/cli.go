@@ -67,6 +67,8 @@ commands:
   secret fill <app> <NAME>      (an agent asks the person to type the value in the web UI)
   secret list <app> [--json]
   secret reveal <app> <NAME>
+  secret delete <app> <NAME> [--yes] [--force]
+                                 (for good; shows what still uses it first, and needs --force or the typed name if something does)
   settings list [--json]
   settings get <key> [--json]
   settings set [--dry-run] <key>=<value>... | <secret-key>   (a secret's value is read from stdin)
@@ -132,6 +134,8 @@ commands:
   platform accounts reset-totp <account> --reason "..."
                                  (a lost device: ends its sessions and tokens; it sets TOTP up again)
   platform secret set <NAME>     (operators: one of the box's own secrets; the value is read from stdin)
+  platform secret delete <NAME> [--yes] [--force]
+                                 (operators: delete one of the box's own secrets for good)
   platform audit [--action A]    (operators: the platform audit log)
   platform notify channels [--json]
                                  (operators: the box's channels; every box event goes to each)
@@ -145,6 +149,8 @@ commands:
   platform cleanup run <node>    (clean up the node's images now, whatever its disk; queued until it runs)
   backup list [--json]
   backup secret set <NAME>       (an organisation's own backup password; the value is read from stdin)
+  backup secret delete <NAME> [--yes] [--force]
+                                 (delete one for good; not one that a backup target in use needs)
   backup run <app>/<resource>
   backup check [--full] <app>/<resource>
   backup restore <app>/<resource> --from <target> [--snapshot <id>] [--replace]

@@ -56,6 +56,9 @@ func TestDataDriverIsPostgres(t *testing.T) {
 	vault := secrets.New(log, make([]byte, secrets.KeySize))
 	ctx := context.Background()
 	sizes := config.DefaultSizes()
+	if _, err := allApps(st, "default").EnsureApp(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
 	cs, _, err := newDataDriver(systemVault(st, vault), defaultHolder()).Containers(ctx, names.NewLegacyTable("a", nil), store.DataIdentity{Org: "default", Name: "a"}, "default", "a", "db", spec.Resource{Postgres: "17"})
 	if err != nil {
 		t.Fatal(err)

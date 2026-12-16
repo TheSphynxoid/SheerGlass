@@ -278,6 +278,13 @@ code:
   secret values, ciphertexts, passwords and tokens out of answers, plans,
   logs and audit entries. `TestMoveEndToEndFromV0153` takes the v0.15.3
   fixture through the upgrade, a move, a deploy and a rename.
+- `internal/api` guards deleting. `TestDeleteSecretSeesWhatChangedMeanwhile`
+  and `TestDeployWithASecretDeletedMeanwhile` keep a secret's deletion to the
+  plan that was shown (its uses and its value's time), whatever commits
+  meanwhile. `TestDatabasePasswordIsNotDeleted` and `TestDeleteOwnSecrets`
+  keep the passwords without which a database or the backups can't be opened.
+  `TestDeleteSecretHeldForAgents` holds every deletion of an agent's, and
+  voids the approval once the uses changed.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in

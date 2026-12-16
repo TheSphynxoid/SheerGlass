@@ -132,16 +132,17 @@ var systemScopeCallers = map[string]string{
 
 	// The platform's own secrets: the vault's pseudo-apps (_platform,
 	// _accounts) are not apps, and only an all-apps handle reaches them.
-	"Service.backupTargets":     "the backup jobs' target passwords are the organisation's _platform secrets, read for SheerGlass's own jobs",
-	"Service.SelfBackupTarget":  "the control plane's off-box target password is a _platform secret, read for SheerGlass's own backup",
-	"Service.RecordSelfBackup":  "the control plane's own backup run is recorded under the _platform pseudo-app, next in a sequence that counts every app's runs",
-	"Service.directEntry":       "the DNS challenge token is a _platform secret, read for the box's own ingress",
-	"Service.prepareTunnel":     "the tunnel token is a _platform secret, read and stored for the box's own ingress",
-	"Service.tunnelToken":       "the tunnel token is a _platform secret, read for the box's own ingress",
-	"Service.registryLogin":     "the registry pull token is a _platform secret, handed to a node for SheerGlass's own pulls",
-	"Service.settingViews":      "reads the stored settings and says which secret settings are set (names only, never a value): they are _platform secrets, and a server setting is the default organisation's, which the caller may not belong to",
-	"Service.SetPlatformSecret": "the box's own secret, in the default organisation's _platform; the method checks the operator itself (TestBoxSecretNeedsOperator)",
-	"Service.seeds":             "accounts' TOTP seeds live in the platform organisation's _accounts, read and written for the account itself, outside any organisation's access",
+	"Service.backupTargets":       "the backup jobs' target passwords are the organisation's _platform secrets, read for SheerGlass's own jobs",
+	"Service.SelfBackupTarget":    "the control plane's off-box target password is a _platform secret, read for SheerGlass's own backup",
+	"Service.RecordSelfBackup":    "the control plane's own backup run is recorded under the _platform pseudo-app, next in a sequence that counts every app's runs",
+	"Service.directEntry":         "the DNS challenge token is a _platform secret, read for the box's own ingress",
+	"Service.prepareTunnel":       "the tunnel token is a _platform secret, read and stored for the box's own ingress",
+	"Service.tunnelToken":         "the tunnel token is a _platform secret, read for the box's own ingress",
+	"Service.registryLogin":       "the registry pull token is a _platform secret, handed to a node for SheerGlass's own pulls",
+	"Service.settingViews":        "reads the stored settings and says which secret settings are set (names only, never a value): they are _platform secrets, and a server setting is the default organisation's, which the caller may not belong to",
+	"Service.SetPlatformSecret":   "the box's own secret, in the default organisation's _platform; the method checks the operator itself (TestBoxSecretNeedsOperator)",
+	"Service.platformSecretScope": "the box's own secret, in the default organisation's _platform, for its deletion; it checks the operator itself",
+	"Service.seeds":               "accounts' TOTP seeds live in the platform organisation's _accounts, read and written for the account itself, outside any organisation's access",
 
 	// Notification channels: their URLs and webhook secrets are in the
 	// vault's _notify pseudo-app, which only an all-apps handle reaches.

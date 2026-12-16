@@ -42,7 +42,7 @@ func (c *CLI) platform(ctx context.Context, args []string) error {
 	case "cleanup":
 		return c.platformCleanup(ctx, args[1:])
 	case "secret":
-		return c.secretScoped(ctx, "platform secret", args[1:], (*api.Client).SetPlatformSecret)
+		return c.secretScoped(ctx, "platform secret", args[1:], (*api.Client).SetPlatformSecret, (*api.Client).PlanDeletePlatformSecret, (*api.Client).DeletePlatformSecret)
 	}
 	return errors.New("usage: sheerglass " + platformUsage)
 }

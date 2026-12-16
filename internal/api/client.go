@@ -383,6 +383,54 @@ func (c *Client) RequestSecretFill(ctx context.Context, app, name string) error 
 	return err
 }
 
+func (c *Client) planDeletion(ctx context.Context, path string) (*SecretDeletePlan, error) {
+	var out SecretDeletePlan
+	if _, err := c.do(ctx, http.MethodGet, path+"/delete", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) deletePlanned(ctx context.Context, path, plan string) error {
+	_, err := c.do(ctx, http.MethodDelete, path+"?"+url.Values{"plan": {plan}}.Encode(), c.Token, nil, nil)
+	return err
+}
+
+// PlanDeleteSecret says what deleting app's secret name does, changing
+// nothing.
+func (c *Client) PlanDeleteSecret(ctx context.Context, app, name string) (*SecretDeletePlan, error) {
+	return c.planDeletion(ctx, "/v1/apps/"+seg(app)+"/secrets/"+seg(name))
+}
+
+// DeleteSecret deletes app's secret name for good, provided that still does
+// what the plan of digest plan (PlanDeleteSecret) says.
+func (c *Client) DeleteSecret(ctx context.Context, app, name, plan string) error {
+	return c.deletePlanned(ctx, "/v1/apps/"+seg(app)+"/secrets/"+seg(name), plan)
+}
+
+// PlanDeleteBackupSecret is PlanDeleteSecret for one of the organisation's
+// own secrets.
+func (c *Client) PlanDeleteBackupSecret(ctx context.Context, name string) (*SecretDeletePlan, error) {
+	return c.planDeletion(ctx, "/v1/backups/secrets/"+seg(name))
+}
+
+// DeleteBackupSecret is DeleteSecret for one of the organisation's own.
+func (c *Client) DeleteBackupSecret(ctx context.Context, name, plan string) error {
+	return c.deletePlanned(ctx, "/v1/backups/secrets/"+seg(name), plan)
+}
+
+// PlanDeletePlatformSecret is PlanDeleteSecret for one of the box's own (an
+// operator).
+func (c *Client) PlanDeletePlatformSecret(ctx context.Context, name string) (*SecretDeletePlan, error) {
+	return c.planDeletion(ctx, "/v1/platform/secrets/"+seg(name))
+}
+
+// DeletePlatformSecret is DeleteSecret for one of the box's own (an
+// operator).
+func (c *Client) DeletePlatformSecret(ctx context.Context, name, plan string) error {
+	return c.deletePlanned(ctx, "/v1/platform/secrets/"+seg(name), plan)
+}
+
 // SetPlatformSecret sets one of the box's own platform secrets (an operator).
 func (c *Client) SetPlatformSecret(ctx context.Context, name, value string) error {
 	_, err := c.do(ctx, http.MethodPut, "/v1/platform/secrets/"+seg(name), c.Token, ValueRequest{Value: value}, nil)

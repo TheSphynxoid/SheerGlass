@@ -35,7 +35,10 @@ type queryParam struct {
 func q(name, typ, doc string) queryParam { return queryParam{Name: name, Type: typ, Doc: doc} }
 
 var (
-	qDryRun    = q("dry_run", "boolean", "true: answer the plan and change nothing.")
+	qDryRun = q("dry_run", "boolean", "true: answer the plan and change nothing.")
+	// The digest a secret's deletion carries.
+	qDeletePlan = q("plan", "string", "The digest of the plan that was confirmed (GET .../delete).")
+
 	qPSApp     = q("app", "string", "Only this app's containers.")
 	qPSNode    = q("node", "string", "Only this node's containers.")
 	qAction    = q("action", "string", "Only entries of this action.")

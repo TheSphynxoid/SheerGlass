@@ -268,7 +268,11 @@ These come before everything else in this guide.
   `sheerglass settings set <key>` (value on stdin), not with the secrets
   commands: those refuse their vault names (`CLOUDFLARE_API_TOKEN`,
   `PUBLIC_DNS01_TOKEN`, `REGISTRY_PULL_TOKEN`, `SMTP_PASSWORD`) and name the
-  setting.
+  setting. `sheerglass backup secret delete <NAME>` and
+  `sheerglass platform secret delete <NAME>` delete one for good, as under [Env and secrets](#env-and-secrets). Never
+  deleted: `RESTIC_LOCAL_PASSWORD` and the password of a backup target in
+  `backup.targets`, as the backups can't be opened without them, and a
+  settings-managed secret (a setting's secret can be replaced, not cleared).
 
 ## Workflows
 
@@ -348,7 +352,7 @@ true` in the API's body) is refused if there is an app of that name, so it never
 replaces another app's secret; New app does the same. Until its first deploy its status is `none` ("Not
 deployed" in the web UI), it has no spec, node, domain or deployment
 (`latest_deployment` is null), and nothing warns of it. It can be renamed, not
-moved. Neither a secret nor an app can be deleted.
+moved.
 
 ### Deploy an app
 
@@ -446,7 +450,28 @@ sheerglass env set galerie api.LOG_LEVEL=debug     # a dashboard override of the
 sheerglass env reset galerie api.LOG_LEVEL         # back to the spec's value
 printf '%s' "$VALUE" | sheerglass secret set galerie SESSION_SECRET
 sheerglass secret reveal galerie SESSION_SECRET    # prints it: only when the owner asks
+sheerglass secret delete galerie SESSION_SECRET    # for good: says what still uses it, then asks
 ```
+
+**Deleting a secret** can't be undone. `secret delete` first prints what still
+uses it, by name: each service and job of the spec with the variables that
+carry it, a run that waits to start, and an agent's request that waits for
+approval (one that copies it into another app, say). What runs now keeps the
+value it has; the next deploy, and runs and scheduled jobs that need it, fail
+until it is set again or the spec no longer names it. A copy made from it with
+`--from` is a secret of its own and stays. `--yes` answers the question for a
+secret nothing uses; one that is used needs `--force`, or its name typed on a
+terminal. The password of a managed database (`<RESOURCE>_PASSWORD`) is never
+deleted: its data can't be opened without it, also after the spec dropped the
+database. On the web it is **Delete…** in the secret's Actions, on
+`/apps/<app>/env` and `/secrets`.
+
+API: `GET /v1/apps/{app}/secrets/{name}/delete` answers the plan (`uses`,
+`after`, `digest`), and `DELETE /v1/apps/{app}/secrets/{name}?plan=<digest>`
+deletes the secret if that is still its plan, else answers `409 plan_changed`
+and deletes nothing. `/v1/backups/secrets/{name}` and
+`/v1/platform/secrets/{name}` have the same two. They need what setting the
+secret needs. Audited as `secret.delete`, the name only.
 
 A service gets a secret only if the spec lists it under `secrets:`. To copy a
 secret from another machine without it passing through your output, pipe it
@@ -1098,7 +1123,8 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   reveals a secret; sets a secret of the platform or a backup target, or
   copies one secret into another; sets a new value for a secret the app
   already holds or its spec names (a first value of a secret nothing names
-  yet is not held); copies files out of a volume (`cp`);
+  yet is not held); deletes a secret (the approval names what still uses it,
+  and is void once that changed); copies files out of a volume (`cp`);
   changes or resets an app's domain, or deletes a DNS record; changes a
   member's role, removes a member, creates, leaves or deletes an
   organisation; creates a token or an invite; deploys or redeploys with a new image, a

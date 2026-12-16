@@ -2344,6 +2344,37 @@
         },
         "type": "object"
       },
+      "SecretDeletePlan": {
+        "description": "SecretDeletePlan is what deleting a secret does: what still uses it (none is an empty list), what follows, in sentences, and the digest of it all, which the deletion carries. UpdatedAt is when the secret was last set. Never a value.",
+        "properties": {
+          "after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "app": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "uses": {
+            "items": {
+              "$ref": "#/components/schemas/SecretUse"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "SecretInfo": {
         "description": "SecretInfo is a secret's name and when it was last set; never its value.",
         "properties": {
@@ -2360,6 +2391,27 @@
           },
           "updated_at": {
             "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SecretUse": {
+        "description": "SecretUse is one thing that still uses a secret: a service or a job by name, with the variables that carry it; a run that waits, by id; an agent's request that waits for approval; the tunnel, by its node. Text says it in words.",
+        "properties": {
+          "env": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "text": {
             "type": "string"
           }
         },
@@ -5301,6 +5353,60 @@
       }
     },
     "/v1/apps/{app}/secrets/{name}": {
+      "delete": {
+        "description": "Refused with nothing changed unless the plan still has the digest. A managed database's password is never deleted.",
+        "operationId": "DeleteSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The digest of the plan that was confirmed (GET .../delete).",
+            "in": "query",
+            "name": "plan",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Delete a secret for good.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write"
+        ]
+      },
       "put": {
         "description": "Setting a platform secret answers a Sheerglass-Notice header.",
         "operationId": "SetSecret",
@@ -5348,6 +5454,60 @@
           }
         },
         "summary": "Set a secret, from a value or piped from another app's secret.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write"
+        ]
+      }
+    },
+    "/v1/apps/{app}/secrets/{name}/delete": {
+      "get": {
+        "operationId": "PlanDeleteSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretDeletePlan"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What deleting a secret does: what still uses it, what follows, and the digest the deletion needs; nothing is written.",
         "tags": [
           "apps"
         ],
@@ -5809,6 +5969,52 @@
       }
     },
     "/v1/backups/secrets/{name}": {
+      "delete": {
+        "description": "Refused for the password of the nodes' own backups or of a backup target in use, and for a secret a setting owns.",
+        "operationId": "DeleteBackupSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The digest of the plan that was confirmed (GET .../delete).",
+            "in": "query",
+            "name": "plan",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Delete one of the organisation's own secrets for good.",
+        "tags": [
+          "backups"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write"
+        ]
+      },
       "put": {
         "operationId": "SetBackupSecret",
         "parameters": [
@@ -5847,6 +6053,52 @@
           }
         },
         "summary": "Set a backup target's secret.",
+        "tags": [
+          "backups"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write"
+        ]
+      }
+    },
+    "/v1/backups/secrets/{name}/delete": {
+      "get": {
+        "operationId": "PlanDeleteBackupSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretDeletePlan"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What deleting one of the organisation's own secrets does, and the digest the deletion needs.",
         "tags": [
           "backups"
         ],
@@ -9112,6 +9364,49 @@
       }
     },
     "/v1/platform/secrets/{name}": {
+      "delete": {
+        "description": "Refused for the password of a backup target in use, and for a secret a setting owns.",
+        "operationId": "DeletePlatformSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The digest of the plan that was confirmed (GET .../delete).",
+            "in": "query",
+            "name": "plan",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Delete one of the box's platform secrets for good.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      },
       "put": {
         "operationId": "SetPlatformSecret",
         "parameters": [
@@ -9150,6 +9445,49 @@
           }
         },
         "summary": "Set one of the box's platform secrets.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/secrets/{name}/delete": {
+      "get": {
+        "operationId": "PlanDeletePlatformSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretDeletePlan"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What deleting one of the box's platform secrets does, and the digest the deletion needs.",
         "tags": [
           "platform"
         ],

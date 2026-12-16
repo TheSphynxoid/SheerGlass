@@ -67,6 +67,14 @@
   document.addEventListener("htmx:beforeRequest", function (e) {
     var el = e.detail && e.detail.elt;
     if (!el || (el.closest && el.closest("dialog"))) return;
+    // An item of a row's Actions menu: the menu closes, and its button gets
+    // the focus back, as for a dialog that is on the page already.
+    var menu = el.matches && el.matches(".menu-item") && el.closest("details[data-menu]");
+    if (menu) {
+      menu.removeAttribute("open");
+      submitter = menu.querySelector("summary");
+      return;
+    }
     var a = document.activeElement;
     submitter = a && a !== document.body && el.contains(a) ? a : (el.querySelector ? el.querySelector("button") : null) || el;
   });

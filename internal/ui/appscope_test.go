@@ -88,6 +88,10 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		"GET /apps/{app}/env": appPage, "GET /apps/{app}/resources": appPage, "GET /apps/{app}/backups": appPage,
 		"GET /apps/{app}/logs": appPage, "GET /apps/{app}/settings": appPage, "GET /apps/{app}/audit": appPage,
 		"GET /apps/{app}/runs": appPage,
+		// A deployer may not set a secret; the twin test answers its 404s.
+		"GET /apps/{app}/secrets/{name}/delete": skip, "GET /secrets/{name}/delete": org,
+		// An operator's: refused for the flag, whatever the scope.
+		"GET /secrets/box/{name}/delete": skip,
 		// Moving an app is an organisation act: refused before the app is read.
 		"GET /apps/{app}/move": org,
 		"GET /members":         org, "GET /nodes": org, "GET /dns": org, "GET /settings": org,

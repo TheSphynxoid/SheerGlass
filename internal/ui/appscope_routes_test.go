@@ -114,6 +114,9 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /apps/{app}/events": path, "GET /apps/{app}/logs/stream": path, "GET /apps/{app}/metrics.json": path,
 		"GET /logs": query, "GET /logs/stream": query, "GET /logs/metrics.json": query,
 		"POST /apps/{app}/env": path, "POST /apps/{app}/env/reset": path, "POST /apps/{app}/secrets": path,
+		"GET /apps/{app}/secrets/{name}/delete": path, "POST /apps/{app}/secrets/{name}/delete": path,
+		"GET /secrets/box/{name}/delete": org, "POST /secrets/box/{name}/delete": org,
+		"GET /secrets/{name}/delete": org, "POST /secrets/{name}/delete": org,
 		"POST /apps/{app}/backups/run": path, "POST /apps/{app}/backups/check": path,
 		"POST /apps/{app}/redeploy/preview": path, "POST /apps/{app}/redeploy": path,
 		"POST /apps/{app}/deploy": path, "POST /deploy": org, "POST /apps/{app}/runs": path,
@@ -152,7 +155,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		}
 	}
 
-	vars := map[string]string{"id": "rn-0123456789", "job": "nightly", "resource": "data", "volume": "data"}
+	vars := map[string]string{"name": "KEY", "id": "rn-0123456789", "job": "nightly", "resource": "data", "volume": "data"}
 	call := func(pattern string, c uiAppCase, app string) (int, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(ctx, testwait.Ceiling) // a ceiling on the answer
@@ -245,7 +248,8 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 			t.Errorf("%s on x = %d %q, refused as outside the member's scope", pattern, xcode, xbody)
 		}
 		if method, p, _ := strings.Cut(pattern, " "); method == http.MethodGet && !strings.Contains(p, "{id}") && xcode != http.StatusOK &&
-			!(xcode == http.StatusConflict && strings.Contains(xbody, "telemetry is off")) { // the charts' data: served, telemetry is off
+			!(xcode == http.StatusConflict && strings.Contains(xbody, "telemetry is off")) && // the charts' data: served, telemetry is off
+			!(xcode == http.StatusForbidden && strings.Contains(xbody, "secrets.write")) { // a deployer sets and deletes no secret
 			t.Errorf("%s on x = %d %.200q, want 200", pattern, xcode, xbody)
 		}
 	}

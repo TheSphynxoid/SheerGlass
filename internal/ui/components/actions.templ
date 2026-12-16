@@ -25,6 +25,13 @@ templ ActionItem(dialog, label string) {
 	<button type="button" id={ dialog + "-open" } class="menu-item" data-open-dialog={ dialog }>{ label }</button>
 }
 
+// ActionLink is a menu item whose dialog the server makes: its answer, a
+// dialog marked data-auto-open, goes into the element target (a selector).
+// Without scripts it is a link to the page with the dialog open.
+templ ActionLink(id, href, target, label string) {
+	<a id={ id } class="menu-item" href={ templ.SafeURL(href) } hx-get={ href } hx-target={ target } hx-swap="innerHTML">{ label }</a>
+}
+
 // Dialog is a modal with a title; its children are its text and form,
 // which end with DialogButtons.
 templ Dialog(id, title string) {

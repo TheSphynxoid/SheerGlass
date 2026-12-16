@@ -278,6 +278,7 @@ func TestThemeInPlace(t *testing.T) {
 // and out: also the ones outside the shell, which have no switch.
 func TestThemeOnEveryPage(t *testing.T) {
 	f := newSecretsFixture(t)
+	f.seedRead(t)
 	p := newPublicFixtureOver(t, f.uiFixture)
 	p.signInPublic(t)
 	paths := map[string]string{"GET /device": "/device", "GET /oauth/authorize": "/oauth/authorize"}

@@ -129,6 +129,9 @@ type AppProps struct {
 	EnvError  string // why the env view is missing; empty when it is there
 	Services  []string
 	Secrets   []SecretRow
+	// SecretDelete, when set, is the question before one of them is
+	// deleted, shown open.
+	SecretDelete *SecretDeleteView
 	Backups   []BackupRow
 	// Telemetry is whether logs and metrics exist. MetricsURL and LogsURL
 	// are then the chart's data and the log stream.
@@ -594,6 +597,7 @@ templ SecretsPanel(p AppProps) {
 							<td class="cell-end">
 								@components.RowActions("rotate-"+s.Name+"-menu", "Actions for "+s.Name) {
 									@components.ActionItem("rotate-"+s.Name, "Rotate…")
+									@secretDeleteItem(s.Name, SecretDeletePath(p.Name, s.Name))
 								}
 								@components.Dialog("rotate-"+s.Name, "Rotate "+s.Name) {
 									@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Name: s.Name, Button: "Rotate", Dialog: "rotate-" + s.Name})
@@ -604,6 +608,7 @@ templ SecretsPanel(p AppProps) {
 				</tbody>
 			</table>
 		}
+		@deleteSlot(p.SecretDelete)
 		@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Button: "Set secret"})
 		<p class="panel-note">Values are never shown. Applies at the next deploy.</p>
 	</section>

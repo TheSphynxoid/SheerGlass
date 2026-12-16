@@ -331,6 +331,8 @@ var routes = []struct {
 	{Route{http.MethodPost, "/apps/{app}/env", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setEnv},
 	{Route{http.MethodPost, "/apps/{app}/env/reset", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).resetEnv},
 	{Route{http.MethodPost, "/apps/{app}/secrets", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setSecret},
+	{Route{http.MethodGet, "/apps/{app}/secrets/{name}/delete", api.ClassPublic}, page, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deleteSecretPage},
+	{Route{http.MethodPost, "/apps/{app}/secrets/{name}/delete", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deleteSecret},
 	{Route{http.MethodPost, "/apps/{app}/backups/run", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).backupRun},
 	{Route{http.MethodPost, "/apps/{app}/backups/check", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).backupCheck},
 	{Route{http.MethodPost, "/apps/{app}/redeploy/preview", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).redeployPreview},
@@ -371,6 +373,10 @@ var routes = []struct {
 	{Route{http.MethodPost, "/dns/delete", api.ClassPrivate}, action, needsOrg(authz.DNSWrite, authz.AppRead, authz.OrgRead), (*UI).dnsDelete},
 	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).secretsPage},
 	{Route{http.MethodPost, "/secrets/{app}", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead), (*UI).setSecretPage},
+	{Route{http.MethodGet, "/secrets/{name}/delete", api.ClassPublic}, page, needsOrg(authz.SecretsWrite, authz.AppRead, authz.OrgRead), (*UI).deleteOwnSecretPage},
+	{Route{http.MethodPost, "/secrets/{name}/delete", api.ClassPublic}, action, needsOrg(authz.SecretsWrite, authz.AppRead, authz.OrgRead), (*UI).deleteOwnSecret},
+	{Route{http.MethodGet, "/secrets/box/{name}/delete", api.ClassPrivate}, page, needsOperator(authz.AppRead, authz.OrgRead), (*UI).deleteBoxSecretPage},
+	{Route{http.MethodPost, "/secrets/box/{name}/delete", api.ClassPrivate}, action, needsOperator(authz.AppRead, authz.OrgRead), (*UI).deleteBoxSecret},
 	// Notifications: the organisation's channels (changed with
 	// notify.manage on the organisation) and rules (with notify.manage
 	// anywhere: an admin on some apps sets rules limited to them). Every

@@ -165,6 +165,55 @@ func (u *UI) setSecret(w http.ResponseWriter, r *http.Request, q *request) {
 		note: fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04"))}, err)
 }
 
+// errNotConfirmed refuses a deletion whose box was not ticked.
+var errNotConfirmed = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the box to confirm. Nothing was deleted."}
+
+// secretDeleteView is plan as the question shows it; action is its own
+// path, target what the answer replaces.
+func secretDeleteView(q *request, action, target string, plan api.SecretDeletePlan) *pages.SecretDeleteView {
+	v := &pages.SecretDeleteView{Action: action, Target: target, CSRF: q.csrf(),
+		Name: plan.Name, After: plan.After, Digest: plan.Digest, Open: true}
+	for _, u := range plan.Uses {
+		v.Uses = append(v.Uses, u.Text)
+	}
+	return v
+}
+
+// deleteSecretPage asks before one of the app's secrets is deleted: what
+// still uses it and what follows. htmx gets the dialog alone, a page
+// without scripts the app's secrets with it open. Nothing is written.
+func (u *UI) deleteSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
+	app := r.PathValue("app")
+	plan, err := u.svc.PlanDeleteSecret(r.Context(), q.actor, app, r.PathValue("name"))
+	if err != nil {
+		u.appAnswer(w, r, q, app, answered{section: secSecrets}, err)
+		return
+	}
+	v := secretDeleteView(q, pages.SecretDeletePath(app, plan.Name), "#secrets-panel", plan)
+	if isHTMX(r) {
+		render(w, r, http.StatusOK, pages.SecretDeleteDialog(*v))
+		return
+	}
+	p, err := u.appProps(r, q, app, pages.SecEnv)
+	if err != nil {
+		appFailed(w, err)
+		return
+	}
+	p.SecretDelete = v
+	render(w, r, http.StatusOK, pages.App(p))
+}
+
+// deleteSecret deletes one of the app's secrets, as the question the person
+// ticked said (form: plan, confirm).
+func (u *UI) deleteSecret(w http.ResponseWriter, r *http.Request, q *request) {
+	app, name := r.PathValue("app"), r.PathValue("name")
+	var err error = errNotConfirmed
+	if formValue(r, "confirm") == "yes" {
+		err = u.svc.DeleteSecret(r.Context(), u.actor(q), app, name, formValue(r, "plan"))
+	}
+	u.appAnswer(w, r, q, app, answered{section: secSecrets, errTo: "#" + pages.SecretDeleteNotice, note: name + " was deleted."}, err)
+}
+
 // backupRun queues a backup of one of the app's resources now.
 func (u *UI) backupRun(w http.ResponseWriter, r *http.Request, q *request) {
 	req := backupRequest(r, r.PathValue("app"), false)

@@ -19,8 +19,10 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -387,6 +389,10 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if full != "" {
 		return fail(full)
 	}
+	before, err := s.vault.List(ctx, sc, app)
+	if err != nil {
+		return DeployResponse{}, err
+	}
 	frags, _, err := resolve.Resolve(ctx, resolve.Input{
 		Org: a.Org, Deployment: depID, App: sp, Images: req.Images, Overrides: ovr,
 		Nodes: nodes, Current: current, Names: nm, Sizes: snap.Sizes, Vault: s.vault.Source(sc), DataDriver: s.data,
@@ -600,6 +606,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 				return errDeployRetry{msg: "the app changed since the redeploy was planned; try again", code: CodePlanChanged}
 			}
 		}
+		// A secret deleted since it was read is not deployed: whoever
+		// deleted it was told that nothing used it, or what did.
+		if gone, err := s.deletedSince(ctx, txs, app, sp, before); err != nil {
+			return err
+		} else if gone != "" {
+			return errDeployRetry{msg: fmt.Sprintf("the secret %s of app %s was deleted while it was deploying; set it again, then deploy", gone, app)}
+		}
 		// The fragments name the data identity read before the
 		// transaction; it never changes, but an app made again since under
 		// the same name would have its own.
@@ -749,6 +762,33 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		}
 	}
 	return DeployResponse{DeploymentID: depID, Warnings: warnings}, nil
+}
+
+// deletedSince is a secret that a deploy of sp has read and that app no
+// longer has ("" for none), read through tx, the deploy's transaction: a
+// service's, or a managed database's password that was there before the
+// deploy read any (before). One the deploy made itself can't be deleted.
+func (s *Service) deletedSince(ctx context.Context, tx *store.Scoped, app string, sp *spec.App, before []secrets.Masked) (string, error) {
+	ms, err := s.vault.List(ctx, tx, app)
+	if err != nil {
+		return "", err
+	}
+	has := func(ms []secrets.Masked, name string) bool {
+		return slices.ContainsFunc(ms, func(m secrets.Masked) bool { return m.Name == name })
+	}
+	for _, sn := range slices.Sorted(maps.Keys(sp.Services)) {
+		for _, n := range sp.Services[sn].Secrets {
+			if !has(ms, n) {
+				return n, nil
+			}
+		}
+	}
+	for _, rn := range slices.Sorted(maps.Keys(sp.Resources)) {
+		if n := postgres.PasswordSecret(rn); sp.Resources[rn].Postgres != "" && has(before, n) && !has(ms, n) {
+			return n, nil
+		}
+	}
+	return "", nil
 }
 
 // handleDeployment answers GET /v1/deployments/{id} (Service.Deployment).
