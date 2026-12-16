@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/startup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
@@ -352,4 +354,102 @@ func realPath(t *testing.T, p string) string {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// A v0.18.0 database through a whole first start, with a request every moment:
+// each is answered, by the server or with how far it is. SG_START_ROWS adds
+// that many audit entries, to measure one.
+func TestFirstStartOverAnOldDatabase(t *testing.T) {
+	dir := t.TempDir()
+	cfg, addr := writeConfig(t, dir), freeAddr(t)
+	c, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, bytes.Replace(c, []byte("127.0.0.1:7700"), []byte(addr), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := stateDirOf(t, cfg)
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(filepath.Join("..", "..", "internal", "api", "testdata", "v0_18_0", "sheerglass.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(state, stateDB)
+	if err := os.WriteFile(dbPath, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	master := make([]byte, secrets.KeySize) // the fixture's: bytes 1 to 32
+	for i := range master {
+		master[i] = byte(i + 1)
+	}
+	if err := secrets.WriteMasterKey(filepath.Join(state, masterKeyFile), master); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := strconv.Atoi(os.Getenv("SG_START_ROWS")); n > 0 {
+		db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash)
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+			SELECT 'default', 1000000+i, 'owner', 'cli', 3, 'deploy.start', 'galerie', '', '{"k":"'||hex(randomblob(200+abs(random())%1500))||'"}', i,
+				hex(randomblob(32)), hex(randomblob(32)) FROM n`, n); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+	}
+	before, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logw syncBuffer
+	done := make(chan error, 1)
+	began := time.Now()
+	go func() { done <- serve(ctx, cfg, &logw) }()
+	last, answers := "", 0
+	client := &http.Client{Timeout: requestHold + 20*time.Second}
+	for {
+		resp, err := client.Get("http://" + addr + "/v1/info")
+		if err != nil {
+			select {
+			case err := <-done:
+				t.Fatalf("serve: %v\n%s", err, logw.String())
+			case <-time.After(5 * time.Millisecond): // it doesn't listen yet
+			}
+			if answers > 0 {
+				t.Fatalf("a request got no answer: %v", err)
+			}
+			continue
+		}
+		answers++
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if s := string(body); s != last {
+			t.Logf("%v: %d %s", time.Since(began).Round(time.Millisecond), resp.StatusCode, strings.TrimSpace(s))
+			last = s
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			break
+		}
+		if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(last, "SheerGlass is starting") {
+			t.Fatalf("during the start: %d %s", resp.StatusCode, body)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("serve: %v\n%s", err, logw.String())
+	}
+	if after, err := os.Stat(dbPath); err == nil {
+		t.Logf("the database: %d MB, then %d MB", before.Size()/1e6, after.Size()/1e6)
+	}
+	b, err := os.ReadFile(dbPath)
+	if err != nil || bytes.Contains(b, []byte("marker-")) {
+		t.Errorf("old plain text is in the file after the start (%v)", err)
+	}
 }
