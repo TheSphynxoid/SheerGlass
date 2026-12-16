@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -205,50 +205,64 @@ func TestSelfUpdateSetting(t *testing.T) {
 }
 
 // auto goes to the server's version, not to the newest, after a command that
-// worked, and leaves that command's output and exit code alone.
+// worked, and leaves that command's output and exit code alone. It follows
+// the reminder's rules: a script, a pipe or --json never waits for it.
 func TestAutoUpdatesToTheServersVersion(t *testing.T) {
-	for _, terminal := range []bool{true, false} {
+	s := newSelf(t, "v1.2.0")
+	server := "v1.3.0"
+	s.serves(&server)
+	s.config(t, "self_update: auto")
+	for _, v := range []string{"v1.2.0", "v1.3.0", "v1.4.0"} {
+		s.rel.publish(v, selfprog(t, v))
+	}
+	for _, tc := range []struct {
+		terminal bool
+		args     []string
+	}{{false, []string{"apps"}}, {true, []string{"apps", "--json"}}, {true, []string{"app", "nosuch"}}} {
+		stderrTerminal(t, tc.terminal)
+		s.stderr.Reset()
+		code := s.run(tc.args...)
+		if got := s.runs(t); got != "v1.2.0" || s.rel.asked() != 0 || code == 0 && s.stderr.Len() != 0 {
+			t.Errorf("%+v: the program is %s; %d requests for releases; stderr %s", tc, got, s.rel.asked(), s.stderr)
+		}
+	}
+	stderrTerminal(t, true)
+	s.stdout.Reset()
+	s.stderr.Reset()
+	if code := s.run("apps"); code != 0 {
+		t.Fatalf("exit %d: %s", code, s.stderr)
+	}
+	if got := s.runs(t); got != "v1.3.0" {
+		t.Errorf("the program is %s, want v1.3.0", got)
+	}
+	for _, w := range []string{"Your command is done", "Ctrl-C", "sheerglass is now v1.3.0"} {
+		if !strings.Contains(s.stderr.String(), w) {
+			t.Errorf("stderr lacks %q: %s", w, s.stderr)
+		}
+	}
+	if strings.Contains(s.stdout.String(), "v1.3.0") {
+		t.Errorf("stdout: %s", s.stdout)
+	}
+}
+
+// A long command ends after the person updated in another window: auto and
+// the reminder leave the newer program alone.
+func TestAutoNeverGoesBack(t *testing.T) {
+	for _, mode := range []string{"auto", "remind"} {
 		s := newSelf(t, "v1.2.0")
 		server := "v1.3.0"
 		s.serves(&server)
-		s.config(t, "self_update: auto")
-		stderrTerminal(t, terminal)
-		for _, v := range []string{"v1.2.0", "v1.3.0", "v1.4.0"} {
-			s.rel.publish(v, selfprog(t, v))
+		s.config(t, "self_update: "+mode)
+		stderrTerminal(t, true)
+		s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
+		if err := os.WriteFile(s.prog, selfprog(t, "v1.4.0"), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		if code := s.run("app", "nosuch"); code == 0 || s.rel.asked() != 0 {
-			t.Errorf("a failed command: exit %d, %d requests for releases", code, s.rel.asked())
-		}
-		s.stderr.Reset()
-		if code := s.run("apps", "--json"); code != 0 {
-			t.Fatalf("exit %d: %s", code, s.stderr)
-		}
-		if got := s.runs(t); got != "v1.3.0" {
-			t.Errorf("the program is %s, want v1.3.0", got)
-		}
-		if s.stderr.Len() != 0 {
-			t.Errorf("with --json, stderr: %s", s.stderr)
-		}
-		var apps []any
-		if err := json.Unmarshal(s.stdout.Bytes(), &apps); err != nil {
-			t.Errorf("stdout: %v: %s", err, s.stdout)
-		}
-
-		server = "v1.4.0"
-		s.cli.Version = "v1.3.0"
-		s.clk.now = s.clk.now.Add(24 * time.Hour)
-		s.stdout.Reset()
-		if code := s.run("apps"); code != 0 {
-			t.Fatalf("exit %d", code)
+		if code := s.run("apps"); code != 0 || s.stderr.Len() != 0 {
+			t.Errorf("%s: exit %d: %s", mode, code, s.stderr)
 		}
 		if got := s.runs(t); got != "v1.4.0" {
-			t.Errorf("the program is %s, want v1.4.0", got)
-		}
-		if got := strings.Contains(s.stderr.String(), "sheerglass is now v1.4.0"); got != terminal || !terminal && s.stderr.Len() != 0 {
-			t.Errorf("terminal %v: stderr %s", terminal, s.stderr)
-		}
-		if strings.Contains(s.stdout.String(), "v1.4.0") {
-			t.Errorf("stdout: %s", s.stdout)
+			t.Errorf("%s: the program is %s", mode, got)
 		}
 	}
 }
@@ -285,20 +299,63 @@ func TestAutoGivesUp(t *testing.T) {
 	server := "v1.3.0"
 	s.serves(&server)
 	s.config(t, "self_update: auto")
+	stderrTerminal(t, true)
 	s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
-	hang := make(chan struct{})
-	s.rel.onGet = func(string) error { <-hang; return nil }
+	entered, hang := make(chan struct{}, 1), make(chan struct{})
+	s.rel.onGet = func(string) error { entered <- struct{}{}; <-hang; return nil }
 	defer close(hang)
 	fake := clock.NewFake(s.clk.now)
 	s.cli.clk = fake
 	done := make(chan int, 1)
 	go func() { done <- s.run("apps") }()
-	fake.BlockUntil(1)
-	fake.Advance(autoLimit)
-	if code := <-done; code != 0 {
+	<-entered
+	fake.Advance(autoIdle)
+	if code := <-done; code != 0 || !strings.Contains(s.stderr.String(), "the release server does not answer") {
 		t.Errorf("exit %d: %s", code, s.stderr)
 	}
+	if autoIdle > 15*time.Second {
+		t.Errorf("waits %s for nothing", autoIdle)
+	}
 	s.wantUntouched(t, "v1.2.0")
+}
+
+// What arrives slowly is not cut off; what stops is.
+func TestIdleTransport(t *testing.T) {
+	next := make(chan struct{})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for {
+			_, _ = w.Write([]byte("x"))
+			w.(http.Flusher).Flush()
+			select {
+			case <-next:
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}))
+	defer hs.Close()
+	fake := clock.NewFake(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+	c := http.Client{Transport: &idleTransport{fake, time.Second}}
+	resp, err := c.Get(hs.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b := make([]byte, 1)
+	for i := range 5 {
+		if _, err := io.ReadFull(resp.Body, b); err != nil {
+			t.Fatalf("after %d pieces: %v", i, err)
+		}
+		fake.Advance(900 * time.Millisecond)
+		next <- struct{}{}
+	}
+	if _, err := io.ReadFull(resp.Body, b); err != nil {
+		t.Fatal(err)
+	}
+	fake.Advance(time.Second)
+	if _, err := resp.Body.Read(b); !errors.Is(err, errIdle) {
+		t.Errorf("err = %v, want errIdle", err)
+	}
 }
 
 // self-update says when it goes beyond the server in use, from what the last

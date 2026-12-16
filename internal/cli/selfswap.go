@@ -54,6 +54,9 @@ type swapOps struct {
 	replace func(from, to string) error // in one step, over what is there
 	remove  func(string) error
 	busy    func(error) bool // another program may let go of it soon
+	// oneStep: prog's disk replaces a running program in one step once its
+	// file has a second name. Then nothing else is tried.
+	oneStep func(prog string) bool
 	wait    func()
 }
 
@@ -83,7 +86,7 @@ func (e *strandedError) Unwrap() error { return e.err }
 // next takes the name prog in one step, so that at every moment a whole
 // program is there.
 //
-// Where a disk can't give a file two names (FAT, some network drives), prog
+// Where a disk can't do that (FAT, some network drives, an old Windows), prog
 // is renamed to aside first, and next to prog after it. Between the two no
 // program has its name, so nothing waits there: next must have shown before
 // that nobody holds it, and a failure of the second rename is undone at
@@ -91,12 +94,21 @@ func (e *strandedError) Unwrap() error { return e.err }
 // when it is started (tidySelf).
 func swapAside(o swapOps, next, prog, aside string) error {
 	if o.link(prog, aside) == nil {
-		err := o.try(func() error { return o.replace(next, prog) })
+		again := false
+		err := o.try(func() error {
+			if again { // something may have removed the second name meanwhile
+				if err := o.link(prog, aside); err != nil && !errors.Is(err, fs.ErrExist) {
+					return err
+				}
+			}
+			again = true
+			return o.replace(next, prog)
+		})
 		if err == nil {
 			return nil
 		}
-		// prog was there all along. Free the name for the other way.
-		if rerr := o.remove(aside); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		// prog was there all along. Free the second name.
+		if rerr := o.remove(aside); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) || o.oneStep(prog) {
 			return err
 		}
 	}
@@ -133,24 +145,35 @@ func (c *CLI) isOwnProgram(path string) bool {
 
 // tidySelf runs at each start on Windows: it removes the program that the
 // last update set aside, or puts it back if it is the only one left. It says
-// nothing, and touches no file but a sheerglass under that exact name.
+// nothing, and touches no file but a sheerglass under that exact name. It
+// holds the lock of an update meanwhile, and does nothing while an update
+// has it: that one still needs the file.
 func (c *CLI) tidySelf() {
 	prog, err := c.program()
 	if err != nil {
 		return
 	}
-	if home, ok := besideAside(prog); ok {
-		if _, err := os.Lstat(home); errors.Is(err, fs.ErrNotExist) && c.isOwnProgram(prog) {
-			_ = realSwap.move(prog, home)
-		}
-		return
-	}
 	aside := asidePath(prog)
-	if _, err := os.Lstat(aside); err != nil {
+	home, isAside := besideAside(prog)
+	if isAside {
+		if _, err := os.Lstat(home); !errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+	} else if _, err := os.Lstat(aside); err != nil {
+		return // nearly every start ends here
+	}
+	st, err := takeStage(filepath.Join(filepath.Dir(prog), stageName))
+	if err != nil {
 		return
 	}
+	defer st.close()
+	switch {
+	case isAside:
+		if c.isOwnProgram(prog) {
+			_ = realSwap.move(prog, home) // fails if home is back
+		}
 	// prog is there, or c.program would have failed: aside isn't the only one.
-	if c.isOwnProgram(aside) {
+	case c.isOwnProgram(aside):
 		_ = os.Remove(aside) // refused while the old program runs: next time
 	}
 }
@@ -174,23 +197,41 @@ func (c *CLI) program() (string, error) {
 	return path, nil
 }
 
-// clearAside frees the set-aside name before an update. It returns why it
-// could not, in words for the person.
-func (c *CLI) clearAside(aside string) error {
+// obstacle is why an update can't go ahead: a reason for --json and a text.
+type obstacle struct{ reason, text string }
+
+func (o *obstacle) Error() string { return o.text }
+
+// asideObstacle tells why the set-aside name can't be freed, nil if it can.
+// It changes nothing.
+func (c *CLI) asideObstacle(aside string) *obstacle {
 	if _, err := os.Lstat(aside); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if !c.isOwnProgram(aside) {
-		return errInTheWay(aside)
-	}
-	if err := os.Remove(aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("an older sheerglass is still running on this computer (%s). Close it, then try again", aside)
+	switch {
+	case !c.isOwnProgram(aside):
+		return inTheWay(aside)
+	case isRunning(aside):
+		return &obstacle{"still_running", fmt.Sprintf("an older sheerglass is still running on this computer (%s). Close it, then try again", aside)}
+	case mayRemove(aside) != nil:
+		return &obstacle{"no_permission", fmt.Sprintf("the last update left %s, and you have no right to remove it. Have it removed, then try again", aside)}
 	}
 	return nil
 }
 
-func errInTheWay(path string) error {
-	return fmt.Errorf("%s is in the way, and it isn't sheerglass's. Move it or give it another name, then try again", path)
+// clearAside frees the set-aside name before an update.
+func (c *CLI) clearAside(aside string) error {
+	if o := c.asideObstacle(aside); o != nil {
+		return o
+	}
+	if err := os.Remove(aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the program that the last update set aside can't be removed: %w", err)
+	}
+	return nil
+}
+
+func inTheWay(path string) *obstacle {
+	return &obstacle{"in_the_way", path + " is in the way, and it isn't sheerglass's. Move it or give it another name, then try again"}
 }
 
 // The folder an update works in, next to the program: on the same disk, so
@@ -216,18 +257,12 @@ func openStage(ctx context.Context, clk sleeper, folder string) (*stage, error) 
 	dir := filepath.Join(folder, stageName)
 	for n := 1; ; n++ {
 		st, err := takeStage(dir)
-		switch {
-		case err == nil:
-			return st, nil
-		case errors.Is(err, errUpdateRunning), errors.Is(err, errForeignStage):
-			if errors.Is(err, errForeignStage) {
-				err = errInTheWay(dir)
-			}
-			return nil, err
-		case n >= 10:
-			return nil, err
+		var o *obstacle
+		if err == nil || errors.As(err, &o) || n >= 10 {
+			return st, err
 		}
-		// Another update was just removing the folder.
+		// Another update was just removing the folder, or a start of
+		// sheerglass has the lock for a moment (tidySelf).
 		if err := clk.Sleep(ctx, 50*time.Millisecond); err != nil {
 			return nil, err
 		}
@@ -238,36 +273,49 @@ type sleeper interface {
 	Sleep(context.Context, time.Duration) error
 }
 
-var errForeignStage = errors.New("not the folder of a self-update")
-
-func takeStage(dir string) (*stage, error) {
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, err
-	}
+// lookStage checks the folder that is there: an *obstacle if it is not the
+// folder of an update of this user, with rights for this user only. Somebody
+// else could have made it, to change the new program after it was checked.
+// It changes nothing.
+func lookStage(dir string) error {
 	fi, err := os.Lstat(dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if !fi.IsDir() || !ownedByMe(fi) {
-		return nil, errForeignStage
+	if !fi.IsDir() {
+		return inTheWay(dir)
 	}
-	path := filepath.Join(dir, stageLock)
+	if mine, err := stageIsMine(dir, fi); err != nil {
+		return err
+	} else if !mine {
+		return &obstacle{"in_the_way", dir + " is in the way: it belongs to another user, others may write to it, or an update with other rights " +
+			"(sudo, as administrator) was cut off. If no update is running, remove that folder, then try again"}
+	}
 	// The mark is written before anything else is put in the folder, so
 	// what holds more than an empty lock file without it is not ours.
 	es, err := os.ReadDir(dir)
-	if err != nil {
+	if err != nil || len(es) == 0 {
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, stageLock))
+	if errors.Is(err, fs.ErrNotExist) && slices.ContainsFunc(es, func(e fs.DirEntry) bool { return e.Name() == stageLock }) {
+		return err // just removed: look again
+	}
+	if ours := err == nil && (string(b) == stageMark || len(b) == 0 && len(es) == 1); !ours {
+		return inTheWay(dir)
+	}
+	return nil
+}
+
+func takeStage(dir string) (*stage, error) {
+	if err := makePrivate(dir); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, err
 	}
-	if len(es) > 0 {
-		b, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) && slices.ContainsFunc(es, func(e fs.DirEntry) bool { return e.Name() == stageLock }) {
-			return nil, err // just removed: look again
-		}
-		if ours := err == nil && (string(b) == stageMark || len(b) == 0 && len(es) == 1); !ours {
-			return nil, errForeignStage
-		}
+	if err := lookStage(dir); err != nil {
+		return nil, err
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	path := filepath.Join(dir, stageLock)
+	if err := closeToOthers(dir); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)

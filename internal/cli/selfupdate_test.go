@@ -459,6 +459,9 @@ func TestSelfUpdateLeavesAForeignFolder(t *testing.T) {
 			if err := put(filepath.Join(s.folder, stageName)); err != nil {
 				t.Fatal(err)
 			}
+			if code := s.run("self-update", "--check", "--json"); code != 0 || !strings.Contains(s.stdout.String(), "in_the_way") {
+				t.Errorf("--check: exit %d: %s", code, s.stdout)
+			}
 			if code := s.run("self-update", "--yes"); code == 0 || !strings.Contains(s.stderr.String(), "in the way") {
 				t.Errorf("exit %d: %s", code, s.stderr)
 			}
@@ -481,11 +484,92 @@ func TestSelfUpdateLeavesAForeignFolder(t *testing.T) {
 	// One that a killed update had only begun is no obstacle.
 	s := newSelf(t, "v1.2.0")
 	s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
-	if err := inFolder(stageLock, "")(filepath.Join(s.folder, stageName)); err != nil {
+	if err := makePrivate(filepath.Join(s.folder, stageName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.folder, stageName, stageLock), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := s.run("self-update", "--yes"); code != 0 {
 		t.Errorf("exit %d: %s", code, s.stderr)
+	}
+}
+
+// A program that nobody may write to can be replaced all the same, and stays
+// that way.
+func TestSelfUpdateReplacesAReadOnlyProgram(t *testing.T) {
+	s := newSelf(t, "v1.2.0")
+	s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
+	if err := os.Chmod(s.prog, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(s.prog, 0o755) })
+	if code := s.run("self-update", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, s.stderr)
+	}
+	if fi, err := os.Stat(s.prog); err != nil || fi.Mode().Perm()&0o222 != 0 {
+		t.Errorf("mode %v, %v", fi.Mode(), err)
+	}
+	if got := s.runs(t); got != "v1.3.0" {
+		t.Errorf("the program is %s", got)
+	}
+}
+
+// Another update was faster: what is on the disk now counts, not the version
+// of the process that asks.
+func TestSelfUpdateLooksAtTheProgramOnTheDisk(t *testing.T) {
+	for _, tc := range []struct{ disk, runs, says string }{
+		{"v1.4.0", "v1.4.0", "is v1.4.0 now, no longer v1.2.0"},
+		{"v1.3.0", "v1.3.0", ""},
+	} {
+		s := newSelf(t, "v1.2.0")
+		s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
+		if err := os.WriteFile(s.prog, selfprog(t, tc.disk), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		downloaded := false
+		s.rel.onGet = func(string) error { downloaded = true; return nil }
+		code := s.run("self-update", "--yes")
+		if (code == 0) != (tc.says == "") || !strings.Contains(s.stderr.String(), tc.says) || downloaded {
+			t.Errorf("%s on the disk: exit %d, downloaded %v: %s", tc.disk, code, downloaded, s.stderr)
+		}
+		if got := s.runs(t); got != tc.runs {
+			t.Errorf("the program is %s, want %s", got, tc.runs)
+		}
+		s.wantOnly(t)
+	}
+}
+
+// Going back to a release that does not know the key says so first.
+func TestSelfUpdateWarnsOfTheKey(t *testing.T) {
+	for _, tc := range []struct {
+		to, config string
+		want       bool
+	}{{"v0.18.0", "self_update: auto", true}, {"v0.18.0", "", false}, {"v0.19.1", "self_update: auto", false}} {
+		s := newSelf(t, "v0.20.0")
+		s.rel.publish(tc.to, selfprog(t, tc.to))
+		s.config(t, tc.config)
+		if code := s.run("self-update", "--check", "--to", tc.to); code != 0 || strings.Contains(s.stdout.String(), "Remove the line self_update") != tc.want {
+			t.Errorf("%+v: exit %d: %s%s", tc, code, s.stdout, s.stderr)
+		}
+	}
+}
+
+// Scoop leaves two files next to each program, wherever its folder is.
+func TestScoopByWhatItLeaves(t *testing.T) {
+	s := newSelf(t, "v1.2.0")
+	s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
+	for i, name := range []string{"manifest.json", "install.json"} {
+		if err := os.WriteFile(filepath.Join(s.folder, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s.stdout.Reset()
+		if code := s.run("self-update", "--check"); code != 0 || strings.Contains(s.stdout.String(), "scoop update sheerglass") != (i == 1) {
+			t.Errorf("with %s: exit %d: %s", name, code, s.stdout)
+		}
+	}
+	if !strings.Contains(s.stdout.String(), "If you put it there yourself") {
+		t.Errorf("no way on for somebody's own copy: %s", s.stdout)
 	}
 }
 

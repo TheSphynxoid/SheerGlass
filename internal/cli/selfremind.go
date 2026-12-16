@@ -29,7 +29,9 @@ const (
 	// selfUpdateEvery is the least time between two reminders, and between
 	// two tries of auto.
 	selfUpdateEvery = 24 * time.Hour
-	// autoLimit is how long auto may hold up the end of a command.
+	// autoIdle is how long auto waits while nothing arrives, autoLimit how
+	// long in all.
+	autoIdle  = 10 * time.Second
 	autoLimit = 5 * time.Minute
 )
 
@@ -162,48 +164,50 @@ func (c *CLI) afterCommand(ctx context.Context) {
 	if err != nil || mode == selfOff {
 		return
 	}
-	say := io.Discard
-	if !c.jsonErrors && stderrIsTerminal(c.Stderr) {
-		say = c.Stderr
+	// Nobody reads a script's or a pipe's stderr, and nothing may hold one up.
+	if c.jsonErrors || !stderrIsTerminal(c.Stderr) {
+		return
 	}
 	prog, err := c.program()
 	if err != nil {
 		return
 	}
 	_, managed := c.manager(prog)
+	auto, last := mode == selfAuto && managed == "", &st.Reminded
+	if auto {
+		last = &st.Tried
+	}
 	now := c.now()
-	older := fmt.Sprintf("sheerglass %s is older than your server (%s).", running, version)
-	if mode == selfAuto && managed == "" {
-		// Note the try first: what can't be noted would be tried again after
-		// every command.
-		if !dueAgain(st.Tried, now) {
-			return
-		}
-		st.Tried = now
-		if c.saveSelfState(st) != nil {
-			return
-		}
-		fmt.Fprintln(say, older, "Updating it now (self_update is auto).")
-		ctx, cancel := withLimit(ctx, c.clock(), autoLimit)
-		defer cancel()
-		if err := c.updateSelfTo(ctx, version); err != nil {
-			fmt.Fprintf(say, "sheerglass: %v\n", err)
-			return
-		}
-		fmt.Fprintln(say, "sheerglass is now "+version)
+	if !dueAgain(*last, now) {
 		return
 	}
-	if say == io.Discard || !dueAgain(st.Reminded, now) {
+	// After a long command, the program may have been updated meanwhile.
+	if have, err := programVersion(ctx, c.clock(), prog); err != nil || have != running {
 		return
 	}
-	st.Reminded = now
+	// Note it first: what can't be noted would come after every command.
+	*last = now
 	if c.saveSelfState(st) != nil {
 		return
 	}
-	if managed == "" {
-		managed = "sheerglass self-update"
+	older := fmt.Sprintf("sheerglass %s is older than your server (%s).", running, version)
+	if !auto {
+		if managed == "" {
+			managed = "sheerglass self-update"
+		}
+		fmt.Fprintln(c.Stderr, older, "To update it:", managed)
+		return
 	}
-	fmt.Fprintln(say, older, "To update it:", managed)
+	fmt.Fprintf(c.Stderr, "%s Your command is done. Downloading %s now, as self_update says; Ctrl-C stops it.\n", older, version)
+	ctx, cancel := withLimit(ctx, c.clock(), autoLimit)
+	defer cancel()
+	c.self.idle = autoIdle
+	defer func() { c.self.idle = 0 }()
+	if err := c.updateSelfTo(ctx, version); err != nil {
+		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", err)
+		return
+	}
+	fmt.Fprintln(c.Stderr, "sheerglass is now "+version)
 }
 
 // selfUpdateMode is self_update in the config file.

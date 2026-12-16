@@ -4,9 +4,12 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -24,6 +27,7 @@ var realSwap = swapOps{
 	replace: os.Rename,
 	remove:  os.Remove,
 	busy:    func(error) bool { return false },
+	oneStep: func(string) bool { return true },
 	wait:    func() {},
 }
 
@@ -44,21 +48,55 @@ func (c *CLI) replaceProgram(next, prog string) error {
 // mayReplace is nil unless the person may not replace prog. It changes
 // nothing.
 func mayReplace(prog string) error {
-	if err := unix.Access(filepath.Dir(prog), unix.W_OK|unix.X_OK); err != nil && noRight(err) {
+	dir := filepath.Dir(prog)
+	if err := unix.Access(dir, unix.W_OK|unix.X_OK); err != nil && noRight(err) {
 		return err
+	}
+	// In a folder such as /tmp, only the owner of a file or of the folder
+	// may give the file's name to another.
+	var d, p unix.Stat_t
+	me := uint32(os.Geteuid())
+	if unix.Stat(dir, &d) == nil && unix.Stat(prog, &p) == nil && uint32(d.Mode)&unix.S_ISVTX != 0 && me != 0 && d.Uid != me && p.Uid != me {
+		return fs.ErrPermission
 	}
 	return nil
 }
 
+// Only Windows sets a program aside.
+func mayRemove(string) error { return nil }
+func isRunning(string) bool  { return false }
+
+// makePrivate makes a folder that only this user may use.
+func makePrivate(dir string) error { return os.Mkdir(dir, 0o700) }
+
+// closeToOthers takes every right of others on the folder away. On macOS a
+// folder can give its own list of rights to what is made in it, whatever the
+// mode says.
+func closeToOthers(dir string) error {
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	if runtime.GOOS == "darwin" {
+		if err := exec.Command("/bin/chmod", "-N", dir).Run(); err != nil {
+			return fmt.Errorf("the working folder can't be closed to others: %w", err)
+		}
+	}
+	return nil
+}
+
+// stageIsMine reports whether the folder is this user's own. Its mode is set
+// again when it is taken over, and nobody can give a folder to another user.
+func stageIsMine(_ string, fi fs.FileInfo) (bool, error) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int64(st.Uid) == int64(os.Geteuid()), nil
+}
+
+// dressLike gives the new program the old one's mode.
+func dressLike(next, _ string, mode fs.FileMode) error { return os.Chmod(next, mode) }
+
 // noRight reports whether err says that the person may not write there.
 func noRight(err error) bool {
 	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
-}
-
-// ownedByMe reports whether the file is this user's own.
-func ownedByMe(fi fs.FileInfo) bool {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && int64(st.Uid) == int64(os.Geteuid())
 }
 
 // tryLock takes the lock on f, or reports that another process has it.

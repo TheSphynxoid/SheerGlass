@@ -3,8 +3,11 @@ package cli
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 // readOnly takes the right to write in folder away until the test ends.
@@ -63,5 +66,149 @@ func TestSelfUpdateWhileAFileIsHeld(t *testing.T) {
 	}
 	if code := s.run("self-update", "--yes"); code != 0 {
 		t.Errorf("once it is free: exit %d: %s", code, s.stderr)
+	}
+}
+
+// rights is the list of rights on a file or folder, in Windows's own text.
+func rights(t *testing.T, path string) string {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, aces, _ := strings.Cut(sd.String(), "(")
+	return "(" + aces
+}
+
+func grant(t *testing.T, path, who string) {
+	t.Helper()
+	if out, err := exec.Command("icacls", path, "/grant", who).CombinedOutput(); err != nil {
+		t.Fatalf("icacls: %v %s", err, out)
+	}
+}
+
+// Somebody who may make files in the program's folder could make the working
+// folder first, with rights for themselves, and change the download after it
+// was checked. Such a folder is not used.
+func TestSelfUpdateRefusesAPlantedFolder(t *testing.T) {
+	for name, mkdir := range map[string]func(string) error{
+		"made in the usual way": func(p string) error { return os.Mkdir(p, 0o700) },
+		"made as ours":          makePrivate,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSelf(t, "v1.2.0")
+			s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
+			dir := filepath.Join(s.folder, stageName)
+			if err := mkdir(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, stageLock), []byte(stageMark), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			grant(t, dir, "*S-1-1-0:(OI)(CI)F") // everyone
+			if code := s.run("self-update", "--yes"); code == 0 || !strings.Contains(s.stderr.String(), dir) {
+				t.Errorf("exit %d: %s", code, s.stderr)
+			}
+			if got := s.runs(t); got != "v1.2.0" {
+				t.Errorf("the program is %s", got)
+			}
+		})
+	}
+}
+
+// In a folder that gives everyone rights on new files, the download is
+// private all along, and the new program has the old one's rights, no more.
+func TestSelfUpdateKeepsRights(t *testing.T) {
+	s := newSelf(t, "v1.2.0")
+	s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
+	plain := rights(t, s.prog)
+	grant(t, s.prog, "*S-1-5-32-546:(R)") // guests may read this one
+	if plain == rights(t, s.prog) {
+		t.Fatal("the grant did nothing")
+	}
+	grant(t, s.folder, "*S-1-1-0:(OI)(CI)(IO)F")
+	want := rights(t, s.prog) // what the folder gives counts for the old one too
+	const everyone = ";;;WD)"
+	looked := false
+	s.rel.onGet = func(name string) error {
+		if name == selfAsset() {
+			looked = true
+			for _, p := range []string{filepath.Join(s.folder, stageName), filepath.Join(s.folder, stageName, stageFiles)} {
+				if r := rights(t, p); strings.Contains(r, everyone) {
+					t.Errorf("%s is open to everyone: %s", p, r)
+				}
+			}
+			es, _ := os.ReadDir(filepath.Join(s.folder, stageName, stageFiles))
+			for _, e := range es {
+				if r := rights(t, filepath.Join(s.folder, stageName, stageFiles, e.Name())); strings.Contains(r, everyone) {
+					t.Errorf("%s is open to everyone: %s", e.Name(), r)
+				}
+			}
+			if len(es) == 0 {
+				t.Error("no file to look at")
+			}
+		}
+		return nil
+	}
+	if code := s.run("self-update", "--yes"); code != 0 || !looked {
+		t.Fatalf("exit %d: %s", code, s.stderr)
+	}
+	if got := rights(t, s.prog); got != want {
+		t.Errorf("rights %s, want the old program's %s", got, want)
+	}
+	if got := s.runs(t); got != "v1.3.0" {
+		t.Errorf("the program is %s", got)
+	}
+}
+
+// --check knows what the real run would stop at.
+func TestSelfUpdateCheckSeesWhatIsInTheWay(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		put          func(*testing.T, *selfFixture)
+	}{
+		{"somebody's file", "in_the_way", func(t *testing.T, s *selfFixture) {
+			if err := os.WriteFile(asidePath(s.prog), []byte("mine"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the old one runs", "still_running", func(t *testing.T, s *selfFixture) {
+			if err := os.WriteFile(asidePath(s.prog), selfprog(t, "v1.1.0"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			hold(t, asidePath(s.prog))
+		}},
+		{"no right to remove it", "no_permission", func(t *testing.T, s *selfFixture) {
+			aside := asidePath(s.prog)
+			if err := os.WriteFile(aside, selfprog(t, "v1.1.0"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			who, err := exec.Command("whoami").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			user := strings.TrimSpace(string(who))
+			for p, right := range map[string]string{s.folder: "(DC)", aside: "(DE)"} {
+				if out, err := exec.Command("icacls", p, "/deny", user+":"+right).CombinedOutput(); err != nil {
+					t.Fatalf("icacls: %v %s", err, out)
+				}
+				t.Cleanup(func() { _ = exec.Command("icacls", p, "/remove:d", user).Run() })
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSelf(t, "v1.2.0")
+			s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
+			tc.put(t, s)
+			if code := s.run("self-update", "--check", "--json"); code != 0 || !strings.Contains(s.stdout.String(), `"reason": "`+tc.reason+`"`) {
+				t.Errorf("exit %d: %s%s", code, s.stdout, s.stderr)
+			}
+			if code := s.run("self-update", "--yes"); code == 0 || strings.Contains(s.stderr.String(), "still running") != (tc.reason == "still_running") {
+				t.Errorf("exit %d: %s", code, s.stderr)
+			}
+			if got := s.runs(t); got != "v1.2.0" {
+				t.Errorf("the program is %s", got)
+			}
+		})
 	}
 }

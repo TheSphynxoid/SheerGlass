@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/mod/semver"
 
@@ -24,17 +27,27 @@ type selfUpdater struct {
 	releases   *release.Source
 	executable func() (string, error)
 	mainPath   string // the main package of a sheerglass build
+	// idle, if set, ends a request to the release server on which nothing
+	// has arrived for so long.
+	idle time.Duration
 }
 
 // trialLimit is how long the new program may take to say its version: a
 // virus scanner may look at it first.
 const trialLimit = 2 * time.Minute
 
+// firstSelfUpdate is the first release that knows self_update in cli.yaml.
+const firstSelfUpdate = "v0.19.0"
+
 func (c *CLI) releaseSource() release.Source {
+	src := release.Source{APIURL: "https://api.github.com", Repo: release.DefaultRepo, Roots: release.DefaultRootKeys()}
 	if c.self.releases != nil {
-		return *c.self.releases
+		src = *c.self.releases
 	}
-	return release.Source{APIURL: "https://api.github.com", Repo: release.DefaultRepo, Roots: release.DefaultRootKeys()}
+	if c.self.idle > 0 {
+		src.HTTP = &http.Client{Transport: &idleTransport{c.clock(), c.self.idle}}
+	}
+	return src
 }
 
 // selfAsset is the file of a release for this computer.
@@ -62,7 +75,7 @@ type selfUpdateResult struct {
 	// Older: the target is older than the running version.
 	Older bool `json:"older"`
 	// Reason is why it is refused: development_build, package_manager,
-	// not_published, no_file or no_permission.
+	// not_published, no_file, no_permission, in_the_way or still_running.
 	Reason string `json:"reason,omitempty"`
 	// Command updates it instead, where a package manager installed it.
 	Command string `json:"command,omitempty"`
@@ -176,7 +189,7 @@ func (c *CLI) planSelfUpdate(ctx context.Context, to string) (selfUpdateResult, 
 	r.prog = prog
 	if name, command := c.manager(prog); command != "" {
 		r.Command = command
-		return r.refuse("package_manager", "this sheerglass was installed with %s, which updates it: %s", name, command), nil
+		return r.refuse("package_manager", "this sheerglass was installed with %s, which updates it: %s. If you put it there yourself, move it to another folder first", name, command), nil
 	}
 	dev := !release.ValidVersion(running)
 	if dev && to == "" {
@@ -219,9 +232,23 @@ func (c *CLI) planSelfUpdate(ctx context.Context, to string) (selfUpdateResult, 
 	if mayReplace(prog) != nil {
 		return r.refuse("no_permission", "%s", noRightText(prog, r.Target)), nil
 	}
+	if runtime.GOOS == "windows" {
+		if o := c.asideObstacle(asidePath(prog)); o != nil {
+			return r.refuse(o.reason, "%s", o.text), nil
+		}
+	}
+	var o *obstacle
+	if err := lookStage(filepath.Join(filepath.Dir(prog), stageName)); errors.As(err, &o) {
+		return r.refuse(o.reason, "%s", o.text), nil
+	}
 	r.Message = fmt.Sprintf("sheerglass %s -> %s", running, r.Target)
 	if r.Older {
 		r.Message += " (older)"
+		if path, err := c.configPath(); err == nil && semver.Compare(r.Target, firstSelfUpdate) < 0 {
+			if cfg, err := loadConfig(path); err == nil && cfg.SelfUpdate != "" {
+				r.Message += fmt.Sprintf("\nRemove the line self_update from cli.yaml first: %s does not know it, and most of its commands would stop at it", r.Target)
+			}
+		}
 	}
 	return r, nil
 }
@@ -252,10 +279,6 @@ func (c *CLI) installSelf(ctx context.Context, plan selfUpdateResult) error {
 
 func (c *CLI) swapSelf(ctx context.Context, plan selfUpdateResult) error {
 	prog := plan.prog
-	fi, err := os.Stat(prog)
-	if err != nil {
-		return err
-	}
 	st, err := openStage(ctx, c.clock(), filepath.Dir(prog))
 	if err != nil {
 		if noRight(err) {
@@ -264,24 +287,46 @@ func (c *CLI) swapSelf(ctx context.Context, plan selfUpdateResult) error {
 		return err
 	}
 	defer st.close()
+	// The plan was made before the lock was held, for the version of this
+	// process. Another update may have been faster.
+	switch have, err := programVersion(ctx, c.clock(), prog); {
+	case err != nil:
+		return fmt.Errorf("the program in place does not say its version: %w", err)
+	case have == plan.Target:
+		return nil
+	case have != plan.Running:
+		return fmt.Errorf("the program in place is %s now, no longer %s: it was updated meanwhile. "+
+			"Run sheerglass self-update again if you want another version", have, plan.Running)
+	}
 	if runtime.GOOS == "windows" {
 		if err := c.clearAside(asidePath(prog)); err != nil {
 			return err
 		}
 	}
+	fi, err := os.Stat(prog)
+	if err != nil {
+		return err
+	}
 	asset := selfAsset()
 	if _, err := c.releaseSource().Fetch(ctx, plan.Target, []string{asset}, st.files); err != nil {
 		return err
 	}
+	// Until it is put in place, the new file is in a folder that only this
+	// user may use: what was checked is what is installed.
 	next := filepath.Join(st.files, asset)
-	if err := os.Chmod(next, fi.Mode().Perm()); err != nil {
-		return err
-	}
 	if err := c.swapOps().try(func() error { return syncFile(next) }); err != nil {
 		return fmt.Errorf("the new file could not be written to the disk: %w", err)
 	}
-	if err := checkRuns(ctx, c.clock(), next, plan.Target); err != nil {
+	if err := os.Chmod(next, 0o700); err != nil {
 		return err
+	}
+	if got, err := programVersion(ctx, c.clock(), next); err != nil {
+		return fmt.Errorf("the new program does not run on this computer: %w", err)
+	} else if got != plan.Target {
+		return fmt.Errorf("the new program does not say that it is %s", plan.Target)
+	}
+	if err := dressLike(next, prog, fi.Mode().Perm()); err != nil {
+		return fmt.Errorf("the new file could not get the old one's rights: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -312,21 +357,21 @@ func syncFile(path string) error {
 	return err
 }
 
-// checkRuns starts the new program once: it must run on this computer and
-// say that it is version.
-func checkRuns(ctx context.Context, clk clock.Clock, path, version string) error {
+// programVersion starts the program once and returns the version it says.
+func programVersion(ctx context.Context, clk clock.Clock, path string) (string, error) {
 	ctx, cancel := withLimit(ctx, clk, trialLimit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "version")
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("the new program does not run on this computer: %w", err)
+		return "", err
 	}
-	if strings.TrimSpace(string(out)) != version {
-		return fmt.Errorf("the new program does not say that it is %s", version)
+	v := strings.TrimSpace(string(out))
+	if len(v) > 64 || strings.ContainsFunc(v, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return "", errors.New("what it says is no version")
 	}
-	return nil
+	return v, nil
 }
 
 // withLimit is context.WithTimeout on clk.
@@ -351,6 +396,9 @@ func (c *CLI) manager(prog string) (name, command string) {
 	if name, command = managedBy(prog, os.Getenv); command != "" {
 		return name, command
 	}
+	if leftByScoop(filepath.Dir(prog)) {
+		return "Scoop", "scoop update sheerglass"
+	}
 	get := c.self.executable
 	if get == nil {
 		get = os.Executable
@@ -359,6 +407,17 @@ func (c *CLI) manager(prog string) (name, command string) {
 		return managedBy(path, os.Getenv)
 	}
 	return "", ""
+}
+
+// leftByScoop reports whether Scoop installed what is in the folder: it
+// leaves two files there, wherever the person put Scoop's own folder.
+func leftByScoop(dir string) bool {
+	for _, name := range []string{"manifest.json", "install.json"} {
+		if fi, err := os.Lstat(filepath.Join(dir, name)); err != nil || !fi.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
 }
 
 var (
@@ -431,4 +490,58 @@ func managedBy(path string, getenv func(string) string) (name, command string) {
 		return "Homebrew", "brew upgrade " + pkg(m[2])
 	}
 	return "", ""
+}
+
+var errIdle = errors.New("the release server does not answer")
+
+// idleTransport ends a request on which nothing arrives for d.
+type idleTransport struct {
+	clk clock.Clock
+	d   time.Duration
+}
+
+func (t *idleTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancelCause(r.Context())
+	timer := t.clk.NewTimer(t.d)
+	go func() {
+		defer timer.Stop()
+		select {
+		case <-timer.C():
+			cancel(errIdle)
+		case <-ctx.Done():
+		}
+	}()
+	resp, err := http.DefaultTransport.RoundTrip(r.WithContext(ctx))
+	if err != nil {
+		if context.Cause(ctx) == errIdle {
+			err = errIdle
+		}
+		cancel(nil)
+		return nil, err
+	}
+	timer.Reset(t.d)
+	resp.Body = &idleBody{resp.Body, ctx, func() { timer.Reset(t.d) }, func() { cancel(nil) }}
+	return resp, nil
+}
+
+type idleBody struct {
+	io.ReadCloser
+	ctx         context.Context
+	alive, done func()
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.alive()
+	}
+	if err != nil && err != io.EOF && context.Cause(b.ctx) == errIdle {
+		err = errIdle
+	}
+	return n, err
+}
+
+func (b *idleBody) Close() error {
+	b.done()
+	return b.ReadCloser.Close()
 }

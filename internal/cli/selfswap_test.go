@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 )
 
 // killed ends a swap at a step, as a kill or a power cut would.
@@ -27,6 +29,7 @@ func asideOps(before func(step string) error) swapOps {
 	o.link, o.move, o.replace = wrap("link", o.link), wrap("move", o.move), wrap("replace", o.replace)
 	o.busy = func(error) bool { return false }
 	o.wait = func() {}
+	o.oneStep = func(string) bool { return false }
 	return o
 }
 
@@ -109,6 +112,26 @@ func TestSwapAsideFailsSafe(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Where the disk can do it in one step, a refusal is the end of it: the two
+// renames, with their moment without a program, are not tried.
+func TestSwapAsideOnlyInOneStep(t *testing.T) {
+	s := newSelf(t, "v1.2.0")
+	o := asideOps(func(step string) error {
+		switch step {
+		case "move":
+			t.Error("renamed the program away")
+		case "replace":
+			return errDisk
+		}
+		return nil
+	})
+	o.oneStep = func(string) bool { return true }
+	if err := swapAside(o, s.nextProg(t), s.prog, asidePath(s.prog)); !errors.Is(err, errDisk) || s.runs(t) != "v1.2.0" {
+		t.Errorf("err = %v", err)
+	}
+	s.wantOnly(t, "next.exe")
 }
 
 // When even the way back fails, the error says where the program is.
@@ -208,5 +231,72 @@ func TestTidySelfRemovesOnlyItsOwn(t *testing.T) {
 				t.Errorf("said %s%s", s.stdout, s.stderr)
 			}
 		})
+	}
+}
+
+// A start of sheerglass during an update leaves the set-aside file alone:
+// without it, Windows refuses to replace the program in one step.
+func TestTidySelfWaitsForTheUpdate(t *testing.T) {
+	s := newSelf(t, "v1.2.0")
+	aside := asidePath(s.prog)
+	if err := os.WriteFile(aside, selfprog(t, "v1.1.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := openStage(t.Context(), clock.Real, s.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cli.tidySelf()
+	if _, err := os.Lstat(aside); err != nil {
+		t.Error("removed while an update runs")
+	}
+	// The set-aside one, started between the two renames, stays too.
+	moved := s.prog + ".moved"
+	if err := os.Rename(s.prog, moved); err != nil {
+		t.Fatal(err)
+	}
+	s.cli.self.executable = func() (string, error) { return aside, nil }
+	s.cli.tidySelf()
+	if _, err := os.Lstat(aside); err != nil {
+		t.Error("took its name back while an update runs")
+	}
+	if err := os.Rename(moved, s.prog); err != nil {
+		t.Fatal(err)
+	}
+	s.cli.self.executable = func() (string, error) { return s.prog, nil }
+	st.close()
+	s.cli.tidySelf()
+	if _, err := os.Lstat(aside); err == nil {
+		t.Error("still there after the update")
+	}
+	s.wantOnly(t)
+}
+
+// If something removes the second name between the two steps, it is given
+// again, and the program never loses its own.
+func TestSwapAsideGivesTheNameAgain(t *testing.T) {
+	s := newSelf(t, "v1.2.0")
+	aside := asidePath(s.prog)
+	replaces := 0
+	o := asideOps(func(step string) error {
+		switch step {
+		case "move":
+			t.Error("the two renames on a disk that can do it in one step")
+		case "replace":
+			if replaces++; replaces < 3 {
+				if err := os.Remove(aside); err != nil {
+					t.Errorf("try %d: no second name: %v", replaces, err)
+				}
+				return errDisk
+			}
+		}
+		return nil
+	})
+	o.busy = func(err error) bool { return errors.Is(err, errDisk) }
+	if err := swapAside(o, s.nextProg(t), s.prog, aside); err != nil || s.runs(t) != "v1.3.0" {
+		t.Errorf("err = %v; the program is %s", err, s.runs(t))
+	}
+	if _, err := os.Lstat(aside); err != nil {
+		t.Errorf("the old program is gone: %v", err)
 	}
 }
