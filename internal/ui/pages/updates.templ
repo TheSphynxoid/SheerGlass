@@ -108,7 +108,9 @@ templ Updates(p UpdatesProps) {
 						} else {
 							<code>{ p.View.Latest }</code>
 							<span class="cell-muted">
-								if p.View.Never {
+								if p.View.Never && !p.View.Doubt {
+									not checked yet
+								} else if p.View.Never {
 									no check was in order yet, see Security
 								} else if p.View.Doubt {
 									checked { p.View.Checked }, but the signed check was not in order, see Security

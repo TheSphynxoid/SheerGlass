@@ -575,3 +575,40 @@ func TestUpgradeSaysWhatItInstalls(t *testing.T) {
 		}
 	}
 }
+
+// The patch beside the advised new minor is named once, with its command.
+func TestUpgradeNamesThePatchToo(t *testing.T) {
+	for _, notYours := range []bool{false, true} {
+		h := newHarness(t)
+		(&fakeBox{infos: []api.UpdateInfo{affected("v0.19.1", "v0.18.5", api.SecurityFix{InstallVersion: "v0.19.1", ByHand: true, NotYours: notYours,
+			PatchVersion: "v0.18.5", PatchLeaves: "has another known problem that is less severe"})}}).install(h)
+		if code := h.run("upgrade", "--yes", "--no-wait"); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.stderr)
+		}
+		out := h.stdout.String()
+		cmd := strings.Count(out, "sheerglass upgrade --to v0.18.5")
+		if !strings.Contains(out, "v0.18.5 fixes this too without a new minor version, but has another known problem that is less severe.") || cmd != 1 {
+			t.Errorf("not yours %v:\n%s", notYours, out)
+		}
+	}
+}
+
+// The first check still to come is said, and not as a fault.
+func TestUpgradeBeforeTheFirstCheck(t *testing.T) {
+	const reason = "The first check has not finished yet."
+	for _, state := range []string{"affected", "unknown"} {
+		h := newHarness(t)
+		i := affected("v0.18.0", "", api.SecurityFix{})
+		i.Security.State, i.Security.Reason = state, reason
+		if state == "unknown" {
+			i.Security.Fixes = nil
+		}
+		(&fakeBox{infos: []api.UpdateInfo{i}}).install(h)
+		if code := h.run("upgrade", "--yes"); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.stderr)
+		}
+		if out := h.stdout.String(); !strings.Contains(out, reason) || strings.Contains(out, "does not work") || strings.Contains(out, "see above") {
+			t.Errorf("%s:\n%s", state, out)
+		}
+	}
+}

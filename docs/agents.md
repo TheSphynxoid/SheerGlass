@@ -2064,8 +2064,8 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
 - `security` in `GET /v1/update` says whether the running version has a known
   security problem: `state` (`affected`, `not_affected` or `unknown`),
   `reason` (why it is unknown, or what is wrong with the check, and what to
-  do), `check_failed` (the check can't be relied on, or the first one is still
-  to come; when false, `reason` is about the list), `checked_at` (the last
+  do, or that the first check is still to come), `check_failed` (the check has
+  a fault; the first one still to come is none), `checked_at` (the last
   check that was in order) and `fixes`, one for each problem, the worst first:
   `id`, `severity`, `title`, `allows`, `do`,
   `advisory_url`, `install_version` (the published version that fixes it: one
@@ -2074,6 +2074,9 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   other known problems), `why_not` (with no `install_version`: which published
   version fixes it, and why it is not advised), `also_installed` (what
   automatic updates will install instead of `install_version`),
+  `patch_version` (with a new minor in `install_version`: the patch of the
+  running minor that fixes it too, unless `also_installed` names it) and
+  `patch_leaves` (what that patch leaves open),
   `pending_version` (fixes it and is not published yet), `by_hand` (a new
   minor, which never installs itself), `automatic` (the server installs
   `install_version` by itself; false while its request is stuck), `limited` (the

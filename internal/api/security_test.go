@@ -949,6 +949,8 @@ func TestAdviceMatchesWhatIsInstalled(t *testing.T) {
 	one := entry("SG-2026-003", "high", "v0.4.0", "v0.4.4", "v0.4.5")
 	asBad := entry("SG-2026-004", "high", "v0.4.5", "v0.4.9", "v0.5.0")
 	worse := entry("SG-2026-005", "critical", "v0.4.5", "v0.4.9", "v0.5.0")
+	newLow := entry("SG-2026-006", "low", "v0.4.5", "v0.4.9", "v0.5.0")
+	newLow2 := entry("SG-2026-007", "low", "v0.4.5", "v0.4.9", "v0.5.0")
 	const all = "Automatic updates will install v0.4.5 all the same."
 	for _, tc := range []struct {
 		name     string
@@ -967,7 +969,15 @@ func TestAdviceMatchesWhatIsInstalled(t *testing.T) {
 		{"as bad, by itself", []map[string]any{one, asBad}, []string{"v0.4.5"}, "v0.4.5", []string{
 			"v0.4.5 fixes this, but has another known problem that is as bad. " + all}},
 		{"a new minor is free of all", []map[string]any{one, asBad}, []string{"v0.5.1", "v0.4.5"}, "v0.4.5", []string{
-			"v0.5.1 fixes this. It is a new minor version, so it needs a person. " + all + " It fixes this, but has other known problems."}},
+			"v0.5.1 fixes this. It is a new minor version, so it needs a person. " + all + " It fixes this, but has another known problem that is as bad."}},
+		{"the running minor fixes it too", []map[string]any{one, newLow}, []string{"v0.5.1", "v0.4.5"}, "", []string{
+			"v0.5.1 fixes this. It is a new minor version, so it needs a person. v0.4.5 fixes this too without a new minor version, but has another known problem that is less severe."}},
+		{"and leaves two", []map[string]any{one, newLow, newLow2}, []string{"v0.5.1", "v0.4.5"}, "", []string{
+			"v0.5.1 fixes this. It is a new minor version, so it needs a person. v0.4.5 fixes this too without a new minor version, but has other known problems that are less severe."}},
+		{"and brings a worse one", []map[string]any{one, worse}, []string{"v0.5.1", "v0.4.5"}, "", []string{
+			"v0.5.1 fixes this. It is a new minor version, so it needs a person. v0.4.5 fixes this too without a new minor version, but has another known problem that is worse."}},
+		{"the running minor fixes it too, by itself", []map[string]any{one, newLow}, []string{"v0.5.1", "v0.4.5"}, "v0.4.5", []string{
+			"v0.5.1 fixes this. It is a new minor version, so it needs a person. " + all + " It fixes this, but has another known problem that is less severe."}},
 		{"a patch without the fix", []map[string]any{one}, []string{"v0.4.4"}, "v0.4.4", []string{
 			"v0.4.5 fixes this and is being published. Automatic updates will install v0.4.4 all the same. It does not fix this."}},
 		{"a lesser problem, by itself", []map[string]any{low, high}, []string{"v0.5.1", "v0.4.5"}, "v0.4.5", []string{
@@ -984,6 +994,10 @@ func TestAdviceMatchesWhatIsInstalled(t *testing.T) {
 				if next := f.Next("v0.4.0"); strings.Contains(next, "sheerglass upgrade --to") != (f.InstallVersion != "") ||
 					f.InstallVersion == "" && next != f.Says("v0.4.0") {
 					t.Errorf("next: %q", next)
+				}
+				if p := f.PatchVersion; p != "" && (!strings.Contains(f.Short(), p+" fixes this too") ||
+					!strings.Contains(f.Next("v0.4.0"), "To install that instead, run `sheerglass upgrade --to "+p+"`.")) {
+					t.Errorf("patch: %q, %q", f.Short(), f.Next("v0.4.0"))
 				}
 				// The banner's short form leaves nothing of it out.
 				if f.AlsoInstalled != "" && !strings.Contains(f.Short(), f.AlsoInstalled) {
@@ -1019,5 +1033,21 @@ func TestCheckIsBlamedOnlyForAFault(t *testing.T) {
 	st = s.state(t)
 	if _, check = s.warnings(t); !st.CheckFailed || len(check) != 1 || !strings.Contains(check[0].Message, blame) {
 		t.Errorf("a fault: %+v, %+v", st, check)
+	}
+}
+
+// Before the first check, an affected server says that it is still to come,
+// and neither warns of it nor blames it.
+func TestFirstCheckIsNotBlamed(t *testing.T) {
+	s := newSecFixture(t, "v0.4.0", nil)
+	s.svc.builtinNotice = noticeJSON(t, 5, flaw(nil))
+	st := s.state(t)
+	problem, check := s.warnings(t)
+	if st.State != "affected" || st.CheckFailed || !strings.HasPrefix(st.Reason, "The first check has not finished yet.") || len(problem) != 1 || len(check) != 0 {
+		t.Errorf("affected: %+v, %+v", st, check)
+	}
+	s.svc.version = "v0.4.5"
+	if st = s.state(t); st.State != "unknown" || st.CheckFailed || !strings.HasPrefix(st.Reason, "The first check has not finished yet.") {
+		t.Errorf("unknown: %+v", st)
 	}
 }

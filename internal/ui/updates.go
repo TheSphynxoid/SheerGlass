@@ -102,6 +102,11 @@ func fixesFirst(fixes []api.SecurityFix, targets []string) []string {
 			out = append(out, f.InstallVersion)
 		}
 	}
+	for _, f := range fixes {
+		if f.PatchVersion != "" && !slices.Contains(out, f.PatchVersion) {
+			out = append(out, f.PatchVersion)
+		}
+	}
 	for _, t := range targets {
 		if !slices.Contains(out, t) {
 			out = append(out, t)

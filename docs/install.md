@@ -1433,6 +1433,9 @@ runs.
   sudo rm /var/lib/sheerglass-update/security.json
   sudo -u sheerglass sqlite3 /var/lib/sheerglassd/state.db \
     "DELETE FROM notify_state WHERE key='seen/security-serial'"
+  # Only if an alert is open for a problem that only the wrong list names. Put its id here:
+  sudo -u sheerglass sqlite3 /var/lib/sheerglassd/state.db \
+    "DELETE FROM notify_state WHERE key='box/security.affected///SG-2026-999'"
   sudo systemctl start sheerglassd.socket sheerglassd.service sheerglass-update-check.service
   ```
 
@@ -1440,13 +1443,10 @@ runs.
   the server an old list. A list built into the running release stays in
   force, so if that one is wrong, install a corrected release first.
 
-  An alert for a problem that only the wrong list names stays open. While the
-  server is stopped, clear it by its id, here `SG-2026-999`:
-
-  ```sh
-  sudo -u sheerglass sqlite3 /var/lib/sheerglassd/state.db \
-    "DELETE FROM notify_state WHERE key='box/security.affected///SG-2026-999'"
-  ```
+  Such an alert also stays open after a release with a higher serial. Once
+  the next check is done (`sudo systemctl start sheerglass-update-check.service`
+  runs it at once), run only the statement with the alert's id. The server can
+  keep running; if it says `database is locked`, run it again.
 
 What the server makes of it, and what to do, is in "Security updates" below.
 

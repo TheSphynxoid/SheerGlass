@@ -2423,6 +2423,14 @@
             "description": "InstallVersion has other known problems: no published version is free of all",
             "type": "boolean"
           },
+          "patch_leaves": {
+            "description": "what PatchVersion leaves open, to go on after its name",
+            "type": "string"
+          },
+          "patch_version": {
+            "description": "a patch of the running minor that fixes it too, when InstallVersion is a new minor",
+            "type": "string"
+          },
           "pending_version": {
             "description": "has the fix, and is not published yet",
             "type": "string"
@@ -2445,7 +2453,7 @@
         "description": "SecurityState says whether the running version has a known security problem.",
         "properties": {
           "check_failed": {
-            "description": "CheckFailed says that the check can't be relied on, or that the first one is still to come. Without it a Reason is about the list.",
+            "description": "CheckFailed says that the check has a fault. That the first one is still to come is none.",
             "type": "boolean"
           },
           "checked_at": {
@@ -2461,7 +2469,7 @@
             "type": "array"
           },
           "reason": {
-            "description": "Reason says why the answer is unknown and what to do, or, beside \"affected\", what is wrong with the check.",
+            "description": "Reason says why the answer is unknown and what to do, or, beside \"affected\", what is wrong with the check, or that the first one is still to come.",
             "type": "string"
           },
           "state": {

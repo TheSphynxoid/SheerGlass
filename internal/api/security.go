@@ -48,10 +48,11 @@ const SecurityCheckHint = "To check again, run `sudo systemctl start sheerglass-
 type SecurityState struct {
 	State string `json:"state"` // affected, not_affected, unknown
 	// Reason says why the answer is unknown and what to do, or, beside
-	// "affected", what is wrong with the check.
+	// "affected", what is wrong with the check, or that the first one is
+	// still to come.
 	Reason string `json:"reason,omitempty"`
-	// CheckFailed says that the check can't be relied on, or that the first
-	// one is still to come. Without it a Reason is about the list.
+	// CheckFailed says that the check has a fault. That the first one is
+	// still to come is none.
 	CheckFailed bool `json:"check_failed"`
 	// CheckedAt is the last check that was in order.
 	CheckedAt *time.Time    `json:"checked_at,omitempty"`
@@ -70,6 +71,8 @@ type SecurityFix struct {
 	ByHand         bool   `json:"by_hand"`                   // InstallVersion is not a patch of the running minor, so it never installs itself
 	Limited        bool   `json:"limited"`                   // the running version limits the problem
 	Automatic      bool   `json:"automatic"`                 // the server installs InstallVersion by itself
+	PatchVersion   string `json:"patch_version,omitempty"`   // a patch of the running minor that fixes it too, when InstallVersion is a new minor
+	PatchLeaves    string `json:"patch_leaves,omitempty"`    // what PatchVersion leaves open, to go on after its name
 	PendingVersion string `json:"pending_version,omitempty"` // has the fix, and is not published yet
 	OthersRemain   bool   `json:"others_remain"`             // InstallVersion has other known problems: no published version is free of all
 	WhyNot         string `json:"why_not,omitempty"`         // with no InstallVersion: which published version fixes it, and why it is not advised
@@ -92,7 +95,15 @@ func (st *SecurityState) Doubt() string {
 }
 
 // Short says in short what comes next for f.
-func (f SecurityFix) Short() string { return f.short() + f.also() }
+func (f SecurityFix) Short() string { return f.short() + f.patch() + f.also() }
+
+// patch names the patch of the running minor beside a new minor.
+func (f SecurityFix) patch() string {
+	if f.PatchVersion == "" {
+		return ""
+	}
+	return " " + f.PatchVersion + " fixes this too without a new minor version, but " + f.PatchLeaves + "."
+}
 
 // also is AlsoInstalled, to go on with.
 func (f SecurityFix) also() string {
@@ -152,6 +163,7 @@ func (f SecurityFix) says(running string, command bool) string {
 		case !release.ValidVersion(running):
 			// RequestUpdate refuses: a build is neither older nor newer.
 			out, command = "Install "+f.InstallVersion+" by hand: this is a development build.", false
+			f.PatchVersion = ""
 		case f.Automatic:
 			run = " To install it now, run "
 		case f.ByHand:
@@ -164,6 +176,10 @@ func (f SecurityFix) says(running string, command bool) string {
 			out += run + "`sheerglass upgrade --to " + f.InstallVersion + "`."
 		case f.NotYours:
 			out += " Only a member of the default organisation can request it."
+		}
+		out += f.patch()
+		if command && f.PatchVersion != "" && !f.NotYours {
+			out += " To install that instead, run `sheerglass upgrade --to " + f.PatchVersion + "`."
 		}
 	}
 	if f.PendingVersion != "" && (f.InstallVersion != "" || f.WhyNot != "") {
@@ -362,7 +378,7 @@ func (s *Service) noteMissingCheck(ctx context.Context, sc *store.Scoped, now ti
 // securityStateAt is the answer for the running version at now.
 func (s *Service) securityStateAt(ctx context.Context, c securityCheck, now time.Time) *SecurityState {
 	ans := c.notice.Check(s.version)
-	out := &SecurityState{State: ans.State.String(), CheckFailed: c.fault != "", Fixes: []SecurityFix{}}
+	out := &SecurityState{State: ans.State.String(), CheckFailed: c.fault != "" && !c.quiet, Fixes: []SecurityFix{}}
 	if !c.okAt.IsZero() {
 		out.CheckedAt = &c.okAt
 	}
@@ -373,9 +389,7 @@ func (s *Service) securityStateAt(ctx context.Context, c securityCheck, now time
 		}
 	}()
 	if ans.State == release.Affected {
-		if !c.quiet {
-			out.Reason = c.fault
-		}
+		out.Reason = c.fault
 		if c.fault == "" && len(unsettled) > 0 {
 			out.Reason = "The list of security problems can't settle whether this version still has another one."
 		}
@@ -471,7 +485,20 @@ func (s *Service) securityFixes(ctx context.Context, n *release.Notice, fixes []
 		if f.Advisory != "" {
 			v.AdvisoryURL = "https://github.com/" + release.DefaultRepo + "/security/advisories/" + f.Advisory
 		}
-		fixedIn := "" // the best version that fixes f
+		rank := slices.Index(severityRank, f.Severity)
+		// leaves says what p, which fixes f and is not free of all, leaves open.
+		leaves := func(p string) string {
+			switch l := left[p]; {
+			case len(l) > 0 && l[0] < rank:
+				return "has another known problem that is worse"
+			case len(l) > 0 && l[0] == rank:
+				return "has another known problem that is as bad"
+			case len(l) == 1:
+				return "has another known problem that is less severe"
+			}
+			return "has other known problems that are less severe"
+		}
+		fixedIn, patch := "", "" // the best version that fixes f, and the best patch that does
 		ownFix, otherFix := false, false
 		for p := range left {
 			if f.Check(p) != release.NotAffected {
@@ -481,16 +508,20 @@ func (s *Service) securityFixes(ctx context.Context, n *release.Notice, fixes []
 			if better(p, fixedIn) {
 				fixedIn = p
 			}
+			if own(p) && better(p, patch) {
+				patch = p
+			}
 		}
 		switch {
 		case fixedIn == "":
 		case fixedIn == best:
 			v.InstallVersion = best
 			v.OthersRemain = len(left[best]) > 0
-		case left[fixedIn][0] < slices.Index(severityRank, f.Severity):
-			v.WhyNot = fixedIn + " fixes this, but has another known problem that is worse."
+			if patch != "" && !own(best) && !build && patch != auto {
+				v.PatchVersion, v.PatchLeaves = patch, leaves(patch)
+			}
 		default:
-			v.WhyNot = fixedIn + " fixes this, but has another known problem that is as bad."
+			v.WhyNot = fixedIn + " fixes this, but " + leaves(fixedIn) + "."
 		}
 		if auto != "" && auto != v.InstallVersion {
 			v.AlsoInstalled = "Automatic updates will install " + auto + " all the same."
@@ -498,7 +529,7 @@ func (s *Service) securityFixes(ctx context.Context, n *release.Notice, fixes []
 			case f.Check(auto) != release.NotAffected:
 				v.AlsoInstalled += " It does not fix this."
 			case auto != fixedIn || v.InstallVersion != "":
-				v.AlsoInstalled += " It fixes this, but has other known problems."
+				v.AlsoInstalled += " It fixes this, but " + leaves(auto) + "."
 			}
 		}
 		v.ByHand = v.InstallVersion != "" && (!own(v.InstallVersion) || build)
@@ -627,7 +658,7 @@ func (s *Service) securityWarnings(ctx context.Context, a Actor, reads bool) []W
 			Message: "This server has a known security problem (" + f.Severity + "): " + f.TitleText() + ". " + f.Next(s.version)})
 	}
 	switch {
-	case st.Reason == "" || quiet && st.State == release.Unknown.String() && release.ValidVersion(s.version):
+	case st.Reason == "" || quiet && (len(st.Fixes) > 0 || release.ValidVersion(s.version)):
 	default:
 		out = append(out, Warning{Kind: WarnSecurityCheck, Message: st.Doubt()})
 	}

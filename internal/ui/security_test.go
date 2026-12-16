@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"html"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -301,5 +303,33 @@ func TestUpdatesPageBlamesNoWorkingCheck(t *testing.T) {
 	b := html.UnescapeString(f.page(t, "/settings/updates"))
 	if !strings.Contains(b, "does not say whether this version is affected") || strings.Contains(b, "was not in order") {
 		t.Error("the page blames a check that works, or gives no reason")
+	}
+}
+
+// Before the first check the page says so, and calls no time in doubt, also
+// when the release it knows has no usable time.
+func TestUpdatesPageBeforeTheFirstCheck(t *testing.T) {
+	for name, at := range map[string]time.Time{"checked": time.Now().Add(-time.Minute), "no usable time": time.Now().Add(time.Hour), "nothing known": {}} {
+		f := flawedFixture(t, "v0.4.5", nil)
+		if err := os.Remove(f.paths.Security); err != nil {
+			t.Fatal(err)
+		}
+		if !at.IsZero() {
+			if err := upgrade.WriteLatest(f.paths.Latest, upgrade.Latest{Version: "v0.4.6", CheckedAt: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b := html.UnescapeString(f.page(t, "/settings/updates"))
+		if !strings.Contains(b, "The first check has not finished yet") || strings.Contains(b, "see Security") || strings.Contains(b, "in order") {
+			t.Errorf("%s: the page blames the first check, or does not name it", name)
+		}
+	}
+}
+
+// The patch that fixes a problem too has its button, after the advised one.
+func TestThePatchHasItsButton(t *testing.T) {
+	got := fixesFirst([]api.SecurityFix{{InstallVersion: "v0.5.1", PatchVersion: "v0.4.5"}}, []string{"v0.5.1", "v0.4.6"})
+	if !slices.Equal(got, []string{"v0.5.1", "v0.4.5", "v0.4.6"}) {
+		t.Errorf("targets: %v", got)
 	}
 }

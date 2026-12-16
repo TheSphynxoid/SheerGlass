@@ -122,6 +122,9 @@ func (c *CLI) printSecurity(info *api.UpdateInfo) (named string) {
 				next = f.WithoutNewMinor()
 			}
 		}
+		if f.PatchVersion != "" && !f.NotYours {
+			named = f.PatchVersion
+		}
 		say("  ", "It allows: "+f.Allows)
 		say("  ", "What to do: "+f.Do)
 		say("  ", next)
