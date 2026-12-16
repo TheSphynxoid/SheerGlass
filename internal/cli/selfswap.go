@@ -221,10 +221,13 @@ func (c *CLI) asideObstacle(aside string) *obstacle {
 
 // clearAside frees the set-aside name before an update.
 func (c *CLI) clearAside(aside string) error {
-	if o := c.asideObstacle(aside); o != nil {
-		return o
+	if _, err := os.Lstat(aside); err == nil && !c.isOwnProgram(aside) {
+		return inTheWay(aside)
 	}
 	if err := os.Remove(aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if o := c.asideObstacle(aside); o != nil {
+			return o
+		}
 		return fmt.Errorf("the program that the last update set aside can't be removed: %w", err)
 	}
 	return nil
@@ -303,6 +306,20 @@ func lookStage(dir string) error {
 	}
 	if ours := err == nil && (string(b) == stageMark || len(b) == 0 && len(es) == 1); !ours {
 		return inTheWay(dir)
+	}
+	return nil
+}
+
+// dropAccessList removes macOS's list of other people's rights from the
+// folder that run works in. Nearly no folder has one, and then nothing has to
+// work but one of the two tools. A list that can't be removed is an error.
+func dropAccessList(run func(name string, args ...string) (string, error)) error {
+	// -e adds a line for each entry of the list to the folder's own line.
+	if out, err := run("/bin/ls", "-lde", "."); err == nil && strings.Count(strings.TrimSpace(out), "\n") == 0 && strings.TrimSpace(out) != "" {
+		return nil
+	}
+	if _, err := run("/bin/chmod", "-N", "."); err != nil {
+		return fmt.Errorf("other people may have rights on the new file, and /bin/chmod can't take them away: %w", err)
 	}
 	return nil
 }

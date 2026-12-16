@@ -310,7 +310,7 @@ func TestSelfUpdateInstallsNothingDoubtful(t *testing.T) {
 	}
 }
 
-// Ctrl-C during the download leaves nothing.
+// Ctrl-C during the download leaves nothing, and is called what it is.
 func TestSelfUpdateInterrupted(t *testing.T) {
 	s := newSelf(t, "v1.2.0")
 	s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
@@ -322,8 +322,33 @@ func TestSelfUpdateInterrupted(t *testing.T) {
 		}
 		return nil
 	}
-	if code := s.cli.Run(ctx, []string{"self-update", "--yes"}); code == 0 {
-		t.Error("exit 0")
+	if code := s.cli.Run(ctx, []string{"self-update", "--yes"}); code == 0 || !strings.Contains(s.stderr.String(), "sheerglass was not updated: you stopped it. Nothing was changed") {
+		t.Errorf("exit %d: %s", code, s.stderr)
+	}
+	s.wantUntouched(t, "v1.2.0")
+}
+
+// The same while the new program is tried, whatever the program then says.
+func TestSelfUpdateInterruptedInTheTrial(t *testing.T) {
+	s := newSelf(t, "v1.2.0")
+	s.rel.publish("v1.3.0", selfprog(t, "hang"))
+	fake := clock.NewFake(s.clk.now)
+	s.cli.clk = fake
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	downloaded := make(chan uint64, 1)
+	s.rel.onGet = func(name string) error {
+		if name == selfAsset() {
+			downloaded <- fake.Mark()
+		}
+		return nil
+	}
+	done := make(chan int, 1)
+	go func() { done <- s.cli.Run(ctx, []string{"self-update", "--yes"}) }()
+	fake.BlockUntilNew(<-downloaded, 1) // the trial's limit
+	cancel()
+	if code := <-done; code == 0 || !strings.Contains(s.stderr.String(), "you stopped it") {
+		t.Errorf("exit %d: %s", code, s.stderr)
 	}
 	s.wantUntouched(t, "v1.2.0")
 }

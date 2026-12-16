@@ -181,13 +181,14 @@ func (c *CLI) afterCommand(ctx context.Context) {
 	if !dueAgain(*last, now) {
 		return
 	}
-	// After a long command, the program may have been updated meanwhile.
-	if have, err := programVersion(ctx, c.clock(), prog); err != nil || have != running {
-		return
-	}
-	// Note it first: what can't be noted would come after every command.
+	// Note it first: what can't be noted would come after every command, and
+	// so would the wait for a program that hangs.
 	*last = now
 	if c.saveSelfState(st) != nil {
+		return
+	}
+	// After a long command, the program may have been updated meanwhile.
+	if have, err := programVersion(ctx, c.clock(), prog, askLimit); err != nil || have != running {
 		return
 	}
 	older := fmt.Sprintf("sheerglass %s is older than your server (%s).", running, version)
@@ -231,7 +232,7 @@ func (c *CLI) updateSelfTo(ctx context.Context, version string) error {
 	plan, err := c.planSelfUpdate(ctx, version)
 	switch {
 	case err != nil:
-		return fmt.Errorf("sheerglass was not updated: %w. Nothing was changed", err)
+		return fmt.Errorf("sheerglass was not updated: %w. Nothing was changed", whyEnded(ctx, err))
 	case plan.Action == selfRefused:
 		return fmt.Errorf("sheerglass was not updated: %s", plan.Message)
 	case plan.Action == selfNone:

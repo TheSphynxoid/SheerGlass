@@ -13,6 +13,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // stderrTerminal makes the CLI's stderr pass for a terminal, or not.
@@ -317,6 +318,43 @@ func TestAutoGivesUp(t *testing.T) {
 		t.Errorf("waits %s for nothing", autoIdle)
 	}
 	s.wantUntouched(t, "v1.2.0")
+}
+
+// A program on the disk that hangs holds up one command, and not for long.
+func TestReminderDoesNotHang(t *testing.T) {
+	for _, mode := range []string{"remind", "auto"} {
+		s := newSelf(t, "v1.2.0")
+		server := "v1.3.0"
+		s.serves(&server)
+		s.config(t, "self_update: "+mode)
+		stderrTerminal(t, true)
+		if err := os.WriteFile(s.prog, selfprog(t, "hang"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fake := clock.NewFake(s.clk.now)
+		s.cli.clk = fake
+		ends := func(what string) {
+			done := make(chan int, 1)
+			go func() { done <- s.run("apps") }()
+			if what == "the first command" {
+				fake.BlockUntil(1)
+				fake.Advance(10 * time.Second)
+			}
+			testwait.For(t, "the end of "+what, func() bool {
+				select {
+				case code := <-done:
+					return code == 0
+				default:
+					return false
+				}
+			})
+		}
+		ends("the first command")
+		ends("the next command")
+		if s.stderr.Len() != 0 {
+			t.Errorf("%s: %s", mode, s.stderr)
+		}
+	}
 }
 
 // What arrives slowly is not cut off; what stops is.

@@ -4,7 +4,6 @@ package cli
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -76,13 +75,20 @@ func closeToOthers(dir string) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	if runtime.GOOS == "darwin" {
-		if err := exec.Command("/bin/chmod", "-N", dir).Run(); err != nil {
-			return fmt.Errorf("the working folder can't be closed to others: %w", err)
-		}
+	if runtime.GOOS != "darwin" {
+		return nil
 	}
-	return nil
+	return dropAccessList(func(name string, args ...string) (string, error) {
+		cmd := exec.Command(name, args...)
+		cmd.Dir, cmd.Env = dir, []string{"LC_ALL=C"}
+		out, err := cmd.Output()
+		return string(out), err
+	})
 }
+
+// ownGroup keeps the terminal's Ctrl-C from a program that is started: this
+// one gets it, and ends the other.
+func ownGroup() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setpgid: true} }
 
 // stageIsMine reports whether the folder is this user's own. Its mode is set
 // again when it is taken over, and nobody can give a folder to another user.

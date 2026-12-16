@@ -36,6 +36,10 @@ type selfUpdater struct {
 // virus scanner may look at it first.
 const trialLimit = 2 * time.Minute
 
+// askLimit is how long the program in place may take to say its version. It
+// has run before.
+const askLimit = 10 * time.Second
+
 // firstSelfUpdate is the first release that knows self_update in cli.yaml.
 const firstSelfUpdate = "v0.19.0"
 
@@ -108,7 +112,7 @@ func (c *CLI) selfUpdateCmd(ctx context.Context, args []string) error {
 	}
 	plan, err := c.planSelfUpdate(ctx, *to)
 	if err != nil {
-		return err
+		return whyEnded(ctx, err)
 	}
 	if note := c.serverNote(f, plan.Target); note != "" && plan.Action == selfUpdate {
 		plan.Message += "\n" + note
@@ -274,7 +278,7 @@ func (c *CLI) installSelf(ctx context.Context, plan selfUpdateResult) error {
 	case errors.Is(err, errUpdateRunning):
 		return err
 	}
-	return fmt.Errorf("sheerglass was not updated: %w. Nothing was changed", err)
+	return fmt.Errorf("sheerglass was not updated: %w. Nothing was changed", whyEnded(ctx, err))
 }
 
 func (c *CLI) swapSelf(ctx context.Context, plan selfUpdateResult) error {
@@ -289,7 +293,7 @@ func (c *CLI) swapSelf(ctx context.Context, plan selfUpdateResult) error {
 	defer st.close()
 	// The plan was made before the lock was held, for the version of this
 	// process. Another update may have been faster.
-	switch have, err := programVersion(ctx, c.clock(), prog); {
+	switch have, err := programVersion(ctx, c.clock(), prog, askLimit); {
 	case err != nil:
 		return fmt.Errorf("the program in place does not say its version: %w", err)
 	case have == plan.Target:
@@ -320,7 +324,7 @@ func (c *CLI) swapSelf(ctx context.Context, plan selfUpdateResult) error {
 	if err := os.Chmod(next, 0o700); err != nil {
 		return err
 	}
-	if got, err := programVersion(ctx, c.clock(), next); err != nil {
+	if got, err := programVersion(ctx, c.clock(), next, trialLimit); err != nil {
 		return fmt.Errorf("the new program does not run on this computer: %w", err)
 	} else if got != plan.Target {
 		return fmt.Errorf("the new program does not say that it is %s", plan.Target)
@@ -358,14 +362,15 @@ func syncFile(path string) error {
 }
 
 // programVersion starts the program once and returns the version it says.
-func programVersion(ctx context.Context, clk clock.Clock, path string) (string, error) {
-	ctx, cancel := withLimit(ctx, clk, trialLimit)
+func programVersion(ctx context.Context, clk clock.Clock, path string, limit time.Duration) (string, error) {
+	ctx, cancel := withLimit(ctx, clk, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "version")
 	cmd.WaitDelay = 5 * time.Second
+	cmd.SysProcAttr = ownGroup()
 	out, err := cmd.Output()
 	if err != nil {
-		return "", err
+		return "", whyEnded(ctx, err)
 	}
 	v := strings.TrimSpace(string(out))
 	if len(v) > 64 || strings.ContainsFunc(v, func(r rune) bool { return !unicode.IsPrint(r) }) {
@@ -374,19 +379,35 @@ func programVersion(ctx context.Context, clk clock.Clock, path string) (string, 
 	return v, nil
 }
 
-// withLimit is context.WithTimeout on clk.
+var (
+	errStopped = errors.New("you stopped it")
+	errTooLong = errors.New("it took too long")
+)
+
+// whyEnded is err, or the reason that ctx ended, which is what led to err.
+func whyEnded(ctx context.Context, err error) error {
+	switch {
+	case ctx.Err() == nil:
+		return err
+	case context.Cause(ctx) == errTooLong:
+		return errTooLong
+	}
+	return errStopped
+}
+
+// withLimit is context.WithTimeout on clk, with the cause errTooLong.
 func withLimit(ctx context.Context, clk clock.Clock, d time.Duration) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	t := clk.NewTimer(d)
 	go func() {
 		defer t.Stop()
 		select {
 		case <-t.C():
-			cancel()
+			cancel(errTooLong)
 		case <-ctx.Done():
 		}
 	}()
-	return ctx, cancel
+	return ctx, func() { cancel(nil) }
 }
 
 // manager is the package manager that installed prog, and its command to

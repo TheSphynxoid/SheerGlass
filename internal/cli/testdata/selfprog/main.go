@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 )
 
 var version = "dev"
@@ -15,6 +16,9 @@ func main() {
 		fmt.Println("ready")
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return
+	}
+	if version == "hang" {
+		time.Sleep(time.Hour)
 	}
 	fmt.Println(version)
 }

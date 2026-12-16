@@ -200,6 +200,43 @@ func TestSwapAsideTriesAgain(t *testing.T) {
 	}
 }
 
+// On macOS a folder may carry a list of other people's rights. Most don't,
+// and their owners can update whatever one of the two tools does.
+func TestDropAccessList(t *testing.T) {
+	const plain, list = "drwx------  2 me staff 64 Dec 16 09:00 .\n", "drwx------+ 2 me staff 64 Dec 16 09:00 .\n 0: group:everyone inherited allow write\n"
+	for _, tc := range []struct {
+		name          string
+		ls            string // "": it can't be run
+		chmod, failed bool   // chmod works; the folder is refused
+	}{
+		{"no list", plain, true, false},
+		{"no list, no chmod", plain, false, false},
+		{"a list", list, true, false},
+		{"a list, no chmod", list, false, true},
+		{"no ls", "", true, false},
+		{"neither", "", false, true},
+	} {
+		removed := false
+		err := dropAccessList(func(name string, args ...string) (string, error) {
+			switch name {
+			case "/bin/ls":
+				if tc.ls != "" {
+					return tc.ls, nil
+				}
+			case "/bin/chmod":
+				if tc.chmod {
+					removed = true
+					return "", nil
+				}
+			}
+			return "", os.ErrNotExist
+		})
+		if (err != nil) != tc.failed || tc.ls != plain && !tc.failed && !removed {
+			t.Errorf("%s: %v, removed %v", tc.name, err, removed)
+		}
+	}
+}
+
 // Only a sheerglass under the exact name is ever removed.
 func TestTidySelfRemovesOnlyItsOwn(t *testing.T) {
 	for _, tc := range []struct {

@@ -32,6 +32,10 @@ var selfprogs = struct {
 	b map[string][]byte
 }{b: map[string][]byte{}}
 
+// testEnv is the environment before TestMain moves the home directory away:
+// with it, the go command finds its caches.
+var testEnv = os.Environ()
+
 // selfprog is the small test program (testdata/selfprog), built as version.
 func selfprog(t *testing.T, version string) []byte {
 	t.Helper()
@@ -41,7 +45,9 @@ func selfprog(t *testing.T, version string) []byte {
 		return b
 	}
 	out := filepath.Join(t.TempDir(), "selfprog.exe")
-	if msg, err := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags", "-s -w -X main.version="+version, "-o", out, "./testdata/selfprog").CombinedOutput(); err != nil {
+	build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags", "-s -w -X main.version="+version, "-o", out, "./testdata/selfprog")
+	build.Env = testEnv
+	if msg, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the test program: %v\n%s", err, msg)
 	}
 	b, err := os.ReadFile(out)

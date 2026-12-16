@@ -212,3 +212,116 @@ func TestSelfUpdateCheckSeesWhatIsInTheWay(t *testing.T) {
 		})
 	}
 }
+
+// A program that its user may only read and start is replaced in one step
+// too, keeps its rights, and can be updated once more.
+func TestSelfUpdateOfAProgramOnlyToRun(t *testing.T) {
+	s := newSelf(t, "v1.2.0")
+	s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
+	s.rel.publish("v1.4.0", selfprog(t, "v1.4.0"))
+	who, err := exec.Command("whoami").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("icacls", s.prog, "/inheritance:r", "/grant:r", strings.TrimSpace(string(who))+":(RX)").CombinedOutput(); err != nil {
+		t.Fatalf("icacls: %v %s", err, out)
+	}
+	want := rights(t, s.prog)
+	move := realSwap.move
+	defer func() { realSwap.move = move }()
+	realSwap.move = func(from, to string) error {
+		t.Errorf("renamed %s", from)
+		return move(from, to)
+	}
+	end := hold(t, s.prog)
+	for _, v := range []string{"v1.3.0", "v1.4.0"} {
+		if code := s.run("self-update", "--yes", "--to", v); code != 0 {
+			t.Fatalf("exit %d: %s", code, s.stderr)
+		}
+		if got := s.runs(t); got != v {
+			t.Errorf("the program is %s, want %s", got, v)
+		}
+		if got := rights(t, s.prog); got != want {
+			t.Errorf("rights %s, want %s", got, want)
+		}
+		s.cli.Version = v
+		if v == "v1.3.0" {
+			s.stdout.Reset()
+			if code := s.run("self-update", "--check"); code != 0 || !strings.Contains(s.stdout.String(), "still running") {
+				t.Errorf("--check while the old one runs: exit %d: %s", code, s.stdout)
+			}
+			end()
+		}
+	}
+	s.run("version")
+	s.wantOnly(t)
+
+	// A failure gives the old list back.
+	replace := realSwap.replace
+	defer func() { realSwap.replace = replace }()
+	realSwap.replace = func(string, string) error { return errDisk }
+	if code := s.run("self-update", "--yes", "--to", "v1.3.0"); code == 0 || rights(t, s.prog) != want {
+		t.Errorf("after a failure: exit %d, rights %s, want %s", code, rights(t, s.prog), want)
+	}
+	realSwap.replace = replace
+
+	// With the read-only mark as well.
+	if err := exec.Command("icacls", s.prog, "/reset").Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(s.prog, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("icacls", s.prog, "/reset").Run()
+		_ = os.Chmod(s.prog, 0o755)
+	})
+	only := func(who string) {
+		if out, err := exec.Command("icacls", s.prog, "/inheritance:r", "/grant:r", who+":(RX)").CombinedOutput(); err != nil {
+			t.Fatalf("icacls: %v %s", err, out)
+		}
+	}
+	only(strings.TrimSpace(string(who)))
+	if code := s.run("self-update", "--yes", "--to", "v1.3.0"); code != 0 {
+		t.Errorf("read-only: exit %d: %s", code, s.stderr)
+	}
+	if fi, err := os.Stat(s.prog); err != nil || fi.Mode().Perm()&0o200 != 0 || rights(t, s.prog) != want || s.runs(t) != "v1.3.0" {
+		t.Errorf("read-only: %v, %v, rights %s, %s", fi.Mode(), err, rights(t, s.prog), s.runs(t))
+	}
+	s.cli.Version = "v1.3.0"
+
+	// Where the owner may not change the list either, --check says so.
+	if err := exec.Command("icacls", s.prog, "/reset").Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(s.prog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	only("*S-1-3-4") // what the owner may do
+	s.stdout.Reset()
+	if code := s.run("self-update", "--check", "--json"); code != 0 || !strings.Contains(s.stdout.String(), "no_permission") {
+		t.Errorf("--check: exit %d: %s", code, s.stdout)
+	}
+}
+
+// In a deep folder the working folder's paths pass 260 characters, where
+// the program's own doesn't.
+func TestSelfUpdateInADeepFolder(t *testing.T) {
+	s := newSelf(t, "v1.2.0")
+	s.rel.publish("v1.3.0", selfprog(t, "v1.3.0"))
+	folder := filepath.Join(s.folder, strings.Repeat("a", 240-len(s.folder)))
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prog := filepath.Join(folder, "s.exe")
+	if err := os.Rename(s.prog, prog); err != nil {
+		t.Fatal(err)
+	}
+	s.prog, s.folder = prog, folder
+	if code := s.run("self-update", "--yes"); code != 0 {
+		t.Errorf("exit %d: %s", code, s.stderr)
+	}
+	if got := s.runs(t); got != "v1.3.0" {
+		t.Errorf("the program is %s", got)
+	}
+}

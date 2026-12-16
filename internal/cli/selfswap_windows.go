@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -73,23 +75,74 @@ func diskFlags(path string) (flags uint32, err error) {
 
 // replaceProgram puts next in the place of prog, which is running.
 func (c *CLI) replaceProgram(next, prog string) error {
-	// Windows replaces no file with the read-only mark. The new one has the
-	// mark already, if the old one did.
 	fi, err := os.Stat(prog)
 	if err != nil {
 		return err
 	}
+	restore, err := allowMarks(prog)
+	if err != nil {
+		return err
+	}
+	// Windows replaces no file with the read-only mark. The new one has the
+	// mark already, if the old one did.
 	marked := fi.Mode().Perm()&0o200 == 0
 	if marked {
-		if err := os.Chmod(prog, 0o600); err != nil {
-			return err
-		}
+		err = os.Chmod(prog, 0o600)
 	}
-	err = swapAside(c.swapOps(), next, prog, asidePath(prog))
-	if err != nil && marked {
-		_ = os.Chmod(prog, fi.Mode().Perm())
+	if err == nil {
+		err = swapAside(c.swapOps(), next, prog, asidePath(prog))
+	}
+	if err != nil {
+		if marked {
+			_ = os.Chmod(prog, fi.Mode().Perm())
+		}
+		restore()
 	}
 	return err
+}
+
+// allowMarks gives this user the right to change the program's attributes,
+// if the program's list of rights doesn't: Windows wants it for the second
+// name and for the read-only mark. Whoever owns a file may change its list.
+// The new program has the old list by then, so this ends with the old one;
+// if that stays, restore puts its list back.
+func allowMarks(prog string) (restore func(), err error) {
+	err = canOpen(prog, windows.FILE_WRITE_ATTRIBUTES)
+	if err == nil || !noRight(err) {
+		return func() {}, nil // anything else shows in the swap
+	}
+	who, err := me()
+	if err != nil {
+		return nil, err
+	}
+	old, err := windows.GetNamedSecurityInfo(prog, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return nil, err
+	}
+	head, entries, some := strings.Cut(old.String(), "(")
+	list := head + "(A;;0x100;;;" + who.String() + ")" // FILE_WRITE_ATTRIBUTES
+	if some {
+		list += "(" + entries
+	}
+	sd, err := windows.SecurityDescriptorFromString(list)
+	if err != nil {
+		return nil, err
+	}
+	if err := setRights(prog, sd); err != nil {
+		return nil, err
+	}
+	return func() { _ = setRights(prog, old) }, nil
+}
+
+// setRights gives path the list of rights in sd as it is. SetNamedSecurityInfo
+// would add what the folder gives.
+func setRights(path string, sd *windows.SECURITY_DESCRIPTOR) error {
+	h, err := openFor(path, windows.WRITE_DAC)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	return windows.SetKernelObjectSecurity(h, windows.DACL_SECURITY_INFORMATION, sd)
 }
 
 // mayReplace is nil unless the person may not replace prog. It changes
@@ -98,6 +151,12 @@ func mayReplace(prog string) error {
 	const addFile, addFolder = 0x2, 0x4 // FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY
 	for path, access := range map[string]uint32{filepath.Dir(prog): addFile | addFolder, prog: windows.DELETE} {
 		if err := canOpen(path, access); err != nil && noRight(err) {
+			return err
+		}
+	}
+	// See allowMarks.
+	if err := canOpen(prog, windows.FILE_WRITE_ATTRIBUTES); err != nil && noRight(err) {
+		if err := canOpen(prog, windows.WRITE_DAC); err != nil && noRight(err) {
 			return err
 		}
 	}
@@ -113,9 +172,18 @@ func mayRemove(path string) error {
 }
 
 // isRunning reports whether the program runs: Windows then lets nobody write
-// to its file.
+// to its file. Where the person may not write to it either, Windows doesn't
+// say which it is. Then it counts as running if they may remove it: the
+// start of this sheerglass has tried that already (tidySelf).
 func isRunning(path string) bool {
-	return errors.Is(canOpen(path, windows.FILE_WRITE_DATA), windows.ERROR_SHARING_VIOLATION)
+	err := canOpen(path, windows.FILE_WRITE_DATA)
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || err != nil && noRight(err) && mayRemove(path) == nil
+}
+
+// ownGroup keeps the console's Ctrl-C from a program that is started: this
+// one gets it, and ends the other.
+func ownGroup() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
 }
 
 // noRight reports whether err says that the person may not write there.
@@ -214,10 +282,13 @@ func ignoreNoRight(err error) error {
 	return err
 }
 
-// dressLike gives the new program the list of rights of prog, as it is, and
-// its read-only mark. A file keeps its rights when it is renamed, so without
+// dressLike gives the new program the read-only mark of prog and its list of
+// rights, as it is. The list comes last: it may not allow the mark. A file keeps its rights when it is renamed, so without
 // this it would stay private.
 func dressLike(next, prog string, mode fs.FileMode) error {
+	if err := os.Chmod(next, mode); err != nil {
+		return err
+	}
 	flags, err := diskFlags(next)
 	if err != nil {
 		return err
@@ -227,19 +298,9 @@ func dressLike(next, prog string, mode fs.FileMode) error {
 		if err != nil {
 			return err
 		}
-		h, err := openFor(next, windows.WRITE_DAC)
-		if err != nil {
-			return err
-		}
-		// Not SetNamedSecurityInfo: it would add what the working folder
-		// gives.
-		err = windows.SetKernelObjectSecurity(h, windows.DACL_SECURITY_INFORMATION, sd)
-		_ = windows.CloseHandle(h)
-		if err != nil {
-			return err
-		}
+		return setRights(next, sd)
 	}
-	return os.Chmod(next, mode)
+	return nil
 }
 
 // tryLock takes the lock on f, or reports that another process has it. It
