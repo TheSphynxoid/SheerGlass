@@ -167,7 +167,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		// The preview composes with the stored token, which this save replaces.
 		// Any other value that can't be read is named as itself.
 		e, _ := settings.Lookup("public.dns01_token")
-		if _, terr := s.vault.Resolve(ctx, s.systemScope(a.Org), settings.PlatformApp, e.VaultName); unreadable(terr) {
+		if _, terr := s.vault.Resolve(ctx, sc, settings.PlatformApp, e.VaultName); unreadable(terr) {
 			out, err = applied{effects: []string{effectNoPreview}}, nil
 		}
 	}
