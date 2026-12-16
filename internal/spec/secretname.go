@@ -79,7 +79,12 @@ var (
 	// name is at the start or after a separator, and one that says where to
 	// connect or as whom must be there too: a log format has neither.
 	pairPassword = regexp.MustCompile(`(?i)(?:^|[;\s])\s*(?:password|pwd)\s*=\s*("[^"]*"|'[^']*'|[^;\s]+)`)
-	pairAddress  = regexp.MustCompile(`(?i)(?:^|[;\s])\s*(?:server|host|data source|address|addr|initial catalog|database|dbname)\s*=\s*[^;\s%{<]`)
+	// jdbc:sqlserver://db;user=sa;password=... and
+	// jdbc:postgresql://db/app?user=a&password=...: after the address of a URL,
+	// with a user beside it. A link to a page that asks for a password has none.
+	paramPassword = regexp.MustCompile(`(?i)^\s*[a-z][a-z0-9+.:-]*://\S*[?&;](?:password|pwd)=([^&;#\s]+)`)
+	paramUser     = regexp.MustCompile(`(?i)[?&;](?:user|username|uid|userid)=[^&;#\s]`)
+	pairAddress   = regexp.MustCompile(`(?i)(?:^|[;\s])\s*(?:server|host|data source|address|addr|initial catalog|database|dbname)\s*=\s*[^;\s%{<]`)
 )
 
 // hasAddressPassword reports whether v is an address with a password written
@@ -89,10 +94,13 @@ func hasAddressPassword(v string) bool {
 	if slices.ContainsFunc(urlPassword.FindAllStringSubmatch(v, -1), written) || slices.ContainsFunc(dsnPassword.FindAllStringSubmatch(v, -1), written) {
 		return true
 	}
-	return pairAddress.MatchString(v) && slices.ContainsFunc(pairPassword.FindAllStringSubmatch(v, -1), func(m []string) bool {
+	// A template's empty place isn't a password: %p, {password}, <password>, ***.
+	real := func(m []string) bool {
 		p := strings.Trim(m[1], `"'`)
 		return written(m) && p != "" && !strings.ContainsAny(p[:1], "%{<*")
-	})
+	}
+	return pairAddress.MatchString(v) && slices.ContainsFunc(pairPassword.FindAllStringSubmatch(v, -1), real) ||
+		paramUser.MatchString(v) && slices.ContainsFunc(paramPassword.FindAllStringSubmatch(v, -1), real)
 }
 
 // plainAnswers are values no secret has: the variable is a switch, or not set.

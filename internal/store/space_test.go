@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,8 +38,8 @@ func TestSpaceFor(t *testing.T) {
 		step                SpaceStep
 		size, need, reserve int64
 	}{
-		{SpaceToEncrypt, mb, 4 * mb, 4 * mb}, {SpaceToScrub, mb, 3 * mb, 3 * mb},
-		{SpaceToEncrypt, gb, 4 * gb, gb}, {SpaceToScrub, gb, 3 * gb, gb},
+		{SpaceToEncrypt, mb, 4 * mb, 4 * mb}, {SpaceToScrub, mb, 5 * mb / 2, 5 * mb / 2},
+		{SpaceToEncrypt, gb, 4 * gb, gb}, {SpaceToScrub, gb, 5 * gb / 2, gb},
 	} {
 		if need, reserve := SpaceFor(c.step, c.size); need != c.need || reserve != c.reserve {
 			t.Errorf("step %d of %d bytes: %d and %d, want %d and %d", c.step, c.size, need, reserve, c.need, c.reserve)
@@ -156,5 +158,89 @@ func TestScrubIsPutOffWithoutSpace(t *testing.T) {
 	}
 	if got := filesHold(t, path, gone...); len(got) > 0 {
 		t.Errorf("still there: %v", got)
+	}
+}
+
+// enlarge adds n audit entries of about 2 KB, as by a release before v0.19.0.
+func enlarge(t *testing.T, path string, n int) {
+	t.Helper()
+	onFile(t, path, func(db *sql.DB) {
+		mustExec(t, db, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash)
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+			SELECT 'default', 1000000+i, 'a', 'cli', 3, 'x', 'y', '', '{"k":"'||hex(randomblob(800))||'"}', i, 'p', 'h' FROM n`, n)
+	})
+}
+
+// A disk that has just the space that the migration wants gets its scrub in the
+// same start: the migration leaves a file twice as large and a WAL, and neither
+// counts as data. SG_LARGE=1 tries 50 and 210 MB too.
+func TestScrubFitsWhereTheMigrationDid(t *testing.T) {
+	sizes := []int{0, 2000}
+	if os.Getenv("SG_LARGE") != "" {
+		sizes = append(sizes, 25_000, 100_000)
+	}
+	for _, n := range sizes {
+		t.Run(fmt.Sprint(n, " entries"), func(t *testing.T) {
+			path, gone := usedCopy(t, "v0_18_0")
+			if n > 0 {
+				enlarge(t, path, n)
+			}
+			size, err := databaseSize(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			used := func() (all int64) {
+				es, err := os.ReadDir(filepath.Dir(path))
+				if err != nil {
+					t.Error(err)
+				}
+				for _, e := range es {
+					if fi, err := e.Info(); err == nil {
+						all += fi.Size()
+					}
+				}
+				return all
+			}
+			need, reserve := SpaceFor(SpaceToEncrypt, size)
+			disk := used() + need + reserve
+			freeIs(t, func() int64 { return disk - used() })
+			s, err := Open(path, fixtureOptions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			content, err := s.contentSize(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			free := disk - used()
+			if err := s.Scrub(context.Background(), false, nil); err != nil {
+				t.Fatal(err)
+			}
+			after := used()
+			t.Logf("%d bytes before; after the migration %d were free; content %d, and the new file %d", size, free, content, after)
+			if off := float64(after) / float64(content); off > 1.15 || off < 0.8 {
+				t.Errorf("the new file has %.2f times the size that was told", off)
+			}
+			if got := filesHold(t, path, gone...); len(got) > 0 {
+				t.Errorf("still there: %v", got)
+			}
+		})
+	}
+}
+
+// The copies can hold the space that the scrub lacks: they go before it is
+// looked at.
+func TestScrubRemovesTheCopiesFirst(t *testing.T) {
+	path, _ := usedCopy(t, "v0_18_0")
+	s, err := Open(path, fixtureOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var free atomic.Int64
+	freeIs(t, free.Load)
+	if err := s.Scrub(context.Background(), false, func() error { free.Store(1 << 40); return nil }); err != nil {
+		t.Error(err)
 	}
 }

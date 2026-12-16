@@ -132,7 +132,12 @@ func OpenContext(ctx context.Context, path string, o Options) (*Store, error) {
 	s := &Store{db: db, q: db, ring: ring, path: path}
 	mctx, done := ctx, func(err error) error { return err }
 	if encrypts {
-		mctx, done = watchSpace(ctx, path, SpaceToEncrypt)
+		size, err := databaseSize(path)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		mctx, done = watchSpace(ctx, path, SpaceToEncrypt, size)
 	}
 	if err := done(s.migrate(mctx, migs, o)); err != nil {
 		db.Close()

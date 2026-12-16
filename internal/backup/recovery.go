@@ -57,6 +57,9 @@ func SelfRecoveryPassword(master []byte) (string, error) {
 // key opens, and none could be added.
 var ErrNoRecoveryKey = errors.New("the recovery key cannot open the state backup")
 
+// recoveryPasswordFile is the password file's name in a run's folder.
+const recoveryPasswordFile = "recovery-password"
+
 // ensureRecoveryKey makes sure t's repository has a key the recovery
 // password opens: it tries the recovery password, and when that fails adds
 // it as a new key (restic key add, authorised by t's own password), then
@@ -71,7 +74,7 @@ func (s *Self) ensureRecoveryKey(ctx context.Context, t model.BackupTarget, dir 
 	if err := s.Restic.run(ctx, rt, []string{"cat", "config"}, nil, io.Discard); err == nil {
 		return nil
 	}
-	f := filepath.Join(dir, "recovery-password")
+	f := filepath.Join(dir, recoveryPasswordFile)
 	if err := os.WriteFile(f, []byte(pw), 0o600); err != nil {
 		return fmt.Errorf("%w: write the password file: %v", ErrNoRecoveryKey, err)
 	}

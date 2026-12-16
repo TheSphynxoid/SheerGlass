@@ -27,6 +27,9 @@ const (
 	SelfCopyPrefix = "self-backup-"
 )
 
+// SelfCopyFiles is every file that a run can have in its folder.
+var SelfCopyFiles = []string{selfFile, selfFile + "-wal", selfFile + "-shm", selfFile + "-journal", recoveryPasswordFile}
+
 // NoSelfBackup is what status shows first when the control plane's state
 // has no off-box backup target.
 const NoSelfBackup = "SheerGlass state: not backed up off-box"

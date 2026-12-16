@@ -24,9 +24,11 @@ const (
 	SpaceToScrub
 )
 
-// spaceTimes is how many times the database's size a step needs, its WAL and
-// temporary files included: measured 3.2 and a little over 2 at most.
-var spaceTimes = map[SpaceStep]int64{SpaceToEncrypt: 4, SpaceToScrub: 3}
+// spaceTenths is how many tenths of the database's size a step needs, its WAL
+// and temporary files included. Measured: 3.2 times the old database with its
+// WAL at most, for the migration; a little over 2 times what is in the
+// database (contentSize), for the scrub.
+var spaceTenths = map[SpaceStep]int64{SpaceToEncrypt: 40, SpaceToScrub: 25}
 
 // maxSpaceReserve is the most that must stay free for everything else.
 const maxSpaceReserve = 1 << 30
@@ -35,7 +37,7 @@ const maxSpaceReserve = 1 << 30
 // free beyond that for the others on the disk: as much again, 1 GiB at most. So
 // the step takes no more than half of what is free, unless 1 GiB stays.
 func SpaceFor(step SpaceStep, size int64) (need, reserve int64) {
-	need = spaceTimes[step] * size
+	need = spaceTenths[step] * size / 10
 	return need, min(need, maxSpaceReserve)
 }
 
@@ -75,6 +77,12 @@ func CheckSpace(path string, step SpaceStep) error {
 	if err != nil {
 		return err
 	}
+	return checkSpace(path, step, size)
+}
+
+// checkSpace is CheckSpace for a database at path, its links followed, that
+// counts as size bytes.
+func checkSpace(path string, step SpaceStep, size int64) error {
 	dir := filepath.Dir(path)
 	need, reserve := SpaceFor(step, size)
 	if free, ok := diskFree(dir); ok && free < need+reserve {
@@ -102,14 +110,13 @@ const spaceEvery = 200 * time.Millisecond
 // spaceLow is called once watchSpace has ended its context; for tests.
 var spaceLow = func() {}
 
-// watchSpace is ctx for step on the database at path. It ends when something
-// else uses the space up, with half of the reserve still free: SQLite then
+// watchSpace is ctx for step on the database at path, of size bytes. It ends when
+// something else uses the space up, with half of the reserve still free: SQLite then
 // stops and undoes the step. done ends the watch, and returns err or, when the
 // space was the reason for it, a *NoSpaceError.
-func watchSpace(ctx context.Context, path string, step SpaceStep) (_ context.Context, done func(err error) error) {
-	size, err := databaseSize(path)
+func watchSpace(ctx context.Context, path string, step SpaceStep, size int64) (_ context.Context, done func(err error) error) {
 	dir := filepath.Dir(path)
-	if _, ok := diskFree(dir); err != nil || !ok {
+	if _, ok := diskFree(dir); !ok {
 		return ctx, func(err error) error { return err }
 	}
 	need, reserve := SpaceFor(step, size)

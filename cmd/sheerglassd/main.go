@@ -875,6 +875,9 @@ func readState(cfgPath string) (*stateFiles, error) {
 	return &stateFiles{cfg: cfg, legacy: legacy, master: master}, nil
 }
 
+// openStore is store.OpenContext; tests replace it.
+var openStore = store.OpenContext
+
 // openServer is readState and open, for a caller that waits for both.
 func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, error) {
 	f, err := readState(cfgPath)
@@ -894,7 +897,15 @@ func (f *stateFiles) open(ctx context.Context, report func(phase string, done, t
 	cfg := f.cfg
 	o := dbOptions(f.master)
 	o.Progress = report
-	st, err := store.OpenContext(ctx, filepath.Join(cfg.StateDir, stateDB), o)
+	st, err := openStore(ctx, filepath.Join(cfg.StateDir, stateDB), o)
+	if full := new(store.NoSpaceError); errors.As(err, &full) && !full.Stopped {
+		// Old copies can hold the space that is missing. Only now: a database
+		// that can't be opened may need one of them.
+		if cerr := f.removeCopies(logw); cerr != nil {
+			fmt.Fprintf(logw, "sheerglassd: ERROR: copies of the state database may be left beside it: %v\n", cerr)
+		}
+		st, err = openStore(ctx, filepath.Join(cfg.StateDir, stateDB), o)
+	}
 	if err != nil {
 		return nil, wrongKey(err, cfg.StateDir)
 	}

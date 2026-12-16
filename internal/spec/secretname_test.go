@@ -77,6 +77,12 @@ func TestLiteralSecretLine(t *testing.T) {
 		{"CONN", "Server=db;User=sa;Password=${secrets.DB}", ""}, {"CONN", "Server=db;User=sa;Password=${hunter-marker}", "url"}, {"CONN", "Server=db;Integrated Security=true", ""},
 		{"CONN", "Server=db;Password=;User=sa", ""}, {"CONN", "Server={host};User={user};Password={password}", ""}, {"LOG_FORMAT", "user=%u password=%p host=%h", ""},
 		{"HINT", "set password=... in the file", ""}, {"FLAGS", "--host=db --password-file=/run/pw", ""}, {"RULES", "host=required;password_min_length=12", ""},
+		{"JDBC", "jdbc:sqlserver://db:1433;databaseName=app;user=sa;password=hunter2;encrypt=true", "url"}, {"JDBC", "jdbc:postgresql://db/app?user=a&password=hunter2", "url"},
+		{"JDBC", "jdbc:postgresql://db/app?password=hunter2&user=a&ssl=true", "url"}, {"JDBC", "jdbc:postgresql://db/app?user=a&password=${hunter-marker}", "url"},
+		{"JDBC", "jdbc:postgresql://db/app?user=a&password=${secrets.DB}", ""}, {"JDBC", "jdbc:sqlserver://db;user=sa;password={password}", ""},
+		{"JDBC", "jdbc:postgresql://db/app?user=a&password=&ssl=true", ""}, {"JDBC", "jdbc:postgresql://db/app?user=a", ""}, {"JDBC", "jdbc:sqlserver://db;integratedSecurity=true", ""},
+		{"HELP_URL", "https://example.net/reset?password=forgotten", ""}, {"HELP_URL", "https://example.net/login?user=me&password_min_length=12", ""},
+		{"LOGIN_URL", "https://example.net/login?user=%u&password=%p", ""}, {"NEXT", "/login?user=a&password=b", ""},
 		{"SITE", "https://example.net:8443/@user", ""}, {"MAIL", "smtp://mail.example.net:25?from=a@example.net", ""}, {"PROXY", "http://proxy:3128", ""},
 	} {
 		a := &App{Services: map[string]Service{"web": {Env: map[string]string{c.name: c.value}}}}

@@ -113,7 +113,7 @@ func restoreDB(snap, db string) error {
 		return err
 	}
 	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(db), "."+filepath.Base(db)+".restore-*")
+	tmp, err := os.CreateTemp(filepath.Dir(db), "."+filepath.Base(db)+restoreCopyMark+"*")
 	if err != nil {
 		return err
 	}

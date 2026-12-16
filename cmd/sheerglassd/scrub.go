@@ -27,17 +27,7 @@ func scrubAtStart(ctx context.Context, f *stateFiles, st *store.Store, report fu
 	if ctx.Err() != nil {
 		return
 	}
-	stateDir := f.cfg.StateDir
-	copies := func() error {
-		if !f.locked {
-			return errors.New("whether another server uses the folder can't be told, so none was looked for")
-		}
-		gone, err := removeCopies(stateDir, time.Now())
-		for _, name := range gone {
-			fmt.Fprintf(logw, "sheerglassd: removed %s, a copy of the state database that a stopped backup or restore had left\n", filepath.Join(stateDir, name))
-		}
-		return err
-	}
+	copies := func() error { return f.removeCopies(logw) }
 	state, err := st.ScrubState(ctx)
 	if err != nil {
 		fmt.Fprintf(logw, "sheerglassd: ERROR: %v\n", err)
@@ -71,6 +61,22 @@ func scrubAtStart(ctx context.Context, f *stateFiles, st *store.Store, report fu
 		fmt.Fprintf(logw, "sheerglassd: ERROR: the plain text of before v0.19.0 could not be removed from the state database, and the server starts all the same: %v. "+
 			"The next start tries again; or %s\n", err, how)
 	}
+}
+
+// removeCopies removes old copies of the database from the state folder, and
+// names in the log each that goes and each with such a name that stays.
+func (f *stateFiles) removeCopies(logw io.Writer) error {
+	if !f.locked {
+		return errors.New("whether another server uses the folder can't be told, so none was looked for")
+	}
+	did, err := removeCopies(f.cfg.StateDir, time.Now())
+	for _, name := range did.gone {
+		fmt.Fprintf(logw, "sheerglassd: removed %s, a copy of the state database that a stopped backup or restore had left\n", filepath.Join(f.cfg.StateDir, name))
+	}
+	for _, d := range did.doubt {
+		fmt.Fprintf(logw, "sheerglassd: WARNING: %s\n", d)
+	}
+	return err
 }
 
 // runScrub is `sheerglassd scrub`: what a start does by itself, for a database
@@ -113,9 +119,12 @@ func runScrub(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "Writing the state database anew (%d MB). Leave the server stopped until this is done, %s.\n", fi.Size()/1e6, scrubTime(fi.Size()))
 	began := time.Now()
 	if err := st.Scrub(ctx, true, func() error {
-		gone, err := removeCopies(cfg.StateDir, time.Now())
-		for _, name := range gone {
+		did, err := removeCopies(cfg.StateDir, time.Now())
+		for _, name := range did.gone {
 			fmt.Fprintf(out, "Removed %s, a copy that a stopped backup or restore had left.\n", filepath.Join(cfg.StateDir, name))
+		}
+		for _, d := range did.doubt {
+			fmt.Fprintf(out, "%s.\n", d)
 		}
 		return err
 	}); errors.Is(err, store.ErrCopiesLeft) {
@@ -123,7 +132,7 @@ func runScrub(args []string, out io.Writer) error {
 	} else if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Done in %s: the state database holds no plain text of before v0.19.0 any more, and no old copy of it is left in its folder. Start the server: sudo systemctl start sheerglassd.socket sheerglassd\n",
+	fmt.Fprintf(out, "Done in %s: the state database holds no plain text of before v0.19.0 any more, and its folder no copy that SheerGlass left. Start the server: sudo systemctl start sheerglassd.socket sheerglassd\n",
 		time.Since(began).Round(time.Second))
 	return nil
 }

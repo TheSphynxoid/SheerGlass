@@ -245,8 +245,9 @@ waits for 10 seconds at most and is then refused with `503` and the code
 themselves. The same is in `/var/lib/sheerglassd/start-progress.json`.
 
 Both need free space beside the database for a while: up to 4 times its size, and
-3 times for writing it anew alone. As much again must stay free for the apps on
-that disk, 1 GB at most. Without it:
+2.5 times what is in it for writing it anew alone. As much again must stay free
+for the apps on that disk, 1 GB at most. Old copies of the database (below) are
+removed first if they take that space. Without it:
 
 - the encryption doesn't begin, and the server doesn't start. Its log says how
   much is needed and where. Free the space and start it again;
@@ -268,9 +269,12 @@ sudo systemctl start sheerglassd.socket sheerglassd
 
 A state backup, a restore or a rollback that was killed can leave a whole copy of
 the database in that folder (`self-backup-...`, `state.db.restore`,
-`.state.db.restore-...`). Each start removes them, and so does the command. The
-log names those that it can't remove. A copy that you made yourself under another
-name stays.
+`.state.db.restore-...`). Each start removes them, and so does the command, but
+only what SheerGlass certainly made. Anything else of such a name stays, and the
+log names it: a folder with a date or a small number in its name or with another
+file in it, a link, a `state.db.restore` that is a whole database. If it holds a
+copy that you don't need, remove it yourself. A copy under a name of your own
+stays too, and nothing tells you of it.
 
 This cleans the file, not the disk. Blocks that an older release gave back to
 the disk, and those of SQLite's temporary files, which are in the state folder

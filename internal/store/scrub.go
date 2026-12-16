@@ -49,17 +49,17 @@ func (s *Store) ScrubState(ctx context.Context) (ScrubState, error) {
 // with its error.
 var scrubHook func(step string) error
 
-// Scrub removes the old plain text: it empties the WAL, writes the database
-// anew, and empties the WAL again. Then copies, unless it is nil, removes the
-// copies of the database that something left beside it. It is done only when
-// all of it is, and then nothing is left to do; where only the copies are left,
-// the next call has only those to do. force does it all, and forgets earlier
-// tries.
+// Scrub removes the old plain text. copies, unless it is nil, comes first: it
+// removes the copies of the database that something left beside it, which may
+// hold the very space that the rest needs. Then Scrub empties the WAL, writes
+// the database anew, and empties the WAL again. It is done only when all of it
+// is, and then nothing is left to do; where only copies are left, the next call
+// has only those to do. force does it all, and forgets earlier tries.
 // Nobody can write meanwhile, so nothing else may be using the database. One
 // that is stopped at any point leaves the database as it was, and the next
 // call starts over.
-// Without the free space for it (CheckSpace) it doesn't begin, and it stops if
-// the space runs low: a *NoSpaceError, which counts as no try.
+// Without the free space for it (SpaceToScrub) it doesn't begin, and it stops
+// if the space runs low: a *NoSpaceError, which counts as no try.
 func (s *Store) Scrub(ctx context.Context, force bool, copies func() error) error {
 	if s.tx {
 		return errors.New("store: Scrub in a transaction")
@@ -68,27 +68,27 @@ func (s *Store) Scrub(ctx context.Context, force bool, copies func() error) erro
 	if err != nil {
 		return err
 	}
+	if !st.Pending && !force {
+		return nil
+	}
+	var left error
+	if copies != nil {
+		left = copies()
+	}
 	switch {
 	case force:
 		st = ScrubState{}
-	case !st.Pending:
-		return nil
 	case !st.DoneAt.IsZero():
-		return s.scrubCopies(ctx, copies)
+		return s.scrubDone(ctx, left)
 	case st.Attempts >= maxScrubTries:
-		return ErrScrubGivenUp
-	}
-	if err := CheckSpace(s.path, SpaceToScrub); err != nil {
-		return fmt.Errorf("store: scrub: %w", err)
+		return errors.Join(ErrScrubGivenUp, left)
 	}
 	// Counted first: a try that kills the server counts too.
 	if _, err := s.db.ExecContext(ctx, `UPDATE at_rest SET scrub='pending', scrub_attempts=?, scrubbed_at=0 WHERE id=1`, st.Attempts+1); err != nil {
-		return fmt.Errorf("store: scrub: %w", err)
+		return errors.Join(fmt.Errorf("store: scrub: %w", err), left)
 	}
-	wctx, done := watchSpace(ctx, s.path, SpaceToScrub)
-	err = done(s.scrub(wctx))
-	if err == nil {
-		return s.scrubCopies(ctx, copies)
+	if err = s.scrub(ctx); err == nil {
+		return s.scrubDone(ctx, left)
 	}
 	after := context.WithoutCancel(ctx)
 	var full *NoSpaceError
@@ -101,16 +101,30 @@ func (s *Store) Scrub(ctx context.Context, force bool, copies func() error) erro
 	// The WAL can have grown to the size of the database. Whether this works
 	// says nothing new.
 	_ = s.emptyWAL(after)
-	return fmt.Errorf("store: scrub: %w", err)
+	return errors.Join(fmt.Errorf("store: scrub: %w", err), left)
 }
 
-func (s *Store) scrub(ctx context.Context) error {
+func (s *Store) scrub(ctx context.Context) (err error) {
+	done := func(err error) error { return err }
+	defer func() { err = done(err) }()
 	for _, step := range []struct {
 		name string
 		do   func() error
 	}{
-		// Else the migration's WAL stays beside VACUUM's at its full size.
+		// Else the migration's WAL, as large as the database, stays beside
+		// VACUUM's, and takes the space that is looked at next.
 		{"checkpoint", func() error { return s.emptyWAL(ctx) }},
+		{"space", func() error {
+			size, err := s.contentSize(ctx)
+			if err != nil {
+				return err
+			}
+			if err := checkSpace(s.path, SpaceToScrub, size); err != nil {
+				return err
+			}
+			ctx, done = watchSpace(ctx, s.path, SpaceToScrub, size)
+			return nil
+		}},
 		{"vacuum", func() error { _, err := s.db.ExecContext(ctx, `VACUUM`); return err }},
 		{"last checkpoint", func() error { return s.emptyWAL(ctx) }},
 		{"mark", func() error {
@@ -130,17 +144,32 @@ func (s *Store) scrub(ctx context.Context) error {
 	return nil
 }
 
-// scrubCopies is the last part of a scrub.
-func (s *Store) scrubCopies(ctx context.Context, copies func() error) error {
-	if copies != nil {
-		if err := copies(); err != nil {
-			return fmt.Errorf("%w: %w", ErrCopiesLeft, err)
-		}
+// scrubDone is the last part of a scrub; left is what the copies' removal
+// returned.
+func (s *Store) scrubDone(ctx context.Context, left error) error {
+	if left != nil {
+		return fmt.Errorf("%w: %w", ErrCopiesLeft, left)
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE at_rest SET scrub='done' WHERE id=1`); err != nil {
 		return fmt.Errorf("store: scrub: %w", err)
 	}
 	return nil
+}
+
+// contentSize is about the size of the file that VACUUM writes. After the
+// migration the present one says little: whole pages are free, and half of most
+// others is. So it is told from the rows of each table and index: as many of
+// their average size as fit go on a page. Pages of large values are full.
+func (s *Store) contentSize(ctx context.Context) (int64, error) {
+	var n int64
+	if err := s.db.QueryRowContext(ctx, `SELECT SUM(size) FROM (
+		SELECT MAX(pgsize) * CASE WHEN pagetype='leaf' AND SUM(ncell)>0
+			THEN MIN(COUNT(*), 1 + SUM(ncell) / MAX(1, MAX(pgsize) * SUM(ncell) / SUM(pgsize-unused)))
+			ELSE COUNT(*) END AS size
+		FROM dbstat GROUP BY name, pagetype)`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("measure the database: %w", err)
+	}
+	return n, nil
 }
 
 // emptyWAL moves all of the WAL into the database and truncates it. A reader
