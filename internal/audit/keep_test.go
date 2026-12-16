@@ -2,6 +2,8 @@ package audit
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -228,6 +230,18 @@ func TestHeadsFileGone(t *testing.T) {
 			}
 			return os.WriteFile(p, b, 0o600)
 		},
+		"signed with another key": func(p string) error {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			_, priv, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				return err
+			}
+			body, _, _ := strings.Cut(strings.TrimPrefix(string(b), keptMagic), "\n")
+			return os.WriteFile(p, fmt.Appendf(nil, "%s%s\n%x %x\n", keptMagic, body, priv.Public(), ed25519.Sign(priv, parts(tagKept, body))), 0o600)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := attacked(t, true)
@@ -305,6 +319,68 @@ func TestHeadsFileAndAnOlderDatabase(t *testing.T) {
 	}
 	must(t, c.accept(t, "vera", "rolled back"))
 	c.stopped(t).intact(t, "accepted", "o1")
+}
+
+// The newest entries written anew, and more of them, all signed with the present
+// key: the file still has the hash of what was there.
+func TestRewrittenSinceTheFile(t *testing.T) {
+	b := newBox(t)
+	b.add(t, "o1", 2)
+	b.move(t)
+	early := b.copied(t)
+	b.add(t, "o1", 3)
+	b.keep(t)
+	raw, err := os.ReadFile(filepath.Join(b.dir, HeadsFile))
+	must(t, err)
+	early.add(t, "o1", 5) // the same key
+	must(t, os.WriteFile(filepath.Join(early.dir, HeadsFile), raw, 0o600))
+	if p := early.forgetful().checkAll(t).Problems; len(p) != 1 || p[0] != (Problem{"o1", 5, 5, ReasonHead}) {
+		t.Errorf("reported: %+v", p)
+	}
+}
+
+// Two processes write to one box, as the server and a command do: neither takes
+// out of the file what the other put in.
+func TestHeadsFileNeverSaysLess(t *testing.T) {
+	b := newBox(t)
+	b.add(t, "o1", 1)
+	b.keep(t)
+	c := b.reopened(t)
+	c.add(t, "o1", 4)
+	c.add(t, "o3", 1)
+	c.keep(t)
+	b.add(t, "o2", 1) // b knows nothing of the others
+	b.keep(t)
+	raw, err := os.ReadFile(filepath.Join(b.dir, HeadsFile))
+	must(t, err)
+	for _, want := range []string{`{"org":"o1","seq":5,`, `{"org":"o2","seq":1,`, `{"org":"o3","seq":1,`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("the file lacks %s: %s", want, raw)
+		}
+	}
+}
+
+// What the file says is on the disk first, or a power cut would look like a cut
+// log.
+func TestHeadsFileAfterTheDatabase(t *testing.T) {
+	b := newBox(t)
+	b.add(t, "o1", 1)
+	was := b.int(t, `SELECT user_version FROM pragma_user_version`)
+	synced := false
+	defer func() { afterStep = func(string) error { return nil } }()
+	afterStep = func(step string) error {
+		if step == "database flushed" {
+			synced = true
+		}
+		if step == "heads written" && !synced {
+			t.Error("the file was written before the database was flushed")
+		}
+		return nil
+	}
+	b.keep(t)
+	if !synced || b.int(t, `SELECT user_version FROM pragma_user_version`) != was {
+		t.Errorf("flushed: %v; or the database's own number changed", synced)
+	}
 }
 
 // The running server writes the file once a minute, if there is anything to say,

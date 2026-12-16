@@ -283,6 +283,9 @@ func (l *Log) keep(ctx context.Context, mine keptNow) error {
 	if err := l.st.Durable(ctx); err != nil {
 		return err
 	}
+	if err := afterStep("database flushed"); err != nil {
+		return err
+	}
 	return l.st.Tx(ctx, func(tx *store.Store) error {
 		if now, ok, err := tx.AuditPeriod(ctx, 0); err != nil {
 			return err
