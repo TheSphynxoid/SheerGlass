@@ -129,6 +129,12 @@ listed.
   routed and `status` warns `edge-gateway-unknown`. Restarting Docker
   helps. Fix if it matters: read the gateway from a container on the
   network.
+- **Docker 24 to 26 lists a stopped container as running for a moment.**
+  The list follows the inspect by some milliseconds. A report made at the
+  stop's event can still say running, and the 60 s check corrects it; an
+  apply in that moment keeps the stopped container instead of starting it.
+  Four tests of the Docker driver that stop a container and apply at once
+  fail there. Fix: take the state from the inspect too.
 - **A roll can wait about twice the health wait.** The new container has
   the health wait (2 min) to get healthy, then up to the health wait again
   to pass its check after it rejoins its networks; a deploy with several
