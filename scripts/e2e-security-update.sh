@@ -876,7 +876,7 @@ full_disk() {
 	is "the last check in order stays" "$before" "$(ok_at)"
 	state_is affected
 	out=$(cli upgrade --to v0.21.1 --yes 2>&1)
-	echo "      (the upgrade says: $(echo "$out" | tail -n 1))"
+	has "the upgrade names a full disk" "full disk" "$out"
 	is "it still runs" v0.21.0 "$(running)"
 	free $UPD
 	is "nothing is left over" "" "$(ls -A $UPD | grep -v 'json$\|lock\|lost+found')"
@@ -884,7 +884,8 @@ full_disk() {
 	say "A full disk under the backup of an upgrade"
 	fill /root/sheerglass-backups
 	out=$(cli upgrade --to v0.21.1 --yes 2>&1)
-	echo "      (the upgrade says: $(echo "$out" | tail -n 1))"
+	has "the upgrade names the full disk" "no space left on device" "$out"
+	hasnt "and blames no other upgrade" "another upgrade" "$out"
 	free /root/sheerglass-backups
 	is "it still runs" v0.21.0 "$(running)"
 	is "the agent too" v0.21.0 "$(sheerglass-agent version)"
@@ -924,18 +925,10 @@ interrupted() {
 	is "killed, it leaves" fetching "$(status_of state)"
 	is "it still runs" v0.21.0 "$(running)"
 	mode ok
-	clock_was_ahead
 	out=$(cli upgrade --to v0.21.1 --yes 2>&1)
-	echo "      (asked again at once: $(echo "$out" | tail -n 1))"
+	has "asked again at once, it is refused" "already running" "$out"
 	is "that changes nothing" v0.21.0 "$(running)"
-	py shift status.json -$((76 * 60)) at
-	echo "      (76 minutes later, its stored time moved back; the disk of the database is full)"
-	fill /var/lib/sheerglassd
-	cli upgrade --to v0.21.1 --yes 2>&1 | tail -n 1
-	free /var/lib/sheerglassd
-	is "the database is whole" ok "$(sql 'PRAGMA integrity_check')"
-	# Whether it went in depends on the room left inside the database's files.
-	runs v0.21.1 || cli upgrade --to v0.21.1 --yes 2>&1 | tail -n 1
+	clock_was_ahead
 	settled v0.21.1 SG-2026-903
 }
 
@@ -944,26 +937,54 @@ interrupted() {
 clock_was_ahead() {
 	say "The clock was 30 days ahead when that upgrade was cut off (its stored time moved)"
 	cp $UPD/status.json $W/status.cut
-	cli settings set updates.auto_patch=true >/dev/null
-	py shift status.json $((30 * 86400)) at
-	out=$(cli upgrade --to v0.21.1 --yes --no-wait 2>&1)
-	echo "      (asked by hand: $out)"
-	hasnt "a person can ask for the patch" "already running" "$out"
-	checked none
+	cut_ahead() { cp $W/status.cut $UPD/status.json; py shift status.json $((30 * 86400)) at; }
+	cut_off() {
+		is "$1, the server calls it" failed "$(get /v1/update "d['last']['state']")"
+		has "$1, it says why" "interrupted" "$(get /v1/update "d['last']['message']")"
+		page=$(py page /settings/updates)
+		has "$1, the page offers the patch" "Upgrade to v0.21.1" "$page"
+		hasnt "$1, the page shows no download" "Downloading" "$page"
+	}
+	cut_ahead
+	cut_off "At once"
 	restart
-	echo "      (the fix: install $(fixof SG-2026-903 install_version), by itself: $(fixof SG-2026-903 automatic))"
-	echo "      (status: $(cli status 2>&1 | grep SG-2026-903))"
-	echo "      (the page: $(py page /settings/updates | grep -o 'Last attempt.*' | head -c 300))"
+	cut_off "After a restart of the server"
+	is "the file is still as it was" fetching "$(status_of state)"
+	checked none
+	is "the check marks it" failed "$(status_of state)"
+	has "and says why" "interrupted" "$(status_of message)"
+
+	say "While another process holds the upgrade lock, it counts as running"
+	cut_ahead
+	flock /run/sheerglass-upgrade.lock sleep 60 &
+	sleep 2
+	is "the server calls it" fetching "$(get /v1/update "d['last']['state']")"
+	has "a second upgrade is refused" "already running" "$(cli upgrade --to v0.21.1 --yes --no-wait 2>&1)"
+	checked none
+	is "the check leaves it" fetching "$(status_of state)"
+	wait $!
+	is "the lock is free: the server calls it" failed "$(get /v1/update "d['last']['state']")"
+
+	# v0.21.9 was never published, so this can't put the patch in.
+	say "It is asked for with the database's disk full"
+	fill /var/lib/sheerglassd
+	out=$(cli upgrade --to v0.21.9 --yes 2>&1)
+	free /var/lib/sheerglassd
+	echo "      ($(echo "$out" | tail -n 1))"
+	hasnt "it is not called running" "already running" "$out"
+	# Whether it is stored depends on the room left inside the database's files.
+	hasnt "no bare internal error" "internal error" "$out"
+	is "it still runs" v0.21.0 "$(running)"
+	is "the database is whole" ok "$(sql 'PRAGMA integrity_check')"
+
+	say "The patch installs itself, as promised"
+	cut_ahead
+	cli settings set updates.auto_patch=true >/dev/null
+	is "the promise" True "$(fixof SG-2026-903 automatic)"
+	restart
 	within 400 "the patch installs itself" runs v0.21.1
-	[ "$(running)" = v0.21.0 ] || return
-	is "the promise to install it is gone, as it is not kept" False "$(fixof SG-2026-903 automatic)"
-	# When it ends: 75 minutes after the stored time.
-	cp $W/status.cut $UPD/status.json
-	py shift status.json $(($(date +%s) - 75 * 60 + 60 - $(date -d "$(status_of at)" +%s))) at
-	out=$(cli upgrade --to v0.21.1 --yes --no-wait 2>&1)
-	has "a minute before 75 minutes have passed it is refused" "already running" "$out"
+	within 120 "the upgrade ends" finished
 	cli settings set updates.auto_patch=false >/dev/null
-	cp $W/status.cut $UPD/status.json
 }
 
 # doc_commands: the commands under "When `older` stays" in docs/install.md,
