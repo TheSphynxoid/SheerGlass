@@ -94,7 +94,8 @@ type fakeEngine struct {
 	calls      []string
 	nextID     int
 	// api is the API version the engine speaks ("" is 1.52). One below
-	// 1.52 (Docker before 29) leaves health out of the container list.
+	// 1.52 (Docker before 29) leaves health out of the container list, and
+	// one below 1.44 (before 25) refuses a container on two networks.
 	// gone are the containers (by id) listed but removed by the time they
 	// are inspected.
 	api  string
@@ -240,6 +241,11 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				NetworkingConfig *network.NetworkingConfig
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			if nc := body.NetworkingConfig; nc != nil && len(nc.EndpointsConfig) > 1 && versions.LessThan(api, "1.44") {
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"message":"Container cannot be connected to network endpoints: n1, n2"}`))
+				return
+			}
 			cfg := body.Config
 			f.created = append(f.created, client.ContainerCreateOptions{Name: r.URL.Query().Get("name"),
 				Config: &cfg, HostConfig: body.HostConfig, NetworkingConfig: body.NetworkingConfig})

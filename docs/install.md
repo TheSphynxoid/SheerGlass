@@ -2852,9 +2852,12 @@ working there.
 Docker client negotiates the API version with the daemon and refuses only one
 below API 1.40 (Docker 19.03), but Docker before 25 cannot create a container
 on more than one network. `sg-caddy` joins `sg-edge` and the network of every
-app with a domain, so there it is not created, the apps are not served, and
-the agent's log says `Container cannot be connected to network endpoints`.
-Telemetry's container figures need API 1.44 too.
+app with a domain, so on an older Docker it is not created and the apps are
+not served, although their deployments end as done: the apps' own containers
+run. The agent's log then says `Docker before 25 (API 1.44) cannot create a
+container on more than one network`, and SheerGlass shows for the container
+that the node's Docker is too old. Upgrade Docker on the node. Telemetry's
+container figures need API 1.44 too.
 
 Reading the telemetry node through the node when the store does not answer
 needs Docker 20.10 or newer there, for dual logging. On older Docker that

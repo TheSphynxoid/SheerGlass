@@ -1182,6 +1182,10 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 	}
 	r, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Name: c.Name, Config: cfg, HostConfig: hc, NetworkingConfig: nc})
 	if err != nil {
+		if v := d.cli.ClientVersion(); len(c.Networks) > 1 && versions.LessThan(v, "1.44") {
+			return "", fmt.Errorf("create: Docker before 25 (API 1.44) cannot create a container on more than one network, "+
+				"and this one speaks API %s: %w", v, err)
+		}
 		return "", fmt.Errorf("create: %w", err)
 	}
 	if _, err := d.cli.ContainerStart(ctx, r.ID, client.ContainerStartOptions{}); err != nil {

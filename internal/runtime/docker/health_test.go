@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -125,6 +126,28 @@ func TestApplyReportsHealthy(t *testing.T) {
 			}
 			if len(rep.Containers) != 1 || rep.Containers[0].State != "running" || rep.Containers[0].Health != "healthy" {
 				t.Errorf("report %+v, want one container, running and healthy", rep.Containers)
+			}
+		})
+	}
+}
+
+// A container on two networks, which Docker before 25 refuses to create,
+// fails there with an error that names the cause.
+func TestTwoNetworksOnAnOldEngine(t *testing.T) {
+	for api, old := range map[string]bool{"1.43": true, "1.44": false} {
+		t.Run(api, func(t *testing.T) {
+			f := &fakeEngine{api: api, images: true, live: true}
+			d := newDriver(f.client(t), t.TempDir())
+			c := model.Container{Name: "sg-caddy", Image: "caddy:2", ConfigHash: "h1", Networks: []string{"n1", "n2"}}
+			_, err := d.create(context.Background(), c, nil, fileSet{}, 0)
+			if !old {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "Docker before 25") || !strings.Contains(err.Error(), "speaks API 1.43") {
+				t.Fatalf("err = %v, want one that says Docker is too old", err)
 			}
 		})
 	}

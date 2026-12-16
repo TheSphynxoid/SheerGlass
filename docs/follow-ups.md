@@ -121,8 +121,15 @@ listed.
 - **Docker before 25 does not create a container on more than one
   network.** The agent names all of a container's networks when it creates
   it, which API 1.44 was the first to take. docs/install.md asks for Docker
-  25. Fix if it matters: below 1.44, create it on the first network and
-  connect the others before it starts (services and runs).
+  25, and the container's error says that Docker is too old, but an app
+  whose own containers run is still `done` while `sg-caddy` is missing. Fix:
+  fail or warn at the deploy when the ingress node's Docker is too old (the
+  node would have to report its API version).
+- **Before Docker 29 one failed inspect can look like a recovery.** The list
+  has no health there, so when the inspect of an unhealthy container fails
+  while the list works, the report has none for it and the server may send
+  `service.recovered` and alert again later. Fix: report such a health as
+  unknown.
 - **Docker before 29 hides the gateway of an `sg-edge` made before
   0.11.1.** It names a gateway it picked itself only once Docker has
   restarted, so until then the agent reports none, the public entry is not
