@@ -2,8 +2,9 @@
 // sheerglassd.service and sheerglass-agent.service, plus sheerglassd.socket,
 // which holds the control plane's listen address so a restart makes
 // requests wait instead of refusing them, and the update units: a path unit
-// that runs a requested upgrade as root, and a timer that checks for
-// the latest release and the security notice every 6 hours.
+// that runs a requested upgrade as root, a timer that checks for the latest
+// release and the security notice every 6 hours, and a path unit that starts
+// the same check on request.
 package units
 
 import (
@@ -26,16 +27,17 @@ const (
 	PublicSocket = "sheerglassd-public.socket"
 	Agent        = "sheerglass-agent.service"
 
-	// The update units belong to the server tier. The path unit and the
+	// The update units belong to the server tier. The path units and the
 	// timer are enabled; the services are started by them.
 	UpdateService = "sheerglass-update.service"
 	UpdatePath    = "sheerglass-update.path"
 	CheckService  = "sheerglass-update-check.service"
 	CheckTimer    = "sheerglass-update-check.timer"
+	CheckPath     = "sheerglass-update-check.path"
 )
 
 // UpdateNames are the update units, in the order they are written.
-var UpdateNames = []string{UpdateService, UpdatePath, CheckService, CheckTimer}
+var UpdateNames = []string{UpdateService, UpdatePath, CheckService, CheckTimer, CheckPath}
 
 // Names are all the units SheerGlass installs, in All's order.
 var Names = append([]string{Socket, PublicSocket, Server, Agent}, UpdateNames...)
@@ -57,6 +59,9 @@ var checkServiceUnit string
 
 //go:embed sheerglass-update-check.timer
 var checkTimerUnit string
+
+//go:embed sheerglass-update-check.path
+var checkPathUnit string
 
 // Unit is one unit file: its name in Dir and its content.
 type Unit struct {
@@ -85,7 +90,8 @@ func All(listen, publicListen string) ([]Unit, error) {
 	}
 	return append(out, Unit{Server, serverUnit}, Unit{Agent, agentUnit},
 		Unit{UpdateService, updateServiceUnit}, Unit{UpdatePath, updatePathUnit},
-		Unit{CheckService, checkServiceUnit}, Unit{CheckTimer, checkTimerUnit}), nil
+		Unit{CheckService, checkServiceUnit}, Unit{CheckTimer, checkTimerUnit},
+		Unit{CheckPath, checkPathUnit}), nil
 }
 
 // AgentUnit is sheerglass-agent.service, the one unit of a node without the

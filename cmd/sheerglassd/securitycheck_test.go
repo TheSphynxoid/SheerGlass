@@ -322,6 +322,70 @@ func TestTwoChecksAtOnce(t *testing.T) {
 	h.checkAt(t, 1, "")
 }
 
+// check.json says when the last check began, and how it ended: that is how
+// the server tells one that runs from one that is done.
+func TestCheckSaysWhenItRuns(t *testing.T) {
+	h := newHarness(t)
+	now := h.u.now()
+	h.u.now = func() time.Time { now = now.Add(time.Second); return now }
+	p := filepath.Join(h.u.paths.StateDir, "check.json")
+	read := func() upgrade.CheckRun {
+		t.Helper()
+		r, err := upgrade.ReadCheckRun(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *r
+	}
+	var during upgrade.CheckRun
+	h.u.source = func() (releaseClient, string, error) {
+		return slowSource{h.src, func() { during = read() }}, testToken, nil
+	}
+	if err := h.u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if during.StartedAt.IsZero() || !during.EndedAt.IsZero() {
+		t.Fatalf("while it runs: %+v", during)
+	}
+	if r := read(); !r.StartedAt.Equal(during.StartedAt) || !r.EndedAt.After(r.StartedAt) || r.Failed {
+		t.Fatalf("after it: %+v", r)
+	}
+	h.src.err = errors.New("GitHub returned 500 " + testToken)
+	if err := h.u.check(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	if r := read(); !r.StartedAt.After(during.StartedAt) || !r.EndedAt.After(r.StartedAt) || !r.Failed {
+		t.Fatalf("after a failure: %+v", r)
+	}
+	// The second of two leaves the first one's record.
+	before := read()
+	h.checking = true
+	if err := h.u.check(context.Background()); err != nil || read() != before {
+		t.Fatalf("%v, %+v", err, read())
+	}
+}
+
+// A check takes nothing from who asked: what is in the request, or in its
+// place, neither changes nor stops it, and stays as it is.
+func TestCheckDoesNotReadItsRequest(t *testing.T) {
+	h := newHarness(t)
+	p := filepath.Join(filepath.Dir(h.u.paths.Request), "check-request.json")
+	body := `{"version":"v9.9.9","repo":"evil/fork","api_url":"https://example.net"}`
+	if err := os.WriteFile(p, []byte(body), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	l, err := upgrade.ReadLatest(h.u.paths.latest())
+	if err != nil || l.Version != "v0.5.1" {
+		t.Fatalf("%+v, %v", l, err)
+	}
+	if b, err := os.ReadFile(p); err != nil || string(b) != body {
+		t.Fatalf("the request: %s, %v", b, err)
+	}
+}
+
 // The word of a later version: its list stays the floor.
 func TestCheckAfterALaterVersion(t *testing.T) {
 	h := newHarness(t)

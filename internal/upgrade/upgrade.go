@@ -28,7 +28,7 @@
 // stopping halfway would leave the box between releases.
 //
 // The update units (units.UpdateNames) belong to the server tier: a server
-// upgrade installs them like its own units, enables the path unit and the
+// upgrade installs them like its own units, enables the path units and the
 // timer once the server is healthy if they are new, and a rollback disables
 // and removes the ones it brought. Before anything else, every upgrade
 // writes the box's release.yaml with this release's defaults if it has
@@ -47,6 +47,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -853,10 +854,10 @@ func (u *Upgrader) upgradeServer(ctx context.Context, p *plan, dir string, m *ma
 
 // triggers are the update units that are enabled: the services are only
 // started by them.
-var triggers = []string{units.UpdatePath, units.CheckTimer}
+var triggers = []string{units.UpdatePath, units.CheckTimer, units.CheckPath}
 
 // startUpdateUnits, once the new server is healthy, enables and starts the
-// path unit and the timer this upgrade installed, and re-arms changed ones
+// path units and the timer this upgrade installed, and re-arms changed ones
 // that run (try-restart: one the owner stopped stays stopped). A failure is
 // a warning in the log and the manifest, not a rollback: the server is
 // healthy, and the units can be enabled by hand.
@@ -1084,7 +1085,7 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 // restoreUpdateUnits puts the update units back as they were before the
 // upgrade. Those absent then are disabled and stopped (while their files
 // still exist, or their symlinks dangle) and removed. It returns the path
-// unit and timer that were present and whose files it changed, to re-arm
+// units and timer that were present and whose files it changed, to re-arm
 // after the reload. A unit it cannot restore does not stop it: it goes on
 // with the others and returns every error.
 func (u *Upgrader) restoreUpdateUnits(ctx context.Context, dir string, m *manifest) ([]string, error) {
@@ -1121,7 +1122,7 @@ func (u *Upgrader) restoreUpdateUnits(ctx context.Context, dir string, m *manife
 			errs = append(errs, err)
 			continue
 		}
-		if changed && (n == units.UpdatePath || n == units.CheckTimer) {
+		if changed && slices.Contains(triggers, n) {
 			rearm = append(rearm, n)
 		}
 	}

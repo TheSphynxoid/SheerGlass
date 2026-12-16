@@ -92,7 +92,7 @@ func TestInstallUnitsWritesTheUpdateUnits(t *testing.T) {
 	if err := run([]string{"install-units", "-config", cfg, "-dir", dir}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range []string{"sheerglass-update.path", "sheerglass-update.service", "sheerglass-update-check.timer", "sheerglass-update-check.service"} {
+	for _, u := range []string{"sheerglass-update.path", "sheerglass-update.service", "sheerglass-update-check.timer", "sheerglass-update-check.service", "sheerglass-update-check.path"} {
 		if _, err := os.Stat(filepath.Join(dir, u)); err != nil {
 			t.Errorf("%s: %v", u, err)
 		}

@@ -28,13 +28,14 @@ import (
 const (
 	// defaultRequestFile is written by the unprivileged sheerglassd.
 	defaultRequestFile = "/var/lib/sheerglassd/upgrade-request.json"
-	// updateStateDir is root's: status.json, latest.json, security.json and
-	// stage-* dirs.
+	// updateStateDir is root's: status.json, latest.json, security.json,
+	// check.json and stage-* dirs.
 	updateStateDir = "/var/lib/sheerglass-update"
 	statusName     = "status.json"
 	latestName     = "latest.json"
 	securityName   = "security.json"
 	checkLockName  = "check.lock" // held while a release check runs
+	checkRunName   = "check.json" // when the last release check began and ended
 	skippedName    = "skipped.json"
 	// stageMaxAge is when a stage directory left behind (a killed
 	// upgrade) is pruned.
@@ -70,6 +71,7 @@ type updatePaths struct {
 func (p updatePaths) status() string    { return filepath.Join(p.StateDir, statusName) }
 func (p updatePaths) latest() string    { return filepath.Join(p.StateDir, latestName) }
 func (p updatePaths) security() string  { return filepath.Join(p.StateDir, securityName) }
+func (p updatePaths) checkRun() string  { return filepath.Join(p.StateDir, checkRunName) }
 func (p updatePaths) checkLock() string { return filepath.Join(p.StateDir, checkLockName) }
 
 // updater is the root side of a requested upgrade (`sheerglassd upgrade
@@ -144,7 +146,8 @@ func runRequest(args []string, out io.Writer) error {
 }
 
 // runCheck is `sheerglassd upgrade --check`, run every 6 hours by
-// sheerglass-update-check.timer.
+// sheerglass-update-check.timer, and by sheerglass-update-check.path when
+// sheerglassd asks.
 func runCheck(args []string, out io.Writer) error {
 	if len(args) != 1 {
 		return errors.New("upgrade --check takes no other flags")
@@ -450,7 +453,8 @@ func readReleaseToken(p string) (string, error) { return config.ReadReleaseToken
 // something goes wrong, and neither holds up the other. What went wrong is
 // in security.json as one word, in the journal in full, and an error here.
 // Of two checks at once, the second leaves it to the first: it could put an
-// older list back.
+// older list back. check.json says when it began and ended, for whoever asked
+// for it; the request itself is never read.
 func (u *updater) check(ctx context.Context) error {
 	u.expireStale()
 	unlock, err := u.tryLock(u.paths.checkLock())
@@ -463,6 +467,24 @@ func (u *updater) check(ctx context.Context) error {
 	default:
 		defer unlock()
 	}
+	run := upgrade.CheckRun{StartedAt: u.now().UTC()}
+	u.recordCheck(run)
+	err = u.checkReleases(ctx)
+	run.EndedAt, run.Failed = u.now().UTC(), err != nil
+	u.recordCheck(run)
+	return err
+}
+
+// recordCheck writes check.json. Without it the server can't say how a check
+// goes; that is no reason to go without one.
+func (u *updater) recordCheck(r upgrade.CheckRun) {
+	if err := upgrade.WriteCheckRun(u.paths.checkRun(), r); err != nil {
+		u.logf("release check: writing %s: %v", checkRunName, err)
+	}
+}
+
+// checkReleases is check once it has the lock.
+func (u *updater) checkReleases(ctx context.Context) error {
 	load := u.source
 	if load == nil {
 		load = u.loadSource

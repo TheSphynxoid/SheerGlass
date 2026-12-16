@@ -1,0 +1,23 @@
+# SheerGlass release check on request. Installed by `sheerglassd
+# install-units` and by `sheerglassd upgrade` (docs/install.md, Upgrading).
+# sheerglassd, which runs unprivileged, asks for a release check by writing
+# this file; the write alone starts sheerglass-update-check.service, the same
+# check the timer starts. Nothing that runs as root opens the file, so
+# nothing in it can choose a source, a version or a file.
+# PathChanged, not PathExists: the file stays, and only a new write asks
+# again. One written while this unit was down is not acted on; sheerglassd
+# says so, and the regular check comes anyway.
+# sheerglassd asks at most once a minute. Should something write without
+# end, the trigger limit stops this unit alone, and the timer goes on
+# (systemd before 250 ignores the limit).
+[Unit]
+Description=SheerGlass release check on request (watches /var/lib/sheerglassd/check-request.json)
+
+[Path]
+PathChanged=/var/lib/sheerglassd/check-request.json
+Unit=sheerglass-update-check.service
+TriggerLimitIntervalSec=10min
+TriggerLimitBurst=30
+
+[Install]
+WantedBy=multi-user.target

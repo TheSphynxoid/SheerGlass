@@ -76,7 +76,7 @@ func TestAllUnits(t *testing.T) {
 		byName[u.Name] = u.Content
 	}
 	want := "sheerglassd.socket,sheerglassd.service,sheerglass-agent.service," +
-		"sheerglass-update.service,sheerglass-update.path,sheerglass-update-check.service,sheerglass-update-check.timer"
+		"sheerglass-update.service,sheerglass-update.path,sheerglass-update-check.service,sheerglass-update-check.timer,sheerglass-update-check.path"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("units = %v", names)
 	}
@@ -98,6 +98,12 @@ func TestAllUnits(t *testing.T) {
 	has(CheckTimer, "OnBootSec=10min", "OnUnitActiveSec=6h", "RandomizedDelaySec=1h",
 		"Unit=sheerglass-update-check.service", "WantedBy=timers.target")
 	has(CheckService, "Type=oneshot", "ExecStart=/usr/local/bin/sheerglassd upgrade --check", "MemoryMax=384M")
+	has(CheckPath, "PathChanged=/var/lib/sheerglassd/check-request.json", "Unit=sheerglass-update-check.service",
+		"TriggerLimitIntervalSec=10min", "TriggerLimitBurst=30", "WantedBy=multi-user.target")
+	// The check never removes its request: PathExists would start it for ever.
+	if strings.Contains(byName[CheckPath], "PathExists=") {
+		t.Error("the check's path unit uses PathExists=")
+	}
 	// PathChanged would miss a request written while the path unit was down.
 	if strings.Contains(byName[UpdatePath], "PathChanged=") {
 		t.Error("the path unit uses PathChanged=")

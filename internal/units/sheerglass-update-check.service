@@ -1,6 +1,8 @@
 # SheerGlass release check. Installed by `sheerglassd install-units` and by
 # `sheerglassd upgrade` (docs/install.md, Upgrading).
-# Started by sheerglass-update-check.timer; never enabled on its own. It
+# Started by sheerglass-update-check.timer, and by
+# sheerglass-update-check.path when sheerglassd asks; never enabled on its
+# own. It takes nothing from who asked. It
 # runs as root (it may read the root-only /etc/sheerglass/release.token),
 # asks GitHub for the published releases and their signed security notice,
 # and records them in latest.json and security.json in

@@ -168,7 +168,7 @@ func TestFirstUpgradeMovesServerOntoSocketThenAgent(t *testing.T) {
 	}
 	got := strings.Join(b.sd.calls, "|")
 	wantCalls := "daemon-reload|stop sheerglassd.socket sheerglassd.service|start sheerglassd.socket|start sheerglassd.service|" +
-		"enable sheerglassd.socket sheerglassd.service|enable --now sheerglass-update.path sheerglass-update-check.timer|" +
+		"enable sheerglassd.socket sheerglassd.service|enable --now sheerglass-update.path sheerglass-update-check.timer sheerglass-update-check.path|" +
 		"daemon-reload|restart sheerglass-agent.service|enable sheerglass-agent.service"
 	if got != wantCalls {
 		t.Fatalf("systemctl calls:\n got %s\nwant %s", got, wantCalls)

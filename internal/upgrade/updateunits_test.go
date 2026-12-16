@@ -14,7 +14,10 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
 
-const enableUpdates = "enable --now " + units.UpdatePath + " " + units.CheckTimer
+const (
+	triggerNames  = units.UpdatePath + " " + units.CheckTimer + " " + units.CheckPath
+	enableUpdates = "enable --now " + triggerNames
+)
 
 func updateUnits(t *testing.T) []units.Unit {
 	t.Helper()
@@ -28,7 +31,7 @@ func updateUnits(t *testing.T) []units.Unit {
 			}
 		}
 	}
-	if len(out) != 4 {
+	if len(out) != 5 {
 		t.Fatalf("update units = %d", len(out))
 	}
 	return out
@@ -101,7 +104,7 @@ func TestRollbackDisablesAndRemovesUpdateUnitsAbsentBefore(t *testing.T) {
 	if strings.Contains(calls, enableUpdates) {
 		t.Fatalf("an unhealthy server's update units were enabled: %s", calls)
 	}
-	if !strings.Contains(calls, "disable --now "+units.UpdatePath+" "+units.CheckTimer) {
+	if !strings.Contains(calls, "disable --now "+triggerNames) {
 		t.Fatalf("not disabled: %s", calls)
 	}
 }
@@ -121,7 +124,7 @@ func TestManualRollbackDisablesAndRemovesUpdateUnitsAbsentBefore(t *testing.T) {
 		}
 	}
 	calls := strings.Join(b.sd.calls, "|")
-	if !strings.Contains(calls, "disable --now "+units.UpdatePath+" "+units.CheckTimer) {
+	if !strings.Contains(calls, "disable --now "+triggerNames) {
 		t.Fatalf("calls = %s", calls)
 	}
 	if strings.Index(calls, "disable --now") > strings.LastIndex(calls, "daemon-reload") {
@@ -191,7 +194,7 @@ func TestChangedUpdateUnitsAreRewrittenAndRestored(t *testing.T) {
 		}
 	}
 	calls := strings.Join(b.sd.calls, "|")
-	if strings.Contains(calls, "enable --now") || !strings.Contains(calls, "try-restart "+units.UpdatePath+" "+units.CheckTimer) {
+	if strings.Contains(calls, "enable --now") || !strings.Contains(calls, "try-restart "+triggerNames) {
 		t.Fatalf("calls = %s", calls)
 	}
 
@@ -210,6 +213,38 @@ func TestChangedUpdateUnitsAreRewrittenAndRestored(t *testing.T) {
 	}
 	if calls := strings.Join(b2.sd.calls, "|"); strings.Contains(calls, "disable --now") {
 		t.Fatalf("units present before were disabled: %s", calls)
+	}
+}
+
+// A box from before the check's path unit gets that one, enabled; what the
+// owner did with the others stays. A rollback takes it away again.
+func TestTheCheckPathUnitIsAddedToTheOthers(t *testing.T) {
+	old := func(b *box) {
+		for _, u := range updateUnits(t) {
+			if u.Name != units.CheckPath {
+				write(t, filepath.Join(b.paths.UnitDir, u.Name), u.Content)
+			}
+		}
+	}
+	b := newBox(t)
+	old(b)
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	if got := b.callsAbout("sheerglass-update"); len(got) != 1 || got[0] != "enable --now "+units.CheckPath {
+		t.Fatalf("calls = %v", got)
+	}
+	b = newBox(t)
+	old(b)
+	b.failNewServer()
+	if err := b.upgrader(true, false).Run(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	if got := b.callsAbout("sheerglass-update"); len(got) != 1 || got[0] != "disable --now "+units.CheckPath {
+		t.Fatalf("calls = %v", got)
+	}
+	for _, u := range updateUnits(t) {
+		if got := fileExists(filepath.Join(b.paths.UnitDir, u.Name)); got != (u.Name != units.CheckPath) {
+			t.Errorf("%s there: %v", u.Name, got)
+		}
 	}
 }
 
