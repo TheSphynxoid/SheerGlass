@@ -581,8 +581,11 @@ type VolumeUsage struct {
 	CapBytes  int64  `json:"cap_bytes"` // 0 = grows
 }
 
-// AuditEntry is one audit record. PrevHash and Hash are empty for a reader
-// limited to some apps: the chain is the whole organisation's.
+// AuditEntry is one audit record. In one from before v0.18.0, a reason that
+// may quote Docker or another tool is replaced (OldReasonHidden). PrevHash and
+// Hash are empty for an entry whose digest has no salt (up to version 3), with
+// which a guess of such a reason could be tested, and for a reader limited to
+// some apps: the chain is the whole organisation's.
 type AuditEntry struct {
 	Seq      int64          `json:"seq"`
 	Actor    string         `json:"actor"`

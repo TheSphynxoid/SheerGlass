@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -23,6 +24,9 @@ const encryptMigration = 24
 // keys read back from the database and compares it with the old value. The
 // SQL after it drops the old columns. Any value that can't be read, opened or
 // compared stops it, and the whole migration is undone.
+//
+// Text from before v0.18.0 (oldTextTimes) goes through o.OldText first: it may
+// quote Docker, and encrypting it hides it from no member who reads it.
 func encryptAtRest(ctx context.Context, tx *sql.Tx, o Options) error {
 	ring, err := newKeyring(o)
 	if err != nil {
@@ -36,6 +40,10 @@ func encryptAtRest(ctx context.Context, tx *sql.Tx, o Options) error {
 	if rows != 1 {
 		return errors.New("the time migration 0023 was applied is not recorded")
 	}
+	if err := tx.QueryRowContext(ctx, `SELECT old_text_before FROM at_rest`).Scan(&e.oldBefore); err != nil {
+		return err
+	}
+	e.oldText, e.allOld = o.OldText, o.allOld
 	if err := e.makeKeys(ctx, o); err != nil {
 		return err
 	}
@@ -78,6 +86,22 @@ type encrypter struct {
 	active      map[string]atrest.Key  // the new keys, by purpose and organisation
 	progress    func(phase string, done, total int64)
 	done, total int64
+
+	// oldText rewrites what was written before oldBefore, or with allOld
+	// everything; nil keeps it.
+	oldText   func(table, column, text string) string
+	oldBefore int64
+	allOld    bool
+}
+
+// oldTextTimes is when a row's text was written, in each table that has text
+// from before v0.18.0 to rewrite.
+var oldTextTimes = map[string]string{
+	"node_reports": `at`,
+	"deployments":  `CASE WHEN finished_at>0 THEN finished_at ELSE started_at END`,
+	"runs":         `CASE WHEN finished_at>0 THEN finished_at ELSE created_at END`,
+	"backup_runs":  `at`,
+	"imports":      `CASE WHEN done_at>0 THEN done_at ELSE created_at END`,
 }
 
 // makeKeys stores the keys: the hash key first, whose master key wraps the
@@ -144,6 +168,7 @@ func (e *encrypter) key(ctx context.Context, org, purpose string) (atrest.Key, e
 type sealedTable struct {
 	name string
 	org  string // an expression: the organisation's column, or ''
+	at   string // an expression: when its text was written (oldTextTimes), or 0
 	row  []string
 	cols []sealedSource
 }
@@ -172,7 +197,8 @@ func sealedTables() []sealedTable {
 			if org == "" {
 				org = "''"
 			}
-			out = append(out, sealedTable{name: c.Table, org: org, row: c.Row})
+			at := cmp.Or(oldTextTimes[c.Table], "0")
+			out = append(out, sealedTable{name: c.Table, org: org, at: at, row: c.Row})
 			i = len(out) - 1
 		}
 		out[i].cols = append(out[i].cols, src)
@@ -183,6 +209,7 @@ func sealedTables() []sealedTable {
 // oldRow is a row of a sealedTable before the migration.
 type oldRow struct {
 	org string
+	at  int64
 	row []string
 	old [][]byte // by sealedTable.cols: the value as it was stored
 }
@@ -199,7 +226,7 @@ func (e *encrypter) ids(ctx context.Context, t sealedTable) ([]int64, error) {
 // selectRow is the query of one row of t: its organisation, its key, its old
 // values and then extra.
 func (t sealedTable) selectRow(extra ...string) string {
-	cols := append([]string{t.org}, t.row...)
+	cols := append([]string{t.org, t.at}, t.row...)
 	for _, c := range t.cols {
 		for _, f := range c.from {
 			// As bytes: whatever is stored is kept to the byte.
@@ -213,7 +240,7 @@ func (t sealedTable) selectRow(extra ...string) string {
 func (t sealedTable) scanRow(r rowScanner, extra ...any) (oldRow, error) {
 	var out oldRow
 	key := make([]any, len(t.row))
-	dest := []any{&out.org}
+	dest := []any{&out.org, &out.at}
 	for i := range key {
 		dest = append(dest, &key[i])
 	}
@@ -249,10 +276,13 @@ func (t sealedTable) scanRow(r rowScanner, extra ...any) (oldRow, error) {
 	return out, nil
 }
 
-// plain is the text of old, r's value of c: of a secret, what its old
-// ciphertext opens to.
+// plain is the text to encrypt for old, r's value of c: of a secret, what its
+// old ciphertext opens to; of a text from before v0.18.0, what is kept of it.
 func (e *encrypter) plain(c sealedSource, r oldRow, old []byte) ([]byte, error) {
 	if c.Purpose != purposeVault {
+		if e.oldText != nil && oldTextTimes[c.Table] != "" && len(old) > 0 && (e.allOld || r.at < e.oldBefore) {
+			return []byte(e.oldText(c.Table, c.Old, string(old))), nil
+		}
 		return old, nil
 	}
 	k := e.vault[r.org]

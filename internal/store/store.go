@@ -56,11 +56,16 @@ type Store struct {
 type Options struct {
 	Master     []byte // the master key; required
 	MasterNext []byte // a rotation's new master key, if one was interrupted
-	// OldText rewrites a text from before the migration that encrypts it;
-	// nil keeps the text.
+	// OldText rewrites a text from before v0.18.0 as migration 0024 encrypts
+	// it (oldTextTimes); column is the plain column's name. nil keeps the
+	// text: whoever migrates a real database gives api.OldText.
 	OldText func(table, column, text string) string
 	// Progress hears how far a migration's Go step is; it may be nil.
 	Progress func(phase string, done, total int64)
+
+	// allOld: migration 0023 was applied in this very transaction, so every
+	// text is from before it, whatever the clock said.
+	allOld bool
 }
 
 // check refuses keys that can't be a master key. It can't tell whether
@@ -177,7 +182,11 @@ func openDB(path string) (*sql.DB, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// migrate applies those of migs not yet applied. Each is one transaction, its Go step included. Every
+// migrate applies those of migs not yet applied. Each is one transaction, its
+// Go step included; but 0023 and 0024 are one together. 0024 takes the time of
+// 0023 for the end of the old texts (at_rest.old_text_before): were 0023 kept
+// when 0024 fails, an older server that goes on with the database would write
+// more of them after that time, and they would stay. Every
 // transaction first looks for a migration this build does not know, which
 // another server may have applied since the file was checked.
 func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) error {
@@ -191,25 +200,20 @@ func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) 
 	}); err != nil {
 		return err
 	}
-	for _, m := range migs {
-		ran := false
+	for i, m := range migs {
+		ran, failed := false, m.name
 		err := s.Tx(ctx, func(tx *Store) error {
 			if _, err := checkVersions(ctx, tx.q); err != nil {
 				return err
 			}
-			var n int
-			if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&n); err != nil {
+			var err error
+			if ran, err = m.apply(ctx, tx, o); err != nil || !ran || m.version != notifyMigration || i+1 == len(migs) {
 				return err
 			}
-			if n > 0 {
-				return nil
-			}
-			if err := m.body.run(ctx, tx, o); err != nil {
-				return err
-			}
-			_, err := tx.q.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,
-				m.version, m.name, time.Now().UnixNano())
-			ran = err == nil
+			o := o
+			o.allOld = true
+			failed = migs[i+1].name
+			_, err = migs[i+1].apply(ctx, tx, o)
 			return err
 		})
 		var newer *NewerDatabaseError
@@ -217,7 +221,7 @@ func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) 
 			return newer // no fault of this migration's
 		}
 		if err != nil {
-			return fmt.Errorf("store: migration %s: %w", m.name, err)
+			return fmt.Errorf("store: migration %s: %w", failed, err)
 		}
 		if ran && m.version == sharedNodesMigration {
 			// Now, because migration 0024 encrypts the fragments it reads.
@@ -230,6 +234,24 @@ func (s *Store) migrate(ctx context.Context, migs []loadedMigration, o Options) 
 	}
 	return nil
 }
+
+// apply runs m on tx unless it was applied before, and records it.
+func (m loadedMigration) apply(ctx context.Context, tx *Store, o Options) (ran bool, err error) {
+	var n int
+	if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version=?`, m.version).Scan(&n); err != nil || n > 0 {
+		return false, err
+	}
+	if err := m.body.run(ctx, tx, o); err != nil {
+		return false, err
+	}
+	_, err = tx.q.ExecContext(ctx, `INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)`,
+		m.version, m.name, time.Now().UnixNano())
+	return err == nil, err
+}
+
+// notifyMigration is 0023_notifications.sql, the first of v0.18.0, which
+// replaced the last raw texts of Docker and of other tools.
+const notifyMigration = 23
 
 // sharedNodesMigration is 0021_shared_nodes.sql, which records every
 // object stored fragments name (objects).

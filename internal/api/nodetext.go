@@ -16,6 +16,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -311,20 +313,37 @@ func (k nodeKnows) container(name string, gen int64) (subject, bool) {
 // takeReport is in with every text from outside replaced by SheerGlass's
 // own words. The upgrade outcome is not in it (takeUpgrade).
 func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string, in reportIn) Report {
-	rep := in.Report
-	rep.Upgrade = nil
 	k, err := readNodeKnows(ctx, tx, nodeID)
 	if err != nil {
 		// The sentences then name nothing.
 		log.Printf("sheerglassd: node %s: its assignment could not be read for its report's reasons: %v", nodeID, err)
 	}
+	rep := plainReport(in, func(c containerStateIn) string {
+		subj, _ := k.container(c.Name, in.Generation)
+		return takeContainerError(c.Error, subj, k.names)
+	})
+	if in.Events != nil {
+		rep.Events = make([]Event, len(in.Events))
+	}
+	for i, e := range in.Events {
+		rep.Events[i] = e.Event
+		rep.Events[i].Message = k.takeEvent(e)
+		rep.Events[i].Kind = listed(e.Kind, eventKinds, unknownState)
+	}
+	return rep
+}
+
+// plainReport is in without its events and its upgrade's outcome: what has the
+// form it should have, and why for each container's error.
+func plainReport(in reportIn, why func(containerStateIn) string) Report {
+	rep := in.Report
+	rep.Upgrade, rep.Events = nil, nil
 	if in.Containers != nil {
 		rep.Containers = make([]ContainerState, len(in.Containers))
 	}
 	for i, c := range in.Containers {
-		subj, _ := k.container(c.Name, rep.Generation)
 		st := c.ContainerState
-		st.Error = takeContainerError(c.Error, subj, k.names)
+		st.Error = why(c)
 		st.State, st.Health = listed(st.State, containerStates, unknownState), listed(st.Health, healthStates, "")
 		rep.Containers[i] = st
 	}
@@ -334,14 +353,6 @@ func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string
 	rep.Disks = takeDisks(in.Disks)
 	if gw, err := netip.ParseAddr(in.EdgeGateway); err != nil || !gw.Is4() {
 		rep.EdgeGateway = ""
-	}
-	if in.Events != nil {
-		rep.Events = make([]Event, len(in.Events))
-	}
-	for i, e := range in.Events {
-		rep.Events[i] = e.Event
-		rep.Events[i].Message = k.takeEvent(e)
-		rep.Events[i].Kind = listed(e.Kind, eventKinds, unknownState)
 	}
 	return rep
 }
@@ -531,4 +542,115 @@ func (s *Service) takeUpgrade(ctx context.Context, in upgradeRecordIn) *UpgradeR
 	up.From, up.To, up.Backup = formed(up.From, versionForm), formed(up.To, versionForm), formed(up.Backup, pathForm)
 	up.Error = s.redactError(ctx, s.eventScope(s.settings.DefaultOrg(), nil), "", in.Error.raw())
 	return &up
+}
+
+// Text stored before v0.18.0, when a message of Docker's, or of another tool,
+// was kept as it came. Migration 0024 passes each through OldText as it
+// encrypts it: encrypting alone would still show it to every member.
+
+// OldReasonHidden is what is left of a reason from before v0.18.0 that has
+// none of SheerGlass's own.
+const OldReasonHidden = audit.OldReasonHidden
+
+// OldText is what is kept of text, a value of table's column that was written
+// before v0.18.0 (store.Options.OldText). The error of a deployment or a run
+// gets one of SheerGlass's reasons, or OldReasonHidden; that of a backup or an
+// import is OldReasonHidden, since other tools' text has no reasons. A node's
+// report keeps its figures and states, until the next one replaces it. Any
+// other column is kept.
+func OldText(table, column, text string) string {
+	if text == "" {
+		return ""
+	}
+	raw := fromOutside(text)
+	switch table + "." + column {
+	case "deployments.error":
+		return oldDeployError(raw)
+	case "runs.error":
+		return oldReason(takeRunError(raw, ""))
+	case "backup_runs.error", "imports.error":
+		return OldReasonHidden
+	case "imports.result":
+		return oldImportResult(raw)
+	case "node_reports.body":
+		return oldReport(raw)
+	}
+	return text
+}
+
+// oldReason is why, the sentence of an old text, unless it tells nothing.
+func oldReason(why string) string {
+	if strings.HasPrefix(why, reasonUnknown) {
+		return OldReasonHidden
+	}
+	return why
+}
+
+// oldContainer is where an old deployment's error goes on to the next
+// container: they were joined as "<container>: <its error>; ...".
+var oldContainer = re(`(?:^|; )(sg-[a-z0-9_.-]+): `)
+
+// oldDeployError is the reasons of an old deployment's error, each once. It
+// names no container: what looks like one may be a part of a message.
+func oldDeployError(raw outsideText) string {
+	text := raw.raw()
+	at := oldContainer.FindAllStringSubmatchIndex(text, -1)
+	if len(at) == 0 || at[0][0] != 0 {
+		return oldReason(takeContainerError(raw, subject{}, nil))
+	}
+	var names, out []string
+	for _, m := range at {
+		names = append(names, text[m[2]:m[3]])
+	}
+	for i, m := range at {
+		end := len(text)
+		if i+1 < len(at) {
+			end = at[i+1][0]
+		}
+		why := oldReason(takeContainerError(fromOutside(text[m[1]:end]), subject{name: names[i]}, names))
+		if why != "" && !slices.Contains(out, why) {
+			out = append(out, why)
+		}
+	}
+	if len(out) == 0 {
+		return OldReasonHidden
+	}
+	return strings.Join(out, " ")
+}
+
+// oldImportResult is an old import's result with its figures alone.
+func oldImportResult(raw outsideText) string {
+	var in importResultIn
+	if err := json.Unmarshal([]byte(raw.raw()), &in); err != nil {
+		return ""
+	}
+	res := in.ImportResult
+	if in.Error.given() {
+		res.Error = OldReasonHidden
+	}
+	res.Mismatched = takeList(res.Mismatched, tableForm)
+	if !backup.ValidSnapshotID(res.Snapshot) {
+		res.Snapshot = ""
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// oldReport is an old report without the texts in it. One that does not parse
+// is an empty report.
+func oldReport(raw outsideText) string {
+	var in reportIn
+	if err := json.Unmarshal([]byte(raw.raw()), &in); err != nil {
+		in = reportIn{}
+		in.ContainersUnknown = true
+	}
+	in.PublicKey, in.KeyProof = "", ""
+	b, err := json.Marshal(plainReport(in, func(containerStateIn) string { return "" }))
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }

@@ -1746,12 +1746,10 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   move do, so people with the whole organisation still read them there. A
   rule or a mute limited to the app also stays, and matches nothing. Fix:
   move or delete them in the move's transaction, and name them in its plan.
-- **Errors stored before v0.18.0 may still quote a secret.** Docker's
-  messages are replaced, and other tools' redacted, since v0.18.0; the audit entries, deployments,
-  runs, backup runs and imports from before keep the text the node sent. The
-  audit log is hash-chained, so its entries are never changed. What an owner
-  can do: look through them, and set a new value for any secret they quote.
-  Fix for the other records: redact them once, at an upgrade.
+- **The audit log keeps reasons from before v0.18.0,** which may quote a
+  secret. They are encrypted and not shown (the other records lost them in the
+  upgrade), but whoever has the database and the master key can read them: set
+  a new value for a secret that one may quote.
 - **A secret in another form is not removed from an error.** Values are
   matched as they are, so one printed as base64, URL-encoded or JSON-escaped
   stays in the stored text and in the message. Fix: also match those forms of

@@ -301,8 +301,13 @@ Most read commands take `--json`.
 A member whose roles are on apps alone sees only those apps here: `apps`,
 `status` and `audit` list theirs (the audit entries about their apps),
 and any other app answers `app "<name>" not found`. `audit --verify` checks
-the whole chain and needs `audit.read` on the organisation. The entries'
-`hash` and `prev_hash` are of that chain, so they are empty for such a member.
+the whole chain and needs `audit.read` on the organisation.
+
+The entries' `hash` and `prev_hash` are empty: the hashes of today's entries
+have no salt, so a reader could test a guess of something in the log that isn't
+shown with them. `audit --verify` checks them on the server. A reason recorded
+before v0.18.0 may quote Docker or another tool. The log keeps it, and shows
+`This reason was recorded before v0.18.0 and is not shown.` in its place.
 
 An entry whose encrypted part is damaged is listed with `(can't be opened)`
 after its target (`"unreadable": true` in JSON), and without its data.

@@ -622,6 +622,51 @@ func TestMigrationFailsWhole(t *testing.T) {
 	})
 }
 
+// From a release before v0.18.0 a failed 0024 undoes 0023 too. That release
+// goes on with the database, and what it writes then is an old text as well.
+func TestFailedUpgradeLeavesTheOldRelease(t *testing.T) {
+	for _, version := range []string{"v0_15_3", "v0_17_4"} {
+		t.Run(version, func(t *testing.T) {
+			p := fixtureCopy(t, version)
+			onFile(t, p, func(db *sql.DB) {
+				mustExec(t, db, `CREATE TRIGGER stop_here BEFORE UPDATE ON specs BEGIN SELECT RAISE(ABORT,'stopped here'); END`)
+			})
+			hidden := fixtureOptions
+			hidden.OldText = func(table, column, text string) string {
+				if table == "backup_runs" {
+					return "hidden"
+				}
+				return text
+			}
+			s, err := Open(p, hidden)
+			if err == nil {
+				s.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "stopped here") || !strings.Contains(err.Error(), "migration 0024") {
+				t.Fatalf("err = %v, want one that names 0024", err)
+			}
+			onFile(t, p, func(db *sql.DB) {
+				var v, tables int
+				if err := db.QueryRow(`SELECT (SELECT MAX(version) FROM schema_migrations),
+					(SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'notify_%' AND type='table')`).Scan(&v, &tables); err != nil || v != 22 || tables != 0 {
+					t.Errorf("schema version %d with %d tables of v0.18.0, %v; want 22 with none", v, tables, err)
+				}
+				mustExec(t, db, `INSERT INTO backup_runs(org_id,seq,node_id,app,resource,target,kind,ok,error,size_bytes,at)
+					VALUES('default',7000,'n','galerie','db','local','backup',0,'written after the failure',0,?)`, time.Now().UnixNano())
+				mustExec(t, db, `DROP TRIGGER stop_here`)
+			})
+			s, err = Open(p, hidden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if got := plainOf(t, s, "backup_runs", "error", "seq=7000"); len(got) != 1 || got[0] != "hidden" {
+				t.Errorf("the text written after the failure = %q", got)
+			}
+		})
+	}
+}
+
 // killStages are the moments the child of TestMigrationKilled waits at.
 var killStages = []string{"migrating start", "migrating end", "checking start", "checking end"}
 

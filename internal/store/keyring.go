@@ -326,6 +326,17 @@ func boxKeys(ctx context.Context, q Querier, r *keyring) (map[atrest.KeyID]dataK
 	return out, nil
 }
 
+// OldTextBefore is the time before which an audit entry's text may quote
+// Docker or another tool: when v0.18.0's migration was applied. Migration 0024
+// rewrote such text everywhere else.
+func (s *Store) OldTextBefore(ctx context.Context) (time.Time, error) {
+	var at int64
+	if err := s.q.QueryRowContext(ctx, `SELECT old_text_before FROM at_rest WHERE id=1`).Scan(&at); err != nil {
+		return time.Time{}, fmt.Errorf("store: read when v0.18.0 was installed: %w", err)
+	}
+	return time.Unix(0, at).UTC(), nil
+}
+
 // HashKey is the key of every keyed hash. Opening the store opened it, so it
 // is never the zero Key without an error.
 func (s *Store) HashKey(context.Context) (atrest.Key, error) {

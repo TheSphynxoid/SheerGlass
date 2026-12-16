@@ -2253,6 +2253,14 @@ node. What can still be read, on purpose or for now:
 See [follow-ups.md](follow-ups.md#sealed-secrets-a-nodes-key).
 Keep `state.db` private as step 5 says.
 
+**Reasons from before v0.18.0.** Until then the error of a failed deployment,
+run, backup or import was kept as Docker or another tool gave it, and it could
+quote a secret. The upgrade that encrypts the database replaces these texts: a
+deployment's or a run's by SheerGlass's own words where it knows the reason, any
+other by `This reason was recorded before v0.18.0 and is not shown.` The old
+text is gone then. Only the audit log keeps it, encrypted, since its entries
+never change; it shows the same sentence instead.
+
 ### Upgrading a box and its nodes
 
 1. Upgrade the box (`sheerglass upgrade`, see "Upgrading"). The control plane

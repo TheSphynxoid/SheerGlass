@@ -78,6 +78,24 @@ func DerivedSource(actor string) string {
 	return SourceSystem
 }
 
+// OldReasonHidden stands for a reason recorded before v0.18.0, which may quote
+// Docker or another tool.
+const OldReasonHidden = "This reason was recorded before v0.18.0 and is not shown."
+
+// oldTextKeys are the keys of an entry's data under which releases before
+// v0.18.0 kept such a reason: "message" is a node's event.
+var oldTextKeys = []string{"error", "message"}
+
+// hideOldText takes what may quote Docker out of data, an entry's from before
+// v0.18.0. The stored entry keeps it: Verify checks the real text.
+func hideOldText(data map[string]any) {
+	for _, k := range oldTextKeys {
+		if v, ok := data[k]; ok && v != "" {
+			data[k] = OldReasonHidden
+		}
+	}
+}
+
 // Entry is one audit record. For entries written before digest v2 Source is
 // derived from Actor when listed.
 //
@@ -414,15 +432,20 @@ const RenameAction = "app.rename"
 // a former one). Entries about the organisation never show on it: after
 // the upgrade they carry no app id, and before it they are told apart by
 // their action's family. An entry whose encrypted part doesn't open is
-// listed too, with Unreadable set.
+// listed too, with Unreadable set. One from before v0.18.0 has OldReasonHidden
+// for its reason.
 func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
+	before, err := l.st.OldTextBefore(ctx)
+	if err != nil {
+		return nil, err
+	}
 	q, args := f.where()
-	out, err := listRows(ctx, sc, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
+	out, err := listRows(ctx, sc, before, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
 		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))`+q, args, f)
 	if err != nil || sc.AppSet().All {
 		return out, err
 	}
-	old, err := legacy(ctx, sc, f)
+	old, err := legacy(ctx, sc, before, f)
 	if err != nil || len(old) == 0 {
 		return out, err
 	}
@@ -484,7 +507,7 @@ func legacyMatch(ids, families string) string {
 // handle's own predicate cannot select them; they are read through a
 // handle on every app of its organisation, restricted to them and to the
 // apps the caller's handle gives.
-func legacy(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
+func legacy(ctx context.Context, sc *store.Scoped, before time.Time, f Filter) ([]Entry, error) {
 	ids, err := appIDs(ctx, sc)
 	if err != nil || len(ids) == 0 {
 		return nil, err
@@ -499,7 +522,7 @@ func legacy(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
 	}
 	q, args := f.where()
 	every := sc.Rescope(store.NewScope(sc.Org(), store.AppSet{All: true}))
-	return listRows(ctx, every, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
+	return listRows(ctx, every, before, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
 		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND `+legacyMatch("ids", "families")+q,
 		append(args, sql.Named("ids", string(ib)), sql.Named("families", string(fb))), f)
 }
@@ -587,8 +610,9 @@ func (f Filter) where() (string, []any) {
 	return q, args
 }
 
-// listRows runs q, a SELECT of entryCols, through sc.
-func listRows(ctx context.Context, sc *store.Scoped, q string, args []any, f Filter) ([]Entry, error) {
+// listRows runs q, a SELECT of entryCols, through sc. The reason of an entry
+// from before before is hidden.
+func listRows(ctx context.Context, sc *store.Scoped, before time.Time, q string, args []any, f Filter) ([]Entry, error) {
 	rows, err := sc.Q().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -621,6 +645,9 @@ func listRows(ctx context.Context, sc *store.Scoped, q string, args []any, f Fil
 			return nil, err
 		}
 		e.At = time.Unix(0, at).UTC()
+		if e.At.Before(before) {
+			hideOldText(e.Data)
+		}
 		if e.Source == "" {
 			e.Source = DerivedSource(e.Actor)
 		}

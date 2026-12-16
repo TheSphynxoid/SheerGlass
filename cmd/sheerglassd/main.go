@@ -205,7 +205,7 @@ func runInit(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(dbPath, store.Options{Master: master})
+	st, err := store.Open(dbPath, dbOptions(master))
 	if err != nil {
 		return err
 	}
@@ -278,6 +278,12 @@ func existing(paths ...string) ([]string, error) {
 		}
 	}
 	return found, nil
+}
+
+// dbOptions opens this box's database with master. Every command uses it, so
+// that whichever migrates also rewrites the texts from before v0.18.0.
+func dbOptions(master []byte) store.Options {
+	return store.Options{Master: master, OldText: api.OldText}
 }
 
 // claimDatabase makes the first of files, the database, which must not exist,
@@ -720,7 +726,7 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 	} else if err != nil {
 		return nil, err
 	}
-	st, err := store.Open(dbPath, store.Options{Master: master})
+	st, err := store.Open(dbPath, dbOptions(master))
 	if err != nil {
 		return nil, wrongKey(err, cfg.StateDir)
 	}

@@ -67,7 +67,7 @@ func openState(cfgPath string) (*config.Server, *store.Store, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	st, err := store.OpenCurrent(context.Background(), dbPath, store.Options{Master: master})
+	st, err := store.OpenCurrent(context.Background(), dbPath, dbOptions(master))
 	if err != nil {
 		return nil, nil, wrongKey(err, cfg.StateDir)
 	}

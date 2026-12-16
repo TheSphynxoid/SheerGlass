@@ -131,7 +131,7 @@ func runRestore(args []string, out io.Writer) error {
 	}
 	// Before a migration, which would fail on the wrong key later and less
 	// clearly.
-	if err := store.CheckKey(ctx, dbPath, store.Options{Master: master}); errors.Is(err, store.ErrWrongMasterKey) {
+	if err := store.CheckKey(ctx, dbPath, dbOptions(master)); errors.Is(err, store.ErrWrongMasterKey) {
 		return errors.New("restore: the recovery key does not decrypt the restored database: is it this box's recovery key?")
 	} else if err != nil {
 		return fmt.Errorf("restore: %w", err)
@@ -167,7 +167,7 @@ See "Recovering a lost box" in docs/install.md.
 // self target's password, or failing a self target the local target's.
 // It says what it checked.
 func checkRestoredVault(ctx context.Context, dbPath string, master []byte, org string) (string, error) {
-	st, err := store.Open(dbPath, store.Options{Master: master})
+	st, err := store.Open(dbPath, dbOptions(master))
 	if err != nil {
 		return "", fmt.Errorf("open the restored database: %w", err)
 	}
