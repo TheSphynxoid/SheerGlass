@@ -696,7 +696,7 @@ func TestStoppedAtEachStep(t *testing.T) {
 			"backed up", "units written", "linked", "daemon-reload", "restart " + units.Server, "started", "enable " + units.Socket + " " + units.Server},
 		// The server wrote after its database was copied: it is copied again.
 		"written":  {"database copied again", "linked", "restart " + units.Server},
-		"rollback": {"backup opened", "stop " + units.Socket + " " + units.Server, "new server stopped", "WAL folded", "WAL removed", "database replaced", "binary back", "started"},
+		"rollback": {"backup opened", "stop " + units.Socket + " " + units.Server, "new server stopped", "WAL folded", "WAL set aside", "database replaced", "binary back", "started"},
 	}
 	for kind, list := range steps {
 		for _, step := range list {
@@ -820,11 +820,30 @@ func TestRollbackRemovesAWALThatWontFold(t *testing.T) {
 		t.Fatal("no WAL to try it with")
 	}
 	must(t, os.WriteFile(b.paths.StateDB+"-wal", wal, 0o600))
+	// Stopped once the WAL is aside: the new release's database is whole again
+	// with it, and the next rollback gets there.
 	u := b.upgrader(true, false)
 	u.foldWAL = func(context.Context, string) error { return errors.New("it can't be folded") }
+	u.at = func(step string) {
+		if step == "WAL set aside" {
+			panic(step)
+		}
+	}
 	rp, err := u.PlanRollback("", false, false)
 	must(t, err)
+	func() {
+		defer func() { recover() }()
+		u.Rollback(context.Background(), rp)
+	}()
+	if got := b.read(filepath.Join(filepath.Dir(b.paths.StateDB), ".state.db-wal.aside")); !bytes.Equal(got, wal) {
+		t.Fatal("the WAL wasn't set aside whole")
+	}
+	u = b.upgrader(true, false)
+	u.foldWAL = func(context.Context, string) error { return errors.New("it can't be folded") }
+	rp, err = u.PlanRollback("", false, false)
+	must(t, err)
 	must(t, u.Rollback(context.Background(), rp))
+	b.noLeftovers(t)
 	if fi, err := os.Stat(b.paths.StateDB + "-wal"); err == nil && fi.Size() > 0 {
 		t.Error("the old WAL is still there")
 	}

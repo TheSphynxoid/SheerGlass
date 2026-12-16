@@ -364,26 +364,38 @@ func writeBesideDB(db string, write func(io.Writer) error) (string, error) {
 }
 
 // replaceDB renames next over the database, which nothing uses any more. The
-// old one's WAL goes first, because SQLite would apply it to the new one; what
-// is in it goes into the file before that, so that the old database is whole at
-// every moment until it is replaced.
+// old one's WAL must not stay beside the new one, because SQLite would apply it
+// to it. What is in it goes into the file first; if that fails, the WAL is set
+// aside as .state.db-wal.aside, and goes only once the database has been
+// replaced. So a run killed in between leaves the old database's WAL whole.
 func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 	db := u.Paths.StateDB
+	aside := filepath.Join(filepath.Dir(db), "."+filepath.Base(db)+"-wal.aside")
 	if err := u.foldWAL(ctx, db); err != nil {
 		u.logf("warning: %v; the database is replaced all the same", err)
 	}
 	u.step("WAL folded")
-	for _, p := range []string{db + "-wal", db + "-shm"} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	if err := os.Rename(db+"-wal", aside); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	u.step("WAL removed")
+	if err := os.Remove(db + "-shm"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := syncDir(filepath.Dir(db)); err != nil {
+		return err
+	}
+	u.step("WAL set aside")
 	if err := os.Rename(next, db); err != nil {
 		return err
 	}
+	if err := syncDir(filepath.Dir(db)); err != nil {
+		return err
+	}
 	u.step("database replaced")
-	return syncDir(filepath.Dir(db))
+	if err := os.Remove(aside); err != nil && !errors.Is(err, os.ErrNotExist) {
+		u.logf("warning: removing %s: %v", aside, err)
+	}
+	return nil
 }
 
 // readHead reads the first n bytes of path, or fewer if it is shorter, as
