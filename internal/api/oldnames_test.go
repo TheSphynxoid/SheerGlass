@@ -421,15 +421,19 @@ func TestRenameBackOverALeftoverRow(t *testing.T) {
 	}
 	deployPlain(t, f, "storefront")
 
+	// A secret that somebody set is all that keeps this row.
 	renameTo(t, f, "storefront", "shop")
-	if err := all.PutOverride(ctx, "storefront", "web.env.A", "v", "olga"); err != nil {
+	if _, err := all.EnsureApp(ctx, "storefront"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.vault.Set(ctx, all, "storefront", "KEY", "v", "olga"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.RenameApp(ctx, owner, "shop", RenameRequest{Name: "storefront"}); CodeOf(err) != CodeConflict {
 		t.Errorf("a rename over an app: %v", err)
 	}
-	if ovr, err := all.Overrides(ctx, "storefront"); err != nil || len(ovr) != 1 {
-		t.Errorf("its override: %v, %v", ovr, err)
+	if got, err := svc.vault.Resolve(ctx, all, "storefront", "KEY"); err != nil || got != "v" {
+		t.Errorf("its secret: %q, %v", got, err)
 	}
 }
 
