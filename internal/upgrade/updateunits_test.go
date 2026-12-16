@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
@@ -256,11 +257,23 @@ func TestTheCheckPathUnitIsAddedToTheOthers(t *testing.T) {
 	b.sd.calls = nil
 	delete(b.sd.fail, timerEnabled)
 	write(t, filepath.Join(b.paths.UnitDir, units.CheckPath), "older")
-	must(t, b.upgrader(true, false).Run(context.Background()))
+	u = b.upgrader(true, false)
+	u.Now = func() time.Time { return time.Now().Add(time.Hour) } // a backup folder is named by the second
+	must(t, u.Run(context.Background()))
 	for _, c := range b.callsAbout(units.CheckPath) {
 		if strings.HasPrefix(c, "enable") {
 			t.Errorf("enabled later: %s", c)
 		}
+	}
+	// The timer's file was deleted, which is no opt-out: it comes back, and
+	// nothing is asked about it.
+	b = newBox(t)
+	old(b)
+	must(t, os.Remove(filepath.Join(b.paths.UnitDir, units.CheckTimer)))
+	b.sd.fail[timerEnabled] = errors.New("exit status 1")
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	if got := b.callsAbout("sheerglass-update"); len(got) != 1 || got[0] != "enable --now "+units.CheckTimer+" "+units.CheckPath {
+		t.Fatalf("calls = %v", got)
 	}
 	b = newBox(t)
 	old(b)

@@ -883,7 +883,7 @@ func (u *Upgrader) startUpdateUnits(ctx context.Context, p *plan, m *manifest) {
 	// On a box that had update units, the check on request is new. Who turned
 	// the regular check off has decided; it is only said how to turn it on.
 	had := slices.ContainsFunc(units.UpdateNames, func(n string) bool { return m.has(m.Units, n) })
-	if i := slices.Index(added, units.CheckPath); i >= 0 && had &&
+	if i := slices.Index(added, units.CheckPath); i >= 0 && had && !slices.Contains(added, units.CheckTimer) &&
 		u.Systemd.Systemctl(ctx, "is-enabled", "--quiet", units.CheckTimer) != nil {
 		added = slices.Delete(added, i, i+1)
 		u.logf("%s stays off, as %s is; to turn it on: systemctl enable --now %s", units.CheckPath, units.CheckTimer, units.CheckPath)
