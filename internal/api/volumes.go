@@ -119,7 +119,10 @@ func (s *Service) fullVolumes(ctx context.Context, sc *store.Scoped, a *spec.App
 // appVolumes returns the latest reported use of the volumes in app's
 // fragments, sorted by name; none for an app outside sc's apps.
 func (s *Service) appVolumes(ctx context.Context, sc *store.Scoped, app string) ([]VolumeStatus, error) {
-	frags, err := appFragments(ctx, sc, app)
+	frags, err := appFragmentRows(ctx, sc, app)
+	if err == nil {
+		frags, err = readableRows(carryRows(ctx, s.st, sc, frags))
+	}
 	if err != nil {
 		return nil, err
 	}

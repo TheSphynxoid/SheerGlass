@@ -46,11 +46,32 @@ func (s *Service) backupTargets(ctx context.Context, org string, snap *settings.
 // backupTargetsIn is backupTargets through all, a handle on every app of
 // the organisation (a transaction's, for a check that must hold with its
 // writes: a move's).
+//
+// A password that can't be opened is refused: set again, it can.
 func (s *Service) backupTargetsIn(ctx context.Context, all *store.Scoped, snap *settings.Snapshot, generate bool) (map[string]model.BackupTarget, error) {
+	out, damaged, err := s.readTargets(ctx, all, snap, generate)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Values(damaged)) {
+		secret := backup.LocalPasswordSecret
+		if t, ok := targetConf(snap, name); ok && name != backup.LocalTarget {
+			secret = t.PasswordSecret
+		}
+		return nil, serviceErr(KindConflict, "the password of the backup target %s is stored but can't be read: set the secret %s/%s again, with the same value",
+			name, backup.PlatformApp, secret)
+	}
+	return out, nil
+}
+
+// readTargets is backupTargetsIn with the targets whose password can't be
+// opened listed apart, so that they stop no other organisation: damaged has
+// each one's name under the key out would have it.
+func (s *Service) readTargets(ctx context.Context, all *store.Scoped, snap *settings.Snapshot, generate bool) (out map[string]model.BackupTarget, damaged map[string]string, err error) {
 	org := all.Org()
-	out := map[string]model.BackupTarget{}
+	damaged = map[string]string{}
+	out = map[string]model.BackupTarget{}
 	var pw string
-	var err error
 	if generate {
 		pw, err = s.vault.Generate(ctx, all, backup.PlatformApp, backup.LocalPasswordSecret, localPasswordBytes)
 	} else {
@@ -59,23 +80,32 @@ func (s *Service) backupTargetsIn(ctx context.Context, all *store.Scoped, snap *
 	switch {
 	case err == nil:
 		out[backup.LocalTarget] = model.BackupTarget{Name: backup.LocalTarget, Repo: s.localRepo(org), Password: pw}
+	case unreadable(err):
+		damaged[backup.LocalTarget] = backup.LocalTarget
 	case !errors.Is(err, store.ErrNotFound):
-		return nil, err
+		return nil, nil, err
 	}
 	for _, t := range snap.Backup.Targets {
 		pw, err := s.vault.Resolve(ctx, all, backup.PlatformApp, t.PasswordSecret)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
+		if unreadable(err) {
+			damaged[t.Name] = t.Name
+			if t.Offbox && t.Name == snap.Backup.OffboxDefault {
+				damaged[defaultOffbox] = t.Name
+			}
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out[t.Name] = model.BackupTarget{Name: t.Name, Repo: t.Repo, Password: pw, Offbox: t.Offbox}
 	}
 	if t, ok := out[snap.Backup.OffboxDefault]; ok && snap.Backup.OffboxDefault != "" && t.Offbox {
 		out[defaultOffbox] = t
 	}
-	return out, nil
+	return out, damaged, nil
 }
 
 // localRepo is org's local restic repository on a node (under its data
@@ -124,6 +154,17 @@ func checkOffbox(snap *settings.Snapshot, a *spec.App, targets map[string]model.
 	return ""
 }
 
+// jobInputs is what backupJobs needs beside the app: the node and the store
+// it is composed in, the organisation's targets (orgInputs), and where what is
+// carried over is noted.
+type jobInputs struct {
+	st      *store.Store
+	nodeID  string
+	targets map[string]model.BackupTarget
+	damaged map[string]string
+	kept    *carried
+}
+
 // backupJobs returns the backup jobs of app's resources that fragment f
 // holds, from app's latest spec. A resource whose off-box target is no
 // longer usable keeps its local target only (the deploy that named it was
@@ -134,11 +175,21 @@ func checkOffbox(snap *settings.Snapshot, a *spec.App, targets map[string]model.
 // name and its postgres user and database are the data's, which a rename
 // or a move keeps. Its Org is the app's organisation now: the node files
 // the job's results there, and that organisation's repository holds it.
-func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Assignment, targets map[string]model.BackupTarget) ([]model.BackupJob, error) {
+//
+// With a latest spec that can't be read the jobs are the stored assignment's;
+// so is a target whose password can't be.
+func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Assignment, in jobInputs) ([]model.BackupJob, error) {
 	org := all.Org()
 	raw, _, err := all.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
+	}
+	if unreadable(err) {
+		jobs, cerr := carriedJobs(ctx, in.st, all, app, in.nodeID, f, in.kept)
+		if cerr != nil {
+			return nil, fmt.Errorf("spec of %s: %w; %w", app, err, cerr)
+		}
+		return jobs, nil
 	}
 	if err != nil {
 		return nil, err
@@ -147,7 +198,7 @@ func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Ass
 	if err != nil {
 		return nil, fmt.Errorf("spec of %s: %w", app, err)
 	}
-	rec, _, err := recordedNames(ctx, all, app)
+	rec, _, err := recordedNames(ctx, in.st, all, app)
 	if err != nil {
 		return nil, err
 	}
@@ -180,9 +231,28 @@ func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Ass
 			continue
 		}
 		if !j.Off {
-			j.Targets = []model.BackupTarget{targets[backup.LocalTarget]}
+			local := in.targets[backup.LocalTarget]
+			if name, bad := in.damaged[backup.LocalTarget]; bad {
+				t, ok, err := carriedTarget(ctx, in.st, in.nodeID, j, name, in.kept)
+				if err == nil && !ok {
+					err = errNotCarried{"the backup job of " + j.App + "/" + rn + " has no local target in it"}
+				}
+				if err != nil {
+					return nil, fmt.Errorf("backup password of target %s: %w", name, err)
+				}
+				local = t
+			}
+			j.Targets = []model.BackupTarget{local}
 			// A spec without backup.offbox looks up defaultOffbox.
-			if t, ok := targets[r.Backup.Offbox]; ok && t.Offbox {
+			if name, bad := in.damaged[r.Backup.Offbox]; bad && name != backup.LocalTarget {
+				t, ok, err := carriedTarget(ctx, in.st, in.nodeID, j, name, in.kept)
+				if err != nil {
+					return nil, fmt.Errorf("backup password of target %s: %w", name, err)
+				}
+				if ok { // not yet on the node: it is once the password is set again
+					j.Targets = append(j.Targets, t)
+				}
+			} else if t, ok := in.targets[r.Backup.Offbox]; ok && t.Offbox {
 				j.Targets = append(j.Targets, t)
 			}
 		}

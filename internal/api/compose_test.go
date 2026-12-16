@@ -353,7 +353,7 @@ func TestCaddySitesAllOrgs(t *testing.T) {
 	// The routes compose reads carry their organisation.
 	err := f.st.Tx(ctx, func(tx *store.Store) error {
 		for _, o := range []string{org, acme.ID} {
-			hs, err := nodeRoutes(ctx, f.srv.Service().systemScope(o).In(tx), f.nodeID, "")
+			hs, err := nodeRoutes(ctx, tx, f.srv.Service().systemScope(o).In(tx), f.nodeID, "")
 			if err != nil {
 				return err
 			}

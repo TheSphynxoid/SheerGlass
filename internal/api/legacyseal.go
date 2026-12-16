@@ -546,11 +546,11 @@ func (s *Service) appNotChecked(ctx context.Context, sc *store.Scoped, a store.A
 	if len(nodes) == 0 {
 		return false, nil
 	}
-	rows, err := appFragments(ctx, sc, a.Name)
+	rows, err := appFragmentRows(ctx, sc, a.Name)
 	if err != nil {
 		return false, err
 	}
-	for _, r := range rows {
+	for _, r := range rows { // a damaged one is "", still legacy
 		if slices.Contains(nodes, r.node) && stillLegacy(r.fragment) {
 			return true, nil
 		}

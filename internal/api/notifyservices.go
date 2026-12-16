@@ -268,7 +268,7 @@ func (s *Service) closeGoneServices(ctx context.Context) error {
 // fragment that does not parse holds what it held: nothing of its app is
 // closed or dropped.
 func closeGoneServicesOf(ctx context.Context, sc *store.Scoped) error {
-	frags, err := fragments(ctx, sc)
+	frags, err := fragmentRows(ctx, sc) // a damaged one does not parse below
 	if err != nil {
 		return err
 	}
@@ -393,7 +393,7 @@ type fragmentContainers struct {
 // that n is applying, so rep is how it was before.
 func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Node, rep Report, current, applying bool, now time.Time) error {
 	sc := s.watchScope(org)
-	frags, err := nodeFragments(ctx, sc, n.ID)
+	frags, err := nodeFragmentRows(ctx, sc, n.ID)
 	if err != nil {
 		return err
 	}
@@ -404,6 +404,10 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 	var errs []error
 	for _, fr := range frags {
 		if fr.app == resolve.PlatformApp {
+			continue
+		}
+		if fr.damaged != nil {
+			s.logDamaged(org, fr)
 			continue
 		}
 		var frag fragmentContainers

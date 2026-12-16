@@ -291,7 +291,7 @@ func (s *Service) registryLogin(ctx context.Context, nc *store.NodeScoped, image
 		if (o == def && platform) || slices.ContainsFunc(runs, func(r store.Run) bool { return r.Org == o && r.Image == image }) {
 			return true, nil
 		}
-		return fragmentsUse(ctx, s.systemScope(o), nodeID, image)
+		return fragmentsUse(ctx, s.st, s.systemScope(o), nodeID, image)
 	}
 	if org == "" {
 		// A platform pull: the default organisation's, unless another
@@ -320,8 +320,8 @@ func (s *Service) registryLogin(ctx context.Context, nc *store.NodeScoped, image
 
 // fragmentsUse reports whether a fragment of all's apps on nodeID has a
 // container of image.
-func fragmentsUse(ctx context.Context, all *store.Scoped, nodeID, image string) (bool, error) {
-	rows, err := nodeFragments(ctx, all, nodeID)
+func fragmentsUse(ctx context.Context, st *store.Store, all *store.Scoped, nodeID, image string) (bool, error) {
+	rows, err := readableRows(carriedNodeFragments(ctx, st, all, nodeID))
 	if err != nil {
 		return false, err
 	}

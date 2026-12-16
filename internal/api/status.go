@@ -115,7 +115,7 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 	if out.Apps, err = s.statusApps(ctx, sc); err != nil {
 		return Status{}, err
 	}
-	frags, err := fragments(ctx, sc)
+	frags, err := fragmentRows(ctx, sc) // their places only
 	if err != nil {
 		return Status{}, err
 	}
@@ -156,7 +156,7 @@ func (s *Service) appsStatus(ctx context.Context, sc *store.Scoped) (Status, err
 // sharedNames is Status's WarnSharedName warnings of sc's apps, naming
 // nodes as in nodes.
 func (s *Service) sharedNames(ctx context.Context, sc *store.Scoped, nodes []NodeStatus) ([]Warning, error) {
-	rows, err := fragments(ctx, sc)
+	rows, err := readableRows(fragmentRows(ctx, sc))
 	if err != nil {
 		return nil, err
 	}

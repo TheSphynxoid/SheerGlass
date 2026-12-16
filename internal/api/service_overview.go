@@ -197,7 +197,7 @@ type NodeContainer struct {
 // app. others are the rest of those apps' recorded container names (one
 // of a service since removed from the spec, or of a spec that no longer
 // parses): sc's organisation's too, but of no app now.
-func appContainerNames(ctx context.Context, sc *store.Scoped) (out map[string]string, others map[string]bool, err error) {
+func appContainerNames(ctx context.Context, st *store.Store, sc *store.Scoped) (out map[string]string, others map[string]bool, err error) {
 	apps, err := specApps(ctx, sc)
 	if err != nil {
 		return nil, nil, err
@@ -208,11 +208,14 @@ func appContainerNames(ctx context.Context, sc *store.Scoped) (out map[string]st
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
-		if err != nil {
+		if err != nil && !unreadable(err) {
 			return nil, nil, err
 		}
-		a, perr := spec.Parse(raw)
-		rec, _, err := recordedNames(ctx, sc, app)
+		a, perr := &spec.App{}, err
+		if perr == nil {
+			a, perr = spec.Parse(raw)
+		}
+		rec, _, err := recordedNames(ctx, st, sc, app)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -294,7 +297,7 @@ func (s *Service) reportedContainersNow(ctx context.Context, sc *store.Scoped) (
 // container, and one nobody records, is never kept.
 func (s *Service) reportedContainers(ctx context.Context, sc *store.Scoped, online map[string]bool) ([]NodeContainer, map[string]bool, error) {
 	unknown := map[string]bool{}
-	byName, others, err := appContainerNames(ctx, sc)
+	byName, others, err := appContainerNames(ctx, s.st, sc)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -440,7 +443,7 @@ func (s *Service) appContainerStates(ctx context.Context, sc *store.Scoped) (map
 			byApp[c.App] = append(byApp[c.App], c)
 		}
 	}
-	frags, err := fragments(ctx, sc)
+	frags, err := fragmentRows(ctx, sc) // their places only
 	if err != nil {
 		return nil, err
 	}
@@ -509,7 +512,7 @@ func (s *Service) DataVolumes(ctx context.Context, a Actor) (map[string]DataVolu
 	// (unused when every app is in scope).
 	held := map[string]map[string]bool{}
 	if !every {
-		frags, err := fragments(ctx, sc)
+		frags, err := readableRows(fragmentRows(ctx, sc))
 		if err != nil {
 			return nil, err
 		}
@@ -578,6 +581,9 @@ func appDomains(ctx context.Context, sc *store.Scoped) (map[string][]string, err
 		raw, _, err := sc.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
+		}
+		if unreadable(err) {
+			continue // it exposes nothing we can show either
 		}
 		if err != nil {
 			return nil, err

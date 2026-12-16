@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -59,9 +58,12 @@ func (s *Server) track(ctx context.Context, tx *store.Store, nodeID, actor strin
 
 // trackOrg is track for the apps of sc's organisation.
 func (s *Server) trackOrg(ctx context.Context, tx *store.Store, sc *store.Scoped, nodeID, actor string, rep Report, states map[string]ContainerState) error {
-	pending, err := unsettled(ctx, sc, nodeID)
+	pending, damaged, err := unsettled(ctx, sc, nodeID)
 	if err != nil {
 		return err
+	}
+	for _, r := range damaged {
+		s.service.logDamaged(sc.Org(), r)
 	}
 	for _, pf := range pending {
 		if rep.Generation < pf.generation {
@@ -139,32 +141,36 @@ func (s *Server) finish(ctx context.Context, tx *store.Store, sc *store.Scoped, 
 }
 
 // unsettled lists the fragments of sc's apps on nodeID that no report has
-// settled yet, by app.
-func unsettled(ctx context.Context, sc *store.Scoped, nodeID string) ([]pendingFragment, error) {
+// settled yet, by app; damaged apart: what to wait for can't be told, so its
+// app's deployment stays open until the next one.
+func unsettled(ctx context.Context, sc *store.Scoped, nodeID string) (out []pendingFragment, damaged []fragmentRow, err error) {
 	rows, err := sc.Q().QueryContext(ctx, `SELECT app, deployment, generation, fragment_enc FROM app_fragments
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
 		AND node_id=@node AND settled=0 ORDER BY app`, sql.Named("node", nodeID))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	var out []pendingFragment
 	for rows.Next() {
 		var pf pendingFragment
-		var sealed atrest.Sealed
-		if err := rows.Scan(&pf.app, &pf.deployment, &pf.generation, &sealed); err != nil {
-			return nil, err
+		var cell []byte
+		if err := rows.Scan(&pf.app, &pf.deployment, &pf.generation, &cell); err != nil {
+			return nil, nil, err
 		}
-		raw, err := openFragment(ctx, sc, pf.app, nodeID, sealed)
+		raw, bad, err := openFragmentCell(ctx, sc, pf.app, nodeID, cell)
+		if bad {
+			damaged = append(damaged, fragmentRow{app: pf.app, node: nodeID, generation: pf.generation, damaged: err})
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &pf.frag); err != nil {
-			return nil, fmt.Errorf("fragment %s on %s: %w", pf.app, nodeID, err)
+			return nil, nil, fmt.Errorf("fragment %s on %s: %w", pf.app, nodeID, err)
 		}
 		out = append(out, pf)
 	}
-	return out, rows.Err()
+	return out, damaged, rows.Err()
 }
 
 // settle marks pf, a fragment of sc's apps on nodeID, settled.

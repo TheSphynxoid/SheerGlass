@@ -144,12 +144,12 @@ func (s *Service) recomposeIn(ctx context.Context, tx *store.Store, nodeIDs []st
 			}
 		}
 		node := tx.ForNode(id)
-		a, err := s.compose(ctx, tx, id, in)
+		a, kept, err := s.compose(ctx, tx, id, in)
 		if err != nil {
 			return nil, nil, err
 		}
 		// Config hashes are set (of plaintext); now seal.
-		if _, err := sealAssignment(ctx, node, a); err != nil {
+		if _, err := sealAssignment(ctx, node, a, kept); err != nil {
 			return nil, nil, err
 		}
 		keepDeployments(old, a)

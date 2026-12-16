@@ -1131,7 +1131,9 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   approval. An organisation that wants every env change held adds `SetEnv`
   and `ResetEnv` to its `agents.extra_risky` setting (see
   `docs/install.md`). A secret can be such a host too, so an agent's new
-  value for a secret the app already uses is held the same way.
+  value for a secret the app already uses is held the same way. A deploy over
+  a stored spec that can't be read is always held: what it takes away can't be
+  told.
 - **What the agent does.** When the CLI is signed in as an agent
   (`login --agent`) it waits for you: it prints `approval needed: <url>` on
   stderr, asks every 3 seconds, and sends the same request again with the

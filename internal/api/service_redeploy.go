@@ -71,6 +71,9 @@ func (s *Service) planRedeploy(ctx context.Context, sc *store.Scoped, app, deplo
 	if errors.Is(err, store.ErrNotFound) {
 		return in, serviceErr(KindNotFound, "app %q has no spec", app)
 	}
+	if unreadable(err) {
+		return in, serviceErr(KindConflict, "the stored spec of app %q can't be read: deploy it again from its file", app)
+	}
 	if err != nil {
 		return in, err
 	}

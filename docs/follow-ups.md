@@ -1177,10 +1177,16 @@ listed.
   --pin ...`. `login` could offer the pin of a listener it reaches.
 - **The self-backup does not hold `tls/server.key`.** A box rebuilt from
   backup gets a new key and a new pin, and every client needs the new pin.
-- **A damaged stored fragment stops more than its app.** One
-  `app_fragments` row that can't be opened fails `status`, `ps`, the app's
-  page and the composition of its node with an internal error that names the
-  row in the log, until its app is deployed again, which replaces it.
+- **What a damaged record still stops.** A fragment or latest spec that can't
+  be opened stops only its app, until that app is deployed again. Until then
+  the app's own page, env, rename and move fail with an internal error, its
+  telemetry and backup targets stay as they were, and DNS records can't be
+  deleted. If the node's stored assignment can't stand in for the fragment
+  (it is sealed to an earlier key of the node, say), no other app on the node
+  can be deployed until that one is. A node's stored assignment that is itself
+  damaged stops every deploy on the node, and nothing repairs it. The box's own secrets
+  (the tunnel token, the DNS challenge token) stop every composition until
+  they are set again.
 - **SQLite free pages and the WAL** may hold plaintext secrets written before
   migration 0024 encrypted the columns. Run `VACUUM` (and checkpoint the WAL)
   after the upgrade; nothing does it yet.

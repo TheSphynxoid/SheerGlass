@@ -117,8 +117,14 @@ type hostedRoute struct {
 // it once for each organisation the ingress node is granted to. Each
 // upstream dials the service's container by its fragment's name: the new
 // one while a rename is pending.
-func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
-	return nodeRoutesAs(ctx, all, nodeID, skip, true)
+//
+// st is the store that all is bound to. What can't be read of an app comes
+// from the node's stored assignment (damaged.go), and skip's is not read. An
+// app whose containers can't be told still holds its spec's domains: their
+// routes have no upstream, and compose, which refuses such an app, never gets
+// them.
+func nodeRoutes(ctx context.Context, st *store.Store, all *store.Scoped, nodeID, skip string) ([]hostedRoute, error) {
+	return nodeRoutesAs(ctx, st, all, nodeID, skip, true)
 }
 
 // nodeRoutesAs is nodeRoutes for a node whose agent can rename a running
@@ -127,17 +133,27 @@ func nodeRoutes(ctx context.Context, all *store.Scoped, nodeID, skip string) ([]
 // (keepOldNames), never the new one nothing runs under, and no fallback;
 // for one that can, a container with a pending rename is dialled by its
 // new name with its old one as the route's Fallback.
-func nodeRoutesAs(ctx context.Context, all *store.Scoped, nodeID, skip string, renames bool) ([]hostedRoute, error) {
+func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeID, skip string, renames bool) ([]hostedRoute, error) {
 	if !all.AppSet().All {
 		return nil, fmt.Errorf("routes on %s: the ingress needs a handle on every app of the organisation", nodeID)
 	}
-	rows, err := nodeFragments(ctx, all, nodeID)
+	rows, err := nodeFragmentRows(ctx, all, nodeID)
 	if err != nil {
 		return nil, err
 	}
+	rows = slices.DeleteFunc(rows, func(r fragmentRow) bool { return r.app == skip })
+	if rows, err = carryRows(ctx, st, all, rows); err != nil {
+		return nil, err
+	}
 	frags := map[string]model.Assignment{}
+	damaged := map[string]error{}
 	var apps []string
 	for _, r := range rows {
+		if r.damaged != nil {
+			damaged[r.app] = r.damaged
+			apps = append(apps, r.app)
+			continue
+		}
 		var f model.Assignment
 		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 			return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
@@ -147,11 +163,20 @@ func nodeRoutesAs(ctx context.Context, all *store.Scoped, nodeID, skip string, r
 	}
 	var out []hostedRoute
 	for _, app := range apps {
-		if app == skip {
-			continue
-		}
 		raw, _, err := all.LatestSpec(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		f := frags[app]
+		if unreadable(err) {
+			if damaged[app] != nil {
+				return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, damaged[app])
+			}
+			hs, cerr := carriedRoutes(ctx, st, all, app, nodeID, &f)
+			if cerr != nil {
+				return nil, fmt.Errorf("spec of %s: %w; %w", app, err, cerr)
+			}
+			out = append(out, hs...)
 			continue
 		}
 		if err != nil {
@@ -161,7 +186,12 @@ func nodeRoutesAs(ctx context.Context, all *store.Scoped, nodeID, skip string, r
 		if err != nil {
 			return nil, fmt.Errorf("spec of %s: %w", app, err)
 		}
-		f := frags[app]
+		if damaged[app] != nil {
+			for _, e := range ingress.Exposures(a, nil) {
+				out = append(out, hostedRoute{org: all.Org(), app: app, route: e.Route})
+			}
+			continue
+		}
 		var pending map[string]string // a pending rename's target by the name the container has
 		if renames {
 			if pending, err = pendingRenames(ctx, all, app); err != nil {
@@ -249,8 +279,8 @@ func (p *platform) add(hosted []hostedRoute, rolling bool, a *model.Assignment) 
 // ingress node among nodes (the organisation's, by id; "" when it has
 // none of the default organisation's of that name). It reads the other
 // apps' routes through all, a handle on every app (bound to a deploy's
-// transaction, or not).
-func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node, ingID string) (string, error) {
+// transaction, or not; st is the store it is bound to).
+func checkExposed(ctx context.Context, st *store.Store, all *store.Scoped, snap *settings.Snapshot, a *spec.App, frags map[string]*model.Assignment, nodes []store.Node, ingID string) (string, error) {
 	exps := ingress.Exposures(a, nil)
 	if len(exps) == 0 {
 		return "", nil
@@ -285,7 +315,7 @@ func checkExposed(ctx context.Context, all *store.Scoped, snap *settings.Snapsho
 			}
 		}
 	}
-	others, err := nodeRoutes(ctx, all, ingID, a.Name)
+	others, err := nodeRoutes(ctx, st, all, ingID, a.Name)
 	if err != nil {
 		return "", err
 	}
@@ -388,7 +418,7 @@ func (s *Service) tunnelHosts(ctx context.Context, ingID, publicHost string) ([]
 	var hosts []string
 	for _, o := range grants {
 		all := s.systemScope(o)
-		routes, err := nodeRoutes(ctx, all, ingID, "")
+		routes, err := nodeRoutes(ctx, s.st, all, ingID, "")
 		if err != nil {
 			// One organisation's unreadable state holds every tunnel
 			// update (fail closed): the log says whose.
@@ -667,6 +697,17 @@ func storedApp(ctx context.Context, sc *store.Scoped, app string) (*spec.App, er
 		return nil, err
 	}
 	return spec.Parse(raw)
+}
+
+// replacedSpec is storedApp for a deploy, which replaces that spec: unread
+// says that there is one and it can't be opened. A comparison with it must then
+// refuse or hold, never pass.
+func replacedSpec(ctx context.Context, sc *store.Scoped, app string) (prev *spec.App, unread bool, err error) {
+	prev, err = storedApp(ctx, sc, app)
+	if unreadable(err) {
+		return nil, true, nil
+	}
+	return prev, false, err
 }
 
 // hadDomains reports whether the stored spec prev (nil if none), with the

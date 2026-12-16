@@ -260,7 +260,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	}
 	in.box = nil
 	err = st.Tx(ctx, func(tx *store.Store) error {
-		_, err := svc.compose(ctx, tx, node, in)
+		_, _, err := svc.compose(ctx, tx, node, in)
 		return err
 	})
 	if !errors.Is(err, errUngrantedFragments) || strings.Contains(err.Error(), "shop") {
@@ -272,7 +272,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 			return err
 		}
 		var err error
-		if a, err = svc.compose(ctx, tx, node, in); err != nil {
+		if a, _, err = svc.compose(ctx, tx, node, in); err != nil {
 			return err
 		}
 		return errDryRun
@@ -296,15 +296,15 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	// nodeRoutes and sealedBehind need every app too: a handle on fewer
 	// would miss another app's host (a clash let through) or secret name
 	// (values served in the clear).
-	if _, err := nodeRoutes(ctx, dee, node, ""); err == nil {
+	if _, err := nodeRoutes(ctx, f.st, dee, node, ""); err == nil {
 		t.Error("nodeRoutes on a handle on x alone: no error, want a refusal")
 	}
-	if _, err := sealedBehind(ctx, dee, node, &model.Assignment{SealedTo: "k"}); err == nil {
+	if _, err := svc.sealedBehind(ctx, dee, node, &model.Assignment{SealedTo: "k"}); err == nil {
 		t.Error("sealedBehind on a handle on x alone: no error, want a refusal")
 	}
 
 	// nodeRoutes: the routes of the organisation's apps on the node.
-	routes, err := nodeRoutes(ctx, all, node, "")
+	routes, err := nodeRoutes(ctx, f.st, all, node, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 	}
 
 	// unsettled and settle: the organisation's rows only.
-	pending, err := unsettled(ctx, all, node)
+	pending, _, err := unsettled(ctx, all, node)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestDeployStatementsStayInScope(t *testing.T) {
 
 	// sealedBehind: shop's fragment names SHOPENV secret on the node; the
 	// organisation's do not.
-	behind, err := sealedBehind(ctx, all, node, &model.Assignment{SealedTo: "k",
+	behind, err := svc.sealedBehind(ctx, all, node, &model.Assignment{SealedTo: "k",
 		Containers: []model.Container{{Name: "sg-x-web", Env: map[string]string{"SHOPENV": "v"}}}})
 	if err != nil || behind {
 		t.Errorf("sealedBehind = %v, %v; want false (only shop's fragment names SHOPENV)", behind, err)

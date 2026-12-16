@@ -390,9 +390,9 @@ func olderBuildWarningsOf(ctx context.Context, q *store.Store, sc *store.Scoped,
 	var rows []fragmentRow
 	var err error
 	if app != "" {
-		rows, err = appFragments(ctx, sc, app)
+		rows, err = readableRows(appFragmentRows(ctx, sc, app))
 	} else {
-		rows, err = fragments(ctx, sc)
+		rows, err = readableRows(fragmentRows(ctx, sc))
 	}
 	if err != nil || len(rows) == 0 {
 		return nil, err

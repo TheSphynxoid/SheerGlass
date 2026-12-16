@@ -67,11 +67,14 @@ func sealContainerEnv(pub seal.PublicKey, c *model.Container) error {
 }
 
 // sealBackups seals the password of every backup target of jobs, bound to the
-// target's name.
-func sealBackups(pub seal.PublicKey, jobs []model.BackupJob) error {
+// target's name. One that kept has is sealed already.
+func sealBackups(pub seal.PublicKey, jobs []model.BackupJob, kept *carried) error {
 	for i := range jobs {
 		for j := range jobs[i].Targets {
 			t := &jobs[i].Targets[j]
+			if t.PasswordSealed && kept.hasTarget(jobs[i], t.Name) {
+				continue
+			}
 			if t.PasswordSealed {
 				return fmt.Errorf("backup target %s: already sealed", t.Name)
 			}
@@ -114,8 +117,9 @@ func decodeNodeKey(nodeID, enc string, err error) (pub seal.PublicKey, ok bool, 
 // sealAssignment seals the secret values of a, a freshly composed assignment
 // of node's, to the node's key, in place: every SecretEnv value of its
 // containers and every backup target password; a.SealedTo is then the key id.
-// A node with no key leaves a unchanged and reports false.
-func sealAssignment(ctx context.Context, node *store.NodeScoped, a *model.Assignment) (sealed bool, err error) {
+// A node with no key leaves a unchanged and reports false. What kept has was
+// carried over sealed to that key (compose).
+func sealAssignment(ctx context.Context, node *store.NodeScoped, a *model.Assignment, kept *carried) (sealed bool, err error) {
 	nodeID := node.Node()
 	enc, _, err := node.NodeKey(ctx)
 	pub, ok, err := decodeNodeKey(nodeID, enc, err)
@@ -126,11 +130,14 @@ func sealAssignment(ctx context.Context, node *store.NodeScoped, a *model.Assign
 		return false, fmt.Errorf("assignment of %s: already sealed", nodeID)
 	}
 	for i := range a.Containers {
+		if kept.hasContainer(i) {
+			continue
+		}
 		if err := sealContainerEnv(pub, &a.Containers[i]); err != nil {
 			return false, fmt.Errorf("assignment of %s: %w", nodeID, err)
 		}
 	}
-	if err := sealBackups(pub, a.Backups); err != nil {
+	if err := sealBackups(pub, a.Backups, kept); err != nil {
 		return false, fmt.Errorf("assignment of %s: %w", nodeID, err)
 	}
 	a.SealedTo = seal.KeyID(pub)
@@ -230,7 +237,7 @@ func (s *Service) checkedBehind(ctx context.Context, nodeID string, a *model.Ass
 	// The node runs every app placed on it, of every organisation it
 	// serves: each one's fragment counts.
 	for _, org := range orgs {
-		behind, err := sealedBehind(ctx, s.systemScope(org), nodeID, a)
+		behind, err := s.sealedBehind(ctx, s.systemScope(org), nodeID, a)
 		if err != nil || behind {
 			return behind, err
 		}
@@ -248,8 +255,9 @@ func (s *Service) checkedBehind(ctx context.Context, nodeID string, a *model.Ass
 // that follows it failed or cut short). Such an assignment is never served
 // as it is. all is a handle on every app of the node's organisation: a
 // handle on fewer apps is refused, since it would miss the other apps'
-// secret names.
-func sealedBehind(ctx context.Context, all *store.Scoped, nodeID string, a *model.Assignment) (bool, error) {
+// secret names. A damaged fragment names none: the assignment's own names are
+// still checked.
+func (s *Service) sealedBehind(ctx context.Context, all *store.Scoped, nodeID string, a *model.Assignment) (bool, error) {
 	if !all.AppSet().All {
 		return false, fmt.Errorf("assignment of %s: the seal check needs a handle on every app of the organisation", nodeID)
 	}
@@ -257,11 +265,15 @@ func sealedBehind(ctx context.Context, all *store.Scoped, nodeID string, a *mode
 		return false, nil
 	}
 	names := map[string][]string{}
-	rows, err := nodeFragments(ctx, all, nodeID)
+	rows, err := nodeFragmentRows(ctx, all, nodeID)
 	if err != nil {
 		return false, err
 	}
 	for _, r := range rows {
+		if r.damaged != nil {
+			s.logDamaged(all.Org(), r)
+			continue
+		}
 		var f model.Assignment
 		if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 			continue // compose refuses it; nothing to compare
@@ -367,7 +379,7 @@ func (s *Service) sealedRight(ctx context.Context, nodeID string) (bool, error) 
 		return false, err
 	}
 	for _, o := range orgs {
-		behind, err := sealedBehind(ctx, s.systemScope(o), nodeID, a)
+		behind, err := s.sealedBehind(ctx, s.systemScope(o), nodeID, a)
 		if err != nil || behind {
 			return false, err
 		}

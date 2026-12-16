@@ -41,6 +41,9 @@ type nodeInputs struct {
 type orgInputs struct {
 	prefix  string
 	targets map[string]model.BackupTarget
+	// damaged is the targets whose password can't be opened, under the
+	// names targets would have them: each one's own name.
+	damaged map[string]string
 	// snap is the settings targets were read under: a deploy checks, in
 	// its transaction, that the backup settings are still these.
 	snap *settings.Snapshot
@@ -271,11 +274,11 @@ func (s *Service) nodeInputs(ctx context.Context, nodeIDs []string, override map
 		if err != nil {
 			return nil, err
 		}
-		targets, err := s.backupTargets(ctx, org, snap, false)
+		targets, damaged, err := s.readTargets(ctx, s.systemScope(org), snap, false)
 		if err != nil {
 			return nil, err
 		}
-		in.orgs[org] = orgInputs{prefix: prefix[org], targets: targets, snap: snap}
+		in.orgs[org] = orgInputs{prefix: prefix[org], targets: targets, damaged: damaged, snap: snap}
 	}
 	snap, err := snapOf(def)
 	if err != nil {
@@ -351,12 +354,12 @@ func (s *Service) replaceFragments(ctx context.Context, own *store.Scoped, tx *s
 	gens := map[string]int64{}
 	for _, nodeID := range affected {
 		node := tx.ForNode(nodeID)
-		a, err := s.compose(ctx, tx, nodeID, in)
+		a, kept, err := s.compose(ctx, tx, nodeID, in)
 		if err != nil {
 			return nil, err
 		}
 		// Config hashes are set (of plaintext) by now; seal for the node's key.
-		if _, err := sealAssignment(ctx, node, a); err != nil {
+		if _, err := sealAssignment(ctx, node, a, kept); err != nil {
 			return nil, err
 		}
 		b, err := json.Marshal(a)
@@ -444,33 +447,37 @@ func nodeOrgs(def string, granted []string) []string {
 // that cannot rename, the U1 fields stamped for a rolling node, stripped
 // for any other. An organisation with fragments on the node and no inputs
 // in in (granted since they were read) is errGrantsMoved.
-func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, in *nodeInputs) (*model.Assignment, error) {
+//
+// What can't be read of an app is carried over from the node's stored
+// assignment (damaged.go); kept says what was, for sealAssignment.
+func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, in *nodeInputs) (out *model.Assignment, kept *carried, err error) {
 	node := tx.ForNode(nodeID)
 	granted, err := node.Orgs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Fail closed on fragments of an organisation the node is not granted
 	// to, rather than composing without them (which would remove that
 	// organisation's containers).
 	held, err := tx.FragmentOrgs(ctx, nodeID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, o := range held {
 		if !slices.Contains(granted, o) {
-			return nil, fmt.Errorf("assignment of %s: %w", nodeID, errUngrantedFragments)
+			return nil, nil, fmt.Errorf("assignment of %s: %w", nodeID, errUngrantedFragments)
 		}
 	}
 	rolling, err := node.Rolling(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	renames, err := node.Renames(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := &model.Assignment{NodeID: nodeID, Containers: []model.Container{}, Networks: []model.NetworkSpec{}, Volumes: []model.VolumeSpec{}}
+	kept = &carried{}
+	out = &model.Assignment{NodeID: nodeID, Containers: []model.Container{}, Networks: []model.NetworkSpec{}, Volumes: []model.VolumeSpec{}}
 	type orgPart struct {
 		all   *store.Scoped
 		apps  []string
@@ -480,15 +487,26 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 	uses := nameUses{}
 	for _, org := range nodeOrgs(s.settings.DefaultOrg(), granted) {
 		all := s.systemScope(org).In(tx)
-		rows, err := nodeFragments(ctx, all, nodeID)
+		rows, err := carriedNodeFragments(ctx, tx, all, nodeID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		p := orgPart{all: all, frags: map[string]*model.Assignment{}}
 		for _, r := range rows {
+			if r.damaged != nil {
+				return nil, nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, r.damaged)
+			}
 			var f model.Assignment
 			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
-				return nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
+				return nil, nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
+			}
+			if r.carried {
+				for i := range f.Containers {
+					if err := fit(&f.Containers[i], rolling, renames); err != nil {
+						return nil, nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, err)
+					}
+					kept.keepContainer(len(out.Containers) + i)
+				}
 			}
 			out.Containers = append(out.Containers, f.Containers...)
 			out.Networks = append(out.Networks, f.Networks...)
@@ -500,7 +518,7 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			continue
 		}
 		if _, ok := in.orgs[org]; !ok {
-			return nil, fmt.Errorf("assignment of %s: %w", nodeID, errGrantsMoved)
+			return nil, nil, fmt.Errorf("assignment of %s: %w", nodeID, errGrantsMoved)
 		}
 		parts = append(parts, p)
 	}
@@ -508,14 +526,14 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 	// new or crosses organisations: the agent would give one the other's
 	// container, data or network.
 	if err := checkDuplicateNames(ctx, node, uses); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, p := range parts {
-		targets := in.orgs[p.all.Org()].targets
+		from := jobInputs{st: tx, nodeID: nodeID, targets: in.orgs[p.all.Org()].targets, damaged: in.orgs[p.all.Org()].damaged, kept: kept}
 		for _, app := range p.apps {
-			jobs, err := backupJobs(ctx, p.all, app, p.frags[app], targets)
+			jobs, err := backupJobs(ctx, p.all, app, p.frags[app], from)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			out.Backups = append(out.Backups, jobs...)
 		}
@@ -525,14 +543,14 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 		// An organisation with no fragment on the node has no route there.
 		var hosted []hostedRoute
 		for _, p := range parts {
-			hs, err := nodeRoutesAs(ctx, p.all, nodeID, "", renames)
+			hs, err := nodeRoutesAs(ctx, tx, p.all, nodeID, "", renames)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			hosted = append(hosted, hs...)
 		}
 		if err := plat.add(hosted, rolling, out); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if plat != nil && plat.telemetry != nil && plat.telemetry.nodeID == nodeID {
@@ -543,7 +561,7 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			for _, app := range p.apps {
 				d, err := p.all.AppData(ctx, app)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
-					return nil, err
+					return nil, nil, err
 				}
 				for _, n := range p.frags[app].Networks {
 					if d.Org != "" && d.Name != "" {
@@ -552,19 +570,19 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 				}
 			}
 		}
-		if err := plat.telemetry.add(plat.org, plat.deployment, out, idents); err != nil {
-			return nil, err
+		if err := kept.without(out, func() error { return plat.telemetry.add(plat.org, plat.deployment, out, idents) }); err != nil {
+			return nil, nil, err
 		}
 	}
-	if err := finishAssignment(ctx, node, rolling, renames, out); err != nil {
-		return nil, err
+	if err := kept.without(out, func() error { return finishAssignment(ctx, node, rolling, renames, out) }); err != nil {
+		return nil, nil, err
 	}
 	if plat != nil && plat.keepDeployment {
 		if err := keepPlatformDeployments(ctx, node, out); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return out, nil
+	return out, kept, nil
 }
 
 // keepPlatformDeployments gives each of a's platform containers and

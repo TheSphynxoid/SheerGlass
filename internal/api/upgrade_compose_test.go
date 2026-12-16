@@ -242,13 +242,13 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 	fresh := map[string]*model.Assignment{}
 	if err := st.Tx(ctx, func(tx *store.Store) error {
 		for _, id := range ids {
-			a, err := svc.compose(ctx, tx, id, in)
+			a, kept, err := svc.compose(ctx, tx, id, in)
 			if err != nil {
 				return err
 			}
 			// As recompose stores it: sealed for the node's key, each
 			// container's deployment label kept (a compose is no deployment).
-			if _, err := sealAssignment(ctx, tx.ForNode(id), a); err != nil {
+			if _, err := sealAssignment(ctx, tx.ForNode(id), a, kept); err != nil {
 				return err
 			}
 			keepDeployments(before[id], a)

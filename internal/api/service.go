@@ -148,6 +148,7 @@ type Service struct {
 	publicAct    *PublicActivity  // Options.PublicActivity
 	publicWatch  atomic.Int64     // when the public entry's quiet window began, unix ns (publicquiet.go)
 	sealChecked  sealChecks       // nodes found sealed in full (sealing.go)
+	damagedSeen  sync.Map         // damaged fragments already logged (damaged.go)
 	renames      renameState      // the prefix rename's lock and sends (rename.go)
 	renameWake   chan struct{}    // Options.RenameWake
 	unchecked    uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)

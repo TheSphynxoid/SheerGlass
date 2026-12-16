@@ -144,11 +144,14 @@ func (s *Service) nameClash(ctx context.Context, tx *store.Store, nodeID, org st
 		if o == org {
 			continue
 		}
-		rows, err := nodeFragments(ctx, s.systemScope(o).In(tx), nodeID)
+		rows, err := carriedNodeFragments(ctx, tx, s.systemScope(o).In(tx), nodeID)
 		if err != nil {
 			return "", "", "", err
 		}
 		for _, r := range rows {
+			if r.damaged != nil {
+				return "", "", "", fmt.Errorf("fragment on %s: %w", nodeID, r.damaged)
+			}
 			var f model.Assignment
 			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 				return "", "", "", fmt.Errorf("fragment on %s: %w", nodeID, err)
@@ -172,7 +175,10 @@ func (s *Service) nameClash(ctx context.Context, tx *store.Store, nodeID, org st
 	}
 	own := s.systemScope(org).In(tx)
 	// What org's apps run now, on any node, by app.
-	rows, err := fragments(ctx, own)
+	rows, err := fragmentRows(ctx, own)
+	if err == nil {
+		rows, err = undamaged(carryRows(ctx, tx, own, rows))
+	}
 	if err != nil {
 		return "", "", "", err
 	}
@@ -206,7 +212,7 @@ func (s *Service) nameClash(ctx context.Context, tx *store.Store, nodeID, org st
 	}
 	slices.SortFunc(apps, func(a, b store.App) int { return strings.Compare(a.Name, b.Name) })
 	for _, a := range apps {
-		rec, _, err := recordedNames(ctx, own, a.Name)
+		rec, _, err := recordedNames(ctx, tx, own, a.Name)
 		if err != nil {
 			return "", "", "", err
 		}

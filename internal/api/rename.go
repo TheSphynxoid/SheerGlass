@@ -231,7 +231,8 @@ func namedIn(texts []string, name string) bool {
 }
 
 // otherFrags is the fragments of all's organisation's apps but app on
-// nodeIDs, read through all.
+// nodeIDs, read through all. A damaged one is an error: what its env names
+// can't be told (a part carried over is sealed), so the rename waits.
 func otherFrags(ctx context.Context, all *store.Scoped, app string, nodeIDs []string) ([]*model.Assignment, error) {
 	var others []*model.Assignment
 	for _, n := range nodeIDs {
@@ -1175,7 +1176,7 @@ func (s *Service) noteRenameReport(ctx context.Context, nodeID string, rep Repor
 			}
 			continue
 		}
-		rows, err := nodeFragments(ctx, all, nodeID)
+		rows, err := nodeFragmentRows(ctx, all, nodeID) // their apps only
 		if err != nil {
 			return err
 		}

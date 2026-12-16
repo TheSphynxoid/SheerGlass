@@ -181,7 +181,7 @@ func TestUnassignedHostRefusedAlike(t *testing.T) {
 		t.Errorf("domain set --dry-run Other.acme.test.: %v", err)
 	}
 	err = f.st.Tx(ctx, func(tx *store.Store) error {
-		hs, err := nodeRoutes(ctx, f.srv.Service().systemScope(acme.ID).In(tx), f.nodeID, "shop")
+		hs, err := nodeRoutes(ctx, tx, f.srv.Service().systemScope(acme.ID).In(tx), f.nodeID, "shop")
 		if err != nil {
 			return err
 		}

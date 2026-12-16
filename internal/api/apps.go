@@ -313,7 +313,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
-	prev, err := storedApp(ctx, sc, app)
+	// A stored spec that can't be read is replaced. Nothing is taken as
+	// unchanged since it: each comparison below is with no spec at all, which
+	// gives nothing away (a secret added needs the permission, an image's @ is
+	// refused, the tunnel's routes are written again), and the answer warns.
+	prev, unread, err := replacedSpec(ctx, sc, app)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -328,6 +332,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		}
 	}
 	overrideWarnings := domainOverrideWarnings(prev, sp, ovr)
+	if unread {
+		overrideWarnings = append(overrideWarnings, fmt.Sprintf("the stored spec of app %s can't be read, so what this deploy changed or removed was not compared with it; it is replaced now", app))
+	}
 	if sp, err = effectiveApp(sp, ovr); err != nil {
 		return fail(err.Error())
 	}
@@ -419,7 +426,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return DeployResponse{}, err
 	}
 	ingID := ingressNodeID(snap, plat)
-	msg, err := checkExposed(ctx, all, snap, sp, frags, nodes, ingID)
+	msg, err := checkExposed(ctx, s.st, all, snap, sp, frags, nodes, ingID)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -434,7 +441,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return fail(msg)
 	}
 	newDomains := domains(sp)
-	had := hadDomains(prev, ovr) || rd.domainChange
+	had := hadDomains(prev, ovr) || rd.domainChange || unread
 	cf := s.cloudflare(a.Org, snap)
 	// Outside the default organisation every host is one an operator
 	// assigned to it (checkBoundaries): it is published with the box's
@@ -573,7 +580,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if ingressNodeID(cur, plat) != ingID {
 			return errDeployRetry{msg: fmt.Sprintf("the ingress node changed while app %s was deploying; deploy again", app)}
 		}
-		msg, err := checkExposed(ctx, all.In(tx), cur, sp, frags, nodes, ingID)
+		msg, err := checkExposed(ctx, tx, all.In(tx), cur, sp, frags, nodes, ingID)
 		if err != nil {
 			return err
 		}
@@ -583,16 +590,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if !mayReadSecrets {
 			// Again against the spec stored now: a deploy since the check
 			// above may have dropped a reference this spec keeps.
-			raw, _, err := txs.LatestSpec(ctx, app)
-			var cur *spec.App
-			switch {
-			case errors.Is(err, store.ErrNotFound):
-			case err != nil:
+			cur, _, err := replacedSpec(ctx, txs, app)
+			if err != nil {
 				return err
-			default:
-				if cur, err = spec.Parse(raw); err != nil {
-					return err
-				}
 			}
 			if msg := addedSecretsRefusal(mayReadSecrets, cur, sp); msg != "" {
 				return errDeployForbidden{msg}
@@ -637,7 +637,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		// report confirmed) a rename of the app's containers since they
 		// were read, and fragments built from the old names would name a
 		// renamed container back, which the agent would create again.
-		namesNow, _, err := recordedNames(ctx, txs, app)
+		namesNow, _, err := recordedNames(ctx, tx, txs, app)
 		if err != nil {
 			return err
 		}
@@ -1131,11 +1131,12 @@ func (s *Service) refusePlatformReveal(ctx context.Context, a Actor, name string
 // secret.set_refused) to replace the local restic password once it exists:
 // every node's local repository is encrypted with it, so a new value would
 // make them unreadable. Setting it while absent (restoring a control plane)
-// is allowed: it returns nil. sc is the handle on a.Org's vault.
+// or while it can't be read is allowed: it returns nil. sc is the handle on
+// a.Org's vault.
 func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, sc *store.Scoped, a Actor) error {
 	_, err := s.vault.Resolve(ctx, sc, backup.PlatformApp, backup.LocalPasswordSecret)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
+	if errors.Is(err, store.ErrNotFound) || unreadable(err) {
+		return nil // one that can't be read opens no repository: set again, it does
 	}
 	if err != nil {
 		return err

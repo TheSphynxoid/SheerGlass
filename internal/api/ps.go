@@ -107,7 +107,7 @@ func (s *Service) psRows(ctx context.Context, sc *store.Scoped, f PSFilter, org 
 	if !sc.AppSet().All {
 		// Like Status: an app-scoped member knows only the nodes holding
 		// their apps, so any other node answers as one that does not exist.
-		frags, err := fragments(ctx, sc)
+		frags, err := fragmentRows(ctx, sc) // their places only
 		if err != nil {
 			return nil, err
 		}

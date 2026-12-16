@@ -282,7 +282,7 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	}
 	// Refused here, not only by the deploy: the hold's summary and the audit
 	// log name the image.
-	prev, err := storedApp(ctx, sc, app)
+	prev, _, err := replacedSpec(ctx, sc, app)
 	if err != nil {
 		return Risk{}, err
 	}
@@ -345,6 +345,9 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	}
 	deps, live, was, next := pl.deps, pl.live, pl.was, pl.next
 	var changes []string
+	if pl.unread {
+		changes = append(changes, "its stored spec can't be read, so what this removes or changes can't be told (a volume, a database, a service)")
+	}
 	// A service the new spec drops stops, and its domain is served no more:
 	// the ingress is rewritten on every deploy.
 	for _, sn := range slices.Sorted(maps.Keys(was)) {
@@ -444,7 +447,10 @@ type deployPlan struct {
 	was  map[string]spec.Service
 	jobs map[string]spec.Job // the jobs of the spec stored last
 	prev *spec.App           // the spec stored last, nil for a new app
-	next *spec.App
+	// unread says that the spec stored last can't be read: was, jobs and prev
+	// are then empty, and what the deploy changes can't be told.
+	unread bool
+	next   *spec.App
 }
 
 func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, sp *spec.App) (deployPlan, error) {
@@ -460,10 +466,11 @@ func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, 
 	if err != nil {
 		return pl, err
 	}
-	prev, err := storedApp(ctx, sc, app)
+	prev, unread, err := replacedSpec(ctx, sc, app)
 	if err != nil {
 		return pl, err
 	}
+	pl.unread = unread
 	next, err := effectiveApp(sp, ovr)
 	if err != nil {
 		return pl, nil

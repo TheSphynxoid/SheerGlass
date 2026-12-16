@@ -63,7 +63,7 @@ func (s *Service) appNodes(ctx context.Context, sc *store.Scoped) (map[string][]
 	for _, n := range nodes {
 		names[n.ID] = n.Name
 	}
-	frags, err := fragments(ctx, sc)
+	frags, err := fragmentRows(ctx, sc) // their places only
 	if err != nil {
 		return nil, nil, err
 	}
@@ -133,7 +133,7 @@ func (s *Service) apps(ctx context.Context, sc *store.Scoped) ([]AppSummary, err
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
-		if err != nil {
+		if err != nil && !unreadable(err) { // one that can't be read is listed without its domains
 			return nil, err
 		}
 		sum, err := s.summary(ctx, sc, app, raw, states, nodes)

@@ -71,11 +71,14 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org stri
 			if o == org {
 				continue
 			}
-			rows, err := nodeFragments(ctx, s.systemScope(o).In(tx), nodeID)
+			rows, err := carriedNodeFragments(ctx, tx, s.systemScope(o).In(tx), nodeID)
 			if err != nil {
 				return "", err
 			}
 			for _, r := range rows {
+				if r.damaged != nil { // its subnets can't be told
+					return "", fmt.Errorf("a fragment on node %s: %w", names[nodeID], r.damaged)
+				}
 				var f model.Assignment
 				if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {
 					return "", fmt.Errorf("a fragment on node %s: %w", names[nodeID], err)
@@ -220,7 +223,7 @@ func (s *Service) hostBoundary(ctx context.Context, tx *store.Store, org string,
 		if o == org {
 			continue
 		}
-		routes, err := nodeRoutes(ctx, s.systemScope(o).In(tx), ingID, "")
+		routes, err := nodeRoutes(ctx, tx, s.systemScope(o).In(tx), ingID, "")
 		if err != nil {
 			return "", err
 		}

@@ -242,6 +242,9 @@ func liveImages(ctx context.Context, sc *store.Scoped, app string, deps []store.
 	if errors.Is(err, store.ErrNotFound) {
 		return live, nil
 	}
+	if unreadable(err) {
+		return live, nil // the images its spec named are not known: a change to one shows as a change
+	}
 	if err != nil {
 		return nil, err
 	}

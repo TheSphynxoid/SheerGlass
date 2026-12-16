@@ -596,7 +596,7 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if err != nil {
 			return err
 		}
-		if err := sharedOnNode(ctx, from, app, frags, nodeNames); err != nil {
+		if err := sharedOnNode(ctx, tx, from, app, frags, nodeNames); err != nil {
 			return err
 		}
 
@@ -828,9 +828,9 @@ func (s *Service) moveTarget(ctx context.Context, st *store.Store, a Actor, slug
 // the same node uses: within one organisation compose lets a duplicate it
 // already holds stand (Ruling F-4), but across two it refuses the node,
 // which would then never compose again.
-func sharedOnNode(ctx context.Context, from *store.Scoped, app string, frags map[string]*model.Assignment, nodeNames map[string]string) error {
+func sharedOnNode(ctx context.Context, st *store.Store, from *store.Scoped, app string, frags map[string]*model.Assignment, nodeNames map[string]string) error {
 	for _, nodeID := range slices.Sorted(maps.Keys(frags)) {
-		rows, err := nodeFragments(ctx, from, nodeID)
+		rows, err := carriedNodeFragments(ctx, st, from, nodeID)
 		if err != nil {
 			return err
 		}
@@ -838,6 +838,9 @@ func sharedOnNode(ctx context.Context, from *store.Scoped, app string, frags map
 		for _, r := range rows {
 			if r.app == app {
 				continue
+			}
+			if r.damaged != nil {
+				return fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, r.damaged)
 			}
 			var f model.Assignment
 			if err := json.Unmarshal([]byte(r.fragment), &f); err != nil {

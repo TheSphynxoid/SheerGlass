@@ -284,7 +284,7 @@ func (s *Service) copyVolume(ctx context.Context, sc *store.Scoped, app, volume 
 	if res.Volume == nil {
 		return "", model.VolumeSpec{}, serviceErr(KindInvalid, "resource %q of %s is not a volume", volume, app)
 	}
-	rec, _, err := recordedNames(ctx, sc, app)
+	rec, _, err := recordedNames(ctx, s.st, sc, app)
 	if err != nil {
 		return "", model.VolumeSpec{}, err
 	}

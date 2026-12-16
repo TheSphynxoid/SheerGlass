@@ -732,7 +732,7 @@ func (s *Service) applyBackups(ctx context.Context, org string, cur *settings.Sn
 // of its apps, by node name. Recomposing them recomposes every
 // organisation's apps on them too: a node's assignment is one.
 func (s *Service) fragmentNodes(ctx context.Context, org string) ([]string, error) {
-	frags, err := fragments(ctx, s.systemScope(org))
+	frags, err := fragmentRows(ctx, s.systemScope(org)) // their places only
 	if err != nil {
 		return nil, err
 	}
