@@ -260,6 +260,17 @@ code:
   `TestOverlappingSubnetAcrossOrgsRefused` refuses a pinned subnet over
   another organisation's network or `sg-edge`, naming neither;
   `TestPSJSONHasOnlyTableFields` keeps `ps --json` to the table's fields.
+- `internal/api` guards the config hashes, which decide whether a container is
+  made again. They are keyed, but a container keeps the text it was made with
+  until its config changes. `TestKeyedHashRecreatesNothing`,
+  `TestChangedBackBeforeApplied` and `TestChangeWaitingAtTheUpgrade` run the
+  databases of three releases against a node that decides by the labels alone,
+  and fail on a container made again for nothing as on one kept though it
+  changed. `TestOldHashHasOneCaller` keeps the comparison with an unkeyed
+  stored hash in `sameConfig`. `TestLostAssignmentRecreatesNothing` and
+  `TestLostAssignmentIsLeftWhenUnsure` do the same for a stored assignment that
+  can't be opened and is made again. A prior hash is never computed again: a
+  rename or a move changes it.
 - `internal/api`, `internal/store` and `internal/runtime/docker` guard
   renaming and moving an app. `TestAppRenameRecreatesNothing`,
   `TestMoveStopsNoContainer` and `TestRelabelledAssignmentKeepsContainers`

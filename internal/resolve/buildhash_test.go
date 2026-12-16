@@ -6,8 +6,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
+
+// testKey is a key to compare hashes with.
+func testKey(t *testing.T) atrest.Key {
+	t.Helper()
+	k, err := atrest.NewKey(atrest.KeyID{1}, []byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// sameHash is how the server compares, for StampBuild.
+func sameHash(t *testing.T) func(string, atrest.OldHash) bool {
+	k := testKey(t)
+	return func(stored string, computed atrest.OldHash) bool {
+		return k.MatchesOldOrKeyed("config", stored, computed)
+	}
+}
 
 func mustDeploy(t *testing.T, c model.Container) string {
 	t.Helper()
@@ -140,6 +159,8 @@ func TestStampBuildPriorHash(t *testing.T) {
 	}{
 		{"nil old", nil, ""},
 		{"legacy matching", &model.Container{ConfigHash: l}, l},
+		{"legacy matching, keyed", &model.Container{ConfigHash: testKey(t).Hash("config", l)}, testKey(t).Hash("config", l)},
+		{"u1 carry, keyed", &model.Container{BuildVersion: 1, ConfigHash: testKey(t).Hash("config", d), PriorHash: "p0"}, "p0"},
 		{"legacy other", &model.Container{ConfigHash: "other"}, ""},
 		{"u1 carry", &model.Container{BuildVersion: 1, ConfigHash: d, PriorHash: "p0"}, "p0"},
 		{"u1 changed", &model.Container{BuildVersion: 1, ConfigHash: "other", PriorHash: "p0"}, ""},
@@ -150,7 +171,7 @@ func TestStampBuildPriorHash(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fresh()
-			if err := StampBuild(&c, tc.old); err != nil {
+			if _, err := StampBuild(&c, tc.old, sameHash(t)); err != nil {
 				t.Fatal(err)
 			}
 			if c.PriorHash != tc.want {
@@ -232,7 +253,7 @@ func TestStampBuildKeepsBuildOutsideADeploy(t *testing.T) {
 				tc.old.ConfigHash = c.ConfigHash // the legacy hash
 			}
 		}
-		if err := StampBuild(&c, tc.old); err != nil {
+		if _, err := StampBuild(&c, tc.old, sameHash(t)); err != nil {
 			t.Fatal(err)
 		}
 		if c.BuildVersion != tc.want || c.Labels[LabelBuildVersion] != strconv.Itoa(tc.want) {
@@ -249,7 +270,7 @@ func TestStampBuildClonesLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	shared := c.Labels
-	if err := StampBuild(&c, nil); err != nil {
+	if _, err := StampBuild(&c, nil, sameHash(t)); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := shared[LabelBuildVersion]; ok {

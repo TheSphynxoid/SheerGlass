@@ -519,6 +519,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	if !s.requireSealCapability(w, r, p.nodeID) {
 		return
 	}
+	s.repairAssignment(ctx, p.nodeID)
 	// A change of the agent's rolling capability recomposes the node; the
 	// raised generation answers this poll.
 	if err := s.noteRolling(ctx, p.nodeID, p.actor(), r.URL.Query().Get(rollingCapability) == "1"); err != nil {
@@ -642,6 +643,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			return
 		}
 	}
+	s.repairAssignment(ctx, p.nodeID)
 	keyChanged := false
 	var told Report // the report in SheerGlass's words: all that is kept of it
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
@@ -702,6 +704,13 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		}
 		prev, raised, err := tx.RaiseGeneration(ctx, p.nodeID, top)
 		if err != nil {
+			return err
+		}
+		to := int64(0)
+		if raised {
+			to = top
+		}
+		if err := noteApplied(ctx, tx, p.nodeID, stored, to, told, applyFailed(rep, told.Generation)); err != nil {
 			return err
 		}
 		if raised {

@@ -207,7 +207,7 @@ func TestAppRenameRecreatesNothing(t *testing.T) {
 						t.Fatal(err)
 					}
 					for _, c := range fr.Containers {
-						if a, ok := container(after, c.Name); !ok || a.ConfigHash != c.ConfigHash || a.BuildVersion != 0 || a.PriorHash != "" {
+						if a, ok := container(after, c.Name); !ok || a.ConfigHash != keyedOf(t, f.st, c.ConfigHash) || a.BuildVersion != 0 || a.PriorHash != "" {
 							t.Errorf("%s sent with hash %q build %d prior %q, the fragment's is %q", c.Name, a.ConfigHash, a.BuildVersion, a.PriorHash, c.ConfigHash)
 						}
 					}

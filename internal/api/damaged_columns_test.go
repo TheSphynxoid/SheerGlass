@@ -129,9 +129,8 @@ func columnCases() map[string]columnCase {
 			}
 			return stopsItsOrg, "its deploys need its settings"
 		}},
-		"assignments.body_enc": {record: "nothing repairs it yet (docs/follow-ups.md)", stops: fixed(stopsTheBox,
-			"composed again from the fragments, the containers made before the node rolled would have another prior hash, and be made again")},
-		"assignments.applied_enc": {stops: fixed(stopsNothing, ""), record: "nothing reads it yet"},
+		"assignments.body_enc":    {stops: fixed(stopsNothing, ""), record: "its first use makes it again (TestLostAssignment...)"},
+		"assignments.applied_enc": {stops: fixed(stopsNothing, ""), record: "the node's next report makes it again"},
 		"node_reports.body_enc":   {stops: fixed(stopsNothing, ""), record: sentAgain},
 
 		"runs.pending_env_enc":                history,
@@ -209,6 +208,10 @@ func newColumnBox(t *testing.T) *columnBox {
 		t.Fatal(err)
 	}
 	f.opts.PublicListen, f.srv.service.publicListen = publicListen, publicListen
+	// sg-edge's gateway, as the node reported it, kept over a start.
+	f.opts.EdgeGatewaysFile = filepath.Join(t.TempDir(), EdgeGatewaysFile)
+	f.srv.service.edgeGW.load(f.opts.EdgeGatewaysFile)
+	f.srv.service.edgeGW.note(f.nodeID, listenAddr(publicListen).String())
 	f.opts.NotifyResolver = notifyResolver
 	for _, s := range []struct {
 		org    string
@@ -687,18 +690,6 @@ func TestDamagedValueStopsOnlyItsOwn(t *testing.T) {
 						}
 					}
 					b.downIsTold(t, d)
-					if d.table == "assignments" && stops == stopsTheBox {
-						// Nothing is composed: the node keeps what it runs.
-						for _, a := range b.apps {
-							if _, err := tryDeploy(b.fixture, a.org, a.app, a.spec, a.images); err == nil {
-								t.Errorf("%s of %s was deployed", a.app, a.org)
-							}
-						}
-						if _, _, err := b.st.Assignment(ctx, b.nodeID); !store.IsUnreadable(err) {
-							t.Errorf("the stored assignment was replaced: %v", err)
-						}
-						return
-					}
 					if stops != stopsTheBox {
 						b.nodeWorks(t, d)
 					}

@@ -27,6 +27,9 @@ func (k Key) Hash(purpose, text string) string {
 	return hashPrefix + d.id.String() + "." + hex.EncodeToString(m.Sum(nil))
 }
 
+// IsKeyed reports whether stored has the form of a Hash, of whatever key.
+func IsKeyed(stored string) bool { return strings.HasPrefix(stored, hashPrefix) }
+
 // HashMatches reports whether stored is the Hash of text, and nothing else:
 // a stored hash sent back as text doesn't match. The comparison takes the
 // same time wherever the two differ.
@@ -56,7 +59,7 @@ func NewOldHash(text string) OldHash { return OldHash{text} }
 // computed never matches.
 func (k Key) MatchesOldOrKeyed(purpose, stored string, computed OldHash) bool {
 	keyed := k.HashMatches(purpose, stored, computed.text)
-	if computed.text == "" || strings.HasPrefix(computed.text, hashPrefix) {
+	if computed.text == "" || IsKeyed(computed.text) {
 		return false
 	}
 	return keyed || subtle.ConstantTimeCompare([]byte(stored), []byte(computed.text)) == 1

@@ -1181,17 +1181,24 @@ listed.
   `internal/api/damaged_columns_test.go` has every encrypted column, what a
   damaged value of it stops, and how it is repaired. More than its own app or
   organisation:
-  - A node's stored assignment. Every deploy, poll and report of that node
-    fails, its containers keep running, and nothing repairs it. It can't just
-    be composed again from the fragments: the hash that a container from before
-    v0.14.0 runs with is only in the assignment, and can't be computed again
-    once the app was renamed or moved, or its dependencies changed. Such
-    containers would all be made again. Keeping those hashes in a second place
-    would make the repair safe.
+  - A node's stored assignment, where it can't be made again
+    (`repairAssignment` in `internal/api/confighash.go`): with the record of
+    what the node runs (`assignments.applied_enc`) missing or damaged too, or
+    another record of its apps. Every deploy to the node and its polls then
+    fail, and its containers keep running.
   - A setting of the default organisation. The server doesn't start, and there
     is no command that sets one setting while it is stopped.
   - The box's own secrets (the tunnel token, the DNS challenge token) stop
     every composition until they are set again.
+- **Containers from before v0.19.0 keep an unkeyed config hash** as a label
+  until their config changes, and the server compares with it in one place
+  (`sameConfig`). On a node that was upgraded, the first change is still sent
+  with an unkeyed hash, because nothing tells what the node last failed to
+  apply before. Once no such label can be left, `MatchesOldOrKeyed`,
+  `mayBeUnkeyed` and the prior hashes can go.
+- **A rollback to v0.18 makes containers again that changed since the
+  upgrade,** once, at the next deploy on their node: their label is a keyed
+  hash, which v0.18 can't compute. The others are kept.
 - **Two damaged apps on one node whose key changed** (or whose stored
   assignment doesn't have them): neither can be deployed, since each deploy
   needs the other's part.

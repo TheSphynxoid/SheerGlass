@@ -57,7 +57,13 @@ func openV0153(t *testing.T) (*store.Store, *Service, *secrets.Vault) {
 // (nil: none), returning the server.
 func openV0153With(t *testing.T, opt func(*Options)) (*store.Store, *Server, *secrets.Vault) {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "v0_15_3", "sheerglass.db"))
+	return openRelease(t, "v0_15_3", opt)
+}
+
+// openRelease is openV0153With for the fixture of another release.
+func openRelease(t *testing.T, version string, opt func(*Options)) (*store.Store, *Server, *secrets.Vault) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", version, "sheerglass.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

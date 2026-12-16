@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
@@ -37,7 +38,8 @@ func renameFixture(t *testing.T) (stored, renamed model.Assignment) {
 	}
 	// Stored: web stamped over its legacy hash, db not stamped.
 	web := legacy(base("sg-galerie-web", "web", "sg-galerie-db"))
-	if err := resolve.StampBuild(&web, &model.Container{Name: web.Name, ConfigHash: web.ConfigHash}); err != nil {
+	if _, err := resolve.StampBuild(&web, &model.Container{Name: web.Name, ConfigHash: web.ConfigHash},
+		func(string, atrest.OldHash) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	if web.PriorHash == "" {
@@ -71,7 +73,7 @@ func TestFinishAssignmentKeepsPriorHashAcrossRename(t *testing.T) {
 	if _, err := node.PutAssignment(ctx, body); err != nil {
 		t.Fatal(err)
 	}
-	if err := finishAssignment(ctx, node, true, true, &renamed); err != nil {
+	if err := finishAssignment(hashesOf(t, f.st, f.nodeID), true, true, &renamed); err != nil {
 		t.Fatal(err)
 	}
 	web, db := renamed.Containers[0], renamed.Containers[1]
@@ -86,6 +88,7 @@ func TestFinishAssignmentKeepsPriorHashAcrossRename(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// web's is the stored one; db's, stored as a legacy hash, isn't known.
 		if c.ConfigHash != d || c.BuildVersion != 1 {
 			t.Errorf("%s: config hash %q (deploy %q), build %d", c.Name, c.ConfigHash, d, c.BuildVersion)
 		}
@@ -100,7 +103,7 @@ func TestFinishAssignmentKeepsPriorHashAcrossRename(t *testing.T) {
 	if err := resolve.SetConfigHash(&changed.Containers[1]); err != nil {
 		t.Fatal(err)
 	}
-	if err := finishAssignment(ctx, node, true, true, &changed); err != nil {
+	if err := finishAssignment(hashesOf(t, f.st, f.nodeID), true, true, &changed); err != nil {
 		t.Fatal(err)
 	}
 	if h := changed.Containers[1].PriorHash; h != "" {

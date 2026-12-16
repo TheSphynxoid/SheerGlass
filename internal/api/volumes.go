@@ -39,6 +39,8 @@ func putVolumeUsage(ctx context.Context, nc *store.NodeScoped, vols []VolumeUsag
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		// nothing assigned: no volume is ours to record
+	case unreadable(err):
+		return nil // not known now: what was recorded stays, and the report counts
 	case err != nil:
 		return err
 	default:

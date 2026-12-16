@@ -1674,6 +1674,14 @@ again repairs them:
   carried out. Start it again. In a list, what can't be opened is shown as
   `(can't be opened)`.
 
+A node's stored assignment that can't be opened is made again from its apps'
+records at its first use. No container is made again for it, except one whose
+change was still waiting. The server's log and the audit log
+(`node.assignment_repaired`) say so. It needs a report from the node since the
+upgrade to this version, and every other record of the node's apps intact.
+Otherwise nothing can be deployed to that node, its containers keep running,
+and the log names the reason.
+
 If the node's stored assignment can't stand in for an app's record, no other
 app on that node can be deployed until this one is, because its containers
 would be removed. The deploy fails with an internal error, and the server's log
