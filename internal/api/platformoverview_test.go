@@ -182,6 +182,32 @@ func TestPlatformOverviewNothingCounted(t *testing.T) {
 	}
 }
 
+// Two figures are one filesystem only when both differ by less than 1%: two
+// disks that are merely alike stay two, or one's space would vanish from the
+// totals.
+func TestPlatformOneFilesystem(t *testing.T) {
+	const size = int64(1_000_000)
+	for _, c := range []struct {
+		name        string
+		used, total int64 // the data disk's, beside 500,000 of size
+		one         bool
+	}{
+		{"the same", 500_000, size, true},
+		{"filled by 0.9% meanwhile", 504_500, size, true},
+		{"used 1% apart", 505_051, size, false},
+		{"used 2% apart", 510_205, size, false},
+		{"total 2% apart", 500_000, 1_020_409, false},
+	} {
+		ds := platformDisks([]DiskUsage{{Name: "docker", UsedBytes: 500_000, TotalBytes: size}, {Name: "data", UsedBytes: c.used, TotalBytes: c.total}})
+		if one := len(ds) == 1 && ds[0].Name == oneDisk; one != c.one || !one && len(ds) != 2 {
+			t.Errorf("%s: %+v, want one %v", c.name, ds, c.one)
+		}
+	}
+	if ds := platformDisks([]DiskUsage{{Name: "docker", TotalBytes: size}, {Name: "data", TotalBytes: size}}); len(ds) != 1 {
+		t.Errorf("empty: %+v", ds)
+	}
+}
+
 // A report is fresh for reportStaleAfter, as it is for the alerts. A stale
 // figure is in no total; a node that never reported has none at all.
 func TestPlatformOverviewStale(t *testing.T) {
@@ -556,6 +582,13 @@ func TestPlatformAgentVersion(t *testing.T) {
 		if n := nodeOf(t, o, name); n.Agent != want.Agent || n.Behind != want.Behind {
 			t.Errorf("%s: agent %q behind %v, want %q %v", name, n.Agent, n.Behind, want.Agent, want.Behind)
 		}
+	}
+	// One that is offline is an item as that, not for its version.
+	off := now.Add(-10 * time.Minute)
+	svc.follow.seen(nodeKey(overNode(t, f, "off", off)), "v0.17.1", "", off)
+	o = overviewOf(t, f)
+	if n := nodeOf(t, o, "off"); !n.Behind || n.Online {
+		t.Errorf("off = %s", toJSON(t, n))
 	}
 	if got := itemsOf(o, AttentionVersion); len(got) != 1 || !strings.HasPrefix(got[0], "warning older: ") {
 		t.Errorf("version items = %q", got)
@@ -961,6 +994,11 @@ func TestPlatformOverviewNamesNoContent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Figures of different times are as old as the oldest.
+	at = at.Add(-time.Hour)
+	if _, err := store.Unscoped(f.st, "test: an older figure").ExecContext(ctx, `UPDATE volume_usage SET at=? WHERE name='canary-vol-2'`, at.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
 	if err := svc.SetSecret(ctx, OwnerActor(acme.ID, SourceCLI), "shop", "CANARY_SECRET", "canary-value"); err != nil {
 		t.Fatal(err)
 	}
@@ -969,8 +1007,8 @@ func TestPlatformOverviewNamesNoContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Volumes) != 2 || d.Volumes[0].Org != "acme" || d.Volumes[0].UsedBytes != 100 || !d.Volumes[0].At.Equal(at) ||
-		d.Volumes[1].Org != org || d.Volumes[1].UsedBytes != 42 {
+	if len(d.Volumes) != 2 || d.Volumes[0].Org != "acme" || d.Volumes[0].UsedBytes != 100 || !d.Volumes[0].At.Equal(at.Add(time.Hour)) ||
+		d.Volumes[1].Org != org || d.Volumes[1].UsedBytes != 42 || !d.Volumes[1].At.Equal(at) {
 		t.Errorf("volumes = %+v", d.Volumes)
 	}
 	if n := d.Node; n.Apps != 3 || !slices.Equal(n.Orgs, []string{"acme", org}) || n.Containers == nil || n.Containers.Failed != len(a.Containers) {
