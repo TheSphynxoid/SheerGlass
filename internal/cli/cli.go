@@ -221,6 +221,8 @@ type CLI struct {
 	updateAsked bool
 	// agent: the command used an agent's token (login --agent).
 	agent bool
+	// renewTried: docs asked for a new agent's token already.
+	renewTried bool
 	// used is the client of the server this command talked to.
 	used *api.Client
 	// args is the command line.
@@ -250,7 +252,7 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		fmt.Fprint(c.Stderr, usage)
 		return exitUsage
 	}
-	c.args, c.jsonErrors = args, wantsJSON(args[1:])
+	c.args, c.jsonErrors, c.renewTried = args, wantsJSON(args[1:]), false
 	if runtime.GOOS == "windows" {
 		c.tidySelf()
 	}
@@ -488,7 +490,7 @@ func (c *CLI) client(f *flags) (*api.Client, error) {
 		return nil, err
 	}
 	if tf.needsRenewal(c.now()) {
-		if tf, err = c.renewAgentToken(cfg, lockWait); err != nil {
+		if tf, err = c.renewAgentToken(context.Background(), cfg, lockWait, false); err != nil {
 			return nil, err
 		}
 	}
@@ -528,7 +530,7 @@ func (c *CLI) configPath() (string, error) {
 func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 	u, err := url.Parse(cfg.Server)
 	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("server %q is not a URL such as https://100.64.0.1:7700", cfg.Server)
+		return nil, fmt.Errorf("server %q is not a URL such as https://100.64.0.1:7700", shownServer(cfg.Server))
 	}
 	cl := api.NewClient(cfg.Server, token)
 	cl.Notice = c.Stderr
@@ -546,15 +548,30 @@ func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 		cl.HTTP = hc
 	case "http":
 		if h := u.Hostname(); !plainHTTPHost(h) {
-			return nil, fmt.Errorf("server %s is plain http:// to a host name, which anyone on the path could read or change: use https://%s", cfg.Server, u.Host)
+			return nil, fmt.Errorf("server %s is plain http:// to a host name, which anyone on the path could read or change: use https://%s", shownServer(cfg.Server), u.Host)
 		}
 		if len(cfg.ServerPins) > 0 {
-			return nil, fmt.Errorf("a pin is set but the server %s is http://, which no pin protects: use https://%s, or remove server_pins", cfg.Server, u.Host)
+			return nil, fmt.Errorf("a pin is set but the server %s is http://, which no pin protects: use https://%s, or remove server_pins", shownServer(cfg.Server), u.Host)
 		}
 	default:
-		return nil, fmt.Errorf("server %q must start with https:// or http://", cfg.Server)
+		return nil, fmt.Errorf("server %q must start with https:// or http://", shownServer(cfg.Server))
 	}
 	return cl, nil
+}
+
+// shownServer is a server's address as a message may name it: without a name
+// and password before an "@", also where it is no valid address.
+func shownServer(server string) string {
+	at := strings.LastIndex(server, "@")
+	if at < 0 {
+		return server
+	}
+	for _, scheme := range []string{"https://", "http://"} {
+		if strings.HasPrefix(strings.ToLower(server), scheme) {
+			return scheme + server[at+1:]
+		}
+	}
+	return server[at+1:]
 }
 
 // plainHTTPHost is whether a host may be spoken to over plain http: an IP

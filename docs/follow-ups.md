@@ -1718,6 +1718,16 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   The web UI's files do the same: the sign-in page loads them, and their
   addresses hold a hash of their content.
   Fix: serve strangers only what they need to sign in, if it ever matters.
+- **Every command but `docs` sends the saved token to the server that
+  `--server` names,** whichever it is. People use two addresses for one
+  server, the private and the public one, so a command can't tell another
+  server from another address. Somebody who names a wrong server gives it the
+  token. Fix: keep in `cli.yaml` for which addresses a token is, or let the
+  server name its addresses.
+- **Ctrl-C while an agent's token is renewed can take up to 30 seconds** if
+  the server has the old token and doesn't answer: the answer is the only copy
+  of the new one. A program that is killed loses it, and the agent has to sign
+  in again.
 - **An agent that uses a person's own token is taken for that person,** so
   it gets no line about an old CLI when stderr is no terminal. Agents are
   told to use `sheerglass login --agent`.

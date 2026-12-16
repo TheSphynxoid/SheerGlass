@@ -32,6 +32,8 @@ const (
 	docsMax = 4 << 20
 )
 
+var errInterrupted = errors.New("interrupted")
+
 // docsCmd prints the documents of the server in use, or this program's own
 // where the server gives none, and says so. With no topic it lists them.
 func (c *CLI) docsCmd(ctx context.Context, args []string) error {
@@ -59,6 +61,9 @@ func (c *CLI) docsCmd(ctx context.Context, args []string) error {
 	why := ""
 	if !*offline {
 		got := c.serverDoc(ctx, f, doc.Path)
+		if ctx.Err() != nil {
+			return errInterrupted
+		}
 		if got.why == "" {
 			if docs.Stamped(doc.Path) && !got.stamped {
 				fmt.Fprint(c.Stdout, "> From the server, which does not say for which release: it is older than v0.19.0.\n\n")
@@ -103,7 +108,10 @@ type servedDoc struct {
 	version, fingerprint string // of its first line; version "" if it isn't told
 	stamped              bool
 	status               int // 0 without an answer
-	why                  string
+	// keptBack: it is certainly a server of SheerGlass, and it tells more to
+	// somebody who is signed in.
+	keptBack bool
+	why      string
 }
 
 // serverDoc fetches the document at p from the server in use. It needs no
@@ -118,6 +126,7 @@ func (c *CLI) serverDoc(ctx context.Context, f *flags, p string) servedDoc {
 	if err != nil {
 		return servedDoc{why: "the config file can't be read"}
 	}
+	saved := serverKey(cfg.Server)
 	if f.server != "" {
 		cfg.Server = f.server
 	}
@@ -127,10 +136,14 @@ func (c *CLI) serverDoc(ctx context.Context, f *flags, p string) servedDoc {
 	if cfg.Server == "" {
 		return servedDoc{why: "no server is set"}
 	}
-	token, renew := "", false
+	token, renew, elsewhere := "", false, false
 	if cfg.TokenFile != "" {
 		if tf, err := readTokenFile(cfg.TokenFile); err == nil {
 			c.agent = tf.agent()
+			// People point docs at other servers, as it needs no sign-in.
+			if elsewhere = f.tokenFile == "" && serverKey(cfg.Server) != saved; elsewhere {
+				tf = tokenFile{}
+			}
 			if renew = tf.needsRenewal(c.now()); !renew {
 				token = tf.Access
 			}
@@ -138,10 +151,11 @@ func (c *CLI) serverDoc(ctx context.Context, f *flags, p string) servedDoc {
 	}
 	got := c.getDoc(ctx, cfg, token, p)
 	// An agent's token lasts an hour, so at the start of a session it has
-	// usually ended. Renew it only if that can tell more, and only now that
-	// the server has answered.
-	if renew && got.status != 0 && got.version == "" && docs.Stamped(p) {
-		if tf, err := c.renewAgentToken(cfg, docsLock); err == nil {
+	// usually ended. Renew it only if the server has just answered as
+	// SheerGlass does and kept something back, and once for a command.
+	if renew && got.keptBack && !c.renewTried {
+		c.renewTried = true
+		if tf, err := c.renewAgentToken(ctx, cfg, docsLock, true); err == nil {
 			if again := c.getDoc(ctx, cfg, tf.Access, p); again.status != 0 {
 				got = again
 			}
@@ -149,6 +163,9 @@ func (c *CLI) serverDoc(ctx context.Context, f *flags, p string) servedDoc {
 	}
 	if got.version != "" {
 		c.noteServer(cfg.Server, got.version)
+	}
+	if elsewhere && got.status == http.StatusUnauthorized {
+		got.why += ". Your saved token is for another server, so it was not sent: --token-file names one to send"
 	}
 	return got
 }
@@ -185,6 +202,8 @@ func (c *CLI) getDoc(ctx context.Context, cfg Config, token, p string) servedDoc
 	case http.StatusOK:
 	case http.StatusUnauthorized:
 		got.why = "it gives this only to somebody who is signed in (an agent: sheerglass login --agent)"
+		b, err := io.ReadAll(io.LimitReader(res.Body, 1<<10))
+		got.keptBack = err == nil && strings.HasPrefix(string(b), docs.SignInForChanges)
 		return got
 	case http.StatusNotFound:
 		got.why = "it has no such document, so it is older or its public address is off"
@@ -207,6 +226,7 @@ func (c *CLI) getDoc(ctx context.Context, cfg Config, token, p string) servedDoc
 	}
 	got.body = plainText(b)
 	got.version, got.fingerprint, got.stamped = docs.ReadStamp(got.body)
+	got.keptBack = got.stamped && got.version == ""
 	return got
 }
 
@@ -285,6 +305,9 @@ func (c *CLI) docsChanges(ctx context.Context, f *flags, since string, offline, 
 	list := docs.Changes(own)
 	if !offline {
 		got := c.serverDoc(ctx, f, docs.ChangesPath)
+		if ctx.Err() != nil {
+			return errInterrupted
+		}
 		if theirs := docs.Changes(got.body); got.why == "" && len(theirs) > 0 {
 			list, v.From, v.Server, v.Fingerprint = theirs, "server", got.version, got.fingerprint
 		} else {
@@ -321,7 +344,9 @@ func (c *CLI) docsChanges(ctx context.Context, f *flags, since string, offline, 
 		if serverOK && semver.Compare(r.Version, v.Server) > 0 {
 			continue // not on the server yet
 		}
-		if changed && (since == "" || print || semver.Compare(r.Version, since) > 0) {
+		// The fingerprint doesn't cover this list, so the newest entry is shown
+		// in any case.
+		if print && !changed && len(v.Releases) == 0 || changed && (since == "" || print || semver.Compare(r.Version, since) > 0) {
 			v.Releases = append(v.Releases, r)
 		}
 	}
@@ -331,7 +356,7 @@ func (c *CLI) docsChanges(ctx context.Context, f *flags, since string, offline, 
 	case print && changed:
 		note("The documents are not the ones you noted. A fingerprint names no release, so this is the whole list. Read the guide again: sheerglass docs agents")
 	case print:
-		note("The documents are the ones you noted: nothing in them changed.")
+		note("The guide is the one you noted, and so are the other documents but this list. Its newest entry follows.")
 	case since == "":
 	case serverOK && semver.Compare(since, v.Server) > 0:
 		note("You know %s, but the server runs %s, which is older. Read its guide: sheerglass docs agents", since, v.Server)

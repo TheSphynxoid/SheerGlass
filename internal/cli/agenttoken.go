@@ -30,6 +30,8 @@ const (
 	lockStep = 25 * time.Millisecond
 	// refreshTimeout bounds one refresh request.
 	refreshTimeout = 30 * time.Second
+	// refreshTell is how long docs waits for it without a word.
+	refreshTell = 2 * time.Second
 )
 
 // lockStale is how long a refresh lock may go untouched before it is taken
@@ -233,11 +235,11 @@ func removeLockIf(lock, id string) {
 // lock, reads the file again (another command may have renewed it while it
 // waited), and only if it still needs it exchanges the refresh token and
 // writes the new pair. Never prints or returns a token in an error. It waits
-// for the lock no longer than wait; the exchange itself is never cut short,
-// as that could spend the refresh token and lose the new one.
-func (c *CLI) renewAgentToken(cfg Config, wait time.Duration) (tokenFile, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), lockWait+refreshTimeout)
-	defer cancel()
+// for the lock no longer than wait, or until ctx ends. Once the refresh token
+// was sent, the exchange is never cut short, also when ctx ends: that could
+// lose the new token while the old one is spent. With quick, the person is
+// told when the server lets it wait.
+func (c *CLI) renewAgentToken(ctx context.Context, cfg Config, wait time.Duration, quick bool) (tokenFile, error) {
 	lctx := ctx
 	if wait < lockWait { // lockTokenFile ends at lockWait by itself
 		var lcancel context.CancelFunc
@@ -260,9 +262,14 @@ func (c *CLI) renewAgentToken(cfg Config, wait time.Duration) (tokenFile, error)
 	if err != nil {
 		return tokenFile{}, err
 	}
-	rctx, rcancel := context.WithTimeout(ctx, refreshTimeout)
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
 	defer rcancel()
+	ex := &exchange{next: cl.HTTP.Transport}
+	hc := *cl.HTTP
+	hc.Transport, cl.HTTP = ex, &hc
+	answered := c.watchExchange(ctx, ex, rcancel, quick)
 	res, err := cl.RefreshOAuth(rctx, tf.Refresh)
+	answered()
 	if err != nil {
 		var oe *api.OAuthError
 		if errors.As(err, &oe) && (oe.Code == "invalid_grant" || oe.Code == "invalid_client") {
@@ -278,4 +285,43 @@ func (c *CLI) renewAgentToken(cfg Config, wait time.Duration) (tokenFile, error)
 		return tokenFile{}, err
 	}
 	return tf, nil
+}
+
+// watchExchange ends ex with cancel when ctx ends, if its token was not sent
+// yet, and otherwise says what the command still waits for. With quick it also
+// says so when the answer takes long. The caller calls answered once the
+// exchange is over.
+func (c *CLI) watchExchange(ctx context.Context, ex *exchange, cancel func(), quick bool) (answered func()) {
+	var slow <-chan time.Time
+	stopTimer := func() bool { return false }
+	if quick {
+		t := c.clock().NewTimer(refreshTell)
+		slow, stopTimer = t.C(), t.Stop
+	}
+	over, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		defer stopTimer()
+		interrupted := ctx.Done()
+		for {
+			select {
+			case <-over:
+				return
+			case <-slow:
+				slow = nil
+				fmt.Fprintf(c.Stderr, "sheerglass: the agent's token is being renewed, and the server has not answered yet. This can take %v.\n", refreshTimeout)
+			case <-interrupted:
+				if ex.stop() {
+					cancel()
+					return
+				}
+				interrupted, slow = nil, nil
+				fmt.Fprintf(c.Stderr, "sheerglass: the agent's token is being renewed. This ends once the new one is saved, or after %v.\n", refreshTimeout)
+			}
+		}
+	}()
+	return func() {
+		close(over)
+		<-done
+	}
 }

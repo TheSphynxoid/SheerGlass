@@ -390,7 +390,7 @@ func TestDocsChanges(t *testing.T) {
 		{"nothing new", "v0.21.0", ownerToken, newer, []string{"--since", "v0.21.0"}, []string{"nothing newer than v0.21.0"}, []string{"## "}, "none", "server"},
 		{"too old to tell", "v0.21.0", ownerToken, newer, []string{"--since", "v0.14.0"}, []string{"begins with v0.19.0", "read the guide", "## v0.19.0"}, nil, "none", "server"},
 		{"a reader from a newer server", "v0.21.0", ownerToken, newer, []string{"--since", "v0.22.0"}, []string{"which is older", "docs agents"}, []string{"## "}, "none", "server"},
-		{"the same fingerprint", "v0.21.0", ownerToken, newer, []string{"--since", print}, []string{"nothing in them changed"}, []string{"## "}, "none", "server"},
+		{"the same fingerprint", "v0.21.0", ownerToken, newer, []string{"--since", print}, []string{"The guide is the one you noted", "## v0.21.0"}, []string{"## v0.20.1", "nothing"}, "none", "server"},
 		{"another fingerprint", "v0.21.0", ownerToken, newer, []string{"--since", "0123456789ab"}, []string{"not the ones you noted", "## v0.19.0"}, nil, "none", "server"},
 		{"a stranger on a public address", "v0.19.0", "", newer, []string{"--since", "v0.18.0"},
 			[]string{"server:      not known", "Not the server's list: it gives this only to somebody who is signed in", "ends with v0.19.0", print, "## v0.19.0"},
