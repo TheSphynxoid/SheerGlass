@@ -305,6 +305,22 @@ code:
   from changing an assigned host's record, and keeps the host in the
   tunnel's routes; `TestAssignedOrgNeverSeesBoxCredentials` keeps the
   box's token, account id and zone ids from the assigned organisation.
+- `internal/audit` guards the audit log. An entry and its signature are one
+  write (`TestAppendAndHeadAreOneWrite`), and nothing about the log or its key
+  stops an entry (`TestAppendWithoutAKey`, `TestDamagedRowsStopNothing`, and in
+  `internal/api` `TestDamagedSignaturesStopNothing`, where a new column of
+  `audit_epochs` or `audit_heads` needs a case). `TestRewrittenChainIsSeen`,
+  `TestTakeoverCannotRewriteThePast`, `TestCutAndContinueIsSeen`,
+  `TestEveryHeadFieldIsSigned` and `TestEveryPeriodFieldIsChecked` each make a
+  fake and want it found; `TestOlderDatabasePutBack` also holds what the server
+  can't find, so that the docs claim no more. `TestHashGivesNoGuess` keeps every
+  stored hash useless for testing a guess, and
+  `TestNoHashWithoutASaltInTheAnswers` (`internal/api`) the old ones out of the
+  answers. `TestMoveKilledAnywhere`, `TestMoveIsDurable` and `TestOldKeyIsGone`
+  keep one key that fits the database, and no older one.
+  `TestAcceptKeepsTheBreakVisible` keeps the trace of an accepted break.
+  `cmd/sheerglassd` makes its logs with `newLog` alone, which signs
+  (`TestEveryCommandSignsItsEntries`). Only the running server moves the key.
 - `internal/notify` and `internal/api` guard notifications. A notifier never
   fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
   through `notify.Egress`, which refuses private addresses

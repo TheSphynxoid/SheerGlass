@@ -195,8 +195,8 @@ prints:
   24 hours).
 
 An `init` that fails removes what it made, so you can run it again. `init`
-makes nothing when the state directory already has a database or a master
-key.
+makes nothing when the state directory already has a database, a master
+key or a signing key (`audit.key`).
 
 The `chown` matters: `init` ran as root, and `sheerglassd` runs as
 `sheerglass`. The `chmod` matters too: `init` ran with root's umask, so
@@ -1697,6 +1697,68 @@ that would keep the old one from being put back. The other organisations go on.
   volumes, or from the repositories with `restic` and their passwords. The old
   organisation can't be emptied or deleted, and its apps keep their host names
   and subnets, so the new ones need others.
+
+**The audit log's signatures.** Every entry's hash covers the entry before it,
+and the server signs the newest entry of each log as it writes it.
+`sheerglass audit --verify` checks both. The signing key is
+`/var/lib/sheerglassd/audit.key`, encrypted with the master key. It moves on 15
+minutes after something was logged, otherwise once a day, and at each start: a
+new key is made, the old one signs it together with the state of every log, and
+is then erased. The key is in no backup, so that nobody can sign another history
+with one. Don't copy it.
+
+What the check finds, and what it can't:
+
+- **Somebody who can write the database, but doesn't have the key,** can't
+  change, add, remove or reorder entries without the check naming the place.
+  They can damage the log. They can also cut off the newest entries, those since
+  the key last moved, if they have a copy of the database from that same time:
+  the server alone doesn't see that.
+- **Somebody who takes over the server** can't change what was logged before the
+  key last moved: the signatures no longer fit. But they can rewrite what came
+  after, write false entries from then on, or leave entries out, and they can
+  make the server itself say that all is well. Nothing on the server can prevent
+  that.
+- **They can also begin a whole new log** with a key of their own. It has another
+  log id, which only somebody who noted the old one can notice.
+- **What happened before the log was first signed,** by the upgrade to v0.19.0,
+  is not proved by it. The first signature vouches for the log as it was that
+  day. Each log then has an entry `audit.sealed` with the number of entries and
+  the first broken one, if any, and `--verify` says up to which entry that goes.
+- **Erasing has limits.** The old key is overwritten in its file, but an SSD, a
+  copy-on-write file system or a snapshot of the disk may keep the old blocks.
+  Whoever has those and the master key can sign for that period.
+
+A problem with the log or its key never stops SheerGlass. Entries go on being
+written, without a signature where one isn't possible, and the server's journal
+and `--verify` say from which entry on. The causes, and what to do:
+
+- **`the signing key is missing or can't be opened`:** make the file readable
+  again, or put it back if you moved it. If it is gone, accept the break, below.
+- **`the signing key does not belong to this database`:** an older database was
+  put back, by a rollback, by restoring a backup, or by somebody else. The
+  entries written since that copy are gone. If it was you, accept the break.
+- **`the log was never signed`,** although there is an `audit.key`: the database
+  is from before v0.19.0, as after a rollback and a second upgrade. Accept the
+  break.
+- **`the logs do not fit the list that was signed when the key moved`:** the list
+  is one hash over all logs, so every organisation's check says this, also when
+  only one log was changed.
+- **Any other reason** means that entries or signatures were changed or damaged.
+  Find out how before you accept it, and keep a copy of the state directory.
+
+To accept a break, run as the server's user, while the server runs:
+
+```sh
+sudo -u sheerglass sheerglassd audit-accept                        # lists the problems, changes nothing
+sudo -u sheerglass sheerglassd audit-accept --reason "restored the backup of 3 May"
+```
+
+Nothing is repaired. Each log is sealed as it is now, and signed with a new key
+under a new log id. What changes after that is found again. The break stays
+visible: the platform's log has `audit.break_accepted` with who, why, the
+problems and the old log id, and each log has another `audit.sealed`. Until you
+accept it, a log with a problem stays unsigned from there on.
 
 **The state database is missing.** `serve` doesn't start when
 `/var/lib/sheerglassd/state.db` is missing or empty while the master key is

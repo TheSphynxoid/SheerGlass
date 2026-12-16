@@ -71,6 +71,8 @@ subcommands:
   restore --repo REPO [--snapshot ID] [--repo-password-file FILE]
                                on a new box where init never ran: restore the state database from
                                its off-box backup, with the recovery key read on stdin
+  audit-accept [--reason TEXT] show what is wrong with the audit logs and their signing key; with a
+                               reason, accept it and sign with a new key from then on
   version                      print the build's version
 `
 
@@ -132,6 +134,8 @@ func runCommand(args []string, out io.Writer) error {
 		return runRollback(args[1:], out)
 	case "restore":
 		return runRestore(args[1:], out)
+	case "audit-accept":
+		return runAuditAccept(args[1:], out)
 	case "version", "--version":
 		return runVersion(out)
 	default:
@@ -163,7 +167,8 @@ func runInit(args []string, out io.Writer) error {
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	keyPath := filepath.Join(cfg.StateDir, masterKeyFile)
 	dbFiles := []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
-	found, err := existing(append(slices.Clone(dbFiles), keyPath, *invitePath, *boxPath)...)
+	auditKeys := []string{filepath.Join(cfg.StateDir, audit.KeyFile), filepath.Join(cfg.StateDir, audit.NextKeyFile)}
+	found, err := existing(slices.Concat(dbFiles, []string{keyPath, *invitePath, *boxPath}, auditKeys)...)
 	if err != nil {
 		return err
 	}
@@ -210,8 +215,12 @@ func runInit(args []string, out io.Writer) error {
 		return err
 	}
 	defer st.Close()
-	log := audit.New(st)
-	ctx := context.Background()
+	log, ctx := newLog(st, cfg.StateDir, master), context.Background()
+	// There was none when init began, so any from here on is its own.
+	made = append(made, auditKeys...)
+	if err := log.Start(ctx); err != nil {
+		return err
+	}
 	invite, err := api.CreateInitInvite(ctx, st, log, cfg.OrgDefault)
 	if err != nil {
 		return err
@@ -326,13 +335,12 @@ func runJoinToken(args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("join-token: unexpected argument %q\n%s", fs.Arg(0), usage)
 	}
-	cfg, st, err := openState(*cfgPath)
+	cfg, st, log, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("join-token: %w", err)
 	}
 	defer st.Close()
 	ctx := context.Background()
-	log := audit.New(st)
 	var tok string
 	if *replace == "" {
 		tok, err = api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass", tokenPin(cfg))
@@ -409,6 +417,7 @@ func runServe(args []string) error {
 	go runOAuthSweep(ctx, srv.Service(), time.Hour)
 	go runRenames(ctx, srv.Service(), s.opts.RenameWake, renameEvery, renameSettle, clock.Real)
 	go runSettle(ctx, srv.Service(), settleEvery, clock.Real)
+	go s.opts.Audit.KeepMoving(ctx, clock.Real)
 	go runNotify(ctx, srv.Service(), notifyEvery, watchEvery, clock.Real)
 	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on %s\n", s.cfg.Listen)
 	if ph != nil {
@@ -730,7 +739,14 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 	if err != nil {
 		return nil, wrongKey(err, cfg.StateDir)
 	}
-	s, err := newServer(ctx, cfg, st, master, legacy, logw)
+	log := newLog(st, cfg.StateDir, master)
+	// Before anything writes an entry. Without its key the server works, and
+	// says so here and in every check.
+	if err := log.Start(ctx); err != nil {
+		fmt.Fprintf(logw, "sheerglassd: ERROR: the audit log's signing key is not ready, so the check of the log will report it: %v; "+
+			"see \"The audit log's signatures\" in docs/install.md\n", err)
+	}
+	s, err := newServer(ctx, cfg, st, log, master, legacy, logw)
 	if err != nil {
 		st.Close()
 		return nil, err
@@ -751,8 +767,7 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 	return s, nil
 }
 
-func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master []byte, legacy *config.Legacy, logw io.Writer) (*server, error) {
-	log := audit.New(st)
+func newServer(ctx context.Context, cfg *config.Server, st *store.Store, log *audit.Log, master []byte, legacy *config.Legacy, logw io.Writer) (*server, error) {
 	vault := secrets.New(log)
 	system := systemVault(st, vault)
 	ss := settings.NewStore(vault, log)

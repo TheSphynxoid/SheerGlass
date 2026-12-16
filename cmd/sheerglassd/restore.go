@@ -14,7 +14,6 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
@@ -172,7 +171,7 @@ func checkRestoredVault(ctx context.Context, dbPath string, master []byte, org s
 		return "", fmt.Errorf("open the restored database: %w", err)
 	}
 	defer st.Close()
-	log := audit.New(st)
+	log := newLog(st, filepath.Dir(dbPath), master)
 	vault := secrets.New(log)
 	snap, err := settings.NewStore(vault, log).Snapshot(ctx, systemSettings(st, org))
 	if err != nil {

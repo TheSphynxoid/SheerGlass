@@ -303,17 +303,30 @@ A member whose roles are on apps alone sees only those apps here: `apps`,
 and any other app answers `app "<name>" not found`. `audit --verify` checks
 the whole chain and needs `audit.read` on the organisation.
 
-The entries' `hash` and `prev_hash` are empty: the hashes of today's entries
-have no salt, so a reader could test a guess of something in the log that isn't
-shown with them. `audit --verify` checks them on the server. A reason recorded
-before v0.18.0 may quote Docker or another tool. The log keeps it, and shows
-`This reason was recorded before v0.18.0 and is not shown.` in its place.
+An entry's `hash` covers the entry and its `prev_hash`, the hash of the entry
+before it. Entries from before v0.19.0 have both empty: their hashes have no
+salt, so a reader could test a guess of something in the log that isn't shown
+with them. The first entry after them has no `prev_hash`, for the same reason. A
+member whose roles are on apps alone gets no hashes. A reason recorded before
+v0.18.0 may quote Docker or another tool. The log keeps it, and shows `This
+reason was recorded before v0.18.0 and is not shown.` in its place.
+
+`audit --verify` checks the hashes and the signatures on the server (`GET
+/v1/audit/verify`). `verified` is true only when all of them are right.
+Otherwise `first_bad` is the first entry that nothing vouches for: one that was
+changed, is gone, has no signature, or isn't written yet when only the signing
+key is wrong. `reason` is one of a few fixed sentences. `old_entries` is how many
+entries were there before the log was signed: for them the check proves that they
+have not changed since, not before. "The audit log's signatures" in install.md
+says what the check can't find, and what to do about each reason. Report a
+broken log to the owner, and change nothing: whether to accept a break is a
+person's decision.
 
 An entry whose encrypted part is damaged is listed with `(can't be opened)`
 after its target (`"unreadable": true` in JSON), and without its data.
-`audit --verify` names the first such entry. New entries go on after it: when
-the last entry was damaged, the chain starts again, and the server's log says
-at which entry.
+`audit --verify` names the first such entry. New entries go on after it. When
+the hash of the last entry was damaged, the chain starts again, and the server's
+log says at which entry.
 
 `audit --app <name>` (and the app's Audit page) follows the app's id, not
 its name: a renamed app lists its entries from before the rename and after
@@ -1977,9 +1990,14 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   release has reached.
 - `sheerglassd join-token` mints a join token (it carries the private
   listener's pin, from `<state_dir>/tls/server.crt`).
+- `sudo -u sheerglass sheerglassd audit-accept` lists what is wrong with the
+  audit logs and their signing key, and changes nothing. With `--reason TEXT` it
+  accepts that: the logs are sealed as they are and signed with a new key, under
+  a new log id ("The audit log's signatures" in install.md). It refuses to run as
+  root. Only a person decides this, so an agent never runs it with `--reason`.
 - Only `serve`, `init` and `restore` migrate the state database. After a
   newer `sheerglassd` is put in place, `join-token`, `claim-owner`,
-  `box-token` and `revoke-legacy-tokens` stop with "start sheerglassd first"
+  `box-token`, `audit-accept` and `revoke-legacy-tokens` stop with "start sheerglassd first"
   until the server has started once. They change nothing.
 - Every command that opens the state database needs `master.key` in the
   state directory, and stops when it is missing or damaged. None makes a
