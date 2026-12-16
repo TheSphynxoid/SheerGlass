@@ -264,7 +264,7 @@ func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) 
 	}
 	i := slices.IndexFunc(nodes, func(n store.Node) bool { return n.Name == node })
 	if i < 0 {
-		return PlatformNodeDetail{}, serviceErr(KindNotFound, "no node %q", typedName(node))
+		return PlatformNodeDetail{}, serviceErr(KindNotFound, "no node named %q", typedName(node))
 	}
 	slugs, err := s.orgSlugs(ctx)
 	if err != nil {

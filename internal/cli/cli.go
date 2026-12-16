@@ -115,8 +115,11 @@ commands:
   notifications [--unread] [--org S] [--app A] [--kind K] [--severity S] [--json]
                                  (your inbox, newest first, across your organisations; an agent's: its organisation's)
   notifications read <id>... | --all
+  platform status [--json]       (operators: what needs attention, every node's disks and state, the totals)
   platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
-  platform nodes [--json]        (operators: every node, the organisations it is granted to, its apps)
+  platform nodes [--json]        (operators: every node, its state, disks and apps, and the organisations it is granted to)
+  platform nodes show <node> [--json]
+                                 (one node: disks, memory, containers, agent, last cleanup, volumes by organisation)
   platform nodes grant <node> <org>
                                  (let an organisation place its apps on a node; a second one needs an upgraded agent)
   platform nodes revoke <node> <org>
@@ -202,8 +205,8 @@ type CLI struct {
 	// jsonErrors prints a failure as JSON (the command line has --json).
 	jsonErrors bool
 
-	// clk is the clock of the agent token refresh and its lock (nil:
-	// clock.Real); a fake in tests.
+	// clk is the clock of the agent token refresh and its lock, and of the
+	// ages shown (nil: clock.Real); a fake in tests.
 	clk clock.Clock
 }
 

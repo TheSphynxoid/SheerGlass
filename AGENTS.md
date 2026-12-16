@@ -344,6 +344,22 @@ code:
   outage. `TestApplyingNodeKeepsItsTurnToUpgrade` keeps the
   polls of a busy node from using up its offer to upgrade.
   `TestNotifyEndToEndTwoOrgs` runs it all for two organisations on one node.
+- `internal/api` guards the operator's overview (`platformoverview.go`).
+  It reads a node as the alerts do, through the same functions:
+  `TestPlatformDiskThresholds` wants the watcher's `disk.low` and the
+  overview's items to be the same, and `TestPlatformNodeDownAsTheAlert` the
+  same for `node.down`. What isn't known is null or a word, never 0, and a
+  stale figure is in no total (`TestPlatformOverviewStale`,
+  `TestPlatformOverviewNothingCounted`). One node whose report or assignment
+  can't be read hides no other (`TestPlatformOverviewOneNodeUnreadable`).
+  `TestPlatformOverviewNamesNoContent` keeps the names of volumes, domains,
+  images and containers, values and error texts out of both answers, and
+  `TestPlatformOverviewOperatorOnly` keeps both to operators on the private
+  listener. `TestPlatformOverviewAudited` writes a read to the platform log
+  once an hour for each operator and node. In `internal/cli`,
+  `TestPlatformStatusOutput`, `TestPlatformNodesFigures` and
+  `TestPlatformNodesShow` keep the output to 80 columns, unknown figures a
+  word and stale ones with their age.
 - `internal/api` guards text from outside. A message of Docker's is never
   carried: `internal/api/nodetext.go`, the intake, replaces it with one of
   SheerGlass's own sentences (`dockerReasons` in `nodereasons.go`,

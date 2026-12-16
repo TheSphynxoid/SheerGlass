@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	platformUsage         = "platform orgs | platform nodes [grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit | platform notify channels [add|set|remove|test|rotate-secret] ... | platform cleanup [run <node>]"
+	platformUsage         = "platform status | platform orgs | platform nodes [show <node> | grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit | platform notify channels [add|set|remove|test|rotate-secret] ... | platform cleanup [run <node>]"
 	platformAccountsUsage = "platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] [--json] [--reason \"...\"]"
 )
 
@@ -25,6 +25,8 @@ func (c *CLI) platform(ctx context.Context, args []string) error {
 		return errors.New("usage: sheerglass " + platformUsage)
 	}
 	switch args[0] {
+	case "status":
+		return c.platformStatus(ctx, args[1:])
 	case "orgs":
 		return c.platformOrgs(ctx, args[1:])
 	case "nodes":

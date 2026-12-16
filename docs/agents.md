@@ -1687,8 +1687,10 @@ app and severity, marks all read, and lists, adds and removes your mutes.
 ### Operators: the platform
 
 ```sh
+sheerglass platform status [--json]             # what needs attention, every node's state and disks, worst first, and the totals
 sheerglass platform orgs [--json]               # every organisation: names, members and their roles (owner, deployer on shop), apps and their state, counts
-sheerglass platform nodes [--json]              # every node: the organisations it is granted to, its apps, when its agent last polled
+sheerglass platform nodes [--json]              # every node: its state (offline: for how long), disks, apps and the organisations it is granted to
+sheerglass platform nodes show box [--json]     # one node: disks, memory, containers, agent, last image cleanup, what each organisation's volumes use
 sheerglass platform nodes grant box acme        # let organisation acme place its apps on node box
 sheerglass platform nodes revoke box acme       # take box away from acme: refused while acme still uses it
 sheerglass platform hosts [--json]              # the hosts in the box's zones assigned to organisations, and whether each is in use
@@ -1711,6 +1713,23 @@ sheerglass platform notify channels rotate-secret hook   # a webhook's new signi
 sheerglass platform cleanup [--json]            # each node's image cleanup: pending requests, latest runs, what they removed and freed
 sheerglass platform cleanup run box             # clean up node box's images now, whatever its disk; queued until its agent runs it
 ```
+
+- **The box at once.** `platform status` (`GET /v1/platform/overview`)
+  starts with what needs attention: a disk 85% full (critical from 95%), a
+  node down, SheerGlass's own off-box backup, the public entry's
+  certificate, an agent older than the server, a failed image cleanup, an
+  owner, admin or operator with no authenticator. Disks, nodes and the
+  certificate go by the same limits as the notifications.
+  A figure that isn't known is `unknown` (`null` in JSON, with the reason in
+  `unreadable` when the node's record can't be read), never 0: a node whose
+  agent is older than v0.18.0 reports no disks. A figure from an offline
+  node, or from a report 25 minutes old or older, is stale: it shows its
+  age, and is in no total, which is why a total says how many nodes it
+  counts. After SheerGlass restarts, figures are stale until each node's next
+  report. `(same disk)` means that Docker and the data directory share one
+  filesystem, counted once. "Set aside" adds up the containers' limits; it
+  is not what they use. `platform nodes show <node>` gives each
+  organisation's volume use as one sum, never a volume's name.
 
 - **The box's channels** are where the box's own events go: a disk filling, a
   cleanup or a control plane backup failed, a certificate expiring, a release
