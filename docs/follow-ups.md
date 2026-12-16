@@ -1122,10 +1122,6 @@ listed.
   with its first report, after the first assignment may have been served
   plaintext (it is re-sealed at once). A joined agent sends its key at
   registration and has no such window.
-- **`ConfigHash` is an unkeyed SHA-256 over the plaintext env.** Anyone who
-  can read the stored assignments can test a guess for a low-entropy secret
-  against it. Fix: key it (HMAC with a server secret) when fragments are
-  sealed.
 - **The edge network's gateway depends on when it was made.** An `sg-edge`
   created before 0.11.1 has its gateway at the first address of its dynamic
   range (`.128`), a new one at the subnet's first host (`.1`). The public

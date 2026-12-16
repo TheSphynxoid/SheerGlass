@@ -211,10 +211,20 @@ shows:
 - names, times, states and sizes: of organisations, accounts, apps, nodes and
   secrets, with their email addresses, client addresses, host names, image
   references and the names of env variables;
-- how long each encrypted value is: its column holds exactly 39 bytes more;
-- some short values to someone who guesses them: a few codes and held requests
-  are kept as a hash made without a key, so a guess can be tested against it.
-  An email code and a device code are such values, and are valid for minutes.
+- how long each encrypted value is: its column holds exactly 39 bytes more.
+
+**Containers from before v0.19.0 keep an old hash.** SheerGlass labels each
+container with a hash of its configuration, its secret values included. The hash
+is made with a key now. A container that was there before the upgrade keeps the
+old one, made without a key, because changing a label means making the container
+again. Its first change after the upgrade can still get such a hash, the next
+one doesn't, so it can stay for years on an app that hardly changes. New apps
+get the new kind at once.
+
+Someone with the old hash can test a guess of a weak secret against it: whoever
+can use Docker on the node, or has the node's token or the agent's files. They
+can read the app's env, or the node's key, there anyway. Neither the API nor a
+copy of the state database alone shows it.
 
 So:
 
