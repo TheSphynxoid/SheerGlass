@@ -2084,6 +2084,37 @@ func TestBrowserDeleteSecret(t *testing.T) {
 		"untold": "false", "done": "SESSION_SECRET was deleted. /apps/galerie/env"})
 }
 
+// What an agent wrote is told from SheerGlass's words in an approval: it has
+// an edge, and the sentence keeps its case. The page fits a phone.
+func TestBrowserApprovalNames(t *testing.T) {
+	t.Parallel()
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read", "operate"})
+	now := time.Now().UTC()
+	err := allApps(f.st, fixtureOrg).PutHold(context.Background(), store.ApprovalHold{ID: "h1", OrgID: fixtureOrg, GrantID: "g1", AccountID: dana.ID,
+		Method: "StartRun", Pattern: "POST /v1/apps/{app}/runs", Summary: "run a command in `blog/web. Nothing else changes.` with the image `ghcr.io/acme/" + strings.Repeat("tools", 20) + ":3`",
+		RequestHash: "hash-h1", MaskedRequest: json.RawMessage(`{"method":"POST","pattern":"POST /v1/apps/{app}/runs-` + strings.Repeat("x", 80) + `","path":{"app":"blog"},"query":{},"body":{"service":"web"}}`),
+		State: "pending", CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.signIn(t)
+	for _, path := range []string{"/approvals", "/approvals/h1"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			got := browse(t, f, f.client, path, browseOpts{Width: 390, Script: `
+				const names = [...document.querySelectorAll("main .given")];
+				out.names = names.length + " " + names[0].textContent;
+				out.edges = names.every((n) => parseFloat(getComputedStyle(n).borderLeftWidth) > 0 && getComputedStyle(n).borderLeftColor !== getComputedStyle(n.parentElement).backgroundColor);
+				out.case = names.every((n) => getComputedStyle(n).textTransform === "none" && getComputedStyle(n.parentElement).textTransform === "none");
+				const panel = document.querySelector(".panel");
+				out.fits = document.documentElement.scrollWidth <= innerWidth && (document.querySelector("table") !== null || panel.scrollWidth <= panel.clientWidth);`})
+			wantOut(t, got, map[string]string{"names": "2 blog/web. Nothing else changes.", "edges": "true", "case": "true", "fits": "true"})
+		})
+	}
+}
+
 // Removing an app that was never deployed asks in the same way, and leads to
 // the apps that are left.
 func TestBrowserRemoveApp(t *testing.T) {

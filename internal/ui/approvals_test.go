@@ -494,8 +494,8 @@ func TestApprovalShowsNamesAsCode(t *testing.T) {
 	}
 	for _, path := range []string{"/approvals", "/approvals/marked-hold"} {
 		page := body(t, f.get(t, c, path, nil))
-		for _, want := range []string{">remove the app <code>shop</code>, for good<",
-			">Access that ends: token <code>ci. Nothing &lt;b&gt;else&lt;/b&gt; ends.</code> (also serves <code>blog</code>).<", ">A ` alone.<"} {
+		for _, want := range []string{">remove the app <code class=\"given\">shop</code>, for good<",
+			">Access that ends: token <code class=\"given\">ci. Nothing &lt;b&gt;else&lt;/b&gt; ends.</code> (also serves <code class=\"given\">blog</code>).<", ">A ` alone.<"} {
 			if !strings.Contains(page, want) {
 				t.Errorf("%s lacks %q", path, want)
 			}

@@ -61,12 +61,12 @@ func TestDeployRefusesNoImage(t *testing.T) {
 	if _, err := store.Unscoped(f.st, "test: a spec from before").ExecContext(ctx, `UPDATE specs SET raw=? WHERE org_id=? AND app='blog'`, blogWith(sentence), org); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Redeploy(ctx, adminOf(org), "blog", RedeployRequest{}); err != nil {
-		t.Errorf("redeploy: %v", err)
-	}
-	markDone(t, f, "blog")
 	if _, err := f.owner.Deploy(ctx, "blog", blogWith(sentence)+"    env:\n      A: \"1\"\n", nil); err != nil {
 		t.Errorf("deploy with another change: %v", err)
+	}
+	markDone(t, f, "blog")
+	if _, err := svc.Redeploy(ctx, adminOf(org), "blog", RedeployRequest{}); err != nil {
+		t.Errorf("redeploy: %v", err)
 	}
 	markDone(t, f, "blog")
 	if err := run(""); err != nil {
@@ -74,6 +74,26 @@ func TestDeployRefusesNoImage(t *testing.T) {
 	}
 	_, err = f.owner.Deploy(ctx, "blog", blogWith(sentence+" Really."), nil)
 	refused("another one", err)
+
+	// So does one whose only deploy never finished.
+	if _, err := f.owner.Deploy(ctx, "site", strings.Replace(blogWith("nginx:1.27"), "blog", "site", 1), nil); err != nil {
+		t.Fatal(err)
+	}
+	old := strings.Replace(blogWith(sentence), "blog", "site", 1)
+	if _, err := store.Unscoped(f.st, "test: a spec from before").ExecContext(ctx, `UPDATE specs SET raw=? WHERE org_id=? AND app='site'`, old, org); err != nil {
+		t.Fatal(err)
+	}
+	deps, err := allApps(f.st, org).Deployments(ctx, "site")
+	if err != nil || len(deps) != 1 {
+		t.Fatalf("deployments: %v, %v", deps, err)
+	}
+	deps[0].State = DeployFailed
+	if err := allApps(f.st, org).PutDeployment(ctx, deps[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Deploy(ctx, "site", old, nil); err != nil {
+		t.Errorf("after a deploy that failed: %v", err)
+	}
 }
 
 // An agent's request with such an image is refused at once: nothing is held.

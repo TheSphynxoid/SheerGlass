@@ -103,7 +103,7 @@ func markedParts(s string) []markedPart {
 templ marked(s string) {
 	for _, p := range markedParts(s) {
 		if p.Code {
-			<code>{ p.Text }</code>
+			<code class="given">{ p.Text }</code>
 		} else {
 			{ p.Text }
 		}
@@ -112,7 +112,7 @@ templ marked(s string) {
 
 // approvalSummary is a request's summary at the top of its page.
 templ approvalSummary(s string) {
-	<h2 id="approval-h" class="section-title">
+	<h2 id="approval-h" class="approval-ask">
 		@marked(summaryLines(s)[0])
 	</h2>
 	if more := summaryLines(s)[1:]; len(more) > 0 {
@@ -151,7 +151,7 @@ templ Approvals(p ApprovalsProps) {
 					<tbody>
 						for _, r := range p.Rows {
 							<tr>
-								<td>
+								<td class="cell-text">
 									<b>
 										@marked(summaryLines(r.Summary)[0])
 									</b>
@@ -236,14 +236,14 @@ templ Approval(p ApprovalProps) {
 							for _, im := range p.Row.Images {
 								<tr>
 									<td><code>{ im.Service }</code></td>
-									<td class="cell-muted">
+									<td class="cell-muted cell-text">
 										if im.Old == "" {
 											none
 										} else {
 											<code>{ im.Old }</code>
 										}
 									</td>
-									<td class="cell-muted">
+									<td class="cell-muted cell-text">
 										if im.New == "" {
 											removed
 										} else {

@@ -39,7 +39,7 @@ func TestDeleteSecretUI(t *testing.T) {
 	if res.StatusCode != http.StatusOK || strings.Contains(d, "<html") {
 		t.Fatalf("the question: %d %s", res.StatusCode, d)
 	}
-	for _, want := range []string{"still used by", "SESSION_SECRET", "keeps the value it has. The next deploy fails", "be brought back", "service <code>api</code>, as <code>SESSION_SECRET</code>", "Type SESSION_SECRET to delete it although it is used", "btn-danger", "data-auto-open"} {
+	for _, want := range []string{"still used by", "SESSION_SECRET", "keeps the value it has. The next deploy fails", "be brought back", "service <code class=\"given\">api</code>, as <code class=\"given\">SESSION_SECRET</code>", "Type SESSION_SECRET to delete it although it is used", "btn-danger", "data-auto-open"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("the question lacks %q: %s", want, d)
 		}
@@ -116,7 +116,7 @@ func TestDeleteBoxSecretUI(t *testing.T) {
 		t.Error("the tunnel's token has no Delete for an operator")
 	}
 	res, d := f.hxGet(t, "/secrets/box/TUNNEL_TOKEN/delete")
-	if res.StatusCode != http.StatusOK || !strings.Contains(d, "Cloudflare tunnel on <code>box</code>,") {
+	if res.StatusCode != http.StatusOK || !strings.Contains(d, "Cloudflare tunnel on <code class=\"given\">box</code>,") {
 		t.Fatalf("the question: %d %s", res.StatusCode, d)
 	}
 	action, plan := deleteForm(t, d)
