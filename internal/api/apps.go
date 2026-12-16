@@ -80,6 +80,39 @@ func appName(w http.ResponseWriter, r *http.Request) (string, bool) {
 // sizeNames lists snap's size names.
 func sizeNames(snap *settings.Snapshot) []string { return slices.Sorted(maps.Keys(snap.Sizes)) }
 
+// deploySpec is the spec of req, a deploy of app, or why it is refused for what
+// is in it. An agent's is refused by it before anybody is asked (deployRule).
+func deploySpec(snap *settings.Snapshot, app string, req DeployRequest) (*spec.App, string) {
+	switch {
+	case !validCommit(req.Commit):
+		return nil, "commit must be 40 or 64 lowercase hex characters, optionally followed by -dirty"
+	case snap.Domain == "":
+		return nil, unsetSetting("domain")
+	case snap.Registry == "":
+		return nil, unsetSetting("registry")
+	}
+	sp, err := spec.Parse([]byte(req.Spec))
+	if err != nil {
+		return nil, err.Error()
+	}
+	if sp.Name != app {
+		return nil, fmt.Sprintf("spec name %q does not match app %q", sp.Name, app)
+	}
+	if err := sp.Validate(sizeNames(snap)); err != nil {
+		return nil, err.Error()
+	}
+	return sp, ""
+}
+
+// envName splits the name of an env override, "<service>.<NAME>".
+func envName(name string) (service, env string, err error) {
+	service, env, found := strings.Cut(name, ".")
+	if !found || !appNameRe.MatchString(service) || !spec.EnvNameRe.MatchString(env) {
+		return "", "", serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
+	}
+	return service, env, nil
+}
+
 // unsetSetting is the refusal of a deploy while a required setting is unset.
 func unsetSetting(key string) string {
 	return fmt.Sprintf("setting %s is not set: sheerglass settings set %s=<%s>, or Settings › General", key, key, key)
@@ -288,29 +321,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	failKind := func(kind Kind, msg string) (DeployResponse, error) { return failCode(kind, "", msg) }
 	fail := func(msg string) (DeployResponse, error) { return failKind(KindInvalid, msg) }
-	if !validCommit(req.Commit) {
-		return fail("commit must be 40 or 64 lowercase hex characters, optionally followed by -dirty")
-	}
-
 	snap, err := s.snapshot(ctx, a.Org)
 	if err != nil {
 		return DeployResponse{}, err
 	}
-	if snap.Domain == "" {
-		return fail(unsetSetting("domain"))
-	}
-	if snap.Registry == "" {
-		return fail(unsetSetting("registry"))
-	}
-	sp, err := spec.Parse([]byte(req.Spec))
-	if err != nil {
-		return fail(err.Error())
-	}
-	if sp.Name != app {
-		return fail(fmt.Sprintf("spec name %q does not match app %q", sp.Name, app))
-	}
-	if err := sp.Validate(sizeNames(snap)); err != nil {
-		return fail(err.Error())
+	sp, msg := deploySpec(snap, app, req)
+	if msg != "" {
+		return fail(msg)
 	}
 	// The dashboard's domain overrides apply on top of the file: from here
 	// on, sp is the effective app. A file whose domain moved under an
@@ -432,7 +449,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return DeployResponse{}, err
 	}
 	ingID := ingressNodeID(snap, plat)
-	msg, err := checkExposed(ctx, all, snap, sp, frags, nodes, ingID)
+	msg, err = checkExposed(ctx, all, snap, sp, frags, nodes, ingID)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -1074,9 +1091,9 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 	if err := checkApp(app); err != nil {
 		return err
 	}
-	svc, env, found := strings.Cut(name, ".")
-	if !found || !appNameRe.MatchString(svc) || !spec.EnvNameRe.MatchString(env) {
-		return serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
+	svc, env, err := envName(name)
+	if err != nil {
+		return err
 	}
 	sc, err := s.scope(ctx, a, authz.EnvWrite)
 	if err != nil {
@@ -1136,9 +1153,9 @@ func (s *Service) ResetEnv(ctx context.Context, a Actor, app, name string) error
 	if err := checkApp(app); err != nil {
 		return err
 	}
-	svc, env, found := strings.Cut(name, ".")
-	if !found || !appNameRe.MatchString(svc) || !spec.EnvNameRe.MatchString(env) {
-		return serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
+	svc, env, err := envName(name)
+	if err != nil {
+		return err
 	}
 	sc, err := s.scope(ctx, a, authz.EnvWrite)
 	if err != nil {

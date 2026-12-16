@@ -79,6 +79,13 @@ func (s *Service) canReadVolume(ctx context.Context, a Actor, app string) error 
 	return s.can(ctx, a, authz.SecretsRead, app)
 }
 
+func checkVolumeName(volume string) error {
+	if !appNameRe.MatchString(volume) {
+		return serviceErr(KindInvalid, "volume name %q must match %s", volume, appNameRe)
+	}
+	return nil
+}
+
 // handleCopyOut answers GET /v1/apps/{app}/volumes/{volume}/files?path=&max=
 // (Service.CopyOut): the raw file or tar, its kind in X-SheerGlass-Kind.
 func (s *Server) handleCopyOut(w http.ResponseWriter, r *http.Request, p principal) {
@@ -168,8 +175,8 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	if err := checkApp(app); err != nil {
 		return err
 	}
-	if !appNameRe.MatchString(volume) {
-		return serviceErr(KindInvalid, "volume name %q must match %s", volume, appNameRe)
+	if err := checkVolumeName(volume); err != nil {
+		return err
 	}
 	clean, err := volumeread.CleanPath(path)
 	if err != nil {

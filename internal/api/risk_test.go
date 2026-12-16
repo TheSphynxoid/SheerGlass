@@ -160,7 +160,7 @@ func TestDeployRisk(t *testing.T) {
 	if r := deploy(cut("  caddy:\n", "\nresources:"), galerieImages); !r.Risky || !strings.Contains(holdSummary(r), "caddy") {
 		t.Errorf("dropping the service with a domain: %+v", r)
 	}
-	if r := deploy(cut("  web:\n", "  caddy:\n"), galerieImages); !r.Risky || !strings.Contains(holdSummary(r), "service `web` is removed") {
+	if r := deploy(strings.Replace(cut("  web:\n", "  caddy:\n"), "depends_on: [web, api]", "depends_on: [api]", 1), galerieImages); !r.Risky || !strings.Contains(holdSummary(r), "service `web` is removed") {
 		t.Errorf("dropping a service with no domain: %+v", r)
 	}
 
@@ -362,6 +362,9 @@ func TestRunRisk(t *testing.T) {
 	if r := assess(t, f, agentOf("someone-else"), "StartRun", held(t, "POST", "POST /v1/apps/{app}/runs", path, nil, req)); !r.Risky {
 		t.Error("another person's known command counts")
 	}
+	if _, err := f.owner.Deploy(ctx, "blog", "name: blog\nservices:\n  api:\n    image: nginx:1.27\n", nil); err != nil {
+		t.Fatal(err)
+	}
 	if r := assess(t, f, a, "StartRun", held(t, "POST", "POST /v1/apps/{app}/runs", map[string]string{"app": "blog"}, nil, req)); !r.Risky {
 		t.Error("another app's known command counts")
 	}
@@ -492,12 +495,7 @@ func TestSetSecretAndOthersRisk(t *testing.T) {
 	if r := setNamed("galerie", "HELD"); !r.Risky {
 		t.Errorf("a secret the app holds: %+v", r)
 	}
-	for _, m := range []string{"RevealSecret", "CopyOut", "SetBackupSecret", "DeleteOrg", "SetMemberAccess", "RemoveMemberAccess", "RemoveMember",
-		"LeaveOrg", "SetDomain", "ResetDomain", "DeleteDNS", "CreateOrg"} {
-		if r := assess(t, f, a, m, HeldRequest{}); !r.Risky || r.Summary == "" {
-			t.Errorf("%s: %+v, want risky with a summary", m, r)
-		}
-	}
+	// The others that are held: TestEverySummaryNamesWhatItChanges.
 	for _, m := range []string{"Apps", "SetEnv", "StopRun", "RenameOrg"} {
 		if r := assess(t, f, a, m, HeldRequest{}); r.Risky {
 			t.Errorf("%s is risky", m)
@@ -505,7 +503,7 @@ func TestSetSecretAndOthersRisk(t *testing.T) {
 	}
 	imp := func(replace bool) Risk {
 		return assess(t, f, a, "Import", held(t, "POST", "POST /v1/apps/{app}/resources/{resource}/import",
-			map[string]string{"app": "galerie", "resource": "db"}, nil, ImportRequest{Kind: "postgres", Replace: replace}))
+			map[string]string{"app": "galerie", "resource": "db"}, nil, ImportRequest{FromBackup: "nas", Replace: replace}))
 	}
 	if imp(false).Risky || !imp(true).Risky {
 		t.Error("Import is risky exactly when it replaces")
@@ -565,7 +563,7 @@ func TestExtraRiskyFromOrg(t *testing.T) {
 	if assess(t, f, a, "RunJob", job).Risky {
 		t.Error("RunJob still risky after the list was emptied")
 	}
-	if !assess(t, f, a, "RevealSecret", HeldRequest{}).Risky {
+	if !assess(t, f, a, "RevealSecret", HeldRequest{Path: pathOf("app", "galerie", "name", "KEY")}).Risky {
 		t.Error("a built-in entry was removed")
 	}
 }
@@ -629,7 +627,8 @@ func TestHoldShowsMaskedDestination(t *testing.T) {
 			}
 		}
 	}
-	if n < 4*6 {
+	// Of each method's, the three bodies that can go through.
+	if n != 4*3 {
 		t.Errorf("%d holds with a masked URL checked, want the four channel writes'", n)
 	}
 	// A service whose URL is all secret shows its name alone.
@@ -684,7 +683,7 @@ func TestAgentCreateOrgHeld(t *testing.T) {
 	if _, err := h.st.OrgBySlug(ctx, "acme"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("acme after the agent's held request: %v", err)
 	}
-	if r := assess(t, h.fixture, agentOf(h.person.ID), "CreateOrg", HeldRequest{}); !r.Risky || r.Summary != "create an organisation" {
+	if r := assess(t, h.fixture, agentOf(h.person.ID), "CreateOrg", HeldRequest{Body: json.RawMessage(`{"slug":"acme"}`)}); !r.Risky || r.Summary != "create the organisation `acme`" {
 		t.Errorf("risk = %+v", r)
 	}
 	code, _, body = h.call(t, h.own, "POST", "/v1/orgs", `{"slug":"acme","name":"Acme"}`, nil)

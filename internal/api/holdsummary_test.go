@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"go/ast"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -33,8 +34,8 @@ func TestRequestsAllAlike(t *testing.T) {
 }
 
 // No text of an agent's begins a line of its own in an approval, whichever
-// rule it goes through: a deploy's network, a run's service, a setting's value
-// and a channel's name. It stands as code, with no backtick of its own.
+// rule it goes through: where a deploy wants to run, a run's command, the file
+// it copies and a setting. It stands as code, with no backtick of its own.
 func TestHeldTextStaysOnItsLine(t *testing.T) {
 	h := newHoldFixture(t)
 	ctx := context.Background()
@@ -45,11 +46,10 @@ func TestHeldTextStaysOnItsLine(t *testing.T) {
 		body         any
 		shown        string // what of it the summary shows; "" for nothing
 	}{
-		"deploy": {"POST", "/v1/apps/shop/deploy", DeployRequest{Spec: strings.Replace(usesShop, "    env:\n", `    network: "lan\n`+said+"\"\n    env:\n", 1)}, "`lan " + said + "`"},
-		"run": {"POST", "/v1/apps/shop/runs", RunRequest{Service: "web\r\n\u2028`" + said + "`", Command: []string{"true\n" + said}, Image: "good/y:2"},
-			"`shop/web '" + said + "'`"},
-		"setting": {"PUT", "/v1/settings", map[string]any{"values": map[string]string{"smtp.host": "mail.example.net\n" + said}}, ""},
-		"channel": {"POST", "/v1/notify/channels", map[string]any{"name": "ops\n" + said, "service": "ntfy", "url": "ntfy://ntfy.example.net/ops"}, "`ops " + said + "`"},
+		"deploy":  {"POST", "/v1/apps/shop/deploy", DeployRequest{Spec: strings.Replace(usesShop, "    env:\n", `    placement: {location: "lan\n`+said+"\"}\n    env:\n", 1)}, "`lan " + said + "`"},
+		"run":     {"POST", "/v1/apps/shop/runs", RunRequest{Service: "web", Command: []string{"true\n" + said}, Image: "good/y:2"}, "`shop/web`"},
+		"file":    {"GET", "/v1/apps/shop/volumes/files/files?path=" + url.QueryEscape("a\r\n\u2028`"+said+"`"), nil, "`a '" + said + "'`"},
+		"setting": {"PUT", "/v1/settings", map[string]any{"values": map[string]any{"agents.extra_risky": []string{"RunJob"}}}, "`agents.extra_risky`"},
 	} {
 		code, _, out := h.call(t, h.agent.Token, r.method, r.path, jsonBody(r.body), nil)
 		if code != 403 || !strings.Contains(out, CodeApprovalRequired) {

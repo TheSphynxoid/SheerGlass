@@ -1179,6 +1179,11 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   then what is new or changes, with a few names of each kind and how many
   more there are. An image is shown by its tag there; the approval's list of
   images has the digest.
+- **What could never go through is not held.** A request that is refused for
+  what is in it (a spec that does not validate, a run in a service the app
+  does not have, a channel's name or URL that is not one, a setting's value
+  that is refused, a setting only an operator saves) answers with that reason
+  at once: nobody is asked to approve it.
 - **An image is an image reference.** A deploy or a run whose image isn't one
   (`[registry[:port]/]name[:tag][@sha256:...]`, the name in lower case) is
   refused with 400, an agent's before it is held. An app whose stored spec,

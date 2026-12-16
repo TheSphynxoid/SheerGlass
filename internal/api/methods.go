@@ -130,7 +130,7 @@ var methodTable = map[string]methodDecl{
 	"ApproveHold":      {check: memberCheck(), risk: always("approve a held request"), notForAgents: "approve requests"},
 	"DenyHold":         {check: memberCheck(), risk: always("deny a held request"), notForAgents: "deny requests"},
 	"ApprovalState":    {check: memberCheck(), risk: notRisky, reads: true}, // a hold: for its own grant or its person
-	"LeaveOrg":         {check: memberCheck(), risk: always("leave the organisation")},
+	"LeaveOrg":         {check: memberCheck(), risk: asks(leaveOrgAsk)},
 	"Members":          {check: memberCheck(), risk: notRisky, reads: true}, // the whole list with org.read at organisation scope; else the caller's own bindings
 	"Roles":            {check: memberCheck(), risk: notRisky, reads: true},
 	"CreateToken":      {check: memberCheck(), risk: always("create an access token"), notForAgents: "create tokens"},
@@ -198,14 +198,14 @@ var methodTable = map[string]methodDecl{
 	"StopRun":      {check: recordCheck(authz.Deploy), risk: notRisky},
 	"SetEnv":       {check: appCheck(authz.EnvWrite), risk: envRule("set")},
 	"ResetEnv":     {check: appCheck(authz.EnvWrite), risk: envRule("reset")},
-	"SetDomain":    {check: appCheck(authz.DomainWrite), risk: always("change the domain an app is served on")},
-	"ResetDomain":  {check: appCheck(authz.DomainWrite), risk: always("reset the domain an app is served on to the one in its spec")},
+	"SetDomain":    {check: appCheck(authz.DomainWrite), risk: domainRule},
+	"ResetDomain":  {check: appCheck(authz.DomainWrite), risk: domainRule},
 
 	// Secret values, and what may hold them. A person types the value an
 	// agent asked for (FillSecret), as setting one does; RequestSecretFill
 	// is the agent's route, which only ever holds.
-	"RevealSecret": {check: appCheck(authz.SecretsRead), risk: always("reveal a secret's value"), member: true},
-	"CopyOut":      {check: appCheck(authz.SecretsRead), risk: always("copy files out of an app's volume"), member: true}, // a volume may hold keys and credentials
+	"RevealSecret": {check: appCheck(authz.SecretsRead), risk: revealRule, member: true},
+	"CopyOut":      {check: appCheck(authz.SecretsRead), risk: asks(copyOutAsk), member: true}, // a volume may hold keys and credentials
 	"SetSecret":    {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
 	// What a secret's deletion does, and the deletion, which names that plan.
 	"PlanDeleteSecret":       {check: appCheck(authz.SecretsWrite), risk: notRisky, reads: true, member: true},
@@ -222,13 +222,13 @@ var methodTable = map[string]methodDecl{
 
 	// The organisation's data, settings and infrastructure.
 	"Import":             {check: appCheck(authz.DataImport), risk: importRule},
-	"DeleteDNS":          {check: orgCheck(authz.DNSWrite), risk: always("delete a DNS record")},
+	"DeleteDNS":          {check: orgCheck(authz.DNSWrite), risk: asks(deleteDNSAsk)},
 	"ConfirmRecoveryKey": {check: orgCheck(authz.OrgWrite), risk: notRisky},
 	// A new organisation; its creator becomes owner.
-	"CreateOrg": {check: orgCheck(authz.OrgWrite), risk: always("create an organisation")},
+	"CreateOrg": {check: orgCheck(authz.OrgWrite), risk: asks(createOrgAsk)},
 	"RenameOrg": {check: orgCheck(authz.OrgWrite), risk: notRisky},
 	// A rename frees one name and takes another in the whole organisation.
-	"RenameApp": {check: orgCheck(authz.AppManage), risk: always("rename an app")},
+	"RenameApp": {check: orgCheck(authz.AppManage), risk: asks(renameAppAsk)},
 	// Removing an app that was never deployed: what goes with it, and the
 	// removal, which names that plan. Both need secrets.write too, and check
 	// it themselves.
@@ -254,11 +254,11 @@ var methodTable = map[string]methodDecl{
 	"NotifyRules":         {check: filterCheck(authz.NotifyRead), risk: notRisky, reads: true}, // a rule naming an app outside reach is left out
 	"CreateChannel":       {check: orgCheck(authz.NotifyManage), risk: channelRule("add a notification channel")},
 	"UpdateChannel":       {check: orgCheck(authz.NotifyManage), risk: channelRule("change a notification channel")},
-	"DeleteChannel":       {check: orgCheck(authz.NotifyManage), risk: always("remove a notification channel")},
+	"DeleteChannel":       {check: orgCheck(authz.NotifyManage), risk: asks(deleteChannelAsk)},
 	"RotateWebhookSecret": {check: orgCheck(authz.NotifyManage), risk: always("replace a webhook secret"), notForAgents: "mint a webhook secret"},
 	"TestChannel":         {check: orgCheck(authz.NotifyManage), risk: notRisky},
-	"SaveRule":            {check: filterCheck(authz.NotifyManage), risk: always("change a notification rule")},
-	"DeleteRule":          {check: filterCheck(authz.NotifyManage), risk: always("remove a notification rule")},
+	"SaveRule":            {check: filterCheck(authz.NotifyManage), risk: asks(saveRuleAsk)},
+	"DeleteRule":          {check: filterCheck(authz.NotifyManage), risk: asks(deleteRuleAsk)},
 	// A person's own inbox and mutes. The inbox spans the person's
 	// organisations, each read through their access there now (an
 	// agent's: its grant's organisation alone), so it checks no one
@@ -267,13 +267,13 @@ var methodTable = map[string]methodDecl{
 	"UnreadCount": {check: noCheck(), risk: notRisky, reads: true},
 	"MarkRead":    {check: noCheck(), risk: notRisky},
 	"Mutes":       {check: memberCheck(), risk: notRisky, reads: true},
-	"SetMute":     {check: memberCheck(), risk: always("mute notifications")},
-	"DeleteMute":  {check: memberCheck(), risk: always("unmute notifications")},
+	"SetMute":     {check: memberCheck(), risk: asks(setMuteAsk)},
+	"DeleteMute":  {check: memberCheck(), risk: asks(deleteMuteAsk)},
 	// Membership and the organisation itself: owners only.
-	"SetMemberAccess":    {check: orgCheck(authz.MembersManage), risk: always("change a member's access")},
-	"RemoveMemberAccess": {check: orgCheck(authz.MembersManage), risk: always("remove a member's access to an app")},
-	"RemoveMember":       {check: orgCheck(authz.MembersManage), risk: always("remove a member from the organisation")},
-	"DeleteOrg":          {check: orgCheck(authz.OrgDelete), risk: always("delete the organisation and everything in it")},
+	"SetMemberAccess":    {check: orgCheck(authz.MembersManage), risk: asks(setMemberAccessAsk)},
+	"RemoveMemberAccess": {check: orgCheck(authz.MembersManage), risk: asks(removeMemberAccessAsk)},
+	"RemoveMember":       {check: orgCheck(authz.MembersManage), risk: asks(removeMemberAsk)},
+	"DeleteOrg":          {check: orgCheck(authz.OrgDelete), risk: asks(deleteOrgAsk)},
 
 	// The platform: upgrades and what SheerGlass does on its own.
 	"AutoUpdate": {check: operatorCheck(), risk: notRisky},

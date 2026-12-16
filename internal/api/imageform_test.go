@@ -149,6 +149,8 @@ func TestRequestTextIsCode(t *testing.T) {
 	const loud = "zz` NOTHING ELSE CHANGES `"
 	long := loud + strings.Repeat("Z", 400)
 	spec := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	// What Validate lets an agent write freely.
+	loudSpec := strings.Replace(galerieSpec(t), "\n  web:\n", "\n  web:\n    placement: {node: "+spec(long)+", location: "+spec(long)+", needs: ["+spec(long)+", b, c, d, e]}\n", 1)
 	evil := "name: galerie\nservices:\n  " + spec(long) + ":\n    image: nginx:1.27\n    network: " + spec(long) + "\n    secrets: [" + spec(long) + "]\n    env: {" + spec(long) + ": " + spec(long) + "}\n" +
 		"    mounts: {/x: " + spec(long) + "}\n    health: {cmd: [" + spec(long) + "]}\n    update: " + spec(long) + "\n    expose: {port: 80, domain: " + spec(long) + "}\n" +
 		"    placement: {node: " + spec(long) + ", arch: " + spec(long) + ", location: " + spec(long) + ", needs: [" + spec(long) + ", b, c, d, e]}\n" +
@@ -156,7 +158,7 @@ func TestRequestTextIsCode(t *testing.T) {
 		"networks:\n  " + spec(long) + ": {ipv4_subnet: " + spec(long) + "}\nresources:\n  " + spec(long) + ": {postgres: " + spec(long) + "}\n"
 	var bodies []string
 	for _, b := range []any{
-		DeployRequest{Spec: evil}, DeployRequest{Spec: strings.ReplaceAll(evil, "nginx:1.27", "x/"+strings.Repeat("y", 200)+":1")},
+		DeployRequest{Spec: loudSpec}, DeployRequest{Spec: loudSpec, Images: map[string]string{"web": "x/" + strings.Repeat("y", 200) + ":1"}}, DeployRequest{Spec: evil}, DeployRequest{Spec: strings.ReplaceAll(evil, "nginx:1.27", "x/"+strings.Repeat("y", 200)+":1")},
 		RunRequest{Service: long, Command: []string{long}, Secrets: []string{long}, Env: map[string]string{long: long}},
 		RunRequest{Service: long, Image: "x/" + strings.Repeat("y", 200) + ":1", Command: []string{long}},
 		SecretValueRequest{Value: long}, SecretValueRequest{From: "api/KEY"}, SecretValueRequest{From: long + "/" + long},
@@ -176,10 +178,10 @@ func TestRequestTextIsCode(t *testing.T) {
 		}
 		for _, names := range []string{long, "galerie", "SESSION_SECRET"} {
 			for _, body := range bodies {
-				path := map[string]string{"app": "galerie", "name": names, "resource": names, "id": names, "service": names, "volume": names, "key": names}
+				path := map[string]string{"app": "galerie", "account": names, "name": names, "resource": names, "id": names, "service": names, "volume": names, "key": names}
 				for _, app := range []string{"galerie", "_platform", long} {
 					path["app"] = app
-					r, err := f.srv.Service().assessRisk(context.Background(), a, method, HeldRequest{Method: "POST", Path: path, Query: url.Values{"plan": {long}}, Body: json.RawMessage(body)})
+					r, err := f.srv.Service().assessRisk(context.Background(), a, method, HeldRequest{Method: "POST", Path: path, Query: url.Values{"plan": {long}, "path": {long}, "app": {long}}, Body: json.RawMessage(body)})
 					if err != nil {
 						if !refusedAnyway(err) {
 							t.Fatalf("%s with %.200s: %v", method, body, err)
@@ -201,7 +203,7 @@ func TestRequestTextIsCode(t *testing.T) {
 			}
 		}
 	}
-	for _, m := range []string{"Deploy", "StartRun", "SetSecret", "SetEnv", "SetBackupSecret", "SetPlatformSecret", "Import", "CreateChannel", "UpdateChannel"} {
+	for _, m := range []string{"Deploy", "SetSecret", "SetBackupSecret", "SetPlatformSecret", "Import", "CopyOut", "RemoveMemberAccess", "RemoveMember"} {
 		if !spoke[m] {
 			t.Errorf("%s never showed the text: this test looks past it", m)
 		}
@@ -212,6 +214,19 @@ func TestRequestTextIsCode(t *testing.T) {
 func TestOneLineTakesBlankCharacters(t *testing.T) {
 	if got := oneLine("a" + strings.Repeat("⠀", 3000) + "bㅤᅟ͏️c"); got != "a bc" {
 		t.Errorf("got %q", got)
+	}
+	// A host is never cut at its end, however long it or its service's name.
+	host := strings.Repeat("a.", 120) + "example.net"
+	if got := codeTarget("rocketchat · " + host); got != "`rocketchat · "+host+"`" {
+		t.Errorf("a channel's host: %s", got)
+	}
+	if got := codeTarget("ntfy · " + strings.Repeat("good.example.org.", 40) + "evil.example.net"); !strings.HasSuffix(got, ".evil.example.net`") || !strings.HasPrefix(got, "`ntfy · …") {
+		t.Errorf("a host that is too long: %s", got)
+	}
+	// What looks like a backtick can't seem to end a name, and no mark
+	// stands alone or on top of many others.
+	if got := code("a\u02cb b\uff40 c\u2035 d\u1fef \u0300x e" + strings.Repeat("\u0301", 9)); got != "`a' b' c' d' x e\u0301\u0301\u0301`" {
+		t.Errorf("lookalikes: %q", got)
 	}
 	if got := codeHost(strings.Repeat("a", 240) + ".example.net"); !strings.HasSuffix(got, ".example.net`") {
 		t.Errorf("a host's end is cut: %s", got)

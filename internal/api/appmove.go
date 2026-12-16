@@ -152,6 +152,20 @@ func (s *Server) handleRenameApp(w http.ResponseWriter, r *http.Request, p princ
 	writeJSON(w, http.StatusOK, res)
 }
 
+// checkRename refuses renaming app to to for the names themselves.
+func checkRename(app, to string) error {
+	if err := checkApp(app); err != nil {
+		return err
+	}
+	if err := checkApp(to); err != nil {
+		return err
+	}
+	if to == app {
+		return serviceErr(KindInvalid, "app %q is already called %s", app, to)
+	}
+	return nil
+}
+
 // RenameApp renames a's organisation's app app to req.Name, in one
 // transaction, touching no Docker object (see the top of this file). It
 // needs app.manage at organisation scope: a rename frees one name and
@@ -170,15 +184,9 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 	if err := needPerm(a, authz.AppManage); err != nil {
 		return RenameResult{}, err
 	}
-	if err := checkApp(app); err != nil {
-		return RenameResult{}, err
-	}
 	to := req.Name
-	if err := checkApp(to); err != nil {
+	if err := checkRename(app, to); err != nil {
 		return RenameResult{}, err
-	}
-	if to == app {
-		return RenameResult{}, serviceErr(KindInvalid, "app %q is already called %s", app, to)
 	}
 	all, err := s.scope(ctx, a, authz.AppManage)
 	if err != nil {

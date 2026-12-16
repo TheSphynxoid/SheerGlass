@@ -173,6 +173,20 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 		}
 		return r, true
 	}
+	if method == "SaveSettings" {
+		// Nobody is asked about a save that would be refused as it is: its
+		// dry run says so, as it does to an agent that asks for one.
+		var req SettingsRequest
+		if json.Unmarshal(body, &req) == nil {
+			if _, err := s.SaveSettings(ctx, a, req, true); errors.As(err, &refused) {
+				serviceError(w, refused)
+				return nil, false
+			} else if err != nil {
+				internalError(w, err)
+				return nil, false
+			}
+		}
+	}
 	hostname := ""
 	if snap, err := s.snapshot(ctx, p.org); err == nil {
 		hostname = snap.Public.Hostname

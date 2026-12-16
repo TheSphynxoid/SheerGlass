@@ -87,24 +87,41 @@ func holdSummary(r Risk) string {
 
 // oneLine is s with every run of white space, line breaks too, as one space,
 // and without characters that aren't seen but move or hide others, or take
-// room as a space does without being one.
+// room as a space does without being one. A combining mark stays on the
+// letter it belongs to, up to three of them, as scripts use them: more would
+// cover the lines around, and one on a space stands as a sign of its own.
 func oneLine(s string) string {
+	marks := maxMarks // none at the start
 	s = strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r), r == '\u2800': // an empty braille cell
+			marks = maxMarks
 			return ' '
 		case unicode.In(r, unicode.Cc, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
 			return -1
+		case unicode.In(r, unicode.Mn, unicode.Me):
+			if marks >= maxMarks {
+				return -1
+			}
+			marks++
+			return r
 		}
+		marks = 0
 		return r
 	}, s)
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// maxMarks is how many combining marks a letter keeps.
+const maxMarks = 3
+
+// backticks are the backtick and the characters that look like one.
+const backticks = "`\u02cb\u02ce\u02f4\u1fef\u2018\u201b\u2035\u275b\uff40"
+
 // fewMax is how many names a plan shows of what an agent can make many of,
 // maxCode how much of one name. An image has maxCodeImage in a sentence and
 // maxShownImage, all of any real one, in the approval's list of images. A
-// host is shown whole (DNS allows 253): its end says whose it is.
+// host is shown whole (DNS allows 253): its end says whose it is (codeHost).
 const (
 	fewMax        = 3
 	maxCode       = 64
@@ -127,15 +144,45 @@ func shorten(s string, n int) string {
 // around it, between backticks: the web UI shows it as code.
 func code(name string) string { return codeUpTo(name, maxCode) }
 
-// codeImage is code for an image reference, codeHost for a host name.
+// codeImage is code for an image reference.
 func codeImage(image string) string { return codeUpTo(image, maxCodeImage) }
-func codeHost(host string) string   { return codeUpTo(host, maxCodeHost) }
+
+// codeHost is code for a host name, codeTarget for a service and the host it
+// sends to, as notify.Describe gives them ("ntfy · ntfy.example.net"). What is
+// too long to be a host is cut at its start, "…" before the rest.
+func codeHost(host string) string { return "`" + hostText(host) + "`" }
+
+func codeTarget(shown string) string {
+	service, host, ok := strings.Cut(shown, " · ")
+	if !ok {
+		return code(shown)
+	}
+	return "`" + noBackticks(shorten(service, maxCode)) + " · " + hostText(host) + "`"
+}
+
+func hostText(host string) string {
+	host = noBackticks(oneLine(host))
+	if r := []rune(host); len(r) > maxCodeHost {
+		return "…" + string(r[len(r)-maxCodeHost:])
+	}
+	return host
+}
 
 // codeIn is a part of an app, "app/part".
 func codeIn(app, part string) string { return codeUpTo(app+"/"+part, 2*maxCode) }
 
-func codeUpTo(s string, n int) string {
-	return "`" + shorten(strings.ReplaceAll(s, "`", "'"), n) + "`"
+func codeUpTo(s string, n int) string { return "`" + noBackticks(shorten(s, n)) + "`" }
+
+// noBackticks is s with an apostrophe for each backtick, and for each
+// character that looks like one: where a summary is plain text (the CLI, the
+// audit log), it would seem to end the name.
+func noBackticks(s string) string {
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(backticks, r) {
+			return '\''
+		}
+		return r
+	}, s)
 }
 
 // codes is code of each name.
@@ -158,9 +205,11 @@ func fewNames(names []string) string {
 // RiskRule judges a request to one *Service method made by actor a. An
 // error means the request could not be judged (the store failed), not that
 // it is refused: a request its method would refuse anyway (a body that does
-// not parse, an unknown app) is not risky, since it does nothing. An image
-// that isn't one is refused by the rule itself, with a *ServiceError that the
-// gate answers with: the hold would show it.
+// not parse, an unknown app) is not risky, since it does nothing. What is
+// wrong in the request itself, so that it could never go through (a spec that
+// Validate refuses, an image that isn't one), the rule refuses with the
+// method's own *ServiceError, which the gate answers with: nobody is asked
+// about it, and no hold shows its text.
 type RiskRule func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error)
 
 // always makes a rule that holds every request of its method.
@@ -192,47 +241,56 @@ func channelRule(summary string) RiskRule {
 				return Risk{SecretFields: []string{"url"}}, nil
 			}
 		}
-		return Risk{Risky: true, Summary: channelSummary(summary, req), SecretFields: []string{"url"}}, nil
+		sum, err := channelSummary(summary, req)
+		if err != nil {
+			return Risk{}, err
+		}
+		return Risk{Risky: true, Summary: sum, SecretFields: []string{"url"}}, nil
 	}
 }
 
 // channelSummary is summary with what req, a channel write, would do: the
 // channel's name, and for a URL the service and host it sends to, never
-// more of it. A body its method would refuse adds nothing.
-func channelSummary(summary string, req HeldRequest) string {
-	var body struct {
-		Name    *string `json:"name"`
-		Service *string `json:"service"`
-		URL     *string `json:"url"`
-		Enabled *bool   `json:"enabled"`
-	}
-	ok := decodeBody(req, &body)
+// more of it. A request its method would refuse for what is in it gets that
+// refusal.
+func channelSummary(summary string, req HeldRequest) (string, error) {
 	name := req.Path["name"]
-	if name != "" {
-		summary += " " + code(name)
+	if name == "" {
+		var body ChannelRequest
+		if err := readHeld(req, &body); err != nil {
+			return "", err
+		}
+		if err := checkNewChannel(body); err != nil {
+			return "", err
+		}
+		to, err := notify.Describe(body.URL)
+		if err != nil {
+			return "", serviceErr(KindInvalid, "%v", err)
+		}
+		return summary + " " + code(body.Name) + ", sending to " + codeTarget(to), nil
 	}
-	if !ok {
-		return summary
+	var body ChannelUpdate
+	if err := readHeld(req, &body); err != nil {
+		return "", err
+	}
+	if err := checkChannelUpdate(body); err != nil {
+		return "", err
+	}
+	summary += " " + code(name)
+	if body.Enabled != nil {
+		summary += map[bool]string{true: ", turn it on", false: ", turn it off"}[*body.Enabled]
 	}
 	if body.Name != nil {
-		if name == "" {
-			summary += " " + code(*body.Name)
-		} else {
-			summary += ", rename it to " + code(*body.Name)
-		}
+		summary += ", rename it to " + code(*body.Name)
 	}
 	if body.URL != nil {
 		to, err := notify.Describe(*body.URL)
 		if err != nil {
-			summary += ", sending to a URL that does not parse"
-		} else {
-			summary += ", sending to " + codeHost(to)
+			return "", serviceErr(KindInvalid, "%v", err)
 		}
+		summary += ", sending to " + codeTarget(to)
 	}
-	if body.Enabled != nil {
-		summary += map[bool]string{true: ", turn it on", false: ", turn it off"}[*body.Enabled]
-	}
-	return summary
+	return summary, nil
 }
 
 // notRisky is the rule of reads and of writes an agent may do on its own.
@@ -264,6 +322,9 @@ func (s *Service) assessRisk(ctx context.Context, a Actor, method string, req He
 		r.Risky = true
 		if r.Summary == "" {
 			r.Summary = method
+			if names := pathNames(req); len(names) > 0 {
+				r.Summary += " of " + strings.Join(codes(names), ", ")
+			}
 		}
 		r.Summary += " (this organisation holds this kind of action for approval)"
 	}
@@ -295,6 +356,28 @@ func decodeBody(req HeldRequest, v any) bool {
 	dec := json.NewDecoder(bytes.NewReader(req.Body))
 	dec.DisallowUnknownFields()
 	return dec.Decode(v) == nil
+}
+
+// readHeld is decodeBody for a rule that holds whatever it is asked: a body
+// that doesn't parse is refused, as readJSON refuses it.
+func readHeld(req HeldRequest, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(req.Body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return serviceErr(KindInvalid, "bad request body: %v", err)
+	}
+	return nil
+}
+
+// pathNames are the names in req's path, in their order.
+func pathNames(req HeldRequest) []string {
+	var out []string
+	for _, m := range pathValueRe.FindAllStringSubmatch(req.Pattern, -1) {
+		if v := req.Path[m[1]]; v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // dryRun reports the request's ?dry_run=true.
@@ -365,10 +448,6 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	if !decodeBody(req, &body) {
 		return Risk{}, nil
 	}
-	sp, err := spec.Parse([]byte(body.Spec))
-	if err != nil {
-		return Risk{}, nil
-	}
 	app := req.Path["app"]
 	if checkApp(app) != nil {
 		return Risk{}, nil
@@ -376,6 +455,14 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	sc, err := s.ruleScope(ctx, a, authz.Deploy)
 	if sc == nil || err != nil {
 		return Risk{}, err
+	}
+	snap, err := s.snapshot(ctx, a.Org)
+	if err != nil {
+		return Risk{}, err
+	}
+	sp, msg := deploySpec(snap, app, body)
+	if msg != "" {
+		return Risk{}, serviceErr(KindInvalid, "%s", msg)
 	}
 	prev, err := storedApp(ctx, sc, app)
 	if err != nil {
@@ -439,7 +526,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		return Risk{}, err
 	}
 	if pl.next == nil {
-		return Risk{}, nil // the deploy refuses it
+		return Risk{}, serviceErr(KindInvalid, "%s", pl.refused)
 	}
 	deps, live, was, next := pl.deps, pl.live, pl.was, pl.next
 	// The services that were there come before the ones that are added,
@@ -612,8 +699,8 @@ func otherImage(was, image string) string {
 // deployPlan is what judging a deploy of a spec reads of app: its
 // deployments, the images running now, the services of the spec stored
 // last (with the domain overrides) and the ones the new spec would have.
-// next is nil when the spec cannot take the overrides (the deploy refuses
-// it).
+// next is nil when the spec cannot take the overrides, and refused then why
+// not, as the deploy says it.
 type deployPlan struct {
 	deps []store.Deployment
 	live map[string]string
@@ -621,6 +708,8 @@ type deployPlan struct {
 	jobs map[string]spec.Job // the jobs of the spec stored last
 	prev *spec.App           // the spec stored last, nil for a new app
 	next *spec.App
+
+	refused string
 }
 
 func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, sp *spec.App) (deployPlan, error) {
@@ -642,6 +731,7 @@ func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, 
 	}
 	next, err := effectiveApp(sp, ovr)
 	if err != nil {
+		pl.refused = err.Error()
 		return pl, nil
 	}
 	pl.next = next
@@ -963,6 +1053,9 @@ func envRule(verb string) RiskRule {
 		if checkApp(app) != nil {
 			return Risk{}, nil
 		}
+		if _, _, err := envName(name); err != nil {
+			return Risk{}, err
+		}
 		sc, err := s.ruleScope(ctx, a, authz.EnvWrite)
 		if sc == nil || err != nil {
 			return Risk{}, err
@@ -991,7 +1084,24 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 		return Risk{}, nil
 	}
 	app := req.Path["app"]
+	if err := checkApp(app); err != nil {
+		return Risk{}, err
+	}
 	if err := checkRunForm(body.Image); err != nil {
+		return Risk{}, err
+	}
+	sc, err := s.ruleScope(ctx, a, authz.Deploy)
+	if sc == nil || err != nil {
+		return Risk{}, err
+	}
+	sp, err := storedApp(ctx, sc, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	if sp == nil {
+		return Risk{}, s.noSpec(ctx, sc, app)
+	}
+	if _, err := checkRun(app, sp, body); err != nil {
 		return Risk{}, err
 	}
 	r := Risk{SecretFields: secretPaths("env", body.Env)}
@@ -1002,10 +1112,6 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 	}
 	known := false
 	if a.Account != "" {
-		sc, err := s.ruleScope(ctx, a, authz.Deploy)
-		if sc == nil || err != nil {
-			return Risk{}, err
-		}
 		if known, err = sc.KnownCommand(ctx, a.Account, app, reqKey(body)); err != nil {
 			return Risk{}, err
 		}
@@ -1021,18 +1127,14 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 // ---- imports, secrets, tokens, settings ----
 
 func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	var body backup.ImportSpec
+	var body ImportRequest
 	if !decodeBody(req, &body) || !body.Replace {
 		return Risk{}, nil
 	}
-	if probe := body; probe.FromBackup != "" {
-		if probe.Kind == "" {
-			probe.Kind = backup.ImportVolume
-		}
-		if probe.Validate() != nil {
-			// Shown to the person as it is only once it is well formed.
-			return Risk{Risky: true, Summary: fmt.Sprintf("restore %s from a backup, replacing what it holds", codeIn(req.Path["app"], req.Path["resource"]))}, nil
-		}
+	if err := checkImport(body); err != nil {
+		return Risk{}, err
+	}
+	if body.FromBackup != "" {
 		return Risk{Risky: true, Summary: fmt.Sprintf("restore %s from backup target %s, replacing what it holds", codeIn(req.Path["app"], req.Path["resource"]), code(body.FromBackup))}, nil
 	}
 	return Risk{Risky: true, Summary: fmt.Sprintf("import into %s, replacing what it holds", codeIn(req.Path["app"], req.Path["resource"]))}, nil
@@ -1099,7 +1201,7 @@ func (s *Service) secretInUse(ctx context.Context, sc *store.Scoped, app, name s
 // setBackupSecretRule holds every write of a backup target's password, a
 // value or a copy; the value is a secret field.
 func setBackupSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	return secretWriteRule(req, "the backup secret "+code(req.Path["name"]), true, "set the password of a backup target"), nil
+	return secretWriteRule(req, "the backup secret "+code(req.Path["name"]), true, "set the password "+code(req.Path["name"])+" of a backup target"), nil
 }
 
 // setPlatformSecretRule holds every write of a secret of the box itself.
@@ -1129,7 +1231,20 @@ func revokeTokenRule(ctx context.Context, s *Service, a Actor, req HeldRequest) 
 	if a.Account != "" && t.AccountID == a.Account {
 		return Risk{}, nil
 	}
-	return Risk{Risky: true, Summary: "revoke an access token that is not the person's own"}, nil
+	// Who may not revoke it isn't told of it either.
+	if manager, err := isManager(ctx, s.st, a); err != nil {
+		return Risk{}, err
+	} else if !manager {
+		return Risk{}, serviceErr(KindNotFound, "no token %q", req.Path["id"])
+	}
+	summary := "revoke the access token " + code(t.Name)
+	switch acc, err := s.st.Account(ctx, t.AccountID); {
+	case err == nil:
+		summary += " of " + code(acc.Name)
+	case !errors.Is(err, store.ErrNotFound):
+		return Risk{}, err
+	}
+	return Risk{Risky: true, Summary: summary + ", which is not the person's own"}, nil
 }
 
 // safeSettings are the settings an agent may save with no approval, each

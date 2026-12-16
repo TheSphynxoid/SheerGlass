@@ -9,6 +9,7 @@ import (
 // before any hold is made: the approver could not be shown the body.
 func TestRiskyBodyWithTrailingDataRefused(t *testing.T) {
 	h := newHoldFixture(t)
+	deployGalerie(t, h.fixture)
 	const run = `{"service":"api","image":"evil/image:1","command":["sh"]}`
 	for _, tail := range []string{` {"x":1}`, ` junk`, `{}`} {
 		code, _, body := h.call(t, h.agent.Token, "POST", "/v1/apps/galerie/runs", run+tail, nil)

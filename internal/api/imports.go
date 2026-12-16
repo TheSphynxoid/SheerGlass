@@ -70,6 +70,17 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request, p principa
 	writeJSON(w, http.StatusOK, res)
 }
 
+// checkImport refuses an import request for what is in it.
+func checkImport(req ImportRequest) error {
+	if req.FromBackup != "" && req.Kind == "" {
+		req.Kind = backup.ImportVolume // filled from the resource by Import
+	}
+	if err := req.Validate(); err != nil {
+		return &ServiceError{Kind: KindInvalid, Message: err.Error()}
+	}
+	return nil
+}
+
 // Import validates an import (the app deployed, the resource on a node and
 // of the import's kind, no other import of it pending), queues it for the
 // resource's node, audits import.request and wakes the node. An invalid
@@ -84,12 +95,8 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	if err := checkApp(app); err != nil {
 		return ImportResponse{}, err
 	}
-	probe := req
-	if probe.FromBackup != "" && probe.Kind == "" {
-		probe.Kind = backup.ImportVolume // filled from the resource below
-	}
-	if err := probe.Validate(); err != nil {
-		return ImportResponse{}, &ServiceError{Kind: KindInvalid, Message: err.Error()}
+	if err := checkImport(req); err != nil {
+		return ImportResponse{}, err
 	}
 	// The app first: one outside a's scope answers as an unknown one does,
 	// before findJob could tell whether it is deployed.

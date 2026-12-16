@@ -319,6 +319,10 @@ code:
   `TestDeployApprovalSaysLossesFirst` keeps what a deploy takes away (a
   database, a volume, a service, backups, the app's node) before what it
   adds, each on a line of its own, whatever an agent adds beside it.
+  `TestEverySummaryNamesWhatItChanges` wants a case for every method an agent
+  can have held, whose summary names what it changes, and
+  `TestImpossibleRequestIsNotHeld` refuses at once what could never go
+  through, with the reason the method itself gives.
   `TestDeletionTakesNoLockInItsTransaction` keeps the lock on the deploys
   under way out of store transactions, as `endDeploy` opens one while it has
   it; `TestRefusedFirstDeploysEndTogether` keeps one of two refused deploys

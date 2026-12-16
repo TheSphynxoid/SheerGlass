@@ -1436,6 +1436,17 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## Agent access
 
+- **"What will run" shows a request's characters as they are.** One that turns
+  the text around (U+202E), takes room without being seen (U+2800) or looks
+  like another (a Cyrillic letter in a host name) can mislead whoever reads
+  the request on an approval's page; the summary above it is clean. Fix: show
+  each such character as its code (`\u202e`) there, without changing what
+  runs, and say so once on the page.
+- **A deploy's spec is one long line on an approval's page,** with `\n` for
+  its line breaks. Fix: show it as the file it is.
+- **A dry run of a domain change by an agent is held like the change.** Its
+  approval says the change, though nothing would change. Fix: judge it as a
+  dry run of a redeploy is judged, not held.
 - **Milestones 3 and 4 are not built.** Agent access ships the OAuth server,
   consent, holds and approvals, pipes and `login --agent` (milestones 1 and
   2); milestones 3 and 4 of the design come later.

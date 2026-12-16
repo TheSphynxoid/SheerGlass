@@ -660,7 +660,7 @@ func TestRenameHeldForAgents(t *testing.T) {
 	if code != http.StatusForbidden || json.Unmarshal([]byte(body), &hb) != nil || hb.Error != "approval_required" || hb.ApprovalID == "" {
 		t.Fatalf("an agent's rename = %d %s, want held", code, body)
 	}
-	if hold, err := h.st.Hold(ctx, hb.ApprovalID); err != nil || hold.Method != "RenameApp" || hold.Summary != "rename an app" {
+	if hold, err := h.st.Hold(ctx, hb.ApprovalID); err != nil || hold.Method != "RenameApp" || hold.Summary != "rename the app `galerie` to `perline`" {
 		t.Errorf("hold %+v, %v", hold, err)
 	}
 	if _, err := allApps(h.st, org).AppIDByName(ctx, "galerie"); err != nil {
