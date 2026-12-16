@@ -1197,6 +1197,10 @@ listed.
   needs the other's part.
 - **A damaged app's own page, env, rename and move** fail with an internal
   error until it is deployed again, and DNS records can't be deleted.
+  A deploy doesn't replace an older spec, or a record of the app's history (a
+  run, an import, a backup's error). With one of those damaged the app can't be
+  moved, and with an older spec damaged not renamed either: nothing is changed,
+  and nothing repairs it but a backup.
 - **An organisation whose key is lost and in no backup can't be removed,** so
   its host names and subnets stay taken. An operator's command that gives up
   the organisation's records would free them.
