@@ -123,6 +123,12 @@ listed.
   it, which API 1.44 was the first to take. docs/install.md asks for Docker
   25. Fix if it matters: below 1.44, create it on the first network and
   connect the others before it starts (services and runs).
+- **Docker before 29 hides the gateway of an `sg-edge` made before
+  0.11.1.** It names a gateway it picked itself only once Docker has
+  restarted, so until then the agent reports none, the public entry is not
+  routed and `status` warns `edge-gateway-unknown`. Restarting Docker
+  helps. Fix if it matters: read the gateway from a container on the
+  network.
 - **A roll can wait about twice the health wait.** The new container has
   the health wait (2 min) to get healthy, then up to the health wait again
   to pass its check after it rejoins its networks; a deploy with several
