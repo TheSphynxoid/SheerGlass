@@ -203,7 +203,8 @@ func RestoreTemp(dst string) string { return dst + ".restore" }
 
 // dumpTo writes the state database in snap over dst, through a temporary
 // file (mode 0600) beside it. The caller made dst, so no other restore is
-// writing here: a temporary file that is there is of one that was stopped.
+// writing here: a temporary file that is there is of one that was stopped. If
+// both were taken away meanwhile, another restore may be: its file is left alone.
 func (r *Restic) dumpTo(ctx context.Context, t model.BackupTarget, snap Snapshot, dst string) (err error) {
 	tmp := RestoreTemp(dst)
 	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -213,9 +214,18 @@ func (r *Restic) dumpTo(ctx context.Context, t model.BackupTarget, snap Snapshot
 	if err != nil {
 		return err
 	}
+	mine, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	stillMine := func() bool {
+		now, err := os.Lstat(tmp)
+		return err == nil && os.SameFile(mine, now)
+	}
 	defer func() {
-		if err != nil {
-			os.Remove(f.Name())
+		if err != nil && stillMine() {
+			os.Remove(tmp)
 		}
 	}()
 	err = r.run(ctx, t, []string{"dump", snap.ID, selfFile}, nil, f)
@@ -231,7 +241,10 @@ func (r *Restic) dumpTo(ctx context.Context, t model.BackupTarget, snap Snapshot
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), dst)
+	if !stillMine() {
+		return errors.New("its temporary file was taken away: is another restore running?")
+	}
+	return os.Rename(tmp, dst)
 }
 
 // checkSQLite refuses a file that is not a SQLite database.

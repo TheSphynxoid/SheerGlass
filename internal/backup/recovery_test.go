@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -211,6 +212,40 @@ func TestRestoreSelfReplacesAStoppedRestoresFile(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(dst); string(b) != sqliteHeader+"restored state" {
 		t.Error("state.db is not the snapshot's")
+	}
+}
+
+// Someone removes both files while a restore runs, and starts another: the
+// first never puts the second's unfinished file in place.
+func TestRestoreSelfNeverRenamesAnotherRestoresFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("an open file can't be taken away here")
+	}
+	r := restoreRunner(t)
+	dst := filepath.Join(t.TempDir(), "state.db")
+	const half = sqliteHeader + "the second, half written"
+	probe := runnerFunc(func(ctx context.Context, c Cmd) error {
+		err := r.Run(ctx, c)
+		if len(c.Args) > 0 && c.Args[0] == "dump" {
+			for _, f := range []string{RestoreTemp(dst), dst} {
+				if err := os.Remove(f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(RestoreTemp(dst), []byte(half), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return err
+	})
+	if _, err := RestoreSelf(context.Background(), &Restic{Runner: probe}, offboxTarget.Repo, testMaster, "", "default", "", dst); err == nil || !strings.Contains(err.Error(), "another restore") {
+		t.Errorf("err = %v, want one that names another restore", err)
+	}
+	if b, err := os.ReadFile(RestoreTemp(dst)); err != nil || string(b) != half {
+		t.Errorf("the second's file: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(dst); err == nil {
+		t.Errorf("state.db holds %q", b)
 	}
 }
 
