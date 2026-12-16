@@ -20,7 +20,19 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/store/storetest/plainsql"
+	"modernc.org/sqlite"
 )
+
+// A test's database need not outlive a power cut, so in a test binary
+// SQLite does not wait for the disk: on a slow or busy one that was most of
+// the tests' time. An error is left to the statement that comes next, which
+// meets the same database.
+func init() {
+	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, _ string) error {
+		_, _ = conn.ExecContext(context.Background(), "PRAGMA synchronous=OFF", nil)
+		return nil
+	})
+}
 
 // Master is the master key of every test database that has none of its
 // own: fixed, made up, and never to be changed by a test.
