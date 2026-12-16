@@ -67,6 +67,7 @@ const (
 	effectNoJobs     = "No node holds backup jobs to replan."
 	effectTunnel     = "Tunnel routes and DNS follow at the next deploy."
 	effectNoNode     = "No registered node runs these containers."
+	effectNoPreview  = "Replaces the stored token, which can't be read; what changes on the box can't be told before."
 )
 
 // effectNextBackup is the effect of a reschedule: the next run of the
@@ -162,6 +163,10 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	}
 	res := SettingsResult{Group: string(g), DryRun: dryRun}
 	out, err := s.applyGroup(ctx, a.Org, g, keys, cur, proposed, true)
+	if _, given := req.Values["public.dns01_token"]; given && unreadable(err) {
+		// The preview composes with the stored token, which this save replaces.
+		out, err = applied{effects: []string{effectNoPreview}}, nil
+	}
 	if err != nil {
 		return SettingsResult{}, err
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
@@ -24,7 +27,8 @@ import (
 // The guard for what a damaged value may stop. TestDamagedValueStopsOnlyItsOwn
 // goes through every encrypted column (store.SealedColumns), damages one value
 // at a time in a box with two organisations of two apps each on one node, and
-// wants everything else to go on. A new encrypted column needs a case here.
+// wants everything else to go on. A new encrypted column needs a case here,
+// and so does a new secret of the platform's own.
 
 // quietSpec is an app without a host name: nothing of it is in the ingress,
 // so only its own containers tell whether it was left out.
@@ -59,7 +63,8 @@ func (d damage) String() string {
 type reach int
 
 const (
-	stopsNothing reach = iota
+	notListed reach = iota
+	stopsNothing
 	stopsItsApp
 	stopsItsOrg
 	stopsTheBox
@@ -95,12 +100,24 @@ func columnCases() map[string]columnCase {
 		"overrides.value_enc":        {stops: fixed(stopsItsApp, ""), repair: setOverrideAgain},
 		"secrets.value_enc": {repair: setSecretAgain, stops: func(d damage, _ bool) (reach, string) {
 			switch {
+			case d.app == notifyVaultApp:
+				return stopsNothing, "" // that channel alone sends nothing
 			case d.app != backup.PlatformApp:
 				return stopsItsApp, ""
-			case d.name == ingress.TunnelTokenSecret:
-				return stopsTheBox, "the ingress can't be composed without the tunnel's token; an operator sets it again"
 			}
-			return stopsItsOrg, "its backups can't be composed without the password"
+			switch d.name {
+			case ingress.TunnelTokenSecret:
+				return stopsTheBox, "the ingress can't be composed without the tunnel's token; an operator sets it again"
+			case "PUBLIC_DNS01_TOKEN":
+				return stopsTheBox, "the public Caddy can't be composed without the DNS challenge token; an operator saves the setting again"
+			case defaultNAS.PasswordSecret, acmeNAS.PasswordSecret, backup.LocalPasswordSecret:
+				return stopsItsOrg, "its backups can't be composed without the password"
+			case settings.RegistryPullTokenVault, // its pulls of private images alone
+				settings.SMTPPasswordVault, // its mail alone
+				"CLOUDFLARE_API_TOKEN":     // the calls to Cloudflare alone
+				return stopsNothing, ""
+			}
+			return notListed, ""
 		}},
 		"settings.value_enc": {repair: saveSettingAgain, stops: func(d damage, started bool) (reach, string) {
 			switch {
@@ -157,6 +174,10 @@ func TestEveryEncryptedColumnHasADamageCase(t *testing.T) {
 	}
 }
 
+// channelURL is the address of each organisation's channel: no request ever
+// goes there.
+const channelURL = "https://hooks.example.net/x/t0ken"
+
 // columnBox is the box of the guard.
 type columnBox struct {
 	*fixture
@@ -185,6 +206,27 @@ func newColumnBox(t *testing.T) *columnBox {
 	}
 	if _, err := f.st.SetNodeRenames(ctx, f.nodeID, true); err != nil {
 		t.Fatal(err)
+	}
+	f.opts.PublicListen, f.srv.service.publicListen = publicListen, publicListen
+	f.opts.NotifyResolver = notifyResolver
+	for _, s := range []struct {
+		org    string
+		values map[string]any
+	}{
+		{org, map[string]any{"cloudflare.api_token": "cf-t0ken-value", "cloudflare.enabled": true, "cloudflare.account_id": "0123456789abcdef0123456789abcdef"}},
+		// The public entry in direct mode, with the DNS challenge.
+		{org, map[string]any{"ingress.caddy_image": dnsCaddyImage}},
+		{org, map[string]any{"public.mode": "direct", "public.hostname": publicHost, "public.dns01": true, "public.dns01_token": dnsToken}},
+		{org, map[string]any{"smtp.host": "hooks.example.net", "smtp.from": "box@example.net", "smtp.username": "box", "smtp.password": "mail-passw0rd"}},
+		{org, map[string]any{"registry.username": "puller", "registry.pull_token": "pull-t0ken-value"}},
+		{acme.ID, map[string]any{"registry.username": "puller", "registry.pull_token": "acme-pull-t0ken"}},
+		{acme.ID, map[string]any{"smtp.host": "ntfy.example.net", "smtp.from": "acme@acme.test", "smtp.username": "acme", "smtp.password": "acme-mail-passw0rd"}},
+	} {
+		snap, _, err := f.settings.Commit(ctx, "owner", allApps(f.st, s.org), settingsRequest(t, s.values).Values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.holder.Set(s.org, snap)
 	}
 	b := &columnBox{fixture: f, acme: acme, apps: []deployedApp{
 		{org, "galerie", galerieSpec(t), galerieImages}, {org, "quiet", quietSpec, nil},
@@ -231,7 +273,7 @@ func newColumnBox(t *testing.T) *columnBox {
 			{`INSERT INTO imports(org_id,id,node_id,app,resource,spec,actor,created_at,done_at,ok,error,result) VALUES(?,?,?,'quiet','files','{}','o',?,?,0,'why','{}')`,
 				[]any{o, "im-done-" + o, f.nodeID, now, now}},
 			{`INSERT INTO notify_events(org_id,id,kind,severity,title,body,dedup_key,at) VALUES(?,?,'backup.failed','warning','t','b','k',?)`, []any{o, "ev-" + o, now}},
-			{`INSERT INTO notify_channels(org_id,id,name,kind,service,display,disabled_reason,created_by,created_at) VALUES(?,?,'c','url','generic','d','why','o',?)`, []any{o, "ch-" + o, now}},
+			{`INSERT INTO notify_channels(org_id,id,name,kind,service,display,disabled_reason,created_by,created_at) VALUES(?,?,'c','webhook','webhook','d','why','o',?)`, []any{o, "ch-" + o, now}},
 			{`INSERT INTO notify_deliveries(org_id,id,event_id,medium,channel_id,next_at,last_error,created_at) VALUES(?,?,?,'channel',?,?,'why',?)`,
 				[]any{o, "dl-" + o, "ev-" + o, "ch-" + o, now, now}},
 			{`INSERT INTO notify_state(org_id,key,data) VALUES(?,'k','{}')`, []any{o}},
@@ -239,6 +281,11 @@ func newColumnBox(t *testing.T) *columnBox {
 		} {
 			if err := storetest.Exec(ctx, f.st, q.sql, q.args...); err != nil {
 				t.Fatalf("row %d: %v", i, err)
+			}
+		}
+		for name, v := range map[string]string{channelURLName("ch-" + o): channelURL, channelSigningName("ch-" + o): "whsec-value"} {
+			if err := f.vault.Set(ctx, allApps(f.st, o), notifyVaultApp, name, v, "owner"); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
@@ -341,7 +388,19 @@ func setOverrideAgain(t *testing.T, b *columnBox, d damage) {
 func setSecretAgain(t *testing.T, b *columnBox, d damage) {
 	ctx, svc, a := context.Background(), b.srv.Service(), OwnerActor(d.org, SourceCLI)
 	a.Operator = true
-	if _, err := svc.SetSecret(ctx, a, d.app, d.name, "set-again-value"); err != nil {
+	var err error
+	switch key := settingKeyOf(d.name); {
+	case d.app == notifyVaultApp && strings.HasSuffix(d.name, "_SECRET"):
+		_, err = svc.RotateWebhookSecret(ctx, a, "c")
+	case d.app == notifyVaultApp:
+		url := channelURL
+		err = svc.UpdateChannel(ctx, a, "c", ChannelUpdate{URL: &url})
+	case d.app == backup.PlatformApp && key != "":
+		_, err = svc.SaveSettings(ctx, a, settingsRequest(t, map[string]any{key: "set-again-value"}), false)
+	default:
+		_, err = svc.SetSecret(ctx, a, d.app, d.name, "set-again-value")
+	}
+	if err != nil {
 		t.Errorf("repair: set the secret %s/%s again: %v", d.app, d.name, err)
 	}
 }
@@ -354,7 +413,15 @@ func saveSettingAgain(t *testing.T, b *columnBox, d damage) {
 	if d.name == "cloudflare.zones" && d.org != org {
 		v = json.RawMessage(`[]`) // from before v0.16.0: it can only be cleared
 	}
-	if _, err := b.srv.Service().SaveSettings(context.Background(), a, SettingsRequest{Values: map[string]json.RawMessage{d.name: v}}, false); err != nil {
+	values := map[string]json.RawMessage{d.name: v}
+	// Where a login goes can't be told, so it is given again.
+	switch d.name {
+	case "registry", "registry.username":
+		values["registry.pull_token"] = json.RawMessage(`"set-again-value"`)
+	case "smtp.host", "smtp.username":
+		values["smtp.password"] = json.RawMessage(`"set-again-value"`)
+	}
+	if _, err := b.srv.Service().SaveSettings(context.Background(), a, SettingsRequest{Values: values}, false); err != nil {
 		t.Errorf("repair: save %s again: %v", d.name, err)
 	}
 }
@@ -420,8 +487,13 @@ func (b *columnBox) nodeWorks(t *testing.T, d damage) {
 	} else if other != "" && !slices.ContainsFunc(reqs, func(r BackupRequest) bool { return r.ID == "im-queued-"+other }) {
 		t.Errorf("the other organisation's import is not handed out: %+v", reqs)
 	}
-	if _, err := b.node.CleanupImages(ctx, b.nodeID); err != nil {
+	// What the history of a damaged app misses, the agent must keep.
+	images, err := b.node.CleanupImages(ctx, b.nodeID)
+	if err != nil {
 		t.Errorf("the node's images: %v", err)
+	}
+	if hurt := (model.AppRef{Org: d.org, App: d.app}); d.table == "specs" && !slices.Contains(images.Incomplete, hurt) {
+		t.Errorf("the node's images don't name %v as incomplete: %v", hurt, images.Incomplete)
 	}
 	if err := b.node.BackupResult(ctx, b.nodeID, BackupResult{Org: org, App: "quiet", Resource: "files", Target: backup.LocalTarget, Kind: backup.KindBackup, OK: true, At: time.Now()}); err != nil {
 		t.Errorf("the node's backup result: %v", err)
@@ -430,7 +502,7 @@ func (b *columnBox) nodeWorks(t *testing.T, d damage) {
 
 // readsWork wants what an organisation's people see, and the server's own
 // passes, to go on: orgs without the one whose settings can't be read.
-func (b *columnBox) readsWork(t *testing.T, orgs ...string) {
+func (b *columnBox) readsWork(t *testing.T, d damage, orgs ...string) {
 	t.Helper()
 	ctx, svc := context.Background(), b.srv.Service()
 	for _, o := range orgs {
@@ -464,6 +536,25 @@ func (b *columnBox) readsWork(t *testing.T, orgs ...string) {
 	if err := svc.JobTick(ctx, time.Now()); err != nil {
 		t.Errorf("the job pass: %v", err)
 	}
+	// One notification pass: it sends through every organisation's channel but
+	// the one that is damaged. Each send stops before it reaches the network.
+	for _, o := range orgs {
+		if _, err := store.Unscoped(b.st, "make the delivery due").ExecContext(ctx, `UPDATE notify_deliveries SET attempts=0, next_at=0, state='pending' WHERE org_id=?`, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.deliver.beforeSend = func() { panic("a test sends nothing") }
+	passErr := svc.NotifyDeliver(ctx, time.Now())
+	for _, o := range orgs {
+		mine := d.org == o && d.app == notifyVaultApp
+		var tried int
+		if err := store.Unscoped(b.st, "read the attempts").QueryRowContext(ctx, `SELECT attempts FROM notify_deliveries WHERE id=?`, "dl-"+o).Scan(&tried); err != nil {
+			t.Fatal(err)
+		}
+		if !mine && tried != 1 || mine && (tried != 0 || passErr == nil) {
+			t.Errorf("the channel of %s was tried %d times (%v)", o, tried, passErr)
+		}
+	}
 	// With a lost key it can note nothing of that organisation, and says so.
 	if err := svc.NotifyWatch(ctx, time.Now()); err != nil && len(orgs) > 1 {
 		t.Errorf("the watch pass: %v", err)
@@ -473,6 +564,14 @@ func (b *columnBox) readsWork(t *testing.T, orgs ...string) {
 func TestDamagedValueStopsOnlyItsOwn(t *testing.T) {
 	src := newColumnBox(t)
 	ctx := context.Background()
+	for _, e := range settings.All() {
+		if !e.Secret {
+			continue
+		}
+		if _, err := src.vault.Resolve(ctx, allApps(src.st, org), settings.PlatformApp, e.VaultName); err != nil {
+			t.Errorf("the box has no %s to damage: give newColumnBox one, and columnCases its case: %v", e.Key, err)
+		}
+	}
 	was := map[string]string{}
 	rows, err := storetest.Read(t, src.st).QueryContext(ctx, `SELECT org_id, key, value FROM settings`)
 	if err != nil {
@@ -520,6 +619,9 @@ func TestDamagedValueStopsOnlyItsOwn(t *testing.T) {
 				t.Run(d.table+"."+d.column+"/"+strings.Join([]string{map[bool]string{true: "default", false: "acme"}[d.org == org], d.app, d.name}, " ")+"/"+when, func(t *testing.T) {
 					b, path := open(t)
 					stops, why := cc.stops(d, started)
+					if stops == notListed {
+						t.Fatalf("%v has no case in columnCases: say what a damaged value of it stops", d)
+					}
 					if !started {
 						// What a server that runs has in memory.
 						for _, o := range []string{org, b.acme.ID} {
@@ -580,6 +682,12 @@ func TestDamagedValueStopsOnlyItsOwn(t *testing.T) {
 							delete(a.images, map[bool]string{true: "web", false: "worker"}[a.app == "quiet"])
 						}
 						if stopped(a) {
+							if stops == stopsItsApp {
+								continue // its own deploy is the repair
+							}
+							if _, err := tryDeploy(b.fixture, a.org, a.app, a.spec, a.images); err == nil {
+								t.Errorf("%s of %s can be deployed: the case says it is stopped", a.app, a.org)
+							}
 							continue
 						}
 						if _, err := tryDeploy(b.fixture, a.org, a.app, a.spec, a.images); err != nil {
@@ -589,13 +697,21 @@ func TestDamagedValueStopsOnlyItsOwn(t *testing.T) {
 					switch stops {
 					case stopsTheBox:
 					case stopsItsOrg:
-						b.readsWork(t, map[bool]string{true: b.acme.ID, false: org}[d.org == org])
+						b.readsWork(t, d, map[bool]string{true: b.acme.ID, false: org}[d.org == org])
 					default:
-						b.readsWork(t, org, b.acme.ID)
+						b.readsWork(t, d, org, b.acme.ID)
 					}
-					if stops == stopsItsApp {
+					// Nothing of what is stopped changes on the node.
+					switch stops {
+					case stopsItsApp:
 						sameNode(t, b.fixture, before, d.org, d.app)
-					} else {
+					case stopsItsOrg:
+						sameNode(t, b.fixture, before, d.org, "")
+					case stopsTheBox:
+						if now, _ := nodeAssignment(t, b.fixture, b.nodeID); !reflect.DeepEqual(now, before) {
+							t.Error("the node's assignment changed, and nothing could be composed")
+						}
+					default:
 						sameNode(t, b.fixture, before, "", "")
 					}
 					if cc.repair != nil {
@@ -608,7 +724,12 @@ func TestDamagedValueStopsOnlyItsOwn(t *testing.T) {
 								t.Errorf("after the repair, %s of %s can't be deployed: %v", a.app, a.org, err)
 							}
 						}
-						sameNode(t, b.fixture, before, "", "")
+						after := sameNode(t, b.fixture, before, "", "")
+						for _, c := range before.Containers {
+							if now, ok := container(after, c.Name); ok && stops > stopsItsApp && c.Labels[resolve.LabelApp] != resolve.PlatformApp && now.ConfigHash != c.ConfigHash {
+								t.Errorf("container %s would be recreated after the repair", c.Name)
+							}
+						}
 						b.nodeWorks(t, d)
 					}
 					if t.Failed() && why != "" {
@@ -649,8 +770,8 @@ func TestLostKeyStopsOnlyItsOrg(t *testing.T) {
 			t.Errorf("deploy %s of %s: %v", a.app, a.org, err)
 		}
 	}
-	sameNode(t, b.fixture, before, "", "")
-	b.readsWork(t, org)
+	sameNode(t, b.fixture, before, b.acme.ID, "")
+	b.readsWork(t, damage{}, org)
 }
 
 // hurtAndStarted is b's copy with one value damaged, after a start.
