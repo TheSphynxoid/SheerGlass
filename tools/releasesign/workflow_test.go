@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -367,5 +369,141 @@ func TestSigningJobTakesEveryFile(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("the signing job takes\n%v\nand release.sh makes\n%v", got, want)
+	}
+}
+
+// TestPublishWaitsForEveryJob: nothing is signed before every other job of
+// the release has ended well.
+func TestPublishWaitsForEveryJob(t *testing.T) {
+	b, err := os.ReadFile("../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems := func(file string) (problems []string) {
+		jobs := parseJobs(t, []byte(file))
+		needs, _ := jobs["publish"].Needs.([]any)
+		for name, j := range jobs {
+			if name == "publish" {
+				continue
+			}
+			if !slices.Contains(needs, any(name)) {
+				problems = append(problems, "publish does not wait for "+name)
+			}
+			mayPass := j.Other["if"] != nil || j.Other["continue-on-error"] != nil
+			for _, s := range j.Steps {
+				mayPass = mayPass || s.Other["if"] != nil || s.Other["continue-on-error"] != nil
+			}
+			if mayPass {
+				problems = append(problems, name+" may be left out, or fail")
+			}
+		}
+		return problems
+	}
+	for _, p := range problems(string(b)) {
+		t.Error(p)
+	}
+	for name, change := range map[string][2]string{
+		"a job nobody waits for": {"jobs:\n", "jobs:\n  more:\n    runs-on: ubuntu-latest\n"},
+		"a job is taken out":     {"needs: [build, ", "needs: ["},
+		"a job may fail":         {"  build:\n", "  build:\n    continue-on-error: true\n"},
+		"a step may be left out": {"      - run: go vet ./...\n", "      - run: go vet ./...\n        if: false\n"},
+	} {
+		if changed := strings.Replace(string(b), change[0], change[1], 1); changed == string(b) || len(problems(changed)) == 0 {
+			t.Errorf("%s: not noticed", name)
+		}
+	}
+}
+
+var (
+	namedScript  = regexp.MustCompile(`\b(?:scripts/[\w-]+|build)\.sh\b`)
+	namedPackage = regexp.MustCompile(`\./(?:cmd|internal|tools)/[\w/-]*\w`)
+)
+
+// notThere names what the workflows run, also through a script, that root
+// doesn't have or that can't be read.
+func notThere(t *testing.T, root string, workflows ...string) (missing []string) {
+	t.Helper()
+	seen := map[string]bool{}
+	var look func(where, commands string)
+	look = func(where, commands string) {
+		commands = script(commands)
+		for _, p := range namedPackage.FindAllString(commands, -1) {
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			cmd := exec.Command("go", "list", p)
+			cmd.Dir = root
+			if out, err := cmd.CombinedOutput(); err != nil {
+				missing = append(missing, fmt.Sprintf("%s runs %s: %s", where, p, out))
+			}
+		}
+		for _, name := range namedScript.FindAllString(commands, -1) {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			b, err := os.ReadFile(filepath.Join(root, name))
+			if err != nil {
+				missing = append(missing, where+" runs "+name+", which is not there")
+				continue
+			}
+			cmd := exec.Command(findSh(t), "-n", name)
+			cmd.Dir = root
+			if out, err := cmd.CombinedOutput(); err != nil {
+				missing = append(missing, fmt.Sprintf("%s runs %s, which sh can't read: %s", where, name, out))
+			}
+			look(name, string(b))
+		}
+	}
+	for _, w := range workflows {
+		for name, j := range parseJobs(t, []byte(w)) {
+			for _, s := range j.Steps {
+				look("the job "+name, s.Run)
+			}
+		}
+	}
+	return missing
+}
+
+// TestWorkflowsNameWhatIsThere: a maintenance branch takes the workflows of a
+// newer minor, and every script and package they run must come along
+// (docs/releasing.md, "The branch for v0.18").
+func TestWorkflowsNameWhatIsThere(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("../../.github/workflows/*.yml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflows: %v", err)
+	}
+	var all []string
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, string(b))
+	}
+	for _, m := range notThere(t, "../..", all...) {
+		t.Error(m)
+	}
+
+	r := &testRepo{t: t, dir: t.TempDir()}
+	r.put("go.mod", "module example.test/m\n")
+	r.put("tools/good/main.go", "package main\n")
+	r.put("scripts/good.sh", "# sh scripts/only-a-comment.sh\ngo run ./tools/good\n")
+	r.put("scripts/calls.sh", "sh scripts/gone.sh\ngo run ./tools/gone\n")
+	r.put("scripts/broken.sh", "if\n")
+	for run, want := range map[string]int{
+		"sh scripts/good.sh":              0,
+		"go test ./...":                   0,
+		"sh scripts/gone.sh x":            1,
+		"go run ./tools/gone":             1,
+		"sh scripts/calls.sh":             2,
+		"sh scripts/broken.sh":            1,
+		"go vet ./tools/good ./cmd/gone/": 1,
+	} {
+		if got := notThere(t, r.dir, "jobs:\n  j:\n    steps:\n      - run: "+run+"\n"); len(got) != want {
+			t.Errorf("%s: %q, want %d", run, got, want)
+		}
 	}
 }

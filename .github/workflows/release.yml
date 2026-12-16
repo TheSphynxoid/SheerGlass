@@ -73,8 +73,31 @@ jobs:
           cache: false
       - run: sh scripts/test-shards.sh -race -timeout 20m others ./internal/api
 
+  # The CLI runs on people's own computers, and replaces its own program
+  # there (sheerglass self-update). Some of its tests are for Windows or macOS
+  # alone, so the other jobs never run them.
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./cmd/sheerglass/ ./internal/cli/ ./internal/release/
+      - run: go test -timeout 15m ./internal/cli/ ./internal/release/
+
   publish:
-    needs: [build, race-api, race]
+    needs: [build, race-api, race, cli]
     environment: release
     runs-on: ubuntu-latest
     permissions:
