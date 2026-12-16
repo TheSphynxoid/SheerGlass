@@ -1914,7 +1914,7 @@
         "type": "object"
       },
       "PlatformMemoryTotals": {
-        "description": "PlatformMemoryTotals adds up the machines' cores and memory (as of their join) and what the containers' limits set aside, over NodesCounted nodes: those whose assignment could be read, online or not.",
+        "description": "PlatformMemoryTotals adds up the machines' cores and memory (as of their join) and what the containers' limits set aside, over NodesCounted nodes: those whose machine is known and whose assignment could be read, online or not.",
         "properties": {
           "cores": {
             "type": "integer"
@@ -1926,6 +1926,9 @@
             "type": "integer"
           },
           "memory_set_aside_mb": {
+            "type": "integer"
+          },
+          "no_cpu_limit": {
             "type": "integer"
           },
           "no_limit": {
@@ -1955,11 +1958,11 @@
             "description": "Containers counts the node's containers in a fresh report; null when their state is not known."
           },
           "cores": {
-            "description": "Cores and MemoryMB are the machine's, as of its join.",
+            "description": "Cores and MemoryMB are the machine's, as of its join; null when its agent could not tell.",
             "type": "integer"
           },
           "cores_set_aside": {
-            "description": "CoresSetAside and MemorySetAsideMB add up the limits of the containers assigned to the node, SheerGlass's own included, and NoLimit counts those with no memory limit. Null when the assignment can't be read.",
+            "description": "CoresSetAside and MemorySetAsideMB add up the limits of the containers assigned to the node, SheerGlass's own included; NoLimit counts those with no memory limit and NoCPULimit those with no CPU limit, which may use more. Null when the assignment can't be read.",
             "type": "number"
           },
           "disks": {
@@ -1985,6 +1988,9 @@
           "name": {
             "type": "string"
           },
+          "no_cpu_limit": {
+            "type": "integer"
+          },
           "no_limit": {
             "type": "integer"
           },
@@ -2007,7 +2013,7 @@
             "type": "boolean"
           },
           "unreadable": {
-            "description": "Unreadable names the node's records that are there but can't be read (\"report\", \"assignment\"): why their figures are unknown.",
+            "description": "Unreadable names the node's records that are there but can't be read (\"report\", \"assignment\", \"cleanup\"): why their figures are unknown.",
             "items": {
               "type": "string"
             },
@@ -2017,7 +2023,7 @@
         "type": "object"
       },
       "PlatformNodeDetail": {
-        "description": "PlatformNodeDetail is the answer of GET /v1/platform/nodes/{node}. Volumes are largest first; an organisation of the node that is not among them has no measured volume there. Cleanup is the node's last image cleanup (null: none is known).",
+        "description": "PlatformNodeDetail is the answer of GET /v1/platform/nodes/{node}. Volumes are largest first; an organisation of the node that is not among them has no measured volume there. Cleanup is the node's last image cleanup (null: there was none, or the node's Unreadable has \"cleanup\").",
         "properties": {
           "cleanup": {
             "$ref": "#/components/schemas/PlatformCleanup"

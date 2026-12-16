@@ -458,6 +458,22 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			}
 			return out
 		},
+		"NodeApps": func(sc *Scoped) []result {
+			// As NodeUse: each organisation holds a1 and a2 on each node.
+			want := 1
+			if sc.AppSet().All {
+				want = 2
+			}
+			var out []result
+			for _, n := range leakNodes {
+				k, err := sc.NodeApps(ctx, n)
+				out = append(out, res(err, k))
+				if err == nil && k != want {
+					out = append(out, res(nil, leak(fmt.Sprintf("NodeApps(%s) = %d, want the handle's %d", n, k, want))))
+				}
+			}
+			return out
+		},
 		"NodeVolumeUse": func(sc *Scoped) []result {
 			// Each organisation holds one volume of 1 byte on each node: a sum
 			// over more is another's.

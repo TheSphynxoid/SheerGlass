@@ -86,8 +86,9 @@ func printPlatformStatus(w io.Writer, o api.PlatformOverview, now time.Time) {
 	}
 	field(w, "Disks", disks+" "+counted(t.NodesCounted))
 	if m := t.Memory; m != nil {
-		field(w, "Set aside", fmt.Sprintf("%s of %s of memory, %s of %d cores %s%s", megabytes(m.MemorySetAsideMB), megabytes(m.MemoryMB),
-			cores(m.CoresSetAside), m.Cores, counted(m.NodesCounted), noLimit(m.NoLimit)))
+		field(w, "Set aside", fmt.Sprintf("%s of %s of memory, %s of %d cores %s", megabytes(m.MemorySetAsideMB), megabytes(m.MemoryMB),
+			cores(m.CoresSetAside), m.Cores, counted(m.NodesCounted)))
+		noLimits(w, m.NoLimit, m.NoCPULimit)
 	} else {
 		field(w, "Set aside", unknownWord+" "+counted(0))
 	}
@@ -231,13 +232,17 @@ func printPlatformNode(w io.Writer, d api.PlatformNodeDetail, now time.Time) {
 		disk("Data disk", data)
 	}
 
-	machine := unknownWord
-	if n.Cores > 0 && n.MemoryMB > 0 {
-		machine = fmt.Sprintf("%d cores, %s of memory", n.Cores, megabytes(n.MemoryMB))
+	machine, memory := "cores unknown", "memory unknown"
+	if n.Cores != nil {
+		machine = fmt.Sprintf("%d cores", *n.Cores)
 	}
-	field(w, "Machine", machine)
-	if n.CoresSetAside != nil && n.MemorySetAsideMB != nil && n.NoLimit != nil {
-		field(w, "Set aside", fmt.Sprintf("%s cores, %s of memory%s", cores(*n.CoresSetAside), megabytes(*n.MemorySetAsideMB), noLimit(*n.NoLimit)))
+	if n.MemoryMB != nil {
+		memory = megabytes(*n.MemoryMB) + " of memory"
+	}
+	field(w, "Machine", machine+", "+memory)
+	if n.CoresSetAside != nil && n.MemorySetAsideMB != nil && n.NoLimit != nil && n.NoCPULimit != nil {
+		field(w, "Set aside", fmt.Sprintf("%s cores, %s of memory", cores(*n.CoresSetAside), megabytes(*n.MemorySetAsideMB)))
+		noLimits(w, *n.NoLimit, *n.NoCPULimit)
 	} else {
 		field(w, "Set aside", noAssignment)
 	}
@@ -264,7 +269,9 @@ func printPlatformNode(w io.Writer, d api.PlatformNodeDetail, now time.Time) {
 	}
 	field(w, "Agent", agent)
 	cleanup := "none known"
-	if r := d.Cleanup; r != nil {
+	if unreadable(n, api.UnreadableCleanup) {
+		cleanup = unknownWord + ": its record can't be read"
+	} else if r := d.Cleanup; r != nil {
 		cleanup = age(r.FinishedAt, now) + " ago: failed"
 		if r.OK {
 			cleanup = fmt.Sprintf("%s ago: %s removed, %s freed", age(r.FinishedAt, now), count(r.Removed, "image", "images"), humanBytes(r.FreedBytes))
@@ -401,14 +408,17 @@ func count(n int, one, many string) string {
 	return strconv.Itoa(n) + " " + many
 }
 
-func noLimit(n int) string {
-	switch n {
-	case 0:
-		return ""
-	case 1:
-		return "; 1 container has no memory limit"
+// noLimits says how many containers have no limit, so may use more than is
+// set aside; nothing when all have both.
+func noLimits(w io.Writer, memory, cpu int) {
+	switch {
+	case memory > 0 && cpu > 0:
+		field(w, "No limit", fmt.Sprintf("%s for memory, %d for CPU", count(memory, "container", "containers"), cpu))
+	case memory > 0:
+		field(w, "No limit", count(memory, "container", "containers")+" for memory")
+	case cpu > 0:
+		field(w, "No limit", count(cpu, "container", "containers")+" for CPU")
 	}
-	return fmt.Sprintf("; %d containers have no memory limit", n)
 }
 
 // field prints "label  text", text in lines under one another.

@@ -130,7 +130,7 @@ func TestPlatformOverviewFigures(t *testing.T) {
 		t.Fatalf("order %v, want %v", order, want)
 	}
 	roomy := nodeOf(t, o, "roomy")
-	if !roomy.Online || roomy.Stale || !roomy.ReportedAt.Equal(now) || roomy.Cores != 4 || roomy.MemoryMB != 8192 ||
+	if !roomy.Online || roomy.Stale || !roomy.ReportedAt.Equal(now) || roomy.Cores == nil || *roomy.Cores != 4 || roomy.MemoryMB == nil || *roomy.MemoryMB != 8192 ||
 		len(roomy.Disks) != 2 || roomy.Disks[0] != (PlatformDisk{Name: "docker", UsedBytes: 20 * gib, TotalBytes: 100 * gib}) ||
 		roomy.Containers == nil || *roomy.Containers != (ContainerCounts{Running: 1, Restarting: 1, Failed: 1}) {
 		t.Errorf("roomy = %s", toJSON(t, roomy))
@@ -301,7 +301,7 @@ func TestPlatformSetAside(t *testing.T) {
 	id := overNode(t, f, "box1", clock.Now())
 	b, err := json.Marshal(model.Assignment{Containers: []model.Container{
 		{Name: "sg-one", CPUs: 0.5, MemoryMB: 256}, {Name: "sg-two", PriorName: "old-two", CPUs: 1.25, MemoryMB: 512},
-		{Name: "sg-caddy", CPUs: 0.25, MemoryMB: 128}, {Name: "sg-free"}}})
+		{Name: "sg-caddy", CPUs: 0.25, MemoryMB: 128}, {Name: "sg-free"}, {Name: "sg-memory", MemoryMB: 64}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,20 +314,20 @@ func TestPlatformSetAside(t *testing.T) {
 	// service.down alerts on that, so it counts as failed here. One still
 	// under its prior name is there.
 	rep := Report{Generation: g, Containers: []ContainerState{
-		{Name: "sg-one", State: "running"}, {Name: "old-two", State: "running"}, {Name: "sg-caddy", State: "running"}}}
+		{Name: "sg-one", State: "running"}, {Name: "old-two", State: "running"}, {Name: "sg-caddy", State: "running"}, {Name: "sg-memory", State: "running"}}}
 	storeReport(t, f, id, rep, clock.Now())
 	o := overviewOf(t, f)
 	n := nodeOf(t, o, "box1")
-	if n.CoresSetAside == nil || *n.CoresSetAside != 2 || *n.MemorySetAsideMB != 896 || *n.NoLimit != 1 {
+	if n.CoresSetAside == nil || *n.CoresSetAside != 2 || *n.MemorySetAsideMB != 960 || *n.NoLimit != 1 || *n.NoCPULimit != 2 {
 		t.Errorf("box1 = %s", toJSON(t, n))
 	}
-	if n.Containers == nil || *n.Containers != (ContainerCounts{Running: 3, Failed: 1}) {
+	if n.Containers == nil || *n.Containers != (ContainerCounts{Running: 4, Failed: 1}) {
 		t.Errorf("box1's containers = %+v", n.Containers)
 	}
-	if n := nodeOf(t, o, "empty"); n.CoresSetAside == nil || *n.CoresSetAside != 0 || *n.MemorySetAsideMB != 0 || *n.NoLimit != 0 {
+	if n := nodeOf(t, o, "empty"); n.CoresSetAside == nil || *n.CoresSetAside != 0 || *n.MemorySetAsideMB != 0 || *n.NoLimit != 0 || *n.NoCPULimit != 0 {
 		t.Errorf("empty = %s", toJSON(t, n))
 	}
-	if m := o.Totals.Memory; m == nil || m.NodesCounted != 2 || m.CoresSetAside != 2 || m.MemorySetAsideMB != 896 || m.NoLimit != 1 {
+	if m := o.Totals.Memory; m == nil || m.NodesCounted != 2 || m.CoresSetAside != 2 || m.MemorySetAsideMB != 960 || m.NoLimit != 1 || m.NoCPULimit != 2 {
 		t.Errorf("totals = %+v", m)
 	}
 	// Before the node applied the assignment, the missing one is no failure.
@@ -382,7 +382,7 @@ func TestPlatformOverviewOneNodeUnreadable(t *testing.T) {
 	}
 	for _, name := range []string{"badassignment", "noassignment"} {
 		n := nodeOf(t, o, name)
-		if len(n.Disks) != 2 || n.Containers != nil || n.CoresSetAside != nil || n.MemorySetAsideMB != nil || n.NoLimit != nil ||
+		if len(n.Disks) != 2 || n.Containers != nil || n.CoresSetAside != nil || n.MemorySetAsideMB != nil || n.NoLimit != nil || n.NoCPULimit != nil ||
 			!slices.Equal(n.Unreadable, []string{UnreadableAssignment}) {
 			t.Errorf("%s = %s", name, toJSON(t, n))
 		}
@@ -403,6 +403,23 @@ func TestPlatformOverviewOneNodeUnreadable(t *testing.T) {
 	cancel()
 	if _, err := f.srv.Service().PlatformOverview(gone, grantOp()); err == nil {
 		t.Error("a cancelled read answered")
+	}
+}
+
+// A machine whose memory its agent could not tell (0) has none that is
+// known: null, and in no total.
+func TestPlatformMachineUnknown(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	overNode(t, f, "known", clock.Now())
+	if err := f.st.UpsertNode(context.Background(), store.Node{ID: "n-odd", Name: "odd", CPUs: 8, LastSeen: clock.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	o := overviewOf(t, f)
+	if n := nodeOf(t, o, "odd"); n.MemoryMB != nil || n.Cores == nil || *n.Cores != 8 || !strings.Contains(toJSON(t, n), `"memory_mb":null`) {
+		t.Errorf("odd = %s", toJSON(t, n))
+	}
+	if m := o.Totals.Memory; m == nil || m.NodesCounted != 1 || m.MemoryMB != 8192 || m.Cores != 4 {
+		t.Errorf("totals = %+v", m)
 	}
 }
 
@@ -609,7 +626,23 @@ func TestPlatformCleanupAndAuthenticators(t *testing.T) {
 	if strings.Contains(toJSON(t, o), "canary") {
 		t.Error("an image or an error text is shown")
 	}
-	_, err := f.srv.Service().PlatformNodeDetail(ctx, grantOp(), "nowhere")
+	// A record that can't be read is neither a good run nor none.
+	buf := captureLog(t)
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE cleanup_runs SET removed='canary-removed' WHERE id='r2'`); err != nil {
+		t.Fatal(err)
+	}
+	o = overviewOf(t, f)
+	if n := nodeOf(t, o, "box1"); !slices.Equal(n.Unreadable, []string{UnreadableCleanup}) || itemsOf(o, AttentionCleanup) != nil {
+		t.Errorf("unreadable cleanup: %s %q", toJSON(t, n), itemsOf(o, AttentionCleanup))
+	}
+	d, err := f.srv.Service().PlatformNodeDetail(ctx, grantOp(), "box1")
+	if err != nil || d.Cleanup != nil || !slices.Equal(d.Node.Unreadable, []string{UnreadableCleanup}) {
+		t.Errorf("unreadable cleanup: %s %v", toJSON(t, d), err)
+	}
+	if log := buf.String(); !strings.Contains(log, "n-box1: its stored cleanup can't be read") || strings.Contains(log+toJSON(t, o), "canary") {
+		t.Errorf("log = %q", log)
+	}
+	_, err = f.srv.Service().PlatformNodeDetail(ctx, grantOp(), "nowhere")
 	wantKind(t, "an unknown node", err, KindNotFound)
 }
 
@@ -655,7 +688,7 @@ func TestPlatformOverviewOperatorOnly(t *testing.T) {
 		}
 	}
 	cl := testClient(t, f.http.URL, opTok)
-	if o, err := cl.PlatformOverview(ctx); err != nil || nodeOf(t, o, "hidden-node").Cores != 4 {
+	if o, err := cl.PlatformOverview(ctx); err != nil || nodeOf(t, o, "hidden-node").Cores == nil {
 		t.Errorf("an operator's overview = %+v %v", o, err)
 	}
 	if d, err := cl.PlatformNode(ctx, "hidden-node"); err != nil || d.Node.Name != "hidden-node" {

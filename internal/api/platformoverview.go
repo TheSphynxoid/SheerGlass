@@ -48,6 +48,7 @@ type PlatformDisk struct {
 const (
 	UnreadableReport     = "report"
 	UnreadableAssignment = "assignment"
+	UnreadableCleanup    = "cleanup"
 )
 
 // The kinds of PlatformAttention.
@@ -80,7 +81,8 @@ type PlatformDiskTotals struct {
 
 // PlatformMemoryTotals adds up the machines' cores and memory (as of their
 // join) and what the containers' limits set aside, over NodesCounted nodes:
-// those whose assignment could be read, online or not.
+// those whose machine is known and whose assignment could be read, online or
+// not.
 type PlatformMemoryTotals struct {
 	NodesCounted     int     `json:"nodes_counted"`
 	Cores            int     `json:"cores"`
@@ -88,6 +90,7 @@ type PlatformMemoryTotals struct {
 	CoresSetAside    float64 `json:"cores_set_aside"`
 	MemorySetAsideMB int     `json:"memory_set_aside_mb"`
 	NoLimit          int     `json:"no_limit"`
+	NoCPULimit       int     `json:"no_cpu_limit"`
 }
 
 // PlatformTotals are the box's sums. NodesCounted is how many of the Nodes
@@ -180,7 +183,7 @@ type PlatformCleanup struct {
 // PlatformNodeDetail is the answer of GET /v1/platform/nodes/{node}.
 // Volumes are largest first; an organisation of the node that is not among
 // them has no measured volume there. Cleanup is the node's last image
-// cleanup (null: none is known).
+// cleanup (null: there was none, or the node's Unreadable has "cleanup").
 type PlatformNodeDetail struct {
 	Node    PlatformNode     `json:"node"`
 	Volumes []OrgVolumes     `json:"volumes"`
@@ -234,9 +237,7 @@ func (s *Service) PlatformOverview(ctx context.Context, a Actor) (PlatformOvervi
 		return fail(err)
 	}
 	out.Orgs, out.Accounts = len(orgs), len(accounts)
-	if out.Attention, err = s.platformAttention(ctx, out, now); err != nil {
-		return fail(err)
-	}
+	out.Attention = s.platformAttention(out, now)
 	if err := s.auditRead(ctx, a, now, audit.Entry{Action: "platform.overview", Target: platformOrg,
 		Data: map[string]any{"method": "PlatformOverview", "nodes": len(nodes)}}); err != nil {
 		return fail(err)
@@ -291,9 +292,7 @@ func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) 
 	slices.SortFunc(out.Volumes, func(a, b OrgVolumes) int {
 		return cmp.Or(cmp.Compare(b.UsedBytes, a.UsedBytes), strings.Compare(a.Org, b.Org))
 	})
-	if out.Cleanup, err = s.lastCleanup(ctx, nodes[i].ID); err != nil {
-		return fail(err)
-	}
+	out.Cleanup = out.Node.cleanup
 	if err := s.auditRead(ctx, a, now, audit.Entry{Action: "platform.node", Target: nodes[i].ID,
 		Data: map[string]any{"method": "PlatformNodeDetail", "node": nodes[i].Name}}); err != nil {
 		return fail(err)
@@ -364,21 +363,27 @@ func (s *Service) everyNode(ctx context.Context, now time.Time) ([]PlatformNode,
 	return out, nil
 }
 
-// platformNode is n at now. A report or an assignment that can't be read
-// leaves its figures unknown and is named in Unreadable: it fails nothing.
+// platformNode is n at now. A report, an assignment or a cleanup's record
+// that can't be read leaves its figures unknown and is named in Unreadable: it fails nothing.
 func (s *Service) platformNode(ctx context.Context, n store.Node, slugs map[string]string, now time.Time) (PlatformNode, error) {
 	p := PlatformNode{ID: n.ID, Name: n.Name, Orgs: []string{}, LastSeen: n.LastSeen, Online: nodeOnline(n, now),
-		Cores: n.CPUs, MemoryMB: n.MemoryMB, bestEffort: bestEffort(n)}
+		bestEffort: bestEffort(n)}
+	if n.CPUs > 0 {
+		p.Cores = &n.CPUs
+	}
+	if n.MemoryMB > 0 {
+		p.MemoryMB = &n.MemoryMB
+	}
 	grants, err := s.st.NodeGrants(ctx, n.ID)
 	if err != nil {
 		return p, err
 	}
 	for _, o := range grants {
-		use, err := s.systemScope(o).NodeUse(ctx, n.ID, now)
+		apps, err := s.systemScope(o).NodeApps(ctx, n.ID)
 		if err != nil {
 			return p, err
 		}
-		p.Apps += len(use.Apps)
+		p.Apps += apps
 		p.Orgs = append(p.Orgs, slugOf(slugs, o))
 	}
 	slices.Sort(p.Orgs)
@@ -388,8 +393,10 @@ func (s *Service) platformNode(ctx context.Context, n store.Node, slugs map[stri
 
 	asg, asgErr := s.setAside(ctx, n.ID)
 	if asgErr == nil {
-		p.CoresSetAside, p.MemorySetAsideMB, p.NoLimit = &asg.cores, &asg.memoryMB, &asg.noLimit
+		p.CoresSetAside, p.MemorySetAsideMB, p.NoLimit, p.NoCPULimit = &asg.cores, &asg.memoryMB, &asg.noLimit, &asg.noCPULimit
 	}
+	cleanup, cleanupErr := s.lastCleanup(ctx, n.ID)
+	p.cleanup = cleanup
 	rep, at, repErr := s.storedReport(ctx, n.ID)
 	found := !errors.Is(repErr, store.ErrNotFound)
 	if err := ctx.Err(); err != nil {
@@ -400,6 +407,9 @@ func (s *Service) platformNode(ctx context.Context, n store.Node, slugs map[stri
 	}
 	if asgErr != nil {
 		p.unreadable(UnreadableAssignment)
+	}
+	if cleanupErr != nil {
+		p.unreadable(UnreadableCleanup)
 	}
 	if repErr != nil {
 		p.Stale = !p.Online
@@ -439,13 +449,15 @@ func (s *Service) storedReport(ctx context.Context, nodeID string) (Report, time
 }
 
 // nodeSetAside is what a node's stored assignment sets aside: its
-// containers' limits added up, and how many have no memory limit. names are
+// containers' limits added up, and how many have no memory limit, and no
+// CPU limit. names are
 // its containers, each with its pending rename's prior name.
 type nodeSetAside struct {
 	generation int64
 	cores      float64
 	memoryMB   int
 	noLimit    int
+	noCPULimit int
 	names      [][2]string
 }
 
@@ -477,6 +489,9 @@ func (s *Service) setAside(ctx context.Context, nodeID string) (nodeSetAside, er
 		out.memoryMB += c.MemoryMB
 		if c.MemoryMB <= 0 {
 			out.noLimit++
+		}
+		if c.CPUs <= 0 {
+			out.noCPULimit++
 		}
 		out.names = append(out.names, [2]string{c.Name, c.PriorName})
 	}
@@ -594,35 +609,28 @@ func platformTotals(nodes []PlatformNode) PlatformTotals {
 				t.Disks.FreeBytes += max(d.TotalBytes-d.UsedBytes, 0)
 			}
 		}
-		if n.MemorySetAsideMB != nil {
+		if n.Cores != nil && n.MemoryMB != nil && n.MemorySetAsideMB != nil {
 			if t.Memory == nil {
 				t.Memory = &PlatformMemoryTotals{}
 			}
 			m := t.Memory
 			m.NodesCounted++
-			m.Cores += n.Cores
-			m.MemoryMB += n.MemoryMB
+			m.Cores += *n.Cores
+			m.MemoryMB += *n.MemoryMB
 			m.CoresSetAside = roundCores(m.CoresSetAside + *n.CoresSetAside)
 			m.MemorySetAsideMB += *n.MemorySetAsideMB
 			m.NoLimit += *n.NoLimit
+			m.NoCPULimit += *n.NoCPULimit
 		}
 	}
 	return t
 }
 
-// lastCleanup is node nodeID's latest image cleanup run; nil when there is
-// none or it can't be read.
+// lastCleanup is node nodeID's latest image cleanup run; nil for none.
 func (s *Service) lastCleanup(ctx context.Context, nodeID string) (*PlatformCleanup, error) {
 	rs, err := s.st.CleanupRuns(ctx, nodeID, 1)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		logOnce("sheerglassd: api: node " + nodeID + ": its last image cleanup can't be read")
-		return nil, nil
-	}
-	if len(rs) == 0 {
-		return nil, nil
+	if err != nil || len(rs) == 0 {
+		return nil, err
 	}
 	return &PlatformCleanup{OK: rs[0].OK, FinishedAt: rs[0].Finished, Removed: len(rs[0].Removed), FreedBytes: rs[0].FreedBytes}, nil
 }
@@ -659,7 +667,7 @@ func (s *Service) platformCertificate(ctx context.Context, now time.Time) Platfo
 // platformAttention lists what of o needs an operator, critical first, then
 // by kind and in o's order of nodes. An item that has an alert has its
 // severity and its words.
-func (s *Service) platformAttention(ctx context.Context, o PlatformOverview, now time.Time) ([]PlatformAttention, error) {
+func (s *Service) platformAttention(o PlatformOverview, now time.Time) []PlatformAttention {
 	out := []PlatformAttention{}
 	add := func(kind string, sev notify.Severity, node, message string) {
 		out = append(out, PlatformAttention{Kind: kind, Severity: string(sev), Node: node, Message: message})
@@ -708,11 +716,7 @@ func (s *Service) platformAttention(ctx context.Context, o PlatformOverview, now
 		}
 	}
 	for _, n := range o.Nodes {
-		c, err := s.lastCleanup(ctx, n.ID)
-		if err != nil {
-			return nil, err
-		}
-		if c != nil && !c.OK {
+		if n.cleanup != nil && !n.cleanup.OK {
 			add(AttentionCleanup, notify.CleanupFailed.Severity(), n.Name, notify.Title(notify.Event{Kind: notify.CleanupFailed, NodeName: n.Name}))
 		}
 	}
@@ -731,7 +735,7 @@ func (s *Service) platformAttention(ctx context.Context, o PlatformOverview, now
 		}
 		return critical(a) - critical(b)
 	})
-	return out, nil
+	return out
 }
 
 // The HTTP handlers.

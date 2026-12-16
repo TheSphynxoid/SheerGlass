@@ -44,15 +44,18 @@ type PlatformNode struct {
 	// Disks are the filesystems the node measured, fresh or stale; null when
 	// it reported none. One that is not listed is not known.
 	Disks []PlatformDisk `json:"disks"`
-	// Cores and MemoryMB are the machine's, as of its join.
-	Cores    int `json:"cores"`
-	MemoryMB int `json:"memory_mb"`
+	// Cores and MemoryMB are the machine's, as of its join; null when its
+	// agent could not tell.
+	Cores    *int `json:"cores"`
+	MemoryMB *int `json:"memory_mb"`
 	// CoresSetAside and MemorySetAsideMB add up the limits of the containers
-	// assigned to the node, SheerGlass's own included, and NoLimit counts
-	// those with no memory limit. Null when the assignment can't be read.
+	// assigned to the node, SheerGlass's own included; NoLimit counts
+	// those with no memory limit and NoCPULimit those with no CPU limit,
+	// which may use more. Null when the assignment can't be read.
 	CoresSetAside    *float64 `json:"cores_set_aside"`
 	MemorySetAsideMB *int     `json:"memory_set_aside_mb"`
 	NoLimit          *int     `json:"no_limit"`
+	NoCPULimit       *int     `json:"no_cpu_limit"`
 	// Containers counts the node's containers in a fresh report; null when
 	// their state is not known.
 	Containers *ContainerCounts `json:"containers"`
@@ -61,10 +64,11 @@ type PlatformNode struct {
 	Agent  string `json:"agent,omitempty"`
 	Behind bool   `json:"behind"`
 	// Unreadable names the node's records that are there but can't be read
-	// ("report", "assignment"): why their figures are unknown.
+	// ("report", "assignment", "cleanup"): why their figures are unknown.
 	Unreadable []string `json:"unreadable,omitempty"`
 
-	bestEffort bool // the node may sleep (bestEffort)
+	bestEffort bool             // the node may sleep (bestEffort)
+	cleanup    *PlatformCleanup // its last image cleanup (lastCleanup)
 }
 
 // PlatformNodes lists every node of the box by name, with the

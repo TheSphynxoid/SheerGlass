@@ -29,18 +29,18 @@ func platformBox() api.PlatformOverview {
 		return []api.PlatformDisk{{Name: "docker", UsedBytes: docker * g, TotalBytes: 100 * g}, {Name: "data", UsedBytes: data * g, TotalBytes: 200 * g}}
 	}
 	node := func(name string, n api.PlatformNode) api.PlatformNode {
-		n.ID, n.Name, n.Orgs, n.Apps, n.Cores, n.MemoryMB = "n-"+name, name, []string{"acme", "default"}, 3, 4, 8192
+		n.ID, n.Name, n.Orgs, n.Apps, n.Cores, n.MemoryMB = "n-"+name, name, []string{"acme", "default"}, 3, ptr(4), ptr(8192)
 		if n.LastSeen.IsZero() {
 			n.LastSeen, n.Online = ago(10*time.Second), true
 		}
-		n.CoresSetAside, n.MemorySetAsideMB, n.NoLimit = ptr(1.5), ptr(2048), ptr(1)
+		n.CoresSetAside, n.MemorySetAsideMB, n.NoLimit, n.NoCPULimit = ptr(1.5), ptr(2048), ptr(1), ptr(2)
 		return n
 	}
 	full := node("full", api.PlatformNode{ReportedAt: ago(time.Minute), Disks: disks(96, 20), Containers: &api.ContainerCounts{Running: 12, Restarting: 1, Failed: 1}, Agent: "v0.18.0"})
 	gone := node("gone", api.PlatformNode{LastSeen: ago(3 * time.Hour), ReportedAt: ago(3 * time.Hour), Stale: true, Disks: disks(62, 30)})
 	older := node("older", api.PlatformNode{ReportedAt: ago(time.Minute), Containers: &api.ContainerCounts{Running: 2}, Agent: "v0.17.1", Behind: true})
 	older.Unreadable = []string{api.UnreadableAssignment}
-	older.CoresSetAside, older.MemorySetAsideMB, older.NoLimit, older.Containers = nil, nil, nil, nil
+	older.CoresSetAside, older.MemorySetAsideMB, older.NoLimit, older.NoCPULimit, older.Containers = nil, nil, nil, nil, nil
 	single := node("single", api.PlatformNode{ReportedAt: ago(time.Minute), Agent: "v0.18.0", Containers: &api.ContainerCounts{Running: 2},
 		Disks: []api.PlatformDisk{{Name: "docker+data", UsedBytes: 41 * g, TotalBytes: 100 * g}}})
 	roomy := node("roomy", api.PlatformNode{ReportedAt: ago(time.Minute), Disks: disks(20, 60), Containers: &api.ContainerCounts{}, Agent: "v0.18.0"})
@@ -48,7 +48,7 @@ func platformBox() api.PlatformOverview {
 		Nodes: []api.PlatformNode{full, gone, older, single, roomy},
 		Totals: api.PlatformTotals{Nodes: 5, NodesOnline: 4, NodesCounted: 3,
 			Disks:  &api.PlatformDiskTotals{UsedBytes: 237 * g, FreeBytes: 463 * g, TotalBytes: 700 * g},
-			Memory: &api.PlatformMemoryTotals{NodesCounted: 4, Cores: 16, MemoryMB: 4 * 8192, CoresSetAside: 6, MemorySetAsideMB: 8192, NoLimit: 4}},
+			Memory: &api.PlatformMemoryTotals{NodesCounted: 4, Cores: 16, MemoryMB: 4 * 8192, CoresSetAside: 6, MemorySetAsideMB: 8192, NoLimit: 4, NoCPULimit: 6}},
 		Attention: []api.PlatformAttention{
 			{Kind: api.AttentionDisk, Severity: "critical", Node: "full", Message: "node full: docker is 96% full"},
 			{Kind: api.AttentionNode, Severity: "critical", Node: "gone", Message: "node gone is not responding"},
@@ -108,7 +108,8 @@ roomy   online        20%           30%              0 of 0 running
 Disks          237.0 GiB of 700.0 GiB used, 463.0 GiB free
                (3 of 5 nodes counted)
 Set aside      8.0 GiB of 32.0 GiB of memory, 6 of 16 cores
-               (4 of 5 nodes counted); 4 containers have no memory limit
+               (4 of 5 nodes counted)
+No limit       4 containers for memory, 6 for CPU
 State backup   unknown
 Certificate    unknown (not checked yet)
 Release        v0.18.0; the newest release is unknown
@@ -138,7 +139,7 @@ func TestPlatformStatusWords(t *testing.T) {
 		{func(o *api.PlatformOverview) { o.Attention = []api.PlatformAttention{} }, []string{"Nothing that SheerGlass knows of needs attention."}},
 		{func(o *api.PlatformOverview) { o.Nodes, o.Totals = nil, api.PlatformTotals{} },
 			[]string{"No node has joined.", "Disks          unknown (0 of 0 nodes counted)", "Set aside      unknown (0 of 0 nodes counted)"}},
-		{func(o *api.PlatformOverview) { o.Totals.Memory.NoLimit = 1 }, []string{"1 container has no memory limit"}},
+		{func(o *api.PlatformOverview) { o.Totals.Memory.NoLimit, o.Totals.Memory.NoCPULimit = 0, 1 }, []string{"No limit       1 container for CPU"}},
 		{func(o *api.PlatformOverview) { o.SelfBackup = api.PlatformSelfBackup{State: "none"} }, []string{"State backup   none off-box"}},
 		{func(o *api.PlatformOverview) { o.SelfBackup = api.PlatformSelfBackup{State: "never", Target: "nas"} }, []string{"State backup   to nas: has not run yet"}},
 		{func(o *api.PlatformOverview) {
@@ -267,7 +268,8 @@ Last report    2026-12-16T11:59Z (1m ago)
 Docker disk    96% full: 96.0 GiB of 100.0 GiB, 4.0 GiB free
 Data disk      10% full: 20.0 GiB of 200.0 GiB, 180.0 GiB free
 Machine        4 cores, 8.0 GiB of memory
-Set aside      1.5 cores, 2.0 GiB of memory; 1 container has no memory limit
+Set aside      1.5 cores, 2.0 GiB of memory
+No limit       1 container for memory, 2 for CPU
 Containers     12 running, 1 restarting, 1 failed
 Agent          v0.18.0
 Image cleanup  9h ago: 1 image removed, 7.0 GiB freed
@@ -283,7 +285,8 @@ Last report    2026-12-16T09:00Z (3h ago): its figures may have changed
 Docker disk    62% full (3h ago): 62.0 GiB of 100.0 GiB, 38.0 GiB free
 Data disk      15% full (3h ago): 30.0 GiB of 200.0 GiB, 170.0 GiB free
 Machine        4 cores, 8.0 GiB of memory
-Set aside      1.5 cores, 2.0 GiB of memory; 1 container has no memory limit
+Set aside      1.5 cores, 2.0 GiB of memory
+No limit       1 container for memory, 2 for CPU
 Containers     unknown: its last report is too old
 Agent          unknown
 Image cleanup  33h ago: failed
@@ -335,6 +338,14 @@ Volumes        none measured
 	if out := h.output(t, "platform", "nodes", "show", "single"); !strings.Contains(out, "Containers     unknown: its Docker did not answer\n") {
 		t.Errorf("containers unknown:\n%s", out)
 	}
+	d.Node.Unreadable, d.Node.MemoryMB = []string{api.UnreadableCleanup}, nil
+	details["single"] = d
+	out := h.output(t, "platform", "nodes", "show", "single")
+	for _, w := range []string{"Image cleanup  unknown: its record can't be read\n", "Machine        4 cores, memory unknown\n"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("no %q in:\n%s", w, out)
+		}
+	}
 	var got api.PlatformNodeDetail
 	if err := json.Unmarshal([]byte(h.jsonOutput(t, "platform", "nodes", "show", "full", "--json")), &got); err != nil || !reflect.DeepEqual(got, details["full"]) {
 		t.Errorf("platform nodes show --json = %+v %v", got, err)
@@ -357,7 +368,7 @@ func TestPlatformNodesShowUnknown(t *testing.T) {
 		t.Errorf("an unknown node: exit %d, %q", code, h.stderr)
 	}
 	out := h.output(t, "platform", "nodes", "show", "box")
-	for _, w := range []string{"State          never seen\n", "Machine        unknown\n", "Organisations  none (0 apps)\n"} {
+	for _, w := range []string{"State          never seen\n", "Machine        cores unknown, memory unknown\n", "Organisations  none (0 apps)\n"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("no %q in:\n%s", w, out)
 		}
