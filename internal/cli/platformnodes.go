@@ -22,6 +22,7 @@ func (c *CLI) platformNodes(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		now := c.serverNow(cl)
 		ns, err := cl.PlatformNodes(ctx)
 		if err != nil {
 			return err
@@ -29,7 +30,7 @@ func (c *CLI) platformNodes(ctx context.Context, args []string) error {
 		if *jsonOut {
 			return printJSON(c.Stdout, ns)
 		}
-		narrowTable(c.Stdout, nodeRows(ns, c.now()))
+		narrowTable(c.Stdout, nodeRows(ns, now()))
 		return nil
 	}
 	if len(pos) == 2 && pos[0] == "show" {

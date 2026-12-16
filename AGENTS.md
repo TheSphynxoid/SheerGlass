@@ -358,7 +358,10 @@ code:
   images and containers, values and error texts out of both answers, and
   `TestPlatformOverviewOperatorOnly` keeps both to operators on the private
   listener. `TestPlatformOverviewAudited` writes a read to the platform log
-  once an hour for each operator and node. In `internal/cli`,
+  once an hour for each operator and node, and
+  `TestPlatformOverviewAuditedPerCredential` for each API token and
+  UI session of theirs: one its owner isn't using leaves a trace of its own, a
+  copy of one in use does not. In `internal/cli`,
   `TestPlatformStatusOutput`, `TestPlatformNodesFigures` and
   `TestPlatformNodesShow` keep the output to 80 columns, unknown figures a
   word and stale ones with their age.

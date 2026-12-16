@@ -585,9 +585,10 @@ func (s *Service) watchTokens(ctx context.Context, now time.Time) error {
 // watchCert raises cert.expiring, a box event, when the public entry is in
 // direct mode and the certificate its Caddy serves for public.hostname
 // expires within certWarnBefore. The certificate is read over loopback
-// without verifying it: only its expiry is wanted. A failed read raises
-// nothing and is logged once, until a read succeeds; it is tried again after
-// certRetry. What was read is kept for the operator's overview.
+// without verifying it: only its expiry is wanted. A failed read is
+// logged once, until a read succeeds, and tried again after certRetry; until
+// then the date last read for the host stands, if any. What was read is kept
+// for the operator's overview.
 func (s *Service) watchCert(ctx context.Context, now time.Time) error {
 	def := s.settings.DefaultOrg()
 	snap, err := s.snapshot(ctx, def)
@@ -614,18 +615,25 @@ func (s *Service) watchCert(ctx context.Context, now time.Time) error {
 			v.cert.readAt, v.cert.notAfter = now, notAfter
 		}
 	})
+	body := ""
 	if err != nil {
 		if !s.watch.certFailing {
 			log.Printf("sheerglassd: notify: could not read the certificate of %s: %v", host, err)
 		}
-		s.watch.certFailing = true
-		return nil
+		known := s.view.certificate()
+		if known.readAt.IsZero() {
+			s.watch.certFailing = true
+			return nil
+		}
+		notAfter = known.notAfter
+		body = "The certificate can't be read now; this is its date when it was last read on " +
+			known.readAt.UTC().Format(time.DateOnly) + ". It may have been renewed since."
 	}
-	s.watch.certFailing = false
+	s.watch.certFailing = err != nil
 	if !certExpires(notAfter, now) {
 		return nil
 	}
-	e := notify.Event{Kind: notify.CertExpiring, Box: true, Subject: host, Expires: notAfter, Link: "/platform"}
+	e := notify.Event{Kind: notify.CertExpiring, Box: true, Subject: host, Expires: notAfter, Body: body, Link: "/platform"}
 	return s.raiseIfDue(ctx, s.watchScope(def), e, now)
 }
 

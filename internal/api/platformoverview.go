@@ -199,7 +199,7 @@ type PlatformNodeDetail struct {
 // PlatformOverview is what an operator can know of the box at once: every
 // node, worst first, the sums of what is known, and what needs attention.
 // It needs PermOperator. Audited as platform.overview in the platform log, at
-// most hourly for each operator (auditRead).
+// most hourly for each credential (auditRead).
 func (s *Service) PlatformOverview(ctx context.Context, a Actor) (PlatformOverview, error) {
 	ctx = a.with(ctx)
 	if err := needOperator(a); err != nil {
@@ -244,7 +244,7 @@ func (s *Service) PlatformOverview(ctx context.Context, a Actor) (PlatformOvervi
 	}
 	out.Orgs, out.Accounts = len(orgs), len(accounts)
 	out.Attention = s.platformAttention(out, now)
-	if err := s.auditRead(ctx, a, now, audit.Entry{Action: "platform.overview", Target: platformOrg,
+	if err := s.auditRead(ctx, a, audit.Entry{Action: "platform.overview", Target: platformOrg,
 		Data: map[string]any{"method": "PlatformOverview", "nodes": len(nodes)}}); err != nil {
 		return fail(err)
 	}
@@ -254,8 +254,8 @@ func (s *Service) PlatformOverview(ctx context.Context, a Actor) (PlatformOvervi
 // PlatformNodeDetail is one node as the operator sees it, with what each
 // organisation's volumes use there and its last image cleanup. It needs
 // PermOperator; KindNotFound for a name no node has. Audited as
-// platform.node in the platform log, at most hourly for each operator and
-// node (auditRead).
+// platform.node in the platform log, at most hourly for each credential
+// and node (auditRead).
 func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) (PlatformNodeDetail, error) {
 	ctx = a.with(ctx)
 	if err := needOperator(a); err != nil {
@@ -299,44 +299,54 @@ func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) 
 		return cmp.Or(cmp.Compare(b.UsedBytes, a.UsedBytes), strings.Compare(a.Org, b.Org))
 	})
 	out.Cleanup = out.Node.cleanup
-	if err := s.auditRead(ctx, a, now, audit.Entry{Action: "platform.node", Target: nodes[i].ID,
+	if err := s.auditRead(ctx, a, audit.Entry{Action: "platform.node", Target: nodes[i].ID,
 		Data: map[string]any{"method": "PlatformNodeDetail", "node": nodes[i].Name}}); err != nil {
 		return fail(err)
 	}
 	return out, nil
 }
 
-// readAuditEvery is how often an operator's reads of one thing are written to
+// readAuditEvery is how often one credential's reads of one thing are written to
 // the platform log. A page that refreshes itself would otherwise fill the
 // log, which is never pruned.
 const readAuditEvery = time.Hour
 
-// auditedReads is when each operator's read was last written (auditRead).
+// auditedReads is when each credential's read was last written (auditRead).
 // It is kept in memory: after a restart the next read is written again.
 type auditedReads struct {
 	mu   sync.Mutex
 	last map[auditedRead]time.Time
 }
 
-// auditedRead is who read what.
-type auditedRead struct{ account, name, action, target string }
+// auditedRead is who read what. Each API token (token is its id) and each UI
+// session (session is its hash, kept here alone) counts for itself, also
+// while the owner's page reads all the time. A copy of one that its owner uses
+// in the same hour can't be told from it.
+type auditedRead struct{ account, name, token, session, source, action, target string }
 
-// auditRead writes e, a's read at now, to the platform log, unless the same
-// read of a's was written less than readAuditEvery ago. A read that could
-// not be written is an error and counts for nothing: the next one is
+// auditRead writes e, a read of a's, to the platform log with the id of the
+// token it came with, unless the same read with the same credential was
+// written less than readAuditEvery ago. Of a UI session it names nothing: no
+// page lists sessions, so nobody could tell which one it was. A read that
+// could not be written is an error and counts for nothing: the next one is
 // written. The lock is held while it is, so no read is answered on the
-// strength of an entry that then fails.
-func (s *Service) auditRead(ctx context.Context, a Actor, now time.Time, e audit.Entry) error {
+// strength of an entry that then fails; and the time is taken under it, so of
+// two reads at once none looks like a clock set back.
+func (s *Service) auditRead(ctx context.Context, a Actor, e audit.Entry) error {
 	r := &s.audited
-	k := auditedRead{a.Account, a.Name, e.Action, e.Target}
+	k := auditedRead{a.Account, a.Name, a.TokenID, a.SessionHash, a.Source, e.Action, e.Target}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := s.now()
 	// A clock set back makes it due.
 	recent := func(at time.Time) bool { return !now.Before(at) && now.Sub(at) < readAuditEvery }
 	if at, ok := r.last[k]; ok && recent(at) {
 		return nil
 	}
 	e.OrgID, e.Actor = platformOrg, a.Name
+	if a.TokenID != "" {
+		e.Data["token"] = a.TokenID
+	}
 	if _, err := s.log.Append(ctx, e); err != nil {
 		return err
 	}
