@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // spaceRow is the row of the node page's table of what takes the space.
@@ -75,6 +76,22 @@ func TestPlatformNodeRestUnknown(t *testing.T) {
 		t.Error("the report's time is given as the age of disks from before it")
 	}
 	wantWords(t, "the rest, without a disk", spaceRow(t, okPage(t, f, "/platform/nodes/west-1"), "Everything else on the data disk"), "Unknown", "How full the disk is isn't known")
+}
+
+// An online node whose volumes were measured long ago has old figures of
+// them, and the rest says what it was worked out from.
+func TestPlatformNodeOldVolumes(t *testing.T) {
+	f := newBox(t, fiveNodes()[1:2])
+	if _, err := store.Unscoped(f.st, "test: older figures").ExecContext(context.Background(),
+		`UPDATE volume_usage SET at=? WHERE used_bytes=?`, f.clock.Now().Add(-130*time.Minute).UnixNano(), 400*gb); err != nil {
+		t.Fatal(err)
+	}
+	page := okPage(t, f, "/platform/nodes/south-1")
+	wantWords(t, "the old volumes", spaceRow(t, page, "Volumes of atlas"), "400 GB", "Old: 2 h ago")
+	if fresh := wordsOf(spaceRow(t, page, "Volumes of northwind")); strings.Contains(fresh, "Old") {
+		t.Errorf("fresh volumes are called old: %s", fresh)
+	}
+	wantWords(t, "the rest", spaceRow(t, page, "Everything else on the data disk"), "60 GB", "by old figures of the volumes")
 }
 
 // One filesystem for both is one bar, and what is left over holds the

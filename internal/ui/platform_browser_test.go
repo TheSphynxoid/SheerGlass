@@ -5,7 +5,9 @@ package ui
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -55,6 +57,9 @@ func TestBrowserFiguresRefresh(t *testing.T) {
 		nodes = append(nodes, n)
 	}
 	f := newBox(t, append(nodes, fiveNodes()[4]))
+	// Each look at the figures is a minute after the one before.
+	start, looks := time.Now(), atomic.Int64{}
+	f.ui.now = func() time.Time { return start.Add(time.Duration(looks.Add(1)) * time.Minute) }
 	got := browse(t, f, f.client, "/platform", browseOpts{Early: holdTimers, Height: 500,
 		Do: map[string]func(){
 			"97": setDisk(t, f, "north-2", 486), "98": setDisk(t, f, "north-2", 491), "99": setDisk(t, f, "north-2", 496), "50": setDisk(t, f, "north-2", 250),
