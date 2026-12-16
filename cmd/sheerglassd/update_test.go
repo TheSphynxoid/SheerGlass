@@ -112,6 +112,8 @@ func newHarness(t *testing.T) *harness {
 			h.locks++
 			return func() { h.locks-- }, nil
 		},
+		// The same lock; only the way to it differs.
+		lockExisting: func() (func(), error) { return h.u.lock() },
 		exec: func(path string, argv, env []string) error {
 			c := execCall{path: path, argv: argv, env: env, stageFiles: map[string]os.FileMode{}}
 			if len(argv) > 3 {
@@ -620,6 +622,64 @@ func TestStatusFromTheFuture(t *testing.T) {
 	}
 }
 
+// The check can't make or write a lock file: its unit sees /run read-only.
+func TestTheCheckNeverNeedsToWriteTheLock(t *testing.T) {
+	h := newHarness(t)
+	h.writeStatus(t, upgrade.Status{State: upgrade.StateFetching, To: "v0.5.1", At: h.u.now().Add(time.Hour)})
+	h.u.lockExisting = func() (func(), error) { return func() {}, nil }
+	h.u.lock = func() (func(), error) {
+		t.Error("the check took the lock for writing")
+		return nil, errors.New("read-only file system")
+	}
+	if err := h.u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.status(t); s.State != upgrade.StateFailed {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+// The release is installed here: only whether the server runs it, which the
+// server knows, tells how to call it.
+func TestTheCheckLeavesAnUpgradeToTheInstalledRelease(t *testing.T) {
+	h := newHarness(t)
+	old := upgrade.Status{State: upgrade.StateUpgrading, From: "v0.4.9", To: "v0.5.0", At: h.u.now().Add(-2 * time.Hour)}
+	h.writeStatus(t, old)
+	if err := h.u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.status(t); *s != old {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+// A stage may be in use as long as the lock is held.
+func TestNoStageIsPrunedWhileAnUpgradeRuns(t *testing.T) {
+	h := newHarness(t)
+	p := filepath.Join(h.u.paths.StateDir, "stage-1")
+	long := h.u.now().Add(-48 * time.Hour)
+	if err := errors.Join(os.Mkdir(p, 0o700), os.Chtimes(p, long, long)); err != nil {
+		t.Fatal(err)
+	}
+	free := h.u.lock
+	h.u.lock = func() (func(), error) { return nil, errors.New("another upgrade is already running on this box") }
+	h.request(t, `{"version":"v0.6.0"}`)
+	if err := h.u.request(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("pruned: %v", err)
+	}
+	h.u.lock = free
+	h.request(t, `{"version":"v0.6.0"}`)
+	if err := h.u.request(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("left: %v", err)
+	}
+}
+
 // The outcome may be written while the check waits to look.
 func TestExpireLooksAgainUnderTheLock(t *testing.T) {
 	h := newHarness(t)
@@ -737,7 +797,7 @@ func TestOldStagesPruned(t *testing.T) {
 	os.MkdirAll(future, 0o700)
 	ahead := h.u.now().Add(30 * 24 * time.Hour)
 	os.Chtimes(future, ahead, ahead)
-	h.request(t, `{"version":"v0.1.0"}`)
+	h.request(t, `{"version":"v0.6.0"}`)
 	h.u.request(context.Background())
 	for _, d := range []string{old, future} {
 		if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {

@@ -71,15 +71,16 @@ func TestAnUpgradeCutOffWhileTheClockWasAhead(t *testing.T) {
 			if i.Last.State != upgrade.StateFailed || !strings.Contains(i.Last.Message, "interrupted") || !strings.Contains(i.Last.Message, "clock") {
 				t.Fatalf("with the clock right: %+v", i.Last)
 			}
-			// The promise is one that is kept.
-			if !i.Security.Fixes[0].Automatic {
-				t.Fatalf("fix = %+v", i.Security.Fixes[0])
-			}
-			if v, err := s.svc.AutoUpdate(context.Background(), org); err != nil || v != "v0.4.5" {
-				t.Fatalf("AutoUpdate = %q, %v", v, err)
-			}
-			if err := os.Remove(s.paths.Request); err != nil {
-				t.Fatal(err)
+			// Cut off while it changed the box, the patch itself may be the
+			// reason, so automatic updates wait a day. The promise is one
+			// that is kept.
+			s.autoInstalls(t, state != upgrade.StateUpgrading)
+			if state == upgrade.StateUpgrading {
+				s.now = right.Add(autoRetryAfter - time.Second)
+				s.autoInstalls(t, false)
+				s.now = right.Add(autoRetryAfter)
+				s.autoInstalls(t, true)
+				s.now = right
 			}
 			if err := s.ask("v0.4.5"); err != nil {
 				t.Fatalf("by hand: %v", err)
@@ -88,8 +89,57 @@ func TestAnUpgradeCutOffWhileTheClockWasAhead(t *testing.T) {
 	}
 }
 
+// autoInstalls checks that automatic updates ask for the patch now, and that
+// the server says so, or neither.
+func (s *secFixture) autoInstalls(t *testing.T, want bool) {
+	t.Helper()
+	if f := s.info(t).Security.Fixes[0]; f.Automatic != want {
+		t.Fatalf("automatic = %v, want %v: %+v", f.Automatic, want, f)
+	}
+	v, err := s.svc.AutoUpdate(context.Background(), org)
+	if err != nil || (v == "v0.4.5") != want {
+		t.Fatalf("AutoUpdate = %q, %v", v, err)
+	}
+	if want {
+		if err := os.Remove(s.paths.Request); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// With the clock right all along.
+func TestAnUpgradeCutOffLongAgo(t *testing.T) {
+	for _, state := range runningStates {
+		locked := false
+		s := patchFixture(t, &locked)
+		at := s.now.Add(-76 * time.Minute)
+		s.last(t, state, at)
+		changing := state == upgrade.StateUpgrading
+		s.autoInstalls(t, !changing)
+		if err := s.ask("v0.4.5"); err != nil {
+			t.Fatalf("%s, by hand: %v", state, err)
+		}
+		if err := os.Remove(s.paths.Request); err != nil {
+			t.Fatal(err)
+		}
+		if changing {
+			s.now = at.Add(autoRetryAfter)
+			s.autoInstalls(t, true)
+		}
+	}
+}
+
+// The outcome could not be written, and the server runs the release.
+func TestAnUpgradeThatArrivedIsNotInterrupted(t *testing.T) {
+	s := newSecFixture(t, "v0.4.5", nil)
+	s.last(t, upgrade.StateUpgrading, s.now.Add(-2*time.Hour))
+	if l := s.svc.lastUpgrade(s.now); l.State != upgrade.StateCompleted || !strings.Contains(l.Message, "could not be recorded") {
+		t.Fatalf("%+v", l)
+	}
+}
+
 func TestAClockThatMovesWhileAnUpgradeRuns(t *testing.T) {
-	for _, moved := range []time.Duration{-aMonth, -time.Minute, aMonth} { // back, or ahead
+	for _, moved := range []time.Duration{-aMonth, -3 * time.Minute, -time.Minute, aMonth} { // back, or ahead
 		for _, state := range runningStates {
 			locked := true
 			s := patchFixture(t, &locked)
@@ -129,6 +179,12 @@ func TestAFailureFromTheFutureIsTriedAgain(t *testing.T) {
 	if v, ok := autoPatchDecision("v0.4.0", []string{"v0.4.2"}, last, false, true, now, nil); !ok || v != "v0.4.2" {
 		t.Fatalf("%q, %v", v, ok)
 	}
+	// A little ahead is now.
+	last.At = now.Add(time.Second)
+	if v, ok := autoPatchDecision("v0.4.0", []string{"v0.4.2"}, last, false, true, now, nil); ok {
+		t.Fatalf("a second ahead: %q", v)
+	}
+	last.At = now.Add(aMonth)
 	// But not one that began to change the box.
 	last.Backup = "/b"
 	if v, ok := autoPatchDecision("v0.4.0", []string{"v0.4.2"}, last, false, true, now, nil); ok {

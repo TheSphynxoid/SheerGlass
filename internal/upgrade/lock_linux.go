@@ -30,7 +30,23 @@ func Lock() (func(), error) {
 // process holds it. The file is root's alone, so that no one else can hold it,
 // and is never opened through a symbolic link.
 func TryLock(path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	return tryLock(path, os.O_CREATE|os.O_RDWR)
+}
+
+// TryLockExisting is TryLock for a process that sees path read-only, as the
+// release check's unit sees /run: it opens the file for reading and never
+// makes it. No file means that nobody has held the lock since the box
+// started, and is no error; nothing then keeps an upgrade from beginning.
+func TryLockExisting(path string) (func(), error) {
+	unlock, err := tryLock(path, os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		return func() {}, nil
+	}
+	return unlock, err
+}
+
+func tryLock(path string, flags int) (func(), error) {
+	f, err := os.OpenFile(path, flags|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -46,8 +62,12 @@ func TryLock(path string) (func(), error) {
 
 // LockHeld reports whether a process holds the lock file at path, without
 // taking it and without the right to open it: sheerglassd, which is not root,
-// asks this of LockFile. The kernel lists every lock in /proc/locks. What
-// can't be told counts as held.
+// asks this of LockFile. The kernel lists the locks in /proc/locks. When the
+// file or the list can't be read, that counts as held. The list lacks locks
+// of processes that the reader can't see: in a process namespace of its own
+// (PrivatePIDs= in a unit; the shipped ones don't set it) it looks free when
+// it is held. So this is for what is shown and for refusing early; only
+// taking the lock keeps two upgrades apart.
 func LockHeld(path string) bool {
 	var st unix.Stat_t
 	if err := unix.Lstat(path, &st); err != nil {

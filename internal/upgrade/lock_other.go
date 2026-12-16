@@ -13,3 +13,6 @@ func TryLock(string) (func(), error) { return func() {}, nil }
 
 // LockHeld is false off Linux, where no upgrade runs.
 func LockHeld(string) bool { return false }
+
+// TryLockExisting is a no-op off Linux.
+func TryLockExisting(string) (func(), error) { return func() {}, nil }

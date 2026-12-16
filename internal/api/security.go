@@ -589,7 +589,7 @@ func (s *Service) installsItself(ctx context.Context, versions []string, now tim
 			return ""
 		}
 	}
-	v, _ := autoPatchDecision(s.version, versions, last, false, true, now, skipped)
+	v, _ := s.autoPatch(versions, last, false, true, now, skipped)
 	return v
 }
 

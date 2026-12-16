@@ -290,7 +290,7 @@ func (s *selfUpgrader) pruneStages() {
 			continue
 		}
 		// One dated in the future is from when the clock was ahead.
-		if age := s.now().Sub(fi.ModTime()); age >= 0 && age < agentStageMaxAge {
+		if age, ok := upgrade.Age(fi.ModTime(), s.now()); ok && age < agentStageMaxAge {
 			continue
 		}
 		p := filepath.Join(s.updateDir, e.Name())

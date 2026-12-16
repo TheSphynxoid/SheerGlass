@@ -87,13 +87,16 @@ type updater struct {
 	source func() (releaseClient, string, error)
 	// schema is the state database's schema version; nil reads it through
 	// paths.ServerConfig.
-	schema  func(ctx context.Context) (int, error)
-	lock    func() (func(), error)
-	tryLock func(path string) (func(), error) // the release check's own lock
-	exec    func(path string, argv, env []string) error
-	environ func() []string
-	builtin []byte // the security notice this build was made with
-	log     io.Writer
+	schema func(ctx context.Context) (int, error)
+	lock   func() (func(), error)
+	// lockExisting takes the same lock for the release check, whose unit
+	// sees /run read-only (upgrade.TryLockExisting).
+	lockExisting func() (func(), error)
+	tryLock      func(path string) (func(), error) // the release check's own lock
+	exec         func(path string, argv, env []string) error
+	environ      func() []string
+	builtin      []byte // the security notice this build was made with
+	log          io.Writer
 
 	token  string // the release token once loaded: scrubbed from all output
 	locked bool   // this process holds the upgrade lock
@@ -113,12 +116,13 @@ func newBoxUpdater(out io.Writer) *updater {
 			}
 			return nil
 		},
-		lock:    upgrade.Lock,
-		tryLock: upgrade.TryLock,
-		exec:    upgrade.Exec,
-		environ: os.Environ,
-		builtin: sheerglass.SecurityNotice,
-		log:     out,
+		lock:         upgrade.Lock,
+		lockExisting: func() (func(), error) { return upgrade.TryLockExisting(upgrade.LockFile) },
+		tryLock:      upgrade.TryLock,
+		exec:         upgrade.Exec,
+		environ:      os.Environ,
+		builtin:      sheerglass.SecurityNotice,
+		log:          out,
 	}
 }
 
@@ -195,11 +199,14 @@ func (u *updater) upgradeRunning() bool {
 // expireStale marks the status of an upgrade that was killed, or cut off by a
 // reboot, as failed: its date is in the future or too old (upgrade.Outdated),
 // and nobody holds the upgrade lock. It holds the lock while it looks again
-// and writes, so it never writes over an upgrade that runs.
+// and writes, so it never writes over an upgrade that runs; only the first
+// one since the box started, which makes the lock file, can begin in that
+// moment, and then writes its own status next. An upgrade to this release is
+// left as it is: it may have arrived, which the server knows (ReadSettled).
 func (u *updater) expireStale() {
 	outdated := func() *upgrade.Status {
 		s, err := upgrade.ReadStatus(u.paths.status())
-		if err != nil || !upgrade.Outdated(s, u.now()) {
+		if err != nil || !upgrade.Outdated(s, u.now()) || s.To == u.running {
 			return nil
 		}
 		return s
@@ -207,7 +214,7 @@ func (u *updater) expireStale() {
 	if outdated() == nil {
 		return
 	}
-	unlock, err := u.lock()
+	unlock, err := u.lockExisting()
 	if err != nil {
 		u.logf("upgrade status: left as it is: %v", err)
 		return
@@ -262,7 +269,6 @@ func (u *updater) request(ctx context.Context) error {
 		u.fail(st, err.Error())
 		return err
 	}
-	u.pruneStages()
 	if err != nil {
 		return u.refuse(st, "invalid upgrade request: "+err.Error())
 	}
@@ -298,6 +304,7 @@ func (u *updater) request(ctx context.Context) error {
 			u.locked = false
 		}
 	}()
+	u.pruneStages() // under the lock: no stage is in use
 
 	// A box without the agent gets a server-only upgrade.
 	serverOnly := false
@@ -419,7 +426,7 @@ func (u *updater) pruneStages() {
 			continue
 		}
 		// One dated in the future is from when the clock was ahead.
-		if age := u.now().Sub(fi.ModTime()); age >= 0 && age < stageMaxAge {
+		if age, ok := upgrade.Age(fi.ModTime(), u.now()); ok && age < stageMaxAge {
 			continue
 		}
 		p := filepath.Join(u.paths.StateDir, e.Name())

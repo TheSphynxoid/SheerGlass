@@ -167,8 +167,9 @@ type Service struct {
 	// lockHeld, when set (tests), says whether UpdatePaths.Lock is held, in
 	// place of upgrade.LockHeld.
 	lockHeld func(string) bool
-	// aheadRequest is the upgrade request dated in the future (requestState).
-	aheadRequest aheadRequest
+	// aheadRequest and aheadCutOff are the upgrade request and the upgrade
+	// that was cut off, when dated in the future (requestState, autoPatch).
+	aheadRequest, aheadCutOff aheadTime
 	// followChecked, when set (tests), is called after each check of a
 	// follow's nodes (followTracker.run).
 	followChecked func()

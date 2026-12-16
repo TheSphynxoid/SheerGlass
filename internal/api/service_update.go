@@ -116,15 +116,15 @@ func readOptional[T any](path string, read func(string) (*T, error)) *T {
 }
 
 // lastUpgrade is the last request's progress, nil for none. One that was cut
-// off is failed and Interrupted, also before the root side marks it so, which
-// it does at its next check or request.
+// off is failed, with CutOffIn set, also before the root side's next check
+// marks it so.
 func (s *Service) lastUpgrade(now time.Time) *upgrade.Status {
 	held := s.lockHeld
 	if held == nil {
 		held = upgrade.LockHeld
 	}
 	return readOptional(s.updatePaths.Status, func(path string) (*upgrade.Status, error) {
-		return upgrade.ReadSettled(path, now, func() bool { return held(s.updatePaths.Lock) })
+		return upgrade.ReadSettled(path, now, s.version, func() bool { return held(s.updatePaths.Lock) })
 	})
 }
 
@@ -174,26 +174,27 @@ func (s *Service) requestState(now time.Time) (pending, stuck bool, err error) {
 	}
 	waited := now.Sub(fi.ModTime())
 	if waited < 0 {
-		waited = s.aheadRequest.waited(fi.ModTime(), now)
+		waited = now.Sub(s.aheadRequest.since(fi.ModTime(), now))
 	}
 	return true, waited > UpdateStuckAfter, nil
 }
 
-// aheadRequest is when the request file dated at, in the future, was first
-// seen: the clock was ahead when it was written, so its own date does not say
-// how long it has waited.
-type aheadRequest struct {
+// aheadTime is when something dated at, in the future, was first seen: the
+// clock was ahead when it was written, so its own date does not say how long
+// ago that was.
+type aheadTime struct {
 	mu       sync.Mutex
 	at, seen time.Time
 }
 
-func (a *aheadRequest) waited(at, now time.Time) time.Duration {
+// since is when the thing dated at was first seen, now for a new one.
+func (a *aheadTime) since(at, now time.Time) time.Time {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.at.Equal(at) || now.Before(a.seen) {
 		a.at, a.seen = at, now
 	}
-	return now.Sub(a.seen)
+	return a.seen
 }
 
 // writeUpdateRequest checks and writes a request for version, and audits
@@ -294,9 +295,11 @@ const autoRetryAfter = 24 * time.Hour
 // to install latest that changed nothing (no backup: a refusal, a
 // download that failed), which it retries once autoRetryAfter has passed
 // since it, at once when its date is in the future and so tells nothing. One
-// that was cut off (Interrupted) is asked for again at once. It never acts on
-// a completed upgrade to something newer than running (the box has not
-// restarted into it yet). last is as lastUpgrade gives it.
+// that was cut off while it only downloaded is asked for again at once; once
+// it was changing the box (CutOffIn), the release itself may be the reason,
+// so it counts as such a failure. It never acts on a completed upgrade to
+// something newer than running (the box has not restarted into it yet). last
+// is as lastUpgrade gives it; see autoPatch.
 func autoPatchDecision(running string, published []string, last *upgrade.Status, pending, enabled bool, now time.Time, skipped map[string]bool) (string, bool) {
 	latest := newestPatch(running, published)
 	if !enabled || pending || latest == "" {
@@ -309,15 +312,15 @@ func autoPatchDecision(running string, published []string, last *upgrade.Status,
 	if semver.Compare(newestPatch(running, tried), latest) >= 0 {
 		return "", false
 	}
-	if last != nil && !last.Interrupted {
+	if last != nil && (last.CutOffIn == "" || last.CutOffIn == upgrade.StateUpgrading) {
 		if upgrade.IsRunningState(last.State) {
 			return "", false
 		}
-		age := now.Sub(last.At)
+		age, ok := upgrade.Age(last.At, now)
 		switch last.State {
 		case upgrade.StateCompleted, upgrade.StateFailed, upgrade.StateRolledBack:
 			retry := last.State == upgrade.StateFailed && last.Backup == "" && last.To == latest && last.From != latest &&
-				(age < 0 || age >= autoRetryAfter)
+				(!ok || age >= autoRetryAfter)
 			if (last.From == latest || last.To == latest) && !retry {
 				return "", false
 			}
@@ -327,6 +330,20 @@ func autoPatchDecision(running string, published []string, last *upgrade.Status,
 		}
 	}
 	return latest, true
+}
+
+// autoPatch is autoPatchDecision for this server. An upgrade dated in the
+// future that was cut off while it changed the box counts from when this
+// server first saw it: at once would be no pause.
+func (s *Service) autoPatch(published []string, last *upgrade.Status, pending, enabled bool, now time.Time, skipped map[string]bool) (string, bool) {
+	if last != nil && last.CutOffIn == upgrade.StateUpgrading {
+		if _, ok := upgrade.Age(last.At, now); !ok {
+			seen := *last
+			seen.At = s.aheadCutOff.since(last.At, now)
+			last = &seen
+		}
+	}
+	return autoPatchDecision(s.version, published, last, pending, enabled, now, skipped)
 }
 
 // AutoUpdate requests the newest patch release when org has automatic patch
@@ -349,7 +366,7 @@ func (s *Service) AutoUpdate(ctx context.Context, org string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	v, ok := autoPatchDecision(s.version, versions, s.lastUpgrade(s.now()), pending, snap.AutoPatchUpdates, s.now(), skipped)
+	v, ok := s.autoPatch(versions, s.lastUpgrade(s.now()), pending, snap.AutoPatchUpdates, s.now(), skipped)
 	if !ok {
 		return "", nil
 	}

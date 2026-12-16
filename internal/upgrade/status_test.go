@@ -279,7 +279,10 @@ func TestRunningByDateAndOutdated(t *testing.T) {
 		{&Status{State: StateUpgrading, At: now.Add(-76 * time.Minute)}, false, true},
 		{&Status{State: StateVerified, At: now}, true, false},
 		// The clock was ahead when it was written, or was set back since.
-		{&Status{State: StateFetching, At: now.Add(time.Second)}, false, true},
+		{&Status{State: StateFetching, At: now.Add(2*time.Minute + time.Second)}, false, true},
+		// A little ahead is now: the clock was read just before, or corrected.
+		{&Status{State: StateFetching, At: now.Add(5 * time.Millisecond)}, true, false},
+		{&Status{State: StateVerified, At: now.Add(2 * time.Minute)}, true, false},
 		{&Status{State: StateUpgrading, At: now.Add(30 * 24 * time.Hour)}, false, true},
 		{&Status{State: StateFailed, At: now}, false, false},
 		{&Status{State: StateFailed, At: now.Add(time.Hour)}, false, false},
@@ -318,14 +321,14 @@ func TestReadSettled(t *testing.T) {
 			if err := WriteStatus(p, in); err != nil {
 				t.Fatal(err)
 			}
-			got, err := ReadSettled(p, clk.Now(), func() bool { return c.locked })
+			got, err := ReadSettled(p, clk.Now(), "v0.5.0", func() bool { return c.locked })
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got.State != c.want || !got.At.Equal(in.At) || got.To != in.To || got.From != in.From || !got.Auto {
 				t.Errorf("%s, %s: %+v", state, c.name, got)
 			}
-			if failed := c.want == StateFailed; got.Interrupted != failed || failed != strings.Contains(got.Message, "interrupted") {
+			if failed := c.want == StateFailed; (got.CutOffIn == state) != failed || failed != strings.Contains(got.Message, "interrupted") {
 				t.Errorf("%s, %s: %+v", state, c.name, got)
 			}
 			if strings.Contains(got.Message, "clock") != c.future {
@@ -339,13 +342,13 @@ func TestReadSettled(t *testing.T) {
 		t.Fatal(err)
 	}
 	free := func() bool { return false }
-	if s, _ := ReadSettled(p, ahead.Now(), free); s.State != StateFetching {
+	if s, _ := ReadSettled(p, ahead.Now(), "v0.5.0", free); s.State != StateFetching {
 		t.Errorf("while the clock is ahead: %+v", s)
 	}
-	if s, _ := ReadSettled(p, clk.Now(), free); s.State != StateFailed {
+	if s, _ := ReadSettled(p, clk.Now(), "v0.5.0", free); s.State != StateFailed {
 		t.Errorf("once the clock is right: %+v", s)
 	}
-	if _, err := ReadSettled(filepath.Join(t.TempDir(), "none"), clk.Now(), free); !errors.Is(err, os.ErrNotExist) {
+	if _, err := ReadSettled(filepath.Join(t.TempDir(), "none"), clk.Now(), "v0.5.0", free); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("no file: %v", err)
 	}
 }
@@ -358,24 +361,51 @@ func TestReadSettledSeesAnOutcomeWrittenMeanwhile(t *testing.T) {
 	if err := WriteStatus(p, Status{State: StateUpgrading, To: "v0.5.1", At: now.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	s, err := ReadSettled(p, now, func() bool {
+	s, err := ReadSettled(p, now, "v0.5.0", func() bool {
 		if err := WriteStatus(p, Status{State: StateCompleted, To: "v0.5.1", At: now}); err != nil {
 			t.Fatal(err)
 		}
 		return false
 	})
-	if err != nil || s.State != StateCompleted || s.Interrupted {
+	if err != nil || s.State != StateCompleted || s.CutOffIn != "" {
 		t.Fatalf("%+v, %v", s, err)
 	}
 }
 
-// Interrupted is a reader's word, never in the file.
-func TestInterruptedIsNotStored(t *testing.T) {
+// An upgrade whose release runs was not cut off before it got there: only its
+// outcome is missing.
+func TestReadSettledWhenTheReleaseRuns(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	p := filepath.Join(t.TempDir(), "status.json")
-	if err := WriteStatus(p, Status{State: StateFailed, Interrupted: true}); err != nil {
+	for _, at := range []time.Duration{-2 * time.Hour, 30 * 24 * time.Hour} {
+		if err := WriteStatus(p, Status{State: StateUpgrading, From: "v0.5.0", To: "v0.5.1", At: now.Add(at)}); err != nil {
+			t.Fatal(err)
+		}
+		s, err := ReadSettled(p, now, "v0.5.1", func() bool { return false })
+		if err != nil || s.State != StateCompleted || s.CutOffIn != "" || strings.Contains(s.Message, "interrupted") ||
+			!strings.Contains(s.Message, "could not be recorded") {
+			t.Errorf("%s: %+v, %v", at, s, err)
+		}
+		if s, _ := ReadSettled(p, now, "v0.5.1", func() bool { return true }); s.State != StateUpgrading {
+			t.Errorf("%s, while it runs: %+v", at, s)
+		}
+	}
+	// A development build runs no release, and neither does an empty target.
+	if err := WriteStatus(p, Status{State: StateUpgrading, At: now.Add(-2 * time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(p); strings.Contains(strings.ToLower(string(b)), "interrupted") {
+	if s, _ := ReadSettled(p, now, "", func() bool { return false }); s.State != StateFailed {
+		t.Errorf("no versions: %+v", s)
+	}
+}
+
+// CutOffIn is a reader's word, never in the file.
+func TestCutOffInIsNotStored(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "status.json")
+	if err := WriteStatus(p, Status{State: StateFailed, CutOffIn: StateUpgrading}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); strings.Contains(strings.ToLower(string(b)), "cut") {
 		t.Fatalf("%s", b)
 	}
 }

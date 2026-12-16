@@ -95,3 +95,50 @@ func TestHoldsFlock(t *testing.T) {
 		}
 	}
 }
+
+// The lock is taken through a handle that can't write, and no file is made:
+// the release check sees /run read-only.
+func TestTryLockExisting(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "upgrade.lock")
+	unlock, err := TryLockExisting(p)
+	if err != nil {
+		t.Fatalf("no file: %v", err)
+	}
+	unlock()
+	if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("it made the file: %v", err)
+	}
+	held, err := TryLock(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TryLockExisting(p); !errors.Is(err, ErrLocked) {
+		t.Fatalf("held by an upgrade: %v", err)
+	}
+	held()
+	// Neither the folder nor the file can be written.
+	if err := errors.Join(os.Chmod(p, 0o400), os.Chmod(dir, 0o500)); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	unlock, err = TryLockExisting(p)
+	if err != nil {
+		t.Fatalf("read-only: %v", err)
+	}
+	// While it is held no upgrade can begin.
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TryLock(p); !errors.Is(err, ErrLocked) {
+		t.Fatalf("an upgrade beside it: %v", err)
+	}
+	unlock()
+	link := filepath.Join(t.TempDir(), "upgrade.lock")
+	if err := os.Symlink(p, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TryLockExisting(link); err == nil || errors.Is(err, ErrLocked) {
+		t.Fatalf("through a link: %v", err)
+	}
+}

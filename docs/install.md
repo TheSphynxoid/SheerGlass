@@ -1372,10 +1372,12 @@ successful, with the reason in `status.json`; nothing on the box changes
 before step 4. Whoever upgrades the box holds `/run/sheerglass-upgrade.lock`
 until the outcome is written. A `fetching`, `verified` or `upgrading` status
 older than 75 minutes (the service's 60-minute limit plus time to stop), or
-dated in the future because the clock was wrong, therefore counts only while
-that lock is held. Otherwise the upgrade was cut off: the server shows it as
-`failed`, "interrupted", at once and takes a new request, and the next check
-writes that into the file. The newest backup's `upgrade.log` says how far it
+dated more than 2 minutes in the future because the clock was wrong,
+therefore counts only while that lock is held. Otherwise the upgrade was cut
+off: the server shows it as `failed`, "interrupted", at once and takes a new
+request, and the next check writes that into the file. If the server already
+runs the version it was for, it is shown as `completed`, with a note that the
+outcome could not be recorded; the file stays as it is. The newest backup's `upgrade.log` says how far it
 got. The full log is in the journal:
 
 ```sh
@@ -1407,6 +1409,14 @@ sheerglass upgrade
 ```
 
 The file only holds the last upgrade's progress; the next one writes it anew.
+
+A newer version can need the same way out, if the server can't see the lock:
+it reads `/proc/locks`, which `ProcSubset=pid` in a change of your own to
+`sheerglassd.service` hides. It then counts the lock as held. The next check
+(`sudo systemctl start sheerglass-update-check.service`) clears the status
+too, as it runs as root and takes the lock itself. Leave `PrivatePIDs=` out of
+that unit as well: the lock then looks free while an upgrade runs. Two
+upgrades still can't run at once.
 
 `sheerglass-update-check.service` runs `sheerglassd upgrade --check`: it
 asks the API for the newest published release (drafts and pre-releases are
@@ -1508,8 +1518,11 @@ automatic retries. Apart from that list, they look only at the last
 or `to`) when it completed, rolled back or failed, except a failure before
 anything changed (no `backup`: a refusal, a download or verification that
 failed), which they ask for again once 24 hours have passed since it, or at
-once when it is dated in the future. One that was cut off they ask for again at
-once too, unless the regular check has marked it `failed` first. The release token
+once when it is dated in the future. One that was cut off while it downloaded
+they ask for again at once too, unless the regular check has marked it
+`failed` first. One that was cut off once it was changing the box waits the 24
+hours, as the release itself may be the reason; a person can ask for it at
+once. The release token
 (`token_file`), when set, is read by both and sent only to the API host; it
 never appears in `status.json`, `latest.json`, the journal or the new
 release's command line or environment.

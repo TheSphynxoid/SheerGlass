@@ -2023,7 +2023,8 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   in `/var/lib/sheerglass-update/status.json`; the log in
   `journalctl -u sheerglass-update`. An upgrade that was cut off is reported
   as `failed`, "interrupted", and can be asked for again: after 75 minutes, or
-  at once when its date is in the future (the clock was wrong).
+  at once when its date is in the future (the clock was wrong). Automatic
+  patches wait 24 hours when it was cut off in the state `upgrading`.
 - `sheerglassd upgrade --check` is what `sheerglass-update-check.service`
   runs every 6 hours: it records the latest published release in
   `/var/lib/sheerglass-update/latest.json`, and the signed list of security
