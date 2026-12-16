@@ -271,7 +271,8 @@ git switch release/v0.18 && git switch main
    git clone . ../sg-fix-check && cd ../sg-fix-check &&
    for t in v0.18.5 v0.19.1; do
      git checkout -q $t && go vet ./... && go test ./... &&
-       CGO_ENABLED=1 go test -race -timeout 25m ./... &&
+       sh scripts/test-shards.sh -race -timeout 25m ./internal/api 4 &&
+       sh scripts/test-shards.sh -race -timeout 25m others ./internal/api &&
        go test -tags docker -timeout 15m ./internal/runtime/docker/ ./internal/ingress/ &&
        sh scripts/release.sh build $t && sh scripts/compat-release.sh --dist dist &&
        echo "$t: ready" || { echo "$t: STOP"; break; }
@@ -279,8 +280,9 @@ git switch release/v0.18 && git switch main
    cd ../sg-fix
    ```
 
-   These are the commands of the build job in `.github/workflows/release.yml`;
-   if that has others, run those. Go on only when every tag says `ready`, and
+   These are the commands of the jobs before `publish` in `.github/workflows/release.yml`;
+   if the tag's own file has others (an older minor has no `test-shards.sh`), run
+   those. Go on only when every tag says `ready`, and
    read the warnings of `notice-rule`. After a `STOP`, delete both tags
    (`git tag -d`) and `../sg-fix-check`, correct it, and repeat this step.
 4. **Push everything at once:**
