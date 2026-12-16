@@ -2648,6 +2648,196 @@ The self-backup does not include `tls/server.key`. A box rebuilt from backup
 makes a new key and so a new pin, and every client needs the new pin. Keep the
 pin written down with your recovery key.
 
+## Removing SheerGlass from a box
+
+Nothing here happens by itself, and no program does it for you: you stop, then
+remove, then delete, and can end after any step. Run the commands as root on the
+box. Until step 5 no app's data, database or backup is deleted. The paths are
+the defaults; if `state_dir`, `data_root` or `token_file` in
+`/etc/sheerglass/*.yaml` name others, use those.
+
+| Step | What ends | What is still there |
+|---|---|---|
+| 1. Save | nothing | everything |
+| 2. Stop SheerGlass | deploys, the UI, backups, alerts, upgrades | the apps go on running |
+| 3. Stop and remove the apps | the apps are down | their data, and the way back |
+| 4. Remove the programs | the way back without a new install | all data, backups, configs and keys |
+| 5. Delete the data | **for good, each part by its own command** | what you leave out, and everything off the box |
+
+**1. Save what you need.** Do this while SheerGlass still runs: later its
+passwords are harder to get, and the on-box backups need them.
+
+- **The recovery key.** Check that you have it, off the box. Without it and
+  without `/var/lib/sheerglassd`, the control plane's own backup can't be used,
+  and the passwords of the apps' backups are in there.
+- **A last backup off the box**, of every resource, and a look at the result.
+  The repository on the box (`/srv/sheerglass/backups`) is no substitute: its
+  password is only in the control plane's vault, and SheerGlass never shows it.
+
+  ```sh
+  sheerglass backup run <app>/<resource>
+  sheerglass backup list               # each one's last good backup, and where
+  ```
+
+- **Or plain copies**, which need no SheerGlass to read. Copy them off the box,
+  and open one to see that it is whole. `sheerglass ps` names the containers.
+
+  ```sh
+  umask 077
+  docker exec <db container> sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > /root/<app>-<resource>.dump
+  ls /srv/sheerglass/volumes/*/*       # <organisation id>/<app>/<resource>; a database's ends in -pgdata
+  tar -C /srv/sheerglass/volumes/<organisation id>/<app>/<resource> -czf /root/<app>-<resource>.tgz .
+  ```
+
+  Save a database with `pg_dump`, never by copying its folder while it runs.
+  An app that writes meanwhile can leave such a volume copy half old, half new.
+  If that matters, make it after the app has stopped (step 3).
+- **Secrets and settings** that exist nowhere else: `sheerglass env <app>`,
+  `sheerglass secret list <app>`, `sheerglass secret reveal <app> <NAME>`.
+- **What to clean up elsewhere**: with Cloudflare on, the output of
+  `sheerglass dns list`. And the list of images, for step 5:
+
+  ```sh
+  docker ps -a --filter label=sheerglass.managed=true --format '{{.Image}}' | sort -u > /root/sheerglass-images.txt
+  ```
+
+**2. Stop SheerGlass itself.** No upgrade may be running: `systemctl is-active
+sheerglass-update.service` says `inactive`. The first line is only for a box
+with `public_listen` set; elsewhere it fails and does no harm.
+
+```sh
+systemctl disable --now sheerglassd-public.socket
+systemctl disable --now sheerglass-update.path sheerglass-update-check.timer sheerglass-update-check.path
+systemctl disable --now sheerglassd.socket sheerglassd.service
+systemctl disable --now sheerglass-agent.service
+```
+
+systemd may warn that `sheerglassd.socket` is still active; it stops in the same
+command. The apps go on, also after a reboot: Docker starts them. Nobody backs them up,
+deploys them or sends an alert any more. They still need `/srv/sheerglass`. To
+go back, run the lines again with `enable` in place of `disable`.
+
+**3. Stop and remove the apps.** This takes them down. If their addresses move
+to another server, change the DNS records first. Look at the list: it must hold
+nothing you want to keep running. SheerGlass labels every container and network
+it makes, so nothing else is in it.
+
+```sh
+docker ps -a --filter label=sheerglass.managed=true
+docker ps -q --filter label=sheerglass.managed=true | xargs -r docker stop -t 60
+```
+
+Stopped, they can still be started again (`docker start`). Removing them deletes
+what an app wrote outside its volumes, and leaves the volumes' directories
+alone:
+
+```sh
+docker ps -aq --filter label=sheerglass.managed=true | xargs -r docker rm
+docker network ls -q --filter label=sheerglass.managed=true | xargs -r docker network rm
+```
+
+Docker keeps a network that a container of yours is still connected to, and says
+so. Some images ask for a volume of their own that the app's spec doesn't name.
+Docker then made one without a name or a label, and keeps it: `docker volume ls
+--filter dangling=true` lists those that no container uses, yours included.
+`docker volume inspect` shows where its files are. Look before you remove one by
+its name.
+
+With Cloudflare on, remove in its dashboard, by hand: the DNS records with the
+comment `managed-by: sheerglass`, the tunnel `sheerglass-<node name>`, and the
+API tokens you made for SheerGlass.
+
+**4. Remove the programs.** The data, the configuration and the keys stay.
+
+```sh
+cd /etc/systemd/system
+rm -f sheerglassd.service sheerglassd.socket sheerglassd-public.socket sheerglass-agent.service
+rm -f sheerglass-update.service sheerglass-update.path
+rm -f sheerglass-update-check.service sheerglass-update-check.timer sheerglass-update-check.path
+cd /
+systemctl daemon-reload
+systemctl reset-failed 'sheerglass*'                              # forgets a failed check or upgrade
+rm -f /usr/local/bin/sheerglassd /usr/local/bin/sheerglass-agent
+rm -rf /usr/local/lib/sheerglass                                  # the installed releases
+rm -rf /var/lib/sheerglass-update                                 # what the release checks found
+rm -rf /var/cache/sheerglassd /var/cache/sheerglass-agent         # restic's cache
+```
+
+If you changed a unit with `systemctl edit`, its folder (`<unit>.d`) is in
+`/etc/systemd/system` too. Take back the firewall rule of "Host firewall" if you
+added it. Docker, restic, rsync and Tailscale stay: SheerGlass never installed
+them.
+
+To use SheerGlass again with this data, install the same version or a newer one:
+step 4 of installing, then start the units as in its steps 7 and 8, without
+`init` and `join`. The agent makes the apps' containers anew on their old data.
+
+**5. Delete the data.** Nothing brings it back but a copy off the box. Each
+block stands alone; leave out what you want to keep.
+
+*The control plane:* accounts, settings, the audit log, and the vault with every
+secret and backup password. **After this the backups in
+`/srv/sheerglass/backups` can't be opened**, and those off the box only with a
+password you kept, or after restoring the control plane from its own off-box
+backup with the recovery key ("Recovering a lost box"). `/root/sheerglass-backups` holds copies of the same
+database and key, made by upgrades.
+
+```sh
+rm -rf /var/lib/sheerglassd /root/sheerglass-backups
+rm -rf /var/lib/sheerglass                                        # the agent's state
+rm -rf /etc/sheerglass                                            # configs, tokens
+userdel sheerglass
+```
+
+*The apps' volumes and databases:*
+
+```sh
+ls /srv/sheerglass/volumes/*/                                     # what goes
+rm -rf /srv/sheerglass/volumes
+```
+
+*The backups on the box:*
+
+```sh
+rm -rf /srv/sheerglass/backups
+```
+
+*The rest of the data root.* If it is a volume of its own (step 1 of
+installing), delete that volume. This also deletes whatever else somebody put
+there, so look first. The names are those you gave `host-setup-plan.sh`:
+
+```sh
+ls -A /srv/sheerglass
+umount /srv/sheerglass
+lvremove <vg>/sheerglass                                          # asks; names the volume
+$EDITOR /etc/fstab                                                # remove the line of /srv/sheerglass
+rmdir /srv/sheerglass
+```
+
+Without a volume of its own: `rm -rf /srv/sheerglass/platform`, then `rmdir
+/srv/sheerglass`, which refuses if anything is left.
+
+*Images.* Docker keeps them, and other programs may use them too. Remove those of
+`/root/sheerglass-images.txt` that you don't need, one at a time: `docker image
+rm <image>`. It refuses one that a container still uses.
+
+*The registry login* in `/root/.docker/config.json`, if nothing else uses it:
+`docker logout ghcr.io`.
+
+**What stays elsewhere.** The backups off the box, until you delete them there
+(keep the recovery key as long as you keep them, and check that no other server
+uses the same repository); a personal copy of a dump or secret from step 1; and
+the `sheerglass` program on your computers: see "Removing the CLI" under
+"Updating the CLI on your computer".
+
+**A node without the server.** Move its apps to another node first, or save their
+data as in step 1. Then do steps 2 to 5 on that machine; it has only the agent's
+unit (`sheerglass-agent.service`), `/var/lib/sheerglass`,
+`/etc/sheerglass` and `/srv/sheerglass`, and perhaps the folders of step 4. Its
+on-box backups can't be opened by hand either.
+The server can't forget a node yet: it stays in the list as not seen, and
+`node.down` is raised once.
+
 ## Settings reference
 
 Generated from the settings registry; `go test ./internal/settings/ -run
