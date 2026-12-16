@@ -25,7 +25,9 @@ import (
 // never kept that should be made again. What is taken care of here is the
 // other mistake: making one again because its text changed and nothing else.
 
-// hashConfig is what a container's keyed config hash is of.
+// hashConfig is what a container's keyed config hash is of. It is bound to no
+// place, as a rename or a move must leave it as it is. The database has it only
+// inside encrypted columns, and who reads a container's labels reads its env.
 const hashConfig = "container-config"
 
 // sameConfig reports whether stored, a hash text of a stored assignment or of

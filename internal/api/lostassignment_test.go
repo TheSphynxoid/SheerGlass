@@ -175,6 +175,11 @@ func throughARenameAndAMove(t *testing.T, at func(b *releaseBox, stage string)) 
 		t.Fatal("fixture: no rename is under way")
 	}
 	at(b, "a rename under way")
+	// The engine refused the renames: the node has the generation, and runs
+	// the containers on under their old names.
+	box.gen = box.stored().Generation
+	box.report(nil)
+	at(b, "a rename that failed")
 	b.applyAll(t, "renamed")
 	if p := r.priorNames(r.box); len(p) != 0 {
 		t.Fatalf("fixture: still being renamed: %v", p)
