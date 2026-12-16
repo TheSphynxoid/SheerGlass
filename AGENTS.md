@@ -359,8 +359,8 @@ code:
   `TestPlatformOverviewOperatorOnly` keeps both to operators on the private
   listener. `TestPlatformOverviewAudited` writes a read to the platform log
   once an hour for each operator and node, and
-  `TestPlatformOverviewAuditedPerCredential` for each API token of theirs,
-  so a stolen one leaves a trace. In `internal/cli`,
+  `TestPlatformOverviewAuditedPerCredential` for each API token and
+  UI session of theirs, so a stolen one leaves a trace. In `internal/cli`,
   `TestPlatformStatusOutput`, `TestPlatformNodesFigures` and
   `TestPlatformNodesShow` keep the output to 80 columns, unknown figures a
   word and stale ones with their age.

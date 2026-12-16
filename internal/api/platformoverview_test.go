@@ -1118,8 +1118,9 @@ func TestPlatformOverviewAudited(t *testing.T) {
 }
 
 // The limit counts for each credential: somebody who reads with a stolen
-// token leaves a trace of their own, named by the token, also while the
-// owner's page and the owner's other token read all the time.
+// token or a stolen browser session leaves a trace of their own, also while
+// the owner's page and the owner's other token read all the time. An entry
+// names its token, and never a session.
 func TestPlatformOverviewAuditedPerCredential(t *testing.T) {
 	f, clock := overviewFixture(t, nil)
 	ctx := context.Background()
@@ -1128,13 +1129,14 @@ func TestPlatformOverviewAuditedPerCredential(t *testing.T) {
 	opal := putMember(t, f.st, org, "opal", RoleOwner, true)
 	own := putToken(t, f.st, org, opal.ID, kindPersonal, "laptop", []string{"admin"}, time.Time{})
 	stolen := putToken(t, f.st, org, opal.ID, kindPersonal, "old-laptop", []string{"admin"}, time.Time{})
-	ui := func() {
+	const ownSession, stolenSession = "hash-of-own-session", "hash-of-stolen-session"
+	ui := func(session string) {
 		t.Helper()
 		a, err := svc.SessionActor(ctx, opal.ID, org)
 		if err != nil {
 			t.Fatal(err)
 		}
-		a.SessionHash = "a-session"
+		a.SessionHash = session
 		if _, err := svc.PlatformOverview(ctx, a); err != nil {
 			t.Fatal(err)
 		}
@@ -1176,21 +1178,25 @@ func TestPlatformOverviewAuditedPerCredential(t *testing.T) {
 			}
 		}
 	}
-	ui()
+	ui(ownSession)
 	cli(own)
 	clock.Add(time.Minute)
-	ui()
+	ui(ownSession)
 	cli(stolen)
 	log := []string{"ui ", "cli " + id(own), "cli " + id(stolen)}
 	want("the stolen token", log...)
+	ui(stolenSession)
+	log = append(log, "ui ")
+	want("the stolen session", log...)
 	for range 3 {
 		clock.Add(time.Minute)
-		ui()
+		ui(ownSession)
+		ui(stolenSession)
 		cli(own)
 		cli(stolen)
 	}
 	want("within the hour", log...)
-	if raw := toJSON(t, platformEntries(t, f, "")); strings.Contains(raw, stolen) || strings.Contains(raw, hashToken(stolen)) || strings.Contains(raw, "a-session") {
+	if raw := toJSON(t, platformEntries(t, f, "")); strings.Contains(raw, stolen) || strings.Contains(raw, hashToken(stolen)) || strings.Contains(raw, ownSession) || strings.Contains(raw, stolenSession) {
 		t.Error("the log holds a token, its hash or a session")
 	}
 }

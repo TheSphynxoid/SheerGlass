@@ -315,21 +315,22 @@ type auditedReads struct {
 	last map[auditedRead]time.Time
 }
 
-// auditedRead is who read what. An API token counts for itself (token is its
-// id) and the UI as one (source): a stolen token leaves its own entries, also
-// while the owner's page reads all the time.
-type auditedRead struct{ account, name, token, source, action, target string }
+// auditedRead is who read what. Each API token (token is its id) and each UI
+// session (session is its hash, kept here alone) counts for itself: a stolen
+// one leaves its own entries, also while the owner's page reads all the time.
+type auditedRead struct{ account, name, token, session, source, action, target string }
 
 // auditRead writes e, a read of a's, to the platform log with the id of the
 // token it came with, unless the same read with the same credential was
-// written less than readAuditEvery ago. A read that could not be written is
-// an error and counts for nothing: the next one is written. The lock is held
-// while it is, so no read is answered on the strength of an entry that then
-// fails; and the time is taken under it, so of two reads at once none looks
-// like a clock set back.
+// written less than readAuditEvery ago. Of a UI session it names nothing: no
+// page lists sessions, so nobody could tell which one it was. A read that
+// could not be written is an error and counts for nothing: the next one is
+// written. The lock is held while it is, so no read is answered on the
+// strength of an entry that then fails; and the time is taken under it, so of
+// two reads at once none looks like a clock set back.
 func (s *Service) auditRead(ctx context.Context, a Actor, e audit.Entry) error {
 	r := &s.audited
-	k := auditedRead{a.Account, a.Name, a.TokenID, a.Source, e.Action, e.Target}
+	k := auditedRead{a.Account, a.Name, a.TokenID, a.SessionHash, a.Source, e.Action, e.Target}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := s.now()

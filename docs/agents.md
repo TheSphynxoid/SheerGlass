@@ -1813,8 +1813,8 @@ sheerglass platform cleanup run box             # clean up node box's images now
   `platform.hosts`, `platform.accounts` and `platform.audit.read`. The
   overview and a node's page are written at most once an hour (for each
   node) with one credential, however often they are read: each API token
-  counts for itself, and its entry has the token's id; the web UI counts as
-  one.
+  and each browser session counts for itself. A token's entry has its id; a
+  session's has source `ui` and doesn't say which session it was.
 - **Nodes are the box's, granted to organisations.** An organisation's
   apps are placed only on the nodes granted to it; with none, its deploy
   is refused and names `platform nodes grant`. `platform nodes` lists
