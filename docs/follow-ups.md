@@ -1177,16 +1177,26 @@ listed.
   --pin ...`. `login` could offer the pin of a listener it reaches.
 - **The self-backup does not hold `tls/server.key`.** A box rebuilt from
   backup gets a new key and a new pin, and every client needs the new pin.
-- **What a damaged record still stops.** A fragment or latest spec that can't
-  be opened stops only its app, until that app is deployed again. Until then
-  the app's own page, env, rename and move fail with an internal error, its
-  telemetry and backup targets stay as they were, and DNS records can't be
-  deleted. If the node's stored assignment can't stand in for the fragment
-  (it is sealed to an earlier key of the node, say), no other app on the node
-  can be deployed until that one is. A node's stored assignment that is itself
-  damaged stops every deploy on the node, and nothing repairs it. The box's own secrets
-  (the tunnel token, the DNS challenge token) stop every composition until
-  they are set again.
+- **What a damaged record still stops.** `columnCases` in
+  `internal/api/damaged_columns_test.go` has every encrypted column, what a
+  damaged value of it stops, and how it is repaired. More than its own app or
+  organisation:
+  - A node's stored assignment. Every deploy, poll and report of that node
+    fails, its containers keep running, and nothing repairs it. It can't just
+    be composed again from the fragments: the hash that a container from before
+    v0.14.0 runs with is only in the assignment, and can't be computed again
+    once the app was renamed or moved, or its dependencies changed. Such
+    containers would all be made again. Keeping those hashes in a second place
+    would make the repair safe.
+  - A setting of the default organisation. The server doesn't start, and there
+    is no command that sets one setting while it is stopped.
+  - The box's own secrets (the tunnel token, the DNS challenge token) stop
+    every composition until they are set again.
+- **Two damaged apps on one node whose key changed** (or whose stored
+  assignment doesn't have them): neither can be deployed, since each deploy
+  needs the other's part.
+- **A damaged app's own page, env, rename and move** fail with an internal
+  error until it is deployed again, and DNS records can't be deleted.
 - **An organisation whose key is lost and in no backup can't be removed,** so
   its host names and subnets stay taken. An operator's command that gives up
   the organisation's records would free them.

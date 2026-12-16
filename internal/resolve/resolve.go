@@ -443,6 +443,9 @@ func (r *resolver) parseOverrides() error {
 	r.ovr = map[string]map[string]string{}
 	r.domOvr = map[string]string{}
 	for _, o := range r.in.Overrides {
+		if o.Err != nil {
+			return fmt.Errorf("the stored override %q can't be read: set it again, or remove it with a reset", o.Path)
+		}
 		if sn, ok := strings.CutSuffix(o.Path, DomainOverrideSuffix); ok && sn != "" && !strings.Contains(sn, ".") {
 			if s, ok := r.in.App.Services[sn]; !ok || s.Expose == nil {
 				return fmt.Errorf("override %q: service %q has no expose in the spec", o.Path, sn)

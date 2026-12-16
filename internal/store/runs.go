@@ -48,6 +48,9 @@ var ErrRunFinished = errors.New("store: run already finished")
 // EnvNames and SecretNames are names only. PendingEnv holds `--env` values
 // until the agent fetches the run.
 type Run struct {
+	// Damaged: the command or the env it waits with can't be opened, so it
+	// can't be started.
+	Damaged                                                   bool
 	Org, ID, App, Service, Job, Trigger, Actor, NodeID, Image string
 	Command, EnvNames, SecretNames                            []string
 	PendingEnv                                                map[string]string
@@ -91,12 +94,18 @@ func (s *Store) scanRun(ctx context.Context, r rowScanner) (Run, error) {
 	}
 	var cmd, pend string
 	for _, p := range []struct {
-		col string
-		v   atrest.Sealed
-		d   *string
-	}{{"command_enc", cmdEnc, &cmd}, {"pending_env_enc", pendEnc, &pend}, {"error_enc", errEnc, &x.Error}} {
-		if *p.d, err = s.openText(ctx, "runs", p.col, x.Org, p.v, x.ID); err != nil {
+		col   string
+		v     atrest.Sealed
+		d     *string
+		needs string // what stands in for one that the run can't do without
+	}{{"command_enc", cmdEnc, &cmd, `["` + Unreadable + `"]`}, {"pending_env_enc", pendEnc, &pend, ""}, {"error_enc", errEnc, &x.Error, Unreadable}} {
+		var ok bool
+		if *p.d, ok, err = s.openRecord(ctx, "runs", p.col, x.Org, p.v, x.ID); err != nil {
 			return Run{}, err
+		}
+		if !ok {
+			*p.d = p.needs
+			x.Damaged = x.Damaged || p.col != "error_enc"
 		}
 	}
 	for _, p := range []struct {
@@ -362,7 +371,7 @@ func (nc *NodeScoped) AppendRunOutput(ctx context.Context, id string, offset int
 		}
 		cur, err := tx.st.openText(ctx, "runs", "output_enc", org, kept, id)
 		if err != nil {
-			return err
+			return err // never replaced by what comes after it
 		}
 		next := append([]byte(cur), b...)
 		if len(next) > MaxRunOutput {
@@ -396,9 +405,12 @@ func (sc *Scoped) RunOutput(ctx context.Context, id string, from int64) (data []
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	text, err := sc.st.openText(ctx, "runs", "output_enc", sc.Org(), sealed, id)
+	text, ok, err := sc.st.openRecord(ctx, "runs", "output_enc", sc.Org(), sealed, id)
 	if err != nil {
 		return nil, 0, 0, err
+	}
+	if !ok {
+		text = ""
 	}
 	kept := []byte(text)
 	first := total - int64(len(kept))

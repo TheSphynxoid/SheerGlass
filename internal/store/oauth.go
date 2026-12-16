@@ -59,8 +59,11 @@ type ApprovalHold struct {
 	RequestHash, State                                      string
 	AppID                                                   string // the app it acts on; "" for none
 	MaskedRequest                                           json.RawMessage
-	TargetGen                                               int64
-	CreatedAt, ExpiresAt, DecidedAt, TicketUntil            time.Time
+	// Damaged: the summary or the request can't be opened, so nobody can see
+	// what would be approved.
+	Damaged                                      bool
+	TargetGen                                    int64
+	CreatedAt, ExpiresAt, DecidedAt, TicketUntil time.Time
 }
 
 func joinScopes(s []string) string { return strings.Join(s, ",") }
@@ -628,14 +631,18 @@ func (s *Store) scanHold(ctx context.Context, r rowScanner) (ApprovalHold, error
 		return ApprovalHold{}, err
 	}
 	var err error
-	if h.Summary, err = s.openText(ctx, "approval_holds", "summary_enc", h.OrgID, summary, h.ID); err != nil {
+	var said, asked bool
+	if h.Summary, said, err = s.openRecord(ctx, "approval_holds", "summary_enc", h.OrgID, summary, h.ID); err != nil {
 		return ApprovalHold{}, err
 	}
-	masked, err := s.openText(ctx, "approval_holds", "masked_request_enc", h.OrgID, request, h.ID)
+	masked, asked, err := s.openRecord(ctx, "approval_holds", "masked_request_enc", h.OrgID, request, h.ID)
 	if err != nil {
 		return ApprovalHold{}, err
 	}
-	h.MaskedRequest = json.RawMessage(masked)
+	if h.MaskedRequest = json.RawMessage(masked); !asked {
+		h.MaskedRequest = json.RawMessage(`{}`)
+	}
+	h.Damaged = !said || !asked
 	h.CreatedAt, h.ExpiresAt, h.DecidedAt, h.TicketUntil = fromTS(created), fromTS(exp), fromTS(decided), fromTS(ticket)
 	return h, nil
 }

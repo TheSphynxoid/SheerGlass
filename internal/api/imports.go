@@ -312,17 +312,24 @@ func scanImportRow(row *sql.Row, id string, unseal func(org, column string, v at
 		return nil, err
 	}
 	text, err := unseal(ir.org, "spec_enc", spec)
+	if unreadable(err) {
+		text, err = []byte(`{}`), nil // it was never handed out, or is done
+	}
 	if err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(text, &ir.spec); err != nil {
 		return nil, fmt.Errorf("import %s: spec: %w", id, err)
 	}
-	if text, err = unseal(ir.org, "error_enc", errText); err != nil {
+	if text, err = unseal(ir.org, "error_enc", errText); unreadable(err) {
+		text = []byte(store.Unreadable)
+	} else if err != nil {
 		return nil, err
 	}
 	ir.errText = string(text)
-	if text, err = unseal(ir.org, "result_enc", result); err != nil {
+	if text, err = unseal(ir.org, "result_enc", result); unreadable(err) {
+		text = nil
+	} else if err != nil {
 		return nil, err
 	}
 	ir.result = string(text)

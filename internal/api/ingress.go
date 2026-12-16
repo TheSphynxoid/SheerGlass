@@ -168,6 +168,11 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 			continue
 		}
 		f := frags[app]
+		var a *spec.App
+		if err == nil {
+			// A domain override that can't be read hides a host as the spec does.
+			a, err = effectiveSpec(ctx, all, app, raw)
+		}
 		if unreadable(err) {
 			if damaged[app] != nil {
 				return nil, fmt.Errorf("fragment %s on %s: %w", app, nodeID, damaged[app])
@@ -179,10 +184,6 @@ func nodeRoutesAs(ctx context.Context, st *store.Store, all *store.Scoped, nodeI
 			out = append(out, hs...)
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		a, err := effectiveSpec(ctx, all, app, raw)
 		if err != nil {
 			return nil, fmt.Errorf("spec of %s: %w", app, err)
 		}

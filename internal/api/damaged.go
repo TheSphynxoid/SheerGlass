@@ -8,7 +8,6 @@ import (
 	"log"
 	"slices"
 
-	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
@@ -27,8 +26,7 @@ import (
 // unreadable reports a value that is stored and can't be opened, as against
 // a database that can't be read now.
 func unreadable(err error) bool {
-	return errors.Is(err, atrest.ErrCannotOpen) || errors.Is(err, atrest.ErrNewerVersion) ||
-		errors.Is(err, store.ErrWrongMasterKey) // one organisation's key is damaged: the box's opened at start
+	return store.IsUnreadable(err)
 }
 
 // readableRows is rows without the damaged ones, for a list that can do
@@ -50,7 +48,14 @@ func (s *Service) logDamaged(org string, r fragmentRow) {
 // logDamagedSpec is logDamaged for the latest spec of org's app.
 func (s *Service) logDamagedSpec(org, app string) {
 	if _, seen := s.damagedSeen.LoadOrStore("spec/"+org+"/"+app, true); !seen {
-		log.Printf("sheerglassd: the stored spec of app %s (organisation %s) can't be read; the app keeps what it runs, and its next deploy replaces it", app, org)
+		log.Printf("sheerglassd: the stored spec of app %s (organisation %s) can't be read; the app keeps what it runs but its scheduled jobs don't start, and its next deploy replaces it", app, org)
+	}
+}
+
+// logDamagedSettings is logDamaged for org's settings. err names the setting.
+func (s *Service) logDamagedSettings(org string, err error) {
+	if _, seen := s.damagedSeen.LoadOrStore("settings/"+org, true); !seen {
+		log.Printf("sheerglassd: %v; the organisation's backup jobs stay as they are, and it can't deploy, until the setting is saved again", err)
 	}
 }
 
@@ -279,8 +284,8 @@ func fit(c *model.Container, rolling, renames bool) error {
 }
 
 // carriedJobs is the backup jobs of app's resources in nodeID's stored
-// assignment, for an app whose latest spec can't be read. f is the app's part
-// on the node.
+// assignment, for an app whose latest spec, or whose organisation's settings,
+// can't be read. f is the app's part on the node.
 func carriedJobs(ctx context.Context, st *store.Store, all *store.Scoped, app, nodeID string, f *model.Assignment, kept *carried) ([]model.BackupJob, error) {
 	a, _, err := sealedNow(ctx, st, nodeID)
 	if err != nil {
@@ -302,7 +307,6 @@ func carriedJobs(ctx context.Context, st *store.Store, all *store.Scoped, app, n
 		}
 		out = append(out, j)
 	}
-	kept.specs = append(kept.specs, app)
 	if len(out) == 0 && len(f.Volumes) > 0 {
 		return nil, errNotCarried{"it has no backup job of the app"}
 	}

@@ -1,0 +1,743 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
+)
+
+// The guard for what a damaged value may stop. TestDamagedValueStopsOnlyItsOwn
+// goes through every encrypted column (store.SealedColumns), damages one value
+// at a time in a box with two organisations of two apps each on one node, and
+// wants everything else to go on. A new encrypted column needs a case here.
+
+// quietSpec is an app without a host name: nothing of it is in the ingress,
+// so only its own containers tell whether it was left out.
+const quietSpec = `name: quiet
+services:
+  worker:
+    image: nginx:1.27
+    secrets: [QUIET_KEY]
+    mounts:
+      /data: files
+resources:
+  files:
+    volume:
+      owner: "1000:1000"
+`
+
+// damage is one value that was damaged.
+type damage struct {
+	table, column string
+	org           string // "" for a node's
+	app           string // "" for an organisation's or a node's
+	name          string // of a secret, an override or a setting; a run's or an import's state
+	rowid         int64
+}
+
+func (d damage) String() string {
+	return strings.Trim(strings.Join([]string{d.table + "." + d.column, d.org, d.app, d.name}, " "), " ")
+}
+
+// reach is which apps a damaged value may keep from being deployed until it is
+// repaired.
+type reach int
+
+const (
+	stopsNothing reach = iota
+	stopsItsApp
+	stopsItsOrg
+	stopsTheBox
+)
+
+// columnCase says what a damaged value of a column may stop, and how it is
+// repaired.
+type columnCase struct {
+	// stops is what the value may stop; why is the reason when that is more
+	// than its own app. Nothing may ever be lost from the node.
+	stops func(d damage, started bool) (r reach, why string)
+	// repair does what the docs say to do; after it the value can be opened
+	// or is gone. nil: the value is a record that nothing needs again, or that
+	// the node sends again.
+	repair func(t *testing.T, b *columnBox, d damage)
+	record string // why repair is nil
+}
+
+func fixed(r reach, why string) func(damage, bool) (reach, string) {
+	return func(damage, bool) (reach, string) { return r, why }
+}
+
+const (
+	historyRecord = "a record of what was: it is shown as unreadable, or left out"
+	sentAgain     = "the node sends it again"
+)
+
+func columnCases() map[string]columnCase {
+	history := columnCase{stops: fixed(stopsNothing, ""), record: historyRecord}
+	return map[string]columnCase{
+		"app_fragments.fragment_enc": {stops: fixed(stopsItsApp, ""), repair: deployAgain},
+		"specs.raw_enc":              {stops: fixed(stopsItsApp, ""), repair: deployAgain},
+		"overrides.value_enc":        {stops: fixed(stopsItsApp, ""), repair: setOverrideAgain},
+		"secrets.value_enc": {repair: setSecretAgain, stops: func(d damage, _ bool) (reach, string) {
+			switch {
+			case d.app != backup.PlatformApp:
+				return stopsItsApp, ""
+			case d.name == ingress.TunnelTokenSecret:
+				return stopsTheBox, "the ingress can't be composed without the tunnel's token; an operator sets it again"
+			}
+			return stopsItsOrg, "its backups can't be composed without the password"
+		}},
+		"settings.value_enc": {repair: saveSettingAgain, stops: func(d damage, started bool) (reach, string) {
+			switch {
+			case !started:
+				return stopsNothing, "" // in memory
+			case d.org == org:
+				return stopsTheBox, "the box's own settings are the default organisation's; sheerglassd doesn't start without them"
+			}
+			return stopsItsOrg, "its deploys need its settings"
+		}},
+		"assignments.body_enc": {record: "nothing repairs it yet (docs/follow-ups.md)", stops: fixed(stopsTheBox,
+			"composed again from the fragments, the containers made before the node rolled would have another prior hash, and be made again")},
+		"assignments.applied_enc": {stops: fixed(stopsNothing, ""), record: "nothing reads it yet"},
+		"node_reports.body_enc":   {stops: fixed(stopsNothing, ""), record: sentAgain},
+
+		"runs.pending_env_enc":                history,
+		"runs.command_enc":                    history,
+		"runs.output_enc":                     history,
+		"runs.error_enc":                      history,
+		"approval_holds.summary_enc":          history,
+		"approval_holds.masked_request_enc":   history,
+		"deployments.error_enc":               history,
+		"deployments.warnings_enc":            history,
+		"backup_runs.error_enc":               history,
+		"imports.spec_enc":                    history,
+		"imports.error_enc":                   history,
+		"imports.result_enc":                  history,
+		"audit.data_enc":                      history,
+		"audit.old_hashes_enc":                history,
+		"notify_events.title_enc":             history,
+		"notify_events.body_enc":              history,
+		"notify_deliveries.last_error_enc":    history,
+		"notify_channels.disabled_reason_enc": history,
+		"notify_state.data_enc":               history,
+		"cleanup_runs.error_enc":              history,
+	}
+}
+
+func TestEveryEncryptedColumnHasADamageCase(t *testing.T) {
+	cases := columnCases()
+	for _, c := range store.SealedColumns {
+		k := c.Table + "." + c.New
+		cc, ok := cases[k]
+		switch {
+		case !ok:
+			t.Errorf("%s has no case in columnCases: say what a damaged value of it stops, and how it is repaired", k)
+		case cc.repair == nil && cc.record == "":
+			t.Errorf("%s: neither a repair nor the reason that it needs none", k)
+		}
+		delete(cases, k)
+	}
+	for k := range cases {
+		t.Errorf("columnCases has %s, which is not an encrypted column", k)
+	}
+}
+
+// columnBox is the box of the guard.
+type columnBox struct {
+	*fixture
+	acme store.Org
+	apps []deployedApp
+	was  map[string]string // the settings before the damage, by organisation and key
+}
+
+func (b *columnBox) app(orgID, name string) (deployedApp, bool) {
+	i := slices.IndexFunc(b.apps, func(a deployedApp) bool { return a.org == orgID && a.app == name })
+	if i < 0 {
+		return deployedApp{}, false
+	}
+	return b.apps[i], true
+}
+
+// newColumnBox is two organisations with an app that has a host name and one
+// that has none, all on one node, with a value in every encrypted column.
+func newColumnBox(t *testing.T) *columnBox {
+	t.Helper()
+	f, acme := twoOrgs(t, true)
+	ctx := context.Background()
+	f.keyNode(t)
+	if _, err := f.st.SetNodeRolling(ctx, f.nodeID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.SetNodeRenames(ctx, f.nodeID, true); err != nil {
+		t.Fatal(err)
+	}
+	b := &columnBox{fixture: f, acme: acme, apps: []deployedApp{
+		{org, "galerie", galerieSpec(t), galerieImages}, {org, "quiet", quietSpec, nil},
+		{acme.ID, "shop", acmeShopSpec, nil}, {acme.ID, "quiet", quietSpec, nil},
+	}}
+	for _, o := range []string{org, acme.ID} {
+		if err := f.vault.Set(ctx, allApps(f.st, o), "quiet", "QUIET_KEY", "quiet-value", "owner"); err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []struct{ app, path, value string }{
+			{"quiet", "worker.env.MODE", "night"},
+			{"galerie", "caddy.expose.domain", "photos.example.net"}, {"galerie", "api.env.WARN_DAYS", "7"},
+			{"shop", "web.expose.domain", "store.acme.test"}, {"shop", "web.env.MODE", "night"},
+		} {
+			if _, ok := b.app(o, v.app); !ok {
+				continue
+			}
+			if err := allApps(f.st, o).PutOverride(ctx, v.app, v.path, v.value, "owner"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, a := range b.apps {
+		deployAs(t, f, a.org, a.app, a.spec, a.images)
+	}
+	reportAllUp(t, f)
+
+	now := time.Now().UnixNano()
+	for _, o := range []string{org, acme.ID} {
+		for i, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO runs(org_id,id,app,service,trigger,actor,node_id,image,command,pending_env,timeout_ns,state,error,output,output_len,created_at)
+				VALUES(?,?,'quiet','worker','manual','o',?,'nginx:1.27','["true"]','{"A":"b"}',60000000000,'queued','','',0,?)`, []any{o, "rn-queued-" + o, f.nodeID, now}},
+			{`INSERT INTO runs(org_id,id,app,service,trigger,actor,node_id,image,command,timeout_ns,state,error,output,output_len,created_at,finished_at)
+				VALUES(?,?,'quiet','worker','manual','o',?,'nginx:1.27','["true"]',1,'failed','why','said',4,?,?)`, []any{o, "rn-done-" + o, f.nodeID, now, now}},
+			{`INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,request_hash,summary,masked_request,state,created_at,expires_at)
+				VALUES(?,?,'g','a','Deploy','r','deploy quiet','{}','pending',?,?)`, []any{"h-" + o, o, now, now + int64(time.Hour)}},
+			{`INSERT INTO backup_runs(org_id,seq,node_id,app,resource,target,kind,ok,error,size_bytes,at)
+				VALUES(?,99,?,'quiet','files','local','backup',0,'why',0,?)`, []any{o, f.nodeID, now}},
+			{`INSERT INTO imports(org_id,id,node_id,app,resource,spec,actor,created_at) VALUES(?,?,?,'quiet','files','{"kind":"volume"}','o',?)`,
+				[]any{o, "im-queued-" + o, f.nodeID, now}},
+			{`INSERT INTO imports(org_id,id,node_id,app,resource,spec,actor,created_at,done_at,ok,error,result) VALUES(?,?,?,'quiet','files','{}','o',?,?,0,'why','{}')`,
+				[]any{o, "im-done-" + o, f.nodeID, now, now}},
+			{`INSERT INTO notify_events(org_id,id,kind,severity,title,body,dedup_key,at) VALUES(?,?,'backup.failed','warning','t','b','k',?)`, []any{o, "ev-" + o, now}},
+			{`INSERT INTO notify_channels(org_id,id,name,kind,service,display,disabled_reason,created_by,created_at) VALUES(?,?,'c','url','generic','d','why','o',?)`, []any{o, "ch-" + o, now}},
+			{`INSERT INTO notify_deliveries(org_id,id,event_id,medium,channel_id,next_at,last_error,created_at) VALUES(?,?,?,'channel',?,?,'why',?)`,
+				[]any{o, "dl-" + o, "ev-" + o, "ch-" + o, now, now}},
+			{`INSERT INTO notify_state(org_id,key,data) VALUES(?,'k','{}')`, []any{o}},
+			{`INSERT INTO cleanup_runs(id,node_id,ok,error,started_at,finished_at) VALUES(?,?,0,'why',?,?)`, []any{"cl-" + o, f.nodeID, now, now}},
+		} {
+			if err := storetest.Exec(ctx, f.st, q.sql, q.args...); err != nil {
+				t.Fatalf("row %d: %v", i, err)
+			}
+		}
+	}
+	return b
+}
+
+// values is one value of column c for each thing it can belong to: an app's
+// secret, an organisation's setting, ... For a record, acme's newest alone.
+func (b *columnBox) values(t *testing.T, c store.SealedColumn, record bool) []damage {
+	t.Helper()
+	q := store.Unscoped(b.st, "find the values to damage")
+	has := func(col string) string {
+		var n int
+		if err := q.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM pragma_table_info('`+c.Table+`') WHERE name=?`, col).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return col
+		}
+		return "''"
+	}
+	name := "''"
+	switch c.Table {
+	case "secrets":
+		name = "name"
+	case "overrides":
+		name = "path"
+	case "settings":
+		name = "key"
+	case "runs":
+		name = "state"
+	case "imports":
+		name = "CASE done_at WHEN 0 THEN 'queued' ELSE 'done' END"
+	}
+	rows, err := q.QueryContext(context.Background(), `SELECT `+has("org_id")+` o, `+has("app")+` a, `+name+` n, MAX(rowid) FROM `+c.Table+` GROUP BY o, a, n`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []damage
+	for rows.Next() {
+		d := damage{table: c.Table, column: c.New}
+		if err := rows.Scan(&d.org, &d.app, &d.name, &d.rowid); err != nil {
+			t.Fatal(err)
+		}
+		if record && c.Org != "" && d.org != b.acme.ID || record && d.name == "" && len(out) > 0 {
+			continue
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s.%s: the box has no value to damage", c.Table, c.New)
+	}
+	return out
+}
+
+// hurt damages d's value; a column that is empty there gets one that no key
+// opens.
+func (b *columnBox) hurt(t *testing.T, d damage) {
+	t.Helper()
+	ctx := context.Background()
+	q := store.Unscoped(b.st, "damage a value")
+	var v []byte
+	if err := q.QueryRowContext(ctx, `SELECT `+d.column+` FROM `+d.table+` WHERE rowid=?`, d.rowid).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	if v == nil {
+		v = append([]byte{'S', 'G', 1}, bytes.Repeat([]byte{9}, 60)...)
+	}
+	v[len(v)-1] ^= 1
+	if _, err := q.ExecContext(ctx, `UPDATE `+d.table+` SET `+d.column+`=? WHERE rowid=?`, v, d.rowid); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func deployAgain(t *testing.T, b *columnBox, d damage) {
+	a, _ := b.app(d.org, d.app)
+	if _, err := tryDeploy(b.fixture, a.org, a.app, a.spec, a.images); err != nil {
+		t.Errorf("repair: deploy %s again: %v", d.app, err)
+	}
+}
+
+func setOverrideAgain(t *testing.T, b *columnBox, d damage) {
+	ctx, svc, a := context.Background(), b.srv.Service(), OwnerActor(d.org, SourceCLI)
+	var err error
+	if svcName, host := strings.CutSuffix(d.name, ".expose.domain"); host {
+		value := map[string]string{"galerie": "photos.example.net", "shop": "store.acme.test"}[d.app]
+		_, err = svc.SetDomain(ctx, a, d.app, svcName, value, false)
+	} else {
+		err = svc.SetEnv(ctx, a, d.app, strings.Replace(d.name, ".env.", ".", 1), "night")
+	}
+	if err != nil {
+		t.Errorf("repair: set %s again: %v", d.name, err)
+	}
+}
+
+func setSecretAgain(t *testing.T, b *columnBox, d damage) {
+	ctx, svc, a := context.Background(), b.srv.Service(), OwnerActor(d.org, SourceCLI)
+	a.Operator = true
+	if _, err := svc.SetSecret(ctx, a, d.app, d.name, "set-again-value"); err != nil {
+		t.Errorf("repair: set the secret %s/%s again: %v", d.app, d.name, err)
+	}
+}
+
+func saveSettingAgain(t *testing.T, b *columnBox, d damage) {
+	a := OwnerActor(d.org, SourceCLI)
+	a.Operator = true
+	// The value it had, from the box this one is a copy of.
+	v := b.settingWas(t, d)
+	if d.name == "cloudflare.zones" && d.org != org {
+		v = json.RawMessage(`[]`) // from before v0.16.0: it can only be cleared
+	}
+	if _, err := b.srv.Service().SaveSettings(context.Background(), a, SettingsRequest{Values: map[string]json.RawMessage{d.name: v}}, false); err != nil {
+		t.Errorf("repair: save %s again: %v", d.name, err)
+	}
+}
+
+func (b *columnBox) settingWas(t *testing.T, d damage) json.RawMessage {
+	t.Helper()
+	v, ok := b.was[d.org+" "+d.name]
+	if !ok {
+		t.Fatalf("no value of %s", d.name)
+	}
+	return json.RawMessage(v)
+}
+
+// start does what sheerglassd does at its start.
+func (b *columnBox) start() error {
+	ctx, svc := context.Background(), b.srv.Service()
+	if _, err := svc.RecomposeStale(ctx, org); err != nil {
+		return fmt.Errorf("recompose: %w", err)
+	}
+	if err := svc.SettleApps(ctx, time.Now()); err != nil {
+		return fmt.Errorf("settle: %w", err)
+	}
+	// It goes on past a damaged fragment, and names it in its error, which
+	// sheerglassd logs (TestBackfillGoesOnPastADamagedFragment).
+	if err := svc.ResealAll(ctx); err != nil && !strings.Contains(err.Error(), "fragment ") {
+		return fmt.Errorf("reseal: %w", err)
+	}
+	return nil
+}
+
+// nodeWorks wants the node's calls answered, with the other organisation's
+// queued work in them.
+func (b *columnBox) nodeWorks(t *testing.T, d damage) {
+	t.Helper()
+	ctx := context.Background()
+	if a, err := b.node.PollKey(ctx, b.nodeID, 0, "v0.18.0", false); err != nil || a.Assignment == nil {
+		t.Errorf("the node's poll: %v", err)
+	}
+	after, _ := nodeAssignment(t, b.fixture, b.nodeID)
+	rep := Report{}
+	for _, c := range after.Containers {
+		rep.Containers = append(rep.Containers, ContainerState{Name: c.Name, State: StateRunning, Health: HealthOK})
+	}
+	if err := b.node.Report(ctx, b.nodeID, rep); err != nil {
+		t.Errorf("the node's report: %v", err)
+	}
+	other := org
+	if d.org == org {
+		other = b.acme.ID
+	}
+	if d.table != "runs" && d.table != "imports" {
+		other = "" // only what is queued is looked at below
+	}
+	runs, err := b.node.NodeRuns(ctx, b.nodeID, 10)
+	if err != nil {
+		t.Errorf("the node's runs: %v", err)
+	} else if other != "" && !slices.ContainsFunc(runs.Runs, func(r NodeRun) bool { return r.ID == "rn-queued-"+other }) {
+		t.Errorf("the other organisation's run is not handed out: %+v", runs.Runs)
+	}
+	reqs, err := b.node.BackupRequests(ctx, b.nodeID)
+	if err != nil {
+		t.Errorf("the node's backup requests: %v", err)
+	} else if other != "" && !slices.ContainsFunc(reqs, func(r BackupRequest) bool { return r.ID == "im-queued-"+other }) {
+		t.Errorf("the other organisation's import is not handed out: %+v", reqs)
+	}
+	if _, err := b.node.CleanupImages(ctx, b.nodeID); err != nil {
+		t.Errorf("the node's images: %v", err)
+	}
+	if err := b.node.BackupResult(ctx, b.nodeID, BackupResult{Org: org, App: "quiet", Resource: "files", Target: backup.LocalTarget, Kind: backup.KindBackup, OK: true, At: time.Now()}); err != nil {
+		t.Errorf("the node's backup result: %v", err)
+	}
+}
+
+// readsWork wants what an organisation's people see, and the server's own
+// passes, to go on: orgs without the one whose settings can't be read.
+func (b *columnBox) readsWork(t *testing.T, orgs ...string) {
+	t.Helper()
+	ctx, svc := context.Background(), b.srv.Service()
+	for _, o := range orgs {
+		a := OwnerActor(o, SourceCLI)
+		a.Account = "someone"
+		sc := allApps(b.st, o)
+		for what, f := range map[string]func() error{
+			"status":      func() error { _, err := svc.Status(ctx, a); return err },
+			"apps":        func() error { _, err := svc.Apps(ctx, a); return err },
+			"ps":          func() error { _, err := svc.PS(ctx, a, PSFilter{}); return err },
+			"deployments": func() error { _, err := svc.Deployments(ctx, a, "quiet", 0); return err },
+			"runs":        func() error { _, err := svc.Runs(ctx, a, "quiet", ""); return err },
+			"output":      func() error { _, _, _, err := sc.RunOutput(ctx, "rn-done-"+o, 0); return err },
+			"import":      func() error { _, err := svc.ImportStatus(ctx, a, "im-done-"+o); return err },
+			"backups":     func() error { _, err := svc.Backups(ctx, a); return err },
+			"holds":       func() error { _, err := sc.Holds(ctx, ""); return err },
+			"events":      func() error { _, err := sc.PendingNotifyEvents(ctx, false, 10); return err },
+			"channels":    func() error { _, err := sc.NotifyChannels(ctx, false); return err },
+			"deliveries":  func() error { _, err := sc.DueDeliveries(ctx, time.Now(), false, 10); return err },
+			"states":      func() error { _, err := sc.NotifyStates(ctx, ""); return err },
+			"audit":       func() error { _, err := b.log.List(ctx, sc, audit.Filter{}); return err },
+		} {
+			if err := f(); err != nil {
+				t.Errorf("%s of %s: %v", what, o, err)
+			}
+		}
+	}
+	if _, err := b.st.CleanupRuns(ctx, b.nodeID, 0); err != nil {
+		t.Errorf("cleanup runs: %v", err)
+	}
+	if err := svc.JobTick(ctx, time.Now()); err != nil {
+		t.Errorf("the job pass: %v", err)
+	}
+	// With a lost key it can note nothing of that organisation, and says so.
+	if err := svc.NotifyWatch(ctx, time.Now()); err != nil && len(orgs) > 1 {
+		t.Errorf("the watch pass: %v", err)
+	}
+}
+
+func TestDamagedValueStopsOnlyItsOwn(t *testing.T) {
+	src := newColumnBox(t)
+	ctx := context.Background()
+	was := map[string]string{}
+	rows, err := storetest.Read(t, src.st).QueryContext(ctx, `SELECT org_id, key, value FROM settings`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var o, k, v string
+		if err := rows.Scan(&o, &k, &v); err != nil {
+			t.Fatal(err)
+		}
+		was[o+" "+k] = v
+	}
+	rows.Close()
+	path := filepath.Join(t.TempDir(), "copy.db")
+	if err := src.st.Backup(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	db, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(t *testing.T) (*columnBox, string) {
+		path := filepath.Join(t.TempDir(), "state.db")
+		if err := os.WriteFile(path, db, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return &columnBox{fixture: src.reopened(t, path), acme: src.acme, apps: src.apps, was: was}, path
+	}
+	before, _ := nodeAssignment(t, src.fixture, src.nodeID)
+	cases := columnCases()
+	for _, c := range store.SealedColumns {
+		cc, ok := cases[c.Table+"."+c.New]
+		if !ok {
+			continue // TestEveryEncryptedColumnHasADamageCase
+		}
+		for _, d := range src.values(t, c, cc.record != "") {
+			for _, started := range []bool{false, true} {
+				if !started && cc.record != "" {
+					continue // nothing of a record is kept in memory
+				}
+				when := "running"
+				if started {
+					when = "after a start"
+				}
+				t.Run(d.table+"."+d.column+"/"+strings.Join([]string{map[bool]string{true: "default", false: "acme"}[d.org == org], d.app, d.name}, " ")+"/"+when, func(t *testing.T) {
+					b, path := open(t)
+					stops, why := cc.stops(d, started)
+					if !started {
+						// What a server that runs has in memory.
+						for _, o := range []string{org, b.acme.ID} {
+							if _, err := b.srv.Service().Status(ctx, OwnerActor(o, SourceCLI)); err != nil {
+								t.Fatal(err)
+							}
+						}
+						b.hurt(t, d)
+					} else {
+						b.hurt(t, d)
+						if err := b.st.Close(); err != nil {
+							t.Fatal(err)
+						}
+						b.fixture = src.reopened(t, path)
+						if d.table == "settings" && stops == stopsTheBox {
+							// So sheerglassd serves nothing: what the docs say to do
+							// is to put a backup back.
+							if _, err := b.holder.For(ctx, org); err == nil || !strings.Contains(err.Error(), d.name) {
+								t.Errorf("the settings load: %v, want an error that names %s", err, d.name)
+							}
+							return
+						}
+						if err := b.start(); err != nil && stops != stopsTheBox {
+							t.Errorf("at the start: %v", err)
+						}
+					}
+					if d.table == "assignments" && stops == stopsTheBox {
+						// Nothing is composed: the node keeps what it runs.
+						for _, a := range b.apps {
+							if _, err := tryDeploy(b.fixture, a.org, a.app, a.spec, a.images); err == nil {
+								t.Errorf("%s of %s was deployed", a.app, a.org)
+							}
+						}
+						if _, _, err := b.st.Assignment(ctx, b.nodeID); !store.IsUnreadable(err) {
+							t.Errorf("the stored assignment was replaced: %v", err)
+						}
+						return
+					}
+					if stops != stopsTheBox {
+						b.nodeWorks(t, d)
+					}
+					stopped := func(a deployedApp) bool {
+						switch stops {
+						case stopsItsApp:
+							return a.org == d.org && a.app == d.app
+						case stopsItsOrg:
+							return a.org == d.org
+						case stopsTheBox:
+							return true
+						}
+						return false
+					}
+					for _, a := range b.apps {
+						if a.app == "galerie" {
+							a.images = map[string]string{"api": galerieImages["api"], "web": galerieImages["web"], "caddy": "ghcr.io/x/galerie-caddy@sha256:ddd"}
+						} else {
+							a.images = map[string]string{"web": "nginx:1.28", "worker": "nginx:1.28"}
+							delete(a.images, map[bool]string{true: "web", false: "worker"}[a.app == "quiet"])
+						}
+						if stopped(a) {
+							continue
+						}
+						if _, err := tryDeploy(b.fixture, a.org, a.app, a.spec, a.images); err != nil {
+							t.Errorf("%s of %s can't be deployed: %v", a.app, a.org, err)
+						}
+					}
+					switch stops {
+					case stopsTheBox:
+					case stopsItsOrg:
+						b.readsWork(t, map[bool]string{true: b.acme.ID, false: org}[d.org == org])
+					default:
+						b.readsWork(t, org, b.acme.ID)
+					}
+					if stops == stopsItsApp {
+						sameNode(t, b.fixture, before, d.org, d.app)
+					} else {
+						sameNode(t, b.fixture, before, "", "")
+					}
+					if cc.repair != nil {
+						cc.repair(t, b, d)
+						if _, err := storetest.Plain(ctx, b.st, d.table, c.Old, "rowid=?", d.rowid); err != nil && d.table != "specs" { // an older spec stays as it is
+							t.Errorf("after the repair: %v", err)
+						}
+						for _, a := range b.apps {
+							if _, err := tryDeploy(b.fixture, a.org, a.app, a.spec, a.images); err != nil {
+								t.Errorf("after the repair, %s of %s can't be deployed: %v", a.app, a.org, err)
+							}
+						}
+						sameNode(t, b.fixture, before, "", "")
+						b.nodeWorks(t, d)
+					}
+					if t.Failed() && why != "" {
+						t.Logf("it may stop more: %s", why)
+					}
+				})
+			}
+		}
+	}
+}
+
+// An organisation whose records key is lost stops by itself: what it has
+// keeps running and everyone else goes on, also after a start. It is what
+// docs/install.md says under "An organisation's key is lost".
+func TestLostKeyStopsOnlyItsOrg(t *testing.T) {
+	src := newColumnBox(t)
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := src.st.Backup(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := nodeAssignment(t, src.fixture, src.nodeID)
+	lost := src.reopened(t, path)
+	if _, err := store.Unscoped(lost.st, "lose a key").ExecContext(ctx, `DELETE FROM data_keys WHERE org_id=? AND purpose='records'`, src.acme.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := lost.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b := &columnBox{fixture: src.reopened(t, path), acme: src.acme, apps: src.apps}
+	if err := b.start(); err != nil {
+		t.Errorf("at the start: %v", err)
+	}
+	b.nodeWorks(t, damage{})
+	for _, a := range b.apps {
+		_, err := tryDeploy(b.fixture, a.org, a.app, a.spec, a.images)
+		if mine := a.org == b.acme.ID; mine != (err != nil) {
+			t.Errorf("deploy %s of %s: %v", a.app, a.org, err)
+		}
+	}
+	sameNode(t, b.fixture, before, "", "")
+	b.readsWork(t, org)
+}
+
+// hurtAndStarted is b's copy with one value damaged, after a start.
+func hurtAndStarted(t *testing.T, b *columnBox, table, column, where string, args ...any) *columnBox {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := b.st.Backup(context.Background(), path); err != nil {
+		t.Fatal(err)
+	}
+	f := b.reopened(t, path)
+	damageCell(t, f, table, column, where, args...)
+	return &columnBox{fixture: f, acme: b.acme, apps: b.apps}
+}
+
+// What can't be read counts as different in the checks of the save that
+// repairs it: a login isn't sent to another registry, and no new repository is
+// taken from someone who is no operator.
+func TestRepairingASettingKeepsItsChecks(t *testing.T) {
+	src := newColumnBox(t)
+	ctx := context.Background()
+	if err := src.vault.Set(ctx, allApps(src.st, src.acme.ID), settings.PlatformApp, settings.RegistryPullTokenVault, "pull-token-value", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"registry": "needs the token again", "backup.targets": "needs an operator"} {
+		b := hurtAndStarted(t, src, "settings", "value_enc", "org_id=? AND key=?", src.acme.ID, key)
+		value := any("ghcr.io/elsewhere")
+		if key == "backup.targets" {
+			value = []config.TargetConf{acmeNAS}
+		}
+		_, err := b.srv.Service().SaveSettings(ctx, adminOf(b.acme.ID), settingsRequest(t, map[string]any{key: value}), false)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", key, err, want)
+		}
+	}
+}
+
+// A run whose command or env can't be read is never handed to the node.
+func TestDamagedRunIsNotStarted(t *testing.T) {
+	src := newColumnBox(t)
+	ctx := context.Background()
+	for _, column := range []string{"command_enc", "pending_env_enc"} {
+		id := "rn-queued-" + src.acme.ID
+		b := hurtAndStarted(t, src, "runs", column, "org_id=? AND id=?", src.acme.ID, id)
+		got, err := b.node.NodeRuns(ctx, b.nodeID, 10)
+		if err != nil || slices.ContainsFunc(got.Runs, func(r NodeRun) bool { return r.ID == id }) {
+			t.Errorf("%s: the node gets %+v, %v", column, got.Runs, err)
+		}
+		if r, err := b.srv.Service().RunInfo(ctx, OwnerActor(b.acme.ID, SourceCLI), id); err != nil || r.State != store.RunFailed || !strings.Contains(r.Error, "start it again") {
+			t.Errorf("%s: the run is %s (%s), %v", column, r.State, r.Error, err)
+		}
+	}
+}
+
+// Nobody approves what can't be read.
+func TestDamagedHoldCannotBeApproved(t *testing.T) {
+	for _, column := range []string{"summary_enc", "masked_request_enc"} {
+		h := newHoldFixture(t)
+		ctx := context.Background()
+		id := h.hold(t)
+		damageCell(t, h.fixture, "approval_holds", column, "id=?", id)
+		a := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: SourceUI, Access: adminOf(org).Access}
+		if err := h.srv.Service().decide(ctx, a, id, "approved", "approval.approve", ticketFor, nil); err != errHoldUnreadable {
+			t.Errorf("%s: approving it: %v", column, err)
+		}
+		if err := h.srv.Service().decide(ctx, a, id, "denied", "approval.deny", 0, nil); err != nil {
+			t.Errorf("%s: denying it: %v", column, err)
+		}
+	}
+}
+
+// While an organisation's settings can't be read, what it holds for approval
+// can't be told: an agent's every action is held.
+func TestUnreadableSettingsHoldAnAgentsActions(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	if _, err := h.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, h.fixture, "blog")
+	a := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: SourceUI, Access: adminOf(org).Access}
+	if r, err := h.srv.Service().assessRisk(ctx, a, "Deploy", HeldRequest{Path: map[string]string{"app": "blog"}, Body: []byte(toJSON(t, DeployRequest{Spec: blogSpec}))}); err != nil || r.Risky {
+		t.Fatalf("fixture: an unchanged deploy is held: %+v, %v", r, err)
+	}
+	damageCell(t, h.fixture, "settings", "value_enc", "org_id=? AND key='domain'", org)
+	h.srv.service.settings = settings.NewHolder(org, settingsLoad(h.settings, h.st))
+	r, err := h.srv.Service().assessRisk(ctx, a, "Deploy", HeldRequest{Path: map[string]string{"app": "blog"}, Body: []byte(toJSON(t, DeployRequest{Spec: blogSpec}))})
+	if err != nil || !r.Risky || !strings.Contains(r.Summary, "settings can't be read") {
+		t.Errorf("%+v, %v", r, err)
+	}
+}

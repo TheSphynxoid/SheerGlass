@@ -288,6 +288,9 @@ func (s *Service) zoneBoundary(ctx context.Context, org string, cur, zones []con
 			continue
 		}
 		snap, err := s.snapshot(ctx, o.ID)
+		if unreadable(err) {
+			return "the settings of another organisation can't be read, so which zones it manages can't be told; it saves the damaged one again first", nil
+		}
 		if err != nil {
 			return "", err
 		}

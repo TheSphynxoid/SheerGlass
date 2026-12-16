@@ -172,6 +172,13 @@ code:
   or another, away from the runs, copies, log reads, imports and backup
   results of another node; a new `nodeOnly` route that takes an id besides
   the node's own must be added to its table.
+- `internal/api` guards what a value that can't be opened may stop.
+  `TestDamagedValueStopsOnlyItsOwn` damages a value of every encrypted column
+  in turn, in a running server and after a start, and wants every other app
+  and organisation to deploy, the node's calls answered and nothing gone from
+  its assignment. A new encrypted column needs an entry in `columnCases`
+  (`TestEveryEncryptedColumnHasADamageCase`): what it may stop, with the
+  reason when that is more than its own app, and how it is repaired.
 - `internal/store` guards the migrations: `TestMigrationNumbering` (names
   `NNNN_name.sql`, contiguous from 0001), `TestMigrationsAreNotEdited`
   (every file's hash is in `internal/store/migrations.sum`) and

@@ -85,6 +85,7 @@ type fixture struct {
 	node     *Client
 	nodeID   string
 	nodeTok  string
+	opts     Options // the server's, for reopened
 }
 
 func galerieSpec(t *testing.T) string {
@@ -169,7 +170,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, owner: testClient(t, hs.URL, ownerTok)}
+	f := &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, owner: testClient(t, hs.URL, ownerTok), opts: opts}
 	reg, err := NewClient(hs.URL, "").Register(ctx, joinTok, NodeInfo{
 		Name: "box", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 4, MemoryMB: 8192,
 	}, "")
@@ -188,6 +189,31 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 		t.Fatal(err)
 	}
 	return f
+}
+
+// reopened is a server started on the database at path, a copy of f's:
+// nothing is in memory yet, no setting and no key.
+func (f *fixture) reopened(t *testing.T, path string) *fixture {
+	t.Helper()
+	st, err := storetest.Open(t, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	log := audit.New(st)
+	vault := secrets.New(log)
+	ss := settings.NewStore(vault, log)
+	holder := settings.NewHolder(org, settingsLoad(ss, st))
+	opts := f.opts
+	opts.Store, opts.Audit, opts.Vault, opts.Settings, opts.SettingsStore = st, log, vault, holder, ss
+	if opts.Cloudflare != nil {
+		opts.Cloudflare = newFakeCloudflare()
+	}
+	srv := New(opts)
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(hs.Close)
+	return &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, opts: opts,
+		owner: testClient(t, hs.URL, f.owner.Token), node: testClient(t, hs.URL, f.node.Token), nodeID: f.nodeID, nodeTok: f.nodeTok}
 }
 
 // seedSettings stores values (setting key to a Go value; nil is skipped)

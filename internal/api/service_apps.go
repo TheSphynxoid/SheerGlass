@@ -188,7 +188,7 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 			}
 			x := ExposedDomain{Service: sn, Domain: e.Domain, FileDomain: e.Domain}
 			if o, ok := dom[sn]; ok {
-				x.Domain, x.Overridden = o.Value, true
+				x.Domain, x.Overridden = o.Value, true // "" for one that can't be read
 			}
 			d.Exposed = append(d.Exposed, x)
 		}
@@ -267,7 +267,7 @@ func (s *Service) deployments(ctx context.Context, sc *store.Scoped, app string,
 	}
 	if _, _, err := sc.LatestSpec(ctx, app); errors.Is(err, store.ErrNotFound) {
 		return nil, serviceErr(KindNotFound, "app %q not found", app)
-	} else if err != nil {
+	} else if err != nil && !unreadable(err) {
 		return nil, err
 	}
 	ds, err := sc.DeploymentsLimit(ctx, app, limit)

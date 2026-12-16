@@ -149,6 +149,10 @@ func (s *Service) JobTick(ctx context.Context, now time.Time) error {
 				continue
 			}
 			sp, err := storedApp(ctx, sc, app)
+			if unreadable(err) {
+				s.logDamagedSpec(org, app) // its jobs fire again once it is deployed
+				continue
+			}
 			if err != nil {
 				fail(fmt.Errorf("jobs: %s/%s: %w", org, app, err))
 				continue

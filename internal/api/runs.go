@@ -971,6 +971,9 @@ func (s *Service) endRun(ctx context.Context, nc *store.NodeScoped, org, id, sta
 // prepareRun resolves r's container. why is set (names only, never a
 // value) when the run cannot be prepared; err is for store failures.
 func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, r store.Run, now time.Time) (NodeRun, string, error) {
+	if r.Damaged {
+		return NodeRun{}, "could not prepare the run: its stored command or env can't be read; start it again", nil
+	}
 	// Keyed by organisation and app: two organisations a node serves may
 	// each have an app of the name.
 	key := r.Org + "\x00" + r.App

@@ -264,7 +264,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return DeployResponse{}, err
 	}
 	if early != "" {
-		if err := s.refuseChanging(ctx, sc, app, early); err != nil {
+		if err := s.refuseDeploying(ctx, sc, app, early); err != nil {
 			return DeployResponse{}, err
 		}
 	}
@@ -508,7 +508,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	var gens map[string]int64
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
-		if err := s.refuseChanging(ctx, txs, app, appID); err != nil {
+		if err := s.refuseDeploying(ctx, txs, app, appID); err != nil {
 			return err
 		}
 		// The settings as they are now: a save between the checks above
@@ -545,12 +545,15 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			if o == a.Org {
 				continue
 			}
+			was := in.orgs[o].snap
 			now, err := s.snapshot(ctx, o)
-			if err != nil {
+			if unreadable(err) && was == nil {
+				continue // still as when its jobs were carried over
+			}
+			if err != nil && !unreadable(err) {
 				return err
 			}
-			was := in.orgs[o].snap
-			if !reflect.DeepEqual(now.Backup.Targets, was.Backup.Targets) || now.Backup.OffboxDefault != was.Backup.OffboxDefault {
+			if err != nil || was == nil || !reflect.DeepEqual(now.Backup.Targets, was.Backup.Targets) || now.Backup.OffboxDefault != was.Backup.OffboxDefault {
 				return errDeployRetry{msg: fmt.Sprintf("the composition of a node of app %s changed while it was deploying; deploy again", app)}
 			}
 		}

@@ -122,7 +122,7 @@ func (s *Store) CleanupRuns(ctx context.Context, nodeID string, limit int) ([]mo
 		if err := rows.Scan(&r.RunID, &r.RequestID, &ok, &errText, &removed, &r.FreedBytes, &st, &fin); err != nil {
 			return nil, err
 		}
-		if r.Error, err = s.openText(ctx, "cleanup_runs", "error_enc", "", errText, r.RunID); err != nil {
+		if r.Error, _, err = s.openRecord(ctx, "cleanup_runs", "error_enc", "", errText, r.RunID); err != nil {
 			return nil, err
 		}
 		r.OK = ok != 0
@@ -137,7 +137,8 @@ func (s *Store) CleanupRuns(ctx context.Context, nodeID string, limit int) ([]mo
 
 // NodeDeployment is one done or running deployment of an app with a fragment on a
 // node: its id, the images it was given (service to image, for build
-// services) and the spec it deployed (nil when that version is gone).
+// services) and the spec it deployed (nil when that version is gone or can't
+// be opened).
 type NodeDeployment struct {
 	Org, App, ID string
 	SpecVersion  int
@@ -179,11 +180,13 @@ func (nc *NodeScoped) NodeDeployments(ctx context.Context, perApp int) ([]NodeDe
 			return nil, err
 		}
 		if found.Valid {
-			spec, err := nc.st.openText(ctx, "specs", "raw_enc", d.Org, raw, d.App, d.SpecVersion)
+			spec, ok, err := nc.st.openRecord(ctx, "specs", "raw_enc", d.Org, raw, d.App, d.SpecVersion)
 			if err != nil {
 				return nil, err
 			}
-			d.Spec = []byte(spec)
+			if ok {
+				d.Spec = []byte(spec)
+			}
 		}
 		if err := json.Unmarshal([]byte(images), &d.Images); err != nil {
 			return nil, fmt.Errorf("store: deployment %s: images: %w", d.ID, err)

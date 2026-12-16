@@ -132,6 +132,25 @@ func (s *Service) refuseChanging(ctx context.Context, tx *store.Scoped, app, id 
 	return nil
 }
 
+// refuseDeploying is refuseChanging for a deploy of app. One whose fragment
+// can't be opened may be deployed while it changes: its settle needs the
+// fragment, and only a deploy replaces it. The change itself is made.
+func (s *Service) refuseDeploying(ctx context.Context, tx *store.Scoped, app, id string) error {
+	err := s.refuseChanging(ctx, tx, app, id)
+	var busy *errAppChanging
+	if !errors.As(err, &busy) {
+		return err
+	}
+	rows, rerr := appFragmentRows(ctx, tx, app)
+	if rerr != nil {
+		return rerr
+	}
+	if slices.ContainsFunc(rows, func(r fragmentRow) bool { return r.damaged != nil }) {
+		return nil
+	}
+	return err
+}
+
 // The points at which node work held while its app changes runs the
 // beforeHeldTx test hook: heldRead once it has read the app's id, before
 // its other reads; heldTx once those are done, before its transaction.

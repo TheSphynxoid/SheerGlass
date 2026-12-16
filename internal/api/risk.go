@@ -163,15 +163,21 @@ func (s *Service) assessRisk(ctx context.Context, a Actor, method string, req He
 		return r, err
 	}
 	snap, err := s.snapshot(ctx, a.Org)
-	if err != nil {
+	why := ""
+	switch {
+	case unreadable(err):
+		why = " (this organisation's settings can't be read, so every action is held for approval)"
+	case err != nil:
 		return Risk{}, err
+	case slices.Contains(snap.AgentExtraRisky, method):
+		why = " (this organisation holds this kind of action for approval)"
 	}
-	if slices.Contains(snap.AgentExtraRisky, method) {
+	if why != "" {
 		r.Risky = true
 		if r.Summary == "" {
 			r.Summary = method
 		}
-		r.Summary += " (this organisation holds this kind of action for approval)"
+		r.Summary += why
 	}
 	return r, nil
 }

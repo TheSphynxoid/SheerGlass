@@ -45,7 +45,8 @@ type orgInputs struct {
 	// names targets would have them: each one's own name.
 	damaged map[string]string
 	// snap is the settings targets were read under: a deploy checks, in
-	// its transaction, that the backup settings are still these.
+	// its transaction, that the backup settings are still these. nil: they
+	// can't be read, and the backup jobs are the stored assignment's.
 	snap *settings.Snapshot
 }
 
@@ -271,6 +272,11 @@ func (s *Service) nodeInputs(ctx context.Context, nodeIDs []string, override map
 	in := &nodeInputs{orgs: map[string]orgInputs{}}
 	for _, org := range orgs {
 		snap, err := snapOf(org)
+		if unreadable(err) && org != def {
+			s.logDamagedSettings(org, err)
+			in.orgs[org] = orgInputs{prefix: prefix[org]}
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -530,7 +536,8 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 		return nil, nil, err
 	}
 	for _, p := range parts {
-		from := jobInputs{st: tx, nodeID: nodeID, targets: in.orgs[p.all.Org()].targets, damaged: in.orgs[p.all.Org()].damaged, kept: kept}
+		from := jobInputs{st: tx, nodeID: nodeID, targets: in.orgs[p.all.Org()].targets, damaged: in.orgs[p.all.Org()].damaged,
+			unread: in.orgs[p.all.Org()].snap == nil, kept: kept}
 		for _, app := range p.apps {
 			jobs, err := backupJobs(ctx, p.all, app, p.frags[app], from)
 			if err != nil {

@@ -11,6 +11,49 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
+// A deployment whose text can't be opened goes on, and the text stays as it
+// is: what is shown in its place is never stored.
+func TestDamagedDeploymentTextStaysAsItIs(t *testing.T) {
+	ctx := context.Background()
+	s := seedRehome(t)
+	sc := scopeAll(s, "o1")
+	ds, err := sc.Deployments(ctx, "shop")
+	if err != nil || len(ds) == 0 {
+		t.Fatal(ds, err)
+	}
+	d := ds[0]
+	d.Error, d.Warnings = "why", []string{"careful"}
+	if err := sc.PutDeployment(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	cells := func() (e, w []byte) {
+		if err := s.db.QueryRow(`SELECT error_enc, warnings_enc FROM deployments WHERE id=?`, d.ID).Scan(&e, &w); err != nil {
+			t.Fatal(err)
+		}
+		return e, w
+	}
+	mustExec(t, s.db, `UPDATE deployments SET error_enc=`+flipLast("error_enc")+`, warnings_enc=`+flipLast("warnings_enc")+` WHERE id=?`, d.ID)
+	e0, w0 := cells()
+	got, err := sc.Deployment(ctx, d.ID)
+	if err != nil || got.Error != Unreadable || !slices.Equal(got.Warnings, []string{Unreadable}) {
+		t.Fatalf("%q %q, %v", got.Error, got.Warnings, err)
+	}
+	got.State = "done"
+	if err := sc.PutDeployment(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if e, w := cells(); !bytes.Equal(e, e0) || !bytes.Equal(w, w0) {
+		t.Error("the damaged text was replaced")
+	}
+	got.Error, got.Warnings = "another", nil
+	if err := sc.PutDeployment(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = sc.Deployment(ctx, d.ID); err != nil || got.State != "done" || got.Error != "another" || got.Warnings != nil {
+		t.Errorf("a new text: %+v, %v", got, err)
+	}
+}
+
 // TestDamagedValueIsNeverWrittenBack damages a value and runs each path of
 // the store that reads a value and writes it again: the path fails, and the
 // cell stays as it is, for someone to put the row back from a backup.

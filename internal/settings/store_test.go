@@ -915,8 +915,8 @@ func TestSettingsReadFailureIsAnError(t *testing.T) {
 	}
 	for what, read := range map[string]func() error{
 		"Snapshot": func() error { _, err := f.s.Snapshot(ctx, allApps(f.st, "default")); return err },
-		"Commit": func() error {
-			_, _, err := f.s.Commit(ctx, "owner", allApps(f.st, "default"), vals(t, "domain", "example.org"))
+		"Holder": func() error {
+			_, err := NewHolder("default", f.snapshot).For(ctx, "default")
 			return err
 		},
 	} {
@@ -926,6 +926,51 @@ func TestSettingsReadFailureIsAnError(t *testing.T) {
 		}
 		if err != nil && (strings.Contains(err.Error(), "example.net") || strings.Contains(err.Error(), "20001")) {
 			t.Errorf("%s: the error carries a value", what)
+		}
+	}
+}
+
+// Two settings that can't be read are repaired by saving each, in either
+// order, or by a reset. Until the last one is, no snapshot is published, so
+// none has a default in the place of a value that is there.
+func TestSaveRepairsADamagedSetting(t *testing.T) {
+	ctx := context.Background()
+	fix := map[string]map[string]json.RawMessage{
+		"ingress.local_port": vals(t, "ingress.local_port", 20002), "domain": vals(t, "domain", "example.org"),
+	}
+	reset := map[string]map[string]json.RawMessage{
+		"ingress.local_port": {"ingress.local_port": json.RawMessage("null")}, "domain": {"domain": json.RawMessage("null")},
+	}
+	for name, how := range map[string]map[string]map[string]json.RawMessage{"save": fix, "reset": reset} {
+		for _, order := range [][2]string{{"domain", "ingress.local_port"}, {"ingress.local_port", "domain"}} {
+			t.Run(name+" "+order[0]+" first", func(t *testing.T) {
+				f := newStoreFixture(t)
+				sc := allApps(f.st, "default")
+				for _, v := range []map[string]json.RawMessage{vals(t, "ingress.local_port", 20001), vals(t, "domain", "example.net"), vals(t, "registry", "ghcr.io/x")} {
+					if _, _, err := f.s.Commit(ctx, "owner", sc, v); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE settings SET value_enc=(SELECT value_enc FROM settings WHERE key='registry')
+					WHERE key IN ('ingress.local_port','domain')`); err != nil {
+					t.Fatal(err)
+				}
+				h := NewHolder("default", f.snapshot)
+				then := 0
+				snap, changes, err := f.s.Save(ctx, "owner", sc, how[order[0]], h, func(old, _ *Snapshot, _ []Change) { then++ })
+				if err != nil || len(changes) != 1 || !changes[0].Unread || !slices.Equal(snap.Unread, []string{order[1]}) {
+					t.Fatalf("the first: %+v, %v", changes, err)
+				}
+				if _, err := h.For(ctx, "default"); err == nil || !strings.Contains(err.Error(), order[1]) || then != 0 {
+					t.Errorf("with %s still damaged: %v, applied %d times", order[1], err, then)
+				}
+				if snap, _, err = f.s.Save(ctx, "owner", sc, how[order[1]], h, func(old, _ *Snapshot, _ []Change) { then++ }); err != nil || len(snap.Unread) != 0 || then != 1 {
+					t.Fatalf("the second: %v, applied %d times", err, then)
+				}
+				if got, err := h.For(ctx, "default"); err != nil || got.Registry != "ghcr.io/x" || (name == "save") != (got.Domain == "example.org") {
+					t.Errorf("the settings after it: %+v, %v", got, err)
+				}
+			})
 		}
 	}
 }

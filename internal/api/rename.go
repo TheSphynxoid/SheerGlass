@@ -1190,8 +1190,16 @@ func (s *Service) noteRenameReport(ctx context.Context, nodeID string, rep Repor
 		}
 		for _, app := range apps {
 			if here[app] {
-				if err := s.confirmReported(ctx, all, o.Prefix, ingID, app, present); err != nil {
+				err := s.confirmReported(ctx, all, o.Prefix, ingID, app, present)
+				if err != nil && !unreadable(err) {
 					return err
+				}
+				// What can't be read of one app waits for its deploy; the
+				// renames of the others are recorded.
+				if err != nil {
+					if _, seen := s.damagedSeen.LoadOrStore("rename/"+org+"/"+app, true); !seen {
+						log.Printf("sheerglassd: the renames of app %s (organisation %s) wait until it is deployed again: what is stored of it can't be read", app, org)
+					}
 				}
 			}
 			if nodeID != ingID {

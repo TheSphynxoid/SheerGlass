@@ -254,10 +254,10 @@ func (sc *Scoped) scanEvent(ctx context.Context, r rowScanner, extra ...any) (No
 		return NotifyEvent{}, err
 	}
 	var err error
-	if e.Title, err = sc.st.openText(ctx, "notify_events", "title_enc", sc.Org(), title, e.ID); err != nil {
+	if e.Title, _, err = sc.st.openRecord(ctx, "notify_events", "title_enc", sc.Org(), title, e.ID); err != nil {
 		return NotifyEvent{}, err
 	}
-	if e.Body, err = sc.st.openText(ctx, "notify_events", "body_enc", sc.Org(), body, e.ID); err != nil {
+	if e.Body, _, err = sc.st.openRecord(ctx, "notify_events", "body_enc", sc.Org(), body, e.ID); err != nil {
 		return NotifyEvent{}, err
 	}
 	e.Box, e.At = box != 0, fromTS(at)
@@ -319,7 +319,7 @@ func (sc *Scoped) scanChannel(ctx context.Context, r rowScanner) (NotifyChannel,
 	if err != nil {
 		return NotifyChannel{}, err
 	}
-	c.DisabledReason, err = sc.st.openText(ctx, "notify_channels", "disabled_reason_enc", sc.Org(), reason, c.ID)
+	c.DisabledReason, _, err = sc.st.openRecord(ctx, "notify_channels", "disabled_reason_enc", sc.Org(), reason, c.ID)
 	c.Box, c.Enabled, c.CreatedAt = box != 0, enabled != 0, fromTS(at)
 	return c, err
 }
@@ -369,8 +369,9 @@ func (sc *Scoped) PutNotifyChannel(ctx context.Context, c NotifyChannel) error {
 			sql.Named("enabled", boolInt(c.Enabled)), sql.Named("config_failures", c.ConfigFailures),
 			sql.Named("disabled_reason", reason)}
 		n, err := rowsAffected(tx.Q().ExecContext(ctx, `UPDATE notify_channels SET name=@name,box=@box,kind=@kind,service=@service,
-			display=@display,enabled=@enabled,config_failures=@config_failures,disabled_reason_enc=@disabled_reason
-			WHERE org_id=@sg_org AND id=@id`, args...))
+			display=@display,enabled=@enabled,config_failures=@config_failures,
+			disabled_reason_enc=CASE WHEN @keep_reason THEN disabled_reason_enc ELSE @disabled_reason END
+			WHERE org_id=@sg_org AND id=@id`, append(args, sql.Named("keep_reason", c.DisabledReason == Unreadable))...))
 		if err != nil || n > 0 {
 			return err
 		}
@@ -617,7 +618,7 @@ func (sc *Scoped) DueDeliveries(ctx context.Context, now time.Time, box bool, li
 			&lastErr, &created, &sent); err != nil {
 			return nil, err
 		}
-		if d.LastError, err = sc.st.openText(ctx, "notify_deliveries", "last_error_enc", sc.Org(), lastErr, d.ID); err != nil {
+		if d.LastError, _, err = sc.st.openRecord(ctx, "notify_deliveries", "last_error_enc", sc.Org(), lastErr, d.ID); err != nil {
 			return nil, err
 		}
 		d.NextAt, d.CreatedAt, d.SentAt = fromTS(next), fromTS(created), fromTS(sent)
@@ -687,12 +688,12 @@ func (sc *Scoped) scanState(ctx context.Context, r rowScanner) (NotifyState, err
 	if err := r.Scan(&st.Key, &open, &st.Severity, &since, &sent, &sealed); err != nil {
 		return NotifyState{}, err
 	}
-	data, err := sc.st.openText(ctx, "notify_state", "data_enc", sc.Org(), sealed, st.Key)
+	data, ok, err := sc.st.openRecord(ctx, "notify_state", "data_enc", sc.Org(), sealed, st.Key)
 	if err != nil {
 		return NotifyState{}, err
 	}
 	st.Open, st.PendingSince, st.LastSentAt = open != 0, fromTS(since), fromTS(sent)
-	if data != "" {
+	if ok && data != "" {
 		st.Data = []byte(data)
 	}
 	return st, nil

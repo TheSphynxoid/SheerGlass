@@ -112,6 +112,9 @@ type Snapshot struct {
 	NotifyAllowedPrivateHosts []string
 	// Cleanup is the nodes' image cleanup (cleanup.*, server).
 	Cleanup Cleanup
+	// Unread are the keys whose stored value can't be opened, at their
+	// default here (Store.Repairing). A snapshot in use has none.
+	Unread []string
 }
 
 // Cleanup is when and how much each node's agent cleans up: Time is HH:MM

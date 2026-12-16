@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
@@ -263,6 +265,33 @@ func (s *Store) openText(ctx context.Context, table, column, org string, v atres
 	}
 	b, err := s.unseal(ctx, table, column, org, row, v)
 	return string(b), err
+}
+
+// Unreadable is shown in place of a record's text that can't be opened. It is
+// never stored: a write that has it leaves the column as it is.
+const Unreadable = "(can't be opened)"
+
+// IsUnreadable reports the error of a value that is stored and can't be
+// opened, as against a database that can't be read now. A wrong master key is
+// one organisation's damaged key: the box's own were opened with it.
+func IsUnreadable(err error) bool {
+	return errors.Is(err, atrest.ErrCannotOpen) || errors.Is(err, atrest.ErrNewerVersion) || errors.Is(err, ErrWrongMasterKey)
+}
+
+var unreadableLogged sync.Map // by the value's place
+
+// openRecord is openText for the text of a record that work goes on without
+// (an error, an output, a notice): one that can't be opened stops nothing. ok
+// is then false, the text Unreadable, and its place is logged once.
+func (s *Store) openRecord(ctx context.Context, table, column, org string, v atrest.Sealed, key ...any) (text string, ok bool, err error) {
+	text, err = s.openText(ctx, table, column, org, v, key...)
+	if !IsUnreadable(err) {
+		return text, err == nil, err
+	}
+	if _, seen := unreadableLogged.LoadOrStore(fmt.Sprint(table, ".", column, "/", org, "/", key), true); !seen {
+		log.Printf("sheerglassd: %s.%s of %v (organisation %q) can't be opened; it is left out", table, column, key, org)
+	}
+	return Unreadable, false, nil
 }
 
 // JoinHashes is the text audit.old_hashes_enc holds for an entry: its hash,

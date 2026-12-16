@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -113,7 +115,7 @@ func sameNode(t *testing.T, f *fixture, before *model.Assignment, orgID, app str
 		case !ok:
 			t.Errorf("container %s is gone", c.Name)
 		case of(c.Labels, orgID, app) && !reflect.DeepEqual(unsealedPart(now, whole), unsealedPart(c, whole)):
-			t.Errorf("container %s changed", c.Name)
+			t.Errorf("container %s changed: %s", c.Name, firstDiff(unsealedPart(now, whole), unsealedPart(c, whole)))
 		case c.Labels[resolve.LabelApp] == resolve.PlatformApp && now.ConfigHash != c.ConfigHash && c.Name != ingress.CaddyName && c.Name != telemetry.OtelName: // sg-otel joins a new app's network
 			t.Errorf("platform container %s would be recreated", c.Name)
 		}
@@ -162,7 +164,11 @@ func unsealedPart(c model.Container, whole bool) model.Container {
 	if whole {
 		return c
 	}
-	return plainView(&model.Assignment{Containers: []model.Container{c}}).Containers[0]
+	p := plainView(&model.Assignment{Containers: []model.Container{c}}).Containers[0]
+	// A start seals all of the env when the spec that tells which are secret
+	// can't be read. The hash is of the plain values.
+	p.Env, p.SecretEnv = nil, nil
+	return p
 }
 
 // caddyDials is where sg-caddy sends each host.
@@ -351,8 +357,8 @@ networks:
 // A part that the stored assignment can't stand in for is never left out:
 // nothing is composed.
 func TestDamagedPartThatCannotBeCarriedIsRefused(t *testing.T) {
-	for name, spoil := range map[string]func(*testing.T, *fixture){
-		"another node key": func(t *testing.T, f *fixture) {
+	for name, spoil := range map[string]func(*testing.T, *fixture, string){
+		"another node key": func(t *testing.T, f *fixture, _ string) {
 			k2, err := seal.GenerateKey()
 			if err != nil {
 				t.Fatal(err)
@@ -361,10 +367,12 @@ func TestDamagedPartThatCannotBeCarriedIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"a damaged assignment": func(t *testing.T, f *fixture) { damageCell(t, f, "assignments", "body_enc", "node_id=?", f.nodeID) },
-		"not in the assignment": func(t *testing.T, f *fixture) {
+		"a damaged assignment": func(t *testing.T, f *fixture, _ string) {
+			damageCell(t, f, "assignments", "body_enc", "node_id=?", f.nodeID)
+		},
+		"not in the assignment": func(t *testing.T, f *fixture, app string) {
 			a, _ := nodeAssignment(t, f, f.nodeID)
-			a.Containers = slices.DeleteFunc(a.Containers, func(c model.Container) bool { return of(c.Labels, org, "galerie") })
+			a.Containers = slices.DeleteFunc(a.Containers, func(c model.Container) bool { return of(c.Labels, org, app) })
 			b, err := json.Marshal(a)
 			if err != nil {
 				t.Fatal(err)
@@ -373,33 +381,71 @@ func TestDamagedPartThatCannotBeCarriedIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"an older assignment": func(t *testing.T, f *fixture, _ string) {
+			if _, err := store.Unscoped(f.st, "age it").ExecContext(context.Background(), `UPDATE assignments SET generation=generation-1 WHERE node_id=?`, f.nodeID); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"an agent that can't finish its rename": func(t *testing.T, f *fixture, app string) {
+			a, _ := nodeAssignment(t, f, f.nodeID)
+			for i := range a.Containers {
+				if of(a.Containers[i].Labels, org, app) {
+					a.Containers[i].PriorName = "sg-before"
+				}
+			}
+			b, err := json.Marshal(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.st.PutAssignment(context.Background(), f.nodeID, b); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.st.SetNodeRenames(context.Background(), f.nodeID, false); err != nil {
+				t.Fatal(err)
+			}
+		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			f, acme, _ := damagedBox(t)
-			damageFragmentOf(t, f, org, "galerie")
-			spoil(t, f)
-			q := store.Unscoped(f.st, "the stored assignment")
-			read := func() (b []byte) {
-				if err := q.QueryRowContext(context.Background(), `SELECT body_enc FROM assignments WHERE node_id=?`, f.nodeID).Scan(&b); err != nil {
+		// Without a host name only the containers tell that it is left out.
+		for _, hurt := range []deployedApp{{org, "galerie", galerieSpec(t), galerieImages}, {org, "quiet", quietSpec, nil}} {
+			t.Run(name+", "+hurt.app, func(t *testing.T) {
+				f, acme, _ := damagedBox(t)
+				ctx := context.Background()
+				if err := f.vault.Set(ctx, allApps(f.st, org), "quiet", "QUIET_KEY", "quiet-value", "owner"); err != nil {
 					t.Fatal(err)
 				}
-				return b
-			}
-			was := read()
-			if _, err := tryDeploy(f, acme.ID, "shop", acmeShopSpec, map[string]string{"web": "nginx:1.28"}); err == nil {
-				t.Error("the node was composed without the damaged app's part")
-			}
-			if !slices.Equal(read(), was) {
-				t.Error("the stored assignment changed")
-			}
-			// Its own deploy needs no part of it, but it compares with the
-			// assignment.
-			if name != "a damaged assignment" {
-				if _, err := tryDeploy(f, org, "galerie", galerieSpec(t), galerieImages); err != nil {
-					t.Errorf("deploy of the damaged app: %v", err)
+				// The last of them, so that its fragment is of the newest generation.
+				deployAs(t, f, hurt.org, "quiet", quietSpec, nil)
+				deployAs(t, f, hurt.org, hurt.app, hurt.spec, map[string]string{"worker": "nginx:1.29", "api": "ghcr.io/x/galerie-api@sha256:abc",
+					"web": galerieImages["web"], "caddy": galerieImages["caddy"]})
+				damageFragmentOf(t, f, hurt.org, hurt.app)
+				spoil(t, f, hurt.app)
+				q := store.Unscoped(f.st, "the stored assignment")
+				read := func() (b []byte) {
+					if err := q.QueryRowContext(ctx, `SELECT body_enc FROM assignments WHERE node_id=?`, f.nodeID).Scan(&b); err != nil {
+						t.Fatal(err)
+					}
+					return b
 				}
-			}
-		})
+				was := read()
+				if _, err := tryDeploy(f, acme.ID, "shop", acmeShopSpec, map[string]string{"web": "nginx:1.28"}); err == nil {
+					t.Error("the node was composed without the damaged app's part")
+				}
+				// Its host is still its own, though its containers can't be told.
+				if _, err := tryDeploy(f, org, "thief", exposedSpec("thief", "galerie.example.net"), nil); err == nil || !strings.Contains(err.Error(), "already exposed by app galerie") {
+					t.Errorf("another app takes galerie's host: %v", err)
+				}
+				if !slices.Equal(read(), was) {
+					t.Error("the stored assignment changed")
+				}
+				// Its own deploy needs no part of it, but it compares with the
+				// assignment.
+				if name != "a damaged assignment" {
+					if _, err := tryDeploy(f, hurt.org, hurt.app, hurt.spec, hurt.images); err != nil {
+						t.Errorf("deploy of the damaged app: %v", err)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -550,8 +596,9 @@ func TestDeployOverADamagedSpecNeverPassesUncompared(t *testing.T) {
 	}
 }
 
-// An app of before v0.16.0 whose names are known from its fragment alone
-// keeps them when a deploy repairs that fragment.
+// An app of before v0.16.0 whose names are known from its fragment, but for
+// one, keeps them when a deploy repairs that fragment. Without the part that
+// is carried over they would be new ones, and every container made again.
 func TestRepairKeepsUnrecordedNames(t *testing.T) {
 	r := newRenameRig(t)
 	all := allApps(r.st, org)
@@ -564,7 +611,8 @@ func TestRepairKeepsUnrecordedNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := store.Unscoped(r.st, "damage a value")
-	if _, err := q.ExecContext(r.ctx, `DELETE FROM objects WHERE org_id=? AND app_id=(SELECT id FROM apps WHERE org_id=? AND name='galerie')`, org, org); err != nil {
+	if _, err := q.ExecContext(r.ctx, `DELETE FROM objects WHERE org_id=?1 AND app_id=(SELECT id FROM apps WHERE org_id=?1 AND name='galerie')
+		AND rowid<>(SELECT MIN(rowid) FROM objects WHERE org_id=?1 AND app_id=(SELECT id FROM apps WHERE org_id=?1 AND name='galerie'))`, org); err != nil {
 		t.Fatal(err)
 	}
 	mine := func() (names []string) {
@@ -589,8 +637,17 @@ func TestRepairKeepsUnrecordedNames(t *testing.T) {
 func TestDamagedAppOnANodeThatStopsRolling(t *testing.T) {
 	f, acme, _ := damagedBox(t)
 	ctx := context.Background()
+	// Containers made before the node rolled, which have a prior hash.
+	for _, on := range []bool{false, true} {
+		if err := f.srv.noteRolling(ctx, f.nodeID, "box", on); err != nil {
+			t.Fatal(err)
+		}
+	}
 	damageFragmentOf(t, f, acme.ID, "shop")
 	before, _ := nodeAssignment(t, f, f.nodeID)
+	if c, _ := container(before, objName(t, f.st, acme.ID, "shop", "web")); c.PriorHash == "" || c.PriorHash == c.ConfigHash {
+		t.Fatal("fixture: no prior hash")
+	}
 	for _, on := range []bool{false, true} {
 		if err := f.srv.noteRolling(ctx, f.nodeID, "box", on); err != nil {
 			t.Fatalf("rolling %v: %v", on, err)
@@ -625,4 +682,87 @@ func TestCarriedRecordIsLogged(t *testing.T) {
 		}
 	}
 	noneIn(t, "the log", logs.String(), []string{sessionSecret, dbPassword, "shop.acme.test"})
+}
+
+// firstDiff names the fields two containers differ in, never a value.
+func firstDiff(a, b model.Container) string {
+	var out []string
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	for i := range va.NumField() {
+		if !reflect.DeepEqual(va.Field(i).Interface(), vb.Field(i).Interface()) {
+			out = append(out, va.Type().Field(i).Name)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// An app whose fragment is damaged after a move is stored and before it is
+// settled can be deployed, which lets the move settle.
+func TestDeployRepairsAnAppThatIsBeingMoved(t *testing.T) {
+	r := newMoveRig(t, func(c *moveRigConf) {
+		c.rolling = true
+		c.fixture = func(o *fixtureConf) { o.Options.Data = postgres.New(fixedPassword{}, postgres.Options{}) }
+	})
+	ctx := context.Background()
+	before, _ := storedAssignment(t, r.fixture)
+	r.svc.moveFault = func(step string) error {
+		if step == "settle" {
+			return errors.New("the server died")
+		}
+		return nil
+	}
+	if res := r.move(t, "perline"); res.State != store.AppMoving {
+		t.Fatalf("the move's state %q, want moving", res.State)
+	}
+	r.svc.moveFault = nil
+	damageFragmentOf(t, r.fixture, r.acme.ID, "perline")
+	if err := r.svc.SettleApps(ctx, time.Now()); err == nil {
+		t.Fatal("fixture: it settles as it is")
+	}
+	perline := strings.Replace(galerieOffboxSpec(t), "name: galerie", "name: perline", 1)
+	if _, err := r.svc.Deploy(ctx, OwnerActor(r.acme.ID, SourceCLI), "perline", DeployRequest{Spec: perline, Images: moveImages}); err != nil {
+		t.Fatalf("its deploy: %v", err)
+	}
+	if err := r.svc.SettleApps(ctx, time.Now()); err != nil {
+		t.Errorf("settle: %v", err)
+	}
+	if st, _, err := allApps(r.st, r.acme.ID).AppState(ctx, "perline"); err != nil || st != store.AppStateNone {
+		t.Errorf("state %q, %v", st, err)
+	}
+	after, _ := storedAssignment(t, r.fixture)
+	sameContainers(t, "repaired while moving", before, after, nil)
+}
+
+// A report records the renames of the apps after a damaged one.
+func TestReportConfirmsRenamesPastADamagedApp(t *testing.T) {
+	r := newRenameRig(t)
+	r.complete(renameVersion)
+	r.renamesOn(r.box, r.far)
+	r.throughCaddy()
+	r.pass(later(0))
+	var present []ContainerState
+	for name := range r.priorNames(r.box) {
+		present = append(present, ContainerState{Name: name, State: StateRunning})
+	}
+	var apps []string
+	legacy, err := allApps(r.st, org).LegacyApps(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, app := range legacy {
+		if rows, err := appFragmentRows(r.ctx, allApps(r.st, org), app); err == nil && len(r.nextNames(app)) > 0 &&
+			slices.ContainsFunc(rows, func(f fragmentRow) bool { return f.node == r.box }) {
+			apps = append(apps, app)
+		}
+	}
+	if len(apps) < 2 {
+		t.Fatalf("fixture: %v wait for their renames on box, want two", apps)
+	}
+	damageCell(t, &fixture{st: r.st}, "app_fragments", "fragment_enc", "org_id=? AND app=? AND node_id=?", org, apps[0], r.box)
+	r.report(r.box, Report{Generation: r.gen(r.box), Containers: present})
+	for _, app := range apps[1:] {
+		if n := r.nextNames(app); len(n) != 0 {
+			t.Errorf("%s still waits for %v", app, n)
+		}
+	}
 }

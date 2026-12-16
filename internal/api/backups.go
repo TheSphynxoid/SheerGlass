@@ -255,6 +255,9 @@ func runs(ctx context.Context, sc *store.Scoped, app, resource string) ([]backup
 			return nil, err
 		}
 		text, err := sc.Unseal(ctx, "backup_runs", "error_enc", row, sealed)
+		if unreadable(err) {
+			text, err = []byte(store.Unreadable), nil
+		}
 		if err != nil {
 			return nil, err
 		}

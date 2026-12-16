@@ -1640,18 +1640,35 @@ Make sure that it is the one your recovery key gives.
 
 **A damaged record.** When the stored state or the latest spec of an app can't
 be opened, only that app is affected, and the server's log names it. Its
-containers keep running as they are, and other apps deploy as before. Deploy
-the app again from its `sheerglass.yaml`: that replaces the record. Compare the
-file with what runs first, because SheerGlass can't tell what a deploy over a
-damaged spec takes away. An agent's deploy is held for that reason.
+containers keep running as they are, and other apps deploy as before. Its
+scheduled jobs don't start while the spec can't be read. Deploy the app again
+from its `sheerglass.yaml`: that replaces the record. Compare the file with
+what runs first, because SheerGlass can't tell what a deploy over a damaged
+spec takes away. An agent's deploy is held for that reason.
 `sheerglass redeploy` needs the stored spec, so it is refused.
 
-When a backup password can't be opened, the deploys of its organisation are
-refused, and the message names it: set the same password again.
-`RESTIC_LOCAL_PASSWORD` was generated. If nobody kept a copy, it is in the
-backups of the state database.
+Other damaged values are named when something needs them, and setting them
+again repairs them:
 
-If the node's stored assignment can't stand in for the app's record, no other
+- **A domain or an env value set in the dashboard:** the app can't be deployed
+  until you set the value again or reset it (`sheerglass domain`,
+  `sheerglass env`). Its containers and its host name stay as they are.
+- **A backup password:** the deploys of its organisation are refused. Set the
+  same password again. `RESTIC_LOCAL_PASSWORD` was generated. If nobody kept a
+  copy, it is in the backups of the state database. Backups made with the old
+  password still need the old one.
+- **A setting of an organisation:** after the next start of the server, that
+  organisation can't deploy and its backup jobs stay as they are, until the
+  setting is saved again. If several are damaged, save each.
+- **A setting of the default organisation:** the server still runs until it is
+  restarted, and saving the setting again repairs it. After that it doesn't
+  start, and names the setting. Put back a backup of the state database
+  ("Rolling back by hand", "Recovering a lost box").
+- **A run, an import or a request that waits for approval:** it can't be
+  carried out. Start it again. In a list, what can't be opened is shown as
+  `(can't be opened)`.
+
+If the node's stored assignment can't stand in for an app's record, no other
 app on that node can be deployed until this one is, because its containers
 would be removed. The deploy fails with an internal error, and the server's log
 names the app and the reason.

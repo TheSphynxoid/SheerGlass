@@ -107,6 +107,14 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	// The dry run compares with the settings as they are now; a save
 	// compares with the snapshot it replaces, read under the save lock.
 	cur, err := s.snapshot(ctx, a.Org)
+	if unreadable(err) {
+		// The save that repairs it. The checks below take what can't be read
+		// for a change: a target or a login that is sent somewhere else.
+		var sc *store.Scoped
+		if sc, err = s.scope(ctx, a, authz.SettingsWrite); err == nil {
+			cur, _, err = s.ss.Repairing(ctx, sc)
+		}
+	}
 	if err != nil {
 		return SettingsResult{}, err
 	}
@@ -198,7 +206,7 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 		}
 		return nil
 	}
-	_, _, err = s.ss.SaveChecked(ctx, a.Name, sc, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
+	saved, _, err := s.ss.SaveChecked(ctx, a.Name, sc, req.Values, s.settings, check, func(old, snap *settings.Snapshot, _ []settings.Change) {
 		ran = true
 		if h := s.afterSettingsCommit.Load(); h != nil {
 			(*h)()
@@ -219,6 +227,11 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	})
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
+	}
+	if len(saved.Unread) > 0 {
+		res.Effects = []string{}
+		res.Warnings = append(res.Warnings, "saved, but it takes effect only once these settings, which can't be read, are saved again too: "+strings.Join(saved.Unread, ", "))
+		return res, nil
 	}
 	if !ran && g == settings.GroupPublic && proposed.Public.Mode != settings.PublicOff {
 		// Saving the same values changes nothing, so no apply ran; for the
@@ -835,7 +848,7 @@ func (s *Service) settingViews(ctx context.Context, org string, operator bool, e
 		if d := loaded[o]; d != nil {
 			return d, nil
 		}
-		_, rows, err := s.ss.Load(ctx, s.systemScope(o))
+		_, rows, err := s.ss.Repairing(ctx, s.systemScope(o))
 		if err != nil {
 			return nil, err
 		}
@@ -880,6 +893,9 @@ func (s *Service) settingViews(ctx context.Context, org string, operator bool, e
 			// A backup repository URL's password is shown masked; a save
 			// that sends it back masked keeps the stored one.
 			v.Value, v.Set, v.Source, v.UpdatedBy, v.UpdatedAt = settings.Mask(e.Key, r.Value), true, SettingSet, r.UpdatedBy, r.UpdatedAt
+			if r.Err != nil {
+				v.Value, v.Warning = def, "the stored value can't be read: save this setting again (the default is shown)"
+			}
 		}
 		if e.OperatorValue && !operator {
 			v.Value, v.Masked = json.RawMessage("null"), true

@@ -162,6 +162,7 @@ type jobInputs struct {
 	nodeID  string
 	targets map[string]model.BackupTarget
 	damaged map[string]string
+	unread  bool // the organisation's settings can't be read
 	kept    *carried
 }
 
@@ -176,8 +177,8 @@ type jobInputs struct {
 // or a move keeps. Its Org is the app's organisation now: the node files
 // the job's results there, and that organisation's repository holds it.
 //
-// With a latest spec that can't be read the jobs are the stored assignment's;
-// so is a target whose password can't be.
+// With a latest spec or settings that can't be read the jobs are the stored
+// assignment's; so is a target whose password can't be.
 func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Assignment, in jobInputs) ([]model.BackupJob, error) {
 	org := all.Org()
 	raw, _, err := all.LatestSpec(ctx, app)
@@ -185,9 +186,12 @@ func backupJobs(ctx context.Context, all *store.Scoped, app string, f *model.Ass
 		return nil, nil
 	}
 	if unreadable(err) {
+		in.kept.specs = append(in.kept.specs, app)
+	}
+	if unreadable(err) || (err == nil && in.unread) {
 		jobs, cerr := carriedJobs(ctx, in.st, all, app, in.nodeID, f, in.kept)
 		if cerr != nil {
-			return nil, fmt.Errorf("spec of %s: %w; %w", app, err, cerr)
+			return nil, fmt.Errorf("the spec or the settings behind the backup jobs of %s: %w", app, errors.Join(err, cerr))
 		}
 		return jobs, nil
 	}

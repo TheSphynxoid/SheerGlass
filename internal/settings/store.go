@@ -47,6 +47,9 @@ type Row struct {
 	Value     json.RawMessage
 	UpdatedAt time.Time
 	UpdatedBy string
+	// Err is why the value can't be opened (store.IsUnreadable): Value is
+	// then nil. Saving the setting again replaces it.
+	Err error
 }
 
 // Change is one key a save changes. Old and New are nil when the key is
@@ -55,6 +58,8 @@ type Change struct {
 	Key      string
 	Old, New json.RawMessage
 	Secret   bool
+	// Unread: there was a value, which can't be opened. Old is nil.
+	Unread bool
 }
 
 // Store keeps each org's settings in the settings table and its secret
@@ -101,8 +106,25 @@ func (s *Store) lock(org string) func() {
 }
 
 // Load returns org's snapshot and its stored rows, by key. Secret settings
-// have no row; the snapshot says whether they are set.
+// have no row; the snapshot says whether they are set. A value that can't be
+// opened is an error: never the default in its place (Repairing).
 func (s *Store) Load(ctx context.Context, sc *store.Scoped) (*Snapshot, map[string]Row, error) {
+	snap, rows, err := s.Repairing(ctx, sc)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(snap.Unread) > 0 {
+		k := snap.Unread[slices.IndexFunc(snap.Unread, func(k string) bool { return rows[k].Err != nil })]
+		return nil, nil, fmt.Errorf("settings: read %s of org %q: %w", k, sc.Org(), rows[k].Err)
+	}
+	return snap, rows, nil
+}
+
+// Repairing is Load for what repairs a damaged setting: the settings that
+// can't be opened are at their default in the snapshot and named in its Unread
+// (every stored one, when the rest doesn't fit together without them).
+// Only a comparison that takes them for unknown may use it.
+func (s *Store) Repairing(ctx context.Context, sc *store.Scoped) (*Snapshot, map[string]Row, error) {
 	rows, err := readRows(ctx, sc)
 	if err != nil {
 		return nil, nil, err
@@ -111,15 +133,34 @@ func (s *Store) Load(ctx context.Context, sc *store.Scoped) (*Snapshot, map[stri
 	if err != nil {
 		return nil, nil, err
 	}
-	values := make(map[string]json.RawMessage, len(rows))
-	for k, r := range rows {
-		values[k] = r.Value
-	}
+	values, unread := readable(rows)
 	snap, err := Build(values, set)
+	if err != nil && len(unread) > 0 {
+		// What is left does not fit together without them.
+		unread = sortedKeys(rows)
+		snap, err = Build(nil, set)
+	}
+	if snap != nil {
+		snap.Unread = unread
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("settings: stored settings of org %q: %w", sc.Org(), err)
 	}
 	return snap, rows, nil
+}
+
+// readable splits rows into the values that can be read and the keys of those
+// that can't.
+func readable(rows map[string]Row) (values map[string]json.RawMessage, unread []string) {
+	values = make(map[string]json.RawMessage, len(rows))
+	for _, k := range sortedKeys(rows) {
+		if rows[k].Err != nil {
+			unread = append(unread, k)
+		} else {
+			values[k] = rows[k].Value
+		}
+	}
+	return values, unread
 }
 
 // Snapshot returns the handle's organisation's snapshot as stored. A
@@ -172,7 +213,8 @@ func (s *Store) Commit(ctx context.Context, actor string, sc *store.Scoped, valu
 // org publish their snapshots in commit order and the holder always ends on
 // what the database holds. A dry run uses Propose and takes no lock. then
 // must not save settings of the same org (it would deadlock). Neither the
-// swap nor then runs when the commit fails or changes nothing.
+// swap nor then runs when the commit fails or changes nothing, or while other
+// settings can't be read (snap.Unread): what was saved takes effect with them.
 func (s *Store) Save(ctx context.Context, actor string, sc *store.Scoped, values map[string]json.RawMessage,
 	h *Holder, then func(old, snap *Snapshot, changes []Change)) (*Snapshot, []Change, error) {
 	return s.SaveChecked(ctx, actor, sc, values, h, nil, then)
@@ -194,6 +236,10 @@ func (s *Store) SaveChecked(ctx context.Context, actor string, sc *store.Scoped,
 	} else {
 		old, err = s.Snapshot(ctx, sc)
 	}
+	if store.IsUnreadable(err) {
+		// This save may be the one that repairs it.
+		old, _, err = s.Repairing(ctx, sc)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -206,8 +252,8 @@ func (s *Store) SaveChecked(ctx context.Context, actor string, sc *store.Scoped,
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(changes) == 0 {
-		return snap, changes, nil
+	if len(changes) == 0 || len(snap.Unread) > 0 {
+		return snap, changes, nil // with others still unreadable, nothing can take effect
 	}
 	if h != nil {
 		h.Set(org, snap)
@@ -251,9 +297,9 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor string, sc *store.Scoped
 		if err != nil {
 			return err
 		}
-		values := make(map[string]json.RawMessage, len(rows)+1)
-		for k, r := range rows {
-			values[k] = r.Value
+		values, unread := readable(rows)
+		if len(unread) > 0 && !slices.Equal(unread, []string{key}) {
+			return fmt.Errorf("settings: read %s of org %q: %w", unread[0], org, rows[unread[0]].Err)
 		}
 		var old json.RawMessage
 		if r, ok := rows[key]; ok {
@@ -352,7 +398,11 @@ func write(ctx context.Context, sc *store.Scoped, v *secrets.Vault, actor string
 			}
 		}
 		// Repository passwords in backup targets are logged masked.
-		logged = append(logged, map[string]any{"key": c.Key, "old": jsonOrNull(Mask(c.Key, c.Old)), "new": jsonOrNull(Mask(c.Key, c.New))})
+		l := map[string]any{"key": c.Key, "old": jsonOrNull(Mask(c.Key, c.Old)), "new": jsonOrNull(Mask(c.Key, c.New))}
+		if c.Unread {
+			l["old_unreadable"] = true
+		}
+		logged = append(logged, l)
 	}
 	return logged, nil
 }
@@ -484,10 +534,8 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 	if err != nil {
 		return nil, err
 	}
-	merged := make(map[string]json.RawMessage, len(rows)+len(values))
-	for k, r := range rows {
-		merged[k] = r.Value
-	}
+	merged, unread := readable(rows)
+	unread = slices.DeleteFunc(unread, func(k string) bool { _, saved := values[k]; return saved })
 	p := &saveplan{secrets: map[string]string{}}
 	newVals := map[string]json.RawMessage{}
 	for _, k := range keys {
@@ -523,8 +571,12 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 		return nil, invalid(err)
 	}
 	if p.snap, err = Build(merged, set); err != nil {
+		if len(unread) > 0 {
+			err = fmt.Errorf("%w (%s can't be read: save it again too, in the same save if it is of this group)", err, joinAnd(unread))
+		}
 		return nil, invalid(err)
 	}
+	p.snap.Unread = unread
 	for _, k := range keys {
 		e, _ := Lookup(k)
 		if e.Secret {
@@ -536,20 +588,18 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 			p.changes = append(p.changes, Change{Key: k, Secret: true})
 			continue
 		}
-		var old json.RawMessage
-		if r, ok := rows[k]; ok {
-			old = r.Value
-		}
-		if sameJSON(old, newVals[k]) {
+		old, damaged := rows[k].Value, rows[k].Err != nil
+		if !damaged && sameJSON(old, newVals[k]) {
 			continue
 		}
-		p.changes = append(p.changes, Change{Key: k, Old: old, New: newVals[k]})
+		p.changes = append(p.changes, Change{Key: k, Old: old, New: newVals[k], Unread: damaged})
 	}
 	return p, nil
 }
 
 // readRows returns the stored rows of the handle's organisation. Rows of
-// keys no longer in the registry, and any secret key, are skipped.
+// keys no longer in the registry, and any secret key, are skipped. One that
+// can't be opened is there with its Err.
 func readRows(ctx context.Context, sc *store.Scoped) (map[string]Row, error) {
 	org := sc.Org()
 	rs, err := sc.Q().QueryContext(ctx, `SELECT key, value_enc, updated_at, updated_by FROM settings WHERE org_id=@sg_org`)
@@ -574,8 +624,9 @@ func readRows(ctx context.Context, sc *store.Scoped) (map[string]Row, error) {
 			return nil, fmt.Errorf("settings: read org %q: %w", org, err)
 		}
 		v, err := sc.Unseal(ctx, "settings", "value_enc", row, sealed)
-		if err != nil {
-			// Never the default in its place: the setting is there.
+		if store.IsUnreadable(err) {
+			v, r.Err = nil, err
+		} else if err != nil {
 			return nil, fmt.Errorf("settings: read %s of org %q: %w", k, org, err)
 		}
 		r.Value = json.RawMessage(v)

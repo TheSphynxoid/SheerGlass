@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -452,6 +453,9 @@ func (sc *Scoped) RewriteSpecs(ctx context.Context, app string, fn func(raw []by
 type Override struct {
 	Path, Value, Actor string
 	At                 time.Time
+	// Err is why the value can't be opened (IsUnreadable): Value is then "",
+	// which is not the override's. Set again or reset, it is replaced.
+	Err error
 }
 
 // PutOverride sets (or replaces) an override. It makes the app's apps row
@@ -497,7 +501,8 @@ func (sc *Scoped) DeleteOverride(ctx context.Context, app, path string) error {
 	return nil
 }
 
-// Overrides lists an app's overrides ordered by path.
+// Overrides lists an app's overrides ordered by path, damaged ones too
+// (Override.Err).
 func (sc *Scoped) Overrides(ctx context.Context, app string) ([]Override, error) {
 	rows, err := sc.Q().QueryContext(ctx, `SELECT path,value_enc,actor,at FROM overrides
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app ORDER BY path`,
@@ -514,7 +519,9 @@ func (sc *Scoped) Overrides(ctx context.Context, app string) ([]Override, error)
 		if err := rows.Scan(&o.Path, &value, &o.Actor, &at); err != nil {
 			return nil, err
 		}
-		if o.Value, err = sc.st.openText(ctx, "overrides", "value_enc", sc.Org(), value, app, o.Path); err != nil {
+		if o.Value, err = sc.st.openText(ctx, "overrides", "value_enc", sc.Org(), value, app, o.Path); IsUnreadable(err) {
+			o.Value, o.Err = "", err
+		} else if err != nil {
 			return nil, err
 		}
 		o.At = fromTS(at)
@@ -821,8 +828,10 @@ func (sc *Scoped) PutDeployment(ctx context.Context, d Deployment) error {
 		}
 		args := append(args, sql.Named("error", errText), sql.Named("warnings", warned))
 		res, err := tx.Q().ExecContext(ctx, `UPDATE deployments SET spec_version=@spec_version, images=@images, state=@state,
-			error_enc=@error, actor=@actor, started_at=@started_at, finished_at=@finished_at, warnings_enc=@warnings, commit_sha=@commit_sha
-			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND app=@app`, args...)
+			error_enc=CASE WHEN @keep_error THEN error_enc ELSE @error END, actor=@actor, started_at=@started_at, finished_at=@finished_at,
+			warnings_enc=CASE WHEN @keep_warnings THEN warnings_enc ELSE @warnings END, commit_sha=@commit_sha
+			WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND id=@id AND app=@app`,
+			append(args, sql.Named("keep_error", d.Error == Unreadable), sql.Named("keep_warnings", slices.Equal(d.Warnings, []string{Unreadable})))...)
 		if err != nil {
 			return err
 		}
@@ -873,12 +882,15 @@ func (s *Store) scanDeployment(ctx context.Context, r rowScanner) (Deployment, e
 		return d, err
 	}
 	var err error
-	if d.Error, err = s.openText(ctx, "deployments", "error_enc", d.OrgID, errText, d.ID); err != nil {
+	if d.Error, _, err = s.openRecord(ctx, "deployments", "error_enc", d.OrgID, errText, d.ID); err != nil {
 		return d, err
 	}
-	warnings, err := s.openText(ctx, "deployments", "warnings_enc", d.OrgID, warned, d.ID)
+	warnings, ok, err := s.openRecord(ctx, "deployments", "warnings_enc", d.OrgID, warned, d.ID)
 	if err != nil {
 		return d, err
+	}
+	if !ok {
+		warnings = `["` + Unreadable + `"]`
 	}
 	if err := json.Unmarshal([]byte(images), &d.Images); err != nil {
 		return d, err

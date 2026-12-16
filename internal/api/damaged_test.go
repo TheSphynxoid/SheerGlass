@@ -16,7 +16,7 @@ import (
 
 // TestDamagedValueIsNeverWrittenBack is internal/store's test of the same
 // name for the paths here and in the vault that read a value and write it
-// again: each fails on a damaged one, and the cell stays as it is.
+// again: each fails on a damaged one or goes on without it, and the cell stays as it is.
 func TestDamagedValueIsNeverWrittenBack(t *testing.T) {
 	f := notifyFixture(t, nil)
 	ctx := context.Background()
@@ -32,19 +32,17 @@ func TestDamagedValueIsNeverWrittenBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc := allApps(f.st, org)
-	if err := sc.PutNotifyState(ctx, store.NotifyState{Key: "svc/a1/web", Severity: "warning", Data: []byte(`{"node":"n1"}`)}); err != nil {
-		t.Fatal(err)
-	}
 	q := store.Unscoped(f.st, "damage a value")
 	newName := "ops2"
 	for _, w := range []struct {
 		name, table, column, where string
+		goesOn                     bool // the write goes through without the cell
 		run                        func() error
 	}{
-		{"rewriteFragments", "app_fragments", "fragment_enc", `app='galerie'`, func() error {
+		{"rewriteFragments", "app_fragments", "fragment_enc", `app='galerie'`, false, func() error {
 			return rewriteInTx(ctx, sc, "galerie", func(a *model.Assignment) (bool, error) { return true, nil })
 		}},
-		{"Vault.Rehome", "secrets", "value_enc", `app='galerie'`, func() error {
+		{"Vault.Rehome", "secrets", "value_enc", `app='galerie'`, false, func() error {
 			return f.st.Tx(ctx, func(tx *store.Store) error {
 				own := sc.In(tx)
 				// The app's row alone: RehomeApp checks the rest itself.
@@ -55,12 +53,8 @@ func TestDamagedValueIsNeverWrittenBack(t *testing.T) {
 				return err
 			})
 		}},
-		{"UpdateChannel", "notify_channels", "disabled_reason_enc", `name='ops'`, func() error {
+		{"UpdateChannel", "notify_channels", "disabled_reason_enc", `name='ops'`, true, func() error {
 			return svc.UpdateChannel(ctx, adminOf(org), "ops", ChannelUpdate{Name: &newName})
-		}},
-		{"watchContainer", "notify_state", "data_enc", `key='svc/a1/web'`, func() error {
-			return svc.watchContainer(ctx, sc, containerWatch{org: org, appID: "a1", app: "galerie", node: store.Node{ID: "n1"}, name: "web",
-				present: true, current: true, state: ContainerState{State: StateRunning}}, time.Unix(1000, 0))
 		}},
 	} {
 		t.Run(w.name, func(t *testing.T) {
@@ -79,17 +73,40 @@ func TestDamagedValueIsNeverWrittenBack(t *testing.T) {
 				}
 			}
 			set(damaged)
-			if err := w.run(); !errors.Is(err, atrest.ErrCannotOpen) {
-				t.Errorf("err = %v, want ErrCannotOpen", err)
+			if err := w.run(); w.goesOn != (err == nil) || err != nil && !errors.Is(err, atrest.ErrCannotOpen) {
+				t.Errorf("err = %v, goes on: %v", err, w.goesOn)
 			}
 			if err := q.QueryRowContext(ctx, `SELECT `+w.column+` FROM `+w.table+` WHERE rowid=?`, id).Scan(&now); err != nil || !bytes.Equal(now, damaged) {
 				t.Errorf("the damaged cell changed (%v)", err)
 			}
 			// Undamaged, it works: the failure was the damage's.
 			set(was)
+			if w.goesOn {
+				return
+			}
 			if err := w.run(); err != nil {
 				t.Errorf("undamaged: %v", err)
 			}
 		})
+	}
+}
+
+// What the watch pass remembers of a container is its own: when it can't be
+// read it is made anew from the next report, or that container would never
+// raise an alert again.
+func TestDamagedWatchStateIsMadeAnew(t *testing.T) {
+	f := notifyFixture(t, nil)
+	ctx := context.Background()
+	sc, svc := allApps(f.st, org), f.srv.Service()
+	if err := sc.PutNotifyState(ctx, store.NotifyState{Key: "svc/a1/web", Severity: "warning", Data: []byte(`{"node":"n1"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	damageCell(t, f, "notify_state", "data_enc", "org_id=? AND key='svc/a1/web'", org)
+	if err := svc.watchContainer(ctx, sc, containerWatch{org: org, appID: "a1", app: "galerie", node: store.Node{ID: "n1"}, name: "web",
+		present: true, current: true, state: ContainerState{State: StateRunning}}, time.Unix(1000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if st, found, err := sc.NotifyStateOf(ctx, "svc/a1/web"); err != nil || !found || !bytes.Contains(st.Data, []byte(`"n1"`)) {
+		t.Errorf("the state after it: %s, %v, %v", st.Data, found, err)
 	}
 }

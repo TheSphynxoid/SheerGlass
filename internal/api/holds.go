@@ -75,6 +75,9 @@ func (s *Service) mayBeRisky(ctx context.Context, org, method string) (bool, err
 		return true, nil
 	}
 	snap, err := s.snapshot(ctx, org)
+	if unreadable(err) {
+		return true, nil // assessRisk holds every action then
+	}
 	if err != nil {
 		return false, err
 	}
@@ -641,6 +644,9 @@ func (s *Service) ownHold(ctx context.Context, tx *store.Store, a Actor, id stri
 // longer allows (their role, or their binding on the hold's app, changed).
 var errHoldNotAllowed = serviceErr(KindForbidden, "forbidden: your access no longer allows this request, so it cannot be approved")
 
+// errHoldUnreadable refuses approving what nobody can read.
+var errHoldUnreadable = serviceErr(KindConflict, "what this request asks for can't be read, so it can't be approved: deny it, and have the agent ask again")
+
 // decide moves a's own hold id to state and audits action, with the
 // method and summary, never the request. Approving (a ticket) needs the
 // person's access, read again in the same transaction, to still allow the
@@ -661,6 +667,9 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 			if err := check(tx, now, h); err != nil {
 				return err
 			}
+		}
+		if ticket > 0 && h.Damaged {
+			return errHoldUnreadable
 		}
 		if ticket > 0 {
 			p, err := freshAccess(ctx, tx, a)

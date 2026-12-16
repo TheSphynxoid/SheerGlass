@@ -138,7 +138,8 @@ func (s *Store) PutNodeReport(ctx context.Context, nodeID, body string, at time.
 }
 
 // NodeReportOf returns node nodeID's latest stored report and when it was
-// made; ErrNotFound when it has none.
+// made; ErrNotFound when it has none, or one that can't be opened: the node
+// sends its next one soon.
 func (s *Store) NodeReportOf(ctx context.Context, nodeID string) (string, time.Time, error) {
 	var sealed atrest.Sealed
 	var at int64
@@ -149,7 +150,10 @@ func (s *Store) NodeReportOf(ctx context.Context, nodeID string) (string, time.T
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	body, err := s.openText(ctx, "node_reports", "body_enc", "", sealed, nodeID)
+	body, ok, err := s.openRecord(ctx, "node_reports", "body_enc", "", sealed, nodeID)
+	if err == nil && !ok {
+		return "", time.Time{}, ErrNotFound
+	}
 	return body, fromTS(at), err
 }
 
@@ -203,8 +207,12 @@ func (s *Store) scanNodeReports(ctx context.Context) func(*sql.Rows, error) ([]N
 			if err := rows.Scan(&r.NodeID, &body, &at); err != nil {
 				return nil, err
 			}
-			if r.Body, err = s.openText(ctx, "node_reports", "body_enc", "", body, r.NodeID); err != nil {
+			var ok bool
+			if r.Body, ok, err = s.openRecord(ctx, "node_reports", "body_enc", "", body, r.NodeID); err != nil {
 				return nil, err
+			}
+			if !ok {
+				continue // as if it had sent none yet
 			}
 			r.At = fromTS(at)
 			out = append(out, r)
@@ -403,8 +411,12 @@ func (nc *NodeScoped) PendingImports(ctx context.Context, since time.Time) ([]No
 		if err := rows.Scan(&r.ID, &r.Org, &r.App, &r.Resource, &spec); err != nil {
 			return nil, err
 		}
-		if r.Spec, err = nc.st.openText(ctx, "imports", "spec_enc", r.Org, spec, r.ID); err != nil {
+		var ok bool
+		if r.Spec, ok, err = nc.st.openRecord(ctx, "imports", "spec_enc", r.Org, spec, r.ID); err != nil {
 			return nil, err
+		}
+		if !ok {
+			continue // never handed out: it runs out and counts as failed
 		}
 		out = append(out, r)
 	}
