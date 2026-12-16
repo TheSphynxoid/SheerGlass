@@ -149,7 +149,7 @@ in_docker() {
 	dir=$1 from=$2 name=sg-e2e-$2
 	export MSYS_NO_PATHCONV=1 # Git Bash would rewrite the paths in the container
 	docker inspect "$name" >/dev/null 2>&1 && die "$name exists; see clean"
-	docker build -q -t sg-e2e-machine - <<'EOF' || exit 2
+	docker image inspect sg-e2e-machine >/dev/null 2>&1 || docker build -q -t sg-e2e-machine - <<'EOF' || exit 2
 FROM debian:13-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   systemd systemd-sysv dbus sudo curl ca-certificates python3 sqlite3 iproute2 iptables docker.io docker-cli restic rsync e2fsprogs procps util-linux \
@@ -187,7 +187,7 @@ clean() {
 
 say() { echo; echo "== $* ($(date -u +%H:%M:%S))"; }
 ok() { echo "ok    $*"; echo ok >>$W/results; }
-bad() { echo "FAIL  $*"; echo "$*" >>$W/failed; }
+bad() { echo "FAIL  $*"; echo "$*" | tr '\n' ' ' >>$W/failed; echo >>$W/failed; }
 # is WHAT WANT GOT
 is() { if [ "$2" = "$3" ]; then ok "$1: $3"; else bad "$1: want '$2', got '$3'"; fi; }
 # has WHAT TEXT IN: TEXT is part of IN.
@@ -209,7 +209,7 @@ py() { python3 -I $W/t.py "$@"; }
 get() { py get "$1" "$2"; }
 sec() { get /v1/update "(d['security'] or {}).get('$1')"; }
 fixof() { get /v1/update "[f for f in d['security']['fixes'] if f['id']=='$1'][0].get('$2')"; }
-cli() { HOME=/root $W/sheerglass "$@" --server $S --token-file $W/token; }
+cli() { HOME=/root timeout 400 $W/sheerglass "$@" --server $S --token-file $W/token; }
 running() { get /v1/update "d['running']"; }
 runs() { [ "$(running)" = "$1" ]; }
 status_of() { python3 -I -c "import json;print(json.load(open('$UPD/status.json')).get('$1',''))"; }
@@ -225,7 +225,11 @@ restart() {
 	systemctl restart sheerglassd
 	within 60 "the server is back" running
 }
-check_now() { systemctl start sheerglass-update-check.service 2>/dev/null && echo "in order" || echo failed; }
+# systemd refuses the 6th start of a unit within 10 seconds, unless it is reset.
+check_now() {
+	systemctl reset-failed sheerglass-update-check.service 2>/dev/null
+	systemctl start sheerglass-update-check.service 2>/dev/null && echo "in order" || echo failed
+}
 # checked PROBLEM: run the check, and PROBLEM is what it records.
 checked() {
 	if [ "$1" = none ]; then is "the check" "in order" "$(check_now)"; else is "the check" failed "$(check_now)"; fi
@@ -625,6 +629,7 @@ settled() {
 }
 
 finished() { [ "$(status_of state)" = completed ]; }
+broken() { refused v0.21.3 && ! status_of message | grep -q terminated; }
 asked() { [ "$(status_of to)" = "$1" ]; }
 refused() { asked "$1" && [ "$(status_of state)" = failed ]; }
 downloading() { [ "$(status_of state)" = fetching ]; }
@@ -683,6 +688,9 @@ migration() {
 	is "this version limits it" True "$(fixof SG-2026-902 limited)"
 	is "no message calls it fixed" 0 "$(alerts security.fixed SG-2026-902)"
 	no_request
+}
+
+migration_by_itself() {
 	say "The same fix in a patch, against the rules: the root side refuses it"
 	also v0.20.2
 	checked none
@@ -707,7 +715,7 @@ heals() { checked none; state_is not_affected; }
 
 ALL='v0.17.4 v0.18.0 v0.19.0 v0.20.0 v0.19.1 v0.21.0 v0.20.1 v0.20.2'
 
-bad_days() {
+wrong_key() {
 	say "Automatic patches and a release signed with another key"
 	stub v0.21.1 $W/lists/l5 $W/evil
 	also v0.21.1
@@ -720,7 +728,9 @@ bad_days() {
 	cli settings set updates.auto_patch=false >/dev/null
 	withdraw v0.21.1
 	heals
+}
 
+bad_days() {
 	say "No network"
 	systemctl stop sg-e2e-gh
 	before=$(ok_at)
@@ -823,15 +833,6 @@ bad_days() {
 	py shift security.json -$((30 * 86400)) ok_at checked_at
 	state_is unknown
 	heals
-	cp $UPD/status.json $W/status.good
-	python3 -I -c "
-import json
-p='$UPD/status.json'; s=json.load(open(p)); s.update(state='fetching', at='2031-01-01T00:00:00Z', to='v0.21.1'); json.dump(s, open(p,'w'))"
-	out=$(cli upgrade --to v0.21.1 --yes --no-wait 2>&1)
-	echo "      (asked for an upgrade after one that says it began in 2031: $(echo "$out" | tail -n 1))"
-	check_now >/dev/null
-	echo "      (after a check that one is $(status_of state))"
-	cp $W/status.good $UPD/status.json
 	same
 }
 
@@ -892,8 +893,6 @@ full_disk() {
 	state_is affected
 	restart
 	state_is affected
-	out=$(cli upgrade --to v0.21.1 --yes 2>&1)
-	echo "      (the upgrade says: $(echo "$out" | tail -n 1))"
 	free /var/lib/sheerglassd
 	within 120 "the server answers" running
 	is "it still runs" v0.21.0 "$(running)"
@@ -925,13 +924,46 @@ interrupted() {
 	is "killed, it leaves" fetching "$(status_of state)"
 	is "it still runs" v0.21.0 "$(running)"
 	mode ok
+	clock_was_ahead
 	out=$(cli upgrade --to v0.21.1 --yes 2>&1)
 	echo "      (asked again at once: $(echo "$out" | tail -n 1))"
 	is "that changes nothing" v0.21.0 "$(running)"
 	py shift status.json -$((76 * 60)) at
-	echo "      (76 minutes later, its stored time moved back)"
+	echo "      (76 minutes later, its stored time moved back; the disk of the database is full)"
+	fill /var/lib/sheerglassd
 	cli upgrade --to v0.21.1 --yes 2>&1 | tail -n 1
+	free /var/lib/sheerglassd
+	is "the database is whole" ok "$(sql 'PRAGMA integrity_check')"
+	# Whether it went in depends on the room left inside the database's files.
+	runs v0.21.1 || cli upgrade --to v0.21.1 --yes 2>&1 | tail -n 1
 	settled v0.21.1 SG-2026-903
+}
+
+# clock_was_ahead: the upgrade that was just cut off began while the clock was
+# 30 days ahead. It must not keep the patch out until then.
+clock_was_ahead() {
+	say "The clock was 30 days ahead when that upgrade was cut off (its stored time moved)"
+	cp $UPD/status.json $W/status.cut
+	cli settings set updates.auto_patch=true >/dev/null
+	py shift status.json $((30 * 86400)) at
+	out=$(cli upgrade --to v0.21.1 --yes --no-wait 2>&1)
+	echo "      (asked by hand: $out)"
+	hasnt "a person can ask for the patch" "already running" "$out"
+	checked none
+	restart
+	echo "      (the fix: install $(fixof SG-2026-903 install_version), by itself: $(fixof SG-2026-903 automatic))"
+	echo "      (status: $(cli status 2>&1 | grep SG-2026-903))"
+	echo "      (the page: $(py page /settings/updates | grep -o 'Last attempt.*' | head -c 300))"
+	within 400 "the patch installs itself" runs v0.21.1
+	[ "$(running)" = v0.21.0 ] || return
+	is "the promise to install it is gone, as it is not kept" False "$(fixof SG-2026-903 automatic)"
+	# When it ends: 75 minutes after the stored time.
+	cp $W/status.cut $UPD/status.json
+	py shift status.json $(($(date +%s) - 75 * 60 + 60 - $(date -d "$(status_of at)" +%s))) at
+	out=$(cli upgrade --to v0.21.1 --yes --no-wait 2>&1)
+	has "a minute before 75 minutes have passed it is refused" "already running" "$out"
+	cli settings set updates.auto_patch=false >/dev/null
+	cp $W/status.cut $UPD/status.json
 }
 
 # doc_commands: the commands under "When `older` stays" in docs/install.md,
@@ -1015,7 +1047,12 @@ after_reboot() {
 	is "the state" "$(cat $W/state.before)" "$(sec state)"
 	mode ok
 	checked none
-	is "the upgrade is left as it was" fetching "$(status_of state)"
+	is "the upgrade that was cut off" failed "$(status_of state)"
+	echo "      (it says: $(status_of message))"
+	has "it can be asked for again" "asked the box" "$(cli upgrade --to v0.21.3 --yes --no-wait 2>&1)"
+	within 60 "that release has no working binary, and the upgrade fails" broken
+	echo "      (it says: $(status_of message))"
+	is "nothing changed" v0.21.1 "$(running)"
 	is "the check timer runs" active "$(systemctl is-active sheerglass-update-check.timer)"
 	is "the request unit runs" active "$(systemctl is-active sheerglass-update.path)"
 }
@@ -1065,6 +1102,8 @@ run)
 		from_old v0.18.0
 		life_on
 		migration
+		migration_by_itself
+		wrong_key
 		bad_days
 		full_disk
 		interrupted
