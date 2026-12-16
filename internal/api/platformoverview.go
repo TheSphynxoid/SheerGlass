@@ -417,10 +417,15 @@ func (s *Service) platformNode(ctx context.Context, n store.Node, slugs map[stri
 	}
 	p.ReportedAt = at
 	p.Stale = !p.Online || !reportFresh(at, s.view.startedAt(), now)
+	if !p.Stale && rep.ContainersUnknown {
+		// The agent asks Docker where its disk is, so it measured none now
+		// and sends the last figures again.
+		p.DockerSilent, p.Stale = true, true
+	}
 	p.Disks = platformDisks(rep.Disks)
 	// What a container does now is known only from a fresh report, and
 	// whether one is missing only with the assignment.
-	if !p.Stale && !rep.ContainersUnknown && asgErr == nil {
+	if !p.Stale && asgErr == nil {
 		c := asg.count(rep)
 		p.Containers = &c
 	}
@@ -683,8 +688,11 @@ func (s *Service) platformAttention(o PlatformOverview, now time.Time) []Platfor
 		}
 	}
 	for _, n := range o.Nodes {
-		if nodeSilent(n.LastSeen, now) && !s.view.holds(n.ID) {
+		if nodeSilent(n.LastSeen, now) && !s.downHeld(n.ID, s.view.worksAt(n.ID), s.view.startedAt(), now) {
 			add(AttentionNode, downSeverity(n.bestEffort), n.Name, notify.Title(notify.Event{Kind: notify.NodeDown, NodeName: n.Name}))
+		}
+		if n.DockerSilent {
+			add(AttentionNode, notify.Warning, n.Name, dockerSilentMessage(n))
 		}
 	}
 	switch o.SelfBackup.State {
@@ -736,6 +744,23 @@ func (s *Service) platformAttention(o PlatformOverview, now time.Time) []Platfor
 		return critical(a) - critical(b)
 	})
 	return out
+}
+
+// dockerSilentMessage says that Docker doesn't answer on n, and how full its
+// fullest disk was when that was at least at the warning: a full disk stops
+// Docker.
+func dockerSilentMessage(n PlatformNode) string {
+	m := "node " + n.Name + ": Docker does not answer there, so its disks and containers can't be read until it does"
+	var worst PlatformDisk
+	for _, d := range n.Disks {
+		if worst.TotalBytes == 0 || d.full() > worst.full() {
+			worst = d
+		}
+	}
+	if pct, sev, _ := diskLevel(worst.UsedBytes, worst.TotalBytes); sev != "" {
+		m += fmt.Sprintf("; its %s disk was %d%% full when last read, which may be the cause", worst.Name, pct)
+	}
+	return m
 }
 
 // The HTTP handlers.

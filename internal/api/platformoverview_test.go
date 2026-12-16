@@ -191,7 +191,7 @@ func TestPlatformOverviewStale(t *testing.T) {
 	storeReport(t, f, overNode(t, f, "fresh", now), rep, now.Add(-24*time.Minute))
 	storeReport(t, f, overNode(t, f, "stale", now), rep, now.Add(-25*time.Minute))
 	overNode(t, f, "silent", now)
-	storeReport(t, f, overNode(t, f, "wedged", now), Report{ContainersUnknown: true, Disks: disksAt(50, 50)}, now)
+	storeReport(t, f, overNode(t, f, "latest", now), rep, now)
 
 	o := overviewOf(t, f)
 	if n := nodeOf(t, o, "fresh"); n.Stale || n.Containers == nil {
@@ -204,9 +204,6 @@ func TestPlatformOverviewStale(t *testing.T) {
 	if raw := toJSON(t, silent); silent.Stale || !strings.Contains(raw, `"disks":null`) || !strings.Contains(raw, `"containers":null`) {
 		t.Errorf("never reported: %s", raw)
 	}
-	if n := nodeOf(t, o, "wedged"); n.Containers != nil || len(n.Disks) != 2 {
-		t.Errorf("containers unknown: %s", toJSON(t, n))
-	}
 	if o.Totals.NodesCounted != 2 || o.Totals.Disks == nil || o.Totals.Disks.TotalBytes != 600*gib {
 		t.Errorf("totals = %s", toJSON(t, o.Totals))
 	}
@@ -216,8 +213,63 @@ func TestPlatformOverviewStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	o = overviewOf(t, f)
-	if !nodeOf(t, o, "fresh").Stale || nodeOf(t, o, "wedged").Stale {
-		t.Errorf("after a start: fresh %s, wedged %s", toJSON(t, nodeOf(t, o, "fresh")), toJSON(t, nodeOf(t, o, "wedged")))
+	if !nodeOf(t, o, "fresh").Stale || nodeOf(t, o, "latest").Stale {
+		t.Errorf("after a start: fresh %s, latest %s", toJSON(t, nodeOf(t, o, "fresh")), toJSON(t, nodeOf(t, o, "latest")))
+	}
+}
+
+// A node whose Docker doesn't answer can't measure its disks, so its report
+// repeats the last figures: they are shown as old, count nowhere and raise
+// no disk item. The node is an item, which names the last disk figure when
+// it was high.
+func TestPlatformDockerSilent(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	now := clock.Now()
+	silent := func(name string, docker, data int64, seen, at time.Time) {
+		storeReport(t, f, overNode(t, f, name, seen), Report{ContainersUnknown: true, Disks: disksAt(docker, data)}, at)
+	}
+	silent("half", 50, 50, now, now)
+	silent("nearly", 84, 20, now, now)
+	silent("high", 85, 194, now, now) // the data disk is at 97%
+	silent("gone", 96, 20, now.Add(-time.Hour), now.Add(-time.Hour))
+	silent("old", 96, 20, now, now.Add(-time.Hour))
+	storeReport(t, f, overNode(t, f, "fine", now), Report{Disks: disksAt(10, 10)}, now)
+	storeReport(t, f, overNode(t, f, "warned", now), Report{Disks: disksAt(86, 10)}, now)
+	never := overNode(t, f, "nodisks", now)
+	storeReport(t, f, never, Report{ContainersUnknown: true}, now)
+
+	o := overviewOf(t, f)
+	const says = ": Docker does not answer there, so its disks and containers can't be read until it does"
+	want := []string{
+		"critical gone: node gone is not responding",
+		"warning half: node half" + says,
+		"warning high: node high" + says + "; its data disk was 97% full when last read, which may be the cause",
+		"warning nearly: node nearly" + says,
+		"warning nodisks: node nodisks" + says}
+	if got := itemsOf(o, AttentionNode); !slices.Equal(got, want) {
+		t.Errorf("node items =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if got := itemsOf(o, AttentionDisk); !slices.Equal(got, []string{"warning warned: node warned: docker is 86% full"}) {
+		t.Errorf("disk items = %q", got)
+	}
+	var order []string
+	for _, n := range o.Nodes {
+		order = append(order, n.Name)
+	}
+	if want := []string{"gone", "warned", "half", "high", "nearly", "nodisks", "old", "fine"}; !slices.Equal(order, want) {
+		t.Errorf("order %v, want %v", order, want)
+	}
+	if n := nodeOf(t, o, "high"); !n.DockerSilent || !n.Stale || !n.Online || len(n.Disks) != 2 || n.Containers != nil || !n.ReportedAt.Equal(now) {
+		t.Errorf("high = %s", toJSON(t, n))
+	}
+	// What an old report said of Docker says nothing of now.
+	for _, name := range []string{"gone", "old", "fine"} {
+		if nodeOf(t, o, name).DockerSilent {
+			t.Errorf("%s: Docker is said not to answer", name)
+		}
+	}
+	if o.Totals.NodesCounted != 2 || o.Totals.NodesOnline != 7 {
+		t.Errorf("totals = %s", toJSON(t, o.Totals))
 	}
 }
 
@@ -291,6 +343,71 @@ func TestPlatformNodeDownAsTheAlert(t *testing.T) {
 	if got := itemsOf(overviewOf(t, f), AttentionNode); len(got) != 3 {
 		t.Errorf("node items once the watcher raised them = %q, want 3", got)
 	}
+}
+
+// The page never says that a node is down while its alert is held back: of a
+// node that fell silent since the last pass after a start, nor of one at
+// work whose agent doesn't poll meanwhile.
+func TestPlatformNodeDownHeldAsTheAlert(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	start := clock.Now()
+	pass := func() {
+		t.Helper()
+		if err := svc.NotifyWatch(ctx, clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// same checks that the page and the alert say the same of the node.
+	same := func(when, node string, down bool) {
+		t.Helper()
+		raised := false
+		for _, e := range outbox(t, f, org, false) {
+			raised = raised || e.Kind == string(notify.NodeDown) && e.NodeID == "n-"+node
+		}
+		shown := false
+		for _, i := range itemsOf(overviewOf(t, f), AttentionNode) {
+			shown = shown || strings.Contains(i, " "+node+": ")
+		}
+		if raised != down || shown != down {
+			t.Errorf("%s: alert %v, page %v, want %v", when, raised, shown, down)
+		}
+	}
+	overNode(t, f, "brief", start.Add(-160*time.Second))
+	pass()
+	clock.Add(25 * time.Second)
+	same("silent for 185 s, 25 s after the start", "brief", false)
+	clock.Add(nodeDownAfter - 25*time.Second)
+	pass()
+	same("3 minutes after the start", "brief", true)
+
+	// An agent older than v0.18.0 is given work and doesn't poll while it
+	// does it.
+	id := overNode(t, f, "busy", clock.Now())
+	pass()
+	if _, err := f.st.PutAssignment(ctx, id, []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	clock.Add(10 * time.Minute)
+	same("at work, before the pass", "busy", false)
+	pass()
+	same("at work", "busy", false)
+	clock.Add(nodeWorkMax)
+	pass()
+	same("at work for too long", "busy", true)
+
+	// One that polls on is down when it is silent, whatever its work.
+	on := overNode(t, f, "polls", clock.Now())
+	svc.follow.seen(nodeKey(on), "v0.18.0", aliveApplying, clock.Now())
+	if _, err := f.st.PutAssignment(ctx, on, []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	clock.Add(nodeDownAfter)
+	pass()
+	same("one that polls on", "polls", true)
 }
 
 // The limits of every container of a node add up, whoever's it is; a node

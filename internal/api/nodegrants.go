@@ -37,10 +37,14 @@ type PlatformNode struct {
 	Online bool `json:"online"`
 	// ReportedAt is when its latest report was made (zero: it made none, or
 	// it can't be read). Stale says that what the node reported may no
-	// longer be so: the report is old or from before SheerGlass started, or
-	// the node is offline.
+	// longer be so: the report is old or from before SheerGlass started, the
+	// node is offline, or DockerSilent.
 	ReportedAt time.Time `json:"reported_at,omitzero"`
 	Stale      bool      `json:"stale"`
+	// DockerSilent says that Docker did not answer the agent for its latest
+	// report. The disks are then not measured: Disks are from before, from a
+	// time that is not known.
+	DockerSilent bool `json:"docker_silent"`
 	// Disks are the filesystems the node measured, fresh or stale; null when
 	// it reported none. One that is not listed is not known.
 	Disks []PlatformDisk `json:"disks"`

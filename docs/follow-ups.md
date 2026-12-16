@@ -1631,6 +1631,16 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## Notifications (v0.18.0)
 
+- **No notification when a node's Docker doesn't answer.** The node polls
+  and reports, so `node.down` is not raised, and a report that can't list
+  the containers says nothing of them, so neither is `service.down`. The
+  operator's overview shows it (`platform status`, an item of the kind
+  `node`). The agent can't measure the disks then and sends the last figures
+  again, and `disk.low` is still raised from them, while the overview calls
+  them old. Fix: a box event of its own, raised when reports say
+  `containers_unknown` for some minutes and closed by the first that lists
+  them, with the last disk figure when it was high; `disk.low` then skips
+  such reports.
 - **An operator of no organisation reads the box's inbox only in the web
   UI.** The inbox routes (`/v1/notifications`) are member routes, so a
   platform token (an operator with no membership) cannot list or mark the

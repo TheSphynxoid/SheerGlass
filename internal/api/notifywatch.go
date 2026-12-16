@@ -112,9 +112,9 @@ type watchView struct {
 	mu sync.Mutex
 	// started is watchState.started.
 	started time.Time
-	// held are the silent nodes whose node.down the last pass held back.
-	held map[string]bool
-	cert certReading
+	// works are the nodes at work (nodeWorks) in the last pass.
+	works map[string]bool
+	cert  certReading
 }
 
 // certReading is the last read of the public entry's certificate: of host,
@@ -136,10 +136,10 @@ func (v *watchView) startedAt() time.Time {
 	return v.started
 }
 
-func (v *watchView) holds(nodeID string) bool {
+func (v *watchView) worksAt(nodeID string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return v.held[nodeID]
+	return v.works[nodeID]
 }
 
 func (v *watchView) certificate() certReading {
@@ -321,6 +321,14 @@ func nodeSilent(seen, now time.Time) bool {
 	return !seen.IsZero() && now.Sub(seen) >= nodeDownAfter
 }
 
+// downHeld reports whether nothing is said yet of a silent node at now:
+// SheerGlass started (started) less than nodeDownAfter ago, or the node is at
+// work (works) and its agent doesn't poll meanwhile.
+func (s *Service) downHeld(nodeID string, works bool, started, now time.Time) bool {
+	pollsOn, _ := s.follow.alive(nodeKey(nodeID))
+	return (works && !pollsOn) || now.Sub(started) < nodeDownAfter
+}
+
 // bestEffort reports whether n is a node that may sleep.
 func bestEffort(n store.Node) bool { return n.Availability == "best-effort" }
 
@@ -346,8 +354,8 @@ func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 		return err
 	}
 	var errs []error
-	held := map[string]bool{}
-	defer func() { s.view.set(func(v *watchView) { v.held = held }) }()
+	atWork := map[string]bool{}
+	defer func() { s.view.set(func(v *watchView) { v.works = atWork }) }()
 	for _, n := range nodes {
 		if n.LastSeen.IsZero() {
 			continue
@@ -362,11 +370,10 @@ func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 			errs = append(errs, err)
 			continue
 		}
+		atWork[n.ID] = works
 		kind := notify.NodeRecovered
 		if nodeSilent(n.LastSeen, now) {
-			pollsOn, _ := s.follow.alive(nodeKey(n.ID))
-			if (works && !pollsOn) || now.Sub(s.watch.started) < nodeDownAfter {
-				held[n.ID] = true
+			if s.downHeld(n.ID, works, s.watch.started, now) {
 				continue
 			}
 			kind = notify.NodeDown

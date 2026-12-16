@@ -347,8 +347,10 @@ code:
 - `internal/api` guards the operator's overview (`platformoverview.go`).
   It reads a node as the alerts do, through the same functions:
   `TestPlatformDiskThresholds` wants the watcher's `disk.low` and the
-  overview's items to be the same, and `TestPlatformNodeDownAsTheAlert` the
-  same for `node.down`. What isn't known is null or a word, never 0, and a
+  overview's items to be the same, and `TestPlatformNodeDownAsTheAlert` and
+  `TestPlatformNodeDownHeldAsTheAlert` the same for `node.down`. One
+  difference is meant: figures from a report that could not list the
+  containers are old (`TestPlatformDockerSilent`). What isn't known is null or a word, never 0, and a
   stale figure is in no total (`TestPlatformOverviewStale`,
   `TestPlatformOverviewNothingCounted`). One node whose report or assignment
   can't be read hides no other (`TestPlatformOverviewOneNodeUnreadable`).

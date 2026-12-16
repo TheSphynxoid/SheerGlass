@@ -239,6 +239,14 @@ roomy   online        20%           30%              3     acme, default
 	}
 	statusHarness(t, o).output(t, "platform", "status")
 
+	// Docker doesn't answer: the report is new, its figures are not.
+	o.Nodes = []api.PlatformNode{{Name: "wedged", Orgs: []string{"default"}, Online: true, Stale: true, DockerSilent: true, LastSeen: statusNow, ReportedAt: statusNow,
+		Disks: []api.PlatformDisk{{Name: "docker+data", UsedBytes: 97, TotalBytes: 100}}}}
+	out = statusHarness(t, o).output(t, "platform", "nodes")
+	if !strings.Contains(out, "wedged  online  97% (old)    97% (same disk)") {
+		t.Errorf("platform nodes with a silent Docker:\n%s", out)
+	}
+
 	// A server older than the figures sends none: the state isn't offline
 	// and the disks aren't empty, they're unknown. One that never polled says
 	// so.
@@ -333,10 +341,15 @@ Volumes        none measured
 		}
 	}
 	d := details["single"]
-	d.Node.Unreadable, d.Node.ReportedAt = nil, statusNow
+	d.Node.Unreadable, d.Node.ReportedAt, d.Node.Stale, d.Node.DockerSilent = nil, statusNow, true, true
+	d.Node.Disks = platformBox().Nodes[0].Disks
 	details["single"] = d
-	if out := h.output(t, "platform", "nodes", "show", "single"); !strings.Contains(out, "Containers     unknown: its Docker did not answer\n") {
-		t.Errorf("containers unknown:\n%s", out)
+	silent := h.output(t, "platform", "nodes", "show", "single")
+	for _, w := range []string{"Last report    2026-12-16T12:00Z (<1m ago): Docker did not answer\n",
+		"Docker disk    96% full (old): 96.0 GiB of 100.0 GiB, 4.0 GiB free\n", "Containers     unknown: Docker did not answer\n"} {
+		if !strings.Contains(silent, w) {
+			t.Errorf("no %q in:\n%s", w, silent)
+		}
 	}
 	d.Node.Unreadable, d.Node.MemoryMB = []string{api.UnreadableCleanup}, nil
 	details["single"] = d

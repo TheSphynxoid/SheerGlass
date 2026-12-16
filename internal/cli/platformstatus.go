@@ -208,7 +208,9 @@ func printPlatformNode(w io.Writer, d api.PlatformNodeDetail, now time.Time) {
 	report := noReport
 	if report == "" {
 		report = stampAge(n.ReportedAt, now)
-		if n.Stale {
+		if n.DockerSilent {
+			report += ": Docker did not answer"
+		} else if n.Stale {
 			report += ": its figures may have changed"
 		}
 	}
@@ -252,12 +254,12 @@ func printPlatformNode(w io.Writer, d api.PlatformNodeDetail, now time.Time) {
 		containers = fmt.Sprintf("%d running, %d restarting, %d failed", n.Containers.Running, n.Containers.Restarting, n.Containers.Failed)
 	case noReport != "":
 		containers = noReport
+	case n.DockerSilent:
+		containers = unknownWord + ": Docker did not answer"
 	case n.Stale:
 		containers = unknownWord + ": its last report is too old"
-	case unreadable(n, api.UnreadableAssignment):
-		containers = noAssignment
 	default:
-		containers = unknownWord + ": its Docker did not answer"
+		containers = noAssignment
 	}
 	field(w, "Containers", containers)
 	agent := n.Agent
@@ -363,8 +365,11 @@ func percent(d api.PlatformDisk) string {
 
 // staleAge is " (3h ago)" for n's reported figures when they are stale.
 func staleAge(n api.PlatformNode, now time.Time) string {
-	if !n.Stale {
+	switch {
+	case !n.Stale:
 		return ""
+	case n.DockerSilent:
+		return " (old)" // from before the report; from when isn't known
 	}
 	return " (" + age(n.ReportedAt, now) + " ago)"
 }

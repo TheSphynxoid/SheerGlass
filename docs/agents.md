@@ -1716,7 +1716,7 @@ sheerglass platform cleanup run box             # clean up node box's images now
 
 - **The box at once.** `platform status` (`GET /v1/platform/overview`)
   starts with what needs attention: a disk 85% full (critical from 95%), a
-  node down, SheerGlass's own off-box backup, the public entry's
+  node down or its Docker silent, SheerGlass's own off-box backup, the public entry's
   certificate, an agent older than the server, a failed image cleanup, an
   owner, admin or operator with no authenticator. Disks, nodes and the
   certificate go by the same limits as the notifications.
@@ -1726,9 +1726,12 @@ sheerglass platform cleanup run box             # clean up node box's images now
   node, or from a report 25 minutes old or older, is stale: it shows its
   age, and is in no total, which is why a total says how many nodes it
   counts. After SheerGlass restarts, figures are stale until each node's next
-  report. `(same disk)` means that Docker and the data directory share one
+  report. `(old)` marks the last disk figures of a node whose Docker doesn't
+  answer (`docker_silent`): they can't be measured until it does, and a full
+  disk is a common cause. `(same disk)` means that Docker and the data directory share one
   filesystem, counted once. "Set aside" adds up the containers' limits; it
-  is not what they use. `platform nodes show <node>` gives each
+  is not what they use, and a container without a limit may use any amount
+  ("No limit"). `platform nodes show <node>` gives each
   organisation's volume use as one sum, never a volume's name.
 
 - **The box's channels** are where the box's own events go: a disk filling, a

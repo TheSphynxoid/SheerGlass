@@ -1972,6 +1972,10 @@
             },
             "type": "array"
           },
+          "docker_silent": {
+            "description": "DockerSilent says that Docker did not answer the agent for its latest report. The disks are then not measured: Disks are from before, from a time that is not known.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -2005,7 +2009,7 @@
             "type": "array"
           },
           "reported_at": {
-            "description": "ReportedAt is when its latest report was made (zero: it made none, or it can't be read). Stale says that what the node reported may no longer be so: the report is old or from before SheerGlass started, or the node is offline.",
+            "description": "ReportedAt is when its latest report was made (zero: it made none, or it can't be read). Stale says that what the node reported may no longer be so: the report is old or from before SheerGlass started, the node is offline, or DockerSilent.",
             "format": "date-time",
             "type": "string"
           },
