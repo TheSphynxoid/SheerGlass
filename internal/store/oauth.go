@@ -38,7 +38,7 @@ type AgentGrant struct {
 
 // OAuthCode is an authorisation code (Kind "code") or a device code (Kind
 // "device"). Hash is the sha256 of the code; UserCodeHash that of the
-// device flow's user code. State is pending, approved or denied. Used is
+// device flow's user code, keyed once stored (keyedhash.go). State is pending, approved or denied. Used is
 // set once by UseCode.
 type OAuthCode struct {
 	Hash, Kind, UserCodeHash, ClientID, OrgID, AccountID string
@@ -52,7 +52,8 @@ type OAuthCode struct {
 
 // ApprovalHold is a held risky request. State is pending, approved,
 // denied, used or expired. RequestHash covers the canonical request with
-// secret values replaced by their hashes; MaskedRequest is the JSON the
+// secret values replaced by their hashes, and is keyed once stored
+// (keyedhash.go); MaskedRequest is the JSON the
 // person is shown. No secret value is stored.
 type ApprovalHold struct {
 	ID, OrgID, GrantID, AccountID, Method, Pattern, Summary string
@@ -374,9 +375,13 @@ func (s *Store) RevokeAccountGrants(ctx context.Context, account string) (int, e
 
 // PutCode stores an authorisation or device code (already hashed).
 func (s *Store) PutCode(ctx context.Context, c OAuthCode) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO oauth_codes(hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll,apps)
+	userCode, err := s.keyed(ctx, hashUserCode, c.UserCodeHash)
+	if err != nil {
+		return fmt.Errorf("store: put code: %w", err)
+	}
+	_, err = s.q.ExecContext(ctx, `INSERT INTO oauth_codes(hash,kind,user_code_hash,client_id,org_id,account_id,scopes,redirect_uri,challenge,resource,lifetime_s,state,grant_id,used,expires_at,last_poll,apps)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		c.Hash, c.Kind, c.UserCodeHash, c.ClientID, c.OrgID, c.AccountID, joinScopes(c.Scopes), c.RedirectURI, c.Challenge, c.Resource,
+		c.Hash, c.Kind, userCode, c.ClientID, c.OrgID, c.AccountID, joinScopes(c.Scopes), c.RedirectURI, c.Challenge, c.Resource,
 		c.LifetimeS, c.State, c.GrantID, c.Used, ts(c.ExpiresAt), ts(c.LastPoll), joinApps(c.Apps))
 	if isUnique(err) { // a taken code or user code: the caller draws again
 		return fmt.Errorf("%w: code", ErrExists)
@@ -420,6 +425,10 @@ func (s *Store) CodeByHash(ctx context.Context, h string) (OAuthCode, error) {
 func (s *Store) CodeByUserCode(ctx context.Context, h string) (OAuthCode, error) {
 	if h == "" {
 		return OAuthCode{}, ErrNotFound
+	}
+	h, err := s.keyed(ctx, hashUserCode, h)
+	if err != nil {
+		return OAuthCode{}, err
 	}
 	c, err := scanCode(s.q.QueryRowContext(ctx, `SELECT `+codeCols+` FROM oauth_codes WHERE user_code_hash=?`, h))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -580,10 +589,14 @@ func (sc *Scoped) PutHold(ctx context.Context, h ApprovalHold) error {
 		if err != nil {
 			return err
 		}
+		hash, err := tx.st.keyed(ctx, hashRequest, h.RequestHash)
+		if err != nil {
+			return err
+		}
 		_, err = tx.Q().ExecContext(ctx, `INSERT INTO approval_holds(id,org_id,grant_id,account_id,method,pattern,summary_enc,request_hash,masked_request_enc,target_gen,state,created_at,expires_at,decided_at,ticket_until,app_id)
 			VALUES(@id,@sg_org,@grant,@account,@method,@pattern,@summary,@hash,@masked,@gen,@state,@created,@expires,@decided,@ticket,@app)`,
 			sql.Named("id", h.ID), sql.Named("grant", h.GrantID), sql.Named("account", h.AccountID), sql.Named("method", h.Method),
-			sql.Named("pattern", h.Pattern), sql.Named("summary", summary), sql.Named("hash", h.RequestHash), sql.Named("masked", request),
+			sql.Named("pattern", h.Pattern), sql.Named("summary", summary), sql.Named("hash", hash), sql.Named("masked", request),
 			sql.Named("gen", h.TargetGen), sql.Named("state", h.State), sql.Named("created", ts(h.CreatedAt)), sql.Named("expires", ts(h.ExpiresAt)),
 			sql.Named("decided", ts(h.DecidedAt)), sql.Named("ticket", ts(h.TicketUntil)), sql.Named("app", h.AppID))
 		return err
@@ -725,7 +738,14 @@ func (sc *Scoped) updatePendingHold(ctx context.Context, q string, args ...any) 
 // ErrTicketRefused and nothing changes.
 func (s *Store) UseTicket(ctx context.Context, id, requestHash string, now time.Time) (ApprovalHold, error) {
 	var h ApprovalHold
-	err := s.Tx(ctx, func(tx *Store) (err error) {
+	if requestHash == "" {
+		return h, ErrTicketRefused
+	}
+	requestHash, err := s.keyed(ctx, hashRequest, requestHash)
+	if err != nil {
+		return h, err
+	}
+	err = s.Tx(ctx, func(tx *Store) (err error) {
 		h, err = tx.scanHold(ctx, tx.q.QueryRowContext(ctx, `UPDATE approval_holds SET state='used'
 			WHERE id=? AND state='approved' AND request_hash=? AND ticket_until>? RETURNING `+holdCols,
 			id, requestHash, now.UnixNano()))
@@ -806,15 +826,23 @@ func (sc *Scoped) ExpireAppHolds(ctx context.Context, appID string, at time.Time
 // RecordCommand remembers that an account has run a command (by the hash
 // of its argv) in an app. Recording twice is fine.
 func (sc *Scoped) RecordCommand(ctx context.Context, account, app, argvHash string) error {
-	_, err := sc.Q().ExecContext(ctx, `INSERT OR IGNORE INTO approved_commands(org_id,account_id,app,argv_hash) VALUES(@sg_org,@account,@app,@hash)`,
+	argvHash, err := sc.st.keyed(ctx, hashCommand, argvHash)
+	if err != nil {
+		return err
+	}
+	_, err = sc.Q().ExecContext(ctx, `INSERT OR IGNORE INTO approved_commands(org_id,account_id,app,argv_hash) VALUES(@sg_org,@account,@app,@hash)`,
 		sql.Named("account", account), sql.Named("app", app), sql.Named("hash", argvHash))
 	return err
 }
 
 // KnownCommand reports whether RecordCommand has seen the command.
 func (sc *Scoped) KnownCommand(ctx context.Context, account, app, argvHash string) (bool, error) {
+	argvHash, err := sc.st.keyed(ctx, hashCommand, argvHash)
+	if err != nil {
+		return false, err
+	}
 	var n int
-	err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approved_commands
+	err = sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approved_commands
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
 		AND account_id=@account AND app=@app AND argv_hash=@hash`,
 		sql.Named("account", account), sql.Named("app", app), sql.Named("hash", argvHash)).Scan(&n)

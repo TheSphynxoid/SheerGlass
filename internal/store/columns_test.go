@@ -50,9 +50,10 @@ var plainColumns = []struct{ why, columns string }{
 		role_permissions.permission runs.trigger runs.state secrets.source schema_migrations.name`},
 	{"a hash of a random token, or a password's slow hash: neither gives it back", `
 		accounts.password api_tokens.hash invites.hash join_tokens.hash node_tokens.hash oauth_codes.hash refresh_tokens.hash
-		sessions.id_hash email_verifications.token_hash oauth_codes.challenge`},
-	{"a hash that someone with the file can test a guess against, until Task 8 keys it", `
-		approval_holds.request_hash approved_commands.argv_hash email_verifications.code_hash oauth_codes.user_code_hash`},
+		sessions.id_hash oauth_codes.challenge`},
+	{"a keyed hash (keyedHashes): without the hash key nobody can test a guess", `
+		approval_holds.request_hash approved_commands.argv_hash email_verifications.token_hash email_verifications.code_hash
+		oauth_codes.user_code_hash`},
 	{"'' since 0024, and no hash of plain text after it: Task 33 keys it", `audit.hash audit.prev_hash audit_heads.hash`},
 	{"a public key, or a signature", `nodes.public_key audit_epochs.public_key audit_epochs.prev_hash audit_epochs.logs_hash
 		audit_epochs.signature audit_heads.signature`},

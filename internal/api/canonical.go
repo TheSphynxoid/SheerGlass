@@ -22,9 +22,10 @@ const maskedSecret = "••••"
 // to). No secret value is in either; changing one changes the hash.
 // secretFields are JSON paths, "a.b" for key b of object a; a key may
 // itself contain dots ("values.cloudflare.api_token"). A body that is not
-// JSON is not shown, only hashed as raw bytes.
+// JSON is not shown, only hashed as raw bytes. The hash leaves the server only
+// keyed (store.PutHold): in the clear, it would let a reader test a guess.
 func canonicalRequest(req HeldRequest, secretFields []string) (masked json.RawMessage, hash string, err error) {
-	build := func(secret func(v any) any) (json.RawMessage, error) {
+	build := func(secret func(v any) any, raw func([]byte) string) (json.RawMessage, error) {
 		path := map[string]string{}
 		for k, v := range req.Path {
 			path[k] = v
@@ -46,13 +47,12 @@ func canonicalRequest(req HeldRequest, secretFields []string) (masked json.RawMe
 				}
 				doc["body"] = body
 			} else {
-				sum := sha256.Sum256(req.Body)
-				doc["body_sha256"] = hex.EncodeToString(sum[:])
+				doc["body_sha256"] = raw(req.Body)
 			}
 		}
 		return marshalCanonical(doc)
 	}
-	masked, err = build(func(any) any { return maskedSecret })
+	masked, err = build(func(any) any { return maskedSecret }, func([]byte) string { return maskedSecret })
 	if err != nil {
 		return nil, "", err
 	}
@@ -60,6 +60,9 @@ func canonicalRequest(req HeldRequest, secretFields []string) (masked json.RawMe
 		b, _ := marshalCanonical(v)
 		sum := sha256.Sum256(b)
 		return map[string]any{"sha256": hex.EncodeToString(sum[:])}
+	}, func(body []byte) string {
+		sum := sha256.Sum256(body)
+		return hex.EncodeToString(sum[:])
 	})
 	if err != nil {
 		return nil, "", err

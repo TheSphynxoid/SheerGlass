@@ -65,6 +65,9 @@ func encryptAtRest(ctx context.Context, tx *sql.Tx, o Options) error {
 	if e.st.ring, err = newKeyring(o); err != nil {
 		return err
 	}
+	if err := e.convertHashes(ctx); err != nil {
+		return fmt.Errorf("key the stored hashes: %w", err)
+	}
 	e.done = 0
 	e.progress("checking", 0, e.total)
 	for _, t := range tables {

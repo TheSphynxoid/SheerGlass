@@ -224,6 +224,12 @@ code:
   `TestMigrationOpensEveryValue`, `TestMigrationFailsWhole` and
   `TestMigrationKilled` take databases of v0.15.3, v0.17.4 and v0.18.0 through
   migration 0024 and stop it at each stage.
+  `TestRehomeResealsEveryColumn` wants a value in every encrypted column that
+  follows an app. A hash of something that can be guessed goes only in a column
+  of `keyedHashes` (`internal/store/keyedhash.go`), where the store's own
+  methods key it (`TestNoUnkeyedHashStored`). A program opens a database with
+  `dbOptions` (`TestEveryOpenRewritesOldTexts`): the migration then also
+  rewrites the errors from before v0.18.0 (`api.OldText`).
 - `internal/names`, `internal/api` and `internal/runtime/docker` guard
   names and shared nodes. A Docker object's name is read from its record
   (`objects`) and built only by `internal/names`

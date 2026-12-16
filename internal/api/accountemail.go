@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -223,7 +222,7 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 	// arrival; the address changes only once the mail server took the
 	// mail. A refused send leaves the old address, verified or not, as it
 	// was, and drops only this check.
-	if err := s.st.PutEmailVerification(ctx, chk); err != nil {
+	if chk, err = s.st.PutEmailVerification(ctx, chk); err != nil {
 		return fmt.Errorf("api: account email: %w", err)
 	}
 	o := s.sendEmailCheck(ctx, snap, smtp, addr, emailCheckMessage(code, link))
@@ -289,9 +288,12 @@ func (s *Service) VerifyAccountEmail(ctx context.Context, a Actor, req EmailVeri
 	}
 	var good bool
 	if code != "" {
-		good = hashEqual(emailHash(acc.ID, "code", code), chk.CodeHash)
+		good, err = s.st.EmailHashMatches(ctx, chk.CodeHash, emailHash(acc.ID, "code", code))
 	} else {
-		good = hashEqual(emailHash(acc.ID, "token", token), chk.TokenHash)
+		good, err = s.st.EmailHashMatches(ctx, chk.TokenHash, emailHash(acc.ID, "token", token))
+	}
+	if err != nil {
+		return fmt.Errorf("api: verify email: %w", err)
 	}
 	if !good {
 		n, err := s.st.BumpEmailAttempts(ctx, acc.ID)
@@ -387,15 +389,12 @@ func newEmailSecrets() (code, token string, err error) {
 	return fmt.Sprintf("%06d", n.Int64()), base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// emailHash is what a check stores of a code or token: SHA-256 over the
-// account, what it is and the value, hex.
+// emailHash is what the store keys of a check's code or token: SHA-256 over
+// the account, what it is and the value, hex.
 func emailHash(accountID, what, value string) string {
 	sum := sha256.Sum256([]byte("sheerglass-email\x00" + accountID + "\x00" + what + "\x00" + value))
 	return hex.EncodeToString(sum[:])
 }
-
-// hashEqual compares two hashes in constant time.
-func hashEqual(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
 // emailCheckMessage is the verification mail: the code, and the link when
 // there is one.

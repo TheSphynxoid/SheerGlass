@@ -183,7 +183,7 @@ func normalizeUserCode(s string) string {
 	return strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(s))
 }
 
-// userCodeHash is the stored form of a user code, however it was typed.
+// userCodeHash is what the store keys of a user code, however it was typed.
 func userCodeHash(s string) string { return hashToken(normalizeUserCode(s)) }
 
 // pkceS256 is the S256 challenge of a verifier (RFC 7636 §4.2).

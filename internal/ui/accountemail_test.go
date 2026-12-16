@@ -74,7 +74,8 @@ func TestEmailVerifyPageWritesNothing(t *testing.T) {
 	}
 	chk := store.EmailVerification{AccountID: dana.ID, Email: "dana@example.net", TokenHash: "h1", CodeHash: "h2",
 		ExpiresAt: time.Now().Add(time.Hour).UTC().Round(0)}
-	if err := f.st.PutEmailVerification(ctx, chk); err != nil {
+	chk, err := f.st.PutEmailVerification(ctx, chk)
+	if err != nil {
 		t.Fatal(err)
 	}
 	const token = "a-link-token-0123456789"

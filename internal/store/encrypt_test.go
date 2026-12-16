@@ -580,6 +580,20 @@ func TestMigrationFailsWhole(t *testing.T) {
 			}
 		})
 	})
+	t.Run("in the check of a keyed hash", func(t *testing.T) {
+		untouched(t, func(db *sql.DB) {
+			mustExec(t, db, `CREATE TRIGGER altered AFTER UPDATE ON approval_holds WHEN new.request_hash LIKE 'h1.%' BEGIN
+				UPDATE approval_holds SET request_hash='h1.another' WHERE rowid=new.rowid; END`)
+		}, func(p string) {
+			s, err := Open(p, fixtureOptions)
+			if err == nil {
+				s.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "approval_holds.request_hash") || !strings.Contains(err.Error(), "is not of the old one") {
+				t.Errorf("err = %v", err)
+			}
+		})
+	})
 	t.Run("on a full disk", func(t *testing.T) {
 		// SQLite's own limit gives the error a full disk gives. The pages
 		// the migration adds, run out at the first one, part of the way and

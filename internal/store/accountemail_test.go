@@ -62,7 +62,8 @@ func TestEmailVerification(t *testing.T) {
 	}
 	exp := time.Unix(1_800_000_000, 0).UTC()
 	v := EmailVerification{AccountID: a.ID, Email: "ada@example.net", TokenHash: "t1", CodeHash: "c1", ExpiresAt: exp}
-	if err := st.PutEmailVerification(ctx, v); err != nil {
+	v, err = st.PutEmailVerification(ctx, v)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for want := 1; want <= 2; want++ {
@@ -71,7 +72,8 @@ func TestEmailVerification(t *testing.T) {
 		}
 	}
 	v2 := EmailVerification{AccountID: a.ID, Email: "ada2@example.net", TokenHash: "t2", CodeHash: "c2", ExpiresAt: exp.Add(time.Hour)}
-	if err := st.PutEmailVerification(ctx, v2); err != nil {
+	v2, err = st.PutEmailVerification(ctx, v2)
+	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := st.EmailVerificationOf(ctx, a.ID)
@@ -79,19 +81,19 @@ func TestEmailVerification(t *testing.T) {
 		t.Fatalf("after replacing = %+v, %v; want %+v", got, err, v2)
 	}
 	// Dropping by an older check's code hash leaves the newer one.
-	if err := st.DropEmailVerification(ctx, a.ID, "c1"); err != nil {
+	if err := st.DropEmailVerification(ctx, a.ID, v.CodeHash); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := st.EmailVerificationOf(ctx, a.ID); err != nil || got != v2 {
 		t.Fatalf("after dropping the old check = %+v, %v", got, err)
 	}
-	if err := st.DropEmailVerification(ctx, a.ID, "c2"); err != nil {
+	if err := st.DropEmailVerification(ctx, a.ID, v2.CodeHash); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.EmailVerificationOf(ctx, a.ID); err != ErrNotFound {
 		t.Fatalf("after dropping its own check: %v", err)
 	}
-	if err := st.PutEmailVerification(ctx, v2); err != nil {
+	if _, err := st.PutEmailVerification(ctx, v2); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.DeleteEmailVerification(ctx, a.ID); err != nil {
