@@ -1113,6 +1113,12 @@ kept it.
    (`sudo -u sheerglass sheerglassd tls fingerprint`): `sheerglass login
    --pin <pin>` on the laptop, `sheerglass-agent pins add <pin>` on nodes
    that survived.
+
+   Then have the audit log signed again: `sudo -u sheerglass sheerglassd
+   audit-accept --reason "restored the backup of <date>"`. Until then new entries
+   have no signature, and `sheerglass audit --verify` reports it: the signing key
+   is in no backup, and what was logged after this one is gone ("The audit log's
+   signatures").
 4. **Re-register the lost nodes** with
    `sudo -u sheerglass sheerglassd join-token --replace <node-name>` and
    `sheerglass-agent join --token <join-token>` (step 7), then redeploy the
@@ -1568,6 +1574,12 @@ snapshot: **anything done since is lost**. It is recorded as
 Apps keep running. But containers that changed since the upgrade are made again
 at the next deploy on their node, because the database that comes back doesn't
 know them. A database container is then restarted too, if it is one of them.
+
+The audit log goes back too. If the newer release ran for more than 15 minutes,
+its signing key has moved on and no longer fits the older database: `sheerglass
+audit --verify` says so until you run `audit-accept` ("The audit log's
+signatures"). Releases before v0.19.0 have no signatures. When you upgrade again
+after rolling back to one, do the same.
 
 Rollbacks go one upgrade at a time, newest first: an upgrade is rolled back
 only while the box still runs the release it installed, so run it again to
