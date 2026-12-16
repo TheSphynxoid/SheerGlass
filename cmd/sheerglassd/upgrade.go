@@ -17,6 +17,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
@@ -26,6 +27,9 @@ const (
 	defaultBin         = "/usr/local/bin"
 	defaultBackups     = "/root/sheerglass-backups"
 	defaultReleases    = "/usr/local/lib/sheerglass/releases"
+	// upgradeWorkDir is where an upgrade works on a copy of the database, in
+	// memory.
+	upgradeWorkDir = "/run/sheerglass-upgrade"
 )
 
 // runUpgrade upgrades this box to the release staged next to this binary
@@ -60,11 +64,15 @@ func runUpgrade(args []string, out io.Writer) error {
 	keep := fs.Int("keep", 5, "backup directories to keep")
 	healthTimeout := fs.Duration("health-timeout", 60*time.Second, "how long the new server has to pass its health check")
 	allowDowngrade := fs.Bool("allow-downgrade", false, "install a release older than the running one")
+	maxPause := fs.Duration("max-pause", upgrade.DefaultMaxPause, "refuse an upgrade that makes the control plane pause longer than this for its database (apps keep running)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *serverOnly && *agentOnly {
 		return errors.New("--server-only and --agent-only exclude each other")
+	}
+	if *maxPause <= 0 {
+		return errors.New("--max-pause must be more than 0, like 5m")
 	}
 	// With --status-file (an upgrade --request handed over), the outcome
 	// goes to status.json whatever happens, and the stage directory the
@@ -115,7 +123,7 @@ func runUpgrade(args []string, out io.Writer) error {
 		}
 		u = newUpgrader(cfg, strings.TrimSpace(string(tok)), *backups, out)
 		u.Opts = upgrade.Options{Stage: *stage, Server: !*agentOnly, Agent: !*serverOnly, Listen: cfg.Listen, PublicListen: usablePublicListen(cfg, out), Keep: *keep,
-			Version: version, HealthTimeout: *healthTimeout, AllowDowngrade: *allowDowngrade}
+			Version: version, HealthTimeout: *healthTimeout, AllowDowngrade: *allowDowngrade, MaxPause: *maxPause}
 		// The node name is the agent check's subject and the audit records'
 		// target; only an agent upgrade needs it.
 		if a, err := config.LoadAgent(*agentCfg); err == nil {
@@ -128,6 +136,7 @@ func runUpgrade(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "sheerglassd upgrade: to %s from %s\n", version, *stage)
 		if rep != nil {
 			rep.start()
+			u.Progress = rep.progress
 		}
 		return u.Run(ctx)
 	}()
@@ -158,11 +167,13 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 			Backups:   backups,
 			// Every upgrade writes release.yaml when the box has none.
 			ReleaseConfig: config.DefaultReleaseFile,
+			WorkMount:     upgradeWorkDir,
 		},
-		Systemd: upgrade.Systemctl{},
-		Check:   apiCheck{c: localAPIClient(cfg.StateDir, cfg.Listen, token)},
-		Opts:    upgrade.Options{Listen: cfg.Listen, PublicListen: usablePublicListen(cfg, out)},
-		Log:     out,
+		Systemd:   upgrade.Systemctl{},
+		Check:     apiCheck{c: localAPIClient(cfg.StateDir, cfg.Listen, token)},
+		Opts:      upgrade.Options{Listen: cfg.Listen, PublicListen: usablePublicListen(cfg, out)},
+		Log:       out,
+		DBOptions: dbOptions, SetTempDir: store.SetTempDir,
 	}
 	// The running server listens where its socket says, which differs from
 	// listen until a changed listen has been upgraded onto the socket.

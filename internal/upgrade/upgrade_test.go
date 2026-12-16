@@ -105,7 +105,7 @@ func newBox(t *testing.T) *box {
 	st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
 	must(t, err)
 	must(t, st.Close())
-	write(t, b.paths.MasterKey, "key")
+	write(t, b.paths.MasterKey, string(storetest.Master))
 	write(t, filepath.Join(b.paths.Bin, ServerBin), string(oldServer))
 	write(t, filepath.Join(b.paths.Bin, AgentBin), string(oldAgent))
 	// The old release: a service that binds its address itself, no socket.
@@ -121,6 +121,7 @@ func newBox(t *testing.T) *box {
 func (b *box) upgrader(server, agent bool) *Upgrader {
 	return &Upgrader{
 		Paths: b.paths, Systemd: b.sd, Check: b.chk,
+		DBOptions: func(master []byte) store.Options { return store.Options{Master: master} },
 		Opts: Options{Stage: b.stage, Server: server, Agent: agent, Listen: listen, Node: "box1",
 			HealthTimeout: 60 * time.Millisecond, Settle: time.Millisecond, NodeTimeout: 60 * time.Millisecond, Poll: 5 * time.Millisecond},
 	}
@@ -183,7 +184,7 @@ func TestFirstUpgradeMovesServerOntoSocketThenAgent(t *testing.T) {
 		t.Fatalf("backups = %v", bk)
 	}
 	dir := filepath.Join(b.paths.Backups, bk[0])
-	for _, f := range []string{ServerBin, AgentBin, units.Server, units.Agent, "master.key", "state.db", "manifest.json", LogName} {
+	for _, f := range []string{ServerBin, AgentBin, units.Server, units.Agent, encryptedDB, manifestV2, LogName} {
 		if !fileExists(filepath.Join(dir, f)) {
 			t.Errorf("backup lacks %s", f)
 		}
@@ -776,7 +777,7 @@ func TestRollbackWithoutASnapshotLeavesTheDatabase(t *testing.T) {
 	must(t, err)
 	m.Server, m.DB = PartRollbackFailed, false
 	must(t, writeManifest(ds[0], m))
-	must(t, os.Remove(filepath.Join(ds[0], "state.db")))
+	must(t, os.Remove(filepath.Join(ds[0], encryptedDB)))
 	u := b.upgrader(true, false)
 	rp, err := u.PlanRollback("", false, false)
 	must(t, err)

@@ -258,7 +258,7 @@ func TestAWholeDatabaseIsSomebodysCopy(t *testing.T) {
 
 // The names are those that their makers use.
 func TestCopyNamesAreTheirMakers(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "internal", "upgrade", "files.go"))
+	b, err := os.ReadFile(filepath.Join("..", "..", "internal", "upgrade", "dbbackup.go"))
 	if err != nil {
 		t.Fatal(err)
 	}

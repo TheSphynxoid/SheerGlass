@@ -153,7 +153,7 @@ commands:
   resource import volume <app>/<volume> --from-path <dir> [--replace]
   upgrade [--to vX.Y.Z] [--yes] [--no-wait]   (ask the box to install a signed release; default: the latest)
   upgrade --check [--no-wait]    (ask the box to look for new releases now; installs nothing)
-  upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--from <dir>]
+  upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--max-pause 5m] [--from <dir>]
                                  (recovery: copy this build over SSH, as before)
   self-update [--check] [--to vX.Y.Z] [--yes] [--json]
                                  (update sheerglass on this computer to a signed release; default: the newest)

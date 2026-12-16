@@ -35,7 +35,7 @@ const upgradeUnit = "sheerglass-upgrade"
 func (c *CLI) upgrade(ctx context.Context, args []string) error {
 	f := c.newFlags("upgrade", "upgrade [--to vX.Y.Z] [--yes] [--no-wait]   (ask the box to install a signed release; default: the latest)\n"+
 		"       sheerglass upgrade --check [--no-wait]   (ask the box to look for new releases now; installs nothing)\n"+
-		"       sheerglass upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--from <dir>]   (recovery: copy this build over SSH, as before)")
+		"       sheerglass upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--max-pause 5m] [--from <dir>]   (recovery: copy this build over SSH, as before)")
 	to := f.String("to", "", "the release to install, vX.Y.Z (default: the latest the box knows)")
 	yes := f.Bool("yes", false, "do not ask for confirmation")
 	noWait := f.Bool("no-wait", false, "return once the box has the request")
@@ -45,6 +45,7 @@ func (c *CLI) upgrade(ctx context.Context, args []string) error {
 	serverOnly := f.Bool("server-only", false, "upgrade only sheerglassd")
 	agentOnly := f.Bool("agent-only", false, "upgrade only the agent")
 	allowDowngrade := f.Bool("allow-downgrade", false, "install a release older than the one running")
+	maxPause := f.Duration("max-pause", 0, "with --ssh: the longest pause of the control plane for its database that is accepted (default: 2m; apps keep running)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -53,18 +54,18 @@ func (c *CLI) upgrade(ctx context.Context, args []string) error {
 		return f.usageError()
 	}
 	if *check {
-		if *to != "" || *yes || *target != "" || *from != "" || *serverOnly || *agentOnly || *allowDowngrade {
+		if *to != "" || *yes || *target != "" || *from != "" || *serverOnly || *agentOnly || *allowDowngrade || *maxPause != 0 {
 			return f.usageError()
 		}
 		return c.upgradeCheck(ctx, f, *noWait)
 	}
 	if *target == "" {
-		if *serverOnly || *agentOnly || *allowDowngrade || *from != "" {
+		if *serverOnly || *agentOnly || *allowDowngrade || *maxPause != 0 || *from != "" {
 			return f.usageError()
 		}
 		return c.upgradeRequest(ctx, f, *to, *yes, *noWait)
 	}
-	if *to != "" || *yes || *noWait {
+	if *to != "" || *yes || *noWait || *maxPause < 0 {
 		return f.usageError()
 	}
 	if !sshTargetRe.MatchString(*target) {
@@ -132,6 +133,9 @@ func (c *CLI) upgrade(ctx context.Context, args []string) error {
 	}
 	if *allowDowngrade {
 		remote += " --allow-downgrade"
+	}
+	if *maxPause > 0 {
+		remote += " --max-pause " + maxPause.String()
 	}
 	started = true
 	err = c.runRemote(ctx, *target, askPass, remote)

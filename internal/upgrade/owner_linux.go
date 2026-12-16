@@ -20,4 +20,6 @@ func ownerOf(p string) (owner, error) {
 	return owner{int(st.Uid), int(st.Gid)}, nil
 }
 
+func (o owner) applyFile(f *os.File) error { return f.Chown(o.uid, o.gid) }
+
 func (o owner) apply(p string) error { return os.Lchown(p, o.uid, o.gid) }

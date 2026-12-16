@@ -608,9 +608,16 @@ func newStatusReporter(p, to string) *statusReporter {
 	return r
 }
 
-func (r *statusReporter) start() {
+func (r *statusReporter) start() { r.progress("") }
+
+// progress reports that the upgrade goes on, with msg for who waits for it.
+func (r *statusReporter) progress(msg string) {
 	s := r.base
 	s.State, s.At = upgrade.StateUpgrading, time.Now().UTC()
+	for _, sec := range r.secrets {
+		msg = strings.ReplaceAll(msg, sec, "***")
+	}
+	s.Message = msg
 	if err := upgrade.WriteStatus(r.path, s); err != nil {
 		fmt.Fprintf(os.Stderr, "sheerglassd upgrade: writing %s: %v\n", r.path, err)
 	}

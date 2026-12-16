@@ -13,12 +13,13 @@
 // switches the links back.
 //
 // Nothing changes unless the running release passes its own health check
-// first. Before anything changes, the units, binaries and master key are
-// copied aside, and a consistent snapshot of the database is taken just
-// before the server restarts. A server that fails its health check is
-// rolled back from that copy, database included, so the old binary never
-// runs on a database the new one migrated. A rollback discards what was
-// written after the snapshot, including by the new release while it ran.
+// first. A release that changes the database's schema first does so to a copy
+// (rehearse), which also tells how long the control plane will be away. Before
+// anything changes, the units and binaries are copied aside, and the database
+// with them, encrypted. A server that fails its health check is rolled back
+// from that copy, database included, so the old binary never runs on a
+// database the new one migrated. A rollback discards what was written after
+// the copy, including by the new release while it ran.
 //
 // Each upgrade is recorded in the audit log: upgrade.started through the
 // running release before anything changes (so a database restore keeps
@@ -40,7 +41,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,6 +55,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/startup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
@@ -126,6 +127,9 @@ type Paths struct {
 	StateDB   string // <state_dir>/state.db
 	MasterKey string // <state_dir>/master.key
 	Backups   string // /root/sheerglass-backups
+	// WorkMount is where the working folder is mounted, in memory
+	// (/run/sheerglass-upgrade); "" keeps it on the disk.
+	WorkMount string
 	// ReleaseConfig is the box's release.yaml (/etc/sheerglass/release.yaml),
 	// written with the defaults when absent; "" skips it.
 	ReleaseConfig string
@@ -148,6 +152,10 @@ type Options struct {
 	NodeTimeout   time.Duration // the agent must report within this (default 60s)
 	NodeRecent    time.Duration // before upgrading, the agent must have reported within this (default 10m)
 	Poll          time.Duration // between checks (default 1s)
+
+	// MaxPause is the longest pause of the control plane that a migration of
+	// the database may make (default 2m); one that takes longer is refused.
+	MaxPause time.Duration
 }
 
 // Upgrader upgrades one box.
@@ -163,8 +171,32 @@ type Upgrader struct {
 	Log     io.Writer
 	Now     func() time.Time
 
-	from    string  // the running server's version
-	outcome Outcome // what the last Run did
+	// DBOptions are the options that the server opens its database with. Every
+	// upgrade and rollback of a server needs them.
+	DBOptions func(master []byte) store.Options
+	// SetTempDir is store.SetTempDir, which a process can call once; nil
+	// leaves SQLite's temporary files where they go by themselves.
+	SetTempDir func(dir string) error
+	// Progress hears what a person waiting for the upgrade wants to know, a
+	// sentence at a time; nil drops it.
+	Progress func(msg string)
+
+	// What tests replace, and a call at each step, for those that stop there.
+	at         func(step string)
+	sleep      func(ctx context.Context, d time.Duration) error
+	diskFree   func(dir string) (int64, bool)
+	memFree    func() (int64, bool)
+	sameDisk   func(a, b string) bool
+	writeSpeed func(dir string, size int64) (float64, error)
+
+	from         string // the running server's version
+	master       []byte
+	migrates     bool   // the new release brings the database up to date
+	work         string // the working folder, while there is one
+	workInMemory bool
+	rehearsal    Rehearsal
+	lastStart    startup.Progress // what the progress file said before the restart
+	outcome      Outcome          // what the last Run did
 }
 
 // Outcome returns what the last Run did: its backup directory and each
@@ -192,6 +224,13 @@ type manifest struct {
 	// AgentOnly: the upgrade left the server alone (an agent's
 	// self-upgrade, or --agent-only). Pruning counts these apart.
 	AgentOnly bool `json:"agent_only,omitempty"`
+	// The next four are manifestV2's: the form, the master key's id, what the
+	// encrypted files are bound to (with their name), and the schema of the
+	// database in it.
+	Format int    `json:"format,omitempty"`
+	KeyID  string `json:"key_id,omitempty"`
+	Label  string `json:"label,omitempty"`
+	Schema int    `json:"schema,omitempty"`
 	// Warnings are problems that did not fail the upgrade (the update units
 	// could not be enabled, say).
 	Warnings []string `json:"warnings,omitempty"`
@@ -231,6 +270,12 @@ func (u *Upgrader) logf(format string, args ...any) {
 	}
 }
 
+func (u *Upgrader) step(name string) {
+	if u.at != nil {
+		u.at(name)
+	}
+}
+
 func (u *Upgrader) defaults() {
 	o := &u.Opts
 	if o.Keep < 1 {
@@ -251,8 +296,26 @@ func (u *Upgrader) defaults() {
 	if o.Poll == 0 {
 		o.Poll = time.Second
 	}
+	if o.MaxPause <= 0 {
+		o.MaxPause = DefaultMaxPause
+	}
 	if u.Now == nil {
 		u.Now = time.Now
+	}
+	if u.sleep == nil {
+		u.sleep = sleep
+	}
+	if u.diskFree == nil {
+		u.diskFree = store.DiskFree
+	}
+	if u.memFree == nil {
+		u.memFree = memAvailable
+	}
+	if u.sameDisk == nil {
+		u.sameDisk = sameDisk
+	}
+	if u.writeSpeed == nil {
+		u.writeSpeed = writeSpeed
 	}
 	if u.Current == nil {
 		u.Current = u.Check
@@ -267,6 +330,14 @@ func (u *Upgrader) Run(ctx context.Context) error {
 	if !u.Opts.Server && !u.Opts.Agent {
 		return errors.New("nothing to upgrade: neither the server nor the agent")
 	}
+	// The log file is in the backup, which is there only later.
+	var early bytes.Buffer
+	log := u.Log
+	u.Log = tee{log, &early}
+	defer func() { u.Log = log }()
+	if err := u.clean(); err != nil {
+		u.logf("warning: removing what a stopped upgrade left: %v", err)
+	}
 	u.releaseConfig()
 	p, err := u.preflight(ctx)
 	if err != nil {
@@ -279,35 +350,36 @@ func (u *Upgrader) Run(ctx context.Context) error {
 	if err := u.checkCurrent(ctx, p); err != nil {
 		return err
 	}
+	if p.server {
+		defer u.leaveWork()
+		if err := u.prepareDB(ctx); err != nil {
+			return err
+		}
+	}
+	rel, err := u.installRelease()
+	if err != nil {
+		return fmt.Errorf("install the release: %w (nothing was changed)", err)
+	}
+	u.step("release installed")
+	dir, m, err := u.backup(ctx, p, rel)
+	if err != nil {
+		return fmt.Errorf("copy aside: %w (nothing was changed)", err)
+	}
+	u.step("backed up")
+	u.leaveWork()
 	// From here on the box changes: finish (or roll back) whatever happens
 	// to the caller.
 	work := context.WithoutCancel(ctx)
-	dir, m, err := u.backup(p)
-	if err != nil {
-		if dir != "" {
-			os.RemoveAll(dir)
-		}
-		return fmt.Errorf("copy aside: %w (nothing was changed)", err)
-	}
 	if f, err := os.OpenFile(filepath.Join(dir, LogName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		defer f.Close()
-		u.Log = tee{u.Log, f}
+		_, _ = f.Write(early.Bytes())
+		u.Log = tee{log, f}
 	}
+	u.logf("release installed in %s", rel)
 	u.logf("copied the current release (%s) aside to %s", orUnknown(u.from), dir)
-	// Recorded by the running release before anything changes, so that a
-	// rollback's database restore keeps it.
-	u.record(work, u.Current, Event{Event: EventStarted, Server: plannedPart(p.server), Agent: plannedPart(p.agent)}, m, dir)
 	if err := u.prune(dir, !p.server); err != nil {
 		u.logf("warning: pruning old backups and releases: %v", err)
 	}
-	m.Server, m.Agent = PartUnchanged, PartUnchanged
-	rel, err := u.installRelease()
-	if err != nil {
-		err = fmt.Errorf("install the release: %w (nothing else was changed)", err)
-		return u.finish(work, dir, m, err)
-	}
-	m.Release = rel
-	u.logf("release installed in %s", rel)
 	if p.server {
 		if err := u.upgradeServer(work, p, dir, m); err != nil {
 			if p.agent {
@@ -431,11 +503,6 @@ func (u *Upgrader) preflight(ctx context.Context) (*plan, error) {
 			return nil, err
 		}
 	}
-	if u.Opts.Server {
-		if err := u.schemaGuard(ctx); err != nil {
-			return nil, err
-		}
-	}
 	want := map[string]bool{}
 	if u.Opts.Server {
 		want[units.Socket], want[units.Server] = true, true
@@ -504,7 +571,7 @@ func (u *Upgrader) schemaGuard(ctx context.Context) error {
 func (u *Upgrader) checkCurrent(ctx context.Context, p *plan) error {
 	v, err := u.Current.Server(ctx)
 	if err != nil {
-		return fmt.Errorf("refused: the running release fails its health check (%v); fix that first, nothing was changed", err)
+		return fmt.Errorf("refused: the running release fails its health check (%v); fix that first, nothing was changed%s", err, u.unfinished())
 	}
 	u.from = v
 	if to := u.Opts.Version; semver.IsValid(v) && semver.IsValid(to) && semver.Compare(to, v) < 0 && !u.Opts.AllowDowngrade {
@@ -539,23 +606,55 @@ func (u *Upgrader) differs(name string) (bool, error) {
 	return !bytes.Equal(staged, cur), nil
 }
 
-// backup copies the units, binaries and master key aside, and notes which
-// binaries are links to a release directory. The database is snapshotted
-// later, just before the server restarts (snapshotDB).
-func (u *Upgrader) backup(p *plan) (string, *manifest, error) {
+// unfinished is a hint for the refusal of a box that an earlier upgrade left
+// halfway.
+func (u *Upgrader) unfinished() string {
+	rp, err := u.PlanRollback("", true, false)
+	if err != nil {
+		return ""
+	}
+	if m, err := readManifest(rp.Dir); err != nil || m.Server == PartUpgraded {
+		return ""
+	}
+	return fmt.Sprintf(". The upgrade to %s before this one (%s) did not finish; `sudo sheerglassd rollback` goes back to the release before it", orUnknown(rp.To), rp.Dir)
+}
+
+// backup copies the units and binaries aside, and the database, encrypted, for
+// an upgrade of the server; it notes which binaries are links to a release
+// directory. The folder gets its name once it is whole, so one that has it can
+// be rolled back to. Nothing is left after an error.
+//
+// The server runs meanwhile. What it writes between the copy and its restart,
+// some moments later, is lost on a rollback.
+func (u *Upgrader) backup(ctx context.Context, p *plan, rel string) (_ string, _ *manifest, err error) {
 	now := u.Now().UTC()
 	if err := os.MkdirAll(u.Paths.Backups, 0o700); err != nil {
 		return "", nil, err
 	}
-	dir := filepath.Join(u.Paths.Backups, now.Format("20060102T150405Z"))
+	final := filepath.Join(u.Paths.Backups, now.Format("20060102T150405Z"))
+	dir := filepath.Join(u.Paths.Backups, ".new-"+filepath.Base(final))
+	if _, err := os.Lstat(final); err == nil {
+		return "", nil, backupDirError(&os.PathError{Op: "mkdir", Path: final, Err: os.ErrExist})
+	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return "", nil, backupDirError(err)
 	}
-	m := &manifest{Time: now, From: u.from, To: u.Opts.Version, Links: map[string]string{}, AgentOnly: !p.server}
+	m := &manifest{Time: now, From: u.from, To: u.Opts.Version, Release: rel, Links: map[string]string{}, AgentOnly: !p.server,
+		Server: PartUnchanged, Agent: PartUnchanged}
+	// Recorded by the running release before the database is copied, so that a
+	// rollback keeps it.
+	rctx := context.WithoutCancel(ctx)
+	u.record(rctx, u.Current, Event{Event: EventStarted, Server: plannedPart(p.server), Agent: plannedPart(p.agent)}, m, final)
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(dir))
+			u.record(rctx, u.Current, Event{Event: EventFailed, Server: PartUnchanged, Agent: PartUnchanged, Error: err.Error()}, m, "")
+		}
+	}()
 	for _, name := range units.Names {
 		ok, err := copyIfExists(filepath.Join(u.Paths.UnitDir, name), filepath.Join(dir, name))
 		if err != nil {
-			return dir, nil, err
+			return "", nil, err
 		}
 		if ok {
 			m.Units = append(m.Units, name)
@@ -566,24 +665,35 @@ func (u *Upgrader) backup(p *plan) (string, *manifest, error) {
 		if fi, err := os.Lstat(src); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(src)
 			if err != nil {
-				return dir, nil, err
+				return "", nil, err
 			}
 			m.Links[name] = target
 		}
 		ok, err := copyIfExists(src, filepath.Join(dir, name))
 		if err != nil {
-			return dir, nil, err
+			return "", nil, err
 		}
 		if ok {
 			m.Bins = append(m.Bins, name)
 		}
 	}
+	u.step("binaries copied")
 	if p.server {
-		if _, err := copyIfExists(u.Paths.MasterKey, filepath.Join(dir, "master.key")); err != nil {
-			return dir, nil, err
+		if err := u.backupDB(ctx, dir, m); err != nil {
+			return "", nil, err
 		}
 	}
-	return dir, m, writeManifest(dir, m)
+	if err := writeManifest(dir, m); err != nil {
+		return "", nil, err
+	}
+	u.step("manifest written")
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	if err := os.Rename(dir, final); err != nil {
+		return "", nil, err
+	}
+	return final, m, syncDir(u.Paths.Backups)
 }
 
 // backupDirError is err, why a backup directory was not made, with a hint
@@ -593,46 +703,6 @@ func backupDirError(err error) error {
 		return fmt.Errorf("%w (is another upgrade running?)", err)
 	}
 	return err
-}
-
-func writeManifest(dir string, m *manifest) error {
-	b, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomic(filepath.Join(dir, "manifest.json"), b, 0o600)
-}
-
-func readManifest(dir string) (*manifest, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
-	if err != nil {
-		return nil, err
-	}
-	m := &manifest{}
-	if err := json.Unmarshal(b, m); err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, "manifest.json"), err)
-	}
-	return m, nil
-}
-
-// snapshotDB writes a consistent snapshot of the database into dir.
-func (u *Upgrader) snapshotDB(ctx context.Context, dir string, m *manifest) error {
-	if err := u.schemaGuard(ctx); err != nil {
-		return err
-	}
-	snap := filepath.Join(dir, "state.db")
-	if err := store.Snapshot(ctx, u.Paths.StateDB, snap); err != nil {
-		return fmt.Errorf("snapshot the database: %w", err)
-	}
-	if err := syncFile(snap); err != nil {
-		return err
-	}
-	// A read-only open as root can create a root-owned -shm file.
-	if err := chownLike(u.Paths.StateDB, u.Paths.StateDB+"-wal", u.Paths.StateDB+"-shm"); err != nil {
-		return err
-	}
-	m.DB, m.DBTime = true, u.Now().UTC()
-	return writeManifest(dir, m)
 }
 
 // prune keeps the newest Keep backup directories (always keep, an
@@ -847,11 +917,12 @@ func (u *Upgrader) upgradeServer(ctx context.Context, p *plan, dir string, m *ma
 	}
 	if err == nil {
 		m.Server = PartUpgraded
+		u.checkScrubbed(ctx, m)
 		u.logf("server: healthy (API answers, audit chain verified)")
 		u.startUpdateUnits(ctx, p, m)
 		return nil
 	}
-	u.logf("server: %v; rolling back", err)
+	u.say("server: %v; rolling back", err)
 	if rerr := u.rollbackServer(ctx, dir, m); rerr != nil {
 		m.Server = PartRollbackFailed
 		return fmt.Errorf("server upgrade failed: %v; the rollback failed too: %v; "+
@@ -910,6 +981,7 @@ func (u *Upgrader) warn(m *manifest, msg string) {
 func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manifest) error {
 	m.Socket = u.Systemd.IsActive(ctx, units.Socket)
 	m.PublicSocket = u.Systemd.IsActive(ctx, units.PublicSocket)
+	u.lastStart = u.readProgress()
 	if err := writeManifest(dir, m); err != nil {
 		return err
 	}
@@ -924,20 +996,14 @@ func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manif
 	if err := u.Systemd.Systemctl(ctx, "daemon-reload"); err != nil {
 		return err
 	}
+	u.step("units written")
 	link := func() error {
+		defer u.step("linked")
 		return linkBinary(filepath.Join(m.Release, ServerBin), filepath.Join(u.Paths.Bin, ServerBin))
 	}
 	if m.Socket && !p.changes(units.Socket) && !p.changes(units.PublicSocket) {
-		// The socket holds the address: snapshot while the old server runs,
-		// switch the binary, restart while requests wait in the socket's
-		// backlog. The server is not stopped for the snapshot: with the
-		// socket up, any request would start it again mid-snapshot, and
-		// after the switch that would be the new binary migrating the
-		// database before it was copied. The writes lost on a rollback are
-		// those of the moments between snapshot and restart.
-		if err := u.snapshotDB(ctx, dir, m); err != nil {
-			return err
-		}
+		// The socket holds the address: switch the binary, and restart while
+		// requests wait in the socket's backlog.
 		if err := link(); err != nil {
 			return err
 		}
@@ -946,12 +1012,9 @@ func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manif
 		}
 	} else {
 		// A first move onto the socket, or a changed socket (new listen):
-		// stop both, so nothing starts the server during the snapshot, then
-		// start the new socket and server. Requests are refused briefly.
+		// stop both, then start the new socket and server. Requests are
+		// refused briefly.
 		if err := u.Systemd.Systemctl(ctx, append([]string{"stop"}, u.serverStopSet(ctx)...)...); err != nil {
-			return err
-		}
-		if err := u.snapshotDB(ctx, dir, m); err != nil {
 			return err
 		}
 		if err := link(); err != nil {
@@ -990,35 +1053,22 @@ func (u *Upgrader) serverStopSet(ctx context.Context) []string {
 	return append(set, units.Server)
 }
 
-// healthy waits for the server's health check and version, then checks it
-// still runs after Settle (a crash loop answers once, then dies).
-func (u *Upgrader) healthy(ctx context.Context) error {
-	err := u.poll(ctx, u.Opts.HealthTimeout, func() error {
-		v, err := u.Check.Server(ctx)
-		if err != nil {
-			return err
-		}
-		if want := u.Opts.Version; want != "" && want != "dev" && v != want {
-			return fmt.Errorf("the server reports version %q, not %q", v, want)
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("health check: %w", err)
-	}
-	if err := sleep(ctx, u.Opts.Settle); err != nil {
-		return err
-	}
-	if !u.Systemd.IsActive(ctx, units.Server) {
-		return errors.New("health check: sheerglassd stopped running after it answered")
-	}
-	return nil
-}
-
 // rollbackServer puts the previous server back. It touches no file unless
 // the server and its socket are stopped, restores every file before asking
 // systemd to reload, and starts the previous release last.
+//
+// The database is made ready beside the present one before anything stops, so
+// that a backup that can't be opened stops nothing.
 func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) error {
+	next := ""
+	if m.DB {
+		var err error
+		if next, err = u.openBackupDB(dir, m); err != nil {
+			return fmt.Errorf("%w (nothing was stopped, and no file was restored)", err)
+		}
+		defer func() { os.Remove(next) }()
+		u.step("backup opened")
+	}
 	// Stop the socket first, or a request would start the server again.
 	stop := u.serverStopSet(ctx)
 	if err := u.Systemd.Systemctl(ctx, append([]string{"stop"}, stop...)...); err != nil {
@@ -1030,19 +1080,32 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 		}
 	}
 	if m.DB {
-		if err := restoreDB(filepath.Join(dir, "state.db"), u.Paths.StateDB); err != nil {
+		u.step("new server stopped")
+		// A start of the new release removes such copies.
+		if !fileExists(next) {
+			var err error
+			if next, err = u.openBackupDB(dir, m); err != nil {
+				return fmt.Errorf("%w (the server is stopped, and no file was restored)", err)
+			}
+		}
+		if err := u.replaceDB(ctx, next); err != nil {
 			return err
 		}
-		if _, err := copyIfExists(filepath.Join(dir, "master.key"), u.Paths.MasterKey); err != nil {
-			return err
-		}
-		if err := chownLike(u.Paths.StateDB, u.Paths.MasterKey); err != nil {
-			return err
+		if m.Format != formatV2 {
+			if _, err := copyIfExists(filepath.Join(dir, keyCopy), u.Paths.MasterKey); err != nil {
+				return err
+			}
+			if err := chownLike(u.Paths.StateDB, u.Paths.MasterKey); err != nil {
+				return err
+			}
+		} else if !store.Encrypted(m.Schema) {
+			u.logf("the database is as the previous release keeps it: it holds env values, old error texts and the like as plain text again")
 		}
 	}
 	if err := u.restoreBinary(dir, m, ServerBin); err != nil {
 		return err
 	}
+	u.step("binary back")
 	if !m.has(m.Units, units.Socket) {
 		// The previous release bound its address itself: remove the socket.
 		// Disable it while its file still exists, or its symlink dangles.
@@ -1093,10 +1156,11 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 			return err
 		}
 	}
+	u.lastStart = u.readProgress() // what the release that failed left there
 	if err := u.Systemd.Systemctl(ctx, "start", units.Server); err != nil {
 		return err
 	}
-	return u.poll(ctx, u.Opts.HealthTimeout, func() error { _, err := u.Check.Server(ctx); return err })
+	return u.waitForServer(ctx, func() error { _, err := u.Check.Server(ctx); return err })
 }
 
 // restoreUpdateUnits puts the update units back as they were before the
@@ -1259,7 +1323,7 @@ func (u *Upgrader) swapAgent(ctx context.Context, p *plan, m *manifest) error {
 	if err := u.poll(ctx, u.Opts.NodeTimeout, func() error { return u.Check.NodeSeenSince(ctx, u.Opts.Node, t0) }); err != nil {
 		return fmt.Errorf("node %s did not report after the restart: %w", u.Opts.Node, err)
 	}
-	if err := sleep(ctx, u.Opts.Settle); err != nil {
+	if err := u.sleep(ctx, u.Opts.Settle); err != nil {
 		return err
 	}
 	if !u.Systemd.IsActive(ctx, units.Agent) {
@@ -1366,6 +1430,9 @@ func needsRollback(part string) bool {
 func (u *Upgrader) Rollback(ctx context.Context, rp *RollbackPlan) error {
 	u.defaults()
 	ctx = context.WithoutCancel(ctx)
+	if err := u.clean(); err != nil {
+		u.logf("warning: removing what a stopped upgrade left: %v", err)
+	}
 	m, err := readManifest(rp.Dir)
 	if err != nil {
 		return err
@@ -1430,7 +1497,7 @@ func (u *Upgrader) poll(ctx context.Context, timeout time.Duration, f func() err
 		if !u.Now().Before(deadline) {
 			return err
 		}
-		if serr := sleep(ctx, u.Opts.Poll); serr != nil {
+		if serr := u.sleep(ctx, u.Opts.Poll); serr != nil {
 			return err
 		}
 	}

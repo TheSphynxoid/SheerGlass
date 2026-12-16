@@ -1330,25 +1330,37 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    one must pass (its API, the audit chain and, for the agent, a report in the
    last 10 minutes), so a problem that predates the upgrade is never blamed on
    it. Only one upgrade runs at a time.
-3. Copies the current release aside to `/root/sheerglass-backups/<UTC time>/`:
-   the units, both binaries and the master key. It keeps the last 5 such
-   directories, counting agent-only upgrades (an agent upgrading itself,
-   `--agent-only`) apart from the others, so agent upgrades never push out
-   a backup the server could roll back to. `upgrade.log` there keeps the upgrade's output, and
-   `manifest.json` what was done.
-4. Records `upgrade.started` in the audit log, through the running release.
-5. Installs the new release into its own directory,
+3. If it replaces the server, makes sure that this can work, while the running
+   release goes on: the master key opens the database, and there is enough free
+   space. If the release changes the database's schema, it first does so to a
+   copy. The copy is in memory (`/run/sheerglass-upgrade`) if there is enough of
+   it, otherwise in `/root/sheerglass-backups/.sheerglass-work`, and is removed
+   again. From that it says for about how long the control plane will pause, and
+   refuses more than 2 minutes: `--max-pause 5m` (with `--ssh`) allows more.
+   Apps keep running during the pause. Whatever it refuses here, nothing was
+   stopped or changed, and the message says what to do.
+4. Installs the new release into its own directory,
    `/usr/local/lib/sheerglass/releases/<version>/`. A release directory is
    never written to again: `/usr/local/bin/sheerglassd` and
    `/usr/local/bin/sheerglass-agent` are links to the release that runs, and
    the upgrade only switches the links.
-6. Upgrades the server. It writes the units, takes a consistent snapshot of
-   the database into the backup directory, switches the link and restarts
+5. Records `upgrade.started` in the audit log, through the running release,
+   and copies that release aside to `/root/sheerglass-backups/<UTC time>/`:
+   the units, both binaries and a consistent copy of the database, encrypted
+   with the master key (`state.db.enc`). The key itself isn't in it. The copy
+   is opened again and compared before anything changes. It keeps the last 5 such
+   directories, counting agent-only upgrades (an agent upgrading itself,
+   `--agent-only`) apart from the others, so agent upgrades never push out
+   a backup the server could roll back to. `upgrade.log` there keeps the upgrade's output, and
+   `manifest.v2.json` (`manifest.json` for an agent-only upgrade) what was done.
+6. Upgrades the server. It writes the units, switches the link and restarts
    sheerglassd. The socket holds the address meanwhile, so requests wait
    instead of failing. It then waits up to 60 seconds
    (`--health-timeout` on the box) for the API to answer with the new
    version and the audit chain to verify, and checks that the server is
-   still running 3 seconds later.
+   still running 3 seconds later. While the new server brings its database up to
+   date, the 60 seconds begin again each time that it gets further, for 30
+   minutes at most.
 7. Upgrades the agent: it switches its link, restarts the agent, waits up to
    60 seconds for the node to report again, and checks that the agent is
    still running 3 seconds later.
@@ -1378,7 +1390,7 @@ stays intact.** A failed upgrade never changes the previous release's
 binaries: rolling back switches the links back.
 
 - If the server fails its check, the upgrade stops it, restores the units,
-  the link **and the database snapshot**, starts the previous release, and
+  the link **and the database as it was copied in step 5**, starts the previous release, and
   reports the failure and the backup directory. Restoring the database
   together with the binary matters: the previous binary must never run on a
   database the new one migrated (see Rolling back below). Anything the new
@@ -1394,14 +1406,14 @@ staged release.
 `/etc/sheerglass/release.yaml` with the release's defaults when the box has
 none (as `sheerglassd release-config` does; an existing file is never
 touched, and a failure to write it is a warning, not a failed upgrade). A
-server upgrade installs the five update units (see step 4) with the
+server upgrade installs the five update units (see step 6) with the
 server's own units, and copies them aside the same way. Once the new server
 is healthy, it enables and starts `sheerglass-update.path`,
 `sheerglass-update-check.timer` and `sheerglass-update-check.path`, each
 only if this upgrade installed it (the last one under a condition, below); units that
 were already there are only rewritten when they changed (and restarted if
 running), never enabled again, so a disabled one stays off. If enabling
-them fails, the upgrade still succeeds: `upgrade.log` and `manifest.json`
+them fails, the upgrade still succeeds: `upgrade.log` and the manifest
 (`warnings`) say so, and `systemctl enable --now sheerglass-update.path
 sheerglass-update-check.timer sheerglass-update-check.path` finishes the job. A rollback disables and
 removes the update units the upgrade installed, and puts back those that
@@ -1772,6 +1784,12 @@ a server part to roll back does it take the newest agent upgrade. A newer
 agent upgrade that changed the same agent must then be rolled back first
 (`--agent-only`). An upgrade cut short (a reboot mid-upgrade) can be rolled
 back the same way.
+
+The database is opened with the box's master key before anything stops. If that
+fails, the server runs on and the message says how to go on ("Rolling back by
+hand"). After a rollback to a release before v0.19.0, env values, old error
+texts and the like are in the database as plain text again, as that release
+keeps them.
 
 A rollback uses `/etc/sheerglass/box.token` once it exists. A rollback that
 restores a database without that token gets 401 on its health check and

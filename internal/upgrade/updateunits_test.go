@@ -312,11 +312,11 @@ func TestEnablingUpdateUnitsFailingIsAWarning(t *testing.T) {
 	if m.Server != PartUpgraded || len(m.Warnings) != 1 || !strings.Contains(m.Warnings[0], "unit masked") {
 		t.Fatalf("manifest = %+v", m)
 	}
-	raw := b.read(filepath.Join(b.paths.Backups, bk[0], "manifest.json"))
+	raw := b.read(filepath.Join(b.paths.Backups, bk[0], manifestV2))
 	var any map[string]any
 	must(t, json.Unmarshal(raw, &any))
 	if _, ok := any["warnings"]; !ok {
-		t.Fatalf("manifest.json: %s", raw)
+		t.Fatalf("the manifest: %s", raw)
 	}
 	if ev := b.chk.events[len(b.chk.events)-1]; ev.Event != EventCompleted || ev.Error != "" {
 		t.Fatalf("events = %+v", b.chk.events)

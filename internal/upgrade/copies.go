@@ -47,7 +47,7 @@ func RandomName(s string, at time.Time) bool {
 }
 
 // restoreCopyMark is between the database's name and the number in the name
-// of what restoreDB writes beside it.
+// of what a rollback writes beside it (writeBesideDB).
 const restoreCopyMark = ".restore-"
 
 // IsRestoreCopy reports whether name is what a rollback writes beside the

@@ -1,0 +1,286 @@
+package upgrade
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// A backup of a server upgrade holds the database encrypted with the master
+// key (encryptedDB) and not the key, and its manifest is manifestV2. A release
+// before v0.19.0 knows only manifestV1, so it leaves such a backup alone
+// instead of restoring half of it. The backup of an upgrade of the agent alone
+// has no database and keeps manifestV1. Older backups have manifestV1,
+// plainDB and the key.
+const (
+	manifestV1  = "manifest.json"
+	manifestV2  = "manifest.v2.json"
+	formatV2    = 2
+	plainDB     = "state.db"
+	encryptedDB = "state.db.enc"
+	keyCopy     = "master.key"
+)
+
+// labelRe is the form of a backup's label: it says which backup a file belongs
+// to, whatever its folder is called, and is no secret.
+var labelRe = regexp.MustCompile(`^upgrade-backup/[0-9a-f]{16}$`)
+
+func newLabel() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b) // never fails
+	return "upgrade-backup/" + hex.EncodeToString(b)
+}
+
+func keyID(master []byte) (string, error) {
+	k, err := atrest.MasterKey(master)
+	if err != nil {
+		return "", err
+	}
+	return k.ID().String(), nil
+}
+
+func writeManifest(dir string, m *manifest) error {
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	name := manifestV1
+	if m.Format == formatV2 {
+		name = manifestV2
+	}
+	return writeAtomic(filepath.Join(dir, name), b, 0o600)
+}
+
+// readManifest reads dir's manifest, the newer one if both are there: an older
+// backup that is being encrypted has both for a moment.
+func readManifest(dir string) (*manifest, error) {
+	p := filepath.Join(dir, manifestV2)
+	b, err := os.ReadFile(p)
+	v2 := err == nil
+	if errors.Is(err, os.ErrNotExist) {
+		p = filepath.Join(dir, manifestV1)
+		b, err = os.ReadFile(p)
+	}
+	if err != nil {
+		return nil, err
+	}
+	m := &manifest{}
+	if err := json.Unmarshal(b, m); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	switch {
+	case v2 && m.Format != formatV2:
+		return nil, fmt.Errorf("%s has format %d, which this release doesn't know; use the sheerglassd that made it", p, m.Format)
+	case v2 && !labelRe.MatchString(m.Label):
+		return nil, fmt.Errorf("%s has no valid label", p)
+	case !v2:
+		m.Format = 0
+	}
+	return m, nil
+}
+
+// backupDB writes an encrypted copy of the live database into dir, and makes
+// sure that it opens again as what was copied.
+func (u *Upgrader) backupDB(ctx context.Context, dir string, m *manifest) error {
+	if err := u.schemaGuard(ctx); err != nil {
+		return err
+	}
+	id, err := keyID(u.master)
+	if err != nil {
+		return err
+	}
+	plain := filepath.Join(u.work, plainDB)
+	defer os.Remove(plain)
+	mctx, done := u.watchMemory(ctx)
+	if err := done(u.snapshot(mctx, plain)); err != nil {
+		return err
+	}
+	u.step("database copied")
+	m.DBTime = u.Now().UTC()
+	if err := store.CheckKey(ctx, plain, u.DBOptions(u.master)); err != nil {
+		return fmt.Errorf("check the copy of the database: %w", err)
+	}
+	if m.Schema, err = store.SchemaVersion(ctx, plain); err != nil {
+		return fmt.Errorf("check the copy of the database: %w", err)
+	}
+	m.Format, m.KeyID, m.Label = formatV2, id, newLabel()
+	if err := encryptDB(plain, dir, u.master, m.Label); err != nil {
+		return fmt.Errorf("encrypt the copy of the database: %w", err)
+	}
+	u.step("database encrypted")
+	m.DB = true
+	return nil
+}
+
+// encryptDB writes plain to dir's encryptedDB, flushed, reads it back, and
+// compares. After an error there is none.
+func encryptDB(plain, dir string, master []byte, label string) error {
+	in, err := os.Open(plain)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	dst := filepath.Join(dir, encryptedDB)
+	r, w := io.Pipe()
+	go func() { w.CloseWithError(atrest.EncryptFile(w, in, master, label+"/"+encryptedDB)) }()
+	err = writeFrom(dst, r, 0o600)
+	r.CloseWithError(errors.New("stopped")) // else the other side waits for ever
+	if err != nil {
+		return err
+	}
+	if err := compareDB(plain, dst, master, label); err != nil {
+		return errors.Join(err, os.Remove(dst))
+	}
+	return nil
+}
+
+// compareDB reports whether enc opens as exactly what is in plain.
+func compareDB(plain, enc string, master []byte, label string) error {
+	want, err := os.Open(plain)
+	if err != nil {
+		return err
+	}
+	defer want.Close()
+	in, err := os.Open(enc)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := atrest.DecryptFile(&comparer{want: want}, in, master, label+"/"+encryptedDB); err != nil {
+		return fmt.Errorf("read it back: %w", err)
+	}
+	if n, err := want.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		return errors.New("read it back: it is shorter than what was written")
+	}
+	return nil
+}
+
+// comparer fails a write that isn't what want has next.
+type comparer struct {
+	want io.Reader
+	buf  []byte
+}
+
+func (c *comparer) Write(p []byte) (int, error) {
+	if cap(c.buf) < len(p) {
+		c.buf = make([]byte, len(p))
+	}
+	b := c.buf[:len(p)]
+	if _, err := io.ReadFull(c.want, b); err != nil || !bytes.Equal(b, p) {
+		return 0, errors.New("it is not what was written")
+	}
+	return len(p), nil
+}
+
+// errNotOpened is the refusal of a rollback whose database can't be opened.
+var errNotOpened = errors.New("the backup's database can't be opened")
+
+// openBackupDB writes the database of the backup in dir beside the present one,
+// ready to take its place, and returns that file.
+func (u *Upgrader) openBackupDB(dir string, m *manifest) (string, error) {
+	if m.Format != formatV2 {
+		in, err := os.Open(filepath.Join(dir, plainDB))
+		if err != nil {
+			return "", err
+		}
+		defer in.Close()
+		return writeBesideDB(u.Paths.StateDB, func(w io.Writer) error { _, err := io.Copy(w, in); return err })
+	}
+	fail := func(err error) (string, error) {
+		hint := ""
+		if m.Release != "" {
+			hint = fmt.Sprintf("; with the right key, `%s decrypt-backup %s --out <file>` opens it", filepath.Join(m.Release, ServerBin), dir)
+		}
+		return "", fmt.Errorf("%w: %w%s", errNotOpened, err, hint)
+	}
+	master, err := secrets.LoadMasterKey(u.Paths.MasterKey)
+	if err != nil {
+		return fail(err)
+	}
+	id, err := keyID(master)
+	if err != nil {
+		return fail(err)
+	}
+	if id != m.KeyID {
+		return fail(fmt.Errorf("it was encrypted with another master key than %s", u.Paths.MasterKey))
+	}
+	in, err := os.Open(filepath.Join(dir, encryptedDB))
+	if err != nil {
+		return fail(err)
+	}
+	defer in.Close()
+	p, err := writeBesideDB(u.Paths.StateDB, func(w io.Writer) error {
+		return atrest.DecryptFile(w, in, master, m.Label+"/"+encryptedDB)
+	})
+	if err != nil {
+		return fail(err)
+	}
+	return p, nil
+}
+
+// writeBesideDB writes a file beside db that can take its place: db's owner's
+// alone, and flushed. The folder belongs to the server's user, who could put a
+// link where the file is, so only the open file is touched.
+func writeBesideDB(db string, write func(io.Writer) error) (string, error) {
+	ref := db
+	if !fileExists(ref) {
+		ref = filepath.Dir(db)
+	}
+	owner, err := ownerOf(ref)
+	if err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(db), "."+filepath.Base(db)+restoreCopyMark+"*") // 0600
+	if err != nil {
+		return "", err
+	}
+	if err = write(tmp); err == nil {
+		err = owner.applyFile(tmp)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
+}
+
+// replaceDB renames next over the database, which nothing uses any more. The
+// old one's WAL goes first, because SQLite would apply it to the new one; what
+// is in it goes into the file before that, so that the old database is whole at
+// every moment until it is replaced.
+func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
+	db := u.Paths.StateDB
+	if err := store.FoldWAL(ctx, db); err != nil {
+		u.logf("warning: %v; the database is replaced all the same", err)
+	}
+	u.step("WAL folded")
+	for _, p := range []string{db + "-wal", db + "-shm"} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	u.step("WAL removed")
+	if err := os.Rename(next, db); err != nil {
+		return err
+	}
+	u.step("database replaced")
+	return syncDir(filepath.Dir(db))
+}

@@ -12,4 +12,6 @@ func ownerOf(p string) (owner, error) {
 	return owner{}, err
 }
 
+func (owner) applyFile(*os.File) error { return nil }
+
 func (owner) apply(string) error { return nil }

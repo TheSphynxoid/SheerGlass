@@ -2326,10 +2326,16 @@ each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
 **The upgrade itself** (the same for both ways in):
 1. The box has the release (fetched and verified, or copied over SSH) and
    runs `sheerglassd upgrade`, in a transient systemd unit.
-2. Backs up the units, binaries, database and master key to
-   `/root/sheerglass-backups/<UTC time>/`.
-3. Installs the release into `/usr/local/lib/sheerglass/releases/<version>/`
-   and switches the links in `/usr/local/bin`.
+2. Makes sure first that it can work: the master key, the free space and, if the
+   database's schema changes, a rehearsal on a copy. It then says for about how
+   long the control plane will pause, and refuses more than 2 minutes. Apps keep
+   running. A refusal has stopped and changed nothing; its message says what to
+   do. For a longer pause, with the person's consent: `sheerglass upgrade --ssh
+   <user@host> --max-pause 5m`.
+3. Installs the release into `/usr/local/lib/sheerglass/releases/<version>/`,
+   backs up the units, the binaries and the database, encrypted with the master
+   key, to `/root/sheerglass-backups/<UTC time>/`, and switches the links in
+   `/usr/local/bin`.
 4. Health-checks each part, and rolls a failed part back on its own,
    database included.
 5. Records `upgrade.started`, then `upgrade.completed` or `upgrade.failed`,
@@ -2375,6 +2381,7 @@ Flags:
 - `--server-only` and `--agent-only` limit it to one part.
 - `--from <dir>` picks another build directory.
 - A downgrade is refused unless `--allow-downgrade` is given.
+- `--max-pause 5m` accepts a longer pause of the control plane than 2 minutes.
 - `--to`, `--yes` and `--no-wait` do not go with `--ssh`.
 
 **`rollback`:**

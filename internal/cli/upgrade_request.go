@@ -160,6 +160,9 @@ func (c *CLI) printLastUpgrade(l *upgrade.Status) {
 	fmt.Fprintln(c.Stdout)
 }
 
+// sayStartEvery is how often following an upgrade says how far the start is.
+const sayStartEvery = 10 * time.Second
+
 // followUpgrade polls the box until the upgrade to target ends.
 func (c *CLI) followUpgrade(ctx context.Context, cl *api.Client, target string, prevAt time.Time) error {
 	timeout, retry := c.UpgradeTimeout, c.UpgradeRetry
@@ -177,7 +180,7 @@ func (c *CLI) followUpgrade(ctx context.Context, cl *api.Client, target string, 
 		stall = defaultUpgradeStall
 	}
 	var lastState, lastMsg string
-	var downSince time.Time
+	var downSince, said time.Time
 	var final *upgrade.Status
 	asked := time.Now()
 	err := c.await(ctx, timeout, func() error {
@@ -193,6 +196,15 @@ func (c *CLI) followUpgrade(ctx context.Context, cl *api.Client, target string, 
 			}
 			if ctx.Err() != nil {
 				return false, err
+			}
+			if ae != nil && ae.Code == "starting" {
+				// The new server answers, and brings its database up to date.
+				downSince = time.Time{}
+				if ae.Message != lastMsg && time.Since(said) >= sayStartEvery {
+					lastMsg, said = ae.Message, time.Now()
+					fmt.Fprintln(c.Stdout, ae.Message)
+				}
+				return false, nil
 			}
 			if downSince.IsZero() {
 				downSince = time.Now()
