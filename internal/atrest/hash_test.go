@@ -125,8 +125,11 @@ func TestOldHashIsNotDecoded(t *testing.T) {
 }
 
 // oldHashCallers are the functions and variables that may use NewOldHash,
-// each with its reason. None yet.
-var oldHashCallers = map[string]string{}
+// each with its reason.
+var oldHashCallers = map[string]string{
+	"internal/resolve StampBuild":     "DeployHash has just taken the one hash, and SetConfigHash the other when the app was deployed: no request, node or stored assignment chooses either",
+	"internal/api nodeHashes.keyHash": "the same two, as resolve left them in the container that is being composed",
+}
 
 // oldHashMakers returns what in f names NewOldHash: "Type.method",
 // "function" or "var name".

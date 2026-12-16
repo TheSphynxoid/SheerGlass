@@ -1,0 +1,455 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/startup"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
+)
+
+// syncBuffer is a log that a running server writes and a test reads.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// A request that comes in while the server starts waits for it, and is told
+// when that takes too long. One that nobody waits for any more is not carried
+// out afterwards.
+func TestStartGate(t *testing.T) {
+	clk := clock.NewFake(time.Unix(0, 0))
+	phase := startup.Progress{Phase: startup.Migrating, Done: 1, Total: 4}
+	var served atomic.Int32
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { served.Add(1); io.WriteString(w, "served") })
+	ask := func(g *startGate, r *http.Request) (*httptest.ResponseRecorder, chan struct{}) {
+		w, done := httptest.NewRecorder(), make(chan struct{})
+		n := clk.Waiting()
+		go func() { defer close(done); g.ServeHTTP(w, r) }()
+		clk.BlockUntil(n + 1)
+		return w, done
+	}
+	g := newStartGate(clk, func() startup.Progress { return phase })
+	api, apiDone := ask(g, httptest.NewRequest("POST", "/v1/apps/x/deploy", strings.NewReader("{}")))
+	page, pageDone := ask(g, httptest.NewRequest("GET", "/", nil))
+	clk.Advance(requestHold)
+	<-apiDone
+	<-pageDone
+	if b := api.Body.String(); api.Code != 503 || !strings.Contains(b, `"code":"starting"`) || !strings.Contains(b, "encrypting its database: 25%") || api.Header().Get("Retry-After") == "" {
+		t.Errorf("the API: %d %s", api.Code, b)
+	}
+	if page.Code != 503 || !strings.Contains(page.Body.String(), "SheerGlass is starting") || page.Header().Get("Refresh") == "" {
+		t.Errorf("a page: %d %s", page.Code, page.Body)
+	}
+
+	waits, waitsDone := ask(g, httptest.NewRequest("GET", "/v1/info", nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	_, leftDone := ask(g, httptest.NewRequest("POST", "/v1/apps/x/deploy", nil).WithContext(ctx))
+	cancel()
+	<-leftDone
+	g.open(h)
+	<-waitsDone
+	if waits.Code != 200 || waits.Body.String() != "served" || served.Load() != 1 {
+		t.Errorf("after the start: %d %s, %d served", waits.Code, waits.Body, served.Load())
+	}
+	g.fail() // too late to matter
+	w := httptest.NewRecorder()
+	if g.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)); w.Code != 200 || w.Header().Get("Connection") != "" {
+		t.Errorf("once it runs: %d, Connection %q", w.Code, w.Header().Get("Connection"))
+	}
+
+	// Plain HTTP that is turned off: known only once the settings are read.
+	off := newStartGate(clk, nil)
+	off.plainOff = func() bool { return true }
+	plain, plainDone := ask(off, httptest.NewRequest("GET", "/v1/info", nil))
+	off.open(h)
+	<-plainDone
+	if plain.Code != http.StatusUpgradeRequired || served.Load() != 2 {
+		t.Errorf("plain HTTP: %d, %d served", plain.Code, served.Load())
+	}
+
+	failed := newStartGate(clk, nil)
+	told, toldDone := ask(failed, httptest.NewRequest("GET", "/v1/info", nil))
+	failed.fail()
+	<-toldDone
+	if told.Code != 503 || !strings.Contains(told.Body.String(), "could not start") {
+		t.Errorf("a failed start: %d %s", told.Code, told.Body)
+	}
+}
+
+// servedBox is a box whose config listens on a free port, with its state
+// closed.
+func servedBox(t *testing.T) (b *box, addr, stateDir string) {
+	t.Helper()
+	b = newBox(t)
+	b.st.Close()
+	addr = freeAddr(t)
+	c, err := os.ReadFile(b.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadServer(b.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b.cfg, bytes.Replace(c, []byte(cfg.Listen), []byte(addr), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return b, addr, cfg.StateDir
+}
+
+// holdDatabase keeps the state database from being written until release.
+func holdDatabase(t *testing.T, stateDir string) (release func()) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(stateDir, stateDB))+"?_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	release = func() { once.Do(func() { tx.Rollback(); db.Close() }) }
+	t.Cleanup(release)
+	return release
+}
+
+func shortHold(t *testing.T) {
+	t.Helper()
+	old := requestHold
+	requestHold = 50 * time.Millisecond
+	t.Cleanup(func() { requestHold = old })
+}
+
+func TestServeAnswersWhileItStarts(t *testing.T) {
+	shortHold(t)
+	b, addr, state := servedBox(t)
+	release := holdDatabase(t, state)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logw syncBuffer
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, b.cfg, &logw) }()
+	get := func() (int, string) {
+		resp, err := http.Get("http://" + addr + "/v1/info")
+		if err != nil {
+			return 0, err.Error()
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	testwait.For(t, "an answer during the start", func() bool {
+		code, body := get()
+		return code == 503 && strings.Contains(body, "SheerGlass is starting")
+	})
+	release()
+	testwait.For(t, "the server itself", func() bool { code, _ := get(); return code == 401 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("serve: %v\n%s", err, logw.String())
+	}
+	if p, err := startup.Read(state); err != nil || p.Phase != startup.Ready {
+		t.Errorf("the progress file: %+v, %v", p, err)
+	}
+	st, err := openBoxState(t, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if s, err := st.ScrubState(context.Background()); err != nil || s.Pending {
+		t.Errorf("after a start: %+v, %v", s, err)
+	}
+}
+
+// A start that fails says so to whoever waits, and in the progress file.
+func TestServeTellsOfAFailedStart(t *testing.T) {
+	b, addr, state := servedBox(t)
+	holdDatabase(t, state) // longer than SQLite waits
+	var logw syncBuffer
+	done := make(chan error, 1)
+	go func() { done <- serve(context.Background(), b.cfg, &logw) }()
+	var resp *http.Response
+	testwait.For(t, "the listener", func() (up bool) {
+		var err error
+		resp, err = http.Get("http://" + addr + "/v1/info")
+		return err == nil
+	})
+	defer resp.Body.Close()
+	if body, _ := io.ReadAll(resp.Body); resp.StatusCode != 503 || !strings.Contains(string(body), "could not start") {
+		t.Errorf("%d %s", resp.StatusCode, body)
+	}
+	if err := <-done; err == nil {
+		t.Error("serve ended without an error")
+	}
+	if p, err := startup.Read(state); err != nil || p.Phase != startup.Failed {
+		t.Errorf("the progress file: %+v, %v", p, err)
+	}
+}
+
+// An address that another program has stops serve before it touches anything.
+func TestServeOnATakenAddressChangesNothing(t *testing.T) {
+	b, addr, state := servedBox(t)
+	taken := httptest.NewUnstartedServer(nil)
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken.Listener.Close()
+	taken.Listener = l
+	taken.Start()
+	defer taken.Close()
+	before, err := os.ReadFile(filepath.Join(state, stateDB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := serve(context.Background(), b.cfg, io.Discard); err == nil {
+		t.Error("serve ran on a taken address")
+	}
+	if after, err := os.ReadFile(filepath.Join(state, stateDB)); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the database changed, %v", err)
+	}
+}
+
+// A scrub that was given up keeps no server from serving; the command does it.
+func TestScrubGivenUpAndTheCommand(t *testing.T) {
+	b, _, state := servedBox(t)
+	ctx := context.Background()
+	st, err := openBoxState(t, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Unscoped(st, "failed three times").ExecContext(ctx, `UPDATE at_rest SET scrub='pending', scrub_attempts=3`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	pending := func(want bool) {
+		t.Helper()
+		st, err := openBoxState(t, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		if s, err := st.ScrubState(ctx); err != nil || s.Pending != want {
+			t.Errorf("%+v, %v, want pending %v", s, err, want)
+		}
+	}
+	var logw bytes.Buffer
+	s, err := openServer(ctx, b.cfg, &logw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.st.Close()
+	if !strings.Contains(logw.String(), "sudo -u sheerglass sheerglassd scrub") {
+		t.Errorf("the log: %s", logw.String())
+	}
+	pending(true)
+	var out bytes.Buffer
+	if err := run([]string{"scrub", "-config", b.cfg}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if first, _, _ := strings.Cut(out.String(), "\n"); !strings.Contains(first, "a few seconds") {
+		t.Errorf("it doesn't begin with how long it takes: %s", out.String())
+	}
+	pending(false)
+}
+
+// Every command that opens the state has SQLite's temporary files beside it.
+func TestEveryCommandKeepsTemporaryFilesInTheStateFolder(t *testing.T) {
+	if cmd := os.Getenv("SG_TMP_CMD"); cmd != "" {
+		cfg := os.Getenv("SG_TMP_CFG")
+		dir := filepath.Dir(cfg)
+		switch cmd {
+		case "serve":
+			ctx, cancel := context.WithCancel(context.Background())
+			var logw syncBuffer
+			go func() {
+				defer cancel()
+				testwait.For(t, "the server", func() bool { return strings.Contains(logw.String(), "serving the API") })
+			}()
+			if err := serve(ctx, cfg, &logw); err != nil {
+				t.Error(err)
+			}
+		case "init":
+			if err := run([]string{"init", "-config", cfg, "-invite-file", filepath.Join(dir, "invite"), "-box-token-file", filepath.Join(dir, "box.token")}, io.Discard); err != nil {
+				t.Error(err)
+			}
+		case "scrub":
+			if err := run([]string{"scrub", "-config", cfg}, io.Discard); err != nil {
+				t.Error(err)
+			}
+		case "restore":
+			// What restore does once restic gave it the database.
+			state := stateDirOf(t, cfg)
+			master, err := loadMaster(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.CheckKey(context.Background(), filepath.Join(state, stateDB), dbOptions(master)); err != nil {
+				t.Error(err)
+			}
+			if _, err := checkRestoredVault(context.Background(), filepath.Join(state, stateDB), master, "default"); err != nil {
+				t.Error(err)
+			}
+		}
+		if got, want := realPath(t, os.Getenv("SQLITE_TMPDIR")), realPath(t, stateDirOf(t, cfg)); got != want {
+			t.Errorf("SQLite is told %q, want %q", got, want)
+		}
+		return
+	}
+	for _, cmd := range []string{"serve", "init", "restore", "scrub"} {
+		t.Run(cmd, func(t *testing.T) {
+			var cfg string
+			if cmd == "init" {
+				cfg = writeConfig(t, t.TempDir())
+			} else {
+				b, _, _ := servedBox(t)
+				cfg = b.cfg
+			}
+			c := exec.Command(os.Args[0], "-test.run=^TestEveryCommandKeepsTemporaryFilesInTheStateFolder$", "-test.v")
+			c.Env = append(os.Environ(), "SG_TMP_CMD="+cmd, "SG_TMP_CFG="+cfg, "SQLITE_TMPDIR=")
+			if out, err := c.CombinedOutput(); err != nil || !bytes.Contains(out, []byte("--- PASS: TestEveryCommand")) {
+				t.Errorf("%v\n%s", err, out)
+			}
+		})
+	}
+}
+
+func realPath(t *testing.T, p string) string {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// A v0.18.0 database through a whole first start, with a request every moment:
+// each is answered, by the server or with how far it is. SG_START_ROWS adds
+// that many audit entries, to measure one.
+func TestFirstStartOverAnOldDatabase(t *testing.T) {
+	dir := t.TempDir()
+	cfg, addr := writeConfig(t, dir), freeAddr(t)
+	c, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, bytes.Replace(c, []byte("127.0.0.1:7700"), []byte(addr), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := stateDirOf(t, cfg)
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(filepath.Join("..", "..", "internal", "api", "testdata", "v0_18_0", "sheerglass.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(state, stateDB)
+	if err := os.WriteFile(dbPath, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	master := make([]byte, secrets.KeySize) // the fixture's: bytes 1 to 32
+	for i := range master {
+		master[i] = byte(i + 1)
+	}
+	if err := secrets.WriteMasterKey(filepath.Join(state, masterKeyFile), master); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := strconv.Atoi(os.Getenv("SG_START_ROWS")); n > 0 {
+		db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash)
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+			SELECT 'default', 1000000+i, 'owner', 'cli', 3, 'deploy.start', 'galerie', '', '{"k":"'||hex(randomblob(200+abs(random())%1500))||'"}', i,
+				hex(randomblob(32)), hex(randomblob(32)) FROM n`, n); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+	}
+	before, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logw syncBuffer
+	done := make(chan error, 1)
+	began := time.Now()
+	go func() { done <- serve(ctx, cfg, &logw) }()
+	last, answers := "", 0
+	client := &http.Client{Timeout: requestHold + 20*time.Second}
+	for {
+		resp, err := client.Get("http://" + addr + "/v1/info")
+		if err != nil {
+			select {
+			case err := <-done:
+				t.Fatalf("serve: %v\n%s", err, logw.String())
+			case <-time.After(5 * time.Millisecond): // it doesn't listen yet
+			}
+			if answers > 0 {
+				t.Fatalf("a request got no answer: %v", err)
+			}
+			continue
+		}
+		answers++
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if s := string(body); s != last {
+			t.Logf("%v: %d %s", time.Since(began).Round(time.Millisecond), resp.StatusCode, strings.TrimSpace(s))
+			last = s
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			break
+		}
+		if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(last, "SheerGlass is starting") {
+			t.Fatalf("during the start: %d %s", resp.StatusCode, body)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("serve: %v\n%s", err, logw.String())
+	}
+	if after, err := os.Stat(dbPath); err == nil {
+		t.Logf("the database: %d MB, then %d MB", before.Size()/1e6, after.Size()/1e6)
+	}
+	b, err := os.ReadFile(dbPath)
+	if err != nil || bytes.Contains(b, []byte("marker-")) {
+		t.Errorf("old plain text is in the file after the start (%v)", err)
+	}
+}

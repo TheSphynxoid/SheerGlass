@@ -337,12 +337,24 @@ func (s *Service) deliverOne(ctx context.Context, sc *store.Scoped, org string, 
 			if errors.Is(err, store.ErrNotFound) {
 				return s.giveUp(ctx, sc, d, "the channel has no URL")
 			}
+			if damaged(err) {
+				return s.giveUpChannel(ctx, sc, e, d, c, channelURLName(c.ID), urlUnreadable, now)
+			}
+			if unreadable(err) {
+				return s.settle(ctx, sc, org, e, d, nil, notOpened, now)
+			}
 			return err
 		}
 		if c.Kind == notify.KindWebhook {
 			if t.Secret, err = s.vault.Resolve(ctx, sc, notifyVaultApp, channelSigningName(c.ID)); err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					return s.giveUp(ctx, sc, d, "the webhook has no secret")
+				}
+				if damaged(err) {
+					return s.giveUpChannel(ctx, sc, e, d, c, channelSigningName(c.ID), signingUnreadable, now)
+				}
+				if unreadable(err) {
+					return s.settle(ctx, sc, org, e, d, nil, notOpened, now)
 				}
 				return err
 			}
@@ -367,6 +379,12 @@ func (s *Service) deliverOne(ctx context.Context, sc *store.Scoped, org string, 
 			return s.giveUp(ctx, sc, d, "the recipient no longer reads this event")
 		}
 		cfg, ok, err := s.mailServer(ctx, org, e.Box, snap)
+		if unreadable(err) {
+			// Tried again as any failure is, so a password that is set again
+			// within a day loses no mail, and this holds nothing else back.
+			o = notify.Outcome{Class: notify.FailTransient, Detail: "the mail server's settings can't be read: set them again"}
+			break
+		}
 		if err != nil {
 			return err
 		}
@@ -422,6 +440,57 @@ func channelByID(ctx context.Context, sc *store.Scoped, id string) (store.Notify
 func (s *Service) giveUp(ctx context.Context, sc *store.Scoped, d store.NotifyDelivery, why string) error {
 	d.State, d.LastError = store.DeliveryDead, why
 	return sc.PutDelivery(ctx, d)
+}
+
+// Why a channel whose URL or signing secret is stored but can't be read was
+// turned off.
+const (
+	urlUnreadable     = "turned off because its stored URL can't be read: set the URL again"
+	signingUnreadable = "turned off because its stored signing secret can't be read: make a new secret"
+)
+
+// notOpened is a delivery whose channel's URL or secret can't be opened now and
+// may be later: tried again as any failure is, while the others go on.
+var notOpened = notify.Outcome{Class: notify.FailTransient, Detail: "what is stored of the channel can't be opened now"}
+
+// giveUpChannel ends d, of event e, and everything else that waits for channel c, whose
+// vault value name can't be opened: trying again can't help until a person
+// sets it again. c is turned off with why, which its list shows, and
+// notify.channel_disabled is raised. One that was set again, or turned off,
+// since it was read stays as it is, and d waits for the next pass.
+func (s *Service) giveUpChannel(ctx context.Context, sc *store.Scoped, e notify.Event, d store.NotifyDelivery, c store.NotifyChannel, name, why string, now time.Time) error {
+	off := false
+	err := sc.Tx(ctx, func(tx *store.Scoped) error {
+		cur, err := channelByID(ctx, tx, c.ID)
+		if errors.Is(err, store.ErrNotFound) || err == nil && !cur.Enabled {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := s.vault.Resolve(ctx, tx, notifyVaultApp, name); !damaged(err) {
+			return err
+		}
+		cur.Enabled, cur.DisabledReason = false, why
+		if err := tx.PutNotifyChannel(ctx, cur); err != nil {
+			return err
+		}
+		if err := tx.DropDeliveries(ctx, c.ID, channelOff); err != nil {
+			return err
+		}
+		off = true
+		return s.giveUp(ctx, tx, d, why)
+	})
+	if err != nil || !off {
+		return err
+	}
+	org := sc.Org()
+	log.Printf("sheerglassd: notify: channel %q of %s was %s", c.Name, org, why)
+	s.auditDelivery(ctx, org, c.Box, "failed", map[string]any{"kind": string(e.Kind), "medium": d.Medium, "channel": c.Name,
+		"status": 0, "class": notify.FailConfig.String()})
+	s.raise(ctx, nil, notify.Event{Kind: notify.ChannelDisabled, Org: org, Box: c.Box, Subject: c.Name,
+		Body: "SheerGlass " + why + " and turn it on again.", At: now})
+	return nil
 }
 
 // mailServer is the mail server org's mail goes through: the

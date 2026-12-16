@@ -211,22 +211,55 @@ shows:
 - names, times, states and sizes: of organisations, accounts, apps, nodes and
   secrets, with their email addresses, client addresses, host names, image
   references and the names of env variables;
-- how long each encrypted value is: its column holds exactly 39 bytes more;
-- some short values to someone who guesses them: a few codes and held requests
-  are kept as a hash made without a key, so a guess can be tested against it.
-  An email code and a device code are such values, and are valid for minutes.
+- how long each encrypted value is: its column holds exactly 39 bytes more.
 
 So:
 
 - keep `master.key` apart from every copy of `state.db`, and keep both 0600,
   owned by `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
   `UMask=0077`, so files it creates stay that way;
-- still treat a copy of `state.db` as private. One that was in use before
-  this version can hold old values in its unused pages, in its `-wal` file and
-  in older backups. SheerGlass's own backup of it goes only to restic
+- still treat a copy of `state.db` as private, and one from before v0.19.0, in
+  an older backup say, as plain text. SheerGlass's own backup of it goes only to restic
   repositories, which encrypt; keep off-box restic repositories' passwords in
   the vault, not beside them;
 - anyone who is root on the box can read both files, and so every secret.
+
+**The first start of v0.19.0 takes longer.** It encrypts the old values, checks
+each, and then writes the database file anew, so that no old plain text is left
+in it. For most boxes that takes a few seconds, for a database of some hundred
+megabytes a minute or more. Apps keep running. A request that comes in meanwhile
+waits for 10 seconds at most and is then refused with `503` and the code
+`starting`, which says how far the start is; nodes and browsers ask again by
+themselves. The same is in `/var/lib/sheerglassd/start-progress.json`.
+
+If writing the file anew fails, on a full disk for example, the server starts all
+the same and says so in its log. It needs about three times the size of the
+database in free space. Two more starts try again. After that, do it by hand:
+
+```sh
+sudo systemctl stop sheerglassd.socket sheerglassd
+sudo -u sheerglass sheerglassd scrub
+sudo systemctl start sheerglassd.socket sheerglassd
+```
+
+This cleans the file, not the disk. Blocks that an older release gave back to
+the disk, and those of SQLite's temporary files, which are in the state folder
+while the start runs, keep their contents until something else is written there.
+On an SSD nothing can overwrite them for certain. Only full-disk encryption
+protects a disk that is stolen or thrown away.
+
+**Containers from before v0.19.0 keep an old hash.** SheerGlass labels each
+container with a hash of its configuration, its secret values included. The hash
+is made with a key now. A container that was there before the upgrade keeps the
+old one, made without a key, because changing a label means making the container
+again. Its first change after the upgrade can still get such a hash, the next
+one doesn't, so it can stay for years on an app that hardly changes. New apps
+get the new kind at once.
+
+Someone with the old hash can test a guess of a weak secret against it: whoever
+can use Docker on the node, or has the node's token or the agent's files. They
+can read the app's env, or the node's key, there anyway. Neither the API nor a
+copy of the state database alone shows it.
 
 ## 6. Configs
 
@@ -1532,6 +1565,10 @@ snapshot: **anything done since is lost**. It is recorded as
 `upgrade.rolled_back`. On the box, the same is `sudo sheerglassd rollback
 [--yes]`.
 
+Apps keep running. But containers that changed since the upgrade are made again
+at the next deploy on their node, because the database that comes back doesn't
+know them. A database container is then restarted too, if it is one of them.
+
 Rollbacks go one upgrade at a time, newest first: an upgrade is rolled back
 only while the box still runs the release it installed, so run it again to
 go back further. `--server-only` and `--agent-only` limit it to one part (for
@@ -1671,9 +1708,23 @@ again repairs them:
   restarted, and saving the setting again repairs it. After that it doesn't
   start, and names the setting. Put back a backup of the state database
   ("Rolling back by hand", "Recovering a lost box").
+- **A notification channel's URL or signing secret:** the channel is turned
+  off, its waiting messages are dropped, and its list entry says what to do.
+  Set the URL again, or make a new signing secret, and turn the channel on. The
+  organisation's other channels go on, and tell of it. A mail server's password
+  that can't be read is like a mail server that is down: mail is tried again for
+  a day.
 - **A run, an import or a request that waits for approval:** it can't be
   carried out. Start it again. In a list, what can't be opened is shown as
   `(can't be opened)`.
+
+A node's stored assignment that can't be opened is made again from its apps'
+records at its first use. No container is made again for it, except one whose
+change was still waiting. The server's log and the audit log
+(`node.assignment_repaired`) say so. It needs a report from the node since the
+upgrade to this version, and every other record of the node's apps intact.
+Otherwise nothing can be deployed to that node, its containers keep running,
+and the log names the reason.
 
 If the node's stored assignment can't stand in for an app's record, no other
 app on that node can be deployed until this one is, because its containers

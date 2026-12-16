@@ -117,7 +117,7 @@ func TestLegacyNodeGetsNoU1Fields(t *testing.T) {
 	if !ok {
 		t.Fatalf("no web container in %v", containerNames(a))
 	}
-	if c.ConfigHash == "" || c.ConfigHash != frag[c.Name] {
+	if frag[c.Name] == "" || c.ConfigHash != keyedOf(t, f.st, frag[c.Name]) {
 		t.Errorf("web config hash %q, fragment's %q", c.ConfigHash, frag[c.Name])
 	}
 }
@@ -152,7 +152,7 @@ func TestRollingPollRecomposesOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.ConfigHash != d {
+		if d = keyedOf(t, f.st, d); c.ConfigHash != d {
 			t.Errorf("%s: config hash %q, deploy hash %q", c.Name, c.ConfigHash, d)
 		}
 		if c.Labels[resolve.LabelConfigHash] != d {
@@ -196,7 +196,7 @@ func TestRollingFlagClearsForOlderAgent(t *testing.T) {
 	noU1Fields(t, body)
 	frag := fragmentHashes(t, f, "a")
 	for _, c := range openedCopy(t, a, k).Containers {
-		if h, ok := frag[c.Name]; ok && c.ConfigHash != h {
+		if h, ok := frag[c.Name]; ok && c.ConfigHash != keyedOf(t, f.st, h) {
 			t.Errorf("%s: config hash %q, fragment's %q", c.Name, c.ConfigHash, h)
 		}
 	}

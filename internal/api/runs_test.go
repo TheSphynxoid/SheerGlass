@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/names"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -75,6 +77,164 @@ func noRunSecretsIn(t *testing.T, f *fixture, vs ...any) {
 	}
 }
 
+// An argument of a command may be a secret. The entry of a run has the
+// program's name and a fingerprint of the command, whoever started it; the run
+// itself has the whole command.
+func TestRunAuditHasNoArguments(t *testing.T) {
+	const marker = "arg-marker-91"
+	h := newHoldFixture(t)
+	ctx, svc := context.Background(), h.srv.Service()
+	spec := blogSpec + `jobs:
+  nightly:
+    service: site
+    command: [/usr/bin/tool, --token=` + marker + `]
+    schedule: "0 3 * * *"
+`
+	if _, err := h.owner.Deploy(ctx, "blog", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, h.fixture, "blog")
+	person := adminOf(org)
+	person.Account = h.person.ID
+	agent := person
+	agent.GrantID, agent.ClientName, agent.Source = "g", "helper", SourceAgent
+	argv := []string{"/usr/bin/tool", "--token=" + marker}
+	var runs []RunInfo
+	for _, a := range []Actor{person, agent} {
+		r, err := svc.StartRun(ctx, a, "blog", RunRequest{Service: "site", Command: argv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, r)
+	}
+	r, err := svc.RunJob(ctx, person, "blog", "nightly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs = append(runs, r)
+	for _, r := range runs {
+		if info, err := svc.RunInfo(ctx, person, r.ID); err != nil || !slices.Equal(info.Command, argv) {
+			t.Errorf("the run shows %q, %v", info.Command, err)
+		}
+	}
+	prints := map[any]bool{}
+	for _, e := range h.auditActions(t) {
+		if strings.Contains(toJSON(t, e), marker) {
+			t.Errorf("an argument is in the entry %s: %s", e.Action, toJSON(t, e.Data))
+		}
+		if e.Action == "run.started" {
+			prints[e.Data["command_fp"]] = true
+			if fp, _ := e.Data["command_fp"].(string); e.Data["program"] != "tool" || !atrest.IsKeyed(fp) {
+				t.Errorf("run.started has %s", toJSON(t, e.Data))
+			}
+		}
+	}
+	if len(prints) != 1 {
+		t.Errorf("one command has %d fingerprints", len(prints))
+	}
+}
+
+func TestSameCommandSameFingerprint(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx, svc := context.Background(), f.srv.Service()
+	fp := func(place string, argv ...string) string {
+		t.Helper()
+		p := strings.Split(place, "/")
+		h, err := svc.commandFingerprint(ctx, p[0], p[1], p[2], argv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	same := fp("a/app/web", "rake", "db:migrate")
+	if fp("a/app/web", "rake", "db:migrate") != same {
+		t.Error("one command, two fingerprints")
+	}
+	for what, other := range map[string]string{"another argument": fp("a/app/web", "rake", "db:seed"), "other words": fp("a/app/web", "rake db:migrate"),
+		"another organisation": fp("b/app/web", "rake", "db:migrate"), "another app": fp("a/app2/web", "rake", "db:migrate"), "another service": fp("a/app/api", "rake", "db:migrate")} {
+		if other == same {
+			t.Errorf("%s has the same fingerprint", what)
+		}
+	}
+}
+
+func TestProgramIsAPlainName(t *testing.T) {
+	for arg, want := range map[string]string{
+		"rake": "rake", "/usr/bin/psql": "psql", "./run.sh": "run.sh", "g++": "g++",
+		"PGPASSWORD=x psql": "", "psql postgres://app:pw@db/app": "", "sh -c x": "", "": "", "/": "", "--token=x": "",
+	} {
+		if got := audit.Program([]string{arg}); got != want {
+			t.Errorf("program(%q) = %q, want %q", arg, got, want)
+		}
+	}
+	if audit.Program(nil) != "" {
+		t.Error("no command has a program")
+	}
+}
+
+// What a person approves, and its audit entries, name no command.
+func TestApprovalSummaryHasNoCommand(t *testing.T) {
+	const marker = "arg-marker-92"
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	for _, image := range []string{"", "nginx:1.27"} {
+		body := toJSON(t, RunRequest{Service: "api", Command: []string{marker, "--x=" + marker}, Image: image})
+		r, err := startRunRule(ctx, f.srv.Service(), adminOf(org), HeldRequest{Path: map[string]string{"app": "galerie"}, Body: []byte(body)})
+		if err != nil || !r.Risky || strings.Contains(r.Summary, marker) {
+			t.Errorf("image %q: %+v, %v", image, r, err)
+		}
+	}
+}
+
+func TestEnvOverrideAuditHasNoValue(t *testing.T) {
+	f := runnableGalerie(t)
+	if err := f.srv.Service().SetEnv(context.Background(), adminOf(org), "galerie", "api.WARN_DAYS", "env-marker-93"); err != nil {
+		t.Fatal(err)
+	}
+	e, ok := findEntry(f.auditActions(t), "env.set")
+	if !ok || e.Data["name"] != "WARN_DAYS" {
+		t.Errorf("env.set = %+v", e)
+	}
+	for _, e := range f.auditActions(t) {
+		if strings.Contains(toJSON(t, e), "env-marker-93") {
+			t.Errorf("the value is in the entry %s", e.Action)
+		}
+	}
+}
+
+// A value in the file whose variable is a secret by its name is told of, by
+// name, and deployed all the same.
+func TestLiteralSecretWarns(t *testing.T) {
+	const marker = "literal-marker-94"
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, allApps(f.st, org), "a", "REAL", "v", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := tryDeploy(f, org, "a", `name: a
+services:
+  web:
+    image: nginx:1.27
+    secrets: [REAL]
+    env:
+      DB_PASSWORD: `+marker+`
+      API_TOKEN: ${secrets.REAL}
+      TOKEN_TTL: 1h
+      DATABASE_URL: postgres://app:`+marker+`@db/app
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"the password in DATABASE_URL of web is written in sheerglass.yaml: put it in a secret instead (sheerglass secret set) and name it there as ${secrets.NAME}",
+		"DB_PASSWORD of web is written in sheerglass.yaml: put it in a secret instead (sheerglass secret set)"}
+	if got := slices.DeleteFunc(slices.Clone(res.Warnings), func(w string) bool { return !strings.Contains(w, "sheerglass.yaml") }); !slices.Equal(got, want) {
+		t.Errorf("warnings %q, want %q", res.Warnings, want)
+	}
+	if strings.Contains(toJSON(t, f.auditActions(t)), marker) || strings.Contains(strings.Join(res.Warnings, " "), marker) {
+		t.Error("the value is shown")
+	}
+}
+
 func TestStartRunQueuesAndAudits(t *testing.T) {
 	f := runnableGalerie(t)
 	ctx := context.Background()
@@ -102,7 +262,7 @@ func TestStartRunQueuesAndAudits(t *testing.T) {
 	if !ok || e.Target != "galerie/api" || e.Data["run"] != info.ID || e.Data["image"] != galerieImages["api"] ||
 		e.Data["trigger"] != store.TriggerManual || e.Data["timeout"] != "1h0m0s" ||
 		toJSON(t, e.Data["env"]) != `["FOO"]` || toJSON(t, e.Data["secrets"]) != `["EXTRA"]` ||
-		toJSON(t, e.Data["command"]) != `["rake","db:migrate"]` {
+		e.Data["program"] != "rake" || e.Data["command"] != nil {
 		t.Errorf("run.started audit = %+v", e)
 	}
 	got, err := f.owner.Run(ctx, info.ID)

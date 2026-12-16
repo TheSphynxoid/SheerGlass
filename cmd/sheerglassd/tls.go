@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,23 +28,19 @@ const tlsDirName = "tls"
 // plaintext the owner turned off, and with plain on, clients keep working
 // while `sheerglassd tls rotate` (as the server's user) makes a new one,
 // which is picked up without a restart.
-func (s *server) privateTLS(logw io.Writer) []func(net.Listener) net.Listener {
-	host, _, err := net.SplitHostPort(s.cfg.Listen)
+func privateTLS(cfg *config.Server, plain func() bool, logw io.Writer) []func(net.Listener) net.Listener {
+	host, _, err := net.SplitHostPort(cfg.Listen)
 	if err != nil {
-		fmt.Fprintf(logw, "sheerglassd: ERROR: TLS is OFF on %s: %v\n", s.cfg.Listen, err)
+		fmt.Fprintf(logw, "sheerglassd: ERROR: TLS is OFF on %s: %v\n", cfg.Listen, err)
 		return nil
 	}
-	plain := func() bool {
-		snap, err := s.holder.For(context.Background(), s.cfg.OrgDefault)
-		return err != nil || snap.ListenPlainHTTP
-	}
-	wrap, pin, err := api.TLSWrap(s.cfg.StateDir, host, plain)
+	wrap, pin, err := api.TLSWrap(cfg.StateDir, host, plain)
 	if err != nil {
 		fmt.Fprintf(logw, "sheerglassd: ERROR: no usable TLS certificate for %s, so TLS connections fail: %v\n"+
 			"sheerglassd: ERROR: plain HTTP still follows listen.plain_http; fix %s (or run `sheerglassd tls rotate` as the server's user, `sudo -u sheerglass`); no restart is needed\n",
-			s.cfg.Listen, err, filepath.Join(s.cfg.StateDir, tlsDirName))
+			cfg.Listen, err, filepath.Join(cfg.StateDir, tlsDirName))
 	} else {
-		fmt.Fprintf(logw, "sheerglassd: TLS on %s too; server key pin %s\n", s.cfg.Listen, pin)
+		fmt.Fprintf(logw, "sheerglassd: TLS on %s too; server key pin %s\n", cfg.Listen, pin)
 	}
 	return []func(net.Listener) net.Listener{wrap}
 }

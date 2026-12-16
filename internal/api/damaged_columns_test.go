@@ -18,6 +18,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -128,9 +129,8 @@ func columnCases() map[string]columnCase {
 			}
 			return stopsItsOrg, "its deploys need its settings"
 		}},
-		"assignments.body_enc": {record: "nothing repairs it yet (docs/follow-ups.md)", stops: fixed(stopsTheBox,
-			"composed again from the fragments, the containers made before the node rolled would have another prior hash, and be made again")},
-		"assignments.applied_enc": {stops: fixed(stopsNothing, ""), record: "nothing reads it yet"},
+		"assignments.body_enc":    {stops: fixed(stopsNothing, ""), record: "its first use makes it again (TestLostAssignment...)"},
+		"assignments.applied_enc": {stops: fixed(stopsNothing, ""), record: "the node's next report makes it again"},
 		"node_reports.body_enc":   {stops: fixed(stopsNothing, ""), record: sentAgain},
 
 		"runs.pending_env_enc":                history,
@@ -208,6 +208,10 @@ func newColumnBox(t *testing.T) *columnBox {
 		t.Fatal(err)
 	}
 	f.opts.PublicListen, f.srv.service.publicListen = publicListen, publicListen
+	// sg-edge's gateway, as the node reported it, kept over a start.
+	f.opts.EdgeGatewaysFile = filepath.Join(t.TempDir(), EdgeGatewaysFile)
+	f.srv.service.edgeGW.load(f.opts.EdgeGatewaysFile)
+	f.srv.service.edgeGW.note(f.nodeID, listenAddr(publicListen).String())
 	f.opts.NotifyResolver = notifyResolver
 	for _, s := range []struct {
 		org    string
@@ -396,7 +400,11 @@ func setSecretAgain(t *testing.T, b *columnBox, d damage) {
 		url := channelURL
 		err = svc.UpdateChannel(ctx, a, "c", ChannelUpdate{URL: &url})
 	case d.app == backup.PlatformApp && key != "":
-		_, err = svc.SaveSettings(ctx, a, settingsRequest(t, map[string]any{key: "set-again-value"}), false)
+		value := "set-again-value"
+		if d.name == "PUBLIC_DNS01_TOKEN" {
+			value = dnsToken // another one would make the public Caddy again
+		}
+		_, err = svc.SaveSettings(ctx, a, settingsRequest(t, map[string]any{key: value}), false)
 	default:
 		_, err = svc.SetSecret(ctx, a, d.app, d.name, "set-again-value")
 	}
@@ -500,6 +508,32 @@ func (b *columnBox) nodeWorks(t *testing.T, d damage) {
 	}
 }
 
+// downIsTold wants each organisation told that the node is down, whatever
+// is damaged: before the node sends anything that would replace it. What a
+// start composed again is work the node may be silent for (nodeWorkMax), but a
+// damaged report is no work.
+func (b *columnBox) downIsTold(t *testing.T, d damage) {
+	t.Helper()
+	ctx, svc := context.Background(), b.srv.Service()
+	now := time.Now()
+	restartWatch(svc)
+	after := nodeWorkMax + time.Minute
+	if d.table == "node_reports" {
+		after = nodeDownAfter + time.Minute
+	}
+	for _, at := range []time.Time{now, now.Add(after)} {
+		if err := svc.NotifyWatch(ctx, at); err != nil {
+			t.Logf("the watch pass: %v", err)
+		}
+	}
+	for _, o := range []string{org, b.acme.ID} {
+		if es := pendingOf(t, b.fixture, o, false, notify.NodeDown); len(es) != 1 {
+			t.Errorf("%s was told %d times that the node is down, want once", o, len(es))
+		}
+	}
+	restartWatch(svc)
+}
+
 // readsWork wants what an organisation's people see, and the server's own
 // passes, to go on: orgs without the one whose settings can't be read.
 func (b *columnBox) readsWork(t *testing.T, d damage, orgs ...string) {
@@ -545,14 +579,25 @@ func (b *columnBox) readsWork(t *testing.T, d damage, orgs ...string) {
 	}
 	svc.deliver.beforeSend = func() { panic("a test sends nothing") }
 	passErr := svc.NotifyDeliver(ctx, time.Now())
+	if passErr != nil && len(orgs) > 1 { // with one organisation stopped, its own lane fails
+		t.Errorf("the notification pass: %v", passErr)
+	}
 	for _, o := range orgs {
 		mine := d.org == o && d.app == notifyVaultApp
 		var tried int
-		if err := store.Unscoped(b.st, "read the attempts").QueryRowContext(ctx, `SELECT attempts FROM notify_deliveries WHERE id=?`, "dl-"+o).Scan(&tried); err != nil {
+		var state string
+		if err := store.Unscoped(b.st, "read the attempts").QueryRowContext(ctx, `SELECT attempts, state FROM notify_deliveries WHERE id=?`, "dl-"+o).Scan(&tried, &state); err != nil {
 			t.Fatal(err)
 		}
-		if !mine && tried != 1 || mine && (tried != 0 || passErr == nil) {
-			t.Errorf("the channel of %s was tried %d times (%v)", o, tried, passErr)
+		if !mine && tried != 1 || mine && (tried != 0 || state != store.DeliveryDead) {
+			t.Errorf("the delivery of %s was tried %d times and is %s", o, tried, state)
+		}
+		cs, err := svc.NotifyChannels(ctx, OwnerActor(o, SourceCLI))
+		if err != nil || len(cs) != 1 {
+			t.Fatalf("the channels of %s: %+v, %v", o, cs, err)
+		}
+		if mine && (cs[0].Enabled || !strings.Contains(cs[0].DisabledReason, "can't be read")) || !mine && !cs[0].Enabled {
+			t.Errorf("the channel of %s is shown as %+v", o, cs[0])
 		}
 	}
 	// With a lost key it can note nothing of that organisation, and says so.
@@ -648,18 +693,7 @@ func TestDamagedValueStopsOnlyItsOwn(t *testing.T) {
 							t.Errorf("at the start: %v", err)
 						}
 					}
-					if d.table == "assignments" && stops == stopsTheBox {
-						// Nothing is composed: the node keeps what it runs.
-						for _, a := range b.apps {
-							if _, err := tryDeploy(b.fixture, a.org, a.app, a.spec, a.images); err == nil {
-								t.Errorf("%s of %s was deployed", a.app, a.org)
-							}
-						}
-						if _, _, err := b.st.Assignment(ctx, b.nodeID); !store.IsUnreadable(err) {
-							t.Errorf("the stored assignment was replaced: %v", err)
-						}
-						return
-					}
+					b.downIsTold(t, d)
 					if stops != stopsTheBox {
 						b.nodeWorks(t, d)
 					}

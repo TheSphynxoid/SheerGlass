@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -33,6 +35,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/startup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/ui"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
@@ -73,6 +76,8 @@ subcommands:
                                its off-box backup, with the recovery key read on stdin
   audit-accept [--reason TEXT] show what is wrong with the audit logs and their signing key; with a
                                reason, accept it and sign with a new key from then on
+  scrub                        remove the plain text of before v0.19.0 from the state database, when
+                               the server gave it up; as the server's user, with the server stopped
   version                      print the build's version
 `
 
@@ -136,6 +141,8 @@ func runCommand(args []string, out io.Writer) error {
 		return runRestore(args[1:], out)
 	case "audit-accept":
 		return runAuditAccept(args[1:], out)
+	case "scrub":
+		return runScrub(args[1:], out)
 	case "version", "--version":
 		return runVersion(out)
 	default:
@@ -391,13 +398,61 @@ func runServe(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s, err := openServer(ctx, *cfgPath, os.Stderr)
+	return serve(ctx, *cfgPath, os.Stderr)
+}
+
+// serve runs the server of the config at cfgPath until ctx ends. It listens
+// first, with a startGate in front, and then brings the database up to date,
+// which can take minutes; how far that is it tells in the progress file. A
+// private address that is taken (by another server, say) stops it before it
+// touches the database.
+func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
+	f, err := readState(cfgPath)
+	if err != nil {
+		return err
+	}
+	rep := startup.NewReporter(f.cfg.StateDir, version, clock.Real, log.Printf)
+	defer rep.End(startup.Failed) // unless it got ready
+	var running atomic.Pointer[server]
+	private, public := newStartGate(clock.Real, rep.Now), newStartGate(clock.Real, nil)
+	private.plainOff = func() bool { s := running.Load(); return s != nil && !s.plainHTTP() }
+	lctx, stopListening := context.WithCancel(ctx)
+	defer stopListening()
+	bound, ended := make(chan struct{}), make(chan error, 1)
+	wrap := append([]func(net.Listener) net.Listener{func(l net.Listener) net.Listener { close(bound); return l }},
+		privateTLS(f.cfg, func() bool { return !private.plainOff() }, logw)...)
+	go func() { ended <- serveListeners(lctx, f.cfg, private, public, wrap...) }()
+	select {
+	case <-bound:
+	case err := <-ended:
+		return err
+	}
+	// Whoever waits is told of a failure before the process ends.
+	listening := true
+	defer func() {
+		private.fail()
+		public.fail()
+		stopListening()
+		if listening {
+			<-ended
+		}
+	}()
+
+	release, err := lockState(f.cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	s, err := f.open(ctx, rep.Phase, logw)
 	if err != nil {
 		return err
 	}
 	s.shutdown = ctx
 	defer s.st.Close()
-	srv, loop, err := s.start(ctx, os.Stderr)
+	if ctx.Err() != nil {
+		return nil // told to stop while it started
+	}
+	srv, loop, err := s.start(ctx, logw)
 	if err != nil {
 		return err
 	}
@@ -419,32 +474,65 @@ func runServe(args []string) error {
 	go runSettle(ctx, srv.Service(), settleEvery, clock.Real)
 	go s.opts.Audit.KeepMoving(ctx, clock.Real)
 	go runNotify(ctx, srv.Service(), notifyEvery, watchEvery, clock.Real)
-	fmt.Fprintf(os.Stderr, "sheerglassd: serving the API and the UI on %s\n", s.cfg.Listen)
+	running.Store(s)
+	private.open(h)
+	fmt.Fprintf(logw, "sheerglassd: serving the API and the UI on %s\n", s.cfg.Listen)
 	if ph != nil {
-		fmt.Fprintf(os.Stderr, "sheerglassd: serving the public entry on http://%s (the ingress proxies' pinned addresses only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)
+		public.open(ph)
+		fmt.Fprintf(logw, "sheerglassd: serving the public entry on http://%s (the ingress proxies' pinned addresses only; it answers 404 until public.mode is on)\n", s.cfg.PublicListen)
+	} else {
+		public.drop()
 	}
-	return s.serveListeners(ctx, h, ph)
+	rep.End(startup.Ready)
+	listening = false
+	return <-ended
 }
 
-// serveListeners serves h on listen and, when ph is set, ph on public_listen,
-// until ctx ends. The private listener failing ends serve with its error; the
-// public one failing (a missing or mismatched socket, a busy address) is
-// logged loudly and the private one keeps serving: the owner must still reach
-// the box, and a crash loop would hide the reason.
-func (s *server) serveListeners(ctx context.Context, h, ph http.Handler) error {
+// serveListeners serves private on cfg's listen, its listener wrapped in wrap,
+// and public on its public_listen, if it has one, until ctx ends. The private
+// listener failing ends serve with its error; the public one failing (a
+// missing or mismatched socket, a busy address) is logged loudly and the
+// private one keeps serving: the owner must still reach the box, and a crash
+// loop would hide the reason.
+//
+// Whether public_listen may be used is known only once the settings are read.
+// On a socket that systemd passed, which holds the address anyway, the gate
+// answers until then; else nothing is bound before.
+func serveListeners(ctx context.Context, cfg *config.Server, private, public *startGate, wrap ...func(net.Listener) net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
-	if ph != nil {
+	if addr := cfg.PublicListen; addr != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := api.ServeNamed(ctx, api.PublicSocketName, s.cfg.PublicListen, ph); err != nil {
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if !api.SocketPassed(api.PublicSocketName) {
+				select {
+				case <-public.over:
+				case <-ctx.Done():
+					return
+				}
+				if public.h == nil {
+					return
+				}
+			}
+			go func() {
+				select {
+				case <-public.over:
+					if public.unused {
+						cancel()
+					}
+				case <-ctx.Done():
+				}
+			}()
+			if err := api.ServeNamed(ctx, api.PublicSocketName, addr, public); err != nil {
 				log.Printf("sheerglassd: ERROR: the public listener is not running (the private listener is unaffected): %v", err)
 			}
 		}()
 	}
-	err := api.Serve(ctx, s.cfg.Listen, h, s.privateTLS(os.Stderr)...)
+	err := api.Serve(ctx, cfg.Listen, private, wrap...)
 	cancel()
 	wg.Wait()
 	return err
@@ -705,12 +793,16 @@ func wrongKey(err error, stateDir string) error {
 		err, filepath.Join(stateDir, masterKeyFile), filepath.Join(stateDir, stateDB))
 }
 
-// openServer loads the bootstrap config at cfgPath, opens the state,
-// imports the file's legacy settings once (an invalid one stops it) and
-// builds the API options over a settings holder, which the API reads at
-// each use. It logs to logw.
-// The caller closes s.st.
-func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, error) {
+// stateFiles is what a start reads before it opens the database.
+type stateFiles struct {
+	cfg    *config.Server
+	legacy *config.Legacy
+	master []byte
+}
+
+// readState loads the bootstrap config at cfgPath and the master key, and
+// checks that the database is there. It changes nothing.
+func readState(cfgPath string) (*stateFiles, error) {
 	cfg, err := config.LoadServer(cfgPath)
 	if err != nil {
 		return nil, err
@@ -735,18 +827,39 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 	} else if err != nil {
 		return nil, err
 	}
-	st, err := store.Open(dbPath, dbOptions(master))
+	return &stateFiles{cfg, legacy, master}, nil
+}
+
+// openServer is readState and open, for a caller that waits for both.
+func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, error) {
+	f, err := readState(cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	return f.open(ctx, func(string, int64, int64) {}, logw)
+}
+
+// open opens the state, which brings the database up to date and scrubs the
+// old plain text from it, telling report how far that is. It then imports the
+// file's legacy settings once (an invalid one stops it) and builds the API
+// options over a settings holder, which the API reads at each use. It logs to
+// logw. The caller closes s.st.
+func (f *stateFiles) open(ctx context.Context, report func(phase string, done, total int64), logw io.Writer) (*server, error) {
+	cfg := f.cfg
+	o := dbOptions(f.master)
+	o.Progress = report
+	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB), o)
 	if err != nil {
 		return nil, wrongKey(err, cfg.StateDir)
 	}
-	log := newLog(st, cfg.StateDir, master)
-	// Before anything writes an entry. Without its key the server works, and
-	// says so here and in every check.
-	if err := log.Start(ctx); err != nil {
-		fmt.Fprintf(logw, "sheerglassd: ERROR: the audit log's signing key is not ready, so the check of the log will report it: %v; "+
+	scrubAtStart(ctx, st, report, logw)
+	log := newLog(st, cfg.StateDir, f.master)
+	// Without its key the server works, and says so here and in every check.
+	if err := log.Ready(ctx); err != nil {
+		fmt.Fprintf(logw, "sheerglassd: ERROR: the audit log can't be signed, so the check of the log will report it: %v; "+
 			"see \"The audit log's signatures\" in docs/install.md\n", err)
 	}
-	s, err := newServer(ctx, cfg, st, log, master, legacy, logw)
+	s, err := newServer(ctx, cfg, st, log, f.master, f.legacy, logw)
 	if err != nil {
 		st.Close()
 		return nil, err
@@ -760,11 +873,19 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 			// Never take the private listener down for it: the owner must still
 			// reach the box to fix the setting.
 			fmt.Fprintf(logw, "sheerglassd: ERROR: public_listen %q is not usable, so there is NO public listener (the private listener is unaffected): %v\n", cfg.PublicListen, err)
-			s.cfg.PublicListen = ""
+			c := *cfg // the listeners read f's
+			c.PublicListen = ""
+			s.cfg = &c
 		}
 	}
 	s.opts.PublicListen = s.cfg.PublicListen
 	return s, nil
+}
+
+// plainHTTP reports whether the private listener answers plain HTTP too.
+func (s *server) plainHTTP() bool {
+	snap, err := s.holder.For(context.Background(), s.cfg.OrgDefault)
+	return err != nil || snap.ListenPlainHTTP
 }
 
 func newServer(ctx context.Context, cfg *config.Server, st *store.Store, log *audit.Log, master []byte, legacy *config.Legacy, logw io.Writer) (*server, error) {

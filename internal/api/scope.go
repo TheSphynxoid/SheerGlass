@@ -134,7 +134,7 @@ var systemScopeCallers = map[string]string{
 	// The platform's own secrets: the vault's pseudo-apps (_platform,
 	// _accounts) are not apps, and only an all-apps handle reaches them.
 	"Service.backupTargets":     "the backup jobs' target passwords are the organisation's _platform secrets, read for SheerGlass's own jobs",
-	"Service.nodeInputs":        "a node is composed with the backup targets of every organisation it serves, by the server",
+	"Service.readNodeInputs":    "a node is composed with the backup targets of every organisation it serves, by the server",
 	"Service.SelfBackupTarget":  "the control plane's off-box target password is a _platform secret, read for SheerGlass's own backup",
 	"Service.RecordSelfBackup":  "the control plane's own backup run is recorded under the _platform pseudo-app, next in a sequence that counts every app's runs",
 	"Service.directEntry":       "the DNS challenge token is a _platform secret, read for the box's own ingress",

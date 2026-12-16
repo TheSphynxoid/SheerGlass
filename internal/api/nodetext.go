@@ -142,7 +142,7 @@ var (
 var (
 	containerStates = []string{"created", "running", "paused", "restarting", "removing", "exited", "dead"}
 	healthStates    = []string{"none", "starting", "healthy", "unhealthy"}
-	eventKinds      = []string{"assignment.rejected", "apply.failed", eventKindRuntime} // the agent's
+	eventKinds      = []string{eventRejected, eventApplyFailed, eventKindRuntime} // the agent's
 	diskNames       = []string{"docker", "data"}
 )
 
@@ -333,6 +333,22 @@ func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string
 	return rep
 }
 
+// applyFailed reports whether in tells that generation gen was not applied, or
+// not all of it. A failure that names no generation counts as gen's.
+func applyFailed(in reportIn, gen int64) bool {
+	return slices.ContainsFunc(in.Events, func(e eventIn) bool {
+		if e.Kind != eventApplyFailed && e.Kind != eventRejected {
+			return false
+		}
+		m := generationPrefix.FindStringSubmatch(e.Message.raw())
+		if m == nil {
+			return e.Kind == eventApplyFailed
+		}
+		n, err := strconv.ParseInt(m[1], 10, 64)
+		return err != nil || n == gen
+	})
+}
+
 // plainReport is in without its events and its upgrade's outcome: what has the
 // form it should have, and why for each container's error.
 func plainReport(in reportIn, why func(containerStateIn) string) Report {
@@ -357,8 +373,13 @@ func plainReport(in reportIn, why func(containerStateIn) string) Report {
 	return rep
 }
 
-// eventKindRuntime is the kind of the driver's account of an apply.
-const eventKindRuntime = "runtime"
+// The kinds of an agent's events: an assignment it refused, one it could not
+// apply, and the driver's account of an apply.
+const (
+	eventRejected    = "assignment.rejected"
+	eventApplyFailed = "apply.failed"
+	eventKindRuntime = "runtime"
+)
 
 var generationPrefix = re(`^(?:persisted )?generation (\d+)(?: not applied)?: (.*)$`)
 

@@ -33,6 +33,9 @@ import (
 type nodeInputs struct {
 	box  *platform
 	orgs map[string]orgInputs
+	// repair: the node's stored assignment can't be opened, and is being made
+	// again (repairAssignment).
+	repair bool
 }
 
 // orgInputs is one organisation's part of nodeInputs: its prefix and its
@@ -146,7 +149,11 @@ func (u nameUses) add(org, app string, f *model.Assignment) {
 // identical unpinned specs share) is composed as before: refusing it would
 // freeze the node, its platform containers included. It is logged here,
 // and Status warns the organisation of it (sharedNameWarnings).
-func checkDuplicateNames(ctx context.Context, node *store.NodeScoped, uses nameUses) error {
+//
+// With repair the stored assignment can't be read. The fragments of an
+// organisation were composed as they are once, so a duplicate of one
+// organisation's is taken for one the node already had.
+func checkDuplicateNames(ctx context.Context, node *store.NodeScoped, uses nameUses, repair bool) error {
 	var dups []*nameUse
 	for _, u := range uses {
 		if u.n > 1 {
@@ -168,6 +175,10 @@ func checkDuplicateNames(ctx context.Context, node *store.NodeScoped, uses nameU
 	body, _, err := node.Assignment(ctx)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+	case unreadable(err) && repair:
+		for _, d := range dups {
+			stored[d.kind+"/"+d.name] = d.n
+		}
 	case err != nil:
 		return err
 	default:
@@ -243,7 +254,18 @@ func sharedNameWarnings(rows []fragmentRow, nodeName func(string) string) []Warn
 // under its settings. override replaces an organisation's current settings
 // (a deploy's snapshot, a dry run's). A recompose never makes a password: a target without one is left
 // out (backupTargets).
+//
+// Every compose reads its inputs first, so this is also where a stored
+// assignment that can't be opened is made again (repairAssignment).
 func (s *Service) nodeInputs(ctx context.Context, nodeIDs []string, override map[string]*settings.Snapshot) (*nodeInputs, error) {
+	for _, id := range nodeIDs {
+		s.repairAssignment(ctx, id)
+	}
+	return s.readNodeInputs(ctx, nodeIDs, override)
+}
+
+// readNodeInputs is nodeInputs without the repair.
+func (s *Service) readNodeInputs(ctx context.Context, nodeIDs []string, override map[string]*settings.Snapshot) (*nodeInputs, error) {
 	def := s.settings.DefaultOrg()
 	orgs := append([]string{def}, slices.Collect(maps.Keys(override))...)
 	for _, id := range nodeIDs {
@@ -532,7 +554,7 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 	// Fail closed on a name two of the apps' objects share where that is
 	// new or crosses organisations: the agent would give one the other's
 	// container, data or network.
-	if err := checkDuplicateNames(ctx, node, uses); err != nil {
+	if err := checkDuplicateNames(ctx, node, uses, in.repair); err != nil {
 		return nil, nil, err
 	}
 	for _, p := range parts {
@@ -586,7 +608,11 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			return nil, nil, err
 		}
 	}
-	if err := kept.without(out, func() error { return finishAssignment(ctx, node, rolling, renames, out) }); err != nil {
+	hashes, err := readNodeHashes(ctx, tx, nodeID, in.repair)
+	if err != nil {
+		return nil, nil, fmt.Errorf("assignment of %s: %w", nodeID, err)
+	}
+	if err := kept.without(out, func() error { return finishAssignment(hashes, rolling, renames, out) }); err != nil {
 		return nil, nil, err
 	}
 	if plat != nil && plat.keepDeployment {

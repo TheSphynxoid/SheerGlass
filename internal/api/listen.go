@@ -83,6 +83,17 @@ func processActivation() *activation {
 	return envAct
 }
 
+// SocketPassed reports whether systemd passed this process the socket called
+// name, which holds its address whether or not the process serves on it.
+func SocketPassed(name string) bool {
+	act := processActivation()
+	if act == nil {
+		return false
+	}
+	_, ok := act.fd(name)
+	return ok
+}
+
 // fileListener turns a descriptor systemd passed into a listener.
 func fileListener(fd int, name string) (net.Listener, error) {
 	f := os.NewFile(uintptr(fd), name)

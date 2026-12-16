@@ -221,7 +221,14 @@ func TestNoRenameNoRollKeepsLegacyHashes(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	stored, renamed := renameFixture(t)
-	if err := finishAssignment(ctx, f.st.ForNode(f.nodeID), false, false, &renamed); err != nil {
+	body, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.PutAssignment(ctx, f.nodeID, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := finishAssignment(hashesOf(t, f.st, f.nodeID), false, false, &renamed); err != nil {
 		t.Fatal(err)
 	}
 	// web was stored stamped: its legacy hash is its prior hash; db's is

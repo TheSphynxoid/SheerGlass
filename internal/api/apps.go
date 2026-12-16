@@ -472,7 +472,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// The tunnel is ensured before the transaction, so cloudflared gets
 	// its token in this deploy's assignment.
 	var tun *tunnel
-	warnings := overrideWarnings
+	warnings := append(overrideWarnings, literalSecretWarnings(sp)...)
 	if ingID != "" {
 		tun, _, err = s.prepareTunnel(ctx, pubOrg, pubSnap, cf, len(newDomains) > 0 || had)
 		if err != nil {

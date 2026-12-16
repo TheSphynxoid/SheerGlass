@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/startup"
 )
 
 // futureSchema gives the database at path a migration no build knows, as a
@@ -84,6 +85,10 @@ func TestEveryCommandRefusesANewerDatabase(t *testing.T) {
 		}
 	}
 	for name := range after {
+		// What a start writes about itself is nothing of the state.
+		if base := filepath.Base(name); base == startup.File || base == "serve.lock" || filepath.Base(filepath.Dir(name)) == tlsDirName {
+			continue
+		}
 		if _, ok := before[name]; !ok {
 			t.Errorf("%s was made", name)
 		}

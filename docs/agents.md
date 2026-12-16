@@ -467,7 +467,10 @@ printf '%s' "$VALUE" | sheerglass secret set galerie SESSION_SECRET
 sheerglass secret reveal galerie SESSION_SECRET    # prints it: only when the owner asks
 ```
 
-A service gets a secret only if the spec lists it under `secrets:`. To copy a
+A service gets a secret only if the spec lists it under `secrets:`. A deploy
+warns of an env value written in `sheerglass.yaml` that looks like a secret, by
+its name (`DB_PASSWORD`, `API_TOKEN`), as a key of a service (`STRIPE_KEY`) or as
+the password in a URL, and deploys it all the same. To copy a
 secret from another machine without it passing through your output, pipe it
 straight into `secret set`, as in runbook step 2
 ([galerie-takeover.md](runbooks/galerie-takeover.md)).
@@ -758,7 +761,14 @@ routes:
   The command is an argument list, never a shell line. `env` values are
   kept only until the node fetches the run; `secrets` are names of the
   app's vault secrets. The run record and the audit entry (`run.started`)
-  hold names only.
+  hold names only. Of the command, the audit entry has the `program` (its
+  name, or `""` when the first argument isn't a plain name or path) and
+  `command_fp`, a fingerprint that is the same for the same command in the same
+  service of an app; the run itself shows the whole command. The command's first
+  word is therefore recorded, as it may be a program's name: it is no place for a
+  secret. Nor are its other words, which everyone who reads the app sees in the
+  run: give a secret through `secrets`. An entry from before v0.19.0 is shown with
+  its `program` alone; the stored one still has the whole command, encrypted.
 - `POST /v1/apps/{app}/jobs/{job}/run` runs a job of the app's latest spec
   now, with its service, command, env, secrets and timeout (trigger `job`,
   audited as `run.started` and, when it ends, `run.finished`). It ignores
@@ -2005,7 +2015,15 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
 - `serve` doesn't start without its `state.db`, and makes none ("The state
   database is missing" in install.md). A failed `init` or `restore` removes
   only the files it made.
-- `sheerglassd serve` is what the systemd unit runs.
+- `sheerglassd serve` is what the systemd unit runs. While it starts, a request
+  waits for 10 seconds at most and is then refused with 503 and the code
+  `starting`: ask again after `Retry-After`. The first start of v0.19.0 can take
+  minutes; how far it is, is in the answer and in
+  `<state_dir>/start-progress.json`.
+- `sudo -u sheerglass sheerglassd scrub` removes the plain text of before
+  v0.19.0 from the state database's file. `serve` does that once by itself, so it
+  is needed only when the log says that it gave up. It refuses while the server
+  runs: stop `sheerglassd.socket` and `sheerglassd` first.
 - `sheerglassd tls fingerprint` prints the private listener's server key pin
   (`sha256:` and the hex SHA-256 of the certificate's public key). The listener
   answers TLS and plain HTTP on the same port, told apart by the first byte;

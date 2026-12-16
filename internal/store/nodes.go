@@ -152,7 +152,7 @@ func (s *Store) NodeReportOf(ctx context.Context, nodeID string) (string, time.T
 	}
 	body, ok, err := s.openRecord(ctx, "node_reports", "body_enc", "", sealed, nodeID)
 	if err == nil && !ok {
-		return "", time.Time{}, ErrNotFound
+		return "", time.Time{}, fmt.Errorf("%w: it is stored, but %w", ErrNotFound, atrest.ErrCannotOpen)
 	}
 	return body, fromTS(at), err
 }

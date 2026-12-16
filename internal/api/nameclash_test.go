@@ -252,6 +252,15 @@ func TestHeldSameOrgDuplicateStillComposes(t *testing.T) {
 	if _, ok := container(a, "sg-x-web"); !ok || n != 2 {
 		t.Fatalf("box after the start: sg-x-web %v, sg-x-y-z %d times; want both apps as before", ok, n)
 	}
+	// Nor does it keep the assignment from being made again when that can't be
+	// opened.
+	newSim(t, r.srv, r.box).report(nil)
+	damageCell(t, &fixture{st: st}, "assignments", "body_enc", "node_id=?", r.box)
+	r.svc.repairAssignment(ctx, r.box)
+	repaired, _ := r.stored(r.box)
+	if len(repaired.Networks) != len(a.Networks) || len(repaired.Containers) != len(a.Containers) {
+		t.Errorf("repaired: %d networks and %d containers, want %d and %d", len(repaired.Networks), len(repaired.Containers), len(a.Networks), len(a.Containers))
+	}
 	// Two apps' network says nothing of which app sent what: sg-otel
 	// neither joins it nor receives OTLP there.
 	if otel, ok := container(a, telemetry.OtelName); ok {

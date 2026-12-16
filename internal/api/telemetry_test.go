@@ -78,10 +78,11 @@ func TestDeployAddsTelemetryPlatform(t *testing.T) {
 			t.Errorf("%s log = %+v, want fluentd", c.Name, c.Log)
 		}
 		want := c
+		want.Labels = maps0(c.Labels)
 		if err := resolve.SetConfigHash(&want); err != nil {
 			t.Fatal(err)
 		}
-		if c.ConfigHash != want.ConfigHash || c.Labels[resolve.LabelConfigHash] != c.ConfigHash {
+		if c.ConfigHash != keyedOf(t, f.st, want.ConfigHash) || c.Labels[resolve.LabelConfigHash] != c.ConfigHash {
 			t.Errorf("%s config hash is stale", c.Name)
 		}
 	}

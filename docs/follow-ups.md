@@ -1123,10 +1123,6 @@ listed.
   with its first report, after the first assignment may have been served
   plaintext (it is re-sealed at once). A joined agent sends its key at
   registration and has no such window.
-- **`ConfigHash` is an unkeyed SHA-256 over the plaintext env.** Anyone who
-  can read the stored assignments can test a guess for a low-entropy secret
-  against it. Fix: key it (HMAC with a server secret) when fragments are
-  sealed.
 - **The edge network's gateway depends on when it was made.** An `sg-edge`
   created before 0.11.1 has its gateway at the first address of its dynamic
   range (`.128`), a new one at the subnet's first host (`.1`). The public
@@ -1146,8 +1142,6 @@ listed.
   vault values (an env value holding a vault value is secret). An override
   that referenced a secret at deploy time, was removed since, and whose
   secret was then changed, is not found. A redeploy seals by the spec.
-  Values those apps sent before 0.11.1 may remain in SQLite free pages and
-  the WAL.
 - **An app the backfill could not check is stored unsealed.** Its
   containers are sealed whole when served to a keyed node (in memory, for
   the process that failed), but the stored assignment is encrypted with the
@@ -1182,17 +1176,30 @@ listed.
   `internal/api/damaged_columns_test.go` has every encrypted column, what a
   damaged value of it stops, and how it is repaired. More than its own app or
   organisation:
-  - A node's stored assignment. Every deploy, poll and report of that node
-    fails, its containers keep running, and nothing repairs it. It can't just
-    be composed again from the fragments: the hash that a container from before
-    v0.14.0 runs with is only in the assignment, and can't be computed again
-    once the app was renamed or moved, or its dependencies changed. Such
-    containers would all be made again. Keeping those hashes in a second place
-    would make the repair safe.
+  - A node's stored assignment, where it can't be made again
+    (`repairAssignment` in `internal/api/confighash.go`): with the record of
+    what the node runs (`assignments.applied_enc`) missing or damaged too, or
+    another record of its apps. Every deploy to the node and its polls then
+    fail, and its containers keep running.
   - A setting of the default organisation. The server doesn't start, and there
     is no command that sets one setting while it is stopped.
   - The box's own secrets (the tunnel token, the DNS challenge token) stop
     every composition until they are set again.
+- **Containers from before v0.19.0 keep an unkeyed config hash** as a label
+  until their config changes, and the server compares with it in one place
+  (`sameConfig`). On a node that was upgraded, the first change is still sent
+  with an unkeyed hash, because nothing tells what the node last failed to
+  apply before. Once no such label can be left, `MatchesOldOrKeyed`,
+  `mayBeUnkeyed` and the prior hashes can go.
+- **On a node where some app always fails,** that first generation is never
+  applied as a whole, so every change goes on getting an unkeyed hash. Deciding
+  it for each container would end that.
+- **A container from before v0.14.0 that is changed and changed back before its
+  node has reported once since the upgrade** is made again, as v0.18 does it
+  too: nothing is recorded yet of what it runs.
+- **A rollback to v0.18 makes containers again that changed since the
+  upgrade,** once, at the next deploy on their node: their label is a keyed
+  hash, which v0.18 can't compute. The others are kept.
 - **Two damaged apps on one node whose key changed** (or whose stored
   assignment doesn't have them): neither can be deployed, since each deploy
   needs the other's part.
@@ -1205,9 +1212,6 @@ listed.
 - **An organisation whose key is lost and in no backup can't be removed,** so
   its host names and subnets stay taken. An operator's command that gives up
   the organisation's records would free them.
-- **SQLite free pages and the WAL** may hold plaintext secrets written before
-  migration 0024 encrypted the columns. Run `VACUUM` (and checkpoint the WAL)
-  after the upgrade; nothing does it yet.
 - **The first recompose after upgrading raises every node's generation once**
   (the assignment gains `secret_env`); no container is recreated.
 
