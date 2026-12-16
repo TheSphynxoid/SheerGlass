@@ -44,6 +44,8 @@ type PlatformAccountsProps struct {
 	Notice  *Notice
 	Confirm *PlatformConfirm
 	Invite  *InviteLink
+	// NotRead is set when only what is shown once could be shown.
+	NotRead bool
 }
 
 func accountPath(name, action string) string {
@@ -55,7 +57,11 @@ func accountPath(name, action string) string {
 // do before it is confirmed.
 templ PlatformAccounts(p PlatformAccountsProps) {
 	@components.Layout(p.Layout) {
-		@components.PageHeader("Accounts", itoa(len(p.Rows)))
+		if p.NotRead {
+			@components.PageHeader("Accounts", "")
+		} else {
+			@components.PageHeader("Accounts", itoa(len(p.Rows)))
+		}
 		@SectionNotice(p.Notice, "platform")
 		if p.Confirm != nil {
 			<section class="panel" aria-labelledby="platform-confirm-h" data-platform-confirm>
@@ -81,77 +87,81 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 		}
 		<section class="panel" aria-labelledby="platform-accounts-h">
 			<h2 id="platform-accounts-h" class="section-title">Accounts</h2>
-			<table class="tbl">
-				<thead>
-					<tr>
-						<th scope="col">Account</th>
-						<th scope="col">Operator</th>
-						<th scope="col">Authenticator</th>
-						<th scope="col">Email</th>
-						<th scope="col">Locked until</th>
-						<th scope="col">Organisations</th>
-						<th scope="col"><span class="sr-only">Actions</span></th>
-					</tr>
-				</thead>
-				<tbody>
-					for i, a := range p.Rows {
+			if p.NotRead {
+				@notReadNote("The accounts", "/platform/accounts")
+			} else {
+				<table class="tbl">
+					<thead>
 						<tr>
-							<td><b>{ a.Name }</b></td>
-							<td>
-								if a.Operator {
-									@components.Badge(components.BadgeAccent, "Operator")
-								} else {
-									<span class="cell-muted">no</span>
-								}
-							</td>
-							<td>
-								if a.TOTP {
-									@components.StatusBadge(components.StatusConfirmed)
-								} else {
-									@components.StatusBadge(components.StatusNotConfirmed)
-								}
-							</td>
-							<td>
-								if a.Email == "" {
-									<span class="cell-muted">none</span>
-								} else {
-									{ a.Email }
-									if !a.EmailVerified {
-										<span class="cell-muted">{ " (not verified)" }</span>
-									}
-								}
-							</td>
-							<td class="cell-muted whitespace-nowrap">{ a.Locked }</td>
-							<td class="cell-muted">
-								for i, o := range a.Orgs {
-									if i > 0 {
-										{ ", " }
-									}
-									{ o }
-								}
-							</td>
-							<td class="cell-end">
-								@components.RowActions(rowDialog("account", i, "menu"), "Actions for "+a.Name) {
-									@components.ActionItem(rowDialog("account", i, "unlock"), "Unlock…")
-									@components.ActionItem(rowDialog("account", i, "reset-totp"), "Reset authenticator…")
-									if a.Operator {
-										@components.ActionItem(rowDialog("account", i, "operator"), "Remove operator…")
-									} else {
-										@components.ActionItem(rowDialog("account", i, "operator"), "Make operator…")
-									}
-								}
-								@accountDialog(p.CSRF, rowDialog("account", i, "unlock"), "Unlock "+a.Name, accountPath(a.Name, "unlock"), "", "Unlock")
-								@accountDialog(p.CSRF, rowDialog("account", i, "reset-totp"), "Reset the authenticator of "+a.Name, accountPath(a.Name, "reset-totp"), "", "Reset authenticator")
-								if a.Operator {
-									@accountDialog(p.CSRF, rowDialog("account", i, "operator"), "Remove "+a.Name+" as operator", accountPath(a.Name, "operator"), "false", "Remove operator")
-								} else {
-									@accountDialog(p.CSRF, rowDialog("account", i, "operator"), "Make "+a.Name+" an operator", accountPath(a.Name, "operator"), "true", "Make operator")
-								}
-							</td>
+							<th scope="col">Account</th>
+							<th scope="col">Operator</th>
+							<th scope="col">Authenticator</th>
+							<th scope="col">Email</th>
+							<th scope="col">Locked until</th>
+							<th scope="col">Organisations</th>
+							<th scope="col"><span class="sr-only">Actions</span></th>
 						</tr>
-					}
-				</tbody>
-			</table>
+					</thead>
+					<tbody>
+						for i, a := range p.Rows {
+							<tr>
+								<td><b>{ a.Name }</b></td>
+								<td>
+									if a.Operator {
+										@components.Badge(components.BadgeAccent, "Operator")
+									} else {
+										<span class="cell-muted">no</span>
+									}
+								</td>
+								<td>
+									if a.TOTP {
+										@components.StatusBadge(components.StatusConfirmed)
+									} else {
+										@components.StatusBadge(components.StatusNotConfirmed)
+									}
+								</td>
+								<td>
+									if a.Email == "" {
+										<span class="cell-muted">none</span>
+									} else {
+										{ a.Email }
+										if !a.EmailVerified {
+											<span class="cell-muted">{ " (not verified)" }</span>
+										}
+									}
+								</td>
+								<td class="cell-muted whitespace-nowrap">{ a.Locked }</td>
+								<td class="cell-muted">
+									for i, o := range a.Orgs {
+										if i > 0 {
+											{ ", " }
+										}
+										{ o }
+									}
+								</td>
+								<td class="cell-end">
+									@components.RowActions(rowDialog("account", i, "menu"), "Actions for "+a.Name) {
+										@components.ActionItem(rowDialog("account", i, "unlock"), "Unlock…")
+										@components.ActionItem(rowDialog("account", i, "reset-totp"), "Reset authenticator…")
+										if a.Operator {
+											@components.ActionItem(rowDialog("account", i, "operator"), "Remove operator…")
+										} else {
+											@components.ActionItem(rowDialog("account", i, "operator"), "Make operator…")
+										}
+									}
+									@accountDialog(p.CSRF, rowDialog("account", i, "unlock"), "Unlock "+a.Name, accountPath(a.Name, "unlock"), "", "Unlock")
+									@accountDialog(p.CSRF, rowDialog("account", i, "reset-totp"), "Reset the authenticator of "+a.Name, accountPath(a.Name, "reset-totp"), "", "Reset authenticator")
+									if a.Operator {
+										@accountDialog(p.CSRF, rowDialog("account", i, "operator"), "Remove "+a.Name+" as operator", accountPath(a.Name, "operator"), "false", "Remove operator")
+									} else {
+										@accountDialog(p.CSRF, rowDialog("account", i, "operator"), "Make "+a.Name+" an operator", accountPath(a.Name, "operator"), "true", "Make operator")
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
 		</section>
 		<section id="invite" class="panel" aria-labelledby="platform-invite-h">
 			<h2 id="platform-invite-h" class="section-title">Invite an operator</h2>

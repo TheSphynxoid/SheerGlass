@@ -22,6 +22,8 @@ type AccountProps struct {
 	// QR code (trusted SVG), setup key and URI, shown in the one response
 	// that creates it and on no other page.
 	Seed *NewSeed
+	// NotRead is set when only what is shown once could be shown.
+	NotRead bool
 }
 
 // EmailPanel is the Account page's Email panel: the address ("" none),
@@ -70,6 +72,9 @@ templ Account(p AccountProps) {
 					}
 				</dd>
 			</dl>
+			if p.NotRead {
+				@notReadNote("Your role", "/account")
+			}
 		</section>
 		@emailPanel(p)
 		<section class="panel" aria-labelledby="totp-h">

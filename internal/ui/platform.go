@@ -208,15 +208,19 @@ func (u *UI) platformAccountsPage(w http.ResponseWriter, r *http.Request, q *req
 // refusal, the preview of an action, or the invite just made (the only
 // response that carries its link).
 func (u *UI) platformAccountsWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice, c *pages.PlatformConfirm, inv *pages.InviteLink, as []api.AccountView) {
+	unread := false
 	if as == nil {
 		var err error
 		if as, err = u.svc.Accounts(r.Context(), q.actor); err != nil {
-			internalError(w, err)
-			return
+			if inv == nil {
+				internalError(w, err)
+				return
+			}
+			unread = notRead(r, err)
 		}
 	}
 	p := pages.PlatformAccountsProps{Layout: u.platformShell(r, q, "Accounts", "platform-accounts"), CSRF: q.csrf(),
-		Notice: n, Confirm: c, Invite: inv}
+		Notice: n, Confirm: c, Invite: inv, NotRead: unread}
 	for _, a := range as {
 		p.Rows = append(p.Rows, pages.PlatformAccountRow{Name: a.Name, Operator: a.Operator, TOTP: a.TOTP,
 			Email: a.Email, EmailVerified: a.EmailVerified, Locked: lockedUntil(a.LockedUntil), Orgs: a.Orgs})

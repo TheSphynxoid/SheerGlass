@@ -54,3 +54,50 @@ func TestSavedButNotReadBack(t *testing.T) {
 		t.Errorf("plain: %d to %q", w.Code, w.Header().Get("Location"))
 	}
 }
+
+// TestShownOnceIsShown: what is shown only once is shown also when the page
+// around it cannot be read. Otherwise it is lost, and for the authenticator
+// the way in with it.
+func TestShownOnceIsShown(t *testing.T) {
+	f := newSecretsFixture(t)
+	q := &request{} // nobody's: every read for the page fails
+	const secret = "shown-once-0123456789"
+	inv := &pages.InviteLink{URL: "http://box.example.net/invite/" + secret, Code: secret, Role: "viewer"}
+	for _, tc := range []struct {
+		name, list string
+		with, bare func(w http.ResponseWriter, r *http.Request)
+	}{
+		{"token", `href="/tokens"`, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.tokensPageWith(w, r, q, http.StatusOK, nil, &pages.NewToken{Name: "ci", Token: secret})
+		}, func(w http.ResponseWriter, r *http.Request) { f.ui.tokensPageWith(w, r, q, http.StatusOK, nil, nil) }},
+		{"invite", `href="/members"`, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.membersPageWith(w, r, q, http.StatusOK, nil, inv)
+		}, func(w http.ResponseWriter, r *http.Request) { f.ui.membersPageWith(w, r, q, http.StatusOK, nil, nil) }},
+		{"operator invite", `href="/platform/accounts"`, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.platformAccountsWith(w, r, q, http.StatusOK, nil, nil, inv, nil)
+		}, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.platformAccountsWith(w, r, q, http.StatusOK, nil, nil, nil, nil)
+		}},
+		{"authenticator", `href="/account"`, func(w http.ResponseWriter, r *http.Request) {
+			f.ui.accountPageWith(w, r, q, http.StatusOK, nil, &pages.NewSeed{Key: secret, URI: "otpauth://totp/x"})
+		}, func(w http.ResponseWriter, r *http.Request) { f.ui.accountPageWith(w, r, q, http.StatusOK, nil, nil) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			tc.with(w, httptest.NewRequest(http.MethodPost, "/", nil))
+			b := w.Body.String()
+			_, main, _ := strings.Cut(b, "<main")
+			if w.Code != http.StatusOK || !strings.Contains(main, secret) || !strings.Contains(main, "could not be read") || !strings.Contains(main, tc.list) {
+				t.Errorf("%d: the answer lacks the secret, the note or the link to the list: %s", w.Code, main)
+			}
+			if strings.Contains(main, "No token yet") || strings.Contains(main, "<table") {
+				t.Error("the answer shows a list that was not read")
+			}
+			w = httptest.NewRecorder()
+			tc.bare(w, httptest.NewRequest(http.MethodGet, "/", nil))
+			if w.Code < 400 {
+				t.Errorf("the page alone answers %d when it cannot be read", w.Code)
+			}
+		})
+	}
+}

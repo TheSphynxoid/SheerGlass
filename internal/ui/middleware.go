@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -175,6 +176,14 @@ func cookieValue(r *http.Request) string {
 func internalError(w http.ResponseWriter, err error) {
 	id := api.LogInternal("ui", err)
 	http.Error(w, "internal error (error "+id+" in the server's log)", http.StatusInternalServerError)
+}
+
+// notRead logs err, met while reading the page around something shown only
+// once: a new token, an invite, an authenticator. The page then shows that
+// alone, as the caller cannot get it again, and says what it lacks.
+func notRead(r *http.Request, err error) bool {
+	log.Printf("sheerglassd: ui: %s %s: reading the page after the action: %v", r.Method, routeOf(r), err)
+	return true
 }
 
 // wrap applies g's checks, then the access check, before h, the handler of

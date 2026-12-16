@@ -64,13 +64,17 @@ func (u *UI) membersPage(w http.ResponseWriter, r *http.Request, q *request) {
 // the invite just made (the only response that carries its link).
 func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice, inv *pages.InviteLink) {
 	ms, err := u.svc.Members(r.Context(), q.actor)
-	if err != nil {
-		internalError(w, err)
-		return
+	var apps []api.AppSummary
+	if err == nil {
+		apps, err = u.svc.Apps(r.Context(), q.actor)
 	}
-	apps, err := u.svc.Apps(r.Context(), q.actor)
 	if err != nil {
-		internalError(w, err)
+		if inv == nil {
+			internalError(w, err)
+			return
+		}
+		render(w, r, code, pages.Members(pages.MembersProps{Layout: u.shell(r, q, "Members", "members"), CSRF: q.csrf(),
+			Invite: inv, Notice: n, NotRead: notRead(r, err)}))
 		return
 	}
 	p := pages.MembersProps{
@@ -269,13 +273,16 @@ func (u *UI) accountPage(w http.ResponseWriter, r *http.Request, q *request) {
 
 func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice, seed *pages.NewSeed) {
 	ms, err := u.svc.Members(r.Context(), q.actor)
-	if err != nil {
+	if err != nil && seed == nil {
 		internalError(w, err)
 		return
 	}
 	l := u.shell(r, q, "Account", "account")
 	p := pages.AccountProps{Layout: l, CSRF: q.csrf(), Account: q.actor.Name, Orgs: l.Orgs, Notice: n, Seed: seed,
 		Operator: q.actor.Operator, Email: u.emailPanel(r, q)}
+	if err != nil {
+		p.NotRead = notRead(r, err)
+	}
 	p.CanRenameOrg, p.CanDeleteOrg = u.orgActions(q)
 	for _, o := range l.Orgs {
 		if o.Current {

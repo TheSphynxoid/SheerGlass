@@ -1030,9 +1030,9 @@ listed.
 ## UI
 
 - **A page without htmx that can't be read again after a change shows only
-  "internal error".** The change is done, but nothing says so, and a new
-  token is never shown: it has to be revoked and made again. Fix: show the
-  change's answer (the token above all) when the rest can't be read.
+  "internal error".** The change is done, but nothing says so. What is shown
+  only once (a token, an invite, a new authenticator) is shown all the same.
+  Fix: show every change's note when the rest can't be read.
 - **The plain error pages (404, 403, 500) follow no theme.** They are bare
   text.
 - **A phone's on-screen keyboard may cover a message.** It stands at the
@@ -1042,6 +1042,12 @@ listed.
   one (resources alone, or nothing), and an app whose nodes report no
   container of it is Waiting (`DeriveAppStatus`). Fix: a word of its own for
   an app that has nothing to run.
+- **A container can be Starting while its app is Running.** The API counts
+  one whose health check hasn't passed yet as running.
+- **An app is Unhealthy also when its container is Exited, Paused or
+  Created.** Fix: a word such as "Not running".
+- **"Protected off-box" means less for the control plane.** An app's backup
+  was checked too; the control plane's only went off-box within a day.
 - **Only the deployment history has relative times.** Other tables show
   exact ones, in the server's zone or in UTC.
 - **Streams retry forever after sign-out or a 409.** They back off to 64s.
