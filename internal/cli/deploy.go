@@ -40,10 +40,11 @@ func (m imageFlags) Set(v string) error {
 // deploy builds the spec's build services that --image does not name,
 // posts the spec with their digests and follows the deployment.
 func (c *CLI) deploy(ctx context.Context, args []string) error {
-	f := c.newFlags("deploy", "deploy [--dir .] [--image service=ref ...] [--no-wait] [--timeout 10m]")
+	f := c.newFlags("deploy", "deploy [--dir .] [--image service=ref ...] [--new-app] [--no-wait] [--timeout 10m]")
 	dir := f.String("dir", ".", "directory holding "+SpecFile+" (the repo)")
 	images := imageFlags{}
 	f.Var(images, "image", "service=ref: deploy ref for service instead of building it (repeatable)")
+	newApp := f.Bool("new-app", false, "make a new app, also under a name that another app had before; refused if there is an app of that name")
 	noWait := f.Bool("no-wait", false, "do not follow the deployment")
 	timeout := f.Duration("timeout", DefaultDeployTimeout, "how long to follow the deployment")
 	pos, err := f.parse(args)
@@ -57,7 +58,8 @@ func (c *CLI) deploy(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(filepath.Join(root, SpecFile))
+	path := filepath.Join(root, SpecFile)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
@@ -78,6 +80,10 @@ func (c *CLI) deploy(ctx context.Context, args []string) error {
 	}
 	cl, err := c.client(f)
 	if err != nil {
+		return err
+	}
+	// Before anything is built: the name may be an app's former one.
+	if raw, app, err = c.deployName(ctx, cl, path, raw, app, *newApp); err != nil {
 		return err
 	}
 	// git state is read once; outside a repo (or without git) no commit is
@@ -110,7 +116,11 @@ func (c *CLI) deploy(ctx context.Context, args []string) error {
 	if gitErr == nil {
 		commit = ver.commit()
 	}
-	res, err := cl.DeployCommit(ctx, app.Name, string(raw), images, commit)
+	send := cl.DeployCommit
+	if *newApp {
+		send = cl.DeployNew
+	}
+	res, err := send(ctx, app.Name, string(raw), images, commit)
 	if err != nil {
 		return err
 	}

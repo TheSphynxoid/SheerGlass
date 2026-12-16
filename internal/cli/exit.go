@@ -39,7 +39,7 @@ func exitFor(err error) int {
 	switch code := ae.Code; {
 	case code == api.CodeApprovalRequired:
 		return exitHeld
-	case code == api.CodeNotFound, code == "" && ae.Status == http.StatusNotFound:
+	case code == api.CodeNotFound, code == api.CodeAppRenamed, code == "" && ae.Status == http.StatusNotFound:
 		return exitNotFound
 	case slices.Contains([]string{api.CodeUnauthenticated, api.CodeForbidden, api.CodeApprovalRefused}, code),
 		code == "" && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden):
@@ -68,7 +68,9 @@ type errorJSON struct {
 	Code    string `json:"code,omitempty"`
 	Status  int    `json:"status,omitempty"`
 	ErrorID string `json:"error_id,omitempty"`
-	Exit    int    `json:"exit"`
+	// RenamedTo is, with app_renamed, the app's name now.
+	RenamedTo string `json:"renamed_to,omitempty"`
+	Exit      int    `json:"exit"`
 }
 
 // wantsJSON reports whether the command line asks for JSON: a --json flag
