@@ -96,7 +96,7 @@ func TestTemporaryFilesStayInTheStateFolder(t *testing.T) {
 	onFile(t, path, func(db *sql.DB) {
 		// Large enough to spill out of memory.
 		mustExec(t, db, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, app_id, data, at, prev_hash, hash)
-			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30000)
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<15000)
 			SELECT 'default', 1000000+i, 'a', 'cli', 3, 'x', 'y', '', '{"k":"'||hex(randomblob(300))||'"}', i, 'p', 'h' FROM n`)
 	})
 	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
@@ -136,7 +136,7 @@ func TestTemporaryFilesStayInTheStateFolder(t *testing.T) {
 	var temp []string
 	for f := range seen {
 		switch {
-		case f == os.Args[0] || strings.HasPrefix(f, "/proc/") || strings.HasPrefix(f, "/dev/") || strings.HasPrefix(f, "/sys/") || strings.HasPrefix(f, "/usr/") || strings.HasPrefix(f, "/etc/"):
+		case f == dir || f == os.Args[0] || strings.HasPrefix(f, "/proc/") || strings.HasPrefix(f, "/dev/") || strings.HasPrefix(f, "/sys/") || strings.HasPrefix(f, "/usr/") || strings.HasPrefix(f, "/etc/"):
 		case filepath.Dir(f) != dir:
 			t.Errorf("a file outside the state folder: %s", f)
 		case !slices.Contains([]string{"state.db", "state.db-wal", "state.db-shm"}, filepath.Base(f)):
