@@ -57,7 +57,7 @@ templ PlatformOverview(p PlatformProps) {
 						<li><b>{ n }</b></li>
 					}
 				</ul>
-				<p class="panel-note"><a href="/platform/accounts">Accounts</a></p>
+				<p class="panel-note"><a class="link" href="/platform/accounts">Accounts</a></p>
 			}
 		</section>
 		<section class="panel" aria-labelledby="platform-update-h">
@@ -66,7 +66,7 @@ templ PlatformOverview(p PlatformProps) {
 				<p class="panel-note">
 					@components.Badge(components.BadgeWarn, "Update")
 					if p.UpdateHref != "" {
-						{ " " }<a href={ templ.SafeURL(p.UpdateHref) }>{ p.Update }</a>
+						{ " " }<a class="text-link" href={ templ.SafeURL(p.UpdateHref) }>{ p.Update }</a>
 					} else {
 						{ " " + p.Update + ". Upgrade from the box with " }<code>sheerglass upgrade</code>{ "." }
 					}

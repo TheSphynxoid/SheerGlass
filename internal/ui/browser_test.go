@@ -992,14 +992,67 @@ func TestBrowserTargets(t *testing.T) {
 	}
 }
 
+// A link in running text is underlined, in both themes: its colour alone
+// would not tell it from the words around it.
+func TestBrowserLinksInText(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	for _, light := range []bool{false, true} {
+		t.Run(fmt.Sprintf("light %t", light), func(t *testing.T) {
+			t.Parallel()
+			got := eachPage(t, f, []string{"/dns", "/apps/galerie/settings", "/members", "/settings/general", "/settings/backups", "/platform"}, browseOpts{Light: light}, `
+				const bad = [];
+				for (const a of document.querySelectorAll("main a[href]")) {
+					if (![...a.parentElement.childNodes].some((n) => n.nodeType === 3 && /\p{L}/u.test(n.data))) continue;
+					out.looked = Number(out.looked || 0) + 1;
+					if (!getComputedStyle(a).textDecorationLine.includes("underline")) bad.push(a.textContent.trim() + " has no underline");
+				}
+				return bad;`)
+			if got.Out["looked"] == "" {
+				t.Error("no page had a link in its text: the test looked at nothing")
+			}
+		})
+	}
+}
+
+// Where the computer forces its own colours, the entry, the tab, the filter
+// and the theme that are chosen still look different from the others.
+func TestBrowserChosenWithForcedColours(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	for _, light := range []bool{false, true} {
+		t.Run(fmt.Sprintf("light %t", light), func(t *testing.T) {
+			t.Parallel()
+			eachPage(t, f, []string{"/apps/galerie/logs", "/settings/general"}, browseOpts{Light: light, ForcedColours: true}, `
+				const bad = [];
+				const lum = (colour) => (colour.match(/[\d.]+/g) || []).slice(0, 3).map((v) => v / 255).map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+					.reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+				const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+				document.querySelector('form[action="/theme"]').closest("details").open = true;
+				const kinds = [[".nav-item", '[aria-current="page"]'], ['form[action="/theme"] button', '[aria-pressed="true"]'],
+					location.pathname.startsWith("/apps") ? [".log-filter", ".log-filter-on"] : [".tab", '[aria-current="page"]']];
+				const canvas = getComputedStyle(document.body).backgroundColor;
+				for (const [kind, chosen] of kinds) {
+					const on = document.querySelector(kind + chosen), off = document.querySelector(kind + ":not(" + chosen + ")");
+					if (!on || !off) { bad.push(kind + ": none to compare"); continue; }
+					const s = getComputedStyle(on);
+					if (s.backgroundColor === getComputedStyle(off).backgroundColor || ratio(s.backgroundColor, canvas) < 3) bad.push(kind + " looks like the others");
+					if (ratio(s.color, s.backgroundColor) < 4.5) bad.push(kind + " cannot be read: " + s.color + " on " + s.backgroundColor);
+				}
+				return bad;`)
+		})
+	}
+}
+
 // Escape closes an open menu and gives its button the focus, unless the
 // person has moved on to something else.
 func TestBrowserMenuEscape(t *testing.T) {
 	t.Parallel()
 	f := newUIFixture(t)
 	c := f.signIn(t)
-	got := browse(t, f, c, "/tokens", browseOpts{Script: `
-		const menu = document.querySelector(".tbl details[data-menu]") || document.querySelector("main details[data-menu]") || document.querySelector("details[data-menu]");
+	got := browse(t, f, c, "/apps", browseOpts{Script: `
+		const menu = document.querySelector("main .row-menu");
+		if (!menu) throw new Error("/apps has no Actions menu");
 		const button = menu.querySelector("summary");
 		const escape = (from) => from.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 		const item = menu.querySelector(".menu-list button, .menu-list a");

@@ -264,6 +264,46 @@ func TestPanelsAreSolid(t *testing.T) {
 	}
 }
 
+var (
+	templLink = regexp.MustCompile(`<a [^>]*>.*?</a>`)
+	templTag  = regexp.MustCompile(`<[^>]*>`)
+	templExpr = regexp.MustCompile(`\{[^}]*\}`)
+	letter    = regexp.MustCompile(`\pL`)
+)
+
+// TestLinksInTextAreMarked keeps a link within a sentence the class that
+// underlines it (TestBrowserLinksInText looks at the page): nobody has to
+// tell it by its colour. It reads the templates, as many of the sentences
+// show only in a rare state.
+func TestLinksInTextAreMarked(t *testing.T) {
+	found := 0
+	for _, f := range cssInputs(t) {
+		if !strings.HasSuffix(f, ".templ") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n, line := range strings.Split(string(b), "\n") {
+			links := templLink.FindAllString(line, -1)
+			rest := templExpr.ReplaceAllString(templTag.ReplaceAllString(templLink.ReplaceAllString(line, ""), ""), "")
+			if links == nil || !letter.MatchString(rest) || strings.HasPrefix(strings.TrimSpace(line), "//") {
+				continue
+			}
+			for _, a := range links {
+				found++
+				if !strings.Contains(a, `class="text-link"`) {
+					t.Errorf("%s:%d: a link in a sentence without the class text-link: %s", f, n+1, a)
+				}
+			}
+		}
+	}
+	if found < 5 {
+		t.Errorf("found %d links in sentences: the test looks at too little", found)
+	}
+}
+
 // glassTokens are the translucent grounds a part of the page may have.
 var glassTokens = regexp.MustCompile(`var\(--color-(?:glass[\w-]*|shade|bar|btn)\)`)
 

@@ -318,14 +318,14 @@ func SpecPanel(p AppProps) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 24, "</tbody></table><p class=\"panel-note\">These are the values of sheerglass.yaml as last deployed. Environment overrides are under <a class=\"link\" href=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 24, "</tbody></table><p class=\"panel-note\">These are the values of sheerglass.yaml as last deployed. Environment overrides are under <a class=\"text-link\" href=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var16 string
 		templ_7745c5c3_Var16, templ_7745c5c3_Err = templruntime.NewAttributeExpression(templ.SafeURL(SectionPath(p.Name, SecEnv))).ResolveURL(ctx)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `pages/app_more.templ`, Line: 80, Col: 68}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `pages/app_more.templ`, Line: 80, Col: 73}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var16)
 		if templ_7745c5c3_Err != nil {
@@ -566,7 +566,7 @@ func PeoplePanel(p AppProps) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 47, "</ul><p class=\"panel-note\">Roles are given and removed on the <a href=\"/members\">Members</a> page.</p></section>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 47, "</ul><p class=\"panel-note\">Roles are given and removed on the <a class=\"text-link\" href=\"/members\">Members</a> page.</p></section>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -1265,7 +1265,7 @@ func MovePlan(v MovePlanView) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 92, "<div class=\"cell-sub cell-muted\">An operator can restore one held in an off-box target by hand: see <a class=\"link\" href=\"/docs/install.md\">\"Restoring a backup from before a move\"</a> in docs/install.md. One held only in the node's local repository cannot be restored in this release. Take a backup in the target right after the move.</div></td></tr></tbody></table>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 92, "<div class=\"cell-sub cell-muted\">An operator can restore one held in an off-box target by hand: see <a class=\"text-link\" href=\"/docs/install.md\">\"Restoring a backup from before a move\"</a> in docs/install.md. One held only in the node's local repository cannot be restored in this release. Take a backup in the target right after the move.</div></td></tr></tbody></table>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

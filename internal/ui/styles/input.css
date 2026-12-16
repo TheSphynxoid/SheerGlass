@@ -688,11 +688,10 @@
     text-align: left;
     font-family: var(--font-sans);
     font-size: 13px;
-    color: var(--color-muted);
+    color: var(--color-fg);
     cursor: pointer;
   }
   .menu-item:hover {
-    color: var(--color-fg);
     background: color-mix(in srgb, var(--color-fg) 6%, transparent);
   }
   .menu-item:focus-visible {
@@ -1554,6 +1553,16 @@
     font-weight: 500;
     color: var(--color-accent);
   }
+  /* A link within a sentence: underlined, as its colour alone would not tell
+     it from the words around it. */
+  .text-link {
+    color: var(--color-accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .text-link:hover {
+    color: var(--color-fg);
+  }
   .tbl .link {
     white-space: nowrap;
   }
@@ -2046,6 +2055,23 @@
   }
   .switch input[type="checkbox"]:checked::after {
     background: Canvas;
+  }
+  /* What is chosen among others, marked by a colour otherwise. */
+  .nav-item[aria-current="page"],
+  .tab[aria-current="page"],
+  .log-filter-on,
+  .seg button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+    border-color: Highlight;
+    box-shadow: none;
+    outline-color: HighlightText;
+    outline-offset: -3px;
+  }
+  .nav-item[aria-current="page"] .nav-count {
+    color: inherit;
+    border-color: currentColor;
   }
   .bar {
     height: 6px;

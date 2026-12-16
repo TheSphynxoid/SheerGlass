@@ -185,7 +185,7 @@ func SignInPage(p SignInProps) templ.Component {
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "</code>, then set up your authenticator <a class=\"link\" href=\"/enrol\">here</a> (or with <code>sheerglass login --confirm</code>).</p>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "</code>, then set up your authenticator <a class=\"text-link\" href=\"/enrol\">here</a> (or with <code>sheerglass login --confirm</code>).</p>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

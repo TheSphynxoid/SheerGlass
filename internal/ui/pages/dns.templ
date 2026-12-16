@@ -109,7 +109,7 @@ templ DNS(p DNSProps) {
 			<h2 id="dns-h" class="section-title">DNS records</h2>
 			if len(p.Records) == 0 {
 				if p.NoCloudflare {
-					<p class="panel-note">Cloudflare is not connected. <a class="link" href="/settings/cloudflare">Connect it in Settings</a>.</p>
+					<p class="panel-note">Cloudflare is not connected. <a class="text-link" href="/settings/cloudflare">Connect it in Settings</a>.</p>
 				} else {
 					<p class="panel-note">No DNS record yet. Records appear once an app with a domain is deployed in a managed zone.</p>
 				}
