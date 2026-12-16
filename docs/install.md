@@ -5,9 +5,9 @@ This installs the control plane (`sheerglassd`) and the agent
 Tailscale IP, a LAN or a VPN address), and points the `sheerglass` CLI on
 your laptop at it. It assumes:
 
-- the box runs systemd and Docker, has a private address you choose for
-  `listen` (Tailscale is the usual choice, not a requirement), and you have
-  root on it;
+- the box runs systemd and Docker 25 or newer, has a private address you
+  choose for `listen` (Tailscale is the usual choice, not a requirement), and
+  you have root on it;
 - the box has an LVM volume group with free space for SheerGlass's data;
 - you build the binaries on your laptop with `sh build.sh` (they land in
   `bin/linux-amd64/` or `bin/linux-arm64/`). `sh build.sh` first runs
@@ -3457,11 +3457,18 @@ this. On the telemetry node app containers keep the fluentd driver to feed
 the store; Docker's dual logging (Docker 20.10 and newer) keeps `docker logs`
 working there.
 
-**Minimum Docker version.** The agent's Docker client negotiates the API
-version with the daemon and refuses one below API 1.40, which is Docker
-Engine 19.03. The `local` driver is readable with `docker logs` since Docker
-18.09, so 19.03 is the floor for log capping and reading too. One exception:
-reading the telemetry node through the node when the store does not answer
+**Minimum Docker version.** Use Docker 25 (API 1.44) or newer. The agent's
+Docker client negotiates the API version with the daemon and refuses only one
+below API 1.40 (Docker 19.03), but Docker before 25 cannot create a container
+on more than one network. `sg-caddy` joins `sg-edge` and the network of every
+app with a domain, so on an older Docker it is not created and the apps are
+not served, although their deployments end as done: the apps' own containers
+run. `sheerglass ps --all-orgs` then lists no running `sg-caddy`, and only
+the agent's log (`journalctl -u sheerglass-agent`) says why: `Docker before 25
+(API 1.44) cannot create a container on more than one network`. Upgrade
+Docker on the node. Telemetry's container figures need API 1.44 too.
+
+Reading the telemetry node through the node when the store does not answer
 needs Docker 20.10 or newer there, for dual logging. On older Docker that
 node's fluentd containers cannot be read, so the node refuses the whole
 read and shows only `# node <name>: the node could not read the logs of
