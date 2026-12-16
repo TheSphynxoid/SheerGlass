@@ -1336,7 +1336,10 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    space. If the release changes the database's schema, it first does so to a
    copy. The copy is in memory (`/run/sheerglass-upgrade`) if there is enough of
    it, otherwise in `/root/sheerglass-backups/.sheerglass-work`, and is removed
-   again. From that it says for about how long the control plane will pause, and
+   again. That copy is plain text. If the upgrade is killed, it stays until the
+   next `sheerglassd` command that runs as root (any of them removes it), or the
+   one in memory until a reboot. Without either, remove it yourself:
+   `umount /run/sheerglass-upgrade; rm -rf /run/sheerglass-upgrade /root/sheerglass-backups/.sheerglass-work`. From that it says for about how long the control plane will pause, and
    refuses more than 2 minutes: `--max-pause 5m` (with `--ssh`) allows more.
    Apps keep running during the pause. Whatever it refuses here, nothing was
    stopped or changed, and the message says what to do.

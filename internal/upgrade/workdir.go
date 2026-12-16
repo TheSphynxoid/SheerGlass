@@ -179,3 +179,31 @@ func (u *Upgrader) cleanState() error {
 	}
 	return errors.Join(errs...)
 }
+
+// RemoveLeftoverWork removes the working folder that a killed upgrade or
+// rollback left, with the plain copy of the database that it may hold, unless
+// an upgrade holds lockFile now. Every sheerglassd that runs as root does it,
+// so that the copy doesn't stay when nobody upgrades again. It returns what it
+// removed.
+func RemoveLeftoverWork(lockFile, backups, mount string) (removed []string, err error) {
+	release, err := TryLock(lockFile)
+	if errors.Is(err, ErrLocked) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	defer release()
+	if disk := filepath.Join(backups, diskWorkDir); fileExists(disk) {
+		if err := os.RemoveAll(disk); err != nil {
+			return removed, err
+		}
+		removed = append(removed, disk)
+	}
+	if _, err := os.Lstat(mount); err == nil {
+		if err := unmountRAM(mount); err != nil {
+			return removed, err
+		}
+		removed = append(removed, mount)
+	}
+	return removed, nil
+}

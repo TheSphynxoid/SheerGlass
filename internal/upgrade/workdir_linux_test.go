@@ -115,3 +115,5 @@ func TestMemoryRunsLow(t *testing.T) {
 	}
 	must(t, u.closeWork())
 }
+
+const lockWorks = true

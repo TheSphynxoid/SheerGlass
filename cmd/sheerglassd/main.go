@@ -40,6 +40,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/ui"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 const usage = `usage: sheerglassd <subcommand> [flags]
@@ -95,6 +96,17 @@ const (
 var version = "dev"
 
 func main() {
+	if os.Geteuid() == 0 {
+		// A killed upgrade's plain copy of the database goes now, not only at
+		// the next upgrade.
+		removed, err := upgrade.RemoveLeftoverWork(upgrade.LockFile, defaultBackups, upgradeWorkDir)
+		for _, p := range removed {
+			fmt.Fprintf(os.Stderr, "sheerglassd: removed %s, which an upgrade or rollback that was stopped had left\n", p)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "sheerglassd: warning: removing what a stopped upgrade left: %v\n", err)
+		}
+	}
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "sheerglassd: %v\n", err)
 		os.Exit(1)
