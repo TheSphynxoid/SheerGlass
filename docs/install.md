@@ -1565,6 +1565,10 @@ snapshot: **anything done since is lost**. It is recorded as
 `upgrade.rolled_back`. On the box, the same is `sudo sheerglassd rollback
 [--yes]`.
 
+Apps keep running. But containers that changed since the upgrade are made again
+at the next deploy on their node, because the database that comes back doesn't
+know them. A database container is then restarted too, if it is one of them.
+
 Rollbacks go one upgrade at a time, newest first: an upgrade is rolled back
 only while the box still runs the release it installed, so run it again to
 go back further. `--server-only` and `--agent-only` limit it to one part (for

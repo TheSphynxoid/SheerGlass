@@ -57,7 +57,7 @@ func (c *CLI) rollback(ctx context.Context, args []string) error {
 		if !stdinIsTerminal(c.Stdin) {
 			return fmt.Errorf("pass --yes to roll back")
 		}
-		fmt.Fprint(c.Stdout, "Roll back? [y/N] ")
+		fmt.Fprint(c.Stdout, "Containers that changed since the upgrade are made again at the next deploy on their node.\nRoll back? [y/N] ")
 		line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 			return fmt.Errorf("not rolled back")

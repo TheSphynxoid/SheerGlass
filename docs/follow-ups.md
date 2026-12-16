@@ -1190,6 +1190,12 @@ listed.
   with an unkeyed hash, because nothing tells what the node last failed to
   apply before. Once no such label can be left, `MatchesOldOrKeyed`,
   `mayBeUnkeyed` and the prior hashes can go.
+- **On a node where some app always fails,** that first generation is never
+  applied as a whole, so every change goes on getting an unkeyed hash. Deciding
+  it for each container would end that.
+- **A container from before v0.14.0 that is changed and changed back before its
+  node has reported once since the upgrade** is made again, as v0.18 does it
+  too: nothing is recorded yet of what it runs.
 - **A rollback to v0.18 makes containers again that changed since the
   upgrade,** once, at the next deploy on their node: their label is a keyed
   hash, which v0.18 can't compute. The others are kept.
