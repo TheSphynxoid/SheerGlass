@@ -1126,7 +1126,7 @@ func TestAuditSourceFromTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	es := f.auditActions(t)
-	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV3 {
+	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV4 {
 		t.Errorf("deploy.start = %+v (found %v)", e, ok)
 	}
 	if e, ok := findEntry(f.platformActions(t), "node.event"); !ok || e.Source != audit.SourceAgent {

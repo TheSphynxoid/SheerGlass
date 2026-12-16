@@ -51,7 +51,7 @@ func carriesAppID(t *testing.T, f *fixture, app string, actions ...string) {
 			t.Errorf("no %s entry", action)
 			continue
 		}
-		if last.AppID != id || last.DigestVersion != audit.DigestV3 {
+		if last.AppID != id || last.DigestVersion != audit.DigestV4 {
 			t.Errorf("%s %s: app_id %q (v%d), want %s", action, last.Target, last.AppID, last.DigestVersion, id)
 		}
 	}

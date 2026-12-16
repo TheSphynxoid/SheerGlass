@@ -274,8 +274,8 @@ func (c *check) wrong(reason string) {
 
 // stateAndKey is the state of the signatures and the run that the signer holds
 // for its newest period, or why it holds none. The key may move between the two
-// looks, so one that doesn't fit is looked at again with the write lock held,
-// as every move holds it.
+// looks, so one that doesn't fit is looked at again; the last time with the
+// write lock held, as every move holds it.
 func (l *Log) stateAndKey(ctx context.Context) (state store.AuditState, held Run, why, err error) {
 	look := func(st *store.Store) error {
 		var err error
@@ -285,9 +285,12 @@ func (l *Log) stateAndKey(ctx context.Context) (state store.AuditState, held Run
 		held, why = l.signer.Holds(state.Periods[len(state.Periods)-1])
 		return nil
 	}
-	if err = look(l.st); err == nil && why != nil {
-		err = l.st.Tx(ctx, look)
+	for range 3 {
+		if err = look(l.st); err != nil || why == nil {
+			return state, held, why, err
+		}
 	}
+	err = l.st.Tx(ctx, look)
 	return state, held, why, err
 }
 
