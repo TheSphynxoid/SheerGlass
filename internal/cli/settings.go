@@ -29,7 +29,7 @@ func (c *CLI) settings(ctx context.Context, args []string) error {
 			return c.settingsExplain(ctx, args[1:])
 		}
 	}
-	return errors.New(settingsUsage)
+	return unknownSub(args, errors.New(settingsUsage))
 }
 
 // showValue renders a setting's value for a table cell or a get.

@@ -65,7 +65,8 @@ func (c *CLI) lastVersion() string {
 // side is older, and where to read what changed.
 func (c *CLI) sayWhoIsOlder(err error) error {
 	var unknown unknownCommand
-	route, command := errors.Is(err, errUnknownRoute), errors.As(err, &unknown)
+	var sub unknownSubcommand
+	route, command := errors.Is(err, errUnknownRoute), errors.As(err, &unknown) || errors.As(err, &sub)
 	if !route && !command && exitFor(err) != exitUsage {
 		return err
 	}
@@ -86,7 +87,7 @@ func (c *CLI) sayWhoIsOlder(err error) error {
 	const changes = "sheerglass docs changes"
 	switch {
 	case known && older < 0 && !route:
-		return fmt.Errorf("%w. This sheerglass (%s) is older than the server (%s), which may know it. What changed: %s --since %s", err, running, server, changes, running)
+		return fmt.Errorf("%w. This may be why: this sheerglass (%s) is older than the server (%s). What changed: %s --since %s", err, running, server, changes, running)
 	case !route && !command:
 		return err // a wrong command line like any other
 	case route && known && older > 0:
@@ -96,7 +97,7 @@ func (c *CLI) sayWhoIsOlder(err error) error {
 	case route:
 		return fmt.Errorf("%w: it is older than this sheerglass (%s), or the command works only on its private address. %s says which is older", err, running, changes)
 	case known:
-		return fmt.Errorf("%w. This sheerglass (%s) is not older than the server (%s), so the command is gone or never was. What changed: %s", err, running, server, changes)
+		return fmt.Errorf("%w. This sheerglass (%s) is not older than the server (%s), so it is gone or never was. What changed: %s", err, running, server, changes)
 	}
 	return fmt.Errorf("%w. If a guide names it, this sheerglass (%s) may be older or newer than the guide: %s", err, running, changes)
 }

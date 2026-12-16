@@ -53,7 +53,7 @@ func (c *CLI) docsCmd(ctx context.Context, args []string) error {
 	}
 	doc, own, ok := docs.Topic(pos[0])
 	if !ok {
-		return fmt.Errorf("no topic %q; run sheerglass docs for the list", pos[0])
+		return unknownSub(pos, fmt.Errorf("no topic %q; run sheerglass docs for the list", pos[0]))
 	}
 	text := strings.HasSuffix(doc.Path, ".md") || strings.HasSuffix(doc.Path, ".txt")
 	why := ""

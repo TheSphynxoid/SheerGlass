@@ -514,7 +514,7 @@ func TestUnknownSaysWhoIsOlder(t *testing.T) {
 		want      []string
 	}{
 		{"a command of a newer server", "v0.19.0", docsServer{version: "v0.20.0"}, []string{"previews"}, exitOther,
-			[]string{`unknown command "previews"`, "This sheerglass (v0.19.0) is older than the server (v0.20.0)", "docs changes --since v0.19.0"}},
+			[]string{`unknown command "previews"`, "This may be why: this sheerglass (v0.19.0) is older than the server (v0.20.0)", "docs changes --since v0.19.0"}},
 		{"a flag of a newer server", "v0.19.0", docsServer{version: "v0.20.0"}, []string{"apps", "--since", "x"}, exitUsage,
 			[]string{"older than the server (v0.20.0)"}},
 		{"a command that is gone", "v0.20.0", docsServer{version: "v0.20.0"}, []string{"previews"}, exitOther, []string{"not older than the server", "docs changes"}},

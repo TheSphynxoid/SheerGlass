@@ -23,7 +23,11 @@ func (c *CLI) resource(ctx context.Context, args []string) error {
 			return c.resourceImport(ctx, args[1], args[2:])
 		}
 	}
-	return errors.New("usage: sheerglass resource import postgres|volume <app>/<resource> ...")
+	err := errors.New("usage: sheerglass resource import postgres|volume <app>/<resource> ...")
+	if len(args) > 0 && args[0] == "import" {
+		args = args[1:]
+	}
+	return unknownSub(args, err)
 }
 
 // resourceImport asks the node holding a resource to import into it from

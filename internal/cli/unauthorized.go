@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
@@ -24,6 +26,24 @@ type unknownCommand string
 
 func (e unknownCommand) Error() string {
 	return fmt.Sprintf("unknown command %q; run sheerglass help", string(e))
+}
+
+// unknownSubcommand marks what a group of commands answers to a subcommand it
+// doesn't know. The text and the exit code stay those of err, which doesn't
+// repeat the word: somebody may have typed a secret there.
+type unknownSubcommand struct{ err error }
+
+func (e unknownSubcommand) Error() string { return e.err.Error() }
+func (e unknownSubcommand) Unwrap() error { return e.err }
+
+// unknownSub is err for a group called with args, marked if they name a
+// subcommand other than the group's known ones. A group alone, or with a flag
+// first, is a wrong command line like any other.
+func unknownSub(args []string, err error, known ...string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") || slices.Contains(known, args[0]) {
+		return err
+	}
+	return unknownSubcommand{err}
 }
 
 // explain rewrites a 401 from the server into errTokenRevoked, and an

@@ -249,7 +249,7 @@ func deviceErr(err error) error {
 // orgUse signs in again for another organisation.
 func (c *CLI) orgUse(ctx context.Context, args []string) error {
 	if len(args) == 0 || args[0] != "use" {
-		return errors.New("usage: sheerglass " + orgUsage)
+		return unknownSub(args, errors.New("usage: sheerglass "+orgUsage))
 	}
 	f := c.newFlags("org use", orgUsage)
 	pos, err := f.parse(args[1:])
@@ -436,7 +436,7 @@ func (c *CLI) account(ctx context.Context, args []string) error {
 		return c.accountEmail(ctx, args[1:])
 	}
 	if len(args) == 0 || args[0] != "rotate-totp" {
-		return errors.New("usage: sheerglass " + accountUsage)
+		return unknownSub(args, errors.New("usage: sheerglass "+accountUsage))
 	}
 	return c.rotateTOTP(ctx, args[1:])
 }

@@ -23,7 +23,7 @@ func (c *CLI) domain(ctx context.Context, args []string) error {
 			return c.domainChange(ctx, "domain reset", "domain reset <app> <service> [--delete-old] [--yes] [--no-wait] [--timeout 10m]", args[1:], 2)
 		}
 	}
-	return errors.New("usage: sheerglass domain set <app> <service> <host> [--delete-old] | domain reset <app> <service> [--delete-old]")
+	return unknownSub(args, errors.New("usage: sheerglass domain set <app> <service> <host> [--delete-old] | domain reset <app> <service> [--delete-old]"))
 }
 
 // domainChange is domain set (n = 3 arguments, the host last) and domain

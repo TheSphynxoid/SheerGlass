@@ -24,7 +24,7 @@ func (c *CLI) backup(ctx context.Context, args []string) error {
 			return c.secretScoped(ctx, "backup secret", args[1:], (*api.Client).SetBackupSecret)
 		}
 	}
-	return errors.New("usage: sheerglass backup list|run|check|restore|secret set")
+	return unknownSub(args, errors.New("usage: sheerglass backup list|run|check|restore|secret set"))
 }
 
 // backupList prints every resource's backup state.
