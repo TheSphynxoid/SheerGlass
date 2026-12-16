@@ -10,10 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
@@ -180,32 +178,15 @@ func replaceFile(path string, was, now []byte) (err error) {
 	if !info.Mode().IsRegular() {
 		return errors.New("it is not a regular file")
 	}
-	// Outside the project, where a crash leaves nothing a commit could take
-	// along, if it can be renamed from there; else beside it.
-	for _, dir := range []string{os.TempDir(), filepath.Dir(path)} {
-		if err = replaceFrom(dir, path, info.Mode().Perm(), was, now); !crossDevice(err) {
-			return err
-		}
-	}
-	return err
+	// Beside it, so that the new file takes the folder's inherited access
+	// rules (a setgid group, a default ACL, Windows' inherited entries) as the
+	// old one had them; a file moved in from elsewhere keeps that place's.
+	return replaceFrom(filepath.Dir(path), path, info.Mode().Perm(), was, now)
 }
 
 // tmpPrefix starts the name of the temporary file written beside a spec; the
 // docs say that one a crash left can be deleted.
 const tmpPrefix = ".sheerglass-tmp-"
-
-// crossDevice reports whether err is a rename's refusal to move a file to
-// another volume.
-func crossDevice(err error) bool {
-	var e syscall.Errno
-	if !errors.As(err, &e) {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		return e == 17 // ERROR_NOT_SAME_DEVICE
-	}
-	return e == syscall.EXDEV
-}
 
 // replaceFrom writes now to a temporary file in dir, with mode, and renames
 // it to path if path still holds was.

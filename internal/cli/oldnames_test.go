@@ -7,11 +7,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -388,42 +389,93 @@ func TestDeployOffersTheNewName(t *testing.T) {
 	}
 }
 
-// TestSpecTempFile: the new file is written outside the project's folder
-// when it can be renamed from there, else beside it, as .sheerglass-tmp-*,
-// a name the docs tell what to do with.
+// TestSpecTempFile: the new file is written beside the spec, as
+// .sheerglass-tmp-*, a name the docs tell what to do with, and nothing of it
+// is left.
 func TestSpecTempFile(t *testing.T) {
-	errno := syscall.EXDEV
+	dir := writeSpec(t, oldSpec)
+	path := filepath.Join(dir, SpecFile)
+	var tried string
+	renameSpec = func(from, to string) error { tried = from; return os.Rename(from, to) }
+	t.Cleanup(func() { renameSpec = os.Rename })
+	if _, err := changeSpecName(io.Discard, path, []byte(oldSpec), "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(tried) != dir || !strings.HasPrefix(filepath.Base(tried), ".sheerglass-tmp-") {
+		t.Errorf("written as %s", tried)
+	}
+	if b, _ := os.ReadFile(path); string(b) != strings.Replace(oldSpec, "storefront", "shop", 1) {
+		t.Errorf("the file is now %q", b)
+	}
+	if _, err := os.Stat(tried); err == nil {
+		t.Errorf("left behind: %s", tried)
+	}
+}
+
+// TestSpecKeepsTheFoldersRules: the replaced file has what its folder gives
+// a new file: on Windows the folder's inherited access entries, elsewhere the
+// group of a setgid folder.
+func TestSpecKeepsTheFoldersRules(t *testing.T) {
+	dir := t.TempDir()
 	if runtime.GOOS == "windows" {
-		errno = syscall.Errno(17) // ERROR_NOT_SAME_DEVICE
-	}
-	for _, other := range []bool{false, true} {
-		dir := writeSpec(t, oldSpec)
-		path := filepath.Join(dir, SpecFile)
-		var tried []string
-		renameSpec = func(from, to string) error {
-			tried = append(tried, from)
-			if other && len(tried) == 1 {
-				return &os.LinkError{Op: "rename", Old: from, New: to, Err: errno}
-			}
-			return os.Rename(from, to)
+		// Everyone (S-1-1-0) may read what is made in the folder.
+		if out, err := exec.Command("icacls", dir, "/grant", "*S-1-1-0:(OI)(CI)(R)").CombinedOutput(); err != nil {
+			t.Skipf("icacls: %v %s", err, out)
 		}
-		t.Cleanup(func() { renameSpec = os.Rename })
-		if _, err := changeSpecName(io.Discard, path, []byte(oldSpec), "shop"); err != nil {
-			t.Fatal(err)
-		}
-		last := tried[len(tried)-1]
-		if inside := filepath.Dir(last) == dir; inside != other || other && !strings.HasPrefix(filepath.Base(last), ".sheerglass-tmp-") {
-			t.Errorf("another volume %t: written as %s", other, last)
-		}
-		if b, _ := os.ReadFile(path); string(b) != strings.Replace(oldSpec, "storefront", "shop", 1) {
-			t.Errorf("the file is now %q", b)
-		}
-		for _, f := range tried {
-			if _, err := os.Stat(f); err == nil {
-				t.Errorf("left behind: %s", f)
+	} else {
+		gs, _ := os.Getgroups()
+		gid := -1
+		for _, g := range gs {
+			if g != os.Getgid() {
+				gid = g
 			}
 		}
+		if gid < 0 {
+			t.Skip("no second group to give the folder")
+		}
+		if err := errors.Join(os.Chown(dir, -1, gid), os.Chmod(dir, 0o2770)); err != nil {
+			t.Skip("the folder's group can't be set: ", err)
+		}
 	}
+	path := filepath.Join(dir, SpecFile)
+	if err := os.WriteFile(path, []byte(oldSpec), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	rules := func() string {
+		t.Helper()
+		if runtime.GOOS == "windows" {
+			out, err := exec.Command("icacls", path).CombinedOutput()
+			if err != nil {
+				t.Fatalf("icacls: %v", err)
+			}
+			// The file's own path, the first word, differs from no other line.
+			return strings.Join(strings.Fields(string(out))[1:], " ")
+		}
+		return ""
+	}
+	before := rules()
+	if runtime.GOOS == "windows" && !strings.Contains(before, ":(I)(R)") {
+		t.Skipf("the folder's entry is not inherited here: %s", before)
+	}
+	if _, err := changeSpecName(io.Discard, path, []byte(oldSpec), "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if after := rules(); runtime.GOOS == "windows" && after != before {
+		t.Errorf("access entries\nnow %s\nwas %s", after, before)
+	}
+	if runtime.GOOS != "windows" && groupOf(t, path) != groupOf(t, dir) {
+		t.Errorf("the file's group is %d, the folder's %d", groupOf(t, path), groupOf(t, dir))
+	}
+}
+
+// groupOf is the group of the file at path (not on Windows).
+func groupOf(t *testing.T, path string) uint64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reflect.ValueOf(info.Sys()).Elem().FieldByName("Gid").Uint()
 }
 
 // TestChangeSpecName: the file is replaced whole, with its permissions, or
