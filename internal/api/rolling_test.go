@@ -334,6 +334,7 @@ func trustedProxies(t *testing.T, caddy model.Container) []string {
 // change: the flag is stored and the node is recomposed all the same.
 func TestRollingPollSurvivesAFailedAudit(t *testing.T) {
 	f, _, g := rollingFixture(t)
+	store.TriggersForTest(t, f.st)
 	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(),
 		`CREATE TRIGGER audit_down BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'audit down'); END`); err != nil {
 		t.Fatal(err)

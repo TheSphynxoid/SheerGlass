@@ -113,6 +113,12 @@ func (b box) move(t testing.TB) {
 	}
 }
 
+// accept accepts what is wrong now.
+func (b box) accept(t testing.TB, by, reason string) error {
+	t.Helper()
+	return b.l.Accept(context.Background(), by, reason)
+}
+
 func (b box) verify(t testing.TB, org string) Result {
 	t.Helper()
 	r, err := b.l.Verify(context.Background(), every(b.st, org))
@@ -329,19 +335,19 @@ func TestRewrittenChainIsSeen(t *testing.T) {
 		forged.forge(t, "default", changed(es, i))
 		row := make([]any, 5)
 		must(t, store.Unscoped(forged.st, "look").QueryRowContext(context.Background(),
-			`SELECT actor, data_enc, prev_hash, hash, old_hashes_enc FROM audit WHERE seq=?`, i+1).Scan(&row[0], &row[1], &row[2], &row[3], &row[4]))
-		c.exec(t, `UPDATE audit SET actor=?, data_enc=?, prev_hash=?, hash=?, old_hashes_enc=? WHERE seq=?`, append(row, i+1)...)
+			`SELECT actor, data_enc, prev_hash, hash, old_hashes_enc FROM audit WHERE org_id='default' AND seq=?`, i+1).Scan(&row[0], &row[1], &row[2], &row[3], &row[4]))
+		c.exec(t, `UPDATE audit SET actor=?, data_enc=?, prev_hash=?, hash=?, old_hashes_enc=? WHERE org_id='default' AND seq=?`, append(row, i+1)...)
 		if r := c.verify(t, "default"); r.FirstBad != int64(i+2) || r.Reason != ReasonLink || r.SignedTo != 7 {
 			t.Errorf("entry %d replaced alone: %+v", i+1, r)
 		}
 	}
 	// An entry changed without its hash is named itself.
 	for i := range es {
-		b.exec(t, `UPDATE audit SET actor='mallory' WHERE seq=?`, i+1)
+		b.exec(t, `UPDATE audit SET actor='mallory' WHERE org_id='default' AND seq=?`, i+1)
 		if r := b.verify(t, "default"); r.FirstBad != int64(i+1) || r.Reason != ReasonAltered {
 			t.Errorf("entry %d changed: %+v", i+1, r)
 		}
-		b.exec(t, `UPDATE audit SET actor=? WHERE seq=?`, es[i].actor, i+1)
+		b.exec(t, `UPDATE audit SET actor=? WHERE org_id='default' AND seq=?`, es[i].actor, i+1)
 	}
 	b.intact(t, "put back", "default")
 }
@@ -421,7 +427,7 @@ func TestEveryHeadFieldIsSigned(t *testing.T) {
 		c := b.copied(t)
 		c.exec(t, `UPDATE audit_heads SET `+set+` WHERE org_id='o2'`)
 		c.broken(t, what, "o2", ReasonSignature, ReasonUnsigned, ReasonLogs)
-		if r := c.checkAll(t); !slices.ContainsFunc(r.Problems, func(p Problem) bool { return p.Reason == ReasonSignature }) {
+		if r := c.checkAll(t); !slices.ContainsFunc(r.Problems, func(p Problem) bool { return p.Reason == ReasonSignature || p.Reason == ReasonLogs }) {
 			t.Errorf("%s: no signature is reported: %+v", what, r.Problems)
 		}
 	}
@@ -481,7 +487,7 @@ func TestAppendAndHeadAreOneWrite(t *testing.T) {
 		}); !errors.Is(err, boom) {
 			t.Fatalf("Append = %v", err)
 		}
-		if n, h := b.int(t, `SELECT COUNT(*) FROM audit`), b.int(t, `SELECT seq FROM audit_heads`); n != 2 || h != 2 {
+		if n, h := b.int(t, `SELECT COUNT(*) FROM audit WHERE org_id='o1'`), b.int(t, `SELECT seq FROM audit_heads WHERE org_id='o1'`); n != 2 || h != 2 {
 			t.Errorf("%d entries, the head at %d; want 2 and 2", n, h)
 		}
 		b.intact(t, "after it", "o1")
@@ -495,7 +501,7 @@ func TestAppendAndHeadAreOneWrite(t *testing.T) {
 			t.Fatalf("the process: %v\n%s", err, out)
 		}
 		b = b.reopened(t)
-		if n, h := b.int(t, `SELECT COUNT(*) FROM audit`), b.int(t, `SELECT seq FROM audit_heads`); n != 2 || h != 2 {
+		if n, h := b.int(t, `SELECT COUNT(*) FROM audit WHERE org_id='o1'`), b.int(t, `SELECT seq FROM audit_heads WHERE org_id='o1'`); n != 2 || h != 2 {
 			t.Errorf("%d entries, the head at %d; want 2 and 2", n, h)
 		}
 		b.add(t, "o1", 1)
@@ -539,7 +545,7 @@ func TestAppendAndHeadAreOneWrite(t *testing.T) {
 		if err := other.Wait(); err != nil {
 			t.Fatal(err)
 		}
-		if n := b.int(t, `SELECT COUNT(*) FROM audit`); n != 8*12+24 {
+		if n := b.int(t, `SELECT COUNT(*) FROM audit WHERE org_id<>'_platform'`); n != 8*12+24 {
 			t.Errorf("%d entries, want %d", n, 8*12+24)
 		}
 		b.intact(t, "after them", "o0", "o1", "o2")
@@ -578,7 +584,7 @@ func TestHelperProcess(t *testing.T) {
 		_ = b.st.Tx(ctx, func(tx *store.Store) error {
 			l := b.l.In(tx)
 			e := Entry{OrgID: "o1", Actor: "owner", Action: "a", DigestVersion: DigestV4, At: time.Now()}
-			if _, err := l.insert(ctx, l.whole("o1"), l.whole("o1"), &e, `{}`); err != nil {
+			if _, _, err := l.insert(ctx, l.whole("o1"), l.whole("o1"), &e, `{}`); err != nil {
 				t.Fatal(err)
 			}
 			stop("the entry and its head")

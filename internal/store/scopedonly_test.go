@@ -33,6 +33,7 @@ var scopeAllowlist = []allowed{
 	{"internal/api/access.go", "loadAccessIn", "loading a principal's access reads its own membership and bindings, with no apps, before any access exists"},
 	{"internal/api/authz/storescope.go", "StoreScope", "the check's own scope"},
 	{"internal/audit/audit.go", "Log.Append", "appends one entry to its own organisation's chain; reads only that chain's head (and the entry's app's id) across every app, and writes through the caller's handle when it has one (Log.With)"},
+	{"internal/store/auditheads.go", "Store.AuditLogs", "box: where each organisation's audit log ends, found as an append finds it"},
 	{"internal/audit/boxcheck.go", "Log.whole", "the check and the sealing of the audit logs walk every organisation's whole log, for the box's own result (CheckAll) and its signing key; they return sequence numbers and fixed reasons, never an entry"},
 	{"internal/audit/audit.go", "legacy", "lists, for a handle on some apps, the entries from before app ids (app_id '') whose target names one of the handle's own apps, current or former; those rows carry no app id for the handle's predicate to select"},
 	{"internal/api/auth.go", "CreateLegacyOwnerToken", "the legacy owner token is the box's own credential, written for the server's start before any principal exists; api_tokens is reached with no app"},

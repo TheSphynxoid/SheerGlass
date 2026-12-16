@@ -6,7 +6,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 // The audit log's signatures. internal/audit says what is signed and checks
@@ -34,8 +36,10 @@ type AuditHead struct {
 // AuditLogEnd is where a log ends.
 type AuditLogEnd struct {
 	Org string
-	Seq int64 // the newest entry; 0 if none can be read
-	Odd int64 // rows whose seq is no number
+	Seq int64 // the newest entry (AuditEnd)
+	// Odd is rows that are no entry of the log: their number is none, or below
+	// 1, or far above the newest, or the organisation's id is no text.
+	Odd int64
 }
 
 // AuditState is every period, every signed head and every log's end, all
@@ -89,7 +93,11 @@ func scanHead(row scanner) (AuditHead, error) {
 	if err := row.Scan(&v[0], &v[1], &v[2], &v[3], &v[4]); err != nil {
 		return AuditHead{}, err
 	}
-	return AuditHead{Org: cell(v[0]), Period: number(v[1]), Seq: number(v[2]), Hash: cell(v[3]), Signature: []byte(cell(v[4]))}, nil
+	h := AuditHead{Org: cell(v[0]), Period: number(v[1]), Seq: number(v[2]), Hash: cell(v[3]), Signature: []byte(cell(v[4]))}
+	if _, ok := v[0].(string); !ok {
+		h.Period = -1 // it looks like an organisation's, and no query finds it
+	}
+	return h, nil
 }
 
 // AuditPeriod is period n, or the newest one when n is 0. ok is false when
@@ -156,11 +164,69 @@ func (sc *Scoped) PutAuditHead(ctx context.Context, h AuditHead) error {
 	if err == nil && n == 0 {
 		_, err = sc.Q().ExecContext(ctx, `INSERT INTO audit_heads(org_id, epoch, seq, hash, signature) VALUES(@sg_org, @epoch, @seq, @hash, @sig)`, args...)
 	}
+	if err == nil {
+		if err = sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_heads WHERE org_id=@sg_org AND epoch=@epoch AND seq=@seq AND hash=@hash AND signature=@sig`,
+			args...).Scan(&n); err == nil && n != 1 {
+			err = ErrNotStored
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("store: store the audit log's signed head: %w", err)
 	}
 	return nil
 }
+
+// ErrNotStored is a row that was written without an error and isn't there.
+// Something in the database keeps it out, so what it belongs to must fail.
+var ErrNotStored = errors.New("the row was written and is not there: something in the database keeps it out")
+
+// maxAuditSeq bounds an entry's number: one above it is damaged. No log comes
+// near it, and the next number can always be counted.
+const maxAuditSeq = 1 << 53
+
+// AuditEnd is the number of the newest entry of the organisation's log, 0 for
+// none. The entries of a log follow each other, so a single row far above them
+// is none of them: it must not push the next number out of reach.
+func (sc *Scoped) AuditEnd(ctx context.Context) (int64, error) {
+	const at = ` FROM audit WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
+		AND typeof(seq)='integer' AND seq `
+	var top int64
+	if err := sc.Q().QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0)`+at+`BETWEEN 1 AND @max`, sql.Named("max", int64(maxAuditSeq))).Scan(&top); err != nil {
+		return 0, fmt.Errorf("store: find the audit log's newest entry: %w", err)
+	}
+	if top <= 1 {
+		return top, nil
+	}
+	head, _, err := sc.AuditHead(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if top < maxAuditSeq {
+		if top == head.Seq {
+			return top, nil
+		}
+		var n int
+		if err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*)`+at+`=@seq`, sql.Named("seq", top-1)).Scan(&n); err != nil || n > 0 {
+			return top, err
+		}
+	}
+	// From the signed entry, else the first one, on to where the numbers stop.
+	var end sql.NullInt64
+	err = sc.Q().QueryRowContext(ctx, `SELECT a.seq FROM audit a WHERE a.org_id=@sg_org AND (@sg_all OR a.app_id IN (SELECT value FROM json_each(@sg_app_ids)))
+			AND typeof(a.seq)='integer' AND a.seq>=@from AND a.seq<@max
+			AND NOT EXISTS (SELECT 1 FROM audit b WHERE b.org_id=@sg_org AND (@sg_all OR b.app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND b.seq=a.seq+1)
+		ORDER BY a.seq LIMIT 1`, sql.Named("from", max(head.Seq, 1)), sql.Named("max", int64(maxAuditSeq))).Scan(&end)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("store: find the audit log's newest entry: %w", err)
+	}
+	if head.Seq > 0 && end.Int64 > head.Seq && end.Int64 == top {
+		return min(head.Seq, top), nil // only the far row is left after the signed one
+	}
+	return end.Int64, nil
+}
+
+// AfterCommit is Store.AfterCommit for the handle's transaction.
+func (sc *Scoped) AfterCommit(fn func()) { sc.st.AfterCommit(fn) }
 
 // AuditHeads is the newest signed head of every log up to a period. It goes
 // from organisation to organisation, not through every row: the key moves
@@ -202,21 +268,54 @@ func collectHeads(rows *sql.Rows, err error) ([]AuditHead, error) {
 
 // AuditLogs is where every log ends, a deleted organisation's too.
 func (s *Store) AuditLogs(ctx context.Context) ([]AuditLogEnd, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT org_id, COALESCE(MAX(CASE typeof(seq) WHEN 'integer' THEN seq END), 0), SUM(typeof(seq)<>'integer')
-		FROM audit GROUP BY org_id ORDER BY org_id`)
+	rows, err := s.q.QueryContext(ctx, `SELECT org_id, COUNT(*) FROM audit GROUP BY org_id ORDER BY org_id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: read the audit logs' ends: %w", err)
 	}
 	defer rows.Close()
 	var out []AuditLogEnd
+	odd := map[string]int64{}
 	for rows.Next() {
-		var e AuditLogEnd
-		if err := rows.Scan(&e.Org, &e.Seq, &e.Odd); err != nil {
+		var id any
+		var n int64
+		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
-		out = append(out, e)
+		if org, ok := id.(string); ok {
+			out = append(out, AuditLogEnd{Org: org})
+		} else {
+			odd[cell(id)] += n
+		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range out {
+		e := &out[i]
+		if e.Seq, err = s.For(NewScope(e.Org, AppSet{All: true})).AuditEnd(ctx); err != nil && e.Org != "" {
+			return nil, err
+		}
+		if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE org_id=? AND (typeof(seq)<>'integer' OR seq<1 OR seq>?)`, e.Org, e.Seq).Scan(&e.Odd); err != nil {
+			return nil, fmt.Errorf("store: read the audit logs' ends: %w", err)
+		}
+		e.Odd += odd[e.Org]
+		delete(odd, e.Org)
+	}
+	for org, n := range odd {
+		out = append(out, AuditLogEnd{Org: org, Odd: n})
+	}
+	slices.SortFunc(out, func(a, b AuditLogEnd) int { return strings.Compare(a.Org, b.Org) })
+	return out, nil
+}
+
+// DropAuditPeriods deletes the periods from number from on: far above every
+// one that SheerGlass made, they would leave no number for the next.
+func (s *Store) DropAuditPeriods(ctx context.Context, from int64) error {
+	if _, err := s.q.ExecContext(ctx, `DELETE FROM audit_epochs WHERE epoch>=?`, from); err != nil {
+		return fmt.Errorf("store: delete audit periods: %w", err)
+	}
+	return nil
 }
 
 // AuditState reads all of it in one read transaction, which holds up no
@@ -283,9 +382,5 @@ func (s *Store) DurableTx(ctx context.Context, fn func(*Store) error) (err error
 	if err != nil {
 		return err
 	}
-	if err := fn(&Store{db: s.db, q: tx, tx: true, ring: s.ring}); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return tx.Commit()
+	return s.runTx(tx, fn)
 }

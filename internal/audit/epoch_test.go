@@ -72,10 +72,13 @@ func (b box) rebuildPeriods(t testing.TB, n int, heads []forgedHead, last ed2551
 			p.PublicKey = last
 		}
 		var list []Head
-		for _, org := range []string{"o1", "o2"} {
+		for _, org := range []string{platformLog, "o1", "o2"} {
 			if h, ok := now[org]; ok {
 				list = append(list, h)
 			}
+		}
+		if i == 1 { // the seals' list
+			list = []Head{{Org: platformLog, Seq: 1, Hash: b.hashOf(t, platformLog, 1)}}
 		}
 		p.LogsHash = logsHash(list)
 		p.Signature = ed25519.Sign(by.priv, periodText(p))
@@ -181,7 +184,7 @@ func TestTakeoverCannotRewriteThePast(t *testing.T) {
 		c.signAgain(t)
 		wantBroken(t, c)
 	})
-	heads := []forgedHead{{"o1", 1, 2}, {"o2", 1, 1}, {"o1", 2, 4}, {"o1", 3, 6}, {"o1", 4, 8}, {"o2", 4, 2}, {"o1", 5, 10}}
+	heads := []forgedHead{{platformLog, 1, 1}, {"o1", 1, 2}, {"o2", 1, 1}, {"o1", 2, 4}, {"o1", 3, 6}, {"o1", 4, 8}, {"o2", 4, 2}, {"o1", 5, 10}}
 	t.Run("a whole new history", func(t *testing.T) {
 		c := src.copied(t)
 		c.forge(t, "o1", changed(c.entries(t, "o1"), 4))
@@ -213,8 +216,8 @@ func TestTakeoverCannotRewriteThePast(t *testing.T) {
 		k, err := c.key()
 		must(t, err)
 		h := slices.Clone(heads)
-		h[6].period = 4 // nothing of the fifth, which it can't sign
-		h = slices.Delete(h, 4, 5)
+		h[7].period = 4 // nothing of the fifth, which it can't sign
+		h = slices.Delete(h, 5, 6)
 		c.rebuildPeriods(t, 5, h, k.pub)
 		r := c.forgetful().checkAll(t)
 		if !slices.ContainsFunc(r.Problems, func(p Problem) bool { return p.Reason == ReasonOtherKey }) {
@@ -379,7 +382,7 @@ func TestMoveKilledAnywhere(t *testing.T) {
 					b.add(t, "default", 2)
 				}
 				if op == "accept" {
-					b.exec(t, `UPDATE audit SET actor='mallory' WHERE seq=1`)
+					b.exec(t, `UPDATE audit SET actor='mallory' WHERE org_id='default' AND seq=1`)
 				}
 				b.st.Close()
 				out, _ := helper(t, "kill "+op+" "+step, dir).CombinedOutput()
@@ -545,6 +548,7 @@ func TestClockDoesNotMatter(t *testing.T) {
 
 func TestIdleServerMovesDaily(t *testing.T) {
 	b := newBox(t)
+	b.move(t) // the first period has the platform's seal in it
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -558,25 +562,25 @@ func TestIdleServerMovesDaily(t *testing.T) {
 		clk.BlockUntil(1)
 	}
 	wait(95)
-	if p := period(); p != 1 {
-		t.Errorf("after 23:45 without an entry: period %d, want 1", p)
+	if p := period(); p != 2 {
+		t.Errorf("after 23:45 without an entry: period %d, want 2", p)
 	}
 	wait(1)
-	if p := period(); p != 2 {
-		t.Errorf("after a day: period %d, want 2", p)
+	if p := period(); p != 3 {
+		t.Errorf("after a day: period %d, want 3", p)
 	}
 	b.add(t, "o1", 1)
 	wait(1)
-	if p := period(); p != 3 {
-		t.Errorf("15 minutes after an entry: period %d, want 3", p)
+	if p := period(); p != 4 {
+		t.Errorf("15 minutes after an entry: period %d, want 4", p)
 	}
 	wait(95)
-	if p := period(); p != 3 {
-		t.Errorf("idle again: period %d, want 3", p)
+	if p := period(); p != 4 {
+		t.Errorf("idle again: period %d, want 4", p)
 	}
 	wait(1)
-	if p := period(); p != 4 {
-		t.Errorf("a day later: period %d, want 4", p)
+	if p := period(); p != 5 {
+		t.Errorf("a day later: period %d, want 5", p)
 	}
 	cancel()
 	<-done

@@ -113,7 +113,8 @@ func TestCheckFromAPeriod(t *testing.T) {
 		"nothing":          {`SELECT 1`, nil},
 		"in period 2":      {`UPDATE audit SET actor='x' WHERE org_id='o1' AND seq=3`, []int64{0, 1, 2}},
 		"in period 5":      {`UPDATE audit SET actor='x' WHERE org_id='o1' AND seq=9`, []int64{0, 1, 2, 3, 4, 5, 99}},
-		"the head of 4":    {`UPDATE audit_heads SET signature=(SELECT signature FROM audit_heads WHERE org_id='o1' AND epoch=1) WHERE org_id='o1' AND epoch=4`, []int64{0, 1, 2, 3, 4}},
+		"the head of 4":    {`UPDATE audit_heads SET signature=(SELECT signature FROM audit_heads WHERE org_id='o1' AND epoch=1) WHERE org_id='o1' AND epoch=4`, nil}, // the list that the fifth signed covers the head
+		"the hash of 4":    {`UPDATE audit_heads SET hash=(SELECT hash FROM audit WHERE org_id='o1' AND seq=1) WHERE org_id='o1' AND epoch=4`, []int64{0, 1, 2, 3, 4, 5, 99}},
 		"the newest added": {`INSERT INTO audit SELECT org_id, 11, actor, source, digest_version, action, target, app_id, data_enc, at, prev_hash, hash, old_hashes_enc FROM audit WHERE org_id='o1' AND seq=10`, nil},
 	} {
 		d := b.copied(t)

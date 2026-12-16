@@ -481,6 +481,7 @@ func TestJobLastFireSavedWithTheRun(t *testing.T) {
 	b := baseTime()
 	f.tick(t, b.Add(-30*time.Minute))
 	// Saving the job's state fails: the run must not be kept either.
+	store.TriggersForTest(t, f.st)
 	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `CREATE TRIGGER block_job_state BEFORE UPDATE ON job_state
 		BEGIN SELECT RAISE(ABORT, 'job_state blocked'); END`); err != nil {
 		t.Fatal(err)

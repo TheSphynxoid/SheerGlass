@@ -119,6 +119,22 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			}
 			return []result{res(err, p)}
 		},
+		"AuditEnd": func(sc *Scoped) []result {
+			n, err := sc.AuditEnd(ctx)
+			if n > 100 { // o2's numbers
+				return []result{res(err, leak("AuditEnd"))}
+			}
+			return []result{res(err, n)}
+		},
+		"Schema": func(sc *Scoped) []result { // the box's, and no row
+			mark, changes, err := sc.Schema(ctx, "")
+			return []result{res(err, mark, changes)}
+		},
+		"AfterCommit": func(sc *Scoped) []result {
+			did := false
+			sc.AfterCommit(func() { did = true })
+			return []result{res(nil, did)}
+		},
 		"AuditHead": func(sc *Scoped) []result {
 			h, ok, err := sc.AuditHead(ctx)
 			return []result{res(err, h, ok)}

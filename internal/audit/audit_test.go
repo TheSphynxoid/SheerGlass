@@ -1013,3 +1013,8 @@ func TestAuditChainOverEncryptedData(t *testing.T) {
 	}
 	check("a damaged last entry", first.Seq+2)
 }
+
+// execPlain plants a row under the plain names of the encrypted columns.
+func execPlain(b box, q string, args ...any) error {
+	return storetest.Exec(context.Background(), b.st, q, args...)
+}

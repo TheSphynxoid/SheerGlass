@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -330,9 +331,13 @@ func boxKeys(ctx context.Context, q Querier, r *keyring) (map[atrest.KeyID]dataK
 // Docker or another tool: when v0.18.0's migration was applied. Migration 0024
 // rewrote such text everywhere else.
 func (s *Store) OldTextBefore(ctx context.Context) (time.Time, error) {
-	var at int64
-	if err := s.q.QueryRowContext(ctx, `SELECT old_text_before FROM at_rest WHERE id=1`).Scan(&at); err != nil {
+	var v any
+	if err := s.q.QueryRowContext(ctx, `SELECT old_text_before FROM at_rest WHERE id=1`).Scan(&v); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, fmt.Errorf("store: read when v0.18.0 was installed: %w", err)
+	}
+	at, ok := v.(int64)
+	if !ok {
+		at = math.MaxInt64 // damaged: every text counts as old, and none is shown
 	}
 	return time.Unix(0, at).UTC(), nil
 }

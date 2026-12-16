@@ -263,11 +263,29 @@ func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 // chain's head are read through chain (every app), the entry written through w
 // (which refuses an app it does not reach).
 func (l *Log) appendIn(ctx context.Context, w, chain *store.Scoped, e *Entry, raw string) error {
-	before, err := l.insert(ctx, w, chain, e, raw)
+	before, row, err := l.insert(ctx, w, chain, e, raw)
 	if err != nil {
 		return err
 	}
-	return l.sign(ctx, chain, before, e)
+	if err := l.sign(ctx, chain, before, e); err != nil {
+		return err
+	}
+	return readBack(ctx, chain, row)
+}
+
+// readBack wants the entry that was just written, as it was written, with
+// everything after it done: what it is about must not happen without it.
+func readBack(ctx context.Context, chain *store.Scoped, row []any) error {
+	var n int
+	if err := chain.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM audit WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
+		AND seq=@seq AND actor=@actor AND source=@source AND digest_version=@v AND action=@action AND target=@target AND app_id=@app_id
+		AND data_enc=@data AND at=@at AND prev_hash=@prev AND hash=@hash AND old_hashes_enc IS @hashes`, row...).Scan(&n); err != nil {
+		return err
+	}
+	if n != 1 {
+		return store.ErrNotStored
+	}
+	return nil
 }
 
 // end is the newest entry of a log; the zero end is an empty log's.
@@ -281,12 +299,15 @@ func newest(ctx context.Context, chain *store.Scoped) (end, error) {
 	var at end
 	var ver any
 	var h storedHashes
-	// A row whose seq was made no number is damaged, and would come first.
-	err := chain.Q().QueryRowContext(ctx, `SELECT seq, digest_version, prev_hash, hash, old_hashes_enc FROM audit WHERE org_id=@sg_org
-		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND typeof(seq)='integer' ORDER BY seq DESC LIMIT 1`).
-		Scan(&at.seq, &ver, &h.prev, &h.hash, &h.sealed)
+	var err error
+	if at.seq, err = chain.AuditEnd(ctx); err != nil || at.seq == 0 {
+		return end{}, err
+	}
+	err = chain.Q().QueryRowContext(ctx, `SELECT digest_version, prev_hash, hash, old_hashes_enc FROM audit WHERE org_id=@sg_org
+		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND seq=@seq`, sql.Named("seq", at.seq)).
+		Scan(&ver, &h.prev, &h.hash, &h.sealed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return end{}, nil
+		return at, nil // signed, and gone
 	}
 	if err != nil {
 		return end{}, err
@@ -310,18 +331,19 @@ func newest(ctx context.Context, chain *store.Scoped) (end, error) {
 // lost. Nothing was written then.
 var errNotEncrypted = errors.New("the entry can't be encrypted")
 
-// insert writes e after the newest entry, which it returns.
-func (l *Log) insert(ctx context.Context, w, chain *store.Scoped, e *Entry, raw string) (end, error) {
+// insert writes e after the newest entry, which it returns, with the row as it
+// was written (readBack).
+func (l *Log) insert(ctx context.Context, w, chain *store.Scoped, e *Entry, raw string) (end, []any, error) {
 	if e.App != "" && !strings.HasPrefix(e.App, "_") {
 		err := chain.Q().QueryRowContext(ctx, `SELECT id FROM apps WHERE org_id=@sg_org AND name=@app
 			AND (@sg_all OR id IN (SELECT value FROM json_each(@sg_app_ids)))`, sql.Named("app", e.App)).Scan(&e.AppID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return end{}, err
+			return end{}, nil, err
 		}
 	}
 	before, err := newest(ctx, chain)
 	if err != nil {
-		return end{}, err
+		return end{}, nil, err
 	}
 	e.Seq, e.PrevHash = before.seq+1, GenesisHash
 	switch {
@@ -336,37 +358,37 @@ func (l *Log) insert(ctx context.Context, w, chain *store.Scoped, e *Entry, raw 
 	}
 	salt, err := l.salt(ctx, e.OrgID, e.Seq)
 	if err != nil {
-		return end{}, err
+		return end{}, nil, err
 	}
 	text, err := entryText(DigestV4, e.Seq, e.OrgID, e.Actor, e.Source, e.Action, e.Target, e.AppID, raw, e.At)
 	if err != nil {
-		return end{}, err
+		return end{}, nil, err
 	}
 	e.Hash = linkHash(e.PrevHash, contentHash(salt, text))
 	key, err := store.RowKey(e.Seq)
 	if err != nil {
-		return end{}, err
+		return end{}, nil, err
 	}
 	data, err := w.Seal(ctx, "audit", "data_enc", key, []byte(raw))
 	if err != nil {
-		return end{}, fmt.Errorf("%w: %w", errNotEncrypted, err)
+		return end{}, nil, fmt.Errorf("%w: %w", errNotEncrypted, err)
 	}
 	// The hash of an older entry has no salt: in the clear, it would let
 	// anyone with the file test a guess of that entry.
 	prev, hashes := e.PrevHash, atrest.Sealed{}
 	if before.old && before.hash != "" {
 		if hashes, err = w.Seal(ctx, "audit", "old_hashes_enc", key, store.JoinHashes(e.Hash, e.PrevHash)); err != nil {
-			return end{}, err
+			return end{}, nil, err
 		}
 		prev = ""
 	}
+	row := []any{sql.Named("seq", e.Seq), sql.Named("actor", e.Actor), sql.Named("source", e.Source), sql.Named("v", e.DigestVersion),
+		sql.Named("action", e.Action), sql.Named("target", e.Target), sql.Named("app_id", e.AppID), sql.Named("data", data),
+		sql.Named("at", e.At.UnixNano()), sql.Named("prev", prev), sql.Named("hash", e.Hash), sql.Named("hashes", hashes)}
 	_, err = w.Q().ExecContext(ctx,
 		`INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, app_id, data_enc, at, prev_hash, hash, old_hashes_enc)
-		VALUES (@sg_org, @seq, @actor, @source, @v, @action, @target, @app_id, @data, @at, @prev, @hash, @hashes)`,
-		sql.Named("seq", e.Seq), sql.Named("actor", e.Actor), sql.Named("source", e.Source), sql.Named("v", e.DigestVersion),
-		sql.Named("action", e.Action), sql.Named("target", e.Target), sql.Named("app_id", e.AppID), sql.Named("data", data),
-		sql.Named("at", e.At.UnixNano()), sql.Named("prev", prev), sql.Named("hash", e.Hash), sql.Named("hashes", hashes))
-	return before, err
+		VALUES (@sg_org, @seq, @actor, @source, @v, @action, @target, @app_id, @data, @at, @prev, @hash, @hashes)`, row...)
+	return before, row, err
 }
 
 // storedHashes is an entry's hash columns as stored. Up to digest v3 the plain
@@ -440,21 +462,21 @@ const RenameAction = "app.rename"
 // listed too, with Unreadable set. One from before v0.18.0 has OldReasonHidden
 // for its reason.
 func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
-	before, err := l.st.OldTextBefore(ctx)
+	old, err := l.oldTexts(ctx)
 	if err != nil {
 		return nil, err
 	}
 	q, args := f.where()
-	out, err := listRows(ctx, sc, before, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
+	out, err := listRows(ctx, sc, old, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
 		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))`+q, args, f)
 	if err != nil || sc.AppSet().All {
 		return out, err
 	}
-	old, err := legacy(ctx, sc, before, f)
-	if err != nil || len(old) == 0 {
+	nameless, err := legacy(ctx, sc, old, f)
+	if err != nil || len(nameless) == 0 {
 		return out, err
 	}
-	out = append(out, old...)
+	out = append(out, nameless...)
 	slices.SortFunc(out, func(a, b Entry) int {
 		if f.Newest {
 			return cmp.Compare(b.Seq, a.Seq)
@@ -512,7 +534,7 @@ func legacyMatch(ids, families string) string {
 // handle's own predicate cannot select them; they are read through a
 // handle on every app of its organisation, restricted to them and to the
 // apps the caller's handle gives.
-func legacy(ctx context.Context, sc *store.Scoped, before time.Time, f Filter) ([]Entry, error) {
+func legacy(ctx context.Context, sc *store.Scoped, old oldTexts, f Filter) ([]Entry, error) {
 	ids, err := appIDs(ctx, sc)
 	if err != nil || len(ids) == 0 {
 		return nil, err
@@ -527,7 +549,7 @@ func legacy(ctx context.Context, sc *store.Scoped, before time.Time, f Filter) (
 	}
 	q, args := f.where()
 	every := sc.Rescope(store.NewScope(sc.Org(), store.AppSet{All: true}))
-	return listRows(ctx, every, before, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
+	return listRows(ctx, every, old, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
 		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND `+legacyMatch("ids", "families")+q,
 		append(args, sql.Named("ids", string(ib)), sql.Named("families", string(fb))), f)
 }
@@ -615,9 +637,9 @@ func (f Filter) where() (string, []any) {
 	return q, args
 }
 
-// listRows runs q, a SELECT of entryCols, through sc. The reason of an entry
-// from before before is hidden.
-func listRows(ctx context.Context, sc *store.Scoped, before time.Time, q string, args []any, f Filter) ([]Entry, error) {
+// listRows runs q, a SELECT of entryCols, through sc. A reason that is one of
+// old is hidden.
+func listRows(ctx context.Context, sc *store.Scoped, old oldTexts, q string, args []any, f Filter) ([]Entry, error) {
 	rows, err := sc.Q().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -662,7 +684,7 @@ func listRows(ctx context.Context, sc *store.Scoped, before time.Time, q string,
 			return nil, err
 		}
 		e.At = time.Unix(0, at).UTC()
-		if e.At.Before(before) {
+		if old.has(e) {
 			hideOldText(e.Data)
 		}
 		if e.Source == "" {

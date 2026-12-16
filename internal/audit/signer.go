@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,6 +35,11 @@ var ErrNoKey = errors.New("audit: the log can't be signed")
 // errOtherKey is a key that isn't the one of the database's newest period: an
 // older database was put back, or the periods were changed.
 var errOtherKey = fmt.Errorf("%w: the signing key doesn't belong to this database", ErrNoKey)
+
+// ErrNotErased is a move of the key that is done, but for the old key, which
+// could not be overwritten before it was replaced: its blocks may still be on
+// the disk. The log is signed as it should be.
+var ErrNotErased = errors.New("audit: the signing key moved on, but the old one could not be erased")
 
 // Run is an unbroken row of signing keys.
 type Run struct {
@@ -151,7 +157,7 @@ func (s *fileSigner) encode(k *heldKey) ([]byte, error) {
 // read opens a key file. Every error but fs.ErrNotExist says what is wrong
 // with the file, never what is in it.
 func (s *fileSigner) read(name string) (*heldKey, error) {
-	b, err := os.ReadFile(s.path(name))
+	b, err := readKeyFile(s.path(name))
 	if err != nil {
 		return nil, err
 	}
@@ -190,6 +196,32 @@ func (s *fileSigner) read(name string) (*heldKey, error) {
 		return nil, fmt.Errorf("%s is damaged", s.path(name))
 	}
 	return k, nil
+}
+
+// maxKeyFile is more than a key file ever has.
+const maxKeyFile = 1 << 10
+
+// readKeyFile reads a key file: a regular one that is no link, and no more than
+// maxKeyFile of it. A command that runs as root reads it too, in a folder that
+// belongs to the server's user, and must not wait or run out of memory there.
+func readKeyFile(path string) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxKeyFile {
+		return nil, fmt.Errorf("%s is not a key file", path)
+	}
+	f, err := openKeyFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// What was opened may be another file by now.
+	if now, err := f.Stat(); err != nil || !os.SameFile(fi, now) || !now.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s changed while it was read", path)
+	}
+	return io.ReadAll(io.LimitReader(f, maxKeyFile))
 }
 
 func (k *heldKey) fits(p store.AuditPeriod) bool {
@@ -373,9 +405,9 @@ func (s *fileSigner) Settle(p store.AuditPeriod) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if k, err := s.read(NextKeyFile); err == nil && k.fits(p) {
-		if err := s.overwrite(KeyFile); err != nil {
-			return fmt.Errorf("audit: erase the old signing key: %w", err)
-		}
+		// One that can't be written to is replaced all the same: the key must
+		// not stop moving for it.
+		notErased := s.overwrite(KeyFile)
 		if err := afterStep("old erased"); err != nil {
 			return err
 		}
@@ -386,7 +418,13 @@ func (s *fileSigner) Settle(p store.AuditPeriod) error {
 			return fmt.Errorf("audit: put the new signing key in place: %w", err)
 		}
 		s.hold(k)
-		return afterStep("renamed")
+		if err := afterStep("renamed"); err != nil {
+			return err
+		}
+		if notErased != nil {
+			return fmt.Errorf("%w: %v", ErrNotErased, notErased)
+		}
+		return nil
 	}
 	if _, err := s.key(p); err != nil {
 		return err

@@ -31,7 +31,12 @@ const (
 	// idleMoves is how many times moveEvery a key is kept when nothing is
 	// written: a day.
 	idleMoves = 96
+	// staleMoves is when a key that didn't move is a problem: two days.
+	staleMoves = 2 * idleMoves
 )
+
+// maxPeriod bounds a period's number. The key moves 35,000 times a year at most.
+const maxPeriod = 1 << 40
 
 // timeNow dates periods and seals. Nothing is decided by it.
 var timeNow = time.Now
@@ -46,12 +51,12 @@ func (l *Log) sign(ctx context.Context, chain *store.Scoped, before end, e *Entr
 	if l.signer == nil {
 		return nil
 	}
-	why, err := l.unsignable(ctx, chain, before)
-	if err != nil {
+	run, why, err := l.unsignable(ctx, chain, before)
+	if err != nil || why == notYet {
 		return err
 	}
 	if why == "" {
-		err := l.signHead(ctx, chain, e)
+		err := l.signHead(ctx, chain, run.LogID, e)
 		if err == nil {
 			l.note(e.OrgID, "", "")
 		}
@@ -64,47 +69,89 @@ func (l *Log) sign(ctx context.Context, chain *store.Scoped, before end, e *Entr
 	return nil
 }
 
-// signHead signs e as its log's head and stores the signature.
-func (l *Log) signHead(ctx context.Context, chain *store.Scoped, e *Entry) error {
+// signHead signs e as its log's head and stores the signature. Once that is
+// committed, this process remembers it: somebody who can write the database can
+// cut the newest entries off together with their signature.
+func (l *Log) signHead(ctx context.Context, chain *store.Scoped, logID string, e *Entry) error {
 	sig, period, err := l.signer.SignHead(ctx, chain, Head{Org: e.OrgID, Seq: e.Seq, Hash: e.Hash})
 	if err != nil {
 		return err
 	}
-	return chain.PutAuditHead(ctx, store.AuditHead{Period: period, Seq: e.Seq, Hash: e.Hash, Signature: sig})
+	if err := chain.PutAuditHead(ctx, store.AuditHead{Period: period, Seq: e.Seq, Hash: e.Hash, Signature: sig}); err != nil {
+		return err
+	}
+	h := Head{LogID: logID, Org: e.OrgID, Seq: e.Seq, Hash: e.Hash}
+	chain.AfterCommit(func() { l.state.saw(h) })
+	return nil
 }
 
-// unsignable is why the entry after before can't be signed, "" if it can.
-func (l *Log) unsignable(ctx context.Context, chain *store.Scoped, before end) (string, error) {
+// unsignable is why the entry after before can't be signed, "" if it can, and
+// the run it belongs to.
+func (l *Log) unsignable(ctx context.Context, chain *store.Scoped, before end) (Run, string, error) {
 	now, ok, err := chain.AuditPeriod(ctx, 0)
 	if err != nil {
-		return "", err
+		return Run{}, "", err
 	}
 	if !ok {
-		return "no signing key was made for this database", nil
+		if err := l.neverSigned(); err != nil {
+			return Run{}, err.Error(), nil
+		}
+		return Run{}, notYet, nil
 	}
 	run, err := l.signer.Holds(now)
 	if err != nil {
-		return err.Error(), nil
+		return run, err.Error(), nil
+	}
+	if why, err := l.foreign(ctx, chain); err != nil || why != "" {
+		return run, why, err
 	}
 	h, ok, err := chain.AuditHead(ctx)
 	if err != nil {
-		return "", err
+		return run, "", err
+	}
+	if seen, ok := l.state.seenHeads(run.LogID)[chain.Org()]; ok && (h.Seq < seen.Seq || h.Seq == seen.Seq && h.Hash != seen.Hash) {
+		return run, "entries that this server signed are gone", nil
 	}
 	if !ok && before.seq == 0 {
-		return "", nil // a new log
+		return run, "", nil // a new log
 	}
 	if !ok || h.Seq != before.seq || h.Hash != before.hash || h.Period < run.First {
-		return "the entry before them is not the one that was signed last", nil
+		return run, "the entry before them is not the one that was signed last", nil
 	}
 	by := now
 	if h.Period != now.Number {
 		if by, _, err = chain.AuditPeriod(ctx, h.Period); err != nil {
-			return "", err
+			return run, "", err
 		}
 	}
 	text := headText(h.Period, Head{LogID: run.LogID, Org: chain.Org(), Seq: h.Seq, Hash: h.Hash})
 	if !l.state.signed(by.PublicKey, text, h.Signature) {
-		return "the signature of the entry before them is not right", nil
+		return run, "the signature of the entry before them is not right", nil
+	}
+	return run, "", nil
+}
+
+// notYet is an entry from before the first key, which is made a quarter of an
+// hour after the first start. It is nothing to report.
+const notYet = "not yet"
+
+// foreign is what is in the database that SheerGlass didn't make, "" if
+// nothing is.
+func (l *Log) foreign(ctx context.Context, chain *store.Scoped) (string, error) {
+	l.state.mu.Lock()
+	mark := l.state.schema
+	l.state.mu.Unlock()
+	now, changes, err := chain.Schema(ctx, mark)
+	if err != nil {
+		return "", err
+	}
+	if len(changes) > 0 {
+		return fmt.Sprintf("the database is not as SheerGlass made it (%v)", changes[0]), nil
+	}
+	if now != mark {
+		l.state.mu.Lock()
+		l.state.schema = now
+		l.state.mu.Unlock()
 	}
 	return "", nil
 }
@@ -124,12 +171,31 @@ func (l *Log) note(key, why, text string) {
 	}
 }
 
-// Start makes the signing key ready when the server starts. A database that
-// was never signed, on a box that never had a key, gets its first one, and each
-// log that is there an entry that seals it. Otherwise the key moves on.
+// Ready reports why the log can't be signed, when the server starts. It changes
+// nothing: the key moves, or is made, only a quarter of an hour later
+// (KeepMoving). Until then a new version that doesn't work can be taken back,
+// and the old one finds its database and its key as they were.
 //
 // After an error the server works all the same: entries are written without a
 // signature, and the check reports them.
+func (l *Log) Ready(ctx context.Context) error {
+	if l.signer == nil {
+		return errors.New("audit: no signer")
+	}
+	now, signed, err := l.st.AuditPeriod(ctx, 0)
+	if err != nil {
+		return err
+	}
+	if !signed {
+		return l.neverSigned()
+	}
+	_, err = l.signer.Holds(now)
+	return err
+}
+
+// Start moves the signing key on. A database that was never signed, on a box
+// that never had a key, gets its first one, and each log that is there an entry
+// that seals it.
 func (l *Log) Start(ctx context.Context) error {
 	if l.signer == nil {
 		return errors.New("audit: no signer")
@@ -171,7 +237,6 @@ func (l *Log) MoveKey(ctx context.Context) error {
 	if l.signer == nil {
 		return errors.New("audit: no signer")
 	}
-	var next store.AuditPeriod
 	// Durable: after a power cut the database must not be back at the period
 	// whose key is erased below.
 	err := l.st.DurableTx(ctx, func(tx *store.Store) error {
@@ -182,15 +247,20 @@ func (l *Log) MoveKey(ctx context.Context) error {
 		if !ok {
 			return fmt.Errorf("%w: no signing key was made for this database", ErrNoKey)
 		}
+		if changes, err := tx.SchemaChanges(ctx); err != nil {
+			return err
+		} else if len(changes) > 0 {
+			return fmt.Errorf("audit: the signing key stays, because the database is not as SheerGlass made it (%v)", changes[0])
+		}
 		// An earlier move may have been stopped before its end.
-		if err := l.signer.Settle(now); err != nil {
+		if err := l.signer.Settle(now); err != nil && !errors.Is(err, ErrNotErased) {
 			return err
 		}
 		logs, err := l.In(tx).signedLogs(ctx, now)
 		if err != nil {
 			return err
 		}
-		next, err = l.signer.NewPeriod(store.AuditPeriod{Number: now.Number + 1, Kind: kindNext, PrevHash: periodHash(now),
+		next, err := l.signer.NewPeriod(store.AuditPeriod{Number: now.Number + 1, Kind: kindNext, PrevHash: periodHash(now),
 			LogsHash: logsHash(logs), Started: decimal(timeNow().UnixNano())}, &now)
 		if err != nil {
 			return err
@@ -203,17 +273,27 @@ func (l *Log) MoveKey(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return l.settle(ctx, next)
+	return l.settle(ctx)
 }
 
 // settle erases the old key, with the write lock held, as every change to the
 // key files is made. If it fails, both keys are there, and the next move does
 // it.
-func (l *Log) settle(ctx context.Context, p store.AuditPeriod) error {
+//
+// It settles the newest period, not the one that the caller made: between the
+// caller's commit and here, another process may have moved the key again, and
+// the file beside is then that one's.
+func (l *Log) settle(ctx context.Context) error {
 	if err := afterStep("committed"); err != nil {
 		return err
 	}
-	return l.st.Tx(ctx, func(*store.Store) error { return l.signer.Settle(p) })
+	return l.st.Tx(ctx, func(tx *store.Store) error {
+		now, ok, err := tx.AuditPeriod(ctx, 0)
+		if err != nil || !ok {
+			return err
+		}
+		return l.signer.Settle(now)
+	})
 }
 
 // errHeadsChanged leaves the key where it is.
@@ -268,6 +348,11 @@ func (l *Log) signedLogs(ctx context.Context, now store.AuditPeriod) ([]Head, er
 			return nil, errHeadsChanged
 		}
 	}
+	for org, h := range l.state.seenHeads(run.LogID) {
+		if !slices.ContainsFunc(out, func(o Head) bool { return o.Org == org && o.Seq >= h.Seq }) {
+			return nil, errHeadsChanged
+		}
+	}
 	return out, nil
 }
 
@@ -283,10 +368,32 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, said func(period
 			return err
 		}
 	}
-	var first store.AuditPeriod
 	err := l.st.DurableTx(ctx, func(tx *store.Store) error {
 		in := l.In(tx)
+		if kind == kindAccepted {
+			// What the person was shown goes: left, it would go on changing
+			// what is written.
+			if err := tx.RestoreSchema(ctx); err != nil {
+				return err
+			}
+			if err := tx.DropAuditPeriods(ctx, maxPeriod); err != nil {
+				return err
+			}
+		} else if changes, err := tx.SchemaChanges(ctx); err != nil {
+			return err
+		} else if len(changes) > 0 {
+			return fmt.Errorf("the database is not as SheerGlass made it (%v)", changes[0])
+		}
 		state, err := tx.AuditState(ctx)
+		if err != nil {
+			return err
+		}
+		shown := slices.DeleteFunc(slices.Clone(c.state.Periods), func(p store.AuditPeriod) bool { return p.Number >= maxPeriod })
+		// The platform's log is always there from now on: its seal says more.
+		if !slices.ContainsFunc(state.Logs, func(e store.AuditLogEnd) bool { return e.Org == platformLog }) {
+			state.Logs = append(state.Logs, store.AuditLogEnd{Org: platformLog})
+		}
+		oldText, err := in.findOldTexts(ctx, kind, state.Logs)
 		if err != nil {
 			return err
 		}
@@ -294,7 +401,7 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, said func(period
 		if n := len(state.Periods); n > 0 {
 			p.Number = state.Periods[n-1].Number + 1
 		}
-		if n := len(c.state.Periods); n != len(state.Periods) {
+		if len(shown) != len(state.Periods) {
 			return errors.New("the signing key moved meanwhile; try again")
 		}
 		if kind == kindAccepted {
@@ -302,7 +409,7 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, said func(period
 		} else if err := l.neverSigned(); err != nil {
 			return err
 		}
-		seals, entries := map[string]seal{}, map[string]*Entry{}
+		seals, entries, rows := map[string]seal{}, map[string]*Entry{}, map[string][]any{}
 		for _, e := range state.Logs {
 			if e.Org == "" {
 				continue
@@ -315,13 +422,17 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, said func(period
 			if bad, ok := c.of(e.Org).first(); ok {
 				s.FirstBad = bad.From
 			}
+			if e.Org == platformLog {
+				s.OldText = oldText
+			}
 			raw, err := json.Marshal(s)
 			if err != nil {
 				return err
 			}
 			entry := &Entry{OrgID: e.Org, Actor: "system", Source: SourceSystem, Action: SealAction, Target: "audit",
 				DigestVersion: DigestV4, At: time.Unix(0, timeNow().UnixNano()).UTC()}
-			if _, err := in.insert(ctx, sc, sc, entry, string(raw)); errors.Is(err, errNotEncrypted) && ctx.Err() == nil {
+			_, row, err := in.insert(ctx, sc, sc, entry, string(raw))
+			if errors.Is(err, errNotEncrypted) && ctx.Err() == nil {
 				// One organisation's lost key must not leave every log unsigned.
 				// This one stays so, and the check reports it.
 				l.note(e.Org, "unsigned", fmt.Sprintf("audit: organisation %s: its log can't be sealed, and has no signature: %v", e.Org, err))
@@ -330,10 +441,11 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, said func(period
 				return err
 			}
 			s.seq, s.hash = entry.Seq, entry.Hash
-			seals[e.Org], entries[e.Org] = s, entry
+			seals[e.Org], entries[e.Org], rows[e.Org] = s, entry, row
 		}
 		p.LogsHash = logsHash(sealHeads(seals))
-		if first, err = l.signer.NewPeriod(p, nil); err != nil {
+		first, err := l.signer.NewPeriod(p, nil)
+		if err != nil {
 			return err
 		}
 		if err := tx.AddAuditPeriod(ctx, first); err != nil {
@@ -345,7 +457,10 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, said func(period
 			return err
 		}
 		for _, org := range slices.Sorted(maps.Keys(entries)) {
-			if err := in.signHead(ctx, in.whole(org), entries[org]); err != nil {
+			if err := in.signHead(ctx, in.whole(org), logID(first.PublicKey), entries[org]); err != nil {
+				return err
+			}
+			if err := readBack(ctx, in.whole(org), rows[org]); err != nil {
 				return err
 			}
 		}
@@ -359,7 +474,7 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, said func(period
 	if err != nil {
 		return fmt.Errorf("audit: seal the logs: %w", err)
 	}
-	return l.settle(ctx, first)
+	return l.settle(ctx)
 }
 
 // catchUp takes the snapshot of w on to the entry to.
@@ -409,49 +524,107 @@ func (l *Log) Accept(ctx context.Context, by, reason string) error {
 	if len(was.Problems) == 0 {
 		return ErrIntact
 	}
-	type problem struct {
-		Org    string `json:"org,omitempty"`
-		From   int64  `json:"from,omitempty"`
-		To     int64  `json:"to,omitempty"`
-		Reason string `json:"reason"`
+	ps, hash, err := l.forTheRecord(ctx, was.Problems)
+	if err != nil {
+		return err
 	}
-	var ps []problem
-	for _, p := range was.Problems[:min(len(was.Problems), maxProblems)] {
-		ps = append(ps, problem(p))
+	var foreign []string
+	for _, s := range was.Schema[:min(len(was.Schema), maxProblems)] {
+		foreign = append(foreign, s.String())
 	}
 	return l.begin(ctx, kindAccepted, c, func(period int64) Entry {
 		return Entry{OrgID: platformLog, Actor: by, Action: AcceptAction, Target: "audit",
-			Data: map[string]any{"period": period, "by": by, "reason": reason, "old_log_id": was.LogID, "problems": ps}}
+			Data: map[string]any{"period": period, "by": by, "reason": reason, "old_log_id": was.LogID,
+				"problems": ps, "problems_total": len(was.Problems), "problems_hash": hash, "foreign_total": len(was.Schema), "foreign": foreign}}
 	})
 }
 
-// KeepMoving moves the key every 15 minutes in which an entry was written, and
-// once a day otherwise, until ctx ends. It counts its own waits, so a clock
-// that jumps changes nothing.
+// recorded is a problem in the entry of an accepted break.
+type recorded struct {
+	Org    string `json:"org,omitempty"`
+	From   int64  `json:"from,omitempty"`
+	To     int64  `json:"to,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// forTheRecord is the problems that the entry of an accepted break names, and
+// the hash of all of them. There may be too many to name, and somebody can make
+// many to hide one. So first come the keys and the database, then the platform's
+// log, then one of each organisation that there is, then the rest.
+func (l *Log) forTheRecord(ctx context.Context, all []Problem) ([]recorded, string, error) {
+	orgs, err := l.st.Orgs(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	known := map[string]bool{}
+	for _, o := range orgs {
+		known[o.ID] = true
+	}
+	had := map[string]bool{}
+	rank := map[Problem]int{}
+	for _, p := range all {
+		switch {
+		case p.Org == "":
+			rank[p] = 0
+		case p.Org == platformLog:
+			rank[p] = 1
+		case known[p.Org] && !had[p.Org]:
+			rank[p] = 2
+		case known[p.Org]:
+			rank[p] = 3
+		default:
+			rank[p] = 4
+		}
+		had[p.Org] = true
+	}
+	ps := slices.Clone(all)
+	slices.SortStableFunc(ps, func(a, b Problem) int { return rank[a] - rank[b] })
+	list := make([]recorded, 0, len(ps))
+	for _, p := range ps {
+		list = append(list, recorded(p))
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return nil, "", err
+	}
+	return list[:min(len(list), maxProblems)], hexSum(b), nil
+}
+
+// KeepMoving makes the first key a quarter of an hour after the server started,
+// if there is none, and then moves it every 15 minutes in which an entry was
+// written, and once a day otherwise, until ctx ends. It counts its own waits, so
+// a clock that jumps changes nothing.
 func (l *Log) KeepMoving(ctx context.Context, clk clock.Clock) {
 	for idle := 1; clk.Sleep(ctx, moveEvery) == nil; idle++ {
-		used, err := l.used(ctx)
-		if err == nil && !used && idle < idleMoves {
+		due, err := l.due(ctx)
+		if err == nil && !due && idle < idleMoves {
 			continue
 		}
 		if err == nil {
-			err = l.MoveKey(ctx)
+			err = l.Start(ctx)
 		}
-		switch {
-		case err == nil:
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil || errors.Is(err, ErrNotErased) {
 			idle = 0
+		}
+		l.state.mu.Lock()
+		l.state.stale = idle >= staleMoves
+		l.state.mu.Unlock()
+		if err != nil {
+			l.note("", err.Error(), fmt.Sprintf("audit: the signing key didn't move on as it should: %v", err))
+		} else {
 			l.note("", "", "")
-		case ctx.Err() == nil:
-			l.note("", err.Error(), fmt.Sprintf("audit: the signing key didn't move on: %v", err))
 		}
 	}
 }
 
-// used reports whether a log changed since the key moved.
-func (l *Log) used(ctx context.Context) (bool, error) {
+// due reports whether there is no key yet, or a log changed since it moved.
+func (l *Log) due(ctx context.Context) (bool, error) {
 	now, ok, err := l.st.AuditPeriod(ctx, 0)
 	if err != nil || !ok {
-		return false, err
+		return !ok, err
 	}
 	hs, err := l.st.AuditHeads(ctx, now.Number)
 	return slices.ContainsFunc(hs, func(h store.AuditHead) bool { return h.Period == now.Number }), err
