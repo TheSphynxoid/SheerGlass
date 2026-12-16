@@ -69,13 +69,30 @@ func maybeKey(envName string) bool {
 	return len(words) > 1 && words[len(words)-1] == "KEY" && !slices.Contains(openKeys, words[len(words)-2])
 }
 
-// urlPassword finds the password in each URL of a value.
-var urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s:@]*:([^/?#\s]+)@`)
+// The ways an address is written with a password in it.
+var (
+	// A URL.
+	urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s:@]*:([^/?#\s]+)@`)
+	// Go's MySQL driver: app:password@tcp(db:3306)/app.
+	dsnPassword = regexp.MustCompile(`^[^\s:@/]+:(\S+)@(?:tcp|tcp6|unix)\(`)
+	// Server=db;User=sa;Password=... and host=db user=app password=... Each
+	// name is at the start or after a separator, and one that says where to
+	// connect or as whom must be there too: a log format has neither.
+	pairPassword = regexp.MustCompile(`(?i)(?:^|[;\s])\s*(?:password|pwd)\s*=\s*("[^"]*"|'[^']*'|[^;\s]+)`)
+	pairAddress  = regexp.MustCompile(`(?i)(?:^|[;\s])\s*(?:server|host|data source|address|addr|initial catalog|database|dbname)\s*=\s*[^;\s%{<]`)
+)
 
-// hasURLPassword reports whether v has a URL with a password written in it,
-// and not one that a reference puts there.
-func hasURLPassword(v string) bool {
-	return slices.ContainsFunc(urlPassword.FindAllStringSubmatch(v, -1), func(m []string) bool { return !refRe.MatchString(m[1]) })
+// hasAddressPassword reports whether v is an address with a password written
+// in it, and not one that a reference puts there, or a template's empty place.
+func hasAddressPassword(v string) bool {
+	written := func(m []string) bool { return !refRe.MatchString(m[1]) }
+	if slices.ContainsFunc(urlPassword.FindAllStringSubmatch(v, -1), written) || slices.ContainsFunc(dsnPassword.FindAllStringSubmatch(v, -1), written) {
+		return true
+	}
+	return pairAddress.MatchString(v) && slices.ContainsFunc(pairPassword.FindAllStringSubmatch(v, -1), func(m []string) bool {
+		p := strings.Trim(m[1], `"'`)
+		return written(m) && p != "" && !strings.ContainsAny(p[:1], "%{<*")
+	})
 }
 
 // plainAnswers are values no secret has: the variable is a switch, or not set.
@@ -84,9 +101,9 @@ var plainAnswers = []string{"", "0", "1", "true", "false", "yes", "no", "on", "o
 // LiteralSecret is an env variable that has a secret written in the spec, going
 // by its name or by what its value looks like.
 type LiteralSecret struct {
-	Name  string
-	Where string // the service, or "job <name>"
-	InURL bool   // only the password in its URL is
+	Name      string
+	Where     string // the service, or "job <name>"
+	InAddress bool   // only the password in its URL or connection string is
 }
 
 // LiteralSecrets lists a's, services first, each by name. A value that is one
@@ -101,8 +118,8 @@ func (a *App) LiteralSecrets() []LiteralSecret {
 			case refRe.FindString(v) == v || slices.Contains(plainAnswers, strings.ToLower(v)):
 			case LooksSecret(n) && !pathForm.MatchString(v) || maybeKey(n) && looksDrawn(v):
 				out = append(out, LiteralSecret{Name: n, Where: where})
-			case hasURLPassword(v):
-				out = append(out, LiteralSecret{Name: n, Where: where, InURL: true})
+			case hasAddressPassword(v):
+				out = append(out, LiteralSecret{Name: n, Where: where, InAddress: true})
 			}
 		}
 	}

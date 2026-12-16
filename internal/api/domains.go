@@ -119,7 +119,7 @@ func effectiveSpec(ctx context.Context, sc *store.Scoped, app string, raw []byte
 func literalSecretWarnings(sp *spec.App) []string {
 	var out []string
 	for _, l := range sp.LiteralSecrets() {
-		if l.InURL {
+		if l.InAddress {
 			out = append(out, fmt.Sprintf("the password in %s of %s is written in sheerglass.yaml: put it in a secret instead (sheerglass secret set) and name it there as ${secrets.NAME}", l.Name, l.Where))
 			continue
 		}

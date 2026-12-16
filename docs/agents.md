@@ -457,7 +457,7 @@ sheerglass secret reveal galerie SESSION_SECRET    # prints it: only when the ow
 A service gets a secret only if the spec lists it under `secrets:`. A deploy
 warns of an env value written in `sheerglass.yaml` that looks like a secret, by
 its name (`DB_PASSWORD`, `API_TOKEN`), as a key of a service (`STRIPE_KEY`) or as
-the password in a URL, and deploys it all the same. To copy a
+the password in a URL or a connection string, and deploys it all the same. To copy a
 secret from another machine without it passing through your output, pipe it
 straight into `secret set`, as in runbook step 2
 ([galerie-takeover.md](runbooks/galerie-takeover.md)).

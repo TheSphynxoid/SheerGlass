@@ -71,12 +71,18 @@ func TestLiteralSecretLine(t *testing.T) {
 		{"DATABASE_URL", "postgres://app:${secrets.DB}@db/app", ""}, {"DATABASE_URL", "${resources.db.url}", ""},
 		{"DATABASE_URL", "postgres://app@db/app", ""}, {"DATABASE_URL", "postgres://app:@db/app", ""}, {"DATABASE_URL", "postgres://db:5432/app?x=a@b", ""},
 		{"REDIS", "redis://:pw@cache:6379/0", "url"}, {"BROKERS", "amqp://mq1:5672,amqp://a:b@mq2:5672", "url"},
+		{"DSN", "app:password@tcp(db:3306)/app", "url"}, {"DSN", "app:p@ss:w0rd@tcp(db:3306)/app?parseTime=true", "url"}, {"DSN", "app:pw@unix(/run/mysqld.sock)/app", "url"},
+		{"DSN", "app:${secrets.DB}@tcp(db:3306)/app", ""}, {"DSN", "app@tcp(db:3306)/app", ""}, {"DSN", "tcp(db:3306)/app", ""}, {"CONTACT", "mail:ops@example.net (tcp)", ""},
+		{"CONN", "Server=db;User=sa;Password=hunter2", "url"}, {"CONN", "Data Source=db; Pwd = 'a b';Encrypt=no", "url"}, {"CONN", "host=db user=app password=hunter2 sslmode=disable", "url"},
+		{"CONN", "Server=db;User=sa;Password=${secrets.DB}", ""}, {"CONN", "Server=db;User=sa;Password=${hunter-marker}", "url"}, {"CONN", "Server=db;Integrated Security=true", ""},
+		{"CONN", "Server=db;Password=;User=sa", ""}, {"CONN", "Server={host};User={user};Password={password}", ""}, {"LOG_FORMAT", "user=%u password=%p host=%h", ""},
+		{"HINT", "set password=... in the file", ""}, {"FLAGS", "--host=db --password-file=/run/pw", ""}, {"RULES", "host=required;password_min_length=12", ""},
 		{"SITE", "https://example.net:8443/@user", ""}, {"MAIL", "smtp://mail.example.net:25?from=a@example.net", ""}, {"PROXY", "http://proxy:3128", ""},
 	} {
 		a := &App{Services: map[string]Service{"web": {Env: map[string]string{c.name: c.value}}}}
 		got := ""
 		if l := a.LiteralSecrets(); len(l) == 1 {
-			got = map[bool]string{false: "value", true: "url"}[l[0].InURL]
+			got = map[bool]string{false: "value", true: "url"}[l[0].InAddress]
 		}
 		if got != c.want {
 			t.Errorf("%s: %s: warned of %q, want %q", c.name, c.value, got, c.want)
