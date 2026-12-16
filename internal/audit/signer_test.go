@@ -792,6 +792,13 @@ func TestFirstSealSaysHowTheLogWas(t *testing.T) {
 	if d := es[0].Data; d["entries"] != 5.0 || d["first_bad"] != 3.0 || d["period"] != 1.0 || es[0].Source != SourceSystem {
 		t.Errorf("the seal is %+v", es[0])
 	}
+	// A sealed log that is taken out whole, before the key moves.
+	c := b.copied(t)
+	c.exec(t, `DELETE FROM audit`)
+	c.exec(t, `DELETE FROM audit_heads`)
+	if r := c.checkAll(t); len(r.Problems) != 1 || r.Problems[0].Reason != ReasonLogs {
+		t.Errorf("a sealed log deleted: %+v", r.Problems)
+	}
 	b.add(t, "default", 2)
 	b.move(t)
 	// The break stays reported, at its place.
@@ -803,7 +810,7 @@ func TestFirstSealSaysHowTheLogWas(t *testing.T) {
 	}
 	// What else changes in the old entries is seen too, though the chain is
 	// broken there anyway.
-	c := b.copied(t)
+	c = b.copied(t)
 	c.exec(t, `UPDATE audit SET actor='vera' WHERE seq=3`)
 	if r := c.verify(t, "default"); r.FirstBad != 1 || r.Reason != ReasonChanged {
 		t.Errorf("the broken entry changed again: %+v", r)
