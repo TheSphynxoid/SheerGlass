@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
@@ -125,59 +124,37 @@ func (u *Upgrader) backupDB(ctx context.Context, dir string, m *manifest) error 
 }
 
 // copyDB copies the live database to plain, and notes how it was just before.
+// The note is SQLite's own count of the commits of others, on a connection that
+// stays open until the switch (closeWatch).
 func (u *Upgrader) copyDB(ctx context.Context, plain string) error {
-	mark, err := dbMark(u.Paths.StateDB)
+	if u.watch == nil {
+		w, err := store.Watch(ctx, u.Paths.StateDB)
+		if err != nil {
+			return fmt.Errorf("copy the database: %w", err)
+		}
+		u.watch = w
+	}
+	v, err := u.watch.Version(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("copy the database: %w", err)
 	}
 	at := u.Now()
 	mctx, done := u.watchMemory(ctx)
 	if err := done(u.snapshot(mctx, plain)); err != nil {
 		return err
 	}
-	u.dbMark, u.checkedAt = mark, at
+	u.dbVersion, u.checkedAt = v, at
 	return nil
 }
 
-// dbMark changes whenever the database at path is written to: the change
-// counter in its header, the size and time of its file, and, while its WAL holds
-// anything, the WAL's size and time and the change counter, frame count and salt
-// in the WAL index. A reader changes none of them.
-func dbMark(path string) (string, error) {
-	part := func(p string, head int, fields ...[2]int) (string, int64, error) {
-		fi, err := os.Lstat(p)
-		if errors.Is(err, os.ErrNotExist) {
-			return "-", 0, nil
-		} else if err != nil {
-			return "", 0, err
+// closeWatch closes the connection of copyDB; it may be called again.
+func (u *Upgrader) closeWatch() {
+	if u.watch != nil {
+		if err := u.watch.Close(); err != nil {
+			u.logf("warning: closing the database: %v", err)
 		}
-		if !fi.Mode().IsRegular() {
-			return "", 0, fmt.Errorf("%s is not a regular file", p)
-		}
-		out := fmt.Sprintf("%d/%d", fi.Size(), fi.ModTime().UnixNano())
-		if head > 0 {
-			b, err := readHead(p, head)
-			if err != nil {
-				return "", 0, err
-			}
-			for _, f := range fields {
-				if f[1] <= len(b) {
-					out += fmt.Sprintf("/%x", b[f[0]:f[1]])
-				}
-			}
-		}
-		return out, fi.Size(), nil
+		u.watch = nil
 	}
-	db, _, err := part(path, 28, [2]int{24, 28})
-	if err != nil {
-		return "", err
-	}
-	wal, size, err := part(path+"-wal", 0)
-	if err != nil || size == 0 {
-		return db, err // without a WAL, every write is in the file
-	}
-	shm, _, err := part(path+"-shm", 40, [2]int{8, 12}, [2]int{16, 20}, [2]int{32, 40})
-	return strings.Join([]string{db, wal, shm}, " "), err
 }
 
 // freshenDB takes the copy of the database in the backup dir again when the
@@ -188,11 +165,14 @@ func (u *Upgrader) freshenDB(ctx context.Context, dir string, m *manifest) (bool
 	if !m.DB {
 		return false, nil
 	}
-	mark, err := dbMark(u.Paths.StateDB)
+	if u.watch == nil {
+		return false, errors.New("the database's copy is not watched")
+	}
+	v, err := u.watch.Version(ctx)
 	if err != nil {
 		return false, err
 	}
-	if mark == u.dbMark {
+	if v == u.dbVersion {
 		u.checkedAt = u.Now()
 		return false, nil
 	}
@@ -396,25 +376,4 @@ func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 		u.logf("warning: removing %s: %v", aside, err)
 	}
 	return nil
-}
-
-// readHead reads the first n bytes of path, or fewer if it is shorter, as
-// readSmallFile does: no link is followed, and only a regular file is read.
-func readHead(path string, n int) ([]byte, error) {
-	f, err := openNoFollow(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if fi, err := f.Stat(); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	b := make([]byte, n)
-	k, err := io.ReadFull(f, b)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return nil, err
-	}
-	return b[:k], nil
 }

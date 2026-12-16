@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -954,5 +955,103 @@ func TestNoWriteNoSecondCopy(t *testing.T) {
 	must(t, u.Run(context.Background()))
 	if again {
 		t.Error("copied again")
+	}
+}
+
+// A write that overwrites WAL frames in place, after a checkpoint, leaves the
+// WAL's size as it was; here its times are set back too. It is still seen, and
+// the copy is taken again.
+func TestOverwrittenWALFramesAreSeen(t *testing.T) {
+	b := oldBox(t)
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(b.paths.StateDB))
+	must(t, err)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	exec := func(qs ...string) {
+		for _, q := range qs {
+			_, err := db.Exec(q)
+			must(t, err)
+		}
+	}
+	// The running server: its WAL has frames, all in the file already.
+	exec(`PRAGMA wal_autocheckpoint=0`, `CREATE TABLE written_meanwhile(x)`)
+	for range 20 {
+		exec(`INSERT INTO written_meanwhile VALUES (randomblob(3000))`)
+	}
+	exec(`PRAGMA wal_checkpoint(PASSIVE)`)
+	want := ""
+	u := b.upgrader(true, false)
+	again := false
+	u.at = func(step string) {
+		switch step {
+		case "backed up":
+			stats := map[string]os.FileInfo{}
+			for _, p := range []string{"", "-wal"} {
+				fi, err := os.Stat(b.paths.StateDB + p)
+				must(t, err)
+				stats[p] = fi
+			}
+			exec(`DELETE FROM written_meanwhile WHERE rowid=1`)
+			for p, fi := range stats {
+				now, err := os.Stat(b.paths.StateDB + p)
+				must(t, err)
+				if now.Size() != fi.Size() {
+					t.Fatalf("%s grew: the frames weren't overwritten", p)
+				}
+				must(t, os.Chtimes(b.paths.StateDB+p, fi.ModTime(), fi.ModTime()))
+			}
+			var n int
+			must(t, db.QueryRow(`SELECT count(*) FROM written_meanwhile`).Scan(&n))
+			want = fmt.Sprint(n)
+		case "database copied again":
+			again = true
+		}
+	}
+	var closed sync.Once
+	b.sd.onStart = func() {
+		closed.Do(func() { must(t, db.Close()) })
+		b.serve()
+	}
+	must(t, u.Run(context.Background()))
+	if !again {
+		t.Fatal("the write wasn't seen")
+	}
+	u = b.upgrader(true, false)
+	rp, err := u.PlanRollback("", true, false)
+	must(t, err)
+	must(t, u.Rollback(context.Background(), rp))
+	got := ""
+	onDB(t, b.paths.StateDB, func(db *sql.DB) {
+		var n int
+		must(t, db.QueryRow(`SELECT count(*) FROM written_meanwhile`).Scan(&n))
+		got = fmt.Sprint(n)
+	})
+	if got != want {
+		t.Errorf("%s rows after the rollback, want %s", got, want)
+	}
+}
+
+// What a killed second copy left in a backup goes at the next run.
+func TestLeftoverNextCopyRemoved(t *testing.T) {
+	b := oldBox(t)
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	dir := b.dirs()[0]
+	for _, n := range []string{"." + encryptedDB + ".next", ".." + encryptedDB + ".next.new-123"} {
+		write(t, filepath.Join(dir, n), "x")
+	}
+	keep := filepath.Join(dir, "notes")
+	write(t, keep, "mine")
+	u := b.upgrader(true, false)
+	u.defaults()
+	must(t, u.clean())
+	ents, err := os.ReadDir(dir)
+	must(t, err)
+	for _, e := range ents {
+		if strings.Contains(e.Name(), ".next") {
+			t.Errorf("%s is left", e.Name())
+		}
+	}
+	if !fileExists(keep) {
+		t.Error("something else went")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -65,6 +66,7 @@ func (u *Upgrader) useWork() error {
 
 // leaveWork is closeWork for this run's folder; it may be called again.
 func (u *Upgrader) leaveWork() {
+	u.closeWatch()
 	if u.work == "" {
 		return
 	}
@@ -132,6 +134,9 @@ func (u *Upgrader) clean() error {
 	for _, e := range ents {
 		if e.IsDir() && newBackupRe.MatchString(e.Name()) {
 			errs = append(errs, os.RemoveAll(filepath.Join(u.Paths.Backups, e.Name())))
+		}
+		if e.IsDir() && backupDirRe.MatchString(e.Name()) {
+			errs = append(errs, removeNext(filepath.Join(u.Paths.Backups, e.Name())))
 		}
 	}
 	if u.Paths.StateDB != "" {
@@ -206,4 +211,20 @@ func RemoveLeftoverWork(lockFile, backups, mount string) (removed []string, err 
 		removed = append(removed, mount)
 	}
 	return removed, nil
+}
+
+// removeNext removes from a backup the copy of its database that freshenDB was
+// writing when it was killed: the backup has its own one whole.
+func removeNext(dir string) error {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), "."+encryptedDB+".next") || strings.HasPrefix(e.Name(), ".."+encryptedDB+".next") {
+			errs = append(errs, os.Remove(filepath.Join(dir, e.Name())))
+		}
+	}
+	return errors.Join(errs...)
 }

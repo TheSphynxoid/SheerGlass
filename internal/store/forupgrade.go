@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 )
@@ -58,4 +59,38 @@ func FoldWAL(ctx context.Context, path string) error {
 		return fmt.Errorf("store: move the WAL into the database: %w", err)
 	}
 	return nil
+}
+
+// Watcher is a read-only connection to a database that another process uses,
+// kept open to tell whether that process has written to it since: SQLite's
+// data_version changes with every commit of another connection.
+type Watcher struct {
+	db *sql.DB
+	c  *sql.Conn
+}
+
+// Watch opens a Watcher on the database at path.
+func Watch(ctx context.Context, path string) (*Watcher, error) {
+	db, err := openReadOnly(path, false)
+	if err != nil {
+		return nil, err
+	}
+	c, err := db.Conn(ctx)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Watcher{db: db, c: c}, nil
+}
+
+// Version is the database's data_version as this connection sees it.
+func (w *Watcher) Version(ctx context.Context) (int64, error) {
+	var v int64
+	err := w.c.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&v)
+	return v, err
+}
+
+// Close closes the connection.
+func (w *Watcher) Close() error {
+	return errors.Join(w.c.Close(), w.db.Close())
 }

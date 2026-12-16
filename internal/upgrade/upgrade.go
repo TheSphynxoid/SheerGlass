@@ -197,7 +197,8 @@ type Upgrader struct {
 	workInMemory bool
 	rehearsal    Rehearsal
 	lastStart    startup.Progress // what the progress file said before the restart
-	dbMark       string           // the live database as it was copied (dbMark)
+	watch        *store.Watcher   // the live database, from its copy to the switch
+	dbVersion    int64            // its data_version when it was copied
 	checkedAt    time.Time        // when it was last seen to be so
 	outcome      Outcome          // what the last Run did
 }
@@ -1046,6 +1047,7 @@ func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manif
 				break
 			}
 		}
+		u.closeWatch()
 		if err := link(); err != nil {
 			return err
 		}
@@ -1066,6 +1068,7 @@ func (u *Upgrader) swapServer(ctx context.Context, p *plan, dir string, m *manif
 		if _, err := fresh(); err != nil {
 			return err
 		}
+		u.closeWatch()
 		if err := link(); err != nil {
 			return err
 		}

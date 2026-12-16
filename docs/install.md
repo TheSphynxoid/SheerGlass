@@ -1359,11 +1359,13 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    `manifest.v2.json` (`manifest.json` for an agent-only upgrade) what was done.
 6. Upgrades the server. It writes the units, switches the link and restarts
    sheerglassd. The socket holds the address meanwhile, so requests wait
-   instead of failing. Right before the switch it looks whether the server has
-   written to its database since the copy of step 5, and if so copies it again,
-   up to three times while it still runs. So a rollback loses only what the
-   server wrote between that last look and its restart: usually well under a
-   second, and `upgrade.log` says how long it was. Where the socket is new or
+   instead of failing. Right before the switch it asks SQLite whether the
+   server has written to its database since the copy of step 5, and if so
+   copies it again, up to three times while it still runs. So a rollback loses
+   only what the server wrote between that last look and its restart, and
+   `upgrade.log` says how long that was. Usually it is well under a second; on
+   a busy server with a large database it can be as long as one copy with its
+   encryption. Where the socket is new or
    changes, the server is stopped first and copied then, so nothing is lost.
    Older backups and releases are pruned only after the switch. It then waits up to 60 seconds
    (`--health-timeout` on the box) for the API to answer with the new
