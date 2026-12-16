@@ -1807,7 +1807,8 @@ the keys nor control of the server, can do damage, but not unseen:
 
 - **The newest entries cut off by somebody who can also write to
   `/var/lib/sheerglassd`:** the ones since the key last moved. They can put an
-  older `audit.heads` back. That is the server's user and root.
+  older `audit.heads` back. That is the server's user and root. The command line
+  tool on your own computer finds it, below.
 - **What somebody does who has taken over the server.** They can't change what
   was logged before the key last moved: the signatures no longer fit. But they
   can rewrite what came after, write false entries from then on, or leave entries
@@ -1815,7 +1816,40 @@ the keys nor control of the server, can do damage, but not unseen:
   server can prevent that. Somebody who was there for a moment can also leave
   something behind that goes on working.
 - **A whole new log** with a key of their own. It has another log id, which only
-  somebody who noted the old one can notice.
+  somebody who noted the old one can notice: the command line tool does.
+
+**What your own computer remembers.** `sheerglass status`, `sheerglass audit`
+and `sheerglass audit verify` keep the newest entry they saw of the organisation's
+log, and its hash, in the file `audit-heads` beside `cli.yaml` (mode 0600, one line
+for each server and organisation, nothing secret). Each time they check that the
+server's log continues it: the tool computes the hashes itself, from what each
+entry since adds, and `audit verify` also checks every entry since against its
+hash. A server that is somebody else's can sign anything, but it can't show a log
+that continues what you saw unless it does. `audit verify` prints the time of
+the newest entry, so a log that stands still is noticed too.
+
+- **The first look** at a server trusts what it shows, and says so. A second
+  computer, or one whose file was lost, starts afresh; another server has lines
+  of its own, and signing in to it changes nothing of the first one's.
+- **A conflict** is never accepted by itself: the log went back, an entry has
+  another hash, the entries don't lead to the newest one, or the log id changed.
+  `audit verify` fails with exit code 1 and says what this computer saw;
+  `status` warns. What the server showed is kept in the file as a `refused` line.
+  A backup of the database that was put back explains the first two as well as
+  somebody removing entries; ask an operator before you think the worst.
+- **Another log id** comes with every accepted break, as after a restore. Once an
+  operator has told you of it, `sheerglass audit verify --accept-restart`
+  remembers the new log; the old line stays as `replaced`.
+- **A server that answered proofs before** and now answers none is reported: an
+  older release that was put back does that, and so does a server that hides
+  something. One that never answered is an older release, and nothing is kept.
+- **A head kept elsewhere:** `sheerglass audit head --out FILE`, or "Download
+  head" on the Audit page, writes one line. `audit verify --head FILE` compares
+  the server with it later, from any computer, and leaves the memory as it is.
+- **What it can't see:** the part of the log before the first head it saw, and
+  what a power cut takes back: a head can be shown just before its entry is safe
+  on the server's disk, so after one the log may end a few entries before what you
+  saw. Without `audit.read` on the whole organisation nothing is compared.
 - **What happened before the log was first signed.** The first signature vouches
   for the log as it was that day. Each log then has an entry `audit.sealed` with
   the number of entries and the first broken one, if any, and `--verify` says up

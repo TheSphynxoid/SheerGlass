@@ -658,6 +658,9 @@ type AuditProof struct {
 	Links []AuditLink `json:"links"`
 	Seq   int64       `json:"seq"`  // the newest entry
 	Hash  string      `json:"hash"` // its hash
+	// HeadLine is the newest entry as the one line that a machine outside the
+	// server keeps (`sheerglass audit head`); "" before the log is signed.
+	HeadLine string `json:"head_line,omitempty"`
 }
 
 // AuditLink is one entry of a proof. Content is "" for an entry that can't be

@@ -290,7 +290,10 @@ sheerglass metrics galerie        # CPU (100% is one CPU, over 2 minutes; "-" ju
 sheerglass audit                  # the audit log
 sheerglass audit --app galerie    # the entries about one app
 sheerglass audit --verify         # also checks that the log is complete and unchanged
-sheerglass audit verify [--json]  # only that check
+sheerglass audit verify [--json]  # only that check, and that the log only grew since this computer last saw it
+sheerglass audit verify --accept-restart   # remember a new log id, once an operator told you of an accepted break
+sheerglass audit verify --head head.txt    # compare with a head kept elsewhere instead of this computer's memory
+sheerglass audit head [--out head.txt]     # the newest entry's number and hash, one line, to keep on another machine
 sheerglass settings list
 sheerglass settings get registry
 sheerglass settings explain backup.schedule

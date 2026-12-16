@@ -239,3 +239,16 @@ func TestPlatformAuditAccept(t *testing.T) {
 		t.Error("the page shows something from an organisation's entry")
 	}
 }
+
+// The head to download is the organisation's newest entry, as the CLI reads it;
+// a member limited to an app gets none.
+func TestAuditHeadDownload(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
+	if b := getPage(t, f, "/audit/head"); !strings.HasPrefix(b, "# The audit log isn't signed yet") {
+		t.Errorf("before the first signature: %q", b)
+	}
+	if b := getPage(t, f, "/audit"); !strings.Contains(b, `href="/audit/head"`) {
+		t.Error("the page has no download")
+	}
+}

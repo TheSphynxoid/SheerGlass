@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -59,6 +60,9 @@ func (s *Service) auditProof(ctx context.Context, sc *store.Scoped, after int64,
 	out := &AuditProof{LogID: p.LogID, Org: p.Org, After: p.After, Start: p.Start, Links: []AuditLink{}, Seq: p.Seq, Hash: p.Hash}
 	for _, k := range p.Links {
 		out.Links = append(out.Links, AuditLink{Seq: k.Seq, Content: k.Content, Salt: k.Salt, Entry: k.Entry})
+	}
+	if p.LogID != "" && p.Seq > 0 && p.Hash != "" {
+		out.HeadLine = audit.Head{LogID: p.LogID, Org: p.Org, Seq: p.Seq, Hash: p.Hash}.Line(s.now())
 	}
 	return out, nil
 }

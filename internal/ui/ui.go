@@ -316,6 +316,7 @@ var routes = []struct {
 	{Route{http.MethodGet, "/apps/{app}/logs/stream", api.ClassPublic}, stream, needsApp(authz.LogsRead, authz.AppRead), (*UI).logStream},
 	{Route{http.MethodGet, "/apps/{app}/metrics.json", api.ClassPublic}, page, needsApp(authz.AppRead), (*UI).appMetrics},
 	{Route{http.MethodGet, "/audit", api.ClassPublic}, page, needsAny(authz.AuditRead, authz.AppRead), (*UI).auditPage},
+	{Route{http.MethodGet, "/audit/head", api.ClassPublic}, page, needsMember(authz.AuditRead), (*UI).auditHead},
 	{Route{http.MethodGet, "/logs", api.ClassPublic}, page, needsAny(authz.LogsRead, authz.AppRead, authz.EnvRead), (*UI).logsPage},
 	{Route{http.MethodGet, "/logs/stream", api.ClassPublic}, stream, needsAny(authz.LogsRead, authz.AppRead), (*UI).logsStream},
 	{Route{http.MethodGet, "/logs/metrics.json", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).logsMetrics},

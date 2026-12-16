@@ -16,6 +16,9 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "verify" {
 		return c.auditVerify(ctx, args[1:])
 	}
+	if len(args) > 0 && args[0] == "head" {
+		return c.auditHead(ctx, args[1:])
+	}
 	f := c.newFlags("audit", "audit [--verify] [--source cli|ui|agent|system] [--app NAME] [--json]")
 	verify := f.Bool("verify", false, "check the log as well, as audit verify does")
 	source := f.String("source", "", "only entries from cli, ui, agent or system")
@@ -50,6 +53,11 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 		}
 	}
 	if !*verify {
+		r := c.witness(ctx, cl, f, witness{})
+		c.report(r, true)
+		if r.conflict != nil {
+			fmt.Fprintln(c.Stderr, "! "+r.conflict.Error())
+		}
 		if *jsonOut {
 			return printJSON(c.Stdout, auditJSON(res, nil))
 		}
@@ -87,8 +95,10 @@ func verifyAudit(ctx context.Context, cl *api.Client) (*api.AuditVerifyResponse,
 
 // auditVerify checks the organisation's log and fails unless it is intact.
 func (c *CLI) auditVerify(ctx context.Context, args []string) error {
-	f := c.newFlags("audit verify", "audit verify [--json]")
+	f := c.newFlags("audit verify", "audit verify [--head FILE] [--accept-restart] [--json]")
 	jsonOut := f.Bool("json", false, "print JSON")
+	headFile := f.String("head", "", "compare with the head in FILE, from `audit head --out` on another computer, instead of this computer's memory")
+	restart := f.Bool("accept-restart", false, "remember the log under its new log id, once an operator told you of an accepted break; the old head is kept")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -99,6 +109,12 @@ func (c *CLI) auditVerify(ctx context.Context, args []string) error {
 	cl, err := c.client(f)
 	if err != nil {
 		return err
+	}
+	w := witness{entries: true, restart: *restart}
+	if *headFile != "" {
+		if w.base, err = readHeadFile(*headFile); err != nil {
+			return err
+		}
 	}
 	v, err := verifyAudit(ctx, cl)
 	if err != nil {
@@ -111,7 +127,10 @@ func (c *CLI) auditVerify(ctx context.Context, args []string) error {
 	} else {
 		c.printAuditState(v)
 	}
-	return auditVerdict(v)
+	// The server's verdict is a second opinion: this computer checks itself.
+	r := c.witness(ctx, cl, f, w)
+	c.report(r, *jsonOut)
+	return errors.Join(auditVerdict(v), r.conflict)
 }
 
 // printAuditState prints the accepted breaks, and what an intact log proves.

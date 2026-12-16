@@ -64,7 +64,8 @@ templ Audit(p AuditProps) {
 						{ " " }<code>sheerglass audit verify</code> shows more.
 					}
 				</p>
-				<p class="panel-note">Every entry is hashed with the one before it and the newest hash is signed, so a changed or removed entry shows. Somebody who takes over the server itself could still sign a false log: only a copy kept elsewhere shows that.</p>
+				<p class="panel-note">Every entry is hashed with the one before it and the newest hash is signed, so a changed or removed entry shows. Somebody who takes over the server itself could still sign a false log: only a copy kept elsewhere shows that. The command line tool remembers the newest entry it saw, and <code>sheerglass audit verify</code> checks that the log only grew since. A head downloaded here does the same on another machine, with <code>--head FILE</code>.</p>
+				<p class="panel-note"><a class="btn" href="/audit/head" download>Download head</a></p>
 			</section>
 		}
 		<section class="panel" aria-labelledby="audit-filter-h">

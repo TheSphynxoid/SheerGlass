@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -207,4 +208,31 @@ func auditRows(es []api.AuditEntry) []pages.AuditRow {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// auditHead is the newest entry of the organisation's log as one line, to keep
+// on another machine and compare with later (`sheerglass audit verify --head`).
+// The server says what it is: whoever controls it could say otherwise, which a
+// line kept elsewhere shows later.
+func (u *UI) auditHead(w http.ResponseWriter, r *http.Request, q *request) {
+	o, ok := u.orgReads(q.actor)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	line, err := o.auditHeadLine(r.Context())
+	if code, _ := api.ErrorStatus(err); err != nil && code != http.StatusInternalServerError {
+		http.Error(w, http.StatusText(code), code)
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if line == "" {
+		line = "# The audit log isn't signed yet, so it has no head to keep. A server signs it a quarter of an hour after it starts."
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="audit-head.txt"`)
+	_, _ = io.WriteString(w, line+"\n")
 }

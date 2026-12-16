@@ -125,6 +125,16 @@ func (o orgReader) setting(ctx context.Context, key string) (api.SettingView, er
 	return o.u.svc.Setting(ctx, o.a, key)
 }
 
+// auditHeadLine is the newest entry of the organisation's log as the line that
+// a machine outside the server keeps; "" before the log is signed.
+func (o orgReader) auditHeadLine(ctx context.Context) (string, error) {
+	p, err := o.u.svc.AuditProof(ctx, o.a, 1<<62, false)
+	if err != nil {
+		return "", err
+	}
+	return p.HeadLine, nil
+}
+
 // verifyAudit is the state of the organisation's audit log, now.
 func (o orgReader) verifyAudit(ctx context.Context) (logState, error) {
 	res, err := o.u.svc.VerifyAudit(ctx, o.a)

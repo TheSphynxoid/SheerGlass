@@ -499,12 +499,9 @@ listed.
   stop being published (their records and routes stay), as the default
   organisation's own do. Fix, if it matters: warn in that save when hosts
   are assigned.
-- **No machine outside remembers the audit log's head.** The log is signed with
-  a key that moves on, so its past can't be rewritten unseen. But nothing on the
-  machine notices that the newest entries were cut off while the server was
-  stopped, and whoever controls it can start another log.
-  Fix: the CLI and the nodes remember the last head they saw, and check that the
-  log continues it.
+- **Only the CLI remembers the audit log's head.** It notices a log that went
+  back or was replaced, but only when somebody runs it. Fix, if it matters: the
+  nodes remember the head too, and raise it.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
   organisation's settings, secrets, members, invites, tokens and sessions,
   but its audit chain is append-only and is kept, under an org id no

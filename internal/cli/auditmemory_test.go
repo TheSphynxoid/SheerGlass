@@ -1,0 +1,460 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
+)
+
+// proofLog is a real audit log, as a server has it.
+type proofLog struct {
+	dir string
+	st  *store.Store
+	l   *audit.Log
+}
+
+const proofOrg = "o1"
+
+func newProofLog(t *testing.T) *proofLog {
+	t.Helper()
+	p := openProofLog(t, t.TempDir())
+	if err := p.l.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func openProofLog(t *testing.T, dir string) *proofLog {
+	t.Helper()
+	st, err := storetest.Open(t, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return &proofLog{dir, st, audit.New(st, audit.WithSigner(audit.FileSigner(dir, storetest.Master)))}
+}
+
+// add writes n entries by actor.
+func (p *proofLog) add(t *testing.T, actor string, n int) {
+	t.Helper()
+	for range n {
+		if _, err := p.l.Append(context.Background(), audit.Entry{OrgID: proofOrg, Actor: actor, Action: "spec.put", Target: "galerie"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// copied is the same log in another folder: an attacker's copy, with every key.
+func (p *proofLog) copied(t *testing.T) *proofLog {
+	t.Helper()
+	dir := t.TempDir()
+	if err := p.st.Backup(context.Background(), filepath.Join(dir, "state.db")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{audit.KeyFile, audit.NextKeyFile, audit.HeadsFile, audit.NextHeadsFile} {
+		b, err := os.ReadFile(filepath.Join(p.dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, name), b, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return openProofLog(t, dir)
+}
+
+// proofServer serves a log's proof and the server's own verdict, and lies as
+// it is told.
+type proofServer struct {
+	mu   sync.Mutex
+	log  *proofLog
+	lie  func(entries bool, p *api.AuditProof)
+	gone bool // answers 404, as an older release does
+	deny bool // answers 403, as for a token without the right
+}
+
+func (s *proofServer) set(fn func(s *proofServer)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(s)
+}
+
+func serveProof(t *testing.T, h *harness, p *proofLog) *proofServer {
+	s := &proofServer{log: p}
+	h.mux.HandleFunc("GET /v1/audit/proof", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		switch {
+		case s.gone:
+			w.WriteHeader(http.StatusNotFound)
+			writeJSON(w, api.ErrorBody{Error: "not found"})
+			return
+		case s.deny:
+			w.WriteHeader(http.StatusForbidden)
+			writeJSON(w, api.ErrorBody{Error: "forbidden"})
+			return
+		}
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		entries := r.URL.Query().Get("entries") == "1"
+		limit := 5000
+		if entries {
+			limit = 500
+		}
+		sc := s.log.st.For(store.NewScope(proofOrg, store.AppSet{All: true}))
+		got, err := s.log.l.Proof(r.Context(), sc, after, limit, entries)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		out := api.AuditProof{LogID: got.LogID, Org: got.Org, After: got.After, Start: got.Start, Links: []api.AuditLink{}, Seq: got.Seq, Hash: got.Hash}
+		for _, k := range got.Links {
+			out.Links = append(out.Links, api.AuditLink{Seq: k.Seq, Content: k.Content, Salt: k.Salt, Entry: k.Entry})
+		}
+		if s.lie != nil && len(out.Links) > 0 { // a lie about entries
+			s.lie(entries, &out)
+		}
+		writeJSON(w, out)
+	})
+	h.mux.HandleFunc("GET /v1/audit/verify", answer(`{"verified":true,"state":"intact"}`))
+	return s
+}
+
+// memory is the CLI's memory file.
+func (h *harness) memory(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(h.cli.ConfigPath), auditMemoryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// remembered is the head the memory has for the harness's server, "" for none.
+func (h *harness) remembered(t *testing.T) string {
+	t.Helper()
+	for _, line := range strings.Split(h.memory(t), "\n") {
+		if f := strings.Fields(line); len(f) == 8 && f[0] == h.url {
+			return f[5] + " " + f[6] // seq and hash
+		}
+	}
+	return ""
+}
+
+func (h *harness) reset() { h.stdout.Reset(); h.stderr.Reset() }
+
+// A server that is the attacker's, with every key, can't make the CLI believe
+// that its log only grew.
+func TestCLIFindsEachAttack(t *testing.T) {
+	// Each case has its own logs: a, the one the CLI sees, at entry 5 and then
+	// 7; early, its database at entry 3; other, another history from entry 4
+	// on, up to 7; fresh, another log with 9 entries.
+	type logs struct{ a, early, other, fresh *proofLog }
+	for name, attack := range map[string]func(s *proofServer, l logs){
+		"another history, grown past the old number": func(s *proofServer, l logs) { s.log = l.other },
+		"an older database":                          func(s *proofServer, l logs) { s.log = l.early },
+		"another log id":                             func(s *proofServer, l logs) { s.log = l.fresh },
+		"a missing link": func(s *proofServer, _ logs) {
+			s.lie = func(_ bool, p *api.AuditProof) { p.Links = p.Links[1:] }
+		},
+		"a repeated link": func(s *proofServer, _ logs) {
+			s.lie = func(_ bool, p *api.AuditProof) { p.Links = append(p.Links[:1], p.Links...) }
+		},
+		"an extra link": func(s *proofServer, _ logs) {
+			s.lie = func(_ bool, p *api.AuditProof) {
+				p.Links = append(p.Links, api.AuditLink{Seq: p.Seq + 1, Content: strings.Repeat("ab", 32)})
+			}
+		},
+		"a changed link": func(s *proofServer, _ logs) {
+			s.lie = func(_ bool, p *api.AuditProof) { p.Links[0].Content = strings.Repeat("cd", 32) }
+		},
+		"no links": func(s *proofServer, _ logs) {
+			s.lie = func(_ bool, p *api.AuditProof) { p.Links = nil }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newProofLog(t)
+			a.add(t, "owner", 3)
+			l := logs{a: a, early: a.copied(t), other: a.copied(t), fresh: newProofLog(t)}
+			a.add(t, "owner", 2)
+			l.other.add(t, "mallory", 4)
+			l.fresh.add(t, "owner", 9)
+			h := newHarness(t)
+			s := serveProof(t, h, a)
+			if code := h.run("audit", "verify"); code != 0 {
+				t.Fatalf("the first look: exit %d: %s%s", code, h.stdout, h.stderr)
+			}
+			was := h.remembered(t)
+			a.add(t, "owner", 2) // the log grows meanwhile
+			s.set(func(s *proofServer) { attack(s, l) })
+			h.reset()
+			if code := h.run("audit", "verify"); code != exitOther {
+				t.Errorf("exit %d: %s%s", code, h.stdout, h.stderr)
+			}
+			if !strings.Contains(h.stderr.String(), "this computer") {
+				t.Errorf("it doesn't say what it saw: %s", h.stderr)
+			}
+			if now := h.remembered(t); now != was {
+				t.Errorf("the memory was overwritten: %q, was %q", now, was)
+			}
+		})
+	}
+}
+
+// The CLI checks each entry against its hash itself: the server's verdict is
+// only a second opinion.
+func TestCLIChecksEntriesItself(t *testing.T) {
+	a := newProofLog(t)
+	a.add(t, "owner", 3)
+	h := newHarness(t)
+	s := serveProof(t, h, a)
+	if code := h.run("audit", "verify"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	a.add(t, "owner", 2)
+	s.set(func(s *proofServer) {
+		s.lie = func(entries bool, p *api.AuditProof) {
+			if entries && len(p.Links) > 0 {
+				p.Links[0].Entry = strings.Replace(p.Links[0].Entry, "owner", "eve", 1)
+			}
+		}
+	})
+	h.reset()
+	if code := h.run("audit", "verify"); code != exitOther || !strings.Contains(h.stderr.String(), "entry 4") {
+		t.Errorf("exit %d: %s", code, h.stderr)
+	}
+	if !strings.Contains(h.stdout.String(), "audit chain intact") {
+		t.Errorf("the server's own verdict isn't shown: %s", h.stdout)
+	}
+}
+
+// A server can't make the remembered hash its starting point over another log.
+func TestLyingServerCannotReplayTheOldHash(t *testing.T) {
+	a := newProofLog(t)
+	a.add(t, "owner", 3)
+	other := a.copied(t)
+	a.add(t, "owner", 2)
+	other.add(t, "mallory", 4)
+	h := newHarness(t)
+	s := serveProof(t, h, a)
+	if code := h.run("audit", "verify"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	seq, hash, _ := strings.Cut(h.remembered(t), " ")
+	n, _ := strconv.ParseInt(seq, 10, 64)
+	s.set(func(s *proofServer) {
+		s.log = other
+		s.lie = func(_ bool, p *api.AuditProof) {
+			if p.After < n {
+				p.Links = p.Links[n-p.After:]
+			}
+			p.After, p.Start = n, hash
+		}
+	})
+	h.reset()
+	if code := h.run("audit", "verify"); code != exitOther {
+		t.Errorf("exit %d: %s%s", code, h.stdout, h.stderr)
+	}
+}
+
+// A server that gave proofs before and now gives none is reported. One that
+// never gave any is an older release, and nothing to worry about.
+func TestServerWithoutProof(t *testing.T) {
+	a := newProofLog(t)
+	a.add(t, "owner", 3)
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.Status{}) })
+	s := serveProof(t, h, a)
+	s.set(func(s *proofServer) { s.gone = true })
+	if code := h.run("audit", "verify"); code != 0 || strings.Contains(h.stderr.String(), "!") {
+		t.Errorf("never seen: exit %d: %s", code, h.stderr)
+	}
+	h.reset()
+	if code := h.run("status"); code != 0 || h.stderr.Len() > 0 {
+		t.Errorf("status, never seen: exit %d: %s", code, h.stderr)
+	}
+	s.set(func(s *proofServer) { s.gone = false })
+	h.reset()
+	if code := h.run("audit", "verify"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	s.set(func(s *proofServer) { s.gone = true })
+	h.reset()
+	if code := h.run("audit", "verify"); code != exitOther || !strings.Contains(h.stderr.String(), "no proof") {
+		t.Errorf("seen before: exit %d: %s", code, h.stderr)
+	}
+	h.reset()
+	if code := h.run("status"); code != 0 || !strings.Contains(h.stderr.String(), "no proof") {
+		t.Errorf("status, seen before: exit %d: %s", code, h.stderr)
+	}
+}
+
+// A conflict is never accepted by itself. With --accept-restart the new log is
+// remembered, and the old line stays. Other servers' lines are never touched,
+// and two CLIs at once leave a sound file.
+func TestMemoryKeepsConflicts(t *testing.T) {
+	a := newProofLog(t)
+	a.add(t, "owner", 3)
+	h := newHarness(t)
+	s := serveProof(t, h, a)
+	path := filepath.Join(filepath.Dir(h.cli.ConfigPath), auditMemoryFile)
+	elsewhere := "https://other.example.net:7700 sheerglass-audit-head 1 " + strings.Repeat("1", 64) + " o1 5 " + strings.Repeat("2", 64) + " 2026-12-01T00:00:00Z"
+	if err := os.WriteFile(path, []byte(elsewhere+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("audit", "verify"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	first := h.stdout.String() + h.stderr.String()
+	if !strings.Contains(first, "first time") || strings.Contains(first, "!") {
+		t.Errorf("the first look reads as a warning: %s", first)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
+		t.Errorf("the memory file: %v, %v", info, err)
+	}
+	was := h.remembered(t)
+
+	fresh := newProofLog(t)
+	fresh.add(t, "owner", 2)
+	s.set(func(s *proofServer) { s.log = fresh })
+	for range 2 {
+		h.reset()
+		if code := h.run("audit", "verify"); code != exitOther || !strings.Contains(h.stderr.String(), "--accept-restart") {
+			t.Errorf("another log id: exit %d: %s", code, h.stderr)
+		}
+	}
+	if h.remembered(t) != was || strings.Count(h.memory(t), " refused ") != 1 {
+		t.Errorf("after the conflict:\n%s", h.memory(t))
+	}
+	h.reset()
+	if code := h.run("audit", "verify", "--accept-restart"); code != 0 {
+		t.Fatalf("--accept-restart: exit %d: %s", code, h.stderr)
+	}
+	mem := h.memory(t)
+	if h.remembered(t) == was || !strings.Contains(mem, " replaced ") || !strings.Contains(mem, elsewhere) {
+		t.Errorf("after --accept-restart:\n%s", mem)
+	}
+
+	// Two at once.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cli := &CLI{Stdin: strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Runner: h.runner, ConfigPath: h.cli.ConfigPath}
+			for range 3 {
+				fresh.add(t, "owner", 1)
+				if code := cli.Run(context.Background(), []string{"audit", "verify"}); code != 0 {
+					t.Errorf("at once: exit %d: %s", code, cli.Stderr)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	m, err := readAuditMemory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, l := range m.lines {
+		if l.raw != "" {
+			t.Errorf("a damaged line: %q", l.raw)
+		}
+		if l.server == h.url && l.mark == "" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d current lines for the server:\n%s", n, h.memory(t))
+	}
+	if got := h.remembered(t); !strings.HasPrefix(got, "14 ") {
+		t.Errorf("remembered %q, want entry 14", got)
+	}
+
+	// A memory that can't be read is said, and not written over.
+	h2 := newHarness(t)
+	serveProof(t, h2, a)
+	if err := os.Mkdir(filepath.Join(filepath.Dir(h2.cli.ConfigPath), auditMemoryFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code := h2.run("audit", "verify"); code != 0 || !strings.Contains(h2.stderr.String(), auditMemoryFile) {
+		t.Errorf("an unreadable memory: exit %d: %s", code, h2.stderr)
+	}
+}
+
+// Two computers that were shown different histories find it when they compare
+// what they saw.
+func TestHeadFilesCompare(t *testing.T) {
+	a := newProofLog(t)
+	a.add(t, "owner", 3)
+	other := a.copied(t)
+	a.add(t, "owner", 2)
+	other.add(t, "mallory", 2)
+
+	one := newHarness(t)
+	serveProof(t, one, a)
+	head := filepath.Join(t.TempDir(), "head.txt")
+	if code := one.run("audit", "head", "--out", head); code != 0 {
+		t.Fatalf("audit head: exit %d: %s", code, one.stderr)
+	}
+	b, err := os.ReadFile(head)
+	if err != nil || !strings.HasPrefix(string(b), "sheerglass-audit-head 1 ") {
+		t.Fatalf("head file %q, %v", b, err)
+	}
+	two := newHarness(t)
+	serveProof(t, two, other)
+	if code := two.run("audit", "verify", "--head", head); code != exitOther {
+		t.Errorf("another history: exit %d: %s", code, two.stderr)
+	}
+	a.add(t, "owner", 3)
+	three := newHarness(t)
+	serveProof(t, three, a)
+	if code := three.run("audit", "verify", "--head", head); code != 0 {
+		t.Errorf("the same history, grown: exit %d: %s", code, three.stderr)
+	}
+}
+
+// Without the right to read the whole log, status says nothing about it.
+func TestQuietWithoutRights(t *testing.T) {
+	a := newProofLog(t)
+	a.add(t, "owner", 3)
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.Status{}) })
+	s := serveProof(t, h, a)
+	s.set(func(s *proofServer) { s.deny = true })
+	if code := h.run("status"); code != 0 || h.stderr.Len() > 0 || strings.Contains(h.stdout.String(), "audit") {
+		t.Errorf("exit %d: %s%s", code, h.stdout, h.stderr)
+	}
+	// With it, status remembers quietly, and a later status compares.
+	s.set(func(s *proofServer) { s.deny = false })
+	h.reset()
+	if code := h.run("status"); code != 0 || strings.Contains(h.stderr.String(), "!") {
+		t.Errorf("exit %d: %s", code, h.stderr)
+	}
+	if h.remembered(t) == "" {
+		t.Error("status remembered nothing")
+	}
+	s.set(func(s *proofServer) { s.log = newProofLog(t); s.log.add(t, "owner", 1) })
+	h.reset()
+	if code := h.run("status"); code != 0 || !strings.Contains(h.stderr.String(), "audit verify") {
+		t.Errorf("another log: exit %d: %s", code, h.stderr)
+	}
+}
+
+var _ = time.Now

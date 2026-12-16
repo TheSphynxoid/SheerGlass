@@ -391,6 +391,16 @@ code:
   guess old entries with (`TestProofGivesNothingToGuessWith`).
   `TestUpgradeJudgesTheAuditLog` (`cmd/sheerglassd`) stops an upgrade only for a
   log that was intact before it.
+- `internal/cli` guards what the CLI remembers of the audit log
+  (`auditmemory.go`). `TestCLIFindsEachAttack` has a server with every key show a
+  log that doesn't continue the remembered head, in each way, and
+  `TestCLIChecksEntriesItself` and `TestLyingServerCannotReplayTheOldHash` keep
+  the CLI from taking the server's word. `TestServerWithoutProof` reports a
+  server that stopped giving proofs, `TestMemoryKeepsConflicts` keeps a conflict
+  from being accepted without `--accept-restart` and the memory from being lost,
+  `TestHeadFilesCompare` compares heads kept elsewhere, and
+  `TestQuietWithoutRights` keeps `status` quiet for a token that can't read the
+  log.
 - `internal/notify` and `internal/api` guard notifications. A notifier never
   fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
   through `notify.Egress`, which refuses private addresses

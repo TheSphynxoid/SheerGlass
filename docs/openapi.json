@@ -399,6 +399,10 @@
             "description": "its hash",
             "type": "string"
           },
+          "head_line": {
+            "description": "HeadLine is the newest entry as the one line that a machine outside the server keeps (`sheerglass audit head`); \"\" before the log is signed.",
+            "type": "string"
+          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/AuditLink"

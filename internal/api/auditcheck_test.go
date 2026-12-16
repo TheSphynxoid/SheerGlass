@@ -446,6 +446,13 @@ func TestProofNeedsWholeLog(t *testing.T) {
 			t.Errorf("%d %s: verify says %v, the proof %v", i, name, verr, perr)
 		}
 	}
+	top, err := f.svc.AuditProof(ctx, OwnerActor(f.o1, SourceCLI), 1<<62, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, _, err := audit.ParseHead(top.HeadLine); err != nil || h.Seq != top.Seq || h.Hash != top.Hash || len(top.Links) != 0 {
+		t.Errorf("the head line %q: %+v, %v", top.HeadLine, h, err)
+	}
 	orgOwner := OwnerActor(f.o1, SourceCLI)
 	orgOwner.Operator = false
 	if _, err := f.svc.PlatformAuditProof(ctx, orgOwner, 0, false); err == nil {

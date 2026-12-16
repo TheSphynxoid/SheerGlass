@@ -56,6 +56,7 @@ var readRoutes = map[string]string{
 	"GET /apps/{app}/metrics.json": "/apps/galerie/metrics.json?range=1h",
 	"GET /apps/{app}/move":         "/apps/galerie/move",
 	"GET /audit":                   "/audit",
+	"GET /audit/head":              "/audit/head",
 	"GET /logs":                    "/logs",
 	"GET /logs/stream":             "/logs/stream?app=galerie&since=1h",
 	"GET /logs/metrics.json":       "/logs/metrics.json?app=galerie&range=1h",
