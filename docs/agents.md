@@ -71,8 +71,8 @@ work from memory or from a copied guide.
   sheerglass app <app>). Don't rely on what an earlier session saw.
 - If sheerglass is older than the server, ask me before you run
   sheerglass self-update --yes.
-- If "docs changes" is refused as wrong usage, sheerglass is older than
-  v0.19.0: tell me, and read https://<address>/docs/agents.md instead.
+- If sheerglass doesn't know "docs changes", it is older than v0.19.0: tell me,
+  and read https://<address>/docs/agents.md instead.
 ```
 
 A test keeps this guide in step with the CLI. Every `sheerglass` and
