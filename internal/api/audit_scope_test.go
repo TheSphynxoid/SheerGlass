@@ -498,8 +498,8 @@ func TestAppScopedAuditHasNoHashes(t *testing.T) {
 		}
 		want := c.salted && audit.DigestV3 < newestDigest(t, f)
 		for _, e := range es {
-			if (e.Hash != "") != want {
-				t.Errorf("%s: entry %d has a hash: %v, want %v", c.name, e.Seq, e.Hash != "", want)
+			if (e.Hash != "") != want || !want && e.PrevHash != "" {
+				t.Errorf("%s: entry %d has hash %v and prev_hash %v, want %v", c.name, e.Seq, e.Hash != "", e.PrevHash != "", want)
 			}
 		}
 	}
