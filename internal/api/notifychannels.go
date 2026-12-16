@@ -473,11 +473,15 @@ func (s *Service) testChannel(ctx context.Context, a Actor, cs channelSet, name 
 			testSends, int(testSendsFor/time.Minute))
 	}
 	t := notify.Target{Kind: c.Kind, Service: c.Service}
-	if t.URL, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelURLName(c.ID)); err != nil {
+	if t.URL, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelURLName(c.ID)); unreadable(err) {
+		return ChannelTestResult{}, serviceErr(KindConflict, "the stored URL of channel %q can't be read: set the URL again", c.Name)
+	} else if err != nil {
 		return ChannelTestResult{}, err
 	}
 	if c.Kind == notify.KindWebhook {
-		if t.Secret, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelSigningName(c.ID)); err != nil {
+		if t.Secret, err = s.vault.Resolve(ctx, cs.sc, notifyVaultApp, channelSigningName(c.ID)); unreadable(err) {
+			return ChannelTestResult{}, serviceErr(KindConflict, "the stored signing secret of channel %q can't be read: make a new secret", c.Name)
+		} else if err != nil {
 			return ChannelTestResult{}, err
 		}
 	}

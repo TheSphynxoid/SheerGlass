@@ -1664,6 +1664,12 @@ again repairs them:
   restarted, and saving the setting again repairs it. After that it doesn't
   start, and names the setting. Put back a backup of the state database
   ("Rolling back by hand", "Recovering a lost box").
+- **A notification channel's URL or signing secret:** the channel is turned
+  off, its waiting messages are dropped, and its list entry says what to do.
+  Set the URL again, or make a new signing secret, and turn the channel on. The
+  organisation's other channels go on, and tell of it. A mail server's password
+  that can't be read is like a mail server that is down: mail is tried again for
+  a day.
 - **A run, an import or a request that waits for approval:** it can't be
   carried out. Start it again. In a list, what can't be opened is shown as
   `(can't be opened)`.

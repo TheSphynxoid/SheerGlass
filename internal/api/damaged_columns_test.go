@@ -572,14 +572,25 @@ func (b *columnBox) readsWork(t *testing.T, d damage, orgs ...string) {
 	}
 	svc.deliver.beforeSend = func() { panic("a test sends nothing") }
 	passErr := svc.NotifyDeliver(ctx, time.Now())
+	if passErr != nil && len(orgs) > 1 { // with one organisation stopped, its own lane fails
+		t.Errorf("the notification pass: %v", passErr)
+	}
 	for _, o := range orgs {
 		mine := d.org == o && d.app == notifyVaultApp
 		var tried int
-		if err := store.Unscoped(b.st, "read the attempts").QueryRowContext(ctx, `SELECT attempts FROM notify_deliveries WHERE id=?`, "dl-"+o).Scan(&tried); err != nil {
+		var state string
+		if err := store.Unscoped(b.st, "read the attempts").QueryRowContext(ctx, `SELECT attempts, state FROM notify_deliveries WHERE id=?`, "dl-"+o).Scan(&tried, &state); err != nil {
 			t.Fatal(err)
 		}
-		if !mine && tried != 1 || mine && (tried != 0 || passErr == nil) {
-			t.Errorf("the channel of %s was tried %d times (%v)", o, tried, passErr)
+		if !mine && tried != 1 || mine && (tried != 0 || state != store.DeliveryDead) {
+			t.Errorf("the delivery of %s was tried %d times and is %s", o, tried, state)
+		}
+		cs, err := svc.NotifyChannels(ctx, OwnerActor(o, SourceCLI))
+		if err != nil || len(cs) != 1 {
+			t.Fatalf("the channels of %s: %+v, %v", o, cs, err)
+		}
+		if mine && (cs[0].Enabled || !strings.Contains(cs[0].DisabledReason, "can't be read")) || !mine && !cs[0].Enabled {
+			t.Errorf("the channel of %s is shown as %+v", o, cs[0])
 		}
 	}
 	// With a lost key it can note nothing of that organisation, and says so.
