@@ -38,10 +38,10 @@ func TestDeployRiskCodeAndData(t *testing.T) {
 			t.Fatalf("%s: the spec did not change", c.name)
 		}
 		r := deploy(c.spec)
-		if !r.Risky || !strings.Contains(r.Summary, c.want) {
+		if !r.Risky || !strings.Contains(holdSummary(r), c.want) {
 			t.Errorf("%s: %+v, want risky naming %q", c.name, r, c.want)
 		}
-		if strings.Contains(r.Summary, jobEnvValue) {
+		if strings.Contains(holdSummary(r), jobEnvValue) {
 			t.Errorf("%s: the summary carries a value", c.name)
 		}
 	}
@@ -113,7 +113,7 @@ func TestAgentDeployChangingUpdateIsHeld(t *testing.T) {
 	if r := deploy(with("stop-first")); r.Risky {
 		t.Errorf("unchanged update mode: risky (%s)", r.Summary)
 	}
-	if r := deploy(with("start-first")); !r.Risky || !strings.Contains(r.Summary, "the update mode of `api` changes") {
+	if r := deploy(with("start-first")); !r.Risky || !strings.Contains(holdSummary(r), "the update mode of `api` changes") {
 		t.Errorf("changed update mode: %+v", r)
 	}
 }
@@ -147,7 +147,7 @@ func TestAgentDeployComparesTheEffectiveUpdateMode(t *testing.T) {
 	if r := deploy(with("")); r.Risky {
 		t.Errorf("start-first to none (start-first with a health check): risky (%s)", r.Summary)
 	}
-	if r := deploy(with("stop-first")); !r.Risky || !strings.Contains(r.Summary, "the update mode of `api` changes") {
+	if r := deploy(with("stop-first")); !r.Risky || !strings.Contains(holdSummary(r), "the update mode of `api` changes") {
 		t.Errorf("start-first to stop-first: %+v", r)
 	}
 }

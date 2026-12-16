@@ -32,7 +32,7 @@ func TestDeployThatTakesAwayIsHeld(t *testing.T) {
 		{"a service with a domain", web + public, web, []string{"service `site` is removed and its domain `shop.example.com` goes"}},
 		{"a volume", full, web + worker + res + db, []string{"volume `files` is removed"}},
 		{"a database", full, web + worker + res + files, []string{"database `db` is removed"}},
-		{"everything but web", full, web, []string{"service `worker` is removed", "database `db` is removed", "volume `files` is removed"}},
+		{"everything but web", full, web, []string{"database `db` is removed", "volume `files` is removed", "service `worker` is removed"}},
 		{"a database's backups off", full, full + "    backup: {off: true}\n", []string{"the backups of `db` are turned off"}},
 		{"a volume's backups off", web + res + files, web + res + files + "    backup: {off: true}\n", []string{"the backups of `files` are turned off"}},
 		{"backups off, the target too", full + "    backup: {offbox: nas}\n", full + "    backup: {off: true}\n", []string{"the backups of `db` are turned off"}},
@@ -58,8 +58,8 @@ func TestDeployThatTakesAwayIsHeld(t *testing.T) {
 			if r.Risky != (c.want != nil) {
 				t.Fatalf("%+v, want risky %v", r, c.want != nil)
 			}
-			if got := strings.Split(strings.TrimPrefix(r.Summary, "deploy `shop`: "), "; "); r.Risky && !slices.Equal(got, c.want) {
-				t.Errorf("held for %q, want %q", got, c.want)
+			if r.Risky && (!strings.HasPrefix(r.Summary, "deploy `shop`") || !slices.Equal(r.Lines, c.want)) {
+				t.Errorf("held for %q, want %q", r.Lines, c.want)
 			}
 		})
 	}
@@ -84,7 +84,7 @@ func TestRemovedVolumeMountedAgainIsHeld(t *testing.T) {
 	}
 	r := assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "shop"}, nil,
 		DeployRequest{Spec: web + "  other:\n    image: nginx:1.27\n    mounts: {/in: files}\n" + vol}))
-	if !r.Risky || !strings.Contains(r.Summary, "the mounts of `other` change") {
+	if !r.Risky || !strings.Contains(holdSummary(r), "the mounts of `other` change") {
 		t.Errorf("%+v, want held for the mount", r)
 	}
 }

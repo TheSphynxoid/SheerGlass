@@ -55,8 +55,9 @@ type HeldRequest struct {
 // judged (the app's current deployment id for a deploy), so that an
 // approval is void once the target moves. SecretFields are the JSON paths
 // (such as "value" or "env.TOKEN") whose values are secret. Lines, when not
-// nil, is a plan's (plannedRisk): what follows from the call, each on a line
-// of its own below Summary, with every name in both between backticks.
+// nil, are what follows from the call, each on a line of its own below
+// Summary, what is lost first, with every name in both between backticks: a
+// plan's (plannedRisk), a deploy's and those of many settings.
 //
 // A name or a value that came from the request stands in Summary only as code,
 // codeImage or codeHost make it (TestRequestTextIsCode asks every rule).
@@ -70,9 +71,9 @@ type Risk struct {
 }
 
 // holdSummary is r's summary as an approval keeps it and shows it, to whoever
-// decides by it. Text that an agent wrote can't begin a line, and only a
-// plan has more than the one: a break in it is a space here, whichever rule
-// it comes from.
+// decides by it. Text that an agent wrote can't begin a line, and only the
+// rules that set Lines have more than the one: a break in it is a space here,
+// whichever rule it comes from.
 func holdSummary(r Risk) string {
 	if r.Lines == nil {
 		return oneLine(r.Summary)
@@ -416,13 +417,16 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 }
 
 // deployRisk judges putting sp (the spec as sent, before the domain
-// overrides) with images live in app: risky when a service is removed, its
+// overrides) with the images sent live in app: risky when a service is removed, its
 // image is not one running now, a volume or database is removed or changed
 // (resourceChanges), a service's domain changes, the set of secret names of a
 // service changes, where one runs does (placementOf, nodeChange), a network's
 // pinned address range does (subnetChanges), or one of the changes below.
+// Its lines say what is lost first, each thing on one of its own, then what
+// is new or changes, a few of each kind: an agent can add much, and must not
+// push a loss out of sight with it.
 // TargetGen is the app's current deployment.
-func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, images map[string]string) (Risk, error) {
+func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, sent map[string]string) (Risk, error) {
 	if checkApp(app) != nil {
 		return Risk{}, nil
 	}
@@ -438,93 +442,171 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		return Risk{}, nil // the deploy refuses it
 	}
 	deps, live, was, next := pl.deps, pl.live, pl.was, pl.next
-	var changes []string
-	// A service the new spec drops stops, and its domain is served no more:
-	// the ingress is rewritten on every deploy.
+	// The services that were there come before the ones that are added,
+	// however an agent names those.
+	var services, added []string
+	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
+		if _, ok := was[sn]; ok {
+			services = append(services, sn)
+		} else {
+			added = append(added, sn)
+		}
+	}
+	services = append(services, added...)
+	isAdded := func(sn string) bool { return slices.Contains(added, sn) }
+
+	// What is lost. A service the new spec drops stops, and its domain is
+	// served no more: the ingress is rewritten on every deploy.
+	res := resourceChanges(pl.prev, next)
+	lost := slices.Concat(res.databases, res.volumes)
+	gone := 0
 	for _, sn := range slices.Sorted(maps.Keys(was)) {
 		if _, ok := next.Services[sn]; ok {
 			continue
 		}
+		gone++
 		if d := domainOf(was[sn]); d != "" {
-			changes = append(changes, fmt.Sprintf("service %s is removed and its domain %s goes", code(sn), codeHost(d)))
+			lost = append(lost, fmt.Sprintf("service %s is removed and its domain %s goes", code(sn), codeHost(d)))
 		} else {
-			changes = append(changes, fmt.Sprintf("service %s is removed", code(sn)))
+			lost = append(lost, fmt.Sprintf("service %s is removed", code(sn)))
 		}
 	}
-	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
-		svc := next.Services[sn]
-		img := images[sn]
-		if img == "" {
-			img = svc.Image
-		}
-		if img != "" && img != live[sn] {
-			changes = append(changes, fmt.Sprintf("%s image changes to %s", code(sn), codeImage(img)))
-		}
-		old := was[sn]
-		if domainOf(svc) != domainOf(old) {
-			changes = append(changes, fmt.Sprintf("%s domain changes to %s", code(sn), hostOrNone(domainOf(svc))))
-		}
-		if !slices.Equal(specSecretNames(svc), specSecretNames(old)) {
-			changes = append(changes, fmt.Sprintf("the secret names of %s change", code(sn)))
-		}
-	}
-	// Code that runs and data it reaches: a job added or changed (it runs
-	// with its secrets, free of approval once stored), a health command or
-	// a mount changed. A removed job is not a change.
-	for _, jn := range slices.Sorted(maps.Keys(next.Jobs)) {
-		if c := jobChange(next.Jobs[jn], pl.jobs, jn); c != "" {
-			changes = append(changes, c)
-		}
-	}
-	// An app that holds secrets: a changed env could repoint where they go.
-	// Any app: a service moved to another network reaches other services.
-	secrets, err := s.appHoldsSecrets(ctx, sc, app, next, pl.prev)
-	if err != nil {
-		return Risk{}, err
-	}
-	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
-		svc, old := next.Services[sn], was[sn]
-		if secrets && !maps.Equal(svc.Env, old.Env) {
-			changes = append(changes, fmt.Sprintf("the env of %s changes", code(sn)))
-		}
-		if netOf(svc) != netOf(old) {
-			changes = append(changes, fmt.Sprintf("the network of %s changes to %s", code(sn), code(netOf(svc))))
-		}
-		// In any app, and for a service the stored spec does not name too:
-		// it decides which host gets the app's networks, data and secrets.
-		if placementOf(svc) != placementOf(old) {
-			changes = append(changes, fmt.Sprintf("the placement of %s changes to %s", code(sn), placementOf(svc)))
-		}
-		// A service that existed is compared by the mode its spec gives
-		// (updateMode), so a change from no update to the mode it already
-		// had is no change; a new one, by what it sets.
-		if _, existed := was[sn]; (existed && updateMode(svc) != updateMode(old)) || (!existed && svc.Update != "") {
-			changes = append(changes, fmt.Sprintf("the update mode of %s changes", code(sn)))
-		}
-		if !slices.Equal(healthCmd(svc), healthCmd(old)) {
-			changes = append(changes, fmt.Sprintf("the health command of %s changes", code(sn)))
-		}
-		if !maps.Equal(svc.Mounts, old.Mounts) {
-			changes = append(changes, fmt.Sprintf("the mounts of %s change", code(sn)))
-		}
-	}
-	changes = append(changes, resourceChanges(pl.prev, next)...)
-	changes = append(changes, subnetChanges(pl.prev, next)...)
+	lost = slices.Concat(lost, res.altered, res.backups)
 	moves, err := s.nodeChange(ctx, sc, app, next)
 	if err != nil {
 		return Risk{}, err
 	}
-	changes = append(changes, moves...)
-	r := Risk{Risky: len(changes) > 0}
+	lost = append(lost, moves...)
+
+	// What is new or changes. Code that runs and data it reaches: a job
+	// added or changed (it runs with its secrets, free of approval once
+	// stored), a health command or a mount changed. A removed job is not a
+	// change. An app that holds secrets: a changed env could repoint where
+	// they go. Any app: a service moved to another network reaches other
+	// services.
+	secrets, err := s.appHoldsSecrets(ctx, sc, app, next, pl.prev)
+	if err != nil {
+		return Risk{}, err
+	}
+	var images, addedImages, domains, names, envs, nets, places, modes, healths, mounts []string
+	for _, sn := range services {
+		svc, old := next.Services[sn], was[sn]
+		img := sent[sn]
+		if img == "" {
+			img = svc.Image
+		}
+		if img != "" && img != live[sn] {
+			if isAdded(sn) {
+				addedImages = append(addedImages, fmt.Sprintf("service %s is added with the image %s", code(sn), codeTag(img)))
+			} else {
+				images = append(images, fmt.Sprintf("%s image changes to %s", code(sn), otherImage(live[sn], img)))
+			}
+		}
+		if from, to := domainOf(old), domainOf(svc); from != "" && from != to {
+			lost = append(lost, fmt.Sprintf("%s domain changes from %s to %s", code(sn), codeHost(from), hostOrNone(to)))
+		} else if from != to {
+			domains = append(domains, fmt.Sprintf("%s domain changes to %s", code(sn), codeHost(to)))
+		}
+		if !slices.Equal(specSecretNames(svc), specSecretNames(old)) {
+			names = append(names, sn)
+		}
+		if secrets && !maps.Equal(svc.Env, old.Env) {
+			envs = append(envs, sn)
+		}
+		if netOf(svc) != netOf(old) {
+			nets = append(nets, fmt.Sprintf("the network of %s changes to %s", code(sn), code(netOf(svc))))
+		}
+		// In any app, and for a service the stored spec does not name too:
+		// it decides which host gets the app's networks, data and secrets.
+		if placementOf(svc) != placementOf(old) {
+			places = append(places, fmt.Sprintf("the placement of %s changes to %s", code(sn), placementOf(svc)))
+		}
+		// A service that existed is compared by the mode its spec gives
+		// (updateMode), so a change from no update to the mode it already
+		// had is no change; a new one, by what it sets.
+		if (!isAdded(sn) && updateMode(svc) != updateMode(old)) || (isAdded(sn) && svc.Update != "") {
+			modes = append(modes, sn)
+		}
+		if !slices.Equal(healthCmd(svc), healthCmd(old)) {
+			healths = append(healths, sn)
+		}
+		if !maps.Equal(svc.Mounts, old.Mounts) {
+			mounts = append(mounts, sn)
+		}
+	}
+	var jobs, addedJobs []string
+	for _, jn := range slices.Sorted(maps.Keys(next.Jobs)) {
+		if _, ok := pl.jobs[jn]; !ok {
+			addedJobs = append(addedJobs, fmt.Sprintf("job %s is added", code(jn)))
+		} else if c := jobChange(next.Jobs[jn], pl.jobs[jn], jn); c != "" {
+			jobs = append(jobs, c)
+		}
+	}
+	changed := slices.Concat(
+		fewLines(images, "changed image"), fewLines(addedImages, "added service"), fewLines(domains, "new domain"),
+		ofFew("the secret names of %s change", names), ofFew("the env of %s changes", envs), ofFew("the mounts of %s change", mounts),
+		ofFew("the health command of %s changes", healths), fewLines(jobs, "changed job"), fewLines(addedJobs, "added job"),
+		fewLines(nets, "changed network"), fewLines(places, "changed placement"), ofFew("the update mode of %s changes", modes),
+		// All of them: any one could cut the box off.
+		subnetChanges(pl.prev, next))
+
+	r := Risk{Risky: len(lost)+len(changed) > 0}
 	if len(deps) > 0 {
 		r.TargetGen = deps[0].ID
 	}
-	if r.Risky {
-		r.Summary = fmt.Sprintf("%s %s: %s", verb, code(app), strings.Join(changes, "; "))
-	} else {
+	if !r.Risky {
 		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, secret, job, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, code(app))
+		return r, nil
 	}
-	return r, nil
+	summary := verb + " " + code(app)
+	var counts []string
+	for _, c := range []struct {
+		n    int
+		what string
+	}{{len(res.databases), "database"}, {len(res.volumes), "volume"}, {gone, "service"}} {
+		if c.n > 0 {
+			counts = append(counts, plural(c.n, c.what))
+		}
+	}
+	if counts != nil {
+		summary += ", which takes away " + joinAnd(counts)
+	}
+	return Risk{Risky: true, Summary: summary, Lines: append(lost, changed...), TargetGen: r.TargetGen}, nil
+}
+
+// fewLines is the first lines, and one that says how many more there are of
+// what: an agent can make many.
+func fewLines(lines []string, what string) []string {
+	if len(lines) <= fewMax {
+		return lines
+	}
+	return append(slices.Clone(lines[:fewMax]), "and "+plural(len(lines)-fewMax, "more "+what))
+}
+
+// ofFew is one line about names, format with a few of them; none without.
+func ofFew(format string, names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf(format, fewNames(names))}
+}
+
+// codeTag is codeImage without the digest of an image whose tag says which it
+// is: the approval's list of images has all of it.
+func codeTag(image string) string {
+	name, _, pinned := strings.Cut(image, "@")
+	if pinned && strings.Contains(name[strings.LastIndex(name, "/")+1:], ":") {
+		image = name
+	}
+	return codeImage(image)
+}
+
+// otherImage is image, which takes the place of was.
+func otherImage(was, image string) string {
+	if t := codeTag(image); t != codeTag(was) || t == codeImage(image) {
+		return t
+	}
+	return "another one with the same tag, " + codeTag(image)
 }
 
 // deployPlan is what judging a deploy of a spec reads of app: its
@@ -618,13 +700,9 @@ func deployImages(pl deployPlan, images map[string]string) []HoldImage {
 	return out
 }
 
-// jobChange says how job j (named jn) differs from the stored jobs in what
+// jobChange says how job j (named jn) differs from the stored one in what
 // it runs or receives, by names only; "" when it does not.
-func jobChange(j spec.Job, was map[string]spec.Job, jn string) string {
-	old, ok := was[jn]
-	if !ok {
-		return fmt.Sprintf("job %s is added", code(jn))
-	}
+func jobChange(j, old spec.Job, jn string) string {
 	var what []string
 	if j.Service != old.Service {
 		what = append(what, "service")
@@ -657,43 +735,48 @@ func updateMode(s spec.Service) string {
 	return "stop-first"
 }
 
-// resourceKind is what a person calls r.
-func resourceKind(r spec.Resource) string {
-	if r.Postgres != "" {
-		return "database"
-	}
-	return "volume"
+// resourceLoss is what a deploy does to the volumes and databases an app has,
+// a line for each: those it removes, those whose owner or version it changes,
+// and those whose backups it turns off or (after them) whose policy it
+// changes.
+type resourceLoss struct {
+	databases, volumes, altered, backups []string
 }
 
 // resourceChanges says what next does to the volumes and databases of prev
-// (nil for a new app): one removed, its backups turned off or their policy
-// changed, a volume's owner or a database's version changed. A volume's size
-// is a figure nothing enforces, so it is no change, and a new one is none.
-func resourceChanges(prev, next *spec.App) []string {
+// (nil for a new app). A volume's size is a figure nothing enforces, so it is
+// no change, and a new one is none.
+func resourceChanges(prev, next *spec.App) resourceLoss {
+	var out resourceLoss
 	if prev == nil {
-		return nil
+		return out
 	}
-	var out []string
+	var policies []string
 	for _, rn := range slices.Sorted(maps.Keys(prev.Resources)) {
 		old := prev.Resources[rn]
 		r, ok := next.Resources[rn]
-		if !ok {
-			out = append(out, fmt.Sprintf("%s %s is removed", resourceKind(old), code(rn)))
+		switch {
+		case !ok && old.Postgres != "":
+			out.databases = append(out.databases, fmt.Sprintf("database %s is removed", code(rn)))
+			continue
+		case !ok:
+			out.volumes = append(out.volumes, fmt.Sprintf("volume %s is removed", code(rn)))
 			continue
 		}
 		if r.Postgres != old.Postgres {
-			out = append(out, fmt.Sprintf("the postgres version of %s changes", code(rn)))
+			out.altered = append(out.altered, fmt.Sprintf("the postgres version of %s changes", code(rn)))
 		}
 		if (r.Volume == nil) != (old.Volume == nil) || (r.Volume != nil && r.Volume.Owner != old.Volume.Owner) {
-			out = append(out, fmt.Sprintf("the volume of %s changes", code(rn)))
+			out.altered = append(out.altered, fmt.Sprintf("the volume of %s changes", code(rn)))
 		}
 		switch {
 		case r.Backup != nil && r.Backup.Off && (old.Backup == nil || !old.Backup.Off):
-			out = append(out, fmt.Sprintf("the backups of %s are turned off", code(rn)))
+			out.backups = append(out.backups, fmt.Sprintf("the backups of %s are turned off", code(rn)))
 		case (r.Backup == nil) != (old.Backup == nil) || (r.Backup != nil && *r.Backup != *old.Backup):
-			out = append(out, fmt.Sprintf("the backup policy of %s changes", code(rn)))
+			policies = append(policies, fmt.Sprintf("the backup policy of %s changes", code(rn)))
 		}
 	}
+	out.backups = append(out.backups, policies...)
 	return out
 }
 
@@ -1080,11 +1163,16 @@ func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest)
 		return Risk{}, nil
 	}
 	var r Risk
-	var risky, all []string
+	var risky, all, reset, changed []string
 	for _, k := range slices.Sorted(maps.Keys(body.Values)) {
 		all = append(all, k)
 		if riskySetting(k) {
 			risky = append(risky, k)
+			if string(body.Values[k]) == "null" {
+				reset = append(reset, code(k)+" goes back to its default")
+			} else {
+				changed = append(changed, code(k)+" changes")
+			}
 		}
 		if e, ok := settings.Lookup(k); ok && e.Secret {
 			r.SecretFields = append(r.SecretFields, "values."+k)
@@ -1093,9 +1181,13 @@ func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest)
 	if dryRun(req) {
 		return r, nil // nothing is saved
 	}
-	if len(risky) > 0 {
-		r.Risky, r.Summary = true, "change the settings "+strings.Join(codes(risky), ", ")
-	} else {
+	switch {
+	case len(risky) > fewMax:
+		// Each on its line. There are no more than there are settings.
+		return Risk{Risky: true, Summary: "change " + plural(len(risky), "setting"), Lines: append(reset, changed...), SecretFields: r.SecretFields}, nil
+	case len(risky) > 0:
+		r.Risky, r.Summary = true, "change the settings "+fewNames(risky)
+	default:
 		r.Summary = "change the settings " + fewNames(all)
 	}
 	return r, nil

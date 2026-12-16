@@ -1173,7 +1173,12 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   would send to); or saves a setting, whichever it is, except
   `ui.checklist.dismissed` and `cleanup.time`. A summary names what
   changes, never values. Names and images that came from the request stand
-  between backticks in it, and a long one is cut.
+  between backticks in it, and a long one is cut. A deploy's says first what
+  is lost, a line for each thing (a database, a volume or a service removed,
+  backups turned off or changed, a domain given up, a move to another node),
+  then what is new or changes, with a few names of each kind and how many
+  more there are. An image is shown by its tag there; the approval's list of
+  images has the digest.
 - **An image is an image reference.** A deploy or a run whose image isn't one
   (`[registry[:port]/]name[:tag][@sha256:...]`, the name in lower case) is
   refused with 400, an agent's before it is held. An app whose stored spec,

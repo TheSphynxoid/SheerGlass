@@ -71,7 +71,7 @@ func TestDeployToAnotherNodeIsHeld(t *testing.T) {
 				"deploy":   assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", path, nil, DeployRequest{Spec: spec})),
 				"redeploy": assess(t, f, agentOf("acct"), "Redeploy", held(t, "POST", "POST /v1/apps/{app}/redeploy", path, nil, RedeployRequest{})),
 			} {
-				if r.Risky != (c.want != "") || !strings.Contains(r.Summary, c.want) {
+				if r.Risky != (c.want != "") || !strings.Contains(holdSummary(r), c.want) {
 					t.Errorf("%s: %+v, want risky %v, saying %q", verb, r, c.want != "", c.want)
 				}
 			}
@@ -87,7 +87,7 @@ func TestDeployToAnotherNodeIsHeld(t *testing.T) {
 	f := newFixture(t, 0)
 	r := assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "new"}, nil,
 		DeployRequest{Spec: "name: new\nservices:\n  web:\n    image: nginx:1.27\n"}))
-	if strings.Contains(r.Summary, "moves from") {
+	if strings.Contains(holdSummary(r), "moves from") {
 		t.Errorf("a new app: %s", r.Summary)
 	}
 }

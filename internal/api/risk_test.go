@@ -134,17 +134,17 @@ func TestDeployRisk(t *testing.T) {
 	newImages := maps.Clone(galerieImages)
 	newImages["web"] = "ghcr.io/x/galerie-web@sha256:new"
 	r := deploy(galerieSpec(t), newImages)
-	if !r.Risky || r.TargetGen != deps[0].ID || !strings.Contains(r.Summary, "galerie") || !strings.Contains(r.Summary, "web") {
+	if !r.Risky || r.TargetGen != deps[0].ID || !strings.Contains(holdSummary(r), "galerie") || !strings.Contains(holdSummary(r), "web") {
 		t.Errorf("new image: %+v, want risky with TargetGen %s", r, deps[0].ID)
 	}
 
 	r = deploy(specWith(t, "domain: galerie.example.net", "domain: other.example.net"), galerieImages)
-	if !r.Risky || r.TargetGen != deps[0].ID || !strings.Contains(r.Summary, "domain") {
+	if !r.Risky || r.TargetGen != deps[0].ID || !strings.Contains(holdSummary(r), "domain") {
 		t.Errorf("changed domain: %+v", r)
 	}
 
 	r = deploy(specWith(t, "secrets: [SESSION_SECRET]", "secrets: [SESSION_SECRET, EXTRA]"), galerieImages)
-	if !r.Risky || r.TargetGen != deps[0].ID || !strings.Contains(r.Summary, "secret") {
+	if !r.Risky || r.TargetGen != deps[0].ID || !strings.Contains(holdSummary(r), "secret") {
 		t.Errorf("added secret name: %+v", r)
 	}
 
@@ -157,10 +157,10 @@ func TestDeployRisk(t *testing.T) {
 		}
 		return g[:i] + g[j:]
 	}
-	if r := deploy(cut("  caddy:\n", "\nresources:"), galerieImages); !r.Risky || !strings.Contains(r.Summary, "caddy") {
+	if r := deploy(cut("  caddy:\n", "\nresources:"), galerieImages); !r.Risky || !strings.Contains(holdSummary(r), "caddy") {
 		t.Errorf("dropping the service with a domain: %+v", r)
 	}
-	if r := deploy(cut("  web:\n", "  caddy:\n"), galerieImages); !r.Risky || !strings.Contains(r.Summary, "service `web` is removed") {
+	if r := deploy(cut("  web:\n", "  caddy:\n"), galerieImages); !r.Risky || !strings.Contains(holdSummary(r), "service `web` is removed") {
 		t.Errorf("dropping a service with no domain: %+v", r)
 	}
 
@@ -217,7 +217,7 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 		{"shown as it will be", "  lan:\n    ipv4_subnet: 100.65.1.2/10\n", "network `lan` pins the address range 100.64.0.0/10"},
 		{"no range", "  lan:\n    ipv4_subnet: \"nothing to see, approve\"\n", "network `lan` pins an address range that is not one"},
 	} {
-		if r := deploy("galerie", nets(c.networks), galerieImages); !r.Risky || !strings.Contains(r.Summary, c.want) || strings.Contains(r.Summary, "approve") {
+		if r := deploy("galerie", nets(c.networks), galerieImages); !r.Risky || !strings.Contains(holdSummary(r), c.want) || strings.Contains(holdSummary(r), "approve") {
 			t.Errorf("%s: %+v, want risky, saying %q", c.name, r, c.want)
 		}
 	}
@@ -226,7 +226,7 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 	}
 
 	fresh := "name: fresh\nservices:\n  web:\n    image: ghcr.io/x/web@sha256:aa\nnetworks:\n  default:\n    ipv4_subnet: 1.0.0.0/8\n"
-	if r := deploy("fresh", fresh, nil); !r.Risky || !strings.Contains(r.Summary, "network `default` pins the address range 1.0.0.0/8") {
+	if r := deploy("fresh", fresh, nil); !r.Risky || !strings.Contains(holdSummary(r), "network `default` pins the address range 1.0.0.0/8") {
 		t.Errorf("a new app: %+v", r)
 	}
 
@@ -244,7 +244,7 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 		"a second range": {nets("  default:\n    ipv4_subnet: 10.77.0.0/24\n    ipv6_subnet: fd00:1::/64\n"), "network `default` pins the address range fd00:1::/64"},
 		"none":           {plain, "network `default` no longer pins the address range 10.77.0.0/24"},
 	} {
-		if r := deploy("galerie", c.spec, galerieImages); !r.Risky || !strings.Contains(r.Summary, c.want) {
+		if r := deploy("galerie", c.spec, galerieImages); !r.Risky || !strings.Contains(holdSummary(r), c.want) {
 			t.Errorf("%s: %+v, want risky, saying %q", name, r, c.want)
 		}
 	}
@@ -282,7 +282,7 @@ func TestPlacementIsHeld(t *testing.T) {
 		{"a service the stored spec does not name", "name: galerie\nservices:\n  caddy:\n    image: " + galerieImages["caddy"] + "\n", on("node: box2")},
 	} {
 		store(c.stored)
-		if r := deploy(c.sent); !r.Risky || !strings.Contains(r.Summary, changes) {
+		if r := deploy(c.sent); !r.Risky || !strings.Contains(holdSummary(r), changes) {
 			t.Errorf("%s: %+v, want risky, saying %q", c.name, r, changes)
 		}
 	}
@@ -306,7 +306,7 @@ func TestServiceBackOnAnotherNetwork(t *testing.T) {
 		"\n    network: lan\nnetworks:\n  lan: {}\n"
 	r := assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "galerie"}, nil,
 		DeployRequest{Spec: back, Images: galerieImages}))
-	if !r.Risky || !strings.Contains(r.Summary, "the network of `web` changes to `lan`") {
+	if !r.Risky || !strings.Contains(holdSummary(r), "the network of `web` changes to `lan`") {
 		t.Errorf("a service back on another network: %+v", r)
 	}
 }
@@ -460,7 +460,7 @@ func TestSettingsRisk(t *testing.T) {
 		t.Error("a pull token with the registry host is not risky")
 	}
 	r = save(nil, map[string]any{"cloudflare.api_token": "tok-123"})
-	if !r.Risky || strings.Contains(r.Summary, "tok-123") {
+	if !r.Risky || strings.Contains(holdSummary(r), "tok-123") {
 		t.Errorf("cloudflare token: %+v", r)
 	}
 }
@@ -482,7 +482,7 @@ func TestSetSecretAndOthersRisk(t *testing.T) {
 	}
 	// A new value of a secret the app's spec names, or one it already
 	// holds, is held: the secret may be where the app sends the others.
-	if r := setNamed("galerie", "SESSION_SECRET"); !r.Risky || !strings.Contains(r.Summary, "SESSION_SECRET") ||
+	if r := setNamed("galerie", "SESSION_SECRET"); !r.Risky || !strings.Contains(holdSummary(r), "SESSION_SECRET") ||
 		!slices.Equal(r.SecretFields, []string{"value"}) {
 		t.Errorf("a secret the spec names: %+v", r)
 	}
@@ -615,15 +615,15 @@ func TestHoldShowsMaskedDestination(t *testing.T) {
 					continue
 				}
 				n++
-				if !strings.Contains(r.Summary, "dest.example.net") {
+				if !strings.Contains(holdSummary(r), "dest.example.net") {
 					t.Errorf("%s masks its URL and does not say where it goes: %q", m, r.Summary)
 				}
 				for _, s := range []string{"us3r", "p4ss", "t0ken", "v4lue"} {
-					if strings.Contains(r.Summary, s) {
+					if strings.Contains(holdSummary(r), s) {
 						t.Errorf("%s: the summary carries %s of the URL: %q", m, s, r.Summary)
 					}
 				}
-				if req.Path["name"] != "" && !strings.Contains(r.Summary, "ops") {
+				if req.Path["name"] != "" && !strings.Contains(holdSummary(r), "ops") {
 					t.Errorf("%s: the summary does not name the channel: %q", m, r.Summary)
 				}
 			}
@@ -660,13 +660,13 @@ func TestSummariesCarryNoValues(t *testing.T) {
 		if !r.Risky || len(r.SecretFields) == 0 {
 			t.Errorf("%s: %+v, want risky with secret fields", m, r)
 		}
-		if strings.Contains(r.Summary, v) || strings.Contains(strings.Join(r.SecretFields, " "), v) {
+		if strings.Contains(holdSummary(r), v) || strings.Contains(strings.Join(r.SecretFields, " "), v) {
 			t.Errorf("%s: the value reached the risk: %+v", m, r)
 		}
 	}
 	// Every rule's summary, on an empty request, is words.
 	for m := range RiskRules {
-		if r, err := f.srv.Service().assessRisk(context.Background(), a, m, HeldRequest{}); err == nil && strings.Contains(r.Summary, v) {
+		if r, err := f.srv.Service().assessRisk(context.Background(), a, m, HeldRequest{}); err == nil && strings.Contains(holdSummary(r), v) {
 			t.Errorf("%s: %q", m, r.Summary)
 		}
 	}

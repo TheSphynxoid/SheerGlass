@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"go/ast"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -60,12 +61,12 @@ func TestHeldTextStaysOnItsLine(t *testing.T) {
 			t.Fatalf("%s: holds = %+v, %v", what, hs, err)
 		}
 		sum := hs[0].Summary
-		if strings.ContainsAny(sum, "\n\r\u2028") || !strings.Contains(sum, r.shown) {
+		if strings.ContainsAny(sum, "\r\u2028") || strings.Contains("\n"+sum, "\n"+said) || !strings.Contains(sum, r.shown) {
 			t.Errorf("%s: summary = %q", what, sum)
 		}
 		for _, e := range auditActions(t, h.fixture, "approval.held") {
 			var data struct{ Summary string }
-			if err := json.Unmarshal([]byte(jsonBody(e.Data)), &data); err != nil || strings.Contains(data.Summary, "\n") || data.Summary == "" {
+			if err := json.Unmarshal([]byte(jsonBody(e.Data)), &data); err != nil || strings.Contains("\n"+data.Summary, "\n"+said) || data.Summary == "" {
 				t.Errorf("%s: the audit log says %q, %v", what, data.Summary, err)
 			}
 		}
@@ -75,9 +76,14 @@ func TestHeldTextStaysOnItsLine(t *testing.T) {
 	}
 }
 
-// The summary of every rule is cleaned where the hold is made, and only a
-// plan's has lines: a rule added later can't go round either.
-func TestOnlyPlansHaveLines(t *testing.T) {
+// linedRules are the functions that make a Risk with Lines, and how many each
+// makes. Their names are code in every line (TestRequestTextIsCode), and what
+// is lost comes first.
+var linedRules = map[string]int{"plannedRisk": 2, "deployRisk": 1, "saveSettingsRule": 1}
+
+// The summary of every rule is cleaned where the hold is made, and only the
+// rules listed have lines: a rule added later can't go round either.
+func TestOnlyListedRulesHaveLines(t *testing.T) {
 	if got := holdSummary(Risk{Summary: "a\u202eb\x1b[1m\u0085c `d`"}); got != "ab[1m c `d`" {
 		t.Errorf("a rule's summary = %q", got)
 	}
@@ -91,7 +97,7 @@ func TestOnlyPlansHaveLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	holds, plans := 0, 0
+	holds, lined := 0, map[string]int{}
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			in := ""
@@ -103,7 +109,7 @@ func TestOnlyPlansHaveLines(t *testing.T) {
 				case *ast.AssignStmt:
 					for _, l := range n.Lhs {
 						if sel, ok := l.(*ast.SelectorExpr); ok && sel.Sel.Name == "Lines" {
-							t.Errorf("%s sets Lines: only plannedRisk does, in the Risk it makes", in)
+							t.Errorf("%s sets Lines: a rule of linedRules does, in the Risk it makes", in)
 						}
 					}
 				case *ast.CompositeLit:
@@ -126,9 +132,7 @@ func TestOnlyPlansHaveLines(t *testing.T) {
 						switch {
 						case key == nil:
 						case typ == "Risk" && key.Name == "Lines":
-							if plans++; in != "plannedRisk" {
-								t.Errorf("%s makes a Risk with Lines: only plannedRisk does", in)
-							}
+							lined[in]++
 						case typ == "ApprovalHold" && key.Name == "Summary":
 							holds++
 							call, ok := kv.Value.(*ast.CallExpr)
@@ -142,8 +146,8 @@ func TestOnlyPlansHaveLines(t *testing.T) {
 			})
 		}
 	}
-	if holds != 1 || plans != 2 {
-		t.Errorf("found %d holds made and %d plans' risks, want 1 and 2: this test looks past them", holds, plans)
+	if holds != 1 || !maps.Equal(lined, linedRules) {
+		t.Errorf("found %d holds made and the Risks with Lines %v, want 1 and %v", holds, lined, linedRules)
 	}
 }
 
