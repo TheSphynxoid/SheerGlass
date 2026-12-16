@@ -83,7 +83,28 @@ jobs:
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   # The race detector, on its own so a race reads as one. It needs cgo,
-  # which the runner's gcc provides.
+  # which the runner's gcc provides. internal/api has by far the most tests,
+  # so they run in parts, a job each; race runs every other package. A new
+  # part is one more number in the list.
+  race-api:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sh scripts/test-shards.sh -race -timeout 20m ./internal/api ${{ matrix.part }}/${{ strategy.job-total }}
+
   race:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -97,12 +118,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # go test stops a package at 10 minutes by default; internal/api and
-      # internal/ui come within a few minutes of that under -race on a
-      # shared runner. The job's own limit stays the backstop.
-      - run: go test -race -timeout 25m ./...
-        env:
-          CGO_ENABLED: "1"
+      - run: sh scripts/test-shards.sh -race -timeout 20m others ./internal/api
 
   # The tests tagged docker (internal/runtime/docker, internal/ingress)
   # drive a real Docker daemon: the root code every node runs. The runner

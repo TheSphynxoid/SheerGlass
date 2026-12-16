@@ -22,11 +22,8 @@ jobs:
           cache: false
       - run: go vet ./...
       - run: go test ./...
-      # The race run and the Docker-tagged tests, as the test workflow
-      # runs them: a release is built only from a commit that passes both.
-      - run: go test -race -timeout 25m ./...
-        env:
-          CGO_ENABLED: "1"
+      # The Docker-tagged tests, as the test workflow runs them. Its race run
+      # is in the jobs race-api and race, and publish waits for them too.
       - run: go test -tags docker -timeout 15m ./internal/runtime/docker/ ./internal/ingress/
       # Builds everything but the signature; the signing key is not in this job.
       - run: sh scripts/release.sh build "$GITHUB_REF_NAME"
@@ -40,8 +37,44 @@ jobs:
             release-notes.md
           if-no-files-found: error
 
+  # The race run, as in the test workflow. A part that fails, is cancelled or
+  # does not run keeps publish from starting, so nothing is signed.
+  race-api:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sh scripts/test-shards.sh -race -timeout 20m ./internal/api ${{ matrix.part }}/${{ strategy.job-total }}
+
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sh scripts/test-shards.sh -race -timeout 20m others ./internal/api
+
   publish:
-    needs: build
+    needs: [build, race-api, race]
     environment: release
     runs-on: ubuntu-latest
     permissions:
