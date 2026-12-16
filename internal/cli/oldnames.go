@@ -193,8 +193,11 @@ func replaceFile(path string, was, now []byte) (err error) {
 	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, was) {
 		return errors.New("it changed meanwhile")
 	}
-	return os.Rename(tmp.Name(), path)
+	return renameSpec(tmp.Name(), path)
 }
+
+// renameSpec puts the new spec in place; a test sees what it is given.
+var renameSpec = os.Rename
 
 // specFollows takes the project along after an app was renamed (or moved)
 // from old to now on server: if the spec in this folder has the old name, it

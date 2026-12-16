@@ -718,6 +718,53 @@ func TestOldNameAfterAMove(t *testing.T) {
 	}
 }
 
+// TestMoveTargetNameRefusedAtSource: after a move as shop, a deploy under
+// shop in the organisation it left is refused as a former name, unless it
+// asks for a new app: a project whose file was changed before its person
+// signed in to the target makes no second app.
+func TestMoveTargetNameRefusedAtSource(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	deployPlain(t, r.fixture, "storefront")
+	r.moveApp(t, "storefront", "shop")
+	_, err := r.svc.Deploy(ctx, r.op, "shop", DeployRequest{Spec: plainSpec("shop")})
+	msg := renamed(t, "shop in the organisation it left", err, "")
+	if want := fmt.Sprintf(`"storefront" was moved to organisation acme as "shop" on %s. Nothing was deployed. To work with that app, sign in to that organisation. Only if a second, empty app called "shop" is wanted`, today()); !strings.HasPrefix(msg, want) {
+		t.Errorf("got  %s\nwant %s", msg, want)
+	}
+	if got := appNamesOf(t, r.fixture); strings.Contains(" "+got+" ", " shop ") {
+		t.Errorf("the apps: %s", got)
+	}
+	if _, err := r.svc.Deploy(ctx, r.op, "shop", DeployRequest{Spec: plainSpec("shop"), NewApp: true}); err != nil {
+		t.Errorf("a new app: %v", err)
+	}
+}
+
+// TestMovePlanWarnsOfAFormerName: a move onto a name that another app of the
+// target had says so in the plan, before anybody confirms it.
+func TestMovePlanWarnsOfAFormerName(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	deployPlain(t, r.fixture, "storefront")
+	if _, err := allApps(r.st, r.acme.ID).PutSpec(ctx, "shop", []byte(plainSpec("shop")), "olga"); err != nil {
+		t.Fatal(err)
+	}
+	inAcme := r.actor(t, r.acme.ID, r.olga.ID, "olga", true)
+	if _, err := r.svc.RenameApp(ctx, inAcme, "shop", RenameRequest{Name: "kiosk"}); err != nil {
+		t.Fatal(err)
+	}
+	want := `"shop" was another app's name in acme before: "kiosk" (renamed on ` + today() + `). A project that still has that name will deploy to this app once it is moved`
+	for name, warns := range map[string]bool{"shop": true, "boutique": false} {
+		p, err := r.svc.PlanMove(ctx, r.op, "storefront", MoveRequest{To: "acme", Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(p.Warnings, want) != warns || !warns && slices.ContainsFunc(p.Warnings, func(w string) bool { return strings.Contains(w, "another app's name") }) {
+			t.Errorf("as %s: %q", name, p.Warnings)
+		}
+	}
+}
+
 // TestProjectMayHaveTheOldName: the answer of a rename says what is left to
 // do, and the app says its former name for 30 days, or until a spec is
 // deployed under the new one; a redeploy, which sends none, changes nothing.

@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -260,16 +262,18 @@ type byteReader struct{ r io.Reader }
 
 func (b byteReader) Read(p []byte) (int, error) { return b.r.Read(p[:min(len(p), 1)]) }
 
-// TestRenameTakesTheProjectAlong: a rename, and a move with a new name, in a
-// folder whose spec has the old name, change it once told yes on a terminal
-// or with --update-spec. --yes alone, a no, another app's spec and none leave
-// the folder and say what is left to do. The command succeeds either way: the
-// app is renamed.
+// TestRenameTakesTheProjectAlong: a rename in a folder whose spec has the old
+// name changes it once told yes on a terminal or with --update-spec. --yes
+// alone, a no, another app's spec and none leave the folder and say what is
+// left to do. A move never changes it: this session is still signed in to the
+// organisation the app left, where the new name would make a second app. The
+// command succeeds either way.
 func TestRenameTakesTheProjectAlong(t *testing.T) {
 	const spec = "name: \"galerie\" # galerie\r\nservices:\n  web:\n    image: galerie\n"
 	changed := strings.Replace(spec, `"galerie"`, `"perline"`, 1)
 	other := strings.Replace(spec, `"galerie"`, "blog", 1)
 	rename, move := "apps rename galerie perline", "apps move galerie --to acme --name perline"
+	const moved = "left to do: run sheerglass org use acme first, then change name: in the project's sheerglass.yaml to perline and commit it; until then a deploy of this project does not reach the app"
 	const done, left = "still has to be committed", "left to do: change the name in the project's sheerglass.yaml to perline (name: perline) and commit it; a deploy under galerie does not reach this app, and may reach another one"
 	for _, c := range []struct{ name, args, answers, spec, want, says string }{
 		{"--yes", rename + " --yes", "", spec, spec, left},
@@ -280,10 +284,10 @@ func TestRenameTakesTheProjectAlong(t *testing.T) {
 		{"told no", rename, "y\nn\n", spec, spec, left},
 		{"another app's", rename + " --yes --update-spec", "", other, other, left},
 		{"no spec", rename + " --yes --update-spec", "", "", "", left},
-		{"move --yes", move + " --yes", "", spec, spec, left},
-		{"move asked", move, "y\ny\n", spec, changed, done},
-		{"move --update-spec", move + " --yes --update-spec", "", spec, changed, done},
-		{"move --json", move + " --yes --update-spec --json", "", spec, changed, done},
+		{"move --yes", move + " --yes", "", spec, spec, moved},
+		{"move asked", move, "y\ny\n", spec, spec, moved},
+		{"move --json", move + " --yes --json", "", spec, spec, moved},
+		{"move, another app's", move + " --yes", "", other, other, moved},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -376,9 +380,48 @@ func TestDeployOffersTheNewName(t *testing.T) {
 	if got.Spec != want || got.NewApp {
 		t.Errorf("deployed %+v", got)
 	}
-	for _, s := range []string{oldNameMsg, "change the name in " + filepath.Join(dir, SpecFile) + " to shop, and deploy to shop? [y/N]", "still has to be committed"} {
+	for _, s := range []string{oldNameMsg, "The app was renamed on " + h.url + ", in one organisation only: if the project is also deployed elsewhere as storefront, leave it. " +
+		"Change the name in " + filepath.Join(dir, SpecFile) + " to shop, and deploy to shop? [y/N]", "still has to be committed"} {
 		if !strings.Contains(h.stdout.String(), s) {
 			t.Errorf("stdout lacks %q: %s", s, h.stdout)
+		}
+	}
+}
+
+// TestSpecTempFile: the new file is written outside the project's folder
+// when it can be renamed from there, else beside it, as .sheerglass-tmp-*,
+// a name the docs tell what to do with.
+func TestSpecTempFile(t *testing.T) {
+	errno := syscall.EXDEV
+	if runtime.GOOS == "windows" {
+		errno = syscall.Errno(17) // ERROR_NOT_SAME_DEVICE
+	}
+	for _, other := range []bool{false, true} {
+		dir := writeSpec(t, oldSpec)
+		path := filepath.Join(dir, SpecFile)
+		var tried []string
+		renameSpec = func(from, to string) error {
+			tried = append(tried, from)
+			if other && len(tried) == 1 {
+				return &os.LinkError{Op: "rename", Old: from, New: to, Err: errno}
+			}
+			return os.Rename(from, to)
+		}
+		t.Cleanup(func() { renameSpec = os.Rename })
+		if _, err := changeSpecName(io.Discard, path, []byte(oldSpec), "shop"); err != nil {
+			t.Fatal(err)
+		}
+		last := tried[len(tried)-1]
+		if inside := filepath.Dir(last) == dir; inside != other || other && !strings.HasPrefix(filepath.Base(last), ".sheerglass-tmp-") {
+			t.Errorf("another volume %t: written as %s", other, last)
+		}
+		if b, _ := os.ReadFile(path); string(b) != strings.Replace(oldSpec, "storefront", "shop", 1) {
+			t.Errorf("the file is now %q", b)
+		}
+		for _, f := range tried {
+			if _, err := os.Stat(f); err == nil {
+				t.Errorf("left behind: %s", f)
+			}
 		}
 	}
 }
