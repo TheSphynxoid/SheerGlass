@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
@@ -111,7 +113,8 @@ func (c *CLI) deployName(ctx context.Context, cl *api.Client, path string, raw [
 		return nil, nil, &refused
 	}
 	fmt.Fprintln(c.Stdout, ae.Message)
-	if err := c.confirm(c.Stdout, fmt.Sprintf("change the name in %s to %s, and deploy to %s?", path, ae.RenamedTo, ae.RenamedTo)); err != nil {
+	if err := c.confirm(c.Stdout, fmt.Sprintf("The app was renamed on %s, in one organisation only: if the project is also deployed elsewhere as %s, leave it. Change the name in %s to %s, and deploy to %s?",
+		cl.BaseURL, app.Name, path, ae.RenamedTo, ae.RenamedTo)); err != nil {
 		return nil, nil, err
 	}
 	if raw, err = changeSpecName(c.Stdout, path, raw, ae.RenamedTo); err != nil {
@@ -177,7 +180,37 @@ func replaceFile(path string, was, now []byte) (err error) {
 	if !info.Mode().IsRegular() {
 		return errors.New("it is not a regular file")
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+SpecFile+"-*")
+	// Outside the project, where a crash leaves nothing a commit could take
+	// along, if it can be renamed from there; else beside it.
+	for _, dir := range []string{os.TempDir(), filepath.Dir(path)} {
+		if err = replaceFrom(dir, path, info.Mode().Perm(), was, now); !crossDevice(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// tmpPrefix starts the name of the temporary file written beside a spec; the
+// docs say that one a crash left can be deleted.
+const tmpPrefix = ".sheerglass-tmp-"
+
+// crossDevice reports whether err is a rename's refusal to move a file to
+// another volume.
+func crossDevice(err error) bool {
+	var e syscall.Errno
+	if !errors.As(err, &e) {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return e == 17 // ERROR_NOT_SAME_DEVICE
+	}
+	return e == syscall.EXDEV
+}
+
+// replaceFrom writes now to a temporary file in dir, with mode, and renames
+// it to path if path still holds was.
+func replaceFrom(dir, path string, mode os.FileMode, was, now []byte) (err error) {
+	tmp, err := os.CreateTemp(dir, tmpPrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -187,7 +220,7 @@ func replaceFile(path string, was, now []byte) (err error) {
 		}
 	}()
 	_, err = tmp.Write(now)
-	if err := errors.Join(err, tmp.Sync(), tmp.Close(), os.Chmod(tmp.Name(), info.Mode().Perm())); err != nil {
+	if err := errors.Join(err, tmp.Sync(), tmp.Close(), os.Chmod(tmp.Name(), mode)); err != nil {
 		return err
 	}
 	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, was) {

@@ -43,7 +43,7 @@ commands:
   apps [--json]
   apps rename <app> <new> [--yes] [--update-spec]
                                  (rename an app in this organisation; nothing restarts; its data keeps its name; --update-spec changes the name in ./sheerglass.yaml too)
-  apps move <app> --to <org> [--name N] [--yes] [--update-spec] [--json]
+  apps move <app> --to <org> [--name N] [--yes] [--json]
                                  (operators who own both: move an app and its records to another organisation; nothing restarts)
   app <app> [--json]
   status [--json]

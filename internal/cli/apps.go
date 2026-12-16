@@ -178,7 +178,7 @@ func (c *CLI) waitSettled(ctx context.Context, cl *api.Client, app string) error
 func (c *CLI) appsRename(ctx context.Context, args []string) error {
 	f := c.newFlags("apps rename", "apps rename <app> <new> [--yes] [--update-spec]")
 	yes := f.Bool("yes", false, "rename without asking; leaves ./"+SpecFile+" as it is")
-	update := f.Bool("update-spec", false, "also change the name in ./"+SpecFile+", if it has the old one")
+	update := f.Bool("update-spec", false, "also change the name in ./"+SpecFile+", if it has the old one (a "+tmpPrefix+"* file that a crash left beside it can be deleted)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -254,11 +254,10 @@ func printMovePlan(w io.Writer, p *api.MovePlan) {
 // appsMove moves an app into another organisation: it fetches the plan,
 // shows it, asks, and sends the digest of that plan.
 func (c *CLI) appsMove(ctx context.Context, args []string) error {
-	f := c.newFlags("apps move", "apps move <app> --to <org> [--name N] [--yes] [--update-spec] [--json]")
+	f := c.newFlags("apps move", "apps move <app> --to <org> [--name N] [--yes] [--json]")
 	to := f.String("to", "", "the organisation (slug) to move the app into")
 	name := f.String("name", "", "the app's name there (default: unchanged)")
-	yes := f.Bool("yes", false, "move without asking; leaves ./"+SpecFile+" as it is")
-	update := f.Bool("update-spec", false, "also change the name in ./"+SpecFile+", if it has the old one")
+	yes := f.Bool("yes", false, "move without asking")
 	jsonOut := f.Bool("json", false, "print the result as JSON")
 	pos, err := f.parse(args)
 	if err != nil {
@@ -301,13 +300,24 @@ func (c *CLI) appsMove(ctx context.Context, args []string) error {
 		if res.State != "" {
 			fmt.Fprintf(c.Stderr, "%s is still %s; run sheerglass org use %s, then sheerglass apps or ps to watch it\n", res.Name, res.State, res.To)
 		}
-		c.specFollows(c.Stderr, cl.BaseURL, res.App, res.Name, *update, !*yes)
+		moveFollows(c.Stderr, res)
 		return printJSON(c.Stdout, res)
 	}
 	fmt.Fprintf(c.Stdout, "moved %s to %s as %s (%d secrets followed)\n", res.App, res.To, res.Name, res.Secrets)
 	if res.State != "" {
 		fmt.Fprintf(c.Stdout, "%s is still %s; run sheerglass org use %s, then sheerglass apps or ps to watch it\n", res.Name, res.State, res.To)
 	}
-	c.specFollows(c.Stdout, cl.BaseURL, res.App, res.Name, *update, !*yes)
+	moveFollows(c.Stdout, res)
 	return nil
+}
+
+// moveFollows says what is left to do for the project after a move. Its file
+// is never changed: this session is still signed in to the organisation the
+// app left, where a deploy under the new name would make a second app.
+func moveFollows(out io.Writer, res *api.MoveResult) {
+	if res.Name == res.App {
+		fmt.Fprintf(out, "left to do: run sheerglass org use %s before the next deploy of this project; from this organisation it does not reach the app\n", res.To)
+		return
+	}
+	fmt.Fprintf(out, "left to do: run sheerglass org use %s first, then change name: in the project's %s to %s and commit it; until then a deploy of this project does not reach the app\n", res.To, SpecFile, res.Name)
 }

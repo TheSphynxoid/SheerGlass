@@ -695,6 +695,13 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if out.Warnings, err = s.moveBackups(ctx, to, sp, srcSnap, dstSnap, srcOrg.Slug, dstOrg.Slug); err != nil {
 			return err
 		}
+		// The target's apps that had the name: their projects deploy here.
+		if fs, err := s.renamedIn(ctx, to, tx, name); err != nil {
+			return err
+		} else if len(fs) > 0 {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%q was another app's name in %s before: %s. A project that still has that name will deploy to this app once it is moved",
+				name, dstOrg.Slug, formerList(fs)))
+		}
 
 		// 11. Its specs, fragments, legacy entries and state.
 		if name != app {

@@ -1476,15 +1476,20 @@ refused, so check the target before you confirm.
 
 After either, change `name:` in the project's `sheerglass.yaml` to the new
 name and commit it: a deploy under the old name does not reach this app. It is
-refused or, once another app has taken that name, goes to the other app. Run
-on a terminal in a folder whose `sheerglass.yaml` has the old name,
-`apps rename` and `apps move` offer to change it; `--update-spec` changes it
-without that question. `--yes` alone leaves the file and says what to change:
+refused or, once another app has taken that name, goes to the other app. After
+a move, run `sheerglass org use <target>` first: in the organisation the app
+left, its new name is refused like the old one, unless `--new-app` asks for a
+second app. `apps move` never changes the file; its plan warns when the new
+name was another app's in the target. Run on a terminal in a folder whose
+`sheerglass.yaml` has the old name, `apps rename` offers to change it;
+`--update-spec` changes it without that question. `--yes` alone leaves the file and says what to change:
 the same file may be deployed to another server or organisation, where the app
 still has the old name and the changed file would make a second one. Use
 `--update-spec` only when your person agreed to it. Only the name changes, the
 file is replaced whole or not at all, and the commit is left to you. A link to
-a file outside the folder is left alone.
+a file outside the folder is left alone. The new file is written outside the
+folder when that is on the same volume, else beside it: a `.sheerglass-tmp-*`
+file that a crash left there can be deleted.
 
 The API's answer says what is left to do in `next`, and in `warning` that the
 new name was another app's before, whose project may still deploy under it. For

@@ -35,10 +35,12 @@ var checksOldName = map[string]bool{"Deploy": true, "SetSecret": true}
 
 // formerApp is an app that had a name asked for: its name now, and since
 // when (zero when not known). org is the organisation (slug) it was moved
-// to, "" for an app of the caller's organisation.
+// to, "" for an app of the caller's organisation. from is set when the name
+// asked for was not the app's here but the one it was moved there as: the
+// app's name when it was moved.
 type formerApp struct {
-	name, org string
-	at        time.Time
+	name, org, from string
+	at              time.Time
 }
 
 // String is the app as a list of several names it.
@@ -102,11 +104,15 @@ func oldNameText(name string, fs []formerApp, deploy bool) string {
 		}
 		fmt.Fprintf(&b, "%q is a former name of more than one app: %s. %s. Find out which app is meant, and use its name now", name, strings.Join(all, ", "), nothing)
 	case f.org != "":
+		was := name
+		if f.from != "" {
+			was = f.from
+		}
 		as := ""
-		if f.name != name {
+		if f.name != was {
 			as = fmt.Sprintf(" as %q", f.name)
 		}
-		fmt.Fprintf(&b, "%q was moved to organisation %s%s%s. %s. To work with that app, sign in to that organisation", name, f.org, as, onDay(f.at), nothing)
+		fmt.Fprintf(&b, "%q was moved to organisation %s%s%s. %s. To work with that app, sign in to that organisation", was, f.org, as, onDay(f.at), nothing)
 	case deploy:
 		fmt.Fprintf(&b, "%q was renamed to %q%s. %s. To deploy to that app, change the name in sheerglass.yaml to %q (name: %s; ask first if the project isn't yours), then deploy again",
 			name, f.name, onDay(f.at), nothing, f.name, f.name)
@@ -305,6 +311,22 @@ func tiedAccess(d store.Dropped) string {
 // hadName is formerApps for sc, a's handle to read apps, whoever has the
 // name now.
 func (s *Service) hadName(ctx context.Context, sc *store.Scoped, st *store.Store, a Actor, name string) ([]formerApp, error) {
+	out, err := s.renamedIn(ctx, sc, st, name)
+	if err != nil {
+		return nil, err
+	}
+	away, err := s.movedAway(ctx, st, a, name)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, away...)
+	slices.SortStableFunc(out, func(x, y formerApp) int { return y.at.Compare(x.at) })
+	return out, nil
+}
+
+// renamedIn is hadName for the apps of sc alone (a handle on every app of an
+// organisation), without those moved away from it.
+func (s *Service) renamedIn(ctx context.Context, sc *store.Scoped, st *store.Store, name string) ([]formerApp, error) {
 	apps, err := sc.Apps(ctx)
 	if err != nil {
 		return nil, err
@@ -339,13 +361,17 @@ func (s *Service) hadName(ctx context.Context, sc *store.Scoped, st *store.Store
 			out = append(out, f)
 		}
 	}
-	away, err := s.movedAway(ctx, st, a, name)
-	if err != nil {
-		return nil, err
-	}
-	out = append(out, away...)
 	slices.SortStableFunc(out, func(x, y formerApp) int { return y.at.Compare(x.at) })
 	return out, nil
+}
+
+// formerList is fs as a list for a text.
+func formerList(fs []formerApp) string {
+	var all []string
+	for _, f := range fs {
+		all = append(all, f.String())
+	}
+	return strings.Join(all, ", ")
 }
 
 // nameChange is one rename, or one move into the organisation, of an app.
@@ -413,9 +439,14 @@ func (s *Service) movedAway(ctx context.Context, st *store.Store, a Actor, name 
 		case to != "":
 			id, renamed := holder[e.Target]
 			delete(holder, e.Target)
-			if e.Target == name || renamed && had[id] {
-				f := formerApp{org: to, at: e.At}
-				f.name, _ = e.Data["name"].(string)
+			// The name it was moved as counts too: a project changed to it
+			// before its person signed in to the target makes no app here.
+			as, _ := e.Data["name"].(string)
+			if e.Target == name || renamed && had[id] || as == name {
+				f := formerApp{org: to, at: e.At, name: as}
+				if e.Target != name && !(renamed && had[id]) {
+					f.from = e.Target
+				}
 				out = append(out, f)
 			}
 		}
