@@ -124,6 +124,10 @@ func TestHandlerStampsAndGates(t *testing.T) {
 	}
 }
 
+// rowsToCome are the releases with an entry whose row another branch brings to
+// docs/releasing.md. Take one out once its row is there.
+var rowsToCome = []string{"v0.18.1"}
+
 // Every release from v0.15.0 on has its entry, newest first, and the list is
 // at most one release ahead of the table in docs/releasing.md.
 func TestEveryReleaseHasItsChanges(t *testing.T) {
@@ -151,6 +155,11 @@ func TestEveryReleaseHasItsChanges(t *testing.T) {
 			released = append(released, v)
 		}
 	}
+	for _, v := range rowsToCome {
+		if !slices.Contains(released, v) {
+			released = append(released, v)
+		}
+	}
 	semver.Sort(released)
 	slices.Reverse(released)
 	if len(have) > 0 && len(released) > 0 && semver.Compare(have[0], released[0]) > 0 {
@@ -158,6 +167,31 @@ func TestEveryReleaseHasItsChanges(t *testing.T) {
 	}
 	if len(released) < 10 || !slices.Equal(have, released) {
 		t.Errorf("docs/changes.md has %v, docs/releasing.md %v", have, released)
+	}
+}
+
+// What an agent that knows an older release would do wrong is in the entry of
+// the release that changed it: no other test can see that it is missing.
+func TestChangesTellWhatGoesWrong(t *testing.T) {
+	b, err := fs.ReadFile(FS(), ChangesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := map[string]string{}
+	for _, r := range Changes(b) {
+		entry[r.Version] = strings.Join(strings.Fields(r.Changes), " ")
+	}
+	for v, wants := range map[string][]string{
+		"v0.17.0": {"change `name:` in the project's `sheerglass.yaml` before the next deploy", "a wildcard (`*.example.com`) or a `{placeholder}` is refused", "moves at most once"},
+		"v0.18.0": {"Upgrade every node's agent"},
+		"v0.18.1": {"former name", "`sheerglass deploy --new-app`", "Docker 25 or newer", "Upgrade every node's agent"},
+		"v0.19.0": {"Tell your person at once when `status` has a `security-problem` warning"},
+	} {
+		for _, w := range wants {
+			if !strings.Contains(entry[v], w) {
+				t.Errorf("the entry %s lacks %q", v, w)
+			}
+		}
 	}
 }
 

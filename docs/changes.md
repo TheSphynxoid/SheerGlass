@@ -27,15 +27,35 @@ release you know. The whole story of a release is in
 - New: `sheerglass upgrade --check` makes the box look for releases now. It is
   an operator's; an agent is refused it.
 - `sheerglass status` and `sheerglass upgrade` warn when the server has a
-  known security problem, and name the version that fixes it. "Not known" is a
+  known security problem, and name the version that fixes it. Tell your person
+  at once when `status` has a `security-problem` warning. "Not known" is a
   warning, never "safe".
 - A server behind a strict firewall must reach `github.com` and
   `release-assets.githubusercontent.com` too.
 - A server set up with v0.19.0 or later installs patch releases by itself
   (`updates.auto_patch`). An older one keeps its setting.
 
+## v0.18.1
+
+- An app's former name does nothing any more: a command, deploy, secret or
+  override under it is refused (404), and the answer names the app's present
+  name. Use that one, and correct `name:` in the project's `sheerglass.yaml`.
+- A new app on a name that another app once had needs
+  `sheerglass deploy --new-app` (`"new_app": true` in the API), and an agent's
+  waits for approval. A script that renames an app and deploys a new one under
+  the old name has to add it.
+- `sheerglass audit --app` with a former name is an error, no longer an empty
+  list.
+- SheerGlass needs Docker 25 or newer on every node. Nothing is refused on an
+  older one, so look (`docker version`) and tell your person.
+- Upgrade every node's agent too. With an older agent on Docker 25 to 28, a
+  deploy of a service with a health check waits until it times out.
+- A `HEALTHCHECK` in an image counts as a health check.
+
 ## v0.18.0
 
+- Upgrade every node's agent too: an older one reports no disk use and no
+  restarts, and removes no images.
 - More of what an agent does waits for approval: saving any setting but
   `ui.checklist.dismissed` and `cleanup.time`, and a deploy that changes where
   a service runs, changes a pinned address range, removes a service, a volume
@@ -94,6 +114,15 @@ release you know. The whole story of a release is in
   `sheerglass apps move` (a person's, never an agent's). Nothing restarts, and
   containers and data keep their names: don't work out a container's or a
   volume's name from the app's present name.
+- After a rename or a move, change `name:` in the project's `sheerglass.yaml`
+  before the next deploy. Until v0.18.0 a deploy under the old name makes a
+  second, empty app; from v0.18.1 on it is refused.
+- An app moves at most once, and not back. Backups from before the move stay in
+  the first organisation.
+- A domain must be a plain host name: a wildcard (`*.example.com`) or a
+  `{placeholder}` is refused.
+- With telemetry on, lines that an app sends over OTLP are no longer in
+  `sheerglass logs`.
 - A command fails with an exit code that says why: 2 for a wrong command line
   (it was 1), 3 not found, 4 not allowed, 5 a conflict, 6 waiting for
   approval. With `--json`, the error is one JSON object on stderr.
