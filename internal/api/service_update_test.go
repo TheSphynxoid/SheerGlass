@@ -163,6 +163,14 @@ func TestRequestUpdateRefusals(t *testing.T) {
 		t.Fatalf("stale running status blocked a request: %v", err)
 	}
 	os.Remove(u.paths.Request)
+	// Cut off while the clock was ahead.
+	for _, st := range []string{upgrade.StateFetching, upgrade.StateVerified, upgrade.StateUpgrading} {
+		u.status(t, st, "v0.4.2", time.Now().UTC().Add(720*time.Hour))
+		if err := u.owner.RequestUpdate(ctx, "v0.4.2"); err != nil {
+			t.Fatalf("%s from the future blocked a request: %v", st, err)
+		}
+		os.Remove(u.paths.Request)
+	}
 	for _, st := range []string{upgrade.StateFailed, upgrade.StateRolledBack, upgrade.StateCompleted, upgrade.StateRequested} {
 		u.status(t, st, "v0.4.1", time.Now().UTC())
 		if err := u.owner.RequestUpdate(ctx, "v0.4.2"); err != nil {
@@ -263,6 +271,10 @@ func TestAutoPatchDecision(t *testing.T) {
 		{"running upgrade", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateUpgrading, To: "v0.4.1", At: now}, false, true, ""},
 		// A failure before anything changed (no backup) is retried a day later.
 		{"pre-change failure, fresh", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateFailed, From: "v0.4.0", To: "v0.4.2", At: now.Add(-23 * time.Hour)}, false, true, ""},
+		{"pre-change failure, from when the clock was ahead", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateFailed, From: "v0.4.0", To: "v0.4.2", At: now.Add(720 * time.Hour)}, false, true, "v0.4.2"},
+		{"pre-change failure, a little ahead", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateFailed, From: "v0.4.0", To: "v0.4.2", At: now.Add(time.Minute)}, false, true, ""},
+		{"failure with a backup, from when the clock was ahead", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateFailed, From: "v0.4.0", To: "v0.4.2", Backup: "/b", At: now.Add(720 * time.Hour)}, false, true, ""},
+		{"cut off while the clock was ahead", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateFetching, From: "v0.4.0", To: "v0.4.2", At: now.Add(720 * time.Hour)}, false, true, "v0.4.2"},
 		{"pre-change failure, a day old", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateFailed, From: "v0.4.0", To: "v0.4.2", At: now.Add(-24 * time.Hour)}, false, true, "v0.4.2"},
 		{"pre-change failure, older", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateFailed, From: "v0.4.0", To: "v0.4.2", At: now.Add(-72 * time.Hour)}, false, true, "v0.4.2"},
 		{"failure with a backup, old", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateFailed, From: "v0.4.0", To: "v0.4.2", Backup: "/b", At: now.Add(-72 * time.Hour)}, false, true, ""},

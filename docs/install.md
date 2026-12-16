@@ -1363,8 +1363,10 @@ Its progress is in `/var/lib/sheerglass-update/status.json` (`state` is
 directory once there is one). A refused request leaves the service
 successful, with the reason in `status.json`; nothing on the box changes
 before step 4. A `fetching`, `verified` or `upgrading` status older than 75
-minutes (the service's 60-minute limit plus time to stop) never finished: the next request or check
-marks it `failed`, "interrupted"; the newest backup's `upgrade.log` says how
+minutes (the service's 60-minute limit plus time to stop), or dated more than
+5 minutes in the future because the clock was wrong, never finished: you can
+ask for the upgrade again at once (`sheerglass upgrade`, or the Updates page), and the next check
+marks it `failed`, "interrupted". The newest backup's `upgrade.log` says how
 far it got. The full log is in the journal:
 
 ```sh

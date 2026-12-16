@@ -384,3 +384,20 @@ func TestSelfUpgradeRefusedBeforeAnyChangeCountsAsAFailure(t *testing.T) {
 		t.Fatalf("result %+v", res)
 	}
 }
+
+// A box upgrade runs and the clock was set back: its status says nothing,
+// and the lock still keeps the agent's own upgrade out. Cut off, it doesn't.
+func TestSelfUpgradeToWithAStatusFromTheFuture(t *testing.T) {
+	for _, locked := range []bool{true, false} {
+		b := newSelfBox(t, "v0.5.0")
+		b.locked = locked
+		if err := upgrade.WriteStatus(filepath.Join(b.s.updateDir, updateStatus),
+			upgrade.Status{State: upgrade.StateUpgrading, At: b.s.now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		err := b.s.fetchAndStage(context.Background(), "v0.6.0")
+		if locked != (err != nil) || locked != (len(b.execs) == 0) || locked != (len(b.src.fetched) == 0) {
+			t.Errorf("locked %v: %v, fetched %v, started %v", locked, err, b.src.fetched, b.execs)
+		}
+	}
+}

@@ -276,6 +276,11 @@ func TestRunningAndStaleAfter(t *testing.T) {
 		{&Status{State: StateFetching, At: now.Add(-74 * time.Minute)}, true},
 		{&Status{State: StateUpgrading, At: now.Add(-76 * time.Minute)}, false},
 		{&Status{State: StateVerified, At: now}, true},
+		// Ahead by a little, the clock was corrected; by more, it was wrong.
+		{&Status{State: StateFetching, At: now.Add(5 * time.Minute)}, true},
+		{&Status{State: StateFetching, At: now.Add(5*time.Minute + time.Second)}, false},
+		{&Status{State: StateVerified, At: now.Add(time.Hour)}, false},
+		{&Status{State: StateUpgrading, At: now.Add(30 * 24 * time.Hour)}, false},
 		{&Status{State: StateFailed, At: now}, false},
 	} {
 		if got := Running(c.s, now); got != c.want {

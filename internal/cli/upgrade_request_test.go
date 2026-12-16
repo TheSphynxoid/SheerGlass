@@ -233,6 +233,19 @@ func TestUpgradeStopsWhenTheBoxNeverStartsTheRequest(t *testing.T) {
 	}
 }
 
+// The attempt before was cut off while the box's clock was ahead.
+func TestUpgradeFollowsAfterAStatusFromTheFuture(t *testing.T) {
+	h := newHarness(t)
+	h.cli.UpgradeTimeout = testwait.Ceiling
+	cut := st("failed", "interrupted", 30*24*60)
+	box := &fakeBox{infos: []api.UpdateInfo{info(cut), info(cut), info(st("fetching", "", 2)), info(st("failed", "no such release", 5))}}
+	box.install(h)
+	code := h.run("upgrade", "--yes")
+	if e := h.stderr.String(); code == 0 || !strings.Contains(e, "no such release") || strings.Contains(e, "interrupted") {
+		t.Fatalf("exit %d: %s", code, e)
+	}
+}
+
 func TestUpgradeKeepsWaitingWhileTheRequestIsPending(t *testing.T) {
 	h := newHarness(t)
 	h.cli.UpgradeStall = time.Minute
