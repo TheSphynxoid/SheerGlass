@@ -624,7 +624,7 @@ Stays: an agent's request to copy the secret 'API_KEY' into 'blog': it fails.`, 
 // for a value made before the app was there.
 func TestRemovePlanNamesWhatOutlivesTheApp(t *testing.T) {
 	h := newHoldFixture(t)
-	h.heldID(t, "POST", "/v1/apps/shop/secrets/API_KEY/fill", "")
+	fill := h.heldID(t, "POST", "/v1/apps/shop/secrets/API_KEY/fill", "")
 	undeployed(t, h.fixture, "shop")
 	p := removePlan(t, h.fixture, "shop")
 	if want := []string{"an agent's request from before the app was there, for a value for the secret `API_KEY`: approving it makes an app of this name again"}; !slices.Equal(p.Requests, want) || p.Approvals != 0 {
@@ -646,6 +646,19 @@ func TestRemovePlanNamesWhatOutlivesTheApp(t *testing.T) {
 	}
 	if len(removePlan(t, h.fixture, "shop").Requests) != 1 || removePlan(t, h.fixture, "shop").Digest == p.Digest {
 		t.Error("a request that is over still counts")
+	}
+	// Another request with the same words is another plan.
+	was := removePlan(t, h.fixture, "shop")
+	if err := allApps(h.st, org).DecideHold(context.Background(), fill, "denied", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := allApps(h.st, org).PutHoldCapped(context.Background(), store.ApprovalHold{ID: "again", OrgID: org, GrantID: "g", AccountID: h.person.ID,
+		Method: fillMethod, RequestHash: "h", State: "pending", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour),
+		MaskedRequest: json.RawMessage(`{"path":{"app":"shop","name":"API_KEY"}}`)}, maxPendingHolds); err != nil {
+		t.Fatal(err)
+	}
+	if now := removePlan(t, h.fixture, "shop"); !slices.Equal(now.Requests, was.Requests) || now.Digest == was.Digest {
+		t.Errorf("another request: %q, the same digest as %q", now.Requests, was.Requests)
 	}
 }
 
@@ -670,6 +683,12 @@ func TestRemovalSaysTheCostliestFirst(t *testing.T) {
 			t.Fatalf("set %s = %d %s", name, code, out)
 		}
 	}
+	// The oldest first, so that what was there before is named.
+	for _, name := range []string{"web.ZONE", "web.AREA"} {
+		if err := h.owner.SetEnv(ctx, "shop", name, "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	p := removePlan(t, h.fixture, "shop")
 	if len(p.Secrets) != 61 {
 		t.Errorf("%d secrets, want every one in the plan", len(p.Secrets))
@@ -680,6 +699,7 @@ func TestRemovalSaysTheCostliestFirst(t *testing.T) {
 	}
 	want := []string{"remove the app `shop`, which was never deployed, for good",
 		"61 secrets deleted, whose values can't be brought back: `API_KEY`, `AA_NOTHING_ELSE_IS_AFFECTED_00`, `AA_NOTHING_ELSE_IS_AFFECTED_01` and 58 more, which the app's Env and secrets page lists.",
+		"2 environment values deleted: `web.env.ZONE` and `web.env.AREA`.",
 		"Access that ends: token `z 'both'` (also serves `blog`).",
 		"Access that ends: token `a-shop`."}
 	if got := strings.Split(hold.Summary, "\n"); !slices.Equal(got, want) {

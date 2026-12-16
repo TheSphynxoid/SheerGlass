@@ -813,6 +813,18 @@ func TestDeletionTakesNoLockInItsTransaction(t *testing.T) {
 	gets("the deletion", func() error { return <-deleted })
 }
 
+// The digest is of these runs and requests, though the plan only counts them.
+func TestDeletePlanDigestHasWhatIsCounted(t *testing.T) {
+	seen := map[string]bool{}
+	for _, u := range []secretUses{{}, {runs: []string{"a"}}, {runs: []string{"b"}}, {holds: []string{"a"}}, {holds: []string{"b"}}} {
+		p, err := newDeletePlan("shop", "id", secrets.Masked{Name: "API_KEY"}, u)
+		if err != nil || seen[p.Digest] {
+			t.Errorf("runs %q and requests %q have the digest of others (%v)", u.runs, u.holds, err)
+		}
+		seen[p.Digest] = true
+	}
+}
+
 // What follows for the tunnel: with Cloudflare on, the next deploy of a
 // domain gets the token again, and SheerGlass's own address may use it.
 func TestTunnelAfter(t *testing.T) {
