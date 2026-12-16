@@ -116,7 +116,8 @@ The release holds these assets:
 - `sheerglassd-linux-amd64`, `sheerglassd-linux-arm64`
 - `sheerglass-agent-linux-amd64`, `sheerglass-agent-linux-arm64`
 - `sheerglass-linux-amd64`, `sheerglass-linux-arm64`, `sheerglass-darwin-amd64`,
-  `sheerglass-darwin-arm64`, `sheerglass-windows-amd64.exe` (the CLI)
+  `sheerglass-darwin-arm64`, `sheerglass-windows-amd64.exe` (the CLI; its icon
+  and the version in its file properties come from `tools/winres`)
 - `release.json`: the version, the git commit and the database schema number
 - `security-notice.json`: the list of every security fix so far
 - `SHA256SUMS` and `SHA256SUMS.sig`

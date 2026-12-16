@@ -112,7 +112,15 @@ for arch in amd64 arm64; do
 	build linux $arch sheerglass-agent sheerglass-agent
 	build linux $arch sheerglass sheerglass
 done
+# The Windows program's icon and file properties (tools/winres). `go build`
+# links a .syso it finds beside the source, so it is there for this build
+# alone: left behind, it would give a later build an old version.
+res=cmd/sheerglass/rsrc_windows_amd64.syso
+trap 'rm -f "$res"' EXIT
+trap 'exit 1' HUP INT TERM
+go run ./tools/winres -version "$version" -out "$res"
 build windows amd64 sheerglass sheerglass.exe
+rm -f "$res"
 # The CLI for macOS too.
 for arch in amd64 arm64; do
 	build darwin $arch sheerglass sheerglass
