@@ -160,7 +160,10 @@ func TestPlatformStatusWords(t *testing.T) {
 		}, []string{"Certificate    expired 2026-12-15 (checked 5h ago)"}},
 		{func(o *api.PlatformOverview) {
 			o.Certificate = api.PlatformCertificate{State: "unreadable", CheckedAt: ago(5 * time.Minute)}
-		}, []string{"Certificate    unknown: it could not be read (checked 5m ago)"}},
+		}, []string{"Certificate    unknown: it could not be read (tried 5m ago)"}},
+		{func(o *api.PlatformOverview) {
+			o.Certificate = api.PlatformCertificate{State: "unreadable", Expires: ago(-60 * 24 * time.Hour), CheckedAt: ago(5 * time.Minute), ReadAt: ago(5 * time.Hour), LastTryFailed: true}
+		}, []string{"Certificate    expires 2027-02-14 (read 5h ago; the last try, 5m ago, failed)"}},
 		{func(o *api.PlatformOverview) { o.Certificate.State = "cloudflare" }, []string{"Certificate    Cloudflare's (tunnel)"}},
 		{func(o *api.PlatformOverview) { o.Certificate.State = "off" }, []string{"Certificate    none: the public entry is off"}},
 		// A state this CLI is too old to know is shown as it is.

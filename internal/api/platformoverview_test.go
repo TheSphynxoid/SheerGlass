@@ -685,6 +685,121 @@ func TestPlatformCertificate(t *testing.T) {
 			t.Errorf("after the retry: %+v", c)
 		}
 	})
+	// noEntry is an address nothing listens on.
+	noEntry := func(t *testing.T) string {
+		t.Helper()
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		return l.Addr().String()
+	}
+	pass := func(t *testing.T, f *fixture, clock *testClock) PlatformOverview {
+		t.Helper()
+		if err := f.srv.Service().NotifyWatch(ctx, clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		return overviewOf(t, f)
+	}
+	t.Run("a failed read keeps the date", func(t *testing.T) {
+		f, clock := overviewFixture(t, direct)
+		svc := f.srv.Service()
+		read := clock.Now()
+		expires := read.Add(15 * 24 * time.Hour)
+		svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, expires))
+		pass(t, f, clock)
+		svc.watch.certAddr = noEntry(t)
+		clock.Add(certEvery)
+		o := pass(t, f, clock)
+		c := o.Certificate
+		if c.State != CertUnreadable || !c.Expires.Equal(expires) || !c.ReadAt.Equal(read) || !c.CheckedAt.Equal(clock.Now()) || !c.LastTryFailed {
+			t.Errorf("15 days left: %+v", c)
+		}
+		day := expires.Format("2006-01-02")
+		if got := itemsOf(o, AttentionCertificate); !slices.Equal(got, []string{"warning : the public entry's certificate could not be read; when last read, it was to expire " + day}) {
+			t.Errorf("items = %q", got)
+		}
+		// Near its end that is what matters, and it still says so.
+		clock.Add(2 * 24 * time.Hour)
+		o = pass(t, f, clock)
+		if c := o.Certificate; c.State != CertExpiring || !c.Expires.Equal(expires) || !c.ReadAt.Equal(read) || !c.LastTryFailed {
+			t.Errorf("13 days left: %+v", c)
+		}
+		if got := itemsOf(o, AttentionCertificate); !slices.Equal(got, []string{"warning : the public entry's certificate expires " + day + "; the last try to read it failed"}) {
+			t.Errorf("items = %q", got)
+		}
+		// Renewed and read again.
+		svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, clock.Now().Add(60*24*time.Hour)))
+		clock.Add(certRetry)
+		if c := pass(t, f, clock).Certificate; c.State != CertOK || c.LastTryFailed || !c.ReadAt.Equal(clock.Now()) || !c.CheckedAt.Equal(clock.Now()) {
+			t.Errorf("read again: %+v", c)
+		}
+	})
+	t.Run("every six hours after a good read", func(t *testing.T) {
+		f, clock := overviewFixture(t, direct)
+		svc := f.srv.Service()
+		svc.watch.certAddr = noEntry(t)
+		pass(t, f, clock)
+		svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, clock.Now().Add(60*24*time.Hour)))
+		clock.Add(certRetry)
+		read := clock.Now()
+		pass(t, f, clock)
+		clock.Add(certEvery - time.Second)
+		if c := pass(t, f, clock).Certificate; !c.CheckedAt.Equal(read) {
+			t.Errorf("read again before six hours: %+v", c)
+		}
+		clock.Add(time.Second)
+		if c := pass(t, f, clock).Certificate; !c.CheckedAt.Equal(clock.Now()) {
+			t.Errorf("not read after six hours: %+v", c)
+		}
+	})
+	t.Run("another host, off and on", func(t *testing.T) {
+		f, clock := overviewFixture(t, direct)
+		svc := f.srv.Service()
+		first := clock.Now().Add(60 * 24 * time.Hour)
+		svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, first))
+		pass(t, f, clock)
+		save := func(values map[string]any) {
+			t.Helper()
+			snap, _, err := f.settings.Commit(ctx, "test", allApps(f.st, org), settingsRequest(t, values).Values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.holder.Set(org, snap)
+		}
+		// The first host's certificate says nothing of the second's, which is
+		// read at the next pass.
+		save(map[string]any{"public.hostname": "second.example.net"})
+		if c := overviewOf(t, f).Certificate; c != (PlatformCertificate{State: CertUnknown}) {
+			t.Errorf("another host before its first read: %+v", c)
+		}
+		svc.watch.certAddr = noEntry(t)
+		clock.Add(30 * time.Second)
+		if c := pass(t, f, clock).Certificate; c.State != CertUnreadable || !c.Expires.IsZero() {
+			t.Errorf("another host that can't be read: %+v", c)
+		}
+		second := clock.Now().Add(90 * 24 * time.Hour)
+		svc.watch.certAddr = entryServer(t, selfSigned(t, "second.example.net", second))
+		clock.Add(certRetry)
+		if c := pass(t, f, clock).Certificate; c.State != CertOK || !c.Expires.Equal(second) {
+			t.Errorf("another host: %+v", c)
+		}
+		// Turned off and on, the old reading is not taken for a new one.
+		save(map[string]any{"public.mode": "off"})
+		clock.Add(certEvery)
+		if c := pass(t, f, clock).Certificate; c != (PlatformCertificate{State: CertOff}) {
+			t.Errorf("off: %+v", c)
+		}
+		save(map[string]any{"public.mode": "direct"})
+		if c := overviewOf(t, f).Certificate; c != (PlatformCertificate{State: CertUnknown}) {
+			t.Errorf("on again before a read: %+v", c)
+		}
+		clock.Add(30 * time.Second)
+		if c := pass(t, f, clock).Certificate; c.State != CertOK || !c.CheckedAt.Equal(clock.Now()) {
+			t.Errorf("on again: %+v", c)
+		}
+	})
 	t.Run("off", func(t *testing.T) {
 		f, _ := overviewFixture(t, nil)
 		if c := overviewOf(t, f).Certificate; c != (PlatformCertificate{State: CertOff}) {

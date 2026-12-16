@@ -132,7 +132,14 @@ func selfBackupWords(b api.PlatformSelfBackup, now time.Time) string {
 
 func certificateWords(c api.PlatformCertificate, now time.Time) string {
 	checked := " (checked " + age(c.CheckedAt, now) + " ago)"
-	switch c.State {
+	if c.LastTryFailed {
+		checked = " (read " + age(c.ReadAt, now) + " ago; the last try, " + age(c.CheckedAt, now) + " ago, failed)"
+	}
+	state := c.State
+	if state == api.CertUnreadable && !c.Expires.IsZero() {
+		state = api.CertOK // the date is known, and that it is old
+	}
+	switch state {
 	case api.CertOK, api.CertExpiring:
 		verb := "expires "
 		if !c.Expires.After(now) {
@@ -140,7 +147,8 @@ func certificateWords(c api.PlatformCertificate, now time.Time) string {
 		}
 		return verb + c.Expires.UTC().Format(time.DateOnly) + checked
 	case api.CertUnreadable:
-		return unknownWord + ": it could not be read" + checked
+		// Never read.
+		return unknownWord + ": it could not be read (tried " + age(c.CheckedAt, now) + " ago)"
 	case api.CertCloudflare:
 		return "Cloudflare's (tunnel)"
 	case api.CertOff:

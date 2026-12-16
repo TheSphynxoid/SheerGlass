@@ -117,11 +117,31 @@ type watchView struct {
 	cert  certReading
 }
 
-// certReading is the last read of the public entry's certificate: of host,
-// at at; notAfter is zero when it could not be read. The zero value: none.
+// certReading is what is known of the certificate the public entry serves
+// for host: last tried at triedAt, last read at readAt (zero: never), when it
+// was to expire at notAfter. The zero value: nothing.
 type certReading struct {
-	host         string
-	at, notAfter time.Time
+	host                      string
+	triedAt, readAt, notAfter time.Time
+}
+
+// failed reports whether the last try could not read it.
+func (r certReading) failed() bool { return !r.readAt.Equal(r.triedAt) }
+
+// certHost is the host whose certificate the box's own entry serves: ""
+// unless the entry is in direct mode.
+func certHost(snap *settings.Snapshot) string {
+	if snap.Public.Mode != settings.PublicDirect {
+		return ""
+	}
+	return snap.Public.Hostname
+}
+
+// certMoved reports whether the last reading is of another host than the
+// entry's now: the entry's host or mode changed, so it is read at once.
+func (s *Service) certMoved(ctx context.Context) bool {
+	snap, err := s.snapshot(ctx, s.settings.DefaultOrg())
+	return err == nil && certHost(snap) != s.view.certificate().host
 }
 
 func (v *watchView) set(f func(v *watchView)) {
@@ -192,6 +212,9 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 	every := certEvery
 	if s.watch.certFailing {
 		every = certRetry
+	}
+	if s.certMoved(ctx) {
+		delete(s.watch.last, "cert")
 	}
 	run("cert", every, s.watchCert)
 	run("releases", releasesEvery, s.watchReleases)
@@ -571,18 +594,26 @@ func (s *Service) watchCert(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if snap.Public.Mode != settings.PublicDirect || snap.Public.Hostname == "" {
+	host := certHost(snap)
+	if host == "" {
 		s.watch.certFailing = false
 		s.view.set(func(v *watchView) { v.cert = certReading{} })
 		return nil
 	}
-	host := snap.Public.Hostname
 	addr := s.watch.certAddr
 	if addr == "" {
 		addr = defaultCertAddr
 	}
 	notAfter, err := leafNotAfter(ctx, addr, host)
-	s.view.set(func(v *watchView) { v.cert = certReading{host: host, at: now, notAfter: notAfter} })
+	s.view.set(func(v *watchView) {
+		if v.cert.host != host {
+			v.cert = certReading{host: host}
+		}
+		v.cert.triedAt = now
+		if err == nil {
+			v.cert.readAt, v.cert.notAfter = now, notAfter
+		}
+	})
 	if err != nil {
 		if !s.watch.certFailing {
 			log.Printf("sheerglassd: notify: could not read the certificate of %s: %v", host, err)

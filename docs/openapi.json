@@ -1823,13 +1823,20 @@
         "type": "object"
       },
       "PlatformCertificate": {
-        "description": "PlatformCertificate is the public entry's certificate as the last check read it, at CheckedAt.",
+        "description": "PlatformCertificate is the public entry's certificate. It was last tried at CheckedAt. Expires is as it was last read, at ReadAt (both zero: never read); LastTryFailed says that a later try failed, so it may have changed.",
         "properties": {
           "checked_at": {
             "format": "date-time",
             "type": "string"
           },
           "expires": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_try_failed": {
+            "type": "boolean"
+          },
+          "read_at": {
             "format": "date-time",
             "type": "string"
           },

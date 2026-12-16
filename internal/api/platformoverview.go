@@ -120,18 +120,21 @@ type PlatformSelfBackup struct {
 const (
 	CertOK         = "ok"
 	CertExpiring   = "expiring"   // within certWarnBefore, or expired
-	CertUnreadable = "unreadable" // the last check could not read it
+	CertUnreadable = "unreadable" // the last try failed, and it isn't known to expire soon
 	CertCloudflare = "cloudflare" // a tunnel: the certificate is Cloudflare's
 	CertOff        = "off"        // no public entry
 	CertUnknown    = "unknown"    // not checked yet
 )
 
-// PlatformCertificate is the public entry's certificate as the last check
-// read it, at CheckedAt.
+// PlatformCertificate is the public entry's certificate. It was last tried
+// at CheckedAt. Expires is as it was last read, at ReadAt (both zero: never
+// read); LastTryFailed says that a later try failed, so it may have changed.
 type PlatformCertificate struct {
-	State     string    `json:"state"`
-	Expires   time.Time `json:"expires,omitzero"`
-	CheckedAt time.Time `json:"checked_at,omitzero"`
+	State         string    `json:"state"`
+	Expires       time.Time `json:"expires,omitzero"`
+	CheckedAt     time.Time `json:"checked_at,omitzero"`
+	ReadAt        time.Time `json:"read_at,omitzero"`
+	LastTryFailed bool      `json:"last_try_failed"`
 }
 
 // PlatformRelease is the running version and the newest release the box
@@ -648,23 +651,23 @@ func (s *Service) platformCertificate(ctx context.Context, now time.Time) Platfo
 		logOnce("sheerglassd: api: platform overview: the public entry's settings can't be read")
 		return PlatformCertificate{State: CertUnknown}
 	}
+	host := certHost(snap)
 	switch {
 	case snap.Public.Mode == settings.PublicTunnel:
 		return PlatformCertificate{State: CertCloudflare}
-	case snap.Public.Mode != settings.PublicDirect || snap.Public.Hostname == "":
+	case host == "":
 		return PlatformCertificate{State: CertOff}
 	}
 	r := s.view.certificate()
-	out := PlatformCertificate{Expires: r.notAfter, CheckedAt: r.at}
-	switch {
-	case r.at.IsZero() || r.host != snap.Public.Hostname:
+	if r.host != host {
 		return PlatformCertificate{State: CertUnknown} // another host's reading says nothing of this one
-	case r.notAfter.IsZero():
-		out.State = CertUnreadable
-	case certExpires(r.notAfter, now):
+	}
+	out := PlatformCertificate{State: CertOK, Expires: r.notAfter, CheckedAt: r.triedAt, ReadAt: r.readAt, LastTryFailed: r.failed()}
+	switch {
+	case !r.readAt.IsZero() && certExpires(r.notAfter, now):
 		out.State = CertExpiring
-	default:
-		out.State = CertOK
+	case r.failed():
+		out.State = CertUnreadable
 	}
 	return out
 }
@@ -714,9 +717,17 @@ func (s *Service) platformAttention(o PlatformOverview, now time.Time) []Platfor
 		if !c.Expires.After(now) {
 			verb = "expired "
 		}
-		add(AttentionCertificate, notify.CertExpiring.Severity(), "", "the public entry's certificate "+verb+c.Expires.UTC().Format("2006-01-02"))
+		m := "the public entry's certificate " + verb + c.Expires.UTC().Format(time.DateOnly)
+		if c.LastTryFailed {
+			m += "; the last try to read it failed"
+		}
+		add(AttentionCertificate, notify.CertExpiring.Severity(), "", m)
 	case CertUnreadable:
-		add(AttentionCertificate, notify.Warning, "", "the public entry's certificate could not be read")
+		m := "the public entry's certificate could not be read"
+		if !c.Expires.IsZero() {
+			m += "; when last read, it was to expire " + c.Expires.UTC().Format(time.DateOnly)
+		}
+		add(AttentionCertificate, notify.Warning, "", m)
 	}
 	for _, n := range o.Nodes {
 		if n.Online && n.Behind {
