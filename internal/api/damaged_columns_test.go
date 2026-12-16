@@ -808,6 +808,38 @@ func TestRepairingASettingKeepsItsChecks(t *testing.T) {
 	}
 }
 
+// The save of a DNS challenge token goes on without its preview only when that
+// token can't be read: a damaged tunnel token is named as itself.
+func TestDNSTokenSaveNamesTheDamagedToken(t *testing.T) {
+	src := newColumnBox(t)
+	for _, c := range []struct {
+		damaged []string
+		saved   bool
+	}{
+		{[]string{"PUBLIC_DNS01_TOKEN"}, true},
+		{[]string{ingress.TunnelTokenSecret}, false},
+		{[]string{"PUBLIC_DNS01_TOKEN", ingress.TunnelTokenSecret}, true},
+	} {
+		b := src
+		for _, name := range c.damaged {
+			b = hurtAndStarted(t, b, "secrets", "value_enc", "org_id=? AND app=? AND name=?", org, settings.PlatformApp, name)
+		}
+		a := OwnerActor(org, SourceCLI)
+		a.Operator = true
+		for _, dryRun := range []bool{true, false} {
+			res, err := b.srv.Service().SaveSettings(context.Background(), a, settingsRequest(t, map[string]any{"public.dns01_token": "another-t0ken"}), dryRun)
+			switch {
+			case c.saved && err != nil:
+				t.Errorf("%v, dry run %v: %v", c.damaged, dryRun, err)
+			case c.saved && dryRun && !slices.Equal(res.Effects, []string{effectNoPreview}):
+				t.Errorf("%v: effects %q", c.damaged, res.Effects)
+			case !c.saved && (err == nil || !strings.Contains(err.Error(), ingress.TunnelTokenSecret)):
+				t.Errorf("%v, dry run %v: %+v, %v; want an error that names it", c.damaged, dryRun, res, err)
+			}
+		}
+	}
+}
+
 // A run whose command or env can't be read is never handed to the node.
 func TestDamagedRunIsNotStarted(t *testing.T) {
 	src := newColumnBox(t)

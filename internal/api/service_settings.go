@@ -165,7 +165,11 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	out, err := s.applyGroup(ctx, a.Org, g, keys, cur, proposed, true)
 	if _, given := req.Values["public.dns01_token"]; given && unreadable(err) {
 		// The preview composes with the stored token, which this save replaces.
-		out, err = applied{effects: []string{effectNoPreview}}, nil
+		// Any other value that can't be read is named as itself.
+		e, _ := settings.Lookup("public.dns01_token")
+		if _, terr := s.vault.Resolve(ctx, s.systemScope(a.Org), settings.PlatformApp, e.VaultName); unreadable(terr) {
+			out, err = applied{effects: []string{effectNoPreview}}, nil
+		}
 	}
 	if err != nil {
 		return SettingsResult{}, err
