@@ -184,7 +184,7 @@ func secretConfirmed(r *http.Request, name string, plan api.SecretDeletePlan, er
 // path, target what the answer replaces.
 func secretDeleteView(q *request, action, target string, plan api.SecretDeletePlan) *pages.SecretDeleteView {
 	v := &pages.SecretDeleteView{Action: action, Target: target, CSRF: q.csrf(),
-		Name: plan.Name, After: plan.After, Digest: plan.Digest}
+		Name: plan.Name, Lost: plan.Lost, After: plan.After, Digest: plan.Digest}
 	for _, u := range plan.Uses {
 		v.Uses = append(v.Uses, u.Text)
 	}

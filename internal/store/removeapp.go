@@ -70,7 +70,7 @@ type AppRecords struct {
 	ID       string
 	Deployed []string
 	// Overrides are the paths of its dashboard overrides, OverridesAt when
-	// each was last set.
+	// each was last set, the oldest first.
 	Overrides   []string
 	OverridesAt []time.Time
 	// RulesRemoved are the notification rules on this app alone,
@@ -144,7 +144,7 @@ func (sc *Scoped) AppRecords(ctx context.Context, app string) (AppRecords, error
 
 // overridePaths reads into r the paths of app's overrides and their times.
 func (sc *Scoped) overridePaths(ctx context.Context, app string, r *AppRecords) error {
-	rows, err := sc.Q().QueryContext(ctx, `SELECT path, at FROM overrides WHERE org_id=@sg_org AND `+AppPredicate("app")+` AND app=@app ORDER BY path`,
+	rows, err := sc.Q().QueryContext(ctx, `SELECT path, at FROM overrides WHERE org_id=@sg_org AND `+AppPredicate("app")+` AND app=@app ORDER BY at, path`,
 		sql.Named("app", app))
 	if err != nil {
 		return err

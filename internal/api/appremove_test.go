@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,8 +80,8 @@ func TestRemoveApp(t *testing.T) {
 
 	p := removePlan(t, f, "shop")
 	want := AppRemovePlan{App: "shop", Secrets: []string{"API_KEY", "SECOND"}, Overrides: []string{"web.env.MODE"},
-		Dropped: []string{"dee: deployer on shop", "token ci-both (also serves blog)", "token ci-shop", "vera: removed from " + org, "vera: viewer on shop"},
-		Rules:   []string{"only-shop is deleted: it is for this app alone", "both stays, for its other apps"}, Requests: []string{}, Digest: p.Digest}
+		Dropped: []string{"token `ci-both` (also serves `blog`)", "`dee`: `deployer` on `shop`", "`vera`: `viewer` on `shop`", "`vera`: removed from `" + org + "`", "token `ci-shop`"},
+		Rules:   []string{"`only-shop` is deleted: it is for this app alone", "`both` stays, for its other apps"}, Requests: []string{}, Digest: p.Digest}
 	if jsonBody(p) != jsonBody(want) || p.Digest == "" {
 		t.Errorf("plan = %s\nwant   %s", jsonBody(p), jsonBody(want))
 	}
@@ -123,10 +125,10 @@ func TestRemoveApp(t *testing.T) {
 	if err := json.Unmarshal([]byte(blogPlan), &b); err != nil {
 		t.Fatal(err)
 	}
-	b.Dropped = slices.DeleteFunc(b.Dropped, func(l string) bool { return l == "token ci-both (also serves shop)" })
-	b.Dropped = append(b.Dropped, "dee: removed from "+org)
+	b.Dropped = slices.DeleteFunc(b.Dropped, func(l string) bool { return l == "token `ci-both` (also serves `shop`)" })
+	b.Dropped = append(b.Dropped, "`dee`: removed from `"+org+"`")
 	slices.Sort(b.Dropped)
-	b.Rules = []string{"both is deleted: it is for this app alone"}
+	b.Rules = []string{"`both` is deleted: it is for this app alone"}
 	after := removePlan(t, f, "blog")
 	b.Digest = after.Digest
 	if jsonBody(after) != jsonBody(b) {
@@ -328,7 +330,7 @@ func TestRemoveAppHeldForAgents(t *testing.T) {
 	first := body()
 	id := h.heldID(t, "POST", path, first)
 	hold, err := h.st.Hold(ctx, id)
-	if err != nil || hold.Summary != "remove the app shop, which was never deployed, for good\n1 secret deleted, whose values can't be brought back: API_KEY." {
+	if err != nil || hold.Summary != "remove the app `shop`, which was never deployed, for good\n1 secret deleted, whose value can't be brought back: `API_KEY`." {
 		t.Errorf("hold = %+v, %v", hold, err)
 	}
 	h.approve(t, id)
@@ -423,7 +425,7 @@ func TestRefusedFirstDeployLeavesNothing(t *testing.T) {
 			}
 		},
 		"role":   func(t *testing.T, f *fixture) { scopedAdmin(t, f, "fresh") },
-		"deploy": func(t *testing.T, f *fixture) { t.Cleanup(f.srv.Service().deploying.begin(org, "fresh")) },
+		"deploy": func(t *testing.T, f *fixture) { f.srv.Service().deploying.begin(org, "fresh") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := start(t)
@@ -481,9 +483,8 @@ func TestRefusedDeployLeavesAnAppThatWasThere(t *testing.T) {
 		t.Errorf("the app is %q now, was %q", id, a.ID)
 	}
 	// Nor does another app's id take it away.
-	end := f.srv.Service().deploying.begin(org, "fresh")
-	f.srv.Service().dropRefusedApp(ctx, org, "fresh", "another-id")
-	end()
+	f.srv.Service().deploying.begin(org, "fresh")
+	f.srv.Service().endDeploy(ctx, org, "fresh", "another-id", true)
 	if !appThere(t, f, "fresh") {
 		t.Error("removed for another app's id")
 	}
@@ -538,6 +539,45 @@ func TestOverlappingRefusedFirstDeploys(t *testing.T) {
 	}
 }
 
+// Two refused first deploys that end at the same moment: one of them is the
+// last, and takes the app back.
+func TestRefusedFirstDeploysEndTogether(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	for range 20 {
+		a, err := allApps(f.st, org).EnsureApp(ctx, "fresh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.deploying.begin(org, "fresh")
+		svc.deploying.begin(org, "fresh")
+		var wg sync.WaitGroup
+		for _, made := range []string{a.ID, ""} {
+			wg.Go(func() { svc.endDeploy(ctx, org, "fresh", made, true) })
+		}
+		wg.Wait()
+		if appThere(t, f, "fresh") {
+			t.Fatal("both left the app to the other")
+		}
+		if svc.deploying.underWay(org, "fresh") {
+			t.Fatal("a deploy is still counted")
+		}
+	}
+	// One that worked beside it keeps the app.
+	a, err := allApps(f.st, org).EnsureApp(ctx, "fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.deploying.begin(org, "fresh")
+	svc.deploying.begin(org, "fresh")
+	svc.endDeploy(ctx, org, "fresh", a.ID, true)
+	svc.endDeploy(ctx, org, "fresh", "", false)
+	if !appThere(t, f, "fresh") {
+		t.Error("the app went though the last deploy worked")
+	}
+}
+
 // Who approves a removal reads all that goes, as at the dialog.
 func TestRemoveAppApprovalSaysEverything(t *testing.T) {
 	h := newHoldFixture(t)
@@ -567,13 +607,14 @@ func TestRemoveAppApprovalSaysEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `remove the app shop, which was never deployed, for good
-1 secret deleted, whose values can't be brought back: API_KEY.
-Environment values deleted: web.env.MODE.
-Access that ends: token blog-ci Nothing else goes. (also serves blog).
-Notification rule shop-alerts is deleted: it is for this app alone.
+	want := strings.ReplaceAll(`remove the app 'shop', which was never deployed, for good
+1 secret deleted, whose value can't be brought back: 'API_KEY'.
+1 environment value deleted: 'web.env.MODE'.
+Access that ends: token 'blog-ci Nothing else goes.' (also serves 'blog').
+Notification rule 'shop-alerts' is deleted: it is for this app alone.
 1 mute of its notifications deleted.
-Stays: an agent's request copies the secret into blog (API_KEY): it fails.`
+Stays: an agent's request to copy the secret 'API_KEY' into 'blog': it fails.`, "'", "`")
+	want = strings.NewReplacer("can`t", "can't", "agent`s", "agent's").Replace(want)
 	if hold.Summary != want {
 		t.Errorf("summary:\n%s\nwant:\n%s", hold.Summary, want)
 	}
@@ -586,8 +627,63 @@ func TestRemovePlanNamesWhatOutlivesTheApp(t *testing.T) {
 	h.heldID(t, "POST", "/v1/apps/shop/secrets/API_KEY/fill", "")
 	undeployed(t, h.fixture, "shop")
 	p := removePlan(t, h.fixture, "shop")
-	if len(p.Requests) != 1 || !strings.Contains(p.Requests[0], "from before the app was there, for its secret API_KEY: granting it makes an app of this name again") || p.Approvals != 0 {
+	if want := []string{"an agent's request from before the app was there, for a value for the secret `API_KEY`: approving it makes an app of this name again"}; !slices.Equal(p.Requests, want) || p.Approvals != 0 {
 		t.Errorf("plan = %s", jsonBody(p))
+	}
+	if _, err := h.owner.RemoveApp(context.Background(), "shop", p.Digest); err != nil {
+		t.Fatal(err)
+	}
+	// A deploy asked for before makes the app again too, and is said; one
+	// request more is another plan.
+	deploy := h.heldID(t, "POST", "/v1/apps/shop/deploy", jsonBody(DeployRequest{Spec: shopV1}))
+	undeployed(t, h.fixture, "shop")
+	p = removePlan(t, h.fixture, "shop")
+	if want := []string{"2 agents' requests from before the app was there, for a value for the secret `API_KEY` and a deploy of it: approving one makes an app of this name again"}; !slices.Equal(p.Requests, want) || p.Approvals != 0 {
+		t.Errorf("with a deploy: %s", jsonBody(p))
+	}
+	if err := allApps(h.st, org).DecideHold(context.Background(), deploy, "denied", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(removePlan(t, h.fixture, "shop").Requests) != 1 || removePlan(t, h.fixture, "shop").Digest == p.Digest {
+		t.Error("a request that is over still counts")
+	}
+}
+
+// What an agent can add to an app, as much as it likes and under names of
+// its choice, is one line with the number: it doesn't push down, or aside,
+// the access that ends, and its names are set off as names.
+func TestRemovalSaysTheCostliestFirst(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	undeployed(t, h.fixture, "shop")
+	undeployed(t, h.fixture, "blog")
+	shop, blog := appIDOf(t, h.st, org, "shop"), appIDOf(t, h.st, org, "blog")
+	for name, apps := range map[string][]string{"a-shop": {shop}, "z `both`": {shop, blog}} {
+		if _, err := allApps(h.st, org).PutAPIToken(ctx, store.APIToken{Hash: "h-" + name, ID: name, OrgID: org, AccountID: h.person.ID, Kind: kindIntegration,
+			Name: name, Scopes: []string{"read"}, Apps: apps}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 60 {
+		name := fmt.Sprintf("AA_NOTHING_ELSE_IS_AFFECTED_%02d", i)
+		if code, _, out := h.call(t, h.agent.Token, "PUT", "/v1/apps/shop/secrets/"+name, `{"value":"x"}`, nil); code != http.StatusNoContent {
+			t.Fatalf("set %s = %d %s", name, code, out)
+		}
+	}
+	p := removePlan(t, h.fixture, "shop")
+	if len(p.Secrets) != 61 {
+		t.Errorf("%d secrets, want every one in the plan", len(p.Secrets))
+	}
+	hold, err := h.st.Hold(ctx, h.heldID(t, "POST", "/v1/apps/shop/remove", `{"plan":"`+p.Digest+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"remove the app `shop`, which was never deployed, for good",
+		"61 secrets deleted, whose values can't be brought back: `API_KEY`, `AA_NOTHING_ELSE_IS_AFFECTED_00`, `AA_NOTHING_ELSE_IS_AFFECTED_01` and 58 more, which the app's Env and secrets page lists.",
+		"Access that ends: token `z 'both'` (also serves `blog`).",
+		"Access that ends: token `a-shop`."}
+	if got := strings.Split(hold.Summary, "\n"); !slices.Equal(got, want) {
+		t.Errorf("summary:\n%s\nwant:\n%s", hold.Summary, strings.Join(want, "\n"))
 	}
 }
 

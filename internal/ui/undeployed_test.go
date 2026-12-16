@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -161,6 +162,15 @@ func TestRemoveAppUI(t *testing.T) {
 		if !strings.Contains(d, want) {
 			t.Errorf("the question lacks %q: %s", want, d)
 		}
+	}
+	// Many of them are folded, all there: what comes after stays in sight.
+	for i := range 6 {
+		if err := f.svc.SetSecret(ctx, owner, "many", fmt.Sprintf("KEY_%d", i), "v4lue-0001"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, d := f.hxGet(t, "/apps/many/remove"); strings.Count(d, "<li><code>KEY_") != 6 || !strings.Contains(d, "<summary>1 more</summary><ul class=\"changes\"><li><code>KEY_5</code>") {
+		t.Errorf("the question with many secrets: %s", d)
 	}
 	if page := getPage(t, f, "/apps/shpo/remove"); !strings.Contains(page, "<html") || !strings.Contains(page, `<dialog id="app-remove"`) {
 		t.Error("the page without scripts doesn't show the question")

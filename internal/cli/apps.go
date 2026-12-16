@@ -232,21 +232,9 @@ func (c *CLI) appsRemove(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Stdout, "remove %s, which was never deployed, for good, with:\n", p.App)
-	fmt.Fprintf(c.Stdout, "  %d secrets\n", len(p.Secrets))
-	for _, l := range [][]string{p.Secrets, p.Overrides, p.Dropped, p.Rules} {
-		for _, x := range l {
-			fmt.Fprintf(c.Stdout, "    %s\n", x)
-		}
-	}
-	if p.Mutes > 0 {
-		fmt.Fprintf(c.Stdout, "  %d mutes of its notifications\n", p.Mutes)
-	}
-	if p.Approvals > 0 {
-		fmt.Fprintf(c.Stdout, "  %d requests that wait for approval\n", p.Approvals)
-	}
-	for _, r := range p.Requests {
-		fmt.Fprintf(c.Stdout, "  stays: %s\n", r)
+	fmt.Fprintf(c.Stdout, "remove %s, which was never deployed, for good\n", p.App)
+	for _, l := range p.Lines() {
+		fmt.Fprintf(c.Stdout, "  %s\n", l)
 	}
 	fmt.Fprintf(c.Stdout, "  the audit log stays, and the name %s is free at once\n", p.App)
 	if !*yes {

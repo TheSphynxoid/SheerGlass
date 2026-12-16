@@ -333,9 +333,9 @@ templ AppRemoveDialog(v AppRemoveView) {
 				<p class="modal-note">
 					{ v.App + " was never deployed, so nothing of it runs. Its name is free at once, and the audit log stays." }
 				</p>
-				@removeGoes(countOf(len(v.Secrets), "secret goes", "secrets go")+" with it. The values can't be brought back.", v.Secrets)
+				@removeNames(countOf(len(v.Secrets), "secret goes", "secrets go")+" with it. The values can't be brought back.", v.Secrets)
 				if len(v.Overrides) > 0 {
-					@removeGoes("So do these environment values:", v.Overrides)
+					@removeNames(countOf(len(v.Overrides), "environment value goes", "environment values go")+" with it:", v.Overrides)
 				}
 				if len(v.Dropped) > 0 {
 					@removeGoes("This access ends, for other apps too where it says so:", v.Dropped)
@@ -373,16 +373,43 @@ func countOf(n int, one, more string) string {
 	return strconv.Itoa(n) + " " + more
 }
 
-// removeGoes is a sentence and the names it is about.
-templ removeGoes(sentence string, names []string) {
+// removeGoes is a sentence and the lines it is about, their names marked.
+templ removeGoes(sentence string, lines []string) {
+	<p class="modal-note">{ sentence }</p>
+	<ul class="changes">
+		for _, l := range lines {
+			<li><span>
+				@marked(l)
+			</span></li>
+		}
+	</ul>
+}
+
+// namesShown is how many names of a kind the question shows at once: an
+// agent can have added many, and what comes after them must be seen too.
+const namesShown = 5
+
+// removeNames is a sentence and the names it is about, the rest of a long
+// list folded.
+templ removeNames(sentence string, names []string) {
 	<p class="modal-note">{ sentence }</p>
 	if len(names) > 0 {
-		<ul class="changes">
-			for _, n := range names {
-				<li><code>{ n }</code></li>
-			}
-		</ul>
+		@nameList(names[:min(len(names), namesShown)])
 	}
+	if len(names) > namesShown {
+		<details class="names-fold">
+			<summary>{ strconv.Itoa(len(names)-namesShown) } more</summary>
+			@nameList(names[namesShown:])
+		</details>
+	}
+}
+
+templ nameList(names []string) {
+	<ul class="changes">
+		for _, n := range names {
+			<li><code>{ n }</code></li>
+		}
+	</ul>
 }
 
 // MoveDialog moves the app into another organisation: pick the target

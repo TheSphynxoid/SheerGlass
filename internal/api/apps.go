@@ -262,17 +262,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// anything is made for it (its tunnel, a password), and again in the
 	// transaction. A new app (no id yet) is made below (deployData), and
 	// its id read then.
-	defer s.deploying.begin(a.Org, app)()
+	made := "" // the id of the app, when this deploy made it
+	s.deploying.begin(a.Org, app)
+	defer func() { s.endDeploy(context.WithoutCancel(ctx), a.Org, app, made, err != nil) }()
 	early, err := readAppID(ctx, sc, app)
 	if err != nil {
 		return DeployResponse{}, err
 	}
-	made := "" // the id of the app, when this deploy made it
-	defer func() {
-		if err != nil {
-			s.dropRefusedApp(context.WithoutCancel(ctx), a.Org, app, made)
-		}
-	}()
 	if early != "" {
 		if err := s.refuseChanging(ctx, sc, app, early); err != nil {
 			return DeployResponse{}, err
@@ -775,7 +771,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	return DeployResponse{DeploymentID: depID, Warnings: warnings}, nil
 }
 
-// deploys are the deploys under way, by organisation and app.
+// deploys are the deploys under way, by organisation and app. endDeploy
+// opens a store transaction while it has mu, so mu is never taken inside
+// one: the two would wait for each other.
 type deploys struct {
 	mu    sync.Mutex
 	under map[string]*deployed
@@ -790,8 +788,8 @@ type deployed struct {
 
 func deployKey(org, app string) string { return org + "\x00" + app }
 
-// begin counts a deploy of org's app; its result ends it.
-func (d *deploys) begin(org, app string) func() {
+// begin counts a deploy of org's app; Service.endDeploy ends it.
+func (d *deploys) begin(org, app string) {
 	key := deployKey(org, app)
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -802,40 +800,44 @@ func (d *deploys) begin(org, app string) func() {
 		d.under[key] = &deployed{}
 	}
 	d.under[key].n++
-	return func() {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		if d.under[key].n--; d.under[key].n == 0 {
-			delete(d.under, key)
-		}
-	}
 }
 
-// underWay reports whether a deploy of org's app is.
+// underWay reports whether a deploy of org's app is. It is asked before a
+// store transaction, never inside one (see deploys).
 func (d *deploys) underWay(org, app string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.under[deployKey(org, app)] != nil
 }
 
-// dropRefusedApp removes org's app app after a deploy of it was refused, if
-// that deploy made it (made is its id, "" if it was there) or one beside it
-// did: a refusal leaves nothing behind but its entry in the audit log. While
-// another deploy of the app is under way it is left to that one, the last;
-// one that begins meanwhile waits until this is done. The app stays if it
-// holds anything but the passwords SheerGlass made for its deploys. It is
-// listed then, and can be removed by hand, so a failure is only logged.
-func (s *Service) dropRefusedApp(ctx context.Context, org, app, made string) {
+// endDeploy ends a deploy of org's app app. If it was refused and made the
+// app (made is its id, "" if it was there), or one beside it did, it removes
+// the app (dropRefusedApp): a refusal leaves nothing behind but its entry in
+// the audit log. While another deploy of the app is under way that is left
+// to the last, which is told and counted under one lock, so that one of them
+// is. A deploy that begins meanwhile waits until this is done.
+func (s *Service) endDeploy(ctx context.Context, org, app, made string, refused bool) {
 	s.deploying.mu.Lock()
 	defer s.deploying.mu.Unlock()
-	d := s.deploying.under[deployKey(org, app)]
-	if made != "" {
+	key := deployKey(org, app)
+	d := s.deploying.under[key]
+	if refused && made != "" {
 		d.made = made
 	}
-	if d.made == "" || d.n > 1 {
+	if d.n--; d.n > 0 {
 		return
 	}
-	id := d.made
+	delete(s.deploying.under, key)
+	if refused && d.made != "" {
+		s.dropRefusedApp(ctx, org, app, d.made)
+	}
+}
+
+// dropRefusedApp removes org's app app, if it is still the one with id,
+// which a refused deploy made. The app stays if it holds anything but the
+// passwords SheerGlass made for its deploys. It is listed then, and can be
+// removed by hand, so a failure is only logged.
+func (s *Service) dropRefusedApp(ctx context.Context, org, app, id string) {
 	err := s.systemScope(org).Tx(ctx, func(own *store.Scoped) error {
 		recs, err := own.AppRecords(ctx, app)
 		if errors.Is(err, store.ErrNotFound) {

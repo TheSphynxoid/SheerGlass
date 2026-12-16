@@ -270,6 +270,10 @@ func TestUndeployedAppSaysSo(t *testing.T) {
 			_, err := svc.StartRun(ctx, a, app, RunRequest{Service: "web", Command: []string{"true"}})
 			return err
 		},
+		"Import": func(a Actor, app string) error {
+			_, err := svc.Import(ctx, a, app, "db", ImportRequest{Kind: "postgres", FromBackup: "b2"})
+			return err
+		},
 		"CopyOut": func(a Actor, app string) error {
 			return svc.CopyOut(ctx, a, app, "media", "x", 1, io.Discard, func(string) {})
 		},

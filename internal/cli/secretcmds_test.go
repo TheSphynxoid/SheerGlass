@@ -155,7 +155,7 @@ func TestAppsRemove(t *testing.T) {
 	}
 	h.cli.Stdin = strings.NewReader("")
 	h.stdout.Reset()
-	if code := h.run("apps", "remove", "shpo"); code != 1 || !strings.Contains(h.stdout.String(), "1 secrets\n    API_KEY\n") || !strings.Contains(h.stderr.String(), "--yes") {
+	if code := h.run("apps", "remove", "shpo"); code != 1 || !strings.Contains(h.stdout.String(), "1 secret deleted, whose value can't be brought back: `API_KEY`.\n") || !strings.Contains(h.stderr.String(), "--yes") {
 		t.Errorf("without --yes: %d %s %s", code, h.stdout, h.stderr)
 	}
 	h.stdout.Reset()

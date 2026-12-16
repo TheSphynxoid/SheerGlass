@@ -297,7 +297,17 @@ code:
   refused first deploy made, and nothing somebody else put there.
   `TestRemoveAppApprovalSaysEverything`, `TestDeleteSecretHeldForAgents` and
   `TestApprovalShowsALongSummaryWhole` (`internal/ui`) keep an approval saying
-  all that the plan says.
+  all that the plan says. `TestDeletionSaysTheCostliestFirst` and
+  `TestRemovalSaysTheCostliestFirst` keep what an agent can make many of (its
+  requests, runs, secrets) to one line, after what can't be brought back.
+  `TestHeldTextStaysOnItsLine` and `TestOnlyPlansHaveLines` keep an agent's
+  text from beginning a line in an approval: `holdSummary` cleans the summary
+  of every rule, only `plannedRisk` sets `Risk.Lines`, and a name somebody
+  chose goes through `code`, which the web UI shows as code.
+  `TestDeletionTakesNoLockInItsTransaction` keeps the lock on the deploys
+  under way out of store transactions, as `endDeploy` opens one while it has
+  it; `TestRefusedFirstDeploysEndTogether` keeps one of two refused deploys
+  the last.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in

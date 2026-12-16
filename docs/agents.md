@@ -361,11 +361,13 @@ typing error: `sheerglass apps remove <app>` (asks, or `--yes`), or **Remove…*
 in the Actions of its page. It first says what goes with the app: its secrets
 by name, its environment overrides, the roles on it, the notification rules and
 mutes for it, and every token, agent grant and invite limited to it (revoked,
-never narrowed; one that serves other apps too is named with them, `token ci
-(also serves blog)`, as they lose it as well; a member left without any role
-leaves the organisation). It also names agents' requests that outlive the app,
-such as a copy of its secret into another one. The
-audit log stays, the name is free at once, and a new app with it has nothing of
+never narrowed; one that serves other apps too comes first and is named with
+them, as they lose it as well; a member left without any role leaves the
+organisation). It also says how many agents' requests outlive the app, such as
+a copy of its secret into another one, or a deploy asked for before the app was
+there, which would make it again. The command and an approval name three
+secrets and three overrides and count the others; the plan and the web's
+question have them all. The audit log stays, the name is free at once, and a new app with it has nothing of
 the old one. An app with any record of a deployment is refused. It needs
 `app.manage` and `secrets.write` on the organisation. API: `GET
 /v1/apps/{app}/remove` answers the plan and its `digest`, `POST` with
@@ -474,8 +476,8 @@ sheerglass secret delete galerie SESSION_SECRET    # for good: says what still u
 
 **Deleting a secret** can't be undone. `secret delete` first prints what still
 uses it, by name: each service and job of the spec with the variables that
-carry it, a run that waits to start, and an agent's request that waits for
-approval (one that copies it into another app, say). What runs now keeps the
+carry it, the runs that wait to start, and the agents' requests that wait for
+approval (one that copies it into another app, say), with their number. What runs now keeps the
 value it has; the next deploy, and runs and scheduled jobs that need it, fail
 until it is set again or the spec no longer names it. A copy made from it with
 `--from` is a secret of its own and stays. `--yes` answers the question for a
@@ -488,8 +490,9 @@ database was made with it, as after a first deploy that was refused. On the web
 it is **Delete…** in the secret's Actions, on `/apps/<app>/env` and `/secrets`;
 a used secret needs its name typed there too.
 
-API: `GET /v1/apps/{app}/secrets/{name}/delete` answers the plan (`uses`,
-`after`, `digest`), and `DELETE /v1/apps/{app}/secrets/{name}?plan=<digest>`
+API: `GET /v1/apps/{app}/secrets/{name}/delete` answers the plan
+(`lost`, what can't be brought back; `uses`; `after`; `digest`; names stand
+between backticks in its sentences), and `DELETE /v1/apps/{app}/secrets/{name}?plan=<digest>`
 deletes the secret if that is still its plan, else answers `409 plan_changed`
 and deletes nothing. `/v1/backups/secrets/{name}` and
 `/v1/platform/secrets/{name}` have the same two. They need what setting the
@@ -1145,8 +1148,9 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   reveals a secret; sets a secret of the platform or a backup target, or
   copies one secret into another; sets a new value for a secret the app
   already holds or its spec names (a first value of a secret nothing names
-  yet is not held); deletes a secret or removes an app (the approval says all
-  that the plan says, and is void once that changed); copies files out of a volume (`cp`);
+  yet is not held); deletes a secret or removes an app (the approval says
+  what the plan says, the costliest first, and is void once that changed);
+  copies files out of a volume (`cp`);
   changes or resets an app's domain, or deletes a DNS record; changes a
   member's role, removes a member, creates, leaves or deletes an
   organisation; creates a token or an invite; deploys or redeploys with a new image, a

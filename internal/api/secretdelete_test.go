@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // usesShop is an app whose web lists API_KEY and reads it as TOKEN_URL too,
@@ -135,7 +137,7 @@ func TestDeleteUsedSecret(t *testing.T) {
 	if err := f.owner.SetEnv(ctx, "shop", "web.EXTRA", "x-${secrets.API_KEY}"); err != nil {
 		t.Fatal(err)
 	}
-	if got := useTexts(deletePlan(t, f, "shop", "JOB_KEY")); !slices.Equal(got, []string{"job nightly, as JOB_KEY"}) {
+	if got := useTexts(deletePlan(t, f, "shop", "JOB_KEY")); !slices.Equal(got, []string{"job `nightly`, as `JOB_KEY`"}) {
 		t.Errorf("uses of JOB_KEY = %q", got)
 	}
 	if after := deletePlan(t, f, "shop", "JOB_KEY").After; len(after) != 1 || !strings.Contains(after[0], "scheduled jobs") {
@@ -146,7 +148,7 @@ func TestDeleteUsedSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := deletePlan(t, f, "shop", "API_KEY")
-	want := []string{"service web, as API_KEY, EXTRA and TOKEN_URL", "run " + run.ID + " in web, which waits to start"}
+	want := []string{"service `web`, as `API_KEY`, `EXTRA` and `TOKEN_URL`", "run `" + run.ID + "` in `web`, which waits to start"}
 	if got := useTexts(p); !slices.Equal(got, want) {
 		t.Errorf("uses of API_KEY = %q, want %q", got, want)
 	}
@@ -196,7 +198,7 @@ func TestDeletePlanKnowsWhatStillRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := useTexts(deletePlan(t, f, "shop", "API_KEY"))
-	if len(got) != 1 || !strings.HasPrefix(got[0], "service web, as API_KEY and TOKEN_URL, in the deployment that last finished") {
+	if len(got) != 1 || !strings.HasPrefix(got[0], "service `web`, as `API_KEY` and `TOKEN_URL`, in the deployment that last finished") {
 		t.Errorf("uses = %q", got)
 	}
 	if after := deletePlan(t, f, "shop", "API_KEY").After; len(after) != 1 || after[0] != "What runs now keeps the value it has. The next deploy doesn't need it." {
@@ -223,24 +225,21 @@ func TestDeletePlanNamesApprovals(t *testing.T) {
 	h.heldID(t, "POST", "/v1/apps/shop/secrets/IDLE/fill", "")
 	h.heldID(t, "PUT", "/v1/apps/blog/secrets/OTHER", `{"from":"blog/B"}`)
 	p := deletePlan(t, h.fixture, "shop", "IDLE")
-	const waits = "an agent's request that waits for approval: it "
-	if got, want := useTexts(p), []string{waits + "copies the secret into blog", waits + "runs a command with the secret", waits + "asks for a value of the secret"}; !slices.Equal(got, want) {
+	const waits = "3 agents' requests that wait for approval: one that copies the secret%s, and fails; one that runs a command with the secret, and fails; one that asks for a value of the secret"
+	if got, want := useTexts(p), []string{fmt.Sprintf(waits, " into `blog`")}; !slices.Equal(got, want) || p.Uses[0].Count != 3 {
 		t.Errorf("uses = %q, want %q", got, want)
-	}
-	if len(p.After) != 1 || !strings.Contains(p.After[0], "waits for approval") {
-		t.Errorf("what follows: %q", p.After)
 	}
 	// Somebody who reaches shop alone isn't told of blog.
 	scoped, err := h.srv.Service().PlanDeleteSecret(ctx, scopedAdmin(t, h.fixture, "shop"), "shop", "IDLE")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if raw, _ := json.Marshal(scoped); strings.Contains(string(raw), "blog") || len(scoped.Uses) != 3 {
+	if raw, _ := json.Marshal(scoped); strings.Contains(string(raw), "blog") || !slices.Equal(useTexts(&scoped), []string{fmt.Sprintf(waits, "")}) {
 		t.Errorf("for shop's admin: %s", raw)
 	}
 	h.approve(t, copyID)
-	if n := len(deletePlan(t, h.fixture, "shop", "IDLE").Uses); n != 3 {
-		t.Errorf("an approved request that wasn't used yet: %d uses, want 3", n)
+	if u := deletePlan(t, h.fixture, "shop", "IDLE").Uses; len(u) != 1 || u[0].Count != 3 {
+		t.Errorf("an approved request that wasn't used yet: %+v, want it counted", u)
 	}
 	if err := h.owner.DeleteSecret(ctx, "shop", "IDLE", deletePlan(t, h.fixture, "shop", "IDLE").Digest); err != nil {
 		t.Fatal(err)
@@ -541,7 +540,7 @@ func TestDeleteOwnSecrets(t *testing.T) {
 		t.Errorf("an admin's deletion of a box secret: %v", err)
 	}
 	p, err := admin.PlanDeleteBackupSecret(ctx, "OLD_PW")
-	if err != nil || len(p.Uses) != 0 || len(p.After) != 1 || !strings.Contains(p.After[0], "can't be opened without it") {
+	if err != nil || len(p.Uses) != 0 || len(p.Lost) != 2 || !strings.Contains(p.Lost[1], "can't be opened without it") {
 		t.Fatalf("the plan of an unused one = %+v, %v", p, err)
 	}
 	if err := admin.DeleteBackupSecret(ctx, "OLD_PW", p.Digest); err != nil {
@@ -597,17 +596,17 @@ func TestDeleteSecretHeldForAgents(t *testing.T) {
 	}
 	// Unused: held all the same.
 	id := h.heldID(t, "DELETE", path(deletePlan(t, h.fixture, "shop", "IDLE")), "")
-	if hold, err := h.st.Hold(ctx, id); err != nil || hold.Summary != "delete the secret IDLE of shop for good\nThe value can't be brought back." {
+	if hold, err := h.st.Hold(ctx, id); err != nil || hold.Summary != "delete the secret `IDLE` of `shop` for good\nThe value can't be brought back." {
 		t.Errorf("hold = %+v, %v", hold, err)
 	}
 	used := path(deletePlan(t, h.fixture, "shop", "API_KEY"))
 	id = h.heldID(t, "DELETE", used, "")
 	hold, err := h.st.Hold(ctx, id)
-	if err != nil || hold.Summary != `delete the secret API_KEY of shop for good
-Still used by service web, as API_KEY and TOKEN_URL.
-What runs now keeps the value it has. The next deploy fails until the secret is set again or the spec no longer names it.
-Runs and scheduled jobs that need it fail from now on, until it is set again.
-The value can't be brought back.` {
+	if err != nil || hold.Summary != "delete the secret `API_KEY` of `shop` for good\n"+
+		"The value can't be brought back.\n"+
+		"Still used by service `web`, as `API_KEY` and `TOKEN_URL`.\n"+
+		"What runs now keeps the value it has. The next deploy fails until the secret is set again or the spec no longer names it.\n"+
+		"Runs and scheduled jobs that need it fail from now on, until it is set again." {
 		t.Errorf("hold = %+v, %v", hold, err)
 	}
 	h.approve(t, id)
@@ -650,8 +649,8 @@ The value can't be brought back.` {
 		t.Fatal(err)
 	}
 	id = h.heldID(t, "DELETE", "/v1/backups/secrets/OLD_PW?"+url.Values{"plan": {p.Digest}}.Encode(), "")
-	if hold, _ := h.st.Hold(ctx, id); !strings.Contains(hold.Summary, "If a backup target used it before, the backups there can't be opened without it.") {
-		t.Errorf("the approval doesn't speak of the backups: %q", hold.Summary)
+	if hold, _ := h.st.Hold(ctx, id); hold.Summary != "delete the organisation's own secret `OLD_PW` for good\nThe value can't be brought back.\nIf a backup target used it before, the backups there can't be opened without it." {
+		t.Errorf("the approval = %q", hold.Summary)
 	}
 	if !vaultHas(t, h.fixture, org, "OLD_PW") {
 		t.Error("deleted before its approval")
@@ -724,6 +723,96 @@ func TestDeletePlanApprovalsThatCount(t *testing.T) {
 	}
 }
 
+// What an agent asks for again and again is one line, the last: what can't
+// be brought back, and what stops working, stay before it.
+func TestDeletionSaysTheCostliestFirst(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	usedShop(t, h.fixture)
+	setSecrets(t, h.fixture, backup.PlatformApp, "OLD_PW")
+	for i := range 7 {
+		for _, path := range []string{"/v1/backups/secrets/OLD_PW", "/v1/apps/shop/secrets/API_KEY"} {
+			h.heldID(t, "PUT", path, fmt.Sprintf(`{"value":"x%d"}`, i))
+		}
+	}
+	if _, err := allApps(h.st, org).EnsureApp(ctx, "blog"); err != nil {
+		t.Fatal(err)
+	}
+	h.heldID(t, "PUT", "/v1/apps/blog/secrets/COPY", `{"from":"shop/API_KEY"}`)
+	for range 5 {
+		if _, err := h.owner.StartRun(ctx, "shop", RunRequest{Service: "web", Command: []string{"true"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := func(path string) []string {
+		hold, err := h.st.Hold(ctx, h.heldID(t, "DELETE", path, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(hold.Summary, "\n")[1:]
+	}
+	own, err := h.owner.PlanDeleteBackupSecret(ctx, "OLD_PW")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"The value can't be brought back.", "If a backup target used it before, the backups there can't be opened without it.",
+		"Still used by 7 agents' requests that wait for approval: one that sets a new value for the secret; and 6 more."}
+	if got := lines("/v1/backups/secrets/OLD_PW?" + url.Values{"plan": {own.Digest}}.Encode()); !slices.Equal(got, want) {
+		t.Errorf("the backup password's approval:\n%s", strings.Join(got, "\n"))
+	}
+	p := deletePlan(t, h.fixture, "shop", "API_KEY")
+	got := lines("/v1/apps/shop/secrets/API_KEY?" + url.Values{"plan": {p.Digest}}.Encode())
+	if len(got) != 6 || got[0] != valueLost || !strings.HasPrefix(got[1], "Still used by service `web`") ||
+		!strings.HasPrefix(got[2], "Still used by 5 runs that wait to start: `") || !strings.HasSuffix(got[2], " and 2 more.") ||
+		!strings.HasPrefix(got[3], "What runs now keeps") || !strings.HasPrefix(got[4], "Runs and scheduled jobs") ||
+		got[5] != "Still used by 8 agents' requests that wait for approval: one that copies the secret into `blog`, and fails; one that sets a new value for the secret; and 6 more." {
+		t.Errorf("the used secret's approval:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// A refused deploy that takes its app back has the lock on the deploys and
+// then wants the database's. A deletion never wants the two the other way
+// round: in its transaction it gets on while somebody else has the first.
+func TestDeletionTakesNoLockInItsTransaction(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	if _, err := allApps(f.st, org).EnsureApp(ctx, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.vault.Generate(ctx, allApps(f.st, org), "shop", "DB_PASSWORD", 32); err != nil {
+		t.Fatal(err)
+	}
+	gets := func(what string, fn func() error) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- fn() }()
+		defer svc.deploying.mu.Unlock() // also when it waits for it: it then ends
+		testwait.For(t, what+" while a refused deploy has the lock", func() bool { return len(done) == 1 })
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	var p SecretDeletePlan
+	svc.deploying.mu.Lock()
+	gets("the plan", func() error {
+		return allApps(f.st, org).Tx(ctx, func(tx *store.Scoped) (err error) {
+			p, err = svc.planDeleteSecret(ctx, tx, "shop", "DB_PASSWORD", false)
+			return err
+		})
+	})
+	// The lock is taken right before the deletion's transaction, by the hook.
+	locked := make(chan struct{})
+	onHeld(t, f, heldTx, 1, func() {
+		svc.deploying.mu.Lock()
+		close(locked)
+	})
+	deleted := make(chan error, 1)
+	go func() { deleted <- svc.DeleteSecret(ctx, OwnerActor(org, SourceCLI), "shop", "DB_PASSWORD", p.Digest) }()
+	<-locked
+	gets("the deletion", func() error { return <-deleted })
+}
+
 // What follows for the tunnel: with Cloudflare on, the next deploy of a
 // domain gets the token again, and SheerGlass's own address may use it.
 func TestTunnelAfter(t *testing.T) {
@@ -737,7 +826,7 @@ func TestTunnelAfter(t *testing.T) {
 		t.Errorf("Cloudflare on: %s", s)
 	}
 	snap.Public.Mode, snap.Public.Hostname = settings.PublicTunnel, "sg.example.net"
-	if s := say(); !strings.Contains(s, "nor SheerGlass's own public address, sg.example.net,") {
+	if s := say(); !strings.Contains(s, "nor SheerGlass's own public address, `sg.example.net`,") {
 		t.Errorf("with the public entry: %s", s)
 	}
 }

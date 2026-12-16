@@ -72,6 +72,9 @@ func (c *CLI) secretDelete(ctx context.Context, args []string, what, params stri
 		of = " of " + pos[0]
 	}
 	fmt.Fprintf(c.Stdout, "delete the secret %s%s, last set %s, for good\n", name, of, when(p.UpdatedAt))
+	for _, l := range p.Lost {
+		fmt.Fprintf(c.Stdout, "  %s\n", l)
+	}
 	if len(p.Uses) == 0 {
 		fmt.Fprintln(c.Stdout, "  nothing that SheerGlass knows of uses it")
 	} else {

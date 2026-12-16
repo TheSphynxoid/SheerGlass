@@ -218,7 +218,7 @@
         "type": "object"
       },
       "AppRemovePlan": {
-        "description": "AppRemovePlan is everything that goes with an app that was never deployed: its secrets and dashboard overrides by name, the access limited to it (lines as a move's plan has them), the notification rules, how many people's mutes, and how many requests that wait for approval are refused. Requests are those that outlive the app, and what becomes of them. Digest is of all that but the approvals; the removal carries it. Never a value.",
+        "description": "AppRemovePlan is everything that goes with an app that was never deployed: its secrets and dashboard overrides by name, the access limited to it (lines as a move's plan has them, what other apps lose too first), the notification rules, how many people's mutes, and how many requests that wait for approval are refused. Requests says how many outlive the app, and what becomes of them. Names stand between backticks in Dropped, Rules and Requests. Secrets and Overrides are the oldest first. Digest is of all that but the approvals; the removal carries it. Never a value.",
         "properties": {
           "app": {
             "type": "string"
@@ -2402,7 +2402,7 @@
         "type": "object"
       },
       "SecretDeletePlan": {
-        "description": "SecretDeletePlan is what deleting a secret does: what still uses it (none is an empty list), what follows, in sentences, and the digest of it all, which the deletion carries. UpdatedAt is when the secret was last set. Never a value.",
+        "description": "SecretDeletePlan is what deleting a secret does, the costliest first: what can't be brought back (Lost), what still uses it (none is an empty list) and what follows, in sentences; and the digest of it all, which the deletion carries. UpdatedAt is when the secret was last set. Never a value.",
         "properties": {
           "after": {
             "items": {
@@ -2415,6 +2415,12 @@
           },
           "digest": {
             "type": "string"
+          },
+          "lost": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "name": {
             "type": "string"
@@ -2454,8 +2460,11 @@
         "type": "object"
       },
       "SecretUse": {
-        "description": "SecretUse is one thing that still uses a secret: a service or a job by name, with the variables that carry it; a run that waits, by id; an agent's request that waits for approval; the tunnel, by its node. Text says it in words.",
+        "description": "SecretUse is one thing that still uses a secret: a service or a job by name, with the variables that carry it; the tunnel, by its node; all the runs that wait, and all the agents' requests that wait for approval, each as one use with their Count, however many an agent made. Text says it in words, with the names between backticks.",
         "properties": {
+          "count": {
+            "type": "integer"
+          },
           "env": {
             "items": {
               "type": "string"

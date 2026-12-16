@@ -123,6 +123,16 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	}
 	switch {
 	case job == nil:
+		// The same answer as elsewhere for an app that was never deployed.
+		if _, _, err := sc.LatestSpec(ctx, app); errors.Is(err, store.ErrNotFound) {
+			if never, err := s.undeployed(ctx, sc, app); err != nil {
+				return ImportResponse{}, err
+			} else if never {
+				return ImportResponse{}, s.noSpec(ctx, sc, app)
+			}
+		} else if err != nil {
+			return ImportResponse{}, err
+		}
 		return ImportResponse{}, serviceErr(KindNotFound, "%s/%s is not deployed on any node: deploy the app first", app, resource)
 	case req.FromBackup != "" && !slices.ContainsFunc(job.Targets, func(t model.BackupTarget) bool { return t.Name == req.FromBackup }):
 		names := make([]string, 0, len(job.Targets))

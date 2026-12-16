@@ -74,13 +74,53 @@ func askedChange(change string) components.Status {
 // decides by it.
 func summaryLines(s string) []string { return strings.Split(s, "\n") }
 
+// markedPart is a piece of a sentence; Code is a name somebody chose.
+type markedPart struct {
+	Text string
+	Code bool
+}
+
+// markedParts are the pieces of s, in which names stand between backticks. A
+// backtick without its other half is text.
+func markedParts(s string) []markedPart {
+	var out []markedPart
+	for s != "" {
+		before, rest, ok := strings.Cut(s, "`")
+		name, after, closed := strings.Cut(rest, "`")
+		if !ok || !closed {
+			return append(out, markedPart{Text: s})
+		}
+		if before != "" {
+			out = append(out, markedPart{Text: before})
+		}
+		out, s = append(out, markedPart{Text: name, Code: true}), after
+	}
+	return out
+}
+
+// marked is a sentence of a plan or a summary, each name in it as code: a
+// name is what somebody chose, and is not to be read as SheerGlass's words.
+templ marked(s string) {
+	for _, p := range markedParts(s) {
+		if p.Code {
+			<code>{ p.Text }</code>
+		} else {
+			{ p.Text }
+		}
+	}
+}
+
 // approvalSummary is a request's summary at the top of its page.
 templ approvalSummary(s string) {
-	<h2 id="approval-h" class="section-title">{ summaryLines(s)[0] }</h2>
+	<h2 id="approval-h" class="section-title">
+		@marked(summaryLines(s)[0])
+	</h2>
 	if more := summaryLines(s)[1:]; len(more) > 0 {
 		<ul class="changes approval-more">
 			for _, l := range more {
-				<li>{ l }</li>
+				<li><span>
+					@marked(l)
+				</span></li>
 			}
 		</ul>
 	}
@@ -112,9 +152,13 @@ templ Approvals(p ApprovalsProps) {
 						for _, r := range p.Rows {
 							<tr>
 								<td>
-									<b>{ summaryLines(r.Summary)[0] }</b>
+									<b>
+										@marked(summaryLines(r.Summary)[0])
+									</b>
 									for _, l := range summaryLines(r.Summary)[1:] {
-										<div class="cell-sub">{ l }</div>
+										<div class="cell-sub">
+											@marked(l)
+										</div>
 									}
 									<div class="cell-muted">{ r.ID }</div>
 									if !r.CanDecide {

@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -33,10 +35,12 @@ const removePlanChanged = "what removing app %q takes with it changed since you 
 
 // AppRemovePlan is everything that goes with an app that was never
 // deployed: its secrets and dashboard overrides by name, the access limited
-// to it (lines as a move's plan has them), the notification rules, how many
-// people's mutes, and how many requests that wait for approval are refused.
-// Requests are those that outlive the app, and what becomes of them. Digest is of all that but the approvals; the removal carries it. Never a
-// value.
+// to it (lines as a move's plan has them, what other apps lose too first),
+// the notification rules, how many people's mutes, and how many requests that
+// wait for approval are refused. Requests says how many outlive the app, and
+// what becomes of them. Names stand between backticks in Dropped, Rules and
+// Requests. Secrets and Overrides are the oldest first. Digest is of all that
+// but the approvals; the removal carries it. Never a value.
 type AppRemovePlan struct {
 	App       string   `json:"app"`
 	Secrets   []string `json:"secrets"`
@@ -84,20 +88,24 @@ func (s *Service) planRemoveApp(ctx context.Context, tx *store.Store, own *store
 	}
 	p := AppRemovePlan{App: app, Overrides: nonNil(recs.Overrides), Secrets: []string{}, Rules: []string{}, Mutes: recs.Mutes}
 	for _, r := range recs.RulesRemoved {
-		p.Rules = append(p.Rules, fmt.Sprintf("%s is deleted: it is for this app alone", r))
+		p.Rules = append(p.Rules, code(r)+" is deleted: it is for this app alone")
 	}
 	for _, r := range recs.RulesNarrowed {
-		p.Rules = append(p.Rules, fmt.Sprintf("%s stays, for its other apps", r))
+		p.Rules = append(p.Rules, code(r)+" stays, for its other apps")
 	}
 	ms, err := s.vault.List(ctx, own, app)
 	if err != nil {
 		return AppRemovePlan{}, "", err
 	}
+	// The oldest first: where only a few are named, those are no names an
+	// agent has just added.
+	slices.SortStableFunc(ms, func(a, b secrets.Masked) int { return a.SetAt.Compare(b.SetAt) })
 	var set []time.Time
 	for _, m := range ms {
 		p.Secrets, set = append(p.Secrets, m.Name), append(set, m.SetAt)
 	}
-	if p.Requests, err = s.outliving(ctx, own, app, recs.ID, p.Secrets); err != nil {
+	var outlive []string
+	if p.Requests, outlive, err = s.outliving(ctx, own, app, recs.ID, p.Secrets); err != nil {
 		return AppRemovePlan{}, "", err
 	}
 	org, err := tx.Org(ctx, own.Org())
@@ -108,7 +116,7 @@ func (s *Service) planRemoveApp(ctx context.Context, tx *store.Store, own *store
 	if err != nil {
 		return AppRemovePlan{}, "", err
 	}
-	if p.Dropped, err = s.accessLines(ctx, tx, own, app, org.Slug, d); err != nil {
+	if p.Dropped, err = s.accessLines(ctx, tx, own, app, org.Slug, d, code); err != nil {
 		return AppRemovePlan{}, "", err
 	}
 	// The approvals are shown, and not in the digest: the request of an
@@ -117,47 +125,97 @@ func (s *Service) planRemoveApp(ctx context.Context, tx *store.Store, own *store
 		Plan           AppRemovePlan
 		AppID          string
 		Set, Overrides []time.Time
-	}{p, recs.ID, set, recs.OverridesAt}); err != nil {
+		Outlive        []string
+	}{p, recs.ID, set, recs.OverridesAt, outlive}); err != nil {
 		return AppRemovePlan{}, "", err
 	}
 	p.Approvals = d.Holds
 	return p, recs.ID, nil
 }
 
-// outliving are the agents' requests that wait for approval, or are approved
-// and not yet used, and concern app (id, its secrets secrets) without being
-// held on it, so that they don't expire with it: a copy of one of its
-// secrets into another app, and one made before the app was there.
-func (s *Service) outliving(ctx context.Context, own *store.Scoped, app, id string, secrets []string) ([]string, error) {
+// makesApp are the methods that make an app of the name they are given.
+var makesApp = []string{"Deploy", "SetSecret", "SetEnv", fillMethod}
+
+// outliving says which of the agents' requests that wait for approval, or
+// are approved and not yet used, concern app (id, its secrets secrets)
+// without being held on it, so that they don't expire with it: copies of its
+// secrets into another app, and what was asked before the app was there and
+// would make one of its name again. One line for each of the two, as an
+// agent can make many. ids are the requests'.
+func (s *Service) outliving(ctx context.Context, own *store.Scoped, app, id string, secrets []string) (lines, ids []string, err error) {
 	hs, err := own.Holds(ctx, "", "pending", "approved")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	names, err := appNames(ctx, own)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out, now := []string{}, s.now()
+	var copies, again []string // the secrets copied, and the methods
+	now := s.now()
 	for _, h := range hs {
 		if h.AppID == id || !holdWaits(h, now) {
 			continue
 		}
-		for _, name := range secrets {
-			if what, needs := holdNames(h, app, name, nil); needs {
-				if in := names[h.AppID]; in != "" {
-					what += " into " + in
-				}
-				out = append(out, "an agent's request "+what+" ("+name+"): it fails")
-			}
-		}
 		var doc struct {
 			Path map[string]string `json:"path"`
 		}
-		if json.Unmarshal(h.MaskedRequest, &doc) == nil && doc.Path["app"] == app && (h.Method == fillMethod || h.Method == "SetSecret") {
-			out = append(out, "an agent's request, from before the app was there, for its secret "+doc.Path["name"]+": granting it makes an app of this name again")
+		if h.AppID == "" && slices.Contains(makesApp, h.Method) && json.Unmarshal(h.MaskedRequest, &doc) == nil && doc.Path["app"] == app {
+			what := "a value for the secret " + code(doc.Path["name"])
+			switch h.Method {
+			case "Deploy":
+				what = "a deploy of it"
+			case "SetEnv":
+				what = "a value of its env"
+			}
+			again, ids = append(again, what), append(ids, h.ID)
+			continue
+		}
+		for _, name := range secrets {
+			if _, needs := holdNames(h, app, name, nil); needs {
+				what := "the secret " + code(name)
+				if in := names[h.AppID]; in != "" {
+					what += " into " + code(in)
+				}
+				copies, ids = append(copies, what), append(ids, h.ID)
+				break
+			}
 		}
 	}
-	return out, nil
+	lines = []string{}
+	if n := len(copies); n > 0 {
+		lines = append(lines, requests(n)+" to copy "+fewOf(copies)+": "+itThey(n, "it fails", "they fail"))
+	}
+	if n := len(again); n > 0 {
+		lines = append(lines, requests(n)+" from before the app was there, for "+fewOf(again)+": approving "+itThey(n, "it", "one")+" makes an app of this name again")
+	}
+	return lines, ids, nil
+}
+
+func requests(n int) string {
+	return itThey(n, "an agent's request", fmt.Sprintf("%d agents' requests", n))
+}
+
+// itThey is one for a single thing, more for several.
+func itThey(n int, one, more string) string {
+	if n == 1 {
+		return one
+	}
+	return more
+}
+
+// fewOf is the first few different whats, and how many more there are.
+func fewOf(whats []string) string {
+	var said []string
+	for _, w := range whats {
+		if len(said) < fewMax && !slices.Contains(said, w) {
+			said = append(said, w)
+		}
+	}
+	if n := len(whats) - len(said); n > 0 {
+		return strings.Join(said, ", ") + fmt.Sprintf(" and %d more", n)
+	}
+	return joinAnd(said)
 }
 
 // PlanRemoveApp says what removing a's organisation's app app, which was
@@ -248,8 +306,9 @@ func (s *Service) RemoveApp(ctx context.Context, a Actor, app, plan string) (App
 }
 
 // removeAppRule holds every removal of an app. The summary says everything
-// that goes with it, as the plan does, and the approval is void once that changed. A request without a
-// plan is refused by its method whatever is stored.
+// that goes with it, as the plan does, and the approval is void once that
+// changed. A request without a plan is refused by its method whatever is
+// stored.
 func removeAppRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	var body RemoveAppRequest
 	app := req.Path["app"]
@@ -257,21 +316,27 @@ func removeAppRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (R
 		return Risk{}, nil
 	}
 	p, err := s.PlanRemoveApp(ctx, a, app)
-	var lines []string
-	if err == nil {
-		lines = p.lines()
-	}
-	return plannedRisk("remove the app "+app+", which was never deployed, for good", lines, body.Plan, p.Digest, err)
+	return plannedRisk("remove the app "+code(app)+", which was never deployed, for good", p.Lines(), body.Plan, p.Digest, err)
 }
 
-// lines says p in sentences, all of it, for who reads no dialog.
-func (p AppRemovePlan) lines() []string {
+// Lines says p in sentences, the costliest first: what can't be brought
+// back, the access that ends (what other apps lose too before the rest), the
+// notifications, and the requests. What an agent can make many of is one
+// line, with the number and a few names, so that it can't push another out
+// of sight. Names stand between backticks.
+func (p AppRemovePlan) Lines() []string {
 	var out []string
-	if len(p.Secrets) > 0 {
-		out = append(out, plural(len(p.Secrets), "secret")+" deleted, whose values can't be brought back: "+strings.Join(p.Secrets, ", ")+".")
+	few := func(names []string) string {
+		if len(names) > fewMax {
+			return fewNames(names) + ", which the app's Env and secrets page lists."
+		}
+		return fewNames(names) + "."
 	}
-	if len(p.Overrides) > 0 {
-		out = append(out, "Environment values deleted: "+strings.Join(p.Overrides, ", ")+".")
+	if n := len(p.Secrets); n > 0 {
+		out = append(out, plural(n, "secret")+" deleted, whose "+itThey(n, "value", "values")+" can't be brought back: "+few(p.Secrets))
+	}
+	if n := len(p.Overrides); n > 0 {
+		out = append(out, plural(n, "environment value")+" deleted: "+few(p.Overrides))
 	}
 	for _, d := range p.Dropped {
 		out = append(out, "Access that ends: "+d+".")
@@ -283,7 +348,7 @@ func (p AppRemovePlan) lines() []string {
 		out = append(out, plural(p.Mutes, "mute")+" of its notifications deleted.")
 	}
 	if p.Approvals > 0 {
-		out = append(out, plural(p.Approvals, "request")+" that wait for approval refused.")
+		out = append(out, plural(p.Approvals, "request")+" that "+itThey(p.Approvals, "waits", "wait")+" for approval refused.")
 	}
 	for _, r := range p.Requests {
 		out = append(out, "Stays: "+r+".")

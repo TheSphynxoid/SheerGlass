@@ -56,37 +56,45 @@ const (
 )
 
 // SecretUse is one thing that still uses a secret: a service or a job by
-// name, with the variables that carry it; a run that waits, by id; an
-// agent's request that waits for approval; the tunnel, by its node. Text
-// says it in words.
+// name, with the variables that carry it; the tunnel, by its node; all the
+// runs that wait, and all the agents' requests that wait for approval, each
+// as one use with their Count, however many an agent made. Text says it in
+// words, with the names between backticks.
 type SecretUse struct {
-	Kind string   `json:"kind"`
-	Name string   `json:"name,omitempty"`
-	Env  []string `json:"env,omitempty"`
-	Text string   `json:"text"`
+	Kind  string   `json:"kind"`
+	Name  string   `json:"name,omitempty"`
+	Env   []string `json:"env,omitempty"`
+	Count int      `json:"count,omitempty"`
+	Text  string   `json:"text"`
 }
 
-// SecretDeletePlan is what deleting a secret does: what still uses it (none
-// is an empty list), what follows, in sentences, and the digest of it all,
-// which the deletion carries. UpdatedAt is when the secret was last set.
-// Never a value.
+// SecretDeletePlan is what deleting a secret does, the costliest first: what
+// can't be brought back (Lost), what still uses it (none is an empty list)
+// and what follows, in sentences; and the digest of it all, which the
+// deletion carries. UpdatedAt is when the secret was last set. Never a value.
 type SecretDeletePlan struct {
 	App       string      `json:"app"`
 	Name      string      `json:"name"`
 	UpdatedAt time.Time   `json:"updated_at"`
+	Lost      []string    `json:"lost"`
 	Uses      []SecretUse `json:"uses"`
 	After     []string    `json:"after"`
 	Digest    string      `json:"digest"`
 }
 
-// secretUses is what a plan is made of: what uses the secret, what follows,
-// and the ids of the approvals among the uses, which the digest covers and
-// the plan doesn't show.
+// secretUses is what a plan is made of: what is lost beside the value, what
+// uses the secret, what follows, and the ids of the runs and the approvals
+// among the uses, which the digest covers and the plan doesn't show.
 type secretUses struct {
+	lost  []string
 	uses  []SecretUse
 	after []string
+	runs  []string
 	holds []string
 }
+
+// valueLost is the first thing that every deletion's plan says.
+const valueLost = "The value can't be brought back."
 
 // digestOf is "sha256:" over v's JSON.
 func digestOf(v any) (string, error) {
@@ -101,7 +109,7 @@ func digestOf(v any) (string, error) {
 // newDeletePlan is the plan of deleting m, a secret of app (its id appID),
 // with its digest.
 func newDeletePlan(app, appID string, m secrets.Masked, u secretUses) (SecretDeletePlan, error) {
-	p := SecretDeletePlan{App: app, Name: m.Name, UpdatedAt: m.SetAt, Uses: u.uses, After: nonNil(u.after)}
+	p := SecretDeletePlan{App: app, Name: m.Name, UpdatedAt: m.SetAt, Lost: append([]string{valueLost}, u.lost...), Uses: u.uses, After: nonNil(u.after)}
 	if p.Uses == nil {
 		p.Uses = []SecretUse{}
 	}
@@ -109,8 +117,9 @@ func newDeletePlan(app, appID string, m secrets.Masked, u secretUses) (SecretDel
 	p.Digest, err = digestOf(struct {
 		Plan  SecretDeletePlan
 		AppID string
+		Runs  []string
 		Holds []string
-	}{p, appID, u.holds})
+	}{p, appID, u.runs, u.holds})
 	return p, err
 }
 
@@ -128,8 +137,10 @@ func (s *Service) maskedOf(ctx context.Context, sc *store.Scoped, app, name stri
 }
 
 // planDeleteSecret is the plan of deleting app's secret name, read through
-// sc (a handle where the actor may set it, in a transaction).
-func (s *Service) planDeleteSecret(ctx context.Context, sc *store.Scoped, app, name string) (SecretDeletePlan, error) {
+// sc (a handle where the actor may set it, in a transaction). deploying is
+// whether a deploy of app is under way, asked before that transaction began
+// (deploys.underWay says why).
+func (s *Service) planDeleteSecret(ctx context.Context, sc *store.Scoped, app, name string, deploying bool) (SecretDeletePlan, error) {
 	id, err := readAppID(ctx, sc, app)
 	if err != nil {
 		return SecretDeletePlan{}, err
@@ -138,7 +149,7 @@ func (s *Service) planDeleteSecret(ctx context.Context, sc *store.Scoped, app, n
 	if err != nil {
 		return SecretDeletePlan{}, err
 	}
-	u, err := s.appSecretUses(ctx, sc, app, m)
+	u, err := s.appSecretUses(ctx, sc, app, m, deploying)
 	if err != nil {
 		return SecretDeletePlan{}, err
 	}
@@ -188,7 +199,7 @@ func finishedSpec(ctx context.Context, sc *store.Scoped, app string, latest int)
 
 // appSecretUses is what uses app's secret m, and what follows its deletion.
 // It refuses (KindConflict) a managed database's password.
-func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app string, m secrets.Masked) (secretUses, error) {
+func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app string, m secrets.Masked, deploying bool) (secretUses, error) {
 	var u secretUses
 	name := m.Name
 	var cur, was spec.App
@@ -220,12 +231,12 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 			u.uses = append(u.uses, SecretUse{Kind: UseUnknown, Text: "a stored spec of the app can't be read, so it may use the secret"})
 		}
 	}
-	unsure, err := s.databasePassword(ctx, sc, app, m, version)
+	unsure, err := s.databasePassword(ctx, sc, app, m, version, deploying)
 	if err != nil {
 		return u, err
 	}
 	if unsure {
-		u.uses = append(u.uses, SecretUse{Kind: UseUnknown, Text: "a database, perhaps: an older spec of the app can't be read, and if it had a database with this password, " +
+		u.uses = slices.Insert(u.uses, 0, SecretUse{Kind: UseUnknown, Text: "a database, perhaps: an older spec of the app can't be read, and if it had a database with this password, " +
 			"its data can't be opened without it"})
 	}
 	ovr, err := sc.Overrides(ctx, app)
@@ -242,7 +253,7 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 		}
 		if vars := secretVars(name, svc.Secrets, svc.Env, set); len(vars) > 0 {
 			services[sn] = true
-			u.uses = append(u.uses, SecretUse{Kind: UseService, Name: sn, Env: vars, Text: "service " + sn + ", as " + joinAnd(vars)})
+			u.uses = append(u.uses, SecretUse{Kind: UseService, Name: sn, Env: vars, Text: "service " + code(sn) + ", as " + joinAnd(codes(vars))})
 		}
 	}
 	older := false
@@ -250,29 +261,36 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 		if vars := secretVars(name, was.Services[sn].Secrets, was.Services[sn].Env); len(vars) > 0 && !services[sn] {
 			older = true
 			u.uses = append(u.uses, SecretUse{Kind: UseService, Name: sn, Env: vars,
-				Text: "service " + sn + ", as " + joinAnd(vars) + ", in the deployment that last finished (the newest spec no longer names it)"})
+				Text: "service " + code(sn) + ", as " + joinAnd(codes(vars)) + ", in the deployment that last finished (the newest spec no longer names it)"})
 		}
 	}
 	runs := len(services) > 0
 	for _, jn := range slices.Sorted(maps.Keys(cur.Jobs)) {
 		if vars := secretVars(name, cur.Jobs[jn].Secrets, cur.Jobs[jn].Env); len(vars) > 0 {
 			runs = true
-			u.uses = append(u.uses, SecretUse{Kind: UseJob, Name: jn, Env: vars, Text: "job " + jn + ", as " + joinAnd(vars)})
+			u.uses = append(u.uses, SecretUse{Kind: UseJob, Name: jn, Env: vars, Text: "job " + code(jn) + ", as " + joinAnd(codes(vars))})
 		}
 	}
 	rs, err := sc.Runs(ctx, app, "", 0)
 	if err != nil {
 		return u, err
 	}
+	in := "" // the service of the last run found
 	for _, r := range rs {
 		// A run takes its secrets when its node fetches it.
 		if r.State == store.RunQueued && r.FetchedAt.IsZero() && (slices.Contains(r.SecretNames, name) || services[r.Service]) {
 			runs = true
-			u.uses = append(u.uses, SecretUse{Kind: UseRun, Name: r.ID, Text: "run " + r.ID + " in " + r.Service + ", which waits to start"})
+			u.runs, in = append(u.runs, r.ID), r.Service
 		}
 	}
-	broken, err := s.holdUses(ctx, sc, &u, app, name, services)
-	if err != nil {
+	switch n := len(u.runs); n {
+	case 0:
+	case 1:
+		u.uses = append(u.uses, SecretUse{Kind: UseRun, Name: u.runs[0], Count: 1, Text: "run " + code(u.runs[0]) + " in " + code(in) + ", which waits to start"})
+	default:
+		u.uses = append(u.uses, SecretUse{Kind: UseRun, Count: n, Text: plural(n, "run") + " that wait to start: " + fewNames(u.runs)})
+	}
+	if err := s.holdUses(ctx, sc, &u, app, name, services); err != nil {
 		return u, err
 	}
 	switch {
@@ -283,9 +301,6 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 	}
 	if runs {
 		u.after = append(u.after, "Runs and scheduled jobs that need it fail from now on, until it is set again.")
-	}
-	if broken {
-		u.after = append(u.after, "A request that waits for approval and needs the secret fails, approved or not.")
 	}
 	return u, nil
 }
@@ -300,8 +315,9 @@ func (s *Service) appSecretUses(ctx context.Context, sc *store.Scoped, app strin
 // unsure is whether one of those specs can't be read: then a password
 // somebody set may be a database's. One that SheerGlass made is a
 // database's, and is deleted only when it is sure that none was made: no
-// spec was stored with it, and no deploy is under way that may be.
-func (s *Service) databasePassword(ctx context.Context, sc *store.Scoped, app string, m secrets.Masked, latest int) (unsure bool, err error) {
+// spec was stored with it, and no deploy was under way that may be
+// (deploying, asked before sc's transaction began).
+func (s *Service) databasePassword(ctx context.Context, sc *store.Scoped, app string, m secrets.Masked, latest int, deploying bool) (unsure bool, err error) {
 	if !strings.HasSuffix(m.Name, postgres.PasswordSecret("")) {
 		return false, nil
 	}
@@ -340,7 +356,7 @@ func (s *Service) databasePassword(ctx context.Context, sc *store.Scoped, app st
 		return false, serviceErr(KindConflict, "SheerGlass made %s for a database of %s, and not every spec of the app can be read: "+
 			"it isn't known whether the database is there, so its password can't be deleted", m.Name, app)
 	}
-	if s.deploying.underWay(sc.Org(), app) {
+	if deploying {
 		return false, serviceErr(KindConflict, "SheerGlass made %s for a database that a deploy of %s may be making right now: look again once the deploy is done", m.Name, app)
 	}
 	return false, nil
@@ -348,17 +364,19 @@ func (s *Service) databasePassword(ctx context.Context, sc *store.Scoped, app st
 
 // holdUses adds the agents' requests that wait for approval, or are
 // approved and not yet used, and name app's secret name or run in one of
-// services, which have it. broken is whether one of them can't run without
-// it. An app the actor doesn't reach is not named, nor that there is one.
-func (s *Service) holdUses(ctx context.Context, sc *store.Scoped, u *secretUses, app, name string, services map[string]bool) (broken bool, err error) {
+// services, which have it: one use for them all, as an agent can make many,
+// with a few of the things they do, what fails without the secret first. An
+// app the actor doesn't reach is not named, nor that there is one.
+func (s *Service) holdUses(ctx context.Context, sc *store.Scoped, u *secretUses, app, name string, services map[string]bool) error {
 	hs, err := sc.Holds(ctx, "", "pending", "approved")
 	if err != nil {
-		return false, err
+		return err
 	}
 	reached, err := appNames(ctx, sc)
 	if err != nil {
-		return false, err
+		return err
 	}
+	var fail, others []string
 	now := s.now()
 	for _, h := range hs {
 		if !holdWaits(h, now) {
@@ -369,13 +387,33 @@ func (s *Service) holdUses(ctx context.Context, sc *store.Scoped, u *secretUses,
 			continue
 		}
 		if in := reached[h.AppID]; h.Method == "SetSecret" && needs && in != "" {
-			what += " into " + in
+			what += " into " + code(in)
 		}
-		broken = broken || needs
 		u.holds = append(u.holds, h.ID)
-		u.uses = append(u.uses, SecretUse{Kind: UseApproval, Text: "an agent's request that waits for approval: it " + what})
+		if needs {
+			fail = append(fail, what+", and fails")
+		} else {
+			others = append(others, what)
+		}
 	}
-	return broken, nil
+	whats := slices.Concat(fail, others)
+	switch n := len(whats); n {
+	case 0:
+	case 1:
+		u.uses = append(u.uses, SecretUse{Kind: UseApproval, Count: 1, Text: "an agent's request that waits for approval: it " + whats[0]})
+	default:
+		var said []string
+		for _, w := range whats {
+			if w = "one that " + w; len(said) < fewMax && !slices.Contains(said, w) {
+				said = append(said, w)
+			}
+		}
+		if n > len(said) {
+			said = append(said, fmt.Sprintf("and %d more", n-len(said)))
+		}
+		u.uses = append(u.uses, SecretUse{Kind: UseApproval, Count: n, Text: fmt.Sprintf("%d agents' requests that wait for approval: %s", n, strings.Join(said, "; "))})
+	}
+	return nil
 }
 
 // holdWaits reports whether h, pending or approved, can still run.
@@ -469,9 +507,10 @@ func (s *Service) PlanDeleteSecret(ctx context.Context, a Actor, app, name strin
 		return SecretDeletePlan{}, err
 	}
 	var p SecretDeletePlan
+	deploying := s.deploying.underWay(sc.Org(), app)
 	err = sc.Tx(ctx, func(tx *store.Scoped) error {
 		var err error
-		p, err = s.planDeleteSecret(ctx, tx, app, name)
+		p, err = s.planDeleteSecret(ctx, tx, app, name, deploying)
 		return err
 	})
 	return p, err
@@ -492,21 +531,25 @@ func (s *Service) DeleteSecret(ctx context.Context, a Actor, app, name, plan str
 	if err != nil {
 		return err
 	}
-	return s.deletePlanned(ctx, a, sc, app, name, plan, func(tx *store.Scoped) (SecretDeletePlan, error) {
-		return s.planDeleteSecret(ctx, tx, app, name)
+	return s.deletePlanned(ctx, a, sc, app, name, plan, func(tx *store.Scoped, deploying bool) (SecretDeletePlan, error) {
+		return s.planDeleteSecret(ctx, tx, app, name, deploying)
 	})
 }
 
 // deletePlanned deletes app's secret name through sc, in the transaction
-// that makes its plan again (replan) and finds the digest plan.
+// that makes its plan again (replan, which is told whether a deploy of app
+// was under way right before) and finds the digest plan. A deploy that
+// begins later finds the secret there and is refused once it is gone
+// (deletedSince); one that ended before has stored its spec.
 func (s *Service) deletePlanned(ctx context.Context, a Actor, sc *store.Scoped, app, name, plan string,
-	replan func(*store.Scoped) (SecretDeletePlan, error)) error {
+	replan func(tx *store.Scoped, deploying bool) (SecretDeletePlan, error)) error {
 	if plan == "" {
 		return serviceErr(KindInvalid, deleteNeedsPlan)
 	}
+	deploying := s.deploying.underWay(sc.Org(), app)
 	s.heldHook(heldTx, app)
 	return sc.Tx(ctx, func(tx *store.Scoped) error {
-		p, err := replan(tx)
+		p, err := replan(tx, deploying)
 		if err != nil {
 			return err
 		}
@@ -559,13 +602,13 @@ func (s *Service) planDeleteOwn(ctx context.Context, sc *store.Scoped, name stri
 	var u secretUses
 	switch {
 	case !box:
-		u.after = append(u.after, "If a backup target used it before, the backups there can't be opened without it.")
+		u.lost = append(u.lost, "If a backup target used it before, the backups there can't be opened without it.")
 	case name == ingress.TunnelTokenSecret && snap.Ingress.Node != "":
 		u.uses = append(u.uses, SecretUse{Kind: UseTunnel, Name: snap.Ingress.Node,
-			Text: "the Cloudflare tunnel on " + snap.Ingress.Node + ", through which the box's sites are reached"})
+			Text: "the Cloudflare tunnel on " + code(snap.Ingress.Node) + ", through which the box's sites are reached"})
 		u.after = append(u.after, tunnelAfter(snap)...)
 	}
-	if _, err := s.holdUses(ctx, sc, &u, backup.PlatformApp, name, nil); err != nil {
+	if err := s.holdUses(ctx, sc, &u, backup.PlatformApp, name, nil); err != nil {
 		return SecretDeletePlan{}, err
 	}
 	return newDeletePlan(backup.PlatformApp, "", m, u)
@@ -578,7 +621,7 @@ func (s *Service) planDeleteOwn(ctx context.Context, sc *store.Scoped, name stri
 func tunnelAfter(snap *settings.Snapshot) []string {
 	sites := "its sites can't be reached"
 	if snap.Public.Mode == settings.PublicTunnel {
-		sites = "neither its sites nor SheerGlass's own public address, " + snap.Public.Hostname + ", can be reached"
+		sites = "neither its sites nor SheerGlass's own public address, " + code(snap.Public.Hostname) + ", can be reached"
 	}
 	if snap.Cloudflare.Enabled {
 		return []string{"The tunnel stops the next time something else changes on that node, such as a setting or a deploy without a domain. Then " + sites + ".",
@@ -644,7 +687,7 @@ func (s *Service) DeleteBackupSecret(ctx context.Context, a Actor, name, plan st
 	if err != nil {
 		return err
 	}
-	return s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, func(tx *store.Scoped) (SecretDeletePlan, error) {
+	return s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, func(tx *store.Scoped, _ bool) (SecretDeletePlan, error) {
 		return s.planDeleteOwn(ctx, tx, name, false)
 	})
 }
@@ -691,15 +734,16 @@ func (s *Service) DeletePlatformSecret(ctx context.Context, a Actor, name, plan 
 	if err != nil {
 		return err
 	}
-	return s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, func(tx *store.Scoped) (SecretDeletePlan, error) {
+	return s.deletePlanned(ctx, a, sc, backup.PlatformApp, name, plan, func(tx *store.Scoped, _ bool) (SecretDeletePlan, error) {
 		return s.planDeleteOwn(ctx, tx, name, true)
 	})
 }
 
-// deleteSecretRule holds every deletion of a secret. The summary says all that
-// the plan says, as whoever approves it decides there, and the approval is bound to that (the plan's digest): it
-// is void once something else uses the secret, or it has a new value. A
-// request without a plan is refused by its method whatever is stored.
+// deleteSecretRule holds every deletion of a secret. The summary says all
+// that the plan says, as whoever approves it decides there, and the approval
+// is bound to that (the plan's digest): it is void once something else uses
+// the secret, or it has a new value. A request without a plan is refused by
+// its method whatever is stored.
 func deleteSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	app, name := req.Path["app"], req.Path["name"]
 	asked := req.Query.Get("plan")
@@ -707,7 +751,7 @@ func deleteSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest)
 		return Risk{}, nil
 	}
 	p, err := s.PlanDeleteSecret(ctx, a, app, name)
-	return secretDeletionRisk("delete the secret "+name+" of "+app+" for good", asked, p, err)
+	return secretDeletionRisk("delete the secret "+code(name)+" of "+code(app)+" for good", asked, p, err)
 }
 
 // deleteBackupSecretRule is deleteSecretRule for the organisation's own.
@@ -717,41 +761,47 @@ func deleteBackupSecretRule(ctx context.Context, s *Service, a Actor, req HeldRe
 		return Risk{}, nil
 	}
 	p, err := s.PlanDeleteBackupSecret(ctx, a, name)
-	return secretDeletionRisk("delete the organisation's own secret "+name+" for good", asked, p, err)
+	return secretDeletionRisk("delete the organisation's own secret "+code(name)+" for good", asked, p, err)
 }
 
 // secretDeletionRisk is the verdict on a deletion with the digest asked,
 // whose plan is now p, or that is refused now (err).
 func secretDeletionRisk(summary, asked string, p SecretDeletePlan, err error) (Risk, error) {
-	var lines []string
-	if err == nil {
-		for _, x := range p.Uses {
-			lines = append(lines, "Still used by "+x.Text+".")
+	return plannedRisk(summary, p.lines(), asked, p.Digest, err)
+}
+
+// lines says p in sentences, all of it, the costliest first: what can't be
+// brought back, what uses the secret, what stops working, and last the
+// requests of agents.
+func (p SecretDeletePlan) lines() []string {
+	out := slices.Clone(p.Lost)
+	var asked []string
+	for _, x := range p.Uses {
+		if l := "Still used by " + x.Text + "."; x.Kind == UseApproval {
+			asked = append(asked, l)
+		} else {
+			out = append(out, l)
 		}
-		lines = append(append(lines, p.After...), "The value can't be brought back.")
 	}
-	return plannedRisk(summary, lines, asked, p.Digest, err)
+	return slices.Concat(out, p.After, asked)
 }
 
 // plannedRisk is the verdict on a request that carries the digest asked of
-// its plan, whose lines are the summary's, each on a line of its own below
-// what is asked (the Approvals page shows them so, every one), whose digest is now now, or that is refused now (err). It is
-// held even when it would be refused as things are: by the time it ran they
+// its plan, whose lines the approval shows below what is asked, every one,
+// whose digest is now now, or that is refused now (err). It alone sets
+// Risk.Lines: a name in summary or lines stands between backticks (code).
+// The request is held even when it would be refused as things are: by the time it ran they
 // could be as it wants them again, and nobody would have been asked.
 func plannedRisk(summary string, lines []string, asked, now string, err error) (Risk, error) {
 	switch {
 	case err != nil && !refusedAnyway(err):
 		return Risk{}, err
 	case err != nil:
-		return Risk{Risky: true, Summary: summary + " (as things are, this is refused)", TargetGen: "refused"}, nil
+		return Risk{Risky: true, Summary: summary + " (as things are, this is refused)", Lines: []string{}, TargetGen: "refused"}, nil
 	case now != asked:
 		summary += " (something changed since the agent looked, so this is refused)"
 	}
-	for _, l := range lines {
-		// A name in it may hold anything but another line.
-		summary += "\n" + strings.Join(strings.Fields(l), " ")
-	}
-	return Risk{Risky: true, Summary: summary, TargetGen: now}, nil
+	return Risk{Risky: true, Summary: summary, Lines: nonNil(lines), TargetGen: now}, nil
 }
 
 // handlePlanDeleteSecret answers GET /v1/apps/{app}/secrets/{name}/delete

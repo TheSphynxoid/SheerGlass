@@ -1527,6 +1527,15 @@
     text-transform: uppercase;
     color: var(--color-muted);
   }
+  /* The rest of a long list of names in a question. */
+  .names-fold {
+    font-size: 13px;
+  }
+  .names-fold summary {
+    padding: 4px 0;
+    cursor: pointer;
+    color: var(--color-muted);
+  }
   .checklist-dismissed summary {
     padding: 10px 16px;
     cursor: pointer;
