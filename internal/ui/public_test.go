@@ -61,7 +61,7 @@ func newPublicFixtureOver(t *testing.T, f *uiFixture) *publicFixture {
 	mux.Handle("/oauth/authorize", u.Handler())
 	mux.Handle("/assets/", u.AssetHandler())
 	for _, m := range docs.Mounts {
-		mux.Handle(m, docs.Handler())
+		mux.Handle(m, docs.Handler("test", api.NewServer(f.svc, api.PublicSurface(nil)).SignedIn))
 	}
 	mux.Handle("/", u.Handler())
 	entry := api.PublicEntry{

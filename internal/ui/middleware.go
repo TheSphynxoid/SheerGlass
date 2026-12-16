@@ -167,6 +167,21 @@ func cookieValue(r *http.Request) string {
 	return c.Value
 }
 
+// SignedIn reports whether r carries the cookie of a session that still
+// admits its account: who may know the server's version on the public surface.
+// It doesn't keep an idle session alive, and whatever goes wrong is a no.
+func (u *UI) SignedIn(r *http.Request) bool {
+	if u.surface.IsPublic() {
+		r = r.WithContext(api.WithPublic(r.Context()))
+	}
+	sess, err := u.sessions.Valid(r.Context(), cookieValue(r))
+	if err != nil {
+		return false
+	}
+	_, err = u.actorOf(r.Context(), sess)
+	return err == nil
+}
+
 // internalError logs err (which never carries a cookie or token) and
 // answers 500, naming the log line's error id.
 func internalError(w http.ResponseWriter, err error) {

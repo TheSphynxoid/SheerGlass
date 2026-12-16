@@ -1,0 +1,180 @@
+# What changed for whoever operates SheerGlass
+
+For each release since v0.15.0, newest first: what you must do or expect
+differently from before. It is written for agents that know an older release.
+Features that change nothing you already do are named only with their
+command. `sheerglass docs changes --since vX.Y.Z` shows the part after the
+release you know. The whole story of a release is in
+[releasing.md](releasing.md) and in "Upgrading to ..." in
+[install.md](install.md).
+
+## v0.19.0
+
+- `sheerglass docs <topic>` prints the document of the server in use, no
+  longer the one built into your program. If the server can't be used, you get
+  the built-in one, and its first line says so. `--offline` asks for that one.
+- New: `sheerglass docs changes [--since vX.Y.Z]`. Run it at the start of a
+  session: it names the server's release, your program's and a fingerprint of
+  the documents, and what is different since the release you know.
+- `llms.txt`, the guide and the API contract begin with the release they are
+  for. On the public address you see it only when you are signed in, with your
+  token or in the browser; others get the fingerprint.
+- New: `sheerglass self-update` updates the program on this computer. It is
+  your person's: ask first. When it is older than the server, an agent is told
+  so on stderr, once a day at most.
+- A signed-in caller gets the server's version with each success, in the
+  header `Sheerglass-Server-Version`, on both addresses.
+- New: `sheerglass upgrade --check` makes the box look for releases now. It is
+  an operator's; an agent is refused it.
+- `sheerglass status` and `sheerglass upgrade` warn when the server has a
+  known security problem, and name the version that fixes it. Tell your person
+  at once when `status` has a `security-problem` warning. "Not known" is a
+  warning, never "safe".
+- A server behind a strict firewall must reach `github.com` and
+  `release-assets.githubusercontent.com` too.
+- A server set up with v0.19.0 or later installs patch releases by itself
+  (`updates.auto_patch`). An older one keeps its setting.
+
+## v0.18.1
+
+- An app's former name does nothing any more: a command, deploy, secret or
+  override under it is refused (404), and the answer names the app's present
+  name. Use that one, and correct `name:` in the project's `sheerglass.yaml`.
+- A new app on a name that another app once had needs
+  `sheerglass deploy --new-app` (`"new_app": true` in the API), and an agent's
+  waits for approval. A script that renames an app and deploys a new one under
+  the old name has to add it.
+- `sheerglass audit --app` with a former name is an error, no longer an empty
+  list.
+- SheerGlass needs Docker 25 or newer on every node. Nothing is refused on an
+  older one, so look (`docker version`) and tell your person.
+- Upgrade every node's agent too. With an older agent on Docker 25 to 28, a
+  deploy of a service with a health check waits until it times out.
+- A `HEALTHCHECK` in an image counts as a health check.
+
+## v0.18.0
+
+- Upgrade every node's agent too: an older one reports no disk use and no
+  restarts, and removes no images.
+- More of what an agent does waits for approval: saving any setting but
+  `ui.checklist.dismissed` and `cleanup.time`, and a deploy that changes where
+  a service runs, changes a pinned address range, removes a service, a volume
+  or a database, turns backups off or changes their schedule or off-box
+  target, or changes a database's version or a volume's `owner`.
+- Changing the host of `registry`, or `registry.username`, needs
+  `registry.pull_token` again in the same save, from everybody.
+- Errors of containers, runs and cleanups are SheerGlass's own sentences.
+  Docker's text is no longer in any answer, log or audit entry: an operator
+  reads it on the node with `journalctl -u sheerglass-agent`.
+- Nodes remove old images by themselves once their Docker disk is more than
+  80% full. An older image may have to be pulled again.
+- CPU figures are higher than before, because they were too low.
+- New, notifications: `sheerglass notifications` and
+  `sheerglass notifications read`; `sheerglass notify channels` with
+  `sheerglass notify channels add`, `sheerglass notify channels set`,
+  `sheerglass notify channels remove`, `sheerglass notify channels test` and
+  `sheerglass notify channels rotate-secret`; `sheerglass notify rules` with
+  `sheerglass notify rules set` and `sheerglass notify rules remove`;
+  `sheerglass notify mutes`, `sheerglass notify mute` and
+  `sheerglass notify unmute`. An agent's changes to channels and rules wait
+  for approval, and an agent never adds a webhook.
+- New, for a person's own sign-in only: `sheerglass account email`,
+  `sheerglass account email set` and `sheerglass account email verify`.
+- New, for operators: `sheerglass platform cleanup`,
+  `sheerglass platform cleanup run`, and `sheerglass platform notify channels`
+  with `sheerglass platform notify channels add`,
+  `sheerglass platform notify channels set`,
+  `sheerglass platform notify channels remove`,
+  `sheerglass platform notify channels test` and
+  `sheerglass platform notify channels rotate-secret`.
+
+## v0.17.4
+
+- An agent's request that names a key twice in one JSON object, also in
+  another case, is refused (400).
+
+## v0.17.3
+
+- `sheerglass settings` works on the public address too, for the
+  organisation's own settings. A server setting is an unknown key there.
+- `sheerglass apps move` from the wrong organisation says so: switch with
+  `sheerglass org use` first.
+
+## v0.17.2
+
+- Nothing to do differently.
+
+## v0.17.1
+
+- Nothing to do differently. The web UI can now do what the CLI does.
+
+## v0.17.0
+
+- New: `sheerglass apps rename` (an agent's waits for approval) and
+  `sheerglass apps move` (a person's, never an agent's). Nothing restarts, and
+  containers and data keep their names: don't work out a container's or a
+  volume's name from the app's present name.
+- After a rename or a move, change `name:` in the project's `sheerglass.yaml`
+  before the next deploy. Until v0.18.0 a deploy under the old name makes a
+  second, empty app; from v0.18.1 on it is refused.
+- An app moves at most once, and not back. Backups from before the move stay in
+  the first organisation.
+- A domain must be a plain host name: a wildcard (`*.example.com`) or a
+  `{placeholder}` is refused.
+- With telemetry on, lines that an app sends over OTLP are no longer in
+  `sheerglass logs`.
+- A command fails with an exit code that says why: 2 for a wrong command line
+  (it was 1), 3 not found, 4 not allowed, 5 a conflict, 6 waiting for
+  approval. With `--json`, the error is one JSON object on stderr.
+- API errors carry a stable `code`. Use it, never the text.
+- `sheerglass.yaml` may say `version: 1`. A server before v0.17.0 refuses the
+  key.
+- `--json` also works with `secret list`, `metrics`, `audit`, `runs` and
+  `runs show`.
+- An agent's new value for a secret that an app uses waits for approval. A run
+  of a service that has secrets needs `secrets.read`. The repository of a
+  backup target needs an operator. Only the box's owner imports from a node's
+  containers or paths.
+- Nothing sent to the public address acts as an operator, whatever the token.
+
+## v0.16.0
+
+- Nodes belong to the box and can be shared. New: `sheerglass ps` lists your
+  organisation's containers; for operators, `sheerglass platform nodes`,
+  `sheerglass platform nodes grant` and `sheerglass platform nodes revoke`.
+- New containers are called `sg-<prefix>-<app>-<service>`, and older ones that
+  hold no data are renamed. Read names from `sheerglass ps`.
+- A database's `host` and `url` name the resource (`db`), not its container.
+- Cloudflare is the default organisation's alone. Another organisation serves
+  only the hosts an operator gives it: `sheerglass platform hosts`,
+  `sheerglass platform hosts assign`, `sheerglass platform hosts unassign`.
+- Events of nodes are in `sheerglass platform audit`, no longer in the
+  organisation's audit log.
+
+## v0.15.3
+
+- New: `sheerglass backup restore` puts a backup back into a volume or a
+  database. With `--replace` it overwrites what is there: ask first. For a
+  lost box, `sheerglassd restore` rebuilds the server's state.
+- An app stays on the node it runs on while its placement admits that node.
+
+## v0.15.2
+
+- Nothing to do differently.
+
+## v0.15.1
+
+- Nothing to do differently.
+
+## v0.15.0
+
+- A role can be held on one app instead of the whole organisation:
+  `sheerglass members set --app`, and new, `sheerglass members unset` and
+  `sheerglass roles`. Tokens, invites and `sheerglass login --agent` take
+  `--app` too.
+- "Not found" for an app may mean that your token doesn't reach it.
+- `sheerglass members` prints one line for each role, so a member can have
+  several.
+- An agent's `sheerglass orgs create` waits for approval.
+- A token without the `write` or `admin` scope no longer sees or revokes other
+  people's tokens and grants.

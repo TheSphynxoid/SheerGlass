@@ -21,7 +21,7 @@ func (c *CLI) grants(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pos) != 0 {
-		return errors.New("usage: sheerglass " + grantsUsage)
+		return unknownSub(pos, errors.New("usage: sheerglass "+grantsUsage))
 	}
 	cl, err := c.client(f)
 	if err != nil {

@@ -31,7 +31,7 @@ func (c *CLI) secret(ctx context.Context, args []string) error {
 			return c.secretReveal(ctx, args[1:])
 		}
 	}
-	return errors.New("usage: sheerglass secret set|fill|reveal|list <app> [<NAME>]")
+	return unknownSub(args, errors.New("usage: sheerglass secret set|fill|reveal|list <app> [<NAME>]"))
 }
 
 // secretFill asks the person to type the value of a secret in the web UI.
@@ -104,7 +104,7 @@ func (c *CLI) secretSet(ctx context.Context, args []string) error {
 // anything is sent, and the refusal does not repeat it.
 func (c *CLI) secretScoped(ctx context.Context, what string, args []string, set func(*api.Client, context.Context, string, string) error) error {
 	if len(args) == 0 || args[0] != "set" {
-		return errors.New("usage: sheerglass " + what + " set <NAME> (value on stdin)")
+		return unknownSub(args, errors.New("usage: sheerglass "+what+" set <NAME> (value on stdin)"))
 	}
 	f := c.newFlags(what+" set", what+" set <NAME> (value on stdin)")
 	pos, err := f.parse(args[1:])

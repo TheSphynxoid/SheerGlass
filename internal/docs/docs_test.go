@@ -52,7 +52,7 @@ func TestEveryLinkResolves(t *testing.T) {
 }
 
 func TestHandlerServesTheDocs(t *testing.T) {
-	hs := httptest.NewServer(Handler())
+	hs := httptest.NewServer(Handler("v1.2.3", nil))
 	defer hs.Close()
 	get := func(method, p string) (*http.Response, string) {
 		t.Helper()
@@ -102,14 +102,14 @@ func TestBrowsersGetPlainText(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/docs/agents.md", nil)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
 	rec := httptest.NewRecorder()
-	Handler().ServeHTTP(rec, req)
+	Handler("v1.2.3", nil).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
 		t.Errorf("browser GET: %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
 }
 
 func TestEveryMountServesSomething(t *testing.T) {
-	h := Handler()
+	h := Handler("v1.2.3", nil)
 	for _, m := range Mounts {
 		p := m
 		if strings.HasSuffix(p, "/") {
@@ -130,7 +130,7 @@ func TestTopics(t *testing.T) {
 			t.Errorf("topic %s listed twice", tp.Name)
 		}
 		seen[tp.Name] = true
-		if b, ok := Topic(tp.Name); !ok || len(b) == 0 {
+		if _, b, ok := Topic(tp.Name); !ok || len(b) == 0 {
 			t.Errorf("topic %s: not readable", tp.Name)
 		}
 	}
@@ -139,7 +139,7 @@ func TestTopics(t *testing.T) {
 			t.Errorf("no topic %s", want)
 		}
 	}
-	if _, ok := Topic("nope"); ok {
+	if _, _, ok := Topic("nope"); ok {
 		t.Error("Topic(nope) found")
 	}
 }
@@ -232,5 +232,28 @@ func TestReadmeStatusIsNewestRelease(t *testing.T) {
 	}
 	if newest := rows[len(rows)-1][1]; string(status[1]) != string(newest) {
 		t.Errorf("README.md says %s; the newest release in docs/releasing.md is %s", status[1], newest)
+	}
+}
+
+// A cache on the way keeps the answers apart by everything they depend on.
+func TestHandlerVary(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tell func(*http.Request) bool
+		want string
+	}{
+		"private": {nil, "Accept"},
+		"public":  {func(r *http.Request) bool { return r.Header.Get("Authorization") != "" }, "Accept, Authorization, Cookie"},
+	} {
+		for _, p := range []string{"/llms.txt", "/docs/agents.md", "/" + ChangesPath, "/docs/openapi.json"} {
+			for _, token := range []string{"", "Bearer x"} {
+				req := httptest.NewRequest(http.MethodGet, p, nil)
+				req.Header.Set("Authorization", token)
+				rec := httptest.NewRecorder()
+				Handler("v1.2.3", tc.tell).ServeHTTP(rec, req)
+				if got := rec.Header().Get("Vary"); got != tc.want {
+					t.Errorf("%s, GET %s, %q: Vary %q, want %q", name, p, token, got, tc.want)
+				}
+			}
+		}
 	}
 }

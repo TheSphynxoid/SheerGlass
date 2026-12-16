@@ -77,10 +77,11 @@ type selfState struct {
 	// Server and Version: the server last talked to, and its version.
 	Server  string `json:"server,omitempty"`
 	Version string `json:"version,omitempty"`
-	// Reminded is when the last reminder was shown, Tried when auto last
-	// tried.
-	Reminded time.Time `json:"reminded,omitzero"`
-	Tried    time.Time `json:"tried,omitzero"`
+	// Reminded is when the last reminder was shown, AgentTold when an agent
+	// last got its own, Tried when auto last tried.
+	Reminded  time.Time `json:"reminded,omitzero"`
+	AgentTold time.Time `json:"agent_told,omitzero"`
+	Tried     time.Time `json:"tried,omitzero"`
 }
 
 func (c *CLI) selfStatePath() (string, error) {
@@ -165,7 +166,11 @@ func (c *CLI) afterCommand(ctx context.Context) {
 		return
 	}
 	// Nobody reads a script's or a pipe's stderr, and nothing may hold one up.
-	if c.jsonErrors || !stderrIsTerminal(c.Stderr) {
+	// An agent reads it, and only an agent has an agent's token; but the
+	// program is its person's, so it never updates by itself for an agent
+	// unless a person could see it.
+	terminal := stderrIsTerminal(c.Stderr)
+	if c.jsonErrors || !terminal && !c.agent {
 		return
 	}
 	prog, err := c.program()
@@ -173,9 +178,12 @@ func (c *CLI) afterCommand(ctx context.Context) {
 		return
 	}
 	_, managed := c.manager(prog)
-	auto, last := mode == selfAuto && managed == "", &st.Reminded
-	if auto {
+	auto, last := mode == selfAuto && managed == "" && terminal, &st.Reminded
+	switch {
+	case auto:
 		last = &st.Tried
+	case c.agent:
+		last = &st.AgentTold
 	}
 	now := c.now()
 	if !dueAgain(*last, now) {
@@ -192,6 +200,14 @@ func (c *CLI) afterCommand(ctx context.Context) {
 		return
 	}
 	older := fmt.Sprintf("sheerglass %s is older than your server (%s).", running, version)
+	if !auto && c.agent {
+		if managed == "" {
+			managed = "sheerglass self-update --yes"
+		}
+		fmt.Fprintf(c.Stderr, "%s The documents have changed since: run sheerglass docs changes --since %s. To update sheerglass, ask your person first, then: %s\n",
+			older, running, managed)
+		return
+	}
 	if !auto {
 		if managed == "" {
 			managed = "sheerglass self-update"
