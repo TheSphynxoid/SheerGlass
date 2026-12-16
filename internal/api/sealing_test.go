@@ -326,7 +326,7 @@ func TestSealedAssignmentKeepsConfigHash(t *testing.T) {
 		if err := resolve.SetConfigHash(&want); err != nil {
 			t.Fatal(err)
 		}
-		if want.ConfigHash != c.ConfigHash {
+		if keyedOf(t, f.st, want.ConfigHash) != c.ConfigHash {
 			t.Errorf("%s: hash of the opened container differs", c.Name)
 		}
 	}
