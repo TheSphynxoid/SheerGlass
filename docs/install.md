@@ -1555,7 +1555,7 @@ The log is in `journalctl -u sheerglass-agent` (why it does not follow) and
 `--server-only` and `--agent-only` limit the upgrade to one part. Upgrade the
 server first when a release changes both: a new agent may send reports an
 older server refuses, and then fails its check. `sheerglass version` prints
-the CLI's version; on the box, `sheerglassd version` and
+the CLI's version (see "Updating the CLI on your computer"); on the box, `sheerglassd version` and
 `sheerglass-agent version` print what is installed.
 
 The first upgrade from a release without `sheerglassd.socket`, and any
@@ -2004,6 +2004,81 @@ before the server's turn: the database was never touched). Use the paths in
 your `sheerglassd.yaml` if `state_dir` differs. The agent
 rolls back the same way, from its link (or `$b/sheerglass-agent`) and
 `$b/sheerglass-agent.service`.
+
+## Updating the CLI on your computer
+
+`sheerglass upgrade` updates the server and its agents. The `sheerglass`
+program on your own computer (Windows, macOS or Linux) is updated with:
+
+```sh
+sheerglass self-update                # the newest release; asks first
+sheerglass self-update --check        # say what would happen, change nothing
+sheerglass self-update --to v1.2.3    # that release; it may be an older one
+```
+
+It downloads the file for your computer from the release on GitHub and
+checks it as a server does: the signatures up to the root key built into
+the program you run, the file's hash and the release's version. It starts
+the new program once to see that it works there, and only then puts it in
+the old one's place. If anything fails before that, the old program stays as
+it is. It sends no token, and it never asks for administrator rights.
+
+- **A folder you may not write to** (`/usr/local/bin`, `C:\Program Files`):
+  it changes nothing and says so. Install the new version there the way you
+  installed the old one, or keep the program in a folder of your own that is
+  on your `PATH`.
+- **A copy that winget, Scoop, Chocolatey or Homebrew installed** is theirs
+  to update: you get the command for it, and nothing changes.
+- **On Windows** the old program stays next to the new one as
+  `sheerglass-self-update-old.exe` until you next start `sheerglass`. While
+  an older `sheerglass` is still running (`logs -f`, say), it can't be
+  removed, and the next update asks you to close it.
+- **If an update is cut off** (the computer loses power), the next one clears
+  what it left, a folder named `.sheerglass-update`. On a disk where Windows
+  can't give a file two names (FAT, some network drives), there is one moment
+  in which only `sheerglass-self-update-old.exe` is there: start that file
+  once, and it takes its own name back.
+
+**The reminder.** The server tells its version to whoever is signed in, on
+its private address only. When your `sheerglass` is older, a command that
+worked ends with a line that says so, once a day at most. It never comes
+with `--json` or in a script. `sheerglass upgrade` also offers to update
+your `sheerglass` once the server is done. `self_update` in `cli.yaml`
+changes this:
+
+| `self_update` | When your `sheerglass` is older than the server |
+|---|---|
+| `remind` | the line above; the default |
+| `auto` | it updates to the server's version after a command that worked. This works in scripts too. It tries once a day at most, for up to 5 minutes, and the command's exit code stays what it was |
+| `off` | nothing |
+
+A `sheerglass` from before v0.19.0 refuses a `cli.yaml` with this key. Remove
+the line before you go back to one.
+
+**The last update by hand.** A `sheerglass` from before v0.19.0 has no
+`self-update`. Replace it once. The file for your computer is on the page of
+the release you want, <https://github.com/TheSphynxoid/SheerGlass/releases>:
+`sheerglass-windows-amd64.exe`, `sheerglass-darwin-arm64` (a Mac with Apple
+silicon), `sheerglass-darwin-amd64`, `sheerglass-linux-amd64` or
+`sheerglass-linux-arm64`. On Linux, for example:
+
+```sh
+curl -fLO https://github.com/TheSphynxoid/SheerGlass/releases/download/v0.19.0/sheerglass-linux-amd64
+sha256sum sheerglass-linux-amd64       # compare with its line in the release's SHA256SUMS
+install -m 0755 sheerglass-linux-amd64 "$(command -v sheerglass)"   # with sudo if the folder isn't yours
+sheerglass version
+```
+
+On a Mac, `shasum -a 256` prints the hash. On Windows,
+`Get-FileHash sheerglass-windows-amd64.exe` does. Close every running
+`sheerglass` there, then give the new file the old one's name and place.
+
+**Removing the CLI.** Delete the program, and next to it
+`sheerglass-self-update-old.exe` and `.sheerglass-update` if they are there.
+Its settings are in the folder `sheerglass` under your user config directory
+(`~/.config` on Linux, `~/Library/Application Support` on a Mac, `%AppData%`
+on Windows). Delete that too, and the token file that `token_file` in
+`cli.yaml` names. This removes nothing from the server.
 
 ## Security updates
 

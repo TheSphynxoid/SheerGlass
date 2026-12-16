@@ -1628,6 +1628,36 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   (`deployImages` and resource changes), shared by the UI, the hold and
   the CLI.
 
+## `sheerglass self-update` (v0.19.0)
+
+- **No reminder through the public address.** The server tells its version
+  in a header on the private listener only, so a CLI that uses the public
+  hostname never hears it: no reminder, no `auto`, and no "newer than your
+  server" from `self-update`. `sheerglass self-update` works there as
+  everywhere.
+- **An older CLI refuses `self_update` in `cli.yaml`**, as it refuses every
+  key it does not know. After going back to a release before v0.19.0, the
+  line has to be removed by hand.
+- **On Windows, a disk that can't give a file two names** (FAT, some network
+  drives) has one moment in the swap with no program under its name. A kill
+  exactly then leaves `sheerglass-self-update-old.exe`, which puts itself
+  back when it is started.
+- **A newer release can be hidden, not forged.** The list of releases is not
+  signed. Whoever can change it can make `self-update` say that nothing newer
+  exists, but can't make it install an older or unsigned one as the newest.
+- **What an update cut off by a kill left** (`.sheerglass-update`, at most one
+  download) stays until the next update.
+- **A new file belongs to whoever updates.** On Linux and macOS the mode is
+  kept, but after `sudo sheerglass self-update` the program belongs to root,
+  whoever owned it before.
+- **A copy that a Linux package put in place** (apt, dnf, Nix, Snap) is not
+  recognised, since no such package is published. Homebrew, winget, Scoop and
+  Chocolatey are known by their folders only.
+- **Each update makes about 9 requests to GitHub's API**, which allows 60 an
+  hour per address without a token. Many people behind one address could
+  reach that. `internal/release` can download from the files' plain
+  addresses, as it does for the security notice.
+
 ## Notifications (v0.18.0)
 
 - **An operator of no organisation reads the box's inbox only in the web
