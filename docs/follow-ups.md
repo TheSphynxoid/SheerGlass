@@ -1187,6 +1187,9 @@ listed.
   damaged stops every deploy on the node, and nothing repairs it. The box's own secrets
   (the tunnel token, the DNS challenge token) stop every composition until
   they are set again.
+- **An organisation whose key is lost and in no backup can't be removed,** so
+  its host names and subnets stay taken. An operator's command that gives up
+  the organisation's records would free them.
 - **SQLite free pages and the WAL** may hold plaintext secrets written before
   migration 0024 encrypted the columns. Run `VACUUM` (and checkpoint the WAL)
   after the upgrade; nothing does it yet.

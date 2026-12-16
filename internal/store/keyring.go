@@ -143,26 +143,55 @@ func (s *Store) activeKey(ctx context.Context, org, purpose string) (atrest.Key,
 }
 
 // noValuesLeft refuses a new key for org and purpose while a value of theirs
-// was sealed with one that is gone: the values wait for the lost row to come
-// back, which the new key would keep out.
+// was sealed with one that is gone, or whose row was altered: the values wait
+// for the row to come back as it was, which the new key would keep out.
 func (s *Store) noValuesLeft(ctx context.Context, org, purpose string) error {
 	for _, c := range SealedColumns {
 		if c.Purpose != purpose || c.Org == "" {
 			continue
 		}
-		var lost bool
-		// The header is 3 bytes, then the key's id (atrest.Sealed.KeyID).
-		// A value just moved here from another organisation names that
-		// one's key, which is there.
-		if err := s.q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+c.Table+` WHERE `+c.Org+`=? AND `+c.New+` IS NOT NULL
-			AND lower(hex(substr(`+c.New+`,4,8))) NOT IN (SELECT id FROM data_keys))`, org).Scan(&lost); err != nil {
+		ids, err := s.keysNamed(ctx, c.Table, c.Org, c.New, org)
+		if err != nil {
 			return fmt.Errorf("look for values of %s: %w", keyName(org, purpose), err)
 		}
-		if lost {
-			return fmt.Errorf("%s is missing from the database, and %s.%s has values that need it", keyName(org, purpose), c.Table, c.New)
+		for _, id := range ids {
+			// A value just moved here from another organisation names that
+			// one's key, which is there and opens under its own name.
+			var rowOrg, rowPurpose string
+			var wrapped atrest.Sealed
+			err := s.q.QueryRowContext(ctx, `SELECT org_id, purpose, wrapped FROM data_keys WHERE id=?`, id).Scan(&rowOrg, &rowPurpose, &wrapped)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%s is missing from the database, and %s.%s has values that need it", keyName(org, purpose), c.Table, c.New)
+			}
+			if err == nil {
+				_, _, err = s.ring.unwrap(id, rowOrg, rowPurpose, wrapped)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %s.%s has values that need the key %s, whose row can't be used: %w", keyName(org, purpose), c.Table, c.New, id, err)
+			}
 		}
 	}
 	return nil
+}
+
+// keysNamed is the ids of the keys that org's values in column were sealed
+// with, orgColumn naming a row's organisation.
+func (s *Store) keysNamed(ctx context.Context, table, orgColumn, column, org string) ([]string, error) {
+	// The header is 3 bytes, then the key's id (atrest.Sealed.KeyID).
+	rows, err := s.q.QueryContext(ctx, `SELECT DISTINCT lower(hex(substr(`+column+`,4,8))) FROM `+table+` WHERE `+orgColumn+`=? AND `+column+` IS NOT NULL`, org)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // addKey makes and stores a new active key.

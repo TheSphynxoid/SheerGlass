@@ -557,6 +557,35 @@ func TestNewKeyUsesTheCurrentMaster(t *testing.T) {
 	}
 }
 
+// Nor is one whose row was altered, so that it isn't found under its own
+// organisation or purpose.
+func TestAlteredKeyRowIsNotReplaced(t *testing.T) {
+	ctx := context.Background()
+	for _, purpose := range []string{purposeRecords, purposeVault} {
+		for name, alter := range map[string]string{
+			"the organisation": `UPDATE data_keys SET org_id='defaulu' WHERE org_id='default' AND purpose=?`,
+			"the purpose":      `UPDATE data_keys SET purpose='box' WHERE org_id='default' AND purpose=?`,
+		} {
+			t.Run(purpose+", "+name, func(t *testing.T) {
+				s := openFixture(t)
+				mustExec(t, s.db, alter, purpose)
+				ring, err := newKeyring(fixtureOptions)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.ring = ring
+				err = s.Tx(ctx, func(tx *Store) error {
+					_, err := tx.activeKey(ctx, "default", purpose)
+					return err
+				})
+				if err == nil || !strings.Contains(err.Error(), keyName("default", purpose)) {
+					t.Errorf("a new key was made: %v", err)
+				}
+			})
+		}
+	}
+}
+
 // A lost key isn't replaced while values still need it: a new one would hide
 // the loss, and stop the old row from being put back.
 func TestLostKeyIsNotReplaced(t *testing.T) {
