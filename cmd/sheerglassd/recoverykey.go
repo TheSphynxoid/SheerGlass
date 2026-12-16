@@ -14,6 +14,10 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
+// recoveryLockFile is the upgrade lock that check-recovery-key takes; tests
+// replace it.
+var recoveryLockFile = upgrade.LockFile
+
 // runCheckRecoveryKey compares the recovery key that a person types with the
 // box's master key. Only when they match are the copies of the master key in
 // older upgrade backups removed (upgrade.RecoveryKeyChecked): after that, the
@@ -52,7 +56,10 @@ func runCheckRecoveryKey(args []string, out io.Writer) error {
 			"Find the right recovery key, and run this again", err)
 	}
 	fmt.Fprintf(out, "The recovery key is the one of %s.\n", keyPath)
-	release, err := upgrade.Lock()
+	release, err := upgrade.TryLock(recoveryLockFile)
+	if errors.Is(err, upgrade.ErrLocked) {
+		err = errors.New("an upgrade is running on this box")
+	}
 	if err != nil {
 		return fmt.Errorf("check-recovery-key: %w; run it again when that has ended", err)
 	}

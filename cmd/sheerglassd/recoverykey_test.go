@@ -18,8 +18,9 @@ func TestCheckRecoveryKey(t *testing.T) {
 	}
 	backups := filepath.Join(t.TempDir(), "backups")
 	marker := filepath.Join(backups, "recovery-key-checked")
-	old := stdin
-	t.Cleanup(func() { stdin = old })
+	old, oldLock := stdin, recoveryLockFile
+	t.Cleanup(func() { stdin, recoveryLockFile = old, oldLock })
+	recoveryLockFile = filepath.Join(t.TempDir(), "upgrade.lock")
 	check := func(key string) (string, error) {
 		stdin = strings.NewReader(key + "\n")
 		var said bytes.Buffer
