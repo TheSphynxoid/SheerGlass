@@ -589,7 +589,7 @@ func (sc *Scoped) PutHold(ctx context.Context, h ApprovalHold) error {
 		if err != nil {
 			return err
 		}
-		hash, err := tx.st.keyed(ctx, hashRequest, h.RequestHash)
+		hash, err := tx.st.keyed(ctx, hashRequest, h.RequestHash, h.ID)
 		if err != nil {
 			return err
 		}
@@ -741,7 +741,7 @@ func (s *Store) UseTicket(ctx context.Context, id, requestHash string, now time.
 	if requestHash == "" {
 		return h, ErrTicketRefused
 	}
-	requestHash, err := s.keyed(ctx, hashRequest, requestHash)
+	requestHash, err := s.keyed(ctx, hashRequest, requestHash, id)
 	if err != nil {
 		return h, err
 	}
@@ -826,7 +826,7 @@ func (sc *Scoped) ExpireAppHolds(ctx context.Context, appID string, at time.Time
 // RecordCommand remembers that an account has run a command (by the hash
 // of its argv) in an app. Recording twice is fine.
 func (sc *Scoped) RecordCommand(ctx context.Context, account, app, argvHash string) error {
-	argvHash, err := sc.st.keyed(ctx, hashCommand, argvHash)
+	argvHash, err := sc.st.keyed(ctx, hashCommand, argvHash, sc.scope.org, account)
 	if err != nil {
 		return err
 	}
@@ -837,7 +837,7 @@ func (sc *Scoped) RecordCommand(ctx context.Context, account, app, argvHash stri
 
 // KnownCommand reports whether RecordCommand has seen the command.
 func (sc *Scoped) KnownCommand(ctx context.Context, account, app, argvHash string) (bool, error) {
-	argvHash, err := sc.st.keyed(ctx, hashCommand, argvHash)
+	argvHash, err := sc.st.keyed(ctx, hashCommand, argvHash, sc.scope.org, account)
 	if err != nil {
 		return false, err
 	}

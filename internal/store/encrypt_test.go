@@ -807,3 +807,39 @@ func TestOnlyVaultKeyDamaged(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// Rewriting an old text can be slow, and the server is down meanwhile: each
+// text is rewritten once, however many rows have it, and the check doesn't do
+// it again.
+func TestOldTextIsRewrittenOnce(t *testing.T) {
+	p := fixtureCopy(t, "v0_17_4")
+	onFile(t, p, func(db *sql.DB) {
+		for i := range 40 {
+			mustExec(t, db, `INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at)
+				VALUES('default',?,'galerie',1,'{}','failed',?,'o',1,1)`, fmt.Sprint("d-", i), fmt.Sprint("text ", i%4))
+		}
+		mustExec(t, db, `INSERT INTO runs(org_id,id,app,service,trigger,actor,image,command,timeout_ns,state,error,created_at)
+			VALUES('default','r-0','galerie','web','manual','o','nginx','[]',1,'failed','text 0',1)`)
+	})
+	calls := map[string]int{}
+	o := fixtureOptions
+	o.OldText = func(table, column, text string) string {
+		calls[table+"."+column+" "+text]++
+		return "kept of " + table + " " + text
+	}
+	s, err := Open(p, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for text, n := range calls {
+		if n != 1 {
+			t.Errorf("%.80s was rewritten %d times", text, n)
+		}
+	}
+	for _, c := range [][3]string{{"deployments", "d-5", "kept of deployments text 1"}, {"deployments", "d-8", "kept of deployments text 0"}, {"runs", "r-0", "kept of runs text 0"}} {
+		if got := plainOf(t, s, c[0], "error", "id=?", c[1]); len(got) != 1 || got[0] != c[2] {
+			t.Errorf("%s %s = %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+}

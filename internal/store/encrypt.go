@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -95,6 +96,34 @@ type encrypter struct {
 	oldText   func(table, column, text string) string
 	oldBefore int64
 	allOld    bool
+	rewritten map[[sha256.Size]byte]keptText // what oldText gave, by what it got
+}
+
+// keptText is what is left of an old text; same: all of it.
+type keptText struct {
+	text string
+	same bool
+}
+
+// rewrite is oldText, once for equal texts of a column and not again in the
+// check: it can take some milliseconds, and the server waits for it.
+func (e *encrypter) rewrite(table, column string, old []byte) []byte {
+	key := sha256.Sum256([]byte(table + "\x00" + column + "\x00" + string(old)))
+	k, ok := e.rewritten[key]
+	if !ok {
+		k.text = e.oldText(table, column, string(old))
+		if k.same = k.text == string(old); k.same {
+			k.text = "" // a run's output is not held in memory
+		}
+		if e.rewritten == nil {
+			e.rewritten = map[[sha256.Size]byte]keptText{}
+		}
+		e.rewritten[key] = k
+	}
+	if k.same {
+		return old
+	}
+	return []byte(k.text)
 }
 
 // oldTextTimes is when a row's text was written, in each table that has text
@@ -284,7 +313,7 @@ func (t sealedTable) scanRow(r rowScanner, extra ...any) (oldRow, error) {
 func (e *encrypter) plain(c sealedSource, r oldRow, old []byte) ([]byte, error) {
 	if c.Purpose != purposeVault {
 		if e.oldText != nil && oldTextTimes[c.Table] != "" && len(old) > 0 && (e.allOld || r.at < e.oldBefore) {
-			return []byte(e.oldText(c.Table, c.Old, string(old))), nil
+			return e.rewrite(c.Table, c.Old, old), nil
 		}
 		return old, nil
 	}

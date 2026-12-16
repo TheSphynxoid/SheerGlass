@@ -328,3 +328,63 @@ func TestWhoseErrorItIs(t *testing.T) {
 		}
 	}
 }
+
+// The words that let findReason pass over a reason never change which one is
+// found.
+func TestReasonWordsChangeNothing(t *testing.T) {
+	slow := func(plain string) (dockerReason, bool) {
+		var best dockerReason
+		one := false
+		for _, r := range dockerReasons {
+			if r.strength < best.strength || !r.match.MatchString(plain) || r.not != nil && r.not.MatchString(plain) {
+				continue
+			}
+			one = r.strength > best.strength
+			best = r
+		}
+		return best, one
+	}
+	var texts []string
+	for _, r := range dockerReasons {
+		if len(reasonWords(r.match)) == 0 {
+			t.Errorf("%s: no word that a message must have: it is tried on every text", r.name)
+		}
+		for _, s := range reasonSamples[r.name] {
+			texts = append(texts, s, strings.ToUpper(s), strings.ReplaceAll(strings.ReplaceAll(s, "s", "\u017f"), "k", "\u212a"), s[len(s)/2:], s[:len(s)/2])
+		}
+	}
+	for i, n := 0, len(texts); i < n; i++ {
+		texts = append(texts, texts[i]+"; "+texts[(i*7+3)%n])
+	}
+	for _, text := range texts {
+		for _, plain := range []string{text, plainText(text, nil)} {
+			got, ok := findReason(plain)
+			want, wok := slow(plain)
+			if got.name != want.name || ok != wok {
+				t.Errorf("%.200q: %q %v, want %q %v", plain, got.name, ok, want.name, wok)
+			}
+			// Each reason by itself: a stronger one may hide it above.
+			words := foldWords(plain)
+			for _, r := range dockerReasons {
+				if !hasWord(words, reasonWords(r.match)) && r.match.MatchString(plain) {
+					t.Errorf("%.200q: %s is passed over, and fits", plain, r.name)
+				}
+			}
+		}
+	}
+}
+
+func TestReasonWords(t *testing.T) {
+	for expr, want := range map[string][]string{
+		`\bno space left\b`:         {"no space left"},
+		`a+ (foo|bars) x?`:          {"foo", "bars"},
+		`(foo|b?)`:                  nil,
+		`x*[0-9]`:                   nil,
+		`ab(longer word){2,}`:       {"longer word"},
+		`short .* (much longer|xy)`: {"short "},
+	} {
+		if got := reasonWords(re(expr)); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", expr, got, want)
+		}
+	}
+}

@@ -1569,6 +1569,13 @@ one it restores). `join-token`, `claim-owner`, `box-token` and
 newer `sheerglassd` in place, they stop with "start sheerglassd first" until
 the server has started once, and change nothing.
 
+**If you swap the binaries by hand** and the new server fails to migrate, the
+database can be left with a schema that the old server doesn't know: from
+v0.15.3, for example, schema 22. Before you swap, stop the
+server and copy `state.db`, with `state.db-wal` if there is one. To go back, put
+the copy in place of both files before you start the old server.
+`sheerglass upgrade` does this by itself.
+
 **The master key is missing.** Every `sheerglassd` command that opens the
 state database needs `/var/lib/sheerglassd/master.key`. If the file is
 missing, can't be read or isn't 32 bytes long, the command stops, names the
