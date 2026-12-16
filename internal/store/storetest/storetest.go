@@ -14,7 +14,19 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"modernc.org/sqlite"
 )
+
+// A test's database need not outlive a power cut, so in a test binary
+// SQLite does not wait for the disk: on a slow or busy one that was most of
+// the tests' time. An error is left to the statement that comes next, which
+// meets the same database.
+func init() {
+	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, _ string) error {
+		_, _ = conn.ExecContext(context.Background(), "PRAGMA synchronous=OFF", nil)
+		return nil
+	})
+}
 
 // template is the bytes of a database with every migration applied, made
 // by store.Open itself and copied out with Backup (VACUUM INTO), so it is
