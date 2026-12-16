@@ -60,7 +60,8 @@ commands:
   dns delete <host> [--yes]      (delete an unused DNS record SheerGlass created)
   zones [--json]                 (the Cloudflare zones the API token sees, and which are managed)
   docs [<topic>]                 (the shipped docs, offline: the operating guide, install, runbooks)
-  secret set <app> <NAME>       (the value is read from stdin)
+  secret set <app> <NAME> [--new-app]
+                                 (the value is read from stdin; --new-app makes the app, and is refused if there is one)
   secret set <app> <NAME> --from <app>/<NAME>
                                  (copy another secret of the organisation: the value never leaves SheerGlass)
   secret fill <app> <NAME>      (an agent asks the person to type the value in the web UI)

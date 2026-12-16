@@ -360,6 +360,13 @@ func (c *Client) SetSecret(ctx context.Context, app, name, value string) error {
 	return err
 }
 
+// MakeApp makes the app called app with its first secret; refused if there
+// is an app of that name.
+func (c *Client) MakeApp(ctx context.Context, app, name, value string) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/apps/"+seg(app)+"/secrets/"+seg(name), c.Token, SecretValueRequest{Value: value, NewApp: true}, nil)
+	return err
+}
+
 // CopySecret sets a secret of app from another secret of the organisation,
 // "<app>/<NAME>": the value travels inside SheerGlass and never to the
 // client.

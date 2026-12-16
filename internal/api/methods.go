@@ -207,6 +207,7 @@ var methodTable = map[string]methodDecl{
 	"RevealSecret":      {check: appCheck(authz.SecretsRead), risk: always("reveal a secret's value"), member: true},
 	"CopyOut":           {check: appCheck(authz.SecretsRead), risk: always("copy files out of an app's volume"), member: true}, // a volume may hold keys and credentials
 	"SetSecret":         {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
+	"MakeApp":           {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
 	"FillSecret":        {check: appCheck(authz.SecretsWrite), risk: always("type the value of a requested secret"), notForAgents: "type the value of a requested secret"},
 	"RequestSecretFill": {check: appCheck(authz.SecretsWrite), risk: fillRule},
 	// An organisation's own backup passwords; the box's own are the

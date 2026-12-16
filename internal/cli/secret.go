@@ -63,8 +63,9 @@ func (c *CLI) secretFill(ctx context.Context, args []string) error {
 // Any argument that could carry the value is refused before anything is
 // sent, and the refusal does not repeat it.
 func (c *CLI) secretSet(ctx context.Context, args []string) error {
-	f := c.newFlags("secret set", "secret set <app> <NAME> [--from <app>/<NAME>] (value on stdin, or copied from another secret)")
+	f := c.newFlags("secret set", "secret set <app> <NAME> [--from <app>/<NAME>] [--new-app] (value on stdin, or copied from another secret)")
 	from := f.String("from", "", "copy the value of another secret of this organisation, <app>/<NAME>, instead of reading stdin")
+	newApp := f.Bool("new-app", false, "make the app with this secret; refused if there is an app of that name")
 	pos, err := f.parse(args)
 	if errors.Is(err, errHelpShown) {
 		return err
@@ -76,6 +77,9 @@ func (c *CLI) secretSet(ctx context.Context, args []string) error {
 		return f.usageError()
 	}
 	app, name := pos[0], pos[1]
+	if *newApp && *from != "" {
+		return usageErr{"--new-app takes the value from stdin, not with --from"}
+	}
 	var value string
 	if *from == "" {
 		if value, err = c.readSecret(name); err != nil {
@@ -88,6 +92,8 @@ func (c *CLI) secretSet(ctx context.Context, args []string) error {
 	}
 	if *from != "" {
 		err = cl.CopySecret(ctx, app, name, *from)
+	} else if *newApp {
+		err = cl.MakeApp(ctx, app, name, value)
 	} else {
 		err = cl.SetSecret(ctx, app, name, value)
 	}

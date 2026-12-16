@@ -127,19 +127,16 @@ func (u *UI) setSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
 }
 
 // makeApp makes the app called app by setting its first secret, and opens
-// its page. A name that is taken is refused: "New app" must never replace
-// the secret of an app that is there. A refusal is the Apps page with the
+// its page. A name that is taken is refused (MakeApp): "New app" never
+// replaces the secret of an app that is there, also not of one made at the
+// same moment. A refusal is the Apps page with the
 // dialog open, without the value.
 func (u *UI) makeApp(w http.ResponseWriter, r *http.Request, q *request, app, name string) {
-	apps, err := u.svc.Apps(r.Context(), q.actor)
-	switch {
-	case err != nil:
-	case strings.HasPrefix(app, "_") || app == "":
+	var err error
+	if strings.HasPrefix(app, "_") || app == "" {
 		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Give the app a name of small letters, digits and hyphens, starting with a letter."}
-	case contains(appNames(apps), app):
+	} else if err = u.svc.MakeApp(r.Context(), u.actor(q), app, name, r.PostFormValue("value")); api.CodeOf(err) == api.CodeConflict {
 		err = &api.ServiceError{Kind: api.KindConflict, Message: "There is an app called " + app + " already. Set its secrets on its own page."}
-	default:
-		err = u.svc.SetSecret(r.Context(), u.actor(q), app, name, r.PostFormValue("value"))
 	}
 	if err != nil {
 		code, _ := api.ErrorStatus(err)

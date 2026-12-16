@@ -2371,6 +2371,10 @@
           "from": {
             "type": "string"
           },
+          "new_app": {
+            "description": "NewApp makes the app with this secret, its first, and is refused if there is an app of that name (the apps route only).",
+            "type": "boolean"
+          },
           "value": {
             "type": "string"
           }

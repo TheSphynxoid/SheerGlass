@@ -915,6 +915,10 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 	if err != nil {
 		return err
 	}
+	id, err := readAppID(ctx, sc, app)
+	if err != nil {
+		return err
+	}
 	raw, _, err := sc.LatestSpec(ctx, app)
 	switch {
 	case err == nil:
@@ -932,7 +936,13 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}
+	s.heldHook(heldTx, app)
 	return s.st.Tx(ctx, func(tx *store.Store) error {
+		if id != "" { // as for a secret: never made again
+			if err := s.sameApp(ctx, sc.In(tx), app, id); err != nil {
+				return err
+			}
+		}
 		if err := sc.In(tx).PutOverride(ctx, app, svc+".env."+env, value, a.Name); err != nil {
 			return err
 		}
@@ -984,12 +994,18 @@ func (s *Service) ResetEnv(ctx context.Context, a Actor, app, name string) error
 // handleSetSecret answers PUT /v1/apps/{app}/secrets/{name}
 // (Service.SetSecret).
 func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p principal) {
-	ctx, value, ok := readSecretBody(w, r)
+	ctx, value, newApp, ok := readSecretBody(w, r)
 	if !ok {
 		return
 	}
 	app, name := r.PathValue("app"), r.PathValue("name")
-	if err := s.SetSecret(ctx, p.as(ctx), app, name, value); err != nil {
+	var err error
+	if newApp {
+		err = s.MakeApp(ctx, p.as(ctx), app, name, value)
+	} else {
+		err = s.SetSecret(ctx, p.as(ctx), app, name, value)
+	}
+	if err != nil {
 		serviceError(w, err)
 		return
 	}
@@ -999,11 +1015,28 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// MakeApp makes the app called app with its first secret, as SetSecret does
+// for a name nobody has, and never replaces anything: if there is an app of
+// that name, or a secret under it, it is refused (KindConflict). The check
+// and the write are one transaction, so of two requests at the same moment
+// one makes the app.
+func (s *Service) MakeApp(ctx context.Context, a Actor, app, name, value string) error {
+	if err := checkApp(app); err != nil {
+		return err
+	}
+	return s.setSecret(ctx, a, app, name, value, true)
+}
+
 // SetSecret stores or rotates a secret; the vault audits secret.set. app
 // may also be the platform's own (tunnel token, backup target passwords),
 // so the owner can set them, but not a name a setting owns (KindInvalid);
 // revealing them is refused (RevealSecret).
 func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value string) error {
+	return s.setSecret(ctx, a, app, name, value, false)
+}
+
+// setSecret is SetSecret, and with newApp MakeApp.
+func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value string, newApp bool) error {
 	ctx = a.with(ctx)
 	if err := s.can(ctx, a, authz.SecretsWrite, app); err != nil {
 		return err
@@ -1052,9 +1085,34 @@ func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value strin
 	if err != nil {
 		return err
 	}
+	id, err := readAppID(ctx, sc, app)
+	if err != nil {
+		return err
+	}
+	s.heldHook(heldTx, app)
 	// A secret set before the app's first deploy makes its apps row, in
-	// the same transaction, so the app is in every scoped list.
+	// the same transaction, so the app is in every scoped list. An app that
+	// was there when this began is never made again: renamed or removed
+	// since, its name is not this secret's to take.
 	return sc.Tx(ctx, func(tx *store.Scoped) error {
+		switch {
+		case newApp:
+			now, err := readAppID(ctx, tx, app)
+			if err != nil {
+				return err
+			}
+			held, err := s.vault.List(ctx, tx, app)
+			if err != nil {
+				return err
+			}
+			if now != "" || len(held) > 0 {
+				return serviceErr(KindConflict, "there is an app called %s already; its secrets are set on the app itself", app)
+			}
+		case id != "":
+			if err := s.sameApp(ctx, tx, app, id); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.EnsureApp(ctx, app); err != nil {
 			return err
 		}

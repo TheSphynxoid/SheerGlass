@@ -47,3 +47,21 @@ func TestSecretCommandsAndNotice(t *testing.T) {
 		t.Error("output shows the value")
 	}
 }
+
+// --new-app makes an app and never replaces the secret of one that is there.
+func TestSecretSetNewApp(t *testing.T) {
+	h, _ := operatorServer(t)
+	for i, want := range []int{0, exitConflict} {
+		h.stderr.Reset()
+		h.cli.Stdin = strings.NewReader("v4lue-of-the-test\n")
+		if code := h.run("secret", "set", "shop", "API_KEY", "--new-app"); code != want {
+			t.Errorf("time %d: exit %d, want %d: %s", i+1, code, want, h.stderr)
+		}
+	}
+	if e := h.stderr.String(); !strings.Contains(e, "an app called shop already") || strings.Contains(e, "v4lue") {
+		t.Errorf("the refusal: %q", e)
+	}
+	if code := h.run("secret", "set", "shop", "API_KEY", "--new-app", "--from", "blog/API_KEY"); code != exitUsage {
+		t.Errorf("with --from: exit %d, want %d", code, exitUsage)
+	}
+}

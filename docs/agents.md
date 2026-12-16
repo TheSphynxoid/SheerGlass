@@ -343,7 +343,9 @@ filtered to the app). "← All apps" goes back to `/apps`. The top-level
 uses; an app's are set and rotated on `/apps/<app>/env`.
 
 An app exists from its first secret on: `sheerglass secret set`, or **New app**
-on the Apps page, makes it. Until its first deploy its status is `none` ("Not
+on the Apps page, makes it. `secret set <app> <NAME> --new-app` (`"new_app":
+true` in the API's body) is refused if there is an app of that name, so it never
+replaces another app's secret; New app does the same. Until its first deploy its status is `none` ("Not
 deployed" in the web UI), it has no spec, node, domain or deployment
 (`latest_deployment` is null), and nothing warns of it. It can be renamed, not
 moved. Neither a secret nor an app can be deleted.
