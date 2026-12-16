@@ -122,6 +122,11 @@ func (s *Service) refuseChanging(ctx context.Context, tx *store.Scoped, app, id 
 	if err := s.sameApp(ctx, tx, app, id); err != nil {
 		return err
 	}
+	return refuseBusy(ctx, tx, app)
+}
+
+// refuseBusy is the busy half of refuseChanging.
+func refuseBusy(ctx context.Context, tx *store.Scoped, app string) error {
 	state, _, err := tx.AppState(ctx, app)
 	if err != nil {
 		return err
@@ -134,21 +139,25 @@ func (s *Service) refuseChanging(ctx context.Context, tx *store.Scoped, app, id 
 
 // refuseDeploying is refuseChanging for a deploy of app. One whose fragment
 // can't be opened may be deployed while it changes: its settle needs the
-// fragment, and only a deploy replaces it. The change itself is made.
+// fragment, and only a deploy replaces it. The change itself is made. Nothing
+// else is let through: the app must still be the one the deploy read first.
 func (s *Service) refuseDeploying(ctx context.Context, tx *store.Scoped, app, id string) error {
-	err := s.refuseChanging(ctx, tx, app, id)
-	var busy *errAppChanging
-	if !errors.As(err, &busy) {
+	if err := s.sameApp(ctx, tx, app, id); err != nil {
 		return err
 	}
-	rows, rerr := appFragmentRows(ctx, tx, app)
-	if rerr != nil {
-		return rerr
+	refused := refuseBusy(ctx, tx, app)
+	var busy *errAppChanging
+	if !errors.As(refused, &busy) {
+		return refused
+	}
+	rows, err := appFragmentRows(ctx, tx, app)
+	if err != nil {
+		return err
 	}
 	if slices.ContainsFunc(rows, func(r fragmentRow) bool { return r.damaged != nil }) {
 		return nil
 	}
-	return err
+	return refused
 }
 
 // The points at which node work held while its app changes runs the

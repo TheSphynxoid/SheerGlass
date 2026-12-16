@@ -96,19 +96,30 @@ func readable(t *testing.T, f *fixture, orgID, app string) bool {
 	return err == nil
 }
 
+// of reports whether labels are of org's app ("": of any app of org's).
 func of(labels map[string]string, orgID, app string) bool {
-	return labels[resolve.LabelOrg] == orgID && labels[resolve.LabelApp] == app
+	if orgID == "" || labels[resolve.LabelOrg] != orgID {
+		return false
+	}
+	if app == "" {
+		return labels[resolve.LabelApp] != resolve.PlatformApp
+	}
+	return labels[resolve.LabelApp] == app
 }
 
 // sameNode wants every container, network, volume, backup job and route of
-// before in the node's stored assignment, and those of org's app (none: "")
-// unchanged to the last byte, sealed values included.
+// before in the node's stored assignment, and those of org's app (app "":
+// every app of org's; both "": none) unchanged to the last byte, the sealed
+// values of an app that can't be read included.
 func sameNode(t *testing.T, f *fixture, before *model.Assignment, orgID, app string) *model.Assignment {
 	t.Helper()
 	after, _ := nodeAssignment(t, f, f.nodeID)
 	// A fragment that can be read is sealed again at each compose.
-	_, err := appFragments(context.Background(), allApps(f.st, orgID), app)
-	whole := err != nil
+	whole := false
+	if app != "" {
+		_, err := appFragments(context.Background(), allApps(f.st, orgID), app)
+		whole = err != nil
+	}
 	for _, c := range before.Containers {
 		now, ok := container(after, c.Name)
 		switch {
@@ -731,6 +742,34 @@ func TestDeployRepairsAnAppThatIsBeingMoved(t *testing.T) {
 	}
 	after, _ := storedAssignment(t, r.fixture)
 	sameContainers(t, "repaired while moving", before, after, nil)
+}
+
+// A damaged fragment lets a deploy through while its app changes, and nothing
+// else: one prepared for an app that is gone, or whose name another app has
+// now, is refused as ever.
+func TestDeployOverADamagedFragmentIsOfTheSameApp(t *testing.T) {
+	f, _, _ := damagedBox(t)
+	ctx := context.Background()
+	id := shopID(t, f)
+	damageFragmentOf(t, f, org, "shop")
+	for _, state := range []string{store.AppStateNone, store.AppMoving} {
+		setState(t, f.st, "shop", state)
+		for _, c := range []struct {
+			name, app, id, want string // want "": let through
+		}{
+			{"the same app", "shop", id, ""},
+			{"another app has the name", "shop", id + "x", "changed while"},
+			{"there was no app", "shop", "", "not found"},
+			{"the app is gone", "gone", id, "not found"},
+		} {
+			err := f.st.Tx(ctx, func(tx *store.Store) error {
+				return f.srv.Service().refuseDeploying(ctx, allApps(f.st, org).In(tx), c.app, c.id)
+			})
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Errorf("%s, state %q: %v, want %q", c.name, state, err, c.want)
+			}
+		}
+	}
 }
 
 // A report records the renames of the apps after a damaged one.
