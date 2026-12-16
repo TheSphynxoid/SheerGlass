@@ -615,6 +615,7 @@ func (s *Service) watchCert(ctx context.Context, now time.Time) error {
 			v.cert.readAt, v.cert.notAfter = now, notAfter
 		}
 	})
+	body := ""
 	if err != nil {
 		if !s.watch.certFailing {
 			log.Printf("sheerglassd: notify: could not read the certificate of %s: %v", host, err)
@@ -625,12 +626,14 @@ func (s *Service) watchCert(ctx context.Context, now time.Time) error {
 			return nil
 		}
 		notAfter = known.notAfter
+		body = "The certificate can't be read now; this is its date when it was last read on " +
+			known.readAt.UTC().Format(time.DateOnly) + ". It may have been renewed since."
 	}
 	s.watch.certFailing = err != nil
 	if !certExpires(notAfter, now) {
 		return nil
 	}
-	e := notify.Event{Kind: notify.CertExpiring, Box: true, Subject: host, Expires: notAfter, Link: "/platform"}
+	e := notify.Event{Kind: notify.CertExpiring, Box: true, Subject: host, Expires: notAfter, Body: body, Link: "/platform"}
 	return s.raiseIfDue(ctx, s.watchScope(def), e, now)
 }
 

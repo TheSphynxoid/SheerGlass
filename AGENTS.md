@@ -360,7 +360,8 @@ code:
   listener. `TestPlatformOverviewAudited` writes a read to the platform log
   once an hour for each operator and node, and
   `TestPlatformOverviewAuditedPerCredential` for each API token and
-  UI session of theirs, so a stolen one leaves a trace. In `internal/cli`,
+  UI session of theirs: one its owner isn't using leaves a trace of its own, a
+  copy of one in use does not. In `internal/cli`,
   `TestPlatformStatusOutput`, `TestPlatformNodesFigures` and
   `TestPlatformNodesShow` keep the output to 80 columns, unknown figures a
   word and stale ones with their age.

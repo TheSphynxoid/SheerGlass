@@ -316,8 +316,9 @@ type auditedReads struct {
 }
 
 // auditedRead is who read what. Each API token (token is its id) and each UI
-// session (session is its hash, kept here alone) counts for itself: a stolen
-// one leaves its own entries, also while the owner's page reads all the time.
+// session (session is its hash, kept here alone) counts for itself, also
+// while the owner's page reads all the time. A copy of one that its owner uses
+// in the same hour can't be told from it.
 type auditedRead struct{ account, name, token, session, source, action, target string }
 
 // auditRead writes e, a read of a's, to the platform log with the id of the
