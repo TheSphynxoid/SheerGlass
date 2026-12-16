@@ -2021,7 +2021,10 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   with the same database schema), downloads and verifies the signed release,
   and hands over to its `sheerglassd upgrade`. Progress and the outcome are
   in `/var/lib/sheerglass-update/status.json`; the log in
-  `journalctl -u sheerglass-update`.
+  `journalctl -u sheerglass-update`. An upgrade that was cut off is reported
+  as `failed`, "interrupted", and can be asked for again: after 75 minutes, or
+  at once when its date is in the future (the clock was wrong). Automatic
+  patches wait 24 hours when it was cut off in the state `upgrading`.
 - `sheerglassd upgrade --check` is what `sheerglass-update-check.service`
   runs, every 6 hours and when an operator asks (below): it records the latest published release in
   `/var/lib/sheerglass-update/latest.json`, and the signed list of security
@@ -2229,8 +2232,10 @@ prints `requested` once while the request waits for the box. If the request
 is still waiting after 3 minutes, the CLI stops with the command that
 revives the box's update units (`sudo systemctl reset-failed
 sheerglass-update.path sheerglass-update.service && sudo systemctl start
-sheerglass-update.path`); if the box took it but has not started it, it
-stops and points at the journal. The box restarts during the upgrade; the CLI retries quietly
+sheerglass-update.path`); if the box took it but has not started it, or could
+not record that, it stops and points at the disk of `/var/lib/sheerglass-update`
+(full?) and the journal. A request that can't be stored because the database's
+disk is full is refused with 502, and the reason. The box restarts during the upgrade; the CLI retries quietly
 (each call bounded to 15 seconds) for up to 2 minutes and gives up after 30
 minutes in all. If it
 stops following, the upgrade may still run: `sheerglass upgrade` shows the last

@@ -39,6 +39,10 @@ type Status struct {
 	Backup  string    `json:"backup"`  // the upgrade's backup directory, once known
 	Auto    bool      `json:"auto"`    // an automatic patch update
 	At      time.Time `json:"at"`
+
+	// CutOffIn is set by ReadSettled, and never stored: the state in the
+	// file, which says that an upgrade runs, when none does.
+	CutOffIn string `json:"-"`
 }
 
 // Latest is the newest published release the box saw, in
@@ -278,17 +282,73 @@ func orUnknownAgent(v string) string {
 // marked interrupted.
 const StaleAfter = 75 * time.Minute
 
-// Running reports whether s says an upgrade is in progress: fetching,
-// verified or upgrading, and younger than StaleAfter at now.
-func Running(s *Status, now time.Time) bool {
-	if s == nil {
+// ClockSlack is how far ahead a stored time may be and still count as now:
+// the reader's clock was read just before, or set back a little since.
+const ClockSlack = 2 * time.Minute
+
+// Age is how long ago at was, at now; 0 for up to ClockSlack ahead. ok is
+// false for a time further ahead, from when the clock was wrong (or it is
+// now): it says nothing.
+func Age(at, now time.Time) (age time.Duration, ok bool) {
+	age = now.Sub(at)
+	return max(age, 0), age >= -ClockSlack
+}
+
+// RunningByDate reports whether s says an upgrade is in progress (fetching,
+// verified or upgrading) with a date that vouches for it: not in the future,
+// and younger than StaleAfter at now. Otherwise see Outdated.
+func RunningByDate(s *Status, now time.Time) bool {
+	if s == nil || !IsRunningState(s.State) {
 		return false
 	}
-	switch s.State {
-	case StateFetching, StateVerified, StateUpgrading:
-		return now.Sub(s.At) < StaleAfter
+	age, ok := Age(s.At, now)
+	return ok && age < StaleAfter
+}
+
+// Outdated reports whether s says an upgrade is in progress with a date that
+// says nothing: in the future, or StaleAfter ago or more. The upgrade may
+// have been cut off, or run on while the clock was changed. Only the
+// upgrade lock (LockFile) tells: whoever upgrades the box holds it, until
+// the outcome is in status.json. It is free for a moment while the request
+// path hands over to the new release; the status is then new.
+func Outdated(s *Status, now time.Time) bool {
+	return s != nil && IsRunningState(s.State) && !RunningByDate(s, now)
+}
+
+// InterruptedMessage says what became of s, an Outdated status of an upgrade
+// that no longer runs.
+func InterruptedMessage(s *Status, now time.Time) string {
+	msg := "interrupted: the upgrade did not finish. It can be asked for again"
+	if _, ok := Age(s.At, now); !ok {
+		msg += ". Its last sign of life is dated in the future, so this server's clock was wrong then, or is now"
 	}
-	return false
+	return msg + " (see journalctl -u sheerglass-update and the newest backup's upgrade.log)"
+}
+
+// ReadSettled is ReadStatus for a reader that can't write the file: an
+// upgrade that runs no longer is failed, with CutOffIn set and its date as
+// stored. If running, the version of the server that asks, is the one it was
+// for, it got there, and only its outcome is missing: then it is completed,
+// and says so. held reports whether the upgrade lock is held; it is only asked
+// when the date says nothing.
+func ReadSettled(path string, now time.Time, running string, held func() bool) (*Status, error) {
+	s, err := ReadStatus(path)
+	if err != nil || !Outdated(s, now) || held() {
+		return s, err
+	}
+	// It may have ended since it was read: the outcome is written before the
+	// lock is released.
+	again, err := ReadStatus(path)
+	if err != nil || again.State != s.State || !again.At.Equal(s.At) {
+		return again, err
+	}
+	if release.ValidVersion(running) && s.To == running {
+		again.State = StateCompleted
+		again.Message = "this server runs " + running + ", but how the upgrade ended could not be recorded (a full disk does that; see journalctl -u sheerglass-update and the newest backup's upgrade.log)"
+		return again, nil
+	}
+	again.Message, again.State, again.CutOffIn = InterruptedMessage(s, now), StateFailed, s.State
+	return again, nil
 }
 
 // IsRunningState reports whether state is one of the in-progress states.

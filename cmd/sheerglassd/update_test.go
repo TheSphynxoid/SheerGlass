@@ -112,6 +112,8 @@ func newHarness(t *testing.T) *harness {
 			h.locks++
 			return func() { h.locks-- }, nil
 		},
+		// The same lock; only the way to it differs.
+		lockExisting: func() (func(), error) { return h.u.lock() },
 		exec: func(path string, argv, env []string) error {
 			c := execCall{path: path, argv: argv, env: env, stageFiles: map[string]os.FileMode{}}
 			if len(argv) > 3 {
@@ -556,6 +558,161 @@ func TestStaleStatusMarkedInterrupted(t *testing.T) {
 	})
 }
 
+// A date in the future says nothing about an upgrade; the box's lock does.
+func TestStatusFromTheFuture(t *testing.T) {
+	month := 30 * 24 * time.Hour
+	busy := func() (func(), error) { return nil, errors.New("another upgrade is already running on this box") }
+	for _, state := range []string{upgrade.StateFetching, upgrade.StateVerified, upgrade.StateUpgrading} {
+		old := upgrade.Status{State: state, From: "v0.5.0", To: "v0.5.1", Auto: true}
+		t.Run(state+", cut off, the check", func(t *testing.T) {
+			h := newHarness(t)
+			old.At = h.u.now().Add(month)
+			h.writeStatus(t, old)
+			if err := h.u.check(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			s := h.status(t)
+			if s.State != upgrade.StateFailed || !strings.Contains(s.Message, "interrupted") || !strings.Contains(s.Message, "clock") ||
+				!s.At.Equal(h.u.now()) || s.To != old.To || !s.Auto {
+				t.Fatalf("status = %+v", s)
+			}
+			if h.locks != 0 {
+				t.Fatal("the lock is still held")
+			}
+		})
+		t.Run(state+", cut off, the next request", func(t *testing.T) {
+			h := newHarness(t)
+			old.At = h.u.now().Add(month)
+			h.writeStatus(t, old)
+			h.request(t, `{"version":"v0.5.1"}`)
+			if err := h.u.request(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if s := h.status(t); len(h.execs) != 1 || s.State != upgrade.StateVerified || !s.At.Equal(h.u.now()) {
+				t.Fatalf("%d started, status = %+v", len(h.execs), s)
+			}
+		})
+		t.Run(state+", cut off, a refused request", func(t *testing.T) {
+			h := newHarness(t)
+			old.At = h.u.now().Add(month)
+			h.writeStatus(t, old)
+			h.request(t, `{"version":"v0.1.0"}`)
+			h.refused(t, "not newer")
+		})
+		// The clock was set back, or far ahead, while the upgrade runs.
+		for _, at := range []time.Duration{month, -month} {
+			t.Run(state+", still running", func(t *testing.T) {
+				h := newHarness(t)
+				old.At = h.u.now().Add(at)
+				h.writeStatus(t, old)
+				h.u.lock = busy
+				if err := h.u.check(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				h.request(t, `{"version":"v0.5.1"}`)
+				if err := h.u.request(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if s := h.status(t); *s != old || len(h.execs) != 0 || len(h.src.fetched) != 0 {
+					t.Fatalf("status = %+v, started %d, fetched %v", s, len(h.execs), h.src.fetched)
+				}
+				h.requestGone(t)
+			})
+		}
+	}
+}
+
+// The check can't make or write a lock file: its unit sees /run read-only.
+func TestTheCheckNeverNeedsToWriteTheLock(t *testing.T) {
+	h := newHarness(t)
+	h.writeStatus(t, upgrade.Status{State: upgrade.StateFetching, To: "v0.5.1", At: h.u.now().Add(time.Hour)})
+	h.u.lockExisting = func() (func(), error) { return func() {}, nil }
+	h.u.lock = func() (func(), error) {
+		t.Error("the check took the lock for writing")
+		return nil, errors.New("read-only file system")
+	}
+	if err := h.u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.status(t); s.State != upgrade.StateFailed {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+// The release is installed here: only whether the server runs it, which the
+// server knows, tells how to call it.
+func TestTheCheckLeavesAnUpgradeToTheInstalledRelease(t *testing.T) {
+	h := newHarness(t)
+	old := upgrade.Status{State: upgrade.StateUpgrading, From: "v0.4.9", To: "v0.5.0", At: h.u.now().Add(-2 * time.Hour)}
+	h.writeStatus(t, old)
+	if err := h.u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.status(t); *s != old {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+// A stage may be in use as long as the lock is held.
+func TestNoStageIsPrunedWhileAnUpgradeRuns(t *testing.T) {
+	h := newHarness(t)
+	p := filepath.Join(h.u.paths.StateDir, "stage-1")
+	long := h.u.now().Add(-48 * time.Hour)
+	if err := errors.Join(os.Mkdir(p, 0o700), os.Chtimes(p, long, long)); err != nil {
+		t.Fatal(err)
+	}
+	free := h.u.lock
+	h.u.lock = func() (func(), error) { return nil, errors.New("another upgrade is already running on this box") }
+	h.request(t, `{"version":"v0.6.0"}`)
+	if err := h.u.request(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("pruned: %v", err)
+	}
+	h.u.lock = free
+	h.request(t, `{"version":"v0.6.0"}`)
+	if err := h.u.request(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("left: %v", err)
+	}
+}
+
+// The outcome may be written while the check waits to look.
+func TestExpireLooksAgainUnderTheLock(t *testing.T) {
+	h := newHarness(t)
+	h.writeStatus(t, upgrade.Status{State: upgrade.StateUpgrading, To: "v0.5.1", At: h.u.now().Add(time.Hour)})
+	done := upgrade.Status{State: upgrade.StateCompleted, To: "v0.5.1", At: h.u.now()}
+	h.u.lock = func() (func(), error) {
+		h.writeStatus(t, done)
+		return func() {}, nil
+	}
+	h.u.expireStale()
+	if s := h.status(t); *s != done {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+// Whoever follows a request must not read that the one before it failed.
+func TestARequestDoesNotMarkTheOneBefore(t *testing.T) {
+	h := newHarness(t)
+	old := upgrade.Status{State: upgrade.StateFetching, To: "v0.5.1", At: h.u.now().Add(time.Hour)}
+	h.writeStatus(t, old)
+	src := h.u.source
+	h.u.source = func() (releaseClient, string, error) {
+		if s := h.status(t); *s != old {
+			t.Errorf("status while the request is taken = %+v", s)
+		}
+		return src()
+	}
+	h.request(t, `{"version":"v0.5.1"}`)
+	if err := h.u.request(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRequestLoggedWhenRemoved(t *testing.T) {
 	h := newHarness(t)
 	h.request(t, `{"version":"v0.1.0","by":"alice"}`)
@@ -636,10 +793,16 @@ func TestOldStagesPruned(t *testing.T) {
 	os.Chtimes(other, long, long)
 	recent := h.u.now().Add(-time.Hour)
 	os.Chtimes(fresh, recent, recent)
-	h.request(t, `{"version":"v0.1.0"}`)
+	future := filepath.Join(h.u.paths.StateDir, "stage-789") // the clock was ahead
+	os.MkdirAll(future, 0o700)
+	ahead := h.u.now().Add(30 * 24 * time.Hour)
+	os.Chtimes(future, ahead, ahead)
+	h.request(t, `{"version":"v0.6.0"}`)
 	h.u.request(context.Background())
-	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("old stage left: %v", err)
+	for _, d := range []string{old, future} {
+		if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("old stage %s left: %v", d, err)
+		}
 	}
 	for _, d := range []string{fresh, other} {
 		if _, err := os.Stat(d); err != nil {

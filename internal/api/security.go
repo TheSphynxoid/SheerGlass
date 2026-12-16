@@ -251,6 +251,10 @@ func (c securityCheck) unsettled(version string) []string {
 	})
 }
 
+// wrongClockText is said of a check whose time can't be right (inFuture), by
+// the security answer and the last check alike.
+const wrongClockText = "The last check is dated in the future: this server's clock is wrong, or was."
+
 // problemText words what security.json gives as the last check's problem.
 func problemText(word string) string {
 	switch word {
@@ -319,7 +323,7 @@ func (s *Service) securityCheckAt(ctx context.Context, now time.Time) securityCh
 			c.notice = kept
 		}
 	}
-	future := f.OKAt.After(now)
+	future := inFuture(f.OKAt, now)
 	if !future {
 		c.okAt = f.OKAt
 	}
@@ -336,7 +340,7 @@ func (s *Service) securityCheckAt(ctx context.Context, now time.Time) securityCh
 		c.okAt = time.Time{} // it was in order for the root side, which had lost the newer list
 		c.fault = problemText(upgrade.SecurityOlder)
 	case future:
-		c.fault = "The last check is dated in the future: this server's clock is wrong, or was."
+		c.fault = wrongClockText
 	case c.okAt.IsZero() && f.Problem != "":
 		c.fault = "No check has succeeded yet: GitHub gave no usable answer."
 	case c.okAt.IsZero():
@@ -573,8 +577,8 @@ func (s *Service) installsItself(ctx context.Context, versions []string, now tim
 		}
 	}
 	patch := newestPatch(s.version, versions)
-	last := readOptional(s.updatePaths.Status, upgrade.ReadStatus)
-	if upgrade.Running(last, now) {
+	last := s.lastUpgrade(now)
+	if last != nil && upgrade.IsRunningState(last.State) {
 		if last.To == patch {
 			return patch
 		}
@@ -589,7 +593,7 @@ func (s *Service) installsItself(ctx context.Context, versions []string, now tim
 			return ""
 		}
 	}
-	v, _ := autoPatchDecision(s.version, versions, last, false, true, now, skipped)
+	v, _ := s.autoPatch(versions, last, false, true, now, skipped)
 	return v
 }
 

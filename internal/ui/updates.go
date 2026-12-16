@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"golang.org/x/mod/semver"
 
@@ -64,6 +63,8 @@ func checkView(c *api.UpdateCheck, operator bool) pages.CheckView {
 		}
 	case api.UpdateCheckNotStarted:
 		v = pages.CheckView{Kind: components.BadgeErr, Word: "Not started", Line: c.Message}
+	default:
+		v.Line = c.Message
 	}
 	if operator {
 		v.ByHand = c.ByHand
@@ -73,7 +74,7 @@ func checkView(c *api.UpdateCheck, operator bool) pages.CheckView {
 }
 
 // updateView is info as the page shows it.
-func updateView(info *api.UpdateInfo, owner bool, now time.Time) pages.UpdateView {
+func updateView(info *api.UpdateInfo, owner bool) pages.UpdateView {
 	v := pages.UpdateView{Running: info.Running, AutoPatch: info.AutoPatch, Owner: owner}
 	if info.Latest != "" {
 		v.Latest = info.Latest
@@ -106,7 +107,7 @@ func updateView(info *api.UpdateInfo, owner bool, now time.Time) pages.UpdateVie
 	if v.Pending != "" {
 		v.HasLast = false
 	}
-	v.Active = v.Pending != "" || upgrade.Running(info.Last, now)
+	v.Active = v.Pending != "" || info.Last != nil && upgrade.IsRunningState(info.Last.State)
 	// A completed upgrade to something newer than what runs: the box is
 	// about to restart into it.
 	restarting := info.Last != nil && info.Last.State == upgrade.StateCompleted &&
@@ -152,7 +153,7 @@ func (u *UI) updatesProps(r *http.Request, q *request) (pages.UpdatesProps, erro
 	if err != nil {
 		return pages.UpdatesProps{}, err
 	}
-	v := updateView(info, u.svc.UpdatesOrg(q.sess.Org), time.Now())
+	v := updateView(info, u.svc.UpdatesOrg(q.sess.Org))
 	v.Check = checkView(info.Check, u.actor(q).Operator)
 	return pages.UpdatesProps{Layout: u.shell(r, q, "Updates", "settings"), CSRF: q.csrf(), View: v}, nil
 }
@@ -174,7 +175,7 @@ func (u *UI) updatesStatus(w http.ResponseWriter, r *http.Request, q *request) {
 		internalError(w, err)
 		return
 	}
-	v := updateView(info, u.svc.UpdatesOrg(q.sess.Org), time.Now())
+	v := updateView(info, u.svc.UpdatesOrg(q.sess.Org))
 	if isHTMX(r) && !v.Active {
 		// The poll reached an end state: reload the page so the whole
 		// panel (running, latest, button) is current, not only this block.

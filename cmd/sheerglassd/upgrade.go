@@ -74,6 +74,10 @@ func runUpgrade(args []string, out io.Writer) error {
 		rep = newStatusReporter(*statusFile, version)
 	}
 	var u *upgrade.Upgrader
+	// Released at the very end: who finds the lock free may take the status
+	// for the last word (upgrade.Outdated).
+	unlock := func() {}
+	defer func() { unlock() }()
 	err := func() error {
 		if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 			return errors.New("upgrade runs as root on the box (sudo sheerglassd upgrade)")
@@ -81,11 +85,11 @@ func runUpgrade(args []string, out io.Writer) error {
 		// A lost terminal must not kill the upgrade halfway: its output goes to
 		// the log in the backup directory too.
 		signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
-		unlock, err := upgrade.Lock()
+		release, err := upgrade.Lock()
 		if err != nil {
 			return err
 		}
-		defer unlock()
+		unlock = release
 		if *stage == "" {
 			exe, err := os.Executable()
 			if err != nil {

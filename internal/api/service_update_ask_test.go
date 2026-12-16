@@ -19,6 +19,7 @@ func (u *updFixture) withCheck(t *testing.T) *updFixture {
 	root := filepath.Dir(u.paths.Status)
 	u.paths.CheckRequest = filepath.Join(filepath.Dir(u.paths.Request), "check-request.json")
 	u.paths.Check = filepath.Join(root, "check.json")
+	u.paths.CheckLock = filepath.Join(root, "check.lock")
 	u.paths.CheckUnit = filepath.Join(root, "sheerglass-update-check.path")
 	u.unit(t, "[Path]\nPathChanged="+u.paths.CheckRequest+"\nUnit=sheerglass-update-check.service\n[Install]\nWantedBy=multi-user.target\n")
 	wants := filepath.Join(root, "multi-user.target.wants")
@@ -69,7 +70,7 @@ func TestUpdateCheckStates(t *testing.T) {
 		req   *upgrade.CheckRequest
 		run   *upgrade.CheckRun
 		sec   *upgrade.SecurityFile
-		lock  checkLock
+		lock  upgrade.LockState
 		state string
 		says  string
 	}{
@@ -91,21 +92,33 @@ func TestUpdateCheckStates(t *testing.T) {
 			state: UpdateCheckFailed, says: "journalctl -u sheerglass-update-check"},
 		"killed": {run: runs(time.Hour), state: UpdateCheckFailed, says: "did not finish"},
 		// The lock tells at once, however long ago it began.
-		"killed just now":   {req: ask(50 * time.Second), run: runs(49 * time.Second), lock: lockFree, state: UpdateCheckFailed, says: "did not finish"},
-		"asked after it":    {req: ask(5 * time.Second), run: runs(2 * time.Minute), lock: lockFree, state: UpdateCheckAsked},
-		"running, and held": {run: runs(14 * time.Minute), lock: lockHeld, state: UpdateCheckRunning},
+		"killed just now":   {req: ask(50 * time.Second), run: runs(49 * time.Second), lock: upgrade.LockFree, state: UpdateCheckFailed, says: "did not finish"},
+		"asked after it":    {req: ask(5 * time.Second), run: runs(2 * time.Minute), lock: upgrade.LockFree, state: UpdateCheckAsked},
+		"running, and held": {run: runs(14 * time.Minute), lock: upgrade.LockIsHeld, state: UpdateCheckRunning},
 		// check.json can't be written.
-		"unrecorded, runs":      {req: ask(2 * time.Minute), run: ran(time.Hour, time.Hour, false), lock: lockHeld, state: UpdateCheckRunning},
-		"unrecorded, done":      {req: ask(2 * time.Minute), run: ran(time.Hour, time.Hour, false), sec: sec(time.Minute, ""), lock: lockFree, state: UpdateCheckDone},
-		"unrecorded, failed":    {req: ask(2 * time.Minute), sec: sec(time.Minute, upgrade.SecurityOlder), lock: lockFree, state: UpdateCheckFailed, says: "older than"},
-		"its end is unrecorded": {run: runs(2 * time.Minute), sec: sec(time.Minute, ""), lock: lockFree, state: UpdateCheckDone},
-		"nothing recorded":      {req: ask(2 * time.Minute), run: ran(time.Hour, time.Hour, false), sec: sec(time.Hour, ""), lock: lockFree, state: UpdateCheckNotStarted, says: "the disk is full"},
+		"unrecorded, runs":      {req: ask(2 * time.Minute), run: ran(time.Hour, time.Hour, false), lock: upgrade.LockIsHeld, state: UpdateCheckRunning},
+		"unrecorded, done":      {req: ask(2 * time.Minute), run: ran(time.Hour, time.Hour, false), sec: sec(time.Minute, ""), lock: upgrade.LockFree, state: UpdateCheckDone},
+		"unrecorded, failed":    {req: ask(2 * time.Minute), sec: sec(time.Minute, upgrade.SecurityOlder), lock: upgrade.LockFree, state: UpdateCheckFailed, says: "older than"},
+		"its end is unrecorded": {run: runs(2 * time.Minute), sec: sec(time.Minute, ""), lock: upgrade.LockFree, state: UpdateCheckDone},
+		"nothing recorded":      {req: ask(2 * time.Minute), run: ran(time.Hour, time.Hour, false), sec: sec(time.Hour, ""), lock: upgrade.LockFree, state: UpdateCheckNotStarted, says: "the disk is full"},
 		"not started":           {req: ask(2 * time.Minute), state: UpdateCheckNotStarted, says: "sudo systemctl start sheerglass-update-check.service"},
 		"the timer's after":     {req: ask(time.Hour), run: ran(20*time.Minute, 19*time.Minute, false), state: UpdateCheckDone},
 		"before check.json":     {sec: sec(time.Hour, ""), state: UpdateCheckDone},
 		"a failure before it":   {sec: sec(time.Hour, upgrade.SecurityOlder), state: UpdateCheckFailed, says: "older than what this server knows"},
+		// No lock file says that a check goes on without its lock, or none ran.
+		"no lock file": {run: runs(4 * time.Second), lock: upgrade.LockNoFile, state: UpdateCheckRunning},
+		// On btrfs the lock can't be told for sure: the time limit decides.
+		"unsure, and recent": {run: runs(4 * time.Minute), lock: upgrade.LockUnsure, state: UpdateCheckRunning},
+		"killed, and unsure": {run: runs(18 * time.Minute), lock: upgrade.LockUnsure, state: UpdateCheckFailed, says: "did not finish"},
+		"unreadable":         {run: runs(4 * time.Minute), lock: upgrade.LockUnreadable, state: UpdateCheckRunning},
+		// A little ahead is now, as for an upgrade: the clock was set back.
+		"asked ahead":                        {req: ask(-time.Minute), state: UpdateCheckAsked},
+		"running ahead":                      {run: runs(-time.Minute), state: UpdateCheckRunning},
+		"done ahead":                         {run: ran(-30*time.Second, -time.Minute, false), state: UpdateCheckDone},
+		"held, though its time says nothing": {run: runs(-time.Hour), lock: upgrade.LockIsHeld, state: UpdateCheckRunning},
+		"done in the future":                 {run: ran(-time.Hour, -2*time.Hour, false), sec: sec(-time.Hour, ""), lock: upgrade.LockFree, says: "clock is wrong"},
 		// The clock went back: such a time says nothing.
-		"from the future": {req: ask(-time.Hour), run: runs(-time.Hour)},
+		"from the future": {req: ask(-time.Hour), run: runs(-time.Hour), says: "dated in the future"},
 	} {
 		got := updateCheckAt(now, tc.req, tc.run, tc.sec, tc.lock)
 		if got.State != tc.state || !strings.Contains(got.Message, tc.says) || (tc.says == "") != (got.Message == "") {
@@ -239,5 +252,50 @@ func TestRequestUpdateCheckNeedsTheOperator(t *testing.T) {
 	}
 	if _, err := os.Stat(u.paths.CheckRequest); err == nil {
 		t.Fatal("a request was written")
+	}
+}
+
+// A check that begins or ends between two looks is not called killed.
+func TestUpdateCheckLooksTwice(t *testing.T) {
+	ctx := context.Background()
+	u := newUpdateFixture(t, "v0.4.0", nil).withCheck(t)
+	svc := u.srv.Service()
+	start := time.Now().UTC()
+	for name, tc := range map[string]struct {
+		look func(n int) upgrade.LockState // the n-th question
+		want string
+	}{
+		"begins": {func(n int) upgrade.LockState {
+			if n == 1 {
+				u.run(t, upgrade.CheckRun{StartedAt: start})
+				return upgrade.LockFree
+			}
+			return upgrade.LockIsHeld
+		}, UpdateCheckRunning},
+		"begins and ends": {func(n int) upgrade.LockState {
+			if n == 1 {
+				u.run(t, upgrade.CheckRun{StartedAt: start})
+			} else {
+				u.run(t, upgrade.CheckRun{StartedAt: start, EndedAt: start})
+			}
+			return upgrade.LockFree
+		}, UpdateCheckDone},
+		"killed": {func(n int) upgrade.LockState {
+			u.run(t, upgrade.CheckRun{StartedAt: start})
+			return upgrade.LockFree
+		}, UpdateCheckFailed},
+	} {
+		n := 0
+		svc.readLock = func(path string) upgrade.LockState {
+			if path != u.paths.CheckLock || path == "" {
+				return upgrade.LockNoFile
+			}
+			n++
+			return tc.look(n)
+		}
+		info, err := svc.UpdateInfo(ctx, Actor{Org: org, Name: "owner", Operator: true})
+		if err != nil || info.Check.State != tc.want {
+			t.Errorf("%s: %+v, %v", name, info.Check, err)
+		}
 	}
 }

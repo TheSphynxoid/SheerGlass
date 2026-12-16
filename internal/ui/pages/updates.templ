@@ -203,7 +203,9 @@ templ CheckStatus(v CheckView) {
 }
 
 templ checkStatusBody(v CheckView) {
-	if v.Word == "" {
+	if v.Word == "" && v.Line != "" {
+		<span class="cell-muted">{ v.Line }</span>
+	} else if v.Word == "" {
 		<span class="cell-muted">None yet</span>
 	} else {
 		@components.Badge(v.Kind, v.Word)

@@ -198,10 +198,10 @@ func (c *CLI) followUpgrade(ctx context.Context, cl *api.Client, target string, 
 		}
 		downSince = time.Time{}
 		s := info.Last
-		// This request's status: newer than the one before the request, for
-		// this target, or a refusal (failed, no target) of a request the
+		// This request's status: not the one before the request (whose date
+		// may lie in the future, if the box's clock was wrong), for this target, or a refusal (failed, no target) of a request the
 		// root side could not even read.
-		mine := s != nil && s.At.After(prevAt) && (s.To == target || (s.To == "" && s.State == upgrade.StateFailed))
+		mine := s != nil && !s.At.Equal(prevAt) && (s.To == target || (s.To == "" && s.State == upgrade.StateFailed))
 		if !mine {
 			pending := info.Pending != nil && info.Pending.Version == target
 			if pending && lastState == "" {
@@ -215,7 +215,7 @@ func (c *CLI) followUpgrade(ctx context.Context, cl *api.Client, target string, 
 						"(systemd's start limit, after repeated failures). On the box, run `%s`; journalctl -u sheerglass-update says what failed",
 						stall, api.UpdateResetCommand)
 				}
-				return false, fmt.Errorf("the box took the request but did not start it within %s: look at journalctl -u sheerglass-update on the box", stall)
+				return false, fmt.Errorf("the box took the request but did not start it within %s, or could not record that. A full disk does that: look at df -h /var/lib/sheerglass-update on the box. journalctl -u sheerglass-update there says what failed", stall)
 			}
 			return false, nil
 		}

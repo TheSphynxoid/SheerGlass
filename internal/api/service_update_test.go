@@ -273,6 +273,9 @@ func TestAutoPatchDecision(t *testing.T) {
 		{"completed same version, old", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateCompleted, To: "v0.4.2", At: now.Add(-72 * time.Hour)}, false, true, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if upgrade.Outdated(c.last, now) {
+				c.last.State, c.last.CutOffIn = upgrade.StateFailed, c.last.State // as lastUpgrade gives it
+			}
 			got, ok := autoPatchDecision(c.running, strings.Fields(c.published), c.last, c.pending, c.on, now, nil)
 			if got != c.want || ok != (c.want != "") {
 				t.Fatalf("got %q, %v; want %q", got, ok, c.want)

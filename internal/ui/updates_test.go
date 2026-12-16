@@ -399,12 +399,12 @@ func TestUpdatesCheckNow(t *testing.T) {
 		t.Fatalf("%d audit entries", n)
 	}
 	shows([]string{poll, "Waiting for the box"}, form, "Finished")
-	run(upgrade.CheckRun{StartedAt: time.Now()})
+	run(upgrade.CheckRun{StartedAt: f.clock.Now()})
 	shows([]string{poll, "Checking"}, form, "Finished")
 	if res := f.get(t, f.client, "/settings/updates/check", hx); res.Header.Get("HX-Refresh") != "" {
 		t.Error("refreshed while it runs")
 	}
-	run(upgrade.CheckRun{StartedAt: time.Now(), EndedAt: time.Now()})
+	run(upgrade.CheckRun{StartedAt: f.clock.Now(), EndedAt: f.clock.Now()})
 	if res := f.get(t, f.client, "/settings/updates/check", hx); res.Header.Get("HX-Refresh") != "true" {
 		t.Error("not refreshed at its end")
 	}
@@ -414,7 +414,7 @@ func TestUpdatesCheckNow(t *testing.T) {
 	if b := body(t, res); res.StatusCode != http.StatusTooManyRequests || !strings.Contains(b, "less than a minute ago") {
 		t.Errorf("again: %d", res.StatusCode)
 	}
-	run(upgrade.CheckRun{StartedAt: time.Now(), EndedAt: time.Now(), Failed: true})
+	run(upgrade.CheckRun{StartedAt: f.clock.Now(), EndedAt: f.clock.Now(), Failed: true})
 	shows([]string{"Failed", "journalctl -u sheerglass-update-check"}, poll)
 	// Turned off: what to run, and no button.
 	enabled := filepath.Join(filepath.Dir(f.paths.CheckUnit), "multi-user.target.wants", "check.path")
@@ -464,6 +464,28 @@ func TestSettingsUpdatesTabOnlyForTheOwnerOrg(t *testing.T) {
 		}
 		if got := strings.Contains(buf.String(), `href="/settings/updates"`); got != on {
 			t.Errorf("UpdatesTab %v: tab shown %v", on, got)
+		}
+	}
+}
+
+// An upgrade that was cut off while the clock was ahead is over: the page
+// says so and offers the next one, instead of "Downloading" for a month.
+func TestUpdatesPageAfterACutOffUpgradeFromTheFuture(t *testing.T) {
+	f := newUpdatesFixture(t)
+	f.latest(t, "v0.5.0")
+	if err := upgrade.WriteStatus(f.paths.Status, upgrade.Status{State: upgrade.StateFetching, From: "v0.4.0", To: "v0.5.0",
+		At: time.Now().Add(30 * 24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	b := f.page(t, "/settings/updates")
+	for _, want := range []string{"Upgrade to v0.5.0", "Failed", "interrupted"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	for _, not := range []string{"Downloading", "every 2s"} {
+		if strings.Contains(b, not) {
+			t.Errorf("the page has %q", not)
 		}
 	}
 }

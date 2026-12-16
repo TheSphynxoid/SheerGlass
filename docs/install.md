@@ -1380,16 +1380,54 @@ Its progress is in `/var/lib/sheerglass-update/status.json` (`state` is
 `rolled_back`, with `from`, `to`, a `message` saying why, and the `backup`
 directory once there is one). A refused request leaves the service
 successful, with the reason in `status.json`; nothing on the box changes
-before step 4. A `fetching`, `verified` or `upgrading` status older than 75
-minutes (the service's 60-minute limit plus time to stop) never finished: the next request or check
-marks it `failed`, "interrupted"; the newest backup's `upgrade.log` says how
-far it got. The full log is in the journal:
+before step 4. Whoever upgrades the box holds `/run/sheerglass-upgrade.lock`
+until the outcome is written. A `fetching`, `verified` or `upgrading` status
+older than 75 minutes (the service's 60-minute limit plus time to stop), or
+dated more than 2 minutes in the future because the clock was wrong,
+therefore counts only while that lock is held. Otherwise the upgrade was cut
+off: the server shows it as `failed`, "interrupted", at once and takes a new
+request, and the next check writes that into the file. If the server already
+runs the version it was for, it is shown as `completed`, with a note that the
+outcome could not be recorded; the file stays as it is. The newest backup's `upgrade.log` says how far it
+got. The full log is in the journal:
 
 ```sh
 journalctl -u sheerglass-update             # requests and upgrades
 journalctl -u sheerglass-update-check       # the regular release check
 cat /var/lib/sheerglass-update/status.json
 ```
+
+**On v0.18.0 or older: "an update is already running", and none is.** When
+an upgrade was cut off hard (a power cut, a kill) while the server's clock was
+ahead, those versions count it as running until 75 minutes after the date in
+`status.json`. Until then they refuse every upgrade, install no patch by
+themselves, and the Updates page shows "Downloading" without a button. A
+restart doesn't help. Look at the clock, at `at` in the file, and whether an
+upgrade runs after all:
+
+```sh
+date -u
+cat /var/lib/sheerglass-update/status.json
+systemctl is-active sheerglass-update.service
+```
+
+If `at` is in the future and the last command says `inactive` or `failed`, set
+the clock right, delete the file, and ask for the upgrade again:
+
+```sh
+sudo rm /var/lib/sheerglass-update/status.json
+sheerglass upgrade
+```
+
+The file only holds the last upgrade's progress; the next one writes it anew.
+
+A newer version can need the same way out, if the server can't see the lock:
+it reads `/proc/locks`, which `ProcSubset=pid` in a change of your own to
+`sheerglassd.service` hides. It then counts the lock as held. The next check
+(`sudo systemctl start sheerglass-update-check.service`) clears the status
+too, as it runs as root and takes the lock itself. Leave `PrivatePIDs=` out of
+that unit as well: the lock then looks free while an upgrade runs. Two
+upgrades still can't run at once.
 
 `sheerglass-update-check.service` runs `sheerglassd upgrade --check`: it
 asks the API for the newest published release (drafts and pre-releases are
@@ -1502,7 +1540,7 @@ minutes or in doubt, `sheerglass upgrade` and the Updates page make
 `sheerglassd` read the published releases from the API (repository and URL
 from `release.yaml`, cached 10 minutes, a failure falls back to what it knew).
 In doubt means that the file can't be read, has a `problem`, names no release
-or is dated in the future. What it names is then still offered, but the time
+or is dated more than 2 minutes in the future. What it names is then still offered, but the time
 shown as "checked" is that of the last check in order. Before the first check
 wrote the file, `latest.json` is used in its place, unless it names a newer
 minor than the running one.
@@ -1524,7 +1562,12 @@ automatic retries. Apart from that list, they look only at the last
 `status.json`: they do not ask again for the version it names (as `from`
 or `to`) when it completed, rolled back or failed, except a failure before
 anything changed (no `backup`: a refusal, a download or verification that
-failed), which they ask for again once 24 hours have passed since it. The release token
+failed), which they ask for again once 24 hours have passed since it, or at
+once when it is dated in the future. One that was cut off while it downloaded
+they ask for again at once too, unless the regular check has marked it
+`failed` first. One that was cut off once it was changing the box waits the 24
+hours, as the release itself may be the reason; a person can ask for it at
+once. The release token
 (`token_file`), when set, is read by both and sent only to the API host; it
 never appears in `status.json`, `latest.json`, the journal or the new
 release's command line or environment.

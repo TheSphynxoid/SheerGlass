@@ -91,13 +91,16 @@ type updater struct {
 	source func() (releaseClient, string, error)
 	// schema is the state database's schema version; nil reads it through
 	// paths.ServerConfig.
-	schema  func(ctx context.Context) (int, error)
-	lock    func() (func(), error)
-	tryLock func(path string) (func(), error) // the release check's own lock
-	exec    func(path string, argv, env []string) error
-	environ func() []string
-	builtin []byte // the security notice this build was made with
-	log     io.Writer
+	schema func(ctx context.Context) (int, error)
+	lock   func() (func(), error)
+	// lockExisting takes the same lock for the release check, whose unit
+	// sees /run read-only (upgrade.TryLockExisting).
+	lockExisting func() (func(), error)
+	tryLock      func(path string) (func(), error) // the release check's own lock
+	exec         func(path string, argv, env []string) error
+	environ      func() []string
+	builtin      []byte // the security notice this build was made with
+	log          io.Writer
 
 	token  string // the release token once loaded: scrubbed from all output
 	locked bool   // this process holds the upgrade lock
@@ -117,12 +120,13 @@ func newBoxUpdater(out io.Writer) *updater {
 			}
 			return nil
 		},
-		lock:    upgrade.Lock,
-		tryLock: upgrade.TryLock,
-		exec:    upgrade.Exec,
-		environ: os.Environ,
-		builtin: sheerglass.SecurityNotice,
-		log:     out,
+		lock:         upgrade.Lock,
+		lockExisting: func() (func(), error) { return upgrade.TryLockExisting(upgrade.LockFile) },
+		tryLock:      upgrade.TryLock,
+		exec:         upgrade.Exec,
+		environ:      os.Environ,
+		builtin:      sheerglass.SecurityNotice,
+		log:          out,
 	}
 }
 
@@ -184,8 +188,6 @@ func (u *updater) setStatus(st *upgrade.Status, state, msg string) error {
 	return nil
 }
 
-const interruptedMsg = "interrupted (the upgrade did not finish; see journalctl -u sheerglass-update and the newest backup's upgrade.log)"
-
 // upgradeRunning reports whether another upgrade is in progress: the lock
 // is held elsewhere, or status.json says one is running and is recent.
 // Only asked while this process does not hold the lock.
@@ -196,18 +198,37 @@ func (u *updater) upgradeRunning() bool {
 	}
 	unlock()
 	s, err := upgrade.ReadStatus(u.paths.status())
-	return err == nil && upgrade.Running(s, u.now())
+	return err == nil && upgrade.RunningByDate(s, u.now())
 }
 
-// expireStale marks a running status older than upgrade.StaleAfter as failed: the
-// upgrade that wrote it was killed or the box rebooted.
+// expireStale marks the status of an upgrade that was killed, or cut off by a
+// reboot, as failed: its date is in the future or too old (upgrade.Outdated),
+// and nobody holds the upgrade lock. It holds the lock while it looks again
+// and writes, so it never writes over an upgrade that runs; only the first
+// one since the box started, which makes the lock file, can begin in that
+// moment, and then writes its own status next. An upgrade to this release is
+// left as it is: it may have arrived, which the server knows (ReadSettled).
 func (u *updater) expireStale() {
-	s, err := upgrade.ReadStatus(u.paths.status())
-	if err != nil || !upgrade.IsRunningState(s.State) || upgrade.Running(s, u.now()) {
+	outdated := func() *upgrade.Status {
+		s, err := upgrade.ReadStatus(u.paths.status())
+		if err != nil || !upgrade.Outdated(s, u.now()) || s.To == u.running {
+			return nil
+		}
+		return s
+	}
+	if outdated() == nil {
 		return
 	}
-	u.logf("upgrade status: %s since %s; marking it failed", s.State, s.At.Format(time.RFC3339))
-	u.setStatus(s, upgrade.StateFailed, interruptedMsg)
+	unlock, err := u.lockExisting()
+	if err != nil {
+		u.logf("upgrade status: left as it is: %v", err)
+		return
+	}
+	defer unlock()
+	if s := outdated(); s != nil {
+		u.logf("upgrade status: %s since %s; marking it failed", s.State, s.At.Format(time.RFC3339))
+		u.setStatus(s, upgrade.StateFailed, upgrade.InterruptedMessage(s, u.now()))
+	}
 }
 
 // fail records a refused or failed request in status.json, unless another
@@ -234,8 +255,10 @@ func (u *updater) request(ctx context.Context) error {
 	// in between is removed unread. The journal line below names the one
 	// acted on, so that case is at least visible.
 	req, err := upgrade.TakeRequest(u.paths.Request)
-	u.expireStale()
 	if errors.Is(err, os.ErrNotExist) {
+		// A request writes a status of its own. Marking the one before as
+		// failed first would tell whoever follows the request that it failed.
+		u.expireStale()
 		u.logf("upgrade request: none at %s; nothing to do", u.paths.Request)
 		return nil
 	}
@@ -251,7 +274,6 @@ func (u *updater) request(ctx context.Context) error {
 		u.fail(st, err.Error())
 		return err
 	}
-	u.pruneStages()
 	if err != nil {
 		return u.refuse(st, "invalid upgrade request: "+err.Error())
 	}
@@ -287,6 +309,7 @@ func (u *updater) request(ctx context.Context) error {
 			u.locked = false
 		}
 	}()
+	u.pruneStages() // under the lock: no stage is in use
 
 	// A box without the agent gets a server-only upgrade.
 	serverOnly := false
@@ -404,7 +427,11 @@ func (u *updater) pruneStages() {
 			continue
 		}
 		fi, err := e.Info()
-		if err != nil || u.now().Sub(fi.ModTime()) < stageMaxAge {
+		if err != nil {
+			continue
+		}
+		// One dated in the future is from when the clock was ahead.
+		if age, ok := upgrade.Age(fi.ModTime(), u.now()); ok && age < stageMaxAge {
 			continue
 		}
 		p := filepath.Join(u.paths.StateDir, e.Name())

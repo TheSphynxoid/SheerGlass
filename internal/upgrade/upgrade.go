@@ -549,7 +549,7 @@ func (u *Upgrader) backup(p *plan) (string, *manifest, error) {
 	}
 	dir := filepath.Join(u.Paths.Backups, now.Format("20060102T150405Z"))
 	if err := os.Mkdir(dir, 0o700); err != nil {
-		return "", nil, fmt.Errorf("%w (is another upgrade running?)", err)
+		return "", nil, backupDirError(err)
 	}
 	m := &manifest{Time: now, From: u.from, To: u.Opts.Version, Links: map[string]string{}, AgentOnly: !p.server}
 	for _, name := range units.Names {
@@ -584,6 +584,15 @@ func (u *Upgrader) backup(p *plan) (string, *manifest, error) {
 		}
 	}
 	return dir, m, writeManifest(dir, m)
+}
+
+// backupDirError is err, why a backup directory was not made, with a hint
+// only when one of that second is there already.
+func backupDirError(err error) error {
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("%w (is another upgrade running?)", err)
+	}
+	return err
 }
 
 func writeManifest(dir string, m *manifest) error {

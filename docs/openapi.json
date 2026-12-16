@@ -2801,7 +2801,7 @@
             "type": "string"
           },
           "state": {
-            "description": "State is \"asked\", \"running\", \"done\", \"failed\" or \"not_started\" (asked for, and the box did not begin); \"\" when nothing is known of any.",
+            "description": "State is \"asked\", \"running\", \"done\", \"failed\" or \"not_started\" (asked for, and the box did not begin); \"\" when nothing is known of any, or Message says why that can't be told.",
             "type": "string"
           }
         },

@@ -21,6 +21,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 // The service layer. Service holds the control plane's dependencies and
@@ -164,6 +165,12 @@ type Service struct {
 	// is not clock (Options.Now, the clock of sign-in, lockout and TOTP,
 	// read through now()): a fake here moves only the waits it times.
 	clk clock.Clock
+	// readLock, when set (tests), tells of UpdatePaths.Lock and CheckLock in
+	// place of upgrade.ReadLock.
+	readLock func(string) upgrade.LockState
+	// aheadRequest and aheadCutOff are the upgrade request and the upgrade
+	// that was cut off, when dated in the future (requestState, autoPatch).
+	aheadRequest, aheadCutOff aheadTime
 	// followChecked, when set (tests), is called after each check of a
 	// follow's nodes (followTracker.run).
 	followChecked func()

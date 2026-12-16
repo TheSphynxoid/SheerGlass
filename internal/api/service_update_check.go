@@ -90,6 +90,13 @@ func (s *Service) hidesPatches(latest string) bool {
 		semver.Compare(semver.MajorMinor(latest), semver.MajorMinor(s.version)) > 0
 }
 
+// inFuture reports whether at says nothing at now, because the clock was
+// wrong then or is now. A little ahead counts as now (upgrade.Age).
+func inFuture(at, now time.Time) bool {
+	_, ok := upgrade.Age(at, now)
+	return !ok
+}
+
 // rootList is the list of releases the root side's check left in
 // security.json. It is not signed: it decides what to offer or request,
 // and the root side verifies that release before installing it.
@@ -118,9 +125,9 @@ func (s *Service) rootList(now time.Time) rootList {
 	}
 	l := rootList{versions: f.Versions}
 	switch {
-	case f.Problem == "" && len(f.Versions) > 0 && !f.CheckedAt.After(now):
+	case f.Problem == "" && len(f.Versions) > 0 && !inFuture(f.CheckedAt, now):
 		l.at, l.good = f.CheckedAt, true
-	case !f.OKAt.After(now):
+	case !inFuture(f.OKAt, now):
 		l.at = f.OKAt
 	}
 	return l
@@ -144,7 +151,7 @@ func (s *Service) published(ctx context.Context, fetch bool) ([]string, time.Tim
 	now := time.Now()
 	root := s.rootList(now)
 	l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest)
-	if l != nil && l.CheckedAt.After(now) {
+	if l != nil && inFuture(l.CheckedAt, now) {
 		l.CheckedAt = time.Time{} // the clock was wrong then, or is now
 	}
 	enough := root.goodWithin(latestFresh, now) ||

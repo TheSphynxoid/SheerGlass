@@ -10,3 +10,9 @@ func Lock() (func(), error) { return func() {}, nil }
 
 // TryLock is a no-op off Linux.
 func TryLock(string) (func(), error) { return func() {}, nil }
+
+// ReadLock finds no lock off Linux, where no upgrade runs.
+func ReadLock(string) LockState { return LockNoFile }
+
+// TryLockExisting is a no-op off Linux.
+func TryLockExisting(string) (func(), error) { return func() {}, nil }

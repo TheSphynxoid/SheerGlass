@@ -107,6 +107,21 @@ func TestFollowWaitsWhileAnUpgradeRuns(t *testing.T) {
 	}
 }
 
+// A date in the future says nothing: the self-upgrade takes the box's lock,
+// and that decides.
+func TestFollowIgnoresAnUpgradeFromTheFuture(t *testing.T) {
+	b := newFollowBox(t, "v0.5.0")
+	if err := os.MkdirAll(filepath.Dir(b.f.UpdateStatus), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := upgrade.WriteStatus(b.f.UpdateStatus, upgrade.Status{State: upgrade.StateFetching, At: b.now.Add(30 * 24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if b.f.Follow(context.Background(), "v0.6.0"); len(b.starts) != 1 {
+		t.Fatalf("starts %v", b.starts)
+	}
+}
+
 func TestFollowStartsTheRootSideUpgradeOnce(t *testing.T) {
 	b := newFollowBox(t, "v0.5.0")
 	b.f.Follow(context.Background(), "v0.6.0")
