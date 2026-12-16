@@ -49,7 +49,11 @@ func TestServerVersionOnlyToSignedInCallers(t *testing.T) {
 	told, toldAgent, refusedAgent, toldPublic := 0, 0, 0, 0
 	for _, rt := range routeTable {
 		for who, token := range map[string]string{"nobody": "", "a wrong token": "x" + f.owner.Token, "a node": f.nodeTok} {
-			if w := answerTo(priv, rt.pattern, token); w.Header().Get(ServerVersionHeader) != "" {
+			w := answerTo(priv, rt.pattern, token)
+			if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+				t.Errorf("%s: %s: Cache-Control %q", rt.pattern, who, cc)
+			}
+			if w.Header().Get(ServerVersionHeader) != "" {
 				t.Errorf("%s: %s is told the version (status %d)", rt.pattern, who, w.Code)
 			}
 		}
@@ -60,6 +64,9 @@ func TestServerVersionOnlyToSignedInCallers(t *testing.T) {
 		}
 		for who, token := range map[string]string{"the owner": f.owner.Token, "an agent": agent.Token} {
 			w := answerTo(pub, rt.pattern, token)
+			if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+				t.Errorf("%s on the public listener: %s: Cache-Control %q", rt.pattern, who, cc)
+			}
 			want := ""
 			if w.Code == http.StatusOK && rt.access.kind != byNobody {
 				want = "v1.2.3"

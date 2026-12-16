@@ -193,6 +193,8 @@ func (s *Server) Service() *Service { return s.service }
 func (s *Server) Handler() http.Handler {
 	h := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// The answers are one caller's and of one moment.
+		w.Header().Set("Cache-Control", "no-store")
 		if s.public {
 			r = r.WithContext(WithPublic(r.Context()))
 		}
