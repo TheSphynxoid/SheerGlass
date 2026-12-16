@@ -322,6 +322,19 @@ func TestRewrittenChainIsSeen(t *testing.T) {
 		c.exec(t, `UPDATE audit_heads SET hash=(SELECT hash FROM audit WHERE org_id='default' ORDER BY seq DESC LIMIT 1)`)
 		c.broken(t, what+" with its head", "default", ReasonSignature, ReasonLogs, ReasonChanged)
 	}
+	// One entry alone, with the right hash of its own: the signed head still fits,
+	// and only the next entry shows that another one was there.
+	for _, i := range []int{1, 4} {
+		c, forged := b.copied(t), b.copied(t)
+		forged.forge(t, "default", changed(es, i))
+		row := make([]any, 5)
+		must(t, store.Unscoped(forged.st, "look").QueryRowContext(context.Background(),
+			`SELECT actor, data_enc, prev_hash, hash, old_hashes_enc FROM audit WHERE seq=?`, i+1).Scan(&row[0], &row[1], &row[2], &row[3], &row[4]))
+		c.exec(t, `UPDATE audit SET actor=?, data_enc=?, prev_hash=?, hash=?, old_hashes_enc=? WHERE seq=?`, append(row, i+1)...)
+		if r := c.verify(t, "default"); r.FirstBad != int64(i+2) || r.Reason != ReasonLink || r.SignedTo != 7 {
+			t.Errorf("entry %d replaced alone: %+v", i+1, r)
+		}
+	}
 	// An entry changed without its hash is named itself.
 	for i := range es {
 		b.exec(t, `UPDATE audit SET actor='mallory' WHERE seq=?`, i+1)
