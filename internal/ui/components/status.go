@@ -10,6 +10,10 @@ type Status struct {
 // Badge is s as the two arguments of a Badge.
 func (s Status) Badge() (BadgeKind, string) { return s.Kind, s.Word }
 
+// Asked is s in the warning colour, its word kept: for a change that somebody
+// else asks for and a person decides about, where it must stand out.
+func (s Status) Asked() Status { return Status{BadgeWarn, s.Word} }
+
 // The states, one word each: a state has the same word on every page, and a
 // word the same kind. A value no page knows is StatusUnknown, never a state
 // that looks fine. The API, the CLI and the store have their own values,

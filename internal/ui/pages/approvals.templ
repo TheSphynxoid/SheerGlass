@@ -54,6 +54,17 @@ type ApprovalProps struct {
 	Notice  *Notice
 }
 
+// askedChange is deployChange for who decides about it: each change stands
+// out, also an added service, which a deploy's own preview shows in green.
+func askedChange(change string) components.Status {
+	s := deployChange(change)
+	switch s {
+	case components.StatusSame, components.StatusUnknown:
+		return s
+	}
+	return s.Asked()
+}
+
 // Approvals lists the requests waiting for a decision.
 templ Approvals(p ApprovalsProps) {
 	@components.Layout(p.Layout) {
@@ -172,7 +183,7 @@ templ Approval(p ApprovalProps) {
 										}
 									</td>
 									<td>
-										@components.StatusBadge(deployChange(im.Change))
+										@components.StatusBadge(askedChange(im.Change))
 									</td>
 								</tr>
 							}

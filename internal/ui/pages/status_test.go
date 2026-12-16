@@ -43,3 +43,16 @@ func TestUnknownWordsAreNeverFine(t *testing.T) {
 		}
 	}
 }
+
+// Who decides about an agent's request sees every change in the warning
+// colour, also one that a deploy's own preview shows in green.
+func TestApprovalChangesStandOut(t *testing.T) {
+	for change, want := range map[string]components.Status{
+		"changed": {Kind: components.BadgeWarn, Word: "Changed"}, "added": {Kind: components.BadgeWarn, Word: "Added"},
+		"removed": {Kind: components.BadgeWarn, Word: "Removed"}, "same": components.StatusSame, "a-new-change": components.StatusUnknown,
+	} {
+		if got := askedChange(change); got != want {
+			t.Errorf("%s: %v, want %v", change, got, want)
+		}
+	}
+}
