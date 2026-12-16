@@ -58,6 +58,25 @@ func TestUninstallNamesWhatIsInstalled(t *testing.T) {
 	}
 }
 
+// What can't be had later is asked for in the first step, and the promise at
+// the top names what goes before the last one.
+func TestUninstallWarnsInTime(t *testing.T) {
+	doc := uninstallDoc(t)
+	top, rest, _ := strings.Cut(doc, "**1. Save")
+	one, _, _ := strings.Cut(rest, "**2. Stop")
+	for _, want := range []string{"password of the target", "backup.self_target", "sheerglass status", "plain copies"} {
+		if !strings.Contains(one, want) {
+			t.Errorf("step 1 does not name %q", want)
+		}
+	}
+	if !strings.Contains(top, "outside its volumes") {
+		t.Error("the top does not say what step 3 deletes")
+	}
+	if !strings.Contains(doc, "stop_grace") || !strings.Contains(doc, "docker stop -t 600") {
+		t.Error("stopping cuts a longer stop_grace short")
+	}
+}
+
 // The steps touch only what is SheerGlass's, and delete data only after
 // everything that keeps it or stops what uses it.
 func TestUninstallStepsAreNarrowAndInOrder(t *testing.T) {

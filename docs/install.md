@@ -1327,7 +1327,7 @@ server upgrade installs the five update units (see step 4) with the
 server's own units, and copies them aside the same way. Once the new server
 is healthy, it enables and starts `sheerglass-update.path`,
 `sheerglass-update-check.timer` and `sheerglass-update-check.path`, each
-only if this upgrade installed it; units that
+only if this upgrade installed it (the last one under a condition, below); units that
 were already there are only rewritten when they changed (and restarted if
 running), never enabled again, so a disabled one stays off. If enabling
 them fails, the upgrade still succeeds: `upgrade.log` and `manifest.json`
@@ -1340,8 +1340,10 @@ server upgrade installs them again, and `systemctl mask` is undone the same
 way (the upgrade rewrites the unit file). `systemctl disable --now
 sheerglass-update.path sheerglass-update-check.timer
 sheerglass-update-check.path` is the opt-out. The last one is new in
-v0.19.0: an upgrade to it enables that unit also where the others are
-disabled. It does nothing until an operator asks for a check. An
+v0.19.0. On a box that had the others, the upgrade enables it only if
+`sheerglass-update-check.timer` is enabled; otherwise `upgrade.log` says that
+it stays off. Turn it on by hand with
+`systemctl enable --now sheerglass-update-check.path`. An
 `--agent-only` upgrade does not touch them.
 
 **How a box upgrades itself.** Once the update units run, a box can upgrade
@@ -1440,8 +1442,8 @@ with the reason; `/var/lib/sheerglass-update/check.json` has when the last one
 began and ended, however it was started. Only one check runs at a time, and a
 new one can be asked for a minute after the last.
 
-If the box doesn't begin within a minute, or its units can't take the request
-(an older release's, or changed by hand), the page and the command say so. Then
+If the box doesn't begin within a minute, or can't take the request (the unit is
+off, an older release's, or changed by hand), the page and the command say so. Then
 run the check on the box, and turn the unit on again if you want to:
 
 ```sh
@@ -1449,6 +1451,14 @@ sudo systemctl start sheerglass-update-check.service
 sudo sheerglassd install-units                                  # only if the unit is missing or was changed
 sudo systemctl enable --now sheerglass-update-check.path
 ```
+
+On systemd before 250 (`systemctl --version`), the unit can't limit how often
+it starts a check. That matters only if somebody takes the server over: they
+could start one check after another. With a `token_file` (a private repository)
+this can use up the token's requests for the hour, though the server can't read
+the token. Checks and upgrades then fail until it stops, and after 3 days the
+security answer is "not known". Nothing is installed by it, and nothing reads as
+safe. `systemctl disable --now sheerglass-update-check.path` ends it.
 
 **When `older` stays.** Compare the releases on GitHub with the one the server
 runs.
@@ -2655,7 +2665,8 @@ pin written down with your recovery key.
 
 Nothing here happens by itself, and no program does it for you: you stop, then
 remove, then delete, and can end after any step. Run the commands as root on the
-box. Until step 5 no app's data, database or backup is deleted. The paths are
+box. Until step 5 no volume, database or backup is deleted. Step 3 already
+deletes what an app wrote outside its volumes, and its Docker logs. The paths are
 the defaults; if `state_dir`, `data_root` or `token_file` in
 `/etc/sheerglass/*.yaml` name others, use those.
 
@@ -2663,7 +2674,7 @@ the defaults; if `state_dir`, `data_root` or `token_file` in
 |---|---|---|
 | 1. Save | nothing | everything |
 | 2. Stop SheerGlass | deploys, the UI, backups, alerts, upgrades | the apps go on running |
-| 3. Stop and remove the apps | the apps are down | their data, and the way back |
+| 3. Stop and remove the apps | the apps are down; files outside volumes and Docker's logs are gone | volumes, databases, backups, and the way back |
 | 4. Remove the programs | the way back without a new install | all data, backups, configs and keys |
 | 5. Delete the data | **for good, each part by its own command** | what you leave out, and everything off the box |
 
@@ -2674,6 +2685,15 @@ passwords are harder to get, and the on-box backups need them.
   without `/var/lib/sheerglassd`, the control plane's own backup can't be used,
   and the passwords of the apps' backups are in there.
 - **A last backup off the box**, of every resource, and a look at the result.
+  You can open it later only with the password of the target, which SheerGlass
+  never shows again. So before you go on, have one of these, or make plain
+  copies (next point):
+  - that password, in a password manager;
+  - the recovery key, and a backup of the control plane off the box that is
+    newer than the last change of that password. `sheerglass status` shows when
+    the last one ran, or `not backed up off-box`. It needs the setting
+    `backup.self_target` and runs at `backup.schedule`.
+
   The repository on the box (`/srv/sheerglass/backups`) is no substitute: its
   password is only in the control plane's vault, and SheerGlass never shows it.
 
@@ -2727,12 +2747,16 @@ it makes, so nothing else is in it.
 
 ```sh
 docker ps -a --filter label=sheerglass.managed=true
-docker ps -q --filter label=sheerglass.managed=true | xargs -r docker stop -t 60
+docker ps -q --filter label=sheerglass.managed=true | xargs -r docker stop -t 600
 ```
 
+This gives each container up to 10 minutes to finish, the longest `stop_grace` a
+spec may ask for; most take seconds. If no spec asks for more than the usual 30
+seconds, `-t 30` is enough. It also ends runs that are under way.
+
 Stopped, they can still be started again (`docker start`). Removing them deletes
-what an app wrote outside its volumes, and leaves the volumes' directories
-alone:
+what an app wrote outside its volumes and its Docker logs, and leaves the volumes'
+directories alone:
 
 ```sh
 docker ps -aq --filter label=sheerglass.managed=true | xargs -r docker rm
@@ -2780,9 +2804,10 @@ block stands alone; leave out what you want to keep.
 
 *The control plane:* accounts, settings, the audit log, and the vault with every
 secret and backup password. **After this the backups in
-`/srv/sheerglass/backups` can't be opened**, and those off the box only with a
-password you kept, or after restoring the control plane from its own off-box
-backup with the recovery key ("Recovering a lost box"). `/root/sheerglass-backups` holds copies of the same
+`/srv/sheerglass/backups` can't be opened, and those off the box only with the
+password you kept in step 1**, or after restoring the control plane from its own
+off-box backup with the recovery key ("Recovering a lost box"). **With neither,
+all of them are lost.** `/root/sheerglass-backups` holds copies of the same
 database and key, made by upgrades.
 
 ```sh
