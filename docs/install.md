@@ -213,6 +213,41 @@ shows:
   references and the names of env variables;
 - how long each encrypted value is: its column holds exactly 39 bytes more.
 
+So:
+
+- keep `master.key` apart from every copy of `state.db`, and keep both 0600,
+  owned by `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
+  `UMask=0077`, so files it creates stay that way;
+- still treat a copy of `state.db` as private, and one from before v0.19.0, in
+  an older backup say, as plain text. SheerGlass's own backup of it goes only to restic
+  repositories, which encrypt; keep off-box restic repositories' passwords in
+  the vault, not beside them;
+- anyone who is root on the box can read both files, and so every secret.
+
+**The first start of v0.19.0 takes longer.** It encrypts the old values, checks
+each, and then writes the database file anew, so that no old plain text is left
+in it. For most boxes that takes a few seconds, for a database of some hundred
+megabytes a minute or more. Apps keep running. A request that comes in meanwhile
+waits for 10 seconds at most and is then refused with `503` and the code
+`starting`, which says how far the start is; nodes and browsers ask again by
+themselves. The same is in `/var/lib/sheerglassd/start-progress.json`.
+
+If writing the file anew fails, on a full disk for example, the server starts all
+the same and says so in its log. It needs about three times the size of the
+database in free space. Two more starts try again. After that, do it by hand:
+
+```sh
+sudo systemctl stop sheerglassd.socket sheerglassd
+sudo -u sheerglass sheerglassd scrub
+sudo systemctl start sheerglassd.socket sheerglassd
+```
+
+This cleans the file, not the disk. Blocks that an older release gave back to
+the disk, and those of SQLite's temporary files, which are in the state folder
+while the start runs, keep their contents until something else is written there.
+On an SSD nothing can overwrite them for certain. Only full-disk encryption
+protects a disk that is stolen or thrown away.
+
 **Containers from before v0.19.0 keep an old hash.** SheerGlass labels each
 container with a hash of its configuration, its secret values included. The hash
 is made with a key now. A container that was there before the upgrade keeps the
@@ -225,18 +260,6 @@ Someone with the old hash can test a guess of a weak secret against it: whoever
 can use Docker on the node, or has the node's token or the agent's files. They
 can read the app's env, or the node's key, there anyway. Neither the API nor a
 copy of the state database alone shows it.
-
-So:
-
-- keep `master.key` apart from every copy of `state.db`, and keep both 0600,
-  owned by `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
-  `UMask=0077`, so files it creates stay that way;
-- still treat a copy of `state.db` as private. One that was in use before
-  this version can hold old values in its unused pages, in its `-wal` file and
-  in older backups. SheerGlass's own backup of it goes only to restic
-  repositories, which encrypt; keep off-box restic repositories' passwords in
-  the vault, not beside them;
-- anyone who is root on the box can read both files, and so every secret.
 
 ## 6. Configs
 

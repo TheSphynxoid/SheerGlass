@@ -1141,8 +1141,6 @@ listed.
   vault values (an env value holding a vault value is secret). An override
   that referenced a secret at deploy time, was removed since, and whose
   secret was then changed, is not found. A redeploy seals by the spec.
-  Values those apps sent before 0.11.1 may remain in SQLite free pages and
-  the WAL.
 - **An app the backfill could not check is stored unsealed.** Its
   containers are sealed whole when served to a keyed node (in memory, for
   the process that failed), but the stored assignment is encrypted with the
@@ -1207,9 +1205,6 @@ listed.
 - **An organisation whose key is lost and in no backup can't be removed,** so
   its host names and subnets stay taken. An operator's command that gives up
   the organisation's records would free them.
-- **SQLite free pages and the WAL** may hold plaintext secrets written before
-  migration 0024 encrypted the columns. Run `VACUUM` (and checkpoint the WAL)
-  after the upgrade; nothing does it yet.
 - **The first recompose after upgrading raises every node's generation once**
   (the assignment gains `secret_env`); no container is recreated.
 

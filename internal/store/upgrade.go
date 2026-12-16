@@ -91,6 +91,9 @@ func openReadOnly(path string, immutable bool) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := useTempDir(abs); err != nil {
+		return nil, err
+	}
 	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")}
 	q := url.Values{}
 	q.Add("mode", "ro")

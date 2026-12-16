@@ -1997,7 +1997,15 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
 - `serve` doesn't start without its `state.db`, and makes none ("The state
   database is missing" in install.md). A failed `init` or `restore` removes
   only the files it made.
-- `sheerglassd serve` is what the systemd unit runs.
+- `sheerglassd serve` is what the systemd unit runs. While it starts, a request
+  waits for 10 seconds at most and is then refused with 503 and the code
+  `starting`: ask again after `Retry-After`. The first start of v0.19.0 can take
+  minutes; how far it is, is in the answer and in
+  `<state_dir>/start-progress.json`.
+- `sudo -u sheerglass sheerglassd scrub` removes the plain text of before
+  v0.19.0 from the state database's file. `serve` does that once by itself, so it
+  is needed only when the log says that it gave up. It refuses while the server
+  runs: stop `sheerglassd.socket` and `sheerglassd` first.
 - `sheerglassd tls fingerprint` prints the private listener's server key pin
   (`sha256:` and the hex SHA-256 of the certificate's public key). The listener
   answers TLS and plain HTTP on the same port, told apart by the first byte;
