@@ -286,6 +286,60 @@ func TestRestoreSelfKeepsAnotherRestoresDatabase(t *testing.T) {
 	}
 }
 
+// Someone removes the empty state.db while a restore runs and lets `init` make
+// a new one: the restore never puts its own over it.
+func TestRestoreSelfKeepsADatabaseMadeMeanwhile(t *testing.T) {
+	const made = sqliteHeader + "made by init"
+	for name, put := range map[string]func(t *testing.T, dst string){
+		"another file": func(t *testing.T, dst string) {
+			// Beside and renamed, so it can't have the removed file's number.
+			if err := os.WriteFile(dst+".new", []byte(made), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(dst+".new", dst); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the same file, written to": func(t *testing.T, dst string) {
+			if err := os.WriteFile(dst, []byte(made), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"none": func(t *testing.T, dst string) {
+			if err := os.Remove(dst); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := restoreRunner(t)
+			dir := t.TempDir()
+			dst := filepath.Join(dir, "state.db")
+			probe := runnerFunc(func(ctx context.Context, c Cmd) error {
+				err := r.Run(ctx, c)
+				if len(c.Args) > 0 && c.Args[0] == "dump" {
+					put(t, dst)
+				}
+				return err
+			})
+			if _, err := RestoreSelf(context.Background(), &Restic{Runner: probe}, offboxTarget.Repo, testMaster, "", "default", "", dst); err == nil || !strings.Contains(err.Error(), "state.db") {
+				t.Errorf("err = %v, want one that names state.db", err)
+			}
+			b, err := os.ReadFile(dst)
+			if name == "none" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("state.db: %q, %v, want none", b, err)
+				}
+			} else if err != nil || string(b) != made {
+				t.Errorf("the new database: %q, %v", b, err)
+			}
+			if _, err := os.Stat(RestoreTemp(dst)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the temporary file is left: %v", err)
+			}
+		})
+	}
+}
+
 func TestRestoreSelfBySnapshotAndOwnPassword(t *testing.T) {
 	r := restoreRunner(t)
 	dst := filepath.Join(t.TempDir(), "state.db")

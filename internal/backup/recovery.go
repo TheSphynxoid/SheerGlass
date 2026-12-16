@@ -192,13 +192,18 @@ func RestoreSelf(ctx context.Context, r *Restic, repo string, master []byte, pas
 	if cerr := claim.Close(); err == nil {
 		err = cerr
 	}
+	// Whether dst is still the empty file made above: another restore may have
+	// finished here meanwhile, or init made a database, and a file's number is
+	// used again.
+	claimed := func() bool {
+		now, err := os.Lstat(dst)
+		return err == nil && now.Size() == 0 && os.SameFile(mine, now)
+	}
 	if err == nil {
-		err = r.dumpTo(ctx, t, snap, dst)
+		err = r.dumpTo(ctx, t, snap, dst, claimed)
 	}
 	if err != nil {
-		// Only the empty file made above: another restore may have finished
-		// here meanwhile, and a file's number is used again.
-		if now, serr := os.Lstat(dst); serr == nil && now.Size() == 0 && os.SameFile(mine, now) {
+		if claimed() {
 			os.Remove(dst)
 		}
 		return Snapshot{}, fmt.Errorf("restore snapshot %s: %w", snap.Short, err)
@@ -213,7 +218,9 @@ func RestoreTemp(dst string) string { return dst + ".restore" }
 // file (mode 0600) beside it. The caller made dst, so no other restore is
 // writing here: a temporary file that is there is of one that was stopped. If
 // both were taken away meanwhile, another restore may be: its file is left alone.
-func (r *Restic) dumpTo(ctx context.Context, t model.BackupTarget, snap Snapshot, dst string) (err error) {
+// claimed says whether dst is still the file that the caller made; if not,
+// nothing is put over it.
+func (r *Restic) dumpTo(ctx context.Context, t model.BackupTarget, snap Snapshot, dst string, claimed func() bool) (err error) {
 	tmp := RestoreTemp(dst)
 	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -251,6 +258,9 @@ func (r *Restic) dumpTo(ctx context.Context, t model.BackupTarget, snap Snapshot
 	}
 	if !stillMine() {
 		return errors.New("its temporary file was taken away: is another restore running?")
+	}
+	if !claimed() {
+		return fmt.Errorf("%s was taken away or replaced meanwhile; it is left as it is", filepath.Base(dst))
 	}
 	return os.Rename(tmp, dst)
 }
