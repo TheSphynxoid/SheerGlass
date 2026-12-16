@@ -271,14 +271,19 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	if !decodeBody(req, &body) {
 		return Risk{}, nil
 	}
-	sp, err := spec.Parse([]byte(body.Spec))
-	if err != nil {
+	app := req.Path["app"]
+	sp, specErr := spec.Parse([]byte(body.Spec))
+	if specErr != nil && !body.NewApp {
 		return Risk{}, nil
 	}
-	app := req.Path["app"]
+	// new_app is judged whatever the spec is: no request for one goes by
+	// unapproved.
 	fresh, err := s.checkNewApp(ctx, s.st, a, app, body.NewApp)
 	if err != nil {
 		return Risk{}, err
+	}
+	if specErr != nil {
+		return Risk{}, serviceErr(KindInvalid, "%s", specErr)
 	}
 	r, err := s.deployRisk(ctx, a, app, "deploy", sp, body.Images)
 	if err != nil || !fresh {
@@ -288,15 +293,22 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	// was. Asking for one (new_app) is always held.
 	r.Risky = r.Risky || body.NewApp
 	makes := "this makes a new app"
-	fs, err := s.formerApps(ctx, s.st, a, app)
-	if err != nil {
+	var fs []formerApp
+	if sc, err := s.ruleScope(ctx, a, authz.AppRead); err != nil {
 		return Risk{}, err
+	} else if sc != nil {
+		if fs, err = s.hadName(ctx, sc, s.st, a, app); err != nil {
+			return Risk{}, err
+		}
 	}
 	for _, f := range fs {
 		makes += fmt.Sprintf("; its name was another app's before: %s", f)
 	}
 	head := "deploy " + app + ": "
-	r.Summary = head + makes + "; " + strings.TrimPrefix(r.Summary, head)
+	if rest := strings.TrimPrefix(r.Summary, head); rest != "" {
+		makes += "; " + rest
+	}
+	r.Summary = head + makes
 	return r, nil
 }
 

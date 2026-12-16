@@ -443,7 +443,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 			}
 			code, msg := refusal(err, permission)
 			body := ErrorBody{Error: msg, Code: statusCode(code)}
-			if CodeOf(err) == CodeAppRenamed {
+			if IsOldName(err) {
 				_, body = errorAnswer(err)
 			}
 			refuse(permission, code, body)

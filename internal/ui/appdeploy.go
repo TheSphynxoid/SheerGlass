@@ -124,7 +124,7 @@ func (u *UI) liveOf(r *http.Request, q *request, app string) (liveApp, error) {
 		if errors.As(err, &se) && (se.Kind == api.KindNotFound || se.Kind == api.KindInvalid) {
 			// A new app (or a name the deploy refuses).
 			l.fresh = se.Kind == api.KindNotFound
-			if err := u.svc.Admit(r.Context(), q.actor, api.Check{Kind: api.CheckApp, Perm: authz.AppRead}, app); api.CodeOf(err) == api.CodeAppRenamed {
+			if err := u.svc.Admit(r.Context(), q.actor, api.Check{Kind: api.CheckApp, Perm: authz.AppRead}, app); api.IsOldName(err) {
 				_, l.renamed = api.ErrorStatus(err)
 			}
 			return l, nil

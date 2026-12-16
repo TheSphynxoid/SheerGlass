@@ -59,7 +59,7 @@ func (u *UI) secretsGroups(r *http.Request, a api.Actor) (groups []pages.Secrets
 	}
 	for _, app := range names {
 		g, err := u.secretsGroup(r, a, o, app)
-		if api.CodeOf(err) == api.CodeAppRenamed {
+		if api.IsOldName(err) {
 			continue // left by a refused first deploy under a former name: no app
 		}
 		if err != nil {

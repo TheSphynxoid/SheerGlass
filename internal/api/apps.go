@@ -281,8 +281,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	// The app a new_app deploy is to make has its row: only a refusal from
+	// then on marks the row as made on purpose.
+	claimed := false
 	failCode := func(kind Kind, code, msg string) (DeployResponse, error) {
-		err := s.auditDeployFailed(ctx, a, app, depID, msg, req.NewApp)
+		err := s.auditDeployFailed(ctx, a, app, depID, msg, claimed)
 		if err != nil {
 			return DeployResponse{}, err
 		}
@@ -387,6 +390,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	claimed = req.NewApp
 	// The app's names: recorded ones kept, new ones recorded below, in the
 	// deploy's transaction, which reads them again (namesRead): a rename
 	// sent or confirmed meanwhile must not be undone by this deploy. Read
@@ -1180,7 +1184,7 @@ func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, sc *store.Sc
 }
 
 // auditDeployFailed records a refused deploy or redeploy as deploy.failed;
-// newApp: it asked for a new app (newAppKey).
+// newApp: it was to make a new app, whose row it leaves (newAppKey).
 func (s *Service) auditDeployFailed(ctx context.Context, a Actor, app, depID, msg string, newApp bool) error {
 	data := map[string]any{"deployment": depID, "error": msg}
 	if newApp {

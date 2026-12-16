@@ -1597,6 +1597,13 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   spec. It holds no objects and no data; its next deploy reuses it. Under
   another app's former name it counts as no app, unless the deploy that left
   it asked for a new one (`new_app`).
+- **A rename inside another request's window can still make a second app.**
+  While a first deploy, secret or override for `fresh` runs, somebody makes an
+  app `fresh` and renames it: the first request then makes `fresh` again,
+  since it asked for former names before that. Likewise a rename onto a name
+  whose app is being made with `new_app` at that moment takes the name, and
+  that deploy is refused. Fix: ask again in the transaction that makes the
+  row.
 - **An agent's sign-in limited to an app by its former name is not told.**
   `login --agent --app <former name>` ends on the consent page with "The agent
   asked for an app you cannot give it access to", as for an unknown app: that

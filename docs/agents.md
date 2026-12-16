@@ -22,8 +22,8 @@ would wait for.
 
 **The app's name on the server counts, not the project's.** An app can be
 renamed while `name:` in its `sheerglass.yaml` still says the old name. A
-command or a deploy with that answers `app_renamed`, with the name now, and
-does nothing. Then use the new name, tell your person, and propose the change
+command or a deploy with that answers "not found", with the name now, and does
+nothing. Then use the new name, tell your person, and propose the change
 of that line in the file: it is theirs to change and to commit. Don't make a
 second app with `--new-app` unless the person asks for one. See
 [An app's former name](#an-apps-former-name).
@@ -1473,7 +1473,8 @@ an app moves at most once: a move back into its original organisation is
 refused, so check the target before you confirm.
 
 After either, change `name:` in the project's `sheerglass.yaml` to the new
-name and commit it; a deploy under the old name is refused until then.
+name and commit it: a deploy under the old name does not reach this app. It is
+refused or, once another app has taken that name, goes to the other app.
 
 In the web UI both are in the app page's Actions menu, shown only to whoever
 may use them: Rename to a person with `app.manage` on the organisation,
@@ -1492,27 +1493,26 @@ if you mean shop, the command is: sheerglass logs shop
 ```
 
 Every command, route and page answers so for each name an app had before,
-also for names from before a move into this organisation. Code `app_renamed`
-(404, exit 3), with the name now in `renamed_to`. Nothing is done under the
-new name by itself: whoever wrote the old one may mean something else.
+also for names from before a move into this organisation. It is a `not_found`
+(404, exit 3) whose body, and the CLI's `--json`, carries the name now in
+`renamed_to`. Nothing is done under the new name by itself: whoever wrote the
+old one may mean something else.
 
 - Only who may read the app is told. Anyone else gets `app "<name>" not
   found`, as for an unknown name.
 - A new app that has taken the name is the one meant, and nothing is said of
   the old one.
-- If the name was several apps', the answer names each and leaves out
-  `renamed_to`. Ask your person which one is meant.
+- If the name was several apps', the answer names each, and `renamed_to` is
+  empty. Ask your person which one is meant.
 - If the app was moved to another organisation, whoever may read this
   organisation's whole audit log is told where it went and as what, since the
-  log says it too.
+  log says it too; `renamed_to` is empty.
 
 A **deploy** under a former name is refused in the same way, before anything
 is built. There are two ways on:
 
 - The app is meant: change `name:` in `sheerglass.yaml` to the name now, then
-  deploy again. On a terminal `sheerglass deploy` offers to do it. It changes
-  the name alone (comments, quotes and line ends stay), goes on with the
-  deploy, and leaves the commit to you.
+  deploy again. SheerGlass doesn't touch the file.
 - A second, empty app is meant: `sheerglass deploy --new-app` (the API's
   `"new_app": true`). It is refused if there is an app of that name already,
   so leave it out of the next deploys. An agent's is always held for approval.
@@ -2336,7 +2336,7 @@ code that says why, so a script can branch without reading the message:
 |---|---|
 | 1 | Anything else (the message says what) |
 | 2 | The command line is wrong: a missing or extra argument, an unknown flag |
-| 3 | What it names does not exist, or is outside your reach (API code `not_found`), or it is an app's former name (`app_renamed`; with `--json`, `renamed_to` is the name now) |
+| 3 | What it names does not exist, or is outside your reach (API code `not_found`). With `renamed_to`, it is an app's former name |
 | 4 | No valid token, or the token may not do this (`unauthenticated`, `forbidden`, `approval_refused`) |
 | 5 | The current state refuses it, often worth retrying after a look (`conflict`, `retry`, `plan_changed`, `agent_too_old`) |
 | 6 | An agent's request waits for a person's approval (`approval_required`) |

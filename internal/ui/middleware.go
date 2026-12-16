@@ -277,7 +277,7 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 						internalError(w, err)
 						return
 					}
-					if need.isWrite() && api.CodeOf(err) != api.CodeAppRenamed {
+					if need.isWrite() && !api.IsOldName(err) {
 						permission := string(c.Perm)
 						if c.Kind == api.CheckOperator {
 							permission = "operator"

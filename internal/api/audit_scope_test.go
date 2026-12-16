@@ -383,8 +383,8 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 		}
 	}
 	// x is z's former name to z's member, who cannot tell that a new app has it.
-	if _, err := svc.Audit(ctx, z, AuditQuery{App: "x"}); CodeOf(err) != CodeAppRenamed {
-		t.Errorf("z's member filtering on x: %v, want app_renamed", err)
+	if _, err := svc.Audit(ctx, z, AuditQuery{App: "x"}); !IsOldName(err) {
+		t.Errorf("z's member filtering on x: %v, want its name now", err)
 	}
 	// The other organisation's x still sees its own, and nothing of shop's.
 	ox := memberActor(t, f.st, orgs[1], "dee-ox", RoleViewer)

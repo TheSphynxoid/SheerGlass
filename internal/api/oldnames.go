@@ -16,7 +16,7 @@ import (
 )
 
 // An app's former names. Whoever uses one is told the app's name now
-// (CodeAppRenamed) instead of "not found", and nothing is done: the one who
+// (ServiceError.OldName) instead of a plain "not found", and nothing is done: the one who
 // wrote the old name may mean another app. A deploy under a former name is
 // refused, unless it says that a new app is wanted (DeployRequest.NewApp).
 //
@@ -58,7 +58,7 @@ func onDay(t time.Time) string {
 	return " on " + t.UTC().Format(time.DateOnly)
 }
 
-// oldName refuses name (CodeAppRenamed) when it is a former name of an app
+// oldName refuses name (OldName) when it is a former name of an app
 // that a may read and no app of a's has it now; nil otherwise. st is the
 // caller's transaction, or s.st.
 func (s *Service) oldName(ctx context.Context, st *store.Store, a Actor, name string) error {
@@ -78,7 +78,7 @@ func (s *Service) refuseOldName(ctx context.Context, st *store.Store, a Actor, n
 	if len(fs) == 0 {
 		return nil
 	}
-	e := &ServiceError{Kind: KindNotFound, Code: CodeAppRenamed, Message: oldNameText(name, fs, deploy)}
+	e := &ServiceError{Kind: KindNotFound, OldName: true, Message: oldNameText(name, fs, deploy)}
 	if len(fs) == 1 && fs[0].org == "" {
 		e.RenamedTo = fs[0].name
 	}
@@ -123,7 +123,7 @@ func oldNameText(name string, fs []formerApp, deploy bool) string {
 // app called name was not found.
 func (s *Service) orOldName(ctx context.Context, a Actor, name string, err error) error {
 	var se *ServiceError
-	if name == "" || !errors.As(err, &se) || se.Kind != KindNotFound || se.Code != "" {
+	if name == "" || !errors.As(err, &se) || se.Kind != KindNotFound || se.Code != "" || se.OldName {
 		return err
 	}
 	if old := s.oldName(ctx, s.st, a, name); old != nil {
@@ -143,7 +143,7 @@ func (s *Service) orOldNames(ctx context.Context, a Actor, names []string, err e
 }
 
 // checkNewApp reports whether a deploy to the app called name makes it
-// (fresh). It refuses one that would do so by accident, since name is a
+// (fresh: nothing was ever deployed under the name). It refuses one that would do so by accident, since name is a
 // former name and newApp is not set, and one that asks for a new app where
 // there is one. The method and its risk rule ask it alike.
 func (s *Service) checkNewApp(ctx context.Context, st *store.Store, a Actor, name string, newApp bool) (fresh bool, err error) {
@@ -157,12 +157,14 @@ func (s *Service) checkNewApp(ctx context.Context, st *store.Store, a Actor, nam
 		return false, err
 	}
 	if id != "" {
-		if used, err := s.appInUse(ctx, sc, name); err != nil {
+		used, deployed, err := s.appInUse(ctx, sc, name)
+		switch {
+		case err != nil:
 			return false, err
-		} else if used && newApp {
+		case used && newApp:
 			return false, appExists(name)
-		} else if used {
-			return false, nil
+		case used:
+			return !deployed, nil
 		}
 	}
 	if !newApp {
@@ -188,20 +190,20 @@ func (s *Service) idToWrite(ctx context.Context, a Actor, sc *store.Scoped, name
 }
 
 // appInUse reports whether the app called name, which has a row, holds
-// anything of its own. A first deploy that was refused leaves a row with, at
+// anything of its own (used), and whether that is a deployment. A first deploy that was refused leaves a row with, at
 // most, the passwords SheerGlass made for it: nobody's app, and not listed.
-func (s *Service) appInUse(ctx context.Context, sc *store.Scoped, name string) (bool, error) {
+func (s *Service) appInUse(ctx context.Context, sc *store.Scoped, name string) (used, deployed bool, err error) {
 	if ds, err := sc.DeploymentsLimit(ctx, name, 1); err != nil || len(ds) > 0 {
-		return len(ds) > 0, err
+		return len(ds) > 0, len(ds) > 0, err
 	}
 	if _, _, err := sc.LatestSpec(ctx, name); !errors.Is(err, store.ErrNotFound) {
-		return err == nil, err
+		return err == nil, err == nil, err
 	}
 	if ovr, err := sc.Overrides(ctx, name); err != nil || len(ovr) > 0 {
-		return len(ovr) > 0, err
+		return len(ovr) > 0, false, err
 	}
 	ms, err := s.vault.List(ctx, sc, name)
-	return slices.ContainsFunc(ms, func(m secrets.Masked) bool { return m.Source != secrets.SourceGenerated }), err
+	return slices.ContainsFunc(ms, func(m secrets.Masked) bool { return m.Source != secrets.SourceGenerated }), false, err
 }
 
 // newAppKey marks, in the data of a refused deploy's deploy.failed, that it
@@ -232,13 +234,43 @@ func (s *Service) formerApps(ctx context.Context, st *store.Store, a Actor, name
 		return nil, err
 	}
 	if id != "" {
-		if used, err := s.appInUse(ctx, sc, name); err != nil || used {
+		if used, _, err := s.appInUse(ctx, sc, name); err != nil || used {
 			return nil, err
 		}
 		if made, err := s.madeOnPurpose(ctx, sc, st, id); err != nil || made {
 			return nil, err
 		}
 	}
+	return s.hadName(ctx, sc, st, a, name)
+}
+
+// freeOldName drops the row that a refused first deploy left under to, a
+// former name that counts as free, with the passwords made for it, so that a
+// rename (tx's, own its handle) can take the name. Any other app stays, and
+// the rename is refused for it.
+func (s *Service) freeOldName(ctx context.Context, tx *store.Store, a Actor, own *store.Scoped, to string) error {
+	id, err := readAppID(ctx, own, to)
+	if err != nil || id == "" {
+		return err
+	}
+	if err := s.oldName(ctx, tx, a, to); err == nil || !IsOldName(err) {
+		return err
+	}
+	ms, err := s.vault.List(ctx, own, to)
+	if err != nil {
+		return err
+	}
+	for _, m := range ms {
+		if _, err := s.vault.Delete(ctx, own, to, m.Name, a.Name); err != nil {
+			return err
+		}
+	}
+	return own.DropApp(ctx, to, id)
+}
+
+// hadName is formerApps for sc, a's handle to read apps, whoever has the
+// name now.
+func (s *Service) hadName(ctx context.Context, sc *store.Scoped, st *store.Store, a Actor, name string) ([]formerApp, error) {
 	apps, err := sc.Apps(ctx)
 	if err != nil {
 		return nil, err
@@ -250,7 +282,7 @@ func (s *Service) formerApps(ctx context.Context, st *store.Store, a Actor, name
 	var out []formerApp
 	for _, app := range apps {
 		if app.Name == name {
-			continue // the unused row
+			continue // it has the name now
 		}
 		own := changes[app.ID]
 		if app.DataOrg != sc.Org() {

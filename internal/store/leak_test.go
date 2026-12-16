@@ -103,6 +103,11 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			a3, err3 := sc.EnsureApp(ctx, "a3")
 			return []result{appRow(sc, err2, a2.ID), res(err3, a3)}
 		},
+		// Another app's id is never deleted by this one's name, nor one's
+		// own with an app out of reach.
+		"DropApp": func(sc *Scoped) []result {
+			return []result{res(sc.DropApp(ctx, "a2", "id-o2-a2")), res(sc.DropApp(ctx, "a1", "id-o1-a2"))}
+		},
 		"Apps": func(sc *Scoped) []result {
 			v, err := sc.Apps(ctx)
 			out := []result{res(err, v)}

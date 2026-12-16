@@ -482,7 +482,7 @@ func TestHeldWorkSeesARenameCommittedMeanwhile(t *testing.T) {
 				switch {
 				case !errors.As(err, &e):
 					t.Errorf("%s across a rename: %v, want a refusal", name, err)
-				case stage == heldTx && (e.Status != http.StatusNotFound || e.Message != gone && e.Code != CodeAppRenamed):
+				case stage == heldTx && (e.Status != http.StatusNotFound || e.Message != gone && !e.OldName):
 					t.Errorf("%s across a rename: %v, want 404 %q", name, err, gone)
 				case e.Status != http.StatusNotFound && e.Status != http.StatusConflict:
 					t.Errorf("%s across a rename: %v, want 404 or 409", name, err)

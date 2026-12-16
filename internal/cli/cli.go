@@ -202,8 +202,10 @@ type CLI struct {
 
 	// jsonErrors prints a failure as JSON (the command line has --json).
 	jsonErrors bool
-	// args is the command line, for the command a failure names.
+	// args is the command line and ran the flags of the command it runs,
+	// for the command a failure names (commandNow).
 	args []string
+	ran  *flags
 
 	// clk is the clock of the agent token refresh and its lock (nil:
 	// clock.Real); a fake in tests.
@@ -258,8 +260,8 @@ func (c *CLI) exitCode(err error) int {
 	msg := explain(err)
 	if !c.jsonErrors {
 		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
-		if re := (*api.Error)(nil); errors.As(err, &re) && re.Code == api.CodeAppRenamed {
-			if cmd := commandNow(c.args, re); cmd != "" {
+		if re := (*api.Error)(nil); errors.As(err, &re) && re.OldName {
+			if cmd := c.commandNow(re); cmd != "" {
 				fmt.Fprintf(c.Stderr, "if you mean %s, the command is: %s\n", re.RenamedTo, cmd)
 			}
 		}
@@ -268,7 +270,10 @@ func (c *CLI) exitCode(err error) int {
 	out := errorJSON{Error: msg.Error(), Exit: code}
 	var ae *api.Error
 	if errors.As(err, &ae) {
-		out.Code, out.Status, out.ErrorID, out.RenamedTo = ae.Code, ae.Status, ae.ErrorID, ae.RenamedTo
+		out.Code, out.Status, out.ErrorID = ae.Code, ae.Status, ae.ErrorID
+		if ae.OldName {
+			out.RenamedTo = &ae.RenamedTo
+		}
 	} else if code == exitUsage {
 		out.Code = "usage"
 	}
@@ -373,7 +378,8 @@ type flags struct {
 	usage             string
 	out               io.Writer
 	server, tokenFile string
-	pin               string // --pin, on the commands that take it
+	pin               string   // --pin, on the commands that take it
+	args              []string // what parse was given
 }
 
 // addPinFlag gives the command --pin: the server key to trust, saved to the
@@ -390,12 +396,14 @@ func (c *CLI) newFlags(name, usage string) *flags {
 	f := &flags{FlagSet: fs, usage: usage, out: c.Stdout}
 	fs.StringVar(&f.server, "server", "", "control plane URL (overrides the config file)")
 	fs.StringVar(&f.tokenFile, "token-file", "", "token file (overrides the config file)")
+	c.ran = f
 	return f
 }
 
 // parse parses flags anywhere among args and returns the other arguments;
 // everything after "--" is an argument.
 func (f *flags) parse(args []string) ([]string, error) {
+	f.args = args
 	var pos []string
 	for {
 		if err := f.Parse(args); err != nil {

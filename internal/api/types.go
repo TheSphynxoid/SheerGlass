@@ -38,9 +38,10 @@ type ErrorBody struct {
 	Code  string `json:"code"`
 	// ErrorID names, on a 500, the server's log line of the error.
 	ErrorID string `json:"error_id,omitempty"`
-	// RenamedTo is, with app_renamed, the app's name now; "" when the app
-	// meant can't be told, or is in another organisation (Error says which).
-	RenamedTo string `json:"renamed_to,omitempty"`
+	// RenamedTo is there when the name asked for is an app's former one
+	// (not_found): the app's name now, or "" when the app meant can't be
+	// told, or is in another organisation (Error says which).
+	RenamedTo *string `json:"renamed_to,omitempty"`
 }
 
 // DeployRequest is the body of POST /v1/apps/{app}/deploy.

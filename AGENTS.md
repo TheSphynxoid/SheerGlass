@@ -257,7 +257,9 @@ code:
   (`internal/api/oldnames.go`) makes no second app:
   `TestOldNameOnEveryRoute` (and `TestOldNamePages` in `internal/ui`) has
   every route with `{app}` refuse it, `TestDeployUnderAnOldName` and
-  `TestAgentDeployUnderAnOldName` need `new_app` for a new one, and
+  `TestAgentDeployUnderAnOldName` need `new_app` for a new one,
+  `TestNewAppAlwaysHeld` and `TestAgentNeverMarksALeftoverRow` keep an agent
+  from that without an approval, and
   `TestOldNameTellsOnlyWhoSeesTheApp` keeps it from whoever may not read the
   app. `TestMoveEndToEndFromV0153` takes the v0.15.3
   fixture through the upgrade, a move, a deploy and a rename.

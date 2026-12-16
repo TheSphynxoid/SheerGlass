@@ -54,8 +54,8 @@ func today() string { return time.Now().UTC().Format(time.DateOnly) }
 func renamed(t *testing.T, what string, err error, to string) string {
 	t.Helper()
 	var se *ServiceError
-	if !errors.As(err, &se) || se.Code != CodeAppRenamed || se.Kind != KindNotFound || se.RenamedTo != to {
-		t.Fatalf("%s: %+v (%v); want app_renamed to %q", what, se, err, to)
+	if !errors.As(err, &se) || !se.OldName || se.Code != "" || se.Kind != KindNotFound || se.RenamedTo != to {
+		t.Fatalf("%s: %+v (%v); want a former name of %q", what, se, err, to)
 	}
 	return se.Message
 }
@@ -76,7 +76,7 @@ func appNamesOf(t *testing.T, f *fixture) string {
 
 // TestOldNameOnEveryRoute: every route that names an app in its path, and
 // those that name one in the query or the body, answer its former name with
-// app_renamed and the name now, and change nothing. A new route with {app}
+// not_found and the name now, and change nothing. A new route with {app}
 // is covered as it is.
 func TestOldNameOnEveryRoute(t *testing.T) {
 	f, _, _ := oldNameRig(t)
@@ -125,7 +125,7 @@ func TestOldNameOnEveryRoute(t *testing.T) {
 			t.Errorf("%s %s = %d %s", c.method, c.path, code, body)
 			continue
 		}
-		if code != http.StatusNotFound || eb.Code != CodeAppRenamed || eb.RenamedTo != "shop" ||
+		if code != http.StatusNotFound || eb.Code != CodeNotFound || eb.RenamedTo == nil || *eb.RenamedTo != "shop" ||
 			!strings.HasPrefix(eb.Error, `"storefront" was renamed to "shop" on `+today()+". Nothing was ") {
 			t.Errorf("%s %s = %d %s", c.method, c.path, code, body)
 		}
@@ -260,6 +260,179 @@ func TestRefusedFirstDeployTakesNoName(t *testing.T) {
 	}
 }
 
+// TestAgentNeverMarksALeftoverRow: a row left under a former name by a deploy
+// that v0.18.0 refused is made an app by no request of an agent's that
+// nobody approved, and an approval says whose name it was, also once the row
+// holds something.
+func TestAgentNeverMarksALeftoverRow(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	deployPlain(t, h.fixture, "storefront")
+	renameTo(t, h.fixture, "storefront", "shop")
+	if _, err := allApps(h.st, org).EnsureApp(ctx, "storefront"); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/v1/apps/storefront/deploy"
+	refused := func(when string) {
+		t.Helper()
+		for _, c := range [][3]string{{"POST", path, jsonBody(DeployRequest{Spec: plainSpec("storefront")})},
+			{"PUT", "/v1/apps/storefront/env/web.A", `{"value":"v"}`}, {"PUT", "/v1/apps/storefront/secrets/KEY", `{"value":"v"}`}} {
+			if code, _, body := h.call(t, h.agent.Token, c[0], c[1], c[2], nil); code != http.StatusNotFound || !strings.Contains(body, `"renamed_to":"shop"`) {
+				t.Errorf("%s: %s %s = %d %s", when, c[0], c[1], code, body)
+			}
+		}
+	}
+	refused("the row alone")
+	svc, owner := h.srv.Service(), OwnerActor(org, SourceCLI)
+	for _, bad := range []string{"garbage: [", plainSpec("other"), "name: storefront\nservices:\n  web: {}\n"} {
+		req := DeployRequest{Spec: bad, NewApp: true}
+		if code, _, body := h.call(t, h.agent.Token, "POST", path, jsonBody(req), nil); code == http.StatusOK {
+			t.Errorf("new_app with %q = %d %s", bad, code, body)
+		}
+		// A person's mistake marks nothing either.
+		if _, err := svc.Deploy(ctx, owner, "storefront", req); CodeOf(err) != CodeInvalid {
+			t.Errorf("a person's new_app with %q: %v", bad, err)
+		}
+		refused(fmt.Sprintf("after new_app with %q", bad))
+	}
+	// Asked for by a person: an agent's deploy of it is held, and says whose
+	// name it was, before the app holds anything and after.
+	if _, err := svc.Deploy(ctx, owner, "storefront", DeployRequest{Spec: plainSpec("storefront") + "    secrets: [KEY]\n", NewApp: true}); CodeOf(err) != CodeInvalid {
+		t.Fatalf("new_app without its secret: %v", err)
+	}
+	for _, when := range []string{"empty", "with a secret"} {
+		var hb heldBody
+		_, _, answer := h.call(t, h.agent.Token, "POST", path, jsonBody(DeployRequest{Spec: plainSpec("storefront")}), nil)
+		if err := json.Unmarshal([]byte(answer), &hb); err != nil {
+			t.Fatal(err)
+		}
+		hold, err := h.st.Hold(ctx, hb.ApprovalID)
+		if want := `deploy storefront: this makes a new app; its name was another app's before: "shop" (renamed on `; err != nil || !strings.HasPrefix(hold.Summary, want) {
+			t.Errorf("%s: summary %q, %v", when, hold.Summary, err)
+		}
+		if err := svc.SetSecret(ctx, owner, "storefront", "KEY", "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestNewAppAlwaysHeld: new_app waits for a person even when the deploy
+// would change nothing that is held by itself (here: no image is named).
+func TestNewAppAlwaysHeld(t *testing.T) {
+	h := newHoldFixture(t)
+	spec := "name: fresh\nservices:\n  web:\n    build: {context: .}\n"
+	risk := func(newApp bool) Risk {
+		r, err := h.srv.Service().assessRisk(context.Background(), OwnerActor(org, SourceCLI), "Deploy",
+			HeldRequest{Path: map[string]string{"app": "fresh"}, Body: []byte(jsonBody(DeployRequest{Spec: spec, NewApp: newApp}))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if risk(false).Risky {
+		t.Fatal("the deploy is held by itself: this test shows nothing")
+	}
+	if r := risk(true); !r.Risky || !strings.HasPrefix(r.Summary, "deploy fresh: this makes a new app; ") {
+		t.Errorf("new_app: %+v", r)
+	}
+	// Nor does one with a spec that can't be read go by as harmless.
+	if _, err := h.srv.Service().assessRisk(context.Background(), OwnerActor(org, SourceCLI), "Deploy",
+		HeldRequest{Path: map[string]string{"app": "fresh"}, Body: []byte(jsonBody(DeployRequest{Spec: "garbage: [", NewApp: true}))}); CodeOf(err) != CodeInvalid {
+		t.Errorf("new_app with garbage: %v", err)
+	}
+}
+
+// TestNewAppMadeMeanwhile: an app that somebody else made while a new_app
+// deploy ran is not taken for the new one.
+func TestNewAppMadeMeanwhile(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	hook := func(string, string) { svc.beforeHeldTx.Store(nil); deployPlain(t, f, "fresh") }
+	svc.beforeHeldTx.Store(&hook)
+	_, err := svc.Deploy(ctx, owner, "fresh", DeployRequest{Spec: plainSpec("fresh"), NewApp: true})
+	if CodeOf(err) != CodeConflict || !strings.Contains(err.Error(), "there is an app called fresh already") {
+		t.Errorf("new_app over an app made meanwhile: %v", err)
+	}
+}
+
+// TestFillUnderAnOldName: a fill-in request made before the app was renamed
+// stores nothing under the name it had.
+func TestFillUnderAnOldName(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	id := h.heldID(t, http.MethodPost, "/v1/apps/storefront/secrets/KEY/fill", "")
+	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleAdmin, "read", "secrets")}
+	if _, err := store.Unscoped(h.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+		org, "sh", 1, 1, h.person.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.SetReauth(ctx, "sh", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	deployPlain(t, h.fixture, "blog")
+	renameTo(t, h.fixture, "blog", "storefront")
+	renameTo(t, h.fixture, "storefront", "shop")
+	renamed(t, "fill", h.srv.Service().FillSecret(ctx, person, "sh", id, "v"), "shop")
+	if got := appNamesOf(t, h.fixture); got != "shop" {
+		t.Errorf("the apps are %s, want shop alone", got)
+	}
+}
+
+// TestOverrideCountsAsAnApp: a row under a former name that holds an
+// override is somebody's app, and the name leads to it.
+func TestOverrideCountsAsAnApp(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	renameTo(t, f, "storefront", "shop")
+	all := allApps(f.st, org)
+	if err := all.PutOverride(ctx, "storefront", "web.env.A", "v", "olga"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.oldName(ctx, f.st, owner, "storefront"); err != nil {
+		t.Errorf("storefront with an override: %v", err)
+	}
+	if err := all.DeleteOverride(ctx, "storefront", "web.env.A"); err != nil {
+		t.Fatal(err)
+	}
+	renamed(t, "without it", svc.oldName(ctx, f.st, owner, "storefront"), "shop")
+}
+
+// TestRenameBackOverALeftoverRow: the row that a refused deploy left, with
+// the passwords made for it, does not keep its former name from the app. A
+// row that is an app does, and loses nothing.
+func TestRenameBackOverALeftoverRow(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	renameTo(t, f, "storefront", "shop")
+	all := allApps(f.st, org)
+	id := appIDOf(t, f.st, org, "shop")
+	if _, err := all.EnsureApp(ctx, "storefront"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.vault.Generate(ctx, all, "storefront", "DB_PASSWORD", 16); err != nil {
+		t.Fatal(err)
+	}
+	renameTo(t, f, "shop", "storefront")
+	if got := appNamesOf(t, f); got != "storefront" || appIDOf(t, f.st, org, "storefront") != id {
+		t.Errorf("the apps are %s", got)
+	}
+	if ms, err := svc.vault.List(ctx, all, "storefront"); err != nil || len(ms) != 0 {
+		t.Errorf("the row's passwords: %+v, %v", ms, err)
+	}
+	deployPlain(t, f, "storefront")
+
+	renameTo(t, f, "storefront", "shop")
+	if err := all.PutOverride(ctx, "storefront", "web.env.A", "v", "olga"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RenameApp(ctx, owner, "shop", RenameRequest{Name: "storefront"}); CodeOf(err) != CodeConflict {
+		t.Errorf("a rename over an app: %v", err)
+	}
+	if ovr, err := all.Overrides(ctx, "storefront"); err != nil || len(ovr) != 1 {
+		t.Errorf("its override: %v, %v", ovr, err)
+	}
+}
+
 // TestRenamedWhileDeploying: the deploy that loses to a rename says the new
 // name, and makes nothing.
 func TestRenamedWhileDeploying(t *testing.T) {
@@ -362,7 +535,7 @@ func TestAgentDeployUnderAnOldName(t *testing.T) {
 	for _, c := range [][3]string{{"POST", path, jsonBody(DeployRequest{Spec: plainSpec("storefront")})},
 		{"PUT", "/v1/apps/storefront/secrets/KEY", `{"value":"v"}`}, {"PUT", "/v1/apps/storefront/secrets/KEY", `{"from":"shop/KEY"}`},
 		{"POST", "/v1/apps/storefront/secrets/KEY/fill", ""}, {"POST", "/v1/apps/storefront/rename", `{"name":"x"}`}} {
-		if code, _, body := h.call(t, h.agent.Token, c[0], c[1], c[2], nil); code != http.StatusNotFound || !strings.Contains(body, CodeAppRenamed) {
+		if code, _, body := h.call(t, h.agent.Token, c[0], c[1], c[2], nil); code != http.StatusNotFound || !strings.Contains(body, `"renamed_to":"shop"`) {
 			t.Errorf("%s %s = %d %s", c[0], c[1], code, body)
 		}
 	}
