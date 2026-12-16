@@ -7,6 +7,11 @@ export CGO_ENABLED=0
 
 UI=internal/ui
 
+# The Windows program's icon and file properties, there only while it is built
+# (below). One that a killed build left would go into any later build.
+res=cmd/sheerglass/rsrc_windows_amd64.syso
+rm -f "$res"
+
 # sha256 of stdin or of the named files; sha256sum, else shasum -a 256 (macOS).
 sha256() {
 	if command -v sha256sum >/dev/null 2>&1; then
@@ -112,7 +117,14 @@ for arch in amd64 arm64; do
 	build linux $arch sheerglass-agent sheerglass-agent
 	build linux $arch sheerglass sheerglass
 done
+# The Windows program's icon and file properties (tools/winres). `go build`
+# links a .syso it finds beside the source, so it is there for this build
+# alone: left behind, it would give a later build an old version.
+trap 'rm -f "$res"' EXIT
+trap 'exit 1' HUP INT TERM
+go run ./tools/winres -version "$version" -out "$res"
 build windows amd64 sheerglass sheerglass.exe
+rm -f "$res"
 # The CLI for macOS too.
 for arch in amd64 arm64; do
 	build darwin $arch sheerglass sheerglass

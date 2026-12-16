@@ -42,6 +42,7 @@ type (
 	orgGate    struct{}
 	appGate    struct{}
 	memberGate struct{}
+	boxGate    struct{}
 )
 
 // orgReader reads the organisation's own state for a page. It reads only
@@ -92,6 +93,33 @@ func (o orgReader) org() string {
 // updateNotice is the shell's notice of a newer release for o's
 // organisation, "" for none.
 func (o orgReader) updateNotice() string { return o.releaseNotice(o.org()) }
+
+// security is whether the running version has a known security problem, for
+// a reader of the default organisation; nil for any other.
+func (o orgReader) security(ctx context.Context) (*api.SecurityState, error) {
+	return o.u.svc.Security(ctx, o.org())
+}
+
+// boxReader reads the box's own state for an operator, whatever
+// organisation their session is in.
+type boxReader struct {
+	gate boxGate
+	u    *UI
+	a    api.Actor
+}
+
+// boxReads is a's boxReader, for an operator.
+func (u *UI) boxReads(a api.Actor) (boxReader, bool) {
+	if !a.Operator {
+		return boxReader{}, false
+	}
+	return boxReader{u: u, a: a}, true
+}
+
+// security is whether the running version has a known security problem.
+func (b boxReader) security(ctx context.Context) (*api.SecurityState, error) {
+	return b.u.svc.BoxSecurity(ctx, b.a)
+}
 
 // boxUpdateNotice is the box's own notice of a newer release, for the
 // operator's platform overview: "" for anyone else.

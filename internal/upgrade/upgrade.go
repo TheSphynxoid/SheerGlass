@@ -28,7 +28,7 @@
 // stopping halfway would leave the box between releases.
 //
 // The update units (units.UpdateNames) belong to the server tier: a server
-// upgrade installs them like its own units, enables the path unit and the
+// upgrade installs them like its own units, enables the path units and the
 // timer once the server is healthy if they are new, and a rollback disables
 // and removes the ones it brought. Before anything else, every upgrade
 // writes the box's release.yaml with this release's defaults if it has
@@ -47,6 +47,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -548,7 +549,7 @@ func (u *Upgrader) backup(p *plan) (string, *manifest, error) {
 	}
 	dir := filepath.Join(u.Paths.Backups, now.Format("20060102T150405Z"))
 	if err := os.Mkdir(dir, 0o700); err != nil {
-		return "", nil, fmt.Errorf("%w (is another upgrade running?)", err)
+		return "", nil, backupDirError(err)
 	}
 	m := &manifest{Time: now, From: u.from, To: u.Opts.Version, Links: map[string]string{}, AgentOnly: !p.server}
 	for _, name := range units.Names {
@@ -583,6 +584,15 @@ func (u *Upgrader) backup(p *plan) (string, *manifest, error) {
 		}
 	}
 	return dir, m, writeManifest(dir, m)
+}
+
+// backupDirError is err, why a backup directory was not made, with a hint
+// only when one of that second is there already.
+func backupDirError(err error) error {
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("%w (is another upgrade running?)", err)
+	}
+	return err
 }
 
 func writeManifest(dir string, m *manifest) error {
@@ -853,10 +863,10 @@ func (u *Upgrader) upgradeServer(ctx context.Context, p *plan, dir string, m *ma
 
 // triggers are the update units that are enabled: the services are only
 // started by them.
-var triggers = []string{units.UpdatePath, units.CheckTimer}
+var triggers = []string{units.UpdatePath, units.CheckTimer, units.CheckPath}
 
 // startUpdateUnits, once the new server is healthy, enables and starts the
-// path unit and the timer this upgrade installed, and re-arms changed ones
+// path units and the timer this upgrade installed, and re-arms changed ones
 // that run (try-restart: one the owner stopped stays stopped). A failure is
 // a warning in the log and the manifest, not a rollback: the server is
 // healthy, and the units can be enabled by hand.
@@ -869,6 +879,14 @@ func (u *Upgrader) startUpdateUnits(ctx context.Context, p *plan, m *manifest) {
 		case p.changes(n):
 			changed = append(changed, n)
 		}
+	}
+	// On a box that had update units, the check on request is new. Who turned
+	// the regular check off has decided; it is only said how to turn it on.
+	had := slices.ContainsFunc(units.UpdateNames, func(n string) bool { return m.has(m.Units, n) })
+	if i := slices.Index(added, units.CheckPath); i >= 0 && had && !slices.Contains(added, units.CheckTimer) &&
+		u.Systemd.Systemctl(ctx, "is-enabled", "--quiet", units.CheckTimer) != nil {
+		added = slices.Delete(added, i, i+1)
+		u.logf("%s stays off, as %s is; to turn it on: systemctl enable --now %s", units.CheckPath, units.CheckTimer, units.CheckPath)
 	}
 	if len(added) > 0 {
 		if err := u.Systemd.Systemctl(ctx, append([]string{"enable", "--now"}, added...)...); err != nil {
@@ -1084,7 +1102,7 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 // restoreUpdateUnits puts the update units back as they were before the
 // upgrade. Those absent then are disabled and stopped (while their files
 // still exist, or their symlinks dangle) and removed. It returns the path
-// unit and timer that were present and whose files it changed, to re-arm
+// units and timer that were present and whose files it changed, to re-arm
 // after the reload. A unit it cannot restore does not stop it: it goes on
 // with the others and returns every error.
 func (u *Upgrader) restoreUpdateUnits(ctx context.Context, dir string, m *manifest) ([]string, error) {
@@ -1121,7 +1139,7 @@ func (u *Upgrader) restoreUpdateUnits(ctx context.Context, dir string, m *manife
 			errs = append(errs, err)
 			continue
 		}
-		if changed && (n == units.UpdatePath || n == units.CheckTimer) {
+		if changed && slices.Contains(triggers, n) {
 			rearm = append(rearm, n)
 		}
 	}

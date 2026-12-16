@@ -4,5 +4,7 @@ bin/
 *.test
 dist/
 release-notes.md
+# Made and deleted by build.sh
+*.syso
 # Internal plans and design specs: a checkout of the private SheerGlass-internal repo
 docs/superpowers/

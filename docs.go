@@ -13,3 +13,10 @@ import "embed"
 //go:embed docs/brand/banner.svg
 //go:embed internal/spec/testdata/galerie.yaml
 var Docs embed.FS
+
+// SecurityNotice is the list of security fixes this build was made with
+// (see release.ParseNotice), so that a server that never reached the
+// internet still knows every flaw published before its own release.
+//
+//go:embed release/security.json
+var SecurityNotice []byte

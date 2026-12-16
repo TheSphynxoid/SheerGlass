@@ -226,7 +226,9 @@ var registry = []Entry{
 	def(Entry{
 		Key: "updates.auto_patch", Title: "Automatic patch updates", Group: GroupGeneral, Scope: ScopeServer, Apply: ApplyLive,
 		Type: "bool", Default: false, Example: "true",
-		Explain: "Install newer patch releases of the running version automatically.",
+		Explain: "Install newer patch releases of the running minor version automatically, also once a newer minor is out. " +
+			"A patch only fixes things; a new minor version is never installed this way. " +
+			"A server set up with v0.19.0 or later starts with this on. An upgrade or a restored backup never turns it on.",
 	}, "", anyBool, func(s *Snapshot, v bool) { s.AutoPatchUpdates = v }),
 
 	def(Entry{

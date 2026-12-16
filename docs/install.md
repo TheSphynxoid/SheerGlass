@@ -5,9 +5,9 @@ This installs the control plane (`sheerglassd`) and the agent
 Tailscale IP, a LAN or a VPN address), and points the `sheerglass` CLI on
 your laptop at it. It assumes:
 
-- the box runs systemd and Docker, has a private address you choose for
-  `listen` (Tailscale is the usual choice, not a requirement), and you have
-  root on it;
+- the box runs systemd and Docker 25 or newer, has a private address you
+  choose for `listen` (Tailscale is the usual choice, not a requirement), and
+  you have root on it;
 - the box has an LVM volume group with free space for SheerGlass's data;
 - you build the binaries on your laptop with `sh build.sh` (they land in
   `bin/linux-amd64/` or `bin/linux-arm64/`). `sh build.sh` first runs
@@ -111,10 +111,13 @@ From the laptop, copy `bin/linux-<arch>/sheerglassd` and
 install -m 0755 sheerglassd sheerglass-agent /usr/local/bin/
 sheerglassd install-units
 sheerglassd release-config
-systemd-analyze verify /etc/systemd/system/sheerglassd.socket   /etc/systemd/system/sheerglassd.service /etc/systemd/system/sheerglass-agent.service   /etc/systemd/system/sheerglass-update.path /etc/systemd/system/sheerglass-update.service   /etc/systemd/system/sheerglass-update-check.timer /etc/systemd/system/sheerglass-update-check.service
+systemd-analyze verify /etc/systemd/system/sheerglassd.socket   /etc/systemd/system/sheerglassd.service /etc/systemd/system/sheerglass-agent.service   /etc/systemd/system/sheerglass-update.path /etc/systemd/system/sheerglass-update.service   /etc/systemd/system/sheerglass-update-check.timer /etc/systemd/system/sheerglass-update-check.service   /etc/systemd/system/sheerglass-update-check.path
 ```
 
-`install-units` writes seven units and reloads systemd:
+On systemd before 250, `verify` says that it ignores `TriggerLimitIntervalSec`
+and `TriggerLimitBurst`; that is harmless.
+
+`install-units` writes eight units and reloads systemd:
 
 - `sheerglassd.socket`, which holds the `listen` address,
   `sheerglassd.service` and `sheerglass-agent.service`. The socket keeps the
@@ -139,9 +142,11 @@ systemd-analyze verify /etc/systemd/system/sheerglassd.socket   /etc/systemd/sys
   && sudo systemctl start sheerglass-update.path` (the waiting request then
   runs); an upgrade does not revive a failed path unit. `sheerglass-update-check.timer` starts
   `sheerglass-update-check.service` (`sheerglassd upgrade --check`, as root)
-  10 minutes after boot and then daily, at a random time within the hour,
-  to record the latest release. Both services keep their state in
-  `/var/lib/sheerglass-update/`. Only the path unit and the timer are
+  10 minutes after boot and then every 6 hours, with a random delay of up to
+  an hour, to record the latest release and the list of security fixes.
+  `sheerglass-update-check.path` starts the same service when sheerglassd
+  asks for a check (see "Checking now"). Both services keep their state in
+  `/var/lib/sheerglass-update/`. Only the path units and the timer are
   enabled; the services are started by them.
 
 `release-config` writes `/etc/sheerglass/release.yaml` (root, 0644) unless
@@ -154,7 +159,7 @@ needs a fine-grained GitHub token with read access to the repository's
 contents: put it in `/etc/sheerglass/release.token` (root, 0600) and
 uncomment `token_file: /etc/sheerglass/release.token` in `release.yaml`.
 The token is sent only to the API host and never logged. Keep the file
-under `/etc/sheerglass`: the daily check runs with `ProtectHome=yes` and
+under `/etc/sheerglass`: the release check runs with `ProtectHome=yes` and
 cannot read one under `/home` or `/root`. A token file not owned by root, or
 readable by anyone but its owner, is still used, with a warning in the
 journal.
@@ -197,6 +202,13 @@ prints:
 An `init` that fails removes what it made, so you can run it again. `init`
 makes nothing when the state directory already has a database or a master
 key.
+
+`init` also turns on automatic patches (`updates.auto_patch`): the server
+installs signed releases that only fix things by itself, and never a new
+minor version. To decide on each one yourself, run
+`sheerglass settings set updates.auto_patch=false` once you are signed in. A
+server set up before v0.19.0, or restored from a backup, keeps the setting it
+had, which is off unless somebody turned it on.
 
 The `chown` matters: `init` ran as root, and `sheerglassd` runs as
 `sheerglass`. The `chmod` matters too: `init` ran with root's umask, so
@@ -414,10 +426,10 @@ The node keeps its id; its previous node token stops working.
 ```sh
 systemctl enable --now sheerglass-agent
 journalctl -u sheerglass-agent -n 20
-systemctl enable --now sheerglass-update.path sheerglass-update-check.timer
+systemctl enable --now sheerglass-update.path sheerglass-update-check.timer sheerglass-update-check.path
 ```
 
-The last line turns on upgrades on request and the daily release check;
+The last line turns on upgrades on request, and the release check, regular and on request;
 leave it out (or `systemctl disable --now` them later) to upgrade only from
 the laptop.
 
@@ -1378,21 +1390,27 @@ staged release.
 `/etc/sheerglass/release.yaml` with the release's defaults when the box has
 none (as `sheerglassd release-config` does; an existing file is never
 touched, and a failure to write it is a warning, not a failed upgrade). A
-server upgrade installs the four update units (see step 4) with the
+server upgrade installs the five update units (see step 4) with the
 server's own units, and copies them aside the same way. Once the new server
-is healthy, it enables and starts `sheerglass-update.path` and
-`sheerglass-update-check.timer` if this upgrade installed them; units that
+is healthy, it enables and starts `sheerglass-update.path`,
+`sheerglass-update-check.timer` and `sheerglass-update-check.path`, each
+only if this upgrade installed it (the last one under a condition, below); units that
 were already there are only rewritten when they changed (and restarted if
 running), never enabled again, so a disabled one stays off. If enabling
 them fails, the upgrade still succeeds: `upgrade.log` and `manifest.json`
 (`warnings`) say so, and `systemctl enable --now sheerglass-update.path
-sheerglass-update-check.timer` finishes the job. A rollback disables and
+sheerglass-update-check.timer sheerglass-update-check.path` finishes the job. A rollback disables and
 removes the update units the upgrade installed, and puts back those that
 were there before (a unit it cannot put back is a warning; the server's
 rollback goes on). Deleting the unit files does not opt a box out: the next
 server upgrade installs them again, and `systemctl mask` is undone the same
 way (the upgrade rewrites the unit file). `systemctl disable --now
-sheerglass-update.path sheerglass-update-check.timer` is the opt-out. An
+sheerglass-update.path sheerglass-update-check.timer
+sheerglass-update-check.path` is the opt-out. The last one is new in
+v0.19.0. On a box that had the others, the upgrade enables it only if
+`sheerglass-update-check.timer` is enabled; otherwise `upgrade.log` says that
+it stays off. Turn it on by hand with
+`systemctl enable --now sheerglass-update-check.path`. An
 `--agent-only` upgrade does not touch them.
 
 **How a box upgrades itself.** Once the update units run, a box can upgrade
@@ -1429,45 +1447,197 @@ Its progress is in `/var/lib/sheerglass-update/status.json` (`state` is
 `rolled_back`, with `from`, `to`, a `message` saying why, and the `backup`
 directory once there is one). A refused request leaves the service
 successful, with the reason in `status.json`; nothing on the box changes
-before step 4. A `fetching`, `verified` or `upgrading` status older than 75
-minutes (the service's 60-minute limit plus time to stop) never finished: the next request or check
-marks it `failed`, "interrupted"; the newest backup's `upgrade.log` says how
-far it got. The full log is in the journal:
+before step 4. Whoever upgrades the box holds `/run/sheerglass-upgrade.lock`
+until the outcome is written. A `fetching`, `verified` or `upgrading` status
+older than 75 minutes (the service's 60-minute limit plus time to stop), or
+dated more than 2 minutes in the future because the clock was wrong,
+therefore counts only while that lock is held. Otherwise the upgrade was cut
+off: the server shows it as `failed`, "interrupted", at once and takes a new
+request, and the next check writes that into the file. If the server already
+runs the version it was for, it is shown as `completed`, with a note that the
+outcome could not be recorded; the file stays as it is. The newest backup's `upgrade.log` says how far it
+got. The full log is in the journal:
 
 ```sh
 journalctl -u sheerglass-update             # requests and upgrades
-journalctl -u sheerglass-update-check       # the daily release check
+journalctl -u sheerglass-update-check       # the regular release check
 cat /var/lib/sheerglass-update/status.json
 ```
+
+**On v0.18.0 or older: "an update is already running", and none is.** When
+an upgrade was cut off hard (a power cut, a kill) while the server's clock was
+ahead, those versions count it as running until 75 minutes after the date in
+`status.json`. Until then they refuse every upgrade, install no patch by
+themselves, and the Updates page shows "Downloading" without a button. A
+restart doesn't help. Look at the clock, at `at` in the file, and whether an
+upgrade runs after all:
+
+```sh
+date -u
+cat /var/lib/sheerglass-update/status.json
+systemctl is-active sheerglass-update.service
+```
+
+If `at` is in the future and the last command says `inactive` or `failed`, set
+the clock right, delete the file, and ask for the upgrade again:
+
+```sh
+sudo rm /var/lib/sheerglass-update/status.json
+sheerglass upgrade
+```
+
+The file only holds the last upgrade's progress; the next one writes it anew.
+
+A newer version can need the same way out, if the server can't see the lock:
+it reads `/proc/locks`, which `ProcSubset=pid` in a change of your own to
+`sheerglassd.service` hides. It then counts the lock as held. The next check
+(`sudo systemctl start sheerglass-update-check.service`) clears the status
+too, as it runs as root and takes the lock itself. Leave `PrivatePIDs=` out of
+that unit as well: the lock then looks free while an upgrade runs. Two
+upgrades still can't run at once.
 
 `sheerglass-update-check.service` runs `sheerglassd upgrade --check`: it
 asks the API for the newest published release (drafts and pre-releases are
 ignored) and writes it, with the time, to
 `/var/lib/sheerglass-update/latest.json`. A failed check is logged in the
-journal and leaves `latest.json` as it was. The server also checks on
-demand: when `latest.json` is missing, older than 10 minutes or names a newer
-minor than the running one, `sheerglass upgrade` and the Updates page make
+journal and leaves `latest.json` as it was.
+
+The same check reads the list of security fixes that comes with each release
+(`security-notice.json`), from at most three releases: the newest, the newest
+of the minor before it, and the newest of the running minor. It verifies the
+signatures as an upgrade does, down to the root keys in `release.yaml`, and
+keeps the newest list in `/var/lib/sheerglass-update/security.json`.
+Without a `token_file` it downloads the files from the release page
+(`github.com`), because GitHub allows only 60 API requests an hour from one
+address; a check then makes at most 4. GitHub answers downloads with a redirect
+to a third host (`release-assets.githubusercontent.com`), with a token too. A
+strict firewall must let all of them through: see "Security updates" below.
+`checked_at` is the last check and `ok_at` the last one that found everything
+in order. When one doesn't, the last good list stays, `ok_at` stays, the unit
+fails, and `problem` says why:
+
+| `problem` | Meaning |
+|---|---|
+| `unreachable` | GitHub gave no usable answer, or `release.yaml` or the token could not be read |
+| `signature` | A release is not what its keys signed, or its list was taken out |
+| `malformed` | A signed list breaks the list's own rules |
+| `format` | A signed list is of a newer format than this version reads: upgrade |
+| `older` | What GitHub offers is older than what this server has: every list found is older than the one kept or built in, no release has a list, or the running release is missing. Somebody may be hiding newer releases |
+
+With several problems, the first of `signature`, `malformed`, `format`,
+`older`, `unreachable` is recorded. That every list found is older counts only
+if every release could be checked; otherwise it is `unreachable`, or what else
+went wrong. A missing running release always counts. Only a development build can find no list
+at all without a problem; `problem` is then empty and `ok_at` is not set. Two
+checks never run at once: the second ends without doing anything.
+
+**Checking now.** A new release can be out for hours before the regular check
+sees it. An operator asks for a check with "Check now" on the Updates page, or:
+
+```sh
+sheerglass upgrade --check        # follows the check and says what it found; installs nothing
+```
+
+sheerglassd writes `/var/lib/sheerglassd/check-request.json`, and
+`sheerglass-update-check.path` starts `sheerglass-update-check.service`, the
+same check as the regular one. Root only sees that the file was written and
+never opens it, so nothing in it can choose a source, a version or a file. The
+page and the command show the check as requested, running, finished or failed,
+with the reason; `/var/lib/sheerglass-update/check.json` has when the last one
+began and ended, however it was started. Only one check runs at a time, and a
+new one can be asked for a minute after the last.
+
+If the box doesn't begin within a minute, or can't take the request (the unit is
+off, an older release's, or changed by hand), the page and the command say so. Then
+run the check on the box, and turn the unit on again if you want to:
+
+```sh
+sudo systemctl start sheerglass-update-check.service
+sudo sheerglassd install-units                                  # only if the unit is missing or was changed
+sudo systemctl enable --now sheerglass-update-check.path
+```
+
+On systemd before 250 (`systemctl --version`), the unit can't limit how often
+it starts a check. That matters only if somebody takes the server over: they
+could start one check after another. With a `token_file` (a private repository)
+this can use up the token's requests for the hour, though the server can't read
+the token. Checks and upgrades then fail until it stops, and after 3 days the
+security answer is "not known". Nothing is installed by it, and nothing reads as
+safe. `systemctl disable --now sheerglass-update-check.path` ends it.
+
+**When `older` stays.** Compare the releases on GitHub with the one the server
+runs.
+
+- A published release was deleted: servers that run it, or saw its list, say
+  `older`. Upgrade them to a release that is there.
+- A list with far too high a serial was signed, by mistake or with a stolen
+  key: servers that saw it refuse every lower one. First take that release off
+  GitHub: while it is there, the next check takes its list again. Then publish
+  a release whose list has a higher serial still, and they accept it by
+  themselves. Where no higher one is possible, each server has to forget the
+  number, which it also keeps in its database. Stop it, delete both, and start
+  it again (it needs the `sqlite3` package):
+
+  ```sh
+  sudo systemctl stop sheerglassd.socket sheerglassd.service
+  sudo rm /var/lib/sheerglass-update/security.json
+  sudo -u sheerglass sqlite3 /var/lib/sheerglassd/state.db \
+    "DELETE FROM notify_state WHERE key='seen/security-serial'"
+  # Only if an alert is open for a problem that only the wrong list names. Put its id here:
+  sudo -u sheerglass sqlite3 /var/lib/sheerglassd/state.db \
+    "DELETE FROM notify_state WHERE key='box/security.affected///SG-2026-999'"
+  sudo systemctl start sheerglassd.socket sheerglassd.service sheerglass-update-check.service
+  ```
+
+  Do that only when you know why: the number also keeps anyone from showing
+  the server an old list. A list built into the running release stays in
+  force, so if that one is wrong, install a corrected release first.
+
+  Such an alert also stays open after a release with a higher serial. Once
+  the next check is done (`sudo systemctl start sheerglass-update-check.service`
+  runs it at once), run only the statement with the alert's id. The server can
+  keep running; if it says `database is locked`, run it again.
+
+What the server makes of it, and what to do, is in "Security updates" below.
+
+The server takes the published releases from `security.json` (`versions`). It
+offers the newest, and the newest patch of the running minor when the newest
+is of another. It also checks on demand: when that file is older than 10
+minutes or in doubt, `sheerglass upgrade` and the Updates page make
 `sheerglassd` read the published releases from the API (repository and URL
-from `release.yaml`, cached 10 minutes, a failure falls back to what it knew
-and to `latest.json`). It offers the newest, and the newest patch of the
-running minor when the newest is of another. `updates.auto_patch` reads the
-list hourly; without it, the server reads it once a day while a newer minor
-is out, so that a patch raises `upgrade.available` even when nobody looks.
-With `token_file` set (a private repository) the server cannot read the token
-and relies on the daily check, which names only the newest release. Only the
-versions are taken this way; the root side still verifies the release before
-installing it.
+from `release.yaml`, cached 10 minutes, a failure falls back to what it knew).
+In doubt means that the file can't be read, has a `problem`, names no release
+or is dated more than 2 minutes in the future. What it names is then still offered, but the time
+shown as "checked" is that of the last check in order. Before the first check
+wrote the file, `latest.json` is used in its place, unless it names a newer
+minor than the running one.
+
+`updates.auto_patch` looks hourly in the same way. Without it, the server reads
+the list itself once a day while `security.json` is in doubt or a day old, so
+that a patch raises `upgrade.available` even when nobody looks. With
+`token_file` set (a private repository) the server cannot read the token and
+relies on the regular check. Only the versions are taken this way, and they are
+not signed; the root side still verifies the release before installing it.
 
 Automatic updates (`updates.auto_patch`) never retry a version listed in
 `/var/lib/sheerglass-update/skipped.json` (the last 50): one whose upgrade
 failed or was rolled back after it began changing the box (it has a
-backup), or that `sheerglassd rollback` rolled back from. A manual upgrade
-is not blocked by it. Delete the file, or an entry in it, to allow
-automatic retries. Apart from that list, they look only at the last
+backup), or that `sheerglassd rollback` rolled back from. Nor do they install
+an older patch instead, even when that release was withdrawn: they wait for a
+newer one. A manual upgrade is not blocked by it. Delete the file, or an entry in it, to allow
+automatic retries. If the file is damaged, automatic updates are paused, and
+`sheerglass status`, `sheerglass upgrade` and the Updates page say so. Delete it
+(`sudo rm /var/lib/sheerglass-update/skipped.json`): the next failed upgrade
+writes a new one. Until then a version that failed before may be tried once more. Apart from that list, they look only at the last
 `status.json`: they do not ask again for the version it names (as `from`
 or `to`) when it completed, rolled back or failed, except a failure before
 anything changed (no `backup`: a refusal, a download or verification that
-failed), which they ask for again once 24 hours have passed since it. The release token
+failed), which they ask for again once 24 hours have passed since it, or at
+once when it is dated in the future. One that was cut off while it downloaded
+they ask for again at once too, unless the regular check has marked it
+`failed` first. One that was cut off once it was changing the box waits the 24
+hours, as the release itself may be the reason; a person can ask for it at
+once. The release token
 (`token_file`), when set, is read by both and sent only to the API host; it
 never appears in `status.json`, `latest.json`, the journal or the new
 release's command line or environment.
@@ -1562,7 +1732,7 @@ The log is in `journalctl -u sheerglass-agent` (why it does not follow) and
 `--server-only` and `--agent-only` limit the upgrade to one part. Upgrade the
 server first when a release changes both: a new agent may send reports an
 older server refuses, and then fails its check. `sheerglass version` prints
-the CLI's version; on the box, `sheerglassd version` and
+the CLI's version (see "Updating the CLI on your computer"); on the box, `sheerglassd version` and
 `sheerglass-agent version` print what is installed.
 
 The first upgrade from a release without `sheerglassd.socket`, and any
@@ -2124,6 +2294,31 @@ In short:
   addresses are lost, with anything else done since. An older agent removes
   no images.
 
+**Upgrading to v0.19.0 (security updates).** From v0.19.0 on a server knows
+whether its version has a known security problem. See "Security updates" below.
+
+- **Before the upgrade: a strict firewall needs more open.** If the server may
+  only reach hosts you listed, allow `github.com` and
+  `release-assets.githubusercontent.com` beside `api.github.com` (table in
+  "Security updates"). Until now the regular check needed the API alone. If you
+  forget it, nothing stops: apps and the server run on. But the first check,
+  within hours of the upgrade, fails with `unreachable`, and from then on the
+  server warns that it doesn't know whether it is affected. Allow the hosts
+  then, and start the check.
+- **After the upgrade: look once.** Within 7 hours the first check has run. To
+  run it at once and see that it works:
+
+  ```sh
+  sudo systemctl start sheerglass-update-check.service && echo in order
+  ```
+
+  It prints `in order`, or fails; then `journalctl -u sheerglass-update-check`
+  says why. If the server has a known problem, `sheerglass status` says so and
+  names the version to install.
+- **Automatic patches stay as they were** on this server: off, unless somebody
+  turned them on. To have security fixes install themselves from now on, run
+  `sheerglass settings set updates.auto_patch=true`.
+
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
 keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.
@@ -2153,6 +2348,256 @@ before the server's turn: the database was never touched). Use the paths in
 your `sheerglassd.yaml` if `state_dir` differs. The agent
 rolls back the same way, from its link (or `$b/sheerglass-agent`) and
 `$b/sheerglass-agent.service`.
+
+## Updating the CLI on your computer
+
+`sheerglass upgrade` updates the server and its agents. The `sheerglass`
+program on your own computer (Windows, macOS or Linux) is updated with:
+
+```sh
+sheerglass self-update                # the newest release; asks first
+sheerglass self-update --check        # say what would happen, change nothing
+sheerglass self-update --to v1.2.3    # that release; it may be an older one
+```
+
+It downloads the file for your computer from the release on GitHub and
+checks it as a server does: the signatures up to the root key built into
+the program you run, the file's hash and the release's version. It starts
+the new program once to see that it works there, and only then puts it in
+the old one's place. If anything fails before that, the old program stays as
+it is. It sends no token, and it never asks for administrator rights.
+
+- **A folder you may not write to** (`/usr/local/bin`, `C:\Program Files`):
+  it changes nothing and says so. Install the new version there the way you
+  installed the old one, or keep the program in a folder of your own that is
+  on your `PATH`.
+- **A copy that winget, Scoop, Chocolatey or Homebrew installed** is theirs
+  to update: you get the command for it, and nothing changes. It is known by
+  its folder. If you put your own copy in such a folder, move it out first.
+- **On Windows** the old program stays next to the new one as
+  `sheerglass-self-update-old.exe` until you next start `sheerglass`. While
+  an older `sheerglass` is still running (`logs -f`, say), it can't be
+  removed, and the next update asks you to close it.
+- **If an update is cut off** (the computer loses power), the next one clears
+  what it left, a folder named `.sheerglass-update`. Only the user who updates
+  may use that folder. If it belongs to somebody else, or an update with
+  `sudo` or as administrator left it, you are asked to remove it. On a disk
+  where Windows can't replace a running program in one step (FAT, some network
+  drives, Windows before 2016), there is one moment in which only
+  `sheerglass-self-update-old.exe` is there: start that file once, and it
+  takes its own name back.
+
+**The reminder.** The server tells its version to whoever is signed in, on
+its private address only. When your `sheerglass` is older, a command that
+worked ends with a line that says so, once a day at most. It never comes
+with `--json` or when the error output is no terminal, as in a pipe or a
+scheduled job. `sheerglass upgrade` also offers to update
+your `sheerglass` once the server is done. `self_update` in `cli.yaml`
+changes this:
+
+| `self_update` | When your `sheerglass` is older than the server |
+|---|---|
+| `remind` | the line above; the default |
+| `auto` | it updates to the server's version, where the line above would come and as seldom. It says so, and Ctrl-C stops it. It gives up when nothing arrives for 10 seconds, and after 5 minutes in any case. The command's exit code stays what it was |
+| `off` | nothing |
+
+A `sheerglass` from before v0.19.0 refuses a `cli.yaml` with this key. Remove
+the line before you go back to one; `self-update --to` reminds you.
+
+**The last update by hand.** A `sheerglass` from before v0.19.0 has no
+`self-update`. Replace it once. The file for your computer is on the page of
+the release you want, <https://github.com/TheSphynxoid/SheerGlass/releases>:
+`sheerglass-windows-amd64.exe`, `sheerglass-darwin-arm64` (a Mac with Apple
+silicon), `sheerglass-darwin-amd64`, `sheerglass-linux-amd64` or
+`sheerglass-linux-arm64`. On Linux, for example:
+
+```sh
+curl -fLO https://github.com/TheSphynxoid/SheerGlass/releases/download/v0.19.0/sheerglass-linux-amd64
+sha256sum sheerglass-linux-amd64       # compare with its line in the release's SHA256SUMS
+install -m 0755 sheerglass-linux-amd64 "$(command -v sheerglass)"   # with sudo if the folder isn't yours
+sheerglass version
+```
+
+On a Mac, `shasum -a 256` prints the hash. On Windows,
+`Get-FileHash sheerglass-windows-amd64.exe` does. Close every running
+`sheerglass` there, then give the new file the old one's name and place.
+
+**Removing the CLI.** Delete the program, and next to it
+`sheerglass-self-update-old.exe` and `.sheerglass-update` if they are there.
+Its settings are in the folder `sheerglass` under your user config directory
+(`~/.config` on Linux, `~/Library/Application Support` on a Mac, `%AppData%`
+on Windows). Delete that too, and the token file that `token_file` in
+`cli.yaml` names. This removes nothing from the server.
+
+## Security updates
+
+Every release carries a signed list of all security fixes so far, with the
+versions each problem is in. Every 6 hours the box reads the newest list, checks
+its signatures, and the server compares its own version, and that of the agent
+on each node, with it. The release a
+server runs has a list built in too, so a server that never reaches the internet
+still knows every problem published before its own release.
+
+There are three answers. The Updates page shows the one you have, and `sheerglass
+status` warns of the first and the last:
+
+| Answer | It means | What to do |
+|---|---|---|
+| Affected (`affected`) | This version, or the agent on a node, has a known security problem | Update: "When a server is affected", or "When an agent is affected" |
+| No known problem (`not_affected`) | The list says that this version and every agent have none of its problems, and a check was in order in the last 3 days | Nothing |
+| Not known (`unknown`) | Nobody can say. It never means safe | "When the answer is not known" |
+
+Operators see it, and whoever reads the whole default organisation. The public
+address never says what a server is open to.
+
+**When a server is affected.** Operators and the box's channels get a critical
+alert for each problem, again every 7 days, and every page of the private
+address shows a red banner that can't be closed. Both last until the server runs
+a version without the problem.
+
+1. Read what the problem allows and what to do about it, on the Updates page or
+   in `sheerglass upgrade`. Both name the version that fixes it. If that version
+   still has another known problem, they say so.
+2. Install that version, with the page's button or:
+
+   ```sh
+   sheerglass upgrade --to v1.2.4
+   ```
+
+   A patch of your own minor version only fixes things. If only a newer minor
+   has the fix, read its part under "Upgrading" first: it may change more.
+3. Do what the text says beyond that. Some fixes reach an app only at its next
+   deploy; `sheerglass status` names the apps that still wait for one.
+4. Check that the banner is gone. The agents on other nodes follow within
+   minutes, and until the last one has, the banner names them. Then a message
+   (`security.fixed`) ends the alert, or later, once a check is in order.
+
+If the upgrade fails, it goes back to the version before it, which is still
+affected, and says why ("Upgrading"). Once an upgrade has failed that way,
+automatic patches don't try that version again; you can, with the same command.
+If no version fixes the problem yet, the text says how to limit it, and the
+banner stays until there is one. A patch that only limits the problem is offered
+as that: install it, and the fix when it comes.
+
+**When an agent is affected.** The agent runs as root on every node, and has the
+same list of problems as the server. `sheerglass status`, `sheerglass upgrade`
+and the Updates page name each node whose agent has a problem that the server no
+longer has, with the agent's version. Agents follow the server by themselves
+("Agents on other nodes"), so the alert comes only when one has stayed behind for
+an hour. An alert that is open already stays open.
+
+- The agent stays on its old version: `journalctl -u sheerglass-agent -u
+  sheerglass-agent-update` on the node says why. To upgrade it by hand, see
+  "Agents on other nodes".
+- "It is not older than the server": upgrade the server to a version without the
+  problem that is newer than the agent's, and the agent follows. If there is
+  none yet, install one on the node by hand.
+- "SheerGlass has just started": look again in a few minutes.
+- "has not been heard from": the node is off or can't reach the server, and its
+  agent was last heard from with the problem, or never. That counts as not known.
+  Start the node.
+- "does not say which release it runs": a development build, or an agent too old
+  to follow. Install a release by hand, as above.
+- The node is gone for good: move its apps to another node or delete them, then
+  take the node from every organisation that has it. From then on it counts only
+  if its agent polls again:
+
+  ```sh
+  sheerglass platform nodes                      # which organisations have it
+  sheerglass platform nodes revoke <node> <org>
+  ```
+
+Whoever reads the default organisation without being an operator sees only that
+a node of another organisation is affected, not which one. Other organisations
+see nothing of it, also when they use the node.
+
+**When the answer is not known.** The Updates page gives the reason. If it names
+a node, the answer about that node's agent is missing, and no check brings it: go
+to "When an agent is affected". If it names something else, mostly the check
+failed: no network, a firewall, or a signature that is wrong. Run it again with
+"Check now" or `sheerglass upgrade --check`, or on the box, where the journal
+says more:
+
+```sh
+sudo systemctl start sheerglass-update-check.service
+journalctl -u sheerglass-update-check -n 50
+```
+
+- It ends without an error: if the reason was that the last check was too old or
+  that none had finished, the answer is right again at once. Any other reason
+  can stay, so look at the page again.
+- "The list of security problems does not say whether this version is affected":
+  the check works, and running it again changes nothing. Install the newest
+  release; `sheerglass upgrade` offers it.
+- `unreachable`: check the network and the firewall (below), then run it again.
+- Any other problem: the table under "How a box upgrades itself" says what it
+  means. `format`: upgrade. `signature` or `older`: find out why before you
+  install anything; "When `older` stays" there has the harmless causes.
+- An older list than one seen before, or a file that is gone: the server
+  remembers, warns at once, and keeps an open alert open until the newest list
+  is back.
+- A development build is never called safe. Install a release.
+
+If the box can't be made to check, compare by hand, from any computer:
+
+1. The Updates page, or `sheerglassd version` on the box, gives the running
+   version, and `sheerglass-agent version` on each node its agent's. Compare
+   each of them.
+2. Open the newest release on
+   [GitHub](https://github.com/TheSphynxoid/SheerGlass/releases) and its file
+   `security-notice.json`. Each entry has the versions that have the problem
+   (`affected`, both ends included), those that fix it (`fixed`), and the one
+   from which on every version has the fix (`fixed_from`, empty while there is
+   none).
+3. Your version is safe from a problem if it is in no range of that entry, and
+   one of these holds too:
+   - it is lower than every range;
+   - it is `fixed_from` or higher;
+   - it is in `fixed`, or is a later patch of the same minor version as one
+     there (v0.18.6 after v0.18.5), with no range between the two.
+
+   If that doesn't hold for every entry, update. If the box can't download the
+   release itself, use the SSH copy ("Upgrading").
+
+By hand you trust GitHub's page alone; the box also checks the signatures.
+
+**What a strict firewall must allow,** out from the box, all on port 443:
+
+| Host | For |
+|---|---|
+| `api.github.com` | The list of releases, and the files of an upgrade. With a token, also the files of the regular check |
+| `github.com` | The files of the regular check, without a token |
+| `release-assets.githubusercontent.com` | Every file of either: GitHub redirects the download there |
+
+GitHub names the last one in its
+[list of hosts for runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
+and may change it. If a check fails although all three are open, `curl -sIL` on
+a file of a release shows where its download goes now. With another `api_url` in
+`release.yaml`, allow that host and where it sends downloads instead.
+
+**Automatic patches** (`updates.auto_patch`). A server set up with v0.19.0 or
+later has them on: it looks every hour and installs newer patch releases of its
+own minor version by itself, with the same checks and the same way back as an
+upgrade by hand. Every other server keeps its setting, which is off unless
+somebody turned it on; an upgrade or a restore never does. An operator turns it
+on or off in the general settings, or with:
+
+```sh
+sheerglass settings set updates.auto_patch=true    # or false
+sheerglass settings get updates.auto_patch
+```
+
+A new minor version never installs itself, not even when only it has the fix.
+Then the alert says that it needs a person. Off means that nothing is installed
+without you; the alert and the banner still come.
+
+**What this can't do.** Nobody without the signing key can forge the list or
+change it, and a server refuses a list older than the one it has. But whoever
+controls the releases on GitHub could hold a new list back: a list has no end
+date, so the check would stay in order and the server would say "no known
+problem". The list also holds only problems that are known and published. If it
+matters to you, follow the repository's releases and security advisories from
+somewhere else as well (on GitHub: Watch, then Custom, then Releases).
 
 ## Upgrading from a YAML-configured release
 
@@ -2542,6 +2987,211 @@ The self-backup does not include `tls/server.key`. A box rebuilt from backup
 makes a new key and so a new pin, and every client needs the new pin. Keep the
 pin written down with your recovery key.
 
+## Removing SheerGlass from a box
+
+Nothing here happens by itself, and no program does it for you: you stop, then
+remove, then delete, and can end after any step. Run the commands as root on the
+box. Until step 5 no volume, database or backup is deleted. Step 3 already
+deletes what an app wrote outside its volumes, and its Docker logs. The paths are
+the defaults; if `state_dir`, `data_root` or `token_file` in
+`/etc/sheerglass/*.yaml` name others, use those.
+
+| Step | What ends | What is still there |
+|---|---|---|
+| 1. Save | nothing | everything |
+| 2. Stop SheerGlass | deploys, the UI, backups, alerts, upgrades | the apps go on running |
+| 3. Stop and remove the apps | the apps are down; files outside volumes and Docker's logs are gone | volumes, databases, backups, and the way back |
+| 4. Remove the programs | the way back without a new install | all data, backups, configs and keys |
+| 5. Delete the data | **for good, each part by its own command** | what you leave out, and everything off the box |
+
+**1. Save what you need.** Do this while SheerGlass still runs: later its
+passwords are harder to get, and the on-box backups need them.
+
+- **The recovery key.** Check that you have it, off the box. Without it and
+  without `/var/lib/sheerglassd`, the control plane's own backup can't be used,
+  and the passwords of the apps' backups are in there.
+- **A last backup off the box**, of every resource, and a look at the result.
+  You can open it later only with the password of the target, which SheerGlass
+  never shows again. So before you go on, have one of these, or make plain
+  copies (next point):
+  - that password, in a password manager;
+  - the recovery key, and a backup of the control plane off the box that is
+    newer than the last change of that password. `sheerglass status` shows when
+    the last one ran, or `not backed up off-box`. It needs the setting
+    `backup.self_target` and runs at `backup.schedule`.
+
+  The repository on the box (`/srv/sheerglass/backups`) is no substitute: its
+  password is only in the control plane's vault, and SheerGlass never shows it.
+
+  ```sh
+  sheerglass backup run <app>/<resource>
+  sheerglass backup list               # each one's last good backup, and where
+  ```
+
+- **Or plain copies**, which need no SheerGlass to read. Copy them off the box,
+  and open one to see that it is whole. `sheerglass ps` names the containers.
+
+  ```sh
+  umask 077
+  docker exec <db container> sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > /root/<app>-<resource>.dump
+  ls /srv/sheerglass/volumes/*/*       # <organisation id>/<app>/<resource>; a database's ends in -pgdata
+  tar -C /srv/sheerglass/volumes/<organisation id>/<app>/<resource> -czf /root/<app>-<resource>.tgz .
+  ```
+
+  Save a database with `pg_dump`, never by copying its folder while it runs.
+  An app that writes meanwhile can leave such a volume copy half old, half new.
+  If that matters, make it after the app has stopped (step 3).
+- **Secrets and settings** that exist nowhere else: `sheerglass env <app>`,
+  `sheerglass secret list <app>`, `sheerglass secret reveal <app> <NAME>`.
+- **What to clean up elsewhere**: with Cloudflare on, the output of
+  `sheerglass dns list`. And the list of images, for step 5:
+
+  ```sh
+  docker ps -a --filter label=sheerglass.managed=true --format '{{.Image}}' | sort -u > /root/sheerglass-images.txt
+  ```
+
+**2. Stop SheerGlass itself.** No upgrade may be running: `systemctl is-active
+sheerglass-update.service` says `inactive`. The first line is only for a box
+with `public_listen` set; elsewhere it fails and does no harm.
+
+```sh
+systemctl disable --now sheerglassd-public.socket
+systemctl disable --now sheerglass-update.path sheerglass-update-check.timer sheerglass-update-check.path
+systemctl disable --now sheerglassd.socket sheerglassd.service
+systemctl disable --now sheerglass-agent.service
+```
+
+systemd may warn that `sheerglassd.socket` is still active; it stops in the same
+command. The apps go on, also after a reboot: Docker starts them. Nobody backs them up,
+deploys them or sends an alert any more. They still need `/srv/sheerglass`. To
+go back, run the lines again with `enable` in place of `disable`.
+
+**3. Stop and remove the apps.** This takes them down. If their addresses move
+to another server, change the DNS records first. Look at the list: it must hold
+nothing you want to keep running. SheerGlass labels every container and network
+it makes, so nothing else is in it.
+
+```sh
+docker ps -a --filter label=sheerglass.managed=true
+docker ps -q --filter label=sheerglass.managed=true | xargs -r docker stop -t 600
+```
+
+This gives each container up to 10 minutes to finish, the longest `stop_grace` a
+spec may ask for; most take seconds. If no spec asks for more than the usual 30
+seconds, `-t 30` is enough. It also ends runs that are under way.
+
+Stopped, they can still be started again (`docker start`). Removing them deletes
+what an app wrote outside its volumes and its Docker logs, and leaves the volumes'
+directories alone:
+
+```sh
+docker ps -aq --filter label=sheerglass.managed=true | xargs -r docker rm
+docker network ls -q --filter label=sheerglass.managed=true | xargs -r docker network rm
+```
+
+Docker keeps a network that a container of yours is still connected to, and says
+so. Some images ask for a volume of their own that the app's spec doesn't name.
+Docker then made one without a name or a label, and keeps it: `docker volume ls
+--filter dangling=true` lists those that no container uses, yours included.
+`docker volume inspect` shows where its files are. Look before you remove one by
+its name.
+
+With Cloudflare on, remove in its dashboard, by hand: the DNS records with the
+comment `managed-by: sheerglass`, the tunnel `sheerglass-<node name>`, and the
+API tokens you made for SheerGlass.
+
+**4. Remove the programs.** The data, the configuration and the keys stay.
+
+```sh
+cd /etc/systemd/system
+rm -f sheerglassd.service sheerglassd.socket sheerglassd-public.socket sheerglass-agent.service
+rm -f sheerglass-update.service sheerglass-update.path
+rm -f sheerglass-update-check.service sheerglass-update-check.timer sheerglass-update-check.path
+cd /
+systemctl daemon-reload
+systemctl reset-failed 'sheerglass*'                              # forgets a failed check or upgrade
+rm -f /usr/local/bin/sheerglassd /usr/local/bin/sheerglass-agent
+rm -rf /usr/local/lib/sheerglass                                  # the installed releases
+rm -rf /var/lib/sheerglass-update                                 # what the release checks found
+rm -rf /var/cache/sheerglassd /var/cache/sheerglass-agent         # restic's cache
+```
+
+If you changed a unit with `systemctl edit`, its folder (`<unit>.d`) is in
+`/etc/systemd/system` too. Take back the firewall rule of "Host firewall" if you
+added it. Docker, restic, rsync and Tailscale stay: SheerGlass never installed
+them.
+
+To use SheerGlass again with this data, install the same version or a newer one:
+step 4 of installing, then start the units as in its steps 7 and 8, without
+`init` and `join`. The agent makes the apps' containers anew on their old data.
+
+**5. Delete the data.** Nothing brings it back but a copy off the box. Each
+block stands alone; leave out what you want to keep.
+
+*The control plane:* accounts, settings, the audit log, and the vault with every
+secret and backup password. **After this the backups in
+`/srv/sheerglass/backups` can't be opened, and those off the box only with the
+password you kept in step 1**, or after restoring the control plane from its own
+off-box backup with the recovery key ("Recovering a lost box"). **With neither,
+all of them are lost.** `/root/sheerglass-backups` holds copies of the same
+database and key, made by upgrades.
+
+```sh
+rm -rf /var/lib/sheerglassd /root/sheerglass-backups
+rm -rf /var/lib/sheerglass                                        # the agent's state
+rm -rf /etc/sheerglass                                            # configs, tokens
+userdel sheerglass
+```
+
+*The apps' volumes and databases:*
+
+```sh
+ls /srv/sheerglass/volumes/*/                                     # what goes
+rm -rf /srv/sheerglass/volumes
+```
+
+*The backups on the box:*
+
+```sh
+rm -rf /srv/sheerglass/backups
+```
+
+*The rest of the data root.* If it is a volume of its own (step 1 of
+installing), delete that volume. This also deletes whatever else somebody put
+there, so look first. The names are those you gave `host-setup-plan.sh`:
+
+```sh
+ls -A /srv/sheerglass
+umount /srv/sheerglass
+lvremove <vg>/sheerglass                                          # asks; names the volume
+$EDITOR /etc/fstab                                                # remove the line of /srv/sheerglass
+rmdir /srv/sheerglass
+```
+
+Without a volume of its own: `rm -rf /srv/sheerglass/platform`, then `rmdir
+/srv/sheerglass`, which refuses if anything is left.
+
+*Images.* Docker keeps them, and other programs may use them too. Remove those of
+`/root/sheerglass-images.txt` that you don't need, one at a time: `docker image
+rm <image>`. It refuses one that a container still uses.
+
+*The registry login* in `/root/.docker/config.json`, if nothing else uses it:
+`docker logout ghcr.io`.
+
+**What stays elsewhere.** The backups off the box, until you delete them there
+(keep the recovery key as long as you keep them, and check that no other server
+uses the same repository); a personal copy of a dump or secret from step 1; and
+the `sheerglass` program on your computers: see "Removing the CLI" under
+"Updating the CLI on your computer".
+
+**A node without the server.** Move its apps to another node first, or save their
+data as in step 1. Then do steps 2 to 5 on that machine; it has only the agent's
+unit (`sheerglass-agent.service`), `/var/lib/sheerglass`,
+`/etc/sheerglass` and `/srv/sheerglass`, and perhaps the folders of step 4. Its
+on-box backups can't be opened by hand either.
+The server can't forget a node yet: it stays in the list as not seen, and
+`node.down` is raised once.
+
 ## Settings reference
 
 Generated from the settings registry; `go test ./internal/settings/ -run
@@ -2609,7 +3259,7 @@ Example: `["Deploy", "RunJob"]`
 
 Automatic patch updates. Type: bool. Default: `false`. Scope: server. Applies: live.
 
-Install newer patch releases of the running version automatically.
+Install newer patch releases of the running minor version automatically, also once a newer minor is out. A patch only fixes things; a new minor version is never installed this way. A server set up with v0.19.0 or later starts with this on. An upgrade or a restored backup never turns it on.
 
 System setting: an operator saves it.
 
@@ -3090,11 +3740,18 @@ this. On the telemetry node app containers keep the fluentd driver to feed
 the store; Docker's dual logging (Docker 20.10 and newer) keeps `docker logs`
 working there.
 
-**Minimum Docker version.** The agent's Docker client negotiates the API
-version with the daemon and refuses one below API 1.40, which is Docker
-Engine 19.03. The `local` driver is readable with `docker logs` since Docker
-18.09, so 19.03 is the floor for log capping and reading too. One exception:
-reading the telemetry node through the node when the store does not answer
+**Minimum Docker version.** Use Docker 25 (API 1.44) or newer. The agent's
+Docker client negotiates the API version with the daemon and refuses only one
+below API 1.40 (Docker 19.03), but Docker before 25 cannot create a container
+on more than one network. `sg-caddy` joins `sg-edge` and the network of every
+app with a domain, so on an older Docker it is not created and the apps are
+not served, although their deployments end as done: the apps' own containers
+run. `sheerglass ps --all-orgs` then lists no running `sg-caddy`, and only
+the agent's log (`journalctl -u sheerglass-agent`) says why: `Docker before 25
+(API 1.44) cannot create a container on more than one network`. Upgrade
+Docker on the node. Telemetry's container figures need API 1.44 too.
+
+Reading the telemetry node through the node when the store does not answer
 needs Docker 20.10 or newer there, for dual logging. On older Docker that
 node's fluentd containers cannot be read, so the node refuses the whole
 read and shows only `# node <name>: the node could not read the logs of

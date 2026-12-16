@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -169,7 +170,7 @@ func TestFirstUpgradeMovesServerOntoSocketThenAgent(t *testing.T) {
 	}
 	got := strings.Join(b.sd.calls, "|")
 	wantCalls := "daemon-reload|stop sheerglassd.socket sheerglassd.service|start sheerglassd.socket|start sheerglassd.service|" +
-		"enable sheerglassd.socket sheerglassd.service|enable --now sheerglass-update.path sheerglass-update-check.timer|" +
+		"enable sheerglassd.socket sheerglassd.service|enable --now sheerglass-update.path sheerglass-update-check.timer sheerglass-update-check.path|" +
 		"daemon-reload|restart sheerglass-agent.service|enable sheerglass-agent.service"
 	if got != wantCalls {
 		t.Fatalf("systemctl calls:\n got %s\nwant %s", got, wantCalls)
@@ -962,5 +963,18 @@ func TestRollbackPrefersTheServerOverANewerAgentOnlyUpgrade(t *testing.T) {
 	must(t, err)
 	if rp.Dir != ds[1] || !rp.Agent {
 		t.Fatalf("plan after the server rollback = %+v", rp)
+	}
+}
+
+// Only a directory that is there already hints at another upgrade: a full
+// disk does not.
+func TestBackupDirErrorNamesTheCause(t *testing.T) {
+	full := backupDirError(&os.PathError{Op: "mkdir", Path: "/b/1", Err: syscall.ENOSPC})
+	if strings.Contains(full.Error(), "another upgrade") || !errors.Is(full, syscall.ENOSPC) {
+		t.Errorf("full disk: %v", full)
+	}
+	there := backupDirError(&os.PathError{Op: "mkdir", Path: "/b/1", Err: os.ErrExist})
+	if !strings.Contains(there.Error(), "is another upgrade running?") {
+		t.Errorf("there already: %v", there)
 	}
 }

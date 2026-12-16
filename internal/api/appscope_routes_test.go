@@ -215,6 +215,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"POST /v1/upgrades":                         skipOperator,
 		"GET /v1/update":                            org403,
 		"POST /v1/update":                           skipOperator,
+		"POST /v1/update/check":                     skipOperator,
 		"POST /v1/join-tokens":                      skipOperator,
 		"POST /v1/nodes/register":                   skipTokenless,
 		"GET /v1/nodes/{id}/assignment":             skipNode,

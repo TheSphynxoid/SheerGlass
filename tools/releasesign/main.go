@@ -31,7 +31,7 @@ func main() {
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: releasesign keygen|sign-keys|dist|sign|patch-rule|verify ...")
+		return errors.New("usage: releasesign keygen|sign-keys|dist|sign|verify|patch-rule|branch-rule|notice-rule|notice-notes|is-latest|advisory|advisory-check ...")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -86,27 +86,52 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 		dir := fs.String("dir", "", "dist directory")
 		version := fs.String("version", "", "expected release version vX.Y.Z")
 		commit := fs.String("commit", "", "expected git commit (optional)")
+		old := fs.Bool("allow-no-notice", false, "accept a release without "+noticeAsset+" (one from before v0.19.0)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 || *dir == "" || *version == "" {
-			return errors.New("usage: verify --dir <dist> --version vX.Y.Z [--commit <sha>]")
+			return errors.New("usage: verify --dir <dist> --version vX.Y.Z [--commit <sha>] [--allow-no-notice]")
 		}
 		roots := release.DefaultRootKeys()
 		if len(roots) == 0 {
 			return errors.New("no root keys are built in (internal/release/rootkeys.txt is empty)")
 		}
-		return verifyDir(*dir, roots, *version, *commit)
-	case "patch-rule":
+		return verifyDir(*dir, roots, *version, *commit, *old)
+	case "advisory", "advisory-check":
+		id := fs.String("id", "", "the fix's id in "+noticeFile)
+		dir := fs.String("dir", ".", "git checkout whose "+noticeFile+" to read")
+		var what, step, github, releases *string
+		if args[0] == "advisory" {
+			what = fs.String("print", "request", "request, publish, text, repo, ghsa or fixed")
+		} else {
+			step = fs.String("for", "", "new, lists, draft, publish or check")
+			github = fs.String("github", "", "file with GitHub's answer")
+			releases = fs.String("releases", "", "folder with the fixed releases")
+		}
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || *id == "" {
+			return fmt.Errorf("usage: %s --id SG-YYYY-NNN [--dir <repo>] ... (see scripts/advisory.sh)", args[0])
+		}
+		if args[0] == "advisory" {
+			return printAdvisory(*dir, *id, *what, stdout)
+		}
+		return checkAdvisory(*dir, *id, *step, *github, *releases, stdout, stderr)
+	case "patch-rule", "branch-rule", "notice-rule", "notice-notes", "is-latest":
 		tag := fs.String("tag", "", "release tag vX.Y.Z")
 		dir := fs.String("dir", ".", "git checkout to inspect")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 || *tag == "" {
-			return errors.New("usage: patch-rule --tag vX.Y.Z [--dir <repo>]")
+			return fmt.Errorf("usage: %s --tag vX.Y.Z [--dir <repo>]", args[0])
 		}
-		return patchRule(*dir, *tag)
+		if !release.ValidVersion(*tag) {
+			return fmt.Errorf("%q is not a release tag vMAJOR.MINOR.PATCH", *tag)
+		}
+		return tagCommand(args[0], *dir, *tag, getenv, stdout, stderr)
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }
@@ -200,9 +225,6 @@ func dist(dir, version, commit string, schema int) error {
 // patchRule refuses a patch release (vX.Y.Z with Z > 0) that changes the
 // database migrations since vX.Y.0, so a patch never needs a schema change.
 func patchRule(dir, tag string) error {
-	if !release.ValidVersion(tag) {
-		return fmt.Errorf("%q is not a release tag vMAJOR.MINOR.PATCH", tag)
-	}
 	i := strings.LastIndex(tag, ".")
 	patch, err := strconv.Atoi(tag[i+1:])
 	if err != nil {
@@ -227,8 +249,9 @@ func patchRule(dir, tag string) error {
 
 // verifyDir checks a signed dist directory the way a box will: the bundle is
 // signed by a root key, SHA256SUMS by a bundle key, every file matches its sum
-// (and no file is unlisted), and release.json parses.
-func verifyDir(dir string, roots []ed25519.PublicKey, version, commit string) error {
+// (and no file is unlisted), and release.json parses. The security notice
+// must be there and parse too; with noNotice it may be missing.
+func verifyDir(dir string, roots []ed25519.PublicKey, version, commit string, noNotice bool) error {
 	read := func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) }
 	var files [4][]byte
 	for i, n := range []string{"signing-keys.pub", "signing-keys.pub.sig", "SHA256SUMS", "SHA256SUMS.sig"} {
@@ -288,5 +311,14 @@ func verifyDir(dir string, roots []ed25519.PublicKey, version, commit string) er
 	if commit != "" && m.Commit != commit {
 		return fmt.Errorf("release.json commit is %s, expected %s", m.Commit, commit)
 	}
-	return nil
+	// Every file in the directory is listed and matches by now.
+	nb, err := read(noticeAsset)
+	if errors.Is(err, os.ErrNotExist) && noNotice {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = release.ParseNotice(nb)
+	return err
 }

@@ -233,6 +233,32 @@ func TestUpgradeStopsWhenTheBoxNeverStartsTheRequest(t *testing.T) {
 	}
 }
 
+// The box took the request and could not even write that it started.
+func TestUpgradeNamesAFullDiskWhenNothingStarts(t *testing.T) {
+	h := newHarness(t)
+	h.cli.UpgradeStall = 30 * time.Millisecond
+	h.cli.UpgradeTimeout = testwait.Ceiling
+	box := &fakeBox{infos: []api.UpdateInfo{info(st("failed", "old", -60))}}
+	box.install(h)
+	code := h.run("upgrade", "--yes")
+	if e := h.stderr.String(); code == 0 || !strings.Contains(e, "full disk") || !strings.Contains(e, "df -h /var/lib/sheerglass-update") {
+		t.Fatalf("exit %d: %s", code, e)
+	}
+}
+
+// The attempt before was cut off while the box's clock was ahead.
+func TestUpgradeFollowsAfterAStatusFromTheFuture(t *testing.T) {
+	h := newHarness(t)
+	h.cli.UpgradeTimeout = testwait.Ceiling
+	cut := st("failed", "interrupted", 30*24*60)
+	box := &fakeBox{infos: []api.UpdateInfo{info(cut), info(cut), info(st("fetching", "", 2)), info(st("failed", "no such release", 5))}}
+	box.install(h)
+	code := h.run("upgrade", "--yes")
+	if e := h.stderr.String(); code == 0 || !strings.Contains(e, "no such release") || strings.Contains(e, "interrupted") {
+		t.Fatalf("exit %d: %s", code, e)
+	}
+}
+
 func TestUpgradeKeepsWaitingWhileTheRequestIsPending(t *testing.T) {
 	h := newHarness(t)
 	h.cli.UpgradeStall = time.Minute
@@ -402,5 +428,235 @@ func TestStatusShowsTheUpdateAvailable(t *testing.T) {
 	})
 	if code := h.run("status"); code != 0 || !strings.Contains(h.stdout.String(), "update available: v0.5.0 (running v0.4.0)") {
 		t.Fatalf("exit %d: %s %s", code, h.stdout, h.stderr)
+	}
+}
+
+// affected is info as a server with a known security problem answers.
+func affected(latest, patch string, f api.SecurityFix) api.UpdateInfo {
+	f.ID, f.Severity, f.Title = "SG-2026-002", "high", "A <b>crafted</b> name"
+	f.Allows, f.Do = "Read logs.", "Look for odd names."
+	return api.UpdateInfo{Running: "v0.18.0", Latest: latest, LatestPatch: patch,
+		Security: &api.SecurityState{State: "affected", Fixes: []api.SecurityFix{f}}}
+}
+
+// With a fix for the running minor and a newer minor out, the newest
+// release is installed as before, and the fix without a new minor is named
+// first.
+func TestUpgradeNamesBoth(t *testing.T) {
+	h := newHarness(t)
+	box := &fakeBox{infos: []api.UpdateInfo{affected("v0.19.1", "v0.18.5",
+		api.SecurityFix{InstallVersion: "v0.18.5", AdvisoryURL: "https://github.com/x/y/security/advisories/GHSA-abcd-1234-wxyz"})}}
+	box.install(h)
+	if code := h.run("upgrade", "--yes", "--no-wait"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	out := h.stdout.String()
+	fix := strings.Index(out, "v0.18.5 fixes it without a new minor version. Run `sheerglass upgrade --to v0.18.5`.")
+	if fix < 0 || fix > strings.Index(out, "v0.18.0 -> v0.19.1") {
+		t.Errorf("the patch is not named first:\n%s", out)
+	}
+	// Once is enough.
+	if strings.Count(out, "--to v0.18.5") != 1 {
+		t.Errorf("the patch is named twice:\n%s", out)
+	}
+	for _, want := range []string{"known security problem (high): A <b>crafted</b> name", "SG-2026-002", "Read logs.", "Look for odd names.", "GHSA-abcd-1234-wxyz"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if len(box.posted) != 1 || box.posted[0] != "v0.19.1" {
+		t.Errorf("posted %v", box.posted)
+	}
+}
+
+// The other cases of a server with a known problem: what comes next.
+func TestUpgradeSaysWhatComesNext(t *testing.T) {
+	for name, tc := range map[string]struct {
+		info api.UpdateInfo
+		want string
+	}{
+		"not published yet": {affected("v0.18.0", "", api.SecurityFix{PendingVersion: "v0.18.5"}), "v0.18.5 fixes this and is being published."},
+		"by itself":         {affected("v0.18.5", "v0.18.5", api.SecurityFix{InstallVersion: "v0.18.5", Automatic: true}), "SheerGlass will install v0.18.5 by itself."},
+		"a new minor":       {affected("v0.19.1", "", api.SecurityFix{InstallVersion: "v0.19.1", ByHand: true}), "needs a person"},
+	} {
+		h := newHarness(t)
+		(&fakeBox{infos: []api.UpdateInfo{tc.info}}).install(h)
+		if code := h.run("upgrade", "--yes", "--no-wait"); code != 0 || !strings.Contains(h.stdout.String(), tc.want) {
+			t.Errorf("%s: exit %d, want %q:\n%s%s", name, code, tc.want, h.stdout, h.stderr)
+		}
+	}
+}
+
+// In doubt the command says what is going on, with a newer release and
+// without one: never only "no newer release is known".
+func TestUpgradeExplainsDoubt(t *testing.T) {
+	const reason = "The last check found a release that is not what SheerGlass signed."
+	for _, latest := range []string{"v0.18.0", "v0.19.1"} {
+		for _, state := range []string{"unknown", "affected"} {
+			h := newHarness(t)
+			i := affected(latest, "", api.SecurityFix{})
+			i.Security.State, i.Security.Reason, i.Security.CheckFailed = state, reason, true
+			if state == "unknown" {
+				i.Security.Fixes = nil
+			}
+			(&fakeBox{infos: []api.UpdateInfo{i}}).install(h)
+			if code := h.run("upgrade", "--yes", "--no-wait"); code != 0 {
+				t.Fatalf("exit %d: %s", code, h.stderr)
+			}
+			if out := h.stdout.String(); strings.Count(out, reason) != 1 || strings.Contains(out, "the box checks every 6 hours") {
+				t.Errorf("%s, %s:\n%s", latest, state, out)
+			}
+		}
+	}
+}
+
+// What the server sends can't act on the terminal.
+func TestNoticeTextIsText(t *testing.T) {
+	h := newHarness(t)
+	i := affected("v0.18.0", "", api.SecurityFix{})
+	i.Security.Fixes[0].Title = "a\x1b[2Jb\nc"
+	(&fakeBox{infos: []api.UpdateInfo{i}}).install(h)
+	h.mux.HandleFunc("/v1/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.Status{Warnings: []api.Warning{{Kind: api.WarnSecurityProblem, Key: "SG-2026-002", Message: "x\x1b[2J <b>y</b>"}}})
+	})
+	for _, cmd := range []string{"upgrade", "status"} {
+		if code := h.run(cmd); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.stderr)
+		}
+		if strings.Contains(h.stdout.String(), "\x1b") {
+			t.Errorf("%s passes an escape on: %q", cmd, h.stdout)
+		}
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "SG-2026-002: x[2J <b>y</b>") {
+		t.Errorf("status: %q", out)
+	}
+}
+
+// Nothing is offered to somebody whose organisation can't request it, and
+// "no newer release is known" would be wrong.
+func TestUpgradeInAnotherOrganisation(t *testing.T) {
+	h := newHarness(t)
+	i := affected("", "", api.SecurityFix{InstallVersion: "v0.18.5", NotYours: true})
+	box := &fakeBox{infos: []api.UpdateInfo{i}}
+	box.install(h)
+	if code := h.run("upgrade", "--yes"); code != 0 || len(box.posted) != 0 {
+		t.Fatalf("exit %d, posted %v: %s", code, box.posted, h.stderr)
+	}
+	out := h.stdout.String()
+	if !strings.Contains(out, "as a member of the default organisation") || strings.Contains(out, "no newer release is known") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// The patch named first may have other known problems.
+func TestUpgradeSaysThatOthersRemain(t *testing.T) {
+	h := newHarness(t)
+	(&fakeBox{infos: []api.UpdateInfo{affected("v0.19.1", "v0.18.5", api.SecurityFix{InstallVersion: "v0.18.5", OthersRemain: true, Limited: true})}}).install(h)
+	if code := h.run("upgrade", "--yes", "--no-wait"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	for _, want := range []string{"still has other known problems", "limits the problem"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, h.stdout)
+		}
+	}
+}
+
+// The check is blamed only for a fault, and then not by the command itself:
+// the server's reason says it.
+func TestUpgradeBlamesNoWorkingCheck(t *testing.T) {
+	h := newHarness(t)
+	i := affected("v0.18.0", "", api.SecurityFix{})
+	i.Security.Reason = "The list of security problems can't settle one that this server was warned of."
+	(&fakeBox{infos: []api.UpdateInfo{i}}).install(h)
+	if code := h.run("upgrade", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	out := h.stdout.String()
+	if strings.Contains(out, "does not work") || !strings.Contains(out, i.Security.Reason) || !strings.Contains(out, "no newer release is known; the box checks every 6 hours") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// Where the newest release is not the one advised, the command says that it
+// installs it, before it does.
+func TestUpgradeSaysWhatItInstalls(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fix  api.SecurityFix
+		want bool
+	}{
+		"not advised": {api.SecurityFix{WhyNot: "v0.18.5 fixes this, but has another known problem that is as bad."}, true},
+		"advised":     {api.SecurityFix{InstallVersion: "v0.18.5"}, false},
+	} {
+		h := newHarness(t)
+		box := &fakeBox{infos: []api.UpdateInfo{affected("v0.18.5", "v0.18.5", tc.fix)}}
+		box.install(h)
+		if code := h.run("upgrade", "--yes", "--no-wait"); code != 0 || len(box.posted) != 1 || box.posted[0] != "v0.18.5" {
+			t.Fatalf("%s: exit %d, posted %v: %s", name, code, box.posted, h.stderr)
+		}
+		out := h.stdout.String()
+		i := strings.Index(out, "Without --to, this command installs the newest release: v0.18.5.")
+		if (i >= 0) != tc.want || i > strings.Index(out, "v0.18.0 -> v0.18.5") || !strings.Contains(out, tc.fix.WhyNot) {
+			t.Errorf("%s:\n%s", name, out)
+		}
+	}
+}
+
+// The patch beside the advised new minor is named once, with its command.
+func TestUpgradeNamesThePatchToo(t *testing.T) {
+	for _, notYours := range []bool{false, true} {
+		h := newHarness(t)
+		(&fakeBox{infos: []api.UpdateInfo{affected("v0.19.1", "v0.18.5", api.SecurityFix{InstallVersion: "v0.19.1", ByHand: true, NotYours: notYours,
+			PatchVersion: "v0.18.5", PatchLeaves: "has another known problem that is less severe"})}}).install(h)
+		if code := h.run("upgrade", "--yes", "--no-wait"); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.stderr)
+		}
+		out := h.stdout.String()
+		cmd := strings.Count(out, "sheerglass upgrade --to v0.18.5")
+		if !strings.Contains(out, "v0.18.5 fixes this too without a new minor version, but has another known problem that is less severe.") || cmd != 1 {
+			t.Errorf("not yours %v:\n%s", notYours, out)
+		}
+	}
+}
+
+// The first check still to come is said, and not as a fault.
+func TestUpgradeBeforeTheFirstCheck(t *testing.T) {
+	const reason = "The first check has not finished yet."
+	for _, state := range []string{"affected", "unknown"} {
+		h := newHarness(t)
+		i := affected("v0.18.0", "", api.SecurityFix{})
+		i.Security.State, i.Security.Reason = state, reason
+		if state == "unknown" {
+			i.Security.Fixes = nil
+		}
+		(&fakeBox{infos: []api.UpdateInfo{i}}).install(h)
+		if code := h.run("upgrade", "--yes"); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.stderr)
+		}
+		if out := h.stdout.String(); !strings.Contains(out, reason) || strings.Contains(out, "does not work") || strings.Contains(out, "see above") {
+			t.Errorf("%s:\n%s", state, out)
+		}
+	}
+}
+
+// The agents on other nodes are named, and that automatic updates stand
+// still.
+func TestUpgradeNamesAgentsAndAPause(t *testing.T) {
+	h := newHarness(t)
+	i := affected("v0.18.0", "", api.SecurityFix{})
+	i.Security.Fixes, i.Security.State = nil, "affected"
+	i.Security.Agents = []api.SecurityAgent{{Node: "nas", State: "affected", Message: "Node nas: its agent runs v0.17.0."}}
+	i.AutoPatchPaused = "Automatic updates are paused."
+	(&fakeBox{infos: []api.UpdateInfo{i}}).install(h)
+	if code := h.run("upgrade", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	for _, want := range []string{"Node nas: its agent runs v0.17.0.", "Automatic updates are paused."} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("no %q in\n%s", want, h.stdout)
+		}
+	}
+	if strings.Contains(h.stdout.String(), "does not work") {
+		t.Errorf("the check is blamed:\n%s", h.stdout)
 	}
 }

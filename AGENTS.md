@@ -185,6 +185,11 @@ code:
   its assignment. A new encrypted column needs an entry in `columnCases`
   (`TestEveryEncryptedColumnHasADamageCase`): what it may stop, with the
   reason when that is more than its own app, and how it is repaired.
+- `cmd/sheerglassd` keeps "Removing SheerGlass from a box" in
+  docs/install.md complete (`TestUninstallNamesWhatIsInstalled`): a new unit
+  or directory on a box is named there, with the step that removes it.
+  `TestCheckDoesNotReadItsRequest` keeps a release check on request from
+  taking anything from who asked.
 - `internal/store` guards the migrations: `TestMigrationNumbering` (names
   `NNNN_name.sql`, contiguous from 0001), `TestMigrationsAreNotEdited`
   (every file's hash is in `internal/store/migrations.sum`) and
@@ -441,6 +446,26 @@ code:
   status files, audit) and is sent only to the API host. A patch release
   carries no migration (`tools/releasesign patch-rule`). Tests in
   `internal/release` and `cmd/sheerglassd` assert these; keep them.
+- **A security fix needs an entry in `release/security.json`,** and the commit
+  that brought the flaw in, in `release/security-origins.txt`. The release
+  notes, the advisory on GitHub and what servers say all come from that entry,
+  so word the problem nowhere else. Follow "The order of a security fix" in
+  `docs/releasing.md`: until the releases are pushed, the problem is named in
+  no push, commit message, branch name or public text. Run
+  `scripts/advisory.sh` only when the owner asks: it writes to GitHub. The
+  tests that guard this:
+  - in `tools/releasesign`, `TestNoticeRule` and `TestListAgainstHistory`
+    compare the list with the history of every tag, `TestOneSource` keeps the
+    notes and the advisory to the entry, `TestAdvisoryPublish` refuses an
+    advisory before its releases are out, and `TestSecurityPolicyAgrees` keeps
+    `SECURITY.md` to what `branch-rule` enforces;
+  - in `internal/release`, `TestFormat1StillReads` and
+    `TestNoticeIgnoresUnknownKeys` keep released servers able to read later
+    lists, and `TestUncoveredIsNotSafe` never calls a version safe without a
+    reason;
+  - in `internal/api`, `TestSecurityState` and `TestUnreadableIsNeverNotAffected`
+    keep "not known" apart from "not affected", and `TestSecurityAudience` (in
+    `internal/ui` too) keeps the answer off the public listener.
 - **Code that runs as root on a box** (`internal/upgrade`, `internal/agent`,
   `internal/runtime/docker`, `internal/backup` (its scheduler runs inside
   the agent), `cmd/sheerglassd/update.go`,

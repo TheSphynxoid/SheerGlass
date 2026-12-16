@@ -76,6 +76,9 @@ func TestOlderEdgeNetworkIsNotRecreatedForItsGateway(t *testing.T) {
 	}
 	id, gw := e.gateway(spec.Name)
 	t.Logf("Docker gave an older sg-edge the gateway %s", gw)
+	if !gw.IsValid() {
+		t.Skip("Docker before 29 names no gateway it picked itself until it restarts (docs/follow-ups.md)")
+	}
 	// A tripwire for Docker 29 (the box's, and the WSL runner's), which
 	// gives the range's first address; CheckPublicListen accepts it as the
 	// older sg-edge's gateway. Another Docker that gives the first host is

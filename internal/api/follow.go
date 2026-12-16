@@ -89,9 +89,7 @@ func chooseFollower(server string, nodes []followNode, st followState, now time.
 	if st.Server != server {
 		st = followState{}
 	}
-	older := func(n followNode) bool {
-		return release.ValidVersion(n.Version) && semver.Compare(n.Version, server) < 0
-	}
+	older := func(n followNode) bool { return olderRelease(n.Version, server) }
 	timedOut := map[string]followMiss{}
 	for k, m := range st.TimedOut {
 		if now.Sub(m.At) < FollowRetryAfter {
@@ -182,6 +180,24 @@ func (f *followers) version(key string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.nodes[key].Version
+}
+
+// versionAt is version for what is shown at now: "" for a node that stopped
+// polling so long ago that it is forgotten.
+func (f *followers) versionAt(key string, now time.Time) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n, ok := f.nodes[key]
+	if !ok || now.Sub(n.LastSeen) > followForget {
+		return ""
+	}
+	return n.Version
+}
+
+// olderRelease reports whether v is a release older than server, itself a
+// release: a version that is none is not known to be older.
+func olderRelease(v, server string) bool {
+	return release.ValidVersion(v) && release.ValidVersion(server) && semver.Compare(v, server) < 0
 }
 
 // target returns the version key is asked to follow now ("" for none).

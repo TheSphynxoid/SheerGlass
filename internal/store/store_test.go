@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -620,5 +621,28 @@ func TestScopedRescope(t *testing.T) {
 	}
 	if apps, err := scopeAll(s, "o1").Apps(ctx); err != nil || len(apps) != 1 || apps[0].Name != "shop" {
 		t.Fatalf("after the rollback: %v, %v", apps, err)
+	}
+}
+
+// IsFull knows SQLite's own word for a disk without room.
+func TestIsFull(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	s.db.SetMaxOpenConns(1) // the limit is the connection's
+	// No fewer pages than it has now.
+	for _, q := range []string{`CREATE TABLE filler (b BLOB)`, `PRAGMA max_page_count = 1`} {
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO filler VALUES (zeroblob(4 << 20))`)
+	if !IsFull(fmt.Errorf("append: %w", err)) {
+		t.Fatalf("not told as full: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO nowhere VALUES (1)`); err == nil || IsFull(err) {
+		t.Fatalf("told as full: %v", err)
+	}
+	if IsFull(nil) {
+		t.Fatal("no error is full")
 	}
 }

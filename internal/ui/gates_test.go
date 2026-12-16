@@ -43,6 +43,7 @@ var gates = []struct {
 	{"orgReader", "orgReads", api.CheckOrg, orgReadNeeds},
 	{"appReader", "appReads", api.CheckApp, appReadNeeds},
 	{"memberReader", "memberReads", api.CheckMember, 0},
+	{"boxReader", "boxReads", api.CheckOperator, 0},
 }
 
 // funcRecv is fd's receiver type name, "" for a package function.
@@ -137,6 +138,14 @@ func TestGateConstructorsAdmit(t *testing.T) {
 	}
 	if _, ok := f.ui.orgReads(api.Actor{Name: "op", Operator: true, Source: api.SourceUI}); !ok {
 		t.Error("an operator of no organisation has no orgReader")
+	}
+	if _, ok := f.ui.boxReads(api.Actor{Name: "op", Operator: true, Source: api.SourceUI}); !ok {
+		t.Error("an operator has no boxReader")
+	}
+	viewing := owner
+	viewing.Operator = false
+	if _, ok := f.ui.boxReads(viewing); ok {
+		t.Error("an owner who is no operator has a boxReader")
 	}
 	if _, ok := f.ui.orgReads(api.Actor{Name: "nobody", Org: fixtureOrg, Source: api.SourceUI}); ok {
 		t.Error("an actor with no binding has an orgReader")

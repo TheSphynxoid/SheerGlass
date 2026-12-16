@@ -536,7 +536,7 @@ func planted(hits []string) bool {
 // markerForgeries lists every use of a gate's marker type outside the
 // marker field of its own gate's declaration.
 func markerForgeries(p *typedPkg) []string {
-	markerOf := map[string]string{"orgReader": "orgGate", "appReader": "appGate", "memberReader": "memberGate"}
+	markerOf := map[string]string{"orgReader": "orgGate", "appReader": "appGate", "memberReader": "memberGate", "boxReader": "boxGate"}
 	marker := map[types.Object]bool{}
 	for _, m := range markerOf {
 		if tn := p.pkg.Scope().Lookup(m); tn != nil {

@@ -30,6 +30,7 @@ func TestDecideWindows(t *testing.T) {
 		{"backup.missed", BackupMissed, 22 * time.Hour, 24*time.Hour - time.Minute},
 		{"cert.expiring", CertExpiring, 22 * time.Hour, 24*time.Hour - time.Minute},
 		{"disk.low", DiskLow, 22 * time.Hour, 24*time.Hour - time.Minute},
+		{"security.affected", SecurityAffected, 7*24*time.Hour - time.Second, 7 * 24 * time.Hour},
 		// F4: happenings are throttled on LastSentAt alone.
 		{"deploy.failed", DeployFailed, 15*time.Minute - time.Second, 15 * time.Minute},
 		{"deploy.succeeded", DeploySucceeded, 15*time.Minute - time.Second, 15 * time.Minute},
@@ -164,7 +165,7 @@ func TestDiskLowEscalates(t *testing.T) {
 
 func TestKindTable(t *testing.T) {
 	ks := Kinds()
-	if len(ks) != 18 {
+	if len(ks) != 20 {
 		t.Fatalf("%d kinds", len(ks))
 	}
 	for _, k := range ks {
@@ -178,6 +179,10 @@ func TestKindTable(t *testing.T) {
 		}
 		repeats := k == DiskLow || k == BackupMissed || k == BackupFailed || k == CertExpiring || k == CleanupFailed
 		switch {
+		case k == SecurityAffected:
+			if k.Window() != 7*24*time.Hour || !k.Incident() {
+				t.Errorf("%s: window %v, incident %v; want 7 days, true", k, k.Window(), k.Incident())
+			}
 		case k.IsRecovery() || (k.Incident() && !repeats):
 			if k.Window() != 0 {
 				t.Errorf("%s: window %v; want none", k, k.Window())
@@ -194,7 +199,7 @@ func TestKindTable(t *testing.T) {
 			}
 		}
 	}
-	for k, want := range map[Kind]Scope{UpgradeAvailable: ScopeBox, DiskLow: ScopeBox, NodeDown: ScopeOrg, TokenExpiring: ScopeOrg, ChannelDisabled: ScopeOrg, JobFailed: ScopeApp} {
+	for k, want := range map[Kind]Scope{UpgradeAvailable: ScopeBox, SecurityAffected: ScopeBox, SecurityFixed: ScopeBox, DiskLow: ScopeBox, NodeDown: ScopeOrg, TokenExpiring: ScopeOrg, ChannelDisabled: ScopeOrg, JobFailed: ScopeApp} {
 		if k.Scope() != want {
 			t.Errorf("%s: scope %q; want %q", k, k.Scope(), want)
 		}

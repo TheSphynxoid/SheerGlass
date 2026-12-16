@@ -311,6 +311,66 @@ func TestUnhealthyAfterRecheck(t *testing.T) {
 	}
 }
 
+// Docker calls a stopped or paused container with a health check unhealthy,
+// and Docker 29 lists it so: it alerts as down, not as unhealthy too. Nothing
+// is lost by that: one that then starts and is unhealthy alerts, as does one
+// that was unhealthy before it stopped, and each is told recovered once.
+func TestStoppedServiceIsDownNotUnhealthyToo(t *testing.T) {
+	for _, state := range []string{"exited", "paused", "dead"} {
+		for _, before := range []bool{false, true} {
+			name := state
+			if before {
+				name += " after unhealthy"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newSvcFixture(t, true)
+				now := f.t0
+				// during reports the api in state with health and counts what
+				// is raised in the next 5 minutes.
+				during := func(state, health string) map[notify.Kind]int {
+					t.Helper()
+					f.report(t, f.with(func(c *ContainerState) { c.State, c.Health = state, health }), now)
+					got := map[notify.Kind]int{}
+					for end := now.Add(5 * time.Minute); now.Before(end); now = now.Add(30 * time.Second) {
+						f.seen(t, now)
+						watchAt(t, f.svc, now)
+						for _, k := range []notify.Kind{notify.ServiceDown, notify.ServiceUnhealthy, notify.ServiceRecovered} {
+							got[k] += len(pendingOf(t, f.fixture, org, false, k))
+						}
+						routeAt(t, f.svc, now)
+					}
+					return got
+				}
+				want := func(step string, got map[notify.Kind]int, down, unhealthy, recovered int) {
+					t.Helper()
+					if got[notify.ServiceDown] != down || got[notify.ServiceUnhealthy] != unhealthy || got[notify.ServiceRecovered] != recovered {
+						t.Fatalf("%s raised %v, want down %d, unhealthy %d, recovered %d", step, got, down, unhealthy, recovered)
+					}
+				}
+				started := 1 // unhealthy alerts once it runs again: none when that one is still open
+				if before {
+					want("running, unhealthy", during("running", "unhealthy"), 0, 1, 0)
+					started = 0
+				}
+				want(state, during(state, "unhealthy"), 1, 0, 0)
+				want("started, unhealthy", during("running", "unhealthy"), 0, started, 0)
+				want("healthy", during("running", "healthy"), 0, 0, 1)
+			})
+		}
+	}
+}
+
+// A container between two restarts still counts as unhealthy: it is not
+// down, so nothing else might say so.
+func TestRestartingUnhealthyStillAlerts(t *testing.T) {
+	f := newSvcFixture(t, true)
+	f.report(t, f.with(func(c *ContainerState) { c.State, c.Health = "restarting", "unhealthy" }), f.t0)
+	f.tick(t, f.t0, notify.ServiceUnhealthy)
+	if es := f.tick(t, f.t0.Add(serviceRecheck), notify.ServiceUnhealthy); len(es) != 1 {
+		t.Fatalf("service.unhealthy = %+v, want one", es)
+	}
+}
+
 // A node not seen for 5 minutes raises node.down only: its last report
 // raises no service event.
 func TestOfflineNodeNoServiceEvents(t *testing.T) {

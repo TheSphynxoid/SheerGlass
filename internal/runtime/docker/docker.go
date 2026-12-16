@@ -1182,6 +1182,10 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 	}
 	r, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Name: c.Name, Config: cfg, HostConfig: hc, NetworkingConfig: nc})
 	if err != nil {
+		if v := d.cli.ClientVersion(); len(c.Networks) > 1 && versions.LessThan(v, "1.44") {
+			return "", fmt.Errorf("create: Docker before 25 (API 1.44) cannot create a container on more than one network, "+
+				"and this one speaks API %s: %w", v, err)
+		}
 		return "", fmt.Errorf("create: %w", err)
 	}
 	if _, err := d.cli.ContainerStart(ctx, r.ID, client.ContainerStartOptions{}); err != nil {
@@ -1797,7 +1801,7 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	d.mu.Unlock()
 	var (
 		out  []runtime.Observed
-		work []func() // inspects and probes, run ObserveParallel at a time
+		work []func() // each container's inspect and probe, run ObserveParallel at a time
 	)
 	for _, c := range list.Items {
 		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
@@ -1808,19 +1812,26 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 			ConfigHash: c.Labels[resolve.LabelConfigHash], Labels: maps.Clone(c.Labels),
 		})
 		i := len(out) - 1
+		if c.Health != nil { // from API 1.52 (Docker 29) on; else inspectState reads it
+			out[i].Health = healthStatus(c.Health.Status)
+		}
+		chk, probed := checks[out[i].Name]
+		probed = probed && c.State == container.StateRunning
+		var ip netip.Addr
+		if ns := c.NetworkSettings; probed && ns != nil && ns.Networks[chk.network] != nil {
+			ip = ns.Networks[chk.network].IPAddress
+		}
 		// Stopped containers too: their exit code, finish time and restart
 		// count are what the control plane alerts on.
 		id := c.ID
-		work = append(work, func() { d.inspectState(ctx, id, &out[i]) })
-		if c.Health != nil && c.Health.Status != container.NoHealthcheck {
-			out[i].Health = string(c.Health.Status)
-		} else if chk, ok := checks[out[i].Name]; ok && c.State == container.StateRunning {
-			var ip netip.Addr
-			if ns := c.NetworkSettings; ns != nil && ns.Networks[chk.network] != nil {
-				ip = ns.Networks[chk.network].IPAddress
+		work = append(work, func() {
+			d.inspectState(ctx, id, &out[i])
+			// The agent's own HTTP check is for a container without
+			// Docker's, which is known only now.
+			if out[i].Health == "" && probed {
+				out[i].Health = d.probeContainer(ctx, chk, ip)
 			}
-			work = append(work, func() { out[i].Health = d.probeContainer(ctx, chk, ip) })
-		}
+		})
 	}
 	// One hung service or a slow engine no longer holds up every other
 	// container's inspect and probe.
@@ -1839,11 +1850,22 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 // once.
 const ObserveParallel = 8
 
+// healthStatus is s as a report carries it: "" without a health check.
+func healthStatus(s container.HealthStatus) string {
+	if s == container.NoHealthcheck {
+		return ""
+	}
+	return string(s)
+}
+
 // inspectState fills o's StartedAt (when container id runs), RestartCount,
-// ExitCode and FinishedAt from inspect. What cannot be told (gone since the
-// listing, an engine error, or a time Docker leaves unset) stays zero; it
-// never fails the listing. Only the state is read: nothing of the
-// container's config (its env) is kept.
+// ExitCode and FinishedAt from inspect, and, when the listing had none, the
+// Health of one listed running: Docker calls every paused or stopped
+// container with a check unhealthy, which says nothing of the service. What
+// cannot be told (gone since the listing, an engine error, or a time Docker
+// leaves unset) stays as it is; it never fails the listing. Only the state
+// is read: nothing of the container's config (its env) is kept, nor any
+// output of its health check.
 func (d *Driver) inspectState(ctx context.Context, id string, o *runtime.Observed) {
 	r, err := d.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
@@ -1853,6 +1875,9 @@ func (d *Driver) inspectState(ctx context.Context, id string, o *runtime.Observe
 	st := r.Container.State
 	if st == nil {
 		return
+	}
+	if o.Health == "" && o.State == string(container.StateRunning) && st.Health != nil {
+		o.Health = healthStatus(st.Health.Status)
 	}
 	o.ExitCode = st.ExitCode
 	o.FinishedAt = engineTime(st.FinishedAt)

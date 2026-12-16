@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -13,18 +15,28 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 // UpdatePaths are the files a box-side update uses: the request sheerglassd
-// writes (watched by a root path unit), and the status and latest-release
-// files the root side writes. Empty when this server does not run on a box
+// writes (watched by a root path unit), and the status, latest-release and
+// security files the root side writes. Empty when this server does not run on a box
 // set up for updates.
 type UpdatePaths struct {
 	Request, Status, Latest, Skipped string
+	// Security is security.json, the root side's list of every published
+	// release, beside the security notice.
+	Security string
+	// CheckRequest is the file this server writes to ask for a release check,
+	// CheckUnit the unit that watches it, and Check where the root side says
+	// how the last check went. CheckLock is the lock a check holds meanwhile.
+	CheckRequest, CheckUnit, Check, CheckLock string
 	// ReleaseConfig is release.yaml, which the on-demand release check
 	// reads for the repository and API URL; empty turns the check off.
 	ReleaseConfig string
+	// Lock is the lock file whoever upgrades the box holds.
+	Lock string
 }
 
 // UpdateInfo answers GET /v1/update: what runs, the newest release the box
@@ -46,6 +58,15 @@ type UpdateInfo struct {
 	Stuck     bool            `json:"stuck"`
 	Last      *upgrade.Status `json:"last"`
 	AutoPatch bool            `json:"auto_patch"`
+	// AutoPatchPaused says why automatic updates install nothing although
+	// AutoPatch is on, and what to do; "" when nothing keeps them.
+	AutoPatchPaused string `json:"auto_patch_paused,omitempty"`
+	// Security is whether the running version has a known security problem;
+	// null for whoever may not see it.
+	Security *SecurityState `json:"security"`
+	// Check is the last release check, or the one under way; null for an
+	// organisation that updates don't belong to.
+	Check *UpdateCheck `json:"check"`
 }
 
 // UpdateStuckAfter is how long a request file may wait before it counts as
@@ -104,25 +125,52 @@ func readOptional[T any](path string, read func(string) (*T, error)) *T {
 	return v
 }
 
+// lockState tells of a lock file of the root side.
+func (s *Service) lockState(path string) upgrade.LockState {
+	if s.readLock != nil {
+		return s.readLock(path)
+	}
+	return upgrade.ReadLock(path)
+}
+
+// lastUpgrade is the last request's progress, nil for none. One that was cut
+// off is failed, with CutOffIn set, also before the root side's next check
+// marks it so.
+func (s *Service) lastUpgrade(now time.Time) *upgrade.Status {
+	return readOptional(s.updatePaths.Status, func(path string) (*upgrade.Status, error) {
+		return upgrade.ReadSettled(path, now, s.version, func() bool { return s.lockState(s.updatePaths.Lock).UpgradeRuns() })
+	})
+}
+
 // UpdateInfo reports the running version, the releases to offer, a pending
-// request, the last request's status and the automatic patch setting of org.
+// request, the last request's status and the automatic patch setting of a's
+// organisation, and what a may see of the running version's security.
 // Unreadable files are logged and left out; they never fail it.
-func (s *Service) UpdateInfo(ctx context.Context, org string) (*UpdateInfo, error) {
+func (s *Service) UpdateInfo(ctx context.Context, a Actor) (*UpdateInfo, error) {
+	org := a.Org
 	snap, err := s.snapshot(ctx, org)
 	if err != nil {
 		return nil, err
 	}
 	out := &UpdateInfo{Running: s.version, AutoPatch: snap.AutoPatchUpdates}
 	if org != s.settings.DefaultOrg() {
-		return &UpdateInfo{Running: s.version}, nil // updates belong to the default org
+		out = &UpdateInfo{Running: s.version} // updates belong to the default org
+		out.Security, _, err = s.securityFor(ctx, a, true)
+		return out, err
 	}
 	versions, at := s.published(ctx, true)
+	// After the list was read again, so that it names what is out now.
+	if out.Security, _, err = s.securityFor(ctx, a, true); err != nil {
+		return nil, err
+	}
+	out.AutoPatchPaused = s.autoPatchPaused(org, out.AutoPatch)
 	out.Latest, out.LatestPatch, out.CheckedAt = newestRelease(versions), newestPatch(s.version, versions), at
-	out.Last = readOptional(s.updatePaths.Status, upgrade.ReadStatus)
+	out.Last = s.lastUpgrade(s.now())
 	out.Pending = readOptional(s.updatePaths.Request, upgrade.ReadRequest)
 	if _, stuck, err := s.requestState(time.Now()); err == nil {
 		out.Stuck = stuck
 	}
+	out.Check = s.updateCheck(s.now())
 	return out, nil
 }
 
@@ -142,7 +190,29 @@ func (s *Service) requestState(now time.Time) (pending, stuck bool, err error) {
 	if err != nil {
 		return false, false, err
 	}
-	return true, now.Sub(fi.ModTime()) > UpdateStuckAfter, nil
+	waited := now.Sub(fi.ModTime())
+	if waited < 0 {
+		waited = now.Sub(s.aheadRequest.since(fi.ModTime(), now))
+	}
+	return true, waited > UpdateStuckAfter, nil
+}
+
+// aheadTime is when something dated at, in the future, was first seen: the
+// clock was ahead when it was written, so its own date does not say how long
+// ago that was.
+type aheadTime struct {
+	mu       sync.Mutex
+	at, seen time.Time
+}
+
+// since is when the thing dated at was first seen, now for a new one.
+func (a *aheadTime) since(at, now time.Time) time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.at.Equal(at) || now.Before(a.seen) {
+		a.at, a.seen = at, now
+	}
+	return a.seen
 }
 
 // writeUpdateRequest checks and writes a request for version, and audits
@@ -165,7 +235,7 @@ func (s *Service) writeUpdateRequest(ctx context.Context, a Actor, version strin
 			return serviceErr(KindConflict, "%s", UpdateStuckHint)
 		}
 	}
-	if upgrade.Running(readOptional(s.updatePaths.Status, upgrade.ReadStatus), time.Now()) {
+	if last := s.lastUpgrade(s.now()); last != nil && upgrade.IsRunningState(last.State) {
 		return serviceErr(KindConflict, "an update is already running")
 	}
 	by := a.Name
@@ -178,10 +248,10 @@ func (s *Service) writeUpdateRequest(ctx context.Context, a Actor, version strin
 	}
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "upgrade.requested", Target: "sheerglass",
 		Data: data}); err != nil {
-		return err
+		return requestNotWritten(err)
 	}
 	if err := upgrade.WriteRequest(s.updatePaths.Request, upgrade.Request{Version: version, Auto: auto, By: by}); err != nil {
-		return err
+		return requestNotWritten(err)
 	}
 	if stuck {
 		// The request is in place for when the units run again, but
@@ -189,6 +259,16 @@ func (s *Service) writeUpdateRequest(ctx context.Context, a Actor, version strin
 		return serviceErr(KindConflict, "%s. The waiting request now names %s and runs once they are revived", UpdateStuckHint, version)
 	}
 	return nil
+}
+
+// requestNotWritten is err, why a request was not recorded or written, or
+// words of its own when the disk is full.
+func requestNotWritten(err error) error {
+	if !store.IsFull(err) {
+		return err
+	}
+	log.Printf("sheerglassd: update: the request was not written: %v", err)
+	return serviceErr(KindUnavailable, "the disk with this server's database is full, so nothing was asked for. Free some space (`df -h /var/lib/sheerglassd` on the box shows how much there is), then ask again")
 }
 
 // RequestUpdate asks the box to install release version: it writes the
@@ -223,28 +303,42 @@ const autoRetryAfter = 24 * time.Hour
 
 // autoPatchDecision says which version the automatic updater should
 // request: latest, the newest of published that is a newer patch of
-// running's major.minor (newestPatch), when enabled, it is not in
-// skipped, and nothing is pending or running. When it may not have that
-// one it never takes an older patch instead. It does not repeat a
+// running's major.minor (newestPatch), when enabled, no patch that high or
+// higher is in skipped, or was rolled back or failed after its backup in the
+// last attempt (published or withdrawn
+// since), and nothing is pending or running. So it never takes an older
+// patch instead of one it may not have. It does not repeat a
 // finished attempt (completed, failed or rolled back) that concerns
 // latest in its From or To, so a manual rollback sticks, except a failure
 // to install latest that changed nothing (no backup: a refusal, a
 // download that failed), which it retries once autoRetryAfter has passed
-// since it. It never acts on a completed upgrade to something newer than
-// running (the box has not restarted into it yet).
+// since it, at once when its date is in the future and so tells nothing. One
+// that was cut off while it only downloaded is asked for again at once; once
+// it was changing the box (CutOffIn), the release itself may be the reason,
+// so it counts as such a failure. It never acts on a completed upgrade to
+// something newer than running (the box has not restarted into it yet). last
+// is as lastUpgrade gives it; see autoPatch.
 func autoPatchDecision(running string, published []string, last *upgrade.Status, pending, enabled bool, now time.Time, skipped map[string]bool) (string, bool) {
 	latest := newestPatch(running, published)
-	if !enabled || pending || latest == "" || skipped[latest] {
+	if !enabled || pending || latest == "" {
 		return "", false
 	}
-	if last != nil {
-		if upgrade.Running(last, now) {
+	tried := slices.Collect(maps.Keys(skipped))
+	if last != nil && (last.State == upgrade.StateRolledBack || last.State == upgrade.StateFailed && last.Backup != "") {
+		tried = append(tried, last.From, last.To) // From after a rollback by hand
+	}
+	if semver.Compare(newestPatch(running, tried), latest) >= 0 {
+		return "", false
+	}
+	if last != nil && (last.CutOffIn == "" || last.CutOffIn == upgrade.StateUpgrading) {
+		if upgrade.IsRunningState(last.State) {
 			return "", false
 		}
+		age, ok := upgrade.Age(last.At, now)
 		switch last.State {
 		case upgrade.StateCompleted, upgrade.StateFailed, upgrade.StateRolledBack:
 			retry := last.State == upgrade.StateFailed && last.Backup == "" && last.To == latest && last.From != latest &&
-				now.Sub(last.At) >= autoRetryAfter
+				(!ok || age >= autoRetryAfter)
 			if (last.From == latest || last.To == latest) && !retry {
 				return "", false
 			}
@@ -254,6 +348,20 @@ func autoPatchDecision(running string, published []string, last *upgrade.Status,
 		}
 	}
 	return latest, true
+}
+
+// autoPatch is autoPatchDecision for this server. An upgrade dated in the
+// future that was cut off while it changed the box counts from when this
+// server first saw it: at once would be no pause.
+func (s *Service) autoPatch(published []string, last *upgrade.Status, pending, enabled bool, now time.Time, skipped map[string]bool) (string, bool) {
+	if last != nil && last.CutOffIn == upgrade.StateUpgrading {
+		if _, ok := upgrade.Age(last.At, now); !ok {
+			seen := *last
+			seen.At = s.aheadCutOff.since(last.At, now)
+			last = &seen
+		}
+	}
+	return autoPatchDecision(s.version, published, last, pending, enabled, now, skipped)
 }
 
 // AutoUpdate requests the newest patch release when org has automatic patch
@@ -276,7 +384,7 @@ func (s *Service) AutoUpdate(ctx context.Context, org string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	v, ok := autoPatchDecision(s.version, versions, readOptional(s.updatePaths.Status, upgrade.ReadStatus), pending, snap.AutoPatchUpdates, time.Now(), skipped)
+	v, ok := s.autoPatch(versions, s.lastUpgrade(s.now()), pending, snap.AutoPatchUpdates, s.now(), skipped)
 	if !ok {
 		return "", nil
 	}
@@ -339,7 +447,7 @@ func (s *Service) updateWarning(org string) []Warning {
 }
 
 func (s *Server) handleUpdateInfo(w http.ResponseWriter, r *http.Request, p principal) {
-	out, err := s.UpdateInfo(r.Context(), p.org)
+	out, err := s.UpdateInfo(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -372,6 +480,20 @@ func (c *Client) Update(ctx context.Context) (*UpdateInfo, error) {
 func (c *Client) RequestUpdate(ctx context.Context, version string) error {
 	_, err := c.do(ctx, http.MethodPost, "/v1/update", c.Token, UpdateRequest{Version: version}, nil)
 	return err
+}
+
+// autoPatchPaused says why automatic updates, when on, install nothing, to
+// org's readers: the list of versions to skip can't be read. "" otherwise,
+// and for an organisation that updates don't belong to.
+func (s *Service) autoPatchPaused(org string, on bool) string {
+	if !on || !s.UpdatesOrg(org) || s.updatePaths.Skipped == "" {
+		return ""
+	}
+	if _, err := upgrade.SkippedSet(s.updatePaths.Skipped); err == nil {
+		return ""
+	}
+	return "Automatic updates are paused: the list of versions that they must skip can't be read. On the box, run `sudo rm " + s.updatePaths.Skipped +
+		"`; they then go on, and may try a version again that failed before. An upgrade by hand works all the same."
 }
 
 // skippedSet is the versions automatic updates must not install; an

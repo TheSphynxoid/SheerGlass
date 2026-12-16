@@ -227,6 +227,7 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 		// no node name.
 		l.Public, l.Operator, l.UpdateNotice, l.Node = true, false, "", ""
 	}
+	l.Security = u.securityBanner(r.Context(), q.actor)
 	if m, ok := u.memberReads(r.Context(), q.actor); ok && q.sess.Org != "" {
 		// The requests waiting for this person (not an owner's view of others').
 		l.Pending = m.pending(r)

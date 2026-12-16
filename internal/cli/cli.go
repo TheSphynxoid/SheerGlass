@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -151,8 +152,11 @@ commands:
   resource import postgres <app>/<db> --from-container <name> --database <name> --user <user> [--replace]
   resource import volume <app>/<volume> --from-path <dir> [--replace]
   upgrade [--to vX.Y.Z] [--yes] [--no-wait]   (ask the box to install a signed release; default: the latest)
+  upgrade --check [--no-wait]    (ask the box to look for new releases now; installs nothing)
   upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--from <dir>]
                                  (recovery: copy this build over SSH, as before)
+  self-update [--check] [--to vX.Y.Z] [--yes] [--json]
+                                 (update sheerglass on this computer to a signed release; default: the newest)
   rollback --ssh <user@host> [--server-only|--agent-only] [--backup <UTC time>] [--yes]
                                  (put back the release an upgrade replaced, database included)
   run <app> <service> [--image ref | --build] [--env NAME=value]... [--secret NAME]... [--timeout 1h] [--detach] -- <command> [args...]
@@ -168,7 +172,8 @@ commands:
 
 Every command takes --server <url> and --token-file <path>. They override
 server and token_file in sheerglass/cli.yaml under the user config directory
-(~/.config on Linux, %AppData% on Windows).
+(~/.config on Linux, %AppData% on Windows). self_update there says what happens
+when this sheerglass is older than the server: remind (default), auto or off.
 `
 
 // DefaultPollInterval is how often deploy and resource import poll.
@@ -205,6 +210,13 @@ type CLI struct {
 	// clk is the clock of the agent token refresh and its lock (nil:
 	// clock.Real); a fake in tests.
 	clk clock.Clock
+
+	// self is what self-update works on.
+	self selfUpdater
+	// seen is what the server told of its version.
+	seen seenServer
+	// updateAsked: this command already asked about a self-update.
+	updateAsked bool
 }
 
 func (c *CLI) version() string {
@@ -231,7 +243,14 @@ func (c *CLI) Run(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	c.jsonErrors = wantsJSON(args[1:])
-	return c.exitCode(c.dispatch(ctx, args[0], args[1:]))
+	if runtime.GOOS == "windows" {
+		c.tidySelf()
+	}
+	code := c.exitCode(c.dispatch(ctx, args[0], args[1:]))
+	if code == 0 {
+		c.afterCommand(ctx)
+	}
+	return code
 }
 
 // ExitError ends the command with exit code Code and prints nothing: the
@@ -341,6 +360,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.recoveryKey(ctx, args)
 	case "upgrade":
 		return c.upgrade(ctx, args)
+	case "self-update":
+		return c.selfUpdateCmd(ctx, args)
 	case "rollback":
 		return c.rollback(ctx, args)
 	case "run":
@@ -503,6 +524,7 @@ func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 	}
 	cl := api.NewClient(cfg.Server, token)
 	cl.Notice = c.Stderr
+	cl.ServerVersion = func(v string) { c.noteServer(cfg.Server, v) }
 	switch u.Scheme {
 	case "https":
 		if len(cfg.ServerPins) == 0 {

@@ -23,8 +23,9 @@ import (
 // polling and its return, a service down, restarting or unhealthy and
 // its recovery, a disk filling up (notifyservices.go, from the nodes'
 // reports), a backup that did not run, a token about to
-// expire, the public entry's certificate about to expire, and a newer
-// release. sheerglassd's notification loop calls NotifyWatch every 30
+// expire, the public entry's certificate about to expire, a newer
+// release, and a known security problem of the running version
+// (security.go). sheerglassd's notification loop calls NotifyWatch every 30
 // seconds, before it routes, so what the watcher raises is routed in the
 // same pass.
 //
@@ -144,6 +145,7 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 	run("tokens", tokensEvery, s.watchTokens)
 	run("cert", certEvery, s.watchCert)
 	run("releases", releasesEvery, s.watchReleases)
+	run("security", securityEvery, s.watchSecurity)
 	return errors.Join(errs...)
 }
 
@@ -544,12 +546,12 @@ func leafNotAfter(ctx context.Context, addr, host string) (time.Time, error) {
 
 // watchReleases raises upgrade.available, a box event, once per version:
 // for the newest release the box saw, and for the newest patch of the
-// running minor beside it. latest.json names only the first, so while that
-// is of a newer minor the watcher reads the list of releases itself, once a
-// day; otherwise it fetches nothing.
+// running minor beside it. While the root side's files may not show the
+// second (patchesUnknown), the watcher reads the list of releases itself,
+// once a day; otherwise it fetches nothing.
 func (s *Service) watchReleases(ctx context.Context, now time.Time) error {
 	def := s.settings.DefaultOrg()
-	if _, at := s.cached(); s.hidesPatches(s.UpdateAvailable(def)) && now.Sub(at) >= patchLookEvery {
+	if _, at := s.cached(); s.patchesUnknown(now) && now.Sub(at) >= patchLookEvery {
 		s.published(ctx, true)
 	}
 	var errs []error

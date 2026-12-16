@@ -24,11 +24,21 @@ A fix is a patch release that contains only fixes. If one needs a change a
 patch may not carry, such as a change to the database, it comes as a new minor
 version. Where we can, a patch that limits the problem comes first.
 
+## How a server learns of a problem
+
+Every release from v0.19.0 on carries a signed list of all security fixes so
+far, and the versions each problem is in. A server reads the newest list every
+6 hours. If its own version has a known problem, it alerts its operators and
+says so, with the version that fixes it, until it is updated. Servers set up
+with v0.19.0 or later install patch releases by themselves, unless an operator
+turned that off. See "Security updates" in [docs/install.md](docs/install.md).
+
 ## What happens with a report
 
 1. We confirm it privately and look for the same mistake elsewhere.
 2. We prepare the fix and have it reviewed without publishing the details.
 3. We release the fix, signed like every release.
+   Its signed list names the problem, so servers that have it start to alert.
 4. We publish a security advisory on GitHub with the affected versions, what
    an attacker could do, and what to do about it. We credit you, if you like.
 

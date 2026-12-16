@@ -65,7 +65,7 @@ func TestAgentNeverReachesPlatform(t *testing.T) {
 			_ = hdr
 		}
 	}
-	for _, p := range []string{"POST /v1/upgrades", "POST /v1/update", "POST /v1/join-tokens"} {
+	for _, p := range []string{"POST /v1/upgrades", "POST /v1/update", "POST /v1/update/check", "POST /v1/join-tokens"} {
 		if !checked[p] {
 			t.Errorf("%s is not among the routes checked", p)
 		}

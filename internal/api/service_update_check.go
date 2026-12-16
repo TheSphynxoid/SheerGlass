@@ -21,14 +21,16 @@ import (
 )
 
 const (
-	// latestFresh is how old latest.json, or a fetched answer, may be
-	// before the server asks the release API again.
+	// latestFresh is how old the root side's check, or a fetched answer, may
+	// be before the server asks the release API again.
 	latestFresh = 10 * time.Minute
 	// latestFetchTimeout and latestMaxBody bound one fetch.
 	latestFetchTimeout       = 10 * time.Second
 	latestMaxBody      int64 = 16 << 20 // a page of 100 releases with their assets
+	// maxVersionLen is the root side's limit too; ValidVersion has none.
+	maxVersionLen = 64
 	// patchLookEvery is how often the watcher reads the list on its own
-	// while a newer minor hides the running one's patches (watchReleases).
+	// while the root side's files may not show a patch (patchesUnknown).
 	patchLookEvery = 24 * time.Hour
 )
 
@@ -88,28 +90,108 @@ func (s *Service) hidesPatches(latest string) bool {
 		semver.Compare(semver.MajorMinor(latest), semver.MajorMinor(s.version)) > 0
 }
 
-// published is every release the box knows, in no order, and when the
-// newest of them was seen: the one latest.json names (written by the root
-// side's daily check) and the list this server fetched itself. With fetch
-// it reads that list again, unless latest.json is younger than latestFresh
-// and hides no patch. The root side verifies a release before installing it;
-// this only decides what to offer.
-func (s *Service) published(ctx context.Context, fetch bool) ([]string, time.Time) {
-	l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest)
-	if l != nil && time.Since(l.CheckedAt) < latestFresh && !s.hidesPatches(l.Version) {
-		fetch = false
+// inFuture reports whether at says nothing at now, because the clock was
+// wrong then or is now. A little ahead counts as now (upgrade.Age).
+func inFuture(at, now time.Time) bool {
+	_, ok := upgrade.Age(at, now)
+	return !ok
+}
+
+// rootList is the list of releases the root side's check left in
+// security.json. It is not signed: it decides what to offer or request,
+// and the root side verifies that release before installing it.
+type rootList struct {
+	versions []string
+	// at is the last check known to have been in order; zero for none.
+	at time.Time
+	// missing: there is no file, so nothing was checked yet. good: the last
+	// check was in order, and at is its time. Neither is doubt: a problem
+	// (also one this version has no word for), no version, a time in the
+	// future, or a file that can't be read.
+	missing, good bool
+}
+
+func (s *Service) rootList(now time.Time) rootList {
+	if s.updatePaths.Security == "" {
+		return rootList{missing: true}
 	}
-	if fetch {
+	f, err := upgrade.ReadSecurity(s.updatePaths.Security)
+	if errors.Is(err, os.ErrNotExist) {
+		return rootList{missing: true}
+	}
+	if err != nil {
+		logOnce("sheerglassd: update: " + s.updatePaths.Security + " is unreadable and ignored")
+		return rootList{}
+	}
+	l := rootList{versions: f.Versions}
+	switch {
+	case f.Problem == "" && len(f.Versions) > 0 && !inFuture(f.CheckedAt, now):
+		l.at, l.good = f.CheckedAt, true
+	case !inFuture(f.OKAt, now):
+		l.at = f.OKAt
+	}
+	return l
+}
+
+// goodWithin reports whether a check younger than d was in order.
+func (l rootList) goodWithin(d time.Duration, now time.Time) bool {
+	return l.good && now.Sub(l.at) < d
+}
+
+// published is every release the box knows, in no order, and when the
+// newest of them was seen: the root side's list, the one release
+// latest.json names, and the list this server fetched itself, unless the
+// root side's is in order and newer. With fetch it
+// reads that list again, unless the root side's is good and younger than
+// latestFresh. Before the root side's first check, a latest.json that young
+// will do, if it hides no patch. In doubt about the root side's list, the
+// time is that of the last check that was in order, the root side's or this
+// server's, so that doubt never looks like a fresh answer.
+func (s *Service) published(ctx context.Context, fetch bool) ([]string, time.Time) {
+	now := time.Now()
+	root := s.rootList(now)
+	l := readOptional(s.updatePaths.Latest, upgrade.ReadLatest)
+	if l != nil && inFuture(l.CheckedAt, now) {
+		l.CheckedAt = time.Time{} // the clock was wrong then, or is now
+	}
+	enough := root.goodWithin(latestFresh, now) ||
+		root.missing && l != nil && now.Sub(l.CheckedAt) < latestFresh && !s.hidesPatches(l.Version)
+	if fetch && !enough {
 		s.fetchLatest(ctx)
 	}
 	versions, at := s.cached()
-	if l == nil {
-		return versions, at
+	if root.good && root.at.After(at) {
+		versions, at = nil, time.Time{} // a release may have been withdrawn since
 	}
-	if semver.Compare(l.Version, newestRelease(versions)) > 0 {
-		at = l.CheckedAt
+	versions = slices.Clone(versions)
+	doubt := !root.missing && !root.good
+	add := func(more []string, seen time.Time) {
+		c := semver.Compare(newestRelease(more), newestRelease(versions))
+		if !doubt && (c > 0 || c == 0 && seen.After(at)) {
+			at = seen
+		}
+		versions = append(versions, more...)
 	}
-	return append(slices.Clone(versions), l.Version), at
+	add(root.versions, root.at)
+	if l != nil {
+		add([]string{l.Version}, l.CheckedAt)
+	}
+	if doubt && root.at.After(at) {
+		at = root.at
+	}
+	return versions, at
+}
+
+// patchesUnknown reports whether the running minor may have a newer patch
+// that the root side's files don't show: its last good list is a day old, or
+// in doubt. Before its first check, only a newer minor in latest.json hides
+// one.
+func (s *Service) patchesUnknown(now time.Time) bool {
+	root := s.rootList(now)
+	if root.missing {
+		return s.hidesPatches(s.UpdateAvailable(s.settings.DefaultOrg()))
+	}
+	return !root.goodWithin(patchLookEvery, now)
 }
 
 // fetchLatest asks the release API for the published releases, at most once
@@ -132,7 +214,7 @@ func (s *Service) fetchLatest(ctx context.Context) {
 	defer cancel()
 	versions, why := s.fetchVersions(ctx)
 	if why != "" {
-		logOnce("sheerglassd: update: the release check failed (" + why + "); using the daily check's answer")
+		logOnce("sheerglassd: update: the release check failed (" + why + "); using the regular check's answer")
 	}
 	now := time.Now()
 	c.mu.Lock()
@@ -157,7 +239,7 @@ func (s *Service) fetchVersions(ctx context.Context) ([]string, string) {
 		return nil, "release.yaml is invalid; run sheerglassd release-config"
 	}
 	if r.TokenFile != "" {
-		return nil, "" // the token is root's; the daily check serves a private repository
+		return nil, "" // the token is root's; the regular check serves a private repository
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(r.APIURL, "/")+"/repos/"+r.Repo+"/releases?per_page=100", nil)
 	if err != nil {
@@ -181,7 +263,9 @@ func (s *Service) fetchVersions(ctx context.Context) ([]string, string) {
 	if err != nil || int64(len(body)) > latestMaxBody {
 		return nil, "unreadable or oversized response"
 	}
-	var rels []struct {
+	// Of a longer list the rest is dropped as it is read: millions of "{}"
+	// fit into the body, and each would take many times that in memory.
+	var rels [release.MaxVersions]struct {
 		Tag        string `json:"tag_name"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
@@ -191,7 +275,7 @@ func (s *Service) fetchVersions(ctx context.Context) ([]string, string) {
 	}
 	var versions []string
 	for _, r := range rels {
-		if !r.Draft && !r.Prerelease && release.ValidVersion(r.Tag) {
+		if !r.Draft && !r.Prerelease && len(r.Tag) <= maxVersionLen && release.ValidVersion(r.Tag) {
 			versions = append(versions, r.Tag)
 		}
 	}

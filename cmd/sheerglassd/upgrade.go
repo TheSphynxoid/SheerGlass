@@ -47,7 +47,7 @@ func runUpgrade(args []string, out io.Writer) error {
 	}
 	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
 	fs.Bool("request", false, "(sheerglass-update.service) fetch, verify and install the release asked for in "+defaultRequestFile)
-	fs.Bool("check", false, "(sheerglass-update-check.service) record the latest published release in "+updateStateDir+"/"+latestName)
+	fs.Bool("check", false, "(sheerglass-update-check.service) record the latest published release and the signed list of security fixes in "+updateStateDir+" ("+latestName+", "+securityName+")")
 	statusFile := fs.String("status-file", "", "write the upgrade's progress and outcome to this file (set by --request)")
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	agentCfg := fs.String("agent-config", defaultAgentConfig, "agent config file (its node name is checked after the agent restarts)")
@@ -74,6 +74,10 @@ func runUpgrade(args []string, out io.Writer) error {
 		rep = newStatusReporter(*statusFile, version)
 	}
 	var u *upgrade.Upgrader
+	// Released at the very end: who finds the lock free may take the status
+	// for the last word (upgrade.Outdated).
+	unlock := func() {}
+	defer func() { unlock() }()
 	err := func() error {
 		if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 			return errors.New("upgrade runs as root on the box (sudo sheerglassd upgrade)")
@@ -81,11 +85,11 @@ func runUpgrade(args []string, out io.Writer) error {
 		// A lost terminal must not kill the upgrade halfway: its output goes to
 		// the log in the backup directory too.
 		signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
-		unlock, err := upgrade.Lock()
+		release, err := upgrade.Lock()
 		if err != nil {
 			return err
 		}
-		defer unlock()
+		unlock = release
 		if *stage == "" {
 			exe, err := os.Executable()
 			if err != nil {

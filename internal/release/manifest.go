@@ -57,6 +57,18 @@ func ParseSums(b []byte) (Sums, error) {
 	return s, nil
 }
 
+// check reports whether the sums list name with this hash.
+func (s Sums) check(name, sum string) error {
+	want, ok := s[name]
+	if !ok {
+		return fmt.Errorf("%s is not listed in SHA256SUMS", name)
+	}
+	if sum != want {
+		return fmt.Errorf("%s does not match SHA256SUMS", name)
+	}
+	return nil
+}
+
 // Bytes renders the sums sorted by name, one line each.
 func (s Sums) Bytes() []byte {
 	names := make([]string, 0, len(s))

@@ -196,8 +196,8 @@ func TestInitWithBootstrapOnlyConfig(t *testing.T) {
 	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 0 {
-		t.Errorf("init stored %d settings", n)
+	if n != 1 { // updates.auto_patch (TestInitTurnsPatchesOn)
+		t.Errorf("init stored %d settings, want 1", n)
 	}
 	es, err := audit.New(st).List(context.Background(), allApps(st, "default"), audit.Filter{Action: settings.ActionImported})
 	if err != nil || len(es) != 0 {
@@ -310,8 +310,8 @@ func TestServeRefusesInvalidLegacyValue(t *testing.T) {
 	}
 	defer st.Close()
 	var n int
-	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings`).Scan(&n); err != nil || n != 0 {
-		t.Errorf("settings rows = %d, %v", n, err)
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(), `SELECT COUNT(*) FROM settings WHERE key<>?`, autoPatchKey).Scan(&n); err != nil || n != 0 {
+		t.Errorf("settings rows beside init's = %d, %v", n, err)
 	}
 }
 
