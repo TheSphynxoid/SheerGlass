@@ -455,8 +455,9 @@ sheerglass secret reveal galerie SESSION_SECRET    # prints it: only when the ow
 ```
 
 A service gets a secret only if the spec lists it under `secrets:`. A deploy
-warns of an env value written in `sheerglass.yaml` whose name says that it is a
-secret (`DB_PASSWORD`, `API_TOKEN`), and deploys it all the same. To copy a
+warns of an env value written in `sheerglass.yaml` that looks like a secret, by
+its name (`DB_PASSWORD`, `API_TOKEN`), as a key of a service (`STRIPE_KEY`) or as
+the password in a URL, and deploys it all the same. To copy a
 secret from another machine without it passing through your output, pipe it
 straight into `secret set`, as in runbook step 2
 ([galerie-takeover.md](runbooks/galerie-takeover.md)).
@@ -749,8 +750,11 @@ routes:
   app's vault secrets. The run record and the audit entry (`run.started`)
   hold names only. Of the command, the audit entry has the `program` (its
   name, or `""` when the first argument isn't a plain name or path) and
-  `command_fp`, a fingerprint that is the same for the same command; the run
-  itself shows the whole command. An entry from before v0.19.0 is shown with
+  `command_fp`, a fingerprint that is the same for the same command in the same
+  service of an app; the run itself shows the whole command. The command's first
+  word is therefore recorded, as it may be a program's name: it is no place for a
+  secret. Nor are its other words, which everyone who reads the app sees in the
+  run: give a secret through `secrets`. An entry from before v0.19.0 is shown with
   its `program` alone; the stored one still has the whole command, encrypted.
 - `POST /v1/apps/{app}/jobs/{job}/run` runs a job of the app's latest spec
   now, with its service, command, env, secrets and timeout (trigger `job`,

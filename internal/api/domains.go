@@ -113,12 +113,16 @@ func effectiveSpec(ctx context.Context, sc *store.Scoped, app string, raw []byte
 	return effectiveApp(a, ovr)
 }
 
-// literalSecretWarnings flags each env variable of sp that by its name is a
-// secret and has its value in the file, where anyone who reads the repository
+// literalSecretWarnings flags each env variable of sp that by its name or its
+// value is a secret and is written in the file, where anyone who reads the repository
 // reads it too. The value is never named. It keeps nothing from being deployed.
 func literalSecretWarnings(sp *spec.App) []string {
 	var out []string
 	for _, l := range sp.LiteralSecrets() {
+		if l.InURL {
+			out = append(out, fmt.Sprintf("the password in %s of %s is written in sheerglass.yaml: put it in a secret instead (sheerglass secret set) and name it there as ${secrets.NAME}", l.Name, l.Where))
+			continue
+		}
 		out = append(out, fmt.Sprintf("%s of %s is written in sheerglass.yaml: put it in a secret instead (sheerglass secret set)", l.Name, l.Where))
 	}
 	return out

@@ -42,8 +42,44 @@ jobs:
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []LiteralSecret{{"DB_PASSWORD", "web"}, {"MAIL_PASS", "web"}, {"SYNC_TOKEN", "job nightly"}}
+	want := []LiteralSecret{{Name: "DB_PASSWORD", Where: "web"}, {Name: "MAIL_PASS", Where: "web"}, {Name: "SYNC_TOKEN", Where: "job nightly"}}
 	if got := a.LiteralSecrets(); !slices.Equal(got, want) {
 		t.Errorf("%v, want %v", got, want)
+	}
+}
+
+// What is warned of and what isn't, for names and values as they are commonly
+// written. A warning that comes too often is read by nobody.
+func TestLiteralSecretLine(t *testing.T) {
+	const drawn = "sk_live_51HxT2eZvKYlo2C" // made up
+	for _, c := range []struct {
+		name, value string
+		want        string // "", "value" or "url"
+	}{
+		{"STRIPE_KEY", drawn, "value"}, {"SENDGRID_KEY", "SG.x1y2z3x1y2z3x1y2", "value"}, {"S3_KEY", "", ""},
+		{"STRIPE_KEY", "test", ""}, {"LICENSE_KEY", "community-edition", ""}, {"SSH_KEY", "/run/keys/id_ed25519", ""},
+		{"PUBLIC_KEY", drawn, ""}, {"STRIPE_PUBLISHABLE_KEY", drawn, ""}, {"RECAPTCHA_SITE_KEY", drawn, ""},
+		{"SORT_KEY", "created_at_2026_desc", ""}, {"CACHE_KEY", "sessions-v2-eu-west-1", ""}, {"S3_OBJECT_KEY", "backups/2026/latest.tar", ""},
+		{"KEYCLOAK_URL", "https://id.example.net/realms/main2", ""}, {"S3_KEY_PREFIX", "uploads/2026/production", ""}, {"KEY_ID", drawn, ""},
+		{"API_KEY", "short", "value"}, {"API_KEY", "${secrets.API_KEY}", ""},
+
+		{"DB_PASSWORD", "${hunter-marker}", "value"}, {"DB_PASSWORD", "${DB_PASSWORD}", "value"}, {"DB_PASSWORD", "${secrets.DB} ", ""},
+		{"DB_PASSWORD", "${secrets.DB}x", "value"}, {"DB_PASSWORD", "${resources.db.password}", ""},
+		{"DB_PASSWORD", "/run/secrets/db", ""}, {"SMTP_PASS", "no", ""},
+
+		{"DATABASE_URL", "postgres://app:password@db/app", "url"}, {"DATABASE_URL", "postgres://app:${hunter-marker}@db/app", "url"},
+		{"DATABASE_URL", "postgres://app:${secrets.DB}@db/app", ""}, {"DATABASE_URL", "${resources.db.url}", ""},
+		{"DATABASE_URL", "postgres://app@db/app", ""}, {"DATABASE_URL", "postgres://app:@db/app", ""}, {"DATABASE_URL", "postgres://db:5432/app?x=a@b", ""},
+		{"REDIS", "redis://:pw@cache:6379/0", "url"}, {"BROKERS", "amqp://mq1:5672,amqp://a:b@mq2:5672", "url"},
+		{"SITE", "https://example.net:8443/@user", ""}, {"MAIL", "smtp://mail.example.net:25?from=a@example.net", ""}, {"PROXY", "http://proxy:3128", ""},
+	} {
+		a := &App{Services: map[string]Service{"web": {Env: map[string]string{c.name: c.value}}}}
+		got := ""
+		if l := a.LiteralSecrets(); len(l) == 1 {
+			got = map[bool]string{false: "value", true: "url"}[l[0].InURL]
+		}
+		if got != c.want {
+			t.Errorf("%s: %s: warned of %q, want %q", c.name, c.value, got, c.want)
+		}
 	}
 }

@@ -137,20 +137,21 @@ func TestRunAuditHasNoArguments(t *testing.T) {
 func TestSameCommandSameFingerprint(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx, svc := context.Background(), f.srv.Service()
-	fp := func(org string, argv ...string) string {
+	fp := func(place string, argv ...string) string {
 		t.Helper()
-		h, err := svc.commandFingerprint(ctx, org, argv)
+		p := strings.Split(place, "/")
+		h, err := svc.commandFingerprint(ctx, p[0], p[1], p[2], argv)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return h
 	}
-	same := fp("a", "rake", "db:migrate")
-	if fp("a", "rake", "db:migrate") != same {
+	same := fp("a/app/web", "rake", "db:migrate")
+	if fp("a/app/web", "rake", "db:migrate") != same {
 		t.Error("one command, two fingerprints")
 	}
-	for what, other := range map[string]string{"another argument": fp("a", "rake", "db:seed"), "other words": fp("a", "rake db:migrate"),
-		"another organisation": fp("b", "rake", "db:migrate")} {
+	for what, other := range map[string]string{"another argument": fp("a/app/web", "rake", "db:seed"), "other words": fp("a/app/web", "rake db:migrate"),
+		"another organisation": fp("b/app/web", "rake", "db:migrate"), "another app": fp("a/app2/web", "rake", "db:migrate"), "another service": fp("a/app/api", "rake", "db:migrate")} {
 		if other == same {
 			t.Errorf("%s has the same fingerprint", what)
 		}
@@ -219,11 +220,13 @@ services:
       DB_PASSWORD: `+marker+`
       API_TOKEN: ${secrets.REAL}
       TOKEN_TTL: 1h
+      DATABASE_URL: postgres://app:`+marker+`@db/app
 `, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"DB_PASSWORD of web is written in sheerglass.yaml: put it in a secret instead (sheerglass secret set)"}
+	want := []string{"the password in DATABASE_URL of web is written in sheerglass.yaml: put it in a secret instead (sheerglass secret set) and name it there as ${secrets.NAME}",
+		"DB_PASSWORD of web is written in sheerglass.yaml: put it in a secret instead (sheerglass secret set)"}
 	if got := slices.DeleteFunc(slices.Clone(res.Warnings), func(w string) bool { return !strings.Contains(w, "sheerglass.yaml") }); !slices.Equal(got, want) {
 		t.Errorf("warnings %q, want %q", res.Warnings, want)
 	}

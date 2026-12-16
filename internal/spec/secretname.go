@@ -11,17 +11,43 @@ import (
 var secretWords = []string{"PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN", "APIKEY", "CREDENTIAL", "CREDENTIALS"}
 
 // secretKeys are the words that make a last word KEY one that opens something,
-// where SORT_KEY or PUBLIC_KEY doesn't.
-var secretKeys = []string{"ACCESS", "API", "APP", "AUTH", "ENCRYPTION", "MASTER", "PRIVATE", "SECRET", "SIGNING"}
+// whatever its value. openKeys are those that make it one that doesn't: a
+// database's or a cache's, or one that is meant to be public. Any other _KEY
+// (STRIPE_KEY) goes by its value (looksDrawn).
+var (
+	secretKeys = []string{"ACCESS", "API", "APP", "AUTH", "ENCRYPTION", "MASTER", "PRIVATE", "SECRET", "SIGNING"}
+	openKeys   = []string{"CACHE", "FOREIGN", "GROUP", "IDEMPOTENCY", "INDEX", "OBJECT", "PARTITION", "PRIMARY", "PUBLIC", "PUBLISHABLE", "ROUTING",
+		"SHARD", "SITE", "SORT", "VERIFICATION"}
+)
+
+// drawnForm is the form of a key that a service gives out.
+var drawnForm = regexp.MustCompile(`^[A-Za-z0-9_+/=.-]{16,}$`)
+
+// looksDrawn reports whether v looks like a key that a service gave out and
+// not like a name or a path: long, of one piece, with letters and digits.
+func looksDrawn(v string) bool {
+	return drawnForm.MatchString(v) && !pathForm.MatchString(v) && strings.ContainsAny(v, "0123456789") &&
+		strings.ContainsFunc(v, func(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' })
+}
+
+// pathForm is the path of a file, which may hold a secret and isn't one.
+var pathForm = regexp.MustCompile(`^(/[A-Za-z0-9._-]+){2,}$`)
+
+// nameWords is the words of an env variable's name, without a number at its
+// end (API_TOKEN_2).
+func nameWords(envName string) []string {
+	words := strings.FieldsFunc(strings.ToUpper(envName), func(r rune) bool { return r == '_' })
+	for len(words) > 1 && strings.Trim(words[len(words)-1], "0123456789") == "" {
+		words = words[:len(words)-1]
+	}
+	return words
+}
 
 // LooksSecret reports whether envName, the name of an env variable, says that
 // its value is a secret: DB_PASSWORD, API_TOKEN, AWS_SECRET_ACCESS_KEY. What is
 // said about a secret (TOKEN_TTL, PASSWORD_MIN_LENGTH) is none.
 func LooksSecret(envName string) bool {
-	words := strings.FieldsFunc(strings.ToUpper(envName), func(r rune) bool { return r == '_' })
-	for len(words) > 1 && strings.Trim(words[len(words)-1], "0123456789") == "" {
-		words = words[:len(words)-1] // API_TOKEN_2
-	}
+	words := nameWords(envName)
 	if len(words) == 0 {
 		return false
 	}
@@ -37,27 +63,46 @@ func LooksSecret(envName string) bool {
 	return slices.ContainsFunc(secretWords, func(w string) bool { return strings.HasSuffix(last, w) })
 }
 
-// onlyReference is a value that is one reference and nothing else.
-var onlyReference = regexp.MustCompile(`^\$\{[^{}]*\}$`)
+// maybeKey reports whether envName is of a key that may open something or not.
+func maybeKey(envName string) bool {
+	words := nameWords(envName)
+	return len(words) > 1 && words[len(words)-1] == "KEY" && !slices.Contains(openKeys, words[len(words)-2])
+}
+
+// urlPassword finds the password in each URL of a value.
+var urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s:@]*:([^/?#\s]+)@`)
+
+// hasURLPassword reports whether v has a URL with a password written in it,
+// and not one that a reference puts there.
+func hasURLPassword(v string) bool {
+	return slices.ContainsFunc(urlPassword.FindAllStringSubmatch(v, -1), func(m []string) bool { return !refRe.MatchString(m[1]) })
+}
 
 // plainAnswers are values no secret has: the variable is a switch, or not set.
 var plainAnswers = []string{"", "0", "1", "true", "false", "yes", "no", "on", "off"}
 
-// LiteralSecret is an env variable whose name says that it is a secret and
-// whose value is written in the spec.
+// LiteralSecret is an env variable that has a secret written in the spec, going
+// by its name or by what its value looks like.
 type LiteralSecret struct {
 	Name  string
 	Where string // the service, or "job <name>"
+	InURL bool   // only the password in its URL is
 }
 
-// LiteralSecrets lists a's, services first, each by name.
+// LiteralSecrets lists a's, services first, each by name. A value that is one
+// reference is none: one the resolver knows (refRe), as any other ${...} is
+// deployed as it stands.
 func (a *App) LiteralSecrets() []LiteralSecret {
 	var out []LiteralSecret
 	add := func(where string, env map[string]string) {
 		for _, n := range sortedKeys(env) {
 			v := strings.TrimSpace(env[n])
-			if LooksSecret(n) && !onlyReference.MatchString(v) && !slices.Contains(plainAnswers, strings.ToLower(v)) {
-				out = append(out, LiteralSecret{n, where})
+			switch {
+			case refRe.FindString(v) == v || slices.Contains(plainAnswers, strings.ToLower(v)):
+			case LooksSecret(n) && !pathForm.MatchString(v) || maybeKey(n) && looksDrawn(v):
+				out = append(out, LiteralSecret{Name: n, Where: where})
+			case hasURLPassword(v):
+				out = append(out, LiteralSecret{Name: n, Where: where, InURL: true})
 			}
 		}
 	}

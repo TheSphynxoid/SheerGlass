@@ -483,7 +483,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if run.CreatedAt.IsZero() {
 		run.CreatedAt = time.Now()
 	}
-	fp, err := s.commandFingerprint(ctx, a.Org, run.Command)
+	fp, err := s.commandFingerprint(ctx, a.Org, appID, run.Service, run.Command)
 	if err != nil {
 		return RunInfo{}, err
 	}
@@ -524,14 +524,16 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 // hashAuditCommand is what an audit entry's command_fp is of.
 const hashAuditCommand = "audit-command"
 
-// commandFingerprint tells in org's audit log whether two runs had the same
-// command. It is keyed: without the server nobody can test a guess with it.
-func (s *Service) commandFingerprint(ctx context.Context, org string, argv []string) (string, error) {
+// commandFingerprint tells in org's audit log whether two runs of a service had
+// the same command. It is keyed: without the server nobody can test a guess
+// with it. And it is bound to the app, by its id, and the service: who may run
+// commands in one app can't test a guess of another's by running it.
+func (s *Service) commandFingerprint(ctx context.Context, org, appID, service string, argv []string) (string, error) {
 	k, err := s.st.HashKey(ctx)
 	if err != nil {
 		return "", err
 	}
-	b, err := json.Marshal([]any{org, argv})
+	b, err := json.Marshal([]any{org, appID, service, argv})
 	if err != nil {
 		return "", err
 	}
