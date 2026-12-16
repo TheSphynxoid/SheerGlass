@@ -390,51 +390,66 @@ func (s *Service) movedAway(ctx context.Context, st *store.Store, a Actor, name 
 }
 
 // nextAfterRename is what a rename or a move from old to now leaves to do,
-// "" for a move that kept the name.
+// "" for a move that kept the name. It tells nobody whether another app has
+// the old name since.
 func nextAfterRename(old, now string) string {
 	if old == now {
 		return ""
 	}
-	return fmt.Sprintf("change the name in the project's sheerglass.yaml to %q (name: %s) and commit it; until then, a deploy under %q is refused", now, now, old)
+	return fmt.Sprintf("change the name in the project's sheerglass.yaml to %q (name: %s) and commit it; a deploy under %q does not reach this app, and may reach another one", now, now, old)
+}
+
+// takenNameWarning warns that name, which an app of a's has taken by a
+// rename, was other apps' before, "" when it was none's: their projects may
+// still have it. sc is a's handle to read apps; only apps a may read are
+// named.
+func (s *Service) takenNameWarning(ctx context.Context, sc *store.Scoped, st *store.Store, a Actor, name string) (string, error) {
+	fs, err := s.hadName(ctx, sc, st, a, name)
+	if err != nil || len(fs) == 0 {
+		return "", err
+	}
+	var all []string
+	for _, f := range fs {
+		all = append(all, f.String())
+	}
+	return fmt.Sprintf("%q was another app's name before: %s. A project that still has that name now deploys to this app", name, strings.Join(all, ", ")), nil
 }
 
 // staleNameFor is how long an app says that its project may still have its
 // former name.
 const staleNameFor = 30 * 24 * time.Hour
 
-// staleName is the name that sc's app called name had before, and until
-// when, while its project may still have that: for staleNameFor, or until a
-// spec is deployed under the name now (a redeploy sends none). "" else.
-func (s *Service) staleName(ctx context.Context, sc *store.Scoped, name string) (old string, at time.Time, err error) {
-	data, err := sc.AppData(ctx, name)
-	if errors.Is(err, store.ErrNotFound) || err == nil && data.Name == name {
-		return "", at, nil // gone, or never renamed (or back)
-	}
-	if err != nil {
-		return "", at, err
-	}
+// renameNotice fills in d, the detail of sc's app called name, what its last
+// rename may have left behind, for staleNameFor: the name it had, until a
+// spec is deployed under the name now (a redeploy sends none), and the
+// warning of takenNameWarning.
+func (s *Service) renameNotice(ctx context.Context, sc *store.Scoped, a Actor, name string, d *AppDetail) error {
 	id, err := readAppID(ctx, sc, name)
 	if err != nil || id == "" {
-		return "", at, err
+		return err
 	}
 	changes, err := s.nameChanges(ctx, sc, s.st, id)
 	if err != nil {
-		return "", at, err
+		return err
 	}
+	var last nameChange
 	for _, c := range changes[id] {
 		if c.to == name && c.from != name {
-			old, at = c.from, c.at
+			last = c
 		}
 	}
-	if old == "" || s.now().Sub(at) > staleNameFor {
-		return "", time.Time{}, nil
+	if last.from == "" || s.now().Sub(last.at) > staleNameFor {
+		return nil
 	}
-	deploys, err := s.log.List(ctx, sc, audit.Filter{Action: "deploy.start", AppID: id, Since: at})
+	if d.RenameWarning, err = s.takenNameWarning(ctx, sc, s.st, a, name); err != nil {
+		return err
+	}
+	deploys, err := s.log.List(ctx, sc, audit.Filter{Action: "deploy.start", AppID: id, Since: last.at})
 	if err != nil {
-		return "", time.Time{}, err
+		return err
 	}
-	if slices.ContainsFunc(deploys, func(e audit.Entry) bool { return e.Data["redeploy_of"] == nil }) {
-		return "", time.Time{}, nil
+	if !slices.ContainsFunc(deploys, func(e audit.Entry) bool { return e.Data["redeploy_of"] == nil }) {
+		d.RenamedFrom, d.RenamedAt = last.from, timePtr(last.at)
 	}
-	return old, at, nil
+	return nil
 }

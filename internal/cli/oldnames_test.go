@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -142,13 +143,14 @@ func TestOldNameElsewhere(t *testing.T) {
 const oldSpec = "name: storefront # the app\nservices:\n  web:\n    image: ghcr.io/x/storefront:1\n"
 
 // TestDeployRefusedBeforeItBuilds: a deploy under a former name ends before
-// anything is built or sent, on a terminal too, and leaves the file alone.
-// When the app meant can't be told, it says so as the server does.
+// anything is built or sent without a terminal, on a "no", and when the app
+// meant can't be told (then there is no question), and leaves the file alone.
 func TestDeployRefusedBeforeItBuilds(t *testing.T) {
 	const built = "name: storefront\nservices:\n  web:\n    build: {context: .}\n"
-	for _, c := range []struct{ name, to, want string }{
-		{"one app", "shop", ` to "shop" (name: shop; ask first if the project isn't yours), then deploy again.` + "\nOnly if a second, empty app"},
-		{"several", "", "use the name \"shop\".\nOnly if a second, empty app"},
+	for _, c := range []struct{ name, to, answer, want string }{
+		{"told no", "shop", "n\n", "cancelled: nothing changed"},
+		{"one app", "shop", "", ` to "shop" (name: shop; ask first if the project isn't yours), then deploy again.` + "\nOnly if a second, empty app"},
+		{"several", "", "y\n", "use the name \"shop\".\nOnly if a second, empty app"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -156,9 +158,11 @@ func TestDeployRefusedBeforeItBuilds(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				writeJSON(w, api.ErrorBody{Error: oldNameMsg, Code: api.CodeNotFound, RenamedTo: &c.to})
 			})
-			h.onTerminal(t, "y\n")
+			if c.answer != "" {
+				h.onTerminal(t, c.answer)
+			}
 			dir := writeSpec(t, built)
-			if code := h.run("deploy", "--dir", dir); code != exitNotFound || !strings.Contains(h.stderr.String(), c.want) {
+			if code := h.run("deploy", "--dir", dir); code == 0 || !strings.Contains(h.stderr.String(), c.want) {
 				t.Errorf("exit %d: %s", code, h.stderr)
 			}
 			if b, _ := os.ReadFile(filepath.Join(dir, SpecFile)); string(b) != built {
@@ -257,24 +261,29 @@ type byteReader struct{ r io.Reader }
 func (b byteReader) Read(p []byte) (int, error) { return b.r.Read(p[:min(len(p), 1)]) }
 
 // TestRenameTakesTheProjectAlong: a rename, and a move with a new name, in a
-// folder whose spec has the old name, change it once told yes or with --yes;
-// --keep-spec, a no, another app's spec and none leave the folder and say
-// what is left to do. The command succeeds either way: the app is renamed.
+// folder whose spec has the old name, change it once told yes on a terminal
+// or with --update-spec. --yes alone, a no, another app's spec and none leave
+// the folder and say what is left to do. The command succeeds either way: the
+// app is renamed.
 func TestRenameTakesTheProjectAlong(t *testing.T) {
 	const spec = "name: \"galerie\" # galerie\r\nservices:\n  web:\n    image: galerie\n"
 	changed := strings.Replace(spec, `"galerie"`, `"perline"`, 1)
 	other := strings.Replace(spec, `"galerie"`, "blog", 1)
 	rename, move := "apps rename galerie perline", "apps move galerie --to acme --name perline"
+	const done, left = "still has to be committed", "left to do: change the name in the project's sheerglass.yaml to perline (name: perline) and commit it; a deploy under galerie does not reach this app, and may reach another one"
 	for _, c := range []struct{ name, args, answers, spec, want, says string }{
-		{"--yes", rename + " --yes", "", spec, changed, "still has to be committed"},
-		{"asked", rename, "y\ny\n", spec, changed, "still has to be committed"},
-		{"told no", rename, "y\nn\n", spec, spec, "left to do"},
-		{"--keep-spec", rename + " --yes --keep-spec", "", spec, spec, "left to do"},
-		{"another app's", rename + " --yes", "", other, other, "left to do"},
-		{"no spec", rename + " --yes", "", "", "", "left to do"},
-		{"move", move + " --yes", "", spec, changed, "still has to be committed"},
-		{"move --json", move + " --yes --json", "", spec, changed, "still has to be committed"},
-		{"move --keep-spec", move + " --yes --keep-spec", "", spec, spec, "left to do"},
+		{"--yes", rename + " --yes", "", spec, spec, left},
+		{"--yes on a terminal", rename + " --yes", "y\ny\n", spec, spec, left},
+		{"--update-spec", rename + " --yes --update-spec", "", spec, changed, done},
+		{"asked", rename, "y\ny\n", spec, changed, done},
+		{"asked once", rename + " --update-spec", "y\n", spec, changed, done},
+		{"told no", rename, "y\nn\n", spec, spec, left},
+		{"another app's", rename + " --yes --update-spec", "", other, other, left},
+		{"no spec", rename + " --yes --update-spec", "", "", "", left},
+		{"move --yes", move + " --yes", "", spec, spec, left},
+		{"move asked", move, "y\ny\n", spec, changed, done},
+		{"move --update-spec", move + " --yes --update-spec", "", spec, changed, done},
+		{"move --json", move + " --yes --update-spec --json", "", spec, changed, done},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -306,6 +315,152 @@ func TestRenameTakesTheProjectAlong(t *testing.T) {
 			}
 			if !strings.Contains(out, c.says) {
 				t.Errorf("output lacks %q: %s", c.says, out)
+			}
+			if c.name == "asked" && !strings.Contains(out, "The app was renamed on "+h.url+", in one organisation only") {
+				t.Errorf("the question does not name the server: %s", out)
+			}
+		})
+	}
+}
+
+// TestRenameWarnsOfAFormerName: before it asks, and from the answer.
+func TestRenameWarnsOfAFormerName(t *testing.T) {
+	for now, warns := range map[string]bool{"shop": true, "blog": false} { // blog: renamed back
+		h := newHarness(t)
+		h.mux.HandleFunc("GET /v1/apps/storefront", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			writeJSON(w, api.ErrorBody{Error: oldNameMsg, Code: api.CodeNotFound, RenamedTo: &now})
+		})
+		h.onTerminal(t, "n\n")
+		h.run("apps", "rename", "blog", "storefront")
+		if got := strings.Contains(h.stdout.String(), "warning: storefront was another app's name before"); got != warns {
+			t.Errorf("a former name of %s: warned %t: %s", now, got, h.stdout)
+		}
+	}
+	h := newHarness(t)
+	h.mux.HandleFunc("POST /v1/apps/blog/rename", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.RenameResult{From: "blog", To: "storefront", Warning: "mind the other project"})
+	})
+	h.mux.HandleFunc("GET /v1/apps/storefront", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.AppDetail{}) })
+	t.Chdir(t.TempDir())
+	if code := h.run("apps", "rename", "blog", "storefront", "--yes"); code != 0 || !strings.Contains(h.stdout.String(), "warning: mind the other project\n") {
+		t.Errorf("exit %d: %s%s", code, h.stdout, h.stderr)
+	}
+}
+
+// oldSpecCRLF names storefront in its name (quoted, with a comment), and
+// elsewhere, with line ends of both kinds.
+const oldSpecCRLF = "# storefront's spec\r\nservices:\r\n  web:\n    image: ghcr.io/x/storefront:1 # name: storefront\r\n    env:\n      name: storefront\n" +
+	"name:   'storefront'   # storefront, the app\r\n"
+
+// TestDeployOffersTheNewName: on a terminal, a deploy under a former name
+// changes the name in the file once it was told yes, and nothing else of
+// it, then goes on under the name now.
+func TestDeployOffersTheNewName(t *testing.T) {
+	h := newHarness(t)
+	var got api.DeployRequest
+	h.serveDeploy(t, &got, nil, api.DeploymentStatus{State: api.DeployDone})
+	h.serveOldName()
+	h.onTerminal(t, "y\n")
+	dir, other := writeSpec(t, oldSpecCRLF), writeSpec(t, oldSpecCRLF)
+	if code := h.run("deploy", "--dir", dir); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	want := strings.Replace(oldSpecCRLF, "'storefront'", "'shop'", 1)
+	if b, err := os.ReadFile(filepath.Join(dir, SpecFile)); err != nil || string(b) != want {
+		t.Errorf("the file is now %q, %v", b, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(other, SpecFile)); string(b) != oldSpecCRLF {
+		t.Error("another folder's file was changed")
+	}
+	if got.Spec != want || got.NewApp {
+		t.Errorf("deployed %+v", got)
+	}
+	for _, s := range []string{oldNameMsg, "change the name in " + filepath.Join(dir, SpecFile) + " to shop, and deploy to shop? [y/N]", "still has to be committed"} {
+		if !strings.Contains(h.stdout.String(), s) {
+			t.Errorf("stdout lacks %q: %s", s, h.stdout)
+		}
+	}
+}
+
+// TestChangeSpecName: the file is replaced whole, with its permissions, or
+// left as it is with a hint; nothing else is left in its folder.
+func TestChangeSpecName(t *testing.T) {
+	const anchored = "name: &n storefront\nservices:\n  web:\n    image: x\n    env: {A: *n}\n"
+	changed := strings.Replace(oldSpec, "storefront", "shop", 1)
+	link := func(t *testing.T, target, at string) {
+		if err := os.Symlink(target, at); err != nil {
+			t.Skip("no symbolic links here: ", err)
+		}
+	}
+	for _, c := range []struct {
+		name, spec, want, says string
+		prepare                func(t *testing.T, path string)
+	}{
+		{name: "plain", spec: oldSpec, want: changed},
+		{name: "byte order mark", spec: "\xef\xbb\xbf" + oldSpec, want: "\xef\xbb\xbf" + changed},
+		{name: "permissions", spec: oldSpec, want: changed, prepare: func(t *testing.T, path string) {
+			if err := os.Chmod(path, 0o640); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "anchored", spec: anchored, want: anchored, says: "can't be changed in place, so the file was left as it is"},
+		{name: "changed meanwhile", spec: oldSpec, want: oldSpec + "# more\n", says: "was left as it is: it changed meanwhile", prepare: func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte(oldSpec+"# more\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "read-only", spec: oldSpec, want: oldSpec, says: "was left as it is", prepare: func(t *testing.T, path string) {
+			if os.Getuid() == 0 {
+				t.Skip("root writes a read-only file")
+			}
+			if err := os.Chmod(path, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		}},
+		{name: "link inside", spec: oldSpec, want: changed, prepare: func(t *testing.T, path string) {
+			sub := filepath.Join(filepath.Dir(path), "deploy")
+			if err := errors.Join(os.Mkdir(sub, 0o700), os.Rename(path, filepath.Join(sub, "app.yaml"))); err != nil {
+				t.Fatal(err)
+			}
+			link(t, filepath.Join("deploy", "app.yaml"), path)
+		}},
+		{name: "link outside", spec: oldSpec, want: oldSpec, says: "it is a link to a file outside the project's folder", prepare: func(t *testing.T, path string) {
+			out := filepath.Join(t.TempDir(), "app.yaml")
+			if err := errors.Join(os.WriteFile(out, []byte(oldSpec), 0o600), os.Remove(path)); err != nil {
+				t.Fatal(err)
+			}
+			link(t, out, path)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := writeSpec(t, c.spec)
+			path := filepath.Join(dir, SpecFile)
+			if c.prepare != nil {
+				c.prepare(t, path)
+			}
+			before, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, _ := os.ReadDir(dir)
+			out, err := changeSpecName(io.Discard, path, []byte(c.spec), "shop")
+			if c.says == "" && (err != nil || string(out) != c.want) {
+				t.Errorf("%q, %v", out, err)
+			}
+			if c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says) || !strings.HasSuffix(err.Error(), "; change its name to shop by hand (name: shop)")) {
+				t.Errorf("%v", err)
+			}
+			if b, _ := os.ReadFile(path); string(b) != c.want {
+				t.Errorf("the file is now %q", b)
+			}
+			after, err := os.Lstat(path)
+			if err != nil || after.Mode() != before.Mode() {
+				t.Errorf("mode %v, was %v, %v", after.Mode(), before.Mode(), err)
+			}
+			if now, _ := os.ReadDir(dir); len(now) != len(entries) {
+				t.Errorf("left in the folder: %v", now)
 			}
 		})
 	}

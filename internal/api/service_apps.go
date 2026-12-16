@@ -240,12 +240,8 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 	if state != store.AppStateNone {
 		d.State, d.StateSince = state, timePtr(since)
 	}
-	var until time.Time
-	if d.RenamedFrom, until, err = s.staleName(ctx, sc, app); err != nil {
+	if err := s.renameNotice(ctx, sc, a, app, &d); err != nil {
 		return AppDetail{}, err
-	}
-	if d.RenamedFrom != "" {
-		d.RenamedAt = timePtr(until)
 	}
 	return d, nil
 }

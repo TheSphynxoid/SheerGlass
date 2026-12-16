@@ -123,7 +123,9 @@ func (c *CLI) deployName(ctx context.Context, cl *api.Client, path string, raw [
 
 // changeSpecName changes the name in the spec at path, read as raw, to name,
 // and says so. The name's own characters alone change: every comment, quote
-// and line end stays. A file that changed since raw was read is left alone.
+// and line end stays. The file is replaced whole or not at all, and left
+// alone when it changed since raw was read, may not be written, or is a link
+// to something outside its folder.
 func changeSpecName(out io.Writer, path string, raw []byte, name string) ([]byte, error) {
 	byHand := fmt.Sprintf("change its name to %s by hand (name: %s)", name, name)
 	changed, err := spec.SetName(raw, name)
@@ -131,38 +133,84 @@ func changeSpecName(out io.Writer, path string, raw []byte, name string) ([]byte
 		// The cause may quote the file.
 		return nil, fmt.Errorf("the name in %s can't be changed in place, so the file was left as it is; %s", path, byHand)
 	}
-	if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, raw) {
-		return nil, fmt.Errorf("%s changed meanwhile, so it was left as it is; %s", path, byHand)
+	real, err := insideFolder(path)
+	if err == nil {
+		err = replaceFile(real, raw, changed)
 	}
-	// Written over, not replaced: its permissions, its owner and a link to
-	// it stay.
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return nil, fmt.Errorf("%s was left as it is: %w; %s", path, err, byHand)
-	}
-	_, err = f.Write(changed)
-	if err == nil {
-		err = f.Truncate(int64(len(changed)))
-	}
-	if err := errors.Join(err, f.Close()); err != nil {
-		return nil, fmt.Errorf("write %s: %w; check the file", path, err)
 	}
 	fmt.Fprintf(out, "changed the name in %s to %s; the change still has to be committed\n", path, name)
 	return changed, nil
 }
 
+// insideFolder is the file that path names, links followed, if that is in
+// path's own folder or below it.
+func insideFolder(path string) (string, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	folder, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(folder, real); err != nil || !filepath.IsLocal(rel) {
+		return "", errors.New("it is a link to a file outside the project's folder")
+	}
+	return real, nil
+}
+
+// replaceFile replaces the file at path, which holds was, with one that
+// holds now and has its permissions: whole, by a rename, or not at all.
+func replaceFile(path string, was, now []byte) (err error) {
+	// Opened for writing, so that a file that may not be written stays,
+	// though its folder would let it be replaced.
+	old, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	info, err := old.Stat()
+	if err := errors.Join(err, old.Close()); err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("it is not a regular file")
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+SpecFile+"-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	_, err = tmp.Write(now)
+	if err := errors.Join(err, tmp.Sync(), tmp.Close(), os.Chmod(tmp.Name(), info.Mode().Perm())); err != nil {
+		return err
+	}
+	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, was) {
+		return errors.New("it changed meanwhile")
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 // specFollows takes the project along after an app was renamed (or moved)
-// from old to now: if the spec in this folder has the old name, it changes
-// it, once told yes (or with yes), and else says what is left to do. The app
-// has its new name whatever becomes of the file, so nothing here fails the
-// command.
-func (c *CLI) specFollows(out io.Writer, old, now string, yes, keep bool) {
+// from old to now on server: if the spec in this folder has the old name, it
+// changes it with update (--update-spec), or once told yes on a terminal when
+// ask is set, and else says what is left to do. The file doesn't say which
+// servers or organisations it is deployed to: one that still has the old name
+// would get a second app from the changed file, so --yes alone never changes
+// it. The app has its new name whatever becomes of the file, so nothing here
+// fails the command.
+func (c *CLI) specFollows(out io.Writer, server, old, now string, update, ask bool) {
 	if old == now {
 		return
 	}
-	left := fmt.Sprintf("left to do: the project's %s has to say name: %s; until then, its deploys are refused", SpecFile, now)
+	left := fmt.Sprintf("left to do: change the name in the project's %s to %s (name: %s) and commit it; a deploy under %s does not reach this app, and may reach another one", SpecFile, now, now, old)
 	path, err := filepath.Abs(SpecFile)
-	if err != nil || keep {
+	if err != nil {
 		fmt.Fprintln(out, left)
 		return
 	}
@@ -175,13 +223,13 @@ func (c *CLI) specFollows(out io.Writer, old, now string, yes, keep bool) {
 		fmt.Fprintln(out, left)
 		return
 	}
-	if !yes {
-		if err := c.confirm(out, fmt.Sprintf("change the name in %s to %s too?", path, now)); err != nil {
+	if !update {
+		if !ask || !stdinIsTerminal(c.Stdin) || c.confirm(out, fmt.Sprintf("%s has the old name. The app was renamed on %s, in one organisation only: if the project is also deployed elsewhere as %s, leave it. Change the name in the file to %s?", path, server, old, now)) != nil {
 			fmt.Fprintln(out, left)
 			return
 		}
 	}
 	if _, err := changeSpecName(out, path, raw, now); err != nil {
-		fmt.Fprintf(out, "%v\n", err)
+		fmt.Fprintln(out, err)
 	}
 }

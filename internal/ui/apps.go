@@ -178,6 +178,7 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	if d.RenamedFrom != "" {
 		p.RenamedFrom, p.RenamedAt = d.RenamedFrom, when(*d.RenamedAt)
 	}
+	p.RenameWarning = d.RenameWarning
 	if p.Domain == "" {
 		p.Domain = "—"
 	}

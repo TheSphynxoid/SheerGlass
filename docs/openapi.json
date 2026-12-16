@@ -181,6 +181,10 @@
           "node": {
             "type": "string"
           },
+          "rename_warning": {
+            "description": "RenameWarning is RenameResult's Warning, for 30 days after the rename.",
+            "type": "string"
+          },
           "renamed_at": {
             "format": "date-time",
             "type": "string"
@@ -1973,7 +1977,7 @@
         "type": "object"
       },
       "RenameResult": {
-        "description": "RenameResult answers a rename: the names from and to, how many secrets followed the app, and its state: \"\" once its nodes are composed again, else \"renaming\" (the settling pass finishes it). Next says what is left to do in the project.",
+        "description": "RenameResult answers a rename: the names from and to, how many secrets followed the app, and its state: \"\" once its nodes are composed again, else \"renaming\" (the settling pass finishes it). Next says what is left to do in the project; Warning, that the new name was another app's before, whose project may still deploy under it.",
         "properties": {
           "from": {
             "type": "string"
@@ -1988,6 +1992,9 @@
             "type": "string"
           },
           "to": {
+            "type": "string"
+          },
+          "warning": {
             "type": "string"
           }
         },

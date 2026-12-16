@@ -248,7 +248,12 @@ templ AppHeader(p AppProps, sub string) {
 	@SectionNotice(p.Notice, "app")
 	if p.RenamedFrom != "" {
 		@components.Banner(components.BannerWarn, "Renamed", nil) {
-			{ "This app was called " + p.RenamedFrom + " until " + p.RenamedAt + ". If its project's sheerglass.yaml still says so, change it to name: " + p.Name + ": a deploy under the old name is refused." }
+			{ "This app was called " + p.RenamedFrom + " until " + p.RenamedAt + ". If its project's sheerglass.yaml still says so, change it to name: " + p.Name + ": a deploy under the old name does not reach this app, and may reach another one." }
+		}
+	}
+	if p.RenameWarning != "" {
+		@components.Banner(components.BannerWarn, "Name", nil) {
+			{ p.RenameWarning + "." }
 		}
 	}
 	if p.Actions.CanDeploy {
@@ -280,7 +285,7 @@ templ RenameDialog(app, csrf string) {
 				The app takes the new name in this organisation, and its old name is free at once. Only records change:
 				no container is stopped, recreated or renamed, and its data, backups, logs and history stay with it.
 				Approvals waiting for it expire. Afterwards, change <code>name:</code> in the project's sheerglass.yaml to the
-				new name: a deploy under the old one is refused until then.
+				new name: a deploy under the old one does not reach this app, and may reach another one.
 			</p>
 			<label class="field">
 				<span class="label">New name</span>

@@ -269,7 +269,13 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 			Data: map[string]any{"from": app, "to": to, "secrets": secrets}}); err != nil {
 			return err
 		}
-		res = RenameResult{From: app, To: to, Secrets: len(secrets), State: store.AppRenaming, Next: nextAfterRename(app, to)}
+		warning := ""
+		if read, err := s.scope(ctx, a, authz.AppRead); err == nil {
+			if warning, err = s.takenNameWarning(ctx, read.In(tx), tx, a, to); err != nil {
+				return err
+			}
+		}
+		res = RenameResult{Warning: warning, From: app, To: to, Secrets: len(secrets), State: store.AppRenaming, Next: nextAfterRename(app, to)}
 		return nil
 	})
 	if err != nil {

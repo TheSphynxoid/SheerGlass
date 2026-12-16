@@ -117,6 +117,8 @@ type AppProps struct {
 	// RenamedFrom is the name the app had until RenamedAt, while its project
 	// may still have it ("" otherwise).
 	RenamedFrom, RenamedAt string
+	// RenameWarning says that the app's name was another app's before.
+	RenameWarning string
 	Deployments []DeployRow
 	// Live is whether the latest deployment is still running: only then
 	// does the timeline connect to its event stream.

@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
+
+// byteOrderMark starts a file of some Windows editors.
+var byteOrderMark = []byte("\xef\xbb\xbf")
 
 // SetName returns raw with its top-level name set to name. Only the name's
 // scalar changes, in its own quoting style: comments, key order, layout and
@@ -19,6 +23,14 @@ import (
 func SetName(raw []byte, name string) ([]byte, error) {
 	if name == "" || strings.ContainsAny(name, "\r\n") || !utf8.ValidString(name) {
 		return nil, errors.New("spec: set name: a name is one non-empty line")
+	}
+	// A byte order mark stays, and the YAML parser counts no column for it.
+	if rest, ok := bytes.CutPrefix(raw, byteOrderMark); ok {
+		out, err := SetName(rest, name)
+		if err != nil {
+			return nil, err
+		}
+		return slices.Concat(byteOrderMark, out), nil
 	}
 	val, err := topName(raw)
 	if err != nil {

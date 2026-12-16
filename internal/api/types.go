@@ -104,13 +104,15 @@ type RenameRequest struct {
 // RenameResult answers a rename: the names from and to, how many secrets
 // followed the app, and its state: "" once its nodes are composed again,
 // else "renaming" (the settling pass finishes it). Next says what is left to
-// do in the project.
+// do in the project; Warning, that the new name was another app's before, whose
+// project may still deploy under it.
 type RenameResult struct {
 	From    string `json:"from"`
 	To      string `json:"to"`
 	Secrets int    `json:"secrets"`
 	State   string `json:"state,omitempty"`
 	Next    string `json:"next,omitempty"`
+	Warning string `json:"warning,omitempty"`
 }
 
 // MoveRequest asks to move an app into the organisation To (a slug), as
@@ -732,6 +734,8 @@ type AppDetail struct {
 	// name now.
 	RenamedFrom string     `json:"renamed_from,omitempty"`
 	RenamedAt   *time.Time `json:"renamed_at,omitempty"`
+	// RenameWarning is RenameResult's Warning, for 30 days after the rename.
+	RenameWarning string `json:"rename_warning,omitempty"`
 }
 
 // JobInfo is one scheduled job of the app's latest spec. Next is the next

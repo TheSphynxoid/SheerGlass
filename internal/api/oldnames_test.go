@@ -649,7 +649,7 @@ func TestProjectMayHaveTheOldName(t *testing.T) {
 		return d.RenamedFrom
 	}
 	res, err := svc.RenameApp(ctx, owner, "storefront", RenameRequest{Name: "shop"})
-	want := `change the name in the project's sheerglass.yaml to "shop" (name: shop) and commit it; until then, a deploy under "storefront" is refused`
+	want := `change the name in the project's sheerglass.yaml to "shop" (name: shop) and commit it; a deploy under "storefront" does not reach this app, and may reach another one`
 	if err != nil || res.Next != want {
 		t.Errorf("next %q, %v", res.Next, err)
 	}
@@ -671,5 +671,51 @@ func TestProjectMayHaveTheOldName(t *testing.T) {
 	deployPlain(t, f, "shop")
 	if got := from(); got != "" {
 		t.Errorf("after a deploy under the new name: %q", got)
+	}
+	// Renamed back: now the project may say shop.
+	if _, err := svc.RenameApp(ctx, owner, "shop", RenameRequest{Name: "storefront"}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := svc.App(ctx, owner, "storefront"); err != nil || d.RenamedFrom != "shop" || d.RenamedAt == nil {
+		t.Errorf("renamed back: %q %v, %v", d.RenamedFrom, d.RenamedAt, err)
+	}
+}
+
+// TestRenameOntoAFormerName: who takes another app's former name is warned
+// that its project may still deploy under it, in the rename's answer and, for
+// 30 days, in the app's own, if they may read that other app.
+func TestRenameOntoAFormerName(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	deployPlain(t, f, "blog")
+	if res, err := svc.RenameApp(ctx, owner, "storefront", RenameRequest{Name: "shop"}); err != nil || res.Warning != "" {
+		t.Errorf("onto a name nobody had: %q, %v", res.Warning, err)
+	}
+	want := `"storefront" was another app's name before: "shop" (renamed on ` + today() + `). A project that still has that name now deploys to this app`
+	res, err := svc.RenameApp(ctx, owner, "blog", RenameRequest{Name: "storefront"})
+	if err != nil || res.Warning != want {
+		t.Errorf("warning %q, %v\nwant    %q", res.Warning, err, want)
+	}
+	warned := func(a Actor) string {
+		t.Helper()
+		d, err := svc.App(ctx, a, "storefront")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.RenameWarning
+	}
+	one := memberActor(t, f.st, org, "bo", RoleDeployer)
+	one.Access.Bindings = []authz.Binding{{Role: RoleDeployer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: appIDOf(t, f.st, org, "storefront")}}}
+	if got := warned(one); got != "" {
+		t.Errorf("a member of this app alone is told of the other: %q", got)
+	}
+	// The other project may still deploy here after this one has.
+	deployPlain(t, f, "storefront")
+	if got := warned(owner); got != want {
+		t.Errorf("the app says %q", got)
+	}
+	svc.clock = func() time.Time { return time.Now().Add(staleNameFor + time.Hour) }
+	if got := warned(owner); got != "" {
+		t.Errorf("after 30 days: %q", got)
 	}
 }

@@ -1473,14 +1473,23 @@ an app moves at most once: a move back into its original organisation is
 refused, so check the target before you confirm.
 
 After either, change `name:` in the project's `sheerglass.yaml` to the new
-name and commit it; a deploy under the old name is refused until then. Run in
-a folder whose `sheerglass.yaml` has the old name, `apps rename` and
-`apps move` offer to change it, with `--yes` they do and say so, and with
-`--keep-spec` they leave it. They change the name alone and never commit. The
-API's answer says what is left to do in `next`. For 30 days, or until a spec
-is deployed under the new name, the app's page, `sheerglass app` and the API
-(`renamed_from`, `renamed_at`) say that its project may still have the old
-one.
+name and commit it: a deploy under the old name does not reach this app. It is
+refused or, once another app has taken that name, goes to the other app. Run
+on a terminal in a folder whose `sheerglass.yaml` has the old name,
+`apps rename` and `apps move` offer to change it; `--update-spec` changes it
+without that question. `--yes` alone leaves the file and says what to change:
+the same file may be deployed to another server or organisation, where the app
+still has the old name and the changed file would make a second one. Use
+`--update-spec` only when your person agreed to it. Only the name changes, the
+file is replaced whole or not at all, and the commit is left to you. A link to
+a file outside the folder is left alone.
+
+The API's answer says what is left to do in `next`, and in `warning` that the
+new name was another app's before, whose project may still deploy under it. For
+30 days, or until a spec is deployed under the new name, the app's page,
+`sheerglass app` and the API (`renamed_from`, `renamed_at`) say that its
+project may still have the old one; they repeat the warning
+(`rename_warning`) for 30 days.
 
 In the web UI both are in the app page's Actions menu, shown only to whoever
 may use them: Rename to a person with `app.manage` on the organisation,
@@ -1518,7 +1527,9 @@ A **deploy** under a former name is refused in the same way, before anything
 is built. There are two ways on:
 
 - The app is meant: change `name:` in `sheerglass.yaml` to the name now, then
-  deploy again. SheerGlass doesn't touch the file.
+  deploy again. On a terminal `sheerglass deploy` offers to do it. It changes
+  the name alone (comments, quotes and line ends stay), goes on with the
+  deploy, and leaves the commit to you.
 - A second, empty app is meant: `sheerglass deploy --new-app` (the API's
   `"new_app": true`). It is refused if there is an app of that name already,
   so leave it out of the next deploys. An agent's is always held for approval.

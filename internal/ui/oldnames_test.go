@@ -106,4 +106,16 @@ func TestAppPageSaysTheOldName(t *testing.T) {
 	if strings.Contains(getPage(t, f, "/apps/shop"), says) {
 		t.Error("the page still says so after a deploy under the new name")
 	}
+	// An app that takes the former name is warned of the other's project.
+	ctx := context.Background()
+	if _, err := f.svc.Deploy(ctx, owner, "blog", api.DeployRequest{Spec: oldNameSpec("blog")}); err != nil {
+		t.Fatal(err)
+	}
+	markDeployed(t, f, "blog")
+	if _, err := f.svc.RenameApp(ctx, owner, "blog", api.RenameRequest{Name: "storefront"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(getPage(t, f, "/apps/storefront"), "storefront&#34; was another app&#39;s name before: &#34;shop&#34;") {
+		t.Error("the page does not warn that the name was another app's")
+	}
 }

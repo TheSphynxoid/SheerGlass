@@ -87,7 +87,10 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 		fmt.Fprintf(c.Stdout, "commit: %s\n", shortCommit(d.LatestDeployment.Commit))
 	}
 	if d.RenamedFrom != "" {
-		fmt.Fprintf(c.Stdout, "renamed: it was %s until %s; a project whose %s still says so can't deploy to it\n", d.RenamedFrom, when(*d.RenamedAt), SpecFile)
+		fmt.Fprintf(c.Stdout, "renamed: it was %s until %s; a project whose %s still says so does not deploy to it\n", d.RenamedFrom, when(*d.RenamedAt), SpecFile)
+	}
+	if d.RenameWarning != "" {
+		fmt.Fprintf(c.Stdout, "warning: %s\n", d.RenameWarning)
 	}
 	if len(d.Domains) > 0 {
 		fmt.Fprintf(c.Stdout, "domains: %s\n", strings.Join(d.Domains, ", "))
@@ -173,9 +176,9 @@ func (c *CLI) waitSettled(ctx context.Context, cl *api.Client, app string) error
 
 // appsRename renames an app inside the organisation. Nothing restarts.
 func (c *CLI) appsRename(ctx context.Context, args []string) error {
-	f := c.newFlags("apps rename", "apps rename <app> <new> [--yes] [--keep-spec]")
-	yes := f.Bool("yes", false, "rename without asking, and change the name in ./"+SpecFile+" if it has the old one")
-	keep := f.Bool("keep-spec", false, "leave ./"+SpecFile+" as it is")
+	f := c.newFlags("apps rename", "apps rename <app> <new> [--yes] [--update-spec]")
+	yes := f.Bool("yes", false, "rename without asking; leaves ./"+SpecFile+" as it is")
+	update := f.Bool("update-spec", false, "also change the name in ./"+SpecFile+", if it has the old one")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -192,8 +195,13 @@ func (c *CLI) appsRename(ctx context.Context, args []string) error {
 	fmt.Fprintln(c.Stdout, "  nothing restarts; the app's containers, volumes and data keep their names")
 	fmt.Fprintln(c.Stdout, "  its logs, metrics and history stay with the app")
 	fmt.Fprintf(c.Stdout, "  the name %s is free for another app at once\n", app)
-	fmt.Fprintf(c.Stdout, "  the project's %s has to say name: %s before the next deploy; a deploy under %s is refused\n", SpecFile, name, app)
+	fmt.Fprintf(c.Stdout, "  the project's %s has to say name: %s before the next deploy: one under %s does not reach this app, and may reach another one\n", SpecFile, name, app)
 	if !*yes {
+		// Before the question too: the answer of the rename says it again.
+		_, taken := cl.App(ctx, name)
+		if ae := (*api.Error)(nil); errors.As(taken, &ae) && ae.OldName && ae.RenamedTo != app {
+			fmt.Fprintf(c.Stdout, "  warning: %s was another app's name before; a project that still has it would deploy to this app\n", name)
+		}
 		if err := c.confirm(c.Stdout, fmt.Sprintf("rename %s to %s?", app, name)); err != nil {
 			return err
 		}
@@ -204,7 +212,10 @@ func (c *CLI) appsRename(ctx context.Context, args []string) error {
 	}
 	settled := c.waitSettled(ctx, cl, res.To)
 	fmt.Fprintf(c.Stdout, "renamed %s to %s (%d secrets followed)\n", res.From, res.To, res.Secrets)
-	c.specFollows(c.Stdout, res.From, res.To, *yes, *keep)
+	if res.Warning != "" {
+		fmt.Fprintf(c.Stdout, "warning: %s\n", res.Warning)
+	}
+	c.specFollows(c.Stdout, cl.BaseURL, res.From, res.To, *update, !*yes)
 	return settled
 }
 
@@ -243,11 +254,11 @@ func printMovePlan(w io.Writer, p *api.MovePlan) {
 // appsMove moves an app into another organisation: it fetches the plan,
 // shows it, asks, and sends the digest of that plan.
 func (c *CLI) appsMove(ctx context.Context, args []string) error {
-	f := c.newFlags("apps move", "apps move <app> --to <org> [--name N] [--yes] [--keep-spec] [--json]")
+	f := c.newFlags("apps move", "apps move <app> --to <org> [--name N] [--yes] [--update-spec] [--json]")
 	to := f.String("to", "", "the organisation (slug) to move the app into")
 	name := f.String("name", "", "the app's name there (default: unchanged)")
-	yes := f.Bool("yes", false, "move without asking, and change the name in ./"+SpecFile+" if it has the old one")
-	keep := f.Bool("keep-spec", false, "leave ./"+SpecFile+" as it is")
+	yes := f.Bool("yes", false, "move without asking; leaves ./"+SpecFile+" as it is")
+	update := f.Bool("update-spec", false, "also change the name in ./"+SpecFile+", if it has the old one")
 	jsonOut := f.Bool("json", false, "print the result as JSON")
 	pos, err := f.parse(args)
 	if err != nil {
@@ -290,13 +301,13 @@ func (c *CLI) appsMove(ctx context.Context, args []string) error {
 		if res.State != "" {
 			fmt.Fprintf(c.Stderr, "%s is still %s; run sheerglass org use %s, then sheerglass apps or ps to watch it\n", res.Name, res.State, res.To)
 		}
-		c.specFollows(c.Stderr, res.App, res.Name, *yes, *keep)
+		c.specFollows(c.Stderr, cl.BaseURL, res.App, res.Name, *update, !*yes)
 		return printJSON(c.Stdout, res)
 	}
 	fmt.Fprintf(c.Stdout, "moved %s to %s as %s (%d secrets followed)\n", res.App, res.To, res.Name, res.Secrets)
 	if res.State != "" {
 		fmt.Fprintf(c.Stdout, "%s is still %s; run sheerglass org use %s, then sheerglass apps or ps to watch it\n", res.Name, res.State, res.To)
 	}
-	c.specFollows(c.Stdout, res.App, res.Name, *yes, *keep)
+	c.specFollows(c.Stdout, cl.BaseURL, res.App, res.Name, *update, !*yes)
 	return nil
 }
