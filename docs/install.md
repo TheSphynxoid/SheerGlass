@@ -540,10 +540,11 @@ permission at organisation scope` (see [docs/agents.md](agents.md),
 and a token they make on **Tokens** is limited to their apps.
 
 An **operator** account also sees a **Platform** group at the foot of the
-sidebar, under its own label: **Overview** (counts of organisations,
-accounts and pending invites, the accounts that still lack an authenticator,
-the update notice), **Organisations** (each one's members and roles, its apps
+sidebar, under its own label: **Overview** (what needs attention, and every
+node's disks, memory and state: see "Looking after the nodes" below),
+**Organisations** (each one's members and roles, its apps
 and their state, and its counts: never env, secrets, logs or its own audit),
+**Nodes**, **Hosts**, **Notifications** and **Cleanup** (the box's own),
 **Accounts** and **Platform audit** (the `_platform` log, filtered by actor
 and action). An operator that belongs to no organisation (one made by an
 operator invite) lands on `/platform` after signing in and has only those
@@ -554,6 +555,35 @@ and waits for your confirmation; the reason is written with the change to the
 `_platform` log. Anyone who is not an operator gets a 404 for every
 `/platform` page. These are the same operations as `sheerglass platform ...`
 and `sheerglass invite --platform`.
+
+**Looking after the nodes.** **Platform, Overview** starts with what needs
+attention, the critical first: a disk that fills, a node that is gone or whose
+Docker doesn't answer, SheerGlass's own backup, the public entry's certificate,
+an older agent, a failed cleanup, a missing authenticator. Below it are all
+nodes, the worst first. A node's name opens its page: its disks, how much of
+them each organisation's volumes take, and buttons to clean up its images and
+to grant it to an organisation or take it back. `sheerglass platform status` and
+`sheerglass platform nodes show <node>` say the same. A figure is one of three:
+
+- **Fresh**: the node is online and reported in the last 25 minutes. Only
+  fresh figures raise an alarm and count in the disks' total, which says how
+  many nodes it is of.
+- **Old**: the last one known, with a striped bar, "Old" and its age. The node
+  is offline, its report is late, or SheerGlass just restarted and waits for
+  the next one. When Docker doesn't answer on a node, its disks can't be
+  measured, and nobody knows how old the figure is.
+- **Unknown**: there is none, and the page says why. It doesn't mean that all
+  is well. An agent older than v0.18.0 reports no disks.
+
+**Set aside** is what the containers' limits add up to, not what they use: a
+node can be calm with everything set aside, or busy with little. A container
+without a limit isn't in it and may take any amount; the pages count those.
+What is really in use of the memory and the processor isn't measured for a
+whole node yet.
+
+Both pages read their figures again once a minute while they are open, and say
+when they did. That doesn't keep you signed in: 12 hours after you last did
+something the session ends, as on any page.
 
 The private listener speaks plain HTTP, so keep it on a network you trust or
 that encrypts for you (a Tailscale tailnet's WireGuard, a VPN, a LAN you

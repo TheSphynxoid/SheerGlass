@@ -365,6 +365,19 @@ code:
   `TestPlatformStatusOutput`, `TestPlatformNodesFigures` and
   `TestPlatformNodesShow` keep the output to 80 columns, unknown figures a
   word and stale ones with their age.
+- `internal/ui` words those figures on the Platform page and a node's page
+  (`platform_figures.go`, `platform_node.go`): `TestPlatformPage`,
+  `TestPlatformPageQuiet` and `TestPlatformSelfFacts` keep an unknown figure
+  the word Unknown with its reason and an old one called old, neither with
+  a green badge, and the pages free of an organisation's content;
+  `TestPlatformPageDockerSilent` gives no age to figures whose age nobody
+  knows. The parts marked `data-part` are read again once a minute:
+  `TestPlatformRefreshLetsTheSessionEnd` keeps that from keeping a session
+  alive, `TestPlatformPageOneRead` and `TestPlatformNodeOneRead` keep a page
+  to one audited read, and `TestBrowserFiguresRefresh` the focus, the place
+  and an open menu or dialog as they are. A new `data-part` needs an id and
+  a place in the refresh's answer (`TestPlatformRefreshIsThePartsAlone`,
+  `TestPlatformNodeRefresh`).
 - `internal/api` guards text from outside. A message of Docker's is never
   carried: `internal/api/nodetext.go`, the intake, replaces it with one of
   SheerGlass's own sentences (`dockerReasons` in `nodereasons.go`,

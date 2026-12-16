@@ -40,8 +40,9 @@ listed.
   whose `/usr/local/bin/sheerglass-agent` is a plain file. Fix: one
   supervised run on a second node before relying on it.
 - **Each node's agent version is only in the server's memory.** It is
-  refilled by the next polls after a restart, but `status` and the UI do not
-  show it. Fix: store it with the node and show it on the Nodes page.
+  refilled by the next polls after a restart; until then the operator's pages
+  and `platform nodes show` say that it is unknown, and `status` and the
+  organisation's Nodes page don't show it. Fix: store it with the node.
 - **A node's failure record can be lost in a race.** The agent rewrites
   `upgrade-result.json` (marking an outcome reported) while a root
   `self-upgrade --to` may be writing a new failure; the later write wins, so
@@ -1109,6 +1110,29 @@ listed.
   annunciator tiles, uppercase monospaced labels, a hazard stripe. The UI
   itself does not. The theme switch could offer that look for the whole UI
   (the status tiles fit the Overview), next to System, Dark and Light.
+
+## The operator's overview
+
+- **The memory and the processor in use of a node are Unknown.** Agents report
+  neither; what is shown is what the containers' limits set aside. Fix: the
+  agent reads both from `/proc` and reports them.
+- **Nobody measures what fills the Docker disk.** Images, build cache,
+  container logs and the backups kept on a node are in "Everything else", or
+  Unknown. Fix: the agent measures them now and then.
+- **There is no trend.** Each report replaces the one before, so the pages can't
+  say when a disk will be full. Fix: keep a figure for each disk and day (a
+  migration).
+- **One disk for Docker and the data is recognised by its size.** Two whose
+  total and used bytes each differ by less than 1% are taken as one, so two
+  real disks of one size, equally full, count once, and two ZFS datasets of one
+  pool count its free space twice. Fix: the agent reports the filesystem's
+  identity (the pool's for ZFS).
+- **An organisation's Nodes page shows the disk as it was when the node
+  joined.** The size of the "data volume" there is from the join, and the use
+  is the volumes' alone, not the disk's. Fix: the measured figures, without
+  telling what other organisations on the node store.
+- **A machine whose memory or cores changed shows the old numbers** until its
+  node joins again. Fix: the agent reports them.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 

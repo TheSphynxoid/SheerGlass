@@ -1908,7 +1908,9 @@ sheerglass platform cleanup run box             # clean up node box's images now
   `login --confirm` (see Signing in).
 - The web UI has the same views under `/platform` (a Platform group in the
   sidebar of an operator's session; an operator of no organisation lands
-  there after signing in): overview, organisations, one organisation,
+  there after signing in): overview (what `platform status` says), a page for
+  each node (`/platform/nodes/<node>`, what `platform nodes show` says, with
+  its cleanup, grants and revokes), organisations, one organisation,
   accounts and the platform log, plus the three account actions and the
   operator invite. Each account action and the invite asks for a reason
   and shows what it will do before it acts (the invite's link is shown
@@ -1928,6 +1930,9 @@ sheerglass platform cleanup run box             # clean up node box's images now
   `{"on":true,"reason":"..."}`), `POST /v1/platform/accounts/{account}/unlock`
   and `POST /v1/platform/accounts/{account}/reset-totp` (body
   `{"reason":"..."}`; 204), `GET /v1/platform/audit?action=&actor=&target=&order=desc&limit=`,
+  `GET /v1/platform/overview`, `GET /v1/platform/nodes/{node}` (the node, its
+  `volumes` by organisation, its last `cleanup`, and `other_orgs`
+  `[{"slug","name"}]`, those it could be granted to),
   `GET /v1/platform/nodes` (`[{"id","name","orgs":["acme"],"last_seen","apps"}]`),
   `PUT /v1/platform/nodes/{node}/grants/{org}` and
   `DELETE /v1/platform/nodes/{node}/grants/{org}` (no body; 204),
