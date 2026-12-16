@@ -60,7 +60,11 @@ type browserResult struct {
 // browserCeiling is how long a browser may take from one step to the next
 // (a page got, a page loaded, the script done). Like testwait.Ceiling, it is reached only when something
 // is broken.
-const browserCeiling = 60 * time.Second
+const browserCeiling = 3 * time.Minute
+
+// browsers holds a place for each browser at work: the tests run beside each
+// other, and more at once would only take the computer from each other.
+var browsers = make(chan struct{}, 3)
 
 // browse opens path of f's private address in a browser of its own, with c's
 // cookies.
@@ -201,6 +205,8 @@ func browseAt(t *testing.T, target string, c *http.Client, path string, o browse
 	defer proxy.Close()
 	defer proxy.CloseClientConnections()
 
+	browsers <- struct{}{}
+	defer func() { <-browsers }()
 	ended, output, stop := startBrowser(t, proxy, o)
 	defer stop()
 	ceiling := time.NewTimer(browserCeiling)
