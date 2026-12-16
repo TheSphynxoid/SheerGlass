@@ -1,0 +1,762 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+const gib = int64(1) << 30
+
+// disksAt is a report's docker and data filesystems, used GiB of 100 and
+// of 200.
+func disksAt(docker, data int64) []DiskUsage {
+	return []DiskUsage{{Name: "docker", UsedBytes: docker * gib, TotalBytes: 100 * gib},
+		{Name: "data", UsedBytes: data * gib, TotalBytes: 200 * gib}}
+}
+
+// overNode stores node name (id n-<name>, 4 cores, 8 GiB), last seen at
+// seen, granted to the default organisation.
+func overNode(t *testing.T, f *fixture, name string, seen time.Time) string {
+	t.Helper()
+	ctx := context.Background()
+	id := "n-" + name
+	if err := f.st.UpsertNode(ctx, store.Node{ID: id, Name: name, Arch: "amd64", Availability: "always-on",
+		CPUs: 4, MemoryMB: 8192, LastSeen: seen}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.GrantNode(ctx, id, org, "test", seen); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// storeReport stores rep as nodeID's report, made at at.
+func storeReport(t *testing.T, f *fixture, nodeID string, rep Report, at time.Time) {
+	t.Helper()
+	if err := f.st.PutNodeReport(context.Background(), nodeID, toJSON(t, rep), at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func overviewOf(t *testing.T, f *fixture) PlatformOverview {
+	t.Helper()
+	o, err := f.srv.Service().PlatformOverview(context.Background(), grantOp())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func nodeOf(t *testing.T, o PlatformOverview, name string) PlatformNode {
+	t.Helper()
+	i := slices.IndexFunc(o.Nodes, func(n PlatformNode) bool { return n.Name == name })
+	if i < 0 {
+		t.Fatalf("no node %s in %+v", name, o.Nodes)
+	}
+	return o.Nodes[i]
+}
+
+// itemsOf are o's attention items of kind, "<severity> <node>: <message>".
+func itemsOf(o PlatformOverview, kind string) []string {
+	var out []string
+	for _, a := range o.Attention {
+		if a.Kind == kind {
+			out = append(out, fmt.Sprintf("%s %s: %s", a.Severity, a.Node, a.Message))
+		}
+	}
+	return out
+}
+
+// overviewFixture is a fixture of version v0.18.0 on a clock the test
+// moves, without its own node: each test adds the nodes it is about.
+func overviewFixture(t *testing.T, opt func(*fixtureConf)) (*fixture, *testClock) {
+	t.Helper()
+	clock := &testClock{t: time.Now().UTC().Truncate(time.Second)}
+	f := newFixtureWith(t, time.Second, func(c *fixtureConf) {
+		c.Now = clock.Now
+		c.Version = "v0.18.0"
+		if opt != nil {
+			opt(c)
+		}
+	})
+	db := store.Unscoped(f.st, "test: no node but the test's own")
+	for _, q := range []string{`DELETE FROM node_grants`, `DELETE FROM nodes`} {
+		if _, err := db.ExecContext(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f, clock
+}
+
+// Five nodes, each in another state: worst first, only fresh figures in the
+// totals, and one filesystem reported twice counted once.
+func TestPlatformOverviewFigures(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	now := clock.Now()
+	// "roomy" has two filesystems, "single" one that is reported twice and
+	// filled a little between the two readings.
+	storeReport(t, f, overNode(t, f, "roomy", now), Report{Containers: []ContainerState{
+		{Name: "c1", State: "running"}, {Name: "c2", State: "restarting"}, {Name: "c3", State: "exited"}},
+		Disks: disksAt(20, 60)}, now)
+	storeReport(t, f, overNode(t, f, "single", now), Report{Disks: []DiskUsage{
+		{Name: "docker", UsedBytes: 50 * gib, TotalBytes: 100 * gib},
+		{Name: "data", UsedBytes: 50*gib + 1000, TotalBytes: 100 * gib}}}, now)
+	storeReport(t, f, overNode(t, f, "full", now), Report{Disks: disksAt(96, 20)}, now)
+	storeReport(t, f, overNode(t, f, "gone", now.Add(-3*time.Hour)), Report{Disks: disksAt(50, 50),
+		Containers: []ContainerState{{Name: "c1", State: "running"}}}, now.Add(-3*time.Hour))
+	storeReport(t, f, overNode(t, f, "older", now), Report{Containers: []ContainerState{{Name: "c1", State: "running"}}}, now)
+
+	o := overviewOf(t, f)
+	var order []string
+	for _, n := range o.Nodes {
+		order = append(order, n.Name)
+	}
+	if want := []string{"full", "gone", "older", "single", "roomy"}; !slices.Equal(order, want) {
+		t.Fatalf("order %v, want %v", order, want)
+	}
+	roomy := nodeOf(t, o, "roomy")
+	if !roomy.Online || roomy.Stale || !roomy.ReportedAt.Equal(now) || roomy.Cores != 4 || roomy.MemoryMB != 8192 ||
+		len(roomy.Disks) != 2 || roomy.Disks[0] != (PlatformDisk{Name: "docker", UsedBytes: 20 * gib, TotalBytes: 100 * gib}) ||
+		roomy.Containers == nil || *roomy.Containers != (ContainerCounts{Running: 1, Restarting: 1, Failed: 1}) {
+		t.Errorf("roomy = %s", toJSON(t, roomy))
+	}
+	if d := nodeOf(t, o, "single").Disks; len(d) != 1 || d[0] != (PlatformDisk{Name: "docker+data", UsedBytes: 50*gib + 1000, TotalBytes: 100 * gib}) {
+		t.Errorf("single's disks = %+v, want one, the fuller reading", d)
+	}
+	if n := nodeOf(t, o, "gone"); n.Online || !n.Stale || len(n.Disks) != 2 || n.Containers != nil {
+		t.Errorf("gone = %s; want its last disks, stale, and unknown containers", toJSON(t, n))
+	}
+	if n := nodeOf(t, o, "older"); !n.Online || n.Stale || n.Disks != nil || n.Containers == nil {
+		t.Errorf("older = %s; want unknown disks", toJSON(t, n))
+	}
+	used := (96+20+20+60+50)*gib + 1000 // full, roomy, single
+	if tt := o.Totals; tt.Nodes != 5 || tt.NodesOnline != 4 || tt.NodesCounted != 3 || tt.Disks == nil ||
+		*tt.Disks != (PlatformDiskTotals{UsedBytes: used, FreeBytes: 700*gib - used, TotalBytes: 700 * gib}) {
+		t.Errorf("totals = %s", toJSON(t, o.Totals))
+	}
+	if m := o.Totals.Memory; m == nil || m.NodesCounted != 5 || m.Cores != 20 || m.MemoryMB != 5*8192 {
+		t.Errorf("memory totals = %+v", m)
+	}
+	if got := itemsOf(o, AttentionDisk); !slices.Equal(got, []string{"critical full: node full: docker is 96% full"}) {
+		t.Errorf("disk items = %q", got)
+	}
+	if got := itemsOf(o, AttentionNode); !slices.Equal(got, []string{"critical gone: node gone is not responding"}) {
+		t.Errorf("node items = %q", got)
+	}
+	if n := len(o.Attention); n < 3 || o.Attention[0].Severity != "critical" || o.Attention[n-1].Severity != "warning" {
+		t.Errorf("attention isn't critical first: %+v", o.Attention)
+	}
+}
+
+// With nothing to count, the sums are unknown, not 0. A node that measured
+// one filesystem alone is in no sum, and not among the fine ones: how full
+// the other is isn't known.
+func TestPlatformOverviewNothingCounted(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	if o := overviewOf(t, f); o.Nodes == nil || o.Attention == nil || o.Totals.Disks != nil || o.Totals.Memory != nil || o.Totals.NodesCounted != 0 {
+		t.Errorf("no node: %s", toJSON(t, o))
+	}
+	storeReport(t, f, overNode(t, f, "half", clock.Now()), Report{Disks: disksAt(10, 0)[:1]}, clock.Now())
+	if o := overviewOf(t, f); o.Totals.Disks != nil {
+		t.Errorf("half measured: totals %s", toJSON(t, o.Totals))
+	}
+	storeReport(t, f, overNode(t, f, "busy", clock.Now()), Report{Disks: disksAt(50, 50)}, clock.Now())
+	o := overviewOf(t, f)
+	if n := nodeOf(t, o, "half"); len(n.Disks) != 1 || o.Totals.NodesCounted != 1 || o.Nodes[0].Name != "half" {
+		t.Errorf("half measured: %s, totals %s", toJSON(t, n), toJSON(t, o.Totals))
+	}
+}
+
+// A report is fresh for reportStaleAfter, as it is for the alerts. A stale
+// figure is in no total; a node that never reported has none at all.
+func TestPlatformOverviewStale(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	now := clock.Now()
+	rep := Report{Containers: []ContainerState{{Name: "c1", State: "running"}}, Disks: disksAt(50, 50)}
+	storeReport(t, f, overNode(t, f, "fresh", now), rep, now.Add(-24*time.Minute))
+	storeReport(t, f, overNode(t, f, "stale", now), rep, now.Add(-25*time.Minute))
+	overNode(t, f, "silent", now)
+	storeReport(t, f, overNode(t, f, "wedged", now), Report{ContainersUnknown: true, Disks: disksAt(50, 50)}, now)
+
+	o := overviewOf(t, f)
+	if n := nodeOf(t, o, "fresh"); n.Stale || n.Containers == nil {
+		t.Errorf("24 min: %s", toJSON(t, n))
+	}
+	if n := nodeOf(t, o, "stale"); !n.Stale || !n.Online || len(n.Disks) != 2 || n.Containers != nil {
+		t.Errorf("25 min: %s", toJSON(t, n))
+	}
+	silent := nodeOf(t, o, "silent")
+	if raw := toJSON(t, silent); silent.Stale || !strings.Contains(raw, `"disks":null`) || !strings.Contains(raw, `"containers":null`) {
+		t.Errorf("never reported: %s", raw)
+	}
+	if n := nodeOf(t, o, "wedged"); n.Containers != nil || len(n.Disks) != 2 {
+		t.Errorf("containers unknown: %s", toJSON(t, n))
+	}
+	if o.Totals.NodesCounted != 2 || o.Totals.Disks == nil || o.Totals.Disks.TotalBytes != 600*gib {
+		t.Errorf("totals = %s", toJSON(t, o.Totals))
+	}
+	// The alerts don't read a report from before SheerGlass started, so the
+	// overview doesn't call its figures fresh.
+	if err := f.srv.Service().NotifyWatch(context.Background(), now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	o = overviewOf(t, f)
+	if !nodeOf(t, o, "fresh").Stale || nodeOf(t, o, "wedged").Stale {
+		t.Errorf("after a start: fresh %s, wedged %s", toJSON(t, nodeOf(t, o, "fresh")), toJSON(t, nodeOf(t, o, "wedged")))
+	}
+}
+
+// The thresholds are the alerts': 84.9% says nothing, 85% warns and 95% is
+// critical, and the watcher raises disk.low for the same nodes with the
+// same words. A stale figure raises neither.
+func TestPlatformDiskThresholds(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	now := clock.Now()
+	put := func(name string, per1000 int64, at time.Time) {
+		storeReport(t, f, overNode(t, f, name, now), Report{Disks: []DiskUsage{
+			{Name: "docker", UsedBytes: per1000, TotalBytes: 1000}, {Name: "data", UsedBytes: 1, TotalBytes: 1000}}}, at)
+	}
+	put("n849", 849, now)
+	put("n850", 850, now)
+	put("n949", 949, now)
+	put("n950", 950, now)
+	put("old960", 960, now.Add(-reportStaleAfter))
+	want := []string{"critical n950: node n950: docker is 95% full", "warning n949: node n949: docker is 94% full",
+		"warning n850: node n850: docker is 85% full"}
+	if got := itemsOf(overviewOf(t, f), AttentionDisk); !slices.Equal(got, want) {
+		t.Errorf("disk items = %q, want %q", got, want)
+	}
+	if err := f.srv.Service().NotifyWatch(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	var alerts []string
+	for _, e := range ofKind(outbox(t, f, org, true), string(notify.DiskLow)) {
+		alerts = append(alerts, fmt.Sprintf("%s %s: %s", e.Severity, strings.TrimPrefix(e.NodeID, "n-"), e.Title))
+	}
+	slices.Sort(alerts)
+	slices.Sort(want)
+	if !slices.Equal(alerts, want) {
+		t.Errorf("alerts = %q, want the page's %q", alerts, want)
+	}
+}
+
+// A node is an item when node.down is raised for it: after nodeDownAfter, a
+// warning for a best-effort node, and not while the watcher holds the alert
+// back because SheerGlass only just started.
+func TestPlatformNodeDownAsTheAlert(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	ctx := context.Background()
+	now := clock.Now()
+	overNode(t, f, "quiet", now.Add(-nodeDownAfter+time.Second))
+	overNode(t, f, "down", now.Add(-nodeDownAfter))
+	id := overNode(t, f, "laptop", now.Add(-nodeDownAfter))
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET availability='best-effort' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	o := overviewOf(t, f)
+	want := []string{"critical down: node down is not responding", "warning laptop: node laptop is not responding"}
+	if got := itemsOf(o, AttentionNode); !slices.Equal(got, want) {
+		t.Errorf("node items = %q, want %q", got, want)
+	}
+	if len(o.Nodes) != 3 || nodeOf(t, o, "quiet").Online {
+		t.Error("a node silent for almost 3 minutes is shown online")
+	}
+	// The watcher's first pass: a node has nodeDownAfter to poll again.
+	if err := f.srv.Service().NotifyWatch(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	o = overviewOf(t, f)
+	if got := itemsOf(o, AttentionNode); got != nil || nodeOf(t, o, "down").Online {
+		t.Errorf("node items just after a start = %q", got)
+	}
+	clock.Add(nodeDownAfter)
+	if err := f.srv.Service().NotifyWatch(ctx, clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := itemsOf(overviewOf(t, f), AttentionNode); len(got) != 3 {
+		t.Errorf("node items once the watcher raised them = %q, want 3", got)
+	}
+}
+
+// The limits of every container of a node add up, whoever's it is; a node
+// with no assignment has 0 set aside.
+func TestPlatformSetAside(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	ctx := context.Background()
+	id := overNode(t, f, "box1", clock.Now())
+	b, err := json.Marshal(model.Assignment{Containers: []model.Container{
+		{Name: "sg-one", CPUs: 0.5, MemoryMB: 256}, {Name: "sg-two", PriorName: "old-two", CPUs: 1.25, MemoryMB: 512},
+		{Name: "sg-caddy", CPUs: 0.25, MemoryMB: 128}, {Name: "sg-free"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := f.st.PutAssignment(ctx, id, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overNode(t, f, "empty", clock.Now())
+	// The report is of this assignment and lacks one of its containers:
+	// service.down alerts on that, so it counts as failed here. One still
+	// under its prior name is there.
+	rep := Report{Generation: g, Containers: []ContainerState{
+		{Name: "sg-one", State: "running"}, {Name: "old-two", State: "running"}, {Name: "sg-caddy", State: "running"}}}
+	storeReport(t, f, id, rep, clock.Now())
+	o := overviewOf(t, f)
+	n := nodeOf(t, o, "box1")
+	if n.CoresSetAside == nil || *n.CoresSetAside != 2 || *n.MemorySetAsideMB != 896 || *n.NoLimit != 1 {
+		t.Errorf("box1 = %s", toJSON(t, n))
+	}
+	if n.Containers == nil || *n.Containers != (ContainerCounts{Running: 3, Failed: 1}) {
+		t.Errorf("box1's containers = %+v", n.Containers)
+	}
+	if n := nodeOf(t, o, "empty"); n.CoresSetAside == nil || *n.CoresSetAside != 0 || *n.MemorySetAsideMB != 0 || *n.NoLimit != 0 {
+		t.Errorf("empty = %s", toJSON(t, n))
+	}
+	if m := o.Totals.Memory; m == nil || m.NodesCounted != 2 || m.CoresSetAside != 2 || m.MemorySetAsideMB != 896 || m.NoLimit != 1 {
+		t.Errorf("totals = %+v", m)
+	}
+	// Before the node applied the assignment, the missing one is no failure.
+	rep.Generation = g - 1
+	storeReport(t, f, id, rep, clock.Now())
+	if c := nodeOf(t, overviewOf(t, f), "box1").Containers; c == nil || c.Failed != 0 {
+		t.Errorf("containers of an older generation = %+v", c)
+	}
+}
+
+// One node whose report or assignment can't be read (not JSON, or the
+// store's own error, as for a record that doesn't decrypt) has unknown
+// figures and says why; the others answer as usual, and nothing of the
+// record is shown or logged.
+func TestPlatformOverviewOneNodeUnreadable(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	ctx := context.Background()
+	now := clock.Now()
+	buf := captureLog(t)
+	db := store.Unscoped(f.st, "test: break one node's records")
+	rep := Report{Containers: []ContainerState{{Name: "c1", State: "running"}}, Disks: disksAt(50, 50)}
+	for _, name := range []string{"good", "badreport", "badassignment", "noreport", "noassignment"} {
+		id := overNode(t, f, name, now)
+		storeReport(t, f, id, rep, now)
+		if _, err := f.st.PutAssignment(ctx, id, []byte(`{"containers":[{"name":"c1","cpus":1,"memory_mb":100}]}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		`UPDATE node_reports SET body='canary-report' WHERE node_id='n-badreport'`,
+		`UPDATE assignments SET body='canary-assignment' WHERE node_id='n-badassignment'`,
+		`UPDATE node_reports SET at='canary-at' WHERE node_id='n-noreport'`,
+		`UPDATE assignments SET generation='canary-generation' WHERE node_id='n-noassignment'`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := overviewOf(t, f)
+	if len(o.Nodes) != 5 {
+		t.Fatalf("%d nodes, want 5", len(o.Nodes))
+	}
+	if n := nodeOf(t, o, "good"); len(n.Disks) != 2 || n.Containers == nil || n.MemorySetAsideMB == nil || n.Unreadable != nil {
+		t.Errorf("good = %s", toJSON(t, n))
+	}
+	for _, name := range []string{"badreport", "noreport"} {
+		n := nodeOf(t, o, name)
+		if n.Disks != nil || n.Containers != nil || n.MemorySetAsideMB == nil || *n.MemorySetAsideMB != 100 ||
+			!slices.Equal(n.Unreadable, []string{UnreadableReport}) {
+			t.Errorf("%s = %s", name, toJSON(t, n))
+		}
+	}
+	for _, name := range []string{"badassignment", "noassignment"} {
+		n := nodeOf(t, o, name)
+		if len(n.Disks) != 2 || n.Containers != nil || n.CoresSetAside != nil || n.MemorySetAsideMB != nil || n.NoLimit != nil ||
+			!slices.Equal(n.Unreadable, []string{UnreadableAssignment}) {
+			t.Errorf("%s = %s", name, toJSON(t, n))
+		}
+	}
+	if o.Totals.NodesCounted != 3 || o.Totals.Memory.NodesCounted != 3 || o.Totals.Memory.MemoryMB != 3*8192 {
+		t.Errorf("totals = %s", toJSON(t, o.Totals))
+	}
+	for _, name := range []string{"noreport", "badassignment"} {
+		if _, err := f.srv.Service().PlatformNodeDetail(ctx, grantOp(), name); err != nil {
+			t.Errorf("the detail of %s: %v", name, err)
+		}
+	}
+	if out := toJSON(t, o) + buf.String(); strings.Contains(out, "canary") {
+		t.Errorf("an unreadable record is shown: %s", out)
+	}
+	// Only a record is forgiven: a read that was given up is no answer.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := f.srv.Service().PlatformOverview(gone, grantOp()); err == nil {
+		t.Error("a cancelled read answered")
+	}
+}
+
+// The agent's version is the one its last poll sent, unknown after an hour.
+func TestPlatformAgentVersion(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	now := clock.Now()
+	svc := f.srv.Service()
+	for name, v := range map[string]string{"older": "v0.17.1", "same": "v0.18.0", "newer": "v0.19.0", "mute": ""} {
+		svc.follow.seen(nodeKey(overNode(t, f, name, now)), v, "", now)
+	}
+	long := now.Add(-2 * time.Hour)
+	svc.follow.seen(nodeKey(overNode(t, f, "left", long)), "v0.17.1", "", long)
+	o := overviewOf(t, f)
+	for name, want := range map[string]PlatformNode{"older": {Agent: "v0.17.1", Behind: true}, "same": {Agent: "v0.18.0"},
+		"newer": {Agent: "v0.19.0"}, "mute": {}, "left": {}} {
+		if n := nodeOf(t, o, name); n.Agent != want.Agent || n.Behind != want.Behind {
+			t.Errorf("%s: agent %q behind %v, want %q %v", name, n.Agent, n.Behind, want.Agent, want.Behind)
+		}
+	}
+	if got := itemsOf(o, AttentionVersion); len(got) != 1 || !strings.HasPrefix(got[0], "warning older: ") {
+		t.Errorf("version items = %q", got)
+	}
+	if o.Release.Running != "v0.18.0" || o.Release.Newest != "" {
+		t.Errorf("release = %+v; none is known", o.Release)
+	}
+	svc.latestCache.versions, svc.latestCache.okAt = []string{"v0.18.1", "v0.19.0"}, now
+	if r := overviewOf(t, f).Release; r.Newest != "v0.19.0" || r.Available != "v0.19.0" || r.Patch != "v0.18.1" || !r.CheckedAt.Equal(now) {
+		t.Errorf("release = %+v", r)
+	}
+}
+
+// The control plane's own backup: its state, and the age of the last good
+// run, which a failed one after it doesn't hide.
+func TestPlatformSelfBackup(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		target bool
+		runs   map[int]bool // hours ago: it succeeded
+		want   string
+		lastOK int // hours ago, 0 none
+		sev    string
+	}{
+		{"none set", false, nil, backup.SelfNone, 0, "warning"},
+		{"never run", true, nil, backup.SelfNever, 0, "warning"},
+		{"failed after a good one", true, map[int]bool{30: true, 6: false}, backup.SelfFailed, 30, "critical"},
+		{"stale", true, map[int]bool{30: true}, backup.SelfStale, 30, "warning"},
+		{"protected", true, map[int]bool{30: false, 1: true}, backup.SelfProtected, 1, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, clock := overviewFixture(t, func(o *fixtureConf) {
+				if c.target {
+					o.Settings["backup.targets"] = []config.TargetConf{defaultNAS}
+					o.Settings["backup.self_target"] = defaultNAS.Name
+				}
+			})
+			ago := func(h int) time.Time { return clock.Now().Add(-time.Duration(h) * time.Hour) }
+			for _, h := range []int{30, 6, 1} {
+				ok, ran := c.runs[h]
+				if !ran {
+					continue
+				}
+				r := backup.Result{App: backup.SelfApp, Resource: backup.SelfResource, Target: defaultNAS.Name,
+					Kind: backup.KindBackup, OK: ok, At: ago(h)}
+				if !ok {
+					r.Error = "restic backup: exit status 1: canary"
+				}
+				if err := f.srv.RecordSelfBackup(context.Background(), org, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			o := overviewOf(t, f)
+			b := o.SelfBackup
+			if b.State != c.want || (b.Target == defaultNAS.Name) != c.target {
+				t.Errorf("self backup = %+v, want %s", b, c.want)
+			}
+			if c.lastOK == 0 && !b.LastOK.IsZero() || c.lastOK != 0 && !b.LastOK.Equal(ago(c.lastOK)) {
+				t.Errorf("last ok = %v", b.LastOK)
+			}
+			got := itemsOf(o, AttentionSelfBackup)
+			if c.sev == "" && got != nil || c.sev != "" && (len(got) != 1 || !strings.HasPrefix(got[0], c.sev+" : ")) {
+				t.Errorf("items = %q, want severity %q", got, c.sev)
+			}
+			if strings.Contains(toJSON(t, o), "canary") {
+				t.Error("a tool's error text is shown")
+			}
+		})
+	}
+}
+
+// The public entry's certificate, as the watcher last read it.
+func TestPlatformCertificate(t *testing.T) {
+	ctx := context.Background()
+	direct := func(o *fixtureConf) {
+		o.Settings["public.mode"], o.Settings["public.hostname"] = "direct", entryHost
+	}
+	t.Run("direct", func(t *testing.T) {
+		f, clock := overviewFixture(t, direct)
+		svc := f.srv.Service()
+		now := clock.Now()
+		if c := overviewOf(t, f).Certificate; c != (PlatformCertificate{State: CertUnknown}) {
+			t.Errorf("before the first check: %+v", c)
+		}
+		expires := now.Add(30 * 24 * time.Hour)
+		svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, expires))
+		if err := svc.NotifyWatch(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		if c := overviewOf(t, f).Certificate; c.State != CertOK || !c.Expires.Equal(expires) || !c.CheckedAt.Equal(now) {
+			t.Errorf("30 days: %+v", c)
+		}
+		clock.Add(16*24*time.Hour + time.Second)
+		o := overviewOf(t, f)
+		if got := itemsOf(o, AttentionCertificate); o.Certificate.State != CertExpiring || len(got) != 1 || !strings.HasPrefix(got[0], "warning : ") {
+			t.Errorf("14 days: %+v %q", o.Certificate, got)
+		}
+		clock.Add(20 * 24 * time.Hour)
+		if got := itemsOf(overviewOf(t, f), AttentionCertificate); len(got) != 1 || !strings.Contains(got[0], "expired") {
+			t.Errorf("expired: %q", got)
+		}
+	})
+	t.Run("unreadable, then readable", func(t *testing.T) {
+		f, clock := overviewFixture(t, direct)
+		svc := f.srv.Service()
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.watch.certAddr = l.Addr().String()
+		l.Close()
+		if err := svc.NotifyWatch(ctx, clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		o := overviewOf(t, f)
+		if c := o.Certificate; c.State != CertUnreadable || !c.Expires.IsZero() || c.CheckedAt.IsZero() || len(itemsOf(o, AttentionCertificate)) != 1 {
+			t.Errorf("unreadable: %+v %q", c, itemsOf(o, AttentionCertificate))
+		}
+		// A failed read is tried again soon: after a reboot the entry may
+		// start later than SheerGlass.
+		svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, clock.Now().Add(60*24*time.Hour)))
+		clock.Add(certRetry)
+		if err := svc.NotifyWatch(ctx, clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if c := overviewOf(t, f).Certificate; c.State != CertOK {
+			t.Errorf("after the retry: %+v", c)
+		}
+	})
+	t.Run("off", func(t *testing.T) {
+		f, _ := overviewFixture(t, nil)
+		if c := overviewOf(t, f).Certificate; c != (PlatformCertificate{State: CertOff}) {
+			t.Errorf("off: %+v", c)
+		}
+	})
+	t.Run("tunnel", func(t *testing.T) {
+		f, _, _ := publicEntryFixture(t)
+		if _, err := enablePublic(t, f, "tunnel"); err != nil {
+			t.Fatal(err)
+		}
+		if c := overviewOf(t, f).Certificate; c != (PlatformCertificate{State: CertCloudflare}) {
+			t.Errorf("tunnel: %+v", c)
+		}
+	})
+}
+
+// A failed last cleanup and a missing authenticator are items; the node's
+// detail has the last cleanup, counted.
+func TestPlatformCleanupAndAuthenticators(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	ctx := context.Background()
+	now := clock.Now()
+	id := overNode(t, f, "box1", now)
+	putMember(t, f.st, org, "nadia", RoleOwner, true) // no authenticator
+	if d, err := f.srv.Service().PlatformNodeDetail(ctx, grantOp(), "box1"); err != nil || d.Cleanup != nil || d.Volumes == nil || d.Node.Name != "box1" {
+		t.Errorf("before any cleanup: %s %v", toJSON(t, d), err)
+	}
+	for i, r := range []model.CleanupResult{
+		{RunID: "r1", OK: true, FreedBytes: 7 * gib, Removed: []model.RemovedImage{{Ref: "canary/image:1", ID: "sha256:1"}, {Ref: "canary/image:2", ID: "sha256:2"}}},
+		{RunID: "r2", Error: "canary-error"},
+	} {
+		r.Started = now.Add(time.Duration(i-5) * time.Hour)
+		r.Finished = r.Started
+		if err := f.st.PutCleanupRun(ctx, id, r); err != nil {
+			t.Fatal(err)
+		}
+		d, err := f.srv.Service().PlatformNodeDetail(ctx, grantOp(), "box1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := d.Cleanup; c == nil || !c.FinishedAt.Equal(r.Finished) || c.OK != r.OK || c.Removed != len(r.Removed) || c.FreedBytes != r.FreedBytes {
+			t.Errorf("cleanup = %+v, want %s's", c, r.RunID)
+		}
+		if got := itemsOf(overviewOf(t, f), AttentionCleanup); (len(got) == 1) == r.OK {
+			t.Errorf("cleanup items after ok=%v: %q", r.OK, got)
+		}
+	}
+	o := overviewOf(t, f)
+	if !slices.Equal(o.NoAuthenticator, []string{"nadia"}) || len(itemsOf(o, AttentionAuthenticator)) != 1 {
+		t.Errorf("no authenticator = %v %q", o.NoAuthenticator, itemsOf(o, AttentionAuthenticator))
+	}
+	if o.Orgs != 1 || o.Accounts != 1 || o.PendingInvites != 0 {
+		t.Errorf("counts = %d %d %d", o.Orgs, o.Accounts, o.PendingInvites)
+	}
+	if strings.Contains(toJSON(t, o), "canary") {
+		t.Error("an image or an error text is shown")
+	}
+	_, err := f.srv.Service().PlatformNodeDetail(ctx, grantOp(), "nowhere")
+	wantKind(t, "an unknown node", err, KindNotFound)
+}
+
+// Nobody but an operator on the private listener reads either, and no
+// refusal names a node.
+func TestPlatformOverviewOperatorOnly(t *testing.T) {
+	h := newHoldFixture(t, "read", "deploy", "write", "secrets", "admin")
+	f := h.fixture
+	ctx := context.Background()
+	svc := f.srv.Service()
+	overNode(t, f, "hidden-node", time.Now())
+	owner := putMember(t, f.st, org, "olga", RoleOwner, false)
+	opal := putMember(t, f.st, org, "opal", RoleOwner, true)
+	one := Actor{Org: org, Name: "sam", Account: "sam", Source: SourceCLI, Access: testAccess(org, "sam", RoleDeployer)}
+	one.Access.Bindings[0].Scope = authz.BindingScope{Kind: authz.ScopeApp, App: scopeApps(t, f.st, "shop")["shop"]}
+
+	tokens := map[string]string{
+		"an owner who is no operator": putToken(t, f.st, org, owner.ID, kindPersonal, "o", []string{"admin"}, time.Time{}),
+		"an agent":                    h.agent.Token,
+		"an operator's agent":         putAgent(t, f.st, org, opal.ID, []string{"read", "admin"}, time.Time{}).Token,
+	}
+	opTok := putToken(t, f.st, org, opal.ID, kindPersonal, "p", []string{"admin"}, time.Time{})
+	pub := publicAPI(t, f)
+	for _, path := range []string{"/v1/platform/overview", "/v1/platform/nodes/hidden-node"} {
+		for who, tok := range tokens {
+			if code, body := postAs(t, f, http.MethodGet, path, tok, ""); code != http.StatusForbidden || strings.Contains(body, "hidden-node") {
+				t.Errorf("%s GET %s = %d %s", who, path, code, body)
+			}
+		}
+		req, err := http.NewRequest(http.MethodGet, pub.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+opTok)
+		req.Header.Set("X-Forwarded-For", addrA)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode < 400 {
+			t.Errorf("an operator on the public listener GET %s = %d", path, res.StatusCode)
+		}
+	}
+	cl := testClient(t, f.http.URL, opTok)
+	if o, err := cl.PlatformOverview(ctx); err != nil || nodeOf(t, o, "hidden-node").Cores != 4 {
+		t.Errorf("an operator's overview = %+v %v", o, err)
+	}
+	if d, err := cl.PlatformNode(ctx, "hidden-node"); err != nil || d.Node.Name != "hidden-node" {
+		t.Errorf("an operator's node = %+v %v", d, err)
+	}
+	// The service checks again, whatever the route did. (A public request's
+	// actor never has the operator flag: TestPublicActorsNeverOperators.)
+	for who, a := range map[string]Actor{"an admin": adminOf(org), "a member of one app": one} {
+		_, err := svc.PlatformOverview(ctx, a)
+		_, err2 := svc.PlatformNodeDetail(ctx, a, "hidden-node")
+		_, err3 := svc.PlatformNodeDetail(ctx, a, "nowhere")
+		for _, e := range []error{err, err2, err3} {
+			if kindOf(e) != KindForbidden || strings.Contains(e.Error(), "hidden-node") {
+				t.Errorf("%s: %v, want forbidden", who, e)
+			}
+		}
+	}
+}
+
+// Two organisations on one node: the operator reads their names and what
+// their volumes use, and nothing of what they hold.
+func TestPlatformOverviewNamesNoContent(t *testing.T) {
+	f, acme := twoOrgsDeployed(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	a, g := nodeAssignment(t, f, f.nodeID)
+	rep := Report{Generation: g, Disks: disksAt(10, 10)}
+	for _, c := range a.Containers {
+		rep.Containers = append(rep.Containers, ContainerState{Name: c.Name, State: "exited", Error: "canary-error of " + c.Name})
+	}
+	storeReport(t, f, f.nodeID, rep, time.Now())
+	nc := f.st.ForNode(f.nodeID)
+	at := time.Now().Add(-time.Minute).UTC()
+	for o, vols := range map[string][]store.VolumeUsage{
+		org:     {{Name: "canary-vol-1", UsedBytes: 30}, {Name: "canary-vol-2", UsedBytes: 12}},
+		acme.ID: {{Name: "canary-vol-3", UsedBytes: 100}}} {
+		if err := nc.PutVolumeUsage(ctx, o, vols, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.SetSecret(ctx, OwnerActor(acme.ID, SourceCLI), "shop", "CANARY_SECRET", "canary-value"); err != nil {
+		t.Fatal(err)
+	}
+	o := overviewOf(t, f)
+	d, err := svc.PlatformNodeDetail(ctx, grantOp(), "box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Volumes) != 2 || d.Volumes[0].Org != "acme" || d.Volumes[0].UsedBytes != 100 || !d.Volumes[0].At.Equal(at) ||
+		d.Volumes[1].Org != org || d.Volumes[1].UsedBytes != 42 {
+		t.Errorf("volumes = %+v", d.Volumes)
+	}
+	if n := d.Node; n.Apps != 3 || !slices.Equal(n.Orgs, []string{"acme", org}) || n.Containers == nil || n.Containers.Failed != len(a.Containers) {
+		t.Errorf("node = %s", toJSON(t, n))
+	}
+	out := strings.ToLower(toJSON(t, o) + toJSON(t, d))
+	words := []string{"canary", "shop", "galerie", ".test", "example.com", "nginx", "ghcr.io", "session_secret", "caddy"}
+	for _, c := range a.Containers {
+		words = append(words, strings.ToLower(c.Name), strings.ToLower(c.Image))
+	}
+	for _, v := range a.Volumes {
+		words = append(words, strings.ToLower(v.Name))
+	}
+	for _, w := range words {
+		if strings.Contains(out, w) {
+			t.Errorf("%q is in the answer: %s", w, out)
+		}
+	}
+}
+
+// Each read is one entry of the platform log.
+func TestPlatformOverviewAudited(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	ctx := context.Background()
+	overNode(t, f, "box1", clock.Now())
+	overNode(t, f, "box2", clock.Now())
+	before := len(platformEntries(t, f, ""))
+	overviewOf(t, f)
+	if es := platformEntries(t, f, "platform.overview"); len(es) != 1 || es[0].Actor != "alice" || es[0].Target != platformOrg {
+		t.Errorf("platform.overview entries = %+v", es)
+	}
+	if _, err := f.srv.Service().PlatformNodeDetail(ctx, grantOp(), "box1"); err != nil {
+		t.Fatal(err)
+	}
+	if es := platformEntries(t, f, "platform.node"); len(es) != 1 || es[0].Target != "n-box1" {
+		t.Errorf("platform.node entries = %+v", es)
+	}
+	if n := len(platformEntries(t, f, "")) - before; n != 2 {
+		t.Errorf("two reads made %d entries", n)
+	}
+}
+
+// The operator's list of nodes has the same figures, by name.
+func TestPlatformNodesHasFigures(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	storeReport(t, f, overNode(t, f, "b", clock.Now()), Report{Disks: disksAt(96, 10)}, clock.Now())
+	overNode(t, f, "a", clock.Now())
+	ns, err := f.srv.Service().PlatformNodes(context.Background(), grantOp())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ns) != 2 || ns[0].Name != "a" || ns[0].Disks != nil || !ns[1].Online || len(ns[1].Disks) != 2 {
+		t.Errorf("nodes = %s", toJSON(t, ns))
+	}
+}

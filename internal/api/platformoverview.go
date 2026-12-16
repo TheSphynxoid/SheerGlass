@@ -1,0 +1,710 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+)
+
+// The operator's overview: every node's state, disks, memory and
+// containers, and what needs attention, as one read.
+//
+// What isn't known is said to be unknown (null, or a state of its own),
+// never 0 and never fine, and a figure that is no longer fresh is in no
+// total and raises no item. A node's report is read as the alerts read it
+// (nodeOnline, reportFresh, diskLevel, watchView), so the page and the notifications
+// agree. One node whose report or stored assignment can't be read has
+// unknown figures; the others answer as usual.
+//
+// An operator sees names of nodes and organisations and counts, never an
+// organisation's content: no volume, domain, env, image or container name,
+// and no error text of a node's.
+
+// PlatformDisk is one measured filesystem of a node. Name is "docker"
+// (Docker's root), "data" (the data root), or "docker+data" when both are
+// on one filesystem.
+type PlatformDisk struct {
+	Name       string `json:"name"`
+	UsedBytes  int64  `json:"used_bytes"`
+	TotalBytes int64  `json:"total_bytes"`
+}
+
+// The parts of a node's records in PlatformNode.Unreadable.
+const (
+	UnreadableReport     = "report"
+	UnreadableAssignment = "assignment"
+)
+
+// The kinds of PlatformAttention.
+const (
+	AttentionDisk          = "disk"
+	AttentionNode          = "node"
+	AttentionSelfBackup    = "self-backup"
+	AttentionCertificate   = "certificate"
+	AttentionVersion       = "version"
+	AttentionCleanup       = "cleanup"
+	AttentionAuthenticator = "authenticator"
+)
+
+// PlatformAttention is one thing an operator should look at: its kind (an
+// Attention constant), its severity (critical or warning), the node it is
+// about ("" for the box) and a sentence.
+type PlatformAttention struct {
+	Kind     string `json:"kind"`
+	Severity string `json:"severity"`
+	Node     string `json:"node,omitempty"`
+	Message  string `json:"message"`
+}
+
+// PlatformDiskTotals adds up the disks of the nodes counted.
+type PlatformDiskTotals struct {
+	UsedBytes  int64 `json:"used_bytes"`
+	FreeBytes  int64 `json:"free_bytes"`
+	TotalBytes int64 `json:"total_bytes"`
+}
+
+// PlatformMemoryTotals adds up the machines' cores and memory (as of their
+// join) and what the containers' limits set aside, over NodesCounted nodes:
+// those whose assignment could be read, online or not.
+type PlatformMemoryTotals struct {
+	NodesCounted     int     `json:"nodes_counted"`
+	Cores            int     `json:"cores"`
+	MemoryMB         int     `json:"memory_mb"`
+	CoresSetAside    float64 `json:"cores_set_aside"`
+	MemorySetAsideMB int     `json:"memory_set_aside_mb"`
+	NoLimit          int     `json:"no_limit"`
+}
+
+// PlatformTotals are the box's sums. NodesCounted is how many of the Nodes
+// are in Disks: those with fresh figures of both filesystems. Disks and
+// Memory are null when no node is counted.
+type PlatformTotals struct {
+	Nodes        int                   `json:"nodes"`
+	NodesOnline  int                   `json:"nodes_online"`
+	NodesCounted int                   `json:"nodes_counted"`
+	Disks        *PlatformDiskTotals   `json:"disks"`
+	Memory       *PlatformMemoryTotals `json:"memory"`
+}
+
+// SelfUnknown is PlatformSelfBackup's state when it can't be told; the
+// others are backup.SelfState's.
+const SelfUnknown = "unknown"
+
+// PlatformSelfBackup is the control plane's own off-box backup: its state,
+// its target's name and its latest run that succeeded (zero: none).
+type PlatformSelfBackup struct {
+	State  string    `json:"state"`
+	Target string    `json:"target,omitempty"`
+	LastOK time.Time `json:"last_ok,omitzero"`
+}
+
+// The states of PlatformCertificate.
+const (
+	CertOK         = "ok"
+	CertExpiring   = "expiring"   // within certWarnBefore, or expired
+	CertUnreadable = "unreadable" // the last check could not read it
+	CertCloudflare = "cloudflare" // a tunnel: the certificate is Cloudflare's
+	CertOff        = "off"        // no public entry
+	CertUnknown    = "unknown"    // not checked yet
+)
+
+// PlatformCertificate is the public entry's certificate as the last check
+// read it, at CheckedAt.
+type PlatformCertificate struct {
+	State     string    `json:"state"`
+	Expires   time.Time `json:"expires,omitzero"`
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+}
+
+// PlatformRelease is the running version and the newest release the box
+// knows ("": none, the release check has not answered), seen at CheckedAt.
+// Available is that release when it is newer than the running one, and Patch
+// the newest patch of the running minor beside it.
+type PlatformRelease struct {
+	Running   string    `json:"running"`
+	Newest    string    `json:"newest,omitempty"`
+	Available string    `json:"available,omitempty"`
+	Patch     string    `json:"patch,omitempty"`
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+}
+
+// PlatformOverview is the answer of GET /v1/platform/overview. Nodes are
+// worst first, and Attention critical first. NoAuthenticator names the
+// owner, admin and operator accounts with no confirmed authenticator (null:
+// it could not be told).
+type PlatformOverview struct {
+	Nodes           []PlatformNode      `json:"nodes"`
+	Totals          PlatformTotals      `json:"totals"`
+	Attention       []PlatformAttention `json:"attention"`
+	SelfBackup      PlatformSelfBackup  `json:"self_backup"`
+	Certificate     PlatformCertificate `json:"certificate"`
+	Release         PlatformRelease     `json:"release"`
+	NoAuthenticator []string            `json:"no_authenticator"`
+	Orgs            int                 `json:"orgs"`
+	Accounts        int                 `json:"accounts"`
+	PendingInvites  int                 `json:"pending_invites"`
+}
+
+// OrgVolumes is the measured use of an organisation's volumes on a node,
+// added up, and when the oldest of the figures was reported.
+type OrgVolumes struct {
+	Org       string    `json:"org"`
+	UsedBytes int64     `json:"used_bytes"`
+	At        time.Time `json:"at"`
+}
+
+// PlatformCleanup is a node's image cleanup run, counted: no image is
+// named.
+type PlatformCleanup struct {
+	OK         bool      `json:"ok"`
+	FinishedAt time.Time `json:"finished_at"`
+	Removed    int       `json:"removed"`
+	FreedBytes int64     `json:"freed_bytes"`
+}
+
+// PlatformNodeDetail is the answer of GET /v1/platform/nodes/{node}.
+// Volumes are largest first; an organisation of the node that is not among
+// them has no measured volume there. Cleanup is the node's last image
+// cleanup (null: none is known).
+type PlatformNodeDetail struct {
+	Node    PlatformNode     `json:"node"`
+	Volumes []OrgVolumes     `json:"volumes"`
+	Cleanup *PlatformCleanup `json:"cleanup"`
+}
+
+// PlatformOverview is what an operator can know of the box at once: every
+// node, worst first, the sums of what is known, and what needs attention.
+// It needs PermOperator. Audited as platform.overview in the platform log.
+func (s *Service) PlatformOverview(ctx context.Context, a Actor) (PlatformOverview, error) {
+	ctx = a.with(ctx)
+	if err := needOperator(a); err != nil {
+		return PlatformOverview{}, err
+	}
+	fail := func(err error) (PlatformOverview, error) {
+		return PlatformOverview{}, fmt.Errorf("api: platform overview: %w", err)
+	}
+	now := s.now()
+	nodes, err := s.everyNode(ctx, now)
+	if err != nil {
+		return fail(err)
+	}
+	slices.SortFunc(nodes, worstFirst)
+	out := PlatformOverview{Nodes: nodes, Totals: platformTotals(nodes), Certificate: s.platformCertificate(ctx, now)}
+	versions, seen := s.published(ctx, false)
+	out.Release = PlatformRelease{Running: s.version, Newest: newestRelease(versions),
+		Available: s.UpdateAvailable(""), Patch: s.PatchAvailable("")}
+	if out.Release.Newest != "" {
+		out.Release.CheckedAt = seen
+	}
+	out.SelfBackup = PlatformSelfBackup{State: SelfUnknown}
+	if target, last, lastOK, err := s.selfBackupRuns(ctx, s.systemScope(s.settings.DefaultOrg())); err == nil {
+		out.SelfBackup = PlatformSelfBackup{State: backup.SelfState(target, last, now), Target: target, LastOK: lastOK}
+	} else {
+		logOnce("sheerglassd: api: platform overview: the state of SheerGlass's own backup can't be read")
+	}
+	// Not ready with no account missing: it could not be told.
+	if ready, missing := s.PublicHostnameReady(ctx); ready || len(missing) > 0 {
+		out.NoAuthenticator = append([]string{}, missing...)
+	}
+	orgs, err := s.st.Orgs(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	accounts, err := s.st.Accounts(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	if out.PendingInvites, err = s.st.PendingInvites(ctx, now); err != nil {
+		return fail(err)
+	}
+	out.Orgs, out.Accounts = len(orgs), len(accounts)
+	if out.Attention, err = s.platformAttention(ctx, out, now); err != nil {
+		return fail(err)
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.overview", Target: platformOrg,
+		Data: map[string]any{"method": "PlatformOverview", "nodes": len(nodes)}}); err != nil {
+		return fail(err)
+	}
+	return out, nil
+}
+
+// PlatformNodeDetail is one node as the operator sees it, with what each
+// organisation's volumes use there and its last image cleanup. It needs
+// PermOperator; KindNotFound for a name no node has. Audited as
+// platform.node in the platform log.
+func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) (PlatformNodeDetail, error) {
+	ctx = a.with(ctx)
+	if err := needOperator(a); err != nil {
+		return PlatformNodeDetail{}, err
+	}
+	fail := func(err error) (PlatformNodeDetail, error) {
+		return PlatformNodeDetail{}, fmt.Errorf("api: platform node: %w", err)
+	}
+	nodes, err := s.st.AllNodes(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	i := slices.IndexFunc(nodes, func(n store.Node) bool { return n.Name == node })
+	if i < 0 {
+		return PlatformNodeDetail{}, serviceErr(KindNotFound, "no node %q", typedName(node))
+	}
+	slugs, err := s.orgSlugs(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	out := PlatformNodeDetail{Volumes: []OrgVolumes{}}
+	if out.Node, err = s.platformNode(ctx, nodes[i], slugs, s.now()); err != nil {
+		return fail(err)
+	}
+	grants, err := s.st.NodeGrants(ctx, nodes[i].ID)
+	if err != nil {
+		return fail(err)
+	}
+	for _, o := range grants {
+		used, at, err := s.systemScope(o).NodeVolumeUse(ctx, nodes[i].ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // none measured
+		}
+		if err != nil {
+			return fail(err)
+		}
+		out.Volumes = append(out.Volumes, OrgVolumes{Org: slugOf(slugs, o), UsedBytes: used, At: at})
+	}
+	slices.SortFunc(out.Volumes, func(a, b OrgVolumes) int {
+		return cmp.Or(cmp.Compare(b.UsedBytes, a.UsedBytes), strings.Compare(a.Org, b.Org))
+	})
+	if out.Cleanup, err = s.lastCleanup(ctx, nodes[i].ID); err != nil {
+		return fail(err)
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.node", Target: nodes[i].ID,
+		Data: map[string]any{"method": "PlatformNodeDetail", "node": nodes[i].Name}}); err != nil {
+		return fail(err)
+	}
+	return out, nil
+}
+
+// everyNode is every node of the box at now, by name.
+func (s *Service) everyNode(ctx context.Context, now time.Time) ([]PlatformNode, error) {
+	nodes, err := s.st.AllNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	slugs, err := s.orgSlugs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PlatformNode, 0, len(nodes))
+	for _, n := range nodes {
+		p, err := s.platformNode(ctx, n, slugs, now)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// platformNode is n at now. A report or an assignment that can't be read
+// leaves its figures unknown and is named in Unreadable: it fails nothing.
+func (s *Service) platformNode(ctx context.Context, n store.Node, slugs map[string]string, now time.Time) (PlatformNode, error) {
+	p := PlatformNode{ID: n.ID, Name: n.Name, Orgs: []string{}, LastSeen: n.LastSeen, Online: nodeOnline(n, now),
+		Cores: n.CPUs, MemoryMB: n.MemoryMB, bestEffort: bestEffort(n)}
+	grants, err := s.st.NodeGrants(ctx, n.ID)
+	if err != nil {
+		return p, err
+	}
+	for _, o := range grants {
+		use, err := s.systemScope(o).NodeUse(ctx, n.ID, now)
+		if err != nil {
+			return p, err
+		}
+		p.Apps += len(use.Apps)
+		p.Orgs = append(p.Orgs, slugOf(slugs, o))
+	}
+	slices.Sort(p.Orgs)
+
+	p.Agent = s.follow.versionAt(nodeKey(n.ID), now)
+	p.Behind = olderRelease(p.Agent, s.version)
+
+	asg, asgErr := s.setAside(ctx, n.ID)
+	if asgErr == nil {
+		p.CoresSetAside, p.MemorySetAsideMB, p.NoLimit = &asg.cores, &asg.memoryMB, &asg.noLimit
+	}
+	rep, at, repErr := s.storedReport(ctx, n.ID)
+	found := !errors.Is(repErr, store.ErrNotFound)
+	if err := ctx.Err(); err != nil {
+		return p, err // the read was given up: that says nothing of the node
+	}
+	if repErr != nil && found {
+		p.unreadable(UnreadableReport)
+	}
+	if asgErr != nil {
+		p.unreadable(UnreadableAssignment)
+	}
+	if repErr != nil {
+		p.Stale = !p.Online
+		return p, nil
+	}
+	p.ReportedAt = at
+	p.Stale = !p.Online || !reportFresh(at, s.view.startedAt(), now)
+	p.Disks = platformDisks(rep.Disks)
+	// What a container does now is known only from a fresh report, and
+	// whether one is missing only with the assignment.
+	if !p.Stale && !rep.ContainersUnknown && asgErr == nil {
+		c := asg.count(rep)
+		p.Containers = &c
+	}
+	return p, nil
+}
+
+// unreadable notes that n's stored what can't be read, in n and, once an
+// hour, in the log: without the error, which may quote the record.
+func (n *PlatformNode) unreadable(what string) {
+	n.Unreadable = append(n.Unreadable, what)
+	logOnce("sheerglassd: api: node " + n.ID + ": its stored " + what + " can't be read; its figures are unknown")
+}
+
+// storedReport is node nodeID's latest report and when it was made;
+// store.ErrNotFound when it made none.
+func (s *Service) storedReport(ctx context.Context, nodeID string) (Report, time.Time, error) {
+	var rep Report
+	body, at, err := s.st.NodeReportOf(ctx, nodeID)
+	if err != nil {
+		return rep, time.Time{}, err
+	}
+	if json.Unmarshal([]byte(body), &rep) != nil {
+		return Report{}, time.Time{}, errors.New("the report does not parse")
+	}
+	return rep, at, nil
+}
+
+// nodeSetAside is what a node's stored assignment sets aside: its
+// containers' limits added up, and how many have no memory limit. names are
+// its containers, each with its pending rename's prior name.
+type nodeSetAside struct {
+	generation int64
+	cores      float64
+	memoryMB   int
+	noLimit    int
+	names      [][2]string
+}
+
+// setAside reads node nodeID's stored assignment; nothing is set aside on a
+// node with none. Only names and limits are decoded: the assignment's
+// values, files and images are not.
+func (s *Service) setAside(ctx context.Context, nodeID string) (nodeSetAside, error) {
+	body, gen, err := s.st.Assignment(ctx, nodeID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nodeSetAside{}, nil
+	}
+	if err != nil {
+		return nodeSetAside{}, err
+	}
+	var a struct {
+		Containers []struct {
+			Name      string  `json:"name"`
+			PriorName string  `json:"prior_name"`
+			CPUs      float64 `json:"cpus"`
+			MemoryMB  int     `json:"memory_mb"`
+		} `json:"containers"`
+	}
+	if json.Unmarshal(body, &a) != nil {
+		return nodeSetAside{}, errors.New("the assignment does not parse")
+	}
+	out := nodeSetAside{generation: gen}
+	for _, c := range a.Containers {
+		out.cores += c.CPUs
+		out.memoryMB += c.MemoryMB
+		if c.MemoryMB <= 0 {
+			out.noLimit++
+		}
+		out.names = append(out.names, [2]string{c.Name, c.PriorName})
+	}
+	out.cores = roundCores(out.cores)
+	return out, nil
+}
+
+// roundCores drops what adding fractions leaves behind (0.1 + 0.2).
+func roundCores(c float64) float64 { return math.Round(c*1000) / 1000 }
+
+// count counts rep's containers. One that is assigned and that a report of
+// the assignment lacks is failed, as it is down for service.down.
+func (a nodeSetAside) count(rep Report) ContainerCounts {
+	cs := make([]NodeContainer, 0, len(rep.Containers))
+	there := map[string]bool{}
+	for _, c := range rep.Containers {
+		cs = append(cs, NodeContainer{ContainerState: c})
+		there[c.Name] = true
+	}
+	n := CountContainers(cs)
+	if rep.Generation < a.generation {
+		return n
+	}
+	for _, name := range a.names {
+		if !there[name[0]] && (name[1] == "" || !there[name[1]]) {
+			n.Failed++
+		}
+	}
+	return n
+}
+
+// platformDisks are ds, the filesystems a node reported, without those that
+// say nothing (diskLevel); nil for none. An agent measures Docker's root
+// and the data root, and reports one filesystem twice when both are on it.
+// The report doesn't say so, so two whose total and used bytes each differ
+// by less than 1% are taken as one: the fuller reading, so it says what the
+// alerts say. Two disks of one size, equally full, are then counted once.
+func platformDisks(ds []DiskUsage) []PlatformDisk {
+	var out []PlatformDisk
+	for _, d := range ds {
+		if _, _, ok := diskLevel(d.UsedBytes, d.TotalBytes); ok {
+			out = append(out, PlatformDisk(d))
+		}
+	}
+	near := func(a, b int64) bool {
+		return a == b || math.Abs(float64(a)-float64(b)) < 0.01*float64(max(a, b))
+	}
+	if len(out) == 2 && near(out[0].TotalBytes, out[1].TotalBytes) && near(out[0].UsedBytes, out[1].UsedBytes) {
+		one := out[0]
+		if out[1].full() > one.full() {
+			one = out[1]
+		}
+		one.Name = oneDisk
+		return []PlatformDisk{one}
+	}
+	return out
+}
+
+// oneDisk is the name of a filesystem that holds both roots.
+const oneDisk = "docker+data"
+
+// full is how full d is, from 0 to 1.
+func (d PlatformDisk) full() float64 { return float64(d.UsedBytes) / float64(d.TotalBytes) }
+
+// disksKnown is whether n has fresh figures of both filesystems.
+func (n PlatformNode) disksKnown() bool {
+	return !n.Stale && (len(n.Disks) == 2 || len(n.Disks) == 1 && n.Disks[0].Name == oneDisk)
+}
+
+// worstFirst orders nodes: a critical disk, offline, a disk at the warning,
+// a disk that isn't known, then the rest; within each the fullest first,
+// then by name. Only a fresh figure counts.
+func worstFirst(a, b PlatformNode) int {
+	rank := func(n PlatformNode) (int, float64) {
+		var worst notify.Severity
+		fullest := -1.0
+		if !n.Stale {
+			for _, d := range n.Disks {
+				_, sev, _ := diskLevel(d.UsedBytes, d.TotalBytes)
+				worst, fullest = notify.Max(worst, sev), max(fullest, d.full())
+			}
+		}
+		switch {
+		case worst == notify.Critical:
+			return 0, fullest
+		case !n.Online:
+			return 1, fullest
+		case worst == notify.Warning:
+			return 2, fullest
+		case !n.disksKnown():
+			return 3, fullest
+		}
+		return 4, fullest
+	}
+	ra, fa := rank(a)
+	rb, fb := rank(b)
+	return cmp.Or(cmp.Compare(ra, rb), cmp.Compare(fb, fa), strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
+}
+
+// platformTotals adds up what is known of nodes.
+func platformTotals(nodes []PlatformNode) PlatformTotals {
+	t := PlatformTotals{Nodes: len(nodes)}
+	for _, n := range nodes {
+		if n.Online {
+			t.NodesOnline++
+		}
+		if n.disksKnown() {
+			if t.Disks == nil {
+				t.Disks = &PlatformDiskTotals{}
+			}
+			t.NodesCounted++
+			for _, d := range n.Disks {
+				t.Disks.UsedBytes += d.UsedBytes
+				t.Disks.TotalBytes += d.TotalBytes
+				t.Disks.FreeBytes += max(d.TotalBytes-d.UsedBytes, 0)
+			}
+		}
+		if n.MemorySetAsideMB != nil {
+			if t.Memory == nil {
+				t.Memory = &PlatformMemoryTotals{}
+			}
+			m := t.Memory
+			m.NodesCounted++
+			m.Cores += n.Cores
+			m.MemoryMB += n.MemoryMB
+			m.CoresSetAside = roundCores(m.CoresSetAside + *n.CoresSetAside)
+			m.MemorySetAsideMB += *n.MemorySetAsideMB
+			m.NoLimit += *n.NoLimit
+		}
+	}
+	return t
+}
+
+// lastCleanup is node nodeID's latest image cleanup run; nil when there is
+// none or it can't be read.
+func (s *Service) lastCleanup(ctx context.Context, nodeID string) (*PlatformCleanup, error) {
+	rs, err := s.st.CleanupRuns(ctx, nodeID, 1)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		logOnce("sheerglassd: api: node " + nodeID + ": its last image cleanup can't be read")
+		return nil, nil
+	}
+	if len(rs) == 0 {
+		return nil, nil
+	}
+	return &PlatformCleanup{OK: rs[0].OK, FinishedAt: rs[0].Finished, Removed: len(rs[0].Removed), FreedBytes: rs[0].FreedBytes}, nil
+}
+
+// platformCertificate is the public entry's certificate at now, from the
+// watcher's last reading (watchCert).
+func (s *Service) platformCertificate(ctx context.Context, now time.Time) PlatformCertificate {
+	snap, err := s.snapshot(ctx, s.settings.DefaultOrg())
+	if err != nil {
+		logOnce("sheerglassd: api: platform overview: the public entry's settings can't be read")
+		return PlatformCertificate{State: CertUnknown}
+	}
+	switch {
+	case snap.Public.Mode == settings.PublicTunnel:
+		return PlatformCertificate{State: CertCloudflare}
+	case snap.Public.Mode != settings.PublicDirect || snap.Public.Hostname == "":
+		return PlatformCertificate{State: CertOff}
+	}
+	r := s.view.certificate()
+	out := PlatformCertificate{Expires: r.notAfter, CheckedAt: r.at}
+	switch {
+	case r.at.IsZero() || r.host != snap.Public.Hostname:
+		return PlatformCertificate{State: CertUnknown} // another host's reading says nothing of this one
+	case r.notAfter.IsZero():
+		out.State = CertUnreadable
+	case certExpires(r.notAfter, now):
+		out.State = CertExpiring
+	default:
+		out.State = CertOK
+	}
+	return out
+}
+
+// platformAttention lists what of o needs an operator, critical first, then
+// by kind and in o's order of nodes. An item that has an alert has its
+// severity and its words.
+func (s *Service) platformAttention(ctx context.Context, o PlatformOverview, now time.Time) ([]PlatformAttention, error) {
+	out := []PlatformAttention{}
+	add := func(kind string, sev notify.Severity, node, message string) {
+		out = append(out, PlatformAttention{Kind: kind, Severity: string(sev), Node: node, Message: message})
+	}
+	for _, n := range o.Nodes {
+		if n.Stale {
+			continue
+		}
+		for _, d := range n.Disks {
+			if pct, sev, _ := diskLevel(d.UsedBytes, d.TotalBytes); sev != "" {
+				add(AttentionDisk, sev, n.Name, notify.Title(notify.Event{Kind: notify.DiskLow, NodeName: n.Name, Subject: d.Name, Percent: pct}))
+			}
+		}
+	}
+	for _, n := range o.Nodes {
+		if nodeSilent(n.LastSeen, now) && !s.view.holds(n.ID) {
+			add(AttentionNode, downSeverity(n.bestEffort), n.Name, notify.Title(notify.Event{Kind: notify.NodeDown, NodeName: n.Name}))
+		}
+	}
+	switch o.SelfBackup.State {
+	case backup.SelfProtected:
+	case backup.SelfNone:
+		add(AttentionSelfBackup, notify.Warning, "", "SheerGlass's own state is not backed up off-box")
+	case backup.SelfNever:
+		add(AttentionSelfBackup, notify.Warning, "", "the off-box backup of SheerGlass's own state has not run yet")
+	case backup.SelfFailed:
+		add(AttentionSelfBackup, notify.BackupFailed.Severity(), "", "the last off-box backup of SheerGlass's own state failed")
+	case backup.SelfStale:
+		add(AttentionSelfBackup, notify.Warning, "", "SheerGlass's own state was last backed up off-box over a day ago")
+	default:
+		add(AttentionSelfBackup, notify.Warning, "", "it is not known whether SheerGlass's own state is backed up off-box")
+	}
+	switch c := o.Certificate; c.State {
+	case CertExpiring:
+		verb := "expires "
+		if !c.Expires.After(now) {
+			verb = "expired "
+		}
+		add(AttentionCertificate, notify.CertExpiring.Severity(), "", "the public entry's certificate "+verb+c.Expires.UTC().Format("2006-01-02"))
+	case CertUnreadable:
+		add(AttentionCertificate, notify.Warning, "", "the public entry's certificate could not be read")
+	}
+	for _, n := range o.Nodes {
+		if n.Online && n.Behind {
+			add(AttentionVersion, notify.Warning, n.Name, "node "+n.Name+": its agent is "+n.Agent+", older than the server's "+s.version)
+		}
+	}
+	for _, n := range o.Nodes {
+		c, err := s.lastCleanup(ctx, n.ID)
+		if err != nil {
+			return nil, err
+		}
+		if c != nil && !c.OK {
+			add(AttentionCleanup, notify.CleanupFailed.Severity(), n.Name, notify.Title(notify.Event{Kind: notify.CleanupFailed, NodeName: n.Name}))
+		}
+	}
+	switch k := len(o.NoAuthenticator); {
+	case k == 1:
+		add(AttentionAuthenticator, notify.Warning, "", "1 account has no authenticator")
+	case k > 1:
+		add(AttentionAuthenticator, notify.Warning, "", fmt.Sprintf("%d accounts have no authenticator", k))
+	}
+	slices.SortStableFunc(out, func(a, b PlatformAttention) int {
+		critical := func(x PlatformAttention) int {
+			if x.Severity == string(notify.Critical) {
+				return 0
+			}
+			return 1
+		}
+		return critical(a) - critical(b)
+	})
+	return out, nil
+}
+
+// The HTTP handlers.
+
+// handlePlatformOverview answers GET /v1/platform/overview.
+func (s *Server) handlePlatformOverview(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.PlatformOverview(r.Context(), p.as(r.Context()))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handlePlatformNode answers GET /v1/platform/nodes/{node}.
+func (s *Server) handlePlatformNode(w http.ResponseWriter, r *http.Request, p principal) {
+	out, err := s.PlatformNodeDetail(r.Context(), p.as(r.Context()), r.PathValue("node"))
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}

@@ -350,26 +350,40 @@ func appsByData(ctx context.Context, sc *store.Scoped) (map[string]string, error
 // unless the state is backup.SelfProtected. Its runs are the platform's
 // own (backup.SelfApp): sc must be a handle on every app.
 func (s *Service) selfBackupStatus(ctx context.Context, sc *store.Scoped) (line, state, target string, err error) {
-	snap, err := s.snapshot(ctx, sc.Org())
+	target, last, _, err := s.selfBackupRuns(ctx, sc)
 	if err != nil {
 		return "", "", "", err
+	}
+	now := time.Now()
+	return backup.SelfStatus(target, last, now), backup.SelfState(target, last, now), target, nil
+}
+
+// selfBackupRuns is the control plane's off-box target's name ("" when
+// none), its latest backup run there (nil: none yet) and when the latest
+// one that succeeded ran (zero: none did). sc is selfBackupStatus's.
+func (s *Service) selfBackupRuns(ctx context.Context, sc *store.Scoped) (target string, last *backup.Result, lastOK time.Time, err error) {
+	snap, err := s.snapshot(ctx, sc.Org())
+	if err != nil {
+		return "", nil, time.Time{}, err
 	}
 	t, ok := backup.SelfTargetConf(snap.Backup)
 	if !ok {
-		return backup.NoSelfBackup, backup.SelfNone, "", nil
+		return "", nil, time.Time{}, nil
 	}
 	runs, err := runs(ctx, sc, backup.SelfApp, backup.SelfResource)
 	if err != nil {
-		return "", "", "", err
+		return "", nil, time.Time{}, err
 	}
-	var last *backup.Result
 	for i := range runs {
-		if runs[i].Target == t.Name && runs[i].Kind == backup.KindBackup {
-			last = &runs[i]
+		if runs[i].Target != t.Name || runs[i].Kind != backup.KindBackup {
+			continue
+		}
+		last = &runs[i]
+		if last.OK {
+			lastOK = last.At
 		}
 	}
-	now := time.Now()
-	return backup.SelfStatus(t.Name, last, now), backup.SelfState(t.Name, last, now), t.Name, nil
+	return t.Name, last, lastOK, nil
 }
 
 // backupWarnings are the warnings of org's backups: the state not backed

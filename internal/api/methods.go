@@ -278,6 +278,9 @@ var methodTable = map[string]methodDecl{
 	"PlatformNodes":   {check: operatorCheck(), risk: notRisky, reads: true},
 	"GrantNode":       {check: operatorCheck(), risk: always("let an organisation use a node"), notForAgents: "grant nodes"},
 	"RevokeNodeGrant": {check: operatorCheck(), risk: always("take a node away from an organisation"), notForAgents: "revoke node grants"},
+	// The operator's overview: the box's figures, no organisation's content.
+	"PlatformOverview":   {check: operatorCheck(), risk: notRisky, reads: true},
+	"PlatformNodeDetail": {check: operatorCheck(), risk: notRisky, reads: true},
 	// The box's hosts: which organisation each assigned host is for.
 	"PlatformHosts": {check: operatorCheck(), risk: notRisky, reads: true},
 	"AssignHost":    {check: operatorCheck(), risk: always("assign a hostname to an organisation"), notForAgents: "assign hostnames"},

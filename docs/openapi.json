@@ -546,6 +546,21 @@
         },
         "type": "object"
       },
+      "ContainerCounts": {
+        "description": "ContainerCounts is how many containers are running, restarting or failed.",
+        "properties": {
+          "failed": {
+            "type": "integer"
+          },
+          "restarting": {
+            "type": "integer"
+          },
+          "running": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "ContainerState": {
         "description": "ContainerState is the observed state of one managed container.",
         "properties": {
@@ -1739,6 +1754,22 @@
         },
         "type": "object"
       },
+      "OrgVolumes": {
+        "description": "OrgVolumes is the measured use of an organisation's volumes on a node, added up, and when the oldest of the figures was reported.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "used_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "PSRow": {
         "description": "PSRow is one container of a ps listing. The JSON carries the table's fields and, for PlatformPS alone, the organisation.",
         "properties": {
@@ -1773,6 +1804,90 @@
         },
         "type": "object"
       },
+      "PlatformAttention": {
+        "description": "PlatformAttention is one thing an operator should look at: its kind (an Attention constant), its severity (critical or warning), the node it is about (\"\" for the box) and a sentence.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformCertificate": {
+        "description": "PlatformCertificate is the public entry's certificate as the last check read it, at CheckedAt.",
+        "properties": {
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformCleanup": {
+        "description": "PlatformCleanup is a node's image cleanup run, counted: no image is named.",
+        "properties": {
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "freed_bytes": {
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "removed": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformDisk": {
+        "description": "PlatformDisk is one measured filesystem of a node. Name is \"docker\" (Docker's root), \"data\" (the data root), or \"docker+data\" when both are on one filesystem.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "used_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformDiskTotals": {
+        "description": "PlatformDiskTotals adds up the disks of the nodes counted.",
+        "properties": {
+          "free_bytes": {
+            "type": "integer"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "used_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "PlatformHost": {
         "description": "PlatformHost is an assigned host as the operator sees it: the organisation (a slug) it is assigned to and whether an app of that organisation serves it (or, for a subtree, a name under it).",
         "properties": {
@@ -1798,11 +1913,61 @@
         },
         "type": "object"
       },
-      "PlatformNode": {
-        "description": "PlatformNode is a node as the operator sees it: the organisations it is granted to (by slug), when its agent last polled and how many apps, of every organisation, it holds.",
+      "PlatformMemoryTotals": {
+        "description": "PlatformMemoryTotals adds up the machines' cores and memory (as of their join) and what the containers' limits set aside, over NodesCounted nodes: those whose assignment could be read, online or not.",
         "properties": {
+          "cores": {
+            "type": "integer"
+          },
+          "cores_set_aside": {
+            "type": "number"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "memory_set_aside_mb": {
+            "type": "integer"
+          },
+          "no_limit": {
+            "type": "integer"
+          },
+          "nodes_counted": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformNode": {
+        "description": "PlatformNode is a node as the operator sees it: the organisations it is granted to (by slug), when its agent last polled, how many apps, of every organisation, it holds, and what is known of the machine (platformoverview.go). What isn't known is null, or \"\" for Agent.",
+        "properties": {
+          "agent": {
+            "description": "Agent is the agent's version (\"\": unknown); Behind says it is an older release than the server's.",
+            "type": "string"
+          },
           "apps": {
             "type": "integer"
+          },
+          "behind": {
+            "type": "boolean"
+          },
+          "containers": {
+            "$ref": "#/components/schemas/ContainerCounts",
+            "description": "Containers counts the node's containers in a fresh report; null when their state is not known."
+          },
+          "cores": {
+            "description": "Cores and MemoryMB are the machine's, as of its join.",
+            "type": "integer"
+          },
+          "cores_set_aside": {
+            "description": "CoresSetAside and MemorySetAsideMB add up the limits of the containers assigned to the node, SheerGlass's own included, and NoLimit counts those with no memory limit. Null when the assignment can't be read.",
+            "type": "number"
+          },
+          "disks": {
+            "description": "Disks are the filesystems the node measured, fresh or stale; null when it reported none. One that is not listed is not known.",
+            "items": {
+              "$ref": "#/components/schemas/PlatformDisk"
+            },
+            "type": "array"
           },
           "id": {
             "type": "string"
@@ -1811,12 +1976,58 @@
             "format": "date-time",
             "type": "string"
           },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "memory_set_aside_mb": {
+            "type": "integer"
+          },
           "name": {
             "type": "string"
+          },
+          "no_limit": {
+            "type": "integer"
+          },
+          "online": {
+            "description": "Online is whether the node polled within NodeOnlineWithin.",
+            "type": "boolean"
           },
           "orgs": {
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "reported_at": {
+            "description": "ReportedAt is when its latest report was made (zero: it made none, or it can't be read). Stale says that what the node reported may no longer be so: the report is old or from before SheerGlass started, or the node is offline.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "unreadable": {
+            "description": "Unreadable names the node's records that are there but can't be read (\"report\", \"assignment\"): why their figures are unknown.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformNodeDetail": {
+        "description": "PlatformNodeDetail is the answer of GET /v1/platform/nodes/{node}. Volumes are largest first; an organisation of the node that is not among them has no measured volume there. Cleanup is the node's last image cleanup (null: none is known).",
+        "properties": {
+          "cleanup": {
+            "$ref": "#/components/schemas/PlatformCleanup"
+          },
+          "node": {
+            "$ref": "#/components/schemas/PlatformNode"
+          },
+          "volumes": {
+            "items": {
+              "$ref": "#/components/schemas/OrgVolumes"
             },
             "type": "array"
           }
@@ -1846,6 +2057,110 @@
           },
           "usage": {
             "$ref": "#/components/schemas/Usage"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformOverview": {
+        "description": "PlatformOverview is the answer of GET /v1/platform/overview. Nodes are worst first, and Attention critical first. NoAuthenticator names the owner, admin and operator accounts with no confirmed authenticator (null: it could not be told).",
+        "properties": {
+          "accounts": {
+            "type": "integer"
+          },
+          "attention": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformAttention"
+            },
+            "type": "array"
+          },
+          "certificate": {
+            "$ref": "#/components/schemas/PlatformCertificate"
+          },
+          "no_authenticator": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformNode"
+            },
+            "type": "array"
+          },
+          "orgs": {
+            "type": "integer"
+          },
+          "pending_invites": {
+            "type": "integer"
+          },
+          "release": {
+            "$ref": "#/components/schemas/PlatformRelease"
+          },
+          "self_backup": {
+            "$ref": "#/components/schemas/PlatformSelfBackup"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/PlatformTotals"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformRelease": {
+        "description": "PlatformRelease is the running version and the newest release the box knows (\"\": none, the release check has not answered), seen at CheckedAt. Available is that release when it is newer than the running one, and Patch the newest patch of the running minor beside it.",
+        "properties": {
+          "available": {
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "newest": {
+            "type": "string"
+          },
+          "patch": {
+            "type": "string"
+          },
+          "running": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformSelfBackup": {
+        "description": "PlatformSelfBackup is the control plane's own off-box backup: its state, its target's name and its latest run that succeeded (zero: none).",
+        "properties": {
+          "last_ok": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformTotals": {
+        "description": "PlatformTotals are the box's sums. NodesCounted is how many of the Nodes are in Disks: those with fresh figures of both filesystems. Disks and Memory are null when no node is counted.",
+        "properties": {
+          "disks": {
+            "$ref": "#/components/schemas/PlatformDiskTotals"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/PlatformMemoryTotals"
+          },
+          "nodes": {
+            "type": "integer"
+          },
+          "nodes_counted": {
+            "type": "integer"
+          },
+          "nodes_online": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -8653,6 +8968,7 @@
     },
     "/v1/platform/nodes": {
       "get": {
+        "description": "A figure that isn't known is null, never 0.",
         "operationId": "PlatformNodes",
         "responses": {
           "200": {
@@ -8679,7 +8995,50 @@
             "description": "An error."
           }
         },
-        "summary": "Every node and the organisations it is granted to.",
+        "summary": "Every node, the organisations it is granted to and its figures.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/nodes/{node}": {
+      "get": {
+        "operationId": "PlatformNode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformNodeDetail"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "One node, with what each organisation's volumes use there and its last image cleanup.",
         "tags": [
           "platform"
         ],
@@ -9046,6 +9405,40 @@
           }
         },
         "summary": "Every organisation.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/overview": {
+      "get": {
+        "description": "A figure that isn't known is null, never 0, and a stale one is in no total.",
+        "operationId": "PlatformOverview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformOverview"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The box at once: every node's state, disks, memory and containers, worst first, the totals, and what needs attention.",
         "tags": [
           "platform"
         ],

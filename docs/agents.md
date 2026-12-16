@@ -1773,8 +1773,8 @@ sheerglass platform cleanup run box             # clean up node box's images now
   the organisation's audit log. Each such refusal is written to the
   `_platform` log as `operator.refuse` with the organisation and the
   method. The operator's reads are written there too: `platform.orgs`,
-  `platform.nodes`, `platform.hosts`, `platform.accounts` and
-  `platform.audit.read`.
+  `platform.overview`, `platform.nodes`, `platform.node`,
+  `platform.hosts`, `platform.accounts` and `platform.audit.read`.
 - **Nodes are the box's, granted to organisations.** An organisation's
   apps are placed only on the nodes granted to it; with none, its deploy
   is refused and names `platform nodes grant`. `platform nodes` lists

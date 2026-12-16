@@ -1266,6 +1266,22 @@ func (c *Client) PlatformNodes(ctx context.Context) ([]PlatformNode, error) {
 	return out, err
 }
 
+// PlatformOverview is the box at once: every node's figures, the totals and
+// what needs attention (operators only).
+func (c *Client) PlatformOverview(ctx context.Context) (PlatformOverview, error) {
+	var out PlatformOverview
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/overview", c.Token, nil, &out)
+	return out, err
+}
+
+// PlatformNode is node (by name) with each organisation's volume use there
+// and its last image cleanup (operators only).
+func (c *Client) PlatformNode(ctx context.Context, node string) (PlatformNodeDetail, error) {
+	var out PlatformNodeDetail
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/nodes/"+seg(node), c.Token, nil, &out)
+	return out, err
+}
+
 // GrantNode lets organisation org (a slug) use node (operators only).
 func (c *Client) GrantNode(ctx context.Context, node, org string) error {
 	_, err := c.do(ctx, http.MethodPut, "/v1/platform/nodes/"+seg(node)+"/grants/"+seg(org), c.Token, nil, nil)
