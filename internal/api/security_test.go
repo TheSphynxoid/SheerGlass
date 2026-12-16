@@ -399,6 +399,7 @@ func TestOneOfTwoFixed(t *testing.T) {
 		t.Fatalf("raised %v", got)
 	}
 	s.svc.version = "v0.4.5"
+	s.follows(t, "v0.4.5")
 	s.now = s.now.Add(time.Hour)
 	restartWatch(s.svc)
 	if got := s.pass(t); !slices.Equal(got, []string{"security.fixed:" + flawID}) {

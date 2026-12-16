@@ -365,12 +365,12 @@ func TestBannerForAnAgent(t *testing.T) {
 		}
 	}()
 	var b string
-	testwait.For(t, "the banner", func() bool {
+	// One page may be read while the poll comes in: wait for both of its parts.
+	testwait.For(t, "the banner and the panel", func() bool {
 		b = html.UnescapeString(f.page(t, "/settings/updates"))
-		return strings.Contains(b, bannerTag)
+		return strings.Contains(b, bannerTag) && strings.Contains(b, "Node nas: its agent runs v0.4.4")
 	})
-	if !strings.Contains(b, "Node nas: its agent has a known security problem (high).") ||
-		!strings.Contains(b, "Node nas: its agent runs v0.4.4") || strings.Contains(b, "No known problem") {
+	if !strings.Contains(b, "Node nas: its agent has a known security problem (high).") || strings.Contains(b, "No known problem") {
 		t.Errorf("the page:\n%s", b)
 	}
 }
