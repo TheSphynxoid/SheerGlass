@@ -1088,6 +1088,10 @@ func TestLimitingPatch(t *testing.T) {
 	})
 	worse := entry("SG-2026-009", "critical", "v0.4.4", "v0.4.9", "v0.5.0")
 	asBad := entry("SG-2026-008", "critical", "v0.4.0", "v0.4.4", "v0.4.5")
+	fixed := flaw(func(m map[string]any) {
+		m["fixed"], m["fixed_from"], m["limited"] = []string{"v0.6.0"}, "v0.6.0", []string{"v0.4.4"}
+	})
+	inNew := entry("SG-2026-007", "critical", "v0.6.0", "v0.6.0", "v0.6.1")
 	for _, tc := range []struct {
 		name  string
 		auto  bool
@@ -1109,6 +1113,16 @@ func TestLimitingPatch(t *testing.T) {
 			[]string{"SheerGlass will install v0.4.5 by itself. It still has other known problems: no release is free of them all yet.",
 				"v0.4.4 limits this problem, but does not fix it, and has another known problem that is worse. Automatic updates will install v0.4.5 all the same. It does not fix this."},
 			"v0.4.4 limits this problem, but does not fix it, and has another known problem that is worse. Automatic updates will install v0.4.5 all the same. It does not fix this."},
+		{"the fix has a worse one", false, []map[string]any{fixed, inNew}, []string{"v0.6.0", "v0.4.4"},
+			[]string{"v0.4.4 limits this problem, but does not fix it. v0.6.0 fixes this, but has another known problem that is worse."},
+			"Install v0.4.4. It limits this problem, but does not fix it. v0.6.0 fixes this, but has another known problem that is worse."},
+		{"the fix has a worse one, by itself", true, []map[string]any{fixed, inNew}, []string{"v0.6.0", "v0.4.4"},
+			[]string{"SheerGlass will install v0.4.4 by itself. It limits this problem, but does not fix it. v0.6.0 fixes this, but has another known problem that is worse."},
+			"SheerGlass will install v0.4.4 by itself. It limits this problem, but does not fix it. v0.6.0 fixes this, but has another known problem that is worse."},
+		{"neither the fix nor the limit is advised", false, []map[string]any{fixed, inNew, asBad}, []string{"v0.6.0", "v0.4.5", "v0.4.4"},
+			[]string{"Install v0.4.5. It still has other known problems: no release is free of them all yet.",
+				"v0.6.0 fixes this, but has another known problem that is worse. v0.4.4 limits this problem, but does not fix it, and has another known problem that is worse."},
+			"v0.6.0 fixes this, but has another known problem that is worse. v0.4.4 limits this problem, but does not fix it, and has another known problem that is worse."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newSecFixture(t, "v0.4.0", map[string]any{"updates.auto_patch": tc.auto})

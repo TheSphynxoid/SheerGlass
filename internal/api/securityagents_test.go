@@ -65,7 +65,16 @@ func TestAgentsCount(t *testing.T) {
 			[]string{"Node nas has not been heard from since", "`sheerglass platform nodes revoke nas <org>`"}},
 		{"never heard from", func(t *testing.T, s *secFixture) { s.agentNode(t, "nas", time.Time{}, org) }, "unknown", 1, 1,
 			[]string{"Node nas has never been heard from"}},
-		{"the server has just started", func(t *testing.T, s *secFixture) { s.agentNode(t, "nas", s.now.Add(-time.Minute), org) }, "unknown", 1, 0, nil},
+		{"the server has just started", func(t *testing.T, s *secFixture) { s.agentNode(t, "nas", s.now.Add(-time.Minute), org) }, "unknown", 1, 0,
+			[]string{"Node nas: SheerGlass has just started, and this node has not polled yet, so it is not known whether its agent has a security problem. Look again in a few minutes."}},
+		{"silent, last heard from with the problem", func(t *testing.T, s *secFixture) {
+			nas := s.agentNode(t, "nas", s.now.Add(-5*time.Hour), org)
+			if err := allApps(s.st, org).PutNotifyState(context.Background(), store.NotifyState{Key: agentVersionKey(nas), Data: []byte("v0.4.4")}); err != nil {
+				t.Fatal(err)
+			}
+		}, "unknown", 1, 1, []string{"Node nas has not been heard from since", "Its agent ran v0.4.4 then.", "Start the node"}},
+		{"newer than the server", func(t *testing.T, s *secFixture) { s.polls(t, s.agentNode(t, "nas", s.now, org), "v0.5.0") }, "affected", 1, 1,
+			[]string{"Node nas: its agent runs v0.5.0, which has", "It is not older than the server, so it does not follow it. Upgrade the server to a version without the problem that is newer than the agent's: the agent then follows by itself. If there is none yet, install one without the problem on that node by hand: see"}},
 		{"gone, and taken from every organisation", func(t *testing.T, s *secFixture) { s.agentNode(t, "nas", s.now.Add(-5*time.Hour)) }, "not_affected", 0, 0, nil},
 		{"in no organisation, and still polling", func(t *testing.T, s *secFixture) { s.polls(t, s.agentNode(t, "nas", s.now), "v0.4.4") }, "affected", 1, 1, nil},
 		{"two, the worst first", func(t *testing.T, s *secFixture) {
@@ -82,9 +91,12 @@ func TestAgentsCount(t *testing.T) {
 				t.Fatalf("%+v, %+v", st, w)
 			}
 			for _, want := range tc.says {
-				if !strings.Contains(w[0].Message, want) || w[0].Message != st.Agents[0].Message {
-					t.Errorf("no %q in %+v", want, w[0])
+				if !strings.Contains(st.Agents[0].Message, want) {
+					t.Errorf("no %q in %+v", want, st.Agents[0])
 				}
+			}
+			if len(w) > 0 && w[0].Message != st.Agents[0].Message {
+				t.Errorf("status %q, the answer %q", w[0].Message, st.Agents[0].Message)
 			}
 			if _, check := s.warnings(t); len(check) != 0 {
 				t.Errorf("the check is blamed: %+v", check)

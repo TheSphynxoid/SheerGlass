@@ -182,6 +182,8 @@ func (a SecurityAgent) known() string {
 		return a.where() + ": its agent does not say which release it runs" + so
 	case a.heard:
 		return a.where() + ": the list of security problems does not say whether its agent's version, " + a.Version + ", has one."
+	case a.Waiting:
+		return a.where() + ": SheerGlass has just started, and this node has not polled yet" + so
 	case a.LastSeen == nil:
 		return a.where() + " has never been heard from" + so
 	}
@@ -196,6 +198,8 @@ func (a SecurityAgent) known() string {
 func (a SecurityAgent) next() string {
 	const byHand = `see "Agents on other nodes" in docs/install.md.`
 	switch {
+	case a.Waiting:
+		return "Look again in a few minutes."
 	case a.Node == "":
 		return "An operator sees which node it is, and what to do."
 	case a.heard && a.older:
@@ -203,7 +207,8 @@ func (a SecurityAgent) next() string {
 	case a.heard && a.Version == "":
 		return "A development build, or one from before agents followed the server, never follows it. Install a release on that node by hand: " + byHand
 	case a.heard:
-		return "It is not older than the server, so it does not follow it. Install a version without the problem on that node by hand: " + byHand
+		return "It is not older than the server, so it does not follow it. Upgrade the server to a version without the problem that is newer than the agent's: " +
+			"the agent then follows by itself. If there is none yet, install one without the problem on that node by hand: " + byHand
 	}
 	return "Start the node: its agent then follows the server by itself. If the node is gone for good, take it from every organisation that has it: `sheerglass platform nodes revoke " + a.Node + " <org>`."
 }

@@ -2255,6 +2255,10 @@ an hour. An alert that is open already stays open.
 - The agent stays on its old version: `journalctl -u sheerglass-agent -u
   sheerglass-agent-update` on the node says why. To upgrade it by hand, see
   "Agents on other nodes".
+- "It is not older than the server": upgrade the server to a version without the
+  problem that is newer than the agent's, and the agent follows. If there is
+  none yet, install one on the node by hand.
+- "SheerGlass has just started": look again in a few minutes.
 - "has not been heard from": the node is off or can't reach the server, and its
   agent was last heard from with the problem, or never. That counts as not known.
   Start the node.
@@ -2273,10 +2277,12 @@ Whoever reads the default organisation without being an operator sees only that
 a node of another organisation is affected, not which one. Other organisations
 see nothing of it, also when they use the node.
 
-**When the answer is not known.** The Updates page gives the reason. Mostly the
-check failed: no network, a firewall, or a signature that is wrong. Run it again
-with "Check now" or `sheerglass upgrade --check`, or on the box, where the
-journal says more:
+**When the answer is not known.** The Updates page gives the reason. If it names
+a node, the answer about that node's agent is missing, and no check brings it: go
+to "When an agent is affected". If it names something else, mostly the check
+failed: no network, a firewall, or a signature that is wrong. Run it again with
+"Check now" or `sheerglass upgrade --check`, or on the box, where the journal
+says more:
 
 ```sh
 sudo systemctl start sheerglass-update-check.service
@@ -2301,7 +2307,8 @@ journalctl -u sheerglass-update-check -n 50
 If the box can't be made to check, compare by hand, from any computer:
 
 1. The Updates page, or `sheerglassd version` on the box, gives the running
-   version.
+   version, and `sheerglass-agent version` on each node its agent's. Compare
+   each of them.
 2. Open the newest release on
    [GitHub](https://github.com/TheSphynxoid/SheerGlass/releases) and its file
    `security-notice.json`. Each entry has the versions that have the problem

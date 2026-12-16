@@ -76,11 +76,11 @@ type SecurityFix struct {
 	Automatic      bool   `json:"automatic"`                 // the server installs InstallVersion by itself
 	PatchVersion   string `json:"patch_version,omitempty"`   // a patch of the running minor that fixes it too, when InstallVersion is a new minor
 	PatchLeaves    string `json:"patch_leaves,omitempty"`    // what PatchVersion leaves open, to go on after its name
-	Limits         bool   `json:"limits"`                    // InstallVersion only limits it: no published version fixes it
+	Limits         bool   `json:"limits"`                    // InstallVersion only limits it: no published version fixes it, or WhyNot names the one that does
 	PatchLimits    bool   `json:"patch_limits"`              // PatchVersion only limits it
 	PendingVersion string `json:"pending_version,omitempty"` // has the fix, and is not published yet
 	OthersRemain   bool   `json:"others_remain"`             // InstallVersion has other known problems: no published version is free of all
-	WhyNot         string `json:"why_not,omitempty"`         // with no InstallVersion: which published version fixes it, and why it is not advised
+	WhyNot         string `json:"why_not,omitempty"`         // which published version fixes it, and why it is not advised; with no InstallVersion, or one that only limits it
 	AlsoInstalled  string `json:"also_installed,omitempty"`  // what automatic updates will install instead of InstallVersion
 	NotYours       bool   `json:"not_yours"`                 // the caller can't request it: updates belong to the default organisation
 }
@@ -100,7 +100,7 @@ func (st *SecurityState) Doubt() string {
 }
 
 // Short says in short what comes next for f.
-func (f SecurityFix) Short() string { return f.short() + f.patch() + f.also() }
+func (f SecurityFix) Short() string { return f.short() + f.instead() + f.patch() + f.also() }
 
 // patch names the patch of the running minor beside a new minor.
 func (f SecurityFix) patch() string {
@@ -140,11 +140,25 @@ func (f SecurityFix) onlyLimits() string {
 	if !f.Limits {
 		return ""
 	}
-	return " It" + limitsOnly
+	return " It" + f.limitsOnly()
 }
 
-// limitsOnly follows the name of a version that only limits a problem.
-const limitsOnly = " limits this problem, but does not fix it: a fix is still to come."
+// limitsOnly follows the name of a version that only limits f. With a WhyNot
+// there is a fix, which that names.
+func (f SecurityFix) limitsOnly() string {
+	if f.WhyNot != "" {
+		return " limits this problem, but does not fix it."
+	}
+	return " limits this problem, but does not fix it: a fix is still to come."
+}
+
+// instead is WhyNot beside an InstallVersion, to go on with.
+func (f SecurityFix) instead() string {
+	if f.InstallVersion == "" || f.WhyNot == "" {
+		return ""
+	}
+	return " " + f.WhyNot
+}
 
 // others says that InstallVersion does not end it all.
 func (f SecurityFix) others() string {
@@ -167,9 +181,9 @@ func (f SecurityFix) limited() string {
 func (f SecurityFix) WithoutNewMinor() string {
 	does := " fixes it without a new minor version."
 	if f.Limits {
-		does = limitsOnly
+		does = f.limitsOnly()
 	}
-	return f.limited() + f.InstallVersion + does + f.others() + " Run `sheerglass upgrade --to " + f.InstallVersion + "`." + f.also()
+	return f.limited() + f.InstallVersion + does + f.others() + " Run `sheerglass upgrade --to " + f.InstallVersion + "`." + f.instead() + f.also()
 }
 
 // Says is Short in full, for a server running running.
@@ -192,11 +206,11 @@ func (f SecurityFix) says(running string, command bool) string {
 		case f.ByHand:
 			does := " fixes this."
 			if f.Limits {
-				does = limitsOnly
+				does = f.limitsOnly()
 			}
 			out = f.InstallVersion + does + " It is a new minor version, so it needs a person." + f.others()
 		case f.Limits:
-			out = f.InstallVersion + limitsOnly + f.others()
+			out = f.InstallVersion + f.limitsOnly() + f.others()
 		}
 		switch {
 		case command && f.NotYours:
@@ -206,14 +220,14 @@ func (f SecurityFix) says(running string, command bool) string {
 		case f.NotYours:
 			out += " Only a member of the default organisation can request it."
 		}
-		out += f.patch()
+		out += f.instead() + f.patch()
 		if command && f.PatchVersion != "" && !f.NotYours {
 			out += " To install that instead, run `sheerglass upgrade --to " + f.PatchVersion + "`."
 		}
 	}
 	if f.PendingVersion != "" && (f.InstallVersion != "" || f.WhyNot != "") {
 		too := " too"
-		if f.Limits {
+		if f.Limits && f.WhyNot == "" {
 			too = ""
 		}
 		out += " " + f.PendingVersion + " fixes this" + too + " and is being published."
@@ -564,13 +578,17 @@ func (s *Service) securityFixes(ctx context.Context, n *release.Notice, fixes []
 				patch = p
 			}
 		}
+		// limits says what limiter, which is not advised, does and leaves.
+		limits := func() string {
+			return limiter + " limits this problem, but does not fix it, and " + leaves(limiter) + "."
+		}
 		switch {
 		case fixedIn == "" && limiter == "":
 		case fixedIn == "" && limiter == best:
 			v.InstallVersion, v.Limits = best, true
 			v.OthersRemain = len(left[best]) > 1
 		case fixedIn == "":
-			v.WhyNot = limiter + " limits this problem, but does not fix it, and " + leaves(limiter) + "."
+			v.WhyNot = limits()
 		case fixedIn == best:
 			v.InstallVersion = best
 			v.OthersRemain = len(left[best]) > 0
@@ -581,6 +599,12 @@ func (s *Service) securityFixes(ctx context.Context, n *release.Notice, fixes []
 			}
 		default:
 			v.WhyNot = fixedIn + " fixes this, but " + leaves(fixedIn) + "."
+			if limiter != "" && limiter == best {
+				v.InstallVersion, v.Limits = best, true
+				v.OthersRemain = len(left[best]) > 1
+			} else if limiter != "" {
+				v.WhyNot += " " + limits()
+			}
 		}
 		if auto != "" && auto != v.InstallVersion {
 			v.AlsoInstalled = "Automatic updates will install " + auto + " all the same."
@@ -589,7 +613,7 @@ func (s *Service) securityFixes(ctx context.Context, n *release.Notice, fixes []
 				v.AlsoInstalled += " It limits this problem, but does not fix it."
 			case f.Check(auto) != release.NotAffected:
 				v.AlsoInstalled += " It does not fix this."
-			case auto != fixedIn || v.InstallVersion != "":
+			case auto != fixedIn || v.WhyNot == "":
 				v.AlsoInstalled += " It fixes this, but " + leaves(auto) + "."
 			}
 		}

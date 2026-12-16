@@ -2087,13 +2087,15 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   `advisory_url`, `install_version` (the published version that fixes it: one
   without any known problem if there is one, then a patch of the running minor
   first; empty while there is none), `others_remain` (that version still has
-  other known problems), `why_not` (with no `install_version`: which published
-  version fixes it, and why it is not advised), `also_installed` (what
+  other known problems), `why_not` (with no `install_version`, or one that
+  only limits the problem: which published version fixes it, and why it is not
+  advised), `also_installed` (what
   automatic updates will install instead of `install_version`),
   `patch_version` (with a new minor in `install_version`: the patch of the
   running minor that fixes it too, unless `also_installed` names it) and
   `patch_leaves` (what that patch leaves open), `limits` (`install_version` only
-  limits the problem: no published version fixes it) and `patch_limits` (the same
+  limits the problem: no published version fixes it, or `why_not` names the one
+  that does) and `patch_limits` (the same
   of `patch_version`),
   `pending_version` (fixes it and is not published yet), `by_hand` (a new
   minor, which never installs itself), `automatic` (the server installs
