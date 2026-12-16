@@ -231,7 +231,8 @@ func TestFiltersReturnOnlyScopedApps(t *testing.T) {
 	if s := r.leaks(t, "Apps", apps); len(apps) != 1 || apps[0].Name != "x" {
 		t.Errorf("Apps = %s, want x alone", s)
 	}
-	if all, err := svc.Apps(ctx, owner); err != nil || len(all) != 2 {
+	// galerie holds a secret, from the fixture, and was never deployed.
+	if all, err := svc.Apps(ctx, owner); err != nil || len(all) != 3 {
 		t.Errorf("the owner's Apps = %+v, %v", all, err)
 	}
 

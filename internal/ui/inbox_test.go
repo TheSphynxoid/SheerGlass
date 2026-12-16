@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -29,7 +31,7 @@ func putInboxRow(t *testing.T, st *store.Store, account, id, title string, box b
 	}
 }
 
-var unreadRE = regexp.MustCompile(`data-unread>\s*([0-9+]+)`)
+var unreadRE = regexp.MustCompile(`data-unread-count>([0-9+]+)<`)
 
 // bellOf is the bell's count on a page, "" when it shows none.
 func bellOf(page string) string {
@@ -145,5 +147,100 @@ func TestInboxPlatformOperator(t *testing.T) {
 	}
 	if got := bellOf(body(t, f.get(t, c, "/platform", nil))); got != "" {
 		t.Errorf("the bell after reading = %q, want none", got)
+	}
+}
+
+// The same sign is on the bell, beside Notifications and in the tab's title,
+// and the page asks for it without keeping its session alive.
+func TestUnreadSign(t *testing.T) {
+	f := newUIFixture(t)
+	c := f.signIn(t)
+	dana := f.defaultAccount(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	ask := func() (count, said string, critical bool) {
+		t.Helper()
+		res := f.get(t, c, "/notifications/unread", nil)
+		var out struct {
+			Count, Said string
+			Critical    bool
+		}
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil || res.StatusCode != http.StatusOK {
+			t.Fatalf("GET /notifications/unread: %d, %v", res.StatusCode, err)
+		}
+		return out.Count, out.Said, out.Critical
+	}
+	signs := func(page string) (hidden, critical int) {
+		for _, m := range regexp.MustCompile(`<span class="(unread[^"]*)" data-unread( hidden)?>`).FindAllStringSubmatch(page, -1) {
+			if m[2] != "" {
+				hidden++
+			}
+			if strings.Contains(m[1], "unread-critical") {
+				critical++
+			}
+		}
+		return hidden, critical
+	}
+
+	page := body(t, f.get(t, c, "/tokens", nil))
+	if h, crit := signs(page); h != 2 || crit != 0 || !strings.Contains(page, "<title>Tokens ") {
+		t.Errorf("nothing unread: %d hidden and %d critical signs", h, crit)
+	}
+	if n, _, crit := ask(); n != "" || crit {
+		t.Errorf("nothing unread: asked %q, %v", n, crit)
+	}
+
+	e := store.NotifyEvent{ID: "ev-w", Kind: "backup.failed", Severity: "warning", Title: "A backup failed", Link: "/backups", DedupKey: "w", At: at}
+	if err := allApps(f.st, fixtureOrg).PutNotifyEvent(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if err := allApps(f.st, fixtureOrg).AddInbox(ctx, dana.ID, e); err != nil {
+		t.Fatal(err)
+	}
+	page = body(t, f.get(t, c, "/tokens", nil))
+	if h, crit := signs(page); h != 0 || crit != 0 || !strings.Contains(page, "<title>(1) Tokens ") {
+		t.Errorf("one warning: %d hidden and %d critical signs", h, crit)
+	}
+	if n, said, crit := ask(); n != "1" || said != " unread" || crit {
+		t.Errorf("one warning: asked %q %q %v", n, said, crit)
+	}
+	putInboxRow(t, f.st, dana.ID, "ev-c", "Node box is down", false, at.Add(time.Minute))
+	page = body(t, f.get(t, c, "/tokens", nil))
+	if h, crit := signs(page); h != 0 || crit != 2 || !strings.Contains(page, "<title>(2) Tokens ") {
+		t.Errorf("a critical one: %d hidden and %d critical signs", h, crit)
+	}
+	if n, said, crit := ask(); n != "2" || !strings.Contains(said, "critical") || !crit {
+		t.Errorf("a critical one: asked %q %q %v", n, said, crit)
+	}
+	// Somebody else has none of them.
+	eli := f.signInAs(t, f.account(t, "eli", api.RoleOwner))
+	if h, _ := signs(body(t, f.get(t, eli, "/tokens", nil))); h != 2 {
+		t.Error("another person sees the sign")
+	}
+
+	// The entry leads to what is counted, and the two pages to each other.
+	if !strings.Contains(page, `class="nav-item" href="/notifications"`) {
+		t.Error("the sidebar's Notifications does not open the inbox")
+	}
+	for path, current := range map[string]string{"/notifications": "Inbox", "/notify": "Channels and rules"} {
+		page := body(t, f.get(t, c, path, nil))
+		if !strings.Contains(page, `aria-current="page">`+current+"</a>") || !strings.Contains(page, `class="tab" href="/notify"`) || !strings.Contains(page, `class="tab" href="/notifications"`) {
+			t.Errorf("%s has no tabs, or %s is not the current one", path, current)
+		}
+		if !regexp.MustCompile(`<a class="nav-item" href="/notifications"[^>]*aria-current="page"`).MatchString(page) {
+			t.Errorf("%s: Notifications is not the current entry", path)
+		}
+	}
+
+	// Asking is no use of the session: one left alone ends all the same.
+	now := time.Now()
+	f.sessions.Now = func() time.Time { return now }
+	body(t, f.get(t, c, "/tokens", nil))
+	for range 13 {
+		now = now.Add(time.Hour)
+		f.get(t, c, "/notifications/unread", nil)
+	}
+	if res := f.get(t, c, "/notifications/unread", map[string]string{"HX-Request": "true"}); res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("after 13 hours of asking alone: %d, want the session over", res.StatusCode)
 	}
 }

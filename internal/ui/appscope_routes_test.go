@@ -106,7 +106,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /platform/notify/channels/{name}/secret": platform,
 		"GET /platform/cleanup":                        platform, "POST /platform/cleanup/{node}": platform,
 		"GET /{$}": list, "GET /events/overview": list, "GET /apps": list, "GET /audit": query, "GET /backups": list,
-		"GET /secrets":    list,
+		"GET /secrets":    org,
 		"GET /apps/{app}": path, "GET /apps/{app}/deployments": path, "GET /apps/{app}/domains": path,
 		"GET /apps/{app}/env": path, "GET /apps/{app}/resources": path, "GET /apps/{app}/backups": path,
 		"GET /apps/{app}/logs": path, "GET /apps/{app}/settings": path, "GET /apps/{app}/audit": path,
@@ -135,7 +135,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /notify/rules":                  rules, "POST /notify/rules/{name}": rules, "POST /notify/rules/{name}/delete": rules,
 		// The inbox: its ?app= filter answers y as an unknown app (the
 		// page with the refusal); a mute names its app in its form.
-		"GET /notifications": query, "POST /notifications/read": session,
+		"GET /notifications/unread": session, "GET /notifications": query, "POST /notifications/read": session,
 		"POST /notifications/mutes": form, "POST /notifications/mutes/{id}/delete": member,
 	}
 	var patterns []string

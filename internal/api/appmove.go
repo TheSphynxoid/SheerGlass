@@ -649,6 +649,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 
 		// 7. Hosts.
 		raw, _, err := to.LatestSpec(ctx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			return serviceErr(KindConflict, "app %q was never deployed, so it cannot be moved: set its secrets in organisation %s instead", app, dstOrg.Slug)
+		}
 		if err != nil {
 			return err
 		}

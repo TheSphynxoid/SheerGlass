@@ -21,8 +21,9 @@ func healthyGalerie(t *testing.T, f *fixture, gen int64) Report {
 func TestAppsAndApp(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
-	if apps, err := f.owner.Apps(ctx); err != nil || len(apps) != 0 {
-		t.Fatalf("no apps yet: %v, %v", apps, err)
+	// The fixture sets galerie's secret before its first deploy.
+	if apps, err := f.owner.Apps(ctx); err != nil || len(apps) != 1 || apps[0].Status != StatusNone {
+		t.Fatalf("before the first deploy: %+v, %v", apps, err)
 	}
 	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
 		t.Fatal(err)

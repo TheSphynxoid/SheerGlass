@@ -1031,8 +1031,8 @@ listed.
 
 - **A page without htmx that can't be read again after a change shows only
   "internal error".** The change is done, but nothing says so. What is shown
-  only once (a token, an invite, a new authenticator) is shown all the same.
-  Fix: show every change's note when the rest can't be read.
+  only once (a token, an invite, a webhook's secret, a new
+  authenticator) is shown all the same. Fix: show every change's note when the rest can't be read.
 - **The plain error pages (404, 403, 500) follow no theme.** They are bare
   text.
 - **A phone's on-screen keyboard may cover a message.** It stands at the
@@ -1048,6 +1048,14 @@ listed.
   Created.** Fix: a word such as "Not running".
 - **"Protected off-box" means less for the control plane.** An app's backup
   was checked too; the control plane's only went off-box within a day.
+- **A secret or an app can't be deleted.** An app made by mistake (a typing
+  error in New app or `secret set`) stays listed as "Not deployed"; it can
+  only be renamed. Fix: delete a secret, and an app that was never deployed
+  with its last one, saying so before.
+- **An app that was never deployed can't be moved** to another organisation:
+  a move is refused, and its secrets have to be set there again.
+- **`sheerglass status` leaves out apps that were never deployed;** `apps`
+  lists them.
 - **Only the deployment history has relative times.** Other tables show
   exact ones, in the server's zone or in UTC.
 - **Streams retry forever after sign-out or a 409.** They back off to 64s.
@@ -1081,9 +1089,6 @@ listed.
   - An operator who is app-scoped in the session's organisation sees no
     update notice on `/platform` (the notice is read through the
     orgReader gate). A platform-only session sees it.
-  - The Members page's "Give a role" and invite forms tick only deployed
-    apps (Service.Apps); an app that holds only secrets is named with
-    `members set --app`.
   - The gates (`internal/ui/gates.go`) ask for the viewer's whole set at
     organisation scope or on the app: right for the built-in roles; a
     custom role lacking one of them would lose the gated parts.

@@ -108,6 +108,9 @@ type AppProps struct {
 	CSRF        string
 	StatusKind  components.BadgeKind
 	Status      string
+	// NotDeployed is an app that only holds secrets so far: it has no spec,
+	// no deployment and nothing that runs.
+	NotDeployed bool
 	SpecVersion int
 	Domain      string
 	Node        string
@@ -216,11 +219,19 @@ func SectionLabel(sec string) string {
 	return sec
 }
 
-// AppNav is the sidebar inside app, with sec current.
-func AppNav(app, sec string) *components.NavContext {
+// undeployedSections are the sections of an app that was never deployed.
+// The others show what a deploy brings.
+var undeployedSections = map[string]bool{SecOverview: true, SecEnv: true, SecSettings: true, SecAudit: true}
+
+// AppNav is the sidebar inside app, with sec current; deployed is whether
+// the app ever was.
+func AppNav(app, sec string, deployed bool) *components.NavContext {
 	c := &components.NavContext{Back: components.NavItem{Key: "apps", Label: "← All apps", Href: "/apps", Icon: "arrow-left"},
 		Title: app, Active: sec}
 	for _, it := range appSections {
+		if !deployed && !undeployedSections[it.Key] {
+			continue
+		}
 		it.Href = SectionPath(app, it.Key)
 		c.Items = append(c.Items, it)
 	}
@@ -256,42 +267,100 @@ func appPath(app, rest string) string { return "/apps/" + url.PathEscape(app) + 
 // App is one section of an app's pages, under the app's sidebar.
 templ App(p AppProps) {
 	@components.Layout(p.Layout) {
-		if p.Section == SecOverview || p.Section == "" {
-			@AppHeader(p, "spec v"+strconv.Itoa(p.SpecVersion))
-		} else {
+		if p.Section != SecOverview && p.Section != "" {
 			@AppHeader(p, SectionLabel(p.Section))
+		} else if p.NotDeployed {
+			@AppHeader(p, "")
+		} else {
+			@AppHeader(p, "spec v"+strconv.Itoa(p.SpecVersion))
 		}
-		switch p.Section {
-			case SecDeployments:
-				@DeploymentsPanel(p)
-			case SecDomains:
-				@DomainsPanel(p)
-			case SecEnv:
-				@EnvPanel(p)
-				@SecretsPanel(p)
-			case SecResources:
-				@ResourcesPanel(p)
-			case SecBackups:
-				@BackupsPanel(p)
-			case SecRuns:
-				if p.Run != nil {
-					@RunPanel(p)
-				} else {
-					@RunsPanel(p)
-				}
-			case SecLogs:
-				@MetricsPanel(p)
-				@LogsPanel(p)
-			case SecSettings:
-				@SpecPanel(p)
-				if p.People != nil {
-					@PeoplePanel(p)
-				}
-			case SecAudit:
-				@AppAuditPanel(p)
-			default:
-				@AppOverview(p)
+		if p.NotDeployed {
+			@undeployedSection(p)
+		} else {
+			@deployedSection(p)
 		}
+	}
+}
+
+// undeployedSection is a section of an app that was never deployed.
+templ undeployedSection(p AppProps) {
+	switch p.Section {
+		case SecOverview, "":
+			<section class="panel" aria-labelledby="undeployed-h">
+				<h2 id="undeployed-h" class="section-title">Status</h2>
+				<p class="panel-note">
+					@components.StatusBadge(components.StatusNotDeployed)
+					{ " " + p.Name + " exists and keeps its secrets, but nothing of it runs yet." }
+				</p>
+				<p class="panel-note">
+					To deploy it, run <code>sheerglass deploy</code> in the folder of its sheerglass.yaml. The file has to say <code>{ "name: " + p.Name }</code>.
+					if p.Actions.CanDeploy {
+						{ " You can also paste the file here: choose Deploy a new spec under Actions." }
+					}
+				</p>
+				<p class="panel-note">
+					<a class="link" href={ templ.SafeURL(SectionPath(p.Name, SecEnv)) }>
+						<span>Its secrets</span>
+						@components.Icon("arrow-right")
+					</a>
+				</p>
+			</section>
+		case SecEnv:
+			<section id="env-panel" class="panel" aria-labelledby="env-h">
+				<h2 id="env-h" class="section-title">Environment</h2>
+				<p class="panel-note">The environment comes from the spec, with the first deploy.</p>
+			</section>
+			@SecretsPanel(p)
+		case SecAudit:
+			@AppAuditPanel(p)
+		case SecSettings:
+			<section class="panel" aria-labelledby="spec-h">
+				<h2 id="spec-h" class="section-title">Spec</h2>
+				<p class="panel-note">The spec comes with the first deploy.</p>
+			</section>
+			if p.People != nil {
+				@PeoplePanel(p)
+			}
+		default:
+			<section class="panel" aria-labelledby="undeployed-h">
+				<h2 id="undeployed-h" class="section-title">{ SectionLabel(p.Section) }</h2>
+				<p class="panel-note">{ p.Name + " has to be deployed first: there is nothing to show here until then." }</p>
+			</section>
+	}
+}
+
+// deployedSection is a section of an app that was deployed.
+templ deployedSection(p AppProps) {
+	switch p.Section {
+		case SecDeployments:
+			@DeploymentsPanel(p)
+		case SecDomains:
+			@DomainsPanel(p)
+		case SecEnv:
+			@EnvPanel(p)
+			@SecretsPanel(p)
+		case SecResources:
+			@ResourcesPanel(p)
+		case SecBackups:
+			@BackupsPanel(p)
+		case SecRuns:
+			if p.Run != nil {
+				@RunPanel(p)
+			} else {
+				@RunsPanel(p)
+			}
+		case SecLogs:
+			@MetricsPanel(p)
+			@LogsPanel(p)
+		case SecSettings:
+			@SpecPanel(p)
+			if p.People != nil {
+				@PeoplePanel(p)
+			}
+		case SecAudit:
+			@AppAuditPanel(p)
+		default:
+			@AppOverview(p)
 	}
 }
 

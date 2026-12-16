@@ -50,7 +50,6 @@
   --color-err: #ff3d6e; /* --err */
   --color-accent: #ff8a3d; /* --acc */
   --color-accent-2: #c2571b; /* --acc2 */
-  --color-accent-3: #4a2108; /* --acc3 */
   --color-on-err: #000; /* text on err */
   --color-on-accent: #fff; /* text on primary */
   --color-on-tick: #000; /* a tick or a knob on accent: white has 2.3:1 there */
@@ -60,8 +59,6 @@
   --color-series-violet: #a78bfa;
 
   /* Glass */
-  --color-glass: rgba(255, 255, 255, 0.035); /* --glass */
-  --color-glass-2: rgba(255, 255, 255, 0.06); /* --glass2 */
   --color-edge: rgba(255, 255, 255, 0.075); /* --edge */
   --color-highlight: rgba(255, 255, 255, 0.11); /* --hi */
   --color-shade: rgba(0, 0, 0, 0.35); /* the sidebar's and inputs' darkened glass */
@@ -127,14 +124,11 @@
     --color-err: #be123c;
     --color-accent: #b93c0a;
     --color-accent-2: #9a3412;
-    --color-accent-3: #fbe3d6;
     --color-on-err: #ffffff;
     --color-on-accent: #ffffff;
     --color-on-tick: #ffffff;
     --color-series-blue: #0369a1;
     --color-series-violet: #6d28d9;
-    --color-glass: rgba(255, 255, 255, 0.62);
-    --color-glass-2: rgba(255, 255, 255, 0.75);
     --color-edge: rgba(9, 9, 11, 0.13);
     --color-highlight: rgba(255, 255, 255, 0.9);
     --color-shade: rgba(255, 255, 255, 0.62);
@@ -175,14 +169,11 @@
       --color-err: #be123c;
       --color-accent: #b93c0a;
       --color-accent-2: #9a3412;
-      --color-accent-3: #fbe3d6;
       --color-on-err: #ffffff;
       --color-on-accent: #ffffff;
       --color-on-tick: #ffffff;
       --color-series-blue: #0369a1;
       --color-series-violet: #6d28d9;
-      --color-glass: rgba(255, 255, 255, 0.62);
-      --color-glass-2: rgba(255, 255, 255, 0.75);
       --color-edge: rgba(9, 9, 11, 0.13);
       --color-highlight: rgba(255, 255, 255, 0.9);
       --color-shade: rgba(255, 255, 255, 0.62);
@@ -227,14 +218,11 @@
       --color-err: #be123c;
       --color-accent: #b93c0a;
       --color-accent-2: #9a3412;
-      --color-accent-3: #fbe3d6;
       --color-on-err: #ffffff;
       --color-on-accent: #ffffff;
       --color-on-tick: #ffffff;
       --color-series-blue: #0369a1;
       --color-series-violet: #6d28d9;
-      --color-glass: rgba(255, 255, 255, 0.62);
-      --color-glass-2: rgba(255, 255, 255, 0.75);
       --color-edge: rgba(9, 9, 11, 0.13);
       --color-highlight: rgba(255, 255, 255, 0.9);
       --color-shade: rgba(255, 255, 255, 0.62);
@@ -463,8 +451,36 @@
     height: 15px;
     stroke-width: 1.6;
   }
-  .bell .nav-count {
-    margin-left: 2px;
+  /* How many notifications are unread: filled, so it stands out from the
+     icons beside it. A critical one has another colour, a sign and an edge. */
+  .unread {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 20px;
+    justify-content: center;
+    padding: 1px 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.5;
+    color: var(--color-on-tick);
+    background: var(--color-accent);
+    border: 1px solid var(--color-accent);
+  }
+  .unread-critical {
+    color: var(--color-on-err);
+    background: var(--color-err);
+    border-color: var(--color-err);
+  }
+  .unread .icon {
+    display: block;
+    width: 12px;
+    height: 12px;
+    stroke-width: 2.5;
+  }
+  .nav-item .unread {
+    margin-left: auto;
   }
   .nav-count {
     margin-left: auto;
@@ -578,6 +594,11 @@
   }
   .page-head-actions {
     margin-left: auto;
+  }
+  .apps-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
   /* A move's plan: one row per kind of change, its label on the left. */
   .move-plan {
@@ -2055,9 +2076,24 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
+  /* A count stands below its icon, as their word is hidden. */
   .nav-item {
+    flex-direction: column;
     justify-content: center;
+    gap: 3px;
     padding: 10px 0;
+  }
+  .nav-item .nav-count,
+  .nav-item .unread {
+    min-width: 0;
+    margin: 0;
+    padding: 0 4px;
+    font-size: 10px;
+    line-height: 14px;
+  }
+  .nav-item .unread .icon {
+    width: 10px;
+    height: 10px;
   }
   .nav-back .icon {
     display: block;
@@ -2139,6 +2175,12 @@
   .nav-item[aria-current="page"] .nav-count {
     color: inherit;
     border-color: currentColor;
+  }
+  .unread {
+    forced-color-adjust: none;
+    color: Canvas;
+    background: CanvasText;
+    border-color: Canvas;
   }
   .bar {
     height: 6px;

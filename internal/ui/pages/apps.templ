@@ -23,6 +23,50 @@ type AppsProps struct {
 	// shown open (a preview or a refusal).
 	CanDeploy bool
 	Deploy    *DeployDialogView
+	// New is the New app dialog; nil for who may not make one.
+	New *NewAppView
+}
+
+// NewAppView is the New app dialog: shown open with what was typed and the
+// refusal (never the secret's value).
+type NewAppView struct {
+	CSRF, App, Name string
+	Open            bool
+	Notice          *Notice
+}
+
+// SecNewApp is the notice section of the New app dialog.
+const SecNewApp = "new-app"
+
+// NewAppDialog makes an app: a name and a first secret, which is what
+// makes one before its first deploy.
+templ NewAppDialog(v NewAppView) {
+	<dialog id="new-app" class="modal modal-narrow" data-auto-open?={ v.Open } open?={ v.Open } aria-labelledby="new-app-h">
+		<div class="modal-body">
+			<h3 id="new-app-h" class="modal-title">New app</h3>
+			<form class="dialog-form" method="post" action="/secrets/-">
+				<input type="hidden" name="csrf" value={ v.CSRF }/>
+				<p class="modal-note">An app starts with its first secret. It shows as "Not deployed" until its first deploy, which takes the secret with it.</p>
+				@SectionNotice(v.Notice, SecNewApp)
+				<label class="field">
+					<span class="label">App name</span>
+					<input class="input" type="text" name="app" value={ v.App } required maxlength="31" pattern="[a-z][a-z0-9\-]*" title="Small letters, digits and hyphens, starting with a letter" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="shop"/>
+				</label>
+				<label class="field">
+					<span class="label">First secret</span>
+					<input class="input" type="text" name="name" value={ v.Name } required autocomplete="off" spellcheck="false" placeholder="NAME"/>
+				</label>
+				<label class="field">
+					<span class="label">Its value</span>
+					<input class="input" type="password" name="value" required autocomplete="new-password" spellcheck="false"/>
+				</label>
+				<div class="modal-actions">
+					<a class="btn" href="/apps" data-close-dialog>Cancel</a>
+					<button type="submit" class="btn btn-primary">Make the app</button>
+				</div>
+			</form>
+		</div>
+	</dialog>
 }
 
 // Apps lists the org's apps, one row each.
@@ -30,10 +74,18 @@ templ Apps(p AppsProps) {
 	@components.Layout(p.Layout) {
 		<div class="page-head-row">
 			@components.PageHeader("Apps", "")
-			if p.CanDeploy {
-				<div class="page-head-actions">
-					@components.RowActions("apps-actions-menu", "Actions for the apps") {
-						@components.ActionItem(DeployDialogID, "Deploy a spec…")
+			if p.CanDeploy || p.New != nil {
+				<div class="page-head-actions apps-actions">
+					if p.CanDeploy {
+						@components.RowActions("apps-actions-menu", "Actions for the apps") {
+							@components.ActionItem(DeployDialogID, "Deploy a spec…")
+						}
+					}
+					if p.New != nil {
+						<a class="btn btn-primary" href="/apps?new" data-open-dialog="new-app">
+							@components.Icon("plus")
+							<span>New app</span>
+						</a>
 					}
 				</div>
 			}
@@ -44,6 +96,9 @@ templ Apps(p AppsProps) {
 			} else {
 				@DeployDialog(DeployDialogView{CSRF: p.CSRF, Action: NewDeployPath})
 			}
+		}
+		if p.New != nil {
+			@NewAppDialog(*p.New)
 		}
 		if len(p.Rows) == 0 {
 			@components.Empty("box", "No apps yet", "Deploy one with sheerglass deploy; it shows up here.")

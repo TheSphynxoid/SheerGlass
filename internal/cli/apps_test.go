@@ -69,6 +69,20 @@ func TestAppCommand(t *testing.T) {
 	}
 }
 
+// An app that only holds secrets so far has nothing more to print.
+func TestAppNeverDeployed(t *testing.T) {
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/apps/shop", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.AppDetail{AppSummary: api.AppSummary{Name: "shop", Status: api.StatusNone, Domains: []string{}}})
+	})
+	if code := h.run("app", "shop"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "never deployed") || !strings.Contains(out, "sheerglass secret list shop") || strings.Contains(out, "SPEC") {
+		t.Errorf("app shop = %q", out)
+	}
+}
+
 func TestSecretList(t *testing.T) {
 	h := newHarness(t)
 	serveApps(h)

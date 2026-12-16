@@ -53,8 +53,9 @@ type LayoutProps struct {
 	// the /settings route's permissions (settings.read, app.read, org.read).
 	NoSettings bool
 	// Unread is how many of the person's notifications are unread: the
-	// bell in the top bar shows it (nothing at 0, "99+" above 99).
-	Unread int
+	// bell in the top bar, the sidebar's Notifications and the tab's title
+	// show it (nothing at 0, "99+" above 99).
+	Unread Unread
 }
 
 // OrgChoice is one organisation of the switcher: the slug the switch form
@@ -106,13 +107,13 @@ templ Document(title string, assets AssetPaths, csrf string) {
 // Layout is the app shell: the sidebar, the top bar and the page
 // (children) below it.
 templ Layout(p LayoutProps) {
-	@Document(p.Title, p.Assets, p.CSRF) {
+	@Document(p.Unread.Title(p.Title), p.Assets, p.CSRF) {
 		<a class="skip-link" href="#main">Skip to content</a>
 		<div class="shell">
 			if p.Context != nil {
 				@ContextSidebar(*p.Context, p.Version)
 			} else {
-				@SidebarFor(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.AppScoped, p.NoSettings, p.Pending)
+				@SidebarUnread(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.AppScoped, p.NoSettings, p.Pending, p.Unread)
 			}
 			<div class="shell-main">
 				@Topbar(p)

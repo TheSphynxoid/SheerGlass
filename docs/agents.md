@@ -279,7 +279,7 @@ sheerglass status                 # nodes, apps, last deployments, backups, warn
 sheerglass ps                     # containers across your nodes: app, service, container, node, state, uptime, report age
 sheerglass ps --app galerie --node box --json
 sheerglass ps --all-orgs          # operators only: every organisation's containers, with its slug (recorded in the platform log)
-sheerglass apps
+sheerglass apps                   # every app; status "none": it holds secrets and was never deployed
 sheerglass app galerie            # one app: state, domains, resources, spec explained, live commit
 sheerglass env galerie            # every env value with its source; secrets masked
 sheerglass secret list galerie
@@ -339,8 +339,14 @@ latest deployment), `/apps/<app>/deployments` (history, redeploy),
 and metrics), `/apps/<app>/settings` (the spec explained, with the
 dashboard's domain overrides marked) and `/apps/<app>/audit` (the audit log
 filtered to the app). "← All apps" goes back to `/apps`. The top-level
-`/secrets` page holds the platform's secrets and those of apps not deployed
-yet; a deployed app's secrets are set and rotated on `/apps/<app>/env`.
+`/secrets` page holds the organisation's own secrets, which SheerGlass itself
+uses; an app's are set and rotated on `/apps/<app>/env`.
+
+An app exists from its first secret on: `sheerglass secret set`, or **New app**
+on the Apps page, makes it. Until its first deploy its status is `none` ("Not
+deployed" in the web UI), it has no spec, node, domain or deployment
+(`latest_deployment` is null), and nothing warns of it. It can be renamed, not
+moved. Neither a secret nor an app can be deleted.
 
 ### Deploy an app
 
@@ -1273,15 +1279,15 @@ Backups page sets a target's repository password, write-only.
   token with the scopes their roles allow (a deployer's: `read`,
   `deploy`, `builds`); it acts on their apps alone, as their roles do.
 
-  In the web UI an app-scoped member has the sidebar's Apps, Tokens and
-  Approvals (and Account, in the top bar): their apps' pages work within
+  In the web UI an app-scoped member has the sidebar's Apps, Notifications,
+  Tokens and Approvals (and Account, in the top bar): their apps' pages work within
   their role, and an app outside their scope answers 404 as an unknown
   one does. Their pages show nothing of the organisation itself: no
   node in the breadcrumb, no update notice, no setup checklist beyond
   "Deploy your first app" (which they cannot dismiss), no SheerGlass state
   row on Backups, no audit chain badge, no platform secrets, no managed
   zones in the domain picker (they type a whole host), no People with
-  access. The organisation's pages (Members, Nodes, DNS, Settings,
+  access. The organisation's pages (Members, Nodes, DNS, Secrets, Settings,
   Updates) answer 403 `... at organisation scope`. Filling in a secret an
   agent asked for (Approvals) still needs `secrets.write` at organisation
   scope. The Tokens page offers them the scopes their roles hold on every
@@ -1680,9 +1686,12 @@ both, for a while (`--for`) or until removed. It stops email only: the
 inbox always gets the event, a critical one above all. A mute is audited
 as `notify.mute` and `notify.unmute`.
 
-In the web UI the bell beside the Account menu shows how many are unread
-("99+" above 99) and opens the Inbox page, which filters by organisation,
-app and severity, marks all read, and lists, adds and removes your mutes.
+In the web UI the bell beside the Account menu, the sidebar's Notifications
+and the tab's title show how many are unread ("99+" above 99), with a sign and
+another colour when one is critical; the count follows within a minute while a
+page is open. Both lead to the Inbox page, which filters by organisation,
+app and severity, marks all read, and lists, adds and removes your mutes. Its
+tab **Channels and rules** opens the organisation's channels.
 
 ### Operators: the platform
 

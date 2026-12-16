@@ -48,14 +48,25 @@ func when(t time.Time) string {
 	return t.Local().Format("Mon 2 Jan 15:04")
 }
 
-// appsPage lists the org's apps.
+// neverDeployed reports whether a is an app that exists, as it holds a
+// secret, and was never deployed.
+func neverDeployed(a api.AppSummary) bool {
+	return a.Status == api.StatusNone && a.LatestDeployment == nil
+}
+
+// appsPage lists the org's apps. With ?new its New app dialog is open: the
+// button is a link to that, for a browser without scripts.
 func (u *UI) appsPage(w http.ResponseWriter, r *http.Request, q *request) {
-	u.appsPageWith(w, r, q, http.StatusOK, nil)
+	var v *pages.NewAppView
+	if r.URL.Query().Has("new") {
+		v = &pages.NewAppView{Open: true}
+	}
+	u.appsPageWith(w, r, q, http.StatusOK, nil, v)
 }
 
 // appsPageWith renders the Apps page; with d, its Deploy dialog open (a
-// preview, or a refusal).
-func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, d *pages.DeployDialogView) {
+// preview, or a refusal), with v its New app dialog.
+func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, d *pages.DeployDialogView, v *pages.NewAppView) {
 	ctx := r.Context()
 	apps, err := u.svc.Apps(ctx, q.actor)
 	if err != nil {
@@ -81,7 +92,7 @@ func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, co
 		if d := a.LatestDeployment; d != nil {
 			row.DeployID, row.Deployed = d.ID, when(d.StartedAt)
 		} else {
-			row.Deployed = "never"
+			row.Deployed = "—"
 		}
 		rows = append(rows, row)
 	}
@@ -89,6 +100,14 @@ func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, co
 	// whoever deploys on the organisation.
 	p := pages.AppsProps{Layout: u.shell(r, q, "Apps", "apps"), Rows: rows, CSRF: q.csrf(),
 		CanDeploy: q.actor.HoldsAll(authz.SetOf(authz.Deploy)), Deploy: d}
+	// A new app starts with its first secret, which somebody sets who may
+	// set any app's.
+	if q.actor.HoldsAll(authz.SetOf(authz.SecretsWrite)) {
+		if v == nil {
+			v = &pages.NewAppView{}
+		}
+		v.CSRF, p.New = q.csrf(), v
+	}
 	render(w, r, code, pages.Apps(p))
 }
 
@@ -172,8 +191,12 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	}
 	p := pages.AppProps{Layout: u.shell(r, q, title, "apps"), Section: sec, Name: app, CSRF: q.csrf(), SpecVersion: d.SpecVersion,
 		Domain: strings.Join(d.Domains, ", "), Node: d.Node, Telemetry: telemetry}
-	p.Layout.Context = pages.AppNav(app, sec)
+	p.NotDeployed = neverDeployed(d.AppSummary)
+	p.Layout.Context = pages.AppNav(app, sec, !p.NotDeployed)
 	p.Actions = u.appActions(r, q, app)
+	if p.NotDeployed {
+		p.Actions.Targets = nil // a move is for a deployed app
+	}
 	p.StatusKind, p.Status = appStatus(api.AppStatus{LatestDeployment: d.LatestDeployment}, states[app])
 	if p.Domain == "" {
 		p.Domain = "—"
@@ -208,12 +231,15 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 
 	// The env view and its services. Not being able to resolve it (a
 	// service refusal, say a secret that is gone) is said, not fatal.
-	env, err := u.svc.Env(ctx, q.actor, app)
-	switch {
-	case err == nil:
-		p.Env = envServices(env)
-	default:
-		_, p.EnvError = api.ErrorStatus(err)
+	// An app never deployed has none.
+	if !p.NotDeployed {
+		env, err := u.svc.Env(ctx, q.actor, app)
+		switch {
+		case err == nil:
+			p.Env = envServices(env)
+		default:
+			_, p.EnvError = api.ErrorStatus(err)
+		}
 	}
 	for _, s := range p.Env {
 		p.Services = append(p.Services, s.Name)
@@ -236,6 +262,9 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 		}
 	}
 
+	if p.NotDeployed && sec != pages.SecSettings && sec != pages.SecAudit {
+		return p, nil // the section says that it comes with a deploy
+	}
 	switch sec {
 	case pages.SecLogs:
 		// Without telemetry the panel reads the past hour from the nodes.

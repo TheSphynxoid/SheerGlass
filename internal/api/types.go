@@ -652,7 +652,7 @@ const (
 	StatusDeploying = "deploying" // latest deployment still rolling out
 	StatusFailed    = "failed"    // latest deployment failed
 	StatusDegraded  = "degraded"  // latest done, a container not running, restarting or unhealthy
-	StatusNone      = "none"      // never deployed
+	StatusNone      = "none"      // never deployed: an app may hold secrets before its first deploy
 	// StatusUnknown: latest done, but a node holding part of the app is
 	// offline or could not list its containers, so nothing can be said.
 	StatusUnknown = "unknown"

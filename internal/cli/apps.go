@@ -82,6 +82,10 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 	if *jsonOut {
 		return printJSON(c.Stdout, d)
 	}
+	if d.Status == api.StatusNone && d.SpecVersion == 0 {
+		fmt.Fprintf(c.Stdout, "%s  %s  (never deployed)\nIts secrets wait for the first deploy: sheerglass secret list %s\n", d.Name, d.Status, d.Name)
+		return nil
+	}
 	fmt.Fprintf(c.Stdout, "%s  %s  (spec v%d, node %s)\n", d.Name, d.Status, d.SpecVersion, orDash(d.Node))
 	if d.LatestDeployment != nil && d.LatestDeployment.Commit != "" {
 		fmt.Fprintf(c.Stdout, "commit: %s\n", shortCommit(d.LatestDeployment.Commit))

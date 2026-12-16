@@ -35,18 +35,21 @@ func (u *UI) notifyPage(w http.ResponseWriter, r *http.Request, q *request) {
 // notifyPageWith renders the page with an answer.
 func (u *UI) notifyPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, ans notifyAnswer) {
 	cs, err := u.svc.NotifyChannels(r.Context(), q.actor)
-	if err != nil {
-		internalError(w, err)
-		return
+	var rs []api.RuleView
+	if err == nil {
+		rs, err = u.svc.NotifyRules(r.Context(), q.actor)
 	}
-	rs, err := u.svc.NotifyRules(r.Context(), q.actor)
-	if err != nil {
-		internalError(w, err)
-		return
+	var apps []api.AppSummary
+	if err == nil {
+		apps, err = u.svc.Apps(r.Context(), q.actor)
 	}
-	apps, err := u.svc.Apps(r.Context(), q.actor)
 	if err != nil {
-		internalError(w, err)
+		if ans.secret == nil {
+			internalError(w, err)
+			return
+		}
+		render(w, r, code, pages.Notify(pages.NotifyProps{Layout: u.shell(r, q, "Notifications", "notify"), CSRF: q.csrf(),
+			Notice: ans.notice, NewSecret: ans.secret, NotRead: notRead(r, err)}))
 		return
 	}
 	p := pages.NotifyProps{Layout: u.shell(r, q, "Notifications", "notify"), CSRF: q.csrf(),

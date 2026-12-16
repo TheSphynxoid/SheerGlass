@@ -38,6 +38,7 @@
     if (opener) {
       var d = document.getElementById(opener.getAttribute("data-open-dialog"));
       if (!d || typeof d.showModal !== "function") return;
+      e.preventDefault(); // a link, for a browser without scripts
       // An item of a row's Actions menu: the menu closes, and focus goes
       // back to its button when the dialog closes (the item is hidden).
       var menu = opener.closest("details[data-menu]");
@@ -618,13 +619,12 @@
   // The rules are Ago's, in components/time.templ.
   function agoText(s, iso) {
     var minute = 60, hour = 60 * minute, day = 24 * hour;
-    if (s <= -minute) return iso.slice(0, 10) + " " + iso.slice(11, 16) + " UTC";
+    if (s <= -minute || s >= 30 * day) return iso.slice(0, 10) + " " + iso.slice(11, 16) + " UTC";
     if (s < minute) return "just now";
     if (s < hour) return Math.floor(s / minute) + " min ago";
     if (s < day) return Math.floor(s / hour) + " h ago";
     if (s < 2 * day) return "yesterday";
-    if (s < 30 * day) return Math.floor(s / day) + " days ago";
-    return iso.slice(0, 10);
+    return Math.floor(s / day) + " days ago";
   }
   function refreshTimes() {
     document.querySelectorAll("time[data-ago]").forEach(function (el) {
@@ -632,12 +632,51 @@
       var since = Math.max(Date.now() - el._came.date, performance.now() - el._came.run);
       var text = agoText(el._came.ago + Math.floor(since / 1000), el.getAttribute("datetime"));
       if (el.textContent !== text) el.textContent = text;
+      // Grown so old that it is exact by itself: it is said once.
+      var exact = el.nextElementSibling;
+      if (exact && exact.matches(".time-exact") && exact.textContent === text) {
+        exact.remove();
+        el.removeAttribute("data-ago");
+      }
     });
   }
   document.addEventListener("htmx:load", refreshTimes);
   // A hidden tab's timers may be held back.
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refreshTimes(); });
   setInterval(refreshTimes, 60000);
+
+  // The sign for unread notifications (components.UnreadMark), on the bell, in
+  // the sidebar and before the tab's title. It is asked again every 30
+  // seconds, and when the page is looked at or gone back to. An answer that
+  // is none, or not the count (the session is over), changes nothing and says
+  // nothing: the page's next click will.
+  var titleNow = document.title.replace(/^\(\d+\+?\) /, "");
+  var asking = false;
+  function askUnread() {
+    if (asking || !document.querySelector("[data-unread]")) return;
+    asking = true;
+    var stop = new AbortController(), limit = setTimeout(function () { stop.abort(); }, 20000);
+    fetch("/notifications/unread", { credentials: "same-origin", redirect: "error", headers: { "HX-Request": "true" }, signal: stop.signal })
+      .then(function (r) { if (!r.ok) throw new Error("unread " + r.status); return r.json(); })
+      .then(showUnread)
+      .catch(function () {})
+      .then(function () { clearTimeout(limit); asking = false; });
+  }
+  function showUnread(n) {
+    document.querySelectorAll("[data-unread]").forEach(function (el) {
+      el.hidden = !n.count;
+      el.classList.toggle("unread-critical", n.critical);
+      el.querySelector("[data-unread-sign]").hidden = !n.critical;
+      var count = el.querySelector("[data-unread-count]"), said = el.querySelector("[data-unread-said]");
+      if (count.textContent !== n.count) count.textContent = n.count;
+      if (said.textContent !== n.said) said.textContent = n.said;
+    });
+    var title = (n.count ? "(" + n.count + ") " : "") + titleNow;
+    if (document.title !== title) document.title = title;
+  }
+  setInterval(askUnread, 30000);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) askUnread(); });
+  window.addEventListener("pageshow", function (e) { if (e.persisted) askUnread(); });
 
   // Log tail: <div data-log> receives one line per event (htmx-ext-sse
   // appends it). Keep the last 500 lines, and follow the tail unless the
