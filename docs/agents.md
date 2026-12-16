@@ -2326,18 +2326,23 @@ the person's: ask them before you run it without `--check`.
 - `--check --json` prints `running`, `target`, `action` (`none`, `update` or
   `refused`), `older` and `message`, and exits 0. `reason` says why it is
   refused: `package_manager` (with the `command` to run instead),
-  `development_build`, `no_permission`, `not_published` or `no_file`. Without
+  `development_build`, `no_permission`, `not_published`, `no_file`,
+  `in_the_way` (a file or folder that isn't sheerglass's, or isn't this
+  user's) or `still_running` (the program the last update replaced). Without
   `--check` each of these exits 1, with the same text.
 - After `--yes --json`, `action` is `updated`.
-- On any failure the old program is still in place. "another sheerglass
-  self-update is running" means just that: wait, and don't delete files.
+- On a failure the old program is still in place. The one exception is named
+  in the message: where Windows needs two steps and the second failed, the
+  program may only be there as `sheerglass-self-update-old.exe`. Start that
+  once, and it takes its name back. "another sheerglass self-update is
+  running" means just that: wait, and don't delete files.
 - A command may end with a line on stderr saying that this `sheerglass` is
   older than the server. It comes once a day at most, and never with
   `--json` or when stderr is no terminal. The command itself worked.
 - `self_update` in the person's `cli.yaml` (`remind`, `auto` or `off`)
   decides about that line. With `auto`, the program updates itself to the
-  server's version after a command that worked. Leave the key as it is
-  unless they ask.
+  server's version where that line would come, so never in a script, a pipe
+  or with `--json`. Leave the key as it is unless they ask.
 
 See "Updating the CLI on your computer" in docs/install.md.
 

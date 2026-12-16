@@ -2028,32 +2028,37 @@ it is. It sends no token, and it never asks for administrator rights.
   installed the old one, or keep the program in a folder of your own that is
   on your `PATH`.
 - **A copy that winget, Scoop, Chocolatey or Homebrew installed** is theirs
-  to update: you get the command for it, and nothing changes.
+  to update: you get the command for it, and nothing changes. It is known by
+  its folder. If you put your own copy in such a folder, move it out first.
 - **On Windows** the old program stays next to the new one as
   `sheerglass-self-update-old.exe` until you next start `sheerglass`. While
   an older `sheerglass` is still running (`logs -f`, say), it can't be
   removed, and the next update asks you to close it.
 - **If an update is cut off** (the computer loses power), the next one clears
-  what it left, a folder named `.sheerglass-update`. On a disk where Windows
-  can't give a file two names (FAT, some network drives), there is one moment
-  in which only `sheerglass-self-update-old.exe` is there: start that file
-  once, and it takes its own name back.
+  what it left, a folder named `.sheerglass-update`. Only the user who updates
+  may use that folder. If it belongs to somebody else, or an update with
+  `sudo` or as administrator left it, you are asked to remove it. On a disk
+  where Windows can't replace a running program in one step (FAT, some network
+  drives, Windows before 2016), there is one moment in which only
+  `sheerglass-self-update-old.exe` is there: start that file once, and it
+  takes its own name back.
 
 **The reminder.** The server tells its version to whoever is signed in, on
 its private address only. When your `sheerglass` is older, a command that
 worked ends with a line that says so, once a day at most. It never comes
-with `--json` or in a script. `sheerglass upgrade` also offers to update
+with `--json` or when the error output is no terminal, as in a pipe or a
+scheduled job. `sheerglass upgrade` also offers to update
 your `sheerglass` once the server is done. `self_update` in `cli.yaml`
 changes this:
 
 | `self_update` | When your `sheerglass` is older than the server |
 |---|---|
 | `remind` | the line above; the default |
-| `auto` | it updates to the server's version after a command that worked. This works in scripts too. It tries once a day at most, for up to 5 minutes, and the command's exit code stays what it was |
+| `auto` | it updates to the server's version, where the line above would come and as seldom. It says so, and Ctrl-C stops it. It gives up when nothing arrives for 10 seconds, and after 5 minutes in any case. The command's exit code stays what it was |
 | `off` | nothing |
 
 A `sheerglass` from before v0.19.0 refuses a `cli.yaml` with this key. Remove
-the line before you go back to one.
+the line before you go back to one; `self-update --to` reminds you.
 
 **The last update by hand.** A `sheerglass` from before v0.19.0 has no
 `self-update`. Replace it once. The file for your computer is on the page of

@@ -1638,8 +1638,9 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **An older CLI refuses `self_update` in `cli.yaml`**, as it refuses every
   key it does not know. After going back to a release before v0.19.0, the
   line has to be removed by hand.
-- **On Windows, a disk that can't give a file two names** (FAT, some network
-  drives) has one moment in the swap with no program under its name. A kill
+- **On Windows, a disk that can't replace a running program in one step**
+  (FAT, some network drives, Windows before 2016) has one moment in the swap
+  with no program under its name. A kill
   exactly then leaves `sheerglass-self-update-old.exe`, which puts itself
   back when it is started.
 - **A newer release can be hidden, not forged.** The list of releases is not
@@ -1651,8 +1652,16 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   kept, but after `sudo sheerglass self-update` the program belongs to root,
   whoever owned it before.
 - **A copy that a Linux package put in place** (apt, dnf, Nix, Snap) is not
-  recognised, since no such package is published. Homebrew, winget, Scoop and
-  Chocolatey are known by their folders only.
+  recognised, since no such package is published.
+- **winget and Chocolatey in folders of the person's own choice** are taken
+  for copies put there by hand, and replaced. They are known by the names of
+  their folders only (and `ChocolateyInstall`), as they leave nothing next to
+  the program that tells them for sure. Scoop is known by its
+  `manifest.json` and `install.json`.
+- **On a network drive**, the server may show another owner than the one who
+  made a folder, or not let rights be changed. An update is then refused, or
+  asks for the folder `.sheerglass-update` to be removed after one that was
+  cut off. Nothing is replaced.
 - **Each update makes about 9 requests to GitHub's API**, which allows 60 an
   hour per address without a token. Many people behind one address could
   reach that. `internal/release` can download from the files' plain
