@@ -1,8 +1,13 @@
 package store
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -11,8 +16,33 @@ import (
 // one: the comparison must not cry wolf.
 func TestUpgradedSchemaIsTheMadeOne(t *testing.T) {
 	ctx := context.Background()
-	for _, release := range []string{"v0_15_3", "v0_17_4", "v0_18_0"} {
-		p := fixtureCopy(t, release)
+	made := map[string]string{}
+	for _, release := range []string{"v0_15_3", "v0_17_4", "v0_18_0"} { // in use
+		made[release] = fixtureCopy(t, release)
+	}
+	// New ones, each made by that release's own code and driver.
+	files, err := filepath.Glob("testdata/releases/*.db.gz")
+	if err != nil || len(files) < 7 {
+		t.Fatalf("%d databases of releases, %v", len(files), err)
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		z, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if raw, err = io.ReadAll(z); err != nil {
+			t.Fatal(err)
+		}
+		made[f] = filepath.Join(t.TempDir(), "state.db")
+		if err := os.WriteFile(made[f], raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for release, p := range made {
 		for range 2 { // upgraded, and opened again
 			s, err := Open(p, fixtureOptions)
 			if err != nil {

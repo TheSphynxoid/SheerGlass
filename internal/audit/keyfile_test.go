@@ -155,7 +155,7 @@ func TestKeyFileIsReadCarefully(t *testing.T) {
 	if err := os.Symlink(real, path); err != nil {
 		t.Skip("no links here: ", err)
 	}
-	if _, err := readKeyFile(path); err == nil || !strings.Contains(err.Error(), "not a key file") {
+	if _, err := readKeyFile(path); err == nil || !strings.Contains(err.Error(), "no regular file") {
 		t.Errorf("a link is followed: %v", err)
 	}
 }

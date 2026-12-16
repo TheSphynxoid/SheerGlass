@@ -174,7 +174,7 @@ func runInit(args []string, out io.Writer) error {
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	keyPath := filepath.Join(cfg.StateDir, masterKeyFile)
 	dbFiles := []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
-	auditKeys := []string{filepath.Join(cfg.StateDir, audit.KeyFile), filepath.Join(cfg.StateDir, audit.NextKeyFile)}
+	auditKeys := []string{filepath.Join(cfg.StateDir, audit.KeyFile), filepath.Join(cfg.StateDir, audit.NextKeyFile), filepath.Join(cfg.StateDir, audit.HeadsFile)}
 	found, err := existing(slices.Concat(dbFiles, []string{keyPath, *invitePath, *boxPath}, auditKeys)...)
 	if err != nil {
 		return err
@@ -473,6 +473,14 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	go runRenames(ctx, srv.Service(), s.opts.RenameWake, renameEvery, renameSettle, clock.Real)
 	go runSettle(ctx, srv.Service(), settleEvery, clock.Real)
 	go s.opts.Audit.KeepMoving(ctx, clock.Real)
+	go s.opts.Audit.KeepHeads(ctx, clock.Real)
+	defer func() { // before the database is closed
+		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := s.opts.Audit.Keep(last); err != nil {
+			fmt.Fprintf(logw, "sheerglassd: %v\n", err)
+		}
+	}()
 	go runNotify(ctx, srv.Service(), notifyEvery, watchEvery, clock.Real)
 	running.Store(s)
 	private.open(h)

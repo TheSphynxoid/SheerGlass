@@ -36,8 +36,10 @@ const (
 	ReasonNoKey       = "the signing key is missing or can't be opened"
 	ReasonOtherKey    = "the signing key does not belong to this database"
 	ReasonNeverSigned = "the log was never signed"
-	ReasonGone        = "entries that this server has signed are gone"
+	ReasonGone        = "entries that this server wrote are gone"
 	ReasonSchema      = "the database is not as SheerGlass made it"
+	ReasonWorded      = "this version of SheerGlass expects the database's tables in other words"
+	ReasonKept        = "the file with the newest entries' numbers is missing, or can't be read or written"
 	ReasonIndex       = "an index of the audit log leaves entries out"
 	ReasonStale       = "the signing key has not moved for two days"
 )
@@ -112,10 +114,25 @@ type logState struct {
 	noted   map[string]string // what was last logged, by organisation
 	// seen is the newest head of each log that this process signed, or found
 	// rightly signed: the log can't be shorter later.
-	seen   map[string]Head
-	schema string           // the outline of the schema that was found right
-	stale  bool             // the key has not moved for staleMoves
-	oldTo  map[string]int64 // oldTexts.to
+	seen map[string]Head
+	// unsigned is the entries of each log that were written without a signature.
+	unsigned map[string]unsignedRange
+	// The file that keeps both (keep.go): loaded, whether it was read; dirty,
+	// whether there is more to write; lost, the log id of the run in which it
+	// was missing; keepErr, why it can't be read just now; keepFails, how many
+	// times in a row it could not be written.
+	load      sync.Mutex
+	loaded    bool
+	dirty     bool
+	lost      string
+	keepErr   string
+	keepFails int
+	sqlite    string // kept.SQLite
+	wake      chan struct{}
+	starting  bool             // the server runs, and hasn't come to move the key yet
+	schema    string           // the outline of the schema that was found right
+	stale     bool             // the key has not moved for staleMoves
+	oldTo     map[string]int64 // oldTexts.to
 }
 
 // saw remembers h, the signed head of a log.
@@ -129,6 +146,7 @@ func (s *logState) saw(h Head) {
 		s.seen = map[string]Head{}
 	}
 	s.seen[h.Org] = h
+	s.dirty = true
 }
 
 // seenHeads is what is remembered of the run logID.
@@ -294,27 +312,36 @@ func (p *problems) first() (Problem, bool) {
 	return slices.MinFunc(p.ps, func(a, b Problem) int { return cmp.Compare(a.From, b.From) }), true
 }
 
+// lastEntry is the last entry that a problem is about, 0 for none.
+func (p *problems) lastEntry() (to int64) {
+	for _, q := range p.ps {
+		to = max(to, q.To)
+	}
+	return to
+}
+
 // check is one look at the signatures and the logs.
 type check struct {
 	l     *Log
 	state store.AuditState
 	// from: the periods from this number on are checked, and the entries
 	// written in them. full: that is the whole of the present run.
-	from    int64
-	full    bool
-	signed  bool                         // there are periods, so every log must be signed
-	run     Run                          // the present one
-	again   bool                         // it began with an accepted break
-	seals   map[string]seal              // its sealing entries
-	heads   map[string][]store.AuditHead // its rightly signed heads, by period
-	vouched map[string]int64             // how far the last list that fits covers a log
-	seen    map[string]Head              // what this process knew before it looked
-	schema  []store.SchemaChange
-	blind   bool      // the schema is changed so that nothing else can be read
-	box     []Problem // the keys', the lists' and the database's own
-	own     map[string]*problems
-	logs    map[string]walked // by walkAll
-	locked  []string          // the logs with entries whose key is missing just now
+	from     int64
+	full     bool
+	signed   bool                         // there are periods, so every log must be signed
+	run      Run                          // the present one
+	again    bool                         // it began with an accepted break
+	seals    map[string]seal              // its sealing entries
+	heads    map[string][]store.AuditHead // its rightly signed heads, by period
+	vouched  map[string]int64             // how far the last list that fits covers a log
+	seen     map[string]Head              // what this process knew before it looked
+	unsigned map[string]unsignedRange     // the same, of logState.unsigned
+	schema   []store.SchemaChange
+	blind    bool      // the schema is changed so that nothing else can be read
+	box      []Problem // the keys', the lists' and the database's own
+	own      map[string]*problems
+	logs     map[string]walked // by walkAll
+	locked   []string          // the logs with entries whose key is missing just now
 }
 
 func (c *check) of(org string) *problems {
@@ -357,8 +384,9 @@ func (l *Log) stateAndKey(ctx context.Context) (state store.AuditState, held Run
 // newCheck reads the periods and the signed heads and checks them, from period
 // from on. The entries themselves are walk's.
 func (l *Log) newCheck(ctx context.Context, from int64) (*check, error) {
+	remembered := l.remember(ctx, l.st)
 	l.state.mu.Lock()
-	seen, stale := maps.Clone(l.state.seen), l.state.stale // before the look: what is signed meanwhile isn't in it
+	seen, unsigned, stale := maps.Clone(l.state.seen), maps.Clone(l.state.unsigned), l.state.stale // before the look: what is signed meanwhile isn't in it
 	l.state.mu.Unlock()
 	changes, err := l.st.SchemaChanges(ctx)
 	if err != nil {
@@ -373,15 +401,27 @@ func (l *Log) newCheck(ctx context.Context, from int64) (*check, error) {
 	if err != nil {
 		return nil, err
 	}
+	if remembered != nil {
+		return nil, remembered
+	}
 	c := &check{l: l, state: state, from: from, full: true, seals: map[string]seal{}, heads: map[string][]store.AuditHead{},
-		vouched: map[string]int64{}, own: map[string]*problems{}, seen: seen, schema: changes}
+		vouched: map[string]int64{}, own: map[string]*problems{}, seen: seen, unsigned: unsigned, schema: changes}
 	if len(c.schema) > 0 {
-		c.wrong(ReasonSchema)
+		if l.worded(ctx, c.schema) {
+			c.wrong(ReasonWorded)
+		} else {
+			c.wrong(ReasonSchema)
+		}
+	}
+	ps := state.Periods
+	if !stale && l.signer != nil {
+		if stale, err = l.standsStill(ctx, ps); err != nil {
+			return nil, err
+		}
 	}
 	if stale {
 		c.wrong(ReasonStale)
 	}
-	ps := state.Periods
 	if len(ps) == 0 {
 		// Before the first signature the log is as good as its hashes. But one
 		// that was signed, on a box that has the key, lost its signatures.
@@ -420,6 +460,9 @@ func (l *Log) newCheck(ctx context.Context, from int64) (*check, error) {
 	c.checkHeads(valid, last.Number)
 	if err := c.checkLists(ctx, valid); err != nil {
 		return nil, err
+	}
+	if l.signer != nil && why == nil && l.state.keepProblem(c.run.LogID) {
+		c.wrong(ReasonKept) // after what is surely wrong
 	}
 	return c, c.checkIndexes(ctx)
 }
@@ -720,6 +763,9 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 			if err != nil {
 				return out, err
 			}
+			if h, ok := c.seen[org]; ok && h.Seq == e.seq && h.LogID == c.run.LogID && h.Hash != hash {
+				p.add(e.seq, e.seq, ReasonHead)
+			}
 			for len(heads) > 0 && heads[0].Seq <= e.seq {
 				if heads[0].Seq == e.seq && heads[0].Hash == hash {
 					out.signedTo = e.seq
@@ -744,14 +790,20 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 	case c.signed && out.to > matched:
 		p.add(matched+1, out.to, ReasonUnsigned)
 	}
-	// What this process has seen signed must still be there.
-	if h, ok := c.seen[org]; ok && c.signed && h.LogID == c.run.LogID {
-		last := int64(0)
-		if hs := c.heads[org]; len(hs) > 0 {
-			last = hs[len(hs)-1].Seq
+	// What was seen signed, or written without a signature, must still be there.
+	last := int64(0)
+	if hs := c.heads[org]; len(hs) > 0 {
+		last = hs[len(hs)-1].Seq
+	}
+	if h, ok := c.seen[org]; ok && c.signed && h.LogID == c.run.LogID && last < h.Seq {
+		p.add(last+1, h.Seq, ReasonGone)
+	}
+	if r, ok := c.unsigned[org]; ok && c.signed && r.holds(c.run.LogID, last) {
+		if out.to >= r.from {
+			p.add(r.from, min(r.to, out.to), ReasonUnsigned)
 		}
-		if last < h.Seq {
-			p.add(last+1, h.Seq, ReasonGone)
+		if log.Seq < r.to {
+			p.add(max(r.from, log.Seq+1), r.to, ReasonGone)
 		}
 	}
 	if log.Odd > 0 && (!c.again || log.Odd != c.seals[org].Odd && !c.seals[org].shut) {
@@ -842,8 +894,8 @@ func (w *walker) entry(ctx context.Context, sc *store.Scoped, e stored) (hash st
 // hash and the one before it, and the signatures. It needs the whole chain: a
 // handle that does not reach every app is refused (store.ErrOutOfScope).
 //
-// What it can't see: entries cut off since the key last moved, while no server
-// ran that remembers them; false entries that the server itself signed, once
+// What it can't see: the newest entries cut off by somebody who can also write
+// to the server's folder (keep.go); false entries that the server itself signed, once
 // somebody controls it; and what was changed before the log was sealed. A head
 // that another machine remembers shows the first (Head.Line).
 func (l *Log) Verify(ctx context.Context, sc *store.Scoped) (Result, error) {
@@ -943,6 +995,9 @@ func (c *check) walkAll(ctx context.Context) error {
 		orgs[org] = true
 	}
 	for org := range c.seen {
+		orgs[org] = true
+	}
+	for org := range c.unsigned {
 		orgs[org] = true
 	}
 	delete(orgs, "") // nobody's: Append refuses it

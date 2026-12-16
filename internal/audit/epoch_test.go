@@ -61,7 +61,7 @@ func (b box) rebuildPeriods(t testing.TB, n int, heads []forgedHead, last ed2551
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		must(t, err)
 		k := &heldKey{pub: pub, priv: priv, run: Run{LogID: logID(pub), First: 1}}
-		p := store.AuditPeriod{Number: int64(i), Kind: kindNext, PublicKey: pub, Started: "1"}
+		p := store.AuditPeriod{Number: int64(i), Kind: kindNext, PublicKey: pub, Started: decimal(time.Now().UnixNano())}
 		if by == nil {
 			p.Kind, p.PrevHash, by = kindFirst, make([]byte, sha256.Size), k
 		} else {
@@ -190,6 +190,9 @@ func TestTakeoverCannotRewriteThePast(t *testing.T) {
 		c.forge(t, "o1", changed(c.entries(t, "o1"), 4))
 		k, _ := c.rebuildPeriods(t, 5, heads, nil)
 		c.putKey(t, k)
+		f := c.forgetful()
+		f.l.state.loaded, f.l.state.dirty = true, true
+		f.keep(t) // they can write that file too
 		r := c.forgetful().checkAll(t)
 		if r.LogID == id {
 			t.Error("the new history has the old log id")
@@ -202,7 +205,7 @@ func TestTakeoverCannotRewriteThePast(t *testing.T) {
 	t.Run("a break accepted by nobody", func(t *testing.T) {
 		c := src.copied(t)
 		c.forge(t, "o1", changed(c.entries(t, "o1"), 4))
-		must(t, c.l.Accept(context.Background(), "x", "y", false))
+		must(t, c.acceptFor(context.Background(), "x", "y", false))
 		r := c.forgetful().checkAll(t)
 		if r.LogID == id || len(r.Breaks) != 1 {
 			t.Errorf("CheckAll = %+v, want another log id and the break", r)
@@ -248,6 +251,7 @@ func TestCutAndContinueIsSeen(t *testing.T) {
 	b := fivePeriods(t)
 	b.exec(t, `DELETE FROM audit WHERE org_id='o1' AND seq>6`)
 	b.exec(t, `DELETE FROM audit_heads WHERE org_id='o1' AND epoch>3`)
+	must(t, os.Remove(filepath.Join(b.dir, HeadsFile))) // which would tell
 	b = b.reopened(t)
 	b.add(t, "o1", 2) // the server signs them: to the append the log looks right
 	if r := b.verify(t, "o1"); r.SignedTo != 8 {
@@ -369,7 +373,7 @@ func TestOlderDatabasePutBack(t *testing.T) {
 // Stopped after each file operation and each statement, every change of the key
 // leaves one key that fits the database, and a log that checks out.
 func TestMoveKilledAnywhere(t *testing.T) {
-	steps := []string{"next written", "period added", "committed", "old erased", "renamed"}
+	steps := []string{"next written", "period added", "committed", "old erased", "renamed", "heads written"}
 	for _, op := range []string{"start", "move", "accept"} {
 		for _, step := range steps {
 			t.Run(op+", "+step, func(t *testing.T) {

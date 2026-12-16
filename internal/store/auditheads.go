@@ -356,6 +356,25 @@ func (s *Store) auditState(ctx context.Context) (AuditState, error) {
 	return out, err
 }
 
+// Durable makes everything that is committed safe from a power cut.
+func (s *Store) Durable(ctx context.Context) error {
+	return s.DurableTx(ctx, func(tx *Store) error {
+		// A transaction that writes nothing flushes nothing. This writes a
+		// number again that nobody reads.
+		var n int64
+		if err := tx.q.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&n); err != nil {
+			return err
+		}
+		_, err := tx.q.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version=%d`, n))
+		return err
+	})
+}
+
+// SQLiteVersion is the version of the SQLite that is built in.
+func (s *Store) SQLiteVersion(ctx context.Context) (v string, err error) {
+	return v, s.q.QueryRowContext(ctx, `SELECT sqlite_version()`).Scan(&v)
+}
+
 // DurableTx is Tx for a change after which something outside the database is
 // destroyed: when it returns nil, the change is on the disk and survives a
 // power cut, as does everything committed before it. (A normal commit

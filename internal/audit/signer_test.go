@@ -66,7 +66,7 @@ func (b box) copied(t testing.TB) box {
 	if err := b.st.Backup(context.Background(), filepath.Join(dir, "state.db")); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{KeyFile, NextKeyFile} {
+	for _, name := range []string{KeyFile, NextKeyFile, HeadsFile} {
 		raw, err := os.ReadFile(filepath.Join(b.dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -116,7 +116,12 @@ func (b box) move(t testing.TB) {
 // accept accepts what is wrong now.
 func (b box) accept(t testing.TB, by, reason string) error {
 	t.Helper()
-	return b.l.Accept(context.Background(), by, reason, false)
+	return b.acceptFor(context.Background(), by, reason, false)
+}
+
+func (b box) acceptFor(ctx context.Context, by, reason string, leaveOut bool) error {
+	_, err := b.l.Accept(ctx, by, reason, leaveOut)
+	return err
 }
 
 func (b box) verify(t testing.TB, org string) Result {
@@ -614,7 +619,7 @@ func operation(b box, op string) error {
 	case "move":
 		return b.l.MoveKey(ctx)
 	case "accept":
-		return b.l.Accept(ctx, "vera", "the key was lost", false)
+		return b.acceptFor(ctx, "vera", "the key was lost", false)
 	}
 	return errors.New("no such operation")
 }
@@ -815,7 +820,7 @@ func TestFirstSealSaysHowTheLogWas(t *testing.T) {
 	c := b.copied(t)
 	c.exec(t, `DELETE FROM audit`)
 	c.exec(t, `DELETE FROM audit_heads`)
-	if r := c.checkAll(t); len(r.Problems) != 1 || r.Problems[0].Reason != ReasonLogs {
+	if r := c.checkAll(t); len(r.Problems) != 3 || r.Problems[0].Reason != ReasonLogs || r.Problems[2].Reason != ReasonGone {
 		t.Errorf("a sealed log deleted: %+v", r.Problems)
 	}
 	b.add(t, "default", 2)

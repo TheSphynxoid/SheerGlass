@@ -399,7 +399,7 @@ func TestMissingKeyIsNoBreak(t *testing.T) {
 	must(t, b.st.Close())
 	b.sqlOn(t, `DELETE FROM data_keys WHERE org_id='o1'`)
 	b = b.reopened(t)
-	must(t, b.l.Accept(ctx, "vera", "lost", true))
+	must(t, b.acceptFor(ctx, "vera", "lost", true))
 	b.add(t, "o2", 1)
 	if r := b.verify(t, "o2"); r.FirstBad != 0 {
 		t.Errorf("%+v", r)

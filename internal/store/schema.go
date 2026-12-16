@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -26,18 +28,50 @@ import (
 type SchemaChange struct {
 	Type, Name string // as sqlite_schema has them: table, index, trigger, view
 	Table      string
-	How        string // "added", "changed" or "missing"
+	How        string // Added, Changed or Missing
+	SQL        string // the text that made it, as it is in the database
 }
 
+// What SchemaChange.How says.
+const (
+	Added   = "added"
+	Changed = "changed"
+	Missing = "missing"
+)
+
+// String has the names quoted: whoever made them may have chosen them for the
+// terminal they are shown in.
 func (c SchemaChange) String() string {
 	if c.Type == "table" || c.Table == "" {
-		return fmt.Sprintf("%s %s: %s", c.Type, c.Name, c.How)
+		return fmt.Sprintf("%s %s: %s", Printed(c.Type), Printed(c.Name), c.How)
 	}
-	return fmt.Sprintf("%s %s on %s: %s", c.Type, c.Name, c.Table, c.How)
+	return fmt.Sprintf("%s %s on %s: %s", Printed(c.Type), Printed(c.Name), Printed(c.Table), c.How)
 }
 
-// schemaObject is a row of sqlite_schema; sql has its blanks made even.
-type schemaObject struct{ typ, name, table, sql string }
+// plainName is a name that shows as what it is.
+var plainName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$`)
+
+// Printed is a name that came from the database, for a terminal or a log: as it
+// is if it is a plain one, else quoted, and cut when it is long.
+func Printed(name string) string {
+	if plainName.MatchString(name) {
+		return name
+	}
+	const most = 80
+	if len(name) > most {
+		return fmt.Sprintf("%q... (%d bytes)", strings.ToValidUTF8(name[:most], "?"), len(name))
+	}
+	return strconv.Quote(name)
+}
+
+// schemaObject is a row of sqlite_schema; sql has its blanks made even, and raw
+// has it as it is.
+type schemaObject struct{ typ, name, table, sql, raw string }
+
+func (o schemaObject) is(m schemaObject) bool {
+	o.raw, m.raw = "", ""
+	return o == m
+}
 
 func readSchema(ctx context.Context, q Querier) (map[string]schemaObject, error) {
 	rows, err := q.QueryContext(ctx, `SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_schema`)
@@ -54,7 +88,7 @@ func readSchema(ctx context.Context, q Querier) (map[string]schemaObject, error)
 		if o.typ == "table" && strings.HasPrefix(o.name, "sqlite_stat") {
 			continue // ANALYZE's figures, which change no answer
 		}
-		o.sql = strings.Join(strings.Fields(o.sql), " ")
+		o.raw, o.sql = o.sql, strings.Join(strings.Fields(o.sql), " ")
 		out[o.typ+" "+o.name] = o
 	}
 	return out, rows.Err()
@@ -125,14 +159,14 @@ func (s *Store) SchemaChanges(ctx context.Context) ([]SchemaChange, error) {
 		o := have[k]
 		switch m, ok := made[k]; {
 		case !ok:
-			out = append(out, SchemaChange{o.typ, o.name, o.table, "added"})
-		case m != o:
-			out = append(out, SchemaChange{o.typ, o.name, o.table, "changed"})
+			out = append(out, SchemaChange{o.typ, o.name, o.table, Added, o.raw})
+		case !o.is(m):
+			out = append(out, SchemaChange{o.typ, o.name, o.table, Changed, o.raw})
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(made)) {
 		if _, ok := have[k]; !ok {
-			out = append(out, SchemaChange{made[k].typ, made[k].name, made[k].table, "missing"})
+			out = append(out, SchemaChange{made[k].typ, made[k].name, made[k].table, Missing, ""})
 		}
 	}
 	return out, nil
@@ -204,18 +238,18 @@ func (s *Store) RestoreSchema(ctx context.Context) error {
 	order := map[string]int{"trigger": 0, "view": 1, "index": 2, "table": 3}
 	slices.SortStableFunc(changes, func(a, b SchemaChange) int { return order[a.Type] - order[b.Type] })
 	for _, c := range changes {
-		if c.Type == "table" && c.How != "added" {
-			return fmt.Errorf("%w (%s)", ErrSchemaChanged, c.Name)
+		if c.Type == "table" && c.How != Added {
+			return fmt.Errorf("%w (%s)", ErrSchemaChanged, Printed(c.Name))
 		}
-		if c.How == "missing" {
+		if c.How == Missing {
 			continue
 		}
 		if _, err := s.q.ExecContext(ctx, `DROP `+c.Type+` "`+strings.ReplaceAll(c.Name, `"`, `""`)+`"`); err != nil {
-			return fmt.Errorf("store: remove the %s %q: %w", c.Type, c.Name, err)
+			return fmt.Errorf("store: remove the %s %s: %w", Printed(c.Type), Printed(c.Name), err)
 		}
 	}
 	for _, c := range changes {
-		if c.Type != "index" || c.How == "added" {
+		if c.Type != "index" || c.How == Added {
 			continue
 		}
 		if _, err := s.q.ExecContext(ctx, made["index "+c.Name].sql); err != nil {

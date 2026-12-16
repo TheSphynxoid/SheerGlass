@@ -323,12 +323,19 @@ code:
   tunnel's routes; `TestAssignedOrgNeverSeesBoxCredentials` keeps the
   box's token, account id and zone ids from the assigned organisation.
 - `internal/audit` guards the audit log. `TestChangedSchemaIsSeen`,
-  `TestChangedRowsAreSeen`, `TestCutInTheSamePeriod`, `TestOldReasonsStayHidden`
-  and `TestHighestNumberStopsNothing` attack it with SQL alone; a new way goes
+  `TestChangedRowsAreSeen`, `TestCutInTheSamePeriod`, `TestCutAroundARestart`,
+  `TestOldReasonsStayHidden` and `TestHighestNumberStopsNothing` attack it with SQL alone; a new way goes
   there first. `internal/store` opens every database with its own driver, which
   has triggers and views switched off (`TestSwitchedOff`), and compares the whole
-  schema with what the migrations make (`TestUpgradedSchemaIsTheMadeOne`): make
-  no trigger and no view. A test that wants a trigger to fail a write calls
+  schema with what the migrations make: make no trigger and no view. The tables'
+  text comes partly from SQLite itself (`ALTER TABLE`), so **an update of
+  `modernc.org/sqlite` can word it differently, and then no server signs its log
+  any more.** `TestUpgradedSchemaIsTheMadeOne` opens a database that each release
+  made. If it fails after an update of the driver, don't release that: go back to
+  the driver before, or make the comparison (`readSchema`) blind to exactly that
+  difference. After a release, add its database to
+  `internal/store/testdata/releases` (a new one, opened once by that release's
+  `store.Open`, with gzip). A test that wants a trigger to fail a write calls
   `store.TriggersForTest`. `TestMissingKeyIsNoBreak` keeps a key that is missing
   for a while from counting as damage. An entry and its signature are one
   write (`TestAppendAndHeadAreOneWrite`), and nothing about the log or its key
@@ -343,7 +350,13 @@ code:
   `TestNoHashWithoutASaltInTheAnswers` (`internal/api`) the old ones out of the
   answers. `TestMoveKilledAnywhere`, `TestMoveIsDurable` and `TestOldKeyIsGone`
   keep one key that fits the database, and no older one.
-  `TestAcceptKeepsTheBreakVisible` keeps the trace of an accepted break.
+  `TestAcceptKeepsTheBreakVisible` keeps the trace of an accepted break, and
+  `TestAcceptKeepsTheEvidence` what it removed. A name from the schema, or an
+  organisation's id from a row, is shown with `store.Printed` alone. The newest
+  heads are also in `audit.heads`, beside the key (`internal/audit/keep.go`):
+  `TestHeadsFileOlderThanTheDatabase` and `TestHeadsFileIsWholeOrOld` keep a crash
+  and a full disk from looking like a break, `TestHeadsFileGone` a lost file from
+  looking intact. `TestServerThatRestartsMovesItsKey` keeps the key moving.
   `cmd/sheerglassd` makes its logs with `newLog` alone, which signs
   (`TestEveryCommandSignsItsEntries`). Only the running server moves the key.
 - `internal/notify` and `internal/api` guard notifications. A notifier never

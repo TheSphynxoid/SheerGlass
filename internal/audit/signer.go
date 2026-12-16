@@ -66,6 +66,12 @@ type Signer interface {
 	// Settle keeps p's key alone and erases every other one. When it holds no
 	// key for p it changes nothing and returns ErrNoKey.
 	Settle(p store.AuditPeriod) error
+	// Present is the public key that is there, and its run, whatever the
+	// database says. SignKept signs with it what is kept beside it (keep.go).
+	Present() (pub []byte, run Run, err error)
+	SignKept(text []byte) (pub, sig []byte, err error)
+	// Folder is the state folder.
+	Folder() string
 }
 
 // heldKey is an opened key file.
@@ -201,16 +207,18 @@ func (s *fileSigner) read(name string) (*heldKey, error) {
 // maxKeyFile is more than a key file ever has.
 const maxKeyFile = 1 << 10
 
-// readKeyFile reads a key file: a regular one that is no link, and no more than
-// maxKeyFile of it. A command that runs as root reads it too, in a folder that
+func readKeyFile(path string) ([]byte, error) { return readSmallFile(path, maxKeyFile) }
+
+// readSmallFile reads a file of the state folder: a regular one that is no link,
+// and no more than limit of it. A command that runs as root reads it too, in a folder that
 // belongs to the server's user, and must not wait or run out of memory there.
-func readKeyFile(path string) ([]byte, error) {
+func readSmallFile(path string, limit int64) ([]byte, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() || fi.Size() > maxKeyFile {
-		return nil, fmt.Errorf("%s is not a key file", path)
+	if !fi.Mode().IsRegular() || fi.Size() > limit {
+		return nil, fmt.Errorf("%s is not a file that SheerGlass made: it is too large, or no regular file", path)
 	}
 	f, err := openKeyFile(path)
 	if err != nil {
@@ -221,7 +229,7 @@ func readKeyFile(path string) ([]byte, error) {
 	if now, err := f.Stat(); err != nil || !os.SameFile(fi, now) || !now.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s changed while it was read", path)
 	}
-	return io.ReadAll(io.LimitReader(f, maxKeyFile))
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 func (k *heldKey) fits(p store.AuditPeriod) bool {
@@ -288,6 +296,45 @@ func (s *fileSigner) Holds(p store.AuditPeriod) (Run, error) {
 		return Run{}, err
 	}
 	return k.run, nil
+}
+
+func (s *fileSigner) Folder() string { return s.dir }
+
+// present is the last key that fit a database, else the one in the files. s.mu
+// is held.
+func (s *fileSigner) present() (*heldKey, error) {
+	if s.held != nil {
+		return s.held(), nil
+	}
+	k, err := s.read(KeyFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// Stopped between erasing the old key and putting the next in its
+		// place.
+		if next, err := s.read(NextKeyFile); err == nil {
+			return next, nil
+		}
+	}
+	return k, err
+}
+
+func (s *fileSigner) Present() ([]byte, Run, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, err := s.present()
+	if err != nil {
+		return nil, Run{}, fmt.Errorf("%w: %w", ErrNoKey, err)
+	}
+	return k.pub, k.run, nil
+}
+
+func (s *fileSigner) SignKept(text []byte) (pub, sig []byte, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, err := s.present()
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrNoKey, err)
+	}
+	return k.pub, ed25519.Sign(k.priv, text), nil
 }
 
 // Made doesn't count audit.key.next: alone, it is what a first start left that

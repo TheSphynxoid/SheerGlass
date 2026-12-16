@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // initBox makes a state folder with init and returns its config and folder.
@@ -263,5 +266,105 @@ func TestInitAndTheSigningKey(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(state, name)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the failed init left %s: %v", name, err)
 		}
+	}
+}
+
+// What somebody put into the database is shown quoted, and kept when it is
+// removed.
+func TestAuditAcceptShowsWhatItRemoves(t *testing.T) {
+	cfgPath, dir := initBox(t)
+	root := isRoot
+	defer func() { isRoot = root }()
+	isRoot = func() bool { return false }
+	accept := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(append([]string{"audit-accept", "-config", cfgPath}, args...), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, stateDB)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		"CREATE TRIGGER innocent AFTER INSERT ON runs BEGIN DELETE FROM audit WHERE actor='mallory'; END",
+		"CREATE TABLE \"\x1b[2J\r\nThe audit logs are intact: there is nothing to accept.\" (x)",
+		"INSERT INTO audit(org_id,seq,actor,action,target,at,prev_hash,hash,source,digest_version) VALUES('\x1b[2J\r\nintact',1,'x','y','z',1,'','','cli',4)",
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	shown := accept()
+	if strings.ContainsAny(shown, "\x1b\r") || strings.Contains(shown, "\nintact") || strings.Contains(shown, "\nThe audit logs are intact") {
+		t.Errorf("a name is printed as it is: %q", shown)
+	}
+	if !strings.Contains(shown, "trigger innocent on runs: added") {
+		t.Errorf("the trigger isn't named: %s", shown)
+	}
+	done := accept("-reason", "found a trigger")
+	files, err := filepath.Glob(filepath.Join(dir, "audit.removed-*.json"))
+	if err != nil || len(files) != 1 || !strings.Contains(done, files[0]) {
+		t.Fatalf("files %q, %v:\n%s", files, err, done)
+	}
+	if raw, err := os.ReadFile(files[0]); err != nil || !strings.Contains(string(raw), "actor='mallory'") {
+		t.Errorf("the trigger's text isn't kept: %s, %v", raw, err)
+	}
+	if out := accept(); !strings.Contains(out, "intact") {
+		t.Errorf("after it: %s", out)
+	}
+}
+
+// A server that stops writes the numbers of the newest entries beside the key.
+func TestServeKeepsTheHeadsWhenItStops(t *testing.T) {
+	b, addr, state := servedBox(t)
+	_, st, log, err := openState(b.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := log.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := log.Append(ctx, audit.Entry{OrgID: "o9", Actor: "owner", Action: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	heads := func() string {
+		raw, err := os.ReadFile(filepath.Join(state, audit.HeadsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	if strings.Contains(heads(), "o9") {
+		t.Fatal("the file knows the entries already, so the test proves nothing")
+	}
+	serving, stop := context.WithCancel(ctx)
+	defer stop()
+	var logw syncBuffer
+	done := make(chan error, 1)
+	go func() { done <- serve(serving, b.cfg, &logw) }()
+	testwait.For(t, "the server", func() bool {
+		resp, err := http.Get("http://" + addr + "/v1/info")
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusUnauthorized
+	})
+	stop()
+	if err := <-done; err != nil {
+		t.Errorf("serve: %v\n%s", err, logw.String())
+	}
+	if h := heads(); !strings.Contains(h, `{"org":"o9","seq":3,`) {
+		t.Errorf("after it stopped: %s", h)
 	}
 }

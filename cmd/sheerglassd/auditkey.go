@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -39,7 +41,7 @@ func runAuditAccept(args []string, out io.Writer) error {
 	if isRoot() {
 		return errors.New("audit-accept runs as the server's user, who must own the key it makes: sudo -u sheerglass sheerglassd audit-accept")
 	}
-	_, st, log, err := openState(*cfgPath)
+	cfg, st, log, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("audit-accept: %w", err)
 	}
@@ -50,7 +52,7 @@ func runAuditAccept(args []string, out io.Writer) error {
 		return fmt.Errorf("audit-accept: %w", err)
 	}
 	for _, b := range was.Breaks {
-		fmt.Fprintf(out, "A break was accepted on %s by %s: %q\n", b.At.Format("2006-01-02 15:04 UTC"), orNone(b.By), b.Reason)
+		fmt.Fprintf(out, "A break was accepted on %s by %s: %q\n", b.At.Format("2006-01-02 15:04 UTC"), store.Printed(orNone(b.By)), b.Reason)
 	}
 	if len(was.Problems) == 0 {
 		fmt.Fprintln(out, "The audit logs are intact: there is nothing to accept.")
@@ -61,11 +63,23 @@ func runAuditAccept(args []string, out io.Writer) error {
 		if p.Org == "" {
 			fmt.Fprintf(out, "  - %s\n", p.Reason)
 		} else {
-			fmt.Fprintf(out, "  - organisation %s, entries %d to %d: %s\n", p.Org, p.From, p.To, p.Reason)
+			fmt.Fprintf(out, "  - organisation %s, entries %d to %d: %s\n", store.Printed(p.Org), p.From, p.To, p.Reason)
 		}
 	}
-	for _, s := range was.Schema {
-		fmt.Fprintf(out, "  - in the database: %v. Accepting removes what was added.\n", s)
+	// Each name quoted and cut: whoever made them may have written them for
+	// this terminal.
+	for _, s := range was.Schema[:min(len(was.Schema), 50)] {
+		fmt.Fprintf(out, "  - in the database: %v\n", s)
+	}
+	if n := len(was.Schema); n > 50 {
+		fmt.Fprintf(out, "  - in the database: and %d more\n", n-50)
+	}
+	if slices.ContainsFunc(was.Problems, func(p audit.Problem) bool { return p.Reason == audit.ReasonWorded }) {
+		fmt.Fprintln(out, "This began with an update of SheerGlass, so it is most likely a fault of that update and no attack.\n"+
+			"Accepting doesn't help here. Please report it, and install the version that puts it right.")
+	} else if len(was.Schema) > 0 {
+		fmt.Fprintln(out, "Accepting removes what was added to the database, with any rows in it. What made it is kept in a file of the state folder.\n"+
+			"Copy the state folder first if you don't know where it came from.")
 	}
 	if strings.TrimSpace(*reason) == "" {
 		fmt.Fprintln(out, "Nothing was changed. Find out first what happened: see \"The audit log's signatures\" in docs/install.md.\n"+
@@ -77,7 +91,11 @@ func runAuditAccept(args []string, out io.Writer) error {
 	if u := os.Getenv("SUDO_USER"); u != "" {
 		by = "box (not proven: " + u + ")"
 	}
-	switch err := log.Accept(ctx, by, *reason, *leaveOut); {
+	evidence, err := log.Accept(ctx, by, *reason, *leaveOut)
+	if evidence != "" {
+		fmt.Fprintf(out, "What was removed from the database is in %s.\n", filepath.Join(cfg.StateDir, evidence))
+	}
+	switch {
 	case errors.Is(err, audit.ErrLocked):
 		return fmt.Errorf("audit-accept: %w. Nothing was changed. Put a backup back that has it, or, if it is lost for good, add --leave-out-locked", err)
 	case errors.Is(err, audit.ErrNotErased):

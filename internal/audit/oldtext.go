@@ -12,19 +12,23 @@ import (
 // oldTexts says which entries are from before v0.18.0, and so may quote Docker
 // or another tool in their reason (hideOldText).
 //
-// Until the log is signed, the time kept in the database says it. From then on
-// that time, and an entry's own, are numbers that anybody who can write the
-// database can change. So the seal of the platform's log has, encrypted, the
+// The time kept in the database says it, but that time, and an entry's own, are
+// numbers that anybody who can write the database can change. So until the log
+// is sealed, every entry from before v0.19.0 counts as old, and the seal of the platform's log has, encrypted, the
 // number of the last such entry of each log: an entry's content is encrypted
 // for its number, and can't be given another.
 type oldTexts struct {
 	all    bool             // the seal can't be read: every reason counts as old
+	unsure bool             // no seal yet: only an entry of digest v4 whose hash is right is new
 	to     map[string]int64 // by organisation
 	before time.Time
+	// fits reports whether an entry of digest v4 has the hash of its text.
+	// Without the organisation's key nobody can make one.
+	fits func(ctx context.Context, e Entry, data, prev, hash string) (bool, error)
 }
 
-func (o oldTexts) has(e Entry) bool {
-	return o.all || e.Seq <= o.to[e.OrgID] || e.At.Before(o.before)
+func (o oldTexts) has(e Entry, fits bool) bool {
+	return o.all || o.unsure && !fits || e.Seq <= o.to[e.OrgID] || e.At.Before(o.before)
 }
 
 func (l *Log) oldTexts(ctx context.Context) (oldTexts, error) {
@@ -32,18 +36,27 @@ func (l *Log) oldTexts(ctx context.Context) (oldTexts, error) {
 	if err != nil {
 		return oldTexts{}, err
 	}
-	out := oldTexts{before: before}
+	out := oldTexts{before: before, fits: l.fits}
 	_, sealed, err := l.st.AuditPeriod(ctx, 0)
 	if err != nil {
 		return oldTexts{}, err
 	}
 	if !sealed {
 		// Never signed, unless somebody took the signatures out.
-		out.all = l.signer != nil && l.neverSigned() != nil
+		out.all, out.unsure = l.signer != nil && l.neverSigned() != nil, l.signer != nil
 		return out, nil
 	}
 	out.to, out.all, err = l.sealedOldTexts(ctx)
 	return out, err
+}
+
+func (l *Log) fits(ctx context.Context, e Entry, data, prev, hash string) (bool, error) {
+	salt, err := l.salt(ctx, e.OrgID, e.Seq)
+	if err != nil {
+		return false, err
+	}
+	text, err := entryText(e.DigestVersion, e.Seq, e.OrgID, e.Actor, e.Source, e.Action, e.Target, e.AppID, data, e.At)
+	return err == nil && linkHash(prev, contentHash(salt, text)) == hash, nil
 }
 
 // sealedOldTexts is what the platform log's newest readable seal has, and
@@ -89,7 +102,10 @@ func (l *Log) sealedOldTexts(ctx context.Context) (to map[string]int64, missing 
 
 // findOldTexts is oldTexts.to for a seal that is about to be written: what the
 // last one had, else what the entries say now.
-func (l *Log) findOldTexts(ctx context.Context, kind string, logs []store.AuditLogEnd) (map[string]int64, error) {
+//
+// For a first seal, an entry that doesn't check out counts as old with every one
+// before it: its time may have been changed. bad is the last one of each log.
+func (l *Log) findOldTexts(ctx context.Context, kind string, logs []store.AuditLogEnd, bad func(org string) int64) (map[string]int64, error) {
 	if kind != kindFirst {
 		to, missing, err := l.sealedOldTexts(ctx)
 		if err != nil || !missing {
@@ -116,8 +132,8 @@ func (l *Log) findOldTexts(ctx context.Context, kind string, logs []store.AuditL
 			AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids))) AND seq<=@to AND `+cond, sql.Named("to", e.Seq), sql.Named("x", arg)).Scan(&n); err != nil {
 			return nil, err
 		}
-		if n.Int64 > 0 {
-			out[e.Org] = n.Int64
+		if last := max(n.Int64, min(bad(e.Org), e.Seq)); last > 0 {
+			out[e.Org] = last
 		}
 	}
 	return out, nil

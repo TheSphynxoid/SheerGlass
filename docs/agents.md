@@ -2004,7 +2004,8 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
 - `sudo -u sheerglass sheerglassd audit-accept` lists what is wrong with the
   audit logs and their signing key, and changes nothing. With `--reason TEXT` it
   accepts that: the logs are sealed as they are and signed with a new key, under
-  a new log id ("The audit log's signatures" in install.md). It refuses to run as
+  a new log id ("The audit log's signatures" in install.md), and prints the file that keeps the
+  text of what it removed from the database. It refuses to run as
   root. Only a person decides this, so an agent never runs it with `--reason`.
 - Only `serve`, `init` and `restore` migrate the state database. After a
   newer `sheerglassd` is put in place, `join-token`, `claim-owner`,

@@ -45,6 +45,7 @@ const (
 	tagPeriodHash = "sheerglass audit period hash 1\x00"
 	tagPeriods    = "sheerglass audit periods 1\x00"
 	tagSnapshot   = "sheerglass audit snapshot 1\x00"
+	tagKept       = "sheerglass audit kept heads 1\x00"
 )
 
 // parts is tag and then each part after its length (8 bytes, big endian), so

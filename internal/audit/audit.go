@@ -204,7 +204,7 @@ func WithSigner(s Signer) Option { return func(l *Log) { l.signer = s } }
 
 // New returns a Log over st.
 func New(st *store.Store, opts ...Option) *Log {
-	l := &Log{st: st, state: &logState{}}
+	l := &Log{st: st, state: &logState{wake: make(chan struct{}, 1)}}
 	for _, o := range opts {
 		o(l)
 	}
@@ -393,7 +393,7 @@ func (l *Log) insert(ctx context.Context, w, chain *store.Scoped, e *Entry, raw 
 		// Verify reports the head. Logged here, for a server's owner who
 		// never runs it; a retried transaction can log it twice.
 		log.Printf("audit: organisation %s: entry %d can't be opened, so the hash chain starts again at entry %d; sheerglass audit --verify reports it",
-			e.OrgID, before.seq, e.Seq)
+			store.Printed(e.OrgID), before.seq, e.Seq)
 	}
 	salt, err := l.salt(ctx, e.OrgID, e.Seq)
 	if err != nil {
@@ -723,7 +723,13 @@ func listRows(ctx context.Context, sc *store.Scoped, old oldTexts, q string, arg
 			return nil, err
 		}
 		e.At = time.Unix(0, at).UTC()
-		if old.has(e) {
+		fits := false
+		if old.unsure && e.DigestVersion >= DigestV4 && !e.Unreadable {
+			if fits, err = old.fits(ctx, e, string(data), prev, hash); err != nil {
+				return nil, err
+			}
+		}
+		if old.has(e, fits) {
 			hideOldText(e.Data)
 		}
 		hideCommand(e.Data)
