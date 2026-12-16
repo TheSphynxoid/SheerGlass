@@ -10,10 +10,10 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
-// themeSet is the theme cookie res sets, nil if none.
+// themeSet is the theme cookie res sets, under either name, nil if none.
 func themeSet(res *http.Response) *http.Cookie {
 	for _, c := range res.Cookies() {
-		if c.Name == "sg_theme" {
+		if c.Name == "sg_theme" || c.Name == "__Host-sg_theme" {
 			return c
 		}
 	}
@@ -75,7 +75,7 @@ func TestThemeCookie(t *testing.T) {
 		if ck == nil {
 			t.Fatalf("%s: no cookie set", tc.theme)
 		}
-		if ck.Value != tc.theme || ck.Path != "/" || ck.MaxAge != 365*24*60*60 || !ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode || ck.Secure {
+		if ck.Name != "sg_theme" || ck.Value != tc.theme || ck.Path != "/" || ck.MaxAge != 365*24*60*60 || !ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode || ck.Secure {
 			t.Errorf("%s: cookie %s", tc.theme, ck.Raw)
 		}
 		page := body(t, f.get(t, c, "/apps", nil))
@@ -208,7 +208,7 @@ func TestThemeBackAfterAction(t *testing.T) {
 	}
 }
 
-// On the public listener the cookie is Secure, and the form never goes back
+// On the public listener the cookie is Secure and __Host-, and the form never goes back
 // to a page that listener does not serve.
 func TestThemePublic(t *testing.T) {
 	p := newPublicFixture(t)
@@ -226,8 +226,34 @@ func TestThemePublic(t *testing.T) {
 		if got := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || got != want {
 			t.Errorf("back %s: status %d, Location %q; want 303 to %s", back, res.StatusCode, got, want)
 		}
-		if ck := themeSet(res); ck == nil || !ck.Secure {
-			t.Errorf("back %s: cookie %v, want a Secure one", back, ck)
+		if ck := themeSet(res); ck == nil || ck.Name != "__Host-sg_theme" || !ck.Secure || ck.Path != "/" || ck.Domain != "" {
+			t.Errorf("back %s: cookie %v, want __Host-sg_theme, Secure, on / and no domain", back, ck)
+		}
+	}
+}
+
+// Each listener reads its own cookie. A sibling host can set sg_theme for
+// the whole domain, so the public one takes no notice of it, not even beside
+// its own.
+func TestThemeCookieNames(t *testing.T) {
+	f := newUIFixture(t)
+	p := newPublicFixtureOver(t, f)
+	const none, light = `<html lang="en">`, `<html lang="en" data-theme="light">`
+	for _, tc := range []struct{ cookie, private, public string }{
+		{"sg_theme=light", light, none},
+		{"__Host-sg_theme=light", none, light},
+		{"sg_theme=dark; __Host-sg_theme=light", `<html lang="en" data-theme="dark">`, light},
+	} {
+		if got := htmlTag(t, body(t, f.get(t, newClient(t), "/sign-in", map[string]string{"Cookie": tc.cookie}))); got != tc.private {
+			t.Errorf("%s, private: %s, want %s", tc.cookie, got, tc.private)
+		}
+		req, err := http.NewRequest(http.MethodGet, p.pub.URL+"/sign-in", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Cookie", tc.cookie)
+		if got := htmlTag(t, fetch(t, p.client, req).body); got != tc.public {
+			t.Errorf("%s, public: %s, want %s", tc.cookie, got, tc.public)
 		}
 	}
 }
