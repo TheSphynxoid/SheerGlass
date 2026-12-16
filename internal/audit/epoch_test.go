@@ -410,6 +410,23 @@ func TestMoveKilledAnywhere(t *testing.T) {
 			})
 		}
 	}
+	// Stopped twice: the first time only audit.key.next fits the database, and
+	// the second time another one was about to take its place.
+	for _, step := range []string{"next written", "period added"} {
+		dir := t.TempDir()
+		b := openBox(t, dir)
+		must(t, b.l.Start(context.Background()))
+		b.add(t, "o1", 1)
+		for _, at := range []string{"old erased", step} {
+			if out, _ := helper(t, "kill move "+at, dir).CombinedOutput(); !strings.Contains(string(out), "killed between "+at) {
+				t.Fatalf("the process was not stopped there:\n%s", out)
+			}
+		}
+		b = b.forgetful()
+		must(t, b.l.Start(context.Background()))
+		b.add(t, "o1", 1)
+		b.forgetful().intact(t, "stopped twice", "o1")
+	}
 	// A file cut short, as a power cut leaves one.
 	b := newBox(t)
 	b.add(t, "o1", 1)
