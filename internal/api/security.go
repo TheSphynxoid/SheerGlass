@@ -573,8 +573,8 @@ func (s *Service) installsItself(ctx context.Context, versions []string, now tim
 		}
 	}
 	patch := newestPatch(s.version, versions)
-	last := readOptional(s.updatePaths.Status, upgrade.ReadStatus)
-	if upgrade.Running(last, now) {
+	last := s.lastUpgrade(now)
+	if last != nil && upgrade.IsRunningState(last.State) {
 		if last.To == patch {
 			return patch
 		}

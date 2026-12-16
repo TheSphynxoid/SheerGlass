@@ -136,10 +136,11 @@ func (s *selfUpgrader) fail(format string, args ...any) error {
 }
 
 // boxUpgradeRunning reports whether status.json says an upgrade of the box
-// runs (sheerglassd's request path drops the lock while it hands over).
+// runs (sheerglassd's request path drops the lock while it hands over). When
+// its date says nothing, the lock, which is taken next, decides.
 func (s *selfUpgrader) boxUpgradeRunning() bool {
 	st, err := upgrade.ReadStatus(filepath.Join(s.updateDir, updateStatus))
-	return err == nil && upgrade.Running(st, s.now())
+	return err == nil && upgrade.RunningByDate(st, s.now())
 }
 
 // fetchAndStage is --to: it takes the upgrade lock, fetches and verifies
@@ -285,7 +286,11 @@ func (s *selfUpgrader) pruneStages() {
 			continue
 		}
 		fi, err := e.Info()
-		if err != nil || s.now().Sub(fi.ModTime()) < agentStageMaxAge {
+		if err != nil {
+			continue
+		}
+		// One dated in the future is from when the clock was ahead.
+		if age := s.now().Sub(fi.ModTime()); age >= 0 && age < agentStageMaxAge {
 			continue
 		}
 		p := filepath.Join(s.updateDir, e.Name())

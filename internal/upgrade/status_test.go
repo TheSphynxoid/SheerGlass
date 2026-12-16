@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 )
 
 func TestStatusRoundTrip(t *testing.T) {
@@ -266,20 +268,114 @@ func TestFinalStatus(t *testing.T) {
 	}
 }
 
-func TestRunningAndStaleAfter(t *testing.T) {
+func TestRunningByDateAndOutdated(t *testing.T) {
 	now := time.Now()
 	for _, c := range []struct {
-		s    *Status
-		want bool
+		s                 *Status
+		byDate, isOutdate bool
 	}{
-		{nil, false},
-		{&Status{State: StateFetching, At: now.Add(-74 * time.Minute)}, true},
-		{&Status{State: StateUpgrading, At: now.Add(-76 * time.Minute)}, false},
-		{&Status{State: StateVerified, At: now}, true},
-		{&Status{State: StateFailed, At: now}, false},
+		{nil, false, false},
+		{&Status{State: StateFetching, At: now.Add(-74 * time.Minute)}, true, false},
+		{&Status{State: StateUpgrading, At: now.Add(-76 * time.Minute)}, false, true},
+		{&Status{State: StateVerified, At: now}, true, false},
+		// The clock was ahead when it was written, or was set back since.
+		{&Status{State: StateFetching, At: now.Add(time.Second)}, false, true},
+		{&Status{State: StateUpgrading, At: now.Add(30 * 24 * time.Hour)}, false, true},
+		{&Status{State: StateFailed, At: now}, false, false},
+		{&Status{State: StateFailed, At: now.Add(time.Hour)}, false, false},
+		{&Status{State: StateRequested, At: now.Add(time.Hour)}, false, false},
 	} {
-		if got := Running(c.s, now); got != c.want {
-			t.Errorf("Running(%+v) = %v", c.s, got)
+		if got := RunningByDate(c.s, now); got != c.byDate {
+			t.Errorf("RunningByDate(%+v) = %v", c.s, got)
 		}
+		if got := Outdated(c.s, now); got != c.isOutdate {
+			t.Errorf("Outdated(%+v) = %v", c.s, got)
+		}
+	}
+}
+
+// A status whose date says nothing is settled by the lock.
+func TestReadSettled(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	p := filepath.Join(t.TempDir(), "status.json")
+	month := 30 * 24 * time.Hour
+	for _, state := range []string{StateFetching, StateVerified, StateUpgrading} {
+		for _, c := range []struct {
+			name   string
+			at     time.Duration // from now
+			locked bool
+			want   string
+			future bool
+		}{
+			{"just begun, between two processes", 0, false, state, false},
+			{"recent", -74 * time.Minute, true, state, false},
+			{"cut off while the clock was ahead", month, false, StateFailed, true},
+			{"the clock was set back while it runs", month, true, state, false},
+			{"cut off long ago", -76 * time.Minute, false, StateFailed, false},
+			{"the clock was set ahead while it runs", -month, true, state, false},
+		} {
+			in := Status{State: state, From: "v0.5.0", To: "v0.5.1", Auto: true, At: clk.Now().Add(c.at)}
+			if err := WriteStatus(p, in); err != nil {
+				t.Fatal(err)
+			}
+			got, err := ReadSettled(p, clk.Now(), func() bool { return c.locked })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != c.want || !got.At.Equal(in.At) || got.To != in.To || got.From != in.From || !got.Auto {
+				t.Errorf("%s, %s: %+v", state, c.name, got)
+			}
+			if failed := c.want == StateFailed; got.Interrupted != failed || failed != strings.Contains(got.Message, "interrupted") {
+				t.Errorf("%s, %s: %+v", state, c.name, got)
+			}
+			if strings.Contains(got.Message, "clock") != c.future {
+				t.Errorf("%s, %s: message %q", state, c.name, got.Message)
+			}
+		}
+	}
+	// The clock is ahead, the upgrade is cut off, and the clock is right again.
+	ahead := clock.NewFake(clk.Now().Add(month))
+	if err := WriteStatus(p, Status{State: StateFetching, At: ahead.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	free := func() bool { return false }
+	if s, _ := ReadSettled(p, ahead.Now(), free); s.State != StateFetching {
+		t.Errorf("while the clock is ahead: %+v", s)
+	}
+	if s, _ := ReadSettled(p, clk.Now(), free); s.State != StateFailed {
+		t.Errorf("once the clock is right: %+v", s)
+	}
+	if _, err := ReadSettled(filepath.Join(t.TempDir(), "none"), clk.Now(), free); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("no file: %v", err)
+	}
+}
+
+// An upgrade that ends between the two looks has written its outcome before
+// it let go of the lock.
+func TestReadSettledSeesAnOutcomeWrittenMeanwhile(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	p := filepath.Join(t.TempDir(), "status.json")
+	if err := WriteStatus(p, Status{State: StateUpgrading, To: "v0.5.1", At: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ReadSettled(p, now, func() bool {
+		if err := WriteStatus(p, Status{State: StateCompleted, To: "v0.5.1", At: now}); err != nil {
+			t.Fatal(err)
+		}
+		return false
+	})
+	if err != nil || s.State != StateCompleted || s.Interrupted {
+		t.Fatalf("%+v, %v", s, err)
+	}
+}
+
+// Interrupted is a reader's word, never in the file.
+func TestInterruptedIsNotStored(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "status.json")
+	if err := WriteStatus(p, Status{State: StateFailed, Interrupted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(p); strings.Contains(strings.ToLower(string(b)), "interrupted") {
+		t.Fatalf("%s", b)
 	}
 }

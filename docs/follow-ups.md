@@ -68,6 +68,21 @@ listed.
   replace it (only a plain file is replaced). Only something writing as the
   sheerglass user can cause it. Fix: rename the directory aside instead of
   failing.
+- **A backup made while the clock was ahead counts as the newest.** Backup
+  directories are named by time, and `sheerglassd rollback` without `--backup`
+  and the pruning go by the name. So the rollback plans that older upgrade; it
+  shows its plan first, and refuses one the box no longer runs. `--backup`
+  with the right directory is the way around. Fix: order them by a number in
+  the manifest, or pass over names in the future.
+- **The Updates page does not name a full disk** when the root side took a
+  request and could not write `status.json`: it goes on showing the attempt
+  before. `sheerglass upgrade` names it as a likely cause after 3 minutes, but
+  does not know it. Fix: the server remembers the request it wrote and says
+  when no status follows it, with the free space of that disk.
+- **A full disk of the database is named only for an upgrade request.** Every
+  other write answers "internal error", with the cause in the server's log.
+  Fix: one answer for `store.IsFull` wherever an internal error is answered,
+  without telling one organisation about the box.
 - **A stuck update request is told only by its age.** sheerglassd cannot
   see systemd's state, so a request file older than 2 minutes counts as
   stuck (the path unit failed, most likely at its start limit), and the

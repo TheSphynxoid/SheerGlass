@@ -164,6 +164,11 @@ type Service struct {
 	// is not clock (Options.Now, the clock of sign-in, lockout and TOTP,
 	// read through now()): a fake here moves only the waits it times.
 	clk clock.Clock
+	// lockHeld, when set (tests), says whether UpdatePaths.Lock is held, in
+	// place of upgrade.LockHeld.
+	lockHeld func(string) bool
+	// aheadRequest is the upgrade request dated in the future (requestState).
+	aheadRequest aheadRequest
 	// followChecked, when set (tests), is called after each check of a
 	// follow's nodes (followTracker.run).
 	followChecked func()

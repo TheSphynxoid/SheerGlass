@@ -10,3 +10,6 @@ func Lock() (func(), error) { return func() {}, nil }
 
 // TryLock is a no-op off Linux.
 func TryLock(string) (func(), error) { return func() {}, nil }
+
+// LockHeld is false off Linux, where no upgrade runs.
+func LockHeld(string) bool { return false }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
@@ -30,6 +31,8 @@ type UpdatePaths struct {
 	// ReleaseConfig is release.yaml, which the on-demand release check
 	// reads for the repository and API URL; empty turns the check off.
 	ReleaseConfig string
+	// Lock is the lock file whoever upgrades the box holds.
+	Lock string
 }
 
 // UpdateInfo answers GET /v1/update: what runs, the newest release the box
@@ -112,6 +115,19 @@ func readOptional[T any](path string, read func(string) (*T, error)) *T {
 	return v
 }
 
+// lastUpgrade is the last request's progress, nil for none. One that was cut
+// off is failed and Interrupted, also before the root side marks it so, which
+// it does at its next check or request.
+func (s *Service) lastUpgrade(now time.Time) *upgrade.Status {
+	held := s.lockHeld
+	if held == nil {
+		held = upgrade.LockHeld
+	}
+	return readOptional(s.updatePaths.Status, func(path string) (*upgrade.Status, error) {
+		return upgrade.ReadSettled(path, now, func() bool { return held(s.updatePaths.Lock) })
+	})
+}
+
 // UpdateInfo reports the running version, the releases to offer, a pending
 // request, the last request's status and the automatic patch setting of a's
 // organisation, and what a may see of the running version's security.
@@ -132,7 +148,7 @@ func (s *Service) UpdateInfo(ctx context.Context, a Actor) (*UpdateInfo, error) 
 	// After the list was read again, so that it names what is out now.
 	out.Security, _ = s.securityFor(ctx, a, true)
 	out.Latest, out.LatestPatch, out.CheckedAt = newestRelease(versions), newestPatch(s.version, versions), at
-	out.Last = readOptional(s.updatePaths.Status, upgrade.ReadStatus)
+	out.Last = s.lastUpgrade(s.now())
 	out.Pending = readOptional(s.updatePaths.Request, upgrade.ReadRequest)
 	if _, stuck, err := s.requestState(time.Now()); err == nil {
 		out.Stuck = stuck
@@ -156,7 +172,28 @@ func (s *Service) requestState(now time.Time) (pending, stuck bool, err error) {
 	if err != nil {
 		return false, false, err
 	}
-	return true, now.Sub(fi.ModTime()) > UpdateStuckAfter, nil
+	waited := now.Sub(fi.ModTime())
+	if waited < 0 {
+		waited = s.aheadRequest.waited(fi.ModTime(), now)
+	}
+	return true, waited > UpdateStuckAfter, nil
+}
+
+// aheadRequest is when the request file dated at, in the future, was first
+// seen: the clock was ahead when it was written, so its own date does not say
+// how long it has waited.
+type aheadRequest struct {
+	mu       sync.Mutex
+	at, seen time.Time
+}
+
+func (a *aheadRequest) waited(at, now time.Time) time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.at.Equal(at) || now.Before(a.seen) {
+		a.at, a.seen = at, now
+	}
+	return now.Sub(a.seen)
 }
 
 // writeUpdateRequest checks and writes a request for version, and audits
@@ -179,7 +216,7 @@ func (s *Service) writeUpdateRequest(ctx context.Context, a Actor, version strin
 			return serviceErr(KindConflict, "%s", UpdateStuckHint)
 		}
 	}
-	if upgrade.Running(readOptional(s.updatePaths.Status, upgrade.ReadStatus), time.Now()) {
+	if last := s.lastUpgrade(s.now()); last != nil && upgrade.IsRunningState(last.State) {
 		return serviceErr(KindConflict, "an update is already running")
 	}
 	by := a.Name
@@ -192,10 +229,10 @@ func (s *Service) writeUpdateRequest(ctx context.Context, a Actor, version strin
 	}
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "upgrade.requested", Target: "sheerglass",
 		Data: data}); err != nil {
-		return err
+		return requestNotWritten(err)
 	}
 	if err := upgrade.WriteRequest(s.updatePaths.Request, upgrade.Request{Version: version, Auto: auto, By: by}); err != nil {
-		return err
+		return requestNotWritten(err)
 	}
 	if stuck {
 		// The request is in place for when the units run again, but
@@ -203,6 +240,16 @@ func (s *Service) writeUpdateRequest(ctx context.Context, a Actor, version strin
 		return serviceErr(KindConflict, "%s. The waiting request now names %s and runs once they are revived", UpdateStuckHint, version)
 	}
 	return nil
+}
+
+// requestNotWritten is err, why a request was not recorded or written, or
+// words of its own when the disk is full.
+func requestNotWritten(err error) error {
+	if !store.IsFull(err) {
+		return err
+	}
+	log.Printf("sheerglassd: update: the request was not written: %v", err)
+	return serviceErr(KindUnavailable, "the disk with this server's database is full, so nothing was asked for. Free some space (`df -h /var/lib/sheerglassd` on the box shows how much there is), then ask again")
 }
 
 // RequestUpdate asks the box to install release version: it writes the
@@ -246,8 +293,10 @@ const autoRetryAfter = 24 * time.Hour
 // latest in its From or To, so a manual rollback sticks, except a failure
 // to install latest that changed nothing (no backup: a refusal, a
 // download that failed), which it retries once autoRetryAfter has passed
-// since it. It never acts on a completed upgrade to something newer than
-// running (the box has not restarted into it yet).
+// since it, at once when its date is in the future and so tells nothing. One
+// that was cut off (Interrupted) is asked for again at once. It never acts on
+// a completed upgrade to something newer than running (the box has not
+// restarted into it yet). last is as lastUpgrade gives it.
 func autoPatchDecision(running string, published []string, last *upgrade.Status, pending, enabled bool, now time.Time, skipped map[string]bool) (string, bool) {
 	latest := newestPatch(running, published)
 	if !enabled || pending || latest == "" {
@@ -260,14 +309,15 @@ func autoPatchDecision(running string, published []string, last *upgrade.Status,
 	if semver.Compare(newestPatch(running, tried), latest) >= 0 {
 		return "", false
 	}
-	if last != nil {
-		if upgrade.Running(last, now) {
+	if last != nil && !last.Interrupted {
+		if upgrade.IsRunningState(last.State) {
 			return "", false
 		}
+		age := now.Sub(last.At)
 		switch last.State {
 		case upgrade.StateCompleted, upgrade.StateFailed, upgrade.StateRolledBack:
 			retry := last.State == upgrade.StateFailed && last.Backup == "" && last.To == latest && last.From != latest &&
-				now.Sub(last.At) >= autoRetryAfter
+				(age < 0 || age >= autoRetryAfter)
 			if (last.From == latest || last.To == latest) && !retry {
 				return "", false
 			}
@@ -299,7 +349,7 @@ func (s *Service) AutoUpdate(ctx context.Context, org string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	v, ok := autoPatchDecision(s.version, versions, readOptional(s.updatePaths.Status, upgrade.ReadStatus), pending, snap.AutoPatchUpdates, time.Now(), skipped)
+	v, ok := autoPatchDecision(s.version, versions, s.lastUpgrade(s.now()), pending, snap.AutoPatchUpdates, s.now(), skipped)
 	if !ok {
 		return "", nil
 	}

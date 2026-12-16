@@ -556,6 +556,103 @@ func TestStaleStatusMarkedInterrupted(t *testing.T) {
 	})
 }
 
+// A date in the future says nothing about an upgrade; the box's lock does.
+func TestStatusFromTheFuture(t *testing.T) {
+	month := 30 * 24 * time.Hour
+	busy := func() (func(), error) { return nil, errors.New("another upgrade is already running on this box") }
+	for _, state := range []string{upgrade.StateFetching, upgrade.StateVerified, upgrade.StateUpgrading} {
+		old := upgrade.Status{State: state, From: "v0.5.0", To: "v0.5.1", Auto: true}
+		t.Run(state+", cut off, the check", func(t *testing.T) {
+			h := newHarness(t)
+			old.At = h.u.now().Add(month)
+			h.writeStatus(t, old)
+			if err := h.u.check(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			s := h.status(t)
+			if s.State != upgrade.StateFailed || !strings.Contains(s.Message, "interrupted") || !strings.Contains(s.Message, "clock") ||
+				!s.At.Equal(h.u.now()) || s.To != old.To || !s.Auto {
+				t.Fatalf("status = %+v", s)
+			}
+			if h.locks != 0 {
+				t.Fatal("the lock is still held")
+			}
+		})
+		t.Run(state+", cut off, the next request", func(t *testing.T) {
+			h := newHarness(t)
+			old.At = h.u.now().Add(month)
+			h.writeStatus(t, old)
+			h.request(t, `{"version":"v0.5.1"}`)
+			if err := h.u.request(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if s := h.status(t); len(h.execs) != 1 || s.State != upgrade.StateVerified || !s.At.Equal(h.u.now()) {
+				t.Fatalf("%d started, status = %+v", len(h.execs), s)
+			}
+		})
+		t.Run(state+", cut off, a refused request", func(t *testing.T) {
+			h := newHarness(t)
+			old.At = h.u.now().Add(month)
+			h.writeStatus(t, old)
+			h.request(t, `{"version":"v0.1.0"}`)
+			h.refused(t, "not newer")
+		})
+		// The clock was set back, or far ahead, while the upgrade runs.
+		for _, at := range []time.Duration{month, -month} {
+			t.Run(state+", still running", func(t *testing.T) {
+				h := newHarness(t)
+				old.At = h.u.now().Add(at)
+				h.writeStatus(t, old)
+				h.u.lock = busy
+				if err := h.u.check(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				h.request(t, `{"version":"v0.5.1"}`)
+				if err := h.u.request(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if s := h.status(t); *s != old || len(h.execs) != 0 || len(h.src.fetched) != 0 {
+					t.Fatalf("status = %+v, started %d, fetched %v", s, len(h.execs), h.src.fetched)
+				}
+				h.requestGone(t)
+			})
+		}
+	}
+}
+
+// The outcome may be written while the check waits to look.
+func TestExpireLooksAgainUnderTheLock(t *testing.T) {
+	h := newHarness(t)
+	h.writeStatus(t, upgrade.Status{State: upgrade.StateUpgrading, To: "v0.5.1", At: h.u.now().Add(time.Hour)})
+	done := upgrade.Status{State: upgrade.StateCompleted, To: "v0.5.1", At: h.u.now()}
+	h.u.lock = func() (func(), error) {
+		h.writeStatus(t, done)
+		return func() {}, nil
+	}
+	h.u.expireStale()
+	if s := h.status(t); *s != done {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+// Whoever follows a request must not read that the one before it failed.
+func TestARequestDoesNotMarkTheOneBefore(t *testing.T) {
+	h := newHarness(t)
+	old := upgrade.Status{State: upgrade.StateFetching, To: "v0.5.1", At: h.u.now().Add(time.Hour)}
+	h.writeStatus(t, old)
+	src := h.u.source
+	h.u.source = func() (releaseClient, string, error) {
+		if s := h.status(t); *s != old {
+			t.Errorf("status while the request is taken = %+v", s)
+		}
+		return src()
+	}
+	h.request(t, `{"version":"v0.5.1"}`)
+	if err := h.u.request(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRequestLoggedWhenRemoved(t *testing.T) {
 	h := newHarness(t)
 	h.request(t, `{"version":"v0.1.0","by":"alice"}`)
@@ -636,10 +733,16 @@ func TestOldStagesPruned(t *testing.T) {
 	os.Chtimes(other, long, long)
 	recent := h.u.now().Add(-time.Hour)
 	os.Chtimes(fresh, recent, recent)
+	future := filepath.Join(h.u.paths.StateDir, "stage-789") // the clock was ahead
+	os.MkdirAll(future, 0o700)
+	ahead := h.u.now().Add(30 * 24 * time.Hour)
+	os.Chtimes(future, ahead, ahead)
 	h.request(t, `{"version":"v0.1.0"}`)
 	h.u.request(context.Background())
-	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("old stage left: %v", err)
+	for _, d := range []string{old, future} {
+		if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("old stage %s left: %v", d, err)
+		}
 	}
 	for _, d := range []string{fresh, other} {
 		if _, err := os.Stat(d); err != nil {

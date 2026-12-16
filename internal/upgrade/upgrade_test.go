@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -961,5 +962,18 @@ func TestRollbackPrefersTheServerOverANewerAgentOnlyUpgrade(t *testing.T) {
 	must(t, err)
 	if rp.Dir != ds[1] || !rp.Agent {
 		t.Fatalf("plan after the server rollback = %+v", rp)
+	}
+}
+
+// Only a directory that is there already hints at another upgrade: a full
+// disk does not.
+func TestBackupDirErrorNamesTheCause(t *testing.T) {
+	full := backupDirError(&os.PathError{Op: "mkdir", Path: "/b/1", Err: syscall.ENOSPC})
+	if strings.Contains(full.Error(), "another upgrade") || !errors.Is(full, syscall.ENOSPC) {
+		t.Errorf("full disk: %v", full)
+	}
+	there := backupDirError(&os.PathError{Op: "mkdir", Path: "/b/1", Err: os.ErrExist})
+	if !strings.Contains(there.Error(), "is another upgrade running?") {
+		t.Errorf("there already: %v", there)
 	}
 }

@@ -39,6 +39,10 @@ type Status struct {
 	Backup  string    `json:"backup"`  // the upgrade's backup directory, once known
 	Auto    bool      `json:"auto"`    // an automatic patch update
 	At      time.Time `json:"at"`
+
+	// Interrupted is set by ReadSettled, and never stored: the file says
+	// that an upgrade runs, and none does.
+	Interrupted bool `json:"-"`
 }
 
 // Latest is the newest published release the box saw, in
@@ -278,17 +282,54 @@ func orUnknownAgent(v string) string {
 // marked interrupted.
 const StaleAfter = 75 * time.Minute
 
-// Running reports whether s says an upgrade is in progress: fetching,
-// verified or upgrading, and younger than StaleAfter at now.
-func Running(s *Status, now time.Time) bool {
-	if s == nil {
+// RunningByDate reports whether s says an upgrade is in progress (fetching,
+// verified or upgrading) with a date that vouches for it: past, and younger
+// than StaleAfter at now. Otherwise see Outdated.
+func RunningByDate(s *Status, now time.Time) bool {
+	if s == nil || !IsRunningState(s.State) {
 		return false
 	}
-	switch s.State {
-	case StateFetching, StateVerified, StateUpgrading:
-		return now.Sub(s.At) < StaleAfter
+	age := now.Sub(s.At)
+	return age >= 0 && age < StaleAfter
+}
+
+// Outdated reports whether s says an upgrade is in progress with a date that
+// says nothing: in the future, or StaleAfter ago or more. The upgrade may
+// have been cut off, or run on while the clock was changed. Only the
+// upgrade lock (LockFile) tells: whoever upgrades the box holds it, until
+// the outcome is in status.json. It is free for a moment while the request
+// path hands over to the new release; the status is then new.
+func Outdated(s *Status, now time.Time) bool {
+	return s != nil && IsRunningState(s.State) && !RunningByDate(s, now)
+}
+
+// InterruptedMessage says what became of s, an Outdated status of an upgrade
+// that no longer runs.
+func InterruptedMessage(s *Status, now time.Time) string {
+	msg := "interrupted: the upgrade did not finish. It can be asked for again"
+	if s.At.After(now) {
+		msg += ". Its last sign of life is dated in the future, so this server's clock was wrong then, or is now"
 	}
-	return false
+	return msg + " (see journalctl -u sheerglass-update and the newest backup's upgrade.log)"
+}
+
+// ReadSettled is ReadStatus for a reader that can't write the file: an
+// upgrade that runs no longer is failed and Interrupted, with its date as
+// stored. held reports whether the upgrade lock is held; it is only asked
+// when the date says nothing.
+func ReadSettled(path string, now time.Time, held func() bool) (*Status, error) {
+	s, err := ReadStatus(path)
+	if err != nil || !Outdated(s, now) || held() {
+		return s, err
+	}
+	// It may have ended since it was read: the outcome is written before the
+	// lock is released.
+	again, err := ReadStatus(path)
+	if err != nil || again.State != s.State || !again.At.Equal(s.At) {
+		return again, err
+	}
+	again.Message, again.State, again.Interrupted = InterruptedMessage(s, now), StateFailed, true
+	return again, nil
 }
 
 // IsRunningState reports whether state is one of the in-progress states.

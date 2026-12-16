@@ -368,3 +368,25 @@ func TestSettingsUpdatesTabOnlyForTheOwnerOrg(t *testing.T) {
 		}
 	}
 }
+
+// An upgrade that was cut off while the clock was ahead is over: the page
+// says so and offers the next one, instead of "Downloading" for a month.
+func TestUpdatesPageAfterACutOffUpgradeFromTheFuture(t *testing.T) {
+	f := newUpdatesFixture(t)
+	f.latest(t, "v0.5.0")
+	if err := upgrade.WriteStatus(f.paths.Status, upgrade.Status{State: upgrade.StateFetching, From: "v0.4.0", To: "v0.5.0",
+		At: time.Now().Add(30 * 24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	b := f.page(t, "/settings/updates")
+	for _, want := range []string{"Upgrade to v0.5.0", "Failed", "interrupted"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	for _, not := range []string{"Downloading", "every 2s"} {
+		if strings.Contains(b, not) {
+			t.Errorf("the page has %q", not)
+		}
+	}
+}
