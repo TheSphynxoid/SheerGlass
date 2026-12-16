@@ -35,7 +35,7 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 	// The audit log, compared with what this computer saw: one page at most,
 	// and quiet unless something is new or wrong.
 	if r := c.witness(ctx, cl, f, witness{onePage: true}); r.conflict != nil {
-		fmt.Fprintln(c.Stderr, "! audit log: "+r.conflict.Error()+". `sheerglass audit verify` says more.")
+		fmt.Fprintln(c.Stderr, "! audit log: "+termSafe(r.conflict.Error())+". `sheerglass audit verify` says more.")
 	} else {
 		c.report(r, true)
 	}

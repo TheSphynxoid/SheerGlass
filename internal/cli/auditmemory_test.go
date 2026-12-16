@@ -16,6 +16,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
@@ -25,6 +26,7 @@ type proofLog struct {
 	dir string
 	st  *store.Store
 	l   *audit.Log
+	org string
 }
 
 const proofOrg = "o1"
@@ -45,14 +47,14 @@ func openProofLog(t *testing.T, dir string) *proofLog {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return &proofLog{dir, st, audit.New(st, audit.WithSigner(audit.FileSigner(dir, storetest.Master)))}
+	return &proofLog{dir, st, audit.New(st, audit.WithSigner(audit.FileSigner(dir, storetest.Master))), proofOrg}
 }
 
 // add writes n entries by actor.
 func (p *proofLog) add(t *testing.T, actor string, n int) {
 	t.Helper()
 	for range n {
-		if _, err := p.l.Append(context.Background(), audit.Entry{OrgID: proofOrg, Actor: actor, Action: "spec.put", Target: "galerie"}); err != nil {
+		if _, err := p.l.Append(context.Background(), audit.Entry{OrgID: p.org, Actor: actor, Action: "spec.put", Target: "galerie"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -77,17 +79,24 @@ func (p *proofLog) copied(t *testing.T) *proofLog {
 			t.Fatal(err)
 		}
 	}
-	return openProofLog(t, dir)
+	c := openProofLog(t, dir)
+	c.org = p.org
+	return c
 }
 
 // proofServer serves a log's proof and the server's own verdict, and lies as
 // it is told.
 type proofServer struct {
-	mu   sync.Mutex
-	log  *proofLog
-	lie  func(entries bool, p *api.AuditProof)
-	gone bool // answers 404, as an older release does
-	deny bool // answers 403, as for a token without the right
+	mu  sync.Mutex
+	log *proofLog
+	lie func(entries bool, p *api.AuditProof)
+	// lieAll changes every answer, also the one without links.
+	lieAll func(p *api.AuditProof)
+	gone   bool // answers 404, as an older release does
+	deny   bool // answers 403, as for a token without the right
+	// code and text are any other answer than a proof.
+	code int
+	text string
 }
 
 func (s *proofServer) set(fn func(s *proofServer)) {
@@ -110,6 +119,10 @@ func serveProof(t *testing.T, h *harness, p *proofLog) *proofServer {
 			w.WriteHeader(http.StatusForbidden)
 			writeJSON(w, api.ErrorBody{Error: "forbidden"})
 			return
+		case s.code != 0:
+			w.WriteHeader(s.code)
+			writeJSON(w, api.ErrorBody{Error: s.text})
+			return
 		}
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		entries := r.URL.Query().Get("entries") == "1"
@@ -117,7 +130,7 @@ func serveProof(t *testing.T, h *harness, p *proofLog) *proofServer {
 		if entries {
 			limit = 500
 		}
-		sc := s.log.st.For(store.NewScope(proofOrg, store.AppSet{All: true}))
+		sc := s.log.st.For(store.NewScope(s.log.org, store.AppSet{All: true}))
 		got, err := s.log.l.Proof(r.Context(), sc, after, limit, entries)
 		if err != nil {
 			t.Error(err)
@@ -129,6 +142,9 @@ func serveProof(t *testing.T, h *harness, p *proofLog) *proofServer {
 		}
 		if s.lie != nil && len(out.Links) > 0 { // a lie about entries
 			s.lie(entries, &out)
+		}
+		if s.lieAll != nil {
+			s.lieAll(&out)
 		}
 		writeJSON(w, out)
 	})
@@ -343,7 +359,7 @@ func TestMemoryKeepsConflicts(t *testing.T) {
 		t.Errorf("after the conflict:\n%s", h.memory(t))
 	}
 	h.reset()
-	if code := h.run("audit", "verify", "--accept-restart"); code != 0 {
+	if code := h.run("audit", "verify", "--accept-restart", "--reason", "the server was installed anew"); code != 0 {
 		t.Fatalf("--accept-restart: exit %d: %s", code, h.stderr)
 	}
 	mem := h.memory(t)
@@ -376,7 +392,7 @@ func TestMemoryKeepsConflicts(t *testing.T) {
 		if l.raw != "" {
 			t.Errorf("a damaged line: %q", l.raw)
 		}
-		if l.server == h.url && l.mark == "" {
+		if l.server == h.url && l.mark == "" && l.kind == "" {
 			n++
 		}
 	}
@@ -457,4 +473,218 @@ func TestQuietWithoutRights(t *testing.T) {
 	}
 }
 
-var _ = time.Now
+// verified is a harness whose CLI has seen entry 5 of a's log.
+func verified(t *testing.T) (*harness, *proofServer, *proofLog) {
+	t.Helper()
+	a := newProofLog(t)
+	a.add(t, "owner", 5)
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.Status{}) })
+	s := serveProof(t, h, a)
+	if code := h.run("audit", "verify"); code != 0 {
+		t.Fatalf("the first look: exit %d: %s", code, h.stderr)
+	}
+	h.reset()
+	return h, s, a
+}
+
+// K1: the log is the one of the organisation that this computer signed in to,
+// whatever the server says.
+func TestAnotherOrgIsNoFirstLook(t *testing.T) {
+	h, s, _ := verified(t)
+	was := h.memory(t)
+	other := newProofLog(t)
+	other.org = "o1-new"
+	other.add(t, "owner", 1)
+	s.set(func(s *proofServer) { s.log = other })
+	if code := h.run("audit", "verify"); code != exitOther || !strings.Contains(h.stderr.String(), "another organisation") {
+		t.Errorf("verify: exit %d: %s%s", code, h.stdout, h.stderr)
+	}
+	h.reset()
+	if code := h.run("status"); code != 0 || !strings.Contains(h.stderr.String(), "! audit log") {
+		t.Errorf("status: exit %d: %s", code, h.stderr)
+	}
+	if strings.Contains(h.memory(t), "o1-new") && !strings.Contains(h.memory(t), " refused ") || strings.Count(h.memory(t), "\n") < strings.Count(was, "\n") {
+		t.Errorf("the memory:\n%s", h.memory(t))
+	}
+	// Signing in to it is the person's choice.
+	cfg, err := h.cli.config(h.cli.newFlags("x", "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.cli.signedIn(api.SignInResponse{Token: ownerToken, Account: "ada", Org: api.OrgView{ID: "o1-new", Slug: "new"}}, cfg); err != nil {
+		t.Fatal(err)
+	}
+	h.reset()
+	if code := h.run("audit", "verify"); code != 0 {
+		t.Errorf("after signing in to it: exit %d: %s", code, h.stderr)
+	}
+}
+
+// K2: what a server answers is a head, or nothing that is ever written.
+func TestBadAnswerNeverWritten(t *testing.T) {
+	for name, lie := range map[string]func(p *api.AuditProof){
+		"a long org":           func(p *api.AuditProof) { p.Org = strings.Repeat("x", 2<<20) },
+		"a line break in org":  func(p *api.AuditProof) { p.Org = "o1\nhttps://other.example.net:7700 sheerglass-audit-head 1" },
+		"a short hash":         func(p *api.AuditProof) { p.Hash = "abc" },
+		"a log id with spaces": func(p *api.AuditProof) { p.LogID = strings.Repeat("a ", 32) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, s, a := verified(t)
+			was := h.memory(t)
+			a.add(t, "owner", 1)
+			s.set(func(s *proofServer) { s.lieAll = lie })
+			if code := h.run("audit", "verify"); code != exitOther {
+				t.Errorf("exit %d: %s", code, h.stderr)
+			}
+			if now := h.memory(t); now != was {
+				t.Errorf("written:\n%.500s", now)
+			}
+		})
+	}
+	// A bad line in the memory is passed over, and said.
+	h, _, _ := verified(t)
+	path := filepath.Join(filepath.Dir(h.cli.ConfigPath), auditMemoryFile)
+	if err := os.WriteFile(path, []byte(strings.Repeat("y", 2<<20)+"\n"+h.memory(t)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("audit", "verify"); code != 0 || !strings.Contains(h.stdout.String(), "only grew") && !strings.Contains(h.stdout.String(), "is as this computer saw") ||
+		!strings.Contains(h.stderr.String(), "line") {
+		t.Errorf("a bad line: exit %d: %s%s", code, h.stdout, h.stderr)
+	}
+}
+
+// K3: a server whose log was seen here can't go quiet.
+func TestSeenServerThatStopsAnswering(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError, http.StatusBadGateway} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			h, s, _ := verified(t)
+			s.set(func(s *proofServer) { s.code, s.text = code, "no" })
+			if got := h.run("audit", "verify"); got != exitOther || !strings.Contains(h.stderr.String(), "can't be compared") {
+				t.Errorf("verify: exit %d: %s", got, h.stderr)
+			}
+			h.reset()
+			if got := h.run("status"); got != 0 || !strings.Contains(h.stderr.String(), "! audit log") {
+				t.Errorf("status: exit %d: %s", got, h.stderr)
+			}
+		})
+	}
+}
+
+// S2: nothing from a server or a head file acts on the terminal.
+func TestTerminalGetsNoControlCodes(t *testing.T) {
+	h, s, _ := verified(t)
+	head := filepath.Join(t.TempDir(), "head.txt")
+	line := "sheerglass-audit-head 1 " + strings.Repeat("1", 64) + " o\x1b[2Jx 5 " + strings.Repeat("2", 64) + " 2026-12-01T00:00:00Z\n"
+	if err := os.WriteFile(head, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.run("audit", "verify", "--head", head)
+	s.set(func(s *proofServer) { s.code, s.text = http.StatusInternalServerError, "bad \x1b[31m red \u009b2J" })
+	h.run("audit", "verify")
+	h.run("status")
+	for what, out := range map[string]string{"stdout": h.stdout.String(), "stderr": h.stderr.String()} {
+		if strings.ContainsAny(out, "\x1b\u009b") {
+			t.Errorf("%s has a control code: %q", what, out)
+		}
+	}
+	if !strings.Contains(h.stderr.String(), "red") {
+		t.Errorf("the server's text isn't shown at all: %s", h.stderr)
+	}
+}
+
+// S3: a new log id is taken on its own only when the old head is still in it.
+func TestAcceptRestartChecksTheOldHead(t *testing.T) {
+	h, s, a := verified(t)
+	// An accepted break over the whole log keeps every entry.
+	if _, err := store.Unscoped(a.st, "a change").ExecContext(context.Background(), `CREATE VIEW v AS SELECT 1`); err != nil {
+		t.Fatal(err)
+	}
+	r, err := a.l.CheckAll(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.l.Accept(context.Background(), audit.Acceptance{By: "vera", Reason: "a restore", Seen: r.Fingerprint()}); err != nil {
+		t.Fatal(err)
+	}
+	a.add(t, "owner", 2)
+	if code := h.run("audit", "verify", "--accept-restart"); code != 0 || !strings.Contains(h.stdout.String(), "still in it") {
+		t.Errorf("a break over the whole log: exit %d: %s%s", code, h.stdout, h.stderr)
+	}
+	// A log without it: a reinstalled server, or a cut before the break.
+	fresh := newProofLog(t)
+	fresh.add(t, "owner", 3)
+	s.set(func(s *proofServer) { s.log = fresh })
+	h.reset()
+	if code := h.run("audit", "verify"); code != exitOther || !strings.Contains(h.stderr.String(), "installed anew") {
+		t.Errorf("another log id: exit %d: %s", code, h.stderr)
+	}
+	was := h.remembered(t)
+	h.reset()
+	if code := h.run("audit", "verify", "--accept-restart"); code != exitOther || !strings.Contains(h.stderr.String(), "--reason") || h.remembered(t) != was {
+		t.Errorf("not proven: exit %d: %s", code, h.stderr)
+	}
+	h.reset()
+	if code := h.run("audit", "verify", "--accept-restart", "--reason", "the server was installed anew"); code != 0 || h.remembered(t) == was ||
+		!strings.Contains(h.memory(t), "the server was installed anew") {
+		t.Errorf("with a reason: exit %d: %s\n%s", code, h.stderr, h.memory(t))
+	}
+}
+
+// The lock: nothing is read and written while another command holds it.
+func TestMemoryLockHolds(t *testing.T) {
+	h, _, a := verified(t)
+	a.add(t, "owner", 2)
+	fake := clock.NewFake(time.Now())
+	h.cli.clk = fake
+	path := filepath.Join(filepath.Dir(h.cli.ConfigPath), auditMemoryFile)
+	unlock, err := lockTokenFile(context.Background(), path, clock.Real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan struct{}, 1)
+	afterMemoryRead = func() {
+		select {
+		case read <- struct{}{}:
+		default:
+		}
+	}
+	defer func() { afterMemoryRead = func() {} }()
+	done := make(chan int, 1)
+	go func() { done <- h.run("audit", "verify") }()
+	waiting := make(chan struct{})
+	go func() { fake.BlockUntil(1); close(waiting) }()
+	select {
+	case <-read:
+		t.Error("the memory was read and written under another command's lock")
+	case <-waiting:
+	}
+	unlock()
+	for {
+		select {
+		case code := <-done:
+			if code != 0 || !strings.HasPrefix(h.remembered(t), "7 ") {
+				t.Errorf("exit %d: %s, remembered %q", code, h.stderr, h.remembered(t))
+			}
+			return
+		default:
+			fake.Advance(lockStep)
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
+// status refuses links beyond the newest entry too, and remembers nothing then.
+func TestStatusRefusesLinksBeyondTheNewest(t *testing.T) {
+	h, s, a := verified(t)
+	was := h.remembered(t)
+	a.add(t, "owner", 2)
+	s.set(func(s *proofServer) {
+		s.lie = func(_ bool, p *api.AuditProof) {
+			p.Links = append(p.Links, api.AuditLink{Seq: p.Seq + 1, Content: strings.Repeat("ab", 32)})
+		}
+	})
+	if code := h.run("status"); code != 0 || !strings.Contains(h.stderr.String(), "! audit log") || h.remembered(t) != was {
+		t.Errorf("exit %d: %s, remembered %q", code, h.stderr, h.remembered(t))
+	}
+}

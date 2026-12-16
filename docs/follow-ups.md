@@ -502,6 +502,12 @@ listed.
 - **Only the CLI remembers the audit log's head.** It notices a log that went
   back or was replaced, but only when somebody runs it. Fix, if it matters: the
   nodes remember the head too, and raise it.
+- **What "the same log" is for the CLI.** The memory is kept by the server's
+  address, the sign-in (the token file) and the organisation it was signed in
+  to. A server that moves to another address starts afresh, and a token file
+  written by hand trusts the organisation of the first answer. Fix, if it
+  matters: the log id of the first head is shown at sign-in, for the person to
+  compare with one they keep.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
   organisation's settings, secrets, members, invites, tokens and sessions,
   but its audit chain is append-only and is kept, under an org id no

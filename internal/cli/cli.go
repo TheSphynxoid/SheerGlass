@@ -260,7 +260,7 @@ func (c *CLI) exitCode(err error) int {
 	code := exitFor(err)
 	msg := explain(err)
 	if !c.jsonErrors {
-		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
+		fmt.Fprintf(c.Stderr, "sheerglass: %s\n", termSafe(msg.Error()))
 		return code
 	}
 	out := errorJSON{Error: msg.Error(), Exit: code}
@@ -271,7 +271,7 @@ func (c *CLI) exitCode(err error) int {
 		out.Code = "usage"
 	}
 	if err := json.NewEncoder(c.Stderr).Encode(out); err != nil {
-		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
+		fmt.Fprintf(c.Stderr, "sheerglass: %s\n", termSafe(msg.Error()))
 	}
 	return code
 }

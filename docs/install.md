@@ -1821,7 +1821,11 @@ the keys nor control of the server, can do damage, but not unseen:
 **What your own computer remembers.** `sheerglass status`, `sheerglass audit`
 and `sheerglass audit verify` keep the newest entry they saw of the organisation's
 log, and its hash, in the file `audit-heads` beside `cli.yaml` (mode 0600, one line
-for each server and organisation, nothing secret). Each time they check that the
+for each server and organisation, nothing secret). The organisation is the one
+you signed in to with `sheerglass login` (or, for a token file written by hand,
+the one the server first answered for): a server that answers for another one is
+a conflict, not a new log. A line in the file that can't be read is passed over,
+and said. Each time they check that the
 server's log continues it: the tool computes the hashes itself, from what each
 entry since adds, and `audit verify` also checks every entry since against its
 hash. A server that is somebody else's can sign anything, but it can't show a log
@@ -1837,12 +1841,21 @@ the newest entry, so a log that stands still is noticed too.
   `status` warns. What the server showed is kept in the file as a `refused` line.
   A backup of the database that was put back explains the first two as well as
   somebody removing entries; ask an operator before you think the worst.
-- **Another log id** comes with every accepted break, as after a restore. Once an
-  operator has told you of it, `sheerglass audit verify --accept-restart`
-  remembers the new log; the old line stays as `replaced`.
-- **A server that answered proofs before** and now answers none is reported: an
-  older release that was put back does that, and so does a server that hides
-  something. One that never answered is an older release, and nothing is kept.
+- **Another log id** comes with every accepted break, as after a restore, and with
+  a server that was installed anew at the same address. Once an operator has told
+  you of it, `sheerglass audit verify --accept-restart` checks that the entry you
+  saw is still in the new log, with its hash: an accepted break keeps every entry.
+  Then it remembers the new log; the old line stays as `replaced`. If the entry
+  isn't there (a reinstalled server, or a break accepted after entries were gone),
+  it asks for your reason: `--accept-restart --reason "..."`, kept in the file.
+- **A server that answered proofs before** and now answers none, whatever it
+  answers instead (a refusal, an error, nothing), is reported: `audit verify`
+  fails and `status` warns. A token that lost its right, a server that is down,
+  an older release that was put back and a server that hides something all do
+  that. One that never answered is an older release, and nothing is kept.
+- **Text from the server** is shown with every character that a terminal acts on
+  escaped.
+- **A server that moves to another address** starts afresh there, as a new one.
 - **A head kept elsewhere:** `sheerglass audit head --out FILE`, or "Download
   head" on the Audit page, writes one line. `audit verify --head FILE` compares
   the server with it later, from any computer, and leaves the memory as it is.

@@ -388,3 +388,39 @@ func TestLeftoverNextHidesNothing(t *testing.T) {
 		t.Error("a first file that can't be removed is no error")
 	}
 }
+
+// Decoys that act too can't push the real trigger out: each one keeps its
+// beginning and end before any is kept whole, and the shortest comes first in
+// the entry.
+func TestDecoysDontPushOutTheTrigger(t *testing.T) {
+	body := `DELETE FROM audit WHERE actor='mallory'`
+	real := `CREATE TRIGGER zz_real AFTER INSERT ON runs BEGIN ` + body + `; END`
+	var qs []string
+	for i := range 20 {
+		qs = append(qs, fmt.Sprintf(`CREATE TRIGGER a%03d AFTER INSERT ON runs BEGIN SELECT '%s'; SELECT 'end%03d'; END`, i, strings.Repeat("x", 600<<10), i))
+	}
+	b := attacked(t, true, append(qs, real)...)
+	defer func(n int) { maxEvidence = n }(maxEvidence)
+	maxEvidence = 1 << 20
+	name, err := b.l.Accept(context.Background(), Acceptance{By: "vera", Reason: "why", Seen: b.checkAll(t).Fingerprint(), WithoutText: true})
+	must(t, err)
+	raw, err := os.ReadFile(filepath.Join(b.dir, name))
+	must(t, err)
+	var file []removed
+	must(t, json.Unmarshal(raw, &file))
+	for _, r := range file {
+		switch {
+		case r.Name == "zz_real" && r.SQL != real:
+			t.Errorf("the real trigger isn't whole: %q", r.SQL)
+		case r.Name != "zz_real" && !strings.Contains(r.SQL+r.End, "end"+strings.TrimPrefix(r.Name, "a")):
+			t.Errorf("%s has no end", r.Name)
+		}
+	}
+	entry, err := json.Marshal(b.listed(t, platformLog, Filter{Action: AcceptAction})[0].Data["foreign"])
+	must(t, err)
+	var recorded []removed
+	must(t, json.Unmarshal(entry, &recorded))
+	if len(recorded) == 0 || recorded[0].Name != "zz_real" || !strings.Contains(recorded[0].SQL, body) {
+		t.Errorf("the entry doesn't begin with the real trigger: %.300s", entry)
+	}
+}

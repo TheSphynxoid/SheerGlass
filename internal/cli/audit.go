@@ -56,7 +56,7 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 		r := c.witness(ctx, cl, f, witness{})
 		c.report(r, true)
 		if r.conflict != nil {
-			fmt.Fprintln(c.Stderr, "! "+r.conflict.Error())
+			fmt.Fprintln(c.Stderr, "! audit log: "+termSafe(r.conflict.Error()))
 		}
 		if *jsonOut {
 			return printJSON(c.Stdout, auditJSON(res, nil))
@@ -95,10 +95,11 @@ func verifyAudit(ctx context.Context, cl *api.Client) (*api.AuditVerifyResponse,
 
 // auditVerify checks the organisation's log and fails unless it is intact.
 func (c *CLI) auditVerify(ctx context.Context, args []string) error {
-	f := c.newFlags("audit verify", "audit verify [--head FILE] [--accept-restart] [--json]")
+	f := c.newFlags("audit verify", "audit verify [--head FILE] [--accept-restart [--reason \"...\"]] [--json]")
 	jsonOut := f.Bool("json", false, "print JSON")
 	headFile := f.String("head", "", "compare with the head in FILE, from `audit head --out` on another computer, instead of this computer's memory")
 	restart := f.Bool("accept-restart", false, "remember the log under its new log id, once an operator told you of an accepted break; the old head is kept")
+	reason := f.String("reason", "", "with --accept-restart, where the old head can't be found in the new log: why you take it all the same (kept in the memory)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -110,7 +111,7 @@ func (c *CLI) auditVerify(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	w := witness{entries: true, restart: *restart}
+	w := witness{entries: true, restart: *restart, reason: *reason}
 	if *headFile != "" {
 		if w.base, err = readHeadFile(*headFile); err != nil {
 			return err

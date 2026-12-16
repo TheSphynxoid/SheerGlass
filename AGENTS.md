@@ -363,7 +363,8 @@ code:
   or removes nothing without a person's word; `TestEvidenceSpeaksToNoTerminal`
   escapes it so that it can be turned back exactly, and
   `TestAcceptTakesOnlyWhatWasShown` compares the schema again in the transaction.
-  `TestWithoutTextKeepsWhatActs` keeps triggers and views whole first when the
+  `TestWithoutTextKeepsWhatActs` and `TestDecoysDontPushOutTheTrigger` keep the
+  beginning and end of every trigger and view, and short ones whole, when the
   text can't all be kept, and `TestLeftoverNextHidesNothing` keeps a leftover
   `audit.heads.next` from hiding a damaged or missing `audit.heads`.
   `TestHeadsFileGoneInTheFirstPeriod`, `TestKeepWithoutAKey` and
@@ -400,7 +401,13 @@ code:
   from being accepted without `--accept-restart` and the memory from being lost,
   `TestHeadFilesCompare` compares heads kept elsewhere, and
   `TestQuietWithoutRights` keeps `status` quiet for a token that can't read the
-  log.
+  log. `TestAnotherOrgIsNoFirstLook` keeps the memory on the organisation of
+  the sign-in, `TestBadAnswerNeverWritten` keeps malformed heads out of it,
+  `TestSeenServerThatStopsAnswering` keeps a seen server from going quiet,
+  `TestTerminalGetsNoControlCodes` escapes what reaches the terminal,
+  `TestAcceptRestartChecksTheOldHead` takes a new log id unasked only over the old
+  head, and `TestMemoryLockHolds` and `TestStatusRefusesLinksBeyondTheNewest`
+  hold the lock and the check of the newest entry.
 - `internal/notify` and `internal/api` guard notifications. A notifier never
   fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
   through `notify.Egress`, which refuses private addresses

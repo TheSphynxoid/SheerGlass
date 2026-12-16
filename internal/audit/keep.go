@@ -649,6 +649,7 @@ var maxEvidence = 64 << 20
 const (
 	maxPart        = 64 << 10 // of one text, where it can't be whole
 	maxPartly      = 8 << 20  // of all, then
+	minPart        = 4 << 10  // of each trigger and view, at least
 	maxRecordedSQL = 2000     // of one, in the entry
 	maxRecorded    = 20       // how many the entry has
 )
@@ -669,7 +670,8 @@ func cut(s string, n int) string { return s[:min(len(s), n)] }
 // acts reports whether c does something by itself.
 func acts(c store.SchemaChange) bool { return c.Type == "trigger" || c.Type == "view" }
 
-// activeFirst is changes with triggers and views first.
+// activeFirst is changes with triggers and views first, the shortest of them
+// first: many long ones can't push a short one out.
 func activeFirst(changes []store.SchemaChange) []store.SchemaChange {
 	out := slices.Clone(changes)
 	slices.SortStableFunc(out, func(a, b store.SchemaChange) int {
@@ -679,7 +681,10 @@ func activeFirst(changes []store.SchemaChange) []store.SchemaChange {
 			}
 			return 1
 		}
-		return rank(a) - rank(b)
+		if d := rank(a) - rank(b); d != 0 || !acts(a) {
+			return d
+		}
+		return len(a.SQL) - len(b.SQL)
 	})
 	return out
 }
@@ -699,7 +704,7 @@ func record(c store.SchemaChange, part int) removed {
 	sql, end, name, table := c.SQL, "", c.Name, c.Table
 	if part >= 0 {
 		sql, end = ends(c.SQL, part)
-		name, table = cut(c.Name, part), cut(c.Table, part)
+		name, table = cut(c.Name, max(part, 256)), cut(c.Table, max(part, 256))
 		r.Cut = end != "" || len(name) < len(c.Name) || len(table) < len(c.Table)
 	}
 	r.Name, r.Name64 = exactly(name)
@@ -710,18 +715,39 @@ func record(c store.SchemaChange, part int) removed {
 }
 
 // removals is changes, triggers and views first, with every text whole, or
-// with partly as much as a sensible file has: triggers and views whole as long
-// as they fit in it, and of everything else the beginning and the end.
+// with partly as much as a sensible file has: first the beginning and the end of
+// every trigger and view, then as many of them whole as fit, and of everything
+// else the beginning and the end.
 func removals(changes []store.SchemaChange, partly bool) []removed {
 	out := make([]removed, 0, len(changes))
+	if !partly {
+		for _, c := range activeFirst(changes) {
+			out = append(out, record(c, -1))
+		}
+		return out
+	}
+	first := activeFirst(changes)
 	limit := maxPartly
-	for _, c := range activeFirst(changes) {
-		part := -1
-		if partly && (!acts(c) || len(c.SQL) > limit) {
-			part = min(maxPart, max(limit, 0))
+	for _, c := range first {
+		if acts(c) {
+			limit -= min(len(c.SQL), minPart) // each one's share, kept for it
+		}
+	}
+	for _, c := range first {
+		part := min(maxPart, max(limit, 0))
+		if acts(c) {
+			extra := max(len(c.SQL)-minPart, 0)
+			if extra <= limit {
+				part = -1 // whole
+				limit -= extra
+			} else {
+				part = minPart
+			}
 		}
 		r := record(c, part)
-		limit -= len(r.SQL) + len(r.End)
+		if !acts(c) {
+			limit -= len(r.SQL) + len(r.End)
+		}
 		out = append(out, r)
 	}
 	return out

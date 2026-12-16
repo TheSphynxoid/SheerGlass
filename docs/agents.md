@@ -291,7 +291,8 @@ sheerglass audit                  # the audit log
 sheerglass audit --app galerie    # the entries about one app
 sheerglass audit --verify         # also checks that the log is complete and unchanged
 sheerglass audit verify [--json]  # only that check, and that the log only grew since this computer last saw it
-sheerglass audit verify --accept-restart   # remember a new log id, once an operator told you of an accepted break
+sheerglass audit verify --accept-restart   # remember a new log id, once an operator told you of an accepted break; it checks that the entry you saw is still in it
+sheerglass audit verify --accept-restart --reason "server installed anew"   # where it isn't: your reason is kept
 sheerglass audit verify --head head.txt    # compare with a head kept elsewhere instead of this computer's memory
 sheerglass audit head [--out head.txt]     # the newest entry's number and hash, one line, to keep on another machine
 sheerglass settings list
