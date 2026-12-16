@@ -56,7 +56,7 @@ func (s subject) imageName() string {
 	if s.image == "" {
 		return "the image"
 	}
-	return "the image " + s.image
+	return "the image " + shownImage(s.image)
 }
 
 // portList names the ports the message and the container's record share.

@@ -33,7 +33,7 @@ func TestAgentCommandWaitsForApproval(t *testing.T) {
 	e.account(t, "dana", api.RoleAdmin)
 	e.agentLogin(t, "dana", "read", "secrets")
 	// A copy of another secret is held; the value is never read here.
-	if err := e.svc.SetSecret(context.Background(), api.OwnerActor(api.DefaultOrg, "cli"), "api", "KEY", "source-value-1"); err != nil {
+	if _, err := e.svc.SetSecret(context.Background(), api.OwnerActor(api.DefaultOrg, "cli"), "api", "KEY", "source-value-1"); err != nil {
 		t.Fatal(err)
 	}
 	e.decideWhenHeld(t, func(id string) {

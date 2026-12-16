@@ -536,7 +536,8 @@ func TestScopedMethodsAnswerAnAppOutsideAsUnknown(t *testing.T) {
 		"RevealSecret":  func(app string) error { _, err := svc.RevealSecret(ctx, ada, app, "KEY"); return err },
 		// Copying from another app's secret reads it with ada's rights.
 		"SetSecret from": func(app string) error {
-			return svc.SetSecret(withSecretRef(ctx, app+"/KEY"), ada, "x", "COPY", "")
+			_, err := svc.SetSecret(withSecretRef(ctx, app+"/KEY"), ada, "x", "COPY", "")
+			return err
 		},
 		"FillSecret": fill,
 	}

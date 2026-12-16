@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
@@ -130,6 +132,103 @@ func TestHeldRequestTakesNoPasswordInAnImage(t *testing.T) {
 	for _, r := range requests[:4:4] {
 		if code, _, answer := h.call(t, h.agent.Token, http.MethodPost, r.path, strings.ReplaceAll(r.body, "me:"+password+"@", ""), nil); code != http.StatusForbidden || !strings.Contains(answer, "approval_required") {
 			t.Errorf("%s with a plain image: %d %s, want it held", r.name, code, answer)
+		}
+	}
+}
+
+// An image stored before the rule, with a password in it, is named without
+// the password by whatever is written about it: an agent's held redeploy, the
+// audit log, the reason a run or a container failed, and the notifications.
+func TestStoredImagesPasswordIsNotQuoted(t *testing.T) {
+	const password = "hunter2-in-the-image"
+	const bad = "me:" + password + "@registry.example.net/blog:1"
+	const shown = "registry.example.net/blog:1"
+	logs := captureLog(t)
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	if _, err := h.owner.Deploy(ctx, "blog", blogSpec, nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, h.fixture, "blog")
+	old, err := allApps(h.st, org).DeploymentsLimit(ctx, "blog", 1)
+	if err != nil || len(old) != 1 {
+		t.Fatal(old, err)
+	}
+	old[0].Images = map[string]string{"site": bad}
+	if err := allApps(h.st, org).PutDeployment(ctx, old[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.owner.Deploy(ctx, "blog", blogSpec, map[string]string{"site": "nginx:1.28"}); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, h.fixture, "blog")
+
+	check := func(when, action string) {
+		t.Helper()
+		es := h.auditActions(t)
+		if !slices.ContainsFunc(es, func(e audit.Entry) bool { return e.Action == action && strings.Contains(toJSON(t, e.Data), shown) }) {
+			t.Errorf("%s: no %s names the image", when, action)
+		}
+		for _, e := range es {
+			if strings.Contains(toJSON(t, e), password) {
+				t.Errorf("%s: the audit entry %s has the password", when, e.Action)
+			}
+		}
+		if strings.Contains(logs.String(), password) {
+			t.Errorf("%s: the log has the password", when)
+		}
+	}
+
+	const path = "/v1/apps/blog/redeploy"
+	body := toJSON(t, RedeployRequest{DeploymentID: old[0].ID})
+	id := h.heldID(t, http.MethodPost, path, body)
+	hold, err := h.st.Hold(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(hold.Summary, password) || !strings.Contains(hold.Summary, "site image changes to "+shown) {
+		t.Error("the summary has the password, or not the image")
+	}
+	if strings.Contains(string(hold.MaskedRequest), password) {
+		t.Error("the stored request has the password")
+	}
+	check("held", "approval.held")
+	h.approve(t, id)
+	if code, _, answer := h.call(t, h.agent.Token, http.MethodPost, path, body, map[string]string{"Approval": id}); code != http.StatusOK {
+		t.Fatalf("the approved redeploy: %d %s", code, strings.ReplaceAll(answer, password, "<the password>"))
+	}
+	check("redeployed", "deploy.start")
+	if ds, err := allApps(h.st, org).DeploymentsLimit(ctx, "blog", 1); err != nil || ds[0].Images["site"] != bad {
+		t.Errorf("the deployment's own image changed, %v", err)
+	}
+
+	markDone(t, h.fixture, "blog")
+	run, err := h.srv.Service().StartRun(ctx, adminOf(org), "blog", RunRequest{Service: "site", Command: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("run", "run.started")
+	if err := h.node.FinishRun(ctx, h.nodeID, run.ID, RunFinish{State: "failed", Error: "pull image " + bad + ": invalid reference format"}); err != nil {
+		t.Fatal(err)
+	}
+	check("run failed", "run.finished")
+	if got := (subject{image: bad}).imageName(); got != "the image "+shown {
+		t.Error("a reason has the password")
+	}
+}
+
+func TestShownImage(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	for in, want := range map[string]string{
+		"":                                     "",
+		"nginx:1.27":                           "nginx:1.27",
+		"r.example.net/blog:1" + digest:        "r.example.net/blog:1" + digest,
+		"me:pw@r.example.net/blog:1":           "r.example.net/blog:1",
+		"me:p@w@r.example.net/blog:1" + digest: "r.example.net/blog:1" + digest,
+		"me@r.example.net/blog":                "r.example.net/blog",
+	} {
+		if got := shownImage(in); got != want {
+			t.Errorf("shownImage(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -160,9 +160,9 @@ func (u *UI) resetEnv(w http.ResponseWriter, r *http.Request, q *request) {
 // time, never the value.
 func (u *UI) setSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	app, name := r.PathValue("app"), formValue(r, "name")
-	err := u.svc.SetSecret(r.Context(), u.actor(q), app, name, r.PostFormValue("value"))
+	notice, err := u.svc.SetSecret(r.Context(), u.actor(q), app, name, r.PostFormValue("value"))
 	u.appAnswer(w, r, q, app, answered{section: secSecrets,
-		note: fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04"))}, err)
+		note: fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04")) + after(notice)}, err)
 }
 
 // backupRun queues a backup of one of the app's resources now.

@@ -479,7 +479,7 @@ func TestLoginAppScopedMember(t *testing.T) {
 	secret := s.account(t, "pat", api.RoleViewer)
 	owner := api.OwnerActor(api.DefaultOrg, audit.SourceCLI)
 	for _, app := range []string{"x", "y"} {
-		if err := s.svc.SetSecret(ctx, owner, app, "KEY", "value-of-"+app); err != nil {
+		if _, err := s.svc.SetSecret(ctx, owner, app, "KEY", "value-of-"+app); err != nil {
 			t.Fatal(err)
 		}
 	}

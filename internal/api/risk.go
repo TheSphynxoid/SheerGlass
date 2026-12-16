@@ -367,7 +367,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 			img = svc.Image
 		}
 		if img != "" && img != live[sn] {
-			changes = append(changes, fmt.Sprintf("%s image changes to %s", sn, img))
+			changes = append(changes, fmt.Sprintf("%s image changes to %s", sn, shownImage(img)))
 		}
 		old := was[sn]
 		if domainOf(svc) != domainOf(old) {

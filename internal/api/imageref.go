@@ -68,3 +68,26 @@ func checkRunImage(image string) error {
 	}
 	return nil
 }
+
+// shownImage is image as a summary, an audit entry or a reason names it: one
+// stored before plainImageRef was asked for loses what is before its @.
+func shownImage(image string) string {
+	if plainImageRef.MatchString(image) {
+		return image
+	}
+	ref := image
+	at := strings.LastIndexByte(ref, '@')
+	if plainImageRef.MatchString(ref[at:]) { // the digest's
+		at = strings.LastIndexByte(ref[:at], '@')
+	}
+	return ref[at+1:]
+}
+
+// shownImages is shownImage of each of images, by service.
+func shownImages(images map[string]string) map[string]string {
+	out := maps.Clone(images)
+	for name, image := range out {
+		out[name] = shownImage(image)
+	}
+	return out
+}

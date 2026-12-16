@@ -128,7 +128,7 @@ func TestPipeNeedsSecretsRight(t *testing.T) {
 	// The service refuses it too, whatever the route says.
 	a := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "cli", Access: testAccess(org, h.person.ID, RoleAdmin, "read", "deploy")}
 	ctx := withSecretRef(context.Background(), "api/KEY")
-	if err := h.srv.Service().SetSecret(ctx, a, "web", "KEY", ""); err == nil {
+	if _, err := h.srv.Service().SetSecret(ctx, a, "web", "KEY", ""); err == nil {
 		t.Error("SetSecret piped without the secrets permission")
 	}
 	if _, err := h.vault.Resolve(context.Background(), allApps(h.st, org), "web", "KEY"); err == nil {
@@ -535,8 +535,8 @@ func TestSecretPipeNeedsSourceApp(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		u := svc.SetSecret(withSecretRef(ctx, unknown+"/KEY"), a, "x", "COPY", "")
-		y := svc.SetSecret(withSecretRef(ctx, "y/KEY"), a, "x", "COPY", "")
+		_, u := svc.SetSecret(withSecretRef(ctx, unknown+"/KEY"), a, "x", "COPY", "")
+		_, y := svc.SetSecret(withSecretRef(ctx, "y/KEY"), a, "x", "COPY", "")
 		if kindOf(u) != KindNotFound || u.Error() != `app "`+unknown+`" not found` || y == nil || kindOf(y) != KindNotFound || y.Error() != `app "y" not found` {
 			t.Errorf("%s's SetSecret from y = %v; from an unknown app = %v; want both not found", who.name, y, u)
 		}

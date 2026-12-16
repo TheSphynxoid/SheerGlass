@@ -497,7 +497,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		if o.trigger == store.TriggerSchedule {
 			return nil // audited only if it fails (finishRun)
 		}
-		data := map[string]any{"run": id, "app": app, "service": req.Service, "image": image, "command": run.Command,
+		data := map[string]any{"run": id, "app": app, "service": req.Service, "image": shownImage(image), "command": run.Command,
 			"env": nonNil(envNames), "secrets": nonNil(secretNames), "timeout": timeout.String(), "trigger": o.trigger,
 			"node": setup.NodeID}
 		if o.job != "" {

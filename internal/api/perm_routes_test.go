@@ -343,7 +343,10 @@ func TestSecretsNeedPermSecretsInTheService(t *testing.T) {
 	ctx := context.Background()
 	a := Actor{Org: org, Name: "dee", Access: testAccess(org, "", RoleOwner, "read", "deploy", "write")}
 	for name, err := range map[string]error{
-		"SetSecret":    f.srv.Service().SetSecret(ctx, a, "galerie", "DB_PASSWORD", "v4lue"),
+		"SetSecret": func() error {
+			_, err := f.srv.Service().SetSecret(ctx, a, "galerie", "DB_PASSWORD", "v4lue")
+			return err
+		}(),
 		"RevealSecret": func() error { _, err := f.srv.Service().RevealSecret(ctx, a, "galerie", "DB_PASSWORD"); return err }(),
 	} {
 		if code, _ := ErrorStatus(err); code != http.StatusForbidden {

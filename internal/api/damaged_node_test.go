@@ -428,8 +428,12 @@ func TestDamagedBackupPasswordStopsOnlyItsOrg(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), value) {
 				t.Errorf("acme's own deploy: %v, want one that names %s", err, secret)
 			}
-			if err := svc.SetBackupSecret(ctx, OwnerActor(acme.ID, SourceCLI), secret, value); err != nil {
+			notice, err := svc.SetBackupSecret(ctx, OwnerActor(acme.ID, SourceCLI), secret, value)
+			if err != nil {
 				t.Fatalf("set it again: %v", err)
+			}
+			if local := secret == backup.LocalPasswordSecret; strings.Contains(notice, "still need the old password") != local || strings.Contains(notice, value) {
+				t.Errorf("the notice of %s is %q", secret, strings.ReplaceAll(notice, value, "<the value>"))
 			}
 			if _, err := tryDeploy(f, acme.ID, "shop", acmeShopSpec, nil); err != nil {
 				t.Errorf("acme's deploy once it is set again: %v", err)

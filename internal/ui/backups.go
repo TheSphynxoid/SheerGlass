@@ -158,8 +158,8 @@ func (o orgReader) selfTargetPassword(r *http.Request) string {
 // is the page with its note or refusal.
 func (u *UI) backupsSetSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	name := formValue(r, "name")
-	err := u.svc.SetBackupSecret(r.Context(), u.actor(q), name, r.PostFormValue("value"))
-	n := pages.Notice{Section: secBackups, Message: "Set the backup password " + name + "."}
+	notice, err := u.svc.SetBackupSecret(r.Context(), u.actor(q), name, r.PostFormValue("value"))
+	n := pages.Notice{Section: secBackups, Message: "Set the backup password " + name + "." + after(notice)}
 	code := http.StatusOK
 	if err != nil {
 		n = appNotice(secBackups, err)
@@ -174,6 +174,14 @@ func (u *UI) backupsSetSecret(w http.ResponseWriter, r *http.Request, q *request
 	}
 	p.Notice = &n
 	render(w, r, code, pages.Backups(p))
+}
+
+// after is notice as what follows an answer's own sentence.
+func after(notice string) string {
+	if notice == "" {
+		return ""
+	}
+	return " " + notice
 }
 
 // backupsPage lists the self backup and every job.

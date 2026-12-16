@@ -146,7 +146,8 @@ func (u *UI) setSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
 	if fresh {
 		app, sec = formValue(r, "app"), newSection
 	}
-	if err := u.svc.SetSecret(r.Context(), u.actor(q), app, name, r.PostFormValue("value")); err != nil {
+	notice, err := u.svc.SetSecret(r.Context(), u.actor(q), app, name, r.PostFormValue("value"))
+	if err != nil {
 		code, _ := api.ErrorStatus(err)
 		n := appNotice(sec, err)
 		if code == http.StatusInternalServerError {
@@ -170,12 +171,16 @@ func (u *UI) setSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	if !isHTMX(r) {
+		if notice != "" { // a redirect would lose it
+			u.secretsPageWith(w, r, q, http.StatusOK, app, &pages.Notice{Section: sec, Message: name + " was set." + after(notice)})
+			return
+		}
 		http.Redirect(w, r, "/secrets", http.StatusSeeOther)
 		return
 	}
 	o, _ := u.orgReads(q.actor)
 	g, err := u.secretsGroup(r, q.actor, o, app)
-	note := fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04"))
+	note := fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04")) + after(notice)
 	if err != nil {
 		// The write went through; only the list could not be read back.
 		log.Printf("sheerglassd: ui: %s %s: reading the group after the set: %v", r.Method, routeOf(r), err)

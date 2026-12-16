@@ -145,6 +145,6 @@ func (u *UI) platformUnassignHost(w http.ResponseWriter, r *http.Request, q *req
 // carries it, and the form is never filled back in.
 func (u *UI) platformSetSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	name := formValue(r, "name")
-	err := u.svc.SetPlatformSecret(r.Context(), q.actor, name, r.PostFormValue("value"))
-	u.platformAnswer(w, r, q, err, "Set the box secret "+name+".", func(code int, n *pages.Notice) { u.platformOverviewWith(w, r, q, code, n) })
+	notice, err := u.svc.SetPlatformSecret(r.Context(), q.actor, name, r.PostFormValue("value"))
+	u.platformAnswer(w, r, q, err, "Set the box secret "+name+"."+after(notice), func(code int, n *pages.Notice) { u.platformOverviewWith(w, r, q, code, n) })
 }

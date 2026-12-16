@@ -181,13 +181,13 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 		{Name: "rest", Repo: "rest:https://backup:" + s.secretValues["backup repo url password"] + "@rest.example.test/repo",
 			PasswordSecret: "REST_RESTIC_PASSWORD", Offbox: true},
 	})
-	if err := f.svc.SetSecret(ctx, a, backup.PlatformApp, "B2_RESTIC_PASSWORD", s.secretValues["backup password"]); err != nil {
+	if _, err := f.svc.SetSecret(ctx, a, backup.PlatformApp, "B2_RESTIC_PASSWORD", s.secretValues["backup password"]); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := vault.Resolve(ctx, allApps(f.st, fixtureOrg), backup.PlatformApp, "CLOUDFLARE_API_TOKEN"); err != nil || got != s.secretValues["cloudflare"] {
 		t.Fatalf("_platform/CLOUDFLARE_API_TOKEN was not seeded: %v", err)
 	}
-	if err := f.svc.SetSecret(ctx, a, "galerie", "SESSION_SECRET", s.secretValues["app secret"]); err != nil {
+	if _, err := f.svc.SetSecret(ctx, a, "galerie", "SESSION_SECRET", s.secretValues["app secret"]); err != nil {
 		t.Fatal(err)
 	}
 

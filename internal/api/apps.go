@@ -683,7 +683,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			Data: map[string]any{"version": version, "digest": digest}}); err != nil {
 			return err
 		}
-		start := map[string]any{"deployment": depID, "spec_version": version, "images": req.Images,
+		start := map[string]any{"deployment": depID, "spec_version": version, "images": shownImages(req.Images),
 			"nodes": slices.Sorted(maps.Keys(frags))}
 		if req.Commit != "" {
 			start["commit"] = req.Commit
@@ -996,12 +996,17 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 		return
 	}
 	app, name := r.PathValue("app"), r.PathValue("name")
-	if err := s.SetSecret(ctx, p.as(ctx), app, name, value); err != nil {
+	notice, err := s.SetSecret(ctx, p.as(ctx), app, name, value)
+	if err != nil {
 		serviceError(w, err)
 		return
 	}
 	if app == backup.PlatformApp {
-		w.Header().Set(noticeHeader, s.platformSecretNotice(r.Context(), p.org, name))
+		moved := s.platformSecretNotice(r.Context(), p.org, name)
+		if notice != "" {
+			moved = notice + " " + moved
+		}
+		w.Header().Set(noticeHeader, moved)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1009,34 +1014,35 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 // SetSecret stores or rotates a secret; the vault audits secret.set. app
 // may also be the platform's own (tunnel token, backup target passwords),
 // so the owner can set them, but not a name a setting owns (KindInvalid);
-// revealing them is refused (RevealSecret).
-func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value string) error {
+// revealing them is refused (RevealSecret). notice, when not empty, is for the
+// answer.
+func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value string) (notice string, err error) {
 	ctx = a.with(ctx)
 	if err := s.can(ctx, a, authz.SecretsWrite, app); err != nil {
-		return err
+		return "", err
 	}
 	if app != backup.PlatformApp {
 		if err := checkApp(app); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if err := checkSecretName(name); err != nil {
-		return err
+		return "", err
 	}
 	if ref, piped := secretRefOf(ctx); piped {
 		// A reference is resolved now, as the request runs (after any
 		// approval), with the person's own rights.
 		if value != "" {
-			return serviceErr(KindInvalid, "give a value or a reference to another secret (from), not both")
+			return "", serviceErr(KindInvalid, "give a value or a reference to another secret (from), not both")
 		}
 		v, err := s.resolveRef(ctx, a, ref)
 		if err != nil {
-			return err
+			return "", err
 		}
 		value, ctx = v, withoutSecretRef(ctx)
 	}
 	if value == "" {
-		return serviceErr(KindInvalid, "secret value is empty")
+		return "", serviceErr(KindInvalid, "secret value is empty")
 	}
 	if app == backup.PlatformApp {
 		// A name a setting owns is set with settings (the system-setting
@@ -1044,11 +1050,11 @@ func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value strin
 		// operator; SetPlatformSecret checks it) and the organisation's own
 		// (its PermSecrets).
 		if err := refuseSettingsManaged(name); err != nil {
-			return err
+			return "", err
 		}
 		box, err := s.boxSecret(ctx, a.Org, name)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if box {
 			return s.SetPlatformSecret(ctx, a, name, value)
@@ -1057,11 +1063,11 @@ func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value strin
 	}
 	sc, err := s.scope(ctx, a, authz.SecretsWrite)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// A secret set before the app's first deploy makes its apps row, in
 	// the same transaction, so the app is in every scoped list.
-	return sc.Tx(ctx, func(tx *store.Scoped) error {
+	return "", sc.Tx(ctx, func(tx *store.Scoped) error {
 		if _, err := tx.EnsureApp(ctx, app); err != nil {
 			return err
 		}
@@ -1127,26 +1133,35 @@ func (s *Service) refusePlatformReveal(ctx context.Context, a Actor, name string
 	return serviceErr(KindForbidden, "platform secrets (%s) can be set but not revealed", backup.PlatformApp)
 }
 
+// unreadPasswordNotice is what the answer to a new local restic password says
+// when the one it replaces couldn't be read, so wasn't compared with it.
+const unreadPasswordNotice = "The old " + backup.LocalPasswordSecret + " could not be read, so this one was not compared with it. " +
+	"Backups made with the old password still need the old password. If this is a different one, keep the old one: " +
+	"SheerGlass cannot open those local repositories with the new one."
+
 // refuseLocalPasswordOverwrite refuses (KindConflict, audited
 // secret.set_refused) to replace the local restic password once it exists:
 // every node's local repository is encrypted with it, so a new value would
 // make them unreadable. Setting it while absent (restoring a control plane)
-// or while it can't be read is allowed: it returns nil. sc is the handle on
-// a.Org's vault.
-func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, sc *store.Scoped, a Actor) error {
-	_, err := s.vault.Resolve(ctx, sc, backup.PlatformApp, backup.LocalPasswordSecret)
-	if errors.Is(err, store.ErrNotFound) || unreadable(err) {
-		return nil // one that can't be read opens no repository: set again, it does
+// or while it can't be read is allowed; the latter with a notice for the
+// answer. sc is the handle on a.Org's vault.
+func (s *Service) refuseLocalPasswordOverwrite(ctx context.Context, sc *store.Scoped, a Actor) (notice string, err error) {
+	_, err = s.vault.Resolve(ctx, sc, backup.PlatformApp, backup.LocalPasswordSecret)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if unreadable(err) {
+		return unreadPasswordNotice, nil // it opens no repository: set again, it does
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "secret.set_refused",
 		Target: backup.PlatformApp + "/" + backup.LocalPasswordSecret,
 		Data:   map[string]any{"app": backup.PlatformApp, "name": backup.LocalPasswordSecret}}); err != nil {
-		return err
+		return "", err
 	}
-	return serviceErr(KindConflict, "%s/%s already exists and cannot be replaced: "+
+	return "", serviceErr(KindConflict, "%s/%s already exists and cannot be replaced: "+
 		"the nodes' local backup repositories are encrypted with it and would become unreadable",
 		backup.PlatformApp, backup.LocalPasswordSecret)
 }

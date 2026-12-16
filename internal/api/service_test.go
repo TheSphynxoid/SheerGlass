@@ -92,10 +92,10 @@ func TestServiceErrorKinds(t *testing.T) {
 		t.Errorf("secret.reveal_refused = %+v (found %v)", e, ok)
 	}
 	const pw = "l0cal-restic-p4ss"
-	if err := svc.SetSecret(ctx, a, backup.PlatformApp, backup.LocalPasswordSecret, pw); err != nil {
+	if _, err := svc.SetSecret(ctx, a, backup.PlatformApp, backup.LocalPasswordSecret, pw); err != nil {
 		t.Fatal(err)
 	}
-	err = svc.SetSecret(ctx, a, backup.PlatformApp, backup.LocalPasswordSecret, pw+"-new")
+	_, err = svc.SetSecret(ctx, a, backup.PlatformApp, backup.LocalPasswordSecret, pw+"-new")
 	if kindOf(err) != KindConflict {
 		t.Errorf("local password overwrite: err = %v", err)
 	}
