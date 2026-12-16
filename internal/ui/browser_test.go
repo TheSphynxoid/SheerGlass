@@ -1321,22 +1321,23 @@ func failing(o browseOpts) browseOpts {
 	var next atomic.Value
 	next.Store("500")
 	answers := map[string]answer{
-		"500":         {status: 500, kind: text, body: "internal error (error 1f in the server's log)"},
-		"403":         {status: 403, kind: text, body: "forbidden: missing or invalid CSRF token or Origin"},
-		"422":         {status: 422, kind: text, body: "name is taken\n"},
-		"404":         {status: 404, kind: text, body: "no such app"},
-		"300":         {status: 422, kind: text, body: strings.Repeat("a word ", 42) + "at 300"},
-		"301":         {status: 422, kind: text, body: strings.Repeat("a word ", 42) + "at 301."},
-		"long":        {status: 422, kind: text, body: strings.Repeat("x", 5000)},
-		"empty":       {status: 422, kind: text, body: " \n"},
-		"page":        {status: 422, kind: page, body: "<p>name is taken</p>"},
-		"markup":      {status: 422, kind: text, body: `<img src=x onerror="window.ran = true">`},
-		"secret":      {status: 422, kind: text, body: "the value hunter2-typed is refused"},
-		"unknown":     {status: 404, kind: text, body: "404 page not found\n"}, // Go's own
-		"notthere":    {status: 422, kind: page, body: `<div class="banner"><span class="badge">Refused</span><div class="banner-text">name is taken</div></div>`, header: "HX-Retarget", val: "#not-on-this-page"},
-		"behind":      {status: 200, kind: page, body: `<div role="status"><p class="panel-note">It was set. Reload the page to see it.</p></div>`, header: "HX-Retarget", val: "#main"},
-		"behindtyped": {status: 400, kind: page, body: `<div class="banner-text">the value hunter2-typed is refused</div>`, header: "HX-Retarget", val: "#main"},
-		"elsewhere":   {status: 422, kind: page, body: "<p id=\"put\">name is taken</p>", header: "HX-Retarget", val: "#secrets_new-notice"},
+		"500":          {status: 500, kind: text, body: "internal error (error 1f in the server's log)"},
+		"403":          {status: 403, kind: text, body: "forbidden: missing or invalid CSRF token or Origin"},
+		"422":          {status: 422, kind: text, body: "name is taken\n"},
+		"404":          {status: 404, kind: text, body: "no such app"},
+		"300":          {status: 422, kind: text, body: strings.Repeat("a word ", 42) + "at 300"},
+		"301":          {status: 422, kind: text, body: strings.Repeat("a word ", 42) + "at 301."},
+		"long":         {status: 422, kind: text, body: strings.Repeat("x", 5000)},
+		"empty":        {status: 422, kind: text, body: " \n"},
+		"page":         {status: 422, kind: page, body: "<p>name is taken</p>"},
+		"markup":       {status: 422, kind: text, body: `<img src=x onerror="window.ran = true">`},
+		"secret":       {status: 422, kind: text, body: "the value hunter2-typed is refused"},
+		"unknown":      {status: 404, kind: text, body: "404 page not found\n"}, // Go's own
+		"notthere":     {status: 422, kind: page, body: `<div class="banner"><span class="badge">Refused</span><div class="banner-text">name is taken</div></div>`, header: "HX-Retarget", val: "#not-on-this-page"},
+		"behind":       {status: 200, kind: page, body: `<div role="status"><p class="panel-note">It was set. Reload the page to see it.</p></div>`, header: "HX-Retarget", val: "#main"},
+		"behindspaces": {status: 400, kind: page, body: `<div class="banner-text">the value two  spaces  typed is refused</div>`, header: "HX-Retarget", val: "#main"},
+		"behindtyped":  {status: 400, kind: page, body: `<div class="banner-text">the value hunter2-typed is refused</div>`, header: "HX-Retarget", val: "#main"},
+		"elsewhere":    {status: 422, kind: page, body: "<p id=\"put\">name is taken</p>", header: "HX-Retarget", val: "#secrets_new-notice"},
 	}
 	o.Do = map[string]func(){}
 	for name := range answers {
@@ -1697,9 +1698,9 @@ func TestBrowserAnswerBehindADialog(t *testing.T) {
 		const dialog = document.querySelector('dialog:has(form[hx-post] input[type="password"])');
 		dialog.showModal();
 		await t.until(() => dialog.contains(region));
-		const press = async (answer) => {
+		const press = async (answer, typed = "hunter2-typed") => {
 			await t.server(answer);
-			dialog.querySelector('input[type="password"]').value = "hunter2-typed";
+			dialog.querySelector('input[type="password"]').value = typed;
 			const over = ended();
 			dialog.querySelector('button[type="submit"]').click();
 			await over;
@@ -1709,8 +1710,9 @@ func TestBrowserAnswerBehindADialog(t *testing.T) {
 		};
 		out.well = await press("behind");
 		out.typed = await press("behindtyped");
+		out.spaces = await press("behindspaces", "two  spaces  typed");
 		out.main = !!document.querySelector("main h1");`}))
-	wantOut(t, got, map[string]string{"well": "Done: It was set. Reload the page to see it.", "typed": "Failed: " + toastError, "main": "true"})
+	wantOut(t, got, map[string]string{"well": "Done: It was set. Reload the page to see it.", "typed": "Failed: " + toastError, "spaces": "Failed: " + toastError, "main": "true"})
 }
 
 // Dismiss leaves the focus where the person is, unless that is the message.

@@ -330,8 +330,10 @@
     var doc = new DOMParser().parseFromString(xhr.responseText || "", "text/html");
     var parts = doc.querySelectorAll(".banner-text");
     if (!parts.length) parts = doc.querySelectorAll(".panel-note");
-    var text = Array.prototype.map.call(parts, function (p) { return p.textContent.replace(/\s+/g, " ").trim(); }).join(" ");
-    if (!text || repeatsSecret(text, el)) return wentWrong;
+    var raw = Array.prototype.map.call(parts, function (p) { return p.textContent; }).join(" ");
+    var text = raw.replace(/\s+/g, " ").trim();
+    // Compared as it came: a secret may have two spaces in a row.
+    if (!text || repeatsSecret(raw, el)) return wentWrong;
     return text.length <= 300 ? text : text.slice(0, 299) + "…";
   }
   // settled looks at a request that is over, and says what the page does not
