@@ -3,6 +3,7 @@ package upgrade
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -21,7 +22,7 @@ const LockFile = "/run/sheerglass-upgrade.lock"
 func Lock() (func(), error) {
 	unlock, err := TryLock(LockFile)
 	if errors.Is(err, ErrLocked) {
-		return nil, errors.New("another upgrade is already running on this box")
+		return nil, fmt.Errorf("another upgrade is already running on this box: %w", ErrLocked)
 	}
 	return unlock, err
 }

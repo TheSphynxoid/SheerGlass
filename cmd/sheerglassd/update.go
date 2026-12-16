@@ -96,15 +96,25 @@ type updater struct {
 	// lockExisting takes the same lock for the release check, whose unit
 	// sees /run read-only (upgrade.TryLockExisting).
 	lockExisting func() (func(), error)
-	tryLock      func(path string) (func(), error) // the release check's own lock
-	exec         func(path string, argv, env []string) error
-	environ      func() []string
-	builtin      []byte // the security notice this build was made with
-	log          io.Writer
+	// lockWait waits between two looks at a lock that is held (takeLock).
+	lockWait func(context.Context) error
+	tryLock  func(path string) (func(), error) // the release check's own lock
+	exec     func(path string, argv, env []string) error
+	environ  func() []string
+	builtin  []byte // the security notice this build was made with
+	log      io.Writer
 
 	token  string // the release token once loaded: scrubbed from all output
 	locked bool   // this process holds the upgrade lock
 }
+
+// The release check holds the upgrade lock for a moment while it marks an old
+// upgrade as failed (expireStale). A request looks at a held lock lockTries
+// times, lockPause apart, so for about two seconds, before it refuses.
+const (
+	lockTries = 10
+	lockPause = 200 * time.Millisecond
+)
 
 func newBoxUpdater(out io.Writer) *updater {
 	return &updater{
@@ -120,7 +130,15 @@ func newBoxUpdater(out io.Writer) *updater {
 			}
 			return nil
 		},
-		lock:         upgrade.Lock,
+		lock: upgrade.Lock,
+		lockWait: func(ctx context.Context) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(lockPause):
+				return nil
+			}
+		},
 		lockExisting: func() (func(), error) { return upgrade.TryLockExisting(upgrade.LockFile) },
 		tryLock:      upgrade.TryLock,
 		exec:         upgrade.Exec,
@@ -250,6 +268,20 @@ func (u *updater) refuse(st *upgrade.Status, msg string) error {
 	return u.fail(st, msg)
 }
 
+// takeLock takes the upgrade lock, and looks again for a moment while another
+// process holds it. Any other error is final at once.
+func (u *updater) takeLock(ctx context.Context) (func(), error) {
+	for i := 1; ; i++ {
+		unlock, err := u.lock()
+		if i == lockTries || !errors.Is(err, upgrade.ErrLocked) {
+			return unlock, err
+		}
+		if err := u.lockWait(ctx); err != nil {
+			return nil, err
+		}
+	}
+}
+
 func (u *updater) request(ctx context.Context) error {
 	// The request is opened, read and then unlinked by path: one replaced
 	// in between is removed unread. The journal line below names the one
@@ -298,7 +330,7 @@ func (u *updater) request(ctx context.Context) error {
 		return u.refuse(st, fmt.Sprintf("there are no releases for this box's architecture (%s)", u.arch))
 	}
 
-	unlock, err := u.lock()
+	unlock, err := u.takeLock(ctx)
 	if err != nil {
 		return u.refuse(st, "another upgrade is running; request it again once it has finished ("+err.Error()+")")
 	}

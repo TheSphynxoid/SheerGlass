@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -918,3 +919,35 @@ func TestChildStatus(t *testing.T) {
 }
 
 func isWindows() bool { return runtime.GOOS == "windows" }
+
+// The release check holds the lock for a moment while it marks an old
+// upgrade: a request waits that long, and no longer than lockTries looks.
+func TestRequestTriesTheLockAgain(t *testing.T) {
+	for _, tc := range []struct{ busy, waits int }{{0, 0}, {1, 1}, {lockTries - 1, lockTries - 1}, {lockTries + 5, lockTries - 1}} {
+		h := newHarness(t)
+		free, left, waits := h.u.lock, tc.busy, 0
+		h.u.lock = func() (func(), error) {
+			if left > 0 {
+				left--
+				return nil, fmt.Errorf("busy: %w", upgrade.ErrLocked)
+			}
+			return free()
+		}
+		h.u.lockWait = func(context.Context) error { waits++; return nil }
+		h.request(t, `{"version":"v0.5.1"}`)
+		if err := h.u.request(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if refused := strings.Contains(h.out.String(), "refused"); refused != (tc.busy >= lockTries) || waits != tc.waits {
+			t.Errorf("busy %d times: refused %v, waited %d times\n%s", tc.busy, refused, waits, h.out.String())
+		}
+	}
+	// Another error is none that passes.
+	h := newHarness(t)
+	h.u.lock = func() (func(), error) { return nil, errors.New("no such directory") }
+	h.u.lockWait = func(context.Context) error { t.Error("waited"); return nil }
+	h.request(t, `{"version":"v0.5.1"}`)
+	if err := h.u.request(context.Background()); err != nil || !strings.Contains(h.out.String(), "no such directory") {
+		t.Errorf("%v\n%s", err, h.out.String())
+	}
+}
