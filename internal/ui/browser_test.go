@@ -58,9 +58,23 @@ type browserResult struct {
 }
 
 // browserCeiling is how long a browser may take from one step to the next
-// (a page got, a page loaded, the script done). Like testwait.Ceiling, it is reached only when something
-// is broken.
+// (a page got, a page loaded, the script done). Like testwait.Ceiling, it is
+// reached only when something is broken.
 const browserCeiling = 3 * time.Minute
+
+// browserMargin is how long before the test binary's own time limit a test
+// gives up: that limit ends the binary with a dump of goroutines, and says
+// neither which step failed nor ends a browser.
+const browserMargin = 30 * time.Second
+
+// browserLimit is browserCeiling from now, or less if the test binary must
+// end sooner, with margin to spare.
+func browserLimit(t *testing.T, margin time.Duration) time.Duration {
+	if end, ok := t.Deadline(); ok {
+		return min(browserCeiling, max(0, time.Until(end)-margin))
+	}
+	return browserCeiling
+}
 
 // browsers holds a place for each browser at work: the tests run beside each
 // other, and more at once would only take the computer from each other.
@@ -187,6 +201,10 @@ func browseAt(t *testing.T, target string, c *http.Client, path string, o browse
 		b, _ := io.ReadAll(r.Body)
 		step("loaded " + string(b))
 	})
+	mux.HandleFunc("POST /__test/waiting", func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		step("waiting for " + strings.Join(strings.Fields(string(b)), " "))
+	})
 	mux.HandleFunc("POST /__test/do/{name}", func(w http.ResponseWriter, r *http.Request) {
 		do := o.Do[r.PathValue("name")]
 		if do == nil {
@@ -212,17 +230,26 @@ func browseAt(t *testing.T, target string, c *http.Client, path string, o browse
 	defer proxy.Close()
 	defer proxy.CloseClientConnections()
 
-	browsers <- struct{}{}
+	var out <-chan time.Time // the test binary's limit, less the margin
+	if end, ok := t.Deadline(); ok {
+		out = time.After(time.Until(end) - browserMargin)
+	}
+	select {
+	case browsers <- struct{}{}:
+	case <-out:
+		t.Fatalf("%s: the time of the whole run was over before a browser was free", path)
+	}
 	defer func() { <-browsers }()
 	ended, output, stop := startBrowser(t, proxy, o)
 	defer stop()
-	ceiling := time.NewTimer(browserCeiling)
+	ceiling := time.NewTimer(browserLimit(t, browserMargin))
 	defer ceiling.Stop()
-	last := "started the browser"
+	last, since := "started the browser", time.Now()
 	for {
 		select {
 		case last = <-steps:
-			ceiling.Reset(browserCeiling)
+			ceiling.Reset(browserLimit(t, browserMargin))
+			since = time.Now()
 		case a := <-answers:
 			if a.Error != "" {
 				t.Fatalf("%s: the script failed: %s", path, a.Error)
@@ -231,15 +258,15 @@ func browseAt(t *testing.T, target string, c *http.Client, path string, o browse
 		case err := <-ended:
 			t.Fatalf("%s: the browser: %v\n%s", path, err, output())
 		case <-ceiling.C:
-			t.Fatalf("%s: nothing happened for %v; the last step: %s\n%s", path, browserCeiling, last, output())
+			t.Fatalf("%s: nothing happened for %v; the last step: %s\n%s", path, time.Since(since).Round(time.Second), last, output())
 		}
 	}
 }
 
 // startBrowser starts a browser with a new profile at proxy's start page. It
 // returns a channel that gets the error of a browser that ended by itself or
-// opened no page, what it printed, and the function that ends it: that process alone, whose
-// own children then end with it.
+// opened no page, what it printed, and the function that ends it: that
+// process alone, whose own children then end with it.
 func startBrowser(t *testing.T, proxy *httptest.Server, o browseOpts) (ended chan error, output func() string, stop func()) {
 	t.Helper()
 	// Not t.TempDir, which fails a test whose files are still held.
@@ -250,7 +277,13 @@ func startBrowser(t *testing.T, proxy *httptest.Server, o browseOpts) (ended cha
 	args := []string{
 		"--headless=new", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check",
 		"--hide-scrollbars", "--remote-debugging-port=0",
-		// Nothing but the proxy is ever asked.
+		// A page reaches nothing but the proxy: every other name leads
+		// nowhere. What the browser asks by itself is off as far as it can
+		// be. On Windows, Edge would also sign the computer's Microsoft
+		// account into the profile, which msImplicitSignin stops. Edge still
+		// opens a connection to Microsoft, past these rules and a proxy too;
+		// no option was found that stops it.
+		"--disable-features=msImplicitSignin",
 		"--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions",
 		"--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
 		// A window nobody looks at keeps its timers.
@@ -262,6 +295,7 @@ func startBrowser(t *testing.T, proxy *httptest.Server, o browseOpts) (ended cha
 		args = append(args, "--ignore-certificate-errors-spki-list="+base64.StdEncoding.EncodeToString(sum[:]))
 	}
 	cmd := exec.Command(browserPath(t), append(args, "about:blank")...)
+	endWithTheRun(t, cmd)
 	var out lockedBuffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	// A child that outlives the browser for a moment holds its output open.
@@ -282,10 +316,14 @@ func startBrowser(t *testing.T, proxy *httptest.Server, o browseOpts) (ended cha
 	t.Cleanup(func() {
 		cancel()
 		_ = cmd.Process.Kill()
-		<-done
+		until := time.Now().Add(browserLimit(t, browserMargin/3))
+		select {
+		case <-done:
+		case <-time.After(time.Until(until)):
+		}
 		// Its children let go of the profile as they end. One that stays
 		// behind says nothing about the UI.
-		for until := time.Now().Add(browserCeiling); ; time.Sleep(50 * time.Millisecond) {
+		for ; ; time.Sleep(50 * time.Millisecond) {
 			err := os.RemoveAll(profile)
 			if err == nil {
 				return
@@ -735,6 +773,40 @@ func TestBrowserThemeWithoutAnAnswer(t *testing.T) {
 	})
 }
 
+// Choices are sent one at a time: sent together, the server could take them in
+// another order, and the last one would not be the one kept.
+func TestBrowserThemeOneAtATime(t *testing.T) {
+	t.Parallel()
+	f := newUIFixture(t)
+	c := f.signIn(t)
+	got := browse(t, f, c, "/tokens", browseOpts{Script: choose + `
+		if (visit === 2) { out.next = root.dataset.theme + " " + pressed(); return; }
+		const sent = [], limits = [], real = window.fetch;
+		window.fetch = (to, o) => {
+			if (to === "/theme") sent.push(o.body.get("theme"));
+			return real(to, o);
+		};
+		AbortSignal.timeout = () => {
+			const c = new AbortController();
+			limits.push(() => c.abort(new DOMException("out of time", "TimeoutError")));
+			return c.signal;
+		};
+		await t.network("silent");
+		choose("light");
+		await t.until(() => sent.length === 1);
+		choose("dark");
+		// What the choice sends at once is sent by the next turn of the page.
+		await new Promise((done) => setTimeout(done));
+		out.meanwhile = sent.join(" ");
+		await t.network("up");
+		limits[0]();
+		await t.until(() => pressed() === "dark");
+		out.sent = sent.join(" ");
+		location.reload();
+		await t.leaves();`})
+	wantOut(t, got, map[string]string{"meanwhile": "light", "sent": "light dark", "next": "dark dark"})
+}
+
 // The charts are drawn on a canvas: they are drawn again in the colours of a
 // theme changed under them, with the zoom and the hidden series as they were.
 func TestBrowserChartsFollowTheTheme(t *testing.T) {
@@ -832,6 +904,9 @@ func TestBrowserFitsAt1280(t *testing.T) {
 				const root = document.documentElement;
 				out.width = innerWidth;
 				const bad = [];
+				const title = document.querySelector("main h1"), content = document.querySelector(".content");
+				if (!title || !title.textContent.trim() || !title.getClientRects().length) bad.push("has no title: is it empty?");
+				if (content && content.scrollWidth > content.clientWidth) bad.push("has content " + content.scrollWidth + " px wide, cut off at " + content.clientWidth);
 				if (location.pathname !== pages[visit - 1]) bad.push("is " + location.pathname);
 				if (root.scrollWidth > innerWidth) {
 					const wide = [...document.querySelectorAll("main *, header *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5);

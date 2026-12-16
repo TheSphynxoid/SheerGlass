@@ -85,7 +85,7 @@ jobs:
 
   # The tests tagged browser (internal/ui) run the UI in a real browser: the
   # runner's own Chrome, against a server on the runner. Nothing is
-  # installed, and no other host is asked.
+  # installed, and the browser is told to ask no other host.
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -16,6 +16,9 @@
       if (!r.ok) throw new Error(path + ": " + r.status);
     });
   }
+  // waiting says what a script waits for, so that a test that never gets it can
+  // name it. A page that is left meanwhile no longer says it.
+  function waiting(what) { send("waiting", what).catch(function () {}); }
   function failed(err) {
     return send("out", JSON.stringify({ error: String((err && err.stack) || err) }));
   }
@@ -29,15 +32,17 @@
     // until resolves once cond() is true.
     until: function (cond) {
       return new Promise(function (done, fail) {
+        var said = false;
         (function look() {
           try { if (cond()) return done(); } catch (err) { return fail(err); }
+          if (!said) { said = true; waiting(String(cond)); }
           setTimeout(look, 10);
         })();
       });
     },
     // leaves is for a script whose last act loads another page: the script
     // runs again there, with visit one higher.
-    leaves: function () { return new Promise(function () {}); },
+    leaves: function () { waiting("another page to load"); return new Promise(function () {}); },
     // server runs the function the test named, and returns when it is done.
     server: function (name) { return send("do/" + name); },
     // network("cut") ends every request to SheerGlass without an answer,
