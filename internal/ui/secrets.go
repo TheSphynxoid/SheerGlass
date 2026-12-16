@@ -59,6 +59,9 @@ func (u *UI) secretsGroups(r *http.Request, a api.Actor) (groups []pages.Secrets
 	}
 	for _, app := range names {
 		g, err := u.secretsGroup(r, a, o, app)
+		if api.CodeOf(err) == api.CodeAppRenamed {
+			continue // left by a refused first deploy under a former name: no app
+		}
 		if err != nil {
 			log.Printf("sheerglassd: ui: secrets of %s: %v", app, err)
 			g.Notice = &pages.Notice{Section: "secrets-" + app, Error: true, Word: "Failed", Message: "The secrets of " + app + " could not be read."}
