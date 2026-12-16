@@ -167,7 +167,7 @@ const sqliteHeader = "SQLite format 3\x00"
 // The database is written to a temporary file beside dst, flushed and then
 // renamed, so dst is never half a database: until then it is an empty file,
 // which the server refuses. The caller flushes the folder. On error both
-// files are removed.
+// files are removed, if they are still this run's.
 func RestoreSelf(ctx context.Context, r *Restic, repo string, master []byte, password, org, snapshot, dst string) (Snapshot, error) {
 	pw := password
 	if pw == "" {
@@ -188,11 +188,19 @@ func RestoreSelf(ctx context.Context, r *Restic, repo string, master []byte, pas
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if err = claim.Close(); err == nil {
+	mine, err := claim.Stat()
+	if cerr := claim.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
 		err = r.dumpTo(ctx, t, snap, dst)
 	}
 	if err != nil {
-		os.Remove(dst)
+		// Only the empty file made above: another restore may have finished
+		// here meanwhile, and a file's number is used again.
+		if now, serr := os.Lstat(dst); serr == nil && now.Size() == 0 && os.SameFile(mine, now) {
+			os.Remove(dst)
+		}
 		return Snapshot{}, fmt.Errorf("restore snapshot %s: %w", snap.Short, err)
 	}
 	return snap, nil

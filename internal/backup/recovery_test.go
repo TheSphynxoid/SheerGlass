@@ -249,6 +249,43 @@ func TestRestoreSelfNeverRenamesAnotherRestoresFile(t *testing.T) {
 	}
 }
 
+// Nor does it take away the database that one has finished meanwhile, whether
+// its own dump fails or not.
+func TestRestoreSelfKeepsAnotherRestoresDatabase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("an open file can't be taken away here")
+	}
+	for name, end := range map[string]error{"dumped": nil, "failed": errors.New("killed")} {
+		t.Run(name, func(t *testing.T) {
+			r := restoreRunner(t)
+			dst := filepath.Join(t.TempDir(), "state.db")
+			second := false
+			probe := runnerFunc(func(ctx context.Context, c Cmd) error {
+				err := r.Run(ctx, c)
+				if len(c.Args) == 0 || c.Args[0] != "dump" || second {
+					return err
+				}
+				second = true
+				for _, f := range []string{RestoreTemp(dst), dst} {
+					if err := os.Remove(f); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := RestoreSelf(ctx, &Restic{Runner: r}, offboxTarget.Repo, testMaster, "", "default", "", dst); err != nil {
+					t.Fatalf("the second: %v", err)
+				}
+				return end
+			})
+			if _, err := RestoreSelf(context.Background(), &Restic{Runner: probe}, offboxTarget.Repo, testMaster, "", "default", "", dst); err == nil {
+				t.Error("the first reports success")
+			}
+			if b, err := os.ReadFile(dst); err != nil || string(b) != sqliteHeader+"restored state" {
+				t.Errorf("the second's database: %q, %v", b, err)
+			}
+		})
+	}
+}
+
 func TestRestoreSelfBySnapshotAndOwnPassword(t *testing.T) {
 	r := restoreRunner(t)
 	dst := filepath.Join(t.TempDir(), "state.db")
