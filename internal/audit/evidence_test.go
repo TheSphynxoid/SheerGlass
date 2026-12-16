@@ -303,3 +303,88 @@ func TestKeepWithoutAKey(t *testing.T) {
 	n.add(t, "o1", 1)
 	n.keep(t)
 }
+
+// Without the whole text, what acts is kept whole first, and of the rest the
+// beginning and the end of each text, where a body hides behind blanks.
+func TestWithoutTextKeepsWhatActs(t *testing.T) {
+	body := `DELETE FROM audit WHERE actor='mallory'`
+	long := `CREATE TRIGGER innocent AFTER INSERT ON runs BEGIN /*` + strings.Repeat(" ", 70<<10) + `*/ ` + body + `; END`
+	var qs []string
+	for i := range 20 {
+		qs = append(qs, fmt.Sprintf(`CREATE INDEX a%03d ON runs(id) WHERE id<>'%s' AND id<>'end%03d'`, i, strings.Repeat("x", 64<<10), i))
+	}
+	b := attacked(t, true, append(qs, long)...)
+	defer func(n int) { maxEvidence = n }(maxEvidence)
+	maxEvidence = 1 << 20
+	name, err := b.l.Accept(context.Background(), Acceptance{By: "vera", Reason: "why", Seen: b.checkAll(t).Fingerprint(), WithoutText: true})
+	must(t, err)
+	raw, err := os.ReadFile(filepath.Join(b.dir, name))
+	must(t, err)
+	var file []removed
+	must(t, json.Unmarshal(raw, &file))
+	if len(file) != 21 || file[0].Name != "innocent" || file[0].SQL != long || file[0].Cut {
+		t.Fatalf("the trigger isn't first and whole: %d, %q, %v", len(file), file[0].Name, file[0].Cut)
+	}
+	for _, r := range file[1:] {
+		end := "end" + strings.TrimPrefix(r.Name, "a")
+		if !r.Cut || !strings.HasPrefix(r.SQL, "CREATE INDEX "+r.Name) || !strings.Contains(r.End, end) || len(r.SQL)+len(r.End) > maxPart {
+			t.Errorf("%s: cut %v, %d and %d bytes", r.Name, r.Cut, len(r.SQL), len(r.End))
+		}
+	}
+	entry, err := json.Marshal(b.listed(t, platformLog, Filter{Action: AcceptAction})[0].Data["foreign"])
+	must(t, err)
+	var recorded []removed
+	must(t, json.Unmarshal(entry, &recorded))
+	if len(recorded) == 0 || recorded[0].Name != "innocent" || !strings.Contains(recorded[0].End, body) {
+		t.Errorf("the entry doesn't have the trigger's body: %.300s", entry)
+	}
+}
+
+// A leftover first file of a run hides no damage, and one that can't be removed
+// is said.
+func TestLeftoverNextHidesNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		move  bool
+		spoil func(path string) error
+	}{
+		"a damaged file in the run's first period": {false, func(p string) error { return os.Truncate(p, 60) }},
+		"a missing file after the first period":    {true, os.Remove},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBox(t)
+			b.add(t, "o1", 2)
+			b.exec(t, `CREATE VIEW v AS SELECT 1`)
+			var next []byte
+			defer func() { afterStep = func(string) error { return nil } }()
+			afterStep = func(step string) error {
+				if step == "heads written" && next == nil {
+					next, _ = os.ReadFile(filepath.Join(b.dir, NextHeadsFile))
+				}
+				return nil
+			}
+			must(t, b.accept(t, "vera", "why"))
+			afterStep = func(string) error { return nil }
+			if next == nil {
+				t.Fatal("no first file")
+			}
+			if c.move {
+				b.move(t)
+			}
+			b.keep(t)
+			must(t, b.st.Close())
+			must(t, c.spoil(filepath.Join(b.dir, HeadsFile)))
+			must(t, os.WriteFile(filepath.Join(b.dir, NextHeadsFile), next, 0o600))
+			if got := b.reopened(t).reasons(t); !slices.Contains(got, ReasonKept) {
+				t.Errorf("reported: %q", got)
+			}
+		})
+	}
+	b := newBox(t)
+	b.exec(t, `CREATE VIEW v AS SELECT 1`)
+	must(t, b.accept(t, "vera", "why"))
+	must(t, os.MkdirAll(filepath.Join(b.dir, NextHeadsFile, "x"), 0o700))
+	b.add(t, "o1", 1)
+	if err := b.l.Keep(context.Background()); err == nil {
+		t.Error("a first file that can't be removed is no error")
+	}
+}

@@ -522,19 +522,20 @@ func (sc *Scoped) UnreadCount(ctx context.Context, accountID string, box bool) (
 
 // MarkRead marks an account's unread rows of eventIDs (nil: every row) of
 // the handle's apps read at at: the box's rows alone (box), or without
-// them, as Inbox's BoxOnly reads them. A row whose event has severity
-// keep ("" for none) stays unread. It returns how many it marked.
-func (sc *Scoped) MarkRead(ctx context.Context, accountID string, eventIDs []string, box bool, keep string, at time.Time) (int, error) {
+// them, as Inbox's BoxOnly reads them. For an agent (byAgent) a critical
+// alert and every alert about the audit log stay unread: they are for the
+// person. It returns how many it marked.
+func (sc *Scoped) MarkRead(ctx context.Context, accountID string, eventIDs []string, box, byAgent bool, at time.Time) (int, error) {
 	every := eventIDs == nil
 	return rowsAffected(sc.Q().ExecContext(ctx, `UPDATE notify_inbox SET read_at=@at
 		WHERE org_id=@sg_org AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))
 			AND account_id=@account AND box=@box AND read_at=0
 			AND (@every=1 OR event_id IN (SELECT value FROM json_each(@ids)))
-			AND (@keep='' OR NOT EXISTS (SELECT 1 FROM notify_events e WHERE e.org_id=@sg_org
+			AND (@agent=0 OR NOT EXISTS (SELECT 1 FROM notify_events e WHERE e.org_id=@sg_org
 				AND (@sg_all OR e.app_id IN (SELECT value FROM json_each(@sg_app_ids)))
-				AND e.id=notify_inbox.event_id AND e.severity=@keep))`,
+				AND e.id=notify_inbox.event_id AND (e.severity='critical' OR e.kind LIKE 'audit.%')))`,
 		sql.Named("at", ts(at)), sql.Named("account", accountID), sql.Named("box", boolInt(box)),
-		sql.Named("every", boolInt(every)), sql.Named("ids", jsonList(eventIDs)), sql.Named("keep", keep)))
+		sql.Named("every", boolInt(every)), sql.Named("ids", jsonList(eventIDs)), sql.Named("agent", boolInt(byAgent))))
 }
 
 const deliveryCols = `id,event_id,medium,channel_id,account_id,state,attempts,next_at,last_error_enc,created_at,sent_at`

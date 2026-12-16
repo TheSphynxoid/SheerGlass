@@ -140,6 +140,11 @@ func TestBrokenLogAlertsByItself(t *testing.T) {
 	f.check(t, 73*time.Hour, 0, true)
 	f.check(t, 74*time.Hour, 0, true)
 	f.want(t, "accepted", "broken:critical broken:critical accepted:info", "broken:critical accepted:info", "box_broken:critical box_broken:critical box_accepted:info")
+	for who, es := range map[string][]store.NotifyEvent{"o1": f.sent(t, f.o1, false), "the operators": f.sent(t, org, true)} {
+		if b := es[len(es)-1].Body; !strings.Contains(b, "An operator accepted the break") || strings.Contains(b, "by itself") {
+			t.Errorf("%s: the end isn't told as an acceptance:\n%s", who, b)
+		}
+	}
 	f.sql(t, `UPDATE audit SET actor='again' WHERE org_id=? AND seq=2`, f.o1)
 	f.check(t, 99*time.Hour, 0, true)
 	if got := kindsOf(f.sent(t, f.o1, false)); got != "broken:critical broken:critical accepted:info broken:critical" {
@@ -165,7 +170,7 @@ func TestOneAlertForAllLogs(t *testing.T) {
 		}},
 		"no signing periods": {"", func(f auditFixture) { f.sql(t, `DELETE FROM audit_epochs`); f.entry(t, f.o1) }},
 		"a trigger": {"", func(f auditFixture) {
-			f.sql(t, `CREATE TRIGGER x AFTER INSERT ON runs BEGIN SELECT 1; END`)
+			f.sql(t, `CREATE TRIGGER accept_this_after_the_upgrade AFTER INSERT ON runs BEGIN SELECT 1; END`)
 			f.entry(t, f.o1)
 		}},
 	} {
@@ -183,8 +188,9 @@ func TestOneAlertForAllLogs(t *testing.T) {
 					t.Errorf("the message doesn't say %q:\n%s", s, body)
 				}
 			}
-			if what == "a trigger" && !strings.Contains(body, "trigger x on runs") {
-				t.Errorf("the trigger isn't named:\n%s", body)
+			// Names that somebody chose are on the page and in the CLI alone.
+			if what == "a trigger" && (strings.Contains(body, "accept_this") || !strings.Contains(body, "1 trigger added")) {
+				t.Errorf("the trigger isn't counted, or is named:\n%s", body)
 			}
 		})
 	}
@@ -447,5 +453,20 @@ func TestProofNeedsWholeLog(t *testing.T) {
 	}
 	if p, err := f.svc.PlatformAuditProof(ctx, operatorActor(), 0, false); err != nil || p.Org != platformOrg {
 		t.Errorf("the operator's: %+v, %v", p, err)
+	}
+}
+
+// What goes away without anybody accepting it is said so: somebody may have
+// undone their own change.
+func TestGoneByItselfIsSaidSo(t *testing.T) {
+	f := newAuditFixture(t)
+	f.check(t, 0, 0, false)
+	f.sql(t, `CREATE TRIGGER x AFTER INSERT ON runs BEGIN SELECT 1; END`)
+	f.check(t, time.Hour, 1, true)
+	f.sql(t, `DROP TRIGGER x`)
+	f.check(t, 2*time.Hour, 1, true)
+	f.want(t, "gone", "", "", "box_broken:critical box_accepted:info")
+	if b := f.sent(t, org, true)[1].Body; !strings.Contains(b, "nobody accepted") || strings.Contains(b, "An operator accepted") {
+		t.Errorf("the end isn't told as it was:\n%s", b)
 	}
 }

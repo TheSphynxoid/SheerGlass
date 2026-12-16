@@ -1864,7 +1864,9 @@ to do:
   copy the state directory first if you don't know where it came from. If the
   text can't be kept whole, because it is very long or the disk is full, nothing
   is removed. Then copy the directory, with the server stopped, and go on with
-  `--without-text`; the entry says that the text is incomplete. A table that was
+  `--without-text`; the entry says that the text is incomplete. The file then has
+  triggers and views whole first, as far as 8 MiB go, and of everything else the
+  beginning and the end of each text. A table that was
   changed can't be put right so: put a backup of the database back.
 - **`this version of SheerGlass expects the database's tables in other words`:**
   the tables are word for word as they were when the server last found them right,

@@ -118,10 +118,21 @@ func (l *Log) readKept(ctx context.Context, q periods, run Run, present []byte) 
 	if k, ok, err = l.readKeptFile(ctx, q, HeadsFile, run, present); ok {
 		return k, true, nil
 	}
-	if next, ok, _ := l.readKeptFile(ctx, q, NextHeadsFile, run, present); ok {
-		return next, true, err // keep puts a damaged one aside
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return kept{}, false, err // damaged, or unreadable: no other file hides that
 	}
-	return k, false, err
+	next, ok, _ := l.readKeptFile(ctx, q, NextHeadsFile, run, present)
+	if !ok {
+		return kept{}, false, err
+	}
+	// It stands in only until the first Keep of its run, in the run's first
+	// period: later audit.heads must be there.
+	if now, _, perr := q.AuditPeriod(ctx, 0); perr != nil {
+		return kept{}, false, perr
+	} else if now.Number != run.First {
+		return kept{}, false, errDamaged
+	}
+	return next, true, nil
 }
 
 func (l *Log) readKeptFile(ctx context.Context, q periods, name string, run Run, present []byte) (k kept, ok bool, err error) {
@@ -348,7 +359,7 @@ func (l *Log) keep(ctx context.Context, mine keptNow) error {
 		was, _, err := l.readKept(ctx, tx, run, present)
 		if errors.Is(err, errDamaged) {
 			// It stays for whoever looks into it.
-			if err := os.Rename(l.headsPath(), filepath.Join(l.signer.Folder(), oldHeadsFile)); err != nil {
+			if err := os.Rename(l.headsPath(), filepath.Join(l.signer.Folder(), oldHeadsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -382,7 +393,10 @@ func (l *Log) keep(ctx context.Context, mine keptNow) error {
 		if err := writeFile(l.signer.Folder(), HeadsFile, fmt.Appendf(nil, "%s%s\n%x %x\n", keptMagic, body, pub, sig)); err != nil {
 			return err
 		}
-		_ = os.Remove(filepath.Join(l.signer.Folder(), NextHeadsFile)) // the next run writes it anew
+		// The next run writes it anew. Left, it would stand in for this file.
+		if err := os.Remove(filepath.Join(l.signer.Folder(), NextHeadsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 		return nil
 	})
 	if err == nil {
@@ -620,9 +634,12 @@ type removed struct {
 	How    string `json:"how"`
 	SQL    string `json:"sql,omitempty"`
 	SQL64  string `json:"sql_base64,omitempty"`
-	Bytes  int    `json:"sql_bytes"`
-	Hash   string `json:"sql_sha256"`
-	Cut    bool   `json:"cut,omitempty"` // only the beginning is here
+	// End is the end of a text that was cut, where its beginning isn't enough.
+	End   string `json:"sql_end,omitempty"`
+	End64 string `json:"sql_end_base64,omitempty"`
+	Bytes int    `json:"sql_bytes"`
+	Hash  string `json:"sql_sha256"`
+	Cut   bool   `json:"cut,omitempty"` // only the beginning is here
 }
 
 // maxEvidence is how much text can be kept whole: what is foreign in a database
@@ -631,6 +648,7 @@ var maxEvidence = 64 << 20
 
 const (
 	maxPart        = 64 << 10 // of one text, where it can't be whole
+	maxPartly      = 8 << 20  // of all, then
 	maxRecordedSQL = 2000     // of one, in the entry
 	maxRecorded    = 20       // how many the entry has
 )
@@ -648,32 +666,77 @@ func exactly(s string) (text, b64 string) {
 
 func cut(s string, n int) string { return s[:min(len(s), n)] }
 
-// removals is changes with every text whole, or with at most part of each and
-// limit of all.
-func removals(changes []store.SchemaChange, part, limit int) []removed {
+// acts reports whether c does something by itself.
+func acts(c store.SchemaChange) bool { return c.Type == "trigger" || c.Type == "view" }
+
+// activeFirst is changes with triggers and views first.
+func activeFirst(changes []store.SchemaChange) []store.SchemaChange {
+	out := slices.Clone(changes)
+	slices.SortStableFunc(out, func(a, b store.SchemaChange) int {
+		rank := func(c store.SchemaChange) int {
+			if acts(c) {
+				return 0
+			}
+			return 1
+		}
+		return rank(a) - rank(b)
+	})
+	return out
+}
+
+// ends is s, or with more than part bytes its beginning and its end, of part
+// together.
+func ends(s string, part int) (begin, end string) {
+	if len(s) <= part {
+		return s, ""
+	}
+	return s[:part/2], s[len(s)-part/2:]
+}
+
+// record is c with its text whole, or with part >= 0 at most part of it.
+func record(c store.SchemaChange, part int) removed {
+	r := removed{Type: store.Printed(c.Type), How: c.How, Bytes: len(c.SQL), Hash: hexSum([]byte(c.SQL))}
+	sql, end, name, table := c.SQL, "", c.Name, c.Table
+	if part >= 0 {
+		sql, end = ends(c.SQL, part)
+		name, table = cut(c.Name, part), cut(c.Table, part)
+		r.Cut = end != "" || len(name) < len(c.Name) || len(table) < len(c.Table)
+	}
+	r.Name, r.Name64 = exactly(name)
+	r.Table, r.Tab64 = exactly(table)
+	r.SQL, r.SQL64 = exactly(sql)
+	r.End, r.End64 = exactly(end)
+	return r
+}
+
+// removals is changes, triggers and views first, with every text whole, or
+// with partly as much as a sensible file has: triggers and views whole as long
+// as they fit in it, and of everything else the beginning and the end.
+func removals(changes []store.SchemaChange, partly bool) []removed {
 	out := make([]removed, 0, len(changes))
-	for _, c := range changes {
-		sql := cut(c.SQL, min(part, limit))
-		name, table := cut(c.Name, part), cut(c.Table, part)
-		limit -= len(sql)
-		r := removed{Type: store.Printed(c.Type), How: c.How, Bytes: len(c.SQL), Hash: hexSum([]byte(c.SQL)),
-			Cut: len(sql)+len(name)+len(table) < len(c.SQL)+len(c.Name)+len(c.Table)}
-		r.Name, r.Name64 = exactly(name)
-		r.Table, r.Tab64 = exactly(table)
-		r.SQL, r.SQL64 = exactly(sql)
+	limit := maxPartly
+	for _, c := range activeFirst(changes) {
+		part := -1
+		if partly && (!acts(c) || len(c.SQL) > limit) {
+			part = min(maxPart, max(limit, 0))
+		}
+		r := record(c, part)
+		limit -= len(r.SQL) + len(r.End)
 		out = append(out, r)
 	}
 	return out
 }
 
-// forEntry is changes for the entry. Its texts are for reading: escaped as in Go, and cut.
+// forEntry is changes for the entry, triggers and views first. Its texts are for
+// reading: escaped as in Go, and cut to their beginning and end.
 func forEntry(changes []store.SchemaChange) []removed {
 	out := []removed{}
-	for _, c := range changes[:min(len(changes), maxRecorded)] {
-		sql := cut(c.SQL, maxRecordedSQL)
-		q := strconv.Quote(sql)
+	quoted := func(s string) string { q := strconv.Quote(s); return q[1 : len(q)-1] }
+	first := activeFirst(changes)
+	for _, c := range first[:min(len(first), maxRecorded)] {
+		sql, end := ends(c.SQL, maxRecordedSQL)
 		out = append(out, removed{Type: store.Printed(c.Type), Name: store.Printed(c.Name), Table: store.Printed(c.Table), How: c.How,
-			SQL: q[1 : len(q)-1], Bytes: len(c.SQL), Hash: hexSum([]byte(c.SQL)), Cut: len(sql) < len(c.SQL)})
+			SQL: quoted(sql), End: quoted(end), Bytes: len(c.SQL), Hash: hexSum([]byte(c.SQL)), Cut: end != ""})
 	}
 	return out
 }
@@ -705,7 +768,7 @@ func (l *Log) keepEvidence(changes []store.SchemaChange, partly bool) (name, has
 		size += len(c.SQL) + len(c.Name) + len(c.Table)
 	}
 	if size <= maxEvidence {
-		if name, hash, err = l.writeEvidence(removals(changes, size, size)); err == nil {
+		if name, hash, err = l.writeEvidence(removals(changes, false)); err == nil {
 			return name, hash, true, nil
 		}
 	} else {
@@ -714,18 +777,7 @@ func (l *Log) keepEvidence(changes []store.SchemaChange, partly bool) (name, has
 	if !partly {
 		return "", "", false, fmt.Errorf("%w: %v", ErrEvidence, err)
 	}
-	// Triggers and views first: they do something.
-	first := slices.Clone(changes)
-	slices.SortStableFunc(first, func(a, b store.SchemaChange) int {
-		active := func(c store.SchemaChange) int {
-			if c.Type == "trigger" || c.Type == "view" {
-				return 0
-			}
-			return 1
-		}
-		return active(a) - active(b)
-	})
-	if name, hash, err = l.writeEvidence(removals(first, maxPart, 8<<20)); err != nil {
+	if name, hash, err = l.writeEvidence(removals(changes, true)); err != nil {
 		l.note("evidence", err.Error(), fmt.Sprintf("audit: what is removed from the database could not be kept: %v", err))
 		return "", "", false, nil
 	}

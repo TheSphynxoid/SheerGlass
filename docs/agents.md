@@ -1576,8 +1576,8 @@ the platform").
 | `cleanup.failed` | warning | box | A node's image cleanup failed. |
 | `cert.expiring` | warning | box | The public entry's certificate (`public.mode: direct`) expires within 14 days. |
 | `audit.broken` | critical | organisation | The organisation's audit log does not check out. A warning while it only can't be checked, and critical after a day of that. |
-| `audit.accepted` | info | organisation | The check finds nothing wrong any more: the cause is gone, or an operator accepted the break. |
-| `audit.box_broken` | critical | box | The same for the platform's log, the signing keys, or what all logs share. Of the organisations it says only how many have a problem in their own log. |
+| `audit.accepted` | info | organisation | The check finds nothing wrong any more. It says whether an operator accepted the break, or whether what was found went away by itself, which is worth asking about. |
+| `audit.box_broken` | critical | box | The same for the platform's log, the signing keys, or what all logs share. Of the organisations it says only how many have a problem in their own log, and of what is foreign in the database only how many of which kind: the Platform audit page and `sheerglass platform audit verify` name them. |
 | `audit.box_accepted` | info | box | The same, once it is over. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 
@@ -1717,7 +1717,8 @@ UI only.
 An agent reads the inbox of its grant's organisation alone; an integration
 token has no inbox (403). Marking read names ids or `--all`, never neither;
 an id that is not yours changes nothing. An agent's mark never marks a
-critical notification read: it stays unread, on the bell, until you see it.
+critical notification, or any about the audit log, read: it stays unread, on
+the bell, until you see it.
 
 A mute of the same kind and app again changes the mute's end; it never adds
 a second one.

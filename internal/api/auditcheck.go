@@ -38,6 +38,10 @@ const (
 	auditAgain = time.Hour
 	// auditIntactKey is the state that has when everything was last intact.
 	auditIntactKey = "audit/intact"
+	// auditToldKey is the state that has the log id under which people were
+	// last told of a problem: another one when it is over says that an
+	// operator accepted it.
+	auditToldKey = "audit/told"
 )
 
 // auditWatch is what the checks remember, in memory.
@@ -123,7 +127,7 @@ func (s *Service) auditUnfinished(ctx context.Context, now time.Time, err error)
 	sc := s.watchScope(s.settings.DefaultOrg())
 	text := auditMessage{what: []string{"The check of the audit logs could not finish. The server's journal says why."}, unsure: true, box: true}
 	return errors.Join(fmt.Errorf("api: check the audit logs: %w", err),
-		s.auditAlert(ctx, sc, now, "unfinished", notify.Warning, text.String(s.lastIntact(ctx), now), true))
+		s.auditAlert(ctx, sc, now, "unfinished", notify.Warning, text.String(s.lastIntact(ctx), now), true, auditLogUnknown))
 }
 
 // lastIntact is when the server's check of everything last found nothing.
@@ -145,7 +149,7 @@ func (s *Service) raiseAudit(ctx context.Context, now time.Time, r audit.BoxResu
 	intact := s.lastIntact(ctx)
 	var errs []error
 	for _, o := range orgs {
-		errs = append(errs, s.raiseFindings(ctx, s.watchScope(o.ID), now, r.Findings(o.ID), 0, nil, intact, false))
+		errs = append(errs, s.raiseFindings(ctx, s.watchScope(o.ID), now, r.Findings(o.ID), 0, nil, intact, false, r.LogID))
 	}
 	own := append(r.Findings(""), r.Findings(platformOrg)...)
 	others := 0
@@ -154,13 +158,13 @@ func (s *Service) raiseAudit(ctx context.Context, now time.Time, r audit.BoxResu
 			others++ // a deleted organisation's log too
 		}
 	}
-	errs = append(errs, s.raiseFindings(ctx, s.watchScope(s.settings.DefaultOrg()), now, own, others, r.Schema, intact, true))
+	errs = append(errs, s.raiseFindings(ctx, s.watchScope(s.settings.DefaultOrg()), now, own, others, r.Schema, intact, true, r.LogID))
 	return errors.Join(errs...)
 }
 
-func (s *Service) raiseFindings(ctx context.Context, sc *store.Scoped, now time.Time, fs []audit.Problem, others int, foreign []store.SchemaChange, intact time.Time, box bool) error {
+func (s *Service) raiseFindings(ctx context.Context, sc *store.Scoped, now time.Time, fs []audit.Problem, others int, foreign []store.SchemaChange, intact time.Time, box bool, logID string) error {
 	if len(fs) == 0 && others == 0 {
-		return s.auditAlert(ctx, sc, now, "", "", "", box)
+		return s.auditAlert(ctx, sc, now, "", "", "", box, logID)
 	}
 	text := auditMessage{box: box, unsure: audit.StateOf(fs) != audit.Broken && others == 0}
 	for _, p := range fs[:min(len(fs), 5)] {
@@ -169,8 +173,11 @@ func (s *Service) raiseFindings(ctx context.Context, sc *store.Scoped, now time.
 	if n := len(fs) - 5; n > 0 {
 		text.what = append(text.what, fmt.Sprintf("And %d more.", n))
 	}
-	for _, c := range foreign[:min(len(foreign), 5)] {
-		text.what = append(text.what, fmt.Sprintf("In the database, %v.", c))
+	if len(foreign) > 0 {
+		// Counted: their names were chosen by whoever made them, and are on the
+		// page and in the CLI alone.
+		text.what = append(text.what, "In the database, "+foreignCounts(foreign)+
+			". The Platform audit page and `sheerglass platform audit verify` name them.")
 	}
 	name := audit.Same(fs)
 	if others > 0 {
@@ -181,7 +188,40 @@ func (s *Service) raiseFindings(ctx context.Context, sc *store.Scoped, now time.
 	if text.unsure {
 		severity = notify.Warning
 	}
-	return s.auditAlert(ctx, sc, now, name, severity, text.String(intact, now), box)
+	return s.auditAlert(ctx, sc, now, name, severity, text.String(intact, now), box, logID)
+}
+
+// foreignCounts is what is foreign in the database, counted by type and how,
+// such as "1 trigger added, 2 tables changed".
+func foreignCounts(cs []store.SchemaChange) string {
+	type kind struct{ typ, how string }
+	n := map[kind]int{}
+	var order []kind
+	for _, c := range cs {
+		k := kind{"object", c.How}
+		if slices.Contains([]string{"table", "index", "trigger", "view"}, c.Type) {
+			k.typ = c.Type
+		}
+		if !slices.Contains([]string{store.Added, store.Changed, store.Missing}, k.how) {
+			k.how = "changed"
+		}
+		if n[k] == 0 {
+			order = append(order, k)
+		}
+		n[k]++
+	}
+	var parts []string
+	for _, k := range order {
+		typ := k.typ
+		if n[k] > 1 {
+			typ += "s"
+			if k.typ == "index" {
+				typ = "indexes"
+			}
+		}
+		parts = append(parts, fmt.Sprintf("%d %s %s", n[k], typ, k.how))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // auditFinding is p as a person reads it: numbers and a fixed sentence.
@@ -231,11 +271,15 @@ func (t auditMessage) String(intact, now time.Time) string {
 	return b.String()
 }
 
+// auditLogUnknown is the log id of a check that could not finish.
+const auditLogUnknown = "?"
+
 // auditAlert brings what people were told of sc's log (or with box, of the
 // box's) to name: "" is nothing wrong. They hear once of one problem, again when
 // another one appears, or when a log can't be checked for a day, and once when
-// it is over.
-func (s *Service) auditAlert(ctx context.Context, sc *store.Scoped, now time.Time, name string, severity notify.Severity, body string, box bool) error {
+// it is over, with whether an operator accepted it: then the log id differs
+// from logID when they were told.
+func (s *Service) auditAlert(ctx context.Context, sc *store.Scoped, now time.Time, name string, severity notify.Severity, body string, box bool, logID string) error {
 	e := notify.Event{Kind: notify.AuditBroken, Org: sc.Org(), Subject: name, Severity: severity, Body: body, Link: "/audit"}
 	over := notify.AuditAccepted
 	if box {
@@ -275,8 +319,18 @@ func (s *Service) auditAlert(ctx context.Context, sc *store.Scoped, now time.Tim
 			return err
 		}
 		e.Kind, e.Subject, e.Severity = over, subject(open[0]), ""
-		e.Body = "The check finds nothing wrong any more: the cause is gone, or an operator has accepted the break. " +
-			"An accepted break stays named in every later check."
+		e.Body = "The check finds nothing wrong any more."
+		if told, ok, err := sc.NotifyStateOf(ctx, auditToldKey); err == nil && ok {
+			if string(told.Data) != logID {
+				e.Body += " An operator accepted the break, which stays named in every later check."
+				if !box {
+					e.Body += " Ask an operator of this server who did, and why."
+				}
+			} else {
+				e.Body += " What was found went away by itself, and nobody accepted it. A file that could not be read and is back explains that, " +
+					"and so does somebody who undid a change. If nobody knows of such a cause, ask about it."
+			}
+		}
 		return s.raiseIfDue(ctx, sc, e, now)
 	}
 	var told notify.Severity
@@ -296,6 +350,11 @@ func (s *Service) auditAlert(ctx context.Context, sc *store.Scoped, now time.Tim
 	}
 	if err := closeAll(open); err != nil {
 		return err
+	}
+	if logID != auditLogUnknown {
+		if err := sc.PutNotifyState(ctx, store.NotifyState{Key: auditToldKey, Data: []byte(logID)}); err != nil {
+			return err
+		}
 	}
 	return s.raiseIfDue(ctx, sc, e, now)
 }

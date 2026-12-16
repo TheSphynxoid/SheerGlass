@@ -363,6 +363,9 @@ code:
   or removes nothing without a person's word; `TestEvidenceSpeaksToNoTerminal`
   escapes it so that it can be turned back exactly, and
   `TestAcceptTakesOnlyWhatWasShown` compares the schema again in the transaction.
+  `TestWithoutTextKeepsWhatActs` keeps triggers and views whole first when the
+  text can't all be kept, and `TestLeftoverNextHidesNothing` keeps a leftover
+  `audit.heads.next` from hiding a damaged or missing `audit.heads`.
   `TestHeadsFileGoneInTheFirstPeriod`, `TestKeepWithoutAKey` and
   `TestClockJumps` keep a lost file, a lost key and a wrong clock from being told
   as something else.
@@ -376,7 +379,11 @@ code:
   critical after a day. `TestABreakKeepsItsName` and
   `TestChangingBreakIsNoFlood` keep one break to one message, however many
   entries are written after it. `TestAuditAlertHoldsNoContent` keeps entries out
-  of the messages, and `TestServerKeepsWorkingWithABrokenLog` keeps a break from
+  of the messages, and names chosen by whoever changed the database out of the
+  operators' (`TestOneAlertForAllLogs`). `TestGoneByItselfIsSaidSo` says whether
+  an operator accepted a break or it went away by itself, and
+  `TestAgentMarkReadKeepsCritical` keeps every audit alert unread for the
+  person. `TestServerKeepsWorkingWithABrokenLog` keeps a break from
   stopping any work. `TestDailyCheckStaysQuick` and `TestCheckHoldsUpNoWrite`
   keep the check short and out of the way. Only a person accepts a break, with a
   reason, and only what they were shown: `TestAcceptRefused`. A proof goes to a
