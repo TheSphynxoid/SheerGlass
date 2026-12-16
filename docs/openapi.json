@@ -2492,7 +2492,7 @@
             "type": "string"
           },
           "why_not": {
-            "description": "with no InstallVersion: which published version fixes it, and why it is not advised",
+            "description": "which published version fixes it, and why it is not advised; with no InstallVersion, or one that only limits it",
             "type": "string"
           }
         },
