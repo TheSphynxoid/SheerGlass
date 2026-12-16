@@ -172,6 +172,11 @@ code:
   or another, away from the runs, copies, log reads, imports and backup
   results of another node; a new `nodeOnly` route that takes an id besides
   the node's own must be added to its table.
+- `cmd/sheerglassd` keeps "Removing SheerGlass from a box" in
+  docs/install.md complete (`TestUninstallNamesWhatIsInstalled`): a new unit
+  or directory on a box is named there, with the step that removes it.
+  `TestCheckDoesNotReadItsRequest` keeps a release check on request from
+  taking anything from who asked.
 - `internal/store` guards the migrations: `TestMigrationNumbering` (names
   `NNNN_name.sql`, contiguous from 0001), `TestMigrationsAreNotEdited`
   (every file's hash is in `internal/store/migrations.sum`) and

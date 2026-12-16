@@ -114,6 +114,9 @@ sheerglassd release-config
 systemd-analyze verify /etc/systemd/system/sheerglassd.socket   /etc/systemd/system/sheerglassd.service /etc/systemd/system/sheerglass-agent.service   /etc/systemd/system/sheerglass-update.path /etc/systemd/system/sheerglass-update.service   /etc/systemd/system/sheerglass-update-check.timer /etc/systemd/system/sheerglass-update-check.service   /etc/systemd/system/sheerglass-update-check.path
 ```
 
+On systemd before 250, `verify` says that it ignores `TriggerLimitIntervalSec`
+and `TriggerLimitBurst`; that is harmless.
+
 `install-units` writes eight units and reloads systemd:
 
 - `sheerglassd.socket`, which holds the `listen` address,
