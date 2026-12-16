@@ -52,7 +52,7 @@ func runDecryptBackup(args []string, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("decrypt-backup: %w (or give the recovery key, with --recovery-key-stdin)", err)
 		}
-		if master, err = secrets.LoadMasterKey(filepath.Join(cfg.StateDir, masterKeyFile)); err != nil {
+		if master, err = upgrade.LoadMasterKey(filepath.Join(cfg.StateDir, masterKeyFile)); err != nil {
 			return fmt.Errorf("decrypt-backup: %w (or give the recovery key, with --recovery-key-stdin)", err)
 		}
 	}

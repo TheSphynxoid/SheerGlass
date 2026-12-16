@@ -2,9 +2,12 @@ package upgrade
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
 func fileExists(p string) bool {
@@ -120,6 +123,47 @@ func chownLike(ref string, paths ...string) error {
 		if err := owner.apply(p); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// LoadMasterKey reads the master key at path, as root, from a folder that the
+// server's user owns: only a regular file of the key's size is read, so that a
+// FIFO or a huge file there can neither stop nor fill the reader. A link is
+// followed, as the server follows it.
+func LoadMasterKey(path string) ([]byte, error) {
+	f, err := openNoBlock(path)
+	if err != nil {
+		return nil, fmt.Errorf("read the master key: %w", err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read the master key: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("the master key %s is not a regular file", path)
+	}
+	if fi.Size() != atrest.KeySize {
+		return nil, fmt.Errorf("the master key %s has %d bytes, want %d", path, fi.Size(), atrest.KeySize)
+	}
+	b := make([]byte, atrest.KeySize+1)
+	n, err := io.ReadFull(f, b)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || n != atrest.KeySize {
+		return nil, fmt.Errorf("the master key %s changed while it was read", path)
+	}
+	return b[:n], nil
+}
+
+// regularFile refuses anything at path but a regular file, a link to one
+// included: SQLite, as root, would wait for ever on a FIFO there.
+func regularFile(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
 	}
 	return nil
 }

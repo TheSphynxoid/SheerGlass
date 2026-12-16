@@ -14,7 +14,6 @@ import (
 	"regexp"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
-	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -286,7 +285,7 @@ func (u *Upgrader) openBackupDB(dir string, m *manifest) (string, error) {
 		}
 		return "", fmt.Errorf("%w: %w%s", errNotOpened, err, hint)
 	}
-	master, err := secrets.LoadMasterKey(u.Paths.MasterKey)
+	master, err := LoadMasterKey(u.Paths.MasterKey)
 	if err != nil {
 		return fail(err)
 	}
@@ -351,7 +350,16 @@ func writeBesideDB(db string, write func(io.Writer) error) (string, error) {
 func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 	db := u.Paths.StateDB
 	aside := filepath.Join(filepath.Dir(db), "."+filepath.Base(db)+"-wal.aside")
-	if err := u.foldWAL(ctx, db); err != nil {
+	err := regularFile(db)
+	if err == nil {
+		if err = regularFile(db + "-wal"); errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+	}
+	if err == nil {
+		err = u.foldWAL(ctx, db)
+	}
+	if err != nil {
 		u.logf("warning: %v; the database is replaced all the same", err)
 	}
 	u.step("WAL folded")

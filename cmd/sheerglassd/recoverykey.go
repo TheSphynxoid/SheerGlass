@@ -33,7 +33,7 @@ func runCheckRecoveryKey(args []string, out io.Writer) error {
 		return fmt.Errorf("check-recovery-key: %w", err)
 	}
 	keyPath := filepath.Join(cfg.StateDir, masterKeyFile)
-	master, err := secrets.LoadMasterKey(keyPath)
+	master, err := upgrade.LoadMasterKey(keyPath)
 	if err != nil {
 		return fmt.Errorf("check-recovery-key: %w", err)
 	}

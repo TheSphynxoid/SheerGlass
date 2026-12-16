@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -25,8 +24,11 @@ type Rehearsal struct {
 // nothing is stopped, when it refuses.
 func (u *Upgrader) prepareDB(ctx context.Context) error {
 	var err error
-	if u.master, err = secrets.LoadMasterKey(u.Paths.MasterKey); err != nil {
+	if u.master, err = LoadMasterKey(u.Paths.MasterKey); err != nil {
 		return fmt.Errorf("refused: without the master key the database's backup can't be encrypted: %w; nothing was changed", err)
+	}
+	if err := regularFile(u.Paths.StateDB); err != nil {
+		return fmt.Errorf("refused: %w; nothing was changed", err)
 	}
 	size, err := store.DatabaseSize(u.Paths.StateDB)
 	if err != nil {

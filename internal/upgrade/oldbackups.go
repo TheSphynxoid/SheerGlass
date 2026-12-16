@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
-	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -93,7 +92,7 @@ func (u *Upgrader) recoveryChecked(master []byte) (bool, error) {
 // The errors name what was left as it is.
 func (u *Upgrader) RecoveryKeyChecked(ctx context.Context) error {
 	u.defaults()
-	master, err := secrets.LoadMasterKey(u.Paths.MasterKey)
+	master, err := LoadMasterKey(u.Paths.MasterKey)
 	if err != nil {
 		return err
 	}
@@ -225,7 +224,7 @@ func (u *Upgrader) removeOldFiles(dir string, m *manifest) error {
 // protectOldBackups is encryptOldBackups with the box's key, its errors as
 // warnings: they are no reason to go back.
 func (u *Upgrader) protectOldBackups(ctx context.Context, m *manifest) {
-	master, err := secrets.LoadMasterKey(u.Paths.MasterKey)
+	master, err := LoadMasterKey(u.Paths.MasterKey)
 	if err != nil {
 		u.warn(m, fmt.Sprintf("older backups stay unencrypted: %v", err))
 		return
