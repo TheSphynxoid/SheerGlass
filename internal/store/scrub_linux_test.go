@@ -86,6 +86,7 @@ func openFiles(pid int) []string {
 func TestTemporaryFilesStayInTheStateFolder(t *testing.T) {
 	if p := os.Getenv("SG_TEMP_CHILD"); p != "" {
 		s, err := Open(p, fixtureOptions)
+		fmt.Println("migrated")
 		if err == nil {
 			err = s.Scrub(context.Background(), false, nil)
 		}
@@ -105,12 +106,14 @@ func TestTemporaryFilesStayInTheStateFolder(t *testing.T) {
 	}
 	c := exec.Command(os.Args[0], "-test.run=^TestTemporaryFilesStayInTheStateFolder$")
 	c.Env = append(os.Environ(), "SG_TEMP_CHILD="+path)
-	var out strings.Builder
+	// By what the child was at: the second file can have the first one's number,
+	// and then its name too.
+	var out lockedOutput
 	c.Stdout, c.Stderr = &out, &out
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]bool{}
+	seen := map[string]map[string]bool{"the migration": {}, "VACUUM": {}}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -121,8 +124,12 @@ func TestTemporaryFilesStayInTheStateFolder(t *testing.T) {
 			case <-stop:
 				return
 			case <-time.After(200 * time.Microsecond):
+				at := "the migration"
+				if strings.Contains(out.String(), "migrated") {
+					at = "VACUUM"
+				}
 				for _, f := range openFiles(c.Process.Pid) {
-					seen[f] = true
+					seen[at][f] = true
 				}
 			}
 		}
@@ -133,17 +140,37 @@ func TestTemporaryFilesStayInTheStateFolder(t *testing.T) {
 	if err != nil || !strings.Contains(out.String(), "ended: <nil>") {
 		t.Fatalf("%v: %s", err, out.String())
 	}
-	var temp []string
-	for f := range seen {
-		switch {
-		case f == dir || f == os.Args[0] || strings.HasPrefix(f, "/proc/") || strings.HasPrefix(f, "/dev/") || strings.HasPrefix(f, "/sys/") || strings.HasPrefix(f, "/usr/") || strings.HasPrefix(f, "/etc/"):
-		case filepath.Dir(f) != dir:
-			t.Errorf("a file outside the state folder: %s", f)
-		case !slices.Contains([]string{"state.db", "state.db-wal", "state.db-shm"}, filepath.Base(f)):
-			temp = append(temp, f)
+	for at, files := range seen {
+		temp := 0
+		for f := range files {
+			switch {
+			case f == dir || f == os.Args[0] || strings.HasPrefix(f, "/proc/") || strings.HasPrefix(f, "/dev/") || strings.HasPrefix(f, "/sys/") || strings.HasPrefix(f, "/usr/") || strings.HasPrefix(f, "/etc/"):
+			case filepath.Dir(f) != dir:
+				t.Errorf("%s: a file outside the state folder: %s", at, f)
+			case !slices.Contains([]string{"state.db", "state.db-wal", "state.db-shm"}, filepath.Base(f)):
+				temp++
+			}
+		}
+		if temp == 0 {
+			t.Errorf("%s: no temporary file was seen in the state folder", at)
 		}
 	}
-	if len(temp) < 2 {
-		t.Errorf("seen in the state folder: %v, want the migration's file and VACUUM's", temp)
-	}
+}
+
+// lockedOutput is a child's output that is read while it runs.
+type lockedOutput struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (o *lockedOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.b.Write(p)
+}
+
+func (o *lockedOutput) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.b.String()
 }
