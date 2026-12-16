@@ -4,8 +4,30 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// Whoever asks for the upgrade lock can tell a held one from any other error,
+// and a person reads what holds it.
+func TestLockSaysThatItIsHeld(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "upgrade.lock")
+	unlock, err := lockUpgrade(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockUpgrade(p); !errors.Is(err, ErrLocked) || !strings.Contains(err.Error(), "another upgrade is already running") {
+		t.Fatalf("held: %v", err)
+	}
+	unlock()
+	if unlock, err = lockUpgrade(p); err != nil {
+		t.Fatalf("free again: %v", err)
+	}
+	unlock()
+	if _, err := lockUpgrade(filepath.Join(p, "x")); err == nil || errors.Is(err, ErrLocked) {
+		t.Fatalf("no such folder: %v", err)
+	}
+}
 
 func TestTryLock(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "check.lock")

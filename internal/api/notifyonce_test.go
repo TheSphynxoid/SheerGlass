@@ -204,7 +204,7 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 			}}
 		},
 	}
-	// A server with a flaw, updated before the recovery is made.
+	// A server with a flaw, updated with its agent before the recovery is made.
 	security := func(fixed bool) func(t *testing.T) world {
 		return func(t *testing.T) world {
 			s := newSecFixture(t, "v0.4.0", nil)
@@ -216,6 +216,7 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 					s.write(t, noticeJSON(t, 2, flaw(nil)), nil, "v0.4.5")
 					s.pass(t)
 					s.svc.version = "v0.4.5"
+					s.follows(t, "v0.4.5")
 					s.now = now
 				}
 				restartWatch(s.svc)

@@ -368,6 +368,7 @@ func noticeRule(dir, tag string) (warnings []string, err error) {
 		if err := checkAnswers(f, tag, tags); err != nil {
 			return nil, fmt.Errorf("%s: %w", f.ID, err)
 		}
+		warnings = append(warnings, openMinors(f, tags)...)
 		if !slices.Contains(f.Fixed, tag) {
 			continue
 		}
@@ -479,12 +480,7 @@ func checkAnswers(f release.Fix, tag string, tags []string) error {
 	}
 	state := func(v string) release.State { return alone.Check(v).State }
 
-	supported := map[string]string{} // the newest release of the two newest minors
-	for _, t := range slices.Backward(tags) {
-		if m := semver.MajorMinor(t); supported[m] == "" && len(supported) < 2 {
-			supported[m] = t
-		}
-	}
+	supported := supportedMinors(tags)
 	for _, v := range tags {
 		if (v == tag || supported[semver.MajorMinor(v)] != "") && state(v) == release.Unknown {
 			return fmt.Errorf("servers on %s could not tell whether they are affected: \"fixed_from\" must name the version from which on all have the fix, or \"fixed\" the first of that minor", v)
@@ -499,6 +495,33 @@ func checkAnswers(f release.Fix, tag string, tags []string) error {
 		return errors.New("every supported minor has the fix, so \"fixed_from\" must name the version from which on all have it")
 	}
 	return nil
+}
+
+// supportedMinors is the newest release of each of the two newest minors, by
+// minor.
+func supportedMinors(tags []string) map[string]string {
+	newest := map[string]string{}
+	for _, t := range slices.Backward(tags) {
+		if m := semver.MajorMinor(t); newest[m] == "" && len(newest) < 2 {
+			newest[m] = t
+		}
+	}
+	return newest
+}
+
+// openMinors warns of each supported minor whose newest release has the flaw
+// and is not listed as limiting it, unless f's "do" names that minor: people
+// who run it learn of the problem, and not what to do.
+func openMinors(f release.Fix, tags []string) (warnings []string) {
+	supported := supportedMinors(tags)
+	for _, m := range slices.SortedFunc(maps.Keys(supported), semver.Compare) {
+		v := supported[m]
+		if !covers(f, v) || slices.Contains(f.Limited, v) || regexp.MustCompile(`\b`+regexp.QuoteMeta(m)+`\b`).MatchString(f.Do) {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("%s still has %s, the newest release of a supported minor. If it limits the problem, name it in \"limited\"; if not, say in \"do\" what people on %s should do.", v, f.ID, m))
+	}
+	return warnings
 }
 
 func fixOf(n *release.Notice, id string) *release.Fix {
@@ -774,7 +797,7 @@ func releasingRow(dir, tag string) (string, error) {
 }
 
 // noticeNotes is the security section of the tag's release notes: the
-// entries it fixes or limits. It is empty if there are none.
+// entries it fixes, limits or still has. It is empty if there are none.
 func noticeNotes(dir, tag string) (string, error) {
 	lists, err := filesIn(dir, noticeFile, tag)
 	if err != nil {
@@ -792,17 +815,20 @@ func notesOf(n *release.Notice, tag string) string {
 	var s strings.Builder
 	for _, f := range n.Fixes {
 		fixed := slices.Contains(f.Fixed, tag)
-		if !fixed && !slices.Contains(f.Limited, tag) {
+		if !fixed && !covers(f, tag) {
 			continue
 		}
 		if s.Len() == 0 {
 			s.WriteString("## Security\n")
 		}
-		limits := ""
-		if !fixed {
-			limits = tag
+		still := "" // a limited version is affected too
+		switch {
+		case slices.Contains(f.Limited, tag):
+			still = tag + " limits this problem and is still affected."
+		case !fixed:
+			still = tag + " does not fix this problem and is still affected."
 		}
-		fmt.Fprintf(&s, "\n### %s (%s): %s\n\n%s", f.ID, f.Severity, plain(f.Title), fixText(f, limits))
+		fmt.Fprintf(&s, "\n### %s (%s): %s\n\n%s", f.ID, f.Severity, plain(f.Title), fixText(f, still))
 		if f.Advisory != "" {
 			fmt.Fprintf(&s, "- Advisory: https://github.com/%s/security/advisories/%s\n", release.DefaultRepo, f.Advisory)
 		}
@@ -811,12 +837,12 @@ func notesOf(n *release.Notice, tag string) string {
 }
 
 // fixText is the Markdown that the release notes and the advisory share.
-// limits is the release the notes are for, if it only limits the problem.
-func fixText(f release.Fix, limits string) string {
+// still is what the notes say of a release that is still affected.
+func fixText(f release.Fix, still string) string {
 	var s strings.Builder
 	fmt.Fprintf(&s, "%s\n\n", plain(f.Allows))
-	if limits != "" {
-		fmt.Fprintf(&s, "%s limits this problem and is still affected.\n\n", limits)
+	if still != "" {
+		s.WriteString(still + "\n\n")
 	}
 	fmt.Fprintf(&s, "What to do: %s\n\n", plain(f.Do))
 	var ranges []string

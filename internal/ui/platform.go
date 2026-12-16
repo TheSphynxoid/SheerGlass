@@ -100,7 +100,7 @@ func (u *UI) platformOverviewWith(w http.ResponseWriter, r *http.Request, q *req
 	}
 	if st := u.security(ctx, q.actor); st != nil {
 		v := securityView(st, u.version)
-		p.Security = &v
+		p.Security, p.Layout.Security = &v, u.bannerOf(st, q.actor)
 	}
 	if !p.Layout.PlatformOnly {
 		p.UpdateHref = "/settings/updates"
