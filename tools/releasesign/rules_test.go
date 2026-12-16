@@ -817,3 +817,61 @@ func TestNoticeNotes(t *testing.T) {
 		t.Errorf("a release without a security fix: %q", got)
 	}
 }
+
+// TestNoticeRuleWarnsOfAnOpenMinor: a supported minor without a fix, and the
+// entry neither names a release that limits the problem there nor says
+// anything to who runs it. The release notes name the problem all the same.
+func TestNoticeRuleWarnsOfAnOpenMinor(t *testing.T) {
+	t.Parallel()
+	r := newTestRepo(t)
+	open := func(serial int, to18, to19, fixed, limited, do string) {
+		r.put("release/security.json", list(serial, fmt.Sprintf(`{"id":"SG-2026-002","severity":"high","title":"T","allows":"A.","do":%q,`+
+			`"affected":[%s,%s],"fixed":[%s],"fixed_from":%q,"limited":[%s]}`, do, span("v0.18.0", to18), span("v0.19.0", to19), quoted(fixed), fixed, limited)))
+	}
+	r.release("v0.17.0")
+	r.flaw("SG-2026-002")
+	r.release("v0.18.0")
+	r.release("v0.19.0")
+
+	// v0.19.1 fixes nothing and limits nothing.
+	open(1, "v0.18.0", "v0.19.1", "", "", "Wait.")
+	r.release("v0.19.1")
+	r.warns("notice-rule", "v0.19.1", "v0.19.1 still has SG-2026-002")
+	r.warns("notice-rule", "v0.19.1", "v0.18.0 still has SG-2026-002")
+	notes := tool(t, "notice-notes", "--dir", r.dir, "--tag", "v0.19.1")
+	for _, want := range []string{"## Security", "SG-2026-002", "v0.19.1 does not fix this problem and is still affected.", "No release fixes it yet"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("the notes lack %q:\n%s", want, notes)
+		}
+	}
+
+	// v0.19.2 limits it; the other minor is told in words.
+	open(2, "v0.18.0", "v0.19.2", "", `"v0.19.2"`, "Upgrade to v0.19.2. There is no limit for v0.18 yet.")
+	r.release("v0.19.2")
+	r.passes("notice-rule", "v0.19.2")
+	if notes := tool(t, "notice-notes", "--dir", r.dir, "--tag", "v0.19.2"); !strings.Contains(notes, "v0.19.2 limits this problem and is still affected.") || strings.Contains(notes, "does not fix") {
+		t.Errorf("notes of a limiting release:\n%s", notes)
+	}
+
+	// The release after it has the limit too, and must say so. A word about
+	// v0.1 is none about v0.18 or v0.19.
+	open(3, "v0.18.0", "v0.19.3", "", `"v0.19.2"`, "Upgrade from v0.1 and v0.18.")
+	r.release("v0.19.3")
+	r.warns("notice-rule", "v0.19.3", "v0.19.3 still has SG-2026-002")
+	if sum, _ := r.rule("notice-rule", "v0.19.3"); strings.Contains(sum, "v0.18.0 still has") {
+		t.Errorf("v0.18 is named in the entry: %s", sum)
+	}
+
+	// The fix needs a migration, so it comes in v0.20.0. v0.19 keeps the limit.
+	open(4, "v0.18.0", "v0.19.3", "v0.20.0", `"v0.19.2","v0.19.3"`, "Upgrade to v0.20.0.")
+	r.put("docs/releasing.md", row("v0.20.0", "Fixes SG-2026-002."))
+	r.release("v0.20.0")
+	r.passes("notice-rule", "v0.20.0")
+}
+
+func quoted(v string) string {
+	if v == "" {
+		return ""
+	}
+	return strconv.Quote(v)
+}

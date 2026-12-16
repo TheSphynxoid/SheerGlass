@@ -22,6 +22,10 @@ The build checks the same rules and stops at the first that fails. A tag that
 fails one is never released: delete it, because its list of security fixes
 can stand in the way of the next release.
 
+**Never delete a published release or its tag, however bad it is.** That can't be
+undone. A tag without a release may go; a release may not. See "When a release is
+bad, or a job fails".
+
 A release that changes the tunnel connector (its image, command, health
 check or addresses) or how it is rolled gets one more check before it is
 called done. A box installs only signed releases, so the check follows
@@ -128,6 +132,49 @@ The release holds these assets:
 - `SHA256SUMS` and `SHA256SUMS.sig`
 - `signing-keys.pub` and `signing-keys.pub.sig`
 
+### When a release is bad, or a job fails
+
+**A published release is bad: leave it there, and release the next patch.** Don't
+delete it or its tag, and don't turn it into a draft or a pre-release:
+
+- GitHub keeps the tag name of a deleted
+  [immutable release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+  blocked for good, so the version can never be published again.
+- Servers that run it, or have seen its security notice, no longer find it. They
+  say `older`, "Somebody may be hiding newer ones", until they get a newer
+  release. That alarm is false, and nobody can call it back.
+
+Instead, at once:
+
+1. Put a warning at the top of its notes on GitHub. Title and notes can still be
+   changed; the files can't.
+2. Take the bad change back on its branch (`git revert`) and release that as the
+   next patch, v0.19.2 after v0.19.1. Until then servers go on being offered the
+   bad one, and those with automatic patches install it. They never go back by
+   themselves to an older one.
+3. If the bad release has a security flaw, it is a security fix: follow "The order
+   of a security fix".
+
+**Nothing is published yet, and a job failed.** First look at the releases page,
+signed in, so that you see drafts too.
+
+| What you find | What to do |
+|---|---|
+| The release is published; only the job's answer was lost | Nothing. Don't run the job again |
+| A draft of it, left by a cut-off upload | Delete the draft (nobody has seen it), then go on with the next lines |
+| The job stopped for a reason outside the commit: network, GitHub, a runner, a wrong `RELEASE_SIGNING_KEY` | Correct that, then "Re-run failed jobs" |
+| "Check the rules again" names a stray tag, one that was never released | Delete that tag, then "Re-run failed jobs" |
+| A test, a build step or a rule fails because of what is in the commit | Delete the tag, correct it, tag again: the whole build |
+| The tag was moved, or the run is older than 30 days | Delete the tag and push it again: the whole build |
+
+"Re-run failed jobs", in the run on GitHub or with
+`gh run rerun <run id> --failed`, uses the same commit and tag. If only the
+publishing job failed, it takes the files that the build job saved, so it needs
+minutes and no new tests. It checks the rules and the signature chain again, and
+may ask for the approval again. Use it whenever nothing in the commit has to
+change. With a security fix, that is the fastest way out: the problem is already
+public.
+
 ### The patch rule
 
 A patch release (`vX.Y.Z` with Z above 0) may not carry a database migration:
@@ -167,9 +214,16 @@ is in. Every release carries it as `security-notice.json`, signed through
 4. `fixed_from`: look at the newest tag. If it doesn't have the fix, write
    `""`. Otherwise name the release in which the newest minor got it. From
    there on, every higher version counts as safe.
-5. Raise `serial` by one. Never take an entry out. While a flaw has no fix,
+5. `limited`: the releases that make the problem smaller and don't fix it. They
+   are still affected, so they stay inside a range, and their servers still warn.
+   Every later release of that minor without the fix has the limit too: add it as
+   well. Leave the key out if there is none.
+6. `do`: what people should do, in each supported minor. If one has neither a fix
+   nor a limit, name it: "On v0.18, upgrade to v0.19.1."
+7. Raise `serial` by one. Never take an entry out. While a flaw has no fix,
    every new release extends its range.
-6. Name the id in the fixed release's row in the table above.
+8. Name the id in the fixed release's row in the table above, and in that of one
+   that limits the problem.
 
 `releasesign notice-rule` fails the build if the list does not fit the tags:
 
@@ -198,6 +252,8 @@ It warns, in the summary of the workflow's run, so read that before approving:
 - an entry newly names as fixed a release that was out before and has the
   flaw's commit;
 - an entry no longer calls a release affected that the list before it did;
+- the newest release of a supported minor still has the flaw, isn't in `limited`,
+  and `do` doesn't name that minor (as `v0.18`);
 - a release has no list, though it was made after the first one that has;
 - the list reaches 128 KiB or 250 fixes, half of what servers accept.
 
@@ -218,7 +274,8 @@ tool could follow.
   by hand.
 
 `releasesign notice-notes --tag <tag>` prints the security section of the
-release's notes, which `release.sh` adds to them.
+release's notes, which `release.sh` adds to them: each problem that the release
+fixes, limits, or still has.
 
 ### The order of a security fix
 
@@ -297,10 +354,12 @@ git switch release/v0.18 && git switch main
 
    **Approve nothing until the build of every tag is green.** Then approve all of
    them, the older minor first. A release on its own would name a problem that
-   the other version still has. If a build fails after all, the fix is public
-   without a release, so be quick: delete that tag on GitHub and in the clone,
-   and `../sg-fix-check`, correct it, and repeat steps 3 and 4 for it. Leave the
-   advisory a draft until every release is out.
+   the other version still has. If a job fails after all, the fix is public
+   without a release, so be quick. "When a release is bad, or a job fails", above,
+   says whether "Re-run failed jobs" is enough. If the commit must change, delete
+   that tag on GitHub and in the clone, and `../sg-fix-check`, correct it, and
+   repeat steps 3 and 4 for it. Never delete a release that is published. Leave
+   the advisory a draft until every release is out.
 5. **Publish the advisory** as soon as both releases are there, then compare:
 
    ```sh
@@ -333,27 +392,132 @@ other release. A signed notice is never changed. Once the new release is
 published, run `publish` and `check` again: they accept the entry from the newest
 release of either supported minor.
 
-An advisory for a problem without a fix, because it is already being used, is
-written by hand on GitHub. `publish` refuses it. Later, put its id in the entry
-and its `SG-` id in the advisory's text; then `publish` brings it up to date.
+**An advisory for a problem without a fix,** because it is already being used or
+because the fix takes longer, is published by hand: make the draft as in step 1,
+then publish it on GitHub's page. `advisory.sh publish` refuses until a version is
+in `fixed`; from then on it brings the advisory up to date.
+
+### When the fix needs a migration
+
+A patch carries no migration, so such a fix can only come in a new minor, which no
+server installs by itself. A patch that limits the problem goes first. The steps
+are those of "The order of a security fix", twice. Here v0.18 and v0.19 are
+supported, and the fix comes in v0.20.0.
+
+**First the limit,** v0.18.6 and v0.19.2:
+
+1. Make the smallest change without a migration that closes the way in, or most of
+   it: refuse the request, switch the feature off. On `main` first, then on
+   `release/v0.18`. If a minor can't get one, leave it out of `limited` and tell
+   its people in `do` what to do instead.
+2. In the entry: ranges up to v0.18.6 and v0.19.2, both included (one range, if
+   everything before has the flaw); `"fixed": []`; `"fixed_from": ""`;
+   `"limited": ["v0.18.6", "v0.19.2"]`. `do` says to install them, what is still
+   possible afterwards, and that the fix follows in a new minor.
+3. Steps 1 to 4 of the order. The release notes say "limits this problem and is
+   still affected", and servers go on warning after the update. That is right.
+4. Instead of step 5, publish the draft by hand on GitHub's page, as soon as both
+   releases are there.
+
+**Then the fix,** v0.20.0 from `main`, with the migration:
+
+1. In the entry: `"fixed": ["v0.20.0"]`, `"fixed_from": "v0.20.0"`. The ranges and
+   `limited` stay. If v0.19 had another patch meanwhile, it belongs in both. `do`
+   says to upgrade to v0.20.0 by hand, also on v0.19.
+2. Steps 2 to 5 of the order, with one tag. `advisory.sh publish` works now.
+3. The same day, make `release/v0.19` ("Patches for an older minor").
+
+If the limit fails somewhere on the way, nothing is lost but time. Don't hold it
+back until the fix is ready.
 
 ### Patches for an older minor
 
 A serious security fix also goes to the minor before the newest, for 30 days.
 
-1. When v0.19.0 is released, cut `release/v0.18` from the newest v0.18 tag and
-   push it. If that tag has no `release/security.json` yet, the branch's first
-   commit brings the notice, its parser and the release tools and workflows
-   from main, and nothing that changes what a server does.
+1. **Make the branch on the day the next minor is released,** not on the day of
+   the first fix: then there is no time for it. From the newest tag of that minor:
+
+   ```sh
+   git clone https://github.com/TheSphynxoid/SheerGlass.git sg-branch && cd sg-branch
+   git switch -c release/v0.19 v0.19.3
+   git push origin release/v0.19
+   ```
+
+   `release/v0.18` alone needs a first commit as well: see "The branch for v0.18".
 2. Fix on `main` first, then `git cherry-pick -x` onto the branch. A fix that
    differs there gets its own review.
 3. Commit the same `release/security.json`, byte for byte, and
    `release/security-origins.txt` on both branches, and the release's row in
    the table above, in version order. On `main` add the older minor's row too.
 4. Push both branches and both tags together, as in "The order of a security
-   fix". Approve the older minor first. It is published without becoming GitHub's
-   "Latest" release.
+   fix". Approve the older minor first. It doesn't become GitHub's "Latest"
+   release, also if it is published last.
 5. After 30 days the branch takes no more fixes. It stays.
+
+#### The branch for v0.18
+
+v0.18.0 is from before the security notice, so its branch needs the notice and
+today's release tools first. They change nothing that a server does. Do this on the
+day v0.19.0 is released, when its tag is there:
+
+```sh
+git clone https://github.com/TheSphynxoid/SheerGlass.git sg-branch && cd sg-branch &&
+git switch -c release/v0.18 v0.18.0 &&
+git checkout v0.19.0 -- \
+  .github/workflows/release.yml .github/workflows/test.yml \
+  scripts/release.sh scripts/compat-release.sh scripts/advisory.sh \
+  tools/releasesign docs.go \
+  release/security.json release/security-origins.txt \
+  internal/release/notice.go internal/release/notice_test.go \
+  internal/release/testdata/notice_format1.json internal/release/sign.go &&
+sed -i '/^  # The CLI runs on people/,/^$/d' .github/workflows/test.yml &&
+git add .github/workflows/test.yml &&
+git diff --cached --name-only -- '*.go' ':!tools' ':!*_test.go'
+```
+
+Instead of v0.18.0, name the newest v0.18 tag, if there is a later one. The last
+command must print these three names and no other:
+
+```
+docs.go
+internal/release/notice.go
+internal/release/sign.go
+```
+
+- `docs.go` builds the list in, `notice.go` reads it, and no program of v0.18 uses
+  either. `sign.go` differs only in its comment.
+- **Never take all of `internal/release`.** Its `fetch.go` is the code that
+  downloads an upgrade as root, and v0.19's is another one. If `fetch.go` or any
+  other name is printed, start again in a new clone.
+- The `sed` takes out the job for `sheerglass self-update`, which v0.18 doesn't
+  have.
+- `docs/releasing.md` stays v0.18's own and gets only rows. The guide to follow is
+  the one on `main`.
+
+Then check, commit, and try the rules as if v0.18.1 were made now. The tag is only
+for the trial and is never pushed:
+
+```sh
+go vet ./... && GOOS=linux go vet ./cmd/... ./internal/upgrade/ &&
+  go test ./tools/releasesign/ ./internal/release/ ./internal/docs/ &&
+  sh scripts/compat-release.sh &&
+  git commit -s -m "release: the security notice and today's release tools" &&
+  git tag v0.18.1 && git clone . ../sg-branch-check && cd ../sg-branch-check &&
+  go run ./tools/releasesign patch-rule --tag v0.18.1 &&
+  go run ./tools/releasesign branch-rule --tag v0.18.1 &&
+  go run ./tools/releasesign notice-rule --tag v0.18.1 && echo ready
+```
+
+If it says `ready`, go back, delete the trial and push the branch, by its name
+alone:
+
+```sh
+cd ../sg-branch && git tag -d v0.18.1 && rm -rf ../sg-branch-check &&
+  git push origin release/v0.18
+```
+
+If it doesn't, nothing has left your machine: read the error, delete both clones,
+and start again.
 
 A maintenance branch is no easier way to a signed release. Its tags start the
 same workflow, with the same rules and tests, and the signing key is in the
