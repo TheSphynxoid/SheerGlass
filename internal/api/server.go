@@ -403,7 +403,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 		if a.check == CheckApp {
 			app = r.PathValue("app")
 		}
-		refuse := func(permission string, code int, msg string) {
+		refuse := func(permission string, code int, body ErrorBody) {
 			if a.isWrite() {
 				org := p.org
 				if org == "" {
@@ -414,7 +414,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 					return
 				}
 			}
-			writeError(w, code, msg)
+			writeJSON(w, code, body)
 		}
 		if p.kind == kindBox && !slices.Contains(boxRoutes, pattern) {
 			// The box token reaches the upgrade path's routes only.
@@ -426,7 +426,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 			return
 		}
 		if p.org == "" && !platform {
-			refuse(first, http.StatusForbidden, errNoOrg.Message)
+			refuse(first, http.StatusForbidden, ErrorBody{Error: errNoOrg.Message, Code: CodeForbidden})
 			return
 		}
 		check := func() (string, error) { return s.admits(ctx, p.as(ctx), a, app) }
@@ -436,13 +436,24 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 			check = func() (string, error) { return "operator", needOperator(p.as(ctx)) }
 		}
 		if permission, err := check(); err != nil {
+			err = s.orOldName(ctx, p.as(ctx), app, err)
 			if code, _ := ErrorStatus(err); code == http.StatusInternalServerError {
 				internalError(w, err)
 				return
 			}
 			code, msg := refusal(err, permission)
-			refuse(permission, code, msg)
+			body := ErrorBody{Error: msg, Code: statusCode(code)}
+			if CodeOf(err) == CodeAppRenamed {
+				_, body = errorAnswer(err)
+			}
+			refuse(permission, code, body)
 			return
+		}
+		if name := r.PathValue("app"); name != "" && !checksOldName[rt.method] {
+			if err := s.oldName(ctx, s.st, p.as(ctx), name); err != nil {
+				serviceError(w, err)
+				return
+			}
 		}
 		r = r.WithContext(ctx)
 		if p.kind == kindAgent {

@@ -104,6 +104,7 @@ var systemScopeCallers = map[string]string{
 	"Service.RenamePrefixes":   "the box's prefix rename pass renames every legacy app's containers, of every organisation, and composes their nodes",
 	"Service.SettleApps":       "the settling pass finds the apps of every organisation left renaming or moving (a crash after the change's commit) and settles each",
 	"Service.settleApp":        "an app's rename or move is settled by composing its nodes and the ingress node again, which carry every app placed on them, and clearing its state",
+	"Service.formerApps":       "an app that moved here was renamed before under another organisation, whose log has those names: only the entries of that app's id are read, for a caller who may read the app",
 	"Service.moveTx":           "a move reads and writes one app's rows in both organisations, for an operator who owns both",
 	"Service.noteRenameReport": "a node's report records the renames it made, of every app placed on it, in each organisation it is granted to",
 	"Service.compose":          "a node's assignment carries every app placed on it, of every organisation the node is granted to",

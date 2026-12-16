@@ -64,7 +64,10 @@ type Risk struct {
 // RiskRule judges a request to one *Service method made by actor a. An
 // error means the request could not be judged (the store failed), not that
 // it is refused: a request its method would refuse anyway (a body that does
-// not parse, an unknown app) is not risky, since it does nothing.
+// not parse, an unknown app) is not risky, since it does nothing. The one
+// exception is a *ServiceError, which answers the request at once: a name
+// that could become an app again before the method runs is refused here, not
+// let through as not risky.
 type RiskRule func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error)
 
 // always makes a rule that holds every request of its method.
@@ -272,7 +275,29 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	if err != nil {
 		return Risk{}, nil
 	}
-	return s.deployRisk(ctx, a, req.Path["app"], "deploy", sp, body.Images)
+	app := req.Path["app"]
+	fresh, err := s.checkNewApp(ctx, s.st, a, app, body.NewApp)
+	if err != nil {
+		return Risk{}, err
+	}
+	r, err := s.deployRisk(ctx, a, app, "deploy", sp, body.Images)
+	if err != nil || !fresh {
+		return r, err
+	}
+	// Whoever approves it must see that it makes an app, and whose name that
+	// was. Asking for one (new_app) is always held.
+	r.Risky = r.Risky || body.NewApp
+	makes := "this makes a new app"
+	fs, err := s.formerApps(ctx, s.st, a, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	for _, f := range fs {
+		makes += fmt.Sprintf("; its name was another app's before: %s", f)
+	}
+	head := "deploy " + app + ": "
+	r.Summary = head + makes + "; " + strings.TrimPrefix(r.Summary, head)
+	return r, nil
 }
 
 func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
@@ -851,8 +876,11 @@ func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (R
 	app, name := req.Path["app"], req.Path["name"]
 	r := secretWriteRule(req, app, app == backup.PlatformApp,
 		"set the secret "+name+" of the platform itself")
-	if r.Risky || app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
+	if app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
 		return r, nil
+	}
+	if err := s.oldName(ctx, s.st, a, app); err != nil || r.Risky {
+		return r, err
 	}
 	sc, err := s.ruleScope(ctx, a, authz.SecretsWrite)
 	if sc == nil || err != nil {

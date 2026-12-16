@@ -699,7 +699,7 @@ resources:
 
 // TestNewAppOnFreedNameStartsClean (Review Focus 3): galerie, with a
 // finished run, a backup run, a hold and its audit history, is renamed to
-// perline; a new galerie made afterwards (by its first deploy) has its own
+// perline; a new galerie made afterwards (by a deploy with new_app) has its own
 // data identity, galerie-<first 6 of its id>, and holds nothing of
 // perline's: no secret, no run, no backup run, no hold, no audit entry.
 //
@@ -743,7 +743,8 @@ func TestNewAppOnFreedNameStartsClean(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	depID, err := f.owner.Deploy(ctx, "galerie", freshGalerieSpec, nil)
+	res, err := f.owner.DeployNew(ctx, "galerie", freshGalerieSpec, nil, "")
+	depID := res.DeploymentID
 	if err != nil {
 		t.Fatalf("the new galerie's deploy: %v", err)
 	}

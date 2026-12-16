@@ -49,6 +49,7 @@ const (
 	CodeUnknownRoute    = "unknown_route"   // 404: this server serves no such route (it may be older than the client)
 
 	// Specific codes.
+	CodeAppRenamed       = "app_renamed"        // 404: the name is an app's former one; renamed_to is its name now
 	CodeApprovalRequired = "approval_required"  // 403: an agent's request is held for a person's approval (approval_id, approval_url)
 	CodeApprovalRefused  = "approval_refused"   // 403: the approval sent does not cover this request
 	CodeRetry            = "retry"              // 409: the state moved while the request ran; send it again
@@ -75,6 +76,7 @@ var Codes = []struct {
 	{CodeInternal, http.StatusInternalServerError},
 	{CodeUnavailable, http.StatusBadGateway},
 	{CodeUnknownRoute, http.StatusNotFound},
+	{CodeAppRenamed, http.StatusNotFound},
 	{CodeApprovalRequired, http.StatusForbidden},
 	{CodeApprovalRefused, http.StatusForbidden},
 	{CodeRetry, http.StatusConflict},

@@ -311,9 +311,10 @@ func buildOpenAPI() ([]byte, error) {
 		"type":        "object",
 		"description": "Every error answer. See docs/api.md for what each code means.",
 		"properties": map[string]any{
-			"error":    map[string]any{"type": "string", "description": "A message for a person. It may change between releases: never match it."},
-			"code":     map[string]any{"type": "string", "enum": codes, "description": "A stable code: branch on this."},
-			"error_id": map[string]any{"type": "string", "description": "On a 500: the id of the server's log line for this error, to quote when reporting it."},
+			"error":      map[string]any{"type": "string", "description": "A message for a person. It may change between releases: never match it."},
+			"code":       map[string]any{"type": "string", "enum": codes, "description": "A stable code: branch on this."},
+			"error_id":   map[string]any{"type": "string", "description": "On a 500: the id of the server's log line for this error, to quote when reporting it."},
+			"renamed_to": map[string]any{"type": "string", "description": "With app_renamed: the app's name now; left out when the name was several apps', or the app was moved to another organisation."},
 		},
 		"required": []string{"error", "code"},
 	}

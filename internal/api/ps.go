@@ -43,7 +43,8 @@ func (s *Service) PS(ctx context.Context, a Actor, f PSFilter) ([]PSRow, error) 
 	if err != nil {
 		return nil, err
 	}
-	return s.psRows(ctx, sc, f, "")
+	rows, err := s.psRows(ctx, sc, f, "")
+	return rows, s.orOldName(ctx, a, f.App, err)
 }
 
 // PlatformPS lists the containers of every organisation, each with its

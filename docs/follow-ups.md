@@ -1594,7 +1594,14 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   (its id and data name) is made before its spec is resolved, since its
   names and data paths depend on it; a deploy refused after that (a bad
   resolve, a clash, a full or exposed check) leaves an apps row with no
-  spec. It holds no objects and no data; its next deploy reuses it.
+  spec. It holds no objects and no data; its next deploy reuses it. Under
+  another app's former name it counts as no app, unless the deploy that left
+  it asked for a new one (`new_app`).
+- **An agent's sign-in limited to an app by its former name is not told.**
+  `login --agent --app <former name>` ends on the consent page with "The agent
+  asked for an app you cannot give it access to", as for an unknown app: that
+  text never tells which apps exist. Fix: say the name now to a person who may
+  read the app.
 - **The web UI does not show an import's progress.** An import from the
   Resources section answers with its request id and points at the audit
   log, where `import.request` and its result land; `sheerglass resource

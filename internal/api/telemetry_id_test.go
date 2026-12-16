@@ -441,7 +441,7 @@ func TestRenamedAppTelemetry(t *testing.T) {
 		stores.add(org, "galerie", n, "", "after:"+n)
 		perline = append(perline, "after:"+n)
 	}
-	if _, err := f.owner.Deploy(ctx, "galerie", freshGalerieSpec, nil); err != nil {
+	if _, err := f.owner.DeployNew(ctx, "galerie", freshGalerieSpec, nil, ""); err != nil {
 		t.Fatalf("the new galerie's deploy: %v", err)
 	}
 	var fresh []string
@@ -472,7 +472,7 @@ func TestRenamedAppNodeLogs(t *testing.T) {
 	if _, err := f.owner.RenameApp(ctx, "galerie", "perline"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.owner.Deploy(ctx, "galerie", freshGalerieSpec, nil); err != nil {
+	if _, err := f.owner.DeployNew(ctx, "galerie", freshGalerieSpec, nil, ""); err != nil {
 		t.Fatalf("the new galerie's deploy: %v", err)
 	}
 	markDone(t, f, "galerie")

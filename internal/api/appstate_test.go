@@ -464,7 +464,7 @@ func heldCalls(ctx context.Context) map[string]func(f *fixture) error {
 // between them and its transaction (heldTx), is refused: never written
 // under the freed name (no run, import, backup request, copy or audit
 // entry), and the name is never made again. Refused at heldTx, it answers
-// 404 not found; at heldRead, its own reads find no shop first. A new app
+// 404 not found, or that shop was renamed; at heldRead, its own reads find no shop first. A new app
 // that took the name meanwhile is refused (409 at heldTx), never served
 // with work read for the old one.
 func TestHeldWorkSeesARenameCommittedMeanwhile(t *testing.T) {
@@ -482,7 +482,7 @@ func TestHeldWorkSeesARenameCommittedMeanwhile(t *testing.T) {
 				switch {
 				case !errors.As(err, &e):
 					t.Errorf("%s across a rename: %v, want a refusal", name, err)
-				case stage == heldTx && (e.Status != http.StatusNotFound || e.Message != gone):
+				case stage == heldTx && (e.Status != http.StatusNotFound || e.Message != gone && e.Code != CodeAppRenamed):
 					t.Errorf("%s across a rename: %v, want 404 %q", name, err, gone)
 				case e.Status != http.StatusNotFound && e.Status != http.StatusConflict:
 					t.Errorf("%s across a rename: %v, want 404 or 409", name, err)

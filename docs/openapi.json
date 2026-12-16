@@ -704,6 +704,10 @@
             "description": "service -> image by digest",
             "type": "object"
           },
+          "new_app": {
+            "description": "NewApp makes the app, also under a name that another app had before, and is refused if there is an app of that name.",
+            "type": "boolean"
+          },
           "spec": {
             "type": "string"
           }
@@ -711,10 +715,13 @@
         "type": "object"
       },
       "DeployResponse": {
-        "description": "DeployResponse answers a deploy. Warnings report what the deploy could not do outside the machines (tunnel routes, DNS records); they never undo it.",
+        "description": "DeployResponse answers a deploy. Warnings report what the deploy could not do outside the machines (tunnel routes, DNS records); they never undo it. NewApp says that the deploy made the app.",
         "properties": {
           "deployment_id": {
             "type": "string"
+          },
+          "new_app": {
+            "type": "boolean"
           },
           "warnings": {
             "items": {
@@ -827,6 +834,9 @@
         "properties": {
           "deployment_id": {
             "type": "string"
+          },
+          "new_app": {
+            "type": "boolean"
           },
           "old_record_deleted": {
             "type": "boolean"
@@ -941,6 +951,7 @@
               "internal",
               "unavailable",
               "unknown_route",
+              "app_renamed",
               "approval_required",
               "approval_refused",
               "retry",
@@ -957,6 +968,10 @@
           },
           "error_id": {
             "description": "On a 500: the id of the server's log line for this error, to quote when reporting it.",
+            "type": "string"
+          },
+          "renamed_to": {
+            "description": "With app_renamed: the app's name now; left out when the name was several apps', or the app was moved to another organisation.",
             "type": "string"
           }
         },
@@ -1886,6 +1901,9 @@
         "properties": {
           "deployment_id": {
             "type": "string"
+          },
+          "new_app": {
+            "type": "boolean"
           },
           "plan": {
             "$ref": "#/components/schemas/RedeployPlan"

@@ -43,6 +43,7 @@ message.
 | `internal` | 500 | The server failed; the details are in its journal, never in the answer. The body's `error_id` names the journal line. |
 | `unavailable` | 502 | A service the request needs (Cloudflare, a node) failed. |
 | `unknown_route` | 404 | This listener serves no such route. The server may be older than the client, or the route is not on this listener. |
+| `app_renamed` | 404 | The name is an app's former one, and nothing was done. The body also carries `renamed_to`, the app's name now, unless the name was several apps' or the app was moved to another organisation (`error` says which); see [A former name](agents.md#an-apps-former-name). Only who may read the app is told; everyone else gets `not_found`. |
 | `approval_required` | 403 | An agent's request is held for a person's approval. The body also carries `approval_id` and `approval_url`; see [Approvals](agents.md#approvals-secret-pipes-and-fill-in-requests). |
 | `approval_refused` | 403 | The approval sent does not cover this request (unapproved, used, expired, or the request changed). |
 | `retry` | 409 | The state moved while the request ran. Send the same request again. |

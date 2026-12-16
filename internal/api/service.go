@@ -394,6 +394,8 @@ type ServiceError struct {
 	// Code is the error's specific code (Code*), when a caller acts on
 	// the difference from its kind's general one; "" for the general one.
 	Code string
+	// RenamedTo is ErrorBody's, with CodeAppRenamed.
+	RenamedTo string
 }
 
 func (e *ServiceError) Error() string { return e.Message }
@@ -432,7 +434,7 @@ func errorAnswer(err error) (int, ErrorBody) {
 	var se *ServiceError
 	if errors.As(err, &se) {
 		if code := se.Kind.status(); code != http.StatusInternalServerError {
-			return code, ErrorBody{Error: se.Message, Code: se.code()}
+			return code, ErrorBody{Error: se.Message, Code: se.code(), RenamedTo: se.RenamedTo}
 		}
 	}
 	return http.StatusInternalServerError, ErrorBody{Error: "internal error", Code: CodeInternal, ErrorID: LogInternal("api", err)}

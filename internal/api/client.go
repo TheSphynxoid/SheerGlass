@@ -26,6 +26,8 @@ type Error struct {
 	Code string
 	// ErrorID names, on a 500, the server's log line of the error.
 	ErrorID string
+	// RenamedTo is, with CodeAppRenamed, the app's name now.
+	RenamedTo string
 	// held is the approval a 403 approval_required names.
 	held *heldAnswer
 }
@@ -223,7 +225,7 @@ func responseError(resp *http.Response) *Error {
 	if json.Unmarshal(raw, &eb) != nil || eb.Error == "" {
 		eb.Error = http.StatusText(resp.StatusCode)
 	}
-	e := &Error{Status: resp.StatusCode, Message: eb.Error, Code: eb.Code, ErrorID: eb.ErrorID}
+	e := &Error{Status: resp.StatusCode, Message: eb.Error, Code: eb.Code, ErrorID: eb.ErrorID, RenamedTo: eb.RenamedTo}
 	// A server before error codes says approval_required in the error
 	// text alone.
 	held := eb.Code == CodeApprovalRequired || (eb.Code == "" && eb.Error == "approval_required")
@@ -250,6 +252,15 @@ func (c *Client) DeployResult(ctx context.Context, app, spec string, images map[
 func (c *Client) DeployCommit(ctx context.Context, app, spec string, images map[string]string, commit string) (DeployResponse, error) {
 	var out DeployResponse
 	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/deploy", c.Token, DeployRequest{Spec: spec, Images: images, Commit: commit}, &out)
+	return out, err
+}
+
+// DeployNew is DeployCommit for a new app: it makes the app, also under a
+// name that another app had before, and is refused if there is one of that
+// name.
+func (c *Client) DeployNew(ctx context.Context, app, spec string, images map[string]string, commit string) (DeployResponse, error) {
+	var out DeployResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/deploy", c.Token, DeployRequest{Spec: spec, Images: images, Commit: commit, NewApp: true}, &out)
 	return out, err
 }
 
