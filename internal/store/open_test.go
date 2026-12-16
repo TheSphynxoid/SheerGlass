@@ -86,7 +86,12 @@ func TestGoStepRunsAtItsMarker(t *testing.T) {
 	t.Run("not run again", func(t *testing.T) {
 		runs := 0
 		useMigrations(t, map[string]string{"0001_base.sql": base, "0002_code.sql": two},
-			map[string]goStep{"code_it": func(ctx context.Context, tx *sql.Tx, o Options) error { runs++; return step(ctx, tx, o) }})
+			map[string]goStep{"code_it": func(ctx context.Context, tx *sql.Tx, o Options) error {
+				if string(o.Master) == string(testOptions.Master) { // not for the schema to compare with (madeSchema)
+					runs++
+				}
+				return step(ctx, tx, o)
+			}})
 		path := filepath.Join(t.TempDir(), "state.db")
 		for range 2 {
 			s, err := Open(path, testOptions)
