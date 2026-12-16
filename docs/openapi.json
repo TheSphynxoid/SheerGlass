@@ -317,6 +317,19 @@
         },
         "type": "object"
       },
+      "AuditBreak": {
+        "description": "AuditBreak is a break in the audit logs or their signatures that an operator accepted at At. FirstBad is the first bad entry of this log then; without it, this log was intact, and the break was another one's or the signing key's.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "first_bad": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "AuditEntry": {
         "description": "AuditEntry is one audit record. In one from before v0.18.0, a reason that may quote Docker or another tool is replaced (OldReasonHidden). A hash from before v0.19.0 has no salt, and a guess of such a reason could be tested with it: so PrevHash and Hash are empty for those entries, as is the PrevHash of the first one after them. Both are empty for a reader limited to some apps: the chain is the whole organisation's.",
         "properties": {
@@ -377,6 +390,13 @@
       "AuditVerifyResponse": {
         "description": "AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when every hash and every signature checks out, else FirstBad is the seq of the first entry that nothing vouches for (which may be gone, or not written yet) and Reason says why, in one of a few fixed sentences.\n\nOldEntries is how many entries, the first ones, were there when the log was first signed, or when a break was accepted. Of them the check proves only that they have not changed since.",
         "properties": {
+          "breaks": {
+            "description": "Breaks are the breaks that an operator accepted. They stay here for good, also while Verified is true.",
+            "items": {
+              "$ref": "#/components/schemas/AuditBreak"
+            },
+            "type": "array"
+          },
           "first_bad": {
             "type": "integer"
           },

@@ -61,7 +61,7 @@ func TestEveryCommandSignsItsEntries(t *testing.T) {
 		if _, _, err := s.start(ctx, &logged); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(logged.String(), "signing key") {
+		if strings.Contains(logged.String(), "can't be signed") {
 			t.Errorf("the start logged %s", logged.String())
 		}
 	}
@@ -98,8 +98,7 @@ func TestEveryCommandSignsItsEntries(t *testing.T) {
 	}
 }
 
-// The first start on a database of v0.18.0 seals every log before anything else
-// is written, and the next start moves the key.
+// The first key on a database of v0.18.0 seals every log.
 func TestServeSealsAnUpgradedDatabase(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeConfig(t, dir)
@@ -124,6 +123,17 @@ func TestServeSealsAnUpgradedDatabase(t *testing.T) {
 	for i := range 2 {
 		s, err := openServer(ctx, cfgPath, &bytes.Buffer{})
 		if err != nil {
+			t.Fatal(err)
+		}
+		// Nothing changes for the first quarter of an hour: the upgrade may yet
+		// be taken back.
+		if p, _, err := s.st.AuditPeriod(ctx, 0); err != nil || p.Number != int64(i) {
+			t.Errorf("start %d: period %d at once, %v", i+1, p.Number, err)
+		}
+		if _, err := os.Stat(filepath.Join(state, audit.KeyFile)); i == 0 && !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a key at once: %v", err)
+		}
+		if err := s.opts.Audit.Start(ctx); err != nil { // what KeepMoving does then
 			t.Fatal(err)
 		}
 		sc := s.st.For(store.NewScope("default", store.AppSet{All: true}))
@@ -180,7 +190,7 @@ func TestAuditAccept(t *testing.T) {
 	if _, _, err := s.start(ctx, &logged); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logged.String(), "signing key is not ready") || !strings.Contains(logged.String(), "missing") {
+	if !strings.Contains(logged.String(), "can't be signed") || !strings.Contains(logged.String(), "missing") {
 		t.Errorf("the start logged %s", logged.String())
 	}
 	was := checkLogs(t, cfgPath)
@@ -201,8 +211,12 @@ func TestAuditAccept(t *testing.T) {
 	if len(now.Problems) != 0 || now.LogID == was.LogID || !strings.Contains(out, now.LogID) || !strings.Contains(out, was.LogID) {
 		t.Errorf("accepted: %+v\n%s", now, out)
 	}
-	if len(now.Breaks) != 1 || now.Breaks[0].By != "box:vera" || now.Breaks[0].Reason != "the disk broke" {
+	if len(now.Breaks) != 1 || now.Breaks[0].By != "box (not proven: vera)" || now.Breaks[0].Reason != "the disk broke" {
 		t.Errorf("breaks: %+v", now.Breaks)
+	}
+	// It is named from now on, also when nothing else is wrong.
+	if out := accept(); !strings.Contains(out, "intact") || !strings.Contains(out, "the disk broke") {
+		t.Errorf("the accepted break isn't named: %s", out)
 	}
 	// The server, which ran meanwhile, signs with the new key.
 	if _, err := s.opts.Audit.Append(ctx, audit.Entry{OrgID: "default", Actor: "owner", Action: "a"}); err != nil {

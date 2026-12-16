@@ -116,7 +116,7 @@ func (b box) move(t testing.TB) {
 // accept accepts what is wrong now.
 func (b box) accept(t testing.TB, by, reason string) error {
 	t.Helper()
-	return b.l.Accept(context.Background(), by, reason)
+	return b.l.Accept(context.Background(), by, reason, false)
 }
 
 func (b box) verify(t testing.TB, org string) Result {
@@ -614,7 +614,7 @@ func operation(b box, op string) error {
 	case "move":
 		return b.l.MoveKey(ctx)
 	case "accept":
-		return b.l.Accept(ctx, "vera", "the key was lost")
+		return b.l.Accept(ctx, "vera", "the key was lost", false)
 	}
 	return errors.New("no such operation")
 }
@@ -740,7 +740,7 @@ func TestAppendWithoutAKey(t *testing.T) {
 				t.Errorf("logged %q", said)
 			}
 			b.broken(t, "after", "o1", ReasonUnsigned, ReasonNoKey)
-			if n := b.int(t, `SELECT COUNT(*) FROM audit`); n != 5 {
+			if n := b.int(t, `SELECT COUNT(*) FROM audit WHERE org_id<>'_platform'`); n != 5 {
 				t.Errorf("%d entries, want 5", n)
 			}
 			// No key is made in its place.

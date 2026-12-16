@@ -622,6 +622,17 @@ type AuditVerifyResponse struct {
 	FirstBad   int64  `json:"first_bad,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	OldEntries int64  `json:"old_entries,omitempty"`
+	// Breaks are the breaks that an operator accepted. They stay here for good,
+	// also while Verified is true.
+	Breaks []AuditBreak `json:"breaks,omitempty"`
+}
+
+// AuditBreak is a break in the audit logs or their signatures that an operator
+// accepted at At. FirstBad is the first bad entry of this log then; without it,
+// this log was intact, and the break was another one's or the signing key's.
+type AuditBreak struct {
+	At       time.Time `json:"at"`
+	FirstBad int64     `json:"first_bad,omitempty"`
 }
 
 // SettingView is one platform setting as the CLI and the UI show it: what

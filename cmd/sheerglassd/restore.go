@@ -156,6 +156,9 @@ Next, on this box:
      sheerglass-agent join on the new machine. Redeploy the apps.
   5. Restore each resource's data from its off-box target:
      sheerglass backup restore <app>/<resource> --from <target> --replace
+  6. Have the audit log signed again: the signing key is in no backup, and entries written since the
+     backup are gone, so "sheerglass audit --verify" reports it until a person accepts it:
+     sudo -u sheerglass sheerglassd audit-accept --reason "restored the backup of ..."
 See "Recovering a lost box" in docs/install.md.
 `, snap.Short, snap.Time.UTC().Format("2006-01-02 15:04 UTC"), dbPath, keyPath, checked, cfg.StateDir, cfg.StateDir)
 	return nil

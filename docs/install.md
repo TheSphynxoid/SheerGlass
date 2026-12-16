@@ -1752,46 +1752,69 @@ that would keep the old one from being put back. The other organisations go on.
 **The audit log's signatures.** Every entry's hash covers the entry before it,
 and the server signs the newest entry of each log as it writes it.
 `sheerglass audit --verify` checks both. The signing key is
-`/var/lib/sheerglassd/audit.key`, encrypted with the master key. It moves on 15
-minutes after something was logged, otherwise once a day, and at each start: a
-new key is made, the old one signs it together with the state of every log, and
-is then erased. The key is in no backup, so that nobody can sign another history
-with one. Don't copy it.
+`/var/lib/sheerglassd/audit.key`, encrypted with the master key. It moves on
+every 15 minutes in which something was logged, otherwise once a day: a new key
+is made, the old one signs it together with the state of every log, and is then
+erased. The key is in no backup, so that nobody can sign another history with
+one.
 
-What the check finds, and what it can't:
+For the first 15 minutes after a start the key stays as it is, and after the
+upgrade to v0.19.0 there is none yet. So an upgrade that is taken back in that
+time leaves no trace. Taken back later, the older database no longer fits the
+key, and the check says so.
 
-- **Somebody who can write the database, but doesn't have the key,** can't
-  change, add, remove or reorder entries without the check naming the place.
-  They can damage the log. They can also cut off the newest entries, those since
-  the key last moved, if they have a copy of the database from that same time:
-  the server alone doesn't see that.
-- **Somebody who takes over the server** can't change what was logged before the
-  key last moved: the signatures no longer fit. But they can rewrite what came
-  after, write false entries from then on, or leave entries out, and they can
-  make the server itself say that all is well. Nothing on the server can prevent
-  that.
-- **They can also begin a whole new log** with a key of their own. It has another
-  log id, which only somebody who noted the old one can notice.
-- **What happened before the log was first signed,** by the upgrade to v0.19.0,
-  is not proved by it. The first signature vouches for the log as it was that
-  day. Each log then has an entry `audit.sealed` with the number of entries and
-  the first broken one, if any, and `--verify` says up to which entry that goes.
-- **Erasing has limits.** The old key is overwritten in its file, but an SSD, a
-  copy-on-write file system or a snapshot of the disk may keep the old blocks.
-  Whoever has those and the master key can sign for that period.
+**What the check finds.** Somebody who can write the database, but has neither
+the keys nor control of the server, can do damage, but not unseen:
 
-A problem with the log or its key never stops SheerGlass. Entries go on being
-written, without a signature where one isn't possible, and the server's journal
-and `--verify` say from which entry on. The causes, and what to do:
+- An entry that was changed, added, removed or put elsewhere is found.
+- Triggers and views in the database have no effect on the server, and the check
+  names everything in the database that SheerGlass didn't make. Until a person
+  has looked at it, nothing is signed.
+- An entry is read back before the action it is about goes through. If something
+  in the database keeps the entry out, the action fails.
+- While the server runs, it remembers the newest entry it signed in each log, so
+  it notices when the newest ones are cut off.
+
+**What it doesn't find:**
+
+- **The newest entries cut off while the server is stopped:** the ones since the
+  key last moved. Nothing on the machine remembers them then.
+- **What somebody does who has taken over the server.** They can't change what
+  was logged before the key last moved: the signatures no longer fit. But they
+  can rewrite what came after, write false entries from then on, or leave entries
+  out, and they can make the server itself say that all is well. Nothing on the
+  server can prevent that. Somebody who was there for a moment can also leave
+  something behind that goes on working.
+- **A whole new log** with a key of their own. It has another log id, which only
+  somebody who noted the old one can notice.
+- **What happened before the log was first signed.** The first signature vouches
+  for the log as it was that day. Each log then has an entry `audit.sealed` with
+  the number of entries and the first broken one, if any, and `--verify` says up
+  to which entry that goes.
+- **An old key that was left on the disk.** It is overwritten in its file, but an
+  SSD, a copy-on-write file system or a snapshot of the disk may keep the old
+  blocks. Whoever has those and the master key can sign for that period.
+
+A problem with the log's signatures or its key doesn't stop SheerGlass. Entries go
+on being written, without a signature where one isn't possible, and the server's
+journal and `--verify` say from which entry on. What each reason means, and what
+to do:
 
 - **`the signing key is missing or can't be opened`:** make the file readable
-  again, or put it back if you moved it. If it is gone, accept the break, below.
+  again. If you moved it, put it back, and give it to the server's user: `chown
+  sheerglass:sheerglass` and `chmod 600`. If it is gone, accept the break, below.
 - **`the signing key does not belong to this database`:** an older database was
   put back, by a rollback, by restoring a backup, or by somebody else. The
   entries written since that copy are gone. If it was you, accept the break.
-- **`the log was never signed`,** although there is an `audit.key`: the database
-  is from before v0.19.0, as after a rollback and a second upgrade. Accept the
-  break.
+- **`the log was never signed`:** if there is an `audit.key`, the database is from
+  before v0.19.0, as after a rollback and a second upgrade. Accept the break.
+- **`the signing key has not moved for two days`:** the journal says why. Often the
+  file belongs to another user, or the disk is full. Nothing needs to be accepted:
+  it goes on by itself when the cause is gone.
+- **`the database is not as SheerGlass made it`:** something was added to the
+  database, or changed in it. The journal and `audit-accept` name it. Accepting
+  removes what was added. A table that was changed can't be put right so: put a
+  backup of the database back.
 - **`the logs do not fit the list that was signed when the key moved`:** the list
   is one hash over all logs, so every organisation's check says this, also when
   only one log was changed.
@@ -1805,11 +1828,21 @@ sudo -u sheerglass sheerglassd audit-accept                        # lists the p
 sudo -u sheerglass sheerglassd audit-accept --reason "restored the backup of 3 May"
 ```
 
-Nothing is repaired. Each log is sealed as it is now, and signed with a new key
-under a new log id. What changes after that is found again. The break stays
-visible: the platform's log has `audit.break_accepted` with who, why, the
-problems and the old log id, and each log has another `audit.sealed`. Until you
-accept it, a log with a problem stays unsigned from there on.
+Nothing is repaired in the log. Each log is sealed as it is now, and signed with
+a new key under a new log id. What changes after that is found again. The break
+stays visible: the platform's log has `audit.break_accepted` with the reason, the
+problems and the old log id, each log has another `audit.sealed`, and every later
+check names it. The entry also has the name of the user who ran `sudo`, but that
+name isn't proven: the server's user can set it to anything. Until you accept a
+break, the log it is in stays unsigned from there on.
+
+If an organisation's key is missing from the database, its entries can't be
+judged, and nothing is accepted. It may be back with a backup of the database. If
+it is lost for good, add `--leave-out-locked`.
+
+**Moving to another machine.** Stop the server, copy the whole state directory,
+`audit.key` included, and never start both. A copy made while the server runs may
+have a key that doesn't belong to its database.
 
 **The state database is missing.** `serve` doesn't start when
 `/var/lib/sheerglassd/state.db` is missing or empty while the master key is

@@ -317,7 +317,8 @@ Otherwise `first_bad` is the first entry that nothing vouches for: one that was
 changed, is gone, has no signature, or isn't written yet when only the signing
 key is wrong. `reason` is one of a few fixed sentences. `old_entries` is how many
 entries were there before the log was signed: for them the check proves that they
-have not changed since, not before. "The audit log's signatures" in install.md
+have not changed since, not before. `breaks` are the breaks that an operator
+accepted, also while `verified` is true. "The audit log's signatures" in install.md
 says what the check can't find, and what to do about each reason. Report a
 broken log to the owner, and change nothing: whether to accept a break is a
 person's decision.

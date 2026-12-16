@@ -193,6 +193,7 @@ const platformLog = "_platform"
 type seal struct {
 	seq      int64
 	hash     string
+	shut     bool   // its data can't be opened, so nothing below is known
 	Period   int64  `json:"period"`
 	Entries  int64  `json:"entries"`             // how many were there
 	FirstBad int64  `json:"first_bad,omitempty"` // a break that was there already
@@ -222,7 +223,10 @@ func sealIn(ctx context.Context, sc *store.Scoped, period int64) (seal, bool, er
 	}
 	b, err := openCell(ctx, sc, "data_enc", s.seq, sealed)
 	if unreadable(err) {
-		return seal{}, false, nil
+		// It may be the one: its number and hash are in the clear, and the
+		// signed list tells.
+		s.shut = true
+		return s, true, nil
 	}
 	if err != nil {
 		return seal{}, false, err
@@ -310,6 +314,7 @@ type check struct {
 	box     []Problem // the keys', the lists' and the database's own
 	own     map[string]*problems
 	logs    map[string]walked // by walkAll
+	locked  []string          // the logs with entries whose key is missing just now
 }
 
 func (c *check) of(org string) *problems {
@@ -561,14 +566,35 @@ func (c *check) findSeals(ctx context.Context, first store.AuditPeriod) error {
 	if c.seals, err = c.l.sealsOf(ctx, c.state.Logs, first.Number); err != nil {
 		return err
 	}
-	if !bytes.Equal(logsHash(sealHeads(c.seals)), first.LogsHash) {
+	if !fitSeals(c.seals, first.LogsHash) {
 		c.wrong(ReasonLogs)
 		return nil
+	}
+	for _, e := range c.seals {
+		if e.shut {
+			return nil // not to be remembered: its key may be back later
+		}
 	}
 	s.mu.Lock()
 	s.sealsOf, s.seals = id, c.seals
 	s.mu.Unlock()
 	return nil
+}
+
+// fitSeals reports whether seals are the ones in a signed list. Those that can't
+// be opened may be of an earlier run: if the list fits without them, they are
+// taken out.
+func fitSeals(seals map[string]seal, list []byte) bool {
+	if bytes.Equal(logsHash(sealHeads(seals)), list) {
+		return true
+	}
+	without := maps.Clone(seals)
+	maps.DeleteFunc(without, func(_ string, s seal) bool { return s.shut })
+	if len(without) == len(seals) || !bytes.Equal(logsHash(sealHeads(without)), list) {
+		return false
+	}
+	maps.DeleteFunc(seals, func(_ string, s seal) bool { return s.shut })
+	return true
 }
 
 // snapshot goes over the entries of a log as they are: readable or not, and
@@ -651,6 +677,11 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 	p, heads := c.of(org), c.heads[org]
 	mark, hasSeal := c.seals[org]
 	w := &walker{l: c.l, p: p, prev: GenesisHash, known: true, top: DigestV1}
+	defer func() {
+		if w.locked && !slices.Contains(c.locked, org) {
+			c.locked = append(c.locked, org)
+		}
+	}()
 	var base int64 // the walk begins after it
 	if !c.full {
 		for len(heads) > 0 && heads[0].Period < c.from {
@@ -678,7 +709,7 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 				w.known = w.known && !c.again
 				// A change that the hashes show is named by its entry.
 				shown := len(p.ps) > before && mark.FirstBad == 0 && !c.again
-				if w.snap.String() != mark.Snapshot && !shown {
+				if !mark.shut && w.snap.String() != mark.Snapshot && !shown {
 					p.add(1, e.seq-1, ReasonChanged)
 				}
 				if e.hashes.hash != mark.hash {
@@ -723,7 +754,7 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 			p.add(last+1, h.Seq, ReasonGone)
 		}
 	}
-	if log.Odd > 0 && (!c.again || log.Odd != c.seals[org].Odd) {
+	if log.Odd > 0 && (!c.again || log.Odd != c.seals[org].Odd && !c.seals[org].shut) {
 		p.add(out.to+1, out.to+1, ReasonNumber)
 	}
 	return out, nil
@@ -738,6 +769,8 @@ type walker struct {
 	known bool
 	top   int64 // the highest digest version so far
 	snap  snapshot
+	// locked: an entry's key is missing, which is no damage: it may be back.
+	locked bool
 }
 
 func (w *walker) wrong(from, to int64, reason string) {
@@ -759,11 +792,13 @@ func (w *walker) entry(ctx context.Context, sc *store.Scoped, e stored) (hash st
 	if err != nil && !unreadable(err) {
 		return "", err
 	}
+	w.locked = w.locked || err != nil && !store.IsDamaged(err)
 	data, err := openCell(ctx, sc, "data_enc", e.seq, e.data)
 	open = open && err == nil
 	if err != nil && !unreadable(err) {
 		return "", err
 	}
+	w.locked = w.locked || err != nil && !store.IsDamaged(err)
 	if hash == "" && e.version >= DigestV4 && isHash(e.hashes.hash) {
 		hash = e.hashes.hash // in the clear, whatever else is damaged
 	}

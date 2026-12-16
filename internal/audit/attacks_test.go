@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // What somebody can do who can write the database and has no key: plain SQL on
@@ -328,4 +331,84 @@ func TestAcceptedBreakNamesWhatMatters(t *testing.T) {
 	if r := b.verify(t, "zz"); r.FirstBad != 0 || len(r.Breaks) != 1 || r.Breaks[0].FirstBad != 2 {
 		t.Errorf("Verify = %+v", r)
 	}
+}
+
+// An organisation's key that is missing for a while, as while keys are changed,
+// is no break: nothing is begun again, sealed or accepted for it, and with the
+// key everything is as it was.
+func TestMissingKeyIsNoBreak(t *testing.T) {
+	ctx := context.Background()
+	hide := `UPDATE data_keys SET org_id='hidden' WHERE org_id='o1'`
+	show := `UPDATE data_keys SET org_id='o1' WHERE org_id='hidden'`
+	gone := `DELETE FROM data_keys WHERE org_id='o1'`
+	for name, qs := range map[string][2][]string{"renamed": {{hide}, {show}}, "gone": {{gone}, nil}} {
+		t.Run(name, func(t *testing.T) {
+			// An older log, not sealed yet.
+			b := openBox(t, t.TempDir())
+			b.sqlOnV3(t, "o1")
+			if name == "gone" { // the row, as a statement that puts it back
+				var row string
+				must(t, store.Unscoped(b.st, "keep a key").QueryRowContext(ctx, `SELECT 'INSERT INTO data_keys(id,org_id,purpose,wrapped,active,created_at) VALUES('||
+					quote(id)||','||quote(org_id)||','||quote(purpose)||','||quote(wrapped)||','||active||','||created_at||')' FROM data_keys WHERE org_id='o1'`).Scan(&row))
+				qs[1] = []string{row}
+			}
+			must(t, b.st.Close())
+			b.sqlOn(t, qs[0]...)
+			c := b.reopened(t)
+			if c.act(t, "o1", "owner") {
+				t.Error("an entry was written after one whose hash can't be read: the chain began again")
+			}
+			c.add(t, "o2", 1)
+			if err := c.l.Start(ctx); err == nil {
+				t.Error("the logs were sealed without it")
+			}
+			must(t, c.st.Close())
+			b.sqlOn(t, qs[1]...)
+			c = b.reopened(t)
+			must(t, c.l.Start(ctx))
+			c.add(t, "o1", 2)
+			c.intact(t, "the key is back", "o1", "o2")
+
+			// The same once it is sealed.
+			must(t, c.st.Close())
+			b.sqlOn(t, qs[0]...)
+			c = b.reopened(t)
+			c.add(t, "o2", 1)
+			if err := c.l.MoveKey(ctx); err != nil {
+				t.Errorf("the key doesn't move: %v", err)
+			}
+			if r := c.verify(t, "o2"); r.FirstBad != 0 {
+				t.Errorf("another log: %+v", r)
+			}
+			if err := c.accept(t, "vera", "why"); !errors.Is(err, ErrLocked) {
+				t.Errorf("Accept = %v, want ErrLocked", err)
+			}
+			must(t, c.st.Close())
+			b.sqlOn(t, qs[1]...)
+			c = b.reopened(t)
+			c.add(t, "o1", 1)
+			c.intact(t, "back again", "o1", "o2")
+		})
+	}
+	// Lost for good, the others can go on.
+	b := attacked(t, true)
+	must(t, b.st.Close())
+	b.sqlOn(t, `DELETE FROM data_keys WHERE org_id='o1'`)
+	b = b.reopened(t)
+	must(t, b.l.Accept(ctx, "vera", "lost", true))
+	b.add(t, "o2", 1)
+	if r := b.verify(t, "o2"); r.FirstBad != 0 {
+		t.Errorf("%+v", r)
+	}
+	b.found(t)
+}
+
+// sqlOnV3 gives org a log of v0.18.0 with one entry.
+func (b box) sqlOnV3(t testing.TB, org string) {
+	t.Helper()
+	at := time.Unix(1700000000, 0)
+	h, err := digest(DigestV3, GenesisHash, 1, org, "owner", SourceCLI, "a", "x", "", `{}`, at)
+	must(t, err)
+	must(t, execPlain(b, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash) VALUES (?,1,'owner','cli',3,'a','x','{}',?,?,?)`,
+		org, at.UnixNano(), GenesisHash, h))
 }

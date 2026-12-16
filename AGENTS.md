@@ -322,7 +322,15 @@ code:
   from changing an assigned host's record, and keeps the host in the
   tunnel's routes; `TestAssignedOrgNeverSeesBoxCredentials` keeps the
   box's token, account id and zone ids from the assigned organisation.
-- `internal/audit` guards the audit log. An entry and its signature are one
+- `internal/audit` guards the audit log. `TestChangedSchemaIsSeen`,
+  `TestChangedRowsAreSeen`, `TestCutInTheSamePeriod`, `TestOldReasonsStayHidden`
+  and `TestHighestNumberStopsNothing` attack it with SQL alone; a new way goes
+  there first. `internal/store` opens every database with its own driver, which
+  has triggers and views switched off (`TestSwitchedOff`), and compares the whole
+  schema with what the migrations make (`TestUpgradedSchemaIsTheMadeOne`): make
+  no trigger and no view. A test that wants a trigger to fail a write calls
+  `store.TriggersForTest`. `TestMissingKeyIsNoBreak` keeps a key that is missing
+  for a while from counting as damage. An entry and its signature are one
   write (`TestAppendAndHeadAreOneWrite`), and nothing about the log or its key
   stops an entry (`TestAppendWithoutAKey`, `TestDamagedRowsStopNothing`, and in
   `internal/api` `TestDamagedSignaturesStopNothing`, where a new column of

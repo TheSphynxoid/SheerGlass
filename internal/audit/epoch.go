@@ -214,7 +214,10 @@ func (l *Log) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return l.begin(ctx, kindFirst, c, nil)
+	l.state.mu.Lock()
+	long := l.state.stale // tried for two days
+	l.state.mu.Unlock()
+	return l.begin(ctx, kindFirst, c, long, nil)
 }
 
 // neverSigned refuses a first key when there is one already: the periods were
@@ -318,18 +321,23 @@ func (l *Log) signedLogs(ctx context.Context, now store.AuditPeriod) ([]Head, er
 		return out, rows, nil
 	}
 	var before []Head // the last list
+	var seals map[string]seal
 	if now.Number == run.First {
 		ends, err := l.st.AuditLogs(ctx)
 		if err != nil {
 			return nil, err
 		}
-		seals, err := l.sealsOf(ctx, ends, now.Number)
-		if err != nil {
+		if seals, err = l.sealsOf(ctx, ends, now.Number); err != nil {
 			return nil, err
 		}
-		before = sealHeads(seals)
 	} else if before, _, err = list(now.Number - 1); err != nil {
 		return nil, err
+	}
+	if now.Number == run.First {
+		if !fitSeals(seals, now.LogsHash) {
+			return nil, errHeadsChanged
+		}
+		before = sealHeads(seals)
 	}
 	if !bytes.Equal(logsHash(before), now.LogsHash) {
 		return nil, errHeadsChanged
@@ -360,7 +368,10 @@ func (l *Log) signedLogs(ctx context.Context, now store.AuditPeriod) ([]Head, er
 // is there with an entry that says how it was: how many entries, the first bad
 // one, and a hash over all of them as they are. c is the check that came before.
 // said is the entry for the platform's log, if any.
-func (l *Log) begin(ctx context.Context, kind string, c *check, said func(period int64) Entry) error {
+//
+// A log whose key is missing can't be sealed. It may be back in a moment, so
+// that fails the whole, unless leaveOut says that it is lost.
+func (l *Log) begin(ctx context.Context, kind string, c *check, leaveOut bool, said func(period int64) Entry) error {
 	// Most of the work comes before the transaction, which holds up every
 	// write.
 	if c.logs == nil {
@@ -432,11 +443,13 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, said func(period
 			entry := &Entry{OrgID: e.Org, Actor: "system", Source: SourceSystem, Action: SealAction, Target: "audit",
 				DigestVersion: DigestV4, At: time.Unix(0, timeNow().UnixNano()).UTC()}
 			_, row, err := in.insert(ctx, sc, sc, entry, string(raw))
-			if errors.Is(err, errNotEncrypted) && ctx.Err() == nil {
-				// One organisation's lost key must not leave every log unsigned.
-				// This one stays so, and the check reports it.
+			if errors.Is(err, errNotEncrypted) && ctx.Err() == nil && leaveOut {
+				// One organisation's lost key must not leave every log unsigned
+				// for good. This one stays so, and the check reports it.
 				l.note(e.Org, "unsigned", fmt.Sprintf("audit: organisation %s: its log can't be sealed, and has no signature: %v", e.Org, err))
 				continue
+			} else if errors.Is(err, errNotEncrypted) && ctx.Err() == nil {
+				return fmt.Errorf("%w: %s (%w)", ErrLocked, e.Org, err)
 			} else if err != nil {
 				return err
 			}
@@ -498,6 +511,9 @@ func (l *Log) catchUp(ctx context.Context, sc *store.Scoped, w *walked, to int64
 	}
 }
 
+// ErrLocked refuses to accept a break while an organisation's key is missing.
+var ErrLocked = errors.New("audit: the key of these organisations' records is missing from the database, so their entries can't be judged")
+
 // ErrIntact refuses to accept a break where there is none.
 var ErrIntact = errors.New("audit: the log is intact, so there is nothing to accept")
 
@@ -505,7 +521,11 @@ var ErrIntact = errors.New("audit: the log is intact, so there is nothing to acc
 // are broken or whose key is lost. Nothing is repaired: what is there is sealed
 // as it is, and every later check names the break with by and reason, which go
 // into the platform's log. by is a person; an AI agent must never get here.
-func (l *Log) Accept(ctx context.Context, by, reason string) error {
+//
+// An organisation's key that is missing just now is no break to accept
+// (ErrLocked): its entries may be as they should. leaveOut is for one that is
+// lost for good: what can't be opened stays so, and that log gets no signature.
+func (l *Log) Accept(ctx context.Context, by, reason string, leaveOut bool) error {
 	by, reason = strings.TrimSpace(by), strings.TrimSpace(reason)
 	if l.signer == nil || by == "" || reason == "" {
 		return errors.New("audit: accepting a break needs a person and a reason")
@@ -524,6 +544,9 @@ func (l *Log) Accept(ctx context.Context, by, reason string) error {
 	if len(was.Problems) == 0 {
 		return ErrIntact
 	}
+	if len(c.locked) > 0 && !leaveOut {
+		return fmt.Errorf("%w: %s", ErrLocked, strings.Join(c.locked, ", "))
+	}
 	ps, hash, err := l.forTheRecord(ctx, was.Problems)
 	if err != nil {
 		return err
@@ -532,7 +555,7 @@ func (l *Log) Accept(ctx context.Context, by, reason string) error {
 	for _, s := range was.Schema[:min(len(was.Schema), maxProblems)] {
 		foreign = append(foreign, s.String())
 	}
-	return l.begin(ctx, kindAccepted, c, func(period int64) Entry {
+	return l.begin(ctx, kindAccepted, c, leaveOut, func(period int64) Entry {
 		return Entry{OrgID: platformLog, Actor: by, Action: AcceptAction, Target: "audit",
 			Data: map[string]any{"period": period, "by": by, "reason": reason, "old_log_id": was.LogID,
 				"problems": ps, "problems_total": len(was.Problems), "problems_hash": hash, "foreign_total": len(was.Schema), "foreign": foreign}}

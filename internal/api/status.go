@@ -345,7 +345,11 @@ func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p pri
 		serviceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AuditVerifyResponse{Verified: res.FirstBad == 0, FirstBad: res.FirstBad, Reason: res.Reason, OldEntries: res.OldTo})
+	out := AuditVerifyResponse{Verified: res.FirstBad == 0, FirstBad: res.FirstBad, Reason: res.Reason, OldEntries: res.OldTo}
+	for _, b := range res.Breaks {
+		out.Breaks = append(out.Breaks, AuditBreak{At: b.At, FirstBad: b.FirstBad})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // Audit lists the org's audit chain filtered by q (q.Verify is ignored:

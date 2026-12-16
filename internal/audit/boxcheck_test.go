@@ -17,7 +17,7 @@ func TestAcceptKeepsTheBreakVisible(t *testing.T) {
 	ctx := context.Background()
 	b := fivePeriods(t)
 	before := b.checkAll(t)
-	if err := b.l.Accept(ctx, "vera", "nothing happened"); !errors.Is(err, ErrIntact) {
+	if err := b.l.Accept(ctx, "vera", "nothing happened", false); !errors.Is(err, ErrIntact) {
 		t.Fatalf("an intact log: Accept = %v", err)
 	}
 	// Both at once: an entry changed, a log cut, and the key lost.
@@ -27,11 +27,11 @@ func TestAcceptKeepsTheBreakVisible(t *testing.T) {
 	b = b.forgetful()
 	b.add(t, "o1", 2) // not signed
 	for _, who := range [][2]string{{"", "why"}, {"vera", " "}} {
-		if err := b.l.Accept(ctx, who[0], who[1]); err == nil {
+		if err := b.l.Accept(ctx, who[0], who[1], false); err == nil {
 			t.Errorf("Accept takes %q", who)
 		}
 	}
-	must(t, b.l.Accept(ctx, "vera", "the disk broke"))
+	must(t, b.l.Accept(ctx, "vera", "the disk broke", false))
 	b.add(t, "o1", 1)
 	b.add(t, "o2", 1)
 	b.add(t, "o3", 1)
@@ -71,7 +71,7 @@ func TestAcceptKeepsTheBreakVisible(t *testing.T) {
 	}
 	// And can be accepted again; both breaks stay.
 	b.exec(t, `UPDATE audit SET actor='x' WHERE org_id='o1' AND seq=14`)
-	must(t, b.l.Accept(ctx, "omar", "again"))
+	must(t, b.l.Accept(ctx, "omar", "again", false))
 	b.intact(t, "accepted twice", "o1", "o2", "o3")
 	if r := b.checkAll(t); len(r.Breaks) != 2 || r.Breaks[0].By != "vera" || r.Breaks[1].By != "omar" || r.LogID == after.LogID {
 		t.Errorf("after the second: %+v", r)
@@ -96,7 +96,7 @@ func TestAcceptADatabaseWithoutPeriods(t *testing.T) {
 		t.Fatalf("Start = %v", err)
 	}
 	b.add(t, "default", 1)
-	must(t, b.l.Accept(ctx, "vera", "rolled back to v0.18.0 and upgraded again"))
+	must(t, b.l.Accept(ctx, "vera", "rolled back to v0.18.0 and upgraded again", false))
 	b.add(t, "default", 1)
 	b.intact(t, "accepted", "default")
 	must(t, b.l.Start(ctx))
@@ -176,7 +176,7 @@ func TestDamagedRowsStopNothing(t *testing.T) {
 			t.Errorf("%s: o2's log: %+v", what, r)
 		}
 		// Accepted, it is over, whatever the damage.
-		must(t, d.l.Accept(context.Background(), "vera", what))
+		must(t, d.l.Accept(context.Background(), "vera", what, false))
 		d.add(t, "o1", 1)
 		d.forgetful().intact(t, what+", accepted", "o1", "o2")
 	}

@@ -202,7 +202,7 @@ func TestTakeoverCannotRewriteThePast(t *testing.T) {
 	t.Run("a break accepted by nobody", func(t *testing.T) {
 		c := src.copied(t)
 		c.forge(t, "o1", changed(c.entries(t, "o1"), 4))
-		must(t, c.l.Accept(context.Background(), "x", "y"))
+		must(t, c.l.Accept(context.Background(), "x", "y", false))
 		r := c.forgetful().checkAll(t)
 		if r.LogID == id || len(r.Breaks) != 1 {
 			t.Errorf("CheckAll = %+v, want another log id and the break", r)

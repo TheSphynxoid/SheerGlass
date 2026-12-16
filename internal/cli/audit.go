@@ -70,6 +70,15 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	if !*jsonOut {
+		for _, b := range v.Breaks {
+			if b.FirstBad > 0 {
+				fmt.Fprintf(c.Stdout, "! An operator accepted a break of this log on %s: it was broken from entry %d on.\n", when(b.At), b.FirstBad)
+			} else {
+				fmt.Fprintf(c.Stdout, "! An operator had the logs signed anew on %s, for a break that was not in this log.\n", when(b.At))
+			}
+		}
+	}
 	if !v.Verified {
 		err := fmt.Errorf("audit chain broken at seq %d", v.FirstBad)
 		if v.Reason != "" {
@@ -80,7 +89,11 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 	if !*jsonOut {
 		fmt.Fprintln(c.Stdout, "audit chain intact")
 		if v.OldEntries > 0 {
-			fmt.Fprintf(c.Stdout, "Entries 1 to %d were there before the log was signed (audit.sealed): the check proves that they have not changed since then, not before.\n", v.OldEntries)
+			what := "the log was signed"
+			if len(v.Breaks) > 0 {
+				what = "the last accepted break"
+			}
+			fmt.Fprintf(c.Stdout, "Entries 1 to %d were there before %s: the check proves that they have not changed since then, not before.\n", v.OldEntries, what)
 		}
 	}
 	return listErr

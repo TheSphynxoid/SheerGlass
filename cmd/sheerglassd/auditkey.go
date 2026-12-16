@@ -29,6 +29,7 @@ func runAuditAccept(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("audit-accept", flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	reason := fs.String("reason", "", "why the break is right; it is kept in the platform's audit log. Without it, nothing is changed")
+	leaveOut := fs.Bool("leave-out-locked", false, "accept although an organisation's key is missing from the database, because it is lost for good; that log stays unsigned")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -48,6 +49,9 @@ func runAuditAccept(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("audit-accept: %w", err)
 	}
+	for _, b := range was.Breaks {
+		fmt.Fprintf(out, "A break was accepted on %s by %s: %q\n", b.At.Format("2006-01-02 15:04 UTC"), orNone(b.By), b.Reason)
+	}
 	if len(was.Problems) == 0 {
 		fmt.Fprintln(out, "The audit logs are intact: there is nothing to accept.")
 		return nil
@@ -60,16 +64,25 @@ func runAuditAccept(args []string, out io.Writer) error {
 			fmt.Fprintf(out, "  - organisation %s, entries %d to %d: %s\n", p.Org, p.From, p.To, p.Reason)
 		}
 	}
+	for _, s := range was.Schema {
+		fmt.Fprintf(out, "  - in the database: %v. Accepting removes what was added.\n", s)
+	}
 	if strings.TrimSpace(*reason) == "" {
 		fmt.Fprintln(out, "Nothing was changed. Find out first what happened: see \"The audit log's signatures\" in docs/install.md.\n"+
 			"If you know the cause, accept it with --reason \"...\". The break stays named in every later check.")
 		return nil
 	}
+	// Whoever is the server's user can set the name to anything.
 	by := "box"
 	if u := os.Getenv("SUDO_USER"); u != "" {
-		by = "box:" + u
+		by = "box (not proven: " + u + ")"
 	}
-	if err := log.Accept(ctx, by, *reason); err != nil {
+	switch err := log.Accept(ctx, by, *reason, *leaveOut); {
+	case errors.Is(err, audit.ErrLocked):
+		return fmt.Errorf("audit-accept: %w. Nothing was changed. Put a backup back that has it, or, if it is lost for good, add --leave-out-locked", err)
+	case errors.Is(err, audit.ErrNotErased):
+		fmt.Fprintf(out, "Note: %v\n", err)
+	case err != nil:
 		return fmt.Errorf("audit-accept: %w", err)
 	}
 	now, err := log.CheckAll(ctx, 0)

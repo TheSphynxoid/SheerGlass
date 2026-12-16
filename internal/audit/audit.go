@@ -357,7 +357,9 @@ func newest(ctx context.Context, chain *store.Scoped) (end, error) {
 		return at, nil
 	}
 	_, hash, err := h.open(ctx, chain, at.seq, int(v))
-	if err != nil && !unreadable(err) {
+	if err != nil && !store.IsDamaged(err) {
+		// Its key isn't there just now, say. The chain is not begun again for
+		// that: the hash will be there with the key.
 		return end{}, err
 	}
 	at.hash = hash
