@@ -388,7 +388,8 @@ func settingsGroupOf(name string) string {
 
 // SecretApps lists the apps that hold secrets, whether or not they have been
 // deployed (Apps lists only those with a spec), of those a may read
-// (app.read). The platform's own is not among them.
+// (app.read). The platform's own is not among them, and neither is the
+// place of the notification channels' addresses.
 func (s *Service) SecretApps(ctx context.Context, a Actor) ([]string, error) {
 	sc, err := s.scope(ctx, a, authz.AppRead)
 	if err != nil {
@@ -400,7 +401,7 @@ func (s *Service) SecretApps(ctx context.Context, a Actor) ([]string, error) {
 	}
 	out := make([]string, 0, len(all))
 	for _, a := range all {
-		if a != backup.PlatformApp {
+		if a != backup.PlatformApp && a != notifyVaultApp {
 			out = append(out, a)
 		}
 	}
