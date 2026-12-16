@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -725,25 +726,100 @@ func TestPlatformOverviewNamesNoContent(t *testing.T) {
 	}
 }
 
-// Each read is one entry of the platform log.
+// A read is written to the platform log at most once an hour for each
+// operator, action and node; one that could not be written is tried again.
 func TestPlatformOverviewAudited(t *testing.T) {
 	f, clock := overviewFixture(t, nil)
 	ctx := context.Background()
+	svc := f.srv.Service()
 	overNode(t, f, "box1", clock.Now())
 	overNode(t, f, "box2", clock.Now())
-	before := len(platformEntries(t, f, ""))
-	overviewOf(t, f)
-	if es := platformEntries(t, f, "platform.overview"); len(es) != 1 || es[0].Actor != "alice" || es[0].Target != platformOrg {
-		t.Errorf("platform.overview entries = %+v", es)
+	op := func(name string) Actor {
+		a := grantOp()
+		a.Name, a.Account = name, name
+		return a
 	}
-	if _, err := f.srv.Service().PlatformNodeDetail(ctx, grantOp(), "box1"); err != nil {
+	read := func(who string) {
+		t.Helper()
+		if _, err := svc.PlatformOverview(ctx, op(who)); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []string{"box1", "box2"} {
+			if _, err := svc.PlatformNodeDetail(ctx, op(who), n); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// want checks the log's entries of the reads, "<actor> <action> <target>".
+	want := func(when string, entries ...string) {
+		t.Helper()
+		var got []string
+		for _, e := range platformEntries(t, f, "") {
+			if strings.HasPrefix(e.Action, "platform.") {
+				got = append(got, e.Actor+" "+e.Action+" "+e.Target)
+			}
+		}
+		if !slices.Equal(got, entries) {
+			t.Fatalf("%s: entries %q, want %q", when, got, entries)
+		}
+	}
+	first := []string{"alice platform.overview " + platformOrg, "alice platform.node n-box1", "alice platform.node n-box2"}
+
+	// A read whose entry fails is refused, and leaves the next one due.
+	db := store.Unscoped(f.st, "test: break the audit log")
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER no_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'broken'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if es := platformEntries(t, f, "platform.node"); len(es) != 1 || es[0].Target != "n-box1" {
-		t.Errorf("platform.node entries = %+v", es)
+	if _, err := svc.PlatformOverview(ctx, op("alice")); err == nil {
+		t.Error("a read that could not be audited was answered")
 	}
-	if n := len(platformEntries(t, f, "")) - before; n != 2 {
-		t.Errorf("two reads made %d entries", n)
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER no_audit`); err != nil {
+		t.Fatal(err)
+	}
+
+	read("alice")
+	want("the first reads", first...)
+	clock.Add(readAuditEvery - time.Second)
+	read("alice")
+	want("within the hour", first...)
+	read("bob")
+	all := append(slices.Clone(first), "bob platform.overview "+platformOrg, "bob platform.node n-box1", "bob platform.node n-box2")
+	want("another operator", all...)
+	clock.Add(time.Second)
+	read("alice")
+	read("bob")
+	all = append(all, first...)
+	want("an hour later", all...)
+
+	// A refused read is never held back by an earlier one, nor does it count
+	// as one.
+	if _, err := svc.PlatformOverview(ctx, adminOf(org)); kindOf(err) != KindForbidden {
+		t.Errorf("a non-operator within the hour: %v", err)
+	}
+	want("a refused read", all...)
+	// Other reads are written each time, as before.
+	for range 2 {
+		if _, err := svc.PlatformNodes(ctx, op("alice")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want("the list of nodes", append(all, "alice platform.nodes "+platformOrg, "alice platform.nodes "+platformOrg)...)
+}
+
+// Reads at the same time write one entry.
+func TestPlatformOverviewAuditedOnceAtOnce(t *testing.T) {
+	f, _ := overviewFixture(t, nil)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if _, err := f.srv.Service().PlatformOverview(context.Background(), grantOp()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if es := platformEntries(t, f, "platform.overview"); len(es) != 1 {
+		t.Errorf("%d entries, want 1", len(es))
 	}
 }
 

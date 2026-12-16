@@ -174,6 +174,9 @@ type Service struct {
 	watch watchState
 	// view is what the operator's overview reads of it.
 	view watchView
+	// audited is which reads were written to the platform log lately
+	// (platformoverview.go).
+	audited auditedReads
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex

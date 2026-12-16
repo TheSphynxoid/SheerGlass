@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -187,7 +189,8 @@ type PlatformNodeDetail struct {
 
 // PlatformOverview is what an operator can know of the box at once: every
 // node, worst first, the sums of what is known, and what needs attention.
-// It needs PermOperator. Audited as platform.overview in the platform log.
+// It needs PermOperator. Audited as platform.overview in the platform log, at
+// most hourly for each operator (auditRead).
 func (s *Service) PlatformOverview(ctx context.Context, a Actor) (PlatformOverview, error) {
 	ctx = a.with(ctx)
 	if err := needOperator(a); err != nil {
@@ -234,7 +237,7 @@ func (s *Service) PlatformOverview(ctx context.Context, a Actor) (PlatformOvervi
 	if out.Attention, err = s.platformAttention(ctx, out, now); err != nil {
 		return fail(err)
 	}
-	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.overview", Target: platformOrg,
+	if err := s.auditRead(ctx, a, now, audit.Entry{Action: "platform.overview", Target: platformOrg,
 		Data: map[string]any{"method": "PlatformOverview", "nodes": len(nodes)}}); err != nil {
 		return fail(err)
 	}
@@ -244,7 +247,8 @@ func (s *Service) PlatformOverview(ctx context.Context, a Actor) (PlatformOvervi
 // PlatformNodeDetail is one node as the operator sees it, with what each
 // organisation's volumes use there and its last image cleanup. It needs
 // PermOperator; KindNotFound for a name no node has. Audited as
-// platform.node in the platform log.
+// platform.node in the platform log, at most hourly for each operator and
+// node (auditRead).
 func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) (PlatformNodeDetail, error) {
 	ctx = a.with(ctx)
 	if err := needOperator(a); err != nil {
@@ -253,6 +257,7 @@ func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) 
 	fail := func(err error) (PlatformNodeDetail, error) {
 		return PlatformNodeDetail{}, fmt.Errorf("api: platform node: %w", err)
 	}
+	now := s.now()
 	nodes, err := s.st.AllNodes(ctx)
 	if err != nil {
 		return fail(err)
@@ -266,7 +271,7 @@ func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) 
 		return fail(err)
 	}
 	out := PlatformNodeDetail{Volumes: []OrgVolumes{}}
-	if out.Node, err = s.platformNode(ctx, nodes[i], slugs, s.now()); err != nil {
+	if out.Node, err = s.platformNode(ctx, nodes[i], slugs, now); err != nil {
 		return fail(err)
 	}
 	grants, err := s.st.NodeGrants(ctx, nodes[i].ID)
@@ -289,11 +294,53 @@ func (s *Service) PlatformNodeDetail(ctx context.Context, a Actor, node string) 
 	if out.Cleanup, err = s.lastCleanup(ctx, nodes[i].ID); err != nil {
 		return fail(err)
 	}
-	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.node", Target: nodes[i].ID,
+	if err := s.auditRead(ctx, a, now, audit.Entry{Action: "platform.node", Target: nodes[i].ID,
 		Data: map[string]any{"method": "PlatformNodeDetail", "node": nodes[i].Name}}); err != nil {
 		return fail(err)
 	}
 	return out, nil
+}
+
+// readAuditEvery is how often an operator's reads of one thing are written to
+// the platform log. A page that refreshes itself would otherwise fill the
+// log, which is never pruned.
+const readAuditEvery = time.Hour
+
+// auditedReads is when each operator's read was last written (auditRead).
+// It is kept in memory: after a restart the next read is written again.
+type auditedReads struct {
+	mu   sync.Mutex
+	last map[auditedRead]time.Time
+}
+
+// auditedRead is who read what.
+type auditedRead struct{ account, name, action, target string }
+
+// auditRead writes e, a's read at now, to the platform log, unless the same
+// read of a's was written less than readAuditEvery ago. A read that could
+// not be written is an error and counts for nothing: the next one is
+// written. The lock is held while it is, so no read is answered on the
+// strength of an entry that then fails.
+func (s *Service) auditRead(ctx context.Context, a Actor, now time.Time, e audit.Entry) error {
+	r := &s.audited
+	k := auditedRead{a.Account, a.Name, e.Action, e.Target}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// A clock set back makes it due.
+	recent := func(at time.Time) bool { return !now.Before(at) && now.Sub(at) < readAuditEvery }
+	if at, ok := r.last[k]; ok && recent(at) {
+		return nil
+	}
+	e.OrgID, e.Actor = platformOrg, a.Name
+	if _, err := s.log.Append(ctx, e); err != nil {
+		return err
+	}
+	maps.DeleteFunc(r.last, func(_ auditedRead, at time.Time) bool { return !recent(at) })
+	if r.last == nil {
+		r.last = map[auditedRead]time.Time{}
+	}
+	r.last[k] = now
+	return nil
 }
 
 // everyNode is every node of the box at now, by name.
