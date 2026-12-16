@@ -155,7 +155,9 @@ func (u *UI) updatesProps(r *http.Request, q *request) (pages.UpdatesProps, erro
 	}
 	v := updateView(info, u.svc.UpdatesOrg(q.sess.Org))
 	v.Check = checkView(info.Check, u.actor(q).Operator)
-	return pages.UpdatesProps{Layout: u.shell(r, q, "Updates", "settings"), CSRF: q.csrf(), View: v}, nil
+	l := u.shell(r, q, "Updates", "settings")
+	l.Security = u.bannerOf(info.Security, q.actor)
+	return pages.UpdatesProps{Layout: l, CSRF: q.csrf(), View: v}, nil
 }
 
 // updatesPage shows the Updates page.
