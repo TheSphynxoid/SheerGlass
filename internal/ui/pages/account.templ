@@ -191,7 +191,7 @@ templ orgPanel(p AccountProps) {
 					<input type="hidden" name="csrf" value={ p.CSRF }/>
 					<p class="modal-note">
 						Deletes the organisation with its settings, secrets, members, invites, tokens and sessions. This cannot be undone.
-						It is refused while the organisation still has apps or nodes: delete or move them first. Its audit log stays.
+						It is refused while the organisation still has apps, also ones that were never deployed, or nodes. Its audit log stays.
 					</p>
 					<label class="field">
 						<span class="label">{ "Type " + p.OrgSlug + " to confirm" }</span>

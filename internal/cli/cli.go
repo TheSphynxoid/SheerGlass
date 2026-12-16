@@ -82,7 +82,7 @@ commands:
   join-token [--replace <node>]  (mint a node join token, shown once)
   orgs create <slug> [--name N]  (a new organisation; you become its owner)
   orgs rename [--slug S] [--name N]
-  orgs delete [--yes]            (the token's organisation; it must have no apps)
+  orgs delete [--yes]            (the token's organisation; it must have no apps, deployed or not)
   members [--json]               (ACCOUNT ROLE SCOPE, one line per binding; without org.read, only yours)
   members set <account> <role> [--app A]...
                                  (owner, admin, deployer or viewer, on the organisation or on each app; revokes their tokens and sessions here)

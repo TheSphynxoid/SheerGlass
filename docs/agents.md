@@ -1215,7 +1215,7 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
 ```sh
 sheerglass orgs create acme --name "Acme Ltd"   # a new organisation; you become its owner
 sheerglass orgs rename --slug acme-co --name "Acme Co"   # the token's organisation
-sheerglass orgs delete [--yes]                  # the token's organisation; refused while it has apps or nodes
+sheerglass orgs delete [--yes]                  # the token's organisation; refused while it has apps (deployed or not) or nodes
 sheerglass members                              # ACCOUNT  ROLE  SCOPE, one line per binding
 sheerglass members set dee viewer               # owner, admin, deployer or viewer, on the organisation (replaces dee's organisation role)
 sheerglass members set dee deployer --app shop  # on one app (repeat --app for more)
@@ -1369,7 +1369,8 @@ Backups page sets a target's repository password, write-only.
   does the same, and the browser's session moves to the new organisation.
 - `orgs delete` needs `org.delete` (owners). It is refused for
   the server's default organisation and while the organisation has apps or
-  nodes. Otherwise it deletes the organisation's settings, secrets (and
+  nodes. An app that was never deployed counts: the refusal names them, and
+  `apps remove` removes one. Otherwise it deletes the organisation's settings, secrets (and
   their data key), members, invites, tokens and web sessions at once. Its
   audit log stays; `org.delete` is written to it and to the `_platform` log.
 - `members set`, `members unset` and `members remove` need

@@ -553,7 +553,7 @@ func orgPanel(p AccountProps) templ.Component {
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 42, "\"><p class=\"modal-note\">Deletes the organisation with its settings, secrets, members, invites, tokens and sessions. This cannot be undone. It is refused while the organisation still has apps or nodes: delete or move them first. Its audit log stays.</p><label class=\"field\"><span class=\"label\">")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 42, "\"><p class=\"modal-note\">Deletes the organisation with its settings, secrets, members, invites, tokens and sessions. This cannot be undone. It is refused while the organisation still has apps, also ones that were never deployed, or nodes. Its audit log stays.</p><label class=\"field\"><span class=\"label\">")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
