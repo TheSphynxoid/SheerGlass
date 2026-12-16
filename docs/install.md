@@ -1821,7 +1821,9 @@ The database is opened with the box's master key before anything stops. If that
 fails, the server runs on and the message says how to go on ("Rolling back by
 hand"). After a rollback to a release before v0.19.0, env values, old error
 texts and the like are in the database as plain text again, as that release
-keeps them.
+keeps them. That release doesn't know the encrypted backups: its own `rollback`
+can't use them, and its upgrade to a v0.18.x patch prunes them among the oldest,
+and the v0.19.0 release folder with them (docs/follow-ups.md).
 
 A rollback uses `/etc/sheerglass/box.token` once it exists. A rollback that
 restores a database without that token gets 401 on its health check and

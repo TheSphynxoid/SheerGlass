@@ -1241,6 +1241,12 @@ listed.
   can't go back further.** It doesn't know the encrypted backups. Use the newer
   `sheerglassd` (`/usr/local/lib/sheerglass/releases/<version>/sheerglassd rollback
   --backup <folder>`), or upgrade again.
+- **An upgrade to a v0.18.x patch after such a rollback prunes encrypted
+  backups.** v0.18's pruning counts a folder without a readable `manifest.json`
+  among the server's backups, so it deletes the oldest of them beyond its 5,
+  encrypted ones too, and with them the v0.19.0 release folder, which it
+  doesn't know is still named by one. Neither harms the v0.18 that runs. Copy
+  the encrypted backups elsewhere first if you want to keep them.
 - **Containers from before v0.19.0 keep an unkeyed config hash** as a label
   until their config changes, and the server compares with it in one place
   (`sameConfig`). On a node that was upgraded, the first change is still sent
