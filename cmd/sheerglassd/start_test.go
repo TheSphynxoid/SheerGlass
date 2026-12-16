@@ -89,6 +89,14 @@ func TestStartGate(t *testing.T) {
 		t.Errorf("once it runs: %d, Connection %q", w.Code, w.Header().Get("Connection"))
 	}
 
+	public := newStartGate(clk, nil)
+	outside, outsideDone := ask(public, httptest.NewRequest("GET", "/", nil))
+	clk.Advance(requestHold)
+	<-outsideDone
+	if b := outside.Body.String(); outside.Code != 503 || strings.TrimSpace(b) != "The server is starting; try again in a moment" {
+		t.Errorf("the public listener: %d %s", outside.Code, b)
+	}
+
 	// Plain HTTP that is turned off: known only once the settings are read.
 	off := newStartGate(clk, nil)
 	off.plainOff = func() bool { return true }
@@ -103,8 +111,136 @@ func TestStartGate(t *testing.T) {
 	told, toldDone := ask(failed, httptest.NewRequest("GET", "/v1/info", nil))
 	failed.fail()
 	<-toldDone
-	if told.Code != 503 || !strings.Contains(told.Body.String(), "could not start") {
+	// failed has no progress to tell, as the public listener's gate.
+	if told.Code != 503 || !strings.Contains(told.Body.String(), "could not start") || strings.Contains(told.Body.String(), "SheerGlass") {
 		t.Errorf("a failed start: %d %s", told.Code, told.Body)
+	}
+}
+
+// Over real connections: a sender that goes away while its request waits is
+// noticed also when the request has a body, and nothing of it is carried out. One
+// that stays is served its whole body.
+func TestStartGateDropsWhoHasGone(t *testing.T) {
+	old := requestHold
+	requestHold = time.Minute
+	t.Cleanup(func() { requestHold = old })
+	for _, tls := range []bool{false, true} {
+		g := newStartGate(clock.Real, func() startup.Progress { return startup.Progress{} })
+		back := make(chan struct{}, 10)
+		hs := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() { back <- struct{}{} }()
+			g.ServeHTTP(w, r)
+		}))
+		if tls {
+			hs.StartTLS()
+		} else {
+			hs.Start()
+		}
+		defer hs.Close()
+		waiting := func(n int) {
+			t.Helper()
+			testwait.For(t, "the waiting requests", func() bool {
+				g.held.mu.Lock()
+				defer g.held.mu.Unlock()
+				return g.held.requests == 1000-n
+			})
+		}
+		large := strings.Repeat("x", 200<<10)
+		chunked := func(s string) io.Reader { return io.MultiReader(strings.NewReader(s)) } // its length isn't told
+		gone := 0
+		for _, body := range []io.Reader{nil, strings.NewReader(`{"run":"once"}`), strings.NewReader(large), chunked(large)} {
+			ctx, cancel := context.WithCancel(context.Background())
+			req, err := http.NewRequestWithContext(ctx, "POST", hs.URL+"/v1/apps/x/runs", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if resp, err := hs.Client().Do(req); err == nil {
+					resp.Body.Close()
+				}
+			}()
+			waiting(1)
+			cancel()
+			<-done
+			<-back // before the server is ready
+			gone++
+		}
+		var served []int
+		stays := make(chan int, 1)
+		go func() {
+			resp, err := hs.Client().Post(hs.URL+"/v1/x", "application/json", chunked(large))
+			if err != nil {
+				stays <- 0
+				return
+			}
+			resp.Body.Close()
+			stays <- resp.StatusCode
+		}()
+		waiting(1)
+		g.open(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			served = append(served, len(b))
+		}))
+		if code := <-stays; code != 200 {
+			t.Errorf("the one that stayed: %d", code)
+		}
+		<-back
+		if len(served) != 1 || served[0] != len(large) {
+			t.Errorf("tls %v: served bodies of %v bytes, want the last alone (%d had gone)", tls, served, gone)
+		}
+		if g.held.requests != 1000 || g.held.bytes != 32<<20 {
+			t.Errorf("not all was given back: %d requests, %d bytes", g.held.requests, g.held.bytes)
+		}
+	}
+}
+
+// What the waiting requests take together has a limit, and whoever is over it
+// is told at once.
+func TestStartGateLimitsWhatWaits(t *testing.T) {
+	clk := clock.NewFake(time.Unix(0, 0))
+	g := newStartGate(clk, nil)
+	post := func(body io.Reader) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest("POST", "/", body))
+		return w
+	}
+	mb := strings.Repeat("x", 1<<20)
+	var waits sync.WaitGroup
+	for i := range 4 { // the public listener's four megabytes
+		waits.Add(1)
+		n := clk.Waiting()
+		go func() { defer waits.Done(); post(strings.NewReader(mb)) }()
+		clk.BlockUntil(n + 1)
+		testwait.For(t, "the body", func() bool {
+			g.held.mu.Lock()
+			defer g.held.mu.Unlock()
+			return g.held.bytes == int64(3-i)<<20
+		})
+	}
+	for what, body := range map[string]io.Reader{"a byte more": strings.NewReader("x"), "one of unknown length": io.MultiReader(strings.NewReader("x")),
+		"one larger than the API takes": strings.NewReader(strings.Repeat(mb, 4) + "x")} {
+		if w := post(body); w.Code != 503 {
+			t.Errorf("%s: %d", what, w.Code)
+		}
+	}
+	// Without a body it may still wait.
+	waits.Add(1)
+	n := clk.Waiting()
+	go func() { defer waits.Done(); post(nil) }()
+	clk.BlockUntil(n + 1)
+	g.held.mu.Lock()
+	g.held.requests = 0
+	g.held.mu.Unlock()
+	if w := post(nil); w.Code != 503 {
+		t.Errorf("one request too many: %d", w.Code)
+	}
+	g.held.give(195, 0)
+	g.fail()
+	waits.Wait()
+	if g.held.requests != 200 || g.held.bytes != 4<<20 {
+		t.Errorf("not all was given back: %d requests, %d bytes", g.held.requests, g.held.bytes)
 	}
 }
 
@@ -216,6 +352,35 @@ func TestServeTellsOfAFailedStart(t *testing.T) {
 	}
 	if p, err := startup.Read(state); err != nil || p.Phase != startup.Failed {
 		t.Errorf("the progress file: %+v, %v", p, err)
+	}
+}
+
+// Told to stop while it starts, serve ends without an error, and nothing calls
+// it a failure.
+func TestServeStoppedDuringItsStart(t *testing.T) {
+	b, addr, state := servedBox(t)
+	holdDatabase(t, state)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logw syncBuffer
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, b.cfg, &logw) }()
+	testwait.For(t, "the listener", func() bool {
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("serve: %v", err)
+	}
+	if strings.Contains(logw.String(), "ERROR") {
+		t.Errorf("the log: %s", logw.String())
+	}
+	if p, err := startup.Read(state); err == nil && p.Phase == startup.Failed {
+		t.Errorf("the progress file says %+v", p)
 	}
 }
 

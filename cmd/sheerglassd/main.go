@@ -404,7 +404,14 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 		return err
 	}
 	rep := startup.NewReporter(f.cfg.StateDir, version, clock.Real, log.Printf)
-	defer rep.End(startup.Failed) // unless it got ready
+	defer func() { // unless it got ready
+		if ctx.Err() != nil {
+			rep.Stop() // told to stop, which is no failure
+			err = nil
+			return
+		}
+		rep.End(startup.Failed)
+	}()
 	var running atomic.Pointer[server]
 	private, public := newStartGate(clock.Real, rep.Now), newStartGate(clock.Real, nil)
 	private.plainOff = func() bool { s := running.Load(); return s != nil && !s.plainHTTP() }
@@ -422,6 +429,10 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	// Whoever waits is told of a failure before the process ends.
 	listening := true
 	defer func() {
+		if ctx.Err() != nil {
+			private.stopped()
+			public.stopped()
+		}
 		private.fail()
 		public.fail()
 		stopListening()
@@ -430,20 +441,21 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 		}
 	}()
 
-	release, err := lockState(f.cfg.StateDir)
-	if err != nil {
-		return err
+	switch release, err := lockState(f.cfg.StateDir); {
+	case errors.Is(err, errStateInUse):
+		return fmt.Errorf("%w: %s", err, f.cfg.StateDir)
+	case err != nil:
+		fmt.Fprintf(logw, "sheerglassd: WARNING: %s can't be locked, so nothing keeps a second server from using it: %v\n", f.cfg.StateDir, err)
+	default:
+		f.locked = true
+		defer release()
 	}
-	defer release()
 	s, err := f.open(ctx, rep.Phase, logw)
 	if err != nil {
 		return err
 	}
 	s.shutdown = ctx
 	defer s.st.Close()
-	if ctx.Err() != nil {
-		return nil // told to stop while it started
-	}
 	srv, loop, err := s.start(ctx, logw)
 	if err != nil {
 		return err
@@ -458,7 +470,16 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 			return err
 		}
 	}
-	go loop.Run(ctx)
+	// The end of serve waits for a state backup that runs: stopping ends it at
+	// once, and it then removes its copy of the database. The deferred call
+	// runs before the store is closed.
+	bctx, stopBackups := context.WithCancel(ctx)
+	backups := make(chan struct{})
+	go func() { defer close(backups); loop.Run(bctx) }()
+	defer func() {
+		stopBackups()
+		waitForBackup(backups, clock.Real, logw)
+	}()
 	go runAutoUpdates(ctx, srv.Service(), s.cfg.OrgDefault, 5*time.Minute, time.Hour)
 	go runJobScheduler(ctx, srv.Service(), 30*time.Second)
 	go runOAuthSweep(ctx, srv.Service(), time.Hour)
@@ -477,6 +498,22 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	rep.End(startup.Ready)
 	listening = false
 	return <-ended
+}
+
+// backupStopMax is how long the end of serve waits for a state backup: well
+// under the 90 seconds after which systemd kills the process.
+const backupStopMax = 30 * time.Second
+
+// waitForBackup waits until done is closed, for backupStopMax at most. What is
+// left then, the next start removes.
+func waitForBackup(done <-chan struct{}, clk clock.Clock, logw io.Writer) {
+	t := clk.NewTimer(backupStopMax)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C():
+		fmt.Fprintf(logw, "sheerglassd: the state backup didn't end within %s; the next start removes what it leaves\n", backupStopMax)
+	}
 }
 
 // serveListeners serves private on cfg's listen, its listener wrapped in wrap,
@@ -789,6 +826,7 @@ type stateFiles struct {
 	cfg    *config.Server
 	legacy *config.Legacy
 	master []byte
+	locked bool // no other process uses the state folder
 }
 
 // readState loads the bootstrap config at cfgPath and the master key, and
@@ -818,7 +856,7 @@ func readState(cfgPath string) (*stateFiles, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return &stateFiles{cfg, legacy, master}, nil
+	return &stateFiles{cfg: cfg, legacy: legacy, master: master}, nil
 }
 
 // openServer is readState and open, for a caller that waits for both.
@@ -827,6 +865,7 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 	if err != nil {
 		return nil, err
 	}
+	f.locked = true
 	return f.open(ctx, func(string, int64, int64) {}, logw)
 }
 
@@ -839,11 +878,15 @@ func (f *stateFiles) open(ctx context.Context, report func(phase string, done, t
 	cfg := f.cfg
 	o := dbOptions(f.master)
 	o.Progress = report
-	st, err := store.Open(filepath.Join(cfg.StateDir, stateDB), o)
+	st, err := store.OpenContext(ctx, filepath.Join(cfg.StateDir, stateDB), o)
 	if err != nil {
 		return nil, wrongKey(err, cfg.StateDir)
 	}
-	scrubAtStart(ctx, st, report, logw)
+	scrubAtStart(ctx, f, st, report, logw)
+	if err := ctx.Err(); err != nil {
+		st.Close()
+		return nil, err
+	}
 	s, err := newServer(ctx, cfg, st, f.master, f.legacy, logw)
 	if err != nil {
 		st.Close()

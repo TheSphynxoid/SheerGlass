@@ -198,14 +198,23 @@ func (r *Reporter) Now() Progress {
 
 // End reports phase, Ready or Failed, as the last one. Only the first End
 // counts.
-func (r *Reporter) End(phase string) {
+func (r *Reporter) End(phase string) { r.end(phase) }
+
+// Stop ends the reports where they are: the server was told to stop while it
+// started, which is no failure. The file then isn't refreshed any more.
+func (r *Reporter) Stop() { r.end("") }
+
+func (r *Reporter) end(phase string) {
 	r.mu.Lock()
 	if r.ended {
 		r.mu.Unlock()
 		return
 	}
-	r.now.Phase, r.now.Done, r.now.Total, r.ended = phase, 0, 0, true
-	r.write()
+	r.ended = true
+	if phase != "" {
+		r.now.Phase, r.now.Done, r.now.Total = phase, 0, 0
+		r.write()
+	}
 	close(r.stop)
 	r.mu.Unlock()
 	<-r.done

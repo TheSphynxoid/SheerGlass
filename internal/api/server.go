@@ -22,8 +22,8 @@ import (
 // DefaultPollTimeout is how long an assignment long-poll waits for a change.
 const DefaultPollTimeout = 30 * time.Second
 
-// maxBody caps request bodies (specs are small).
-const maxBody = 4 << 20
+// MaxBody caps request bodies (specs are small).
+const MaxBody = 4 << 20
 
 // access is who a route admits: an API token of an organisation passing
 // check for perms (byPerm), an operator's token, of an organisation or of
@@ -570,7 +570,7 @@ func unknownRoute(w http.ResponseWriter) {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(io.LimitReader(r.Body, maxBody))
+	dec := json.NewDecoder(io.LimitReader(r.Body, MaxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		writeError(w, http.StatusBadRequest, "bad request body: "+err.Error())

@@ -21,6 +21,10 @@ const (
 	SelfResource = "state"
 	// selfFile is the database's file name in its snapshots.
 	selfFile = "sheerglass-state.db"
+	// SelfCopyPrefix starts the name of the folder of a run's copy, in the
+	// state folder; a random number follows. It is gone when the run ends, but
+	// not when the server is killed during one: a start removes it then.
+	SelfCopyPrefix = "self-backup-"
 )
 
 // NoSelfBackup is what status shows first when the control plane's state
@@ -169,7 +173,7 @@ func (s *Self) Once(ctx context.Context) (Result, bool) {
 }
 
 func (s *Self) backup(ctx context.Context, t model.BackupTarget) (int64, error) {
-	dir, err := os.MkdirTemp(s.TempDir, "self-backup-")
+	dir, err := os.MkdirTemp(s.TempDir, SelfCopyPrefix)
 	if err != nil {
 		return 0, err
 	}

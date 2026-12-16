@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // The server has the state folder while it runs: scrub refuses, and so does a
@@ -27,5 +31,35 @@ func TestOneProcessHasTheState(t *testing.T) {
 	release()
 	if err := run([]string{"scrub", "-config", b.cfg}, &bytes.Buffer{}); err != nil {
 		t.Error(err)
+	}
+}
+
+// Without a lock the server starts and warns: here serve.lock is a folder, as a
+// stand-in for a file system without locks. It then removes no copy that another
+// server might be using. The folder's owner is scrub's matter alone.
+func TestServeWithoutALock(t *testing.T) {
+	b, _, state := servedBox(t)
+	if err := os.Mkdir(filepath.Join(state, "serve.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	leaveCopies(t, state)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logw syncBuffer
+	go func() {
+		defer cancel()
+		testwait.For(t, "the server", func() bool { return strings.Contains(logw.String(), "serving the API") })
+	}()
+	if err := serve(ctx, b.cfg, &logw); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logw.String(), "WARNING") || !strings.Contains(logw.String(), "can't be locked") {
+		t.Errorf("the log: %s", logw.String())
+	}
+	if _, err := os.Stat(filepath.Join(state, "self-backup-1234567")); err != nil {
+		t.Error("a copy was removed without the lock")
+	}
+	if err := run([]string{"scrub", "-config", b.cfg}, io.Discard); err == nil {
+		t.Error("scrub ran without the lock")
 	}
 }

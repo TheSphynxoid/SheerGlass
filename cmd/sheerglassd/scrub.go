@@ -21,24 +21,50 @@ var errStateInUse = errors.New("another sheerglassd is using the state folder")
 // scrubAtStart removes the old plain text from st's file once, after the
 // upgrade that encrypted it. The server serves whether or not that works: the
 // values in use are encrypted.
-func scrubAtStart(ctx context.Context, st *store.Store, report func(phase string, done, total int64), logw io.Writer) {
+//
+// Copies of the database that were left in stateDir go at every start.
+func scrubAtStart(ctx context.Context, f *stateFiles, st *store.Store, report func(phase string, done, total int64), logw io.Writer) {
+	if ctx.Err() != nil {
+		return
+	}
+	stateDir := f.cfg.StateDir
+	copies := func() error {
+		if !f.locked {
+			return errors.New("whether another server uses the folder can't be told, so none was looked for")
+		}
+		gone, err := removeCopies(stateDir, time.Now())
+		for _, name := range gone {
+			fmt.Fprintf(logw, "sheerglassd: removed %s, a copy of the state database that a stopped backup or restore had left\n", filepath.Join(stateDir, name))
+		}
+		return err
+	}
 	state, err := st.ScrubState(ctx)
 	if err != nil {
 		fmt.Fprintf(logw, "sheerglassd: ERROR: %v\n", err)
 		return
 	}
 	if !state.Pending {
+		if err := copies(); err != nil {
+			fmt.Fprintf(logw, "sheerglassd: ERROR: copies of the state database may be left beside it: %v\n", err)
+		}
 		return
 	}
-	report(startup.Scrubbing, 0, 0)
+	if state.DoneAt.IsZero() {
+		report(startup.Scrubbing, 0, 0)
+	}
 	began := time.Now()
 	const how = "stop sheerglassd and sheerglassd.socket and run `sudo -u sheerglass sheerglassd scrub`"
-	switch err := st.Scrub(ctx, false); {
+	switch err := st.Scrub(ctx, false, copies); {
 	case err == nil:
 		if took := time.Since(began); took > time.Second {
 			fmt.Fprintf(logw, "sheerglassd: removed the plain text of before v0.19.0 from the database, in %s\n", took.Round(time.Second))
 		}
 	case ctx.Err() != nil: // told to stop
+	case errors.As(err, new(*store.NoSpaceError)):
+		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database still holds plain text of before v0.19.0, and the server starts all the same: %v. "+
+			"Once there is room, the next start removes it\n", err)
+	case errors.Is(err, store.ErrCopiesLeft):
+		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database holds no plain text of before v0.19.0 any more, but old copies of it may: %v\n", err)
 	case errors.Is(err, store.ErrScrubGivenUp):
 		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database still holds plain text of before v0.19.0: %v; %s\n", err, how)
 	default:
@@ -63,6 +89,9 @@ func runScrub(args []string, out io.Writer) error {
 		return fmt.Errorf("scrub: %w", err)
 	}
 	// Before the database is opened: that alone makes files beside it.
+	if err := ownState(cfg.StateDir); err != nil {
+		return fmt.Errorf("scrub: %w", err)
+	}
 	release, err := lockState(cfg.StateDir)
 	if errors.Is(err, errStateInUse) {
 		return errors.New("scrub: the server is running: stop it and its socket first (sudo systemctl stop sheerglassd.socket sheerglassd); nothing was changed")
@@ -83,10 +112,18 @@ func runScrub(args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "Writing the state database anew (%d MB). Leave the server stopped until this is done, %s.\n", fi.Size()/1e6, scrubTime(fi.Size()))
 	began := time.Now()
-	if err := st.Scrub(ctx, true); err != nil {
+	if err := st.Scrub(ctx, true, func() error {
+		gone, err := removeCopies(cfg.StateDir, time.Now())
+		for _, name := range gone {
+			fmt.Fprintf(out, "Removed %s, a copy that a stopped backup or restore had left.\n", filepath.Join(cfg.StateDir, name))
+		}
+		return err
+	}); errors.Is(err, store.ErrCopiesLeft) {
+		return fmt.Errorf("the state database itself is clean, but not everything is: %w. Remove them as root, and run this again", err)
+	} else if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Done in %s: the file holds no plain text of before v0.19.0 any more. Start the server: sudo systemctl start sheerglassd.socket sheerglassd\n",
+	fmt.Fprintf(out, "Done in %s: the state database holds no plain text of before v0.19.0 any more, and no old copy of it is left in its folder. Start the server: sudo systemctl start sheerglassd.socket sheerglassd\n",
 		time.Since(began).Round(time.Second))
 	return nil
 }

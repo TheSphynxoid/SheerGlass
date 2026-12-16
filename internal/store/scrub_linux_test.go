@@ -32,7 +32,7 @@ func TestScrubOnAFullDisk(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Println("the scrub ended:", s.Scrub(context.Background(), false))
+		fmt.Println("the scrub ended:", s.Scrub(context.Background(), false, nil))
 		return
 	}
 	path, gone := usedCopy(t, "v0_18_0")
@@ -59,7 +59,7 @@ func TestScrubOnAFullDisk(t *testing.T) {
 	if st, err := s.ScrubState(context.Background()); err != nil || !st.Pending {
 		t.Errorf("%+v, %v", st, err)
 	}
-	if err := s.Scrub(context.Background(), false); err != nil {
+	if err := s.Scrub(context.Background(), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := filesHold(t, path, gone...); len(got) > 0 {
@@ -87,7 +87,7 @@ func TestTemporaryFilesStayInTheStateFolder(t *testing.T) {
 	if p := os.Getenv("SG_TEMP_CHILD"); p != "" {
 		s, err := Open(p, fixtureOptions)
 		if err == nil {
-			err = s.Scrub(context.Background(), false)
+			err = s.Scrub(context.Background(), false, nil)
 		}
 		fmt.Println("ended:", err)
 		return

@@ -112,7 +112,7 @@ func TestScrubLeavesNoMarker(t *testing.T) {
 			if len(filesHold(t, path, gone...)) == 0 {
 				t.Error("fixture: there is nothing to scrub after the migration")
 			}
-			if err := s.Scrub(ctx, false); err != nil {
+			if err := s.Scrub(ctx, false, nil); err != nil {
 				t.Fatal(err)
 			}
 			if got := filesHold(t, path, gone...); len(got) > 0 {
@@ -123,10 +123,10 @@ func TestScrubLeavesNoMarker(t *testing.T) {
 				t.Errorf("after the scrub: %+v, %v", st, err)
 			}
 			scrubAt(t, func(step string) error { return errors.New("a second scrub") })
-			if err := s.Scrub(ctx, false); err != nil {
+			if err := s.Scrub(ctx, false, nil); err != nil {
 				t.Errorf("once it is done: %v", err)
 			}
-			if err := s.Scrub(ctx, true); err == nil {
+			if err := s.Scrub(ctx, true, nil); err == nil {
 				t.Error("a forced scrub did nothing")
 			}
 		})
@@ -159,8 +159,36 @@ func TestScrubKeepsTheWALSmall(t *testing.T) {
 		}
 		return nil
 	})
-	if err := s.Scrub(context.Background(), false); err != nil || !seen {
+	if err := s.Scrub(context.Background(), false, nil); err != nil || !seen {
 		t.Fatalf("%v, reached VACUUM %v", err, seen)
+	}
+}
+
+// Copies of the database that can't be removed keep the scrub from counting as
+// done, and cost no second VACUUM.
+func TestScrubWaitsForTheCopies(t *testing.T) {
+	path, _ := usedCopy(t, "v0_18_0")
+	s, err := Open(path, fixtureOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	left := errors.New("one is left")
+	for range maxScrubTries + 1 {
+		if err := s.Scrub(ctx, false, func() error { return left }); !errors.Is(err, ErrCopiesLeft) || !errors.Is(err, left) {
+			t.Fatalf("%v, want the copy named", err)
+		}
+		if st, err := s.ScrubState(ctx); err != nil || !st.Pending || st.DoneAt.IsZero() || st.Attempts != 0 {
+			t.Errorf("%+v, %v", st, err)
+		}
+		scrubAt(t, func(step string) error { return errors.New("the file was written again: " + step) })
+	}
+	if err := s.Scrub(ctx, false, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.ScrubState(ctx); err != nil || st.Pending || st.DoneAt.IsZero() {
+		t.Errorf("%+v, %v", st, err)
 	}
 }
 
@@ -184,7 +212,7 @@ func TestScrubResumes(t *testing.T) {
 				return nil
 			})
 			for i := 1; i <= maxScrubTries; i++ {
-				if err := s.Scrub(ctx, false); !errors.Is(err, full) {
+				if err := s.Scrub(ctx, false, nil); !errors.Is(err, full) {
 					t.Fatalf("try %d: %v", i, err)
 				}
 				if st, err := s.ScrubState(ctx); err != nil || !st.Pending || st.Attempts != i {
@@ -192,10 +220,10 @@ func TestScrubResumes(t *testing.T) {
 				}
 			}
 			scrubHook = nil
-			if err := s.Scrub(ctx, false); !errors.Is(err, ErrScrubGivenUp) {
+			if err := s.Scrub(ctx, false, nil); !errors.Is(err, ErrScrubGivenUp) {
 				t.Errorf("the fourth try: %v", err)
 			}
-			if err := s.Scrub(ctx, true); err != nil {
+			if err := s.Scrub(ctx, true, nil); err != nil {
 				t.Fatal(err)
 			}
 			if got := filesHold(t, path, gone...); len(got) > 0 {
@@ -220,7 +248,7 @@ func TestScrubStoppedIsNoTry(t *testing.T) {
 		}
 		return nil
 	})
-	if err := s.Scrub(ctx, false); !errors.Is(err, context.Canceled) {
+	if err := s.Scrub(ctx, false, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("the scrub: %v", err)
 	}
 	if st, err := s.ScrubState(context.Background()); err != nil || !st.Pending || st.Attempts != 0 {
@@ -242,7 +270,7 @@ func TestScrubKilled(t *testing.T) {
 		}
 		s, err := Open(p, fixtureOptions)
 		if err == nil {
-			err = s.Scrub(context.Background(), false)
+			err = s.Scrub(context.Background(), false, nil)
 		}
 		fmt.Println("the scrub ended:", err)
 		return
@@ -275,7 +303,7 @@ func TestScrubKilled(t *testing.T) {
 			if st, err := s.ScrubState(ctx); err != nil || st.Pending && st.Attempts != 1 {
 				t.Errorf("after the kill: %+v, %v", st, err)
 			}
-			if err := s.Scrub(ctx, false); err != nil {
+			if err := s.Scrub(ctx, false, nil); err != nil {
 				t.Fatal(err)
 			}
 			if got := filesHold(t, path, gone...); len(got) > 0 {
@@ -311,7 +339,7 @@ func TestScrubNotDoneWhileAReaderHolds(t *testing.T) {
 			}
 			return tx.QueryRow(`SELECT COUNT(*) FROM orgs`).Scan(&n)
 		})
-		if err := s.Scrub(ctx, false); err == nil || !strings.Contains(err.Error(), "something else is using") {
+		if err := s.Scrub(ctx, false, nil); err == nil || !strings.Contains(err.Error(), "something else is using") {
 			t.Errorf("the scrub: %v", err)
 		}
 		if st, err := s.ScrubState(ctx); err != nil || !st.Pending {

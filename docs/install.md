@@ -232,15 +232,33 @@ waits for 10 seconds at most and is then refused with `503` and the code
 `starting`, which says how far the start is; nodes and browsers ask again by
 themselves. The same is in `/var/lib/sheerglassd/start-progress.json`.
 
-If writing the file anew fails, on a full disk for example, the server starts all
-the same and says so in its log. It needs about three times the size of the
-database in free space. Two more starts try again. After that, do it by hand:
+Both need free space beside the database for a while: up to 4 times its size, and
+3 times for writing it anew alone. As much again must stay free for the apps on
+that disk, 1 GB at most. Without it:
+
+- the encryption doesn't begin, and the server doesn't start. Its log says how
+  much is needed and where. Free the space and start it again;
+- writing the file anew is put off until a start finds the space. The server runs
+  meanwhile, and its log says that old plain text is still in the file.
+
+If another program fills the disk meanwhile, the work stops before it is full,
+and the database is as it was.
+
+If writing the file anew fails in another way, or a start is killed during it, the
+server starts all the same. Two more starts try it again. After that, do it by
+hand:
 
 ```sh
 sudo systemctl stop sheerglassd.socket sheerglassd
 sudo -u sheerglass sheerglassd scrub
 sudo systemctl start sheerglassd.socket sheerglassd
 ```
+
+A state backup, a restore or a rollback that was killed can leave a whole copy of
+the database in that folder (`self-backup-...`, `state.db.restore`,
+`.state.db.restore-...`). Each start removes them, and so does the command. The
+log names those that it can't remove. A copy that you made yourself under another
+name stays.
 
 This cleans the file, not the disk. Blocks that an older release gave back to
 the disk, and those of SQLite's temporary files, which are in the state folder

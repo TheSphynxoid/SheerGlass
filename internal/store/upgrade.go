@@ -76,7 +76,7 @@ func OpenCurrent(ctx context.Context, path string, o Options) (*Store, error) {
 		db.Close()
 		return nil, &SchemaMismatchError{Have: int(v.Int64), Want: latest}
 	}
-	s := &Store{db: db, q: db, ring: ring}
+	s := &Store{db: db, q: db, ring: ring, path: path}
 	if err := s.openKeys(ctx, latest); err != nil {
 		db.Close()
 		return nil, err

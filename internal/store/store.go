@@ -50,6 +50,7 @@ type Store struct {
 	q    Querier
 	tx   bool
 	ring *keyring // shared with every copy bound to a transaction
+	path string   // the database's file, its links followed
 }
 
 // Options is what opening a database needs.
@@ -88,15 +89,26 @@ func (o Options) check() error {
 // migration this build does not know (a *NewerDatabaseError), whatever the
 // key, and then a key that isn't this database's (ErrWrongMasterKey), before
 // it changes anything.
+//
+// Before it encrypts an old database it wants the free space for that
+// (CheckSpace), and stops if the space runs low: a *NoSpaceError, and nothing is
+// changed.
 func Open(path string, o Options) (*Store, error) {
+	return OpenContext(context.Background(), path, o)
+}
+
+// OpenContext is Open that stops when ctx ends. The migration that runs then
+// is undone, and the next open begins it again.
+func OpenContext(ctx context.Context, path string, o Options) (*Store, error) {
 	path, err := resolvePath(path)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := checkSchema(context.Background(), path); err != nil {
+	have, err := checkSchema(ctx, path)
+	if err != nil {
 		return nil, err
 	}
-	if err := CheckKey(context.Background(), path, o); err != nil {
+	if err := CheckKey(ctx, path, o); err != nil {
 		return nil, err
 	}
 	ring, err := newKeyring(o)
@@ -107,24 +119,34 @@ func Open(path string, o Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	encrypts := have > 0 && have < encryptMigration
+	if encrypts {
+		if err := CheckSpace(path, SpaceToEncrypt); err != nil {
+			return nil, fmt.Errorf("store: the database can't be encrypted yet, and nothing was changed: %w", err)
+		}
+	}
 	db, err := openDB(path)
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, q: db, ring: ring}
-	if err := s.migrate(context.Background(), migs, o); err != nil {
+	s := &Store{db: db, q: db, ring: ring, path: path}
+	mctx, done := ctx, func(err error) error { return err }
+	if encrypts {
+		mctx, done = watchSpace(ctx, path, SpaceToEncrypt)
+	}
+	if err := done(s.migrate(mctx, migs, o)); err != nil {
 		db.Close()
 		return nil, err
 	}
 	latest, err := LatestMigration()
 	if err == nil {
-		err = s.openKeys(context.Background(), latest)
+		err = s.openKeys(ctx, latest)
 	}
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	if err := s.FillOrgPrefixes(context.Background()); err != nil {
+	if err := s.FillOrgPrefixes(ctx); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -315,7 +337,7 @@ func (s *Store) Tx(ctx context.Context, fn func(*Store) error) error {
 	if err != nil {
 		return err
 	}
-	if err := fn(&Store{db: s.db, q: tx, tx: true, ring: s.ring}); err != nil {
+	if err := fn(&Store{db: s.db, q: tx, tx: true, ring: s.ring, path: s.path}); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
