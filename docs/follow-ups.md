@@ -121,8 +121,9 @@ listed.
 - **Docker before 25 does not create a container on more than one
   network.** The agent names all of a container's networks when it creates
   it, which API 1.44 was the first to take. docs/install.md asks for Docker
-  25, and the container's error says that Docker is too old, but an app
-  whose own containers run is still `done` while `sg-caddy` is missing. Fix:
+  25 and the agent's log says that Docker is too old, but an app whose own
+  containers run is still `done` while `sg-caddy` is missing, and neither
+  `sheerglass status` nor `ps` says why. Fix:
   fail or warn at the deploy when the ingress node's Docker is too old (the
   node would have to report its API version).
 - **Before Docker 29 one failed inspect can look like a recovery.** The list
