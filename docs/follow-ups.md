@@ -142,7 +142,9 @@ listed.
   stop's event can still say running, and the 60 s check corrects it; an
   apply in that moment keeps the stopped container instead of starting it.
   Four tests of the Docker driver that stop a container and apply at once
-  fail there. Fix: take the state from the inspect too.
+  fail there. Fix: take the state from the inspect too. The same moment
+  before Docker 29 can report a container that has just stopped as running
+  and unhealthy; no alert and no finished deployment comes of it.
 - **A roll can wait about twice the health wait.** The new container has
   the health wait (2 min) to get healthy, then up to the health wait again
   to pass its check after it rejoins its networks; a deploy with several
