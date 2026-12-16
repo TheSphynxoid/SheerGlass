@@ -1420,7 +1420,9 @@ postgres role and database, the backup tags and dump names, and the names
 of Docker objects it makes later), so a deploy after the change finds the
 same data. The old name is free at once for an app made with it on purpose
 ([An app's former name](#an-apps-former-name)), which starts clean, with a
-data identity of its own.
+data identity of its own. Renaming back is refused while a role, a token or an
+agent's access is still limited to what a refused deploy left under that name;
+take it away first.
 
 The first deploy after a rename or a move replaces only what changed for
 another reason, with two exceptions. With telemetry on, a service's

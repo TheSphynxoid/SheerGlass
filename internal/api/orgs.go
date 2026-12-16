@@ -628,7 +628,23 @@ var errNoApps = &ServiceError{Kind: KindInvalid, Message: "a role limited to app
 // is KindNotFound `app "<name>" not found`, so a refusal never tells one
 // from the other. A principal that is no member of the organisation is
 // refused perm first: it reaches no app and has nothing to be hidden from.
-func resolveApps(ctx context.Context, st *store.Store, a Actor, perm authz.Permission, names []string) (ids, kept []string, err error) {
+// The row a refused first deploy left under a former name is no app to give
+// access on (oldName); only taking access away (RemoveMemberAccess, which
+// asks appsByName itself) still reaches it.
+func (s *Service) resolveApps(ctx context.Context, st *store.Store, a Actor, perm authz.Permission, names []string) (ids, kept []string, err error) {
+	if ids, kept, err = appsByName(ctx, st, a, perm, names); err != nil {
+		return nil, nil, err
+	}
+	for _, n := range kept {
+		if err := s.oldName(ctx, st, a, n); err != nil {
+			return nil, nil, err
+		}
+	}
+	return ids, kept, nil
+}
+
+// appsByName is resolveApps for any row, a left-over one too.
+func appsByName(ctx context.Context, st *store.Store, a Actor, perm authz.Permission, names []string) (ids, kept []string, err error) {
 	if len(names) == 0 {
 		return nil, nil, nil
 	}
@@ -775,7 +791,7 @@ func (s *Service) SetMemberAccess(ctx context.Context, a Actor, account string, 
 		// An empty list is no app at all, never the organisation.
 		return MemberChange{}, errNoApps
 	}
-	ids, names, err := resolveApps(ctx, s.st, a, authz.MembersManage, req.Apps)
+	ids, names, err := s.resolveApps(ctx, s.st, a, authz.MembersManage, req.Apps)
 	if err != nil {
 		return MemberChange{}, s.orOldNames(ctx, a, req.Apps, err)
 	}
@@ -837,7 +853,7 @@ func (s *Service) RemoveMemberAccess(ctx context.Context, a Actor, account, app 
 	if app != "" {
 		appNames = []string{app}
 	}
-	ids, _, err := resolveApps(ctx, s.st, a, authz.MembersManage, appNames)
+	ids, _, err := appsByName(ctx, s.st, a, authz.MembersManage, appNames)
 	if err != nil {
 		return MemberChange{}, s.orOldNames(ctx, a, appNames, err)
 	}
@@ -1038,7 +1054,7 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, req InviteRequest) 
 		// An empty list is no app at all, never the organisation.
 		return "", errNoApps
 	}
-	ids, names, err := resolveApps(ctx, s.st, a, authz.MembersInvite, req.Apps)
+	ids, names, err := s.resolveApps(ctx, s.st, a, authz.MembersInvite, req.Apps)
 	if err != nil {
 		return "", s.orOldNames(ctx, a, req.Apps, err)
 	}
@@ -1171,7 +1187,7 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		// answers as an unknown one.
 		now := a
 		now.Access = p
-		ids, apps, err := resolveApps(ctx, tx, now, authz.AppRead, req.Apps)
+		ids, apps, err := s.resolveApps(ctx, tx, now, authz.AppRead, req.Apps)
 		if err != nil {
 			return err
 		}

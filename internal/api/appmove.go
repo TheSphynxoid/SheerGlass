@@ -233,7 +233,7 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 		if err != nil {
 			return err
 		}
-		if err := s.freeOldName(ctx, tx, a, own, to); err != nil {
+		if err := s.freeOldName(ctx, tx, a, own, to, now); err != nil {
 			return err
 		}
 		moved, err := store.RehomeApp(ctx, own, own, app, to, staleBefore, s.vault)

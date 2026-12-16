@@ -477,16 +477,17 @@ func TestRenameBackOverGivenAccess(t *testing.T) {
 	}
 	shop, far := appIDOf(t, f.st, org, "shop"), time.Now().Add(time.Hour)
 	eve := memberActor(t, f.st, org, "eve", RoleViewer)
+	ada := memberActor(t, f.st, org, "ada", RoleViewer) // eve's own tokens go with her role
 	if err := errors.Join(
 		all.SetBindings(ctx, eve.Account, []store.RoleBinding{{RoleID: string(RoleViewer), ScopeKind: store.ScopeKindOrg},
 			{RoleID: string(RoleDeployer), ScopeKind: store.ScopeKindApp, ScopeID: row.ID}}),
-		all.PutGrant(ctx, store.AgentGrant{ID: "g1", OrgID: org, AccountID: eve.Account, ClientID: "c1", Scopes: []string{"read"}, Apps: []string{row.ID}, ExpiresAt: far}),
+		all.PutGrant(ctx, store.AgentGrant{ID: "g1", OrgID: org, AccountID: ada.Account, ClientID: "c1", Scopes: []string{"read"}, Apps: []string{row.ID}, ExpiresAt: far}),
 		all.PutInvite(ctx, store.Invite{Hash: "only", OrgID: org, Role: string(RoleViewer), Apps: []string{row.ID}, ExpiresAt: far}),
 		all.PutInvite(ctx, store.Invite{Hash: "other", OrgID: org, Role: string(RoleViewer), Apps: []string{shop}, ExpiresAt: far}),
 	); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := all.PutAPIToken(ctx, store.APIToken{ID: "t1", Hash: "h1", AccountID: eve.Account, Kind: "personal", Name: "ci", Scopes: []string{"read"}, Apps: []string{row.ID, shop}}); err != nil {
+	if _, err := all.PutAPIToken(ctx, store.APIToken{ID: "t1", Hash: "h1", AccountID: ada.Account, Kind: "personal", Name: "ci", Scopes: []string{"read"}, Apps: []string{row.ID, shop}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range []struct {
@@ -509,7 +510,7 @@ func TestRenameBackOverGivenAccess(t *testing.T) {
 		}
 	}
 	renameTo(t, f, "shop", "storefront")
-	if _, err := f.st.TakeInvite(ctx, "only", time.Now()); !errors.Is(err, store.ErrNotFound) {
+	if _, err := f.st.TakeInvite(ctx, "only", time.Now()); !errors.Is(err, store.ErrInviteInvalid) {
 		t.Errorf("the invite limited to the row: %v", err)
 	}
 	if inv, err := f.st.TakeInvite(ctx, "other", time.Now()); err != nil || !slices.Equal(inv.Apps, []string{shop}) {

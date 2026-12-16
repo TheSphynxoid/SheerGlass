@@ -113,6 +113,12 @@ func (s *Service) consentAppID(ctx context.Context, access authz.Principal, org,
 	if !authorizer.Can(ctx, authz.Request{Principal: access, Permission: authz.AppRead, Org: org, App: id}).Allow {
 		return "", nil
 	}
+	// A left-over row under a former name is no app to give access on.
+	if err := s.oldName(ctx, s.st, Actor{Org: org, Access: access}, name); IsOldName(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
 	return id, nil
 }
 

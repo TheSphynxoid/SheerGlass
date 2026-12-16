@@ -247,13 +247,28 @@ func (s *Service) formerApps(ctx context.Context, st *store.Store, a Actor, name
 // freeOldName drops the row that a refused first deploy left under to, a
 // former name that counts as free, with the passwords made for it, so that a
 // rename (tx's, own its handle) can take the name. Any other app stays, and
-// the rename is refused for it.
-func (s *Service) freeOldName(ctx context.Context, tx *store.Store, a Actor, own *store.Scoped, to string) error {
+// the rename is refused for it. It is refused too while a role, a token or an
+// agent's access is limited to the row: whoever may rename an app may not
+// always take those away, and a token may name other apps as well. Invites
+// and OAuth codes, which nobody can list, go with the row, and its holds
+// expire; no limit is ever narrowed (DropAppAccess).
+func (s *Service) freeOldName(ctx context.Context, tx *store.Store, a Actor, own *store.Scoped, to string, now time.Time) error {
 	id, err := readAppID(ctx, own, to)
 	if err != nil || id == "" {
 		return err
 	}
 	if err := s.oldName(ctx, tx, a, to); err == nil || !IsOldName(err) {
+		return err
+	}
+	given, err := own.AppAccess(ctx, id)
+	if err != nil {
+		return err
+	}
+	if tied := tiedAccess(given); tied != "" {
+		return serviceErr(KindConflict, "access is still limited to %q (%s), left there by a deploy that was refused; "+
+			"take it away first (sheerglass members unset, tokens revoke, grants revoke), then rename again", to, tied)
+	}
+	if _, err := own.DropAppAccess(ctx, id, now); err != nil {
 		return err
 	}
 	ms, err := s.vault.List(ctx, own, to)
@@ -266,6 +281,25 @@ func (s *Service) freeOldName(ctx context.Context, tx *store.Store, a Actor, own
 		}
 	}
 	return own.DropApp(ctx, to, id)
+}
+
+// tiedAccess counts the access of d that somebody has to take away, "" for
+// none. It names no person, token or agent.
+func tiedAccess(d store.Dropped) string {
+	var out []string
+	for _, c := range []struct {
+		n         int
+		one, many string
+	}{{len(d.Bindings), "role", "roles"}, {len(d.Tokens), "token", "tokens"}, {len(d.Grants), "agent's access", "agents' accesses"}} {
+		if c.n > 0 {
+			word := c.many
+			if c.n == 1 {
+				word = c.one
+			}
+			out = append(out, fmt.Sprintf("%d %s", c.n, word))
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // hadName is formerApps for sc, a's handle to read apps, whoever has the
