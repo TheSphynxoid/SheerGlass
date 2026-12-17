@@ -8,6 +8,7 @@ import (
 	"log"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -164,6 +165,50 @@ func (s *Store) seal(ctx context.Context, table, column, org string, row []strin
 }
 
 func (s *Store) unseal(ctx context.Context, table, column, org string, row []string, v atrest.Sealed) ([]byte, error) {
+	b, err := s.unsealOnce(ctx, table, column, org, row, v)
+	if !errors.Is(err, errKeyMissing) {
+		return b, err
+	}
+	// Read outside a transaction, the value may have been sealed again by a
+	// rotation, which then deleted its old key: the row has it anew.
+	now, rerr := s.reread(ctx, table, column, org, row)
+	if rerr != nil || now.IsZero() || sameSealed(now, v) {
+		return nil, err
+	}
+	return s.unsealOnce(ctx, table, column, org, row, now)
+}
+
+func sameSealed(a, b atrest.Sealed) bool {
+	x, _ := a.Value()
+	y, _ := b.Value()
+	xb, _ := x.([]byte)
+	yb, _ := y.([]byte)
+	return bytes.Equal(xb, yb)
+}
+
+// reread reads the value of column in org's row again.
+func (s *Store) reread(ctx context.Context, table, column, org string, row []string) (atrest.Sealed, error) {
+	c, err := sealedColumn(table, column)
+	if err != nil {
+		return atrest.Sealed{}, err
+	}
+	if len(row) != len(c.Row) {
+		return atrest.Sealed{}, errors.New("store: the row's key has the wrong length")
+	}
+	var where []string
+	var args []any
+	if c.Org != "" {
+		where, args = append(where, c.Org+"=?"), append(args, org)
+	}
+	for i, col := range c.Row {
+		where, args = append(where, col+"=?"), append(args, row[i])
+	}
+	var v atrest.Sealed
+	err = s.q.QueryRowContext(ctx, `SELECT `+c.New+` FROM `+c.Table+` WHERE `+strings.Join(where, " AND "), args...).Scan(&v)
+	return v, err
+}
+
+func (s *Store) unsealOnce(ctx context.Context, table, column, org string, row []string, v atrest.Sealed) ([]byte, error) {
 	c, err := sealedColumn(table, column)
 	if err != nil {
 		return nil, err

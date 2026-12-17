@@ -1998,6 +1998,65 @@ that would keep the old one from being put back. The other organisations go on.
   organisation can't be emptied or deleted, and its apps keep their host names
   and subnets, so the new ones need others.
 
+**Rotating the data keys.** Each organisation's records and secrets, and the
+box's own, are encrypted with data keys kept in the state database.
+`sheerglassd rotate-keys` (as the server's user, `sudo -u sheerglass`, or as
+root) replaces every one of them but the hash key, and encrypts every value
+again with the new keys, 50 values to a transaction, while the server runs; a
+write waits for one such batch at most. Each old key is deleted once no value
+needs it. The hash key stays, because the keyed hashes (and the containers'
+config hashes) would change with it: no container is recreated. A run that is
+stopped (a power cut, a full disk) loses nothing: run it again, or let the
+server finish it, at its start and once a minute. It is also the remedy for a
+key that has encrypted very many values: random nonces are safe for about 4
+billion values per key, which no box here comes near. A value that doesn't open
+keeps its old key, and the command names it. The upgrade backups and the
+off-box backups keep the old keys inside their copies of the database, so they
+open as before. Audited as `keys.rotated`, without any key.
+
+**Rotating the master key.** `sudo sheerglassd rotate-keys --master` makes a
+new master key, and with it a new recovery key. Do it when the old key or the
+recovery key may have been seen by someone else. It asks you to confirm, then:
+
+1. writes the new key to `master.key.next` and restarts the server, which then
+   opens the database with either key;
+2. shows the new recovery key, once, and asks you to type it back. Store it
+   outside this box first. Until you have typed it, nothing is under the new
+   key, and the next run shows it again;
+3. wraps the data keys with the new key, in one transaction (audited as
+   `keys.master_rotated`, without any key), keeps the old key in
+   `master.key.old.enc`, encrypted with the new one, puts the new key in place
+   of `master.key`, and restarts the server with it alone;
+4. moves every upgrade backup in `/root/sheerglass-backups` to the new key: the
+   key its database opens with is kept in the folder
+   (`master.key.db.enc`, encrypted with the new key), and only then is the
+   backup's file rewrapped. A rollback, and `decrypt-backup`, make such a
+   database open with the box's key before it is used;
+5. removes `master.key.old.enc` once every backup is done.
+
+The control plane restarts twice; apps keep running. Whatever stops it, the
+server starts with the keys that are there, every backup opens, and the next
+run of the command finishes the work and says so. Until then the server logs
+a warning and an upgrade is refused. It holds the upgrade's lock, so it waits
+for no upgrade or rollback, and they for it.
+
+What the old recovery key still opens:
+
+- **Off-box state backups taken before the rotation.** Their databases are
+  under the old key, and the repository keeps the restic key that the old
+  recovery key gives (the next state backup adds the new one). Keep the old
+  recovery key for as long as you may restore one of them. To give those
+  snapshots up, remove the old key from the repository: `restic key list`
+  shows the keys, and `restic key remove <id>` removes the one that is not the
+  new recovery key's (open the repository with the new recovery key's
+  password, or the target's own).
+- **Upgrade backups of before v0.20.0 that still hold a copy of the key**
+  (`master.key` beside `state.db`, waiting for `check-recovery-key`). They keep
+  their own copy; a rollback to one makes its database open with the box's key
+  and leaves the box's key in place.
+
+Nothing on this box opens with the old key alone after the rotation.
+
 **The state database is missing.** `serve` doesn't start when
 `/var/lib/sheerglassd/state.db` is missing or empty while the master key is
 there. An empty control plane would look healthy with every organisation

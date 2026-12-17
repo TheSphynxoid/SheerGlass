@@ -358,3 +358,26 @@ func readFull(src io.Reader, b []byte) (int, error) {
 	}
 	return n, nil
 }
+
+// FileKeyID is the id of the master key whose wrapping key the encrypted file
+// src's key is sealed with: which master key opens it. It reads only the
+// header.
+func FileKeyID(src io.Reader) (KeyID, error) {
+	header := make([]byte, fileHeaderSize)
+	n, err := readFull(src, header)
+	if err != nil {
+		return KeyID{}, fmt.Errorf("atrest: read the encrypted file: %w", err)
+	}
+	if isNewer(header[:n], fileMagic) {
+		return KeyID{}, ErrNewerVersion
+	}
+	if n < fileHeaderSize || !bytes.HasPrefix(header, fileMagic) {
+		return KeyID{}, fmt.Errorf("%w: it does not start as an encrypted file", ErrCannotOpen)
+	}
+	var s Sealed
+	if err := s.Scan(header[fileMagicSize:]); err != nil {
+		return KeyID{}, fmt.Errorf("%w: its header is damaged", ErrCannotOpen)
+	}
+	id, _ := s.KeyID()
+	return id, nil
+}

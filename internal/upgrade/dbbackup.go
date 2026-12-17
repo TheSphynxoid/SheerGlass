@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -268,15 +269,39 @@ func (c *comparer) Write(p []byte) (int, error) {
 var errNotOpened = errors.New("the backup's database can't be opened")
 
 // openBackupDB writes the database of the backup in dir beside the present one,
-// ready to take its place, and returns that file.
+// ready to take its place, and returns that file. A database from before a
+// rotation of the master key is made to open with the present one.
 func (u *Upgrader) openBackupDB(dir string, m *manifest) (string, error) {
+	ctx := context.Background()
 	if m.Format != formatV2 {
 		in, err := os.Open(filepath.Join(dir, plainDB))
 		if err != nil {
 			return "", err
 		}
 		defer in.Close()
-		return writeBesideDB(u.Paths.StateDB, func(w io.Writer) error { _, err := io.Copy(w, in); return err })
+		p, err := writeBesideDB(u.Paths.StateDB, func(w io.Writer) error { _, err := io.Copy(w, in); return err })
+		if err != nil {
+			return "", err
+		}
+		// Its own copy of the key is put back only where the box has none:
+		// after a rotation of the master key, the database is made to open
+		// with the box's instead.
+		kc, err := os.ReadFile(filepath.Join(dir, keyCopy))
+		if err == nil {
+			var current []byte
+			if current, err = LoadMasterKey(u.Paths.MasterKey); err == nil {
+				err = rewrapRestored(ctx, p, kc, current)
+			} else if errors.Is(err, os.ErrNotExist) {
+				err = nil
+			}
+		} else if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err != nil {
+			os.Remove(p)
+			return "", fmt.Errorf("%w: %w", errNotOpened, err)
+		}
+		return p, nil
 	}
 	fail := func(err error) (string, error) {
 		hint := ""
@@ -285,16 +310,16 @@ func (u *Upgrader) openBackupDB(dir string, m *manifest) (string, error) {
 		}
 		return "", fmt.Errorf("%w: %w%s", errNotOpened, err, hint)
 	}
-	master, err := LoadMasterKey(u.Paths.MasterKey)
+	masters, err := BoxMasters(u.Paths.MasterKey)
 	if err != nil {
 		return fail(err)
 	}
-	id, err := keyID(master)
+	file, db, err := backupKeys(dir, m, masters)
 	if err != nil {
+		if strings.Contains(err.Error(), "another master key") {
+			err = fmt.Errorf("it was encrypted with another master key than %s", u.Paths.MasterKey)
+		}
 		return fail(err)
-	}
-	if id != m.KeyID {
-		return fail(fmt.Errorf("it was encrypted with another master key than %s", u.Paths.MasterKey))
 	}
 	in, err := os.Open(filepath.Join(dir, encryptedDB))
 	if err != nil {
@@ -302,9 +327,13 @@ func (u *Upgrader) openBackupDB(dir string, m *manifest) (string, error) {
 	}
 	defer in.Close()
 	p, err := writeBesideDB(u.Paths.StateDB, func(w io.Writer) error {
-		return atrest.DecryptFile(w, in, master, m.Label+"/"+encryptedDB)
+		return atrest.DecryptFile(w, in, file, m.Label+"/"+encryptedDB)
 	})
 	if err != nil {
+		return fail(err)
+	}
+	if err := rewrapRestored(ctx, p, db, masters[0]); err != nil {
+		os.Remove(p)
 		return fail(err)
 	}
 	return p, nil

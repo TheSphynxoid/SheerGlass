@@ -14,7 +14,7 @@ import (
 
 func TestCheckRecoveryKey(t *testing.T) {
 	b := newBox(t)
-	master, err := secrets.LoadMasterKey(filepath.Join(b.dir, "state", "master.key"))
+	master, err := secrets.ReadMasterKey(filepath.Join(b.dir, "state", "master.key"))
 	if err != nil {
 		t.Fatal(err)
 	}

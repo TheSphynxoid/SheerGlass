@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -251,10 +252,13 @@ func DecryptBackup(dir, out string, master []byte) (string, error) {
 	if !m.DB {
 		return "", fmt.Errorf("the backup %s holds no database: that upgrade ended before it was copied", dir)
 	}
-	if id, err := keyID(master); err != nil {
+	file, db, err := backupKeys(dir, m, [][]byte{master})
+	if err != nil {
+		if strings.Contains(err.Error(), "another master key") {
+			return "", errors.New("this is not the key that the backup was encrypted with. " +
+				"A rotation of the master key (rotate-keys --master) moves the backups on the box to the new key: then give the recovery key of after it")
+		}
 		return "", err
-	} else if id != m.KeyID {
-		return "", errors.New("this is not the key that the backup was encrypted with")
 	}
 	if _, err := os.Lstat(out); err == nil {
 		return "", fmt.Errorf("%s already exists; nothing was written", out)
@@ -269,11 +273,15 @@ func DecryptBackup(dir, out string, master []byte) (string, error) {
 		return "", err
 	}
 	defer os.Remove(tmp.Name())
-	err = atrest.DecryptFile(io.Writer(tmp), in, master, m.Label+"/"+encryptedDB)
+	err = atrest.DecryptFile(io.Writer(tmp), in, file, m.Label+"/"+encryptedDB)
 	if err == nil {
 		err = tmp.Sync()
 	}
 	if err = errors.Join(err, tmp.Close()); err != nil {
+		return "", fmt.Errorf("decrypt %s: %w", filepath.Join(dir, encryptedDB), err)
+	}
+	// From before a rotation of the master key: made to open with the key given.
+	if err := rewrapRestored(context.Background(), tmp.Name(), db, master); err != nil {
 		return "", fmt.Errorf("decrypt %s: %w", filepath.Join(dir, encryptedDB), err)
 	}
 	// A link never replaces a file that came meanwhile; a rename can, so it is

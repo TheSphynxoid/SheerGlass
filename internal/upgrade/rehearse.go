@@ -23,6 +23,9 @@ type Rehearsal struct {
 // later, and makes the working folder. Nothing on the box has changed, and
 // nothing is stopped, when it refuses.
 func (u *Upgrader) prepareDB(ctx context.Context) error {
+	if err := u.refuseUnfinishedRotation(); err != nil {
+		return err
+	}
 	var err error
 	if u.master, err = LoadMasterKey(u.Paths.MasterKey); err != nil {
 		return fmt.Errorf("refused: without the master key the database's backup can't be encrypted: %w; nothing was changed", err)

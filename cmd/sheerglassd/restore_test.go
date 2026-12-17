@@ -107,7 +107,7 @@ func lostBoxWith(t *testing.T, restic, repo, ownerPassword string, change func(*
 	if m == nil {
 		t.Fatalf("no recovery key in init's output:\n%s", out.String())
 	}
-	master, err := secrets.LoadMasterKey(filepath.Join(b.state, masterKeyFile))
+	master, err := secrets.ReadMasterKey(filepath.Join(b.state, masterKeyFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestRestoreRebuildsALostBoxFromItsStateBackup(t *testing.T) {
 	if !strings.Contains(out, "decrypts the restored vault") || !strings.Contains(out, "sheerglass backup restore") {
 		t.Errorf("output:\n%s", out)
 	}
-	master, err := secrets.LoadMasterKey(filepath.Join(b.state, masterKeyFile))
+	master, err := secrets.ReadMasterKey(filepath.Join(b.state, masterKeyFile))
 	if err != nil {
 		t.Fatal(err)
 	}

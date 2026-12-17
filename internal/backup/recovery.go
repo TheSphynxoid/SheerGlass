@@ -61,11 +61,16 @@ var ErrNoRecoveryKey = errors.New("the recovery key cannot open the state backup
 const recoveryPasswordFile = "recovery-password"
 
 // ensureRecoveryKey makes sure t's repository has a key the recovery
-// password opens: it tries the recovery password, and when that fails adds
-// it as a new key (restic key add, authorised by t's own password), then
-// checks it opens. dir is a private directory for the password file.
-func (s *Self) ensureRecoveryKey(ctx context.Context, t model.BackupTarget, dir string) error {
-	pw, err := SelfRecoveryPassword(s.Master)
+// password of master opens: it tries the recovery password, and when that
+// fails adds it as a new key (restic key add, authorised by t's own password),
+// then checks it opens. dir is a private directory for the password file.
+//
+// After a rotation of the master key the old recovery key's restic key stays,
+// so snapshots from before it still open with the old recovery key alone
+// (their databases need it): see "Rotating the master key" in
+// docs/install.md for how to remove it.
+func (s *Self) ensureRecoveryKey(ctx context.Context, t model.BackupTarget, dir string, master []byte) error {
+	pw, err := SelfRecoveryPassword(master)
 	if err != nil {
 		return err
 	}

@@ -80,6 +80,9 @@ subcommands:
                                encrypt the older upgrade backups and remove their copies of the key
   decrypt-backup FOLDER --out FILE [--recovery-key-stdin]
                                write the encrypted database of an upgrade's backup to a file
+  rotate-keys [--master]       encrypt every value again with new data keys, as the server's user or
+                               root, while the server runs; --master (as root): a new master key and
+                               recovery key, which you type back before anything uses it
   scrub                        remove the plain text of before v0.19.0 from the state database, when
                                the server gave it up; as the server's user, with the server stopped
   version                      print the build's version
@@ -158,6 +161,8 @@ func runCommand(args []string, out io.Writer) error {
 		return runCheckRecoveryKey(args[1:], out)
 	case "decrypt-backup":
 		return runDecryptBackup(args[1:], out)
+	case "rotate-keys":
+		return runRotateKeys(args[1:], out)
 	case "scrub":
 		return runScrub(args[1:], out)
 	case "version", "--version":
@@ -495,6 +500,11 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	}
 	s.shutdown = ctx
 	defer s.st.Close()
+	warnUnfinishedRotation(f.cfg.StateDir, logw)
+	rctx, stopRotations := context.WithCancel(ctx)
+	rotations := make(chan struct{})
+	go func() { defer close(rotations); finishRotations(rctx, s.st, clock.Real, logw) }()
+	defer func() { stopRotations(); <-rotations }() // before the store is closed
 	srv, loop, err := s.start(ctx, logw)
 	if err != nil {
 		return err
@@ -753,11 +763,12 @@ func (s *server) start(ctx context.Context, logw io.Writer) (*api.Server, *selfB
 	}
 	var srv *api.Server
 	self := &backup.Self{
-		Store:   s.st,
-		Restic:  &backup.Restic{Runner: backup.ExecRunner{Path: s.cfg.ResticPath}, DataRoot: s.cfg.StateDir},
-		TempDir: s.cfg.StateDir,
-		Master:  s.master,
-		Org:     org,
+		Store:      s.st,
+		Restic:     &backup.Restic{Runner: backup.ExecRunner{Path: s.cfg.ResticPath}, DataRoot: s.cfg.StateDir},
+		TempDir:    s.cfg.StateDir,
+		Master:     s.master,
+		MasterNext: s.masterNext,
+		Org:        org,
 		Target: func(ctx context.Context) (*model.BackupTarget, error) {
 			return srv.SelfBackupTarget(ctx, org)
 		},
@@ -831,22 +842,44 @@ type server struct {
 	// public is the public listener's state (the zero value: off).
 	public publicState
 	// master is the vault's master key: the state backup's recovery key
-	// password is derived from it.
-	master []byte
+	// password is derived from it. masterNext is the next one while a
+	// rotation of it is unfinished.
+	master, masterNext []byte
 }
 
 // loadMaster reads the master key of the state in stateDir. It never makes
 // one: a new key opens nothing in an existing database.
 func loadMaster(stateDir string) ([]byte, error) {
+	keys, err := loadMasters(stateDir)
+	return keys.current, err
+}
+
+// masterKeys is the box's master key, and the next one while a rotation of
+// it is unfinished (nil otherwise).
+type masterKeys struct{ current, next []byte }
+
+// options is the store's options with both keys.
+func (k masterKeys) options() store.Options {
+	o := dbOptions(k.current)
+	o.MasterNext = k.next
+	return o
+}
+
+// loadMasters is loadMaster with the next key of an unfinished rotation.
+func loadMasters(stateDir string) (masterKeys, error) {
 	path := filepath.Join(stateDir, masterKeyFile)
-	master, err := secrets.LoadMasterKey(path)
+	_, err := secrets.ReadMasterKey(path)
 	if err == nil {
-		return master, nil
+		master, next, err := secrets.LoadMasterKey(stateDir)
+		if err != nil {
+			return masterKeys{}, err // master.key.next's, which names what to do
+		}
+		return masterKeys{master, next}, nil
 	}
 	if _, dbErr := os.Lstat(filepath.Join(stateDir, stateDB)); errors.Is(err, os.ErrNotExist) && errors.Is(dbErr, os.ErrNotExist) {
-		return nil, fmt.Errorf("there is no state in %s (run `sheerglassd init` first): %w", stateDir, err)
+		return masterKeys{}, fmt.Errorf("there is no state in %s (run `sheerglassd init` first): %w", stateDir, err)
 	}
-	return nil, fmt.Errorf("the master key %s can't be used, and without it the state database can't be opened; nothing was changed: %w. "+
+	return masterKeys{}, fmt.Errorf("the master key %s can't be used, and without it the state database can't be opened; nothing was changed: %w. "+
 		"Make the file readable, or put this box's own key back, from a copy or from the recovery key: "+
 		"see \"The master key is missing\" in docs/install.md", path, err)
 }
@@ -867,7 +900,8 @@ type stateFiles struct {
 	cfg    *config.Server
 	legacy *config.Legacy
 	master []byte
-	locked bool // no other process uses the state folder
+	next   []byte // a rotation's next master key, while it is unfinished
+	locked bool   // no other process uses the state folder
 }
 
 // readState loads the bootstrap config at cfgPath and the master key, and
@@ -884,7 +918,7 @@ func readState(cfgPath string) (*stateFiles, error) {
 	if err != nil {
 		return nil, err
 	}
-	master, err := loadMaster(cfg.StateDir)
+	keys, err := loadMasters(cfg.StateDir)
 	if err != nil {
 		return nil, err
 	}
@@ -897,7 +931,7 @@ func readState(cfgPath string) (*stateFiles, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return &stateFiles{cfg: cfg, legacy: legacy, master: master}, nil
+	return &stateFiles{cfg: cfg, legacy: legacy, master: keys.current, next: keys.next}, nil
 }
 
 // openStore is store.OpenContext; tests replace it.
@@ -920,7 +954,7 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 // logw. The caller closes s.st.
 func (f *stateFiles) open(ctx context.Context, report func(phase string, done, total int64), logw io.Writer) (*server, error) {
 	cfg := f.cfg
-	o := dbOptions(f.master)
+	o := masterKeys{f.master, f.next}.options()
 	o.Progress = report
 	st, err := openStore(ctx, filepath.Join(cfg.StateDir, stateDB), o)
 	if full := new(store.NoSpaceError); errors.As(err, &full) && !full.Stopped {
@@ -944,6 +978,7 @@ func (f *stateFiles) open(ctx context.Context, report func(phase string, done, t
 		st.Close()
 		return nil, err
 	}
+	s.masterNext = f.next
 	if cfg.PublicListen != "" {
 		snap, err := s.holder.For(ctx, cfg.OrgDefault)
 		if err == nil {

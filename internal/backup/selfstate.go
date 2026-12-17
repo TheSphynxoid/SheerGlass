@@ -111,7 +111,12 @@ type Self struct {
 	// Master is the vault's master key: the recovery key's password on
 	// the target's repository is derived from it (SelfRecoveryPassword).
 	Master []byte
-	Org    string // the org the runs are recorded and tagged under
+	// MasterNext is the next master key while a rotation of it is unfinished
+	// (nil otherwise). The database's keys may be wrapped by either, so the
+	// repository gets the recovery key of both: whichever key a snapshot's
+	// database needs also opens the repository.
+	MasterNext []byte
+	Org        string // the org the runs are recorded and tagged under
 	// Target returns the off-box target with its password; nil, nil when
 	// none is configured. Its errors never carry the password.
 	Target func(ctx context.Context) (*model.BackupTarget, error)
@@ -163,8 +168,10 @@ func (s *Self) Once(ctx context.Context) (Result, bool) {
 		if t != nil {
 			err = scrub(err, t.Password)
 		}
-		if pw, perr := SelfRecoveryPassword(s.Master); perr == nil {
-			err = scrub(err, pw)
+		for _, m := range [][]byte{s.Master, s.MasterNext} {
+			if pw, perr := SelfRecoveryPassword(m); m != nil && perr == nil {
+				err = scrub(err, pw)
+			}
 		}
 		r.Error = err.Error()
 		s.logf("sheerglassd: backup of the state database failed: %s", r.Error)
@@ -203,8 +210,13 @@ func (s *Self) backup(ctx context.Context, t model.BackupTarget) (int64, error) 
 	s.prune(ctx, t)
 	// A backup the recovery key cannot open is no use once the box is
 	// lost: the run fails until the repository has the recovery key.
-	if err := s.ensureRecoveryKey(ctx, t, dir); err != nil {
-		return 0, err
+	for _, m := range [][]byte{s.Master, s.MasterNext} {
+		if m == nil {
+			continue
+		}
+		if err := s.ensureRecoveryKey(ctx, t, dir, m); err != nil {
+			return 0, err
+		}
 	}
 	return s.Restic.Size(ctx, t, tags)
 }

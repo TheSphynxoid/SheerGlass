@@ -1,0 +1,407 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
+)
+
+// madeUpNextMaster is the master key every test rotation makes.
+var madeUpNextMaster = bytes.Repeat([]byte{0x6b}, atrest.KeySize)
+
+// fakeRestarts records rotate-keys' systemctl calls.
+type fakeRestarts struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (f *fakeRestarts) Systemctl(_ context.Context, args ...string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, strings.Join(args, " "))
+	return nil
+}
+
+// rotBox is a box with three upgrade backups, each with a copy of its
+// database, and rotate-keys' use of the box replaced.
+type rotBox struct {
+	*box
+	state, backups, lock string
+	old                  []byte
+	restarts             *fakeRestarts
+}
+
+func newRotBox(t *testing.T) *rotBox {
+	t.Helper()
+	b := &rotBox{box: newBox(t), backups: filepath.Join(t.TempDir(), "backups"), lock: filepath.Join(t.TempDir(), "upgrade.lock")}
+	b.state = filepath.Join(b.dir, "state")
+	var err error
+	if b.old, err = secrets.ReadMasterKey(filepath.Join(b.state, masterKeyFile)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		copy := filepath.Join(t.TempDir(), "copy.db")
+		if err := b.st.Backup(context.Background(), copy); err != nil {
+			t.Fatal(err)
+		}
+		db, err := os.ReadFile(copy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbBackupFolder(t, filepath.Join(b.backups, fmt.Sprintf("2026120%dT000000Z", i+1)), db, b.old, i)
+	}
+	b.restarts = &fakeRestarts{}
+	b.replace(t)
+	return b
+}
+
+// dbBackupFolder is backupFolder with a database in it.
+func dbBackupFolder(t *testing.T, dir string, db, master []byte, n int) {
+	t.Helper()
+	key, err := atrest.MasterKey(master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := fmt.Sprintf("upgrade-backup/012345678%07x", n)
+	var enc bytes.Buffer
+	if err := atrest.EncryptFile(&enc, bytes.NewReader(db), master, label+"/state.db.enc"); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := json.Marshal(map[string]any{"format": 2, "key_id": key.ID().String(), "label": label, "db": true, "from": "v0.20.0",
+		"time": "2026-12-16T10:00:00Z", "db_time": "2026-12-16T10:00:00Z"})
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for f, b := range map[string][]byte{"state.db.enc": enc.Bytes(), "manifest.v2.json": m} {
+		if err := os.WriteFile(filepath.Join(dir, f), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// replace puts the test's own lock, systemctl and key in rotate-keys' way.
+func (b *rotBox) replace(t *testing.T) {
+	oldLock, oldSD, oldRoot, oldNew, oldIn, oldOut, oldAt := rotateLockFile, rotateSystemd, rotateAsRoot, newMasterKey, stdin, promptOut, rotateAt
+	t.Cleanup(func() {
+		rotateLockFile, rotateSystemd, rotateAsRoot, newMasterKey, stdin, promptOut, rotateAt = oldLock, oldSD, oldRoot, oldNew, oldIn, oldOut, oldAt
+	})
+	rotateLockFile, rotateSystemd, promptOut = b.lock, b.restarts, io.Discard
+	rotateAsRoot = func() bool { return true }
+	newMasterKey = func() ([]byte, string, error) {
+		return bytes.Clone(madeUpNextMaster), secrets.RecoveryKey(madeUpNextMaster), nil
+	}
+}
+
+// rotate runs rotate-keys --master, with typed as what the person types.
+func (b *rotBox) rotate(typed string) (string, error) {
+	stdin = strings.NewReader(typed)
+	var out bytes.Buffer
+	err := run([]string{"rotate-keys", "--master", "-config", b.cfg, "--backups", b.backups}, &out)
+	return out.String(), err
+}
+
+func answers(key []byte) string { return "yes\n" + secrets.RecoveryKey(key) + "\n" }
+
+// starts reports whether the server would start: its keys open the database.
+func (b *rotBox) starts(t *testing.T) error {
+	t.Helper()
+	keys, err := loadMasters(b.state)
+	if err != nil {
+		return err
+	}
+	st, err := store.OpenCurrent(context.Background(), filepath.Join(b.state, stateDB), keys.options())
+	if err != nil {
+		return err
+	}
+	return st.Close()
+}
+
+// backupsOpen reports whether every backup decrypts, with one of the box's
+// keys, to a database that opens with that key.
+func (b *rotBox) backupsOpen(t *testing.T, masters [][]byte) error {
+	t.Helper()
+	ents, err := os.ReadDir(b.backups)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		var errs []error
+		ok := false
+		for i, m := range masters {
+			out := filepath.Join(t.TempDir(), fmt.Sprintf("db-%d", i))
+			_, err := upgrade.DecryptBackup(filepath.Join(b.backups, e.Name()), out, m)
+			if err == nil {
+				err = store.CheckKey(context.Background(), out, store.Options{Master: m})
+			}
+			if err == nil {
+				ok = true
+				break
+			}
+			errs = append(errs, err)
+		}
+		if !ok {
+			return fmt.Errorf("%s: %w", e.Name(), errors.Join(errs...))
+		}
+	}
+	return nil
+}
+
+// finished checks the box after a whole rotation.
+func (b *rotBox) finished(t *testing.T) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(b.state, masterKeyFile))
+	if err != nil || !bytes.Equal(got, madeUpNextMaster) {
+		t.Errorf("master.key is not the new key: %v", err)
+	}
+	for _, n := range []string{secrets.NextMasterKeyFile, secrets.OldMasterKeyFile, secrets.NextMasterKeyFile + ".tmp"} {
+		if _, err := os.Stat(filepath.Join(b.state, n)); err == nil {
+			t.Errorf("%s is left", n)
+		}
+	}
+	if err := store.CheckKey(context.Background(), filepath.Join(b.state, stateDB), store.Options{Master: madeUpNextMaster}); err != nil {
+		t.Errorf("the database doesn't open with the new key: %v", err)
+	}
+	if err := store.CheckKey(context.Background(), filepath.Join(b.state, stateDB), store.Options{Master: b.old}); !errors.Is(err, store.ErrWrongMasterKey) {
+		t.Errorf("the database opens with the old key: %v", err)
+	}
+	if err := b.backupsOpen(t, [][]byte{madeUpNextMaster}); err != nil {
+		t.Errorf("a backup doesn't open with the new key alone: %v", err)
+	}
+	if err := b.starts(t); err != nil {
+		t.Errorf("the server wouldn't start: %v", err)
+	}
+}
+
+// masterRotationSteps are rotate-keys --master's stop points, in order.
+var masterRotationSteps = []string{"next written", "server knows both keys", "data keys rewrapped", "old key kept", "new key in place",
+	"server restarted", "backups rewrapped", "old key removed"}
+
+// Stopped at every step, the server starts with the keys there (the data keys
+// open), every backup opens with one of them, and the next run finishes.
+func TestMasterRotationInterruptedAnywhere(t *testing.T) {
+	if root := os.Getenv("SG_ROTATE_KILL_CFG"); root != "" {
+		killedRotation(t)
+		return
+	}
+	for _, step := range masterRotationSteps {
+		t.Run(step, func(t *testing.T) {
+			b := newRotBox(t)
+			cmd := exec.Command(os.Args[0], "-test.run=^TestMasterRotationInterruptedAnywhere$")
+			cmd.Env = append(os.Environ(), "SG_ROTATE_KILL_CFG="+b.cfg, "SG_ROTATE_KILL_AT="+step,
+				"SG_ROTATE_KILL_BACKUPS="+b.backups, "SG_ROTATE_KILL_LOCK="+b.lock)
+			out, err := cmd.CombinedOutput()
+			if ee := new(exec.ExitError); !errors.As(err, &ee) || ee.ExitCode() != 77 {
+				t.Fatalf("it wasn't stopped at that step: %v\n%s", err, out)
+			}
+			if err := b.starts(t); err != nil {
+				t.Fatalf("the server wouldn't start: %v", err)
+			}
+			masters, err := upgrade.BoxMasters(filepath.Join(b.state, masterKeyFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.backupsOpen(t, masters); err != nil {
+				t.Fatalf("a backup doesn't open: %v", err)
+			}
+			said, err := b.rotate(answers(madeUpNextMaster))
+			if err != nil {
+				t.Fatalf("the next run: %v\n%s", err, said)
+			}
+			if step != masterRotationSteps[len(masterRotationSteps)-1] && !strings.Contains(said, "unfinished") {
+				t.Errorf("the next run didn't say that one was unfinished:\n%s", said)
+			}
+			b.finished(t)
+		})
+	}
+}
+
+// killedRotation is the process TestMasterRotationInterruptedAnywhere stops.
+func killedRotation(t *testing.T) {
+	b := &rotBox{box: &box{cfg: os.Getenv("SG_ROTATE_KILL_CFG")}, backups: os.Getenv("SG_ROTATE_KILL_BACKUPS"),
+		lock: os.Getenv("SG_ROTATE_KILL_LOCK"), restarts: &fakeRestarts{}}
+	b.replace(t)
+	at := os.Getenv("SG_ROTATE_KILL_AT")
+	rotateAt = func(step string) {
+		if step == at {
+			os.Exit(77)
+		}
+	}
+	said, err := b.rotate(answers(madeUpNextMaster))
+	t.Fatalf("not stopped: %v\n%s", err, said)
+}
+
+// A whole run: the person confirms, sees the new recovery key once, types it
+// back; the server restarts before anything is under the new key and after;
+// it is audited without key material.
+func TestRecoveryKeyShownOnce(t *testing.T) {
+	b := newRotBox(t)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	recovery := secrets.RecoveryKey(madeUpNextMaster)
+	said, err := b.rotate(answers(madeUpNextMaster))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	if n := strings.Count(said, recovery); n != 1 {
+		t.Errorf("the recovery key is shown %d times", n)
+	}
+	if strings.Contains(said, secrets.RecoveryKey(b.old)) {
+		t.Error("the old recovery key is shown")
+	}
+	b.finished(t)
+	if want := []string{"try-restart sheerglassd.service", "try-restart sheerglassd.service"}; !slices.Equal(b.restarts.calls, want) {
+		t.Errorf("systemctl %q", b.restarts.calls)
+	}
+	st, err := store.Open(filepath.Join(b.state, stateDB), store.Options{Master: madeUpNextMaster})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	es, err := audit.New(st).List(context.Background(), st.For(store.NewScope(platformAuditOrg, store.AppSet{All: true})), audit.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range es {
+		found = found || e.Action == "keys.master_rotated"
+		text := fmt.Sprintf("%v %v", e.Data, e.Target)
+		for _, secret := range []string{recovery, strings.ReplaceAll(recovery, "-", ""), string(madeUpNextMaster), string(b.old), secrets.RecoveryKey(b.old)} {
+			if strings.Contains(text, secret) {
+				t.Errorf("key material in the audit entry %s", e.Action)
+			}
+		}
+	}
+	if !found {
+		t.Error("not audited")
+	}
+	for _, secret := range []string{recovery, strings.ReplaceAll(recovery, "-", "")} {
+		if strings.Contains(logged.String(), secret) {
+			t.Error("the recovery key is in the log")
+		}
+	}
+}
+
+// A wrong recovery key typed back, or none, changes nothing that the old key
+// alone can't open; the new key is shown again by the next run.
+func TestMasterRotationNeedsTheNewRecoveryKey(t *testing.T) {
+	b := newRotBox(t)
+	for _, typed := range []string{"yes\n" + secrets.RecoveryKey(b.old) + "\n", "yes\n", "no\n", ""} {
+		said, err := b.rotate(typed)
+		if err == nil {
+			t.Fatalf("%q: no error\n%s", typed, said)
+		}
+		if strings.Contains(err.Error(), secrets.RecoveryKey(madeUpNextMaster)) || strings.Contains(err.Error(), secrets.RecoveryKey(b.old)) {
+			t.Error("a recovery key is in the error")
+		}
+		if err := store.CheckKey(context.Background(), filepath.Join(b.state, stateDB), store.Options{Master: b.old}); err != nil {
+			t.Errorf("%q: the old key alone doesn't open the database any more: %v", typed, err)
+		}
+		if err := b.backupsOpen(t, [][]byte{b.old}); err != nil {
+			t.Errorf("%q: %v", typed, err)
+		}
+	}
+	if said, err := b.rotate(answers(madeUpNextMaster)); err != nil || !strings.Contains(said, secrets.RecoveryKey(madeUpNextMaster)) {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	b.finished(t)
+}
+
+// While one rotation (or an upgrade) holds the lock, another is refused and
+// changes nothing.
+func TestOneRotationAtATime(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the upgrade's lock is Linux's")
+	}
+	b := newRotBox(t)
+	release, err := upgrade.TryLock(b.lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	before := dirFiles(t, b.state)
+	if _, err := b.rotate(answers(madeUpNextMaster)); err == nil || !strings.Contains(err.Error(), "is running") {
+		t.Errorf("err = %v", err)
+	}
+	if !mapsEqual(dirFiles(t, b.state), before) {
+		t.Error("something changed")
+	}
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// rotate-keys --master is root's; the data keys' rotation is the server
+// user's too, and finishes while the server's own store is open.
+func TestRotateKeysCommand(t *testing.T) {
+	b := newRotBox(t)
+	rotateAsRoot = func() bool { return false }
+	if _, err := b.rotate(answers(madeUpNextMaster)); err == nil || !strings.Contains(err.Error(), "as root") {
+		t.Errorf("--master as another user: %v", err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"rotate-keys", "-config", b.cfg}, &out); err != nil || !strings.Contains(out.String(), "Done") {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	st, err := openBoxState(t, b.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if s, err := st.RotationState(context.Background()); err != nil || s.Rotated != 0 {
+		t.Errorf("%+v, %v", s, err)
+	}
+	es, err := audit.New(st).List(context.Background(), st.For(store.NewScope(platformAuditOrg, store.AppSet{All: true})), audit.Filter{Action: "keys.rotated"})
+	if err != nil || len(es) != 1 {
+		t.Errorf("audited %d times, %v", len(es), err)
+	}
+	// The server's own store still reads and writes.
+	if _, err := b.st.EnsureOrg(context.Background(), "neworg"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The server finishes a rotation that rotate-keys left.
+func TestServerFinishesARotation(t *testing.T) {
+	b := newRotBox(t)
+	if _, err := b.st.StartRotation(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var logw bytes.Buffer
+	if stuck := finishRotationNow(context.Background(), b.st, &logw); stuck {
+		t.Fatal(logw.String())
+	}
+	if s, err := b.st.RotationState(context.Background()); err != nil || s.Rotated != 0 || !strings.Contains(logw.String(), "finished") {
+		t.Errorf("%+v, %v\n%s", s, err, logw.String())
+	}
+}

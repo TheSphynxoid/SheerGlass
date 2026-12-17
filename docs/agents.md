@@ -2126,6 +2126,17 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   rollback by hand ("Rolling back by hand" in install.md). Never ask for the
   recovery key in a chat: the person types it. Env values of before v0.19.0 are
   plain text in that file, so remove it afterwards.
+- `sudo -u sheerglass sheerglassd rotate-keys` encrypts every value of the state
+  database again with new data keys while the server runs, and deletes the old
+  keys. The hash key stays, so no container is recreated. A run that stopped is
+  finished by the next one or by the server ("Rotating the data keys" in
+  install.md).
+- `sudo sheerglassd rotate-keys --master` makes a new master key and recovery
+  key. The person confirms, sees the new recovery key once and types it back:
+  never ask for either key in a chat, and don't run it for them unattended. The
+  control plane restarts twice. Off-box state backups from before it still need
+  the old recovery key ("Rotating the master key" in install.md). While one is
+  unfinished, an upgrade is refused: run the command again.
 - `sudo -u sheerglass sheerglassd scrub` removes the plain text of before
   v0.19.0 from the state database's file. `serve` does that once by itself, so it
   is needed only when the log says that it gave up. It refuses while the server

@@ -1148,11 +1148,14 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 			return err
 		}
 		if m.Format != formatV2 {
-			if _, err := copyIfExists(filepath.Join(dir, keyCopy), u.Paths.MasterKey); err != nil {
-				return err
-			}
-			if err := chownLike(u.Paths.StateDB, u.Paths.MasterKey); err != nil {
-				return err
+			// The box's own key stays: openBackupDB made the database open with it.
+			if !fileExists(u.Paths.MasterKey) {
+				if _, err := copyIfExists(filepath.Join(dir, keyCopy), u.Paths.MasterKey); err != nil {
+					return err
+				}
+				if err := chownLike(u.Paths.StateDB, u.Paths.MasterKey); err != nil {
+					return err
+				}
 			}
 		} else if !store.Encrypted(m.Schema) {
 			u.logf("the database is as the previous release keeps it: it holds env values, old error texts and the like as plain text again")

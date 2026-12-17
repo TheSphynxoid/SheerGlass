@@ -238,7 +238,7 @@ func TestRecoveryKeyRoundTrip(t *testing.T) {
 			t.Fatalf("mode = %v", fi.Mode().Perm())
 		}
 	}
-	key, err := LoadMasterKey(path)
+	key, err := ReadMasterKey(path)
 	if err != nil || len(key) != 32 {
 		t.Fatalf("load = %d, %v", len(key), err)
 	}
@@ -267,7 +267,7 @@ func TestRecoveryKeyRoundTrip(t *testing.T) {
 	if err := WriteMasterKey(restored, fromRec); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := LoadMasterKey(restored); err != nil || !bytes.Equal(got, key) {
+	if got, err := ReadMasterKey(restored); err != nil || !bytes.Equal(got, key) {
 		t.Fatalf("restored key = %v", err)
 	}
 	if runtime.GOOS != "windows" {

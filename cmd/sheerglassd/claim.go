@@ -63,11 +63,11 @@ func openState(cfgPath string) (*config.Server, *store.Store, error) {
 		return nil, nil, fmt.Errorf("no state database at %s. If SheerGlass ran on this box, see \"The state database is missing\" in docs/install.md; "+
 			"on a new box, run `sheerglassd init` first: %w", dbPath, err)
 	}
-	master, err := loadMaster(cfg.StateDir)
+	keys, err := loadMasters(cfg.StateDir)
 	if err != nil {
 		return nil, nil, err
 	}
-	st, err := store.OpenCurrent(context.Background(), dbPath, dbOptions(master))
+	st, err := store.OpenCurrent(context.Background(), dbPath, keys.options())
 	if err != nil {
 		return nil, nil, wrongKey(err, cfg.StateDir)
 	}

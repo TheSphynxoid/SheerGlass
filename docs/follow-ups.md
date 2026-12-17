@@ -344,9 +344,22 @@ listed.
   is already running holds back every dump due while it runs, until it
   ends. Fix: two lanes (database jobs, volume jobs and imports), with the
   scheduler's state behind a lock and one lock per repository for prune.
-- **The recovery key's restic key is never removed.** Rotating the master
-  key (not possible today) would leave the old derived key on the state
-  repository. Fix: remove it with `restic key remove` when rotation lands.
+- **The old recovery key's restic key is never removed.** After
+  `rotate-keys --master` the state repository keeps the restic key that the
+  old recovery key gives, so snapshots from before the rotation (whose
+  databases need the old key) still open with it alone. install.md says how
+  to remove it by hand. Fix, if wanted: a flag that removes it once a state
+  backup under the new key has run.
+- **Upgrade backups of before v0.20.0 that wait for `check-recovery-key` keep
+  their copy of the old master key after `rotate-keys --master`.** Their copy
+  is no longer the box's key, so `check-recovery-key` leaves them alone as
+  "another master key". A rollback to one still works (its database is made to
+  open with the box's key). Fix: let them be encrypted under the present key
+  with their old key kept as `master.key.db.enc`.
+- **`rotate-keys --master` doesn't rewrap `audit.key` on this branch.** The
+  signing key of the audit chain (audit-chain branch) is encrypted with the
+  master key; the merge must rewrap `audit.key` and `audit.key.next` in the
+  same step as the data keys, before the rename, with readers trying both keys.
 
 ## Agent data path (performance pass, v0.16.0)
 

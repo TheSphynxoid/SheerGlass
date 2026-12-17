@@ -93,8 +93,19 @@ func WriteMasterKey(path string, key []byte) error {
 	return nil
 }
 
-// LoadMasterKey reads the master key file at path.
-func LoadMasterKey(path string) ([]byte, error) {
+// The master key's files in the state folder. While a rotation of the master
+// key (sheerglassd rotate-keys --master) is unfinished, NextMasterKeyFile holds
+// the new key, written before anything is wrapped with it; and once that has
+// taken master.key's place, OldMasterKeyFile keeps the old key, encrypted with
+// the new one, until no upgrade backup on the box needs it.
+const (
+	MasterKeyFile     = "master.key"
+	NextMasterKeyFile = "master.key.next"
+	OldMasterKeyFile  = "master.key.old.enc"
+)
+
+// ReadMasterKey reads the master key file at path.
+func ReadMasterKey(path string) ([]byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("secrets: read master key: %w", err)
@@ -104,6 +115,61 @@ func LoadMasterKey(path string) ([]byte, error) {
 	}
 	return b, nil
 }
+
+// LoadMasterKey reads the master key in stateDir and, while a rotation of it
+// is unfinished, the next one (NextMasterKeyFile): the database's keys may be
+// wrapped by either, and both open them. next is nil when there is none.
+func LoadMasterKey(stateDir string) (current, next []byte, err error) {
+	current, err = ReadMasterKey(filepath.Join(stateDir, MasterKeyFile))
+	if err != nil {
+		return nil, nil, err
+	}
+	p := filepath.Join(stateDir, NextMasterKeyFile)
+	next, err = ReadMasterKey(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return current, nil, nil
+	}
+	if err != nil {
+		clear(current)
+		return nil, nil, fmt.Errorf("%w; a rotation of the master key wrote it and isn't finished: run `sudo sheerglassd rotate-keys --master` to finish it", err)
+	}
+	return current, next, nil
+}
+
+// WriteNextMasterKey writes key to stateDir's NextMasterKeyFile, mode 0600,
+// so that the name never holds part of a key: a temporary file is written,
+// flushed and renamed, and the folder flushed. It refuses to overwrite one.
+func WriteNextMasterKey(stateDir string, key []byte) error {
+	if len(key) != KeySize {
+		return fmt.Errorf("secrets: master key has %d bytes, want %d", len(key), KeySize)
+	}
+	p := filepath.Join(stateDir, NextMasterKeyFile)
+	if _, err := os.Lstat(p); err == nil {
+		return fmt.Errorf("secrets: %s is there already", p)
+	}
+	tmp := p + ".tmp"
+	os.Remove(tmp) // a killed run's
+	if err := WriteMasterKey(tmp, key); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("secrets: write the next master key: %w", err)
+	}
+	return syncDir(stateDir)
+}
+
+// NewMasterKey is a new random master key and its recovery key.
+func NewMasterKey() (key []byte, recovery string, err error) {
+	key = make([]byte, KeySize)
+	if _, err := io.ReadFull(rand.Reader, key); err != nil {
+		return nil, "", fmt.Errorf("secrets: generate master key: %w", err)
+	}
+	return key, recoveryString(key), nil
+}
+
+// RecoveryKey is the recovery key of key.
+func RecoveryKey(key []byte) string { return recoveryString(key) }
 
 // MasterKeyFromRecovery decodes a recovery key, with or without dashes and in
 // any case, back to the master key.

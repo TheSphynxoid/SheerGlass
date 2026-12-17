@@ -1,0 +1,434 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/subtle"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/units"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
+)
+
+// What rotate-keys uses of the box; tests replace them.
+var (
+	rotateLockFile = upgrade.LockFile
+	rotateSystemd  interface {
+		Systemctl(ctx context.Context, args ...string) error
+	} = upgrade.Systemctl{}
+	rotateAsRoot = func() bool { return os.Geteuid() == 0 }
+	newMasterKey = secrets.NewMasterKey
+	// rotateAt, when set, is called at each step of rotate-keys --master.
+	rotateAt func(step string)
+)
+
+func rotateStep(name string) {
+	if rotateAt != nil {
+		rotateAt(name)
+	}
+}
+
+// rotateBatch is how many values one transaction of rotate-keys seals again:
+// a write of the server waits for at most one batch.
+const rotateBatch = 50
+
+// rotationActor is who rotate-keys is in the audit log: a person on the box.
+const rotationActor = "sheerglassd"
+
+// runRotateKeys is `sheerglassd rotate-keys [--master]`.
+func runRotateKeys(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("rotate-keys", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "server config file")
+	master := fs.Bool("master", false, "rotate the master key itself (as root); a new recovery key replaces the old one")
+	backups := fs.String("backups", defaultBackups, "where upgrades copy the current release aside (--master)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("rotate-keys: unexpected argument %q\n%s", fs.Arg(0), usage)
+	}
+	cfg, err := config.LoadServer(*cfgPath)
+	if err != nil {
+		return fmt.Errorf("rotate-keys: %w", err)
+	}
+	if *master {
+		return rotateMaster(context.Background(), cfg, *cfgPath, *backups, out)
+	}
+	return rotateDataKeys(context.Background(), cfg, *cfgPath, out)
+}
+
+// rotateDataKeys replaces every data key but the hash key, and seals every
+// value again with the new ones, 50 to a transaction, while the server runs.
+// A run that is stopped is finished by the next one, or by the server, at its
+// start and once a minute.
+func rotateDataKeys(ctx context.Context, cfg *config.Server, cfgPath string, out io.Writer) error {
+	asRoot := rotateAsRoot()
+	if !asRoot {
+		if err := ownState(cfg.StateDir); err != nil {
+			return fmt.Errorf("rotate-keys: %w", err)
+		}
+	}
+	_, st, err := openState(cfgPath)
+	if err != nil {
+		return fmt.Errorf("rotate-keys: %w", err)
+	}
+	defer func() {
+		st.Close()
+		if asRoot {
+			ownDatabaseFiles(cfg.StateDir)
+		}
+	}()
+	started, err := st.StartRotation(ctx)
+	if err != nil {
+		return fmt.Errorf("rotate-keys: %w", err)
+	}
+	state, err := st.RotationState(ctx)
+	if err != nil {
+		return fmt.Errorf("rotate-keys: %w", err)
+	}
+	if started {
+		if _, err := audit.New(st).Append(ctx, audit.Entry{OrgID: platformAuditOrg, Actor: rotationActor, Action: "keys.rotated",
+			Target: "data_keys", Data: map[string]any{"keys": state.Rotated}}); err != nil {
+			fmt.Fprintf(out, "warning: the rotation could not be recorded in the audit log: %v\n", err)
+		}
+		fmt.Fprintf(out, "%d data keys were replaced by new ones (the hash key stays). Every value is now encrypted again with the new keys.\n", state.Rotated)
+	} else if state.Rotated > 0 {
+		fmt.Fprintf(out, "A rotation of the data keys from %s is unfinished: it goes on.\n", state.Since.UTC().Format("2006-01-02 15:04 UTC"))
+	} else {
+		fmt.Fprintln(out, "There are no data keys to rotate.")
+		return nil
+	}
+	return finishDataRotation(ctx, st, out)
+}
+
+// finishDataRotation seals values again until no rotated key is left.
+func finishDataRotation(ctx context.Context, st *store.Store, out io.Writer) error {
+	shown := int64(-1)
+	for {
+		left, err := st.RotateStep(ctx, rotateBatch)
+		if errors.Is(err, store.ErrRotationStuck) {
+			return fmt.Errorf("rotate-keys: %w. Everything else is under the new keys. Those values may open again once a damaged row is put back from a backup; "+
+				"until then their old keys stay in the database", err)
+		}
+		if err != nil {
+			return fmt.Errorf("rotate-keys: %w (run it again to go on: nothing is lost)", err)
+		}
+		if left == 0 {
+			fmt.Fprintln(out, "Done: every value is under the new keys, and the old keys are deleted.")
+			return nil
+		}
+		if shown < 0 || shown-left >= 1000 {
+			fmt.Fprintf(out, "about %d values left\n", left)
+			shown = left
+		}
+	}
+}
+
+// platformAuditOrg is the audit log of the box itself (api's platformOrg).
+const platformAuditOrg = "_platform"
+
+// ownDatabaseFiles gives the database's files that root may have made the
+// state folder's owner, so that the server can open them.
+func ownDatabaseFiles(stateDir string) {
+	db := filepath.Join(stateDir, stateDB)
+	_ = upgrade.ChownLike(stateDir, db, db+"-wal", db+"-shm")
+}
+
+// rotateMaster is rotate-keys --master: a new master key, and with it a new
+// recovery key. The order keeps every value open whatever stops it:
+//
+//  1. master.key.next is written and flushed; the server, restarted, opens
+//     with either key from now on.
+//  2. The person types the new recovery key back: nothing is wrapped with a
+//     key whose recovery key nobody has.
+//  3. The data keys are wrapped with it, in one transaction.
+//  4. The old key is kept in master.key.old.enc, encrypted with the new one,
+//     and flushed; then master.key.next takes master.key's place.
+//  5. The server is restarted with the new key alone.
+//  6. Each upgrade backup gets the key its database opens with, encrypted
+//     with the new key, and then its files are rewrapped (RewrapBackups).
+//  7. master.key.old.enc goes once every backup is done.
+//
+// A run that was stopped is finished by the next one, which says so. It holds
+// the upgrade's lock throughout: two rewraps of one file would damage it.
+func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups string, out io.Writer) error {
+	if !rotateAsRoot() {
+		return errors.New("rotate-keys --master: run it as root (sudo): it changes the master key's files and the upgrade backups")
+	}
+	release, err := upgrade.TryLock(rotateLockFile)
+	if errors.Is(err, upgrade.ErrLocked) {
+		err = errors.New("an upgrade, a rollback or another rotation is running on this box")
+	}
+	if err != nil {
+		return fmt.Errorf("rotate-keys --master: %w; run it again when that has ended. Nothing was changed", err)
+	}
+	defer release()
+	dir := cfg.StateDir
+	keyPath := filepath.Join(dir, masterKeyFile)
+	nextPath := filepath.Join(dir, secrets.NextMasterKeyFile)
+	oldPath := filepath.Join(dir, secrets.OldMasterKeyFile)
+	in := bufio.NewReader(stdin)
+	u := &upgrade.Upgrader{Paths: upgrade.Paths{Backups: backups, MasterKey: keyPath, StateDB: filepath.Join(dir, stateDB)}, Log: out, DBOptions: dbOptions}
+
+	var current, old []byte
+	_, nextErr := os.Lstat(nextPath)
+	if b, err := os.ReadFile(oldPath); err == nil && errors.Is(nextErr, os.ErrNotExist) {
+		// Only the backups were left to do.
+		if current, err = upgrade.LoadMasterKey(keyPath); err != nil {
+			return fmt.Errorf("rotate-keys --master: %w", err)
+		}
+		defer clear(current)
+		if old, err = upgrade.OpenOldMasterKey(b, current); err != nil {
+			return fmt.Errorf("rotate-keys --master: %s: %w; it holds the old master key, which the upgrade backups still need. Nothing was changed", oldPath, err)
+		}
+		defer clear(old)
+		fmt.Fprintln(out, "A rotation of the master key is unfinished: the new key is in place, and the upgrade backups are moved to it now.")
+		if err := confirm(in, out, "Type yes to finish it: "); err != nil {
+			return err
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("rotate-keys --master: %w", err)
+	} else {
+		keys, err := loadMasters(dir)
+		if err != nil {
+			return fmt.Errorf("rotate-keys --master: %w", err)
+		}
+		next := keys.next
+		if next == nil {
+			fmt.Fprint(out, `This makes a new master key, and with it a new recovery key.
+
+  - The state database and the upgrade backups on this box are moved to the new key.
+  - Off-box backups of the state database taken before now still need the OLD
+    recovery key: keep it for as long as you may restore one of them.
+  - The control plane restarts twice; apps keep running.
+
+`)
+			if err := confirm(in, out, "Type yes to rotate the master key: "); err != nil {
+				return err
+			}
+			// Its recovery key is shown below, once the key is on disk.
+			if next, _, err = newMasterKey(); err != nil {
+				return fmt.Errorf("rotate-keys --master: %w", err)
+			}
+			if err := secrets.WriteNextMasterKey(dir, next); err != nil {
+				return fmt.Errorf("rotate-keys --master: %w; nothing was changed", err)
+			}
+			_ = upgrade.ChownLike(dir, nextPath)
+			rotateStep("next written")
+		} else {
+			fmt.Fprintln(out, "A rotation of the master key is unfinished: it goes on from where it stopped.")
+			if err := confirm(in, out, "Type yes to finish it: "); err != nil {
+				return err
+			}
+		}
+		current = keys.current
+		defer clear(current)
+		defer clear(next)
+		if err := rotateDatabase(ctx, cfgPath, cfg, current, next, in, out, oldPath, nextPath, keyPath); err != nil {
+			return err
+		}
+		current, old = next, current
+	}
+	if err := u.RewrapBackups(ctx, old, current); err != nil {
+		return fmt.Errorf("rotate-keys --master: the new master key is in place, but not every upgrade backup is moved to it yet: %w. "+
+			"The old key is kept in %s, encrypted with the new one, until they are: run `sudo sheerglassd rotate-keys --master` again", err, oldPath)
+	}
+	rotateStep("backups rewrapped")
+	if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("rotate-keys --master: remove %s: %w", oldPath, err)
+	}
+	if err := syncFolder(dir); err != nil {
+		return fmt.Errorf("rotate-keys --master: %w", err)
+	}
+	rotateStep("old key removed")
+	if err := upgrade.MarkRecoveryKeyChecked(backups, current); err != nil {
+		fmt.Fprintf(out, "warning: %v\n", err)
+	}
+	fmt.Fprintf(out, "The master key is rotated. Only %s and the new recovery key open the state database and the upgrade backups on this box. "+
+		"Off-box state backups from before the rotation need the old recovery key.\n", keyPath)
+	return nil
+}
+
+// rotateDatabase is steps 1 to 5 of rotateMaster, with current and next.
+func rotateDatabase(ctx context.Context, cfgPath string, cfg *config.Server, current, next []byte, in *bufio.Reader, out io.Writer,
+	oldPath, nextPath, keyPath string) (err error) {
+	_, st, err := openState(cfgPath)
+	if err != nil {
+		return fmt.Errorf("rotate-keys --master: %w", err)
+	}
+	defer func() {
+		if cerr := st.Close(); err == nil && cerr != nil {
+			err = cerr
+		}
+		ownDatabaseFiles(cfg.StateDir)
+	}()
+	wrapped, err := st.KeysWrappedBy(ctx, next)
+	if err != nil {
+		return fmt.Errorf("rotate-keys --master: %w", err)
+	}
+	if !wrapped {
+		// Nothing is under the new key yet: its recovery key is shown, and
+		// typed back, before anything is.
+		fmt.Fprintf(out, `
+New recovery key (store it OUTSIDE this box, e.g. in a password manager, in place of
+the old one; it is the only way to the state database and its backups if this machine
+is lost):
+
+    %s
+
+`, secrets.RecoveryKey(next))
+		line, err := readRecoveryLine(in)
+		var typed []byte
+		if err == nil {
+			typed, err = secrets.MasterKeyFromRecovery(line)
+		}
+		if err == nil && subtle.ConstantTimeCompare(typed, next) != 1 {
+			err = errors.New("that is not the new recovery key")
+		}
+		clear(typed)
+		if err != nil {
+			return fmt.Errorf("rotate-keys --master: %w. Nothing is under the new key yet; run this again, which shows it again", err)
+		}
+		// The server opens with either key once it has read both.
+		if err := rotateSystemd.Systemctl(ctx, "try-restart", units.Server); err != nil {
+			return fmt.Errorf("rotate-keys --master: restart the server, so that it reads the new key: %w; nothing is under the new key yet: run this again", err)
+		}
+		rotateStep("server knows both keys")
+		if err := st.RewrapKeys(ctx, next); err != nil {
+			return fmt.Errorf("rotate-keys --master: %w; run it again", err)
+		}
+		if _, err := audit.New(st).Append(ctx, audit.Entry{OrgID: platformAuditOrg, Actor: rotationActor, Action: "keys.master_rotated",
+			Target: masterKeyFile}); err != nil {
+			fmt.Fprintf(out, "warning: the rotation could not be recorded in the audit log: %v\n", err)
+		}
+	}
+	rotateStep("data keys rewrapped")
+	enc, err := upgrade.SealOldMasterKey(current, next)
+	if err == nil {
+		err = upgrade.WriteAtomic(oldPath, enc, 0o600)
+	}
+	if err != nil {
+		return fmt.Errorf("rotate-keys --master: keep the old key: %w; run it again", err)
+	}
+	_ = upgrade.ChownLike(cfg.StateDir, oldPath)
+	rotateStep("old key kept")
+	if err := os.Rename(nextPath, keyPath); err != nil {
+		return fmt.Errorf("rotate-keys --master: put the new key in place: %w; run it again", err)
+	}
+	if err := syncFolder(cfg.StateDir); err != nil {
+		return fmt.Errorf("rotate-keys --master: %w; run it again", err)
+	}
+	rotateStep("new key in place")
+	if err := rotateSystemd.Systemctl(ctx, "try-restart", units.Server); err != nil {
+		fmt.Fprintf(out, "warning: restarting the server with the new key alone: %v; it opens with it at its next start\n", err)
+	}
+	rotateStep("server restarted")
+	return nil
+}
+
+// confirm asks the person to type yes.
+func confirm(in *bufio.Reader, out io.Writer, prompt string) error {
+	fmt.Fprint(promptOut, prompt)
+	s, err := in.ReadString('\n')
+	if err != nil && (s == "" || !errors.Is(err, io.EOF)) {
+		return errors.New("rotate-keys --master: no answer on stdin; nothing was changed")
+	}
+	if strings.TrimSpace(s) != "yes" {
+		return errors.New("rotate-keys --master: not confirmed; nothing was changed")
+	}
+	return nil
+}
+
+// readRecoveryLine reads the recovery key: from the terminal without echo, or
+// one line of in.
+func readRecoveryLine(in *bufio.Reader) (string, error) {
+	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		return readRecoveryKey()
+	}
+	fmt.Fprint(promptOut, "Type the new recovery key: ")
+	s, err := in.ReadString('\n')
+	if err != nil && (s == "" || !errors.Is(err, io.EOF)) {
+		return "", errors.New("no recovery key on stdin")
+	}
+	if s = strings.TrimSpace(s); s == "" {
+		return "", errors.New("nothing was given")
+	}
+	return s, nil
+}
+
+// syncFolder flushes a folder's names to disk.
+func syncFolder(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil && runtime.GOOS != "windows" {
+		return err
+	}
+	return nil
+}
+
+// finishRotations finishes a rotation of the data keys that rotate-keys left,
+// at the server's start and once a minute, a batch to a transaction. One that
+// is stuck on values that don't open is said once, and not tried again until
+// the next start.
+func finishRotations(ctx context.Context, st *store.Store, clk clock.Clock, logw io.Writer) {
+	for {
+		if stuck := finishRotationNow(ctx, st, logw); stuck {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-clk.After(time.Minute):
+		}
+	}
+}
+
+// finishRotationNow is one try of finishRotations.
+func finishRotationNow(ctx context.Context, st *store.Store, logw io.Writer) (stuck bool) {
+	state, err := st.RotationState(ctx)
+	if err != nil || state.Rotated == 0 {
+		return false
+	}
+	for ctx.Err() == nil {
+		left, err := st.RotateStep(ctx, rotateBatch)
+		if errors.Is(err, store.ErrRotationStuck) {
+			fmt.Fprintf(logw, "sheerglassd: ERROR: %v\n", err)
+			return true
+		}
+		if err != nil {
+			fmt.Fprintf(logw, "sheerglassd: finishing the rotation of the data keys: %v (tried again in a minute)\n", err)
+			return false
+		}
+		if left == 0 {
+			fmt.Fprintln(logw, "sheerglassd: the rotation of the data keys is finished; the old keys are deleted")
+			return false
+		}
+	}
+	return false
+}
+
+// warnUnfinishedRotation says that a rotation of the master key is unfinished.
+func warnUnfinishedRotation(stateDir string, logw io.Writer) {
+	if p, ok := upgrade.RotationUnfinished(stateDir); ok {
+		fmt.Fprintf(logw, "sheerglassd: WARNING: a rotation of the master key isn't finished (%s is there): run `sudo sheerglassd rotate-keys --master` "+
+			"to finish it; until then an upgrade is refused\n", p)
+	}
+}

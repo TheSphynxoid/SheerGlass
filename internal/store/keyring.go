@@ -30,6 +30,8 @@ type keyring struct {
 
 	mu   sync.RWMutex
 	byID map[atrest.KeyID]dataKey
+
+	rot rotation // this process's way through a rotation of the data keys
 }
 
 // dataKey is an opened row of data_keys.
@@ -43,6 +45,7 @@ func newKeyring(o Options) (*keyring, error) {
 		return nil, err
 	}
 	r := &keyring{byID: map[atrest.KeyID]dataKey{}}
+	r.rot.reset()
 	for _, m := range [][]byte{o.Master, o.MasterNext} {
 		if m == nil {
 			continue
@@ -73,13 +76,24 @@ func keyName(org, purpose string) string {
 
 // unwrap opens one row of data_keys.
 func (r *keyring) unwrap(rawID, org, purpose string, wrapped atrest.Sealed) (atrest.KeyID, dataKey, error) {
+	id, secret, err := r.unwrapSecret(rawID, org, purpose, wrapped)
+	if err != nil {
+		return id, dataKey{}, err
+	}
+	k, err := atrest.NewKey(id, secret)
+	clear(secret)
+	return id, dataKey{k, org, purpose}, err
+}
+
+// unwrapSecret is unwrap's secret bytes, for the caller to clear.
+func (r *keyring) unwrapSecret(rawID, org, purpose string, wrapped atrest.Sealed) (atrest.KeyID, []byte, error) {
 	id, err := atrest.ParseKeyID(rawID)
 	if err != nil {
-		return id, dataKey{}, fmt.Errorf("%s: %w", keyName(org, purpose), err)
+		return id, nil, fmt.Errorf("%s: %w", keyName(org, purpose), err)
 	}
 	p, err := wrappedPlace(id, org, purpose)
 	if err != nil {
-		return id, dataKey{}, err
+		return id, nil, err
 	}
 	by, _ := wrapped.KeyID()
 	for _, m := range r.masters {
@@ -88,13 +102,11 @@ func (r *keyring) unwrap(rawID, org, purpose string, wrapped atrest.Sealed) (atr
 		}
 		secret, err := m.Open(p, wrapped)
 		if err != nil {
-			return id, dataKey{}, fmt.Errorf("%s: %w", keyName(org, purpose), err)
+			return id, nil, fmt.Errorf("%s: %w", keyName(org, purpose), err)
 		}
-		k, err := atrest.NewKey(id, secret)
-		clear(secret)
-		return id, dataKey{k, org, purpose}, err
+		return id, secret, nil
 	}
-	return id, dataKey{}, fmt.Errorf("%s: %w", keyName(org, purpose), ErrWrongMasterKey)
+	return id, nil, fmt.Errorf("%s: %w", keyName(org, purpose), ErrWrongMasterKey)
 }
 
 func (r *keyring) cached(id atrest.KeyID) (dataKey, bool) {

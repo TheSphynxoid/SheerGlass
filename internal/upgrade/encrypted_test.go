@@ -511,13 +511,44 @@ func TestRollbackToAnOlderBackup(t *testing.T) {
 	must(t, writeManifest(dir, m))
 	must(t, os.WriteFile(filepath.Join(dir, plainDB), old, 0o600))
 	must(t, os.WriteFile(filepath.Join(dir, keyCopy), fixtureMaster, 0o600))
-	must(t, os.WriteFile(b.paths.MasterKey, bytes.Repeat([]byte{9}, 32), 0o600))
 	u := b.upgrader(true, false)
 	rp, err := u.PlanRollback("", false, false)
 	must(t, err)
 	must(t, u.Rollback(context.Background(), rp))
 	if rows(t, b.paths.StateDB) != before || !bytes.Equal(b.read(b.paths.MasterKey), fixtureMaster) {
 		t.Error("the database or its key is not what it was")
+	}
+}
+
+// After a rotation of the master key, the box keeps its key: an older backup's
+// database, whose copy of the key is the old one, is made to open with it.
+func TestRollbackToAnOlderBackupKeepsTheBoxKey(t *testing.T) {
+	b := oldBox(t)
+	old := b.read(b.paths.StateDB)
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	dir := b.dirs()[0]
+	m, err := readManifest(dir)
+	must(t, err)
+	must(t, os.Remove(filepath.Join(dir, manifestV2)))
+	must(t, os.Remove(filepath.Join(dir, encryptedDB)))
+	m.Format, m.KeyID, m.Label, m.Schema = 0, "", "", 0
+	must(t, writeManifest(dir, m))
+	must(t, os.WriteFile(filepath.Join(dir, plainDB), old, 0o600))
+	must(t, os.WriteFile(filepath.Join(dir, keyCopy), fixtureMaster, 0o600))
+	rotated := bytes.Repeat([]byte{9}, 32)
+	must(t, os.WriteFile(b.paths.MasterKey, rotated, 0o600))
+	u := b.upgrader(true, false)
+	rp, err := u.PlanRollback("", false, false)
+	must(t, err)
+	must(t, u.Rollback(context.Background(), rp))
+	if !bytes.Equal(b.read(b.paths.MasterKey), rotated) {
+		t.Error("the box's key was replaced")
+	}
+	if err := store.CheckKey(context.Background(), b.paths.StateDB, store.Options{Master: rotated}); err != nil {
+		t.Errorf("the database doesn't open with the box's key: %v", err)
+	}
+	if !bytes.Equal(b.read(filepath.Join(dir, keyCopy)), fixtureMaster) {
+		t.Error("the backup's own copy changed")
 	}
 }
 

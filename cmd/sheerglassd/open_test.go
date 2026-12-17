@@ -19,7 +19,7 @@ import (
 // openBoxState opens the state init made in stateDir, with its master key.
 func openBoxState(t *testing.T, stateDir string) (*store.Store, error) {
 	t.Helper()
-	master, err := secrets.LoadMasterKey(filepath.Join(stateDir, masterKeyFile))
+	master, err := secrets.ReadMasterKey(filepath.Join(stateDir, masterKeyFile))
 	if err != nil {
 		return nil, err
 	}
