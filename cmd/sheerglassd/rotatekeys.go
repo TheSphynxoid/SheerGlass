@@ -284,6 +284,13 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			"The old key is kept in %s, encrypted with the new one, until they are: run `sudo sheerglassd rotate-keys --master` again", err, oldPath)
 	}
 	rotateStep("backups rewrapped")
+	// A running server that still seals with the old key would write its next
+	// signing key under a key that is gone once the old key's file is: it is
+	// kept until the server has started with the new one.
+	if err := serverSealsWith(ctx, dir, current); err != nil {
+		return fmt.Errorf("rotate-keys --master: the new master key is in place, but %w. The old key is kept in %s, encrypted with the new one: "+
+			"restart the server (sudo systemctl restart %s), then run `sudo sheerglassd rotate-keys --master` again", err, oldPath, units.Server)
+	}
 	// Again, before the old key goes: the server may have moved the signing
 	// key under the old one in between.
 	if err := rewrapAuditKeysAt(ctx, cfgPath, dir, current, old, out); err != nil {
@@ -415,6 +422,28 @@ is lost):
 	}
 	rotateStep("server restarted")
 	return nil
+}
+
+// serverSealsWith is nil when no server runs, or the one that runs seals new key
+// files with current: sealingKeyFile, which it writes at its start, names
+// current's id. The file is read only to compare; nothing of it is shown.
+func serverSealsWith(ctx context.Context, stateDir string, current []byte) error {
+	if rotateSystemd.Systemctl(ctx, "is-active", "--quiet", units.Server) != nil {
+		return nil // not running: a server that starts reads the new key
+	}
+	k, err := atrest.MasterKey(current)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(filepath.Join(stateDir, sealingKeyFile))
+	if err == nil {
+		defer f.Close()
+		b, rerr := io.ReadAll(io.LimitReader(f, 128))
+		if rerr == nil && strings.TrimSpace(string(b)) == k.ID().String() {
+			return nil
+		}
+	}
+	return errors.New("the running server started before it was, and would seal the audit log's next signing key with the old key")
 }
 
 // rewrapAuditKeys encrypts the audit log's key files with to, from from

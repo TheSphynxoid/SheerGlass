@@ -28,17 +28,39 @@ import (
 // madeUpNextMaster is the master key every test rotation makes.
 var madeUpNextMaster = bytes.Repeat([]byte{0x6b}, atrest.KeySize)
 
-// fakeRestarts records rotate-keys' systemctl calls.
+// fakeRestarts records rotate-keys' systemctl calls. A try-restart runs
+// onRestart, which is a server that starts (nil: it doesn't); with inactive, no
+// server runs.
 type fakeRestarts struct {
-	mu    sync.Mutex
-	calls []string
+	mu        sync.Mutex
+	calls     []string
+	onRestart func() error
+	inactive  bool
 }
 
 func (f *fakeRestarts) Systemctl(_ context.Context, args ...string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, strings.Join(args, " "))
+	switch {
+	case args[0] == "is-active" && f.inactive:
+		return errors.New("inactive")
+	case args[0] == "try-restart" && f.onRestart != nil && !f.inactive:
+		return f.onRestart()
+	}
 	return nil
+}
+
+// serverStarts is a restart of the server of the state folder: it notes the key
+// it seals with, as sheerglassd does at its start.
+func serverStarts(state string) func() error {
+	return func() error {
+		keys, err := loadMasters(state)
+		if err != nil {
+			return err
+		}
+		return noteSealingKey(state, keys.current, keys.next)
+	}
 }
 
 // rotBox is a box with three upgrade backups, each with a copy of its
@@ -69,7 +91,7 @@ func newRotBox(t *testing.T) *rotBox {
 		}
 		dbBackupFolder(t, filepath.Join(b.backups, fmt.Sprintf("2026120%dT000000Z", i+1)), db, b.old, i)
 	}
-	b.restarts = &fakeRestarts{}
+	b.restarts = &fakeRestarts{onRestart: serverStarts(b.state)}
 	b.replace(t)
 	return b
 }
@@ -248,6 +270,7 @@ func TestMasterRotationInterruptedAnywhere(t *testing.T) {
 func killedRotation(t *testing.T) {
 	b := &rotBox{box: &box{cfg: os.Getenv("SG_ROTATE_KILL_CFG")}, backups: os.Getenv("SG_ROTATE_KILL_BACKUPS"),
 		lock: os.Getenv("SG_ROTATE_KILL_LOCK"), restarts: &fakeRestarts{}}
+	b.restarts.onRestart = serverStarts(filepath.Join(filepath.Dir(b.cfg), "state"))
 	b.replace(t)
 	if etc := os.Getenv("SG_ROTATE_BOUND"); etc != "" {
 		bindRotBox(t, b, etc)
@@ -282,7 +305,7 @@ func TestRecoveryKeyShownOnce(t *testing.T) {
 		t.Error("the old recovery key is shown")
 	}
 	b.finished(t)
-	if want := []string{"try-restart sheerglassd.service", "try-restart sheerglassd.service"}; !slices.Equal(b.restarts.calls, want) {
+	if want := []string{"try-restart sheerglassd.service", "try-restart sheerglassd.service", "is-active --quiet sheerglassd.service"}; !slices.Equal(b.restarts.calls, want) {
 		t.Errorf("systemctl %q", b.restarts.calls)
 	}
 	st, err := store.Open(filepath.Join(b.state, stateDB), store.Options{Master: madeUpNextMaster})

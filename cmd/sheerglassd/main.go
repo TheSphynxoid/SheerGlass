@@ -1036,6 +1036,9 @@ func (f *stateFiles) open(ctx context.Context, report func(phase string, done, t
 	}
 	scrubAtStart(ctx, f, st, report, logw)
 	log := newLog(st, cfg.StateDir, f.master, f.next)
+	if err := noteSealingKey(cfg.StateDir, f.master, f.next); err != nil {
+		fmt.Fprintf(logw, "sheerglassd: warning: %s can't be written: %v; a rotation of the master key keeps the old key until it is\n", sealingKeyFile, err)
+	}
 	recordClearedSettings(ctx, st, log, cfg.StateDir, logw)
 	if err := ctx.Err(); err != nil {
 		st.Close()

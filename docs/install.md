@@ -2161,7 +2161,9 @@ recovery key may have been seen by someone else. It asks you to confirm, then:
    key, puts the new key in place of `master.key` (or into the TPM's
    credential, if the key is bound), and restarts the server with it alone.
    The server opens the signing key with any of the keys meanwhile, so the log
-   keeps its log id and stays signed;
+   keeps its log id and stays signed. A server that knows the new key seals
+   what it writes of the signing key with it, and notes at its start which key
+   that is (`master.key.sealing`, a key id, nothing secret);
 4. moves every upgrade backup in `/root/sheerglass-backups` to the new key: the
    key its database opens with is kept in the folder
    (`master.key.db.enc`, encrypted with the new key), and only then is the
@@ -2169,7 +2171,9 @@ recovery key may have been seen by someone else. It asks you to confirm, then:
    database open with the box's key before it is used;
 5. encrypts the audit log's signing key with the new key once more (the server
    may have moved it meanwhile), and removes `master.key.old.enc` once every
-   backup is done.
+   backup is done. While the running server started before the new key was
+   known, and so would seal the signing key with the old one, the old key is
+   kept instead, and the command says to restart the server and run it again.
 
 The control plane restarts twice; apps keep running. Whatever stops it, the
 server starts with the keys that are there, every backup opens, and the next

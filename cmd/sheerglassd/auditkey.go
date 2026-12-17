@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -23,14 +24,24 @@ import (
 // key is unfinished they may be encrypted with next, or with the old key kept
 // in master.key.old.enc, and those open them too (rotate-keys --master moves
 // them to the new key).
+//
+// What it writes is sealed with sealingMaster: the next key, once there is one.
+// A server that knows both keys keeps them until it stops, so a file it writes
+// after the next key took master.key's place opens with that key alone.
 func newLog(st *store.Store, stateDir string, master []byte, next ...[]byte) *audit.Log {
-	more := slices.Clone(next)
+	seal := sealingMaster(master, next...)
+	more := [][]byte{master}
+	for _, n := range next {
+		if len(n) > 0 {
+			more = append(more, n)
+		}
+	}
 	if b, err := os.ReadFile(filepath.Join(stateDir, secrets.OldMasterKeyFile)); err == nil {
 		if old, err := upgrade.OpenOldMasterKey(b, append([][]byte{master}, next...)...); err == nil {
 			more = append(more, old)
 		}
 	}
-	return audit.New(st, audit.WithSigner(audit.FileSigner(stateDir, master, more...)))
+	return audit.New(st, audit.WithSigner(audit.FileSigner(stateDir, seal, more...)))
 }
 
 // runAuditAccept shows what is wrong with the audit logs and their signing key
@@ -147,4 +158,31 @@ func printFound(out io.Writer, was audit.BoxResult) {
 		fmt.Fprintln(out, "Accepting removes what was added to the database, with any rows in it. What made it is kept whole in a file of the state folder.\n"+
 			"Copy the state folder first if you don't know where it came from.")
 	}
+}
+
+// sealingKeyFile, in the state folder, names the master key that the server
+// that started last seals new key files with: its id, which is no secret.
+// rotate-keys --master keeps master.key.old.enc while a running server seals
+// with another key than the one in place.
+const sealingKeyFile = "master.key.sealing"
+
+// noteSealingKey writes sealingKeyFile for a server that starts with master and
+// next (sealingMaster).
+func noteSealingKey(stateDir string, master []byte, next ...[]byte) error {
+	k, err := atrest.MasterKey(sealingMaster(master, next...))
+	if err != nil {
+		return err
+	}
+	return upgrade.WriteAtomic(filepath.Join(stateDir, sealingKeyFile), []byte(k.ID().String()+"\n"), 0o600)
+}
+
+// sealingMaster is the master key that new key files are sealed with: the next
+// key of an unfinished rotation when there is one, else master. Nothing is then
+// written under the old key once the next one is known, and the old key may go
+// (rotate-keys --master) without a key file it can't open.
+func sealingMaster(master []byte, next ...[]byte) []byte {
+	if len(next) > 0 && len(next[0]) > 0 {
+		return next[0]
+	}
+	return master
 }
