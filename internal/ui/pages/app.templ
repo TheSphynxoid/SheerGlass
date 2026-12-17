@@ -144,6 +144,9 @@ type AppProps struct {
 	MetricsURL string
 	LogsURL    string
 	LogFilters []LogFilter
+	// NoLogs: the session reads no logs of the app (a viewer); its Logs
+	// section is Metrics, the chart alone.
+	NoLogs bool
 	// Notice is the last action's answer; Modal the redeploy preview.
 	Notice *Notice
 	Modal  *RedeployModal
@@ -231,14 +234,27 @@ func SectionLabel(sec string) string {
 // The others show what a deploy brings.
 var undeployedSections = map[string]bool{SecOverview: true, SecEnv: true, SecSettings: true, SecAudit: true}
 
+// sectionTitle is p's section's label: Metrics for Logs and metrics when the
+// session reads no logs of the app.
+func sectionTitle(p AppProps) string {
+	if p.NoLogs && p.Section == SecLogs {
+		return "Metrics"
+	}
+	return SectionLabel(p.Section)
+}
+
 // AppNav is the sidebar inside app, with sec current; deployed is whether
-// the app ever was, and noLogs whether the session reads no logs of it.
+// the app ever was, and noLogs whether the session reads no logs of it
+// (its Logs section is then Metrics).
 func AppNav(app, sec string, deployed, noLogs bool) *components.NavContext {
 	c := &components.NavContext{Back: components.NavItem{Key: "apps", Label: "← All apps", Href: "/apps", Icon: "arrow-left"},
 		Title: app, Active: sec}
 	for _, it := range appSections {
-		if !deployed && !undeployedSections[it.Key] || noLogs && it.Key == SecLogs {
+		if !deployed && !undeployedSections[it.Key] {
 			continue
+		}
+		if noLogs && it.Key == SecLogs {
+			it.Label = "Metrics" // CPU and memory, no log lines
 		}
 		it.Href = SectionPath(app, it.Key)
 		c.Items = append(c.Items, it)
@@ -276,7 +292,7 @@ func appPath(app, rest string) string { return "/apps/" + url.PathEscape(app) + 
 templ App(p AppProps) {
 	@components.Layout(p.Layout) {
 		if p.Section != SecOverview && p.Section != "" {
-			@AppHeader(p, SectionLabel(p.Section))
+			@AppHeader(p, sectionTitle(p))
 		} else if p.NotDeployed {
 			@AppHeader(p, "")
 		} else {
@@ -359,7 +375,9 @@ templ deployedSection(p AppProps) {
 			}
 		case SecLogs:
 			@MetricsPanel(p)
-			@LogsPanel(p)
+			if !p.NoLogs {
+				@LogsPanel(p)
+			}
 		case SecSettings:
 			@SpecPanel(p)
 			if p.People != nil {

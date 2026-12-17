@@ -203,8 +203,12 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	p := pages.AppProps{Layout: u.shell(r, q, title, "apps"), Section: sec, Name: app, CSRF: q.csrf(), SpecVersion: d.SpecVersion,
 		Domain: strings.Join(d.Domains, ", "), Node: d.Node, Telemetry: telemetry}
 	p.NotDeployed = neverDeployed(d.AppSummary)
-	noLogs := u.svc.Admit(r.Context(), q.actor, api.Check{Kind: api.CheckApp, Perm: authz.LogsRead}, app) != nil
-	p.Layout.Context = pages.AppNav(app, sec, !p.NotDeployed, noLogs)
+	// A viewer reads no logs of the app: its section is the chart alone.
+	p.NoLogs = u.svc.Admit(r.Context(), q.actor, api.Check{Kind: api.CheckApp, Perm: authz.LogsRead}, app) != nil
+	if p.NoLogs && sec == pages.SecLogs {
+		p.Layout.Title = app + " · Metrics"
+	}
+	p.Layout.Context = pages.AppNav(app, sec, !p.NotDeployed, p.NoLogs)
 	p.Actions = u.appActions(r, q, app)
 	if p.NotDeployed {
 		p.Actions.Targets = nil // a move is for a deployed app
@@ -288,6 +292,9 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 		base := pages.SectionPath(app, pages.SecLogs)
 		if telemetry {
 			p.MetricsURL = "/apps/" + url.PathEscape(app) + "/metrics.json?range=1h"
+		}
+		if p.NoLogs {
+			break
 		}
 		sources := logSources(p.Services, d.LogResources)
 		svc := r.URL.Query().Get("service")

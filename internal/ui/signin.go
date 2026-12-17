@@ -232,7 +232,8 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 	// Settings is offered to whoever may open it (its route's permissions),
 	// on either listener.
 	l.NoSettings = !q.actor.HoldsAll(authz.SetOf(authz.SettingsRead, authz.AppRead, authz.OrgRead))
-	l.NoLogs = !q.actor.Holds(authz.LogsRead)
+	// Logs is offered to who reads the logs of at least one app.
+	l.NoLogs = u.svc.Admit(r.Context(), q.actor, api.Check{Kind: api.CheckFilter, Perm: authz.LogsRead}, "") != nil
 	if o, ok := u.orgReads(q.actor); ok {
 		l.Node, l.UpdateNotice = o.nodeName(r.Context()), o.updateNotice()
 	} else {

@@ -1405,7 +1405,8 @@ Backups page sets a target's repository password, write-only.
   output, can carry its secrets, and SheerGlass has no redactor for it yet.
   A viewer's token from before keeps its `read` scope; the server refuses
   its log reads at use (403, `logs.read`), and it isn't deleted. `logs`
-  says "your role can't read logs"; the web UI shows a viewer no Logs.
+  says "your role can't read logs"; the web UI shows a viewer an app's
+  Metrics (CPU and memory) and no log lines.
 
   | Role | Permissions |
   |---|---|
@@ -1445,7 +1446,9 @@ Backups page sets a target's repository password, write-only.
   one of their apps, and a token made there with no app named is limited
   to their apps (as `sheerglass tokens create --app` names them).
 
-  A viewer also reads app logs, and a run's command line as typed. An
+  A viewer reads no app logs and no run's output (they can carry the app's
+  secrets), but sees a run's command line as typed, and an app's CPU and
+  memory on its Metrics section. An
   operator who is not a member of an organisation sees only names and
   counts of it, never its env, secrets, logs or settings.
 
@@ -1457,7 +1460,9 @@ Backups page sets a target's repository password, write-only.
   or deploying a spec with the same references is allowed. An owner or an
   admin deploys the spec that adds the reference; later deploys by a
   deployer may keep it.
-- Token scopes. `read` carries a viewer's permissions; `deploy` adds
+- Token scopes. `read` carries a viewer's permissions and `logs.read`, which
+  a token holds only when its creator's role has it (never a viewer's);
+  `deploy` adds
   `deploy env.write domain.write`; `write` adds `data.import app.manage
   dns.write org.write members.invite tokens.manage`; `secrets` adds
   `secrets.read secrets.write`; `write` and `secrets` together add

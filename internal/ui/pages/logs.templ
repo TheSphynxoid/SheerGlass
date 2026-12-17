@@ -9,7 +9,9 @@ import "github.com/TheSphynxoid/sheerglass/internal/ui/components"
 type LogsProps struct {
 	Layout     components.LayoutProps
 	Telemetry  bool
-	App        string // "" when the org has no apps
+	App        string // "" when the org has no apps, or none whose logs are read
+	// Unread: there are apps, but none whose logs the session reads.
+	Unread bool
 	Apps       []LogFilter
 	Services   []LogFilter
 	Windows    []LogFilter
@@ -25,7 +27,11 @@ templ Logs(p LogsProps) {
 		if p.App == "" {
 			<section class="panel" aria-labelledby="logs-none-h">
 				<h2 id="logs-none-h" class="section-title">Logs and metrics</h2>
-				<p class="panel-note">There are no apps yet, so there are no logs or metrics to read.</p>
+				if p.Unread {
+					<p class="panel-note">There is no app whose logs you may read. An app's CPU and memory are on its own page, under Metrics.</p>
+				} else {
+					<p class="panel-note">There are no apps yet, so there are no logs or metrics to read.</p>
+				}
 			</section>
 		} else {
 			<section class="panel" aria-labelledby="logs-filter-h">

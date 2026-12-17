@@ -316,7 +316,7 @@ var routes = []struct {
 	{Route{http.MethodGet, "/apps/{app}/env", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appEnvPage},
 	{Route{http.MethodGet, "/apps/{app}/resources", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appResourcesPage},
 	{Route{http.MethodGet, "/apps/{app}/backups", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appBackupsPage},
-	{Route{http.MethodGet, "/apps/{app}/logs", api.ClassPublic}, page, needsApp(authz.AppRead, authz.LogsRead, authz.EnvRead, authz.AuditRead), (*UI).appLogsPage},
+	{Route{http.MethodGet, "/apps/{app}/logs", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appLogsPage},
 	{Route{http.MethodGet, "/apps/{app}/settings", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appSettingsPage},
 	{Route{http.MethodGet, "/apps/{app}/audit", api.ClassPublic}, page, needsApp(authz.AppRead, authz.AuditRead, authz.EnvRead), (*UI).appAuditPage},
 	{Route{http.MethodGet, "/apps/{app}/runs", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appRunsPage},

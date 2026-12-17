@@ -556,8 +556,10 @@ permission at organisation scope` (see [docs/agents.md](agents.md),
 and a token they make on **Tokens** is limited to their apps.
 
 A **viewer**, on the organisation or on an app, reads no app logs: an app's
-output can carry its secrets, and SheerGlass has no redactor for it yet. The
-sidebar has no Logs for them, and a link to a log page answers 403 as any
+output can carry its secrets, and SheerGlass has no redactor for it yet. An
+app's own sidebar shows them **Metrics** (CPU and memory, no log lines) in
+place of Logs and metrics; the main sidebar shows Logs only to whoever reads
+the logs of at least one app, and a link to a log stream answers 403 as any
 missing permission does. Give a person who needs logs the deployer role. A
 viewer's token made before v0.19.0 is kept, and its log reads are refused.
 

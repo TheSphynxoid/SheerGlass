@@ -55,5 +55,7 @@ agent acting without the approval it needs, running code on a server, or
 installing an unsigned release.
 
 Some things are by design: an operator of a server, or anyone with root on
-it, can read what runs there, and an app can read its own secrets. The known
+it, can read what runs there, and an app can read its own secrets. A sign-in
+token reaches every organisation of its account through `sheerglass org use`,
+as the web UI's switcher does, so treat it like a password. The known
 gaps are in [docs/follow-ups.md](docs/follow-ups.md).

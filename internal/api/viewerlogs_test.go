@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // A viewer reads no app logs, also through a token made before v0.19.0
@@ -56,21 +58,24 @@ func appViewerToken(t *testing.T, f *fixture) string {
 	return putToken(t, f.st, org, ida.ID, kindPersonal, "laptop", []string{"read"}, time.Time{})
 }
 
-// refusedOrWaits is the status of GET path, or 0 when the server is still
-// reading after a while: a read that was let through waits for the node.
+// refusedOrWaits is the status of GET path, once it is answered: a read
+// that was let through waits for the node, and testwait fails it then.
 func refusedOrWaits(t *testing.T, f *fixture, path, tok string) int {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.http.URL+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0
-	}
-	res.Body.Close()
-	return res.StatusCode
+	var code atomic.Int32
+	go func() {
+		if res, err := http.DefaultClient.Do(req); err == nil {
+			code.Store(int32(res.StatusCode))
+			res.Body.Close()
+		}
+	}()
+	testwait.For(t, "the answer to "+path, func() bool { return code.Load() != 0 })
+	return int(code.Load())
 }

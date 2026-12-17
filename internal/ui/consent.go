@@ -77,7 +77,7 @@ func lifetimeLabel(d time.Duration) string {
 
 // scopeHint says what a scope lets an agent do.
 var scopeHint = map[api.Scope]string{
-	api.ScopeRead:    "read apps, logs and the audit log",
+	api.ScopeRead:    "read apps and the audit log, and logs if your role reads them",
 	api.ScopeDeploy:  "deploy and redeploy apps, set their environment",
 	api.ScopeWrite:   "change the organisation's apps and settings",
 	api.ScopeSecrets: "set and reveal secrets",

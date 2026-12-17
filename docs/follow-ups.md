@@ -996,8 +996,10 @@ listed.
 - **Refused writes are audited without a bound.** Every refused write
   appends an `auth.refuse` entry, so a token hammering a route it lacks
   grows the audit log without limit. Fix: rate-limit or coalesce them.
-- **Viewers read app logs.** Logs need only the read permission; an app
-  that logs secrets exposes them to viewers.
+- **No redactor for app logs.** Since v0.19.0 a viewer reads no app logs
+  or run output, because an app that logs secrets would show them; deployers
+  and above still read them as they are. Fix: redact known secret values in
+  logs, then give logs back to the viewer.
 - **A failed job only raises a status warning.** `WarnJobFailed` shows in
   `sheerglass status` and on the overview; nothing is sent anywhere,
   because SheerGlass has no notifications yet. Fix: route it through

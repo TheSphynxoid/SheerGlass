@@ -23,7 +23,7 @@ var scopeHints = []struct {
 	scope api.Scope
 	hint  string
 }{
-	{api.ScopeRead, "see apps, status, logs and metrics"},
+	{api.ScopeRead, "see apps, status and metrics, and logs if your role reads them"},
 	{api.ScopeDeploy, "deploy, redeploy and run"},
 	{api.ScopeWrite, "change settings, DNS and imports"},
 	{api.ScopeSecrets, "set and reveal secrets"},

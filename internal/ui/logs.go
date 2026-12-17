@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -81,7 +83,10 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 	var names []string
 	for _, a := range apps {
 		if !neverDeployed(a) {
-			names = append(names, a.Name)
+			// Only the apps whose logs the session reads: a viewer reads none.
+			if u.svc.Admit(ctx, q.actor, api.Check{Kind: api.CheckApp, Perm: authz.LogsRead}, a.Name) == nil {
+				names = append(names, a.Name)
+			}
 		} else if a.Name == app {
 			// Its own page says that it has none yet.
 			http.Redirect(w, r, pages.SectionPath(app, pages.SecLogs), http.StatusSeeOther)
@@ -96,6 +101,7 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	if app == "" {
+		p.Unread = len(apps) > 0
 		render(w, r, http.StatusOK, pages.Logs(p))
 		return
 	}
