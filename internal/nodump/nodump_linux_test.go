@@ -72,7 +72,8 @@ func TestProcessNotDumpable(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := strings.Fields(string(buf[:n]))
-			if len(got) != 2 || got[0] != c.dumpable || c.dumpable == "0" && got[1] != "0" {
+			// A program it runs keeps the filter: a dump of it holds no memory.
+			if len(got) != 3 || got[0] != c.dumpable || c.dumpable == "0" && (got[1] != "0" || strings.Trim(got[2], "0") != "") {
 				t.Fatalf("the child reports %q", got)
 			}
 			read := exec.Command("cat", "/proc/"+strconv.Itoa(cmd.Process.Pid)+"/environ")
@@ -96,7 +97,8 @@ func child() {
 	d, _ := Dumpable()
 	var lim unix.Rlimit
 	_ = unix.Getrlimit(unix.RLIMIT_CORE, &lim)
-	fmt.Println(d, lim.Max)
+	filter, _ := exec.Command("cat", "/proc/self/coredump_filter").Output()
+	fmt.Println(d, lim.Max, strings.TrimSpace(string(filter)))
 	time.Sleep(time.Minute) // until the test kills it
 	os.Exit(0)
 }

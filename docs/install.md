@@ -3828,15 +3828,29 @@ Example: `{"small": {"cpus": 0.5, "memory_mb": 512}, "medium": {"cpus": 1, "memo
 
 **Core dumps.** `sheerglassd` and `sheerglass-agent` hold the master key,
 repository passwords and app secrets in memory, so they never write a core
-dump. Their units, and the update units, set `LimitCORE=0`, which the programs
-they run (restic, pg_dump) inherit. The programs also mark themselves not
-dumpable first thing (`PR_SET_DUMPABLE` 0, and a core limit of 0): that is what
-works where the kernel pipes dumps to a program (Ubuntu's apport,
-systemd-coredump), which ignores the limit, and it makes their `/proc` files
-root's, so another process of the same user can't read their environment or
-memory. An agent that upgrades itself sets it again after the exec. If you
-must debug a crash on purpose, on a box that holds no real secrets, allow
-dumps with a drop-in (`systemctl edit sheerglassd`):
+dump. Their units, and the update units, set `LimitCORE=0`. The programs also
+do three things first thing:
+
+- they mark themselves not dumpable (`PR_SET_DUMPABLE` 0). That is what works
+  where the kernel pipes dumps to a program (Ubuntu's Apport,
+  systemd-coredump), which ignores the core limit; it also makes their `/proc`
+  files root's, so another process of the same user can't read their
+  environment or memory;
+- they set their core limit, soft and hard, to 0;
+- they empty their `coredump_filter`.
+
+A program they run, such as restic with a repository's password, is dumpable
+again after its exec, as Linux does: it keeps only the core limit of 0 and the
+empty filter. If it crashes, systemd-coredump stores nothing for a limit of 0;
+Apport may still write a report to `/var/crash`, but the empty filter leaves
+its memory out (no environment, stack or heap), so the report holds the
+program's name and registers, not its secrets. `pg_dump` runs inside the
+app's database container (`docker exec`), not under these units: none of this
+applies to it. An agent that upgrades itself sets it all again after the
+exec. If you must debug a crash on purpose, on a box that holds no real
+secrets, allow dumps with a drop-in, for the unit you debug
+(`systemctl edit sheerglassd`, `systemctl edit sheerglass-agent`, or
+`systemctl edit sheerglass-update` for an upgrade):
 
 ```ini
 [Service]
