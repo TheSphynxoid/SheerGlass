@@ -8,6 +8,12 @@ release you know. The whole story of a release is in
 [releasing.md](releasing.md) and in "Upgrading to ..." in
 [install.md](install.md).
 
+## v0.19.1
+
+- The first published release of v0.19: v0.19.0 was tagged but never released. A server reports
+  v0.19.1; everything listed under v0.19.0 below came with it.
+- A `sheerglass.yaml` that SheerGlass replaces keeps its group as well as its mode.
+
 ## v0.19.0
 
 - `sheerglass docs <topic>` prints the document of the server in use, no
