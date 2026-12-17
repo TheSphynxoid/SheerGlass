@@ -206,7 +206,37 @@ func (s *Store) MoveRepoPasswords(ctx context.Context, sc *store.Scoped) (moved 
 		if err != nil {
 			return err
 		}
+		if moveHook != nil {
+			if err := moveHook(); err != nil {
+				return err
+			}
+		}
 		return putRow(ctx, in, "backup.targets", string(value), r.UpdatedAt.UnixNano(), r.UpdatedBy)
 	})
 	return moved, err
+}
+
+// moveHook, when set (tests), runs between the vault's writes and the row's
+// in MoveRepoPasswords, and fails it with its error.
+var moveHook func() error
+
+// unencodedPassword reports whether repo's URL has userinfo whose password
+// holds '/', '?' or '#' as they are: the URL's authority would end there, and
+// the password would be taken for the path.
+func unencodedPassword(repo string) bool {
+	i := strings.Index(repo, "://")
+	if i < 0 {
+		return false
+	}
+	rest := repo[i+3:]
+	at := strings.Index(rest, "@")
+	if at < 0 {
+		return false
+	}
+	user := rest[:at]
+	colon := strings.Index(user, ":")
+	if colon < 0 || strings.ContainsAny(user[:colon], "/?#") {
+		return false
+	}
+	return strings.ContainsAny(user[colon+1:], "/?#")
 }

@@ -1152,16 +1152,19 @@ func moveRepoPasswords(ctx context.Context, st *store.Store, ss *settings.Store,
 	if err != nil {
 		return err
 	}
+	// One organisation's failure keeps the others' moves going.
+	var errs []error
 	for _, o := range orgs {
 		moved, err := ss.MoveRepoPasswords(ctx, systemSettings(st, o.ID))
 		if err != nil {
-			return fmt.Errorf("moving the repository passwords of organisation %q into the vault: %w", o.ID, err)
+			errs = append(errs, fmt.Errorf("moving the repository passwords of organisation %q into the vault: %w", o.ID, err))
+			continue
 		}
 		if moved {
 			fmt.Fprintf(logw, "sheerglassd: the backup targets' repository passwords of organisation %q are kept in the vault now\n", o.ID)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func systemSettings(st *store.Store, org string) *store.Scoped {

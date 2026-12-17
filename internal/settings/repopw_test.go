@@ -205,3 +205,42 @@ func TestRepoPasswordMoved(t *testing.T) {
 		t.Error("not one secret")
 	}
 }
+
+// A password with /, ? or # as they are can't be told from the URL's path:
+// refused, asking for percent-encoding, and the repo isn't echoed.
+func TestUnencodedPasswordRefused(t *testing.T) {
+	f := newStoreFixture(t)
+	for _, pw := range []string{"pa/ss", "pa?ss", "pa#ss"} {
+		err := f.save(t, targetsJSON("rest:https://user:"+pw+"@backup.example.test/repo", 0))
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "percent-encode") || strings.Contains(err.Error(), pw) {
+			t.Errorf("%q: %v", pw, err)
+		}
+	}
+	if err := f.save(t, targetsJSON("rest:https://user:pa%2Fss@backup.example.test/repo", 0)); err != nil {
+		t.Errorf("an encoded one: %v", err)
+	}
+}
+
+// A move that fails at its last step leaves the row and the vault as they
+// were.
+func TestRepoPasswordMoveFailsWhole(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	sc := allApps(f.st, "default")
+	repo := "rest:https://user:" + testRepoPassword + "@backup.example.test/repo"
+	if err := sc.Tx(ctx, func(in *store.Scoped) error {
+		return putRow(ctx, in, "backup.targets", string(targetsJSON(repo, 0)), 1, "old")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.rawTargets(t)
+	old := moveHook
+	t.Cleanup(func() { moveHook = old })
+	moveHook = func() error { return errors.New("stopped before the row") }
+	if _, err := f.s.MoveRepoPasswords(ctx, sc); err == nil {
+		t.Fatal("no error")
+	}
+	if f.rawTargets(t) != before || len(f.repoSecrets(t)) != 0 {
+		t.Error("the row or the vault changed")
+	}
+}
