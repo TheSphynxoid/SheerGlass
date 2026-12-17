@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -36,7 +37,7 @@ func (c *CLI) platformNodes(ctx context.Context, args []string) error {
 			if !n.LastSeen.IsZero() {
 				seen = when(n.LastSeen)
 			}
-			fmt.Fprintf(t, "%s\t%s\t%d\t%s\n", n.Name, dash(strings.Join(n.Orgs, ", ")), n.Apps, seen)
+			t.row(n.Name, dash(strings.Join(n.Orgs, ", ")), strconv.Itoa(n.Apps), seen)
 		}
 		return t.Flush()
 	}

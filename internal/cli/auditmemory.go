@@ -31,8 +31,9 @@ const auditMemoryFile = "audit-heads"
 
 // The marks of lines that are kept, not compared with.
 const (
-	markRefused  = "refused"  // what a server showed that didn't continue the head
-	markReplaced = "replaced" // a head given up with --accept-restart
+	markRefused   = "refused"   // what a server showed that didn't continue the head
+	markReplaced  = "replaced"  // a head given up with --accept-restart
+	markForgotten = "forgotten" // a head given up with audit forget
 )
 
 const auditMemoryHeader = "# The newest audit log entry that this computer saw of each server and organisation.\n" +
@@ -41,7 +42,9 @@ const auditMemoryHeader = "# The newest audit log entry that this computer saw o
 // The kinds of lines that are no head: the organisation that a sign-in is of,
 // and a person's reason.
 const (
-	kindSignedIn = "signed-in" // <server> signed-in <token key> <org> <slug or -> <time> [saw]
+	kindSignedIn = "signed-in" // <server> signed-in <token key> <org> <slug or -> <time>
+	kindOrg      = "org"       // <server> org <slug> <org> <time>: what a name stands for
+	kindSaw      = "saw"       // <server> saw <token key> <org> <time>: a head was kept through it
 	kindNote     = "note"      // <server> note <time> <text>
 )
 
@@ -51,10 +54,9 @@ type memLine struct {
 	head         audit.Head
 	at           time.Time
 	// A signed-in line: token is tokenKey of the token file, org its
-	// organisation, slug the name the person chose it by ("" if unknown), saw
-	// whether a head was remembered through it. A note: text.
+	// organisation, slug the name the person chose it by ("" if unknown). An
+	// org line: slug and org. A saw line: token and org. A note: text.
 	kind, token, org, slug, text string
-	saw                          bool
 	raw                          string // a line that is none of these, kept as it is
 }
 
@@ -63,11 +65,11 @@ func (l memLine) String() string {
 	case l.raw != "":
 		return l.raw
 	case l.kind == kindSignedIn:
-		slug, saw := cmp.Or(l.slug, "-"), ""
-		if l.saw {
-			saw = " saw"
-		}
-		return l.server + " " + kindSignedIn + " " + l.token + " " + l.org + " " + slug + " " + l.at.UTC().Format(time.RFC3339) + saw
+		return l.server + " " + kindSignedIn + " " + l.token + " " + l.org + " " + cmp.Or(l.slug, "-") + " " + l.at.UTC().Format(time.RFC3339)
+	case l.kind == kindOrg:
+		return l.server + " " + kindOrg + " " + l.slug + " " + l.org + " " + l.at.UTC().Format(time.RFC3339)
+	case l.kind == kindSaw:
+		return l.server + " " + kindSaw + " " + l.token + " " + l.org + " " + l.at.UTC().Format(time.RFC3339)
 	case l.kind == kindNote:
 		return l.server + " " + kindNote + " " + l.at.UTC().Format(time.RFC3339) + " " + l.text
 	case l.mark != "":
@@ -107,7 +109,20 @@ func parseMemLine(s string) (memLine, bool) {
 		return memLine{}, false
 	}
 	f := strings.Fields(s)
-	if (len(f) == 6 || len(f) == 7 && f[6] == "saw") && f[1] == kindSignedIn {
+	if len(f) == 5 && (f[1] == kindOrg || f[1] == kindSaw) {
+		at, err := time.Parse(time.RFC3339, f[4])
+		if err != nil || !plainID(f[0], 512) || !plainID(f[2], 64) || !plainID(f[3], 64) || f[1] == kindSaw && !isHex(f[2], 32) {
+			return memLine{}, false
+		}
+		l := memLine{server: f[0], kind: f[1], org: f[3], at: at}
+		if f[1] == kindOrg {
+			l.slug = f[2]
+		} else {
+			l.token = f[2]
+		}
+		return l, true
+	}
+	if len(f) == 6 && f[1] == kindSignedIn {
 		at, err := time.Parse(time.RFC3339, f[5])
 		if err != nil || !plainID(f[0], 512) || !isHex(f[2], 32) || !plainID(f[3], 64) || !plainID(f[4], 64) {
 			return memLine{}, false
@@ -116,7 +131,7 @@ func parseMemLine(s string) (memLine, bool) {
 		if slug == "-" {
 			slug = ""
 		}
-		return memLine{server: f[0], kind: kindSignedIn, token: f[2], org: f[3], slug: slug, at: at, saw: len(f) == 7}, true
+		return memLine{server: f[0], kind: kindSignedIn, token: f[2], org: f[3], slug: slug, at: at}, true
 	}
 	if len(f) >= 3 && f[1] == kindNote {
 		at, err := time.Parse(time.RFC3339, f[2])
@@ -131,7 +146,7 @@ func parseMemLine(s string) (memLine, bool) {
 			return memLine{}, false
 		}
 		l.server, f = f[0], f[1:]
-		if len(f) > 0 && (f[0] == markRefused || f[0] == markReplaced) {
+		if len(f) > 0 && (f[0] == markRefused || f[0] == markReplaced || f[0] == markForgotten) {
 			l.mark, f = f[0], f[1:]
 		}
 	}
@@ -214,36 +229,60 @@ func (m auditMemory) signedIn(server, token string) (memLine, bool) {
 	return memLine{}, false
 }
 
-// bySlug is a sign-in line on server to the organisation called slug.
-func (m auditMemory) bySlug(server, slug string) (memLine, bool) {
+// orgOf is what the name slug stands for on server, as a sign-in last said.
+func (m auditMemory) orgOf(server, slug string) (memLine, bool) {
 	for _, l := range m.lines {
-		if slug != "" && l.kind == kindSignedIn && l.server == server && l.slug == slug {
+		if slug != "" && l.kind == kindOrg && l.server == server && l.slug == slug {
 			return l, true
 		}
 	}
 	return memLine{}, false
 }
 
+// name keeps that slug stands for org on server.
+func (m *auditMemory) name(server, slug, org string, at time.Time) {
+	if slug == "" {
+		return
+	}
+	m.lines = slices.DeleteFunc(m.lines, func(l memLine) bool { return l.kind == kindOrg && l.server == server && l.slug == slug })
+	m.lines = append(m.lines, memLine{server: server, kind: kindOrg, slug: slug, org: org, at: at})
+}
+
 // bind makes org the organisation of token on server. slug "" keeps the one
-// known; a head seen through it stays seen while the organisation is the same.
+// known for the same organisation.
 func (m *auditMemory) bind(server, token, org, slug string, at time.Time) {
-	saw := false
 	if was, ok := m.signedIn(server, token); ok && was.org == org {
-		saw, slug = was.saw, cmp.Or(slug, was.slug)
+		slug = cmp.Or(slug, was.slug)
 	}
 	m.lines = slices.DeleteFunc(m.lines, func(l memLine) bool {
 		return l.kind == kindSignedIn && l.server == server && l.token == token
 	})
-	m.lines = append(m.lines, memLine{server: server, kind: kindSignedIn, token: token, org: org, slug: slug, at: at, saw: saw})
+	m.lines = append(m.lines, memLine{server: server, kind: kindSignedIn, token: token, org: org, slug: slug, at: at})
 }
 
-// sawThrough marks that a head was remembered through token's sign-in.
-func (m *auditMemory) sawThrough(server, token string) {
+// sawThrough keeps that a head of org was remembered through token's sign-in.
+func (m *auditMemory) sawThrough(server, token, org string, at time.Time) {
+	if !m.saw(server, token, org) {
+		m.lines = append(m.lines, memLine{server: server, kind: kindSaw, token: token, org: org, at: at})
+	}
+}
+
+// saw reports whether a head of org was remembered through token's sign-in.
+func (m auditMemory) saw(server, token, org string) bool {
+	return slices.ContainsFunc(m.lines, func(l memLine) bool {
+		return l.kind == kindSaw && l.server == server && l.token == token && l.org == org
+	})
+}
+
+// forget gives up the head of org on server: it is kept, marked, and nothing
+// is compared with it any more.
+func (m *auditMemory) forget(server, org string) {
 	for i, l := range m.lines {
-		if l.kind == kindSignedIn && l.server == server && l.token == token {
-			m.lines[i].saw = true
+		if l.raw == "" && l.kind == "" && l.mark == "" && l.server == server && l.head.Org == org {
+			m.lines[i].mark = markForgotten
 		}
 	}
+	m.lines = slices.DeleteFunc(m.lines, func(l memLine) bool { return l.kind == kindSaw && l.server == server && l.org == org })
 }
 
 // note keeps a person's reason, on one line.
@@ -379,22 +418,21 @@ func (c *CLI) rememberSignIn(ctx context.Context, cfg Config, org, slug string) 
 	server, token := serverKey(strings.TrimRight(cfg.Server, "/")), tokenKey(cfg.TokenFile)
 	var conflict string
 	err = c.updateAuditMemory(ctx, path, func(m *auditMemory) {
-		for _, known := range []func() (memLine, bool){func() (memLine, bool) { return m.signedIn(server, token) }, func() (memLine, bool) { return m.bySlug(server, slug) }} {
-			l, ok := known()
-			if !ok || l.org == org {
-				continue
-			}
+		// A person may switch between their organisations: only the same name
+		// for another organisation, whose log was seen, is a conflict.
+		if l, ok := m.orgOf(server, slug); ok && l.org != org {
 			if head, ok := m.current(server, l.org); ok {
 				conflict = fmt.Sprintf("this sign-in names the organisation %s with the id %s, but this computer saw entry %d of its log under the id %s on %s. "+
 					"An organisation or a server that was made anew under the same name does that, and so does a server that shows another log. "+
 					"Ask an operator of this server. If they confirm it, run `sheerglass audit verify --accept-restart --reason \"...\"`: "+
 					"this computer then checks the new organisation's log and remembers it, and keeps the old head",
-					cmp.Or(slug, l.slug, "?"), org, head.head.Seq, l.org, when(head.at))
-				m.bind(server, token, l.org, cmp.Or(slug, l.slug), c.now()) // stays with what was seen
+					slug, org, head.head.Seq, l.org, when(head.at))
+				m.bind(server, token, l.org, slug, c.now()) // stays with what was seen
 				return
 			}
 		}
 		m.bind(server, token, org, slug, c.now())
+		m.name(server, slug, org, c.now())
 	})
 	if err != nil {
 		fmt.Fprintf(c.Stderr, "note: the organisation of this sign-in could not be kept in %s: %s\n", path, termLine(err.Error()))
@@ -484,7 +522,7 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 	binding, isBound := mem.signedIn(w.server, w.token)
 	bound := binding.org
 	lastSeen, seen := mem.current(w.server, bound)
-	seen = seen && isBound && binding.saw
+	seen = seen && isBound && mem.saw(w.server, w.token, bound)
 	if w.base != nil {
 		lastSeen, seen = memLine{head: *w.base}, true
 	}
@@ -672,7 +710,10 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 			if !isBound || switchOrg {
 				m.bind(w.server, w.token, org, binding.slug, w.now)
 			}
-			m.sawThrough(w.server, w.token)
+			if switchOrg {
+				m.name(w.server, binding.slug, org, w.now)
+			}
+			m.sawThrough(w.server, w.token, org, w.now)
 			switch {
 			case switchOrg:
 				m.note(w.server, "another organisation id ("+org+") taken without proof: "+w.reason, w.now)
@@ -818,4 +859,52 @@ func (c *CLI) auditHead(ctx context.Context, args []string) error {
 		return err
 	}
 	return os.WriteFile(*outFile, []byte(line), 0o600)
+}
+
+// auditForget gives up the head that this computer remembers of the
+// organisation of this sign-in on the server, as when the token may no longer
+// read the log. It asks first, or needs --yes.
+func (c *CLI) auditForget(ctx context.Context, args []string) error {
+	f := c.newFlags("audit forget", "audit forget [--yes]")
+	yes := f.Bool("yes", false, "forget it without asking")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return f.usageError()
+	}
+	cfg, err := c.config(f)
+	if err != nil {
+		return err
+	}
+	p, err := c.configPath()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(filepath.Dir(p), auditMemoryFile)
+	server, token := serverKey(strings.TrimRight(cfg.Server, "/")), tokenKey(cfg.TokenFile)
+	m, err := readAuditMemory(path)
+	if err != nil {
+		return err
+	}
+	b, ok := m.signedIn(server, token)
+	head, has := m.current(server, b.org)
+	if !ok || !has {
+		fmt.Fprintln(c.Stdout, "This computer remembers no audit log head for this sign-in on "+termLine(cfg.Server)+".")
+		return nil
+	}
+	fmt.Fprintf(c.Stdout, "This computer remembers entry %d of the audit log of %s on %s (seen %s, hash %s).\n",
+		head.head.Seq, termLine(cmp.Or(b.slug, b.org)), termLine(cfg.Server), when(head.at), head.head.Hash)
+	fmt.Fprintln(c.Stdout, "Once forgotten, a server that cut or replaced the log since can't be told from one that didn't.")
+	if !*yes {
+		if err := c.confirm(c.Stdout, "Forget it?"); err != nil {
+			return err
+		}
+	}
+	if err := c.updateAuditMemory(ctx, path, func(m *auditMemory) { m.forget(server, b.org) }); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "Forgotten. The line stays in %s, marked forgotten; the next look begins afresh.\n", path)
+	return nil
 }

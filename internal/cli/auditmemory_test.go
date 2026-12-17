@@ -840,3 +840,82 @@ func TestReasonStillChecksEntries(t *testing.T) {
 		t.Errorf("the memory changed:\n%s", h.memory(t))
 	}
 }
+
+// Q1: a person who switches between their own organisations hears nothing, and
+// each organisation's log is still compared after switching back.
+func TestSwitchingOrganisations(t *testing.T) {
+	acme := newProofLog(t)
+	acme.add(t, "owner", 4)
+	early := acme.copied(t)
+	acme.add(t, "owner", 2)
+	def := newProofLog(t)
+	def.org = "o2"
+	def.add(t, "owner", 3)
+	defEarly := def.copied(t)
+	def.add(t, "owner", 2)
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.Status{}) })
+	s := serveProof(t, h, acme)
+	use := func(slug string) {
+		t.Helper()
+		id, log := proofOrg, acme
+		if slug == "default" {
+			id, log = "o2", def
+		}
+		h.reset()
+		signIn(t, h.cli, id, slug)
+		s.set(func(s *proofServer) { s.log = log })
+		if strings.Contains(h.stderr.String(), "!") {
+			t.Errorf("org use %s: %s", slug, h.stderr)
+		}
+	}
+	status := func(want bool) {
+		t.Helper()
+		h.reset()
+		if code := h.run("status"); code != 0 || strings.Contains(h.stderr.String(), "!") != want {
+			t.Errorf("status (an alarm: %v): exit %d: %s", want, code, h.stderr)
+		}
+	}
+	use("acme")
+	status(false)
+	for range 2 {
+		use("default")
+		status(false)
+		use("acme")
+		status(false)
+	}
+	for _, l := range strings.Split(h.memory(t), "\n") {
+		if strings.Contains(l, " default ") && strings.Contains(l, " "+proofOrg+" ") {
+			t.Errorf("the slug default on acme's id: %q", l)
+		}
+	}
+	// A cut is still caught in either, after switching back.
+	s.set(func(s *proofServer) { s.log = early })
+	status(true)
+	use("default")
+	s.set(func(s *proofServer) { s.log = defEarly })
+	status(true)
+}
+
+// Q2: a sign-in whose right to read the log was taken away can forget the head,
+// on purpose.
+func TestAuditForget(t *testing.T) {
+	h, s, _ := verified(t)
+	s.set(func(s *proofServer) { s.deny = true })
+	if code := h.run("status"); code != 0 || !strings.Contains(h.stderr.String(), "! audit log") {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	was := h.memory(t)
+	h.reset()
+	if code := h.run("audit", "forget"); code == 0 || !strings.Contains(h.stderr.String(), "--yes") || h.memory(t) != was {
+		t.Errorf("without --yes: exit %d: %s", code, h.stderr)
+	}
+	h.reset()
+	if code := h.run("audit", "forget", "--yes"); code != 0 || !strings.Contains(h.stdout.String(), "entry 5") {
+		t.Errorf("--yes: exit %d: %s%s", code, h.stdout, h.stderr)
+	}
+	h.reset()
+	if code := h.run("status"); code != 0 || strings.Contains(h.stderr.String(), "!") {
+		t.Errorf("afterwards: exit %d: %s", code, h.stderr)
+	}
+}

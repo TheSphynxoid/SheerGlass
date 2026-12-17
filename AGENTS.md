@@ -411,7 +411,10 @@ code:
   keeps a sign-in that never saw the log quiet, `TestSignInToAnotherOrgIsAConflict`
   keeps a sign-in from moving the memory to another organisation unseen,
   `TestServerTextCantForgeLines` keeps a server's line breaks escaped, and
-  `TestReasonStillChecksEntries` checks a log taken with `--reason` entry by entry.
+  `TestReasonStillChecksEntries` checks a log taken with `--reason` entry by entry. `TestSwitchingOrganisations` keeps switching between one's own
+  organisations quiet and still compared, `TestAuditForget` gives up a head only
+  when asked, and `TestServerTextIsEscaped` keeps a server's text in the main
+  commands from acting on the terminal or printing a line of its own.
 - `internal/notify` and `internal/api` guard notifications. A notifier never
   fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
   through `notify.Egress`, which refuses private addresses

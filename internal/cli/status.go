@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
@@ -43,7 +44,7 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 		return printJSON(c.Stdout, st)
 	}
 	if st.SelfBackup != "" {
-		fmt.Fprintln(c.Stdout, st.SelfBackup)
+		fmt.Fprintln(c.Stdout, termLine(st.SelfBackup))
 	}
 	for _, w := range st.Warnings {
 		// The self-backup line above already says it.
@@ -59,7 +60,7 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 		if w.Key != "" {
 			msg = w.Key + ": " + msg
 		}
-		fmt.Fprintln(c.Stdout, marked(msg, true))
+		fmt.Fprintln(c.Stdout, marked(termLine(msg), true))
 	}
 
 	fmt.Fprintln(c.Stdout)
@@ -73,7 +74,7 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 			if d == nil {
 				d = &api.Deployment{}
 			}
-			fmt.Fprintf(t, "%s\t%d\t%s\t%s\t%s\t%s\n", a.Name, a.SpecVersion, orDash(d.ID),
+			t.row(a.Name, strconv.Itoa(a.SpecVersion), orDash(d.ID),
 				marked(orDash(d.State), d.State == api.DeployFailed), when(d.StartedAt), orDash(d.Error))
 		}
 		if err := t.Flush(); err != nil {
@@ -86,7 +87,7 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 		t := newTable(c.Stdout)
 		fmt.Fprintln(t, "NODE\tID\tARCH\tLOCATION\tLAST SEEN")
 		for _, n := range st.Nodes {
-			fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\n", n.Name, n.ID, n.Arch, orDash(n.Location), when(n.LastSeen))
+			t.row(n.Name, n.ID, n.Arch, orDash(n.Location), when(n.LastSeen))
 		}
 		if err := t.Flush(); err != nil {
 			return err
@@ -116,7 +117,7 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 		t := newTable(c.Stdout)
 		fmt.Fprintln(t, "VOLUME\tUSED\tCAP\tLEVEL")
 		for _, v := range vols {
-			fmt.Fprintf(t, "%s\t%s\t%s\t%s\n", v[0], v[1], v[2], v[3])
+			t.row(v...)
 		}
 		return t.Flush()
 	}
@@ -133,7 +134,7 @@ func printBackups(w io.Writer, bs []api.BackupStatus) error {
 		if b.SizeBytes > 0 {
 			size = humanBytes(b.SizeBytes)
 		}
-		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\n", b.Resource, marked(b.State, b.State != backup.StateProtectedOffbox),
+		t.row(b.Resource, marked(b.State, b.State != backup.StateProtectedOffbox),
 			when(b.LastOK), when(b.LastCheck), size, orDash(b.LastError))
 	}
 	return t.Flush()

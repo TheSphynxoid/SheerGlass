@@ -77,6 +77,7 @@ commands:
   audit verify [--head FILE] [--accept-restart] [--json]
                                  (check that the audit log is complete and unchanged, and only grew since this computer saw it)
   audit head [--out FILE]        (the newest entry's number and hash, to keep elsewhere and compare with later)
+  audit forget [--yes]           (give up this sign-in's remembered head, when the token may no longer read the log)
   recovery-key confirm           (after storing the recovery key off this box)
   join-token [--replace <node>]  (mint a node join token, shown once)
   orgs create <slug> [--name N]  (a new organisation; you become its owner)

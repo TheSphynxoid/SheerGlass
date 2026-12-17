@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -18,6 +19,9 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "head" {
 		return c.auditHead(ctx, args[1:])
+	}
+	if len(args) > 0 && args[0] == "forget" {
+		return c.auditForget(ctx, args[1:])
 	}
 	f := c.newFlags("audit", "audit [--verify] [--source cli|ui|agent|system] [--app NAME] [--json]")
 	verify := f.Bool("verify", false, "check the log as well, as audit verify does")
@@ -46,7 +50,7 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 		t := newTable(c.Stdout)
 		fmt.Fprintln(t, "SEQ\tAT\tSOURCE\tACTOR\tACTION\tTARGET")
 		for _, e := range res.Entries {
-			fmt.Fprintf(t, "%d\t%s\t%s\t%s\t%s\t%s\n", e.Seq, when(e.At), e.Source, e.Actor, e.Action, auditTarget(e))
+			t.row(strconv.FormatInt(e.Seq, 10), when(e.At), e.Source, e.Actor, e.Action, auditTarget(e))
 		}
 		if err := t.Flush(); err != nil {
 			return err

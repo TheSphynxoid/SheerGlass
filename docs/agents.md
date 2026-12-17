@@ -295,6 +295,7 @@ sheerglass audit verify --accept-restart   # remember a new log id, once an oper
 sheerglass audit verify --accept-restart --reason "server installed anew"   # where it isn't: your reason is kept
 sheerglass audit verify --head head.txt    # compare with a head kept elsewhere instead of this computer's memory
 sheerglass audit head [--out head.txt]     # the newest entry's number and hash, one line, to keep on another machine
+sheerglass audit forget [--yes]            # give up this sign-in's remembered head, when the token may no longer read the log
 sheerglass settings list
 sheerglass settings get registry
 sheerglass settings explain backup.schedule

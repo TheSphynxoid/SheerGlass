@@ -1825,7 +1825,9 @@ for each server and organisation, nothing secret). The organisation is the one
 you signed in to with `sheerglass login` (or, for a token file written by hand,
 the one the server first answered for): a server that answers for another one is
 a conflict, not a new log. Signing in again, as when the token runs out, changes
-nothing; a sign-in whose organisation has another id than the one whose log you
+nothing, and neither does switching between your organisations with `sheerglass
+org use`: each organisation's head is kept, and compared again when you switch
+back. Only a sign-in whose organisation has another id than the one whose log you
 saw under that name says so, and the log stays the old one's until you run
 `audit verify --accept-restart --reason "..."`, which checks the new one entry by
 entry. A line in the file that can't be read is passed over,
@@ -1861,6 +1863,12 @@ the newest entry, so a log that stands still is noticed too.
 - **Text from the server** is shown with every character that a terminal acts on
   escaped, line breaks too.
 - **A server that moves to another address** starts afresh there, as a new one.
+- **A sign-in that may no longer read the log,** because its permissions were
+  taken away, makes every `status` warn. If that is the cause, `sheerglass audit
+  forget` gives up this sign-in's head on this server (it shows the head and asks
+  first, or takes `--yes`); the line stays in the file, marked `forgotten`, and the
+  next look begins afresh. Don't use it to silence a warning whose cause you don't
+  know.
 - **A head kept elsewhere:** `sheerglass audit head --out FILE`, or "Download
   head" on the Audit page, writes one line. `audit verify --head FILE` compares
   the server with it later, from any computer, and leaves the memory as it is.
