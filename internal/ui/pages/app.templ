@@ -37,6 +37,11 @@ type EnvRow struct {
 	Name, Value, Source, Note string
 	Key                       string
 	Secret, Overridden        bool
+	// Unseen: an agent set the value without approval, and no person has
+	// set or confirmed it since.
+	Unseen bool
+	// UnseenSHA256 is the hash of the value shown, which Confirm sends.
+	UnseenSHA256 string
 }
 
 // EnvService is one service's variables.
@@ -551,8 +556,19 @@ templ EnvPanel(p AppProps) {
 								if v.Note != "" {
 									<div class="cell-muted cell-sub">{ v.Note }</div>
 								}
+								if v.Unseen {
+									<div class="cell-sub" data-env-unseen={ v.Key }>An agent set this without approval, and no person has confirmed it.</div>
+								}
 							</td>
 							<td class="cell-end">
+								if v.Unseen {
+									<form class="contents" method="post" action={ templ.SafeURL(appPath(p.Name, "/env/confirm")) } { actionPost(appPath(p.Name, "/env/confirm"), "#env-panel")... }>
+										<input type="hidden" name="csrf" value={ p.CSRF }/>
+										<input type="hidden" name="name" value={ v.Key }/>
+										<input type="hidden" name="sha256" value={ v.UnseenSHA256 }/>
+										<button type="submit" id={ "env-confirm-" + v.Key } class="btn" aria-label={ "Confirm " + v.Key }>Confirm</button>
+									</form>
+								}
 								if v.Overridden {
 									<form class="contents" method="post" action={ templ.SafeURL(appPath(p.Name, "/env/reset")) } { actionPost(appPath(p.Name, "/env/reset"), "#env-panel")... }>
 										<input type="hidden" name="csrf" value={ p.CSRF }/>

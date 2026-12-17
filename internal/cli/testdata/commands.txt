@@ -26,6 +26,7 @@ docs changes v0.19.0
 domain reset -
 domain set -
 env -
+env confirm v0.19.0
 env reset -
 env set -
 grants -

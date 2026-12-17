@@ -114,7 +114,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /apps/{app}/runs": path, "GET /apps/{app}/runs/{id}": path, "GET /apps/{app}/runs/{id}/output": path,
 		"GET /apps/{app}/events": path, "GET /apps/{app}/logs/stream": path, "GET /apps/{app}/metrics.json": path,
 		"GET /logs": query, "GET /logs/stream": query, "GET /logs/metrics.json": query,
-		"POST /apps/{app}/env": path, "POST /apps/{app}/env/reset": path, "POST /apps/{app}/secrets": path,
+		"POST /apps/{app}/env": path, "POST /apps/{app}/env/reset": path, "POST /apps/{app}/env/confirm": path, "POST /apps/{app}/secrets": path,
 		"GET /apps/{app}/secrets/{name}/delete": path, "POST /apps/{app}/secrets/{name}/delete": path,
 		"GET /secrets/box/{name}/delete": org, "POST /secrets/box/{name}/delete": org,
 		"GET /secrets/{name}/delete": org, "POST /secrets/{name}/delete": org,

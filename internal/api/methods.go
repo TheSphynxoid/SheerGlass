@@ -201,6 +201,7 @@ var methodTable = map[string]methodDecl{
 	"StopRun":      {check: recordCheck(authz.Deploy), risk: notRisky},
 	"SetEnv":       {check: appCheck(authz.EnvWrite), risk: envRule("set")},
 	"ResetEnv":     {check: appCheck(authz.EnvWrite), risk: envRule("reset")},
+	"ConfirmEnv":   {check: appCheck(authz.EnvWrite), risk: always("confirm env variables an agent set"), notForAgents: "confirm env variables an agent set"},
 	"SetDomain":    {check: appCheck(authz.DomainWrite), risk: domainRule},
 	"ResetDomain":  {check: appCheck(authz.DomainWrite), risk: domainRule},
 

@@ -157,6 +157,15 @@ func (u *UI) resetEnv(w http.ResponseWriter, r *http.Request, q *request) {
 		note: fmt.Sprintf("%s is back to the spec file's value, from the next deploy.", name)}, err)
 }
 
+// confirmEnv records that the person has seen a variable an agent set;
+// name is "<service>.<NAME>", sha256 the hash of the value the page showed.
+func (u *UI) confirmEnv(w http.ResponseWriter, r *http.Request, q *request) {
+	app, name := r.PathValue("app"), formValue(r, "name")
+	err := u.svc.ConfirmEnv(r.Context(), u.actor(q), app, []api.EnvConfirmVar{{Name: name, ValueSHA256: formValue(r, "sha256")}})
+	u.appAnswer(w, r, q, app, answered{section: secEnv,
+		note: fmt.Sprintf("%s is confirmed with the value you saw.", name)}, err)
+}
+
 // setSecret stores or rotates a secret. Its answer carries the name and the
 // time, never the value.
 func (u *UI) setSecret(w http.ResponseWriter, r *http.Request, q *request) {

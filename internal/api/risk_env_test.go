@@ -57,7 +57,9 @@ func TestDeployRiskEnvAndNetwork(t *testing.T) {
 			DeployRequest{Spec: spec, Images: galerieImages}))
 	}
 	r := deploy(specWith(t, "API_INTERNAL_URL: http://api:8080", "API_INTERNAL_URL: https://elsewhere.example.net"))
-	if !r.Risky || !strings.Contains(holdSummary(r), "env of `web`") || strings.Contains(holdSummary(r), "elsewhere") {
+	// The variable is named with its value: an env value is no secret, and
+	// the approval must show where it points.
+	if !r.Risky || !strings.Contains(holdSummary(r), "env of `web` changes: `web.API_INTERNAL_URL` = `https://elsewhere.example.net`") {
 		t.Errorf("changed env: %+v", r)
 	}
 	moved := strings.Replace(specWith(t, "    depends_on: [api]\n", "    depends_on: [api]\n    network: side\n"),

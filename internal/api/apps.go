@@ -561,6 +561,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	sum := sha256.Sum256([]byte(req.Spec))
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 	var gens map[string]int64
+	var unseen, unseenShown []string // what the deploy carries into secrets unseen, and with its values
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
 		if err := s.refuseChanging(ctx, txs, app, appID); err != nil {
@@ -713,8 +714,21 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if !sameRecorded(namesRead, namesNow) {
 			return errDeployRetry{msg: fmt.Sprintf("the names of app %s changed while it was deploying (its containers are being renamed); deploy again", app)}
 		}
+		// The env a person has not seen, as this deploy leaves it
+		// (deployEnvSeen), against the spec stored until now.
+		storedBefore, err := storedApp(ctx, txs, app)
+		if err != nil {
+			return err
+		}
+		seen, err := s.deployEnvSeen(ctx, a, txs, app, storedBefore, sp)
+		if err != nil {
+			return err
+		}
 		version, err := txs.PutSpec(ctx, app, []byte(req.Spec), digest)
 		if err != nil {
+			return err
+		}
+		if unseen, unseenShown, err = s.unseenMeetsSecrets(ctx, txs, app, sp, seen); err != nil {
 			return err
 		}
 		if err := recordMade(ctx, txs, app, nm); err != nil {
@@ -760,6 +774,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if rd.of != "" {
 			start["redeploy_of"] = rd.of
 		}
+		seen.put(start)
 		if _, err = log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.start", Target: app, App: app, Data: start}); err != nil {
 			return err
 		}
@@ -823,6 +838,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if err := sc.SetDeploymentWarnings(ctx, depID, warnings); err != nil {
 			log.Printf("sheerglassd: api: keep warnings of %s: %v", depID, err)
 		}
+	}
+	if len(unseen) > 0 {
+		warnings = append(warnings, unseenWarning(app, unseen, unseenShown))
 	}
 	return DeployResponse{DeploymentID: depID, Warnings: warnings, NewApp: fresh}, nil
 }
@@ -1100,6 +1118,22 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err != nil {
 		return nil, &ServiceError{Kind: KindConflict, Message: err.Error()}
 	}
+	// What an agent set that no person has seen is marked, until a person
+	// sets or confirms it (ConfirmEnv).
+	seen, err := s.readEnvSeen(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
+	vals := envValues(a, ovr)
+	for _, n := range seen.now(a, ovr) {
+		sn, k, _ := strings.Cut(n, ".")
+		for i := range view[sn] {
+			if view[sn][i].Name == k {
+				view[sn][i].Unseen = true
+				view[sn][i].UnseenSHA256 = valueSHA256(vals[n])
+			}
+		}
+	}
 	return view, nil
 }
 
@@ -1159,13 +1193,49 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 				return err
 			}
 		}
+		unheld, err := s.envJudgedAgain(ctx, a, sc.In(tx), app, value)
+		if err != nil {
+			return err
+		}
 		if err := sc.In(tx).PutOverride(ctx, app, svc+".env."+env, value, a.Name); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.set",
-			Target: app + "/" + name, App: app, Data: map[string]any{"app": app, "service": svc, "name": env}})
+		seen, err := s.readEnvSeen(ctx, sc.In(tx), app)
+		if err != nil {
+			return err
+		}
+		if unheld {
+			seen.ov[name] = true
+		} else {
+			delete(seen.ov, name) // a person's, or approved: the approval named it
+		}
+		data := map[string]any{"app": app, "service": svc, "name": env}
+		seen.put(data)
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.set",
+			Target: app + "/" + name, App: app, Data: data})
 		return err
 	})
+}
+
+// envJudgedAgain judges an agent's env change of app (to value, "" for a
+// reset) again in tx, the transaction that writes it, as envRule judged it
+// at the gate: a secret that came meanwhile (set, copied, made with a new
+// app, or waiting in a held request) refuses it, and the agent's request,
+// sent again, is held. An approved request, and anyone else's, is not
+// judged. unheld reports an agent's change that runs unapproved.
+func (s *Service) envJudgedAgain(ctx context.Context, a Actor, tx *store.Scoped, app, value string) (unheld bool, err error) {
+	if !a.IsAgent() || approved(ctx) {
+		return false, nil
+	}
+	held, err := s.envNeedsHold(ctx, tx, app, value)
+	if err != nil {
+		return false, err
+	}
+	if held {
+		return false, serviceErrCode(KindConflict, CodeRetry,
+			"app %q holds secrets now, or will once a request that waits for approval runs: send the request again, and it waits for approval", app)
+	}
+	return true, nil
 }
 
 // handleResetEnv answers DELETE /v1/apps/{app}/env/{name} (Service.ResetEnv).
@@ -1193,12 +1263,31 @@ func (s *Service) ResetEnv(ctx context.Context, a Actor, app, name string) error
 	if err != nil {
 		return err
 	}
+	s.heldHook(heldTx, app)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if _, err := s.envJudgedAgain(ctx, a, sc.In(tx), app, ""); err != nil {
+			return err
+		}
 		if err := sc.In(tx).DeleteOverride(ctx, app, svc+".env."+env); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.reset",
-			Target: app + "/" + name, App: app, Data: map[string]any{"app": app, "service": svc, "name": env}})
+		seen, err := s.readEnvSeen(ctx, sc.In(tx), app)
+		if err != nil {
+			return err
+		}
+		delete(seen.ov, name) // the override is gone; the file's entry keeps its own mark
+		if summary, ok := approvalSummary(ctx); ok && seen.file[name] {
+			// unless the approval showed it whole, and said it was unseen
+			if sp, err := storedApp(ctx, sc.In(tx), app); err != nil {
+				return err
+			} else if v, has := fileValue(sp, name); has && approvalShows(summary, unseenMention(name, v), v) {
+				delete(seen.file, name)
+			}
+		}
+		data := map[string]any{"app": app, "service": svc, "name": env}
+		seen.put(data)
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.reset",
+			Target: app + "/" + name, App: app, Data: data})
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {

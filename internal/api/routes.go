@@ -75,6 +75,8 @@ var routeTable = []route{
 		doc: routeDoc{Summary: "Set an environment variable for the app's next deploy.", In: ValueRequest{}}},
 	{pattern: "DELETE /v1/apps/{app}/env/{name}", access: needsApp(authz.EnvWrite), class: ClassPublic, method: "ResetEnv", h: (*Server).handleResetEnv,
 		doc: routeDoc{Summary: "Reset an environment variable to the spec's value."}},
+	{pattern: "POST /v1/apps/{app}/env/confirm", access: needsApp(authz.EnvWrite), class: ClassPublic, method: "ConfirmEnv", h: (*Server).handleConfirmEnv,
+		doc: routeDoc{Summary: "Confirm env variables an agent set: a person has seen them as they are.", In: EnvConfirmRequest{}}},
 	{pattern: "PUT /v1/apps/{app}/domains/{service}", access: needsApp(authz.DomainWrite, authz.AppRead), class: ClassPublic, method: "SetDomain", h: (*Server).handleDomain,
 		doc: routeDoc{Summary: "Serve a service at another host.", In: ValueRequest{},
 			Out:   []any{DomainChangeResponse{}, DomainPlan{}},

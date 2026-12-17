@@ -54,6 +54,8 @@ var parity = []parityRow{
 		APIRoute: "PUT /v1/apps/{app}/env/{name}", APIHandler: "handleSetEnv", CLI: "env set"},
 	{UIRoute: "POST /apps/{app}/env/reset", UIHandler: "resetEnv", ServiceMethod: "ResetEnv",
 		APIRoute: "DELETE /v1/apps/{app}/env/{name}", APIHandler: "handleResetEnv", CLI: "env reset"},
+	{UIRoute: "POST /apps/{app}/env/confirm", UIHandler: "confirmEnv", ServiceMethod: "ConfirmEnv",
+		APIRoute: "POST /v1/apps/{app}/env/confirm", APIHandler: "handleConfirmEnv", CLI: "env confirm"},
 	{UIRoute: "POST /apps/{app}/secrets", UIHandler: "setSecret", ServiceMethod: "SetSecret",
 		APIRoute: "PUT /v1/apps/{app}/secrets/{name}", APIHandler: "handleSetSecret", CLI: "secret set"},
 	{UIRoute: "POST /secrets/{app}", UIHandler: "setSecretPage", ServiceMethod: "SetSecret",
@@ -231,6 +233,7 @@ var parityForm = map[string]url.Values{
 	"POST /settings/updates":         {"version": {"v9.9.9"}},
 	"POST /apps/{app}/env":           {"service": {"web"}, "name": {"NOTE"}, "value": {"hello"}},
 	"POST /apps/{app}/env/reset":     {"name": {"web.NOTE"}},
+	"POST /apps/{app}/env/confirm":   {"name": {"web.NOTE"}, "sha256": {"00"}},
 	// The app secret the no-secrets sweep knows: the answer must not echo it.
 	"POST /apps/{app}/secrets":     {"name": {"SESSION_SECRET"}, "value": {"app-s3cret-v4lue-0001"}},
 	"POST /secrets/{app}":          {"name": {"SESSION_SECRET"}, "value": {"app-s3cret-v4lue-0001"}},

@@ -72,8 +72,13 @@ resources:
 		image(0), image(1), image(2),
 		"and 37 more added services",
 		"the secret names of `a00`, `a01`, `a02` and 37 more change",
-		"the env of `web`, `a00`, `a01` and 38 more changes",
 	}
+	// Each service that gets a secret has its whole env named: a variable
+	// among many must not hide behind a count.
+	for i := range 40 {
+		want = append(want, fmt.Sprintf("`a%02d` gets a secret, and with it this env: `a%02d.A` = `1` (new)", i, i))
+	}
+	want = append(want, "the env of `web` changes: `web.B` = `1`")
 	if !slices.Equal(got, want) {
 		t.Errorf("the approval says\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}

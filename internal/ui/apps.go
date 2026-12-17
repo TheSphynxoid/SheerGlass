@@ -410,7 +410,7 @@ func envServices(env map[string][]api.EnvVar) []pages.EnvService {
 		svc := pages.EnvService{Name: name}
 		for _, v := range vars {
 			row := pages.EnvRow{Name: v.Name, Value: v.Value, Secret: v.Secret, Source: sourceWord(v.Source),
-				Key: name + "." + v.Name, Overridden: v.Overridden}
+				Key: name + "." + v.Name, Overridden: v.Overridden, Unseen: v.Unseen, UnseenSHA256: v.UnseenSHA256}
 			switch {
 			case v.Overridden && v.Conflict:
 				row.Note = "replaces the spec file's value"

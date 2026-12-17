@@ -393,6 +393,13 @@ func (c *Client) Env(ctx context.Context, app string) (map[string][]EnvVar, erro
 	return out.Services, err
 }
 
+// ConfirmEnv marks env variables an agent set as seen by the caller, a
+// person, each with the hash of the value they saw.
+func (c *Client) ConfirmEnv(ctx context.Context, app string, vars []EnvConfirmVar) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/env/confirm", c.Token, EnvConfirmRequest{Vars: vars}, nil)
+	return err
+}
+
 // SetEnv sets a dashboard override; name is "<service>.<NAME>".
 func (c *Client) SetEnv(ctx context.Context, app, name, value string) error {
 	_, err := c.do(ctx, http.MethodPut, "/v1/apps/"+seg(app)+"/env/"+seg(name), c.Token, ValueRequest{Value: value}, nil)

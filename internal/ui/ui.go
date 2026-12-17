@@ -331,6 +331,7 @@ var routes = []struct {
 	{Route{http.MethodGet, "/logs/metrics.json", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).logsMetrics},
 	{Route{http.MethodPost, "/apps/{app}/env", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setEnv},
 	{Route{http.MethodPost, "/apps/{app}/env/reset", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).resetEnv},
+	{Route{http.MethodPost, "/apps/{app}/env/confirm", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).confirmEnv},
 	{Route{http.MethodPost, "/apps/{app}/secrets", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setSecret},
 	{Route{http.MethodGet, "/apps/{app}/secrets/{name}/delete", api.ClassPublic}, page, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deleteSecretPage},
 	{Route{http.MethodPost, "/apps/{app}/secrets/{name}/delete", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deleteSecret},

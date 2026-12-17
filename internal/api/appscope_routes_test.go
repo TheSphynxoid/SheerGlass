@@ -203,6 +203,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/apps/{app}/env":                    {kind: scopeApp, held: true},
 		"PUT /v1/apps/{app}/env/{name}":             {kind: scopeApp, held: true, body: value},
 		"DELETE /v1/apps/{app}/env/{name}":          {kind: scopeApp, held: true},
+		"POST /v1/apps/{app}/env/confirm":           {kind: scopeApp, held: true, body: func(string) string { return `{"vars":[{"name":"web.NOTE","value_sha256":"00"}]}` }},
 		"PUT /v1/apps/{app}/domains/{service}":      {kind: scopeApp, held: true, query: "dry_run=true", body: func(app string) string { return `{"value":"new.example.net"}` }},
 		"DELETE /v1/apps/{app}/domains/{service}":   {kind: scopeApp, held: true, query: "dry_run=true"},
 		"PUT /v1/apps/{app}/secrets/{name}":         {kind: scopeApp, body: value},

@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
@@ -50,8 +54,29 @@ func approvalRow(v api.HoldView) pages.ApprovalRow {
 		row.BodyHidden = true
 		return row
 	}
-	row.Body = out.String()
+	row.Body = escapeFormat(out.String())
 	return row
+}
+
+// escapeFormat writes each bidirectional or other invisible format
+// character of s (and each that is ignorable or selects a variant) as
+// \uXXXX, so that the body reads as it is: such a character could
+// reorder or hide the text around it. The JSON stays valid.
+func escapeFormat(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
+			if r > 0xFFFF {
+				r1, r2 := utf16.EncodeRune(r)
+				fmt.Fprintf(&b, "\\u%04X\\u%04X", r1, r2)
+			} else {
+				fmt.Fprintf(&b, "\\u%04X", r)
+			}
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // approvalsPage lists what waits for the person.

@@ -55,6 +55,7 @@ commands:
   env <app> [--json]
   env set <app> <service>.<NAME>=<value>
   env reset <app> <service>.<NAME>
+  env confirm <app> <service>.<NAME>... [--yes]
   domain set <app> <service> <host> [--yes] [--no-wait]
                                  (override an exposed service's domain and redeploy its current images)
   domain reset <app> <service> [--yes] [--no-wait]

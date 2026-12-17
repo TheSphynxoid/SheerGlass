@@ -598,10 +598,39 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	// change. An app that holds secrets: a changed env could repoint where
 	// they go. Any app: a service moved to another network reaches other
 	// services.
+	// A secret a request that waits for approval would bring (a fill-in, say)
+	// counts as one the app holds.
 	secrets, err := s.appHoldsSecrets(ctx, sc, app, next, pl.prev)
 	if err != nil {
 		return Risk{}, err
 	}
+	if !secrets {
+		if secrets, err = s.pendingSecret(ctx, sc, app); err != nil {
+			return Risk{}, err
+		}
+	}
+	// Whether the app held secrets before: a deploy that gives it its first
+	// shows whoever approves it each service's whole env, as does one that
+	// gives a service a secret it did not have.
+	before, err := s.appHoldsSecrets(ctx, sc, app, pl.prev)
+	if err != nil {
+		return Risk{}, err
+	}
+	// The env an agent set that no person has seen meets the secrets here.
+	seen, err := s.readEnvSeen(ctx, sc, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	var unseen []string
+	if secrets {
+		unseen = seen.now(next, pl.ovr)
+	}
+	// Each variable is shown with its value (as it will be: an override wins
+	// over the file); one unseen says so (unseenMention), and listed keeps
+	// the names that a line said so of.
+	vals := envValues(next, pl.ovr)
+	listed := map[string]bool{}
+	var gaining []string
 	var images, addedImages, domains, names, envs, nets, places, modes, healths, mounts []string
 	for _, sn := range services {
 		svc, old := next.Services[sn], was[sn]
@@ -624,8 +653,13 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		if !slices.Equal(specSecretNames(svc), specSecretNames(old)) {
 			names = append(names, sn)
 		}
-		if secrets && !maps.Equal(svc.Env, old.Env) {
-			envs = append(envs, sn)
+		if gains := secretSources(next, sn); slices.ContainsFunc(gains, func(x string) bool {
+			return !before || !slices.Contains(secretSources(pl.prev, sn), x)
+		}) {
+			gaining = append(gaining, fmt.Sprintf("%s gets a secret, and with it this env: %s", code(sn),
+				envOfService(sn, svc, old, pl.ovr, vals, unseen, listed)))
+		} else if secrets && !maps.Equal(svc.Env, old.Env) {
+			envs = append(envs, fmt.Sprintf("the env of %s changes: %s", code(sn), changedEnv(sn, svc, old, pl.ovr, vals, unseen, listed)))
 		}
 		if netOf(svc) != netOf(old) {
 			nets = append(nets, fmt.Sprintf("the network of %s changes to %s", code(sn), code(netOf(svc))))
@@ -658,7 +692,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	}
 	changed := slices.Concat(
 		fewLines(images, "changed image"), fewLines(addedImages, "added service"), fewLines(domains, "new domain"),
-		ofFew("the secret names of %s change", names), ofFew("the env of %s changes", envs), ofFew("the mounts of %s change", mounts),
+		ofFew("the secret names of %s change", names), gaining, envs, unseenLine(unseen, vals, listed), ofFew("the mounts of %s change", mounts),
 		ofFew("the health command of %s changes", healths), fewLines(jobs, "changed job"), fewLines(addedJobs, "added job"),
 		fewLines(nets, "changed network"), fewLines(places, "changed placement"), ofFew("the update mode of %s changes", modes),
 		// All of them: any one could cut the box off.
@@ -735,6 +769,7 @@ type deployPlan struct {
 	jobs map[string]spec.Job // the jobs of the spec stored last
 	prev *spec.App           // the spec stored last, nil for a new app
 	next *spec.App
+	ovr  []store.Override // the app's overrides now
 
 	refused string
 }
@@ -761,7 +796,7 @@ func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, 
 		pl.refused = err.Error()
 		return pl, nil
 	}
-	pl.next = next
+	pl.next, pl.ovr = next, ovr
 	if prev != nil {
 		if eff, err := effectiveApp(prev, ovr); err == nil {
 			prev = eff
@@ -1037,10 +1072,11 @@ func netOf(s spec.Service) string {
 }
 
 // appHoldsSecrets reports whether app holds secrets: any in the vault, or
-// any named by a service or job of the given specs (nil ones skipped), the
-// stored spec too when none is given. A failed read is an error, so a
-// rule that asks never takes an app for secretless when it cannot tell. It
-// reads through sc, the rule's handle.
+// any a service or job of the given specs (nil ones skipped), the stored
+// spec too when none is given, names or reaches (specHoldsSecrets). A
+// failed read is an error, so a rule that asks never takes an app for
+// secretless when it cannot tell. It reads through sc, the rule's handle,
+// or the transaction's when a write judges again (envNeedsHold).
 func (s *Service) appHoldsSecrets(ctx context.Context, sc *store.Scoped, app string, specs ...*spec.App) (bool, error) {
 	ms, err := s.vault.List(ctx, sc, app)
 	if errors.Is(err, store.ErrOutOfScope) {
@@ -1059,17 +1095,89 @@ func (s *Service) appHoldsSecrets(ctx context.Context, sc *store.Scoped, app str
 		}
 		specs = []*spec.App{prev}
 	}
-	for _, sp := range specs {
-		if sp == nil {
+	return slices.ContainsFunc(specs, specHoldsSecrets), nil
+}
+
+// specHoldsSecrets reports whether sp (nil for none) gives its containers a
+// secret: a service's or a job's secrets, an env value that names one, or a
+// database, whose password SheerGlass makes at the first deploy and whose
+// url output is secret (the vault has no row for it before then).
+func specHoldsSecrets(sp *spec.App) bool {
+	if sp == nil {
+		return false
+	}
+	for _, r := range sp.Resources {
+		if r.Postgres != "" {
+			return true
+		}
+	}
+	return len(secretRefs(sp)) > 0
+}
+
+// envNeedsHold reports whether an agent's env change of app, to value ("" for
+// a reset), waits for approval: app holds secrets (appHoldsSecrets), a
+// request that waits for approval, or is approved and not yet used, would
+// bring it one (pendingSecret), or value names a secret. The rule asks it
+// with its own handle; SetEnv and ResetEnv ask it again in the transaction
+// that writes, so that a secret that came meanwhile is seen. It never
+// answers false when it cannot tell.
+func (s *Service) envNeedsHold(ctx context.Context, sc *store.Scoped, app, value string) (bool, error) {
+	// Any form the resolver expands (refRe), and more: a resource's output
+	// may be its password.
+	if strings.Contains(value, "${secrets.") || strings.Contains(value, "${resources.") {
+		return true, nil
+	}
+	if held, err := s.appHoldsSecrets(ctx, sc, app); err != nil || held {
+		return held, err
+	}
+	return s.pendingSecret(ctx, sc, app)
+}
+
+// pendingSecret reports whether an agent's request that waits for approval,
+// or is approved and not yet used, would bring app a secret once it runs: a
+// secret set, copied or asked to be filled in, or a deploy of a spec that
+// holds secrets (specHoldsSecrets). A redeploy brings none: it deploys the
+// stored spec, which appHoldsSecrets reads, with the secrets there are. A hold
+// whose request cannot be read counts, unless its app id is another app's
+// (a hold on an app not made yet has none).
+func (s *Service) pendingSecret(ctx context.Context, sc *store.Scoped, app string) (bool, error) {
+	hs, err := sc.Holds(ctx, "", "pending", "approved")
+	if err != nil {
+		return false, err
+	}
+	id, err := readAppID(ctx, sc, app)
+	if err != nil {
+		return false, err
+	}
+	now := s.now()
+	for _, h := range hs {
+		if !holdWaits(h, now) {
 			continue
 		}
-		for _, svc := range sp.Services {
-			if len(svc.Secrets) > 0 {
+		var doc struct {
+			Path map[string]string `json:"path"`
+			Body json.RawMessage   `json:"body"`
+		}
+		if json.Unmarshal(h.MaskedRequest, &doc) != nil {
+			// Unreadable: it counts, unless its app id says it is another app's.
+			if h.AppID != "" && h.AppID != id {
+				continue
+			}
+			return true, nil
+		}
+		if doc.Path["app"] != app && (id == "" || h.AppID != id) {
+			continue
+		}
+		switch h.Method {
+		case "SetSecret", "MakeApp", fillMethod:
+			return true, nil
+		case "Deploy":
+			var body DeployRequest
+			if json.Unmarshal(doc.Body, &body) != nil {
 				return true, nil
 			}
-		}
-		for _, j := range sp.Jobs {
-			if len(j.Secrets) > 0 {
+			sp, err := spec.Parse([]byte(body.Spec))
+			if err != nil || specHoldsSecrets(sp) {
 				return true, nil
 			}
 		}
@@ -1077,9 +1185,153 @@ func (s *Service) appHoldsSecrets(ctx context.Context, sc *store.Scoped, app str
 	return false, nil
 }
 
+// secretSources are what gives service sn of sp (nil for none) a secret:
+// its secrets, the secrets and resources its env names, and the secrets of
+// its jobs. Sorted.
+func secretSources(sp *spec.App, sn string) []string {
+	if sp == nil {
+		return nil
+	}
+	svc, ok := sp.Services[sn]
+	if !ok {
+		return nil
+	}
+	var out []string
+	out = append(out, svc.Secrets...)
+	for _, v := range svc.Env {
+		for _, m := range secretRefRe.FindAllStringSubmatch(v, -1) {
+			out = append(out, m[1])
+		}
+		if strings.Contains(v, "${resources.") {
+			out = append(out, "${resources}")
+		}
+	}
+	for _, j := range sp.Jobs {
+		if j.Service == sn {
+			out = append(out, j.Secrets...)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// envOfService lists every env variable of service sn, from its file entries
+// (svc, old as the stored spec had it) and the overrides, each named whole with
+// its value (vals), and what changes: new or changed in the file, an override
+// that wins, and set by an agent and seen by no person (unseen,
+// unseenMention). The unseen names it says so of go into listed.
+func envOfService(sn string, svc, old spec.Service, ovr []store.Override, vals map[string]string, unseen []string, listed map[string]bool) string {
+	notes := map[string]string{}
+	for k, v := range svc.Env {
+		n := sn + "." + k
+		switch was, ok := old.Env[k]; {
+		case !ok:
+			notes[n] = " (new)"
+		case was != v:
+			notes[n] = " (changes)"
+		default:
+			notes[n] = ""
+		}
+	}
+	for _, o := range ovr {
+		if osn, k, ok := strings.Cut(o.Path, ".env."); ok && osn == sn {
+			n := sn + "." + k
+			if _, inFile := notes[n]; inFile {
+				notes[n] = " (an override set on the Env page wins over the file)"
+			} else {
+				notes[n] = " (set on the Env page)"
+			}
+		}
+	}
+	if len(notes) == 0 {
+		return "none"
+	}
+	var out []string
+	for _, n := range slices.Sorted(maps.Keys(notes)) {
+		if slices.Contains(unseen, n) {
+			listed[n] = true
+			out = append(out, unseenMention(n, vals[n])+notes[n])
+		} else {
+			out = append(out, seenMention(n, vals[n])+notes[n])
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// changedEnv names, whole and with its value, each file entry of service sn
+// that svc adds, changes or drops against old. Where an override wins over
+// the entry it says so, with the override's value; an unseen one
+// (unseenMention) goes into listed.
+func changedEnv(sn string, svc, old spec.Service, ovr []store.Override, vals map[string]string, unseen []string, listed map[string]bool) string {
+	var out []string
+	say := func(n, line string) string {
+		if _, over := overrideValue(ovr, n); !over {
+			return line
+		}
+		line += "; the override wins: "
+		if slices.Contains(unseen, n) {
+			listed[n] = true
+			return line + unseenMention(n, vals[n])
+		}
+		return line + seenMention(n, vals[n])
+	}
+	for _, k := range slices.Sorted(maps.Keys(svc.Env)) {
+		n := sn + "." + k
+		if was, ok := old.Env[k]; !ok || was != svc.Env[k] {
+			out = append(out, say(n, seenMention(n, svc.Env[k])))
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(old.Env)) {
+		if _, ok := svc.Env[k]; !ok {
+			n := sn + "." + k
+			out = append(out, say(n, codeVar(n)+" (removed)"))
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// unseenLine names, every one with its value, the unseen variables no other
+// line said were unseen.
+func unseenLine(unseen []string, vals map[string]string, listed map[string]bool) []string {
+	var out []string
+	for _, n := range unseen {
+		if !listed[n] {
+			out = append(out, unseenMention(n, vals[n]))
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return []string{"env an agent set that no person has seen goes out beside the app's secrets: " + strings.Join(out, ", ")}
+}
+
+// resetShows says what a reset of app's override name leaves: the spec
+// file's value it returns to (unseenMention when no person has seen it), or
+// that the variable goes.
+func (s *Service) resetShows(ctx context.Context, sc *store.Scoped, app, name string) (string, error) {
+	sp, err := storedApp(ctx, sc, app)
+	if err != nil {
+		return "", err
+	}
+	v, ok := fileValue(sp, name)
+	if !ok {
+		return "; the variable goes: the spec file has none", nil
+	}
+	seen, err := s.readEnvSeen(ctx, sc, app)
+	if err != nil {
+		return "", err
+	}
+	if seen.file[name] {
+		return "; it returns to the spec file's " + unseenMention(name, v), nil
+	}
+	return "; it returns to the spec file's " + seenMention(name, v), nil
+}
+
 // envRule holds setting or resetting an env override of an app that holds
-// secrets: an env value could repoint the app's outbound URL so that it
-// sends them elsewhere. The summary names the variable, never its value.
+// secrets, or would once a request that waits for approval runs, and a
+// value that names a secret (envNeedsHold): an env value could repoint the
+// app's outbound URL so that it sends them elsewhere. The summary names the
+// variable, never its value. The write judges again in its transaction.
 func envRule(verb string) RiskRule {
 	return func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 		app, name := req.Path["app"], req.Path["name"]
@@ -1089,15 +1341,27 @@ func envRule(verb string) RiskRule {
 		if _, _, err := envName(name); err != nil {
 			return Risk{}, err
 		}
+		var body ValueRequest
+		if req.Method == http.MethodPut && !decodeBody(req, &body) {
+			return Risk{}, nil // the handler refuses it
+		}
 		sc, err := s.ruleScope(ctx, a, authz.EnvWrite)
 		if sc == nil || err != nil {
 			return Risk{}, err
 		}
-		held, err := s.appHoldsSecrets(ctx, sc, app)
+		held, err := s.envNeedsHold(ctx, sc, app, body.Value)
 		if err != nil || !held {
 			return Risk{}, err
 		}
-		return Risk{Risky: true, Summary: fmt.Sprintf("%s the env variable %s of %s, an app that holds secrets", verb, code(name), code(app))}, nil
+		summary := fmt.Sprintf("%s the env variable %s of %s, an app that holds secrets", verb, code(name), code(app))
+		if req.Method == http.MethodDelete {
+			back, err := s.resetShows(ctx, sc, app, name)
+			if err != nil {
+				return Risk{}, err
+			}
+			summary += back
+		}
+		return Risk{Risky: true, Summary: summary}, nil
 	}
 }
 

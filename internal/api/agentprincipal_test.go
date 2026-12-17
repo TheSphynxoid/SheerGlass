@@ -313,6 +313,10 @@ func TestNeverForAgents(t *testing.T) {
 		},
 		"VerifyAccountEmail":     func() error { return svc.VerifyAccountEmail(ctx, a, EmailVerifyRequest{Code: "123456"}) },
 		"RotateBoxWebhookSecret": func() error { _, err := svc.RotateBoxWebhookSecret(ctx, a, "hook"); return err },
+		// An agent would clear its own mark on an env variable it set.
+		"ConfirmEnv": func() error {
+			return svc.ConfirmEnv(ctx, a, "galerie", []EnvConfirmVar{{Name: "api.WARN_DAYS", ValueSHA256: valueSHA256("x")}})
+		},
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})

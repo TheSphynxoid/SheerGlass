@@ -961,7 +961,12 @@ acts with no approvals at all. Those tokens are for CI and integrations.
 Changes to an app's environment (`SetEnv`, `ResetEnv`, or a deploy that
 changes a service's env) are held when the app holds secrets, since an env
 value can point the app's own hosts (a database, SMTP or storage endpoint)
-elsewhere and the app would send its credentials there. For an app with no
+elsewhere and the app would send its credentials there. An agent's env
+change is checked again when it is written, and the approval of a deploy
+names the variables it carries into a service with secrets. A variable an
+agent set without approval (before this release too) is marked on the Env
+page until you set it or confirm it there (or `sheerglass env confirm`),
+with the value you saw. For an app with no
 secrets they run without approval; to hold those too, add `SetEnv` and
 `ResetEnv` to `agents.extra_risky`. Agents never mint tokens or invites,
 approve their own requests or reach the platform routes.

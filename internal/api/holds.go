@@ -174,10 +174,11 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 	}
 	now := time.Now()
 	if id := r.Header.Get("Approval"); id != "" {
-		if !s.useTicket(w, ctx, p, a, id, method, hash, gen, appID, now) {
+		summary, ok := s.useTicket(w, ctx, p, a, id, method, hash, gen, appID, now)
+		if !ok {
 			return nil, false
 		}
-		return r, true
+		return r.WithContext(withApproval(ctx, summary)), true
 	}
 	if method == "SaveSettings" {
 		// Nobody is asked about a save that would be refused as it is: its
@@ -236,6 +237,30 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 	}
 	writeJSON(w, http.StatusForbidden, map[string]string{"error": "approval_required", "code": CodeApprovalRequired, "approval_id": id, "approval_url": url})
 	return nil, false
+}
+
+type approvalKey struct{}
+
+// withApproval marks ctx as carrying an agent's request whose approval was
+// spent at the gate, with the summary the person approved: a method that
+// judges again in its transaction what the gate judged (SetEnv, ResetEnv)
+// has nothing more to ask, and what the summary names the person has seen
+// (deployEnvSeen).
+func withApproval(ctx context.Context, summary string) context.Context {
+	return context.WithValue(ctx, approvalKey{}, summary)
+}
+
+// approvalSummary is the approved summary ctx carries (withApproval), and
+// whether it carries one.
+func approvalSummary(ctx context.Context) (string, bool) {
+	s, ok := ctx.Value(approvalKey{}).(string)
+	return s, ok
+}
+
+// approved reports whether ctx carries an approved request (withApproval).
+func approved(ctx context.Context) bool {
+	_, ok := approvalSummary(ctx)
+	return ok
 }
 
 // recordRoutes are the routes whose request names a record by id rather
@@ -326,10 +351,10 @@ func holdAllowed(ctx context.Context, p authz.Principal, org, method, appID stri
 // the request hash in one statement. A ticket that does not fit is refused
 // without saying which check failed.
 func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p principal, a Actor, id, method, hash string, gen int64, appID string,
-	now time.Time) bool {
-	refuse := func() bool {
+	now time.Time) (string, bool) {
+	refuse := func() (string, bool) {
 		writeErrorCode(w, http.StatusForbidden, CodeApprovalRefused, holdRefused)
-		return false
+		return "", false
 	}
 	h, err := s.st.Hold(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -337,7 +362,7 @@ func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p princip
 	}
 	if err != nil {
 		internalError(w, err)
-		return false
+		return "", false
 	}
 	if h.OrgID != p.org || h.GrantID != p.grantID || h.AccountID != p.accountID || h.Method != method || h.TargetGen != gen ||
 		h.AppID != appID {
@@ -373,9 +398,9 @@ func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p princip
 	}
 	if err != nil {
 		internalError(w, err)
-		return false
+		return "", false
 	}
-	return true
+	return h.Summary, true
 }
 
 // ApprovalStateView is a hold as its agent and its person see it.

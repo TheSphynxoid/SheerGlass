@@ -69,6 +69,14 @@ release you know. The whole story of a release is in
   use. Give a person who needs them the deployer role.
 - New for operators: `sheerglass platform status` and
   `sheerglass platform nodes show <node>`, what the box's Platform page shows.
+- An agent's env change is checked again when it is written: `env set` and
+  `env reset` may answer 409 with the code `retry`; send it again. Approvals
+  name the variables a deploy carries into a service with secrets.
+- New: `sheerglass env confirm <app> <service>.<NAME>... [--yes]`, a
+  person's: `env` and the Env page mark a variable an agent set without
+  approval until a person sets or confirms it. An override an agent set
+  before this release starts marked too, so an agent's deploy of an app with
+  secrets may be held until a person confirms it.
 
 ## v0.18.1
 

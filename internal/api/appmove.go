@@ -629,6 +629,11 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if err != nil {
 			return err
 		}
+		// The env no person has seen goes with it (carryEnvSeen).
+		envState, err := s.readEnvSeenOf(ctx, from, app, id)
+		if err != nil {
+			return err
+		}
 		if out.PreMoveSnapshots, err = preMoveSnapshots(ctx, from, app); err != nil {
 			return err
 		}
@@ -729,6 +734,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 			return err
 		}
 		if err := s.carryLegacySealEntries(ctx, to, name, legacy); err != nil {
+			return err
+		}
+		if err := s.carryEnvSeen(ctx, to, name, envState); err != nil {
 			return err
 		}
 		if err := fault("fragments"); err != nil {

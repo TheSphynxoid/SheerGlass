@@ -553,6 +553,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /settings/updates/check":           {},
 		"POST /apps/{app}/env":                   {form: url.Values{"service": {"web"}, "name": {"bad name!"}, "value": {app}}},
 		"POST /apps/{app}/env/reset":             {form: url.Values{"name": {"web.NO_SUCH_VAR"}}},
+		"POST /apps/{app}/env/confirm":           {form: url.Values{"name": {"bad name!"}}},
 		"POST /apps/{app}/secrets":               {form: url.Values{"name": {"bad name!"}, "value": {app}}},
 		"POST /secrets/{app}":                    {form: url.Values{"name": {"bad name!"}, "value": {app}}},
 		"POST /apps/{app}/secrets/{name}/delete": {path: "/apps/galerie/secrets/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},

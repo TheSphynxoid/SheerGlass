@@ -375,3 +375,48 @@ func TestAppsMoveRefusedExitCodes(t *testing.T) {
 		})
 	}
 }
+
+// A variable an agent set unseen is marked in `env`; `env confirm` shows
+// each value, asks unless --yes, and sends the hash of each value seen.
+func TestEnvUnseenMarkedAndConfirmed(t *testing.T) {
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/apps/shop/env", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.EnvResponse{Services: map[string][]api.EnvVar{
+			"api": {{Name: "API_URL", Value: "https://x.example.net", Source: "dashboard", Overridden: true, Unseen: true, UnseenSHA256: "abc"},
+				{Name: "MODE", Value: "web", Source: "file"}}}})
+	})
+	var got []api.EnvConfirmRequest
+	h.mux.HandleFunc("POST /v1/apps/shop/env/confirm", func(w http.ResponseWriter, r *http.Request) {
+		var req api.EnvConfirmRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		got = append(got, req)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if code := h.run("env", "shop"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	for _, line := range strings.Split(h.stdout.String(), "\n") {
+		if marked := strings.Contains(line, "not seen"); marked != strings.Contains(line, "API_URL") {
+			t.Errorf("line %q: marked %v", line, marked)
+		}
+	}
+	// Without a terminal and without --yes, nothing is sent.
+	h.stdout.Reset()
+	if code := h.run("env", "confirm", "shop", "api.API_URL"); code == 0 || len(got) != 0 {
+		t.Errorf("without --yes: exit %d, sent %v", code, got)
+	}
+	if !strings.Contains(h.stdout.String(), `api.API_URL = "https://x.example.net"`) {
+		t.Errorf("the value is not shown: %q", h.stdout)
+	}
+	if code := h.run("env", "confirm", "shop", "api.API_URL", "api.MODE", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if len(got) != 1 || len(got[0].Vars) != 1 || got[0].Vars[0] != (api.EnvConfirmVar{Name: "api.API_URL", ValueSHA256: "abc"}) {
+		t.Errorf("sent %+v", got)
+	}
+	for _, bad := range [][]string{{"env", "confirm", "shop"}, {"env", "confirm", "shop", "API_URL"}} {
+		if code := h.run(bad...); code != exitUsage {
+			t.Errorf("%v: exit %d, want %d", bad, code, exitUsage)
+		}
+	}
+}

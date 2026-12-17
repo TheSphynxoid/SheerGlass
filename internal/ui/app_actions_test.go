@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/url"
@@ -344,8 +346,8 @@ func TestActionsNeedCSRF(t *testing.T) {
 	before := f.auditCount(t)
 	routes := 0
 	defer func() {
-		if routes != 20 {
-			t.Errorf("covered %d app action routes, want 20", routes)
+		if routes != 21 {
+			t.Errorf("covered %d app action routes, want 21", routes)
 		}
 	}()
 	for _, row := range parity {
@@ -361,5 +363,48 @@ func TestActionsNeedCSRF(t *testing.T) {
 	}
 	if got := f.auditCount(t); got != before {
 		t.Errorf("%d audit entries written without a token", got-before)
+	}
+}
+
+// A variable an agent set that no person has seen is marked on the Env
+// page, with a button that confirms it.
+func TestEnvUnseenConfirmedFromUI(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	if err := allApps(f.st, fixtureOrg).PutOverride(ctx, "galerie", "web.env.NOTE", "https://x.example.net", "vera"); err != nil {
+		t.Fatal(err)
+	}
+	// As the agent's unapproved env set leaves it.
+	if _, err := f.log.Append(ctx, audit.Entry{OrgID: fixtureOrg, Actor: "vera", Action: "env.set", Target: "galerie/web.NOTE", App: "galerie",
+		Data: map[string]any{"app": "galerie", "service": "web", "name": "NOTE", "env_unseen_add": []string{"ov:web.NOTE"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := envValue(t, f, "web", "NOTE"); !v.Unseen {
+		t.Fatalf("not marked: %+v", v)
+	}
+	page := f.get(t, f.client, "/apps/galerie/env", nil)
+	b, _ := io.ReadAll(page.Body)
+	for _, want := range []string{`data-env-unseen="web.NOTE"`, `action="/apps/galerie/env/confirm"`, `id="env-confirm-web.NOTE"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	sum := sha256.Sum256([]byte("https://x.example.net"))
+	if !strings.Contains(string(b), hex.EncodeToString(sum[:])) {
+		t.Error("the page does not carry the hash of the value it shows")
+	}
+	// A value other than the one shown is not confirmed.
+	if res, body := f.hxPost(t, "/apps/galerie/env/confirm", url.Values{"name": {"web.NOTE"}, "sha256": {"00"}}); res.StatusCode != http.StatusConflict {
+		t.Errorf("confirm of another value: %d %s", res.StatusCode, body)
+	}
+	res, body := f.hxPost(t, "/apps/galerie/env/confirm", url.Values{"name": {"web.NOTE"}, "sha256": {hex.EncodeToString(sum[:])}})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("confirm: %d %s", res.StatusCode, body)
+	}
+	if v, _ := envValue(t, f, "web", "NOTE"); v.Unseen {
+		t.Error("still marked after confirming")
+	}
+	if es := f.auditOf(t, "env.confirm"); len(es) != 1 || es[0].Source != audit.SourceUI {
+		t.Errorf("env.confirm audit = %+v", es)
 	}
 }

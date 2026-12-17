@@ -234,6 +234,20 @@ type EnvResponse struct {
 	Services map[string][]EnvVar `json:"services"`
 }
 
+// EnvConfirmRequest is the body of POST /v1/apps/{app}/env/confirm: the
+// variables ("<service>.<NAME>") a person has seen, each with its value's
+// hash.
+type EnvConfirmRequest struct {
+	Vars []EnvConfirmVar `json:"vars"`
+}
+
+// EnvConfirmVar is one variable a person confirms: its name and the hex
+// SHA-256 of the value they saw (EnvVar.UnseenSHA256).
+type EnvConfirmVar struct {
+	Name        string `json:"name"`
+	ValueSHA256 string `json:"value_sha256"`
+}
+
 // ValueRequest is the body of PUT env and secret endpoints.
 type ValueRequest struct {
 	Value string `json:"value"`

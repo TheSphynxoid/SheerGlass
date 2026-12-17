@@ -994,6 +994,30 @@
         },
         "type": "object"
       },
+      "EnvConfirmRequest": {
+        "description": "EnvConfirmRequest is the body of POST /v1/apps/{app}/env/confirm: the variables (\"<service>.<NAME>\") a person has seen, each with its value's hash.",
+        "properties": {
+          "vars": {
+            "items": {
+              "$ref": "#/components/schemas/EnvConfirmVar"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "EnvConfirmVar": {
+        "description": "EnvConfirmVar is one variable a person confirms: its name and the hex SHA-256 of the value they saw (EnvVar.UnseenSHA256).",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value_sha256": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "EnvResponse": {
         "description": "EnvResponse is the env view of an app.",
         "properties": {
@@ -4362,6 +4386,14 @@
             "description": "\"platform\" | \"file\" | \"dashboard\" | \"resource\" | \"secret\" | \"expose\"",
             "type": "string"
           },
+          "unseen": {
+            "description": "Unseen: an agent set this value without approval and no person has set or confirmed it since (the API fills it in).",
+            "type": "boolean"
+          },
+          "unseen_sha256": {
+            "description": "UnseenSHA256, of an unseen variable, is the hex SHA-256 of its value as set (before any reference in it is expanded): what confirming it names, so that a value changed since is not confirmed unseen.",
+            "type": "string"
+          },
           "value": {
             "type": "string"
           }
@@ -5316,6 +5348,55 @@
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "env.read"
+        ]
+      }
+    },
+    "/v1/apps/{app}/env/confirm": {
+      "post": {
+        "operationId": "ConfirmEnv",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Confirm env variables an agent set: a person has seen them as they are.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "env.write"
         ]
       }
     },

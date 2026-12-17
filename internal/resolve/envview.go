@@ -15,6 +15,13 @@ type EnvVar struct {
 	Secret     bool   `json:"secret"`
 	Overridden bool   `json:"overridden"` // a dashboard override set it
 	Conflict   bool   `json:"conflict"`   // the file also sets it, to a different value
+	// Unseen: an agent set this value without approval and no person has
+	// set or confirmed it since (the API fills it in).
+	Unseen bool `json:"unseen,omitempty"`
+	// UnseenSHA256, of an unseen variable, is the hex SHA-256 of its value
+	// as set (before any reference in it is expanded): what confirming it
+	// names, so that a value changed since is not confirmed unseen.
+	UnseenSHA256 string `json:"unseen_sha256,omitempty"`
 }
 
 func (e envEntry) view(name string) EnvVar {

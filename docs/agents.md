@@ -535,6 +535,7 @@ config changes before then is recreated with the new build.
 ```sh
 sheerglass env set galerie api.LOG_LEVEL=debug     # a dashboard override of the spec's value
 sheerglass env reset galerie api.LOG_LEVEL         # back to the spec's value
+sheerglass env confirm galerie api.API_URL        # a person's: shows the value, asks, confirms they saw it
 printf '%s' "$VALUE" | sheerglass secret set galerie SESSION_SECRET
 sheerglass secret reveal galerie SESSION_SECRET    # prints it: only when the owner asks
 sheerglass secret delete galerie SESSION_SECRET    # for good: says what still uses it, then asks
@@ -1270,9 +1271,20 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
 - **Env changes are held for an app that holds secrets.** An env value
   can point an app's own hosts (a database, SMTP or storage endpoint)
   somewhere else, so that the app sends its credentials there. So `env set`
-  and `env reset` wait for approval when the app has a secret in the vault
-  or its spec names one; for an app with no secrets they run without
-  approval. An organisation that wants every env change held adds `SetEnv`
+  and `env reset` wait for approval when the app has a secret in the vault,
+  its spec names one or has a database, a request waiting for approval would
+  give it one, or the value names a secret or a resource (`${secrets.…}`,
+  `${resources.…}`); for an app with no secrets they run without approval.
+  An agent's env change is checked again when it is written: it may answer
+  409 with the code `retry`, and sent again it waits for approval. An
+  approval of a deploy names the env variables it carries into a service
+  with secrets, each by name and value. A variable an agent set without
+  approval is marked in `env` and on the Env page until a person sets it,
+  confirms it with the value they saw (`env confirm`, a person's command: it
+  shows the values and asks, and an agent is refused it), or approves a
+  deploy whose approval says it is unseen, with its value. A value that
+  changed since it was shown is not confirmed. An
+  organisation that wants every env change held adds `SetEnv`
   and `ResetEnv` to its `agents.extra_risky` setting (see
   `docs/install.md`). A secret can be such a host too, so an agent's new
   value for a secret the app already uses is held the same way.
