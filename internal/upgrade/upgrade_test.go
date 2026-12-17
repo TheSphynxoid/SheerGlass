@@ -88,6 +88,8 @@ type box struct {
 	chk   *fakeCheck
 	// differ: the new release's audit tables differ (signingBox).
 	differ bool
+	// signs: the new release's start signs the log (serve).
+	signs bool
 }
 
 func newBox(t *testing.T) *box {

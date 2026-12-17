@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/startup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
@@ -40,8 +41,14 @@ var fixtureMaster = func() []byte {
 // when it starts.
 func oldBox(t *testing.T) *box {
 	t.Helper()
+	return oldBoxOf(t, "v0_18_0")
+}
+
+// oldBoxOf is oldBox with the database that release made (internal/api/testdata).
+func oldBoxOf(t *testing.T, release string) *box {
+	t.Helper()
 	b := newBox(t)
-	db := b.read(filepath.Join("..", "api", "testdata", "v0_18_0", "sheerglass.db"))
+	db := b.read(filepath.Join("..", "api", "testdata", release, "sheerglass.db"))
 	for _, p := range []string{"", "-wal", "-shm"} {
 		if err := os.Remove(b.paths.StateDB + p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
@@ -89,6 +96,14 @@ func (b *box) serve() {
 	st, err := store.Open(b.paths.StateDB, store.Options{Master: fixtureMaster})
 	must(b.t, err)
 	must(b.t, st.Scrub(context.Background(), false, nil))
+	if b.signs {
+		// As a release that signs: a first key, or the next one.
+		l := audit.New(st, audit.WithSigner(audit.FileSigner(filepath.Dir(b.paths.StateDB), fixtureMaster)))
+		if err := l.Start(context.Background()); err != nil {
+			b.t.Errorf("the new release can't sign: %v", err)
+		}
+		must(b.t, l.Keep(context.Background()))
+	}
 	must(b.t, st.Close())
 	b.progress(startup.Ready, 0, 0)
 }
@@ -784,10 +799,122 @@ func TestStoppedAtEachStep(t *testing.T) {
 	}
 }
 
+// The kill at every step from each release that a box may run before v0.20.0,
+// with the database that release made, and a new release that signs as soon as
+// it starts: whatever runs afterwards has its whole database, the old release
+// never has a signing key or heads beside it (they are put aside, and named),
+// and the new one's log checks out on a clean machine (a copy, checked by a
+// process of its own).
+func TestStoppedAtEachStepFromEachRelease(t *testing.T) {
+	if os.Getenv("SG_KILL_ROOT") != "" {
+		killedRun(t)
+		return
+	}
+	steps := map[string][]string{
+		"upgrade": {"rehearsal copied", "release installed", "database encrypted", "manifest written", "backed up", "linked",
+			"restart " + units.Server, "started", "enable " + units.Socket + " " + units.Server},
+		"rollback": {"backup opened", "new server stopped", "went back noted", "WAL folded", "WAL set aside", "database replaced",
+			"audit file put aside", "audit files back", "binary back", "WAL marker removed", "started"},
+	}
+	for _, rel := range []string{"v0_19_1", "v0_18_1", "v0_17_4"} {
+		for kind, list := range steps {
+			for _, step := range list {
+				t.Run(rel+"/"+kind+"/"+step, func(t *testing.T) {
+					t.Parallel()
+					b := oldBoxOf(t, rel)
+					b.signs = true
+					before := rows(t, b.paths.StateDB)
+					cmd := exec.Command(os.Args[0], "-test.run=^TestStoppedAtEachStepFromEachRelease$")
+					cmd.Env = append(os.Environ(), "SG_KILL_ROOT="+filepath.Dir(b.paths.Bin), "SG_KILL_AT="+step, "SG_KILL_KIND="+kind, "SG_KILL_SIGNS=1")
+					out, err := cmd.CombinedOutput()
+					if ee := new(exec.ExitError); !errors.As(err, &ee) || ee.ExitCode() != 77 {
+						t.Fatalf("it wasn't stopped at that step: %v\n%s", err, out)
+					}
+					if StoppedRollback(b.paths.StateDB) == nil {
+						if b.runsNew() {
+							b.serve()
+						} else {
+							b.oldHasNoKey(t)
+							if kind == "upgrade" && rows(t, b.paths.StateDB) != before {
+								t.Fatal("the old release would start with another database")
+							}
+						}
+					}
+					u := b.upgrader(true, false)
+					if kind == "upgrade" {
+						must(t, u.Run(context.Background()))
+						if !b.runsNew() {
+							t.Fatal("the next upgrade did not get there")
+						}
+						b.checkedOnACleanMachine(t)
+					} else {
+						rp, err := u.PlanRollback("", true, false)
+						must(t, err)
+						must(t, u.Rollback(context.Background(), rp))
+						if b.runsNew() || rows(t, b.paths.StateDB) != before {
+							t.Error("the next rollback did not get there")
+						}
+						b.oldHasNoKey(t)
+						// And forward again: a new log, whose first seal names
+						// what was put aside.
+						must(t, b.upgrader(true, false).Run(context.Background()))
+						b.checkedOnACleanMachine(t)
+					}
+					b.noLeftovers(t)
+				})
+			}
+		}
+	}
+}
+
+// oldHasNoKey: beside a database of a release that signs nothing there is no
+// signing key and no heads file; what was there is put aside, under the names
+// audit.went-back.json gives.
+func (b *box) oldHasNoKey(t *testing.T) {
+	t.Helper()
+	for _, n := range []string{audit.KeyFile, audit.NextKeyFile, audit.HeadsFile, audit.NextHeadsFile} {
+		if b.fileOf(n) != "" {
+			t.Errorf("%s is beside the old release's database", n)
+		}
+	}
+	if w, ok, err := audit.ReadWentBack(filepath.Dir(b.paths.StateDB)); err != nil {
+		t.Error(err)
+	} else if ok {
+		for _, n := range w.PutAside {
+			if b.fileOf(n) == "" {
+				t.Errorf("%s, put aside, is gone", n)
+			}
+		}
+	}
+}
+
+// checkedOnACleanMachine copies the state folder and checks its audit logs
+// there, as sheerglassd audit-check does: intact, signed.
+func (b *box) checkedOnACleanMachine(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	state := filepath.Dir(b.paths.StateDB)
+	ents, err := os.ReadDir(state)
+	must(t, err)
+	for _, e := range ents {
+		if e.Type().IsRegular() && (strings.HasPrefix(e.Name(), "state.db") || strings.HasPrefix(e.Name(), "audit.")) && !strings.HasSuffix(e.Name(), "-shm") {
+			must(t, os.WriteFile(filepath.Join(dir, e.Name()), b.read(filepath.Join(state, e.Name())), 0o600))
+		}
+	}
+	st, err := store.OpenCurrent(context.Background(), filepath.Join(dir, "state.db"), store.Options{Master: fixtureMaster})
+	must(t, err)
+	defer st.Close()
+	r, err := audit.New(st, audit.WithSigner(audit.FileSigner(dir, fixtureMaster))).CheckAll(context.Background(), 0)
+	must(t, err)
+	if r.State() != audit.Intact || r.LogID == "" {
+		t.Errorf("on a clean machine the log is %s (log id %q): %+v", r.State(), r.LogID, r.Problems)
+	}
+}
+
 // killedRun is the process that TestStoppedAtEachStep stops, on its box.
 func killedRun(t *testing.T) {
 	root, at, kind := os.Getenv("SG_KILL_ROOT"), os.Getenv("SG_KILL_AT"), os.Getenv("SG_KILL_KIND")
-	b := &box{t: t, paths: Paths{Bin: filepath.Join(root, "bin"), Releases: filepath.Join(root, "releases"), UnitDir: filepath.Join(root, "units"),
+	b := &box{t: t, signs: os.Getenv("SG_KILL_SIGNS") != "", paths: Paths{Bin: filepath.Join(root, "bin"), Releases: filepath.Join(root, "releases"), UnitDir: filepath.Join(root, "units"),
 		StateDB: filepath.Join(root, "state", "state.db"), MasterKey: filepath.Join(root, "state", "master.key"), Backups: filepath.Join(root, "backups")},
 		stage: filepath.Join(root, "stage"), chk: &fakeCheck{server: func() error { return nil }}}
 	rolling := false
