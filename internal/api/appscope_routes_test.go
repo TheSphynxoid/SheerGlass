@@ -254,6 +254,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/nodes/{id}/cleanup":                skipNode,
 		"GET /v1/nodes/{id}/cleanup/images":         skipNode,
 		"POST /v1/nodes/{id}/cleanup":               skipNode,
+		"POST /v1/nodes/{id}/audit-witness":         skipNode,
 		"GET /v1/settings":                          org403,
 		"GET /v1/settings/{key}":                    org403,
 		"PUT /v1/settings":                          org403,

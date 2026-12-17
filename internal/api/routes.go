@@ -211,6 +211,10 @@ var routeTable = []route{
 	{pattern: "POST /v1/nodes/{id}/cleanup", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleCleanupResult,
 		doc: routeDoc{Summary: "Report a cleanup run: what it removed, or why it failed.", In: model.CleanupResult{},
 			Status: http.StatusNoContent, Note: "404: the request it answers is not this node's."}},
+	// The audit logs that a node keeps the heads of (auditwitness.go).
+	{pattern: "POST /v1/nodes/{id}/audit-witness", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleAuditWitness,
+		doc: routeDoc{Summary: "Tell how far the node holds each audit log it may see; get the links since and the newest heads.", In: AuditWitnessRequest{}, Out: []any{AuditWitnessResponse{}},
+			Note: "Organisations the node isn't granted are left out, as ones that don't exist. A head the server's log has at that number is no conflict."}},
 	// Settings and DNS.
 	{pattern: "GET /v1/settings", access: needsOrg(authz.SettingsRead), class: ClassPublic, method: "Settings", h: (*Server).handleSettings,
 		doc: routeDoc{Summary: "Every setting and its value.", Out: []any{SettingsResponse{}}}},

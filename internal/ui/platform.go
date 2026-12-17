@@ -512,6 +512,13 @@ func auditCheckProps(v *api.PlatformAuditVerify) pages.AuditCheck {
 	for _, b := range v.Breaks {
 		c.Breaks = append(c.Breaks, pages.AcceptedBreak{At: at(b.At), By: b.By, Reason: b.Reason})
 	}
+	for _, w := range v.Witnesses {
+		row := pages.AuditWitness{Node: w.Node, Log: w.Org, Entry: "#" + strconv.FormatInt(w.Seq, 10), At: at(w.At)}
+		if w.Org == api.PlatformSessionOrg {
+			row.Log = "The platform's log"
+		}
+		c.Witnesses = append(c.Witnesses, row)
+	}
 	return c
 }
 

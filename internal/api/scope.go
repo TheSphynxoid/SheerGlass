@@ -73,6 +73,10 @@ func (s *Service) nodeScope(p principal) *store.NodeScoped {
 // why it acts on every app of the organisation.
 var systemScopeCallers = map[string]string{
 	"Service.PlatformAuditProof": "an operator reads what continues the platform's log, which has no apps and no members",
+	// A node keeps the heads of the logs of the organisations it is granted:
+	// numbers and hashes of whole logs, never an entry.
+	"Service.auditWitness":    "a node reads what continues each log of the organisations it is granted (and the platform's), which covers the whole log",
+	"Service.witnessConflict": "the hash a node claims is compared with the whole log's, and the alert goes to the organisation whose log it is, or to the operators",
 	// Membership itself: who is a member is read or written before any
 	// access exists to scope it.
 	"Service.CreateOrg":            "the new organisation's first owner is written before anyone holds access in it",

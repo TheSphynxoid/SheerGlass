@@ -53,6 +53,8 @@ type auditWatch struct {
 	period int64 // the newest one then
 
 	shown atomic.Pointer[shownAudit] // the newest check of everything, the pages' too
+
+	witnesses witnessed // how far the nodes hold each log (auditwitness.go)
 }
 
 type shownAudit struct {
@@ -432,6 +434,9 @@ func (s *Service) auditAnswer(ctx context.Context, c *shownAudit) (*PlatformAudi
 	}
 	for _, b := range r.Breaks {
 		out.Breaks = append(out.Breaks, PlatformAuditBreak{At: b.At, By: b.By, Reason: b.Reason})
+	}
+	if out.Witnesses, err = s.auditWitnesses(ctx, slug); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

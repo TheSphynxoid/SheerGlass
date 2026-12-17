@@ -2580,6 +2580,15 @@ On every node, `sheerglass-agent` runs as root:
 - `sheerglass-agent release-config [--path FILE]` writes
   `/etc/sheerglass/release.yaml` if it is absent, like `sheerglassd
   release-config`. A node without it never follows the server's version.
+- `sheerglass-agent audit-heads [--org ID]` prints what the node remembers of
+  the audit logs it may see (the logs of the organisations it is granted, and
+  the platform's on a node of the default organisation): the newest entry it
+  saw of each, and every head that a later log didn't continue ("conflict",
+  kept for good). Every quarter of an hour the agent checks that each log only
+  grew; a conflict goes to its journal and to the server, which raises
+  `audit.broken` with the node's name unless its log still has that head.
+  With `--org`, one line for `sheerglass audit verify --head FILE`. The file
+  (`<state_dir>/audit-heads`) holds nothing secret.
 - `sheerglass-agent self-upgrade` is not for you: the agent starts it (see
   "Agents follow the server" below).
 

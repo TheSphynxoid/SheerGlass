@@ -56,6 +56,8 @@ var nodeSelf = []string{
 	"GET /v1/nodes/{id}/runs",
 	"GET /v1/nodes/{id}/cleanup",
 	"GET /v1/nodes/{id}/cleanup/images",
+	// Names organisations, never another node's work: TestNodeSeesOnlyGrantedLogs.
+	"POST /v1/nodes/{id}/audit-witness",
 }
 
 // nodeCall sends one request as token and returns the status.

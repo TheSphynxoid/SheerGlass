@@ -753,6 +753,47 @@ type PlatformAuditVerify struct {
 	// RemovedFile is, after accepting, the file of the server's state folder
 	// that has the text of what was removed from the database.
 	RemovedFile string `json:"removed_file,omitempty"`
+	// Witnesses are the nodes that keep the heads of the logs they may see, and
+	// how far, as they said when they last asked since the server started.
+	Witnesses []PlatformAuditWitness `json:"witnesses,omitempty"`
+}
+
+// PlatformAuditWitness is how far a node holds one log: Org is its slug, or
+// "_platform".
+type PlatformAuditWitness struct {
+	Node string    `json:"node"`
+	Org  string    `json:"org"`
+	Seq  int64     `json:"seq"`
+	At   time.Time `json:"at"`
+}
+
+// AuditWitnessRequest is what a node knows of the audit logs it keeps: the
+// newest entry it saw of each, by number only, so that the answer can't be
+// shaped to its hash; and the heads that a later log didn't continue.
+type AuditWitnessRequest struct {
+	Known     []AuditWitnessKnown    `json:"known"`
+	Conflicts []AuditWitnessConflict `json:"conflicts"`
+}
+
+// AuditWitnessKnown is the newest entry of Org's log that the node saw.
+type AuditWitnessKnown struct {
+	Org string `json:"org"`
+	Seq int64  `json:"seq"`
+}
+
+// AuditWitnessConflict is a head of Org's log that the node saw, and that the
+// log the server showed later doesn't continue.
+type AuditWitnessConflict struct {
+	Org  string `json:"org"`
+	Seq  int64  `json:"seq"`
+	Hash string `json:"hash"`
+}
+
+// AuditWitnessResponse is, for each log the node may see, the links since what
+// it knows (one page) and the newest head.
+type AuditWitnessResponse struct {
+	LogID string       `json:"log_id"`
+	Logs  []AuditProof `json:"logs"`
 }
 
 // PlatformAuditProblem is entries From to To of an organisation's log that the

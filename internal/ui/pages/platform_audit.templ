@@ -32,7 +32,12 @@ type AuditCheck struct {
 	// an update of SheerGlass, so accepting doesn't help.
 	Locked, Worded bool
 	Hint string
+	// Witnesses are the nodes that keep the heads of the logs, and how far.
+	Witnesses []AuditWitness
 }
+
+// AuditWitness is how far a node holds one log.
+type AuditWitness struct{ Node, Log, Entry, At string }
 
 // AuditProblem is one problem. Entries is "" for one of all logs.
 type AuditProblem struct{ Log, Entries, Reason string }
@@ -138,6 +143,19 @@ templ auditCheck(csrf string, c AuditCheck) {
 					</li>
 				}
 			</ul>
+		}
+		if len(c.Witnesses) > 0 {
+			<p class="panel-note">Nodes that keep the newest entry they saw of each log, and check that the log only grows:</p>
+			<table class="tbl">
+				<thead><tr><th>Node</th><th>Log</th><th>Holds up to</th><th>Asked</th></tr></thead>
+				<tbody>
+					for _, w := range c.Witnesses {
+						<tr><td>{ w.Node }</td><td>{ w.Log }</td><td>{ w.Entry }</td><td>{ w.At }</td></tr>
+					}
+				</tbody>
+			</table>
+		} else {
+			<p class="panel-note">No node keeps the heads of the logs yet: agents of v0.20.0 and later do, every quarter of an hour.</p>
 		}
 		<p class="panel-note">The server checks by itself every quarter of an hour and tells the operators. What it can’t show is its own takeover: whoever controls this server can make it say anything. Only what you keep elsewhere shows that, such as the log id.</p>
 		<p class="panel-note"><a class="btn" href="/platform/audit?check=now">Check now</a></p>

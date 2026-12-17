@@ -95,6 +95,10 @@ func TestPlainNodeStringsAreChecked(t *testing.T) {
 			scheduledRun(t, f, id)
 			return node + "/runs/" + id + "/finish", "", `{"state":"succeeded"}`
 		},
+		"AuditWitnessRequest": func(*testing.T) (string, string, string) {
+			return node + "/audit-witness", "", fmt.Sprintf(`{"known":[{"org":%q,"seq":1}],"conflicts":[{"org":%q,"seq":1,"hash":%q}]}`,
+				org, org, strings.Repeat("ab", 32))
+		},
 		"cleanupResultIn": func(t *testing.T) (string, string, string) {
 			id, err := f.srv.Service().RequestCleanup(ctx, grantOp(), "box")
 			if err != nil {

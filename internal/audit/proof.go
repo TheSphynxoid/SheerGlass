@@ -111,6 +111,23 @@ func (l *Log) Proof(ctx context.Context, sc *store.Scoped, after int64, limit in
 	return out, nil
 }
 
+// HashAt is the hash of entry seq of sc's log, "" when the log has no entry of
+// that number with a salt. A witness's claim is compared with it. It needs the
+// whole log (store.ErrOutOfScope).
+func (l *Log) HashAt(ctx context.Context, sc *store.Scoped, seq int64) (string, error) {
+	if !sc.AppSet().All {
+		return "", fmt.Errorf("audit: a head covers the whole log: %w", store.ErrOutOfScope)
+	}
+	if seq < 1 {
+		return "", nil
+	}
+	return saltedHash(ctx, sc, seq)
+}
+
+// IsHash reports whether s is a hash as this package writes one: 64 lower-case
+// hex characters.
+func IsHash(s string) bool { return isHash(s) }
+
 // saltedHash is the hash of the entry seq, "" if it has none with a salt.
 func saltedHash(ctx context.Context, sc *store.Scoped, seq int64) (string, error) {
 	if seq == 0 {

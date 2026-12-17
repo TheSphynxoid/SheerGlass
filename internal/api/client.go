@@ -859,6 +859,17 @@ func (c *Client) CleanupImages(ctx context.Context, nodeID string) (model.Cleanu
 	return out, err
 }
 
+// AuditWitness tells the server how far the node holds each audit log, and the
+// heads that a later log didn't continue, and returns the links since. A server
+// older than v0.20.0 answers 404.
+func (c *Client) AuditWitness(ctx context.Context, nodeID string, in AuditWitnessRequest) (*AuditWitnessResponse, error) {
+	var out AuditWitnessResponse
+	if _, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/audit-witness", c.Token, in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ReportCleanup reports one cleanup run of the node.
 func (c *Client) ReportCleanup(ctx context.Context, nodeID string, r model.CleanupResult) error {
 	_, err := c.do(ctx, http.MethodPost, "/v1/nodes/"+seg(nodeID)+"/cleanup", c.Token, r, nil)

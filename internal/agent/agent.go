@@ -157,6 +157,12 @@ type Agent struct {
 	// statsTimeoutClock times a round out (statsClock when nil): a test
 	// moves it apart from the rounds' schedule.
 	statsTimeoutClock clock.Clock
+	// witnessClock is the loop's clock that keeps the audit logs' heads
+	// (witness.go; clock.Real when nil), witnessTimeoutClock times a round out
+	// (witnessClock when nil), and witnessRand the random part of a wait.
+	witnessClock        clock.Clock
+	witnessTimeoutClock clock.Clock
+	witnessRand         func(time.Duration) time.Duration
 	// imageUptime is the uptime the record checks its clock against
 	// (uptime when nil, unless imageClock is set: then none).
 	imageUptime func() (boot string, up time.Duration)
@@ -297,6 +303,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.runCleanup(ctx)()
 	// Beside the work, never in its way (stats.go).
 	defer a.runStats(ctx)()
+	// Beside the work too: the heads of the audit logs (witness.go).
+	defer a.runWitness(ctx)()
 	a.mu.Lock()
 	a.locked = true
 	defer func() { a.locked = false; a.mu.Unlock() }()

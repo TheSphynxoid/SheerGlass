@@ -317,6 +317,13 @@ func (c *CLI) printPlatformAudit(v *api.PlatformAuditVerify) {
 		}
 	}
 	fmt.Fprintf(c.Stdout, "log id: %s\n", orDash(v.LogID))
+	for _, w := range v.Witnesses {
+		log := "organisation " + w.Org
+		if w.Org == api.PlatformSessionOrg {
+			log = "the platform's log"
+		}
+		fmt.Fprintf(c.Stdout, "node %s holds %s up to entry %d (asked %s)\n", w.Node, log, w.Seq, when(w.At))
+	}
 	if v.State == "intact" {
 		fmt.Fprintln(c.Stdout, "all audit logs are intact")
 		return

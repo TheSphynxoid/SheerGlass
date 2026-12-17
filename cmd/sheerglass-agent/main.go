@@ -41,6 +41,10 @@ subcommands:
   pins list|add <pin>|remove <pin> [--config FILE]
                                          the control plane's key pins saved by join (state_dir/server-pin);
                                          for retiring the old pin after a certificate rotation
+  audit-heads [--org ID] [--config FILE]
+                                         print the heads of the audit logs this node keeps
+                                         (state_dir/audit-heads); with --org, the one line of that
+                                         organisation's log, for sheerglass audit verify --head
   version                                print the build's version
   release-config [--path FILE]           write /etc/sheerglass/release.yaml with this build's
                                          root keys, unless it exists (lets the agent follow the server)
@@ -82,6 +86,8 @@ func run(args []string, out io.Writer) error {
 		return runRotateKey(args[1:], out)
 	case "pins":
 		return runPins(args[1:], out)
+	case "audit-heads":
+		return runAuditHeads(args[1:], out)
 	case "version", "--version":
 		_, err := fmt.Fprintln(out, version)
 		return err
@@ -309,4 +315,39 @@ func runReleaseConfig(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "%s exists; left as it is\n", *path)
 	}
 	return nil
+}
+
+// runAuditHeads prints the heads of the audit logs that the node keeps: the
+// file, or with --org the line of one organisation's log.
+func runAuditHeads(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("audit-heads", flag.ContinueOnError)
+	cfgPath := fs.String("config", defaultConfig, "agent config file")
+	org := fs.String("org", "", "print only the head of this organisation's log (\"_platform\" for the platform's)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("audit-heads: unexpected argument %q\n%s", fs.Arg(0), usage)
+	}
+	cfg, err := config.LoadAgent(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if *org != "" {
+		line, err := agent.HeadLine(cfg.StateDir, *org)
+		if err != nil {
+			return fmt.Errorf("audit-heads: %w", err)
+		}
+		_, err = fmt.Fprintln(out, line)
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(cfg.StateDir, agent.HeadsFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("audit-heads: this node keeps no heads yet: the agent asks every quarter of an hour, from v0.20.0 on, and a server older than that answers nothing")
+	}
+	if err != nil {
+		return fmt.Errorf("audit-heads: %w", err)
+	}
+	_, err = out.Write(b)
+	return err
 }
