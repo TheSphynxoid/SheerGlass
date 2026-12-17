@@ -196,7 +196,7 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	if err := rotateChown(dir, keyPath, nextPath, oldPath); err != nil {
 		return fmt.Errorf("rotate-keys --master: give the key files the owner of %s: %w. Nothing was changed", dir, err)
 	}
-	if err := finishRemovals(dir); err != nil {
+	if _, err := finishRemovals(dir); err != nil {
 		return fmt.Errorf("rotate-keys --master: %w", err)
 	}
 	in := bufio.NewReader(stdin)

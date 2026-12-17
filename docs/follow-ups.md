@@ -356,6 +356,15 @@ listed.
   "another master key". A rollback to one still works (its database is made to
   open with the box's key). Fix: let them be encrypted under the present key
   with their old key kept as `master.key.db.enc`.
+- **After `rotate-keys --master`, `bind-key` stays refused while older
+  upgrade backups hold a plain copy of the old key.** Their copy is no longer
+  the box's key, so `check-recovery-key` leaves them alone (see above), and
+  `bind-key` refuses while any `master.key` copy is on the disk. Today the
+  operator moves those backups off the disk first. Fix: with the item above,
+  encrypt them under the present key so their copies go.
+- **A rotation of a bound key keeps the new key in plain `master.key.next`**
+  until it reaches the credential (install.md says so). Fix: write `.next` as
+  a credential too when the key is bound.
 - **`rotate-keys --master` doesn't rewrap `audit.key` on this branch.** The
   signing key of the audit chain (audit-chain branch) is encrypted with the
   master key; the merge must rewrap `audit.key` and `audit.key.next` in the

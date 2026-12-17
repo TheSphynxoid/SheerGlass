@@ -64,7 +64,7 @@ func runBindKey(args []string, out io.Writer) error {
 		return errors.New("bind-key: run it as root (sudo): it writes the credential and systemd's drop-in. Nothing was changed")
 	}
 	ctx := context.Background()
-	if err := finishRemovals(cfg.StateDir); err != nil {
+	if _, err := finishRemovals(cfg.StateDir); err != nil {
 		return fmt.Errorf("bind-key: %w", err)
 	}
 	if *undo {
@@ -295,18 +295,20 @@ func eraseAside(aside string) error {
 }
 
 // finishRemovals erases the key files that a stopped removeKeyFile set aside
-// in dir: their removal was decided before it was stopped.
-func finishRemovals(dir string) error {
+// in dir: their removal was decided before it was stopped. It returns the
+// files it erased.
+func finishRemovals(dir string) (erased []string, err error) {
 	for _, n := range []string{masterKeyFile, secrets.NextMasterKeyFile} {
 		aside := asideName(filepath.Join(dir, n))
 		if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err := eraseAside(aside); err != nil {
-			return fmt.Errorf("erase %s, which a stopped run set aside: %w", aside, err)
+			return erased, fmt.Errorf("erase %s, which a stopped run set aside: %w", aside, err)
 		}
+		erased = append(erased, aside)
 	}
-	return nil
+	return erased, nil
 }
 
 // keyFileStep is bindAt and rotateAt, for the steps of removeKeyFile.

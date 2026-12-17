@@ -461,6 +461,15 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	if err := upgrade.StoppedRollback(filepath.Join(f.cfg.StateDir, stateDB)); err != nil {
 		return err
 	}
+	// A key file that bind-key or rotate-keys set aside to erase, and was
+	// stopped before: its removal was decided, so it is erased now.
+	erased, err := finishRemovals(f.cfg.StateDir)
+	for _, p := range erased {
+		fmt.Fprintf(logw, "sheerglassd: erased %s, which a stopped bind-key or rotate-keys had set aside to remove\n", p)
+	}
+	if err != nil {
+		fmt.Fprintf(logw, "sheerglassd: WARNING: %v\n", err)
+	}
 
 	rep := startup.NewReporter(f.cfg.StateDir, version, clock.Real, log.Printf)
 	defer func() { // unless it got ready

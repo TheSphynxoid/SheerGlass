@@ -16,6 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/startup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // tpmCreds is a made-up systemd-creds: its "TPM" masks the bytes.
@@ -442,4 +443,25 @@ func TestBindRefusesWhileAPlainCopyExists(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 	b.unchanged(t)
+}
+
+// A key file set aside by a stopped run is erased when the server starts,
+// with a log line, and the start goes on.
+func TestServeErasesAKeySetAside(t *testing.T) {
+	b := newBindBox(t)
+	aside := asideName(filepath.Join(b.state, secrets.NextMasterKeyFile))
+	if err := os.WriteFile(aside, bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.st.Close()
+	var logw bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, b.cfg, &logw) }()
+	testwait.For(t, "the set-aside file to go", func() bool { _, err := os.Stat(aside); return os.IsNotExist(err) })
+	cancel()
+	<-done
+	if !strings.Contains(logw.String(), "erased") {
+		t.Errorf("no log line:\n%s", logw.String())
+	}
 }
