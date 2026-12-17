@@ -456,7 +456,8 @@ func (s *Service) RunBackup(ctx context.Context, a Actor, req BackupRunRequest) 
 	if req.Full {
 		return BackupRunResponse{}, serviceErr(KindInvalid, "full applies to checks only")
 	}
-	return s.queueBackup(a.with(ctx), a, req, backup.KindBackup)
+	res, err := s.queueBackup(a.with(ctx), a, req, backup.KindBackup)
+	return res, s.orOldName(ctx, a, req.App, err)
 }
 
 // CheckBackup queues an on-demand check (a full one with req.Full) of req's
@@ -466,7 +467,8 @@ func (s *Service) CheckBackup(ctx context.Context, a Actor, req BackupRunRequest
 	if req.Full {
 		kind = backup.KindCheckFull
 	}
-	return s.queueBackup(a.with(ctx), a, req, kind)
+	res, err := s.queueBackup(a.with(ctx), a, req, kind)
+	return res, s.orOldName(ctx, a, req.App, err)
 }
 
 // queueBackup queues an on-demand run of kind for the node holding the

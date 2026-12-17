@@ -144,6 +144,7 @@ func (c *CLI) startAndFollow(ctx context.Context, app string, detach bool, start
 // apart from the positionals before it, and whether a "--" was given. A
 // "--" that is the value of a flag (--env --) is not the separator.
 func (f *flags) parseRun(args []string) (pos, command []string, dashed bool, err error) {
+	f.args = args
 	for {
 		if err := f.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {

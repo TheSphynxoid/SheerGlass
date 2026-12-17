@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -275,7 +276,13 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 				if need.kind == api.CheckApp {
 					app = r.PathValue("app")
 				}
-				for _, c := range need.checks() {
+				checks := need.checks()
+				if name := r.PathValue("app"); name != "" && app == "" {
+					// A route on the organisation that names an app (rename,
+					// move): its former name is refused too.
+					app, checks = name, append(checks, api.Check{Kind: api.CheckApp, Perm: authz.AppRead})
+				}
+				for _, c := range checks {
 					err := u.svc.Admit(r.Context(), q.actor, c, app)
 					if err == nil {
 						continue
@@ -285,7 +292,7 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 						internalError(w, err)
 						return
 					}
-					if need.isWrite() {
+					if need.isWrite() && !api.IsOldName(err) {
 						permission := string(c.Perm)
 						if c.Kind == api.CheckOperator {
 							permission = "operator"

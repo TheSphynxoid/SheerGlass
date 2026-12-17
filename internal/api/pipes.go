@@ -117,6 +117,9 @@ func (s *Service) resolveRef(ctx context.Context, a Actor, ref string) (string, 
 	// so no later deploy reads the source on anyone's behalf, and this is
 	// the only check a pipe needs.
 	if err := s.can(ctx, a, authz.SecretsRead, app); err != nil {
+		return "", s.orOldName(ctx, a, app, err)
+	}
+	if err := s.oldName(ctx, s.st, a, app); err != nil {
 		return "", err
 	}
 	sc, err := s.scope(ctx, a, authz.SecretsRead)
@@ -283,6 +286,9 @@ func (s *Service) FillSecret(ctx context.Context, a Actor, sessionHash, id, valu
 		// row in the same transaction, as SetSecret does, so the app is in
 		// every scoped list.
 		in := sc.In(tx)
+		if err := s.oldName(ctx, tx, a, app); err != nil {
+			return err
+		}
 		if _, err := in.EnsureApp(ctx, app); err != nil {
 			return outOfScope(err, app)
 		}

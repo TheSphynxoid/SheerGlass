@@ -370,7 +370,7 @@ func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p pri
 // org reads the platform log (PlatformAudit), not the org's. A principal
 // holding audit.read on some apps only reads the entries about them
 // (audit.Log.List); an app filter outside them lists nothing, as an
-// unknown app's does.
+// unknown app's does, and a former name of an app is refused (oldName).
 func (s *Service) Audit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "Audit"); err != nil {
@@ -378,6 +378,9 @@ func (s *Service) Audit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntr
 	}
 	sc, err := s.scope(ctx, a, authz.AuditRead)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.oldName(ctx, s.st, a, q.App); err != nil {
 		return nil, err
 	}
 	return s.auditList(ctx, sc, q)

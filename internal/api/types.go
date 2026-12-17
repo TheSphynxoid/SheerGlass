@@ -38,6 +38,10 @@ type ErrorBody struct {
 	Code  string `json:"code"`
 	// ErrorID names, on a 500, the server's log line of the error.
 	ErrorID string `json:"error_id,omitempty"`
+	// RenamedTo is there when the name asked for is an app's former one
+	// (not_found): the app's name now, or "" when the app meant can't be
+	// told, or is in another organisation (Error says which).
+	RenamedTo *string `json:"renamed_to,omitempty"`
 }
 
 // DeployRequest is the body of POST /v1/apps/{app}/deploy.
@@ -47,14 +51,18 @@ type DeployRequest struct {
 	// Commit is the git commit the deployment came from: 40 or 64 lowercase hex,
 	// optionally followed by "-dirty". Empty when unknown.
 	Commit string `json:"commit,omitempty"`
+	// NewApp makes the app, also under a name that another app had before,
+	// and is refused if there is an app of that name.
+	NewApp bool `json:"new_app,omitempty"`
 }
 
 // DeployResponse answers a deploy. Warnings report what the deploy could
 // not do outside the machines (tunnel routes, DNS records); they never undo
-// it.
+// it. NewApp says that the deploy made the app.
 type DeployResponse struct {
 	DeploymentID string   `json:"deployment_id"`
 	Warnings     []string `json:"warnings,omitempty"`
+	NewApp       bool     `json:"new_app,omitempty"`
 }
 
 // DomainPlan is what changing an exposed service's domain does: the host

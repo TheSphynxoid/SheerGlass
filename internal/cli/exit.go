@@ -68,7 +68,10 @@ type errorJSON struct {
 	Code    string `json:"code,omitempty"`
 	Status  int    `json:"status,omitempty"`
 	ErrorID string `json:"error_id,omitempty"`
-	Exit    int    `json:"exit"`
+	// RenamedTo is the API's: there when the name given is an app's former
+	// one.
+	RenamedTo *string `json:"renamed_to,omitempty"`
+	Exit      int     `json:"exit"`
 }
 
 // wantsJSON reports whether the command line asks for JSON: a --json flag

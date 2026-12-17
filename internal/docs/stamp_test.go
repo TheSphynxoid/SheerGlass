@@ -126,7 +126,7 @@ func TestHandlerStampsAndGates(t *testing.T) {
 
 // rowsToCome are the releases with an entry whose row another branch brings to
 // docs/releasing.md. Take one out once its row is there.
-var rowsToCome = []string{"v0.18.1"}
+var rowsToCome = []string{}
 
 // Every release from v0.15.0 on has its entry, newest first, and the list is
 // at most one release ahead of the table in docs/releasing.md.

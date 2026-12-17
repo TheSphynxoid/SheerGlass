@@ -383,7 +383,8 @@ func needOperator(a Actor) error {
 // for none): what a UI route needs of its session's actor. CheckOrg asks
 // at organisation scope, CheckApp on app, CheckFilter and CheckRecord
 // anywhere in the organisation, CheckMember membership and CheckOperator
-// membership and the operator flag. CheckNone admits anyone.
+// membership and the operator flag. CheckNone admits anyone. CheckApp also
+// refuses an app's former name (oldName).
 func (s *Service) Admit(ctx context.Context, a Actor, c Check, app string) error {
 	switch c.Kind {
 	case CheckNone:
@@ -398,7 +399,10 @@ func (s *Service) Admit(ctx context.Context, a Actor, c Check, app string) error
 	case CheckOrg:
 		return s.can(ctx, a, c.Perm, "")
 	case CheckApp:
-		return s.can(ctx, a, c.Perm, app)
+		if err := s.can(ctx, a, c.Perm, app); err != nil {
+			return s.orOldName(ctx, a, app, err)
+		}
+		return s.oldName(ctx, s.st, a, app)
 	case CheckFilter, CheckRecord:
 		return s.canAny(ctx, a, c.Perm)
 	}
