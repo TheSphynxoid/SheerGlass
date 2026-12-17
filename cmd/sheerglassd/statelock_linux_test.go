@@ -3,6 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"io"
 	"os"
 	"path/filepath"
@@ -61,5 +65,47 @@ func TestServeWithoutALock(t *testing.T) {
 	}
 	if err := run([]string{"scrub", "-config", b.cfg}, io.Discard); err == nil {
 		t.Error("scrub ran without the lock")
+	}
+}
+
+// A start while another process holds the lock for an instant (rotate-keys'
+// probe) waits for it, about a second, instead of failing; a lock held longer
+// is another server.
+func TestServeWaitsForAnInstantLock(t *testing.T) {
+	state := t.TempDir()
+	held, err := lockState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := clock.NewFake(time.Now())
+	done := make(chan error, 1)
+	go func() {
+		release, err := lockStateWaiting(context.Background(), state, clk)
+		if err == nil {
+			release()
+		}
+		done <- err
+	}()
+	clk.BlockUntil(1)
+	held()
+	clk.Advance(100 * time.Millisecond)
+	if err := <-done; err != nil {
+		t.Errorf("a lock held for an instant: %v", err)
+	}
+	held, err = lockState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held()
+	go func() {
+		_, err := lockStateWaiting(context.Background(), state, clk)
+		done <- err
+	}()
+	for range 10 {
+		clk.BlockUntil(1)
+		clk.Advance(100 * time.Millisecond)
+	}
+	if err := <-done; !errors.Is(err, errStateInUse) {
+		t.Errorf("a lock held for good: %v", err)
 	}
 }

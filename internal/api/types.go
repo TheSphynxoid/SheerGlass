@@ -764,7 +764,12 @@ type PlatformAuditWitness struct {
 	Node string    `json:"node"`
 	Org  string    `json:"org"`
 	Seq  int64     `json:"seq"`
-	At   time.Time `json:"at"`
+	At   time.Time `json:"at,omitzero"`
+	// Conflicts are the entries the node saw that the log doesn't have now as
+	// it saw them, as it said since the server started.
+	Conflicts []int64 `json:"conflicts,omitempty"`
+	// Stale: the node hasn't asked for an hour.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // AuditWitnessRequest is what a node knows of the audit logs it keeps: the

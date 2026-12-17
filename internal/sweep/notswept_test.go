@@ -176,6 +176,7 @@ var notSwept = []struct{ why, entries string }{
 		method AuditRefusal`},
 	{"what a node sends: node bodies hold no free text (nodetext.go's intake, plainNodeStrings; TestNodeBodiesHoldNoFreeText, TestPlainNodeStringsAreChecked), and an error is replaced by SheerGlass's own words", `
 		route POST /v1/nodes/{id}/backups
+		route POST /v1/nodes/{id}/audit-witness
 		route POST /v1/nodes/{id}/cleanup
 		route POST /v1/nodes/{id}/logs/{req}`},
 }

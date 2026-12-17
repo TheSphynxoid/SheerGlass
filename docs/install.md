@@ -1255,7 +1255,10 @@ kept it.
    audit-accept --reason "restored the backup of <date>"`. Until then new entries
    have no signature, and `sheerglass audit --verify` reports it: the signing key
    is in no backup, and what was logged after this one is gone ("The audit log's
-   signatures").
+   signatures"). Every surviving node that kept a head of a log raises
+   `audit.broken` too, once for each node and log: it saw entries that the
+   restored database doesn't have. The alert names a backup that was put back
+   first; that is the cause here.
 4. **Re-register the lost nodes** with
    `sudo -u sheerglass sheerglassd join-token --replace <node-name>` and
    `sheerglass-agent join --token <join-token>` (step 7), then redeploy the
@@ -2378,6 +2381,18 @@ the newest entry, so a log that stands still is noticed too.
 - **A head kept elsewhere:** `sheerglass audit head --out FILE`, or "Download
   head" on the Audit page, writes one line. `audit verify --head FILE` compares
   the server with it later, from any computer, and leaves the memory as it is.
+- **Nodes remember too.** Every agent from v0.20.0 on keeps the newest head of
+  each log its node may see (its organisations', and the platform's on a node
+  of the default organisation) in `audit-heads` in its state folder, and checks
+  every quarter of an hour that each log only grew. A log that doesn't continue
+  what the node saw is an ERROR in the node's journal, stays in its file for
+  good, and is told to the server, which raises `audit.broken` once for each
+  node and log, and lists it on the Platform audit page. The node's journal and
+  `sheerglass-agent audit-heads` are the record that nothing on the server's
+  side can remove: what the server keeps of it is in memory and in alerts, which
+  whoever controls the server can silence. A node that is taken over can claim
+  a conflict in the logs of the organisations it is granted, and so raise one
+  alert for each of their logs in each window; it can't reach any other.
 - **What it can't see:** the part of the log before the first head it saw, and
   what a power cut takes back: a head can be shown just before its entry is safe
   on the server's disk, so after one the log may end a few entries before what you

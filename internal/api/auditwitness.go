@@ -3,15 +3,20 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // Nodes remember too. Every agent keeps the newest head it saw of each audit log
@@ -29,13 +34,64 @@ const (
 	// read of.
 	maxWitnessKnown     = 1024
 	maxWitnessConflicts = 64
+	// witnessAsks is how often a node may ask in witnessWindow; its agent asks
+	// every quarter of an hour.
+	witnessAsks   = 20
+	witnessWindow = 10 * time.Minute
+	// witnessStale is how long a node may not ask before the page marks it.
+	witnessStale = time.Hour
+	// witnessSubject is the subject of a node's alert: one for each node and
+	// log, whatever entries it names.
+	witnessSubject = "witness"
 )
 
-// witnessed is how far the nodes said they hold each log, in memory: node id,
-// then organisation.
+// errWitnessTooMany is a node that asks more often than witnessAsks allows.
+var errWitnessTooMany = errors.New("this node asks too often; ask again in ten minutes")
+
+// witnessed is how far the nodes said they hold each log, and the entries they
+// said the log doesn't have as they saw them, in memory: node id, then
+// organisation. Nothing in the database changes it.
 type witnessed struct {
-	mu   sync.Mutex
-	seen map[string]map[string]witnessSeen
+	mu     sync.Mutex
+	seen   map[string]map[string]witnessSeen
+	claims map[string]map[string][]int64
+	asks   map[string][]time.Time
+}
+
+// allow reports whether node may ask at now, and counts the ask.
+func (w *witnessed) allow(node string, now time.Time) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.asks == nil {
+		w.asks = map[string][]time.Time{}
+	}
+	recent := slices.DeleteFunc(w.asks[node], func(t time.Time) bool { return now.Sub(t) >= witnessWindow })
+	if len(recent) >= witnessAsks {
+		w.asks[node] = recent
+		return false
+	}
+	w.asks[node] = append(recent, now)
+	return true
+}
+
+// claim notes that node says org's log doesn't have entry seq as it saw it; new
+// is whether it said so before.
+func (w *witnessed) claim(node, org string, seq int64) (claimed []int64, new bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.claims == nil {
+		w.claims = map[string]map[string][]int64{}
+	}
+	if w.claims[node] == nil {
+		w.claims[node] = map[string][]int64{}
+	}
+	cs := w.claims[node][org]
+	if !slices.Contains(cs, seq) && len(cs) < maxWitnessConflicts {
+		cs = append(cs, seq)
+		slices.Sort(cs)
+		w.claims[node][org], new = cs, true
+	}
+	return slices.Clone(cs), new
 }
 
 type witnessSeen struct {
@@ -73,11 +129,14 @@ func (s *Service) witnessOrgs(ctx context.Context, node string) ([]string, error
 // auditWitness answers a node's request: it notes how far the node holds each
 // log, judges its conflicts, and gives each log it may see from what it knows.
 func (s *Service) auditWitness(ctx context.Context, node, nodeName string, in AuditWitnessRequest) (*AuditWitnessResponse, error) {
+	now := s.now()
+	if !s.audits.witnesses.allow(node, now) {
+		return nil, errWitnessTooMany
+	}
 	orgs, err := s.witnessOrgs(ctx, node)
 	if err != nil {
 		return nil, err
 	}
-	now := s.now()
 	known := map[string]int64{}
 	for _, k := range in.Known[:min(len(in.Known), maxWitnessKnown)] {
 		if slices.Contains(orgs, k.Org) && k.Seq >= 0 {
@@ -85,11 +144,28 @@ func (s *Service) auditWitness(ctx context.Context, node, nodeName string, in Au
 		}
 	}
 	s.audits.witnesses.note(node, known, now)
+	claimed := map[string][]int64{}
 	for _, c := range in.Conflicts[:min(len(in.Conflicts), maxWitnessConflicts)] {
 		if !slices.Contains(orgs, c.Org) || c.Seq < 1 || !audit.IsHash(c.Hash) {
 			continue
 		}
-		if err := s.witnessConflict(ctx, node, nodeName, c, now); err != nil {
+		own, err := s.log.HashAt(ctx, s.systemScope(c.Org), c.Seq)
+		if err != nil {
+			return nil, err
+		}
+		if own == c.Hash {
+			continue // the node was shown something else, or erred: the log has it
+		}
+		cs, new := s.audits.witnesses.claim(node, c.Org, c.Seq)
+		if new {
+			// Before any state of the database is read: nothing written there
+			// silences this line.
+			log.Printf("sheerglassd: audit: node %s saw entry %d of the log of %s, which the log doesn't have now as the node saw it", nodeName, c.Seq, store.Printed(c.Org))
+		}
+		claimed[c.Org] = cs
+	}
+	for _, org := range slices.Sorted(maps.Keys(claimed)) {
+		if err := s.witnessAlert(ctx, node, nodeName, org, claimed[org], now); err != nil {
 			return nil, err
 		}
 	}
@@ -106,34 +182,34 @@ func (s *Service) auditWitness(ctx context.Context, node, nodeName string, in Au
 	return out, nil
 }
 
-// witnessConflict raises c, unless the log has the head that it claims.
-func (s *Service) witnessConflict(ctx context.Context, node, nodeName string, c AuditWitnessConflict, now time.Time) error {
-	sc := s.systemScope(c.Org)
-	own, err := s.log.HashAt(ctx, sc, c.Seq)
-	if err != nil {
-		return err
-	}
-	if own == c.Hash {
-		return nil // the node was shown something else, or erred: the log has it
-	}
-	e := notify.Event{Kind: notify.AuditBroken, Org: c.Org, Node: node, NodeName: nodeName, Subject: fmt.Sprintf("#%d", c.Seq),
+// witnessAlert tells org's people (the operators, for the platform's log) that
+// node saw entries of the log that it doesn't have as the node saw them: one
+// alert for each node and log, which names the entries.
+func (s *Service) witnessAlert(ctx context.Context, node, nodeName, org string, seqs []int64, now time.Time) error {
+	sc := s.systemScope(org)
+	e := notify.Event{Kind: notify.AuditBroken, Org: org, Node: node, NodeName: nodeName, Subject: witnessSubject,
 		Severity: notify.Critical, Link: "/audit"}
 	which := "this organisation's audit log"
-	if c.Org == platformOrg {
+	if org == platformOrg {
 		e.Kind, e.Org, e.Box, e.Link = notify.AuditBoxBroken, s.settings.DefaultOrg(), true, "/platform/audit"
 		sc = s.systemScope(e.Org)
 		which = "the platform's audit log"
 	}
-	if own == "" {
-		e.Body = fmt.Sprintf("Node %s saw entry %d of %s, and the log has no such entry now: it was cut back, or replaced by another log, after the node saw it.", nodeName, c.Seq, which)
-	} else {
-		e.Body = fmt.Sprintf("Node %s saw entry %d of %s with another hash than the log has now: the entries up to it were changed after the node saw them.", nodeName, c.Seq, which)
+	what := "entry " + strconv.FormatInt(seqs[0], 10)
+	if len(seqs) > 1 {
+		var ns []string
+		for _, n := range seqs[:min(len(seqs), 10)] {
+			ns = append(ns, strconv.FormatInt(n, 10))
+		}
+		what = "entries " + strings.Join(ns, ", ")
+		if len(seqs) > 10 {
+			what += fmt.Sprintf(" and %d more", len(seqs)-10)
+		}
 	}
-	e.Body += " The node keeps what it saw in the file audit-heads of its state folder (`sheerglass-agent audit-heads`)."
-	if due, _, err := watchDue(ctx, sc, e, now); err != nil || !due {
-		return err // told already
-	}
-	log.Printf("sheerglassd: audit: node %s saw entry %d of the log of %s, which the log doesn't have now", nodeName, c.Seq, c.Org)
+	e.Body = fmt.Sprintf("Node %s saw %s of %s, and the log doesn't have them now as the node saw them. "+
+		"A backup of the database that was put back (sheerglassd restore, or a rollback) explains that. Otherwise the log was cut back, "+
+		"replaced or changed after the node saw it. The node keeps what it saw in its journal and in the file audit-heads of its state folder "+
+		"(`sheerglass-agent audit-heads`), which nothing on this server can change; the Platform audit page shows what the nodes say.", nodeName, what, which)
 	return s.raiseIfDue(ctx, sc, e, now)
 }
 
@@ -147,16 +223,34 @@ func (s *Service) auditWitnesses(ctx context.Context, slug map[string]string) ([
 	w := &s.audits.witnesses
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	now := s.now()
 	var out []PlatformAuditWitness
 	for _, n := range nodes {
-		for org, seen := range w.seen[n.ID] {
+		orgs := map[string]bool{}
+		for org := range w.seen[n.ID] {
+			orgs[org] = true
+		}
+		for org := range w.claims[n.ID] {
+			orgs[org] = true
+		}
+		for org := range orgs {
 			name := slug[org]
 			if org == platformOrg {
 				name = platformOrg
 			} else if name == "" {
 				continue // gone since
 			}
-			out = append(out, PlatformAuditWitness{Node: n.Name, Org: name, Seq: seen.seq, At: seen.at.UTC()})
+			seen := w.seen[n.ID][org]
+			row := PlatformAuditWitness{Node: n.Name, Org: name, Seq: seen.seq, At: seen.at.UTC(), Conflicts: slices.Clone(w.claims[n.ID][org])}
+			var last time.Time
+			for _, s := range w.seen[n.ID] {
+				last = maxTime(last, s.at)
+			}
+			if len(w.asks[n.ID]) > 0 {
+				last = maxTime(last, w.asks[n.ID][len(w.asks[n.ID])-1])
+			}
+			row.Stale = now.Sub(last) >= witnessStale
+			out = append(out, row)
 		}
 	}
 	slices.SortFunc(out, func(a, b PlatformAuditWitness) int {
@@ -172,9 +266,20 @@ func (s *Server) handleAuditWitness(w http.ResponseWriter, r *http.Request, p pr
 		return
 	}
 	out, err := s.auditWitness(r.Context(), p.nodeID, p.nodeName, in)
+	if errors.Is(err, errWitnessTooMany) {
+		writeError(w, http.StatusTooManyRequests, err.Error())
+		return
+	}
 	if err != nil {
 		internalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }

@@ -3,11 +3,16 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
@@ -147,8 +152,11 @@ func TestFalseConflictIsDropped(t *testing.T) {
 	if err != nil || own == "" {
 		t.Fatalf("own hash %q, %v", own, err)
 	}
+	now := time.Now()
+	f.svc.clock = func() time.Time { return now }
 	claim := func(cs ...AuditWitnessConflict) {
 		t.Helper()
+		now = now.Add(time.Minute) // as often as a node may
 		if _, err := f.n1.AuditWitness(ctx, f.n1ID, AuditWitnessRequest{Conflicts: cs}); err != nil {
 			t.Fatal(err)
 		}
@@ -160,11 +168,16 @@ func TestFalseConflictIsDropped(t *testing.T) {
 		AuditWitnessConflict{Org: f.o1, Seq: -1, Hash: other}, AuditWitnessConflict{Org: platformOrg, Seq: 1, Hash: other})
 	f.want(t, "false or foreign claims", "", "", "")
 	for range 3 {
-		claim(AuditWitnessConflict{Org: f.o1, Seq: 2, Hash: other})
+		claim(AuditWitnessConflict{Org: f.o1, Seq: 2, Hash: other}, AuditWitnessConflict{Org: f.o1, Seq: 3, Hash: other})
 	}
-	f.want(t, "a real claim, three times", "broken:critical", "", "")
-	if body := f.sent(t, f.o1, false)[0].Body; !strings.Contains(body, "n-one") || !strings.Contains(body, "entry 2") {
-		t.Errorf("the alert doesn't name the node and the entry: %s", body)
+	// Claims at other numbers are no new alert: one for the node and the log.
+	for seq := int64(4); seq < 40; seq++ {
+		claim(AuditWitnessConflict{Org: f.o1, Seq: seq, Hash: other})
+	}
+	f.want(t, "real claims, many times", "broken:critical", "", "")
+	if body := f.sent(t, f.o1, false)[0].Body; !strings.Contains(body, "n-one") || !strings.Contains(body, "entries 2, 3") ||
+		!strings.Contains(body, "backup") {
+		t.Errorf("the alert doesn't name the node, the entries and a backup put back first: %s", body)
 	}
 	// The daily check finding the log intact closes nothing of it.
 	f.check(t, 24*time.Hour, 0, true)
@@ -239,5 +252,60 @@ func TestWitnessWithOldServerOrAgent(t *testing.T) {
 	}
 	if _, err := f.svc.PlatformAuditVerify(ctx, nonOperatorOwner(f.o1)); err == nil {
 		t.Error("a non-operator reads the platform audit")
+	}
+}
+
+// What a node claims is logged before any notification state is read, once, and
+// shown on the platform's audit page from memory: a row written into the
+// database to say the alert went out silences neither.
+func TestWitnessConflictLoggedAndShown(t *testing.T) {
+	f := newWitnessFixture(t)
+	ctx := context.Background()
+	logs := captureLog(t)
+	other := strings.Repeat("ab", 32)
+	// The alert's state, forged as sent already.
+	e := notify.Event{Kind: notify.AuditBroken, Org: f.o1, Node: f.n1ID, Subject: witnessSubject, Severity: notify.Critical}
+	if err := allApps(f.st, f.o1).PutNotifyState(ctx, store.NotifyState{Key: throttleKey(e, e.Key()), Open: true, Severity: string(notify.Critical), LastSentAt: f.t0}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := f.n1.AuditWitness(ctx, f.n1ID, AuditWitnessRequest{Known: []AuditWitnessKnown{{Org: f.o1, Seq: 3}},
+			Conflicts: []AuditWitnessConflict{{Org: f.o1, Seq: 2, Hash: other}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(logs.String(), "node n-one saw entry 2"); n != 1 {
+		t.Errorf("logged %d times: %s", n, logs.String())
+	}
+	v, err := f.svc.PlatformAuditVerify(ctx, grantOp())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Witnesses) != 1 || !slices.Equal(v.Witnesses[0].Conflicts, []int64{2}) {
+		t.Errorf("witnesses %+v", v.Witnesses)
+	}
+	// A node that hasn't asked for over an hour is marked.
+	f.svc.clock = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	if v, err = f.svc.PlatformAuditVerify(ctx, grantOp()); err != nil || len(v.Witnesses) != 1 || !v.Witnesses[0].Stale {
+		t.Errorf("a node silent for two hours: %+v, %v", v.Witnesses, err)
+	}
+}
+
+// A node asks at most a few times in ten minutes; more is refused.
+func TestWitnessIsRateLimited(t *testing.T) {
+	f := newWitnessFixture(t)
+	ctx := context.Background()
+	var refused error
+	for range witnessAsks + 1 {
+		if _, err := f.n1.AuditWitness(ctx, f.n1ID, AuditWitnessRequest{}); err != nil {
+			refused = err
+		}
+	}
+	var ae *Error
+	if !errors.As(refused, &ae) || ae.Status != http.StatusTooManyRequests {
+		t.Errorf("the last ask: %v", refused)
+	}
+	if _, err := f.n2.AuditWitness(ctx, f.n2ID, AuditWitnessRequest{}); err != nil {
+		t.Errorf("another node is refused: %v", err)
 	}
 }

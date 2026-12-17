@@ -2299,6 +2299,13 @@
             "format": "date-time",
             "type": "string"
           },
+          "conflicts": {
+            "description": "Conflicts are the entries the node saw that the log doesn't have now as it saw them, as it said since the server started.",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "node": {
             "type": "string"
           },
@@ -2307,6 +2314,10 @@
           },
           "seq": {
             "type": "integer"
+          },
+          "stale": {
+            "description": "Stale: the node hasn't asked for an hour.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -7983,7 +7994,7 @@
     },
     "/v1/nodes/{id}/audit-witness": {
       "post": {
-        "description": "Organisations the node isn't granted are left out, as ones that don't exist. A head the server's log has at that number is no conflict.",
+        "description": "429: the node asked too often. Organisations the node isn't granted are left out, as ones that don't exist. A head the server's log has at that number is no conflict.",
         "operationId": "AuditWitness",
         "parameters": [
           {

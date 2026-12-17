@@ -523,7 +523,7 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 		}
 	}()
 
-	switch release, err := lockState(f.cfg.StateDir); {
+	switch release, err := lockStateWaiting(ctx, f.cfg.StateDir, lockClock); {
 	case errors.Is(err, errStateInUse):
 		return fmt.Errorf("%w: %s", err, f.cfg.StateDir)
 	case err != nil:
@@ -1300,4 +1300,22 @@ func (l *selfBackupLoop) Run(ctx context.Context) {
 		}
 		l.run(ctx, l.target(ctx))
 	}
+}
+
+// lockClock is the clock of lockStateWaiting's retries (a fake in tests).
+var lockClock clock.Clock = clock.Real
+
+// lockStateWaiting is lockState, tried again for about a second while another
+// process holds the lock: rotate-keys --master takes it for an instant to tell
+// whether a server runs, and a start in that instant must not fail.
+func lockStateWaiting(ctx context.Context, stateDir string, clk clock.Clock) (release func(), err error) {
+	for range 10 {
+		if release, err = lockState(stateDir); !errors.Is(err, errStateInUse) {
+			return release, err
+		}
+		if serr := clk.Sleep(ctx, 100*time.Millisecond); serr != nil {
+			return nil, err
+		}
+	}
+	return nil, err
 }

@@ -323,6 +323,12 @@ func (c *CLI) printPlatformAudit(v *api.PlatformAuditVerify) {
 			log = "the platform's log"
 		}
 		fmt.Fprintf(c.Stdout, "node %s holds %s up to entry %d (asked %s)\n", w.Node, log, w.Seq, when(w.At))
+		if w.Stale {
+			fmt.Fprintf(c.Stdout, "  ! node %s has not asked for over an hour\n", w.Node)
+		}
+		if len(w.Conflicts) > 0 {
+			fmt.Fprintf(c.Stdout, "  ! node %s saw entries %v of it that the log doesn't have now as it saw them\n", w.Node, w.Conflicts)
+		}
 	}
 	if v.State == "intact" {
 		fmt.Fprintln(c.Stdout, "all audit logs are intact")

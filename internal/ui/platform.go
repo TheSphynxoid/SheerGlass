@@ -513,7 +513,16 @@ func auditCheckProps(v *api.PlatformAuditVerify) pages.AuditCheck {
 		c.Breaks = append(c.Breaks, pages.AcceptedBreak{At: at(b.At), By: b.By, Reason: b.Reason})
 	}
 	for _, w := range v.Witnesses {
-		row := pages.AuditWitness{Node: w.Node, Log: w.Org, Entry: "#" + strconv.FormatInt(w.Seq, 10), At: at(w.At)}
+		row := pages.AuditWitness{Node: w.Node, Log: w.Org, Entry: "#" + strconv.FormatInt(w.Seq, 10), At: at(w.At), Stale: w.Stale}
+		if w.At.IsZero() {
+			row.Entry, row.At = "-", "-"
+		}
+		for i, n := range w.Conflicts {
+			if i > 0 {
+				row.Conflicts += ", "
+			}
+			row.Conflicts += "#" + strconv.FormatInt(n, 10)
+		}
 		if w.Org == api.PlatformSessionOrg {
 			row.Log = "The platform's log"
 		}

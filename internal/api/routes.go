@@ -214,7 +214,7 @@ var routeTable = []route{
 	// The audit logs that a node keeps the heads of (auditwitness.go).
 	{pattern: "POST /v1/nodes/{id}/audit-witness", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleAuditWitness,
 		doc: routeDoc{Summary: "Tell how far the node holds each audit log it may see; get the links since and the newest heads.", In: AuditWitnessRequest{}, Out: []any{AuditWitnessResponse{}},
-			Note: "Organisations the node isn't granted are left out, as ones that don't exist. A head the server's log has at that number is no conflict."}},
+			Note: "429: the node asked too often. Organisations the node isn't granted are left out, as ones that don't exist. A head the server's log has at that number is no conflict."}},
 	// Settings and DNS.
 	{pattern: "GET /v1/settings", access: needsOrg(authz.SettingsRead), class: ClassPublic, method: "Settings", h: (*Server).handleSettings,
 		doc: routeDoc{Summary: "Every setting and its value.", Out: []any{SettingsResponse{}}}},

@@ -37,7 +37,13 @@ type AuditCheck struct {
 }
 
 // AuditWitness is how far a node holds one log.
-type AuditWitness struct{ Node, Log, Entry, At string }
+type AuditWitness struct {
+	Node, Log, Entry, At string
+	// Conflicts are the entries the node saw that the log doesn't have now as
+	// it saw them; Stale, that it hasn't asked for an hour.
+	Conflicts string
+	Stale     bool
+}
 
 // AuditProblem is one problem. Entries is "" for one of all logs.
 type AuditProblem struct{ Log, Entries, Reason string }
@@ -147,13 +153,25 @@ templ auditCheck(csrf string, c AuditCheck) {
 		if len(c.Witnesses) > 0 {
 			<p class="panel-note">Nodes that keep the newest entry they saw of each log, and check that the log only grows:</p>
 			<table class="tbl">
-				<thead><tr><th>Node</th><th>Log</th><th>Holds up to</th><th>Asked</th></tr></thead>
+				<thead><tr><th>Node</th><th>Log</th><th>Holds up to</th><th>Asked</th><th>Saw what the log doesn't have now</th></tr></thead>
 				<tbody>
 					for _, w := range c.Witnesses {
-						<tr><td>{ w.Node }</td><td>{ w.Log }</td><td>{ w.Entry }</td><td>{ w.At }</td></tr>
+						<tr>
+							<td>{ w.Node }</td>
+							<td>{ w.Log }</td>
+							<td>{ w.Entry }</td>
+							<td>
+								{ w.At }
+								if w.Stale {
+									{ " (silent for over an hour)" }
+								}
+							</td>
+							<td>{ w.Conflicts }</td>
+						</tr>
 					}
 				</tbody>
 			</table>
+			<p class="panel-note">What the nodes say is kept in memory, never in the database. A node’s own journal and its file audit-heads (<code>sheerglass-agent audit-heads</code>) are the record nothing on this server can change.</p>
 		} else {
 			<p class="panel-note">No node keeps the heads of the logs yet: agents of v0.20.0 and later do, every quarter of an hour.</p>
 		}

@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -173,7 +175,7 @@ func newWitnessAgent(t *testing.T, url string) *witnessAgent {
 	w.Logf = func(f string, args ...any) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		w.logs = append(w.logs, f)
+		w.logs = append(w.logs, fmt.Sprintf(f, args...))
 	}
 	return w
 }
@@ -335,8 +337,14 @@ func TestNodeNeverForgets(t *testing.T) {
 	if !strings.Contains(w.journal(), "this one is not kept") {
 		t.Errorf("a full file isn't said: %s", w.journal())
 	}
-	if got := s.lastAsked().Conflicts; len(got) != maxSentConflicts || got[0].Hash != strings.Fields(first)[5] {
-		t.Errorf("sent %d conflicts, the first %+v", len(got), got)
+	m, err := readHeadsFile(filepath.Join(w.StateDir, HeadsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest := m.conflicts[len(m.conflicts)-1].had
+	if got := s.lastAsked().Conflicts; len(got) != maxSentConflicts || got[0].Hash != strings.Fields(first)[5] ||
+		got[len(got)-1].Hash != newest.Hash {
+		t.Errorf("sent %d conflicts, the first %+v, not the first and the newest", len(got), got)
 	}
 	// A revoked grant: the server leaves the log out, and the line stays.
 	s.set(func(s *witnessServer) {
@@ -346,6 +354,13 @@ func TestNodeNeverForgets(t *testing.T) {
 	w.round(t)
 	if got := headOf(t, w.file(t)); got != before {
 		t.Errorf("the last line of a log left out changed: %s, was %s", got, before)
+	}
+	if n := strings.Count(w.journal(), "no longer shows the log of organisation o1"); n != 1 {
+		t.Errorf("a log no longer shown is said %d times: %s", n, w.journal())
+	}
+	w.round(t)
+	if n := strings.Count(w.journal(), "no longer shows the log of organisation o1"); n != 1 {
+		t.Errorf("said again: %d", n)
 	}
 	// The line for --head.
 	line, err := HeadLine(w.StateDir, witnessTestOrg)
@@ -411,4 +426,128 @@ func TestWitnessRoundTimesOut(t *testing.T) {
 		clk.Advance(witnessEvery)
 		return got.Load() >= 2
 	})
+}
+
+// An answer that can't be compared with a head the node holds (no log id, an
+// empty or malformed hash, a negative number) is a conflict, as the CLI takes
+// it; only a log the node holds nothing of may be one that isn't signed yet.
+func TestUncomparableAnswerIsAConflict(t *testing.T) {
+	for name, lie := range map[string]func(p *api.AuditProof){
+		"no log id":          func(p *api.AuditProof) { p.LogID = "" },
+		"an empty hash":      func(p *api.AuditProof) { p.Hash = "" },
+		"a malformed hash":   func(p *api.AuditProof) { p.Hash = "zz" },
+		"a malformed log id": func(p *api.AuditProof) { p.LogID = "x" },
+		"a negative number":  func(p *api.AuditProof) { p.Seq = -1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newWitnessLog(t)
+			a.add(t, "owner", 3)
+			s := serveWitness(t, a)
+			w := newWitnessAgent(t, s.srv.URL)
+			w.round(t)
+			had := headOf(t, w.file(t))
+			a.add(t, "owner", 2)
+			s.set(func(s *witnessServer) { s.lie = lie })
+			w.round(t)
+			if !strings.Contains(w.journal(), "ERROR: audit") {
+				t.Errorf("no error: %s", w.journal())
+			}
+			if !strings.Contains(w.file(t), conflictHad+had) {
+				t.Errorf("not kept:\n%s", w.file(t))
+			}
+			w.round(t)
+			if c := s.lastAsked().Conflicts; len(c) != 1 || c[0].Hash != strings.Fields(had)[5] {
+				t.Errorf("sent %+v", c)
+			}
+			if n := strings.Count(w.journal(), "ERROR: audit"); n != 1 {
+				t.Errorf("the same conflict is said %d times", n)
+			}
+		})
+	}
+	// A log the node holds nothing of, not signed yet: nothing kept, nothing said.
+	a := newWitnessLog(t)
+	s := serveWitness(t, a)
+	s.set(func(s *witnessServer) { s.lie = func(p *api.AuditProof) { p.LogID = "" } })
+	w := newWitnessAgent(t, s.srv.URL)
+	w.round(t)
+	if _, err := os.Stat(filepath.Join(w.StateDir, HeadsFile)); err == nil || w.journal() != "" {
+		t.Errorf("a log not signed yet: %v, %s", err, w.journal())
+	}
+}
+
+// What the server, or a proxy in front of it, answers never reaches the journal
+// as it is; after a day of failures while heads are held, an ERROR says so.
+func TestFailingServerIsSaidPlainly(t *testing.T) {
+	a := newWitnessLog(t)
+	a.add(t, "owner", 3)
+	ws := serveWitness(t, a)
+	failing := atomic.Bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if failing.Load() {
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(502)
+			rw.Write([]byte(`{"error":"\u001b[31mhostile proxy text\nERROR: forged line"}`))
+			return
+		}
+		ws.srv.Config.Handler.ServeHTTP(rw, r)
+	}))
+	t.Cleanup(srv.Close)
+	w := newWitnessAgent(t, srv.URL)
+	w.round(t)
+	failing.Store(true)
+	clk := clock.NewFake(time.Now())
+	w.witnessClock = clk
+	w.witnessRand = func(time.Duration) time.Duration { return 0 }
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := w.runWitness(ctx)
+	defer func() { cancel(); stop() }()
+	testwait.For(t, "an error after a day", func() bool {
+		clk.Advance(witnessEvery)
+		return strings.Contains(w.journal(), "ERROR: audit")
+	})
+	j := w.journal()
+	if strings.Contains(j, "hostile") || strings.Contains(j, "forged") || strings.Contains(j, "\x1b") {
+		t.Errorf("the server's text reached the journal: %s", j)
+	}
+	if !strings.Contains(j, "502") {
+		t.Errorf("the status isn't said: %s", j)
+	}
+}
+
+// A heads file that is too large or can't be read is set aside once, with an
+// ERROR, and kept as evidence; the node keeps heads again in a fresh file. A
+// head line that can't be read is said, before its log is taken as new.
+func TestDamagedHeadsFileIsSetAside(t *testing.T) {
+	a := newWitnessLog(t)
+	a.add(t, "owner", 3)
+	s := serveWitness(t, a)
+	w := newWitnessAgent(t, s.srv.URL)
+	path := filepath.Join(w.StateDir, HeadsFile)
+	big := bytes.Repeat([]byte("x"), maxHeadsFile+1)
+	if err := os.WriteFile(path, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.round(t)
+	if !strings.Contains(w.journal(), "ERROR: audit") {
+		t.Errorf("no error: %s", w.journal())
+	}
+	aside, _ := filepath.Glob(path + ".unreadable-*")
+	if len(aside) != 1 {
+		t.Fatalf("set aside: %v", aside)
+	}
+	if b, _ := os.ReadFile(aside[0]); !bytes.Equal(b, big) {
+		t.Error("the evidence was changed")
+	}
+	if headOf(t, w.file(t)) == "" {
+		t.Error("no fresh file")
+	}
+	// A damaged head line.
+	file := strings.Replace(w.file(t), "sheerglass-audit-head 1 ", "sheerglass-audit-head 1 zz", 1)
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.round(t)
+	if !strings.Contains(w.journal(), "can't be read") {
+		t.Errorf("a damaged head line isn't said: %s", w.journal())
+	}
 }

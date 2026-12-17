@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -86,7 +88,12 @@ type headsMemory struct {
 	heads     []heldHead // one for each organisation's log
 	conflicts []headConflict
 	other     []string // lines it can't read, kept as they are
+	damaged   int      // of them, lines of a head or a conflict
 }
+
+// errHeadsUnreadable is a heads file that can't be used as it is: it is set
+// aside, and kept.
+var errHeadsUnreadable = errors.New("the heads file can't be read")
 
 func readHeadsFile(path string) (*headsMemory, error) {
 	m := &headsMemory{}
@@ -95,15 +102,18 @@ func readHeadsFile(path string) (*headsMemory, error) {
 		return m, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errHeadsUnreadable, err)
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: it is no regular file", errHeadsUnreadable)
+	}
 	b, err := io.ReadAll(io.LimitReader(f, maxHeadsFile+1))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errHeadsUnreadable, err)
 	}
 	if len(b) > maxHeadsFile {
-		return nil, fmt.Errorf("%s is larger than %d bytes; it is left as it is", path, maxHeadsFile)
+		return nil, fmt.Errorf("%w: it is larger than %d bytes", errHeadsUnreadable, maxHeadsFile)
 	}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 4096), maxHeadsFile)
@@ -121,6 +131,9 @@ func readHeadsFile(path string) (*headsMemory, error) {
 		h, at, err := audit.ParseHead(rest)
 		if err != nil || !witnessOrg.MatchString(h.Org) {
 			m.other = append(m.other, line)
+			if mark != "" || strings.HasPrefix(line, "sheerglass-audit-head") {
+				m.damaged++
+			}
 			continue
 		}
 		held := heldHead{h, at}
@@ -176,7 +189,13 @@ func (m *headsMemory) request() api.AuditWitnessRequest {
 	for _, h := range m.heads {
 		r.Known = append(r.Known, api.AuditWitnessKnown{Org: h.Org, Seq: h.Seq})
 	}
-	for _, c := range m.conflicts[:min(len(m.conflicts), maxSentConflicts)] {
+	// The first ones and the newest ones: a new conflict is told, however many
+	// harmless ones came before.
+	sent := m.conflicts
+	if half := maxSentConflicts / 2; len(sent) > maxSentConflicts {
+		sent = append(slices.Clone(sent[:half]), sent[len(sent)-half:]...)
+	}
+	for _, c := range sent {
 		r.Conflicts = append(r.Conflicts, api.AuditWitnessConflict{Org: c.had.Org, Seq: c.had.Seq, Hash: c.had.Hash})
 	}
 	return r
@@ -188,19 +207,31 @@ func (m *headsMemory) request() api.AuditWitnessRequest {
 func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func(string, ...any)) bool {
 	changed := false
 	for _, p := range r.Logs {
-		if !witnessOrg.MatchString(p.Org) || p.LogID == "" || !audit.IsHash(p.LogID) || p.Seq < 0 || p.Seq > 0 && !audit.IsHash(p.Hash) {
-			continue // not signed yet, or no answer of a server: nothing to keep
+		if !witnessOrg.MatchString(p.Org) {
+			continue // not a log the file can name
 		}
-		newest := heldHead{audit.Head{LogID: p.LogID, Org: p.Org, Seq: p.Seq, Hash: p.Hash}, now}
 		i := m.find(p.Org)
+		uncomparable := p.LogID == "" || !audit.IsHash(p.LogID) || p.Seq < 0 || p.Seq > 0 && !audit.IsHash(p.Hash)
 		if i < 0 {
-			if p.Seq > 0 && len(m.heads) < maxHeads {
-				m.heads = append(m.heads, newest)
+			if !uncomparable && p.Seq > 0 && len(m.heads) < maxHeads {
+				// The first sight: taken as it is.
+				m.heads = append(m.heads, heldHead{audit.Head{LogID: p.LogID, Org: p.Org, Seq: p.Seq, Hash: p.Hash}, now})
 				changed = true
+			}
+			continue // nothing held: not signed yet, or nothing to keep
+		}
+		had := m.heads[i]
+		if uncomparable {
+			// With a head held, an answer that can't be compared with it is
+			// as good as one that doesn't continue it.
+			if !m.hasConflict(had.Head) {
+				logf("sheerglass-agent: ERROR: audit: the log of organisation %s is shown in a form that can't be compared with entry %d that this node saw. "+
+					"The head is kept in %s, and the server is told", p.Org, had.Seq, HeadsFile)
+				changed = m.addConflict(headConflict{had: had}, logf) || changed
 			}
 			continue
 		}
-		had := m.heads[i]
+		newest := heldHead{audit.Head{LogID: p.LogID, Org: p.Org, Seq: p.Seq, Hash: p.Hash}, now}
 		got, err := continued(had.Head, p)
 		if err == nil {
 			if got.Seq != had.Seq || got.LogID != had.LogID {
@@ -219,11 +250,7 @@ func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func
 			c.refused = &newest
 		}
 		if !m.hasConflict(had.Head) {
-			if len(m.conflicts) < maxHeadConflicts {
-				m.conflicts = append(m.conflicts, c)
-			} else {
-				logf("sheerglass-agent: audit: %s holds %d conflicts already, the first ones; this one is not kept", HeadsFile, maxHeadConflicts)
-			}
+			m.addConflict(c, logf)
 		}
 		// The node follows the log as it is now, and remembers what it was.
 		if p.Seq > 0 {
@@ -234,6 +261,17 @@ func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func
 		changed = true
 	}
 	return changed
+}
+
+// addConflict keeps c, unless the file holds as many as it keeps: the first
+// ones stay. It reports whether c was kept.
+func (m *headsMemory) addConflict(c headConflict, logf func(string, ...any)) bool {
+	if len(m.conflicts) >= maxHeadConflicts {
+		logf("sheerglass-agent: audit: %s holds %d conflicts already, the first ones; this one is not kept", HeadsFile, maxHeadConflicts)
+		return false
+	}
+	m.conflicts = append(m.conflicts, c)
+	return true
 }
 
 func (m *headsMemory) hasConflict(h audit.Head) bool {
@@ -296,6 +334,54 @@ type witness struct {
 	tclk     clock.Clock // times a round out
 	mu       sync.Mutex
 	loggedAt time.Time // when a failure was last logged
+	// failingSince is when the rounds began to fail ("" while they work), and
+	// escalated whether that was said as an ERROR.
+	failingSince time.Time
+	escalated    bool
+}
+
+// witnessFailingFor is how long rounds may fail, while the node holds heads,
+// before an ERROR says that it can't tell whether the logs were changed.
+const witnessFailingFor = 24 * time.Hour
+
+// witnessNotes is what the agent said once about its heads, in memory.
+type witnessNotes struct {
+	mu   sync.Mutex
+	said map[string]bool
+}
+
+// once reports whether key wasn't said yet, and marks it said.
+func (n *witnessNotes) once(key string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.said[key] {
+		return false
+	}
+	if n.said == nil {
+		n.said = map[string]bool{}
+	}
+	n.said[key] = true
+	return true
+}
+
+func (n *witnessNotes) forget(key string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.said, key)
+}
+
+// witnessErrText is a failed round for the journal: never the text that the
+// server, or a proxy in front of it, answered.
+func witnessErrText(err error) string {
+	var ae *api.Error
+	switch {
+	case errors.As(err, &ae):
+		return fmt.Sprintf("the server answered %d", ae.Status)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "no answer in time"
+	}
+	s := err.Error()
+	return strconv.Quote(s[:min(len(s), 300)])
 }
 
 // runWitness starts the loop, and returns the func that stops it.
@@ -344,15 +430,33 @@ func (w *witness) round(ctx context.Context) {
 	}()
 	defer func() { close(ended); timer.Stop(); cancel() }()
 	err := w.a.witnessRound(rctx, w.clk.Now())
-	var ae *api.Error
-	if err == nil || ctx.Err() != nil || errors.As(err, &ae) && ae.Status == http.StatusNotFound {
-		return
-	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if now := w.clk.Now(); w.loggedAt.IsZero() || now.Sub(w.loggedAt) >= witnessErrorEvery {
+	if err == nil || ctx.Err() != nil {
+		w.failingSince, w.escalated = time.Time{}, false
+		return
+	}
+	held := false
+	if m, rerr := readHeadsFile(filepath.Join(w.a.StateDir, HeadsFile)); rerr == nil {
+		held = len(m.heads) > 0
+	}
+	var ae *api.Error
+	if !held && errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		return // a server older than v0.20.0, and nothing to compare yet
+	}
+	now := w.clk.Now()
+	if w.failingSince.IsZero() {
+		w.failingSince = now
+	}
+	if held && !w.escalated && now.Sub(w.failingSince) >= witnessFailingFor {
+		w.escalated, w.loggedAt = true, now
+		w.a.logf("sheerglass-agent: ERROR: audit: the heads of the audit logs could not be compared for a day (%s): "+
+			"this node can't tell whether the logs it saw were changed since", witnessErrText(err))
+		return
+	}
+	if w.loggedAt.IsZero() || now.Sub(w.loggedAt) >= witnessErrorEvery {
 		w.loggedAt = now
-		w.a.logf("sheerglass-agent: audit: keeping the heads of the audit logs: %v (said once an hour)", err)
+		w.a.logf("sheerglass-agent: audit: keeping the heads of the audit logs: %s (said once an hour)", witnessErrText(err))
 	}
 }
 
@@ -360,14 +464,40 @@ func (w *witness) round(ctx context.Context) {
 func (a *Agent) witnessRound(ctx context.Context, now time.Time) error {
 	path := filepath.Join(a.StateDir, HeadsFile)
 	m, err := readHeadsFile(path)
-	if err != nil {
+	if errors.Is(err, errHeadsUnreadable) {
+		// Kept as evidence; the node keeps heads again from here on.
+		aside := path + ".unreadable-" + now.UTC().Format("20060102T150405Z")
+		if rerr := os.Rename(path, aside); rerr != nil {
+			return fmt.Errorf("%w; setting it aside: %w", err, rerr)
+		}
+		syncDir(a.StateDir)
+		a.logf("sheerglass-agent: ERROR: audit: %v; it is set aside as %s and kept, and this node keeps heads again from now on: "+
+			"what it held before is in that file", err, filepath.Base(aside))
+		m = &headsMemory{}
+	} else if err != nil {
 		return err
+	}
+	if m.damaged > 0 && a.witnessNotes.once("damaged") {
+		a.logf("sheerglass-agent: audit: %d line(s) of a head or a conflict in %s can't be read; they are kept as they are, "+
+			"and a log whose head line can't be read is taken as new from the next answer", m.damaged, HeadsFile)
 	}
 	r, err := a.Client.AuditWitness(ctx, a.NodeID, m.request())
 	if err != nil {
 		return err
 	}
-	if !m.take(r, now, a.logf) {
+	changed := m.take(r, now, a.logf)
+	shown := map[string]bool{}
+	for _, p := range r.Logs {
+		shown[p.Org] = true
+	}
+	for _, h := range m.heads {
+		if shown[h.Org] {
+			a.witnessNotes.forget("unshown/" + h.Org)
+		} else if a.witnessNotes.once("unshown/" + h.Org) {
+			a.logf("sheerglass-agent: audit: the server no longer shows the log of organisation %s to this node; it keeps its last head of it (entry %d)", h.Org, h.Seq)
+		}
+	}
+	if !changed {
 		return nil
 	}
 	return WriteFileAtomic(path, m.bytes())
