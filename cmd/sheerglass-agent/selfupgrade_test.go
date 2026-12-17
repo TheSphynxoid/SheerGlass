@@ -417,6 +417,7 @@ func TestSelfUpgradePrunesAStageFromTheFuture(t *testing.T) {
 		t.Fatalf("left %v", ents)
 	}
 }
+
 // A box upgrade runs and the clock was set back: its status says nothing,
 // and the lock still keeps the agent's own upgrade out. Cut off, it doesn't.
 func TestSelfUpgradeToWithAStatusFromTheFuture(t *testing.T) {
