@@ -529,6 +529,7 @@ var plainNodeStrings = map[string]string{
 	"reportIn.upgrade.backup":              "pathForm: else none",
 	"reportIn.edge_gateway":                "takeReport: an IPv4 address, else none",
 	"reportIn.disks[].name":                "takeDisks: docker or data, once each",
+	"reportIn.backup_keys_missing[]":       "takeSchemes: a backend that reads keys from the environment, once each",
 	"backupResultIn.request_id":            "requestForm: else none",
 	"backupResultIn.org":                   "resultJob: one of the node's jobs, else refused",
 	"backupResultIn.app":                   "resultJob: one of the node's jobs, else refused",

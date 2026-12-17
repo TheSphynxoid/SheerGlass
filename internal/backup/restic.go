@@ -160,6 +160,12 @@ type Restic struct {
 	// Names names repositories in the state file (RepoNamer); nil: a key of
 	// this process only.
 	Names *Namer
+	// Unit is what runs restic, as a failure for want of access keys names
+	// it: ServerUnit, AgentUnit, or Shell for a person's command.
+	Unit string
+	// Getenv reads restic's environment (os.Getenv when nil); tests replace
+	// it.
+	Getenv func(string) string
 
 	namesOnce sync.Once
 	mu        sync.Mutex
@@ -260,6 +266,9 @@ func (r *Restic) Repo(t model.BackupTarget) (string, error) {
 	return filepath.Join(r.DataRoot, filepath.FromSlash(t.Repo)), nil
 }
 
+// osGetenv is os.Getenv.
+var osGetenv = os.Getenv
+
 // isURL reports whether repo names a restic backend ("s3:...", "sftp:...",
 // "rest:https://..."), as opposed to a local path.
 func isURL(repo string) bool {
@@ -273,19 +282,6 @@ func isURL(repo string) bool {
 		}
 	}
 	return true
-}
-
-// S3NotSupported is why an s3: repository can't be used yet: SheerGlass gives
-// restic the repository and its password, not a bucket's access keys.
-const S3NotSupported = "s3: repositories aren't supported yet: SheerGlass doesn't give restic the bucket's access keys, so no backup to it can work. " +
-	"A later release adds them; until then use an sftp: or rest: repository (see \"Backup targets\" in docs/install.md)"
-
-// UnsupportedRepo is why repo can't be backed up to, "" when it can.
-func UnsupportedRepo(repo string) string {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(repo)), "s3:") {
-		return S3NotSupported
-	}
-	return ""
 }
 
 // probeWrite reports whether this process can write in dir: it makes a file
@@ -337,20 +333,16 @@ func (r *Restic) CheckWritable(t model.BackupTarget) error {
 
 // Run runs restic args against t, creating its repository first if needed.
 func (r *Restic) Run(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader, stdout io.Writer) error {
-	if why := UnsupportedRepo(t.Repo); why != "" {
-		return fmt.Errorf("target %s: %s", t.Name, why)
-	}
 	if err := r.Ensure(ctx, t); err != nil {
 		return err
 	}
 	return r.run(ctx, t, args, stdin, stdout)
 }
 
+// run runs restic once. A failure where the environment lacks the keys of
+// the repository's backend says that first (noKeys): it is the likeliest
+// cause. Restic runs all the same: it may find the keys another way.
 func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader, stdout io.Writer) error {
-	// Before restic runs: it would only fail later, or wait, without the keys.
-	if why := UnsupportedRepo(t.Repo); why != "" {
-		return fmt.Errorf("target %s: %s", t.Name, why)
-	}
 	repo, err := r.Repo(t)
 	if err != nil {
 		return err
@@ -363,7 +355,11 @@ func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, s
 	if err == nil {
 		return nil
 	}
-	return scrub(err, t.Password, repoSecret(repo))
+	err = scrub(err, t.Password, repoSecret(repo))
+	if why := r.noKeys(t.Name, repo); why != "" {
+		return &scrubbed{msg: why + " (restic: " + err.Error() + ")", err: errors.Unwrap(err)}
+	}
+	return err
 }
 
 // Ensure creates t's repository unless `restic cat config` finds it.
@@ -380,6 +376,9 @@ func (r *Restic) Ensure(ctx context.Context, t model.BackupTarget) error {
 	}
 	if err := r.run(ctx, t, []string{"cat", "config"}, nil, io.Discard); err != nil {
 		if ierr := r.run(ctx, t, []string{"init"}, nil, nil); ierr != nil {
+			if r.noKeys(t.Name, repo) != "" {
+				return ierr // it says why first; the read failed for the same
+			}
 			return fmt.Errorf("target %s: repository not readable (%v) and not created (%v)", t.Name, err, ierr)
 		}
 	}
@@ -410,9 +409,6 @@ func (r *Restic) Prune(ctx context.Context, t model.BackupTarget) error {
 // file name, and the tags) and returns the bytes it added to the
 // repository, read from restic's JSON summary (0 when restic printed none).
 func (r *Restic) Backup(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader) (int64, error) {
-	if why := UnsupportedRepo(t.Repo); why != "" {
-		return 0, fmt.Errorf("target %s: %s", t.Name, why)
-	}
 	if err := r.CheckWritable(t); err != nil {
 		return 0, err
 	}

@@ -191,3 +191,48 @@ func TestAnOlderServerRefusingResultOrgStillGetsResults(t *testing.T) {
 		t.Fatalf("%d results arrived, %d refused, orgRefused %v; want 2, 1, true", len(got), refused, a.orgRefused.Load())
 	}
 }
+
+// The agent tells the server which backends of its backup targets lack their
+// access keys in its environment, by name only, and a server older than the
+// field gets the report without it, and not again.
+func TestReportNamesBackupKeysMissing(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	refused := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/report") {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, string(b))
+		if strings.Contains(string(b), `"backup_keys_missing"`) && refused == 0 {
+			refused++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(api.ErrorBody{Error: `bad request body: json: unknown field "backup_keys_missing"`})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	a := newTestAgent(t, srv.URL, t.TempDir(), &fakeRuntime{})
+	env := map[string]string{"B2_ACCOUNT_ID": "id", "B2_ACCOUNT_KEY": "s3cr3t-v4lue"}
+	a.EnableBackups(&backup.Restic{Runner: &okRestic{}, DataRoot: t.TempDir(), Getenv: func(k string) string { return env[k] }})
+	a.current = &model.Assignment{Backups: []model.BackupJob{{Org: "o1", App: "a", Resource: "files", Targets: []model.BackupTarget{
+		{Name: "local", Repo: backup.LocalRepo}, {Name: "cloud", Repo: "s3:https://s3.example.com/b"},
+		{Name: "other", Repo: "s3:https://s3.example.com/c"}, {Name: "b2", Repo: "b2:bucket:/x"}}}}}
+	if m := a.backupKeysMissing(); len(m) != 1 || m[0] != "s3" {
+		t.Errorf("missing = %v, want [s3]", m)
+	}
+	lockedReport(a)
+	lockedReport(a)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 3 || !strings.Contains(got[0], `"backup_keys_missing":["s3"]`) || strings.Contains(got[1]+got[2], "backup_keys_missing") ||
+		!a.keysRefused || strings.Contains(strings.Join(got, ""), "s3cr3t") {
+		t.Fatalf("reports %q, keysRefused %v", got, a.keysRefused)
+	}
+}

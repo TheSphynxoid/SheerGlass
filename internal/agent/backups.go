@@ -36,6 +36,22 @@ func (a *Agent) EnableBackups(r *backup.Restic) {
 	a.backups = s
 }
 
+// backupKeysMissing is the backends of the current assignment's backup
+// targets whose access keys the agent's environment lacks (nil with backups
+// off): the control plane words what to do about it.
+func (a *Agent) backupKeysMissing() []string {
+	if a.backups == nil || a.current == nil {
+		return nil
+	}
+	var repos []string
+	for _, j := range a.current.Backups {
+		for _, t := range j.Targets {
+			repos = append(repos, t.Repo)
+		}
+	}
+	return a.backups.Restic.MissingKeySchemes(repos)
+}
+
 // reportImport sends one import result within ReportTimeout.
 func (a *Agent) reportImport(ctx context.Context, r backup.ImportResult) error {
 	if a.ReportTimeout > 0 {

@@ -406,7 +406,7 @@ type Status struct {
 	Nodes            []NodeStatus   `json:"nodes"`
 	Backups          []BackupStatus `json:"backups"`
 	// Warnings are what needs the owner's attention (WarnSelfBackup,
-	// WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable,
+	// WarnBackupFailed, WarnBackupKeys, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable,
 	// WarnSecurityProblem, WarnSecurityCheck, WarnSecurityAgent,
 	// WarnAutoPatchPaused, WarnJobFailed).
 	Warnings []Warning `json:"warnings"`
@@ -420,6 +420,10 @@ const (
 	WarnSelfBackup = "self-backup"
 	// WarnBackupFailed: a backup job's latest run failed.
 	WarnBackupFailed = "backup-failed"
+	// WarnBackupKeys: a backup job's target needs access keys that the
+	// environment restic runs in lacks, and no backup there has succeeded
+	// yet. Message names the variables and the drop-in, never a value.
+	WarnBackupKeys = "backup-keys"
 	// WarnSettingApply: a group's settings are saved but their apply
 	// failed; Key is the group's first key.
 	WarnSettingApply = "setting-apply"
@@ -621,6 +625,12 @@ type Report struct {
 	// an older agent and from a node that cannot measure them. A server
 	// older than the field refuses it; the agent then stops sending it.
 	Disks []DiskUsage `json:"disks,omitempty"`
+	// BackupKeysMissing is the backends ("s3", "b2", "azure", "gs",
+	// "swift") of the node's backup targets whose access keys the agent's
+	// environment lacks; absent when none does, or from an older agent. The
+	// control plane words what to do (backup.NoKeysReason). A server older
+	// than the field refuses it; the agent then stops sending it.
+	BackupKeysMissing []string `json:"backup_keys_missing,omitempty"`
 }
 
 // DiskUsage is one filesystem's measured use, in bytes.

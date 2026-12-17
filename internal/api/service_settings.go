@@ -129,9 +129,6 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err := s.checkCloudflareOn(a.Org, req.Values); err != nil {
 		return SettingsResult{}, err
 	}
-	if err := checkS3Targets(req.Values, cur); err != nil {
-		return SettingsResult{}, err
-	}
 	proposed, _, err := s.ss.Propose(ctx, sc, req.Values)
 	if err != nil {
 		return SettingsResult{}, settingsError(err)
@@ -414,41 +411,6 @@ func (s *Service) checkCloudflareOn(org string, values map[string]json.RawMessag
 	var on bool
 	if json.Unmarshal(raw, &on) == nil && on {
 		return serviceErr(KindInvalid, "%s", cloudflareOnOutsideDefault)
-	}
-	return nil
-}
-
-// s3NotYet is the refusal of a new s3: target: SheerGlass gives restic the
-// repository and its password, not an S3 bucket's access keys, so its backups
-// would fail on every node and on the control plane.
-const s3NotYet = "backup.targets: target %s: s3: repositories aren't supported yet: SheerGlass doesn't give restic the bucket's access keys, " +
-	"so its backups would fail. A later release adds them; until then use an sftp: or rest: repository (see \"Backup targets\" in docs/install.md)"
-
-// checkS3Targets refuses, from anyone, a backup.targets save with an s3:
-// target that isn't stored as it is (or sent back masked): a new one, or one
-// moved to another repository. One stored before is kept, so that a save of
-// the other targets goes through; every backup to it fails at once
-// (backup.UnsupportedRepo) and shows as failed. A value that doesn't decode is
-// left to Propose.
-func checkS3Targets(values map[string]json.RawMessage, cur *settings.Snapshot) error {
-	raw, ok := values["backup.targets"]
-	if !ok {
-		return nil
-	}
-	var saved []config.TargetConf
-	if json.Unmarshal(raw, &saved) != nil {
-		return nil
-	}
-	for _, t := range saved {
-		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(t.Repo)), "s3:") {
-			continue
-		}
-		kept := slices.ContainsFunc(cur.Backup.Targets, func(o config.TargetConf) bool {
-			return o.Name == t.Name && (t.Repo == o.Repo || t.Repo == settings.MaskRepo(o.Repo))
-		})
-		if !kept {
-			return serviceErr(KindInvalid, s3NotYet, t.Name)
-		}
 	}
 	return nil
 }

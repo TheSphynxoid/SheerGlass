@@ -120,7 +120,7 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 
 	if len(st.Backups) > 0 {
 		fmt.Fprintln(c.Stdout)
-		if err := printBackups(c.Stdout, st.Backups); err != nil {
+		if err := printBackups(c.Stdout, st.Backups, false); err != nil {
 			return err
 		}
 	}
@@ -149,8 +149,9 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 }
 
 // printBackups writes a table of backup states, marking the ones that
-// are not protected off-box.
-func printBackups(w io.Writer, bs []api.BackupStatus) error {
+// are not protected off-box; with notes, each one's missing access keys
+// under it (status says them among its warnings).
+func printBackups(w io.Writer, bs []api.BackupStatus, notes bool) error {
 	t := newTable(w)
 	fmt.Fprintln(t, "BACKUP\tSTATE\tLAST OK\tLAST CHECK\tSIZE\tERROR")
 	for _, b := range bs {
@@ -161,5 +162,14 @@ func printBackups(w io.Writer, bs []api.BackupStatus) error {
 		t.row(b.Resource, marked(b.State, b.State != backup.StateProtectedOffbox),
 			when(b.LastOK), when(b.LastCheck), size, orDash(b.LastError))
 	}
-	return t.Flush()
+	if err := t.Flush(); err != nil {
+		return err
+	}
+	// Too long for the table: under it, each on its own line.
+	for _, b := range bs {
+		if notes && b.NoKeys != "" {
+			fmt.Fprintln(w, marked(termLine(oneLineCell(b.Resource+": "+b.NoKeys)), true))
+		}
+	}
+	return nil
 }

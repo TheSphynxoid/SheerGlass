@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1137,31 +1138,84 @@ func TestSelfBackupToAnUnwritableFolderFailsFast(t *testing.T) {
 	}
 }
 
-// An s3: repository gets no access keys from SheerGlass, so every restic run
-// against one fails at once with the plain reason, before restic runs, on the
-// server and on a node alike; a resource backed up to one shows as failed with
-// that reason before any run.
-func TestS3RepositoryFailsAtOnce(t *testing.T) {
-	r := newFakeRunner()
-	rs := &Restic{Runner: r}
-	for _, repo := range []string{"s3:https://s3.example.com/bucket", " S3:s3.amazonaws.com/b"} {
-		tg := model.BackupTarget{Name: "b2", Repo: repo, Password: "pw"}
-		if err := rs.Run(context.Background(), tg, []string{"snapshots"}, nil, nil); err == nil || !strings.Contains(err.Error(), S3NotSupported) {
-			t.Errorf("%s: %v", repo, err)
+// A repository whose backend reads access keys from the environment is never
+// refused: restic runs, as it may find the keys another way (an instance role).
+// When it fails and the environment lacks the variables, the failure says that
+// first, naming the variables and the drop-in, never a value; restores and
+// reads run too. With the keys there, or for a backend that needs none, a
+// failure is restic's own. A resource whose target lacks them says so until a
+// backup there succeeds, without being called failed.
+func TestKeyedRepositoryWithoutKeys(t *testing.T) {
+	ctx := context.Background()
+	env := map[string]string{}
+	getenv := func(k string) string { return env[k] }
+	for _, c := range []struct {
+		repo, unit string
+		vars       []string
+		have       map[string]string
+	}{
+		{"s3:https://s3.example.com/bucket", AgentUnit, []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}, map[string]string{"AWS_ACCESS_KEY_ID": "AKIAEXAMPLE", "AWS_SECRET_ACCESS_KEY": "s3cr3t-v4lue"}},
+		{"s3:s3.amazonaws.com/b", ServerUnit, []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}, map[string]string{"AWS_PROFILE": "backup"}},
+		{"b2:bucket:/path", AgentUnit, []string{"B2_ACCOUNT_ID", "B2_ACCOUNT_KEY"}, map[string]string{"B2_ACCOUNT_ID": "id", "B2_ACCOUNT_KEY": "s3cr3t-v4lue"}},
+		{"azure:container:/", ServerUnit, []string{"AZURE_ACCOUNT_NAME", "AZURE_ACCOUNT_KEY"}, map[string]string{"AZURE_ACCOUNT_NAME": "n", "AZURE_ACCOUNT_SAS": "s3cr3t-v4lue"}},
+		{"gs:bucket:/", Shell, []string{"GOOGLE_PROJECT_ID", "GOOGLE_APPLICATION_CREDENTIALS"}, map[string]string{"GOOGLE_PROJECT_ID": "p", "GOOGLE_APPLICATION_CREDENTIALS": "/root/s3cr3t-v4lue.json"}},
+		{"swift:container:/", AgentUnit, []string{"OS_AUTH_URL"}, map[string]string{"ST_AUTH": "https://s3cr3t-v4lue.example"}},
+	} {
+		clear(env)
+		r := newFakeRunner()
+		r.fail["backup"], r.fail["snapshots"], r.fail["restore"] = "Fatal: unable to open config file", "Fatal: unable to open config file", "Fatal: no keys"
+		r.inited[c.repo] = true
+		rs := &Restic{Runner: r, Unit: c.unit, Getenv: getenv}
+		tg := model.BackupTarget{Name: "offsite", Repo: c.repo, Password: "pw"}
+		_, berr := rs.Backup(ctx, tg, []string{"/x"}, nil)
+		rerr := rs.Run(ctx, tg, []string{"snapshots"}, nil, nil)
+		serr := rs.run(ctx, tg, []string{"restore", "latest", "--target", "/tmp/x"}, nil, nil)
+		for what, err := range map[string]error{"backup": berr, "snapshots": rerr, "restore": serr} {
+			msg := fmt.Sprint(err)
+			if err == nil || !strings.HasPrefix(msg, "target offsite: its ") || !strings.Contains(msg, strings.Join(c.vars, " and ")) || !strings.Contains(msg, "Keys for a cloud repository") {
+				t.Errorf("%s %s: %v", c.repo, what, err)
+			}
+			if c.unit != Shell && !strings.Contains(msg, "/etc/systemd/system/"+c.unit+".d/backup-keys.conf") {
+				t.Errorf("%s %s names no drop-in: %v", c.repo, what, err)
+			}
+			if c.unit == Shell && !strings.Contains(msg, "sudo -E") {
+				t.Errorf("%s %s: %v", c.repo, what, err)
+			}
 		}
-		if _, err := rs.Backup(context.Background(), tg, []string{"/x"}, nil); err == nil || !strings.Contains(err.Error(), S3NotSupported) {
-			t.Errorf("%s: backup: %v", repo, err)
+		var ran []string
+		for _, cl := range r.all() {
+			ran = append(ran, cl.args[0])
+		}
+		for _, want := range []string{"backup", "snapshots", "restore"} {
+			if !slices.Contains(ran, want) {
+				t.Errorf("%s: restic did not run %s: %v", c.repo, want, ran)
+			}
+		}
+		// With the keys there, restic's own failure, and no word of keys.
+		maps.Copy(env, c.have)
+		if err := rs.Run(ctx, tg, []string{"snapshots"}, nil, nil); err == nil || strings.Contains(err.Error(), "access keys") {
+			t.Errorf("%s with keys: %v", c.repo, err)
+		}
+		if strings.Contains(fmt.Sprint(berr, rerr, serr), "s3cr3t") {
+			t.Errorf("%s: a value is in the error", c.repo)
 		}
 	}
-	if len(r.calls) != 0 {
-		t.Errorf("restic ran: %+v", r.calls)
+	for _, repo := range []string{"sftp:backup@example.com:/r", "rest:https://h/r", "/mnt/x", "rclone:remote:path"} {
+		if v := MissingKeys(repo, getenv); v != nil {
+			t.Errorf("%s needs %v", repo, v)
+		}
 	}
-	if UnsupportedRepo("sftp:backup@example.com:/r") != "" || UnsupportedRepo("rest:https://h/r") != "" || UnsupportedRepo("/mnt/x") != "" {
-		t.Error("another repository is called unsupported")
+	clear(env)
+	nokeys := NoKeysReason("offsite", "s3", SchemeKeys("s3"), AgentUnit)
+	now := time.Now()
+	targets := []TargetInfo{{Name: "local"}, {Name: "offsite", Offbox: true, NoKeys: nokeys}}
+	ok := Result{App: "galerie", Resource: "db", Target: "local", Kind: KindBackup, OK: true, At: now}
+	st := Compute("galerie/db", false, targets, []Result{ok}, now)
+	if st.NoKeys != nokeys || st.State == StateFailed || st.LastError != "" {
+		t.Errorf("before any run: %+v", st)
 	}
-	st := Compute("galerie/db", false, []TargetInfo{{Name: "local"}, {Name: "b2", Offbox: true, Unsupported: UnsupportedRepo("s3:https://s3.example.com/b")}},
-		[]Result{{App: "galerie", Resource: "db", Target: "local", Kind: KindBackup, OK: true, At: time.Now()}}, time.Now())
-	if st.State != StateFailed || !strings.Contains(st.LastError, S3NotSupported) || !strings.Contains(st.LastError, "b2") {
-		t.Errorf("status %+v", st)
+	st = Compute("galerie/db", false, targets, []Result{ok, {App: "galerie", Resource: "db", Target: "offsite", Kind: KindBackup, OK: true, At: now}}, now)
+	if st.NoKeys != "" {
+		t.Errorf("after a backup there succeeded (an instance role): %+v", st)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -103,6 +104,9 @@ type Options struct {
 
 // Service is the control plane's operations over its dependencies.
 type Service struct {
+	// getenv reads the server's environment (os.Getenv); tests replace it.
+	getenv func(string) string
+
 	// badSpecs are the stored spec versions the cleanup history could not
 	// read ("<org>/<app>/<version>"), each logged once.
 	badSpecs sync.Map
@@ -247,6 +251,7 @@ func NewService(opts Options) *Service {
 	if s.poll <= 0 {
 		s.poll = DefaultPollTimeout
 	}
+	s.getenv = os.Getenv
 	s.edgeGW.load(opts.EdgeGatewaysFile)
 	s.publicAct = opts.PublicActivity
 	s.publicWatch.Store(s.now().UnixNano())

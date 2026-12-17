@@ -122,7 +122,7 @@ func runRestore(args []string, out io.Writer) error {
 			}
 		}
 	}()
-	r := &backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath}, DataRoot: cfg.StateDir}
+	r := &backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath}, DataRoot: cfg.StateDir, Unit: backup.Shell}
 	snap, err := restoreSelf(ctx, r, *repo, master, password, cfg.OrgDefault, *snapshot, dbPath)
 	if err != nil {
 		return fmt.Errorf("restore: %w", err)

@@ -358,7 +358,7 @@ var registry = []Entry{
 			"Each names the _platform secret holding its password; mark the ones off the box with offbox. " +
 			"A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. " +
 			"Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. " +
-			"A new s3: repository is refused for now: SheerGlass doesn't give restic the bucket's access keys yet.",
+			"An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see \"Keys for a cloud repository\" in docs/install.md).",
 	}, "a list of targets", validTargets, func(s *Snapshot, v []config.TargetConf) { s.Backup.Targets = v }),
 	def(Entry{
 		Key: "backup.self_target", Title: "Control plane backup target", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,

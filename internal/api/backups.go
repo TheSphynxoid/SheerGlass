@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -302,6 +303,10 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 	if err != nil {
 		return nil, err
 	}
+	missing, err := s.nodeKeysMissing(ctx, org)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	out := []BackupStatus{}
 	for _, n := range nodes {
@@ -324,7 +329,9 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 				if c, ok := targetConf(snap, t.Name); ok {
 					ti.PricePerGBMonth = c.PricePerGBMonth
 				}
-				ti.Unsupported = backup.UnsupportedRepo(t.Repo)
+				if sch := backup.KeyedScheme(t.Repo); sch != "" && slices.Contains(missing[n.ID], sch) {
+					ti.NoKeys = backup.NoKeysReason(t.Name, sch, backup.SchemeKeys(sch), backup.AgentUnit)
+				}
 				targets = append(targets, ti)
 			}
 			runs, err := runs(ctx, sc, j.App, j.Resource)
@@ -370,7 +377,17 @@ func (s *Service) selfBackupStatus(ctx context.Context, sc *store.Scoped) (line,
 		return "", "", "", err
 	}
 	now := time.Now()
-	return backup.SelfStatus(target, last, now), backup.SelfState(target, last, now), target, nil
+	line = backup.SelfStatus(target, last, now)
+	if target != "" {
+		noKeys, err := s.selfNoKeys(ctx, sc, last)
+		if err != nil {
+			return "", "", "", err
+		}
+		if noKeys != "" {
+			line += ". " + noKeys
+		}
+	}
+	return line, backup.SelfState(target, last, now), target, nil
 }
 
 // selfBackupRuns is the control plane's off-box target's name ("" when
@@ -398,17 +415,49 @@ func (s *Service) selfBackupRuns(ctx context.Context, sc *store.Scoped) (target 
 			lastOK = last.At
 		}
 	}
-	// A target that no backup can work on is failed before its first run,
-	// and whatever an old run said.
-	if why := backup.UnsupportedRepo(t.Repo); why != "" {
-		r := backup.Result{App: backup.SelfApp, Resource: backup.SelfResource, Target: t.Name, Kind: backup.KindBackup,
-			Error: "target " + t.Name + ": " + why, At: time.Now().UTC()}
-		if last != nil {
-			r.At = last.At
-		}
-		last = &r
-	}
 	return t.Name, last, lastOK, nil
+}
+
+// selfNoKeys says that the server's environment lacks the access keys of the
+// control plane's off-box target, "" when it has them, the target needs none,
+// or the latest backup there succeeded (restic found them another way).
+func (s *Service) selfNoKeys(ctx context.Context, sc *store.Scoped, last *backup.Result) (string, error) {
+	if last != nil && last.OK {
+		return "", nil
+	}
+	snap, err := s.snapshot(ctx, sc.Org())
+	if err != nil {
+		return "", err
+	}
+	t, ok := backup.SelfTargetConf(snap.Backup)
+	if !ok {
+		return "", nil
+	}
+	vars := backup.MissingKeys(t.Repo, s.getenv)
+	if vars == nil {
+		return "", nil
+	}
+	return backup.NoKeysReason(t.Name, backup.KeyedScheme(t.Repo), vars, backup.ServerUnit), nil
+}
+
+// nodeKeysMissing is, by node, the backends whose access keys the agent's
+// environment lacks, as each of org's nodes last reported (Report's
+// BackupKeysMissing). Of a report it reads that field alone.
+func (s *Service) nodeKeysMissing(ctx context.Context, org string) (map[string][]string, error) {
+	reports, err := s.st.NodeReports(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, r := range reports {
+		var rep struct {
+			Missing []string `json:"backup_keys_missing"`
+		}
+		if json.Unmarshal([]byte(r.Body), &rep) == nil {
+			out[r.NodeID] = rep.Missing
+		}
+	}
+	return out, nil
 }
 
 // backupWarnings are the warnings of org's backups: the state not backed
@@ -420,6 +469,9 @@ func backupWarnings(selfLine string, notBackedUp bool, bs []BackupStatus) []Warn
 	}
 	for _, b := range bs {
 		if b.State != backup.StateFailed {
+			if b.NoKeys != "" {
+				out = append(out, Warning{Kind: WarnBackupKeys, Message: "backup of " + b.Resource + ": " + b.NoKeys})
+			}
 			continue
 		}
 		msg := "backup of " + b.Resource + " failed"

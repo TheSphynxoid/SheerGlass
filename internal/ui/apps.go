@@ -509,6 +509,9 @@ func backupBadge(state string) (components.BadgeKind, string) {
 func backupRow(b api.BackupStatus) pages.BackupRow {
 	row := pages.BackupRow{Resource: b.Resource, App: b.Resource[:max(strings.Index(b.Resource, "/"), 0)],
 		Name: b.Resource[strings.Index(b.Resource, "/")+1:], Cost: b.EstMonthlyCost, Targets: strings.Join(b.Targets, ", "), LastOK: "never", LastCheck: "never", Error: b.LastError}
+	if b.NoKeys != "" {
+		row.Error = strings.TrimSpace(row.Error + " " + b.NoKeys)
+	}
 	if !b.LastOK.IsZero() {
 		row.LastOK = when(b.LastOK)
 	}

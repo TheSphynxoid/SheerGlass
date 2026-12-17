@@ -2871,6 +2871,13 @@
       "Report": {
         "description": "Report is the body of POST /v1/nodes/{id}/report.",
         "properties": {
+          "backup_keys_missing": {
+            "description": "BackupKeysMissing is the backends (\"s3\", \"b2\", \"azure\", \"gs\", \"swift\") of the node's backup targets whose access keys the agent's environment lacks; absent when none does, or from an older agent. The control plane words what to do (backup.NoKeysReason). A server older than the field refuses it; the agent then stops sending it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "containers": {
             "items": {
               "$ref": "#/components/schemas/ContainerState"
@@ -3713,7 +3720,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "Warnings are what needs the owner's attention (WarnSelfBackup, WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable, WarnSecurityProblem, WarnSecurityCheck, WarnSecurityAgent, WarnAutoPatchPaused, WarnJobFailed).",
+            "description": "Warnings are what needs the owner's attention (WarnSelfBackup, WarnBackupFailed, WarnBackupKeys, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable, WarnSecurityProblem, WarnSecurityCheck, WarnSecurityAgent, WarnAutoPatchPaused, WarnJobFailed).",
             "items": {
               "$ref": "#/components/schemas/Warning"
             },
@@ -4228,6 +4235,10 @@
           },
           "last_ok": {
             "format": "date-time",
+            "type": "string"
+          },
+          "no_keys": {
+            "description": "NoKeys says that a target's repository needs access keys that the environment restic runs in lacks, and which drop-in gives them; shown until a backup there succeeds. It names variables, never a value.",
             "type": "string"
           },
           "pre_move_last_ok": {

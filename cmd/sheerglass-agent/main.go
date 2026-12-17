@@ -228,7 +228,7 @@ func runRun(args []string) error {
 	} else if err != nil {
 		log.Printf("sheerglass-agent: ERROR: %v; a check or a size measurement may run early", err)
 	}
-	ag.EnableBackups(&backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath}, DataRoot: cfg.DataRoot, Names: names})
+	ag.EnableBackups(&backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath}, DataRoot: cfg.DataRoot, Names: names, Unit: backup.AgentUnit})
 	err = ag.Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		return nil

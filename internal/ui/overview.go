@@ -299,7 +299,7 @@ func warnLine(w api.Warning) pages.WarnLine {
 		return pages.WarnLine{Error: true, Word: "Failed", Message: w.Message}
 	case api.WarnJobFailed:
 		return pages.WarnLine{Error: true, Word: "Job", Message: w.Message}
-	case api.WarnSelfBackup:
+	case api.WarnSelfBackup, api.WarnBackupKeys:
 		return pages.WarnLine{Word: "Backup", Message: w.Message}
 	case api.WarnSettingApply:
 		return pages.WarnLine{Word: "Settings", Message: w.Message}
@@ -544,5 +544,5 @@ func (c *sparkCache) get(fetch seriesFunc, a api.Actor, apps []string) map[strin
 // update notice are the owner's, and a kind added later stays off until it
 // is listed here.
 func publicWarning(w api.Warning) bool {
-	return w.Kind == api.WarnBackupFailed || w.Kind == api.WarnJobFailed
+	return w.Kind == api.WarnBackupFailed || w.Kind == api.WarnJobFailed || w.Kind == api.WarnBackupKeys
 }

@@ -174,6 +174,18 @@ func takeList(in []string, form *regexp.Regexp) []string {
 	return slices.DeleteFunc(slices.Clone(in), func(v string) bool { return !form.MatchString(v) })
 }
 
+// takeSchemes is the backends of in that read access keys from the
+// environment (backup.IsKeyedScheme), once each: nothing else is kept.
+func takeSchemes(in []string) []string {
+	var out []string
+	for _, s := range in {
+		if backup.IsKeyedScheme(s) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // takeDisks is the first figures of each disk an agent measures.
 func takeDisks(in []DiskUsage) []DiskUsage {
 	var out []DiskUsage
@@ -367,6 +379,7 @@ func plainReport(in reportIn, why func(containerStateIn) string) Report {
 	rep.Volumes = slices.DeleteFunc(slices.Clone(in.Volumes), func(v VolumeUsage) bool { return !dockerName.MatchString(v.Name) })
 	rep.RegistryHosts = takeList(in.RegistryHosts, hostForm)
 	rep.Disks = takeDisks(in.Disks)
+	rep.BackupKeysMissing = takeSchemes(in.BackupKeysMissing)
 	if gw, err := netip.ParseAddr(in.EdgeGateway); err != nil || !gw.Is4() {
 		rep.EdgeGateway = ""
 	}

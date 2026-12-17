@@ -49,7 +49,7 @@ func (c *CLI) backupList(ctx context.Context, args []string) error {
 	if *jsonOut {
 		return printJSON(c.Stdout, bs)
 	}
-	return printBackups(c.Stdout, bs)
+	return printBackups(c.Stdout, bs, true)
 }
 
 // backupRun asks for a backup (or, with check, a check) of one resource

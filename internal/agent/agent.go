@@ -96,6 +96,9 @@ type Agent struct {
 	// refused disks: they are not sent again until the agent restarts.
 	exitRefused  bool
 	disksRefused bool
+	// keysRefused is set once a server older than the field refused
+	// backup_keys_missing: it is not sent again until the agent restarts.
+	keysRefused bool
 	// orgRefused is set once a server older than the field refused a backup
 	// result's org: it is not sent again until the agent restarts.
 	orgRefused atomic.Bool
@@ -651,6 +654,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	if !a.disksRefused {
 		r.Disks = a.lastDisks()
 	}
+	if !a.keysRefused {
+		r.BackupKeysMissing = a.backupKeysMissing()
+	}
 	r.RegistryHosts = a.registryHosts()
 	r.EdgeGateway = a.edgeGatewayWithin(ctx)
 	r.PublicKey, r.KeyProof = a.reportKey()
@@ -767,7 +773,17 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	dropUnknownKeys := func() {
+		if err != nil && !a.keysRefused && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "backup_keys_missing"`) {
+			a.keysRefused = true
+			a.logf("sheerglass-agent: the server is older than backup_keys_missing and refused it; it is not sent again until the agent restarts")
+			r.BackupKeysMissing = nil
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknown := func() {
+		dropUnknownKeys()
 		dropUnknownKey()
 		dropUnknownGateway()
 		dropUnknownBuild()
