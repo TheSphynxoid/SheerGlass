@@ -919,3 +919,30 @@ func TestAuditForget(t *testing.T) {
 		t.Errorf("afterwards: exit %d: %s", code, h.stderr)
 	}
 }
+
+// T1: once the person took the new organisation with a reason, signing in to
+// it again under its name is quiet, and so is every status after it.
+func TestSignInAfterAcceptedOrgIsQuiet(t *testing.T) {
+	h, s, _ := verified(t)
+	signIn(t, h.cli, proofOrg, "acme")
+	other := newProofLog(t)
+	other.org = "o1-new"
+	other.add(t, "owner", 1)
+	s.set(func(s *proofServer) { s.log = other })
+	signIn(t, h.cli, "o1-new", "acme") // the conflict, rightly
+	h.reset()
+	if code := h.run("audit", "verify", "--accept-restart", "--reason", "the organisation was made anew"); code != 0 {
+		t.Fatalf("accepted: exit %d: %s", code, h.stderr)
+	}
+	for range 2 {
+		h.reset()
+		signIn(t, h.cli, "o1-new", "acme")
+		if strings.Contains(h.stderr.String(), "!") {
+			t.Errorf("signing in again: %s", h.stderr)
+		}
+		h.reset()
+		if code := h.run("status"); code != 0 || strings.Contains(h.stderr.String(), "!") {
+			t.Errorf("status: exit %d: %s", code, h.stderr)
+		}
+	}
+}

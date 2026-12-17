@@ -502,11 +502,12 @@ listed.
 - **Only the CLI remembers the audit log's head.** It notices a log that went
   back or was replaced, but only when somebody runs it. Fix, if it matters: the
   nodes remember the head too, and raise it.
-- **Most of the CLI's output still shows a server's line breaks.** Every table
+- **Most of the CLI's output still shows a server's text as it is.** Every table
   escapes what a terminal acts on, and `status`, `apps`, `ps`, `audit` and
   `platform nodes` also keep a server's line breaks and tabs in their cells
-  (`TestServerTextIsEscaped`). The rest still print a server's text with its line
-  breaks: the tables of `app`, `dns`, `docs`, `env`, `grants`, `notifications`,
+  (`TestServerTextIsEscaped`). The lines that commands print outside tables still
+  print a server's text raw, control codes included, and the other tables keep
+  its line breaks: the tables of `app`, `dns`, `docs`, `env`, `grants`, `notifications`,
   `notify`, `orgs`, `platform` (accounts, orgs, audit), `platform cleanup`,
   `platform hosts`, `secret`, `metrics`, `tokens` and `zones`, and the lines that
   commands print outside tables (`app`, `deploy`, `backup`, `logs` and others).
@@ -514,7 +515,9 @@ listed.
 - **What "the same log" is for the CLI.** The memory is kept by the server's
   address, the sign-in (the token file) and the organisation it was signed in
   to. A server that moves to another address starts afresh, and a token file
-  written by hand trusts the organisation of the first answer. Fix, if it
+  written by hand trusts the organisation of the first answer. That trust goes
+  on to its first real sign-in: its sign-in line has no name, so a later `login
+  --org acme` that the server maps to another id is taken as a first look. Fix, if it
   matters: the log id of the first head is shown at sign-in, for the person to
   compare with one they keep.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
