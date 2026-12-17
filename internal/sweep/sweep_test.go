@@ -52,12 +52,9 @@ import (
 // looks like a password is warned of at deploy.
 
 // allowedSecret are the places where the secret marker may be, each with
-// why. A finding anywhere else fails the sweep: it is a bug to fix, not an
-// entry here.
-var allowedSecret = map[string]string{
-	"the agent's log": "the node's own journal, root's, keeps Docker's text for the operator by design: the server says to read it there " +
-		"(nodereasons.go: journalctl -u sheerglass-agent), and never carries it itself",
-}
+// why: none. A finding anywhere fails the sweep: it is a bug to fix, not an
+// entry here. (Docker's own records are the fake's, in memory.)
+var allowedSecret = map[string]string{}
 
 // allowedPlain are the places where the plain marker may be, each with why.
 var allowedPlain = map[string]string{
@@ -67,7 +64,6 @@ var allowedPlain = map[string]string{
 	"GET /v1/runs/{id}":              "a run's own command, to whoever may read the run",
 	"GET /v1/runs/{id}/output":       "a run's own output, to whoever may read the run: the program printed it",
 	"GET /v1/audit":                  "the spec's digest in deploy.start, to whoever reads the app's log: the spec itself is readable",
-	"the agent's log":                "the node's own journal, root's, which keeps Docker's text by design",
 	"agent/assignment.json":          "the node's assignment holds plain env as Docker will; secret values in it are sealed to the node's key",
 	"agent/assignment.json.applying": "the same assignment, while it is applied",
 }
@@ -272,6 +268,11 @@ func newSweepBox(t *testing.T, m *Marker) *sweepBox {
 	var once sync.Once
 	b.stopAgent = func() { once.Do(func() { cancel(); <-done }) }
 	t.Cleanup(func() {
+		if t.Failed() { // the markers are made up: their logs may be shown
+			t.Logf("the agent's log:\n%s\nthe server's log:\n%.4000s", b.agentLg.Bytes(), b.serverLog.Bytes())
+		}
+	})
+	t.Cleanup(func() {
 		b.stopAgent()
 		b.hs.Close()
 		st.Close()
@@ -410,8 +411,12 @@ func TestSecretSweep(t *testing.T) {
 	b.docker.mu.Unlock()
 
 	b.step(t, []string{"method RenameApp", "route POST /v1/apps/{app}/rename"}, func() error {
-		_, err := cl.RenameApp(ctx, "shop", "store")
-		return err
+		// Refused while the failed deploy is still being reported.
+		testwait.ForErr(t, "the rename", func() error {
+			_, err := cl.RenameApp(ctx, "shop", "store")
+			return err
+		})
+		return nil
 	})
 
 	// The keys are rotated: every value is sealed again.

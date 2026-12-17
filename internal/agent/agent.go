@@ -567,6 +567,9 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		return
 	}
 	rep, err := a.Runtime.Apply(ctx, opened)
+	// Docker may quote a value it was given: no secret value goes on.
+	scrub := newScrubber(opened)
+	err = scrub.err(err)
 	// Recorded whatever the outcome: a failed apply may have pulled some.
 	a.noteImages(rep.Images)
 	release()
@@ -578,9 +581,9 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		return
 	}
 	for _, e := range rep.Events {
-		a.event(EventRuntime, e)
+		a.event(EventRuntime, scrub.text(e))
 	}
-	states := toStates(rep.Containers)
+	states := scrub.states(toStates(rep.Containers))
 	a.heldByRun = err != nil && as == a.current && errors.Is(err, runtime.ErrRunHoldsNetwork)
 	if err != nil {
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)

@@ -12,14 +12,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/redact"
 )
 
 // Marker is a made-up secret, unique to a run, and the texts it was put in
@@ -54,11 +53,11 @@ type Form struct {
 	Bytes []byte
 }
 
-// Forms is every form of the marker: as it is; base64, standard and URL, at
-// each of the three alignments it can have inside a longer value; hex in both
-// cases; URL-encoded (query and path); JSON-escaped; its plain SHA-256 in hex
-// and base64; and the plain SHA-256 of each text it was put in, whole and its
-// first 8 bytes in hex. Forms equal to one before are left out.
+// Forms is every form of the marker: those a tool may write it in
+// (redact.Forms, which the agent and the server take out of such text); its
+// plain SHA-256 in hex and base64; and the plain SHA-256 of each text it was
+// put in, whole and its first 8 bytes in hex. Forms equal to one before are
+// left out.
 func (m *Marker) Forms() []Form {
 	v := []byte(m.Value)
 	var out []Form
@@ -68,32 +67,9 @@ func (m *Marker) Forms() []Form {
 		}
 		out = append(out, Form{name, b})
 	}
-	add("as it is", v)
-	for _, enc := range []struct {
-		name string
-		e    *base64.Encoding
-	}{{"base64", base64.StdEncoding}, {"base64url", base64.URLEncoding}} {
-		for k := range 3 {
-			s := enc.e.EncodeToString(append(make([]byte, k), v...))
-			// The characters that hold only the marker's bits: the prefix's
-			// are cut at the front, and the last group, which the bytes after
-			// it change, at the back.
-			from := (4*k + 2) / 3
-			if k == 0 {
-				from = 0
-			}
-			to := len(s) - 4
-			if to > from {
-				add(fmt.Sprintf("%s, aligned %d", enc.name, k), []byte(s[from:to]))
-			}
-		}
+	for _, f := range redact.Forms(m.Value) {
+		add(f.Name, []byte(f.Text))
 	}
-	add("hex", []byte(hex.EncodeToString(v)))
-	add("HEX", []byte(strings.ToUpper(hex.EncodeToString(v))))
-	add("URL-encoded", []byte(url.QueryEscape(m.Value)))
-	add("URL path-encoded", []byte(url.PathEscape(m.Value)))
-	j, _ := json.Marshal(m.Value)
-	add("JSON-escaped", j[1:len(j)-1])
 	sum := sha256.Sum256(v)
 	add("SHA-256, hex", []byte(hex.EncodeToString(sum[:])))
 	add("SHA-256, base64", []byte(base64.StdEncoding.EncodeToString(sum[:])))

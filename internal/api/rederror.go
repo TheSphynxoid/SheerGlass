@@ -80,7 +80,7 @@ func redactWith(text string, vals []string, err error) string {
 	case err != nil:
 		return errTextWithheld
 	}
-	return redact.Values(text, vals...)
+	return redact.Secrets(text, vals...)
 }
 
 // redactError is text, a node's error about app, without the secret values
