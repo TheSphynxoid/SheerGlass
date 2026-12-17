@@ -425,6 +425,16 @@ sheerglass-agent join --token <join-token>               # add --reset-state if 
 ```
 
 The node keeps its id; its previous node token stops working.
+`--reset-state` sets the old assignment aside as
+`assignment.json.bak-<time>`; it holds secret values, so the agent removes it
+once it has applied its new assignment without an error (from v0.20.0).
+
+The agent's backup state (`backups.json`) names each repository by a keyed
+hash, with a random key in `/var/lib/sheerglass/names.key`, never by its URL
+or a plain hash of it, which would let anyone who reads the file test a
+guessed password. The first run of v0.20.0 renames what an older agent
+wrote, keeping every last run, prune, check and size. If `names.key` is lost,
+a new one is made, and at worst a check or a size measurement runs early.
 
 ## 8. Start the agent
 

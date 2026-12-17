@@ -214,7 +214,13 @@ func runRun(args []string) error {
 	ag.RegistryAuthFile = cfg.RegistryAuthFile
 	ag.Version = version
 	ag.Follower = newFollower(cfg.StateDir)
-	ag.EnableBackups(&backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath}, DataRoot: cfg.DataRoot})
+	// Repositories are named in the backup state with a key of the node's
+	// own: the file never gives away a hash of a URL with its password.
+	names, err := backup.RepoNamer(cfg.StateDir)
+	if err != nil {
+		log.Printf("sheerglass-agent: %v; repositories are named with a key of this run only, so a check or a size measurement may run early", err)
+	}
+	ag.EnableBackups(&backup.Restic{Runner: backup.ExecRunner{Path: cfg.ResticPath}, DataRoot: cfg.DataRoot, Names: names})
 	err = ag.Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		return nil

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -145,4 +146,33 @@ func PrepareJoin(stateDir, newID string, reset bool, now time.Time) error {
 	}
 	syncDir(stateDir)
 	return nil
+}
+
+// oldAssignmentRe is the name PrepareJoin gives an assignment it sets aside.
+var oldAssignmentRe = regexp.MustCompile(`^` + regexp.QuoteMeta(AssignmentFile) + `\.bak-[0-9]+$`)
+
+// removeOldAssignments removes the assignments a join set aside: they hold
+// secret values, and once the current one is applied nothing needs them.
+// Only regular files of that name go, never assignment.json or a node key. It
+// returns the names it removed.
+func removeOldAssignments(dir string) (removed []string, err error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var errs []error
+	for _, e := range ents {
+		if !oldAssignmentRe.MatchString(e.Name()) || !e.Type().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		removed = append(removed, e.Name())
+	}
+	if len(removed) > 0 {
+		syncDir(dir)
+	}
+	return removed, errors.Join(errs...)
 }

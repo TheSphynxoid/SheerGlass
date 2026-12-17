@@ -138,6 +138,8 @@ type Scheduler struct {
 	// repoChecked is each repository's data check done in this round of
 	// work (a Tick or a Check), shared by the checks of its resources.
 	repoChecked map[string]error
+	// namesMigrated: migrateNames has run (once there were jobs).
+	namesMigrated bool
 }
 
 // NewScheduler returns a Scheduler that reports results through report.
@@ -250,6 +252,7 @@ func (s *Scheduler) Tick(ctx context.Context) {
 	jobs, reqs := s.jobs, s.reqs
 	s.reqs = nil
 	s.mu.Unlock()
+	s.migrateNames(jobs)
 
 	startup := !s.started
 	s.started = true
@@ -436,6 +439,7 @@ func (s *Scheduler) isDue(k, spec string, now time.Time) bool {
 // returns them.
 func (s *Scheduler) Backup(ctx context.Context, j model.BackupJob) []Result {
 	s.load()
+	s.migrateJobs()
 	return s.backup(ctx, j, "")
 }
 
@@ -443,6 +447,7 @@ func (s *Scheduler) Backup(ctx context.Context, j model.BackupJob) []Result {
 // reports the results and returns them.
 func (s *Scheduler) Check(ctx context.Context, j model.BackupJob, full bool) []Result {
 	s.load()
+	s.migrateJobs()
 	s.repoChecked = nil
 	return s.check(ctx, j, full, "")
 }
@@ -573,6 +578,14 @@ func (s *Scheduler) flushBackups(ctx context.Context) {
 		}
 		s.pending = s.pending[1:]
 	}
+}
+
+// migrateJobs is migrateNames of the jobs set now.
+func (s *Scheduler) migrateJobs() {
+	s.mu.Lock()
+	jobs := s.jobs
+	s.mu.Unlock()
+	s.migrateNames(jobs)
 }
 
 func (s *Scheduler) stateOf(k string) *jobState {

@@ -111,23 +111,30 @@ type sizeState struct {
 	At       time.Time `json:"at"`
 }
 
-// repoKey names a repository in the state file and in the scheduler's
-// maps: a hash of it, never the repository itself, which may carry
-// credentials (user:password@host).
+// repoKey was the name of a repository before names were keyed: a plain
+// hash of it, which anybody who reads the state file can test a guessed URL
+// (with its password) against. Only migrateNames reads it now.
 func repoKey(repo string) string {
 	sum := sha256.Sum256([]byte(repo))
 	return "repo:" + hex.EncodeToString(sum[:8])
 }
 
-// keyOf is repoKey of t's repository. A repository Repo refuses (a
-// relative path leaving the data root) gets a key of its own target's
-// name; every command on it fails anyway.
+// keyOf names t's repository in the state file and in the scheduler's maps:
+// keyed (Namer), never the repository itself, which may carry credentials
+// (user:password@host). A repository Repo refuses (a relative path leaving
+// the data root) gets a name of its own target's; every command on it fails
+// anyway.
 func (r *Restic) keyOf(t model.BackupTarget) string {
+	r.namesOnce.Do(func() {
+		if r.Names == nil {
+			r.Names = ephemeralNamer()
+		}
+	})
 	repo, err := r.Repo(t)
 	if err != nil {
-		return repoKey("invalid:" + t.Name)
+		return r.Names.Name("invalid:" + t.Name)
 	}
-	return repoKey(repo)
+	return r.Names.Name(repo)
 }
 
 // errConsumerDone ends a producer still writing after its consumer failed.

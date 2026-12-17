@@ -156,9 +156,13 @@ type Restic struct {
 	// (DefaultRetryLock when 0; negative never waits). It is passed only
 	// to a restic that has the flag (see Version).
 	RetryLock time.Duration
+	// Names names repositories in the state file (RepoNamer); nil: a key of
+	// this process only.
+	Names *Namer
 
-	mu    sync.Mutex
-	ready map[string]bool // repositories known to exist
+	namesOnce sync.Once
+	mu        sync.Mutex
+	ready     map[string]bool // repositories known to exist
 
 	versionOnce sync.Once
 	version     [2]int // major, minor; zero when unknown

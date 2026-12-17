@@ -580,6 +580,16 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)
 		a.event(EventApplyFailed, fmt.Sprintf("generation %d: %v", as.Generation, err))
 		states = markFailed(states, as, err)
+	} else if as == a.current {
+		// Applied without an error: the assignments a join set aside, which
+		// hold secret values, are needed no more.
+		removed, rerr := removeOldAssignments(a.StateDir)
+		for _, n := range removed {
+			a.logf("sheerglass-agent: removed %s, an assignment a join had set aside", n)
+		}
+		if rerr != nil {
+			a.logf("sheerglass-agent: remove an assignment a join had set aside: %v", rerr)
+		}
 	}
 	a.report(ctx, states)
 }
