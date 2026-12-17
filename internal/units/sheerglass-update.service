@@ -37,6 +37,8 @@ TimeoutStartSec=60min
 # how to allow them on purpose.
 LimitCORE=0
 NoNewPrivileges=yes
+# No PrivateDevices=: with a master key bound to the TPM (bind-key), the
+# upgrade opens it with systemd-creds, which needs /dev/tpmrm0.
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

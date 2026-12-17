@@ -144,7 +144,7 @@ func (b *bindBox) replace(t *testing.T, root bool) {
 
 func (b *bindBox) bind(args ...string) (string, error) {
 	var out bytes.Buffer
-	err := run(append([]string{"bind-key", "-config", b.cfg}, args...), &out)
+	err := run(append([]string{"bind-key", "-config", b.cfg, "-backups", filepath.Join(b.dir, "backups")}, args...), &out)
 	return out.String(), err
 }
 
@@ -423,4 +423,23 @@ func TestUndoAfterAStoppedRemoval(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(b.state, masterKeyFile)); !bytes.Equal(got, b.master) {
 		t.Error("master.key isn't the key")
 	}
+}
+
+// A plain copy of the key elsewhere on the disk (an upgrade backup of before
+// v0.20.0 that waits for check-recovery-key) refuses the bind, and names the
+// command that removes it.
+func TestBindRefusesWhileAPlainCopyExists(t *testing.T) {
+	b := newBindBox(t)
+	old := filepath.Join(b.dir, "backups", "20261101T000000Z")
+	if err := os.MkdirAll(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "master.key"), b.master, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.typed(b.master)
+	if _, err := b.bind(); err == nil || !strings.Contains(err.Error(), "check-recovery-key") || !strings.Contains(err.Error(), old) {
+		t.Errorf("err = %v", err)
+	}
+	b.unchanged(t)
 }

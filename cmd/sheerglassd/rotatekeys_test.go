@@ -408,6 +408,10 @@ func TestServerFinishesARotation(t *testing.T) {
 	if s, err := b.st.RotationState(context.Background()); err != nil || s.Rotated != 0 || !strings.Contains(logw.String(), "finished") {
 		t.Errorf("%+v, %v\n%s", s, err, logw.String())
 	}
+	// The run that started it was never audited: the server writes it, once.
+	if n := countAudit(t, b.state, b.old, "keys.rotated"); n != 1 {
+		t.Errorf("keys.rotated %d times", n)
+	}
 }
 
 // A key file that can't be given the server's user stops the rotation: it is

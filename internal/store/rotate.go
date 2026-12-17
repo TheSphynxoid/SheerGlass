@@ -202,6 +202,10 @@ func (s *Store) RotateStep(ctx context.Context, rows int) (left int64, err error
 		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
 	}
 	if len(stuck) > 0 {
+		// Named once, and only once the step's transaction committed.
+		for _, p := range stuck {
+			r.logged[p] = true
+		}
 		return left, fmt.Errorf("%w: %s", ErrRotationStuck, strings.Join(stuck, "; "))
 	}
 	return left, nil
@@ -424,12 +428,6 @@ func (s *Store) finishPass(ctx context.Context, r *rotation, ids []atrest.KeyID)
 	r.total, r.done = left, 0
 	if left > skipped {
 		return left, nil, nil
-	}
-	if r.logged == nil {
-		r.logged = map[string]bool{}
-	}
-	for _, p := range stuck {
-		r.logged[p] = true
 	}
 	if left > 0 && len(stuck) == 0 {
 		stuck = []string{fmt.Sprintf("the %d values named before", left)}

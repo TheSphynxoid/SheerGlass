@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
@@ -47,6 +48,7 @@ func runBindKey(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("bind-key", flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	undo := fs.Bool("undo", false, "write master.key back from the recovery key, and stop using the TPM")
+	backups := fs.String("backups", defaultBackups, "where upgrades copy the current release aside")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -68,7 +70,7 @@ func runBindKey(args []string, out io.Writer) error {
 	if *undo {
 		return unbindKey(ctx, cfg, env, out)
 	}
-	return bindKey(ctx, cfg, env, out)
+	return bindKey(ctx, cfg, env, *backups, out)
 }
 
 // bindKey binds the master key to the TPM:
@@ -81,7 +83,7 @@ func runBindKey(args []string, out io.Writer) error {
 //     ready; only then is master.key overwritten and removed. Any failure
 //     before that takes the drop-in and the credential away again and
 //     restarts the server with the file.
-func bindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, out io.Writer) error {
+func bindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, backups string, out io.Writer) error {
 	dir := cfg.StateDir
 	keyPath := filepath.Join(dir, masterKeyFile)
 	refuse := func(format string, a ...any) error {
@@ -96,6 +98,13 @@ func bindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, out io.
 	}
 	if p, ok := upgrade.RotationUnfinished(dir); ok {
 		return refuse("a rotation of the master key isn't finished (%s is there): run `sudo sheerglassd rotate-keys --master` first", p)
+	}
+	// A plain copy elsewhere on the disk would still give the key to whoever
+	// takes it.
+	if copies, _ := filepath.Glob(filepath.Join(backups, "*", masterKeyFile)); len(copies) > 0 {
+		return refuse("%d upgrade backups still hold a plain copy of the master key (%s): a stolen disk would still give the key away. "+
+			"Run `sudo sheerglassd check-recovery-key`, which encrypts them and removes the copies, or move them off this disk; then bind",
+			len(copies), strings.Join(copies, ", "))
 	}
 	master, err := secrets.ReadMasterKey(keyPath)
 	if errors.Is(err, os.ErrNotExist) && fileExists(filepath.Join(dir, masterkey.BoundFile)) {

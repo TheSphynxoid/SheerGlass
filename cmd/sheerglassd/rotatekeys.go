@@ -471,6 +471,11 @@ func finishRotationNow(ctx context.Context, st *store.Store, logw io.Writer) (st
 	if err != nil || state.Rotated == 0 {
 		return false
 	}
+	// A run of rotate-keys killed before its entry: written once, here too.
+	since := strconv.FormatInt(state.Since.UnixNano(), 10)
+	if err := auditOnce(ctx, st, "keys.rotated", "data_keys", map[string]any{"keys": state.Rotated, "since": since}, "since"); err != nil {
+		fmt.Fprintf(logw, "sheerglassd: the rotation of the data keys could not be recorded in the audit log: %v\n", err)
+	}
 	for ctx.Err() == nil {
 		left, err := st.RotateStep(ctx, rotateBatch)
 		if errors.Is(err, store.ErrRotationStuck) {

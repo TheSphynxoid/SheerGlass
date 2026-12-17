@@ -2069,8 +2069,26 @@ Nothing on this box opens with the old key alone after the rotation.
 systemd credential that only this machine's TPM opens
 (`/etc/sheerglass/master.cred`, with the drop-in
 `/etc/systemd/system/sheerglassd.service.d/10-master-key.conf`). A stolen disk
-then holds no key. It is bound to the TPM alone, not to boot measurements
-(PCRs), so a firmware or Secure Boot update locks nobody out. It needs:
+then holds no current copy of the key in a file. It is bound to the TPM alone, not to boot
+measurements (PCRs), so a firmware or Secure Boot update locks nobody out.
+What it doesn't do:
+
+- **The blocks of the old file may stay.** `master.key` is overwritten with
+  zeros before it is removed, but an SSD or a copy-on-write file system
+  (btrfs, ZFS) may keep the old blocks. A disk that held the key in a file
+  before may still give it away; on such a disk, think of binding as
+  protecting from now on, and rotate the master key after binding
+  (`rotate-keys --master` puts the new key straight into the credential).
+- **A rotation of a bound key keeps the new key in `master.key.next`** until it
+  reaches the credential, and for as long as an unfinished rotation waits.
+  Finish a rotation you start.
+- **Other copies.** bind-key refuses while an upgrade backup from before
+  v0.20.0 still holds a plain `master.key` (`check-recovery-key` removes
+  them). Copies you made yourself are yours to remove.
+- **The apps' secrets on the node.** Docker's own files still hold every
+  container's environment (see "Sealed secrets").
+
+It needs:
 
 - **systemd 250 or newer.** An older one ignores `LoadCredentialEncrypted=` and
   would start the server without its key; it is refused.
@@ -2096,6 +2114,13 @@ that it opens the state database, writes `master.key` back, and removes the
 drop-in, the credential and `master.key.bound`. A server that has neither its
 file nor its credential (the drop-in was removed, or systemd ignored it)
 refuses to start before it opens anything, makes no key, and says this.
+
+When the TPM no longer opens the credential at boot, systemd itself stops the
+unit before SheerGlass runs, so SheerGlass's own message never shows:
+`systemctl status sheerglassd` says `status=243/CREDENTIALS`, and
+`journalctl -u sheerglassd` says "Failed to set up credentials", again every 5
+seconds. Apps keep running; the control plane is down until you run
+`sudo sheerglassd bind-key --undo` with the recovery key.
 
 With a bound key, the commands that open the state database (`join-token`,
 `claim-owner`, `box-token`, `rotate-keys`, `upgrade`) run as root, which opens
