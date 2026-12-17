@@ -345,7 +345,7 @@ func TestDeployRefusesWithoutDomainOrRegistry(t *testing.T) {
 			ctx := context.Background()
 			_, err := f.owner.Deploy(ctx, "blog", blogSpec, nil)
 			wantStatus(t, err, http.StatusBadRequest)
-			want := "setting " + key + " is not set: sheerglass settings set " + key + "=<" + key + ">, or Settings › General"
+			want := "setting " + key + " is not set in organisation default: sheerglass settings set " + key + "=<" + key + ">, or Settings › General"
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("err = %v, want %q", err, want)
 			}

@@ -80,16 +80,17 @@ func appName(w http.ResponseWriter, r *http.Request) (string, bool) {
 // sizeNames lists snap's size names.
 func sizeNames(snap *settings.Snapshot) []string { return slices.Sorted(maps.Keys(snap.Sizes)) }
 
-// deploySpec is the spec of req, a deploy of app, or why it is refused for what
-// is in it. An agent's is refused by it before anybody is asked (deployRule).
-func deploySpec(snap *settings.Snapshot, app string, req DeployRequest) (*spec.App, string) {
+// deploySpec is the spec of req, a deploy of app in the organisation called
+// slug, or why it is refused for what is in it. An agent's is refused by it
+// before anybody is asked (deployRule).
+func deploySpec(snap *settings.Snapshot, slug, app string, req DeployRequest) (*spec.App, string) {
 	switch {
 	case !validCommit(req.Commit):
 		return nil, "commit must be 40 or 64 lowercase hex characters, optionally followed by -dirty"
 	case snap.Domain == "":
-		return nil, unsetSetting("domain")
+		return nil, unsetSetting("domain", slug)
 	case snap.Registry == "":
-		return nil, unsetSetting("registry")
+		return nil, unsetSetting("registry", slug)
 	}
 	sp, err := spec.Parse([]byte(req.Spec))
 	if err != nil {
@@ -113,9 +114,16 @@ func envName(name string) (service, env string, err error) {
 	return service, env, nil
 }
 
-// unsetSetting is the refusal of a deploy while a required setting is unset.
-func unsetSetting(key string) string {
-	return fmt.Sprintf("setting %s is not set: sheerglass settings set %s=<%s>, or Settings › General", key, key, key)
+// unsetSetting is the refusal of a deploy while a required setting is unset
+// in the organisation called slug: who belongs to several knows where.
+func unsetSetting(key, slug string) string {
+	return fmt.Sprintf("setting %s is not set in organisation %s: sheerglass settings set %s=<%s>, or Settings › General", key, slug, key, key)
+}
+
+// orgSlug is the slug of org, for a text.
+func (s *Service) orgSlug(ctx context.Context, org string) (string, error) {
+	o, err := s.st.Org(ctx, org)
+	return o.Slug, err
 }
 
 // errDeployRetry refuses a deploy whose settings moved the ingress or
@@ -336,7 +344,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
-	sp, msg := deploySpec(snap, app, req)
+	slug, err := s.orgSlug(ctx, a.Org)
+	if err != nil {
+		return DeployResponse{}, err
+	}
+	sp, msg := deploySpec(snap, slug, app, req)
 	if msg != "" {
 		return fail(msg)
 	}

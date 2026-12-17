@@ -466,7 +466,11 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	if err != nil {
 		return Risk{}, err
 	}
-	sp, msg := deploySpec(snap, app, body)
+	slug, err := s.orgSlug(ctx, a.Org)
+	if err != nil {
+		return Risk{}, err
+	}
+	sp, msg := deploySpec(snap, slug, app, body)
 	if msg != "" {
 		return Risk{}, serviceErr(KindInvalid, "%s", msg)
 	}

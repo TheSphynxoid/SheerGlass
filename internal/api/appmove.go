@@ -702,10 +702,11 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 			return err
 		}
 
-		// 10. Backups.
+		// 10. Backups, and the settings the next deploy needs.
 		if out.Warnings, err = s.moveBackups(ctx, to, sp, srcSnap, dstSnap, srcOrg.Slug, dstOrg.Slug); err != nil {
 			return err
 		}
+		out.Warnings = append(moveSettingsWarnings(srcSnap, dstSnap, srcOrg.Slug, dstOrg.Slug), out.Warnings...)
 		// The target's apps that had the name: their projects deploy here.
 		if fs, err := s.renamedIn(ctx, to, tx, name); err != nil {
 			return err
@@ -1231,6 +1232,23 @@ func moveRegistry(srcSnap, dstSnap *settings.Snapshot, frags map[string]*model.A
 		}
 	}
 	return serviceErr(KindConflict, "the app's images come from %s, and %s has no pull login for it: set registry, registry.username and registry.pull_token there first", host, slug)
+}
+
+// moveSettingsWarnings say which settings a deploy needs the target (dstSnap,
+// called dstSlug) lacks: the app's next deploy there would be refused, or
+// could pull nothing from a private registry. The move goes through: they are
+// set there afterwards.
+func moveSettingsWarnings(srcSnap, dstSnap *settings.Snapshot, srcSlug, dstSlug string) []string {
+	var out []string
+	for _, k := range []struct{ key, value string }{{"domain", dstSnap.Domain}, {"registry", dstSnap.Registry}} {
+		if k.value == "" {
+			out = append(out, fmt.Sprintf("%s has no %s set: the app's next deploy there is refused until %s is set in %s", dstSlug, k.key, k.key, dstSlug))
+		}
+	}
+	if srcSnap.RegistryTokenSet && !dstSnap.RegistryTokenSet {
+		out = append(out, fmt.Sprintf("%s has no registry pull token, which %s has: an image from a private registry won't be pulled there until registry.pull_token is set in %s", dstSlug, srcSlug, dstSlug))
+	}
+	return out
 }
 
 // moveBackups refuses a move whose spec (sp) names an off-box target the
