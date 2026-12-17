@@ -25,6 +25,9 @@ func TestLeftoverWorkRemoved(t *testing.T) {
 		t.Errorf("under a running upgrade: %v, %v", got, err)
 	}
 	release()
+	if !lockWorks {
+		put() // without the lock, the call above removed them already
+	}
 	got, err := RemoveLeftoverWork(lock, backups, mount)
 	if err != nil || !slices.Equal(got, []string{disk, mount}) || fileExists(disk) || fileExists(mount) {
 		t.Errorf("removed %v, %v", got, err)

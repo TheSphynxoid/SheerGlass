@@ -700,7 +700,7 @@ func TestStoppedAtEachStep(t *testing.T) {
 			"backed up", "units written", "linked", "daemon-reload", "restart " + units.Server, "started", "enable " + units.Socket + " " + units.Server},
 		// The server wrote after its database was copied: it is copied again.
 		"written":  {"database copied again", "linked", "restart " + units.Server},
-		"rollback": {"backup opened", "stop " + units.Socket + " " + units.Server, "new server stopped", "WAL folded", "WAL set aside", "database replaced", "binary back", "started"},
+		"rollback": {"backup opened", "stop " + units.Socket + " " + units.Server, "new server stopped", "WAL folded", "WAL set aside", "database replaced", "binary back", "WAL marker removed", "started"},
 	}
 	for kind, list := range steps {
 		for _, step := range list {
@@ -718,10 +718,15 @@ func TestStoppedAtEachStep(t *testing.T) {
 					t.Fatalf("it wasn't stopped at that step: %v\n%s", err, out)
 				}
 				// What would start now, starts: a reboot. Once the WAL is set
-				// aside, the new release refuses, and the rollback is run again.
-				refusing := kind == "rollback" && (step == "WAL set aside" || step == "database replaced")
+				// aside, a release that knows the marker refuses until the
+				// previous binary is back, and the rollback is run again.
+				refusing := kind == "rollback" && (step == "WAL set aside" || step == "database replaced" || step == "binary back")
 				if err := StoppedRollback(b.paths.StateDB); (err != nil) != refusing || err != nil && !strings.Contains(err.Error(), "sudo sheerglassd rollback") {
 					t.Errorf("a start: %v", err)
+				}
+				// The new release never starts on the backup's database.
+				if kind == "rollback" && b.runsNew() && !refusing && (step == "database replaced" || step == "binary back" || step == "WAL marker removed") {
+					t.Error("the new release would start on the backup's database")
 				}
 				if b.runsNew() {
 					b.serve()

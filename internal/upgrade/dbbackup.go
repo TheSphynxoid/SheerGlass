@@ -346,7 +346,8 @@ func writeBesideDB(db string, write func(io.Writer) error) (string, error) {
 // old one's WAL must not stay beside the new one, because SQLite would apply it
 // to it. What is in it goes into the file first; if that fails, the WAL is set
 // aside as .state.db-wal.aside, and goes only once the database has been
-// replaced. So a run killed in between leaves the old database's WAL whole.
+// replaced and the previous binary is back. So a run killed in between leaves
+// the old database's WAL whole.
 func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 	db := u.Paths.StateDB
 	aside := walAside(db)
@@ -388,12 +389,25 @@ func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 		return err
 	}
 	u.step("database replaced")
-	// While it is there, a start refuses (StoppedRollback): so it must go, or
-	// the rollback fails and is run again.
+	// The marker stays until the previous binary is back (dropWALAside): a
+	// start in between would run the new release over the backup's database.
+	return nil
+}
+
+// dropWALAside removes the marker replaceDB left, once the previous binary is
+// back. While it is there, a start refuses (StoppedRollback): so it must go,
+// or the rollback fails and is run again.
+func (u *Upgrader) dropWALAside() error {
+	db := u.Paths.StateDB
+	aside := walAside(db)
 	if err := os.Remove(aside); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove %s: %w", aside, err)
 	}
-	return syncDir(filepath.Dir(db))
+	if err := syncDir(filepath.Dir(db)); err != nil {
+		return err
+	}
+	u.step("WAL marker removed")
+	return nil
 }
 
 // walAside is where replaceDB sets the WAL of the database at db aside.

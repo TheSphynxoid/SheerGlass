@@ -1162,6 +1162,11 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 		return err
 	}
 	u.step("binary back")
+	if m.DB {
+		if err := u.dropWALAside(); err != nil {
+			return err
+		}
+	}
 	if !m.has(m.Units, units.Socket) {
 		// The previous release bound its address itself: remove the socket.
 		// Disable it while its file still exists, or its symlink dangles.
