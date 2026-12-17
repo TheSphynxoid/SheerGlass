@@ -72,7 +72,7 @@ func TestLayoutSidebar(t *testing.T) {
 		{"/nodes", "Nodes", "nodes"},
 		{"/dns", "DNS", "dns"},
 		{"/settings", "Settings", "settings"},
-		{"/notify", "Notifications", "notify"},
+		{"/notifications", "Notifications", "notify"},
 		{"/audit", "Audit", "audit"},
 		{"/members", "Members", "members"},
 		{"/tokens", "Tokens", "tokens"},
@@ -142,6 +142,33 @@ func TestLayoutTopBar(t *testing.T) {
 	} {
 		if !strings.Contains(out, s) {
 			t.Errorf("layout lacks %q", s)
+		}
+	}
+}
+
+// TestLayoutHasToasts keeps one place for messages in the layout, empty and
+// announced: a failed request's message is put in it by app.js.
+func TestLayoutHasToasts(t *testing.T) {
+	out := renderString(t, Layout(layoutProps("overview")))
+	if n := strings.Count(out, `id="toasts"`); n != 1 {
+		t.Fatalf("%d elements with the id toasts, want 1", n)
+	}
+	tag := regexp.MustCompile(`<div id="toasts"[^>]*></div>`).FindString(out)
+	for _, want := range []string{`role="status"`, `aria-live="polite"`, `aria-atomic="false"`} {
+		if !strings.Contains(tag, want) {
+			t.Errorf("the place for messages is not empty or lacks %s: %q", want, tag)
+		}
+	}
+	for id, word := range map[string]string{"toast-err": ">Failed<", "toast-done": ">Done<"} {
+		_, after, _ := strings.Cut(out, `<template id="`+id+`">`)
+		message, _, ok := strings.Cut(after, "</template>")
+		if !ok {
+			t.Errorf("no template %s", id)
+		}
+		for _, want := range []string{"<svg", word, "data-toast-text", "data-dismiss", ">Dismiss<"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("%s lacks %s: %s", id, want, message)
+			}
 		}
 	}
 }
@@ -274,5 +301,27 @@ func TestNavOfAppScoped(t *testing.T) {
 	}
 	if len(NavOf(false, false)) != len(Nav) {
 		t.Error("NavOf(false, false) is not all of Nav")
+	}
+}
+
+// TestAccountMenu keeps the menu that holds the theme switch named for what
+// it is, with both ways to sign out named in full inside it.
+func TestAccountMenu(t *testing.T) {
+	out := renderString(t, Topbar(layoutProps("overview")))
+	i := strings.Index(out, `class="seg"`)
+	if i < 0 {
+		t.Fatal("the top bar has no theme switch")
+	}
+	start := strings.LastIndex(out[:i], "<details")
+	menu := out[start:]
+	menu = menu[:strings.Index(menu, "</details>")]
+	summary, items, _ := strings.Cut(menu, "</summary>")
+	if !strings.Contains(summary, "<span>Account</span>") || strings.Contains(summary, "Sign out") {
+		t.Errorf("the menu's button is not Account: %s", summary)
+	}
+	for _, want := range []string{">Sign out</button>", ">Sign out everywhere</button>"} {
+		if !strings.Contains(items, want) {
+			t.Errorf("the menu lacks %s", want)
+		}
 	}
 }

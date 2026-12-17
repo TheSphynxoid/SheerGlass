@@ -26,13 +26,16 @@ func (u *UI) platformNotifyPage(w http.ResponseWriter, r *http.Request, q *reque
 // platformNotifyWith renders the page with an answer.
 func (u *UI) platformNotifyWith(w http.ResponseWriter, r *http.Request, q *request, code int, ans notifyAnswer) {
 	cs, err := u.svc.BoxChannels(r.Context(), q.actor)
-	if err != nil {
+	if err != nil && ans.secret == nil {
 		internalError(w, err)
 		return
 	}
 	p := pages.NotifyProps{Layout: u.platformShell(r, q, "Box notifications", "platform-notify"), CSRF: q.csrf(),
 		CanChannels: true, Services: notify.ChannelServices, ChannelBase: boxChannelsBase, ChannelNote: pages.BoxChannelNote,
 		Notice: ans.notice, NewSecret: ans.secret, Test: ans.test}
+	if err != nil {
+		p.NotRead = notRead(r, err)
+	}
 	p.Channels, p.ChannelNames = channelRows(cs)
 	render(w, r, code, pages.PlatformNotify(p))
 }

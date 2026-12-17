@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -48,14 +49,35 @@ func when(t time.Time) string {
 	return t.Local().Format("Mon 2 Jan 15:04")
 }
 
-// appsPage lists the org's apps.
+// neverDeployed reports whether a is an app that exists and was never
+// deployed.
+func neverDeployed(a api.AppSummary) bool {
+	return a.Status == api.StatusNone && a.LatestDeployment == nil
+}
+
+// appsPage lists the org's apps. With ?new its New app dialog is open: the
+// button is a link to that, for a browser without scripts.
 func (u *UI) appsPage(w http.ResponseWriter, r *http.Request, q *request) {
-	u.appsPageWith(w, r, q, http.StatusOK, nil)
+	var v *pages.NewAppView
+	if r.URL.Query().Has("new") {
+		v = &pages.NewAppView{Open: true}
+	}
+	u.appsPageWith(w, r, q, http.StatusOK, nil, v)
+}
+
+// removedNote says that the app ?removed= names was removed, where its
+// removal leads; nil when it names none, or one that is there.
+func removedNote(r *http.Request, apps []api.AppSummary) *pages.Notice {
+	app := r.URL.Query().Get("removed")
+	if !regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`).MatchString(app) || contains(appNames(apps), app) {
+		return nil
+	}
+	return &pages.Notice{Section: "apps", Message: app + " was removed."}
 }
 
 // appsPageWith renders the Apps page; with d, its Deploy dialog open (a
-// preview, or a refusal).
-func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, d *pages.DeployDialogView) {
+// preview, or a refusal), with v its New app dialog.
+func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, d *pages.DeployDialogView, v *pages.NewAppView) {
 	ctx := r.Context()
 	apps, err := u.svc.Apps(ctx, q.actor)
 	if err != nil {
@@ -81,14 +103,22 @@ func (u *UI) appsPageWith(w http.ResponseWriter, r *http.Request, q *request, co
 		if d := a.LatestDeployment; d != nil {
 			row.DeployID, row.Deployed = d.ID, when(d.StartedAt)
 		} else {
-			row.Deployed = "never"
+			row.Deployed = "—"
 		}
 		rows = append(rows, row)
 	}
 	// Deploying a spec from here names its app in the spec: offered to
 	// whoever deploys on the organisation.
-	p := pages.AppsProps{Layout: u.shell(r, q, "Apps", "apps"), Rows: rows, CSRF: q.csrf(),
+	p := pages.AppsProps{Layout: u.shell(r, q, "Apps", "apps"), Rows: rows, CSRF: q.csrf(), Notice: removedNote(r, apps),
 		CanDeploy: q.actor.HoldsAll(authz.SetOf(authz.Deploy)), Deploy: d}
+	// A new app starts with its first secret, which somebody sets who may
+	// set any app's.
+	if q.actor.HoldsAll(authz.SetOf(authz.SecretsWrite)) {
+		if v == nil {
+			v = &pages.NewAppView{}
+		}
+		v.CSRF, p.New = q.csrf(), v
+	}
 	render(w, r, code, pages.Apps(p))
 }
 
@@ -172,8 +202,13 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	}
 	p := pages.AppProps{Layout: u.shell(r, q, title, "apps"), Section: sec, Name: app, CSRF: q.csrf(), SpecVersion: d.SpecVersion,
 		Domain: strings.Join(d.Domains, ", "), Node: d.Node, Telemetry: telemetry}
-	p.Layout.Context = pages.AppNav(app, sec)
+	p.NotDeployed = neverDeployed(d.AppSummary)
+	p.Layout.Context = pages.AppNav(app, sec, !p.NotDeployed)
 	p.Actions = u.appActions(r, q, app)
+	if p.NotDeployed {
+		p.Actions.Targets = nil // a move is for a deployed app
+		p.Actions.CanRemove = q.actor.HoldsAll(authz.SetOf(authz.AppManage, authz.SecretsWrite))
+	}
 	p.StatusKind, p.Status = appStatus(api.AppStatus{LatestDeployment: d.LatestDeployment}, states[app])
 	if p.Domain == "" {
 		p.Domain = "—"
@@ -202,18 +237,21 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	if err != nil {
 		return p, err
 	}
-	p.Deployments = deploymentRows(ds)
+	p.Deployments, p.Now = deploymentRows(ds), u.now()
 	p.Live = len(ds) > 0 && ds[0].State == api.DeployRunning
 	p.EventsURL = "/apps/" + url.PathEscape(app) + "/events"
 
 	// The env view and its services. Not being able to resolve it (a
 	// service refusal, say a secret that is gone) is said, not fatal.
-	env, err := u.svc.Env(ctx, q.actor, app)
-	switch {
-	case err == nil:
-		p.Env = envServices(env)
-	default:
-		_, p.EnvError = api.ErrorStatus(err)
+	// An app never deployed has none.
+	if !p.NotDeployed {
+		env, err := u.svc.Env(ctx, q.actor, app)
+		switch {
+		case err == nil:
+			p.Env = envServices(env)
+		default:
+			_, p.EnvError = api.ErrorStatus(err)
+		}
 	}
 	for _, s := range p.Env {
 		p.Services = append(p.Services, s.Name)
@@ -236,6 +274,9 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 		}
 	}
 
+	if p.NotDeployed && sec != pages.SecSettings && sec != pages.SecAudit {
+		return p, nil // the section says that it comes with a deploy
+	}
 	switch sec {
 	case pages.SecLogs:
 		// Without telemetry the panel reads the past hour from the nodes.
@@ -411,17 +452,17 @@ func deploymentRows(ds []api.Deployment) []pages.DeployRow {
 	rows := make([]pages.DeployRow, 0, len(ds))
 	for _, d := range ds {
 		row := pages.DeployRow{ID: d.ID, State: d.State, SpecVersion: d.SpecVersion, Actor: d.Actor,
-			Started: when(d.StartedAt), Error: d.Error, Commit: shortCommit(d.Commit)}
+			Started: when(d.StartedAt), At: d.StartedAt.UTC(), Error: d.Error, Commit: shortCommit(d.Commit)}
 		switch d.State {
 		case api.DeployRunning:
-			row.Kind, row.Word = components.BadgeAccent, "Running"
+			row.Kind, row.Word = components.StatusDeploying.Badge()
 			row.Took = "—"
 		case api.DeployDone:
-			row.Kind, row.Word = components.BadgeOK, "Done"
+			row.Kind, row.Word = components.StatusDone.Badge()
 		case api.DeployFailed:
-			row.Kind, row.Word = components.BadgeErr, "Failed"
+			row.Kind, row.Word = components.StatusFailed.Badge()
 		default:
-			row.Kind, row.Word = components.BadgeNeutral, d.State
+			row.Kind, row.Word = components.StatusUnknown.Badge()
 		}
 		if d.State != api.DeployRunning {
 			row.Took = "—"
@@ -439,17 +480,17 @@ func deploymentRows(ds []api.Deployment) []pages.DeployRow {
 func backupBadge(state string) (components.BadgeKind, string) {
 	switch state {
 	case backup.StateOff:
-		return components.BadgeNeutral, "Off"
+		return components.StatusOff.Badge()
 	case backup.StateFailed:
-		return components.BadgeErr, "Failed"
+		return components.StatusFailed.Badge()
 	case backup.StateUnverified:
-		return components.BadgeWarn, "Unverified"
+		return components.StatusUnverified.Badge()
 	case backup.StateProtectedOffbox:
-		return components.BadgeOK, "Protected off-box"
+		return components.StatusProtected.Badge()
 	case backup.StateOnBoxOnly:
-		return components.BadgeWarn, "On-box only"
+		return components.StatusOnBoxOnly.Badge()
 	}
-	return components.BadgeNeutral, state
+	return components.StatusUnknown.Badge()
 }
 
 // backupRow is backup status b as a row.
@@ -486,18 +527,22 @@ func (u *UI) appKnown(w http.ResponseWriter, r *http.Request, a api.Actor, app s
 	return true
 }
 
-// renderTimeline is the deployment timeline as the fragment an event
-// carries, with whether the latest deployment is still running.
-func (u *UI) renderTimeline(ctx context.Context, a api.Actor, app, csrf string) (string, bool, error) {
+// timeline is an app's deployments as the timeline's rows, with whether the
+// latest is still running.
+func (u *UI) timeline(ctx context.Context, a api.Actor, app string) ([]pages.DeployRow, bool, error) {
 	ds, err := u.svc.Deployments(ctx, a, app, timelineDeployments)
 	if err != nil {
-		return "", false, err
+		return nil, false, err
 	}
+	return deploymentRows(ds), len(ds) > 0 && ds[0].State == api.DeployRunning, nil
+}
+
+// renderTimeline is rows as the fragment an event carries. Its relative
+// times change as time goes by, so the stream compares rows, never this.
+func (u *UI) renderTimeline(ctx context.Context, app, csrf string, rows []pages.DeployRow) (string, error) {
 	var buf bytes.Buffer
-	if err := pages.DeploymentTimeline(pages.TimelineProps{App: app, CSRF: csrf, Rows: deploymentRows(ds)}).Render(ctx, &buf); err != nil {
-		return "", false, err
-	}
-	return buf.String(), len(ds) > 0 && ds[0].State == api.DeployRunning, nil
+	err := pages.DeploymentTimeline(pages.TimelineProps{App: app, CSRF: csrf, Now: u.now(), Rows: rows}).Render(ctx, &buf)
+	return buf.String(), err
 }
 
 // appEvents streams the deployment timeline: a `deployment` event with the
@@ -515,7 +560,12 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 	if !u.appKnown(w, r, q.actor, app) {
 		return
 	}
-	last, running, err := u.renderTimeline(r.Context(), q.actor, app, q.csrf())
+	last, running, err := u.timeline(r.Context(), q.actor, app)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	page, err := u.renderTimeline(r.Context(), app, q.csrf(), last)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -524,7 +574,7 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 	if !ok {
 		return
 	}
-	if s.event("deployment", last) != nil {
+	if s.event("deployment", page) != nil {
 		return
 	}
 	if !running {
@@ -550,7 +600,10 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
 				return
 			}
-			cur, running, err := u.renderTimeline(r.Context(), q.actor, app, q.csrf())
+			cur, running, err := u.timeline(r.Context(), q.actor, app)
+			if err == nil {
+				page, err = u.renderTimeline(r.Context(), app, q.csrf(), cur)
+			}
 			if err != nil {
 				if msg := err.Error(); msg != lastErr {
 					lastErr = msg
@@ -563,9 +616,9 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 				continue
 			}
 			lastErr = ""
-			if cur != last {
+			if !slices.Equal(cur, last) {
 				last = cur
-				if s.event("deployment", cur) != nil {
+				if s.event("deployment", page) != nil {
 					return
 				}
 			}

@@ -86,11 +86,11 @@ templ Updates(p UpdatesProps) {
 					<dt>Automatic patch updates</dt>
 					<dd>
 						if p.View.AutoPatch {
-							@components.Badge(components.BadgeOK, "On")
+							@components.StatusBadge(components.StatusOn)
 						} else {
-							@components.Badge(components.BadgeNeutral, "Off")
+							@components.StatusBadge(components.StatusOff)
 						}
-						<a href="/settings/general">Change in Settings</a>
+						<a class="link" href="/settings/general">Change in Settings</a>
 					</dd>
 				}
 			</dl>
@@ -172,7 +172,7 @@ templ updateStatusBody(v UpdateView) {
 		}
 	} else if v.Pending != "" {
 		<p>
-			@components.Badge(components.BadgeAccent, "Requested")
+			@components.StatusBadge(components.StatusRequested)
 			<code>{ v.Pending }</code>
 		</p>
 		if v.StuckHint != "" {

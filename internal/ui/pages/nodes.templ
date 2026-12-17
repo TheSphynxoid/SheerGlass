@@ -36,24 +36,15 @@ type NodesProps struct {
 	Notice *Notice
 }
 
-func loginBadge(login string) components.BadgeKind {
+// loginStatus is whether a node is logged in to the image registry.
+func loginStatus(login string) components.Status {
 	switch login {
 	case "yes":
-		return components.BadgeOK
+		return components.StatusLoggedIn
 	case "no":
-		return components.BadgeWarn
+		return components.StatusNotLoggedIn
 	}
-	return components.BadgeNeutral
-}
-
-func loginWord(login string) string {
-	switch login {
-	case "yes":
-		return "Logged in"
-	case "no":
-		return "Not logged in"
-	}
-	return "Unknown"
+	return components.StatusUnknown
 }
 
 // Nodes lists the nodes with their health, registry login and data volume,
@@ -88,16 +79,16 @@ templ Nodes(p NodesProps) {
 								</td>
 								<td>
 									if n.Online {
-										@components.Badge(components.BadgeOK, "Online")
+										@components.StatusBadge(components.StatusOnline)
 									} else {
-										@components.Badge(components.BadgeErr, "Offline")
+										@components.StatusBadge(components.StatusOffline)
 									}
 								</td>
 								<td>{ n.Arch }</td>
 								<td>{ n.Location }</td>
 								<td>{ n.Availability }</td>
 								<td class="cell-muted">{ n.Seen }</td>
-								<td>@components.Badge(loginBadge(n.Login), loginWord(n.Login))</td>
+								<td>@components.StatusBadge(loginStatus(n.Login))</td>
 								<td>
 									{ n.Used }
 									if n.HasSize {

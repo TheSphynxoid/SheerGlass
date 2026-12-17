@@ -51,7 +51,7 @@ func TestPipeCopiesWithoutShowingValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hold.Summary != "copy KEY from api to web" {
+	if hold.Summary != "copy `KEY` from `api` to `web`" {
 		t.Errorf("summary = %q", hold.Summary)
 	}
 	if _, err := h.vault.Resolve(context.Background(), allApps(h.st, org), "web", "KEY"); err == nil {
@@ -103,7 +103,7 @@ func TestPipeCopyToBackupSecretIsHeldAndMasked(t *testing.T) {
 	h.putSecret(t, "api", "KEY", pipeValue)
 	id := h.heldID(t, "PUT", "/v1/backups/secrets/TARGET_PASSWORD", `{"from":"api/KEY"}`)
 	hold, _ := h.st.Hold(context.Background(), id)
-	if !strings.HasPrefix(hold.Summary, "copy KEY from api to ") {
+	if !strings.HasPrefix(hold.Summary, "copy `KEY` from `api` to ") {
 		t.Errorf("summary = %q", hold.Summary)
 	}
 	// A backup secret sent as a value is held masked too: no value is stored.
@@ -276,7 +276,8 @@ func TestFillInRequest(t *testing.T) {
 }
 
 // resolveRef reads another secret: it may be called only from the two
-// methods that write a secret in SheerGlass, so no URL, registry or webhook
+// methods that write a secret in SheerGlass (setSecret is SetSecret's and
+// MakeApp's), so no URL, registry or webhook
 // field ever takes a reference.
 func TestPipesOnlyInward(t *testing.T) {
 	files, err := astcheck.ParseDir(".")
@@ -306,7 +307,7 @@ func TestPipesOnlyInward(t *testing.T) {
 		}
 	}
 	slices.Sort(callers)
-	if want := []string{"SetBackupSecret", "SetSecret"}; !slices.Equal(callers, want) {
+	if want := []string{"SetBackupSecret", "setSecret"}; !slices.Equal(callers, want) {
 		t.Errorf("resolveRef is called from %v, want only %v", callers, want)
 	}
 }

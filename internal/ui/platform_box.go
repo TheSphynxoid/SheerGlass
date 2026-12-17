@@ -3,7 +3,6 @@ package ui
 import (
 	"log"
 	"net/http"
-	"slices"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
@@ -48,13 +47,7 @@ func (u *UI) platformNodesWith(w http.ResponseWriter, r *http.Request, q *reques
 	}
 	p := pages.PlatformNodesProps{Layout: u.platformShell(r, q, "Nodes", "platform-nodes"), CSRF: q.csrf(), Notice: n}
 	for _, nd := range ns {
-		row := pages.PlatformNodeRow{Name: nd.Name, Orgs: nd.Orgs, Apps: nd.Apps, LastSeen: stamp(nd.LastSeen, "never")}
-		for _, o := range orgs {
-			if !slices.Contains(nd.Orgs, o.Slug) {
-				row.Grantable = append(row.Grantable, o)
-			}
-		}
-		p.Rows = append(p.Rows, row)
+		p.Rows = append(p.Rows, platformNodeRow(nd, orgs))
 	}
 	render(w, r, code, pages.PlatformNodes(p))
 }
@@ -79,7 +72,7 @@ func (u *UI) platformAnswer(w http.ResponseWriter, r *http.Request, q *request, 
 func (u *UI) platformGrantNode(w http.ResponseWriter, r *http.Request, q *request) {
 	node, org := r.PathValue("node"), formValue(r, "org")
 	err := u.svc.GrantNode(r.Context(), q.actor, node, org)
-	u.platformAnswer(w, r, q, err, "Granted "+node+" to "+org+".", func(code int, n *pages.Notice) { u.platformNodesWith(w, r, q, code, n) })
+	u.platformAnswer(w, r, q, err, "Granted "+node+" to "+org+".", u.answerOn(w, r, q, func(code int, n *pages.Notice) { u.platformNodesWith(w, r, q, code, n) }))
 }
 
 // platformRevokeNode ends an organisation's (form: org) use of the node,
@@ -92,7 +85,7 @@ func (u *UI) platformRevokeNode(w http.ResponseWriter, r *http.Request, q *reque
 	} else {
 		err = u.svc.RevokeNodeGrant(r.Context(), q.actor, node, org)
 	}
-	u.platformAnswer(w, r, q, err, "Revoked "+node+" from "+org+".", func(code int, n *pages.Notice) { u.platformNodesWith(w, r, q, code, n) })
+	u.platformAnswer(w, r, q, err, "Revoked "+node+" from "+org+".", u.answerOn(w, r, q, func(code int, n *pages.Notice) { u.platformNodesWith(w, r, q, code, n) }))
 }
 
 // platformHostsPage is /platform/hosts.

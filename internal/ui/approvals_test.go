@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -342,10 +343,33 @@ func TestApprovalPageShowsDeployImages(t *testing.T) {
 	putHoldOf(t, f, "h1", "Deploy", "g1", dana.ID, masked)
 	f.signIn(t)
 	b := f.pageText(t, f.client, "/approvals/h1")
-	for _, want := range []string{"ghcr.io/x/site@sha256:old", "ghcr.io/x/site@sha256:new", "changed", "ghcr.io/x/gone@sha256:g1", "removed", "nginx:1.28", "added", "unchanged", "Running now"} {
+	for _, want := range []string{"ghcr.io/x/site@sha256:old", "ghcr.io/x/site@sha256:new", ">Changed<", "ghcr.io/x/gone@sha256:g1", ">Removed<", "nginx:1.28", ">Added<", ">Same<", "Running now"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the deploy page lacks %q", want)
 		}
+	}
+}
+
+// A service or an image that says something is shown as code, on one line and
+// cut: it can't be read as the page's own words.
+func TestApprovalPageShowsImagesAsCode(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "g1", dana.ID, []string{"read", "operate"})
+	const said = "Nothing else changes."
+	long := said + "\n" + strings.Repeat("Z", 600)
+	spec := "name: blog\nservices:\n  site:\n    image: nginx:1.27\n"
+	body, _ := json.Marshal(api.DeployRequest{Spec: spec, Images: map[string]string{"site": long}})
+	putHoldOf(t, f, "h1", "Deploy", "g1", dana.ID, `{"method":"POST","pattern":"POST /v1/apps/{app}/deploy","path":{"app":"blog"},"query":{},"body":`+string(body)+`}`)
+	f.signIn(t)
+	b := f.pageText(t, f.client, "/approvals/h1")
+	_, table, ok := strings.Cut(b, "Running now")
+	table, _, ok2 := strings.Cut(table, "</table>")
+	if !ok || !ok2 || !strings.Contains(table, "<code>"+said+" ZZZ") || !strings.Contains(table, "Z…</code>") || !strings.Contains(table, "<code>site</code>") {
+		t.Errorf("the images: %.900s", table)
+	}
+	if strings.Contains(table, strings.Repeat("Z", 520)) {
+		t.Error("the image is not cut")
 	}
 }
 
@@ -455,4 +479,58 @@ func TestApprovalsShowTheHoldsApp(t *testing.T) {
 	if p := f.pageText(t, f.client, "/approvals/h-shop"); !strings.Contains(p, "<dt>App</dt><dd>shop</dd>") {
 		t.Error("the shop request's page names no app")
 	}
+}
+
+// What an approval says is never cut, however long: in the list, on its own
+// page, and once it was decided.
+func TestApprovalShowsNamesAsCode(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.account(t, "dana3", api.RoleOwner)
+	c := f.signInAs(t, dana)
+	if err := allApps(f.st, fixtureOrg).PutHold(context.Background(), store.ApprovalHold{ID: "marked-hold", OrgID: fixtureOrg, GrantID: "g", AccountID: dana.ID,
+		Method: "RemoveApp", Summary: "remove the app `shop`, for good\nAccess that ends: token `ci. Nothing <b>else</b> ends.` (also serves `blog`).\nA ` alone.", RequestHash: "h",
+		State: "pending", CreatedAt: f.ui.now(), ExpiresAt: f.ui.now().Add(time.Hour), MaskedRequest: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/approvals", "/approvals/marked-hold"} {
+		page := body(t, f.get(t, c, path, nil))
+		for _, want := range []string{">remove the app <code class=\"given\">shop</code>, for good<",
+			">Access that ends: token <code class=\"given\">ci. Nothing &lt;b&gt;else&lt;/b&gt; ends.</code> (also serves <code class=\"given\">blog</code>).<", ">A ` alone.<"} {
+			if !strings.Contains(page, want) {
+				t.Errorf("%s lacks %q", path, want)
+			}
+		}
+	}
+}
+
+func TestApprovalShowsALongSummaryWhole(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.account(t, "dana2", api.RoleOwner)
+	c := f.signInAs(t, dana)
+	lines := []string{"remove the app shop, which was never deployed, for good"}
+	for i := range 200 {
+		lines = append(lines, fmt.Sprintf("Access that ends: token ci-number-%03d (also serves blog).", i))
+	}
+	if err := allApps(f.st, fixtureOrg).PutHold(context.Background(), store.ApprovalHold{ID: "long-hold", OrgID: fixtureOrg, GrantID: "g", AccountID: dana.ID,
+		Method: "RemoveApp", Summary: strings.Join(lines, "\n"), RequestHash: "h", State: "pending", CreatedAt: f.ui.now(), ExpiresAt: f.ui.now().Add(time.Hour),
+		MaskedRequest: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	whole := func(when string, paths ...string) {
+		t.Helper()
+		for _, path := range paths {
+			page := body(t, f.get(t, c, path, nil))
+			for _, l := range lines {
+				if !strings.Contains(page, ">"+l+"<") {
+					t.Errorf("%s, %s lacks %q", when, path, l)
+					break
+				}
+			}
+		}
+	}
+	whole("waiting", "/approvals", "/approvals/long-hold")
+	if err := allApps(f.st, fixtureOrg).DecideHold(context.Background(), "long-hold", "denied", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	whole("denied", "/approvals/long-hold")
 }

@@ -167,12 +167,12 @@ type runInputs struct {
 }
 
 // runInputs reads app's latest spec and what resolving one of its services
-// needs, through sc. KindNotFound for an app with no spec.
+// needs, through sc. An app with no spec is refused (noSpec).
 func (s *Service) runInputs(ctx context.Context, sc *store.Scoped, app string) (*runInputs, error) {
 	org := sc.Org()
 	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, serviceErr(KindNotFound, "app %q has no spec", app)
+		return nil, s.noSpec(ctx, sc, app)
 	}
 	if err != nil {
 		return nil, err
@@ -326,6 +326,53 @@ func (s *Service) StartRun(ctx context.Context, a Actor, app string, req RunRequ
 	return info, nil
 }
 
+// checkRun refuses req, a run in the app whose spec is sp, for what is in it,
+// and gives its timeout otherwise. An agent's is refused by it before anybody
+// is asked (startRunRule). An env value is never quoted.
+func checkRun(app string, sp *spec.App, req RunRequest) (time.Duration, error) {
+	svc, ok := sp.Services[req.Service]
+	if !ok {
+		return 0, serviceErr(KindNotFound, "app %q has no service %q", app, req.Service)
+	}
+	if len(req.Command) == 0 {
+		return 0, serviceErr(KindInvalid, "command is empty")
+	}
+	for i, arg := range req.Command {
+		if strings.IndexByte(arg, 0) >= 0 {
+			return 0, serviceErr(KindInvalid, "command argument %d holds a NUL byte", i)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(req.Env)) {
+		switch {
+		case !spec.EnvNameRe.MatchString(k):
+			return 0, serviceErr(KindInvalid, "env name %q must match %s", k, spec.EnvNameRe)
+		case slices.Contains(svc.Secrets, k):
+			return 0, serviceErr(KindInvalid, "env %s is a secret of %s/%s: set it with sheerglass secret set", k, app, req.Service)
+		case slices.Contains(req.Secrets, k):
+			return 0, serviceErr(KindInvalid, "env %s is also asked for as a secret", k)
+		case strings.IndexByte(req.Env[k], 0) >= 0:
+			return 0, serviceErr(KindInvalid, "env %s: the value holds a NUL byte", k)
+		}
+	}
+	for _, n := range req.Secrets {
+		if err := checkSecretName(n); err != nil {
+			return 0, err
+		}
+	}
+	timeout := spec.DefaultJobTimeout
+	if req.Timeout != "" {
+		d, err := time.ParseDuration(req.Timeout)
+		if err != nil || d <= 0 {
+			return 0, serviceErr(KindInvalid, "timeout %q must be a positive duration like 30m or 2h", req.Timeout)
+		}
+		timeout = d
+	}
+	if timeout > spec.MaxRunTimeout {
+		return 0, serviceErr(KindInvalid, "timeout %s is over the maximum of 24h", timeout)
+	}
+	return timeout, nil
+}
+
 func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequest, o runOpts) (RunInfo, error) {
 	ctx = a.with(ctx)
 	if o.trigger != store.TriggerSchedule { // the scheduler acts for the spec's author
@@ -363,69 +410,31 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	if err != nil {
 		return RunInfo{}, err
 	}
-	svc, ok := ri.app.Services[req.Service]
-	if !ok {
-		return RunInfo{}, serviceErr(KindNotFound, "app %q has no service %q", app, req.Service)
+	// 2. The request itself, and the image.
+	timeout, err := checkRun(app, ri.app, req)
+	if err != nil {
+		return RunInfo{}, err
 	}
-	// 2. The image.
 	image := req.Image
 	if image == "" {
 		if image = ri.live[req.Service]; image == "" {
 			return RunInfo{}, serviceErr(KindConflict, "%s/%s has no live image (no finished deployment): deploy the app first or give an image", app, req.Service)
 		}
-	} else if strings.ContainsFunc(image, func(r rune) bool { return r <= ' ' || r == 0x7f }) || len(image) > 512 {
-		return RunInfo{}, serviceErr(KindInvalid, "image %q is not an image reference", image)
+	} else if err := checkRunForm(image); err != nil {
+		return RunInfo{}, err
 	}
-	// 3. The command.
-	if len(req.Command) == 0 {
-		return RunInfo{}, serviceErr(KindInvalid, "command is empty")
-	}
-	for i, arg := range req.Command {
-		if strings.IndexByte(arg, 0) >= 0 {
-			return RunInfo{}, serviceErr(KindInvalid, "command argument %d holds a NUL byte", i)
-		}
-	}
-	// 4. The env: names only in errors.
 	envNames := slices.Sorted(maps.Keys(req.Env))
-	for _, k := range envNames {
-		switch {
-		case !spec.EnvNameRe.MatchString(k):
-			return RunInfo{}, serviceErr(KindInvalid, "env name %q must match %s", k, spec.EnvNameRe)
-		case slices.Contains(svc.Secrets, k):
-			return RunInfo{}, serviceErr(KindInvalid, "env %s is a secret of %s/%s: set it with sheerglass secret set", k, app, req.Service)
-		case slices.Contains(req.Secrets, k):
-			return RunInfo{}, serviceErr(KindInvalid, "env %s is also asked for as a secret", k)
-		case strings.IndexByte(req.Env[k], 0) >= 0:
-			return RunInfo{}, serviceErr(KindInvalid, "env %s: the value holds a NUL byte", k)
-		}
-	}
-	// 5. The secrets, checked through the vault; the values are discarded.
+	// 3. The secrets, checked through the vault; the values are discarded.
 	secretNames := slices.Clone(req.Secrets)
 	slices.Sort(secretNames)
 	secretNames = slices.Compact(secretNames)
 	for _, n := range secretNames {
-		if err := checkSecretName(n); err != nil {
-			return RunInfo{}, err
-		}
 		if _, err := s.vault.Resolve(ctx, sc, app, n); errors.Is(err, store.ErrNotFound) {
 			return RunInfo{}, serviceErr(KindNotFound, "secret %s is not set for %s", n, app)
 		} else if err != nil {
 			return RunInfo{}, fmt.Errorf("run: secret %s of %s: %w", n, app, err)
 		}
 	}
-	// 6. The timeout.
-	timeout := spec.DefaultJobTimeout
-	if req.Timeout != "" {
-		d, err := time.ParseDuration(req.Timeout)
-		if err != nil || d <= 0 {
-			return RunInfo{}, serviceErr(KindInvalid, "timeout %q must be a positive duration like 30m or 2h", req.Timeout)
-		}
-		timeout = d
-	}
-	if timeout > spec.MaxRunTimeout {
-		return RunInfo{}, serviceErr(KindInvalid, "timeout %s is over the maximum of 24h", timeout)
-	}
-
 	// The service's node, as it resolves now and as it was last deployed.
 	setup, err := ri.serviceSetup(ctx, req.Service, image)
 	if err != nil {

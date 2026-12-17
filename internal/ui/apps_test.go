@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,6 +295,40 @@ func TestDeploymentTimelineSSE(t *testing.T) {
 		}
 	case <-time.After(testwait.Ceiling):
 		t.Error("the stream did not end")
+	}
+}
+
+// Time going by changes the timeline's words, but is no event: each would
+// replace the table under the person's hands, focus and open menus included.
+func TestDeploymentTimelineSSEIgnoresTheClock(t *testing.T) {
+	f := newSecretsFixtureUI(t, func(o *Options) { o.StreamEvery = time.Millisecond })
+	start := time.Now()
+	var looks atomic.Int64
+	f.ui.now = func() time.Time { return start.Add(time.Duration(looks.Add(1)) * time.Hour) }
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // a ceiling only
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.hs.URL+"/apps/galerie/events", nil)
+	res, err := f.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	ch := readEvents(res)
+	if ev := nextEvent(t, ch); ev.name != "deployment" || !strings.Contains(ev.data, "1 h ago") {
+		t.Fatalf("first event = %+v", ev)
+	}
+	testwait.For(t, "the stream to look again", func() bool { return looks.Load() > 5 })
+	ds, err := allApps(f.st, fixtureOrg).Deployments(context.Background(), "galerie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := ds[0]
+	dep.State, dep.FinishedAt = api.DeployDone, time.Now()
+	if err := allApps(f.st, fixtureOrg).PutDeployment(context.Background(), dep); err != nil {
+		t.Fatal(err)
+	}
+	if ev := nextEvent(t, ch); ev.name != "deployment" || !strings.Contains(ev.data, `data-state="done"`) {
+		t.Fatalf("second event = %+v, want the deployment done", ev)
 	}
 }
 

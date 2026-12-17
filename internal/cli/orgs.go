@@ -91,7 +91,7 @@ func (c *CLI) orgsDelete(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(c.Stdout, "delete this organisation with its members, invites and tokens (it must have no apps)")
+	fmt.Fprintln(c.Stdout, "delete this organisation with its members, invites and tokens (it must have no apps, also none that were never deployed)")
 	if !*yes {
 		if !stdinIsTerminal(c.Stdin) {
 			fmt.Fprintln(c.Stdout, "nothing changed: pass --yes to delete")

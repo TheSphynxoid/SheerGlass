@@ -494,8 +494,10 @@ func TestCreateRenameDeleteOrg(t *testing.T) {
 	if !strings.Contains(err.Error(), "1 app") {
 		t.Errorf("message %q does not name the count", err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM specs WHERE org_id=?`, o.ID); err != nil {
-		t.Fatal(err)
+	for _, table := range []string{"specs", "apps"} {
+		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `DELETE FROM `+table+` WHERE org_id=?`, o.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// And while it has nodes.
 	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO node_grants(node_id, org_id, created_at, created_by) VALUES('n1', ?, 0, 'test')`, o.ID); err != nil {
@@ -823,4 +825,41 @@ func TestExistingAccountJoins(t *testing.T) {
 	_, err = svc.JoinOrg(ctx, Actor{Org: other.ID, Name: "gus", Account: gus.ID, Source: audit.SourceCLI}, again)
 	wantKind(t, "no own sign-in", err, KindForbidden)
 	unused("no own sign-in", again)
+}
+
+// An organisation with an app that was never deployed isn't deleted, with
+// its secrets; the refusal names the app and how to remove it, and then it
+// goes.
+func TestDeleteOrgCountsUndeployedApps(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	if _, err := f.st.EnsureOrg(ctx, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	acc := putMember(t, f.st, "acme", "olga", RoleOwner, false)
+	a := Actor{Org: "acme", Name: "olga", Account: acc.ID, Source: SourceCLI, Access: testAccess("acme", acc.ID, RoleOwner)}
+	if err := svc.SetSecret(ctx, a, "shpo", "API_KEY", "v4lue"); err != nil {
+		t.Fatal(err)
+	}
+	err := svc.DeleteOrg(ctx, a)
+	wantKind(t, "with an app that was never deployed", err, KindConflict)
+	for _, want := range []string{"1 app", "shpo", "sheerglass apps remove"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q lacks %q", err, want)
+		}
+	}
+	if v, err := f.vault.Resolve(ctx, allApps(f.st, "acme"), "shpo", "API_KEY"); err != nil || v != "v4lue" {
+		t.Fatalf("its secret after the refusal: %v", err)
+	}
+	p, err := svc.PlanRemoveApp(ctx, a, "shpo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RemoveApp(ctx, a, "shpo", p.Digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteOrg(ctx, a); err != nil {
+		t.Errorf("without apps: %v", err)
+	}
 }

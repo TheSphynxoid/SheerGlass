@@ -3,6 +3,7 @@ package ui
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"strings"
@@ -10,7 +11,9 @@ import (
 	"github.com/a-h/templ"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -46,9 +49,9 @@ func (u *UI) inboxPageWith(w http.ResponseWriter, r *http.Request, q *request, c
 	if q.sess.Org == api.PlatformSessionOrg {
 		p.Layout = u.platformShell(r, q, "Inbox", "")
 	} else {
-		p.Layout = u.shell(r, q, "Inbox", "")
+		p.Layout, p.Channels = u.shell(r, q, "Inbox", "notify"), u.mayNotify(r, q)
 	}
-	p.Unread = p.Layout.Unread
+	p.Unread = p.Layout.Unread.Count
 	ns, err := u.svc.Inbox(ctx, q.actor, api.InboxQuery{Org: f.Org, App: f.App, Severity: f.Severity, Unread: f.Unread})
 	if err != nil {
 		c, _ := api.ErrorStatus(err)
@@ -93,6 +96,17 @@ func (u *UI) inboxPageWith(w http.ResponseWriter, r *http.Request, q *request, c
 		}
 	}
 	render(w, r, code, pages.Inbox(p))
+}
+
+// mayNotify reports whether q's actor may open the channels and rules: what
+// that page's route asks for.
+func (u *UI) mayNotify(r *http.Request, q *request) bool {
+	for _, p := range []authz.Permission{authz.NotifyRead, authz.AppRead} {
+		if u.svc.Admit(r.Context(), q.actor, api.Check{Kind: api.CheckFilter, Perm: p}, "") != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // inboxLink is a notification's link as the page links it: a path of this
@@ -153,15 +167,39 @@ func (u *UI) deleteMute(w http.ResponseWriter, r *http.Request, q *request) {
 	u.inboxAnswer(w, r, q, u.svc.DeleteMute(r.Context(), q.actor, r.PathValue("id")))
 }
 
-// unread is the shell's bell count: the person's unread notifications, 0
-// when they cannot be read (logged).
-func (u *UI) unread(ctx context.Context, a api.Actor) int {
+// unreadOf is a's unread notifications, across their organisations.
+func (u *UI) unreadOf(ctx context.Context, a api.Actor) (components.Unread, error) {
 	n, err := u.svc.UnreadCount(ctx, a)
+	if err != nil || n == 0 {
+		return components.Unread{}, err
+	}
+	// One is enough to know.
+	cs, err := u.svc.Inbox(ctx, a, api.InboxQuery{Severity: string(notify.Critical), Unread: true, Limit: 1})
+	return components.Unread{Count: n, Critical: len(cs) > 0}, err
+}
+
+// unread is the shell's sign: the person's unread notifications, none when
+// they cannot be read (logged).
+func (u *UI) unread(ctx context.Context, a api.Actor) components.Unread {
+	n, err := u.unreadOf(ctx, a)
 	if err != nil {
 		if code, _ := api.ErrorStatus(err); code == http.StatusInternalServerError {
 			log.Printf("sheerglassd: ui: unread notifications for the bell: %v", err)
 		}
-		return 0
+		return components.Unread{}
 	}
 	return n
+}
+
+// unreadNow answers app.js, which keeps the sign right while a page is open.
+// It has the words too, so that only components.Unread makes them. An error
+// is an error, not 0: the page then leaves the sign as it is.
+func (u *UI) unreadNow(w http.ResponseWriter, r *http.Request, q *request) {
+	n, err := u.unreadOf(r.Context(), q.actor)
+	if err != nil {
+		serviceRefusal(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"count": n.Label(), "critical": n.Critical, "said": n.Said()})
 }

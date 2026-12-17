@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 )
@@ -22,6 +23,7 @@ type DeployRow struct {
 	SpecVersion int
 	Actor       string
 	Started     string
+	At          time.Time // when it started, for the timeline
 	Took        string
 	Error       string
 	// Commit is the git commit the deployment came from, shortened; "—"
@@ -106,6 +108,9 @@ type AppProps struct {
 	CSRF        string
 	StatusKind  components.BadgeKind
 	Status      string
+	// NotDeployed is an app that only holds secrets so far: it has no spec,
+	// no deployment and nothing that runs.
+	NotDeployed bool
 	SpecVersion int
 	Domain      string
 	Node        string
@@ -115,6 +120,7 @@ type AppProps struct {
 	// was built by an older SheerGlass ("" otherwise).
 	OlderBuild  string
 	Deployments []DeployRow
+	Now time.Time // what the deployments' ages count from
 	// Live is whether the latest deployment is still running: only then
 	// does the timeline connect to its event stream.
 	Live      bool
@@ -123,6 +129,9 @@ type AppProps struct {
 	EnvError  string // why the env view is missing; empty when it is there
 	Services  []string
 	Secrets   []SecretRow
+	// SecretDelete, when set, is the question before one of them is
+	// deleted, shown open.
+	SecretDelete *SecretDeleteView
 	Backups   []BackupRow
 	// Telemetry is whether logs and metrics exist. MetricsURL and LogsURL
 	// are then the chart's data and the log stream.
@@ -213,11 +222,19 @@ func SectionLabel(sec string) string {
 	return sec
 }
 
-// AppNav is the sidebar inside app, with sec current.
-func AppNav(app, sec string) *components.NavContext {
+// undeployedSections are the sections of an app that was never deployed.
+// The others show what a deploy brings.
+var undeployedSections = map[string]bool{SecOverview: true, SecEnv: true, SecSettings: true, SecAudit: true}
+
+// AppNav is the sidebar inside app, with sec current; deployed is whether
+// the app ever was.
+func AppNav(app, sec string, deployed bool) *components.NavContext {
 	c := &components.NavContext{Back: components.NavItem{Key: "apps", Label: "← All apps", Href: "/apps", Icon: "arrow-left"},
 		Title: app, Active: sec}
 	for _, it := range appSections {
+		if !deployed && !undeployedSections[it.Key] {
+			continue
+		}
 		it.Href = SectionPath(app, it.Key)
 		c.Items = append(c.Items, it)
 	}
@@ -253,42 +270,100 @@ func appPath(app, rest string) string { return "/apps/" + url.PathEscape(app) + 
 // App is one section of an app's pages, under the app's sidebar.
 templ App(p AppProps) {
 	@components.Layout(p.Layout) {
-		if p.Section == SecOverview || p.Section == "" {
-			@AppHeader(p, "spec v"+strconv.Itoa(p.SpecVersion))
-		} else {
+		if p.Section != SecOverview && p.Section != "" {
 			@AppHeader(p, SectionLabel(p.Section))
+		} else if p.NotDeployed {
+			@AppHeader(p, "")
+		} else {
+			@AppHeader(p, "spec v"+strconv.Itoa(p.SpecVersion))
 		}
-		switch p.Section {
-			case SecDeployments:
-				@DeploymentsPanel(p)
-			case SecDomains:
-				@DomainsPanel(p)
-			case SecEnv:
-				@EnvPanel(p)
-				@SecretsPanel(p)
-			case SecResources:
-				@ResourcesPanel(p)
-			case SecBackups:
-				@BackupsPanel(p)
-			case SecRuns:
-				if p.Run != nil {
-					@RunPanel(p)
-				} else {
-					@RunsPanel(p)
-				}
-			case SecLogs:
-				@MetricsPanel(p)
-				@LogsPanel(p)
-			case SecSettings:
-				@SpecPanel(p)
-				if p.People != nil {
-					@PeoplePanel(p)
-				}
-			case SecAudit:
-				@AppAuditPanel(p)
-			default:
-				@AppOverview(p)
+		if p.NotDeployed {
+			@undeployedSection(p)
+		} else {
+			@deployedSection(p)
 		}
+	}
+}
+
+// undeployedSection is a section of an app that was never deployed.
+templ undeployedSection(p AppProps) {
+	switch p.Section {
+		case SecOverview, "":
+			<section class="panel" aria-labelledby="undeployed-h">
+				<h2 id="undeployed-h" class="section-title">Status</h2>
+				<p class="panel-note">
+					@components.StatusBadge(components.StatusNotDeployed)
+					{ " " + p.Name + " exists and keeps its secrets, but nothing of it runs yet." }
+				</p>
+				<p class="panel-note">
+					To deploy it, run <code>sheerglass deploy</code> in the folder of its sheerglass.yaml. The file has to say <code>{ "name: " + p.Name }</code>.
+					if p.Actions.CanDeploy {
+						{ " You can also paste the file here: choose Deploy a new spec under Actions." }
+					}
+				</p>
+				<p class="panel-note note-link">
+					<a class="link" href={ templ.SafeURL(SectionPath(p.Name, SecEnv)) }>
+						<span>Its secrets</span>
+						@components.Icon("arrow-right")
+					</a>
+				</p>
+			</section>
+		case SecEnv:
+			<section id="env-panel" class="panel" aria-labelledby="env-h">
+				<h2 id="env-h" class="section-title">Environment</h2>
+				<p class="panel-note">The environment comes from the spec, with the first deploy.</p>
+			</section>
+			@SecretsPanel(p)
+		case SecAudit:
+			@AppAuditPanel(p)
+		case SecSettings:
+			<section class="panel" aria-labelledby="spec-h">
+				<h2 id="spec-h" class="section-title">Spec</h2>
+				<p class="panel-note">The spec comes with the first deploy.</p>
+			</section>
+			if p.People != nil {
+				@PeoplePanel(p)
+			}
+		default:
+			<section class="panel" aria-labelledby="undeployed-h">
+				<h2 id="undeployed-h" class="section-title">{ SectionLabel(p.Section) }</h2>
+				<p class="panel-note">{ p.Name + " has to be deployed first: there is nothing to show here until then." }</p>
+			</section>
+	}
+}
+
+// deployedSection is a section of an app that was deployed.
+templ deployedSection(p AppProps) {
+	switch p.Section {
+		case SecDeployments:
+			@DeploymentsPanel(p)
+		case SecDomains:
+			@DomainsPanel(p)
+		case SecEnv:
+			@EnvPanel(p)
+			@SecretsPanel(p)
+		case SecResources:
+			@ResourcesPanel(p)
+		case SecBackups:
+			@BackupsPanel(p)
+		case SecRuns:
+			if p.Run != nil {
+				@RunPanel(p)
+			} else {
+				@RunsPanel(p)
+			}
+		case SecLogs:
+			@MetricsPanel(p)
+			@LogsPanel(p)
+		case SecSettings:
+			@SpecPanel(p)
+			if p.People != nil {
+				@PeoplePanel(p)
+			}
+		case SecAudit:
+			@AppAuditPanel(p)
+		default:
+			@AppOverview(p)
 	}
 }
 
@@ -317,7 +392,7 @@ templ NoticeLine(n Notice) {
 				<p class="panel-note">{ d }</p>
 			}
 			if n.Href != "" {
-				<p class="panel-note">
+				<p class="panel-note note-link">
 					<a class="link" href={ templ.SafeURL(n.Href) }>
 						<span>{ n.HrefText }</span>
 						@components.Icon("arrow-right")
@@ -352,11 +427,11 @@ templ DeploymentsPanel(p AppProps) {
 		</div>
 		if p.Live {
 			<div id="deployments" hx-ext="sse" sse-connect={ p.EventsURL } sse-swap="deployment" sse-close="finished">
-				@DeploymentTimeline(TimelineProps{App: p.Name, CSRF: p.CSRF, Rows: p.Deployments})
+				@DeploymentTimeline(TimelineProps{App: p.Name, CSRF: p.CSRF, Now: p.Now, Rows: p.Deployments})
 			</div>
 		} else {
 			<div id="deployments">
-				@DeploymentTimeline(TimelineProps{App: p.Name, CSRF: p.CSRF, Rows: p.Deployments})
+				@DeploymentTimeline(TimelineProps{App: p.Name, CSRF: p.CSRF, Now: p.Now, Rows: p.Deployments})
 			</div>
 		}
 	</section>
@@ -522,6 +597,7 @@ templ SecretsPanel(p AppProps) {
 							<td class="cell-end">
 								@components.RowActions("rotate-"+s.Name+"-menu", "Actions for "+s.Name) {
 									@components.ActionItem("rotate-"+s.Name, "Rotate…")
+									@secretDeleteItem(s.Name, SecretDeletePath(p.Name, s.Name))
 								}
 								@components.Dialog("rotate-"+s.Name, "Rotate "+s.Name) {
 									@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Name: s.Name, Button: "Rotate", Dialog: "rotate-" + s.Name})
@@ -532,6 +608,7 @@ templ SecretsPanel(p AppProps) {
 				</tbody>
 			</table>
 		}
+		@deleteSlot(p.SecretDelete)
 		@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Button: "Set secret"})
 		<p class="panel-note">Values are never shown. Applies at the next deploy.</p>
 	</section>
@@ -631,16 +708,30 @@ func currentIf(on bool) string {
 	return "false"
 }
 
-func containerKind(c ContainerRow) components.BadgeKind {
+// containerStatus is what a container's state, health check and error come
+// to. Docker restarts one only after it ended, whatever else is said of it.
+func containerStatus(c ContainerRow) components.Status {
 	switch {
-	case c.Error != "", c.Health == "unhealthy", c.State == "dead", c.State == "exited":
-		return components.BadgeErr
-	case c.State == "restarting", c.Health == "starting", c.State == "created", c.State == "paused":
-		return components.BadgeWarn
+	case c.State == "restarting":
+		return components.StatusRestarting
+	case c.State == "dead":
+		return components.StatusDead
+	case c.State == "exited":
+		return components.StatusExited
+	case c.Health == "unhealthy":
+		return components.StatusUnhealthy
+	case c.Error != "":
+		return components.StatusFailed
+	case c.State == "created":
+		return components.StatusCreated
+	case c.State == "paused":
+		return components.StatusPaused
+	case c.State == "running" && c.Health == "starting":
+		return components.StatusStarting
 	case c.State == "running":
-		return components.BadgeOK
+		return components.StatusRunning
 	}
-	return components.BadgeNeutral
+	return components.StatusUnknown
 }
 
 // telemetryOff is what a panel that needs telemetry says without it.
@@ -668,6 +759,7 @@ templ logTail(url string) {
 // redeploy action of each row.
 type TimelineProps struct {
 	App, CSRF string
+	Now       time.Time
 	Rows      []DeployRow
 }
 
@@ -702,7 +794,7 @@ templ DeploymentTimeline(t TimelineProps) {
 						</td>
 						<td class="cell-muted">v{ strconv.Itoa(d.SpecVersion) }</td>
 						<td class="cell-muted"><code>{ d.Commit }</code></td>
-						<td class="cell-muted whitespace-nowrap">{ d.Started }</td>
+						<td class="cell-muted whitespace-nowrap">@components.Time(d.At, t.Now)</td>
 						<td class="cell-muted">{ d.Took }</td>
 						<td class="cell-muted">{ d.Actor }</td>
 						<td class="cell-end">

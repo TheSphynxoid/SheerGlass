@@ -137,8 +137,12 @@ func (s *Service) SetPlatformSecret(ctx context.Context, a Actor, name, value st
 // handleSetBackupSecret answers PUT /v1/backups/secrets/{name}
 // (Service.SetBackupSecret).
 func (s *Server) handleSetBackupSecret(w http.ResponseWriter, r *http.Request, p principal) {
-	ctx, value, ok := readSecretBody(w, r)
+	ctx, value, newApp, ok := readSecretBody(w, r)
 	if !ok {
+		return
+	}
+	if newApp {
+		writeError(w, http.StatusBadRequest, "new_app is for an app's secret")
 		return
 	}
 	if err := s.SetBackupSecret(ctx, p.as(ctx), r.PathValue("name"), value); err != nil {

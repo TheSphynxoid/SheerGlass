@@ -79,7 +79,9 @@ var systemScopeCallers = map[string]string{
 	"Service.signInToken":          "sign-in reads the account's membership to build its access",
 	"Service.requireMember":        "reads whether the caller is a member, the check that admits them",
 	"Service.PlatformOrgs":         "the operator's list of every organisation and its members (an operator route)",
-	"Service.PlatformNodes":        "the operator's list of every node counts the apps of each organisation it is granted to (an operator route)",
+	"Service.platformNode":         "the operator's reads of the nodes count the apps of each organisation a node is granted to (operator routes)",
+	"Service.PlatformOverview":     "the operator's overview says how the control plane's own backup is doing: its target's name and its runs, the default organisation's _platform (an operator route)",
+	"Service.PlatformNodeDetail":   "the operator's page of a node adds up what each organisation's volumes use there, naming no volume (an operator route)",
 	"Service.nameClash":            "an operator's grant of a node is refused while the organisation's names clash with another organisation's on the node: both are read, neither is shown (an operator route)",
 	"Service.RevokeNodeGrant":      "an operator's revoke is refused while any app of the organisation holds anything on the node (an operator route)",
 	"Service.PlatformHosts":        "the operator's list of assigned hosts says whether any app of the holding organisation serves each (an operator route; it reads only hosts)",
@@ -100,6 +102,7 @@ var systemScopeCallers = map[string]string{
 	// Composition: a node's assignment, the ingress routes and the hosts
 	// in use span every app of the organisation.
 	"Service.deploy":           "composition and the domain clash check read every app placed on the nodes; the app's own writes use the caller's scope",
+	"Service.dropRefusedApp":   "a refused first deploy takes back the app it made, which its caller may deploy but not remove",
 	"Service.renameGate":       "the prefix rename waits for the default organisation's upgrade.completed record, an organisation-level audit entry",
 	"Service.RenamePrefixes":   "the box's prefix rename pass renames every legacy app's containers, of every organisation, and composes their nodes",
 	"Service.SettleApps":       "the settling pass finds the apps of every organisation left renaming or moving (a crash after the change's commit) and settles each",
@@ -133,16 +136,17 @@ var systemScopeCallers = map[string]string{
 
 	// The platform's own secrets: the vault's pseudo-apps (_platform,
 	// _accounts) are not apps, and only an all-apps handle reaches them.
-	"Service.backupTargets":     "the backup jobs' target passwords are the organisation's _platform secrets, read for SheerGlass's own jobs",
-	"Service.SelfBackupTarget":  "the control plane's off-box target password is a _platform secret, read for SheerGlass's own backup",
-	"Service.RecordSelfBackup":  "the control plane's own backup run is recorded under the _platform pseudo-app, next in a sequence that counts every app's runs",
-	"Service.directEntry":       "the DNS challenge token is a _platform secret, read for the box's own ingress",
-	"Service.prepareTunnel":     "the tunnel token is a _platform secret, read and stored for the box's own ingress",
-	"Service.tunnelToken":       "the tunnel token is a _platform secret, read for the box's own ingress",
-	"Service.registryLogin":     "the registry pull token is a _platform secret, handed to a node for SheerGlass's own pulls",
-	"Service.settingViews":      "reads the stored settings and says which secret settings are set (names only, never a value): they are _platform secrets, and a server setting is the default organisation's, which the caller may not belong to",
-	"Service.SetPlatformSecret": "the box's own secret, in the default organisation's _platform; the method checks the operator itself (TestBoxSecretNeedsOperator)",
-	"Service.seeds":             "accounts' TOTP seeds live in the platform organisation's _accounts, read and written for the account itself, outside any organisation's access",
+	"Service.backupTargets":       "the backup jobs' target passwords are the organisation's _platform secrets, read for SheerGlass's own jobs",
+	"Service.SelfBackupTarget":    "the control plane's off-box target password is a _platform secret, read for SheerGlass's own backup",
+	"Service.RecordSelfBackup":    "the control plane's own backup run is recorded under the _platform pseudo-app, next in a sequence that counts every app's runs",
+	"Service.directEntry":         "the DNS challenge token is a _platform secret, read for the box's own ingress",
+	"Service.prepareTunnel":       "the tunnel token is a _platform secret, read and stored for the box's own ingress",
+	"Service.tunnelToken":         "the tunnel token is a _platform secret, read for the box's own ingress",
+	"Service.registryLogin":       "the registry pull token is a _platform secret, handed to a node for SheerGlass's own pulls",
+	"Service.settingViews":        "reads the stored settings and says which secret settings are set (names only, never a value): they are _platform secrets, and a server setting is the default organisation's, which the caller may not belong to",
+	"Service.SetPlatformSecret":   "the box's own secret, in the default organisation's _platform; the method checks the operator itself (TestBoxSecretNeedsOperator)",
+	"Service.platformSecretScope": "the box's own secret, in the default organisation's _platform, for its deletion; it checks the operator itself",
+	"Service.seeds":               "accounts' TOTP seeds live in the platform organisation's _accounts, read and written for the account itself, outside any organisation's access",
 
 	// Notification channels: their URLs and webhook secrets are in the
 	// vault's _notify pseudo-app, which only an all-apps handle reaches.

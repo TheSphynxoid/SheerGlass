@@ -89,7 +89,7 @@ func (s *Service) hidesPatches(latest string) bool {
 }
 
 // published is every release the box knows, in no order, and when the
-// newest of them was seen: the one latest.json names (written by the root
+// newest of them was seen last: the one latest.json names (written by the root
 // side's daily check) and the list this server fetched itself. With fetch
 // it reads that list again, unless latest.json is younger than latestFresh
 // and hides no patch. The root side verifies a release before installing it;
@@ -106,7 +106,10 @@ func (s *Service) published(ctx context.Context, fetch bool) ([]string, time.Tim
 	if l == nil {
 		return versions, at
 	}
-	if semver.Compare(l.Version, newestRelease(versions)) > 0 {
+	// Both may name the newest one: the later look counts, unless its clock
+	// was wrong.
+	c := semver.Compare(l.Version, newestRelease(versions))
+	if c > 0 || c == 0 && l.CheckedAt.After(at) && !l.CheckedAt.After(time.Now()) {
 		at = l.CheckedAt
 	}
 	return append(slices.Clone(versions), l.Version), at

@@ -102,6 +102,11 @@ type Service struct {
 	// read ("<org>/<app>/<version>"), each logged once.
 	badSpecs sync.Map
 
+	// deploying counts the deploys under way (dropRefusedApp).
+	deploying deploys
+	// refusals are the agents' deploys refused lately (auditAgentRefusal).
+	refusals agentRefusals
+
 	// boundaryMu orders the saves and revokes whose checks read another
 	// organisation's state: a cloudflare.zones save (no zone in two
 	// organisations), an ingress.node or telemetry.node save, and a revoke
@@ -172,6 +177,11 @@ type Service struct {
 	deliver deliverState
 	// watch is the notification watcher's state (notifywatch.go).
 	watch watchState
+	// view is what the operator's overview reads of it.
+	view watchView
+	// audited is which reads were written to the platform log lately
+	// (platformoverview.go).
+	audited auditedReads
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex
@@ -319,6 +329,9 @@ type Actor struct {
 	// audited.
 	TokenHash   string `json:"-"`
 	SessionHash string `json:"-"`
+	// TokenID is the id of the API token the call came with, as the list of
+	// tokens shows it; "" for a UI session.
+	TokenID string `json:"-"`
 	// GrantID, ClientID and ClientName are set when an agent holds the
 	// grant the call acts under: the person is Name and Account, the agent
 	// is the client. Never serialised.

@@ -12,6 +12,10 @@ templ PlatformNotify(p NotifyProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Box notifications", p.Layout.Org)
 		@notifyAnswers(p)
-		@notifyChannels(p)
+		if p.NotRead {
+			@notReadNote("The channels", "/platform/notify")
+		} else {
+			@notifyChannels(p)
+		}
 	}
 }

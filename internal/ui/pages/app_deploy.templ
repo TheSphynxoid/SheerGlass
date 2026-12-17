@@ -64,19 +64,22 @@ type DeployChangeRow struct {
 	Domains                   []string
 }
 
-// deployChangeBadge is a preview row's change as a badge.
-func deployChangeBadge(change string) (components.BadgeKind, string) {
+// deployChange is what a deploy does to a service's image: a preview's row,
+// or an approval's.
+func deployChange(change string) components.Status {
 	switch change {
 	case "changed":
-		return components.BadgeAccent, "Changed"
+		return components.StatusChanged
 	case "added":
-		return components.BadgeOK, "Added"
+		return components.StatusAdded
 	case "removed":
-		return components.BadgeWarn, "Removed"
+		return components.StatusRemoved
 	case "unset":
-		return components.BadgeErr, "No image"
+		return components.StatusNoImage
+	case "same":
+		return components.StatusSame
 	}
-	return components.BadgeNeutral, "Same"
+	return components.StatusUnknown
 }
 
 // DeployDialog deploys a pasted sheerglass.yaml: Preview shows what it
@@ -163,7 +166,7 @@ templ deployPreview(pv DeployPreview) {
 								}
 							</td>
 							<td>
-								@components.Badge(deployChangeBadge(c.Change))
+								@components.StatusBadge(deployChange(c.Change))
 							</td>
 						</tr>
 					}

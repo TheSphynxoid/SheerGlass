@@ -217,6 +217,54 @@
         },
         "type": "object"
       },
+      "AppRemovePlan": {
+        "description": "AppRemovePlan is everything that goes with an app that was never deployed: its secrets and dashboard overrides by name, the access limited to it (lines as a move's plan has them, what other apps lose too first), the notification rules, how many people's mutes, and how many requests that wait for approval are refused. Requests says how many outlive the app, and what becomes of them. Names stand between backticks in Dropped, Rules and Requests. Secrets and Overrides are the oldest first. Digest is of all that but the approvals; the removal carries it. Never a value.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "approvals": {
+            "type": "integer"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "dropped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mutes": {
+            "type": "integer"
+          },
+          "overrides": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "requests": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "secrets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "AppState": {
         "description": "AppState is an app's name, status and node.",
         "properties": {
@@ -541,6 +589,21 @@
         "description": "ConfirmRotateResponse says how many integration tokens the account made still work: the replacement does not end them.",
         "properties": {
           "integration_tokens_kept": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ContainerCounts": {
+        "description": "ContainerCounts is how many containers are running, restarting or failed.",
+        "properties": {
+          "failed": {
+            "type": "integer"
+          },
+          "restarting": {
+            "type": "integer"
+          },
+          "running": {
             "type": "integer"
           }
         },
@@ -1738,6 +1801,18 @@
         },
         "type": "object"
       },
+      "OrgName": {
+        "description": "OrgName is an organisation by its slug and name.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "OrgView": {
         "description": "OrgView is an organisation as the API shows it.",
         "properties": {
@@ -1749,6 +1824,22 @@
           },
           "slug": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "OrgVolumes": {
+        "description": "OrgVolumes is the measured use of an organisation's volumes on a node, added up, and when the oldest of the figures was reported.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
+          },
+          "used_bytes": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -1787,6 +1878,97 @@
         },
         "type": "object"
       },
+      "PlatformAttention": {
+        "description": "PlatformAttention is one thing an operator should look at: its kind (an Attention constant), its severity (critical or warning), the node it is about (\"\" for the box) and a sentence.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformCertificate": {
+        "description": "PlatformCertificate is the public entry's certificate. It was last tried at CheckedAt. Expires is as it was last read, at ReadAt (both zero: never read); LastTryFailed says that a later try failed, so it may have changed.",
+        "properties": {
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_try_failed": {
+            "type": "boolean"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformCleanup": {
+        "description": "PlatformCleanup is a node's image cleanup run, counted: no image is named.",
+        "properties": {
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "freed_bytes": {
+            "type": "integer"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "removed": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformDisk": {
+        "description": "PlatformDisk is one measured filesystem of a node. Name is \"docker\" (Docker's root), \"data\" (the data root), or \"docker+data\" when both are on one filesystem.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "used_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformDiskTotals": {
+        "description": "PlatformDiskTotals adds up the disks of the nodes counted.",
+        "properties": {
+          "free_bytes": {
+            "type": "integer"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "used_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "PlatformHost": {
         "description": "PlatformHost is an assigned host as the operator sees it: the organisation (a slug) it is assigned to and whether an app of that organisation serves it (or, for a subtree, a name under it).",
         "properties": {
@@ -1812,11 +1994,68 @@
         },
         "type": "object"
       },
-      "PlatformNode": {
-        "description": "PlatformNode is a node as the operator sees it: the organisations it is granted to (by slug), when its agent last polled and how many apps, of every organisation, it holds.",
+      "PlatformMemoryTotals": {
+        "description": "PlatformMemoryTotals adds up the machines' cores and memory (as of their join) and what the containers' limits set aside, over NodesCounted nodes: those whose machine is known and whose assignment could be read, online or not.",
         "properties": {
+          "cores": {
+            "type": "integer"
+          },
+          "cores_set_aside": {
+            "type": "number"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "memory_set_aside_mb": {
+            "type": "integer"
+          },
+          "no_cpu_limit": {
+            "type": "integer"
+          },
+          "no_limit": {
+            "type": "integer"
+          },
+          "nodes_counted": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformNode": {
+        "description": "PlatformNode is a node as the operator sees it: the organisations it is granted to (by slug), when its agent last polled, how many apps, of every organisation, it holds, and what is known of the machine (platformoverview.go). What isn't known is null, or \"\" for Agent.",
+        "properties": {
+          "agent": {
+            "description": "Agent is the agent's version (\"\": unknown); Behind says it is an older release than the server's.",
+            "type": "string"
+          },
           "apps": {
             "type": "integer"
+          },
+          "behind": {
+            "type": "boolean"
+          },
+          "containers": {
+            "$ref": "#/components/schemas/ContainerCounts",
+            "description": "Containers counts the node's containers in a fresh report; null when their state is not known."
+          },
+          "cores": {
+            "description": "Cores and MemoryMB are the machine's, as of its join; null when its agent could not tell.",
+            "type": "integer"
+          },
+          "cores_set_aside": {
+            "description": "CoresSetAside and MemorySetAsideMB add up the limits of the containers assigned to the node, SheerGlass's own included; NoLimit counts those with no memory limit and NoCPULimit those with no CPU limit, which may use more. Null when the assignment can't be read.",
+            "type": "number"
+          },
+          "disks": {
+            "description": "Disks are the filesystems the node measured, fresh or stale; null when it reported none. One that is not listed is not known.",
+            "items": {
+              "$ref": "#/components/schemas/PlatformDisk"
+            },
+            "type": "array"
+          },
+          "docker_silent": {
+            "description": "DockerSilent says that Docker did not answer the agent for its latest report. The disks are then not measured: Disks are from before, from a time that is not known.",
+            "type": "boolean"
           },
           "id": {
             "type": "string"
@@ -1825,12 +2064,67 @@
             "format": "date-time",
             "type": "string"
           },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "memory_set_aside_mb": {
+            "type": "integer"
+          },
           "name": {
             "type": "string"
+          },
+          "no_cpu_limit": {
+            "type": "integer"
+          },
+          "no_limit": {
+            "type": "integer"
+          },
+          "online": {
+            "description": "Online is whether the node polled within NodeOnlineWithin.",
+            "type": "boolean"
           },
           "orgs": {
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "reported_at": {
+            "description": "ReportedAt is when its latest report was made (zero: it made none, or it can't be read). Stale says that what the node reported may no longer be so: the report is old or from before SheerGlass started, the node is offline, or DockerSilent.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "unreadable": {
+            "description": "Unreadable names the node's records that are there but can't be read (\"report\", \"assignment\", \"cleanup\"): why their figures are unknown.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformNodeDetail": {
+        "description": "PlatformNodeDetail is the answer of GET /v1/platform/nodes/{node}. Volumes are largest first; an organisation of the node that is not among them has no measured volume there. Cleanup is the node's last image cleanup (null: there was none, or the node's Unreadable has \"cleanup\"). OtherOrgs are the organisations it is not granted to, by slug.",
+        "properties": {
+          "cleanup": {
+            "$ref": "#/components/schemas/PlatformCleanup"
+          },
+          "node": {
+            "$ref": "#/components/schemas/PlatformNode"
+          },
+          "other_orgs": {
+            "items": {
+              "$ref": "#/components/schemas/OrgName"
+            },
+            "type": "array"
+          },
+          "volumes": {
+            "items": {
+              "$ref": "#/components/schemas/OrgVolumes"
             },
             "type": "array"
           }
@@ -1860,6 +2154,110 @@
           },
           "usage": {
             "$ref": "#/components/schemas/Usage"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformOverview": {
+        "description": "PlatformOverview is the answer of GET /v1/platform/overview. Nodes are worst first, and Attention critical first. NoAuthenticator names the owner, admin and operator accounts with no confirmed authenticator (null: it could not be told).",
+        "properties": {
+          "accounts": {
+            "type": "integer"
+          },
+          "attention": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformAttention"
+            },
+            "type": "array"
+          },
+          "certificate": {
+            "$ref": "#/components/schemas/PlatformCertificate"
+          },
+          "no_authenticator": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformNode"
+            },
+            "type": "array"
+          },
+          "orgs": {
+            "type": "integer"
+          },
+          "pending_invites": {
+            "type": "integer"
+          },
+          "release": {
+            "$ref": "#/components/schemas/PlatformRelease"
+          },
+          "self_backup": {
+            "$ref": "#/components/schemas/PlatformSelfBackup"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/PlatformTotals"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformRelease": {
+        "description": "PlatformRelease is the running version and the newest release the box knows (\"\": none, the release check has not answered), seen at CheckedAt. Available is that release when it is newer than the running one, and Patch the newest patch of the running minor beside it.",
+        "properties": {
+          "available": {
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "newest": {
+            "type": "string"
+          },
+          "patch": {
+            "type": "string"
+          },
+          "running": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformSelfBackup": {
+        "description": "PlatformSelfBackup is the control plane's own off-box backup: its state, its target's name and its latest run that succeeded (zero: none).",
+        "properties": {
+          "last_ok": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PlatformTotals": {
+        "description": "PlatformTotals are the box's sums. NodesCounted is how many of the Nodes are in Disks: those with fresh figures of both filesystems. Disks and Memory are null when no node is counted.",
+        "properties": {
+          "disks": {
+            "$ref": "#/components/schemas/PlatformDiskTotals"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/PlatformMemoryTotals"
+          },
+          "nodes": {
+            "type": "integer"
+          },
+          "nodes_counted": {
+            "type": "integer"
+          },
+          "nodes_online": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -1936,6 +2334,15 @@
             "type": "string"
           },
           "node_token": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RemoveAppRequest": {
+        "description": "RemoveAppRequest is the body of POST /v1/apps/{app}/remove: the digest of the plan that was confirmed.",
+        "properties": {
+          "plan": {
             "type": "string"
           }
         },
@@ -2361,6 +2768,43 @@
         },
         "type": "object"
       },
+      "SecretDeletePlan": {
+        "description": "SecretDeletePlan is what deleting a secret does, the costliest first: what can't be brought back (Lost), what still uses it (none is an empty list) and what follows, in sentences; and the digest of it all, which the deletion carries. UpdatedAt is when the secret was last set. Never a value.",
+        "properties": {
+          "after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "app": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "lost": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "uses": {
+            "items": {
+              "$ref": "#/components/schemas/SecretUse"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "SecretInfo": {
         "description": "SecretInfo is a secret's name and when it was last set; never its value.",
         "properties": {
@@ -2382,11 +2826,39 @@
         },
         "type": "object"
       },
+      "SecretUse": {
+        "description": "SecretUse is one thing that still uses a secret: a service or a job by name, with the variables that carry it; the tunnel, by its node; all the runs that wait, and all the agents' requests that wait for approval, each as one use with their Count, however many an agent made. Text says it in words, with the names between backticks.",
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "env": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SecretValueRequest": {
         "description": "SecretValueRequest is the body of PUT secret endpoints: a value, or the name of another secret to copy (\"<app>/<NAME>\"), not both.",
         "properties": {
           "from": {
             "type": "string"
+          },
+          "new_app": {
+            "description": "NewApp makes the app with this secret, its first, and is refused if there is an app of that name (the apps route only).",
+            "type": "boolean"
           },
           "value": {
             "type": "string"
@@ -5036,6 +5508,109 @@
         ]
       }
     },
+    "/v1/apps/{app}/remove": {
+      "get": {
+        "operationId": "PlanRemoveApp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppRemovePlan"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What removing an app that was never deployed takes with it, and the digest the removal needs; nothing is written.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write",
+          "app.manage"
+        ]
+      },
+      "post": {
+        "description": "An app that was deployed is refused. Refused with nothing changed unless the plan still has the digest.",
+        "operationId": "RemoveApp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveAppRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppRemovePlan"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Remove an app that was never deployed, carrying out the plan whose digest the request names.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write",
+          "app.manage"
+        ]
+      }
+    },
     "/v1/apps/{app}/rename": {
       "post": {
         "operationId": "RenameApp",
@@ -5314,6 +5889,60 @@
       }
     },
     "/v1/apps/{app}/secrets/{name}": {
+      "delete": {
+        "description": "Refused with nothing changed unless the plan still has the digest. A managed database's password is never deleted.",
+        "operationId": "DeleteSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The digest of the plan that was confirmed (GET .../delete).",
+            "in": "query",
+            "name": "plan",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Delete a secret for good.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write"
+        ]
+      },
       "put": {
         "description": "Setting a platform secret answers a Sheerglass-Notice header.",
         "operationId": "SetSecret",
@@ -5361,6 +5990,60 @@
           }
         },
         "summary": "Set a secret, from a value or piped from another app's secret.",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write"
+        ]
+      }
+    },
+    "/v1/apps/{app}/secrets/{name}/delete": {
+      "get": {
+        "operationId": "PlanDeleteSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretDeletePlan"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What deleting a secret does: what still uses it, what follows, and the digest the deletion needs; nothing is written.",
         "tags": [
           "apps"
         ],
@@ -5822,6 +6505,52 @@
       }
     },
     "/v1/backups/secrets/{name}": {
+      "delete": {
+        "description": "Refused for the password of the nodes' own backups or of a backup target in use, and for a secret a setting owns.",
+        "operationId": "DeleteBackupSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The digest of the plan that was confirmed (GET .../delete).",
+            "in": "query",
+            "name": "plan",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Delete one of the organisation's own secrets for good.",
+        "tags": [
+          "backups"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write"
+        ]
+      },
       "put": {
         "operationId": "SetBackupSecret",
         "parameters": [
@@ -5860,6 +6589,52 @@
           }
         },
         "summary": "Set a backup target's secret.",
+        "tags": [
+          "backups"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.write"
+        ]
+      }
+    },
+    "/v1/backups/secrets/{name}/delete": {
+      "get": {
+        "operationId": "PlanDeleteBackupSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretDeletePlan"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What deleting one of the organisation's own secrets does, and the digest the deletion needs.",
         "tags": [
           "backups"
         ],
@@ -8670,6 +9445,7 @@
     },
     "/v1/platform/nodes": {
       "get": {
+        "description": "A figure that isn't known is null, never 0.",
         "operationId": "PlatformNodes",
         "responses": {
           "200": {
@@ -8696,7 +9472,50 @@
             "description": "An error."
           }
         },
-        "summary": "Every node and the organisations it is granted to.",
+        "summary": "Every node, the organisations it is granted to and its figures.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/nodes/{node}": {
+      "get": {
+        "operationId": "PlatformNode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformNodeDetail"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "One node, with what each organisation's volumes use there and its last image cleanup.",
         "tags": [
           "platform"
         ],
@@ -9070,6 +9889,40 @@
         "x-sheerglass-class": "private"
       }
     },
+    "/v1/platform/overview": {
+      "get": {
+        "description": "A figure that isn't known is null, never 0, and a stale one is in no total.",
+        "operationId": "PlatformOverview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformOverview"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The box at once: every node's state, disks, memory and containers, worst first, the totals, and what needs attention.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
     "/v1/platform/ps": {
       "get": {
         "operationId": "PlatformPS",
@@ -9125,6 +9978,49 @@
       }
     },
     "/v1/platform/secrets/{name}": {
+      "delete": {
+        "description": "Refused for the password of a backup target in use, and for a secret a setting owns.",
+        "operationId": "DeletePlatformSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The digest of the plan that was confirmed (GET .../delete).",
+            "in": "query",
+            "name": "plan",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Delete one of the box's platform secrets for good.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      },
       "put": {
         "operationId": "SetPlatformSecret",
         "parameters": [
@@ -9163,6 +10059,49 @@
           }
         },
         "summary": "Set one of the box's platform secrets.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/secrets/{name}/delete": {
+      "get": {
+        "operationId": "PlanDeletePlatformSecret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretDeletePlan"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What deleting one of the box's platform secrets does, and the digest the deletion needs.",
         "tags": [
           "platform"
         ],

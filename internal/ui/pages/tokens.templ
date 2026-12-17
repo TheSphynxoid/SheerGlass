@@ -57,11 +57,22 @@ type TokensProps struct {
 	Apps   []string
 	New      *NewToken
 	Notice   *Notice
+	// NotRead is set when only what is shown once could be shown.
+	NotRead bool
 }
 
 // rowDialog is the id of the i-th row's dialog of a list (kind) for action.
 func rowDialog(kind string, i int, action string) string {
 	return kind + "-" + strconv.Itoa(i) + "-" + action
+}
+
+// notReadNote stands in place of what could not be read beside something
+// shown only once. It offers a link, as loading the answer to a form again
+// would send the form again.
+templ notReadNote(what, href string) {
+	<p class="panel-note">
+		{ what } could not be read. Copy what is new first, then <a class="text-link" href={ templ.SafeURL(href) }>open the page again</a>.
+	</p>
 }
 
 // Tokens lists API tokens, makes new ones and revokes them.
@@ -72,12 +83,14 @@ templ Tokens(p TokensProps) {
 		<section class="panel" aria-labelledby="tokens-h">
 			<div class="panel-head">
 				<h2 id="tokens-h" class="section-title">API tokens</h2>
-				<div class="panel-head-actions">
-					<button type="button" id="new-token-open" class="btn btn-primary" data-open-dialog="new-token">
-						@components.Icon("key")
-						<span>New token</span>
-					</button>
-				</div>
+				if !p.NotRead {
+					<div class="panel-head-actions">
+						<button type="button" id="new-token-open" class="btn btn-primary" data-open-dialog="new-token">
+							@components.Icon("key")
+							<span>New token</span>
+						</button>
+					</div>
+				}
 			</div>
 			if p.New != nil {
 				<div class="token-result" aria-live="polite">
@@ -85,7 +98,9 @@ templ Tokens(p TokensProps) {
 					@components.CopyBox(p.New.Token)
 				</div>
 			}
-			if len(p.Rows) == 0 {
+			if p.NotRead {
+				@notReadNote("The other tokens and the agents' access", "/tokens")
+			} else if len(p.Rows) == 0 {
 				<p class="panel-note">No token yet.</p>
 			} else {
 				<div class="table-wrap">
@@ -151,67 +166,71 @@ templ Tokens(p TokensProps) {
 				</div>
 			}
 		</section>
-		<section class="panel" aria-labelledby="grants-h">
-			<h2 id="grants-h" class="section-title">Agent access</h2>
-			<p class="panel-note">Each row is one person's approval for an agent (a coding assistant or another client) to act for them. Revoking it ends the agent's access at once.</p>
-			if len(p.Grants) == 0 {
-				<p class="panel-note">No agent has access.</p>
-			} else {
-				<div class="table-wrap">
-				<table class="tbl">
-					<thead>
-						<tr>
-							<th scope="col">Agent</th>
-							<th scope="col">Acts as</th>
-							<th scope="col">Scopes</th>
-							<th scope="col">Apps</th>
-							<th scope="col">Approved</th>
-							<th scope="col">Expires</th>
-							<th scope="col">Last used</th>
-							<th scope="col"><span class="sr-only">Actions</span></th>
-						</tr>
-					</thead>
-					<tbody>
-						for i, g := range p.Grants {
+		if !p.NotRead {
+			<section class="panel" aria-labelledby="grants-h">
+				<h2 id="grants-h" class="section-title">Agent access</h2>
+				<p class="panel-note">Each row is one person's approval for an agent (a coding assistant or another client) to act for them. Revoking it ends the agent's access at once.</p>
+				if len(p.Grants) == 0 {
+					<p class="panel-note">No agent has access.</p>
+				} else {
+					<div class="table-wrap">
+					<table class="tbl">
+						<thead>
 							<tr>
-								<td>
-									<b>{ g.Client }</b>
-									<div class="cell-muted">{ g.ID }</div>
-								</td>
-								<td>{ g.Account }</td>
-								<td class="cell-muted">{ g.Scopes }</td>
-								<td class="cell-muted">{ g.Apps }</td>
-								<td class="cell-muted">{ g.Created }</td>
-								<td class="cell-muted">{ g.Expires }</td>
-								<td class="cell-muted">{ g.LastUsed }</td>
-								<td class="cell-end">
-									if g.CanRevoke {
-										@components.RowActions(rowDialog("grant", i, "menu"), "Actions for "+g.Client) {
-											@components.ActionItem(rowDialog("grant", i, "revoke"), "Revoke…")
-										}
-										@components.Dialog(rowDialog("grant", i, "revoke"), "Revoke the access of "+g.Client) {
-											<form class="dialog-form" method="post" action={ templ.SafeURL("/grants/" + g.ID + "/revoke") }>
-												<input type="hidden" name="csrf" value={ p.CSRF }/>
-												<p class="modal-note">{ "The agent's access for " + g.Account + " ends at once. To give it access again, approve it again." }</p>
-												<label class="check">
-													<input type="checkbox" name="confirm" value="yes" required/>
-													<span>{ "Revoke access of " + g.Client }</span>
-												</label>
-												@components.DialogButtons(rowDialog("grant", i, "revoke")) {
-													<button type="submit" class="btn btn-danger">Revoke</button>
-												}
-											</form>
-										}
-									}
-								</td>
+								<th scope="col">Agent</th>
+								<th scope="col">Acts as</th>
+								<th scope="col">Scopes</th>
+								<th scope="col">Apps</th>
+								<th scope="col">Approved</th>
+								<th scope="col">Expires</th>
+								<th scope="col">Last used</th>
+								<th scope="col"><span class="sr-only">Actions</span></th>
 							</tr>
-						}
-					</tbody>
-				</table>
-				</div>
-			}
-		</section>
-		@newTokenDialog(p)
+						</thead>
+						<tbody>
+							for i, g := range p.Grants {
+								<tr>
+									<td>
+										<b>{ g.Client }</b>
+										<div class="cell-muted">{ g.ID }</div>
+									</td>
+									<td>{ g.Account }</td>
+									<td class="cell-muted">{ g.Scopes }</td>
+									<td class="cell-muted">{ g.Apps }</td>
+									<td class="cell-muted">{ g.Created }</td>
+									<td class="cell-muted">{ g.Expires }</td>
+									<td class="cell-muted">{ g.LastUsed }</td>
+									<td class="cell-end">
+										if g.CanRevoke {
+											@components.RowActions(rowDialog("grant", i, "menu"), "Actions for "+g.Client) {
+												@components.ActionItem(rowDialog("grant", i, "revoke"), "Revoke…")
+											}
+											@components.Dialog(rowDialog("grant", i, "revoke"), "Revoke the access of "+g.Client) {
+												<form class="dialog-form" method="post" action={ templ.SafeURL("/grants/" + g.ID + "/revoke") }>
+													<input type="hidden" name="csrf" value={ p.CSRF }/>
+													<p class="modal-note">{ "The agent's access for " + g.Account + " ends at once. To give it access again, approve it again." }</p>
+													<label class="check">
+														<input type="checkbox" name="confirm" value="yes" required/>
+														<span>{ "Revoke access of " + g.Client }</span>
+													</label>
+													@components.DialogButtons(rowDialog("grant", i, "revoke")) {
+														<button type="submit" class="btn btn-danger">Revoke</button>
+													}
+												</form>
+											}
+										}
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+					</div>
+				}
+			</section>
+		}
+		if !p.NotRead {
+			@newTokenDialog(p)
+		}
 	}
 }
 

@@ -139,8 +139,13 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 	risk, err := s.assessRisk(ctx, a, method, req)
 	var refused *ServiceError
 	if errors.As(err, &refused) {
-		// The method would refuse it: nobody is asked to approve that.
-		serviceError(w, err)
+		if (method == "Deploy" || method == "Redeploy") && refused.Kind == KindInvalid { // what the method records too
+			if err := s.auditAgentRefusal(ctx, a, req.Path["app"], refused.Message); err != nil {
+				internalError(w, err)
+				return nil, false
+			}
+		}
+		serviceError(w, refused)
 		return nil, false
 	}
 	if err != nil {
@@ -174,6 +179,20 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 		}
 		return r, true
 	}
+	if method == "SaveSettings" {
+		// Nobody is asked about a save that would be refused as it is: its
+		// dry run says so, as it does to an agent that asks for one.
+		var req SettingsRequest
+		if json.Unmarshal(body, &req) == nil {
+			if _, err := s.SaveSettings(ctx, a, req, true); errors.As(err, &refused) {
+				serviceError(w, refused)
+				return nil, false
+			} else if err != nil {
+				internalError(w, err)
+				return nil, false
+			}
+		}
+	}
 	hostname := ""
 	if snap, err := s.snapshot(ctx, p.org); err == nil {
 		hostname = snap.Public.Hostname
@@ -187,7 +206,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 		return nil, false
 	}
 	hold := store.ApprovalHold{ID: id, OrgID: p.org, GrantID: p.grantID, AccountID: p.accountID, Method: method, Pattern: pattern,
-		Summary: risk.Summary, RequestHash: hash, MaskedRequest: masked, TargetGen: gen, AppID: appID, State: "pending",
+		Summary: holdSummary(risk), RequestHash: hash, MaskedRequest: masked, TargetGen: gen, AppID: appID, State: "pending",
 		CreatedAt: now, ExpiresAt: now.Add(holdTTL)}
 	errCap := errors.New("too many pending holds")
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
@@ -199,7 +218,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 			return errCap
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: a.Name, Action: "approval.held", Target: id,
-			Data: map[string]any{"method": method, "summary": risk.Summary}})
+			Data: map[string]any{"method": method, "summary": hold.Summary}})
 		return err
 	})
 	if errors.Is(err, errCap) {
@@ -480,7 +499,12 @@ func (s *Service) holdImages(ctx context.Context, sc *store.Scoped, h store.Appr
 	if err != nil || pl.next == nil {
 		return nil
 	}
-	return deployImages(pl, images)
+	out := deployImages(pl, images)
+	for i := range out {
+		h := &out[i]
+		h.Service, h.Old, h.New = shorten(h.Service, maxCode), shorten(h.Old, maxShownImage), shorten(h.New, maxShownImage)
+	}
+	return out
 }
 
 // Approvals lists the pending holds of the person's agents; an owner also

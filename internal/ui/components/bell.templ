@@ -2,25 +2,60 @@ package components
 
 import "strconv"
 
-// unreadLabel is the bell's count: "99+" above 99.
-func unreadLabel(n int) string {
-	if n > 99 {
-		return "99+"
-	}
-	return strconv.Itoa(n)
+// Unread is how many of the person's notifications are unread, and whether
+// one of them is critical.
+type Unread struct {
+	Count    int
+	Critical bool
 }
 
-// Bell links to the inbox and shows how many notifications are unread
-// (nothing at 0).
-templ Bell(unread int) {
+// Label is the count as shown: "99+" above 99, "" for none.
+func (u Unread) Label() string {
+	switch {
+	case u.Count <= 0:
+		return ""
+	case u.Count > 99:
+		return "99+"
+	}
+	return strconv.Itoa(u.Count)
+}
+
+// Said is what follows the count for a screen reader.
+func (u Unread) Said() string {
+	if u.Critical {
+		return " unread, at least one critical"
+	}
+	return " unread"
+}
+
+// Title is a page's title with the count before it, "(3) Overview": what a
+// tab shows that is not looked at.
+func (u Unread) Title(title string) string {
+	if l := u.Label(); l != "" {
+		return "(" + l + ") " + title
+	}
+	return title
+}
+
+// Bell links to the inbox and shows how many notifications are unread.
+templ Bell(u Unread) {
 	<a class="btn bell" href="/notifications" title="Inbox">
 		@Icon("bell")
 		<span class="sr-only">Inbox</span>
-		if unread > 0 {
-			<span class="nav-count" data-unread>
-				{ unreadLabel(unread) }
-				<span class="sr-only">{ " unread" }</span>
-			</span>
-		}
+		@UnreadMark(u)
 	</a>
+}
+
+// UnreadMark is the count on a link to the inbox: filled, and for a critical
+// one in the error colour and with a sign. It is there, hidden, with nothing
+// unread, as app.js keeps it right while the page is open. No live region
+// holds it: its link says it, and nothing else does.
+templ UnreadMark(u Unread) {
+	<span class={ "unread", templ.KV("unread-critical", u.Critical) } data-unread hidden?={ u.Count <= 0 }>
+		<span data-unread-sign hidden?={ !u.Critical }>
+			@Icon("triangle-alert")
+		</span>
+		<span data-unread-count>{ u.Label() }</span>
+		<span class="sr-only" data-unread-said>{ u.Said() }</span>
+	</span>
 }

@@ -22,6 +22,8 @@ type AccountProps struct {
 	// QR code (trusted SVG), setup key and URI, shown in the one response
 	// that creates it and on no other page.
 	Seed *NewSeed
+	// NotRead is set when only what is shown once could be shown.
+	NotRead bool
 }
 
 // EmailPanel is the Account page's Email panel: the address ("" none),
@@ -70,6 +72,9 @@ templ Account(p AccountProps) {
 					}
 				</dd>
 			</dl>
+			if p.NotRead {
+				@notReadNote("Your role", "/account")
+			}
 		</section>
 		@emailPanel(p)
 		<section class="panel" aria-labelledby="totp-h">
@@ -186,7 +191,7 @@ templ orgPanel(p AccountProps) {
 					<input type="hidden" name="csrf" value={ p.CSRF }/>
 					<p class="modal-note">
 						Deletes the organisation with its settings, secrets, members, invites, tokens and sessions. This cannot be undone.
-						It is refused while the organisation still has apps or nodes: delete or move them first. Its audit log stays.
+						It is refused while the organisation still has apps, also ones that were never deployed, or nodes. Its audit log stays.
 					</p>
 					<label class="field">
 						<span class="label">{ "Type " + p.OrgSlug + " to confirm" }</span>
@@ -215,11 +220,12 @@ templ emailPanel(p AccountProps) {
 				<dt>State</dt>
 				<dd>
 					if p.Email.Verified {
-						@components.Badge(components.BadgeOK, "verified")
+						@components.StatusBadge(components.StatusVerified)
 					} else if p.Email.Pending {
-						@components.Badge(components.BadgeWarn, "waiting for the code")
+						@components.StatusBadge(components.StatusWaitingForCode)
 					} else {
-						@components.Badge(components.BadgeWarn, "not verified: set it again for a new code")
+						@components.StatusBadge(components.StatusNotVerified)
+						<span class="cell-muted">Set it again for a new code.</span>
 					}
 				</dd>
 			</dl>

@@ -56,6 +56,12 @@ var parity = []parityRow{
 		APIRoute: "PUT /v1/apps/{app}/secrets/{name}", APIHandler: "handleSetSecret", CLI: "secret set"},
 	{UIRoute: "POST /secrets/{app}", UIHandler: "setSecretPage", ServiceMethod: "SetSecret",
 		APIRoute: "PUT /v1/apps/{app}/secrets/{name}", APIHandler: "handleSetSecret", CLI: "secret set"},
+	{UIRoute: "POST /apps/{app}/secrets/{name}/delete", UIHandler: "deleteSecret", ServiceMethod: "DeleteSecret",
+		APIRoute: "DELETE /v1/apps/{app}/secrets/{name}", APIHandler: "handleDeleteSecret", CLI: "secret delete"},
+	{UIRoute: "POST /secrets/{name}/delete", UIHandler: "deleteOwnSecret", ServiceMethod: "DeleteBackupSecret",
+		APIRoute: "DELETE /v1/backups/secrets/{name}", APIHandler: "handleDeleteBackupSecret", CLI: "backup secret delete"},
+	{UIRoute: "POST /secrets/box/{name}/delete", UIHandler: "deleteBoxSecret", ServiceMethod: "DeletePlatformSecret",
+		APIRoute: "DELETE /v1/platform/secrets/{name}", APIHandler: "handleDeletePlatformSecret", CLI: "platform secret delete"},
 	{UIRoute: "POST /nodes/join-token", UIHandler: "mintJoinToken", ServiceMethod: "MintJoinToken",
 		APIRoute: "POST /v1/join-tokens", APIHandler: "handleJoinToken", CLI: "join-token"},
 	{UIRoute: "POST /apps/{app}/backups/run", UIHandler: "backupRun", ServiceMethod: "RunBackup",
@@ -159,6 +165,8 @@ var parity = []parityRow{
 		APIRoute: "DELETE /v1/org", APIHandler: "handleDeleteOrg", CLI: "orgs delete"},
 	// Last: a valid rename or move in the no-secrets sweep takes galerie
 	// away from the rows after it.
+	{UIRoute: "POST /apps/{app}/remove", UIHandler: "removeApp", ServiceMethod: "RemoveApp",
+		APIRoute: "POST /v1/apps/{app}/remove", APIHandler: "handleRemoveApp", CLI: "apps remove"},
 	{UIRoute: "POST /apps/{app}/rename", UIHandler: "renameApp", ServiceMethod: "RenameApp",
 		APIRoute: "POST /v1/apps/{app}/rename", APIHandler: "handleRenameApp", CLI: "apps rename"},
 	{UIRoute: "POST /apps/{app}/move", UIHandler: "moveApp", ServiceMethod: "MoveApp",
@@ -209,6 +217,7 @@ var parityExempt = map[string]string{
 	"POST /approvals/{id}/deny":          "a person's denial of their agent's held request: given in the browser only, like approving",
 	"POST /oauth/authorize":              "a person's consent to a browser or MCP client: the OAuth authorization endpoint, browser only by its nature (a token never grants consent)",
 	"POST /account/email/prompt/dismiss": "a UI card's own state",
+	"POST /theme":                        "this browser's preference: a cookie, nothing stored",
 }
 
 // parityForm is the valid input of a parity route for the no-secrets
@@ -221,12 +230,18 @@ var parityForm = map[string]url.Values{
 	"POST /apps/{app}/env":           {"service": {"web"}, "name": {"NOTE"}, "value": {"hello"}},
 	"POST /apps/{app}/env/reset":     {"name": {"web.NOTE"}},
 	// The app secret the no-secrets sweep knows: the answer must not echo it.
-	"POST /apps/{app}/secrets":       {"name": {"SESSION_SECRET"}, "value": {"app-s3cret-v4lue-0001"}},
-	"POST /secrets/{app}":            {"name": {"SESSION_SECRET"}, "value": {"app-s3cret-v4lue-0001"}},
-	"POST /apps/{app}/backups/run":   {"resource": {"db"}},
-	"POST /apps/{app}/backups/check": {"resource": {"db"}},
-	"POST /backups/run":              {"app": {"galerie"}, "resource": {"db"}},
-	"POST /backups/check":            {"app": {"galerie"}, "resource": {"db"}, "full": {"true"}},
+	"POST /apps/{app}/secrets":     {"name": {"SESSION_SECRET"}, "value": {"app-s3cret-v4lue-0001"}},
+	"POST /secrets/{app}":          {"name": {"SESSION_SECRET"}, "value": {"app-s3cret-v4lue-0001"}},
+	"POST /apps/{app}/backups/run": {"resource": {"db"}},
+	// Refused: the sample path names no secret that is there.
+	"POST /apps/{app}/secrets/{name}/delete": {"plan": {"sha256:x"}, "confirm": {"yes"}},
+	// Refused: galerie was deployed.
+	"POST /apps/{app}/remove":         {"plan": {"sha256:x"}, "confirm": {"yes"}},
+	"POST /secrets/{name}/delete":     {"plan": {"sha256:x"}, "confirm": {"yes"}},
+	"POST /secrets/box/{name}/delete": {"plan": {"sha256:x"}, "confirm": {"yes"}},
+	"POST /apps/{app}/backups/check":  {"resource": {"db"}},
+	"POST /backups/run":               {"app": {"galerie"}, "resource": {"db"}},
+	"POST /backups/check":             {"app": {"galerie"}, "resource": {"db"}, "full": {"true"}},
 	// A box secret's name in the default organisation: refused (an
 	// operator sets it), and the value is not echoed.
 	"POST /backups/secrets":            {"name": {"TUNNEL_TOKEN"}, "value": {"backup-v4lue-0001"}},
@@ -308,6 +323,7 @@ var parityForm = map[string]url.Values{
 	"POST /notifications/read":            {"all": {"yes"}},
 	"POST /account/email":                 {"email": {"ada@example.net"}, "code": {"123456"}},
 	"POST /account/email/verify":          {"code": {"123456"}},
+	"POST /theme":                         {"theme": {"light"}, "back": {"/apps"}},
 	"POST /notifications/mutes":           {"kind": {"service.down"}, "for": {"2h"}},
 }
 

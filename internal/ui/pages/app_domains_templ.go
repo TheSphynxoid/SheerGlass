@@ -680,12 +680,12 @@ func DomainPlanBox(app, csrf string, v DomainPlanView) templ.Component {
 			return templ_7745c5c3_Err
 		}
 		if v.OldRecordManaged {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 58, "kept, unless you tick below to delete it; or delete it later on the <a class=\"link\" href=\"/dns\">DNS page</a> once nothing uses it")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 58, "kept, unless you tick below to delete it; or delete it later on the <a class=\"text-link\" href=\"/dns\">DNS page</a> once nothing uses it")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		} else if v.OldRecordKept {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 59, "kept (SheerGlass manages no record for it): see the <a class=\"link\" href=\"/dns\">DNS page</a>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 59, "kept (SheerGlass manages no record for it): see the <a class=\"text-link\" href=\"/dns\">DNS page</a>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

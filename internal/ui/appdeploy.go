@@ -223,6 +223,9 @@ func deployPreview(app string, f deployForm, now liveApp) *pages.DeployPreview {
 		default:
 			c.Change = "changed"
 		}
+		if in && c.To != "" && c.To != c.From && !now.unknown[sn] && !spec.IsImage(c.To) {
+			pv.Problems = append(pv.Problems, fmt.Sprintf("the image of %s is not an image reference: give one like ghcr.io/acme/web:1.2", sn))
+		}
 		pv.Changes = append(pv.Changes, c)
 	}
 	for svc := range images {
@@ -332,7 +335,7 @@ func (u *UI) deployNew(w http.ResponseWriter, r *http.Request, q *request) {
 				v.Preview = &pages.DeployPreview{Problems: []string{"the spec has no name: give it one (name: …), the app's name"}}
 			}
 		}
-		u.appsPageWith(w, r, q, code, v)
+		u.appsPageWith(w, r, q, code, v, nil)
 	}
 	if f.app == "" || confirm == "" || confirm != u.previewDigest(r, q, f.app, f) {
 		var n *pages.Notice

@@ -69,7 +69,7 @@ func (s *Service) planRedeploy(ctx context.Context, sc *store.Scoped, app, deplo
 	}
 	raw, specVersion, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
-		return in, serviceErr(KindNotFound, "app %q has no spec", app)
+		return in, s.noSpec(ctx, sc, app)
 	}
 	if err != nil {
 		return in, err

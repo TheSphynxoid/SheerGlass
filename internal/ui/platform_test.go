@@ -385,7 +385,7 @@ func TestPlatformPagesShowWhatTheyShould(t *testing.T) {
 		t.Fatalf("invite: %d", res.StatusCode)
 	}
 	page := body(t, f.get(t, f.client, "/platform", nil))
-	for _, want := range []string{"Organisations", "Accounts", "Pending invites", "pam"} {
+	for _, want := range []string{"Organisations", "Accounts", "1 pending invite", "pam"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("/platform lacks %q", want)
 		}

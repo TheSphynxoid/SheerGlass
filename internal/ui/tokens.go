@@ -57,14 +57,26 @@ func (u *UI) tokensPage(w http.ResponseWriter, r *http.Request, q *request) {
 // tokensPageWith renders the page with an answer: a note or refusal, or the
 // token just made (the only response that carries it).
 func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice, nt *pages.NewToken) {
+	p, err := u.tokensProps(r, q)
+	if err != nil {
+		if nt == nil {
+			internalError(w, err)
+			return
+		}
+		p = pages.TokensProps{NotRead: notRead(r, err)}
+	}
+	p.Layout, p.CSRF, p.New, p.Notice = u.shell(r, q, "Tokens", "tokens"), q.csrf(), nt, n
+	render(w, r, code, pages.Tokens(p))
+}
+
+// tokensProps reads what the page lists and its form offers.
+func (u *UI) tokensProps(r *http.Request, q *request) (pages.TokensProps, error) {
 	ts, err := u.svc.Tokens(r.Context(), q.actor)
 	if err != nil {
-		internalError(w, err)
-		return
+		return pages.TokensProps{}, err
 	}
 	manager := q.actor.Holds(authz.TokensManage) // others' tokens and grants, integration tokens
-	p := pages.TokensProps{Layout: u.shell(r, q, "Tokens", "tokens"), CSRF: q.csrf(), Expiries: expiries,
-		Integration: manager, New: nt, Notice: n}
+	p := pages.TokensProps{Expiries: expiries, Integration: manager}
 	for _, t := range ts {
 		p.Rows = append(p.Rows, pages.TokenRow{ID: t.ID, Name: t.Name, Kind: t.Kind, Account: t.Account, CreatedBy: t.CreatedBy,
 			Scopes: joinScopes(t.Scopes), Apps: appsLabel(t.Apps), Created: stamp(t.CreatedAt, ""), Expires: stamp(t.ExpiresAt, "never"), LastUsed: stamp(t.LastUsed, "never"),
@@ -72,8 +84,7 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 	}
 	gs, err := u.svc.Grants(r.Context(), q.actor)
 	if err != nil {
-		internalError(w, err)
-		return
+		return pages.TokensProps{}, err
 	}
 	for _, g := range gs {
 		p.Grants = append(p.Grants, pages.GrantRow{ID: g.ID, Client: g.Client, Account: g.Account, Scopes: joinScopes(g.Scopes), Apps: appsLabel(g.Apps),
@@ -82,8 +93,7 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 	}
 	choices, err := u.svc.TokenChoices(r.Context(), q.actor)
 	if err != nil {
-		internalError(w, err)
-		return
+		return pages.TokensProps{}, err
 	}
 	for _, s := range scopeHints {
 		if slices.Contains(choices.Scopes, s.scope) {
@@ -97,12 +107,11 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		// member's apps are the choices' own.
 		if o, ok := u.orgReads(q.actor); ok {
 			if p.Apps, err = o.appNames(r.Context()); err != nil {
-				internalError(w, err)
-				return
+				return pages.TokensProps{}, err
 			}
 		}
 	}
-	render(w, r, code, pages.Tokens(p))
+	return p, nil
 }
 
 // appsLabel says which apps a token or grant is limited to: every app

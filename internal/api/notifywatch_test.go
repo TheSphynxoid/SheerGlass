@@ -534,6 +534,27 @@ func TestCertExpiring(t *testing.T) {
 			t.Fatalf("cert.expiring for a 30-day certificate: %+v", es)
 		}
 	})
+	// The date comes from an older read: the alert says from when, as the
+	// certificate may have been renewed since.
+	t.Run("from an older read", func(t *testing.T) {
+		r := directFixture(t)
+		r.svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, r.t0.Add(20*24*time.Hour)))
+		watchAt(t, r.svc, r.t0)
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.svc.watch.certAddr = l.Addr().String()
+		l.Close()
+		watchAt(t, r.svc, r.t0.Add(10*24*time.Hour))
+		es := pendingOf(t, r.fixture, org, true, notify.CertExpiring)
+		if len(es) != 1 {
+			t.Fatalf("cert.expiring = %+v", es)
+		}
+		if want := "last read on " + r.t0.UTC().Format(time.DateOnly); !strings.Contains(es[0].Body, want) {
+			t.Errorf("body = %q, want %q in it", es[0].Body, want)
+		}
+	})
 	t.Run("not direct", func(t *testing.T) {
 		r := newRouteFixture(t, nil)
 		r.svc.watch.certAddr = entryServer(t, selfSigned(t, entryHost, r.t0.Add(24*time.Hour)))

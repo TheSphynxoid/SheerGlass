@@ -28,12 +28,12 @@ func confirmRefusal(what string) error {
 
 // domainsProps fills the Domains section of p from the app's detail d.
 func (u *UI) domainsProps(r *http.Request, q *request, p *pages.AppProps, d api.AppDetail) {
-	ctx, org := r.Context(), q.sess.Org
+	ctx := r.Context()
 	for _, x := range d.Exposed {
 		row := pages.DomainRow{Service: x.Service, Host: x.Domain, FileHost: x.FileDomain, Overridden: x.Overridden}
 		if x.Overridden {
 			// What a reset would do; not knowing is not fatal.
-			if plan, err := u.svc.PlanDomainChange(ctx, org, p.Name, x.Service, ""); err == nil {
+			if plan, err := u.svc.PlanDomainChange(ctx, q.actor, p.Name, x.Service, ""); err == nil {
 				row.ResetGap = plan.Gap
 				if plan.OldRecordManaged {
 					row.ResetOldRecord = plan.From
@@ -114,7 +114,7 @@ func (u *UI) domainPreview(w http.ResponseWriter, r *http.Request, q *request) {
 	var plan api.DomainPlan
 	err := error(&api.ServiceError{Kind: api.KindInvalid, Message: "Type the host name to move to."})
 	if host != "" {
-		plan, err = u.svc.PlanDomainChange(r.Context(), q.sess.Org, app, f.Service, host)
+		plan, err = u.svc.PlanDomainChange(r.Context(), q.actor, app, f.Service, host)
 	}
 	if err != nil {
 		u.appAnswer(w, r, q, app, answered{section: secDomains}, err)
@@ -151,7 +151,7 @@ func (u *UI) setDomain(w http.ResponseWriter, r *http.Request, q *request) {
 		err = &api.ServiceError{Kind: api.KindInvalid, Message: "No host given. Nothing was changed."}
 	default:
 		// The plan names the host left behind, for the answer.
-		if plan, err = u.svc.PlanDomainChange(r.Context(), q.sess.Org, app, svc, host); err == nil {
+		if plan, err = u.svc.PlanDomainChange(r.Context(), q.actor, app, svc, host); err == nil {
 			res, err = u.svc.SetDomain(r.Context(), u.actor(q), app, svc, host, deleteOld)
 		}
 	}
@@ -168,7 +168,7 @@ func (u *UI) resetDomain(w http.ResponseWriter, r *http.Request, q *request) {
 	var err error
 	if formValue(r, "confirm") != "yes" {
 		err = confirmRefusal("reset the domain")
-	} else if plan, err = u.svc.PlanDomainChange(r.Context(), q.sess.Org, app, svc, ""); err == nil {
+	} else if plan, err = u.svc.PlanDomainChange(r.Context(), q.actor, app, svc, ""); err == nil {
 		res, err = u.svc.ResetDomain(r.Context(), u.actor(q), app, svc, deleteOld)
 	}
 	u.appAnswer(w, r, q, app, domainAnswer(fmt.Sprintf("%s is back on the spec file's domain, %s", svc, plan.To), plan, deleteOld, res), err)

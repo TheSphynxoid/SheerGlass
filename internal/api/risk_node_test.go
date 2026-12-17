@@ -14,7 +14,7 @@ import (
 // that it is no longer the organisation's. One that stays, whatever other
 // nodes come to fit it, does not wait for that.
 func TestDeployToAnotherNodeIsHeld(t *testing.T) {
-	const leaves = "the app moves from node box to "
+	const leaves = "the app moves from node `box` to "
 	set := func(node, column, value string) func(t *testing.T, f *fixture) {
 		return func(t *testing.T, f *fixture) {
 			t.Helper()
@@ -45,16 +45,16 @@ func TestDeployToAnotherNodeIsHeld(t *testing.T) {
 		{"nothing changed", "{location: home}", nil, ""},
 		{"another node fits it too", "{location: home}", set("abox", "location", "home"), ""},
 		{"no placement, and another node", "{}", set("box", "location", "attic"), ""},
-		{"its node lost the location", "{location: home}", both(set("box", "location", "attic"), set("abox", "location", "home")), leaves + "abox"},
-		{"its node lost the arch", "{arch: amd64}", set("box", "arch", "arm64"), leaves + "abox"},
-		{"its node lost the name", "{node: box}", both(set("box", "name", "old"), set("abox", "name", "box")), "the app moves from node old to box"},
+		{"its node lost the location", "{location: home}", both(set("box", "location", "attic"), set("abox", "location", "home")), leaves + "`abox`"},
+		{"its node lost the arch", "{arch: amd64}", set("box", "arch", "arm64"), leaves + "`abox`"},
+		{"its node lost the name", "{node: box}", both(set("box", "name", "old"), set("abox", "name", "box")), "the app moves from node `old` to `box`"},
 		{"its node is no longer granted", "{}", func(t *testing.T, f *fixture) {
 			t.Helper()
 			if _, err := store.Unscoped(f.st, "test: a revoked grant").ExecContext(context.Background(),
 				`DELETE FROM node_grants WHERE node_id=?`, f.nodeID); err != nil {
 				t.Fatal(err)
 			}
-		}, "the app moves from a node that is no longer the organisation's to abox"},
+		}, "the app moves from a node that is no longer the organisation's to `abox`"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t, 0)
@@ -71,7 +71,7 @@ func TestDeployToAnotherNodeIsHeld(t *testing.T) {
 				"deploy":   assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", path, nil, DeployRequest{Spec: spec})),
 				"redeploy": assess(t, f, agentOf("acct"), "Redeploy", held(t, "POST", "POST /v1/apps/{app}/redeploy", path, nil, RedeployRequest{})),
 			} {
-				if r.Risky != (c.want != "") || !strings.Contains(r.Summary, c.want) {
+				if r.Risky != (c.want != "") || !strings.Contains(holdSummary(r), c.want) {
 					t.Errorf("%s: %+v, want risky %v, saying %q", verb, r, c.want != "", c.want)
 				}
 			}
@@ -87,7 +87,7 @@ func TestDeployToAnotherNodeIsHeld(t *testing.T) {
 	f := newFixture(t, 0)
 	r := assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "new"}, nil,
 		DeployRequest{Spec: "name: new\nservices:\n  web:\n    image: nginx:1.27\n"}))
-	if strings.Contains(r.Summary, "moves from") {
+	if strings.Contains(holdSummary(r), "moves from") {
 		t.Errorf("a new app: %s", r.Summary)
 	}
 }

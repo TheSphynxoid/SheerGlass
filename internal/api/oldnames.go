@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,7 +32,9 @@ import (
 // checksOldName are the methods whose route's gate (Server.perm) leaves a
 // former name to them, since they may be asked to make a new app: their risk
 // rule asks before an agent's request is held, and the method asks again.
-var checksOldName = map[string]bool{"Deploy": true, "SetSecret": true}
+// The two that remove an app ask only once there is no row of that name: one
+// that a refused first deploy left is no app, but can be removed.
+var checksOldName = map[string]bool{"Deploy": true, "SetSecret": true, "PlanRemoveApp": true, "RemoveApp": true}
 
 // formerApp is an app that had a name asked for: its name now, and since
 // when (zero when not known). org is the organisation (slug) it was moved
@@ -42,12 +45,15 @@ type formerApp struct {
 }
 
 // String is the app as a list of several names it.
-func (f formerApp) String() string {
+func (f formerApp) String() string { return f.named(strconv.Quote) }
+
+// named is String with the app's name as quote writes it.
+func (f formerApp) named(quote func(string) string) string {
 	verb, where := "renamed", ""
 	if f.org != "" {
 		verb, where = "moved", " in organisation "+f.org
 	}
-	return fmt.Sprintf("%q%s (%s%s)", f.name, where, verb, onDay(f.at))
+	return fmt.Sprintf("%s%s (%s%s)", quote(f.name), where, verb, onDay(f.at))
 }
 
 // onDay is " on <day>" (UTC), "" for no time.
@@ -312,6 +318,24 @@ func (s *Service) hadName(ctx context.Context, sc *store.Scoped, st *store.Store
 	out = append(out, away...)
 	slices.SortStableFunc(out, func(x, y formerApp) int { return y.at.Compare(x.at) })
 	return out, nil
+}
+
+// whoseName says, for an approval, which apps had name before, as far as a
+// may know of them; "" for none.
+func (s *Service) whoseName(ctx context.Context, a Actor, name string) (string, error) {
+	sc, err := s.ruleScope(ctx, a, authz.AppRead)
+	if sc == nil || err != nil {
+		return "", err
+	}
+	fs, err := s.hadName(ctx, sc, s.st, a, name)
+	if err != nil || len(fs) == 0 {
+		return "", err
+	}
+	var all []string
+	for _, f := range fs {
+		all = append(all, f.named(code))
+	}
+	return "; its name was another app's before: " + strings.Join(all, ", "), nil
 }
 
 // nameChange is one rename, or one move into the organisation, of an app.

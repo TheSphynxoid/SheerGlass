@@ -421,7 +421,10 @@ add the target to `backup.targets` and set `backup.self_target` to its name
 (step 11 and the reference below). Once `backup.self_target` names the
 target, and it is marked off-box (`"offbox": true`), its password is the
 box's own, and only an operator replaces it, with
-`sheerglass platform secret set <PASSWORD_SECRET>`. Its entry in
+`sheerglass platform secret set <PASSWORD_SECRET>`. A password can't be
+deleted while `backup.targets` names it; once no target does, `sheerglass
+backup secret delete <PASSWORD_SECRET>` deletes it, and the backups made with
+it can't be opened any more. Its entry in
 `backup.targets` needs an operator to change or remove whether or not it is
 marked off-box. No restart is needed. The off-box copy of
 `state.db` is a restic
@@ -477,9 +480,27 @@ code), choose a name and a password, add the secret shown (as a QR code and
 as text, once) to an authenticator app, and confirm with a code from it.
 Signing in starts a session in your first organisation (by name) in that
 browser; the password is not kept. A session ends after 12 hours without
-use, or 7 days after sign-in, whichever comes first. **Sign out** ends this
-browser's session; **Sign out everywhere** ends every session of your
+use, or 7 days after sign-in, whichever comes first. In the **Account**
+menu, **Sign out** ends this browser's session; **Sign out everywhere** ends every session of your
 account, in every organisation.
+
+The same menu holds the **theme**: **System** (the default) follows the
+computer's light or dark setting, **Dark** and **Light** stay as chosen. The
+choice is kept in this browser, for the address you opened: the private and
+the public address each have their own. A page always prints in light.
+
+When a change fails, a message says why, and stays until you dismiss it or
+open another page. If it asks you to reload, the change may have been saved:
+look before you do it again.
+
+**New app** on the Apps page makes an app from a name and a first secret, for
+one that needs its secrets before its first deploy. It is listed as "Not
+deployed" until then. **Secrets** holds only what SheerGlass itself uses for
+the organisation; an app's own are on its page.
+
+The bell and the sidebar's **Notifications** show how many of your
+notifications are unread, and open your inbox; the organisation's channels and
+rules are beside it.
 
 An invite for an organisation you are not yet in can be accepted with the
 account you have: open its link while signed in and choose **Join with
@@ -505,14 +526,15 @@ your role and leaves the organisation. A control shows only to a session
 whose role allows it, and the server checks every action again.
 
 A member whose roles are all on apps (app-scoped) sees a shorter sidebar:
-**Apps**, **Tokens** and **Approvals**, with **Account** in the top bar.
+**Apps**, **Notifications**, **Tokens** and **Approvals**, with **Account** in
+the top bar.
 Their apps' pages work as for anyone with their role; every other app
 answers 404, as one that does not exist. Nothing of the organisation
 itself is shown to them: not the node, the update notice, the setup
 checklist (beyond deploying a first app), the control plane's own backup,
 the audit chain's badge, the platform's secrets, the managed zones (the
 domain form takes a whole host) or who else has access; Members, Nodes,
-DNS and Settings answer 403. The CLI and the API answer them the same way:
+DNS, Secrets and Settings answer 403. The CLI and the API answer them the same way:
 lists (`apps`, `status`, `backup list`, `audit`, `tokens`, `grants`) hold
 only their apps, any other app is `app "<name>" not found`, and an
 organisation route answers 403 `forbidden: this needs the <perm>
@@ -521,10 +543,11 @@ permission at organisation scope` (see [docs/agents.md](agents.md),
 and a token they make on **Tokens** is limited to their apps.
 
 An **operator** account also sees a **Platform** group at the foot of the
-sidebar, under its own label: **Overview** (counts of organisations,
-accounts and pending invites, the accounts that still lack an authenticator,
-the update notice), **Organisations** (each one's members and roles, its apps
+sidebar, under its own label: **Overview** (what needs attention, and every
+node's disks, memory and state: see "Looking after the nodes" below),
+**Organisations** (each one's members and roles, its apps
 and their state, and its counts: never env, secrets, logs or its own audit),
+**Nodes**, **Hosts**, **Notifications** and **Cleanup** (the box's own),
 **Accounts** and **Platform audit** (the `_platform` log, filtered by actor
 and action). An operator that belongs to no organisation (one made by an
 operator invite) lands on `/platform` after signing in and has only those
@@ -535,6 +558,35 @@ and waits for your confirmation; the reason is written with the change to the
 `_platform` log. Anyone who is not an operator gets a 404 for every
 `/platform` page. These are the same operations as `sheerglass platform ...`
 and `sheerglass invite --platform`.
+
+**Looking after the nodes.** **Platform, Overview** starts with what needs
+attention, the critical first: a disk that fills, a node that is gone or whose
+Docker doesn't answer, SheerGlass's own backup, the public entry's certificate,
+an older agent, a failed cleanup, a missing authenticator. Below it are all
+nodes, the worst first. A node's name opens its page: its disks, how much of
+them each organisation's volumes take, and buttons to clean up its images and
+to grant it to an organisation or take it back. `sheerglass platform status` and
+`sheerglass platform nodes show <node>` say the same. A figure is one of three:
+
+- **Fresh**: the node is online and reported in the last 25 minutes. Only
+  fresh figures raise an alarm and count in the disks' total, which says how
+  many nodes it is of.
+- **Old**: the last one known, with a striped bar, "Old" and its age. The node
+  is offline, its report is late, or SheerGlass just restarted and waits for
+  the next one. When Docker doesn't answer on a node, its disks can't be
+  measured, and nobody knows how old the figure is.
+- **Unknown**: there is none, and the page says why. It doesn't mean that all
+  is well. An agent older than v0.18.0 reports no disks.
+
+**Set aside** is what the containers' limits add up to, not what they use: a
+node can be calm with everything set aside, or busy with little. A container
+without a limit isn't in it and may take any amount; the pages count those.
+What is really in use of the memory and the processor isn't measured for a
+whole node yet.
+
+Both pages read their figures again once a minute while they are open, and say
+when they did. That doesn't keep you signed in: 12 hours after you last did
+something the session ends, as on any page.
 
 The private listener speaks plain HTTP, so keep it on a network you trust or
 that encrypts for you (a Tailscale tailnet's WireGuard, a VPN, a LAN you
@@ -1360,7 +1412,8 @@ then runs `sheerglassd upgrade --request` as root, which:
 Its progress is in `/var/lib/sheerglass-update/status.json` (`state` is
 `fetching`, `verified`, `upgrading`, then `completed`, `failed` or
 `rolled_back`, with `from`, `to`, a `message` saying why, and the `backup`
-directory once there is one). A refused request leaves the service
+directory once there is one). The web UI shows `fetching` as Downloading,
+`verified` as Release verified and `completed` as Done. A refused request leaves the service
 successful, with the reason in `status.json`; nothing on the box changes
 before step 4. A `fetching`, `verified` or `upgrading` status older than 75
 minutes (the service's 60-minute limit plus time to stop), or dated more than

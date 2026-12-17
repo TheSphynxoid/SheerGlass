@@ -17,7 +17,7 @@ var Nav = []NavItem{
 	{"nodes", "Nodes", "/nodes", "server"},
 	{"dns", "DNS", "/dns", "globe"},
 	{"settings", "Settings", "/settings", "settings"},
-	{"notify", "Notifications", "/notify", "bell"},
+	{"notify", "Notifications", "/notifications", "bell"},
 	{"audit", "Audit", "/audit", "file-text"},
 	{"members", "Members", "/members", "users"},
 	{"tokens", "Tokens", "/tokens", "key"},
@@ -48,8 +48,7 @@ func NavFor(public bool) []NavItem { return NavOf(public, false) }
 
 // appScopedNav are the screens of Nav an app-scoped member has (one who
 // does not read the organisation: their roles are on apps alone): their
-// apps, the notification rules of their apps, their agents' requests and
-// their own tokens. The account is the top bar's.
+// apps, their notifications, their agents' requests and their own tokens. The account is the top bar's.
 var appScopedNav = map[string]bool{"apps": true, "notify": true, "tokens": true, "approvals": true}
 
 // NavOf is NavFor, cut to the screens of appScopedNav for an app-scoped
@@ -116,17 +115,23 @@ templ SidebarPending(active, version string, platform, only, public bool, pendin
 // when appScoped is set (NavOf), and without Settings when noSettings is
 // set (navWith).
 templ SidebarFor(active, version string, platform, only, public, appScoped, noSettings bool, pending int) {
+	@SidebarUnread(active, version, platform, only, public, appScoped, noSettings, pending, Unread{})
+}
+
+// SidebarUnread is SidebarFor with the person's unread notifications shown
+// beside Notifications.
+templ SidebarUnread(active, version string, platform, only, public, appScoped, noSettings bool, pending int, unread Unread) {
 	@sidebarShell(version) {
 		<nav class="nav" aria-label="Main">
 			if !only {
 				for _, it := range navWith(public, appScoped, noSettings) {
-					@navEntry(it, it.Key == active, pending)
+					@navEntry(it, it.Key == active, pending, unread)
 				}
 			}
 			if platform {
 				<div class="nav-title nav-group" id="nav-platform">Platform</div>
 				for _, it := range PlatformNav {
-					@navEntry(it, it.Key == active, 0)
+					@navEntry(it, it.Key == active, 0, Unread{})
 				}
 			}
 		</nav>
@@ -146,14 +151,14 @@ templ ContextSidebar(c NavContext, version string) {
 			</a>
 			<div class="nav-title" title={ c.Title }>{ c.Title }</div>
 			for _, it := range c.Items {
-				@navEntry(it, it.Key == c.Active, 0)
+				@navEntry(it, it.Key == c.Active, 0, Unread{})
 			}
 		</nav>
 	}
 }
 
 // navEntry is one sidebar entry.
-templ navEntry(it NavItem, on bool, pending int) {
+templ navEntry(it NavItem, on bool, pending int, unread Unread) {
 	<a class="nav-item" href={ templ.SafeURL(it.Href) } title={ it.Label } { current(on)... }>
 		@Icon(it.Icon)
 		<span class="nav-label">{ it.Label }</span>
@@ -162,6 +167,9 @@ templ navEntry(it NavItem, on bool, pending int) {
 				{ strconv.Itoa(pending) }
 				<span class="sr-only">{ " pending" }</span>
 			</span>
+		}
+		if it.Key == "notify" {
+			@UnreadMark(unread)
 		}
 	</a>
 }

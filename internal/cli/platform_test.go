@@ -134,8 +134,8 @@ func TestPlatformNodesCommand(t *testing.T) {
 		t.Fatalf("platform nodes: exit %d: %s", code, h.stderr)
 	}
 	lines := strings.Split(strings.TrimSpace(h.stdout.String()), "\n")
-	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "NODE ORGANISATIONS APPS LAST SEEN" ||
-		strings.Join(strings.Fields(lines[1]), " ") != "box "+api.DefaultOrg+" 0 never" {
+	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "NODE STATE DOCKER DISK DATA DISK APPS ORGANISATIONS" ||
+		strings.Join(strings.Fields(lines[1]), " ") != "box never seen unknown unknown 0 "+api.DefaultOrg {
 		t.Errorf("platform nodes = %q", h.stdout)
 	}
 	h.stdout.Reset()

@@ -110,7 +110,7 @@ func TestUpdatesPageStates(t *testing.T) {
 	}
 
 	// Failed / rolled back / completed: the message and the backup dir, no polling.
-	for state, word := range map[string]string{upgrade.StateFailed: "Failed", upgrade.StateRolledBack: "Rolled back", upgrade.StateCompleted: "Completed"} {
+	for state, word := range map[string]string{upgrade.StateFailed: "Failed", upgrade.StateRolledBack: "Rolled back", upgrade.StateCompleted: "Done"} {
 		f.status(t, upgrade.Status{State: state, From: "v0.4.0", To: "v0.5.0", Message: "msg-" + state, Backup: "/root/sheerglass-backups/b1"})
 		frag := f.page(t, "/settings/updates/status")
 		for _, want := range []string{word, "msg-" + state, "/root/sheerglass-backups/b1"} {

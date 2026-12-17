@@ -224,7 +224,7 @@ func DNS(p DNSProps) templ.Component {
 				}
 				if len(p.Records) == 0 {
 					if p.NoCloudflare {
-						templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "<p class=\"panel-note\">Cloudflare is not connected. <a class=\"link\" href=\"/settings/cloudflare\">Connect it in Settings</a>.</p>")
+						templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "<p class=\"panel-note\">Cloudflare is not connected. <a class=\"text-link\" href=\"/settings/cloudflare\">Connect it in Settings</a>.</p>")
 						if templ_7745c5c3_Err != nil {
 							return templ_7745c5c3_Err
 						}

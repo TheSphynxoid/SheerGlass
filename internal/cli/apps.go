@@ -20,6 +20,8 @@ func (c *CLI) apps(ctx context.Context, args []string) error {
 			return c.appsRename(ctx, args[1:])
 		case "move":
 			return c.appsMove(ctx, args[1:])
+		case "remove":
+			return c.appsRemove(ctx, args[1:])
 		}
 	}
 	f := c.newFlags("apps", "apps [--json]")
@@ -81,6 +83,11 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 	}
 	if *jsonOut {
 		return printJSON(c.Stdout, d)
+	}
+	if d.Status == api.StatusNone && d.SpecVersion == 0 {
+		fmt.Fprintf(c.Stdout, "%s  %s  (never deployed)\nIts secrets wait for the first deploy: sheerglass secret list %s\n"+
+			"Made by mistake? sheerglass apps remove %s\n", d.Name, d.Status, d.Name, d.Name)
+		return nil
 	}
 	fmt.Fprintf(c.Stdout, "%s  %s  (spec v%d, node %s)\n", d.Name, d.Status, d.SpecVersion, orDash(d.Node))
 	if d.LatestDeployment != nil && d.LatestDeployment.Commit != "" {
@@ -202,6 +209,43 @@ func (c *CLI) appsRename(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintf(c.Stdout, "renamed %s to %s (%d secrets followed)\n", res.From, res.To, res.Secrets)
+	return nil
+}
+
+// appsRemove removes an app that was never deployed: it shows what goes
+// with it, asks, and sends the digest of what it showed.
+func (c *CLI) appsRemove(ctx context.Context, args []string) error {
+	f := c.newFlags("apps remove", "apps remove <app> [--yes]")
+	yes := f.Bool("yes", false, "remove without asking")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || pos[0] == "" {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	p, err := cl.PlanRemoveApp(ctx, pos[0])
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "remove %s, which was never deployed, for good\n", p.App)
+	for _, l := range p.Lines() {
+		fmt.Fprintf(c.Stdout, "  %s\n", l)
+	}
+	fmt.Fprintf(c.Stdout, "  the audit log stays, and the name %s is free at once\n", p.App)
+	if !*yes {
+		if err := c.confirm(c.Stdout, fmt.Sprintf("remove %s? It can't be undone.", p.App)); err != nil {
+			return err
+		}
+	}
+	if _, err := cl.RemoveApp(ctx, p.App, p.Digest); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "removed %s (%d secrets went with it)\n", p.App, len(p.Secrets))
 	return nil
 }
 

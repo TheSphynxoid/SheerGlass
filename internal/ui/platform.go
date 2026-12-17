@@ -53,58 +53,50 @@ func (u *UI) platformShell(r *http.Request, q *request, title, active string) co
 	return l
 }
 
-// platformOverview is /platform.
+// platformOverview is /platform. To app.js, which asks for it once a minute,
+// it answers with the parts that show figures alone.
 func (u *UI) platformOverview(w http.ResponseWriter, r *http.Request, q *request) {
+	if isHTMX(r) {
+		u.platformParts(w, r, q)
+		return
+	}
 	u.platformOverviewWith(w, r, q, http.StatusOK, nil)
 }
 
 // platformOverviewWith renders the overview with a note or a refusal (of
 // setting a box secret).
 func (u *UI) platformOverviewWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice) {
-	ctx := r.Context()
-	orgs, err := u.svc.PlatformOrgs(ctx, q.actor)
+	o, err := u.svc.PlatformOverview(r.Context(), q.actor)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	accounts, err := u.svc.Accounts(ctx, q.actor)
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	pending, err := u.svc.PendingInvites(ctx, q.actor)
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	_, missing := u.svc.PublicHostnameReady(ctx)
-	p := pages.PlatformProps{
-		Layout: u.platformShell(r, q, "Platform", "platform"),
-		Orgs:   len(orgs), Accounts: len(accounts), Pending: pending, Missing: missing,
-		CSRF: q.csrf(), Notice: n,
-	}
-	// The release notice is read as the shell reads it: an orgReader (an
-	// operator of no organisation, or one reading the session's).
+	p := pages.PlatformProps{Layout: u.platformShell(r, q, "Platform", "platform"), CSRF: q.csrf(), Notice: n}
 	// The box's secrets to suggest: the tunnel token, and the password
 	// of the target backup.self_target names (the names SetPlatformSecret
 	// takes), read from the box's organisation's settings only when the
 	// session is in it.
 	p.BoxSecretNames = []string{ingress.TunnelTokenSecret}
-	if o, ok := u.orgReads(q.actor); ok {
-		p.Update = o.boxUpdateNotice()
-		if o.isDefault() {
-			if name := o.selfTargetPassword(r); name != "" && name != ingress.TunnelTokenSecret {
-				p.BoxSecretNames = append(p.BoxSecretNames, name)
-			}
+	if b, ok := u.orgReads(q.actor); ok && b.isDefault() {
+		if name := b.selfTargetPassword(r); name != "" && name != ingress.TunnelTokenSecret {
+			p.BoxSecretNames = append(p.BoxSecretNames, name)
 		}
 	}
-	if !p.Layout.PlatformOnly {
-		p.UpdateHref = "/settings/updates"
-	}
+	p.Figures = platformFigures(o, u.boxLinks(q), u.now())
 	render(w, r, code, pages.PlatformOverview(p))
 }
 
-// stateCounts is the apps' states counted, "running 2, failed 1", in the
+// platformParts answers the Platform page's refresh.
+func (u *UI) platformParts(w http.ResponseWriter, r *http.Request, q *request) {
+	o, err := u.svc.PlatformOverview(r.Context(), q.actor)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	render(w, r, http.StatusOK, pages.PlatformParts(platformFigures(o, u.boxLinks(q), u.now())))
+}
+
+// stateCounts is the apps' states counted, "Failed 1, Running 2", in the
 // order the states first appear by name.
 func stateCounts(apps []api.AppState) string {
 	var order []string
@@ -123,23 +115,25 @@ func stateCounts(apps []api.AppState) string {
 	return strings.Join(parts, ", ")
 }
 
-// statusWord is an app status as the org's own pages word it.
+// statusWord is an app status in the words of the app's own pages. The API
+// tells an operator less than those pages know: two of its values stand for
+// two words each.
 func statusWord(s string) string {
 	switch s {
 	case api.StatusNone:
-		return "Not deployed"
+		return components.StatusNotDeployed.Word
 	case api.StatusDeploying:
-		return "Deploying"
+		return components.StatusDeploying.Word
 	case api.StatusFailed:
-		return "Failed"
+		return components.StatusFailed.Word
 	case api.StatusDegraded:
-		return "Degraded"
+		return components.StatusUnhealthy.Word + " or " + strings.ToLower(components.StatusRestarting.Word)
 	case api.StatusRunning:
-		return "Running"
+		return components.StatusRunning.Word
 	case api.StatusUnknown:
-		return "Unknown"
+		return components.StatusUnknown.Word + " or " + strings.ToLower(components.StatusWaiting.Word)
 	}
-	return s
+	return components.StatusUnknown.Word
 }
 
 // platformOrgsPage is /platform/orgs.
@@ -178,7 +172,7 @@ func (u *UI) platformOrgPage(w http.ResponseWriter, r *http.Request, q *request)
 		p.Members = append(p.Members, pages.PlatformMember{Account: m.Account, Role: m.Role})
 	}
 	for _, a := range o.Apps {
-		p.Apps = append(p.Apps, pages.PlatformApp{Name: a.Name, Status: a.Status, Node: a.Node})
+		p.Apps = append(p.Apps, pages.PlatformApp{Name: a.Name, Status: statusWord(a.Status), Node: a.Node})
 	}
 	mine, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
 	if err != nil {
@@ -206,15 +200,19 @@ func (u *UI) platformAccountsPage(w http.ResponseWriter, r *http.Request, q *req
 // refusal, the preview of an action, or the invite just made (the only
 // response that carries its link).
 func (u *UI) platformAccountsWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice, c *pages.PlatformConfirm, inv *pages.InviteLink, as []api.AccountView) {
+	unread := false
 	if as == nil {
 		var err error
 		if as, err = u.svc.Accounts(r.Context(), q.actor); err != nil {
-			internalError(w, err)
-			return
+			if inv == nil {
+				internalError(w, err)
+				return
+			}
+			unread = notRead(r, err)
 		}
 	}
 	p := pages.PlatformAccountsProps{Layout: u.platformShell(r, q, "Accounts", "platform-accounts"), CSRF: q.csrf(),
-		Notice: n, Confirm: c, Invite: inv}
+		Notice: n, Confirm: c, Invite: inv, NotRead: unread}
 	for _, a := range as {
 		p.Rows = append(p.Rows, pages.PlatformAccountRow{Name: a.Name, Operator: a.Operator, TOTP: a.TOTP,
 			Email: a.Email, EmailVerified: a.EmailVerified, Locked: lockedUntil(a.LockedUntil), Orgs: a.Orgs})

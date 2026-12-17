@@ -372,6 +372,16 @@ func (s *Service) DNS(ctx context.Context, a Actor) (DNSView, error) {
 	return v, nil
 }
 
+// zoneToDeleteIn is snap's managed zone with the id zoneID.
+func zoneToDeleteIn(snap *settings.Snapshot, zoneID string) (config.ZoneConf, error) {
+	for _, z := range snap.Cloudflare.Zones {
+		if zoneID != "" && z.ID == zoneID {
+			return z, nil
+		}
+	}
+	return config.ZoneConf{}, serviceErr(KindInvalid, "zone %s is not a managed zone (cloudflare.zones): SheerGlass deletes records only in those", zoneID)
+}
+
 // DeleteDNS deletes one tagged DNS record of a managed zone that no
 // deployed app is routed on, and audits it as dns.delete with the outcome
 // "done", "refused" or "failed" (actor a). A record in use is KindConflict
@@ -383,14 +393,9 @@ func (s *Service) DeleteDNS(ctx context.Context, a Actor, zoneID, id string) err
 	if err != nil {
 		return err
 	}
-	var zone config.ZoneConf
-	for _, z := range snap.Cloudflare.Zones {
-		if z.ID == zoneID {
-			zone = z
-		}
-	}
-	if zone.ID == "" {
-		return serviceErr(KindInvalid, "zone %s is not a managed zone (cloudflare.zones): SheerGlass deletes records only in those", zoneID)
+	zone, err := zoneToDeleteIn(snap, zoneID)
+	if err != nil {
+		return err
 	}
 	cf, err := s.dnsClient(a.Org, snap)
 	if err != nil {

@@ -85,6 +85,7 @@ func TestOldNameOnEveryRoute(t *testing.T) {
 	token := putToken(t, f.st, org, olga.ID, kindPersonal, "laptop", []string{"read", "deploy", "write", "secrets", "admin"}, time.Time{})
 	bodies := map[string]string{
 		"POST /v1/apps/{app}/deploy":         jsonBody(DeployRequest{Spec: plainSpec("storefront")}),
+		"POST /v1/apps/{app}/remove":         `{"plan":"sha256:0"}`,
 		"PUT /v1/apps/{app}/secrets/{name}":  `{"value":"v"}`,
 		"PUT /v1/apps/{app}/env/{name}":      `{"value":"v"}`,
 		"POST /v1/apps/{app}/rename":         `{"name":"other"}`,
@@ -307,7 +308,7 @@ func TestAgentNeverMarksALeftoverRow(t *testing.T) {
 			t.Fatal(err)
 		}
 		hold, err := h.st.Hold(ctx, hb.ApprovalID)
-		if want := `deploy storefront: this makes a new app; its name was another app's before: "shop" (renamed on `; err != nil || !strings.HasPrefix(hold.Summary, want) {
+		if want := "deploy `storefront`: this makes a new app; its name was another app's before: `shop` (renamed on "; err != nil || !strings.HasPrefix(hold.Summary, want) {
 			t.Errorf("%s: summary %q, %v", when, hold.Summary, err)
 		}
 		if err := svc.SetSecret(ctx, owner, "storefront", "KEY", "v"); err != nil {
@@ -332,7 +333,7 @@ func TestNewAppAlwaysHeld(t *testing.T) {
 	if risk(false).Risky {
 		t.Fatal("the deploy is held by itself: this test shows nothing")
 	}
-	if r := risk(true); !r.Risky || !strings.HasPrefix(r.Summary, "deploy fresh: this makes a new app; ") {
+	if r := risk(true); !r.Risky || !strings.HasPrefix(r.Summary, "deploy `fresh`: this makes a new app") {
 		t.Errorf("new_app: %+v", r)
 	}
 	// Nor does one with a spec that can't be read go by as harmless.
@@ -553,7 +554,7 @@ func TestAgentDeployUnderAnOldName(t *testing.T) {
 		t.Fatalf("new_app = %d %s, want held", code, answer)
 	}
 	hold, err := h.st.Hold(ctx, hb.ApprovalID)
-	want := fmt.Sprintf(`deploy storefront: this makes a new app; its name was another app's before: "shop" (renamed on %s); web image changes to nginx:1.27`, today())
+	want := fmt.Sprintf("deploy `storefront`: this makes a new app; its name was another app's before: `shop` (renamed on %s)\nservice `web` is added with the image `nginx:1.27`", today())
 	if err != nil || hold.Summary != want {
 		t.Errorf("summary %q, %v\nwant    %q", hold.Summary, err, want)
 	}
@@ -566,7 +567,7 @@ func TestAgentDeployUnderAnOldName(t *testing.T) {
 	if err := json.Unmarshal([]byte(answer), &hb); err != nil {
 		t.Fatal(err)
 	}
-	if hold, err := h.st.Hold(ctx, hb.ApprovalID); err != nil || !strings.HasPrefix(hold.Summary, "deploy fresh: this makes a new app; ") {
+	if hold, err := h.st.Hold(ctx, hb.ApprovalID); err != nil || !strings.HasPrefix(hold.Summary, "deploy `fresh`: this makes a new app") {
 		t.Errorf("summary %q, %v", hold.Summary, err)
 	}
 }
@@ -631,5 +632,76 @@ func TestOldNameAfterAMove(t *testing.T) {
 	_, err = r.svc.PS(ctx, inAcme, PSFilter{App: "boutique"})
 	if msg := renamed(t, "boutique in acme", err, ""); !strings.Contains(msg, `"shop"`) || !strings.Contains(msg, `"kiosk"`) {
 		t.Errorf("boutique in acme: %s", msg)
+	}
+}
+
+// TestRemoveUnderAnOldName: removing an app by its former name removes
+// nothing and names the app now; the row that a refused first deploy left
+// under that name can be removed, and the app it was once stays.
+func TestRemoveUnderAnOldName(t *testing.T) {
+	h := newHoldFixture(t)
+	f, ctx := h.fixture, context.Background()
+	svc, owner := f.srv.Service(), OwnerActor(org, SourceCLI)
+	deployPlain(t, f, "storefront")
+	renameTo(t, f, "storefront", "shop")
+	_, err := svc.PlanRemoveApp(ctx, owner, "storefront")
+	renamed(t, "the plan", err, "shop")
+	_, err = svc.RemoveApp(ctx, owner, "storefront", "sha256:0")
+	renamed(t, "the removal", err, "shop")
+	for _, c := range [][2]string{{"GET", ""}, {"POST", `{"plan":"sha256:0"}`}} {
+		path := "/v1/apps/storefront/remove"
+		if code, _, body := h.call(t, h.own, c[0], path, c[1], nil); code != http.StatusNotFound || !strings.Contains(body, `"renamed_to":"shop"`) {
+			t.Errorf("%s %s = %d %s", c[0], path, code, body)
+		}
+	}
+	if got := appNamesOf(t, f); got != "shop" {
+		t.Fatalf("the apps are %s, want shop alone", got)
+	}
+
+	if _, err := allApps(f.st, org).EnsureApp(ctx, "storefront"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.owner.PlanRemoveApp(ctx, "storefront")
+	if err != nil {
+		t.Fatalf("the plan for a row left over: %v", err)
+	}
+	if _, err := f.owner.RemoveApp(ctx, "storefront", p.Digest); err != nil {
+		t.Fatalf("a row left over: %v", err)
+	}
+	if got := appNamesOf(t, f); got != "shop" {
+		t.Errorf("the apps are %s, want shop alone", got)
+	}
+}
+
+// TestNewAppSecretUnderAnOldName: a secret with new_app makes the second app
+// that a secret alone is refused, also over a row left under the name, and
+// not over an app. An agent's waits for a person, who reads whose name it was.
+func TestNewAppSecretUnderAnOldName(t *testing.T) {
+	for _, left := range []bool{false, true} {
+		h := newHoldFixture(t)
+		f, ctx := h.fixture, context.Background()
+		deployPlain(t, f, "storefront")
+		renameTo(t, f, "storefront", "shop")
+		if left {
+			if _, err := allApps(f.st, org).EnsureApp(ctx, "storefront"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		renamed(t, "a secret alone", f.srv.Service().SetSecret(ctx, OwnerActor(org, SourceCLI), "storefront", "KEY", "v"), "shop")
+		var hb heldBody
+		_, _, answer := h.call(t, h.agent.Token, "PUT", "/v1/apps/storefront/secrets/KEY", `{"value":"v4lue","new_app":true}`, nil)
+		if err := json.Unmarshal([]byte(answer), &hb); err != nil || hb.ApprovalID == "" {
+			t.Fatalf("an agent's new_app is not held: %s", answer)
+		}
+		hold, err := f.st.Hold(ctx, hb.ApprovalID)
+		if want := "set the secret `KEY` of `storefront`: this makes a new app; its name was another app's before: `shop` (renamed on "; err != nil || !strings.HasPrefix(hold.Summary, want) {
+			t.Errorf("summary %q, %v", hold.Summary, err)
+		}
+		if err := f.owner.MakeApp(ctx, "storefront", "KEY", "v"); err != nil {
+			t.Fatalf("left %t: secret set --new-app: %v", left, err)
+		}
+		if err := f.owner.MakeApp(ctx, "storefront", "KEY", "v2"); kindOfHTTP(err) != http.StatusConflict {
+			t.Errorf("a second time: %v", err)
+		}
 	}
 }

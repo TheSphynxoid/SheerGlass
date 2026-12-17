@@ -217,7 +217,7 @@ func (r *scopedReads) leaks(t *testing.T, what string, v any) string {
 }
 
 // The filters answer an app-scoped member with its apps alone: Apps,
-// Status, SecretApps, ReportedContainers, DataVolumes and Backups name x,
+// Status, UndeployedApps, ReportedContainers, DataVolumes and Backups name x,
 // never y (or another organisation's apps); the owner's name y.
 func TestFiltersReturnOnlyScopedApps(t *testing.T) {
 	r := newScopedReads(t)
@@ -231,7 +231,15 @@ func TestFiltersReturnOnlyScopedApps(t *testing.T) {
 	if s := r.leaks(t, "Apps", apps); len(apps) != 1 || apps[0].Name != "x" {
 		t.Errorf("Apps = %s, want x alone", s)
 	}
-	if all, err := svc.Apps(ctx, owner); err != nil || len(all) != 2 {
+	// galerie holds a secret and was never deployed. Set here, as the
+	// fixture stores it without the app's row.
+	if err := r.f.owner.SetSecret(ctx, "galerie", "SESSION_SECRET", sessionSecret); err != nil {
+		t.Fatal(err)
+	}
+	if apps, err := svc.Apps(ctx, dee); err != nil || len(apps) != 1 {
+		t.Errorf("beside an app that was never deployed, Apps = %+v, %v, want x alone", apps, err)
+	}
+	if all, err := svc.Apps(ctx, owner); err != nil || len(all) != 3 {
 		t.Errorf("the owner's Apps = %+v, %v", all, err)
 	}
 
@@ -250,12 +258,15 @@ func TestFiltersReturnOnlyScopedApps(t *testing.T) {
 		t.Errorf("the owner's Status = %+v, %v", ost, err)
 	}
 
-	held, err := svc.SecretApps(ctx, dee)
+	never, err := svc.UndeployedApps(ctx, dee)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := r.leaks(t, "SecretApps", held); !slices.Equal(held, []string{"x"}) {
-		t.Errorf("SecretApps = %s, want [x]", s)
+	if s := r.leaks(t, "UndeployedApps", never); len(never) != 0 {
+		t.Errorf("UndeployedApps = %s, want none: x was deployed", s)
+	}
+	if all, err := svc.UndeployedApps(ctx, owner); err != nil || !slices.Equal(all, []string{"galerie"}) {
+		t.Errorf("the owner's UndeployedApps = %v, %v", all, err)
 	}
 
 	cs, err := svc.ReportedContainers(ctx, dee)

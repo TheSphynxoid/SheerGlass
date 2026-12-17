@@ -204,6 +204,20 @@ func checkName(what, name string, commas bool) error {
 
 func orgView(o store.Org) OrgView { return OrgView{ID: o.ID, Slug: o.Slug, Name: o.Name} }
 
+// checkNewOrg refuses a new organisation for its slug, or its name ("" for
+// the slug).
+func checkNewOrg(slug, name string) error {
+	if !identity.ValidSlug(slug) {
+		return serviceErr(KindInvalid, "invalid organisation slug %q: lowercase letters, digits and dashes", slug)
+	}
+	if name == "" {
+		return nil
+	}
+	return checkName("organisation", name, true)
+}
+
+var errDefaultOrgStays = serviceErr(KindConflict, "the server's default organisation cannot be deleted")
+
 // CreateOrg creates an organisation with slug and name (the slug when
 // empty); the calling account becomes its owner (one org-scope owner
 // binding). It needs org.write in the caller's org; an agent's call is
@@ -219,14 +233,11 @@ func (s *Service) CreateOrg(ctx context.Context, a Actor, slug, name string) (Or
 		return OrgView{}, serviceErr(KindForbidden,
 			"forbidden: creating an organisation needs an account; run `sheerglassd claim-owner` on the server first")
 	}
-	if !identity.ValidSlug(slug) {
-		return OrgView{}, serviceErr(KindInvalid, "invalid organisation slug %q: lowercase letters, digits and dashes", slug)
+	if err := checkNewOrg(slug, name); err != nil {
+		return OrgView{}, err
 	}
 	if name == "" {
 		name = slug
-	}
-	if err := checkName("organisation", name, true); err != nil {
-		return OrgView{}, err
 	}
 	var o store.Org
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
@@ -303,6 +314,30 @@ func plural(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
+// refuseWithApps refuses to delete sc's organisation while it has an app,
+// deployed or not, and names them: their secrets would go with it.
+func refuseWithApps(ctx context.Context, sc *store.Scoped) error {
+	deployed, err := specApps(ctx, sc)
+	if err != nil {
+		return err
+	}
+	never, err := undeployedApps(ctx, sc, deployed)
+	if err != nil {
+		return err
+	}
+	if len(deployed)+len(never) == 0 {
+		return nil
+	}
+	msg := "the organisation still has " + plural(len(deployed)+len(never), "app")
+	if len(deployed) > 0 {
+		msg += "; deployed: " + strings.Join(deployed, ", ") + " (an operator can move one to another organisation: sheerglass apps move)"
+	}
+	if len(never) > 0 {
+		msg += "; never deployed: " + strings.Join(never, ", ") + " (remove each on its page, under Actions, or with sheerglass apps remove <app>)"
+	}
+	return serviceErr(KindConflict, "%s", msg)
+}
+
 // DeleteOrg deletes a's org with its settings, vault secrets and data key,
 // members, invites, tokens and sessions, in one transaction. It needs
 // PermDeleteOrg and is refused for the server's default org and while the
@@ -314,7 +349,7 @@ func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 		return err
 	}
 	if a.Org == s.settings.DefaultOrg() {
-		return serviceErr(KindConflict, "the server's default organisation cannot be deleted")
+		return errDefaultOrgStays
 	}
 	sc, err := s.scope(ctx, a, authz.OrgDelete)
 	if err != nil {
@@ -325,12 +360,8 @@ func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 		if err != nil {
 			return err
 		}
-		n, err := sc.In(tx).AppCount(ctx)
-		if err != nil {
+		if err := refuseWithApps(ctx, sc.In(tx)); err != nil {
 			return err
-		}
-		if n > 0 {
-			return serviceErr(KindConflict, "the organisation still has %s; delete them first", plural(n, "app"))
 		}
 		// A node held alone would lose its control plane; a node shared
 		// with other organisations (never named here) is taken away by an

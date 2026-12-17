@@ -187,9 +187,9 @@ templ DomainPlanBox(app, csrf string, v DomainPlanView) {
 					<th scope="row">Old DNS record</th>
 					<td>
 						if v.OldRecordManaged {
-							kept, unless you tick below to delete it; or delete it later on the <a class="link" href="/dns">DNS page</a> once nothing uses it
+							kept, unless you tick below to delete it; or delete it later on the <a class="text-link" href="/dns">DNS page</a> once nothing uses it
 						} else if v.OldRecordKept {
-							kept (SheerGlass manages no record for it): see the <a class="link" href="/dns">DNS page</a>
+							kept (SheerGlass manages no record for it): see the <a class="text-link" href="/dns">DNS page</a>
 						} else {
 							none
 						}

@@ -124,10 +124,10 @@ templ AuditEntries(rows []AuditRow) {
 				for _, e := range rows {
 					<tr>
 						<td class="cell-muted">{ i64(e.Seq) }</td>
-						<td class="cell-muted">{ e.At }</td>
+						<td class="cell-muted whitespace-nowrap">{ e.At }</td>
 						<td>{ e.Actor }</td>
 						<td>{ e.Source }</td>
-						<td><code>{ e.Action }</code></td>
+						<td class="whitespace-nowrap"><code>{ e.Action }</code></td>
 						<td>{ e.Target }</td>
 						<td>
 							if e.Data != "" {

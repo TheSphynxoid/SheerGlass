@@ -64,6 +64,9 @@ const (
 	tokensEvery   = time.Hour
 	certEvery     = 6 * time.Hour
 	releasesEvery = time.Hour
+	// certRetry is how soon a failed read of the certificate is tried again:
+	// after a reboot the entry may start later than SheerGlass.
+	certRetry = 10 * time.Minute
 
 	// watchBound bounds each watch, and certDialTimeout the certificate's
 	// dial and handshake, so a watch never holds the loop up for long.
@@ -102,6 +105,69 @@ type watchState struct {
 	badFrags map[string]string
 }
 
+// watchView is what the operator's overview reads of the watcher, so that it
+// says what the alerts say. It has a lock of its own: a pass holds
+// watchState.mu while it dials and writes.
+type watchView struct {
+	mu sync.Mutex
+	// started is watchState.started.
+	started time.Time
+	// works are the nodes at work (nodeWorks) in the last pass.
+	works map[string]bool
+	cert  certReading
+}
+
+// certReading is what is known of the certificate the public entry serves
+// for host: last tried at triedAt, last read at readAt (zero: never), when it
+// was to expire at notAfter. The zero value: nothing.
+type certReading struct {
+	host                      string
+	triedAt, readAt, notAfter time.Time
+}
+
+// failed reports whether the last try could not read it.
+func (r certReading) failed() bool { return !r.readAt.Equal(r.triedAt) }
+
+// certHost is the host whose certificate the box's own entry serves: ""
+// unless the entry is in direct mode.
+func certHost(snap *settings.Snapshot) string {
+	if snap.Public.Mode != settings.PublicDirect {
+		return ""
+	}
+	return snap.Public.Hostname
+}
+
+// certMoved reports whether the last reading is of another host than the
+// entry's now: the entry's host or mode changed, so it is read at once.
+func (s *Service) certMoved(ctx context.Context) bool {
+	snap, err := s.snapshot(ctx, s.settings.DefaultOrg())
+	return err == nil && certHost(snap) != s.view.certificate().host
+}
+
+func (v *watchView) set(f func(v *watchView)) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	f(v)
+}
+
+func (v *watchView) startedAt() time.Time {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.started
+}
+
+func (v *watchView) worksAt(nodeID string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.works[nodeID]
+}
+
+func (v *watchView) certificate() certReading {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.cert
+}
+
 // due reports whether the watch name, run every every, is due at now, and
 // if so notes that it ran. A clock that went back makes it due.
 func (w *watchState) due(name string, every time.Duration, now time.Time) bool {
@@ -129,6 +195,7 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 	if s.watch.started.IsZero() || now.Before(s.watch.started) {
 		s.watch.started = now
 	}
+	s.view.set(func(v *watchView) { v.started = s.watch.started })
 	var errs []error
 	run := func(name string, every time.Duration, f func(context.Context, time.Time) error) {
 		if every > 0 && !s.watch.due(name, every, now) {
@@ -142,7 +209,14 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 	run("services", 0, s.watchServices)
 	run("backups", backupsEvery, s.watchBackups)
 	run("tokens", tokensEvery, s.watchTokens)
-	run("cert", certEvery, s.watchCert)
+	every := certEvery
+	if s.watch.certFailing {
+		every = certRetry
+	}
+	if s.certMoved(ctx) {
+		delete(s.watch.last, "cert")
+	}
+	run("cert", every, s.watchCert)
 	run("releases", releasesEvery, s.watchReleases)
 	return errors.Join(errs...)
 }
@@ -264,6 +338,32 @@ func (s *Service) nodeWorks(ctx context.Context, n store.Node, now time.Time) (b
 	return now.Sub(since) < nodeWorkMax, nil
 }
 
+// nodeSilent reports whether a node last seen at seen has been silent for so
+// long at now that it is down. One that never polled is not watched.
+func nodeSilent(seen, now time.Time) bool {
+	return !seen.IsZero() && now.Sub(seen) >= nodeDownAfter
+}
+
+// downHeld reports whether nothing is said yet of a silent node at now:
+// SheerGlass started (started) less than nodeDownAfter ago, or the node is at
+// work (works) and its agent doesn't poll meanwhile.
+func (s *Service) downHeld(nodeID string, works bool, started, now time.Time) bool {
+	pollsOn, _ := s.follow.alive(nodeKey(nodeID))
+	return (works && !pollsOn) || now.Sub(started) < nodeDownAfter
+}
+
+// bestEffort reports whether n is a node that may sleep.
+func bestEffort(n store.Node) bool { return n.Availability == "best-effort" }
+
+// downSeverity is node.down's severity: a best-effort node is down as a
+// warning.
+func downSeverity(bestEffort bool) notify.Severity {
+	if bestEffort {
+		return notify.Warning
+	}
+	return notify.NodeDown.Severity()
+}
+
 // watchNodes raises node.down to every organisation granted a node that
 // has not polled for nodeDownAfter (critical; a warning for a best-effort
 // node), and node.recovered once it polls again. A node that never polled
@@ -277,6 +377,8 @@ func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 		return err
 	}
 	var errs []error
+	atWork := map[string]bool{}
+	defer func() { s.view.set(func(v *watchView) { v.works = atWork }) }()
 	for _, n := range nodes {
 		if n.LastSeen.IsZero() {
 			continue
@@ -291,19 +393,15 @@ func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 			errs = append(errs, err)
 			continue
 		}
+		atWork[n.ID] = works
 		kind := notify.NodeRecovered
-		if now.Sub(n.LastSeen) >= nodeDownAfter {
-			pollsOn, _ := s.follow.alive(nodeKey(n.ID))
-			if (works && !pollsOn) || now.Sub(s.watch.started) < nodeDownAfter {
+		if nodeSilent(n.LastSeen, now) {
+			if s.downHeld(n.ID, works, s.watch.started, now) {
 				continue
 			}
 			kind = notify.NodeDown
 		}
-		// A best-effort node (one that may sleep) is down as a warning.
-		sev := notify.Critical
-		if n.Availability == "best-effort" {
-			sev = notify.Warning
-		}
+		sev := downSeverity(bestEffort(n))
 		for _, org := range orgs {
 			e := notify.Event{Kind: kind, Org: org, Node: n.ID, NodeName: n.Name, Link: "/nodes"}
 			if kind == notify.NodeDown {
@@ -487,38 +585,61 @@ func (s *Service) watchTokens(ctx context.Context, now time.Time) error {
 // watchCert raises cert.expiring, a box event, when the public entry is in
 // direct mode and the certificate its Caddy serves for public.hostname
 // expires within certWarnBefore. The certificate is read over loopback
-// without verifying it: only its expiry is wanted. A failed read raises
-// nothing and is logged once, until a read succeeds.
+// without verifying it: only its expiry is wanted. A failed read is
+// logged once, until a read succeeds, and tried again after certRetry; until
+// then the date last read for the host stands, if any. What was read is kept
+// for the operator's overview.
 func (s *Service) watchCert(ctx context.Context, now time.Time) error {
 	def := s.settings.DefaultOrg()
 	snap, err := s.snapshot(ctx, def)
 	if err != nil {
 		return err
 	}
-	if snap.Public.Mode != settings.PublicDirect || snap.Public.Hostname == "" {
+	host := certHost(snap)
+	if host == "" {
 		s.watch.certFailing = false
+		s.view.set(func(v *watchView) { v.cert = certReading{} })
 		return nil
 	}
-	host := snap.Public.Hostname
 	addr := s.watch.certAddr
 	if addr == "" {
 		addr = defaultCertAddr
 	}
 	notAfter, err := leafNotAfter(ctx, addr, host)
+	s.view.set(func(v *watchView) {
+		if v.cert.host != host {
+			v.cert = certReading{host: host}
+		}
+		v.cert.triedAt = now
+		if err == nil {
+			v.cert.readAt, v.cert.notAfter = now, notAfter
+		}
+	})
+	body := ""
 	if err != nil {
 		if !s.watch.certFailing {
 			log.Printf("sheerglassd: notify: could not read the certificate of %s: %v", host, err)
 		}
-		s.watch.certFailing = true
+		known := s.view.certificate()
+		if known.readAt.IsZero() {
+			s.watch.certFailing = true
+			return nil
+		}
+		notAfter = known.notAfter
+		body = "The certificate can't be read now; this is its date when it was last read on " +
+			known.readAt.UTC().Format(time.DateOnly) + ". It may have been renewed since."
+	}
+	s.watch.certFailing = err != nil
+	if !certExpires(notAfter, now) {
 		return nil
 	}
-	s.watch.certFailing = false
-	if notAfter.Sub(now) >= certWarnBefore {
-		return nil
-	}
-	e := notify.Event{Kind: notify.CertExpiring, Box: true, Subject: host, Expires: notAfter, Link: "/platform"}
+	e := notify.Event{Kind: notify.CertExpiring, Box: true, Subject: host, Expires: notAfter, Body: body, Link: "/platform"}
 	return s.raiseIfDue(ctx, s.watchScope(def), e, now)
 }
+
+// certExpires reports whether a certificate that ends at notAfter is
+// reported at now.
+func certExpires(notAfter, now time.Time) bool { return notAfter.Sub(now) < certWarnBefore }
 
 // leafNotAfter dials addr with SNI host and returns the expiry of the
 // certificate served, without verifying it.

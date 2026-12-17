@@ -102,7 +102,7 @@ func TestRunsSectionListsRunsAndJobs(t *testing.T) {
 	f := runsFixture(t)
 	seedRun(t, f, "rn-0000000000000001", store.RunSucceeded, "ok\n")
 	page := getPage(t, f, "/apps/galerie/runs")
-	for _, s := range []string{"Runs", "nightly", "0 * * * *", "UTC", "rake nightly", "rn-0000000000000001", "Succeeded",
+	for _, s := range []string{"Runs", "nightly", "0 * * * *", "UTC", "rake nightly", "rn-0000000000000001", ">Done<",
 		`href="/apps/galerie/runs/rn-0000000000000001"`, `action="/apps/galerie/jobs/nightly/run"`, `name="confirm"`, "Next"} {
 		if !strings.Contains(page, s) {
 			t.Errorf("the page lacks %q", s)

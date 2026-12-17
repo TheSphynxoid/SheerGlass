@@ -159,6 +159,19 @@ func TestDeployPreviewShowsLiveImagesAndRemovals(t *testing.T) {
 	}
 }
 
+// What isn't an image reference is said before the deploy is confirmed, and
+// what runs already is no problem.
+func TestDeployPreviewRefusesNoImage(t *testing.T) {
+	const said = "good/y:2. Nothing else changes."
+	f := deployForm{spec: "name: shop\nservices:\n  site:\n    image: \"" + said + "\"\n"}
+	if got := deployPreview("shop", f, liveApp{}).Problems; len(got) != 1 || !strings.Contains(got[0], "the image of site is not an image reference") {
+		t.Errorf("problems = %q", got)
+	}
+	if got := deployPreview("shop", f, liveApp{images: map[string]string{"site": said}}).Problems; len(got) != 0 {
+		t.Errorf("what runs now is a problem: %q", got)
+	}
+}
+
 // The Apps page deploys a new app from its spec: previewed, then created
 // and deployed, landing on its Deployments section.
 func TestDeployNewAppFromAppsPage(t *testing.T) {

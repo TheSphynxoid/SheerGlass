@@ -73,7 +73,7 @@ func PageHeader(title, sub string) templ.Component {
 	})
 }
 
-// Panel is a translucent glass panel around its children.
+// Panel is a solid panel around its children.
 func Panel() templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context

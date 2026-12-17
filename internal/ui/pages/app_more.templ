@@ -77,7 +77,7 @@ templ SpecPanel(p AppProps) {
 		</table>
 		<p class="panel-note">
 			These are the values of sheerglass.yaml as last deployed. Environment overrides are under
-			<a class="link" href={ templ.SafeURL(SectionPath(p.Name, SecEnv)) }>Env and secrets</a>.
+			<a class="text-link" href={ templ.SafeURL(SectionPath(p.Name, SecEnv)) }>Env and secrets</a>.
 		</p>
 	</section>
 }
@@ -133,7 +133,7 @@ templ AppAuditPanel(p AppProps) {
 	<section id="app-audit-panel" class="panel" aria-labelledby="app-audit-h">
 		<h2 id="app-audit-h" class="sr-only">Audit</h2>
 		@AuditEntries(p.Audit)
-		<p class="panel-note">
+		<p class="panel-note note-link">
 			<a class="link" href={ templ.SafeURL(p.AuditHref) }>
 				<span>Older entries and filters on the Audit page</span>
 				@components.Icon("arrow-right")
@@ -153,7 +153,7 @@ templ PeoplePanel(p AppProps) {
 				<li>{ who }</li>
 			}
 		</ul>
-		<p class="panel-note">Roles are given and removed on the <a href="/members">Members</a> page.</p>
+		<p class="panel-note">Roles are given and removed on the <a class="text-link" href="/members">Members</a> page.</p>
 	</section>
 }
 
@@ -168,6 +168,10 @@ type OrgOption struct{ Slug, Name string }
 // (a page without scripts asked for a plan).
 type AppActions struct {
 	CanRename bool
+	// CanRemove offers Remove: the app was never deployed. Remove, when set,
+	// is its question, shown open.
+	CanRemove bool
+	Remove    *AppRemoveView
 	Targets   []OrgOption
 	Move      *MoveDialogView
 	// CanDeploy offers Deploy a new spec and Run a command (deploy on the
@@ -220,7 +224,24 @@ type MoveDoneView struct {
 }
 
 // has reports whether the app's Actions menu has an item.
-func (a AppActions) has() bool { return a.CanRename || len(a.Targets) > 0 || a.CanDeploy }
+func (a AppActions) has() bool {
+	return a.CanRename || len(a.Targets) > 0 || a.CanDeploy || a.CanRemove
+}
+
+// AppRemoveView is the question before an app that was never deployed is
+// removed: everything that goes with it, as the service's plan says, and
+// the plan's digest, which the form sends.
+type AppRemoveView struct {
+	App, CSRF                          string
+	Secrets, Overrides, Dropped, Rules []string
+	Mutes, Approvals                   int
+	Requests                           []string
+	Digest                             string
+	Open                               bool
+}
+
+// AppRemovePath is the question's page for app.
+func AppRemovePath(app string) string { return appPath(app, "/remove") }
 
 // AppHeader is the app page's title, and its Actions menu with the
 // Rename and Move dialogs for whoever may use them.
@@ -232,13 +253,18 @@ templ AppHeader(p AppProps, sub string) {
 				@components.RowActions("app-actions-menu", "Actions for "+p.Name) {
 					if p.Actions.CanDeploy {
 						@components.ActionItem(DeployDialogID, "Deploy a new spec…")
-						@components.ActionItem("app-run", "Run a command…")
+						if !p.NotDeployed {
+							@components.ActionItem("app-run", "Run a command…")
+						}
 					}
 					if p.Actions.CanRename {
 						@components.ActionItem("app-rename", "Rename…")
 					}
 					if len(p.Actions.Targets) > 0 {
 						@components.ActionItem("app-move", "Move to another organisation…")
+					}
+					if p.Actions.CanRemove {
+						@components.ActionLink("app-remove-open", AppRemovePath(p.Name), "#app-remove-slot", "Remove…")
 					}
 				}
 			</div>
@@ -251,10 +277,19 @@ templ AppHeader(p AppProps, sub string) {
 		} else {
 			@DeployDialog(DeployDialogView{App: p.Name, CSRF: p.CSRF, Action: AppDeployPath(p.Name)})
 		}
-		@RunDialog(p)
+		if !p.NotDeployed {
+			@RunDialog(p)
+		}
 	}
 	if p.Actions.CanRename {
 		@RenameDialog(p.Name, p.CSRF)
+	}
+	if p.Actions.CanRemove {
+		<div id="app-remove-slot">
+			if p.Actions.Remove != nil {
+				@AppRemoveDialog(*p.Actions.Remove)
+			}
+		</div>
 	}
 	if len(p.Actions.Targets) > 0 {
 		if p.Actions.Move != nil {
@@ -285,6 +320,96 @@ templ RenameDialog(app, csrf string) {
 			}
 		</form>
 	}
+}
+
+// AppRemoveDialog asks before an app that was never deployed is removed.
+templ AppRemoveDialog(v AppRemoveView) {
+	<dialog id="app-remove" class="modal modal-narrow" data-auto-open open?={ v.Open } aria-labelledby="app-remove-h">
+		<div class="modal-body">
+			<h3 id="app-remove-h" class="modal-title">Remove { v.App }</h3>
+			<form class="dialog-form" method="post" action={ templ.SafeURL(AppRemovePath(v.App)) } hx-post={ AppRemovePath(v.App) } hx-target="#app-remove-notice" hx-swap="innerHTML" hx-disabled-elt="find button">
+				<input type="hidden" name="csrf" value={ v.CSRF }/>
+				<input type="hidden" name="plan" value={ v.Digest }/>
+				<p class="modal-note">
+					{ v.App + " was never deployed, so nothing of it runs. Its name is free at once, and the audit log stays." }
+				</p>
+				@removeNames(countOf(len(v.Secrets), "secret goes", "secrets go")+" with it. The values can't be brought back.", v.Secrets)
+				if len(v.Overrides) > 0 {
+					@removeNames(countOf(len(v.Overrides), "environment value goes", "environment values go")+" with it:", v.Overrides)
+				}
+				if len(v.Dropped) > 0 {
+					@removeGoes("This access ends, for other apps too where it says so:", v.Dropped)
+				}
+				if len(v.Rules) > 0 {
+					@removeGoes("Notification rules that name it:", v.Rules)
+				}
+				if v.Mutes > 0 {
+					<p class="modal-note">{ countOf(v.Mutes, "mute of its notifications ends.", "mutes of its notifications end.") }</p>
+				}
+				if v.Approvals > 0 {
+					<p class="modal-note">{ countOf(v.Approvals, "request that waits for approval is refused.", "requests that wait for approval are refused.") }</p>
+				}
+				if len(v.Requests) > 0 {
+					@removeGoes("These stay, and wait for approval:", v.Requests)
+				}
+				<label class="check">
+					<input type="checkbox" name="confirm" value="yes" required/>
+					<span>{ "Remove " + v.App + " for good" }</span>
+				</label>
+				<div id="app-remove-notice" aria-live="polite"></div>
+				@components.DialogButtons("app-remove") {
+					<button type="submit" class="btn btn-danger">Remove app</button>
+				}
+			</form>
+		</div>
+	</dialog>
+}
+
+// countOf is n with the words for one or for another number.
+func countOf(n int, one, more string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + more
+}
+
+// removeGoes is a sentence and the lines it is about, their names marked.
+templ removeGoes(sentence string, lines []string) {
+	<p class="modal-note">{ sentence }</p>
+	<ul class="changes">
+		for _, l := range lines {
+			<li><span>
+				@marked(l)
+			</span></li>
+		}
+	</ul>
+}
+
+// namesShown is how many names of a kind the question shows at once: an
+// agent can have added many, and what comes after them must be seen too.
+const namesShown = 5
+
+// removeNames is a sentence and the names it is about, the rest of a long
+// list folded.
+templ removeNames(sentence string, names []string) {
+	<p class="modal-note">{ sentence }</p>
+	if len(names) > 0 {
+		@nameList(names[:min(len(names), namesShown)])
+	}
+	if len(names) > namesShown {
+		<details class="names-fold">
+			<summary>{ strconv.Itoa(len(names)-namesShown) } more</summary>
+			@nameList(names[namesShown:])
+		</details>
+	}
+}
+
+templ nameList(names []string) {
+	<ul class="changes">
+		for _, n := range names {
+			<li><code>{ n }</code></li>
+		}
+	</ul>
 }
 
 // MoveDialog moves the app into another organisation: pick the target
@@ -375,7 +500,7 @@ templ MovePlan(v MovePlanView) {
 						}
 						<div class="cell-sub cell-muted">
 							An operator can restore one held in an off-box target by hand: see
-							<a class="link" href="/docs/install.md">"Restoring a backup from before a move"</a> in docs/install.md.
+							<a class="text-link" href="/docs/install.md">"Restoring a backup from before a move"</a> in docs/install.md.
 							One held only in the node's local repository cannot be restored in this release.
 							Take a backup in the target right after the move.
 						</div>

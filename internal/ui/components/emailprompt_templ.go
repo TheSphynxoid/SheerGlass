@@ -29,7 +29,7 @@ func EmailPrompt(csrf string) templ.Component {
 		}
 		ctx = templ.InitializeContext(ctx)
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<section class=\"panel\" aria-labelledby=\"email-prompt-h\"><h2 id=\"email-prompt-h\" class=\"section-title\">Email</h2><p class=\"panel-note\">Add an email so SheerGlass can reach you when something breaks.</p><div class=\"panel-head-actions\"><a class=\"btn btn-primary\" href=\"/account#email\">Add email</a><form class=\"action-form\" method=\"post\" action=\"/account/email/prompt/dismiss\"><input type=\"hidden\" name=\"csrf\" value=\"")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<section class=\"panel\" aria-labelledby=\"email-prompt-h\"><h2 id=\"email-prompt-h\" class=\"section-title\">Email</h2><p class=\"panel-note\">Add an email so SheerGlass can reach you when something breaks.</p><div class=\"action-form\"><a class=\"btn btn-primary\" href=\"/account#email\">Add email</a><form class=\"contents\" method=\"post\" action=\"/account/email/prompt/dismiss\"><input type=\"hidden\" name=\"csrf\" value=\"")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

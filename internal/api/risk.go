@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
@@ -53,21 +54,163 @@ type HeldRequest struct {
 // value. TargetGen is the generation of what the call acts on when it was
 // judged (the app's current deployment id for a deploy), so that an
 // approval is void once the target moves. SecretFields are the JSON paths
-// (such as "value" or "env.TOKEN") whose values are secret.
+// (such as "value" or "env.TOKEN") whose values are secret. Lines, when not
+// nil, are what follows from the call, each on a line of its own below
+// Summary, what is lost first, with every name in both between backticks: a
+// plan's (plannedRisk), a deploy's and those of many settings.
+//
+// A name or a value that came from the request stands in Summary only as code,
+// codeImage or codeHost make it (TestRequestTextIsCode asks every rule).
+// holdSummary takes its line breaks, for all.
 type Risk struct {
 	Risky        bool
 	Summary      string
+	Lines        []string
 	TargetGen    string
 	SecretFields []string
+}
+
+// holdSummary is r's summary as an approval keeps it and shows it, to whoever
+// decides by it. Text that an agent wrote can't begin a line, and only the
+// rules that set Lines have more than the one: a break in it is a space here,
+// whichever rule it comes from.
+func holdSummary(r Risk) string {
+	if r.Lines == nil {
+		return oneLine(r.Summary)
+	}
+	out := []string{oneLine(r.Summary)}
+	for _, l := range r.Lines {
+		out = append(out, oneLine(l))
+	}
+	return strings.Join(out, "\n")
+}
+
+// oneLine is s with every run of white space, line breaks too, as one space,
+// and without characters that aren't seen but move or hide others, or take
+// room as a space does without being one. A combining mark stays on the
+// letter it belongs to, up to three of them, as scripts use them: more would
+// cover the lines around, and one on a space stands as a sign of its own.
+func oneLine(s string) string {
+	marks := maxMarks // none at the start
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r), r == '\u2800': // an empty braille cell
+			marks = maxMarks
+			return ' '
+		case unicode.In(r, unicode.Cc, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
+			return -1
+		case unicode.In(r, unicode.Mn, unicode.Me):
+			if marks >= maxMarks {
+				return -1
+			}
+			marks++
+			return r
+		}
+		marks = 0
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// maxMarks is how many combining marks a letter keeps.
+const maxMarks = 3
+
+// backticks are the backtick and the characters that look like one.
+const backticks = "`\u02cb\u02ce\u02f4\u1fef\u2018\u201b\u2035\u275b\uff40"
+
+// fewMax is how many names a plan shows of what an agent can make many of,
+// maxCode how much of one name. An image has maxCodeImage in a sentence and
+// maxShownImage, all of any real one, in the approval's list of images. A
+// host is shown whole (DNS allows 253): its end says whose it is (codeHost).
+const (
+	fewMax        = 3
+	maxCode       = 64
+	maxCodeImage  = 160
+	maxShownImage = 512
+	maxCodeHost   = 253
+)
+
+// shorten is s on one line and at most n characters long, "…" after what is
+// cut.
+func shorten(s string, n int) string {
+	s = oneLine(s)
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// code is name, which somebody chose, set off from the words of SheerGlass
+// around it, between backticks: the web UI shows it as code.
+func code(name string) string { return codeUpTo(name, maxCode) }
+
+// codeImage is code for an image reference.
+func codeImage(image string) string { return codeUpTo(image, maxCodeImage) }
+
+// codeHost is code for a host name, codeTarget for a service and the host it
+// sends to, as notify.Describe gives them ("ntfy · ntfy.example.net"). What is
+// too long to be a host is cut at its start, "…" before the rest.
+func codeHost(host string) string { return "`" + hostText(host) + "`" }
+
+func codeTarget(shown string) string {
+	service, host, ok := strings.Cut(shown, " · ")
+	if !ok {
+		return code(shown)
+	}
+	return "`" + noBackticks(shorten(service, maxCode)) + " · " + hostText(host) + "`"
+}
+
+func hostText(host string) string {
+	host = noBackticks(oneLine(host))
+	if r := []rune(host); len(r) > maxCodeHost {
+		return "…" + string(r[len(r)-maxCodeHost:])
+	}
+	return host
+}
+
+// codeIn is a part of an app, "app/part".
+func codeIn(app, part string) string { return codeUpTo(app+"/"+part, 2*maxCode) }
+
+func codeUpTo(s string, n int) string { return "`" + noBackticks(shorten(s, n)) + "`" }
+
+// noBackticks is s with an apostrophe for each backtick, and for each
+// character that looks like one: where a summary is plain text (the CLI, the
+// audit log), it would seem to end the name.
+func noBackticks(s string) string {
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(backticks, r) {
+			return '\''
+		}
+		return r
+	}, s)
+}
+
+// codes is code of each name.
+func codes(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = code(n)
+	}
+	return out
+}
+
+// fewNames is the first names, as code, and how many more there are.
+func fewNames(names []string) string {
+	if len(names) <= fewMax {
+		return joinAnd(codes(names))
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(codes(names[:fewMax]), ", "), len(names)-fewMax)
 }
 
 // RiskRule judges a request to one *Service method made by actor a. An
 // error means the request could not be judged (the store failed), not that
 // it is refused: a request its method would refuse anyway (a body that does
-// not parse, an unknown app) is not risky, since it does nothing. The one
-// exception is a *ServiceError, which answers the request at once: a name
-// that could become an app again before the method runs is refused here, not
-// let through as not risky.
+// not parse, an unknown app) is not risky, since it does nothing. What is
+// wrong in the request itself, so that it could never go through (a spec that
+// Validate refuses, an image that isn't one), the rule refuses with the
+// method's own *ServiceError, which the gate answers with: nobody is asked
+// about it, and no hold shows its text. So it does with an app's former name,
+// which could become an app again before the method runs.
 type RiskRule func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error)
 
 // always makes a rule that holds every request of its method.
@@ -99,46 +242,56 @@ func channelRule(summary string) RiskRule {
 				return Risk{SecretFields: []string{"url"}}, nil
 			}
 		}
-		return Risk{Risky: true, Summary: channelSummary(summary, req), SecretFields: []string{"url"}}, nil
+		sum, err := channelSummary(summary, req)
+		if err != nil {
+			return Risk{}, err
+		}
+		return Risk{Risky: true, Summary: sum, SecretFields: []string{"url"}}, nil
 	}
 }
 
 // channelSummary is summary with what req, a channel write, would do: the
 // channel's name, and for a URL the service and host it sends to, never
-// more of it. A body its method would refuse adds nothing.
-func channelSummary(summary string, req HeldRequest) string {
-	var body struct {
-		Name    *string `json:"name"`
-		Service *string `json:"service"`
-		URL     *string `json:"url"`
-		Enabled *bool   `json:"enabled"`
-	}
-	ok := decodeBody(req, &body)
+// more of it. A request its method would refuse for what is in it gets that
+// refusal.
+func channelSummary(summary string, req HeldRequest) (string, error) {
 	name := req.Path["name"]
-	if name != "" {
-		summary += " " + name
+	if name == "" {
+		var body ChannelRequest
+		if err := readHeld(req, &body); err != nil {
+			return "", err
+		}
+		if err := checkNewChannel(body); err != nil {
+			return "", err
+		}
+		to, err := notify.Describe(body.URL)
+		if err != nil {
+			return "", serviceErr(KindInvalid, "%v", err)
+		}
+		return summary + " " + code(body.Name) + ", sending to " + codeTarget(to), nil
 	}
-	if !ok {
-		return summary
+	var body ChannelUpdate
+	if err := readHeld(req, &body); err != nil {
+		return "", err
+	}
+	if err := checkChannelUpdate(body); err != nil {
+		return "", err
+	}
+	summary += " " + code(name)
+	if body.Enabled != nil {
+		summary += map[bool]string{true: ", turn it on", false: ", turn it off"}[*body.Enabled]
 	}
 	if body.Name != nil {
-		if name == "" {
-			summary += " " + strconv.Quote(*body.Name)
-		} else {
-			summary += ", rename it to " + strconv.Quote(*body.Name)
-		}
+		summary += ", rename it to " + code(*body.Name)
 	}
 	if body.URL != nil {
 		to, err := notify.Describe(*body.URL)
 		if err != nil {
-			to = "a URL that does not parse"
+			return "", serviceErr(KindInvalid, "%v", err)
 		}
-		summary += ", sending to " + to
+		summary += ", sending to " + codeTarget(to)
 	}
-	if body.Enabled != nil {
-		summary += map[bool]string{true: ", turn it on", false: ", turn it off"}[*body.Enabled]
-	}
-	return summary
+	return summary, nil
 }
 
 // notRisky is the rule of reads and of writes an agent may do on its own.
@@ -170,6 +323,9 @@ func (s *Service) assessRisk(ctx context.Context, a Actor, method string, req He
 		r.Risky = true
 		if r.Summary == "" {
 			r.Summary = method
+			if names := pathNames(req); len(names) > 0 {
+				r.Summary += " of " + strings.Join(codes(names), ", ")
+			}
 		}
 		r.Summary += " (this organisation holds this kind of action for approval)"
 	}
@@ -201,6 +357,28 @@ func decodeBody(req HeldRequest, v any) bool {
 	dec := json.NewDecoder(bytes.NewReader(req.Body))
 	dec.DisallowUnknownFields()
 	return dec.Decode(v) == nil
+}
+
+// readHeld is decodeBody for a rule that holds whatever it is asked: a body
+// that doesn't parse is refused, as readJSON refuses it.
+func readHeld(req HeldRequest, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(req.Body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return serviceErr(KindInvalid, "bad request body: %v", err)
+	}
+	return nil
+}
+
+// pathNames are the names in req's path, in their order.
+func pathNames(req HeldRequest) []string {
+	var out []string
+	for _, m := range pathValueRe.FindAllStringSubmatch(req.Pattern, -1) {
+		if v := req.Path[m[1]]; v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // dryRun reports the request's ?dry_run=true.
@@ -272,18 +450,34 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 		return Risk{}, nil
 	}
 	app := req.Path["app"]
-	sp, specErr := spec.Parse([]byte(body.Spec))
-	if specErr != nil && !body.NewApp {
+	if checkApp(app) != nil {
 		return Risk{}, nil
 	}
-	// new_app is judged whatever the spec is: no request for one goes by
-	// unapproved.
+	sc, err := s.ruleScope(ctx, a, authz.Deploy)
+	if sc == nil || err != nil {
+		return Risk{}, err
+	}
+	// The name before the spec, as the method asks.
 	fresh, err := s.checkNewApp(ctx, s.st, a, app, body.NewApp)
 	if err != nil {
 		return Risk{}, err
 	}
-	if specErr != nil {
-		return Risk{}, serviceErr(KindInvalid, "%s", specErr)
+	snap, err := s.snapshot(ctx, a.Org)
+	if err != nil {
+		return Risk{}, err
+	}
+	sp, msg := deploySpec(snap, app, body)
+	if msg != "" {
+		return Risk{}, serviceErr(KindInvalid, "%s", msg)
+	}
+	prev, err := storedApp(ctx, sc, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	if msg, err := newNoImages(ctx, sc, app, prev, sp, body.Images); err != nil {
+		return Risk{}, err
+	} else if msg != "" {
+		return Risk{}, serviceErr(KindInvalid, "%s", msg)
 	}
 	r, err := s.deployRisk(ctx, a, app, "deploy", sp, body.Images)
 	if err != nil || !fresh {
@@ -292,23 +486,16 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	// Whoever approves it must see that it makes an app, and whose name that
 	// was. Asking for one (new_app) is always held.
 	r.Risky = r.Risky || body.NewApp
-	makes := "this makes a new app"
-	var fs []formerApp
-	if sc, err := s.ruleScope(ctx, a, authz.AppRead); err != nil {
+	was, err := s.whoseName(ctx, a, app)
+	if err != nil {
 		return Risk{}, err
-	} else if sc != nil {
-		if fs, err = s.hadName(ctx, sc, s.st, a, app); err != nil {
-			return Risk{}, err
-		}
 	}
-	for _, f := range fs {
-		makes += fmt.Sprintf("; its name was another app's before: %s", f)
-	}
-	head := "deploy " + app + ": "
-	if rest := strings.TrimPrefix(r.Summary, head); rest != "" {
+	head := "deploy " + code(app)
+	makes := head + ": this makes a new app" + was
+	if rest := strings.TrimPrefix(strings.TrimPrefix(r.Summary, head), ": "); rest != "" {
 		makes += "; " + rest
 	}
-	r.Summary = head + makes
+	r.Summary = makes
 	return r, nil
 }
 
@@ -340,13 +527,16 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 }
 
 // deployRisk judges putting sp (the spec as sent, before the domain
-// overrides) with images live in app: risky when a service is removed, its
+// overrides) with the images sent live in app: risky when a service is removed, its
 // image is not one running now, a volume or database is removed or changed
 // (resourceChanges), a service's domain changes, the set of secret names of a
 // service changes, where one runs does (placementOf, nodeChange), a network's
 // pinned address range does (subnetChanges), or one of the changes below.
+// Its lines say what is lost first, each thing on one of its own, then what
+// is new or changes, a few of each kind: an agent can add much, and must not
+// push a loss out of sight with it.
 // TargetGen is the app's current deployment.
-func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, images map[string]string) (Risk, error) {
+func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp *spec.App, sent map[string]string) (Risk, error) {
 	if checkApp(app) != nil {
 		return Risk{}, nil
 	}
@@ -359,103 +549,181 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		return Risk{}, err
 	}
 	if pl.next == nil {
-		return Risk{}, nil // the deploy refuses it
+		return Risk{}, serviceErr(KindInvalid, "%s", pl.refused)
 	}
 	deps, live, was, next := pl.deps, pl.live, pl.was, pl.next
-	var changes []string
-	// A service the new spec drops stops, and its domain is served no more:
-	// the ingress is rewritten on every deploy.
+	// The services that were there come before the ones that are added,
+	// however an agent names those.
+	var services, added []string
+	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
+		if _, ok := was[sn]; ok {
+			services = append(services, sn)
+		} else {
+			added = append(added, sn)
+		}
+	}
+	services = append(services, added...)
+	isAdded := func(sn string) bool { return slices.Contains(added, sn) }
+
+	// What is lost. A service the new spec drops stops, and its domain is
+	// served no more: the ingress is rewritten on every deploy.
+	res := resourceChanges(pl.prev, next)
+	lost := slices.Concat(res.databases, res.volumes)
+	gone := 0
 	for _, sn := range slices.Sorted(maps.Keys(was)) {
 		if _, ok := next.Services[sn]; ok {
 			continue
 		}
+		gone++
 		if d := domainOf(was[sn]); d != "" {
-			changes = append(changes, fmt.Sprintf("service %s is removed and its domain %s goes", sn, d))
+			lost = append(lost, fmt.Sprintf("service %s is removed and its domain %s goes", code(sn), codeHost(d)))
 		} else {
-			changes = append(changes, fmt.Sprintf("service %s is removed", sn))
+			lost = append(lost, fmt.Sprintf("service %s is removed", code(sn)))
 		}
 	}
-	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
-		svc := next.Services[sn]
-		img := images[sn]
-		if img == "" {
-			img = svc.Image
-		}
-		if img != "" && img != live[sn] {
-			changes = append(changes, fmt.Sprintf("%s image changes to %s", sn, img))
-		}
-		old := was[sn]
-		if domainOf(svc) != domainOf(old) {
-			changes = append(changes, fmt.Sprintf("%s domain changes to %s", sn, orNone(domainOf(svc))))
-		}
-		if !slices.Equal(specSecretNames(svc), specSecretNames(old)) {
-			changes = append(changes, fmt.Sprintf("the secret names of %s change", sn))
-		}
-	}
-	// Code that runs and data it reaches: a job added or changed (it runs
-	// with its secrets, free of approval once stored), a health command or
-	// a mount changed. A removed job is not a change.
-	for _, jn := range slices.Sorted(maps.Keys(next.Jobs)) {
-		if c := jobChange(next.Jobs[jn], pl.jobs, jn); c != "" {
-			changes = append(changes, c)
-		}
-	}
-	// An app that holds secrets: a changed env could repoint where they go.
-	// Any app: a service moved to another network reaches other services.
-	secrets, err := s.appHoldsSecrets(ctx, sc, app, next, pl.prev)
-	if err != nil {
-		return Risk{}, err
-	}
-	for _, sn := range slices.Sorted(maps.Keys(next.Services)) {
-		svc, old := next.Services[sn], was[sn]
-		if secrets && !maps.Equal(svc.Env, old.Env) {
-			changes = append(changes, fmt.Sprintf("the env of %s changes", sn))
-		}
-		if netOf(svc) != netOf(old) {
-			changes = append(changes, fmt.Sprintf("the network of %s changes to %s", sn, netOf(svc)))
-		}
-		// In any app, and for a service the stored spec does not name too:
-		// it decides which host gets the app's networks, data and secrets.
-		if placementOf(svc) != placementOf(old) {
-			changes = append(changes, fmt.Sprintf("the placement of %s changes to %s", sn, placementOf(svc)))
-		}
-		// A service that existed is compared by the mode its spec gives
-		// (updateMode), so a change from no update to the mode it already
-		// had is no change; a new one, by what it sets.
-		if _, existed := was[sn]; (existed && updateMode(svc) != updateMode(old)) || (!existed && svc.Update != "") {
-			changes = append(changes, fmt.Sprintf("the update mode of %s changes", sn))
-		}
-		if !slices.Equal(healthCmd(svc), healthCmd(old)) {
-			changes = append(changes, fmt.Sprintf("the health command of %s changes", sn))
-		}
-		if !maps.Equal(svc.Mounts, old.Mounts) {
-			changes = append(changes, fmt.Sprintf("the mounts of %s change", sn))
-		}
-	}
-	changes = append(changes, resourceChanges(pl.prev, next)...)
-	changes = append(changes, subnetChanges(pl.prev, next)...)
+	lost = slices.Concat(lost, res.altered, res.backups)
 	moves, err := s.nodeChange(ctx, sc, app, next)
 	if err != nil {
 		return Risk{}, err
 	}
-	changes = append(changes, moves...)
-	r := Risk{Risky: len(changes) > 0}
+	lost = append(lost, moves...)
+
+	// What is new or changes. Code that runs and data it reaches: a job
+	// added or changed (it runs with its secrets, free of approval once
+	// stored), a health command or a mount changed. A removed job is not a
+	// change. An app that holds secrets: a changed env could repoint where
+	// they go. Any app: a service moved to another network reaches other
+	// services.
+	secrets, err := s.appHoldsSecrets(ctx, sc, app, next, pl.prev)
+	if err != nil {
+		return Risk{}, err
+	}
+	var images, addedImages, domains, names, envs, nets, places, modes, healths, mounts []string
+	for _, sn := range services {
+		svc, old := next.Services[sn], was[sn]
+		img := sent[sn]
+		if img == "" {
+			img = svc.Image
+		}
+		if img != "" && img != live[sn] {
+			if isAdded(sn) {
+				addedImages = append(addedImages, fmt.Sprintf("service %s is added with the image %s", code(sn), codeTag(img)))
+			} else {
+				images = append(images, fmt.Sprintf("%s image changes to %s", code(sn), otherImage(live[sn], img)))
+			}
+		}
+		if from, to := domainOf(old), domainOf(svc); from != "" && from != to {
+			lost = append(lost, fmt.Sprintf("%s domain changes from %s to %s", code(sn), codeHost(from), hostOrNone(to)))
+		} else if from != to {
+			domains = append(domains, fmt.Sprintf("%s domain changes to %s", code(sn), codeHost(to)))
+		}
+		if !slices.Equal(specSecretNames(svc), specSecretNames(old)) {
+			names = append(names, sn)
+		}
+		if secrets && !maps.Equal(svc.Env, old.Env) {
+			envs = append(envs, sn)
+		}
+		if netOf(svc) != netOf(old) {
+			nets = append(nets, fmt.Sprintf("the network of %s changes to %s", code(sn), code(netOf(svc))))
+		}
+		// In any app, and for a service the stored spec does not name too:
+		// it decides which host gets the app's networks, data and secrets.
+		if placementOf(svc) != placementOf(old) {
+			places = append(places, fmt.Sprintf("the placement of %s changes to %s", code(sn), placementOf(svc)))
+		}
+		// A service that existed is compared by the mode its spec gives
+		// (updateMode), so a change from no update to the mode it already
+		// had is no change; a new one, by what it sets.
+		if (!isAdded(sn) && updateMode(svc) != updateMode(old)) || (isAdded(sn) && svc.Update != "") {
+			modes = append(modes, sn)
+		}
+		if !slices.Equal(healthCmd(svc), healthCmd(old)) {
+			healths = append(healths, sn)
+		}
+		if !maps.Equal(svc.Mounts, old.Mounts) {
+			mounts = append(mounts, sn)
+		}
+	}
+	var jobs, addedJobs []string
+	for _, jn := range slices.Sorted(maps.Keys(next.Jobs)) {
+		if _, ok := pl.jobs[jn]; !ok {
+			addedJobs = append(addedJobs, fmt.Sprintf("job %s is added", code(jn)))
+		} else if c := jobChange(next.Jobs[jn], pl.jobs[jn], jn); c != "" {
+			jobs = append(jobs, c)
+		}
+	}
+	changed := slices.Concat(
+		fewLines(images, "changed image"), fewLines(addedImages, "added service"), fewLines(domains, "new domain"),
+		ofFew("the secret names of %s change", names), ofFew("the env of %s changes", envs), ofFew("the mounts of %s change", mounts),
+		ofFew("the health command of %s changes", healths), fewLines(jobs, "changed job"), fewLines(addedJobs, "added job"),
+		fewLines(nets, "changed network"), fewLines(places, "changed placement"), ofFew("the update mode of %s changes", modes),
+		// All of them: any one could cut the box off.
+		subnetChanges(pl.prev, next))
+
+	r := Risk{Risky: len(lost)+len(changed) > 0}
 	if len(deps) > 0 {
 		r.TargetGen = deps[0].ID
 	}
-	if r.Risky {
-		r.Summary = fmt.Sprintf("%s %s: %s", verb, app, strings.Join(changes, "; "))
-	} else {
-		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, secret, job, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, app)
+	if !r.Risky {
+		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, secret, job, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, code(app))
+		return r, nil
 	}
-	return r, nil
+	summary := verb + " " + code(app)
+	var counts []string
+	for _, c := range []struct {
+		n    int
+		what string
+	}{{len(res.databases), "database"}, {len(res.volumes), "volume"}, {gone, "service"}} {
+		if c.n > 0 {
+			counts = append(counts, plural(c.n, c.what))
+		}
+	}
+	if counts != nil {
+		summary += ", which takes away " + joinAnd(counts)
+	}
+	return Risk{Risky: true, Summary: summary, Lines: append(lost, changed...), TargetGen: r.TargetGen}, nil
+}
+
+// fewLines is the first lines, and one that says how many more there are of
+// what: an agent can make many.
+func fewLines(lines []string, what string) []string {
+	if len(lines) <= fewMax {
+		return lines
+	}
+	return append(slices.Clone(lines[:fewMax]), "and "+plural(len(lines)-fewMax, "more "+what))
+}
+
+// ofFew is one line about names, format with a few of them; none without.
+func ofFew(format string, names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf(format, fewNames(names))}
+}
+
+// codeTag is codeImage without the digest of an image whose tag says which it
+// is: the approval's list of images has all of it.
+func codeTag(image string) string {
+	name, _, pinned := strings.Cut(image, "@")
+	if pinned && strings.Contains(name[strings.LastIndex(name, "/")+1:], ":") {
+		image = name
+	}
+	return codeImage(image)
+}
+
+// otherImage is image, which takes the place of was.
+func otherImage(was, image string) string {
+	if t := codeTag(image); t != codeTag(was) || t == codeImage(image) {
+		return t
+	}
+	return "another one with the same tag, " + codeTag(image)
 }
 
 // deployPlan is what judging a deploy of a spec reads of app: its
 // deployments, the images running now, the services of the spec stored
 // last (with the domain overrides) and the ones the new spec would have.
-// next is nil when the spec cannot take the overrides (the deploy refuses
-// it).
+// next is nil when the spec cannot take the overrides, and refused then why
+// not, as the deploy says it.
 type deployPlan struct {
 	deps []store.Deployment
 	live map[string]string
@@ -463,6 +731,8 @@ type deployPlan struct {
 	jobs map[string]spec.Job // the jobs of the spec stored last
 	prev *spec.App           // the spec stored last, nil for a new app
 	next *spec.App
+
+	refused string
 }
 
 func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, sp *spec.App) (deployPlan, error) {
@@ -484,6 +754,7 @@ func (s *Service) planDeploy(ctx context.Context, sc *store.Scoped, app string, 
 	}
 	next, err := effectiveApp(sp, ovr)
 	if err != nil {
+		pl.refused = err.Error()
 		return pl, nil
 	}
 	pl.next = next
@@ -542,13 +813,9 @@ func deployImages(pl deployPlan, images map[string]string) []HoldImage {
 	return out
 }
 
-// jobChange says how job j (named jn) differs from the stored jobs in what
+// jobChange says how job j (named jn) differs from the stored one in what
 // it runs or receives, by names only; "" when it does not.
-func jobChange(j spec.Job, was map[string]spec.Job, jn string) string {
-	old, ok := was[jn]
-	if !ok {
-		return fmt.Sprintf("job %s is added", jn)
-	}
+func jobChange(j, old spec.Job, jn string) string {
 	var what []string
 	if j.Service != old.Service {
 		what = append(what, "service")
@@ -565,7 +832,7 @@ func jobChange(j spec.Job, was map[string]spec.Job, jn string) string {
 	if len(what) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("job %s changes (%s)", jn, strings.Join(what, ", "))
+	return fmt.Sprintf("job %s changes (%s)", code(jn), strings.Join(what, ", "))
 }
 
 // updateMode is how the spec has s replaced: its update, or with none,
@@ -581,43 +848,54 @@ func updateMode(s spec.Service) string {
 	return "stop-first"
 }
 
-// resourceKind is what a person calls r.
-func resourceKind(r spec.Resource) string {
-	if r.Postgres != "" {
-		return "database"
-	}
-	return "volume"
+// resourceLoss is what a deploy does to the volumes and databases an app has,
+// a line for each: those it removes (or makes the other kind), those whose owner or version it changes,
+// and those whose backups it turns off or (after them) whose policy it
+// changes.
+type resourceLoss struct {
+	databases, volumes, altered, backups []string
 }
 
 // resourceChanges says what next does to the volumes and databases of prev
-// (nil for a new app): one removed, its backups turned off or their policy
-// changed, a volume's owner or a database's version changed. A volume's size
-// is a figure nothing enforces, so it is no change, and a new one is none.
-func resourceChanges(prev, next *spec.App) []string {
+// (nil for a new app). A volume's size is a figure nothing enforces, so it is
+// no change, and a new one is none.
+func resourceChanges(prev, next *spec.App) resourceLoss {
+	var out resourceLoss
 	if prev == nil {
-		return nil
+		return out
 	}
-	var out []string
+	var policies []string
 	for _, rn := range slices.Sorted(maps.Keys(prev.Resources)) {
 		old := prev.Resources[rn]
 		r, ok := next.Resources[rn]
-		if !ok {
-			out = append(out, fmt.Sprintf("%s %s is removed", resourceKind(old), rn))
+		switch {
+		case !ok && old.Postgres != "":
+			out.databases = append(out.databases, fmt.Sprintf("database %s is removed", code(rn)))
+			continue
+		case !ok:
+			out.volumes = append(out.volumes, fmt.Sprintf("volume %s is removed", code(rn)))
+			continue
+		case old.Postgres != "" && r.Postgres == "":
+			out.databases = append(out.databases, fmt.Sprintf("database %s is removed: a volume takes its name", code(rn)))
+			continue
+		case old.Postgres == "" && r.Postgres != "":
+			out.volumes = append(out.volumes, fmt.Sprintf("volume %s is removed: a database takes its name", code(rn)))
 			continue
 		}
 		if r.Postgres != old.Postgres {
-			out = append(out, fmt.Sprintf("the postgres version of %s changes", rn))
+			out.altered = append(out.altered, fmt.Sprintf("the postgres version of %s changes", code(rn)))
 		}
-		if (r.Volume == nil) != (old.Volume == nil) || (r.Volume != nil && r.Volume.Owner != old.Volume.Owner) {
-			out = append(out, fmt.Sprintf("the volume of %s changes", rn))
+		if r.Volume != nil && old.Volume != nil && r.Volume.Owner != old.Volume.Owner {
+			out.altered = append(out.altered, fmt.Sprintf("the volume of %s changes", code(rn)))
 		}
 		switch {
 		case r.Backup != nil && r.Backup.Off && (old.Backup == nil || !old.Backup.Off):
-			out = append(out, fmt.Sprintf("the backups of %s are turned off", rn))
+			out.backups = append(out.backups, fmt.Sprintf("the backups of %s are turned off", code(rn)))
 		case (r.Backup == nil) != (old.Backup == nil) || (r.Backup != nil && *r.Backup != *old.Backup):
-			out = append(out, fmt.Sprintf("the backup policy of %s changes", rn))
+			policies = append(policies, fmt.Sprintf("the backup policy of %s changes", code(rn)))
 		}
 	}
+	out.backups = append(out.backups, policies...)
 	return out
 }
 
@@ -646,9 +924,9 @@ func subnetChanges(prev, next *spec.App) []string {
 			switch {
 			case p[0] == p[1]:
 			case p[1] == "":
-				out = append(out, fmt.Sprintf("network %s no longer pins %s", n, rangeText(p[0])))
+				out = append(out, fmt.Sprintf("network %s no longer pins %s", code(n), rangeText(p[0])))
 			default:
-				out = append(out, fmt.Sprintf("network %s pins %s", n, rangeText(p[1])))
+				out = append(out, fmt.Sprintf("network %s pins %s", code(n), rangeText(p[1])))
 			}
 		}
 	}
@@ -680,25 +958,24 @@ func domainOf(s spec.Service) string {
 	return s.Expose.Domain
 }
 
-func orNone(s string) string {
+func hostOrNone(s string) string {
 	if s == "" {
 		return "none"
 	}
-	return s
+	return codeHost(s)
 }
 
 // placementOf is where the spec has s run, "any node" when it does not say.
-// Its values are quoted: nothing has checked them yet, so they may be any
-// text.
+// Nothing has checked its values yet, so they may be any text.
 func placementOf(s spec.Service) string {
 	var out []string
 	for _, v := range [][2]string{{"node", s.Placement.Node}, {"arch", s.Placement.Arch}, {"location", s.Placement.Location}} {
 		if v[1] != "" {
-			out = append(out, fmt.Sprintf("%s %q", v[0], v[1]))
+			out = append(out, v[0]+" "+code(v[1]))
 		}
 	}
 	if len(s.Placement.Needs) > 0 {
-		out = append(out, fmt.Sprintf("needs %q", s.Placement.Needs))
+		out = append(out, "needs "+fewNames(s.Placement.Needs))
 	}
 	if out == nil {
 		return "any node"
@@ -733,7 +1010,7 @@ func (s *Service) nodeChange(ctx context.Context, sc *store.Scoped, app string, 
 			continue
 		}
 		if i := has(nodes, id); i >= 0 {
-			from = append(from, "node "+nodes[i].Name)
+			from = append(from, "node "+code(nodes[i].Name))
 		} else {
 			from = append(from, "a node that is no longer the organisation's")
 		}
@@ -742,7 +1019,7 @@ func (s *Service) nodeChange(ctx context.Context, sc *store.Scoped, app string, 
 		return nil, nil
 	}
 	for _, n := range chosen {
-		to = append(to, n.Name)
+		to = append(to, code(n.Name))
 	}
 	return []string{fmt.Sprintf("the app moves from %s to %s", strings.Join(from, ", "), strings.Join(to, ", "))}, nil
 }
@@ -805,6 +1082,9 @@ func envRule(verb string) RiskRule {
 		if checkApp(app) != nil {
 			return Risk{}, nil
 		}
+		if _, _, err := envName(name); err != nil {
+			return Risk{}, err
+		}
 		sc, err := s.ruleScope(ctx, a, authz.EnvWrite)
 		if sc == nil || err != nil {
 			return Risk{}, err
@@ -813,7 +1093,7 @@ func envRule(verb string) RiskRule {
 		if err != nil || !held {
 			return Risk{}, err
 		}
-		return Risk{Risky: true, Summary: fmt.Sprintf("%s the env variable %s of %s, an app that holds secrets", verb, name, app)}, nil
+		return Risk{Risky: true, Summary: fmt.Sprintf("%s the env variable %s of %s, an app that holds secrets", verb, code(name), code(app))}, nil
 	}
 }
 
@@ -833,18 +1113,34 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 		return Risk{}, nil
 	}
 	app := req.Path["app"]
+	if err := checkApp(app); err != nil {
+		return Risk{}, err
+	}
+	if err := checkRunForm(body.Image); err != nil {
+		return Risk{}, err
+	}
+	sc, err := s.ruleScope(ctx, a, authz.Deploy)
+	if sc == nil || err != nil {
+		return Risk{}, err
+	}
+	sp, err := storedApp(ctx, sc, app)
+	if err != nil {
+		return Risk{}, err
+	}
+	if sp == nil {
+		return Risk{}, s.noSpec(ctx, sc, app)
+	}
+	if _, err := checkRun(app, sp, body); err != nil {
+		return Risk{}, err
+	}
 	r := Risk{SecretFields: secretPaths("env", body.Env)}
-	target := app + "/" + body.Service
+	target := codeIn(app, body.Service)
 	if body.Image != "" {
-		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s with the image %s", target, body.Image)
+		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s with the image %s", target, codeImage(body.Image))
 		return r, nil
 	}
 	known := false
 	if a.Account != "" {
-		sc, err := s.ruleScope(ctx, a, authz.Deploy)
-		if sc == nil || err != nil {
-			return Risk{}, err
-		}
 		if known, err = sc.KnownCommand(ctx, a.Account, app, reqKey(body)); err != nil {
 			return Risk{}, err
 		}
@@ -860,21 +1156,17 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 // ---- imports, secrets, tokens, settings ----
 
 func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	var body backup.ImportSpec
+	var body ImportRequest
 	if !decodeBody(req, &body) || !body.Replace {
 		return Risk{}, nil
 	}
-	if probe := body; probe.FromBackup != "" {
-		if probe.Kind == "" {
-			probe.Kind = backup.ImportVolume
-		}
-		if probe.Validate() != nil {
-			// Shown to the person as it is only once it is well formed.
-			return Risk{Risky: true, Summary: fmt.Sprintf("restore %s/%s from a backup, replacing what it holds", req.Path["app"], req.Path["resource"])}, nil
-		}
-		return Risk{Risky: true, Summary: fmt.Sprintf("restore %s/%s from backup target %s, replacing what it holds", req.Path["app"], req.Path["resource"], body.FromBackup)}, nil
+	if err := checkImport(body); err != nil {
+		return Risk{}, err
 	}
-	return Risk{Risky: true, Summary: fmt.Sprintf("import into %s/%s, replacing what it holds", req.Path["app"], req.Path["resource"])}, nil
+	if body.FromBackup != "" {
+		return Risk{Risky: true, Summary: fmt.Sprintf("restore %s from backup target %s, replacing what it holds", codeIn(req.Path["app"], req.Path["resource"]), code(body.FromBackup))}, nil
+	}
+	return Risk{Risky: true, Summary: fmt.Sprintf("import into %s, replacing what it holds", codeIn(req.Path["app"], req.Path["resource"]))}, nil
 }
 
 // setSecretRule holds the secrets of the platform itself (the tunnel token,
@@ -886,12 +1178,26 @@ func importRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, 
 // The value is a secret field.
 func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	app, name := req.Path["app"], req.Path["name"]
-	r := secretWriteRule(req, app, app == backup.PlatformApp,
-		"set the secret "+name+" of the platform itself")
+	r := secretWriteRule(req, code(app), app == backup.PlatformApp,
+		"set the secret "+code(name)+" of the platform itself")
 	if app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
 		return r, nil
 	}
-	if err := s.oldName(ctx, s.st, a, app); err != nil || r.Risky {
+	var body SecretValueRequest
+	newApp := decodeBody(req, &body) && body.NewApp
+	if err := s.oldName(ctx, s.st, a, app); newApp && IsOldName(err) {
+		// A second app under another's former name, as a deploy's new_app:
+		// whoever approves it must see whose name it was.
+		was, err := s.whoseName(ctx, a, app)
+		if err != nil {
+			return r, err
+		}
+		if !r.Risky {
+			r.Risky, r.Summary = true, "set the secret "+code(name)+" of "+code(app)
+		}
+		r.Summary += ": this makes a new app" + was
+		return r, nil
+	} else if err != nil || r.Risky {
 		return r, err
 	}
 	sc, err := s.ruleScope(ctx, a, authz.SecretsWrite)
@@ -902,7 +1208,7 @@ func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (R
 	if err != nil || !used {
 		return r, err
 	}
-	r.Risky, r.Summary = true, fmt.Sprintf("replace the secret %s of %s, which the app already uses", name, app)
+	r.Risky, r.Summary = true, fmt.Sprintf("replace the secret %s of %s, which the app already uses", code(name), code(app))
 	return r, nil
 }
 
@@ -941,14 +1247,14 @@ func (s *Service) secretInUse(ctx context.Context, sc *store.Scoped, app, name s
 // setBackupSecretRule holds every write of a backup target's password, a
 // value or a copy; the value is a secret field.
 func setBackupSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	return secretWriteRule(req, "the backup secret "+req.Path["name"], true, "set the password of a backup target"), nil
+	return secretWriteRule(req, "the backup secret "+code(req.Path["name"]), true, "set the password "+code(req.Path["name"])+" of a backup target"), nil
 }
 
 // setPlatformSecretRule holds every write of a secret of the box itself.
 // Agents cannot reach the route (it is the operator's), but a held request
 // must never store the value: it is a secret field, masked and hashed.
 func setPlatformSecretRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
-	return Risk{Risky: true, Summary: "set the platform secret " + req.Path["name"], SecretFields: []string{"value"}}, nil
+	return Risk{Risky: true, Summary: "set the platform secret " + code(req.Path["name"]), SecretFields: []string{"value"}}, nil
 }
 
 // revokeTokenRule holds revoking a token that is not the person's own.
@@ -971,7 +1277,20 @@ func revokeTokenRule(ctx context.Context, s *Service, a Actor, req HeldRequest) 
 	if a.Account != "" && t.AccountID == a.Account {
 		return Risk{}, nil
 	}
-	return Risk{Risky: true, Summary: "revoke an access token that is not the person's own"}, nil
+	// Who may not revoke it isn't told of it either.
+	if manager, err := isManager(ctx, s.st, a); err != nil {
+		return Risk{}, err
+	} else if !manager {
+		return Risk{}, serviceErr(KindNotFound, "no token %q", req.Path["id"])
+	}
+	summary := "revoke the access token " + code(t.Name)
+	switch acc, err := s.st.Account(ctx, t.AccountID); {
+	case err == nil:
+		summary += " of " + code(acc.Name)
+	case !errors.Is(err, store.ErrNotFound):
+		return Risk{}, err
+	}
+	return Risk{Risky: true, Summary: summary + ", which is not the person's own"}, nil
 }
 
 // safeSettings are the settings an agent may save with no approval, each
@@ -1005,11 +1324,16 @@ func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest)
 		return Risk{}, nil
 	}
 	var r Risk
-	var risky, all []string
+	var risky, all, reset, changed []string
 	for _, k := range slices.Sorted(maps.Keys(body.Values)) {
 		all = append(all, k)
 		if riskySetting(k) {
 			risky = append(risky, k)
+			if string(body.Values[k]) == "null" {
+				reset = append(reset, code(k)+" goes back to its default")
+			} else {
+				changed = append(changed, code(k)+" changes")
+			}
 		}
 		if e, ok := settings.Lookup(k); ok && e.Secret {
 			r.SecretFields = append(r.SecretFields, "values."+k)
@@ -1018,10 +1342,14 @@ func saveSettingsRule(ctx context.Context, _ *Service, _ Actor, req HeldRequest)
 	if dryRun(req) {
 		return r, nil // nothing is saved
 	}
-	if len(risky) > 0 {
-		r.Risky, r.Summary = true, "change the settings "+strings.Join(risky, ", ")
-	} else {
-		r.Summary = "change the settings " + strings.Join(all, ", ")
+	switch {
+	case len(risky) > fewMax:
+		// Each on its line. There are no more than there are settings.
+		return Risk{Risky: true, Summary: "change " + plural(len(risky), "setting"), Lines: append(reset, changed...), SecretFields: r.SecretFields}, nil
+	case len(risky) > 0:
+		r.Risky, r.Summary = true, "change the settings "+fewNames(risky)
+	default:
+		r.Summary = "change the settings " + fewNames(all)
 	}
 	return r, nil
 }

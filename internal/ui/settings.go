@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -156,7 +157,19 @@ func (u *UI) settingsSave(w http.ResponseWriter, r *http.Request, q *request) {
 func (u *UI) renderSaved(w http.ResponseWriter, r *http.Request, q *request, id string, saved *pages.SettingsSaved, warnings []string) {
 	d, err := u.loadSettings(r.Context(), q.actor)
 	if err != nil {
-		internalError(w, err)
+		// The save went through; only the page could not be read back.
+		log.Printf("sheerglassd: ui: %s %s: reading the settings after the save: %v", r.Method, routeOf(r), err)
+		if !isHTMX(r) {
+			http.Redirect(w, r, "/settings/"+id, http.StatusSeeOther)
+			return
+		}
+		note := "Saved."
+		if saved == nil {
+			note = "Every value is as it was saved; nothing was saved."
+		}
+		w.Header().Set("HX-Retarget", "#settings-preview")
+		w.Header().Set("HX-Reswap", "innerHTML")
+		render(w, r, http.StatusOK, pages.NoticeLine(pages.Notice{Message: note + " Reload the page to see it.", Details: warnings}))
 		return
 	}
 	a := groupAnswer{code: http.StatusOK, saved: saved}

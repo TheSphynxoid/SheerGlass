@@ -132,9 +132,25 @@ type domainChange struct {
 	hadPrev bool
 }
 
+// hostTaken refuses a host that another app of a's organisation serves. It
+// names the app to who reaches it, and to nobody else.
+func (s *Service) hostTaken(ctx context.Context, tx *store.Store, a Actor, host, app string) (string, error) {
+	id, err := tx.AppIDByName(ctx, a.Org, app)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	if err == nil && reaches(a.Access, a.Org, id) {
+		return fmt.Sprintf("domain %s is already exposed by app %s", host, app), nil
+	}
+	return fmt.Sprintf("domain %s is already in use", host), nil
+}
+
 // planDomain checks and plans moving app's service to host; host "" plans
-// a reset to the spec file's domain. It writes nothing.
-func (s *Service) planDomain(ctx context.Context, org, app, service, host string) (domainChange, error) {
+// a reset to the spec file's domain. It writes nothing. Without records it
+// asks nothing of Cloudflare, and the plan says nothing of the hosts'
+// records: an agent isn't told of them before a person approved (domainRule).
+func (s *Service) planDomain(ctx context.Context, a Actor, app, service, host string, records bool) (domainChange, error) {
+	org := a.Org
 	var ch domainChange
 	if err := checkApp(app); err != nil {
 		return ch, err
@@ -149,7 +165,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 	sc := s.systemScope(org)
 	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
-		return ch, serviceErr(KindNotFound, "app %q has no spec", app)
+		return ch, s.noSpec(ctx, sc, app)
 	}
 	if err != nil {
 		return ch, err
@@ -245,7 +261,11 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 			}
 			for _, o := range others {
 				if o.route.Domain == hostname.Canonical(to) {
-					return ch, serviceErr(KindInvalid, "domain %s is already exposed by app %s", to, o.app)
+					msg, err := s.hostTaken(ctx, s.st, a, to, o.app)
+					if err != nil {
+						return ch, err
+					}
+					return ch, serviceErr(KindInvalid, "%s", msg)
 				}
 			}
 		}
@@ -267,7 +287,7 @@ func (s *Service) planDomain(ctx context.Context, org, app, service, host string
 	}
 	ch.plan = DomainPlan{From: from, To: to, ZoneFrom: zoneName(from), ZoneTo: zoneName(to)}
 	// The records in Cloudflare, last: the checks above cost nothing.
-	if cf != nil {
+	if cf != nil && records {
 		if zt, ok := zoneFor(zones, to); to != "" && ok {
 			recs, err := hostRecords(ctx, cf, zt, to)
 			if err != nil {
@@ -338,8 +358,8 @@ func hostRecords(ctx context.Context, cf ingress.Cloudflare, z config.ZoneConf, 
 // exposes, the app has a deployment to redeploy, and (Cloudflare on) the
 // host has no DNS record SheerGlass does not manage: KindConflict if it
 // has, KindUnavailable if its records cannot be looked up.
-func (s *Service) PlanDomainChange(ctx context.Context, org, app, service, host string) (DomainPlan, error) {
-	ch, err := s.planDomain(ctx, org, app, service, host)
+func (s *Service) PlanDomainChange(ctx context.Context, a Actor, app, service, host string) (DomainPlan, error) {
+	ch, err := s.planDomain(ctx, a, app, service, host, true)
 	return ch.plan, err
 }
 
@@ -379,7 +399,7 @@ func (s *Service) changeDomain(ctx context.Context, a Actor, app, service, host 
 		return DomainChangeResponse{}, err
 	}
 	s.heldHook(heldRead, app)
-	ch, err := s.planDomain(ctx, a.Org, app, service, host)
+	ch, err := s.planDomain(ctx, a, app, service, host, true)
 	if err != nil {
 		return DomainChangeResponse{}, err
 	}
@@ -534,7 +554,7 @@ func (s *Server) handleDomain(w http.ResponseWriter, r *http.Request, p principa
 	}
 	app, service := r.PathValue("app"), r.PathValue("service")
 	if dryRun {
-		plan, err := s.PlanDomainChange(r.Context(), p.org, app, service, host)
+		plan, err := s.PlanDomainChange(r.Context(), p.as(r.Context()), app, service, host)
 		if err != nil {
 			serviceError(w, err)
 			return

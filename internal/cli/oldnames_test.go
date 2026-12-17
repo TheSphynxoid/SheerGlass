@@ -62,6 +62,8 @@ func TestOldNameNamesTheCommand(t *testing.T) {
 		{"secret list storefront", "sheerglass secret list shop"},
 		{"secret set api KEY --from storefront/KEY", "sheerglass secret set api KEY --from shop/KEY"},
 		{"redeploy storefront", "sheerglass redeploy shop"},
+		{"apps remove storefront", "sheerglass apps remove shop"},
+		{"apps remove storefront --yes", "sheerglass apps remove shop ... (the rest as before)"},
 		{"apps rename storefront other --yes", "sheerglass apps rename shop ... (the rest as before)"},
 	} {
 		t.Run(c.args, func(t *testing.T) {
@@ -247,5 +249,25 @@ func TestWhatAnAgentReads(t *testing.T) {
 	}
 	if as, err := all.Apps(ctx); err != nil || len(as) != 1 || as[0].Name != "shop" {
 		t.Errorf("apps %+v, %v", as, err)
+	}
+}
+
+// TestRemoveUnderAnOldName: apps remove under a former name stops at the
+// plan, which names the app now, and asks for no removal, --yes or not.
+func TestRemoveUnderAnOldName(t *testing.T) {
+	for _, args := range [][]string{{"apps", "remove", "storefront"}, {"apps", "remove", "storefront", "--yes"}} {
+		h := newHarness(t)
+		var removals int
+		to := "shop"
+		h.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				removals++
+			}
+			w.WriteHeader(http.StatusNotFound)
+			writeJSON(w, api.ErrorBody{Error: oldNameMsg, Code: api.CodeNotFound, RenamedTo: &to})
+		})
+		if code := h.run(args...); code != exitNotFound || removals != 0 || !strings.Contains(h.stderr.String(), "the command is: sheerglass apps remove shop") {
+			t.Errorf("%v: exit %d, %d removals, stderr %s", args, code, removals, h.stderr)
+		}
 	}
 }

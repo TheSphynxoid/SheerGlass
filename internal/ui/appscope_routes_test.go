@@ -85,8 +85,8 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /orgs": org, "POST /org/rename": org, "POST /org/delete": org,
 		"POST /account/totp/rotate": session, "POST /account/totp/rotate/confirm": session,
 		"POST /account/email": session, "POST /account/email/verify": session, "GET /account/email/verify": session,
-		"POST /account/email/prompt/dismiss": session,
-		"POST /sign-out":                     session, "POST /sign-out-everywhere": session,
+		"POST /account/email/prompt/dismiss": session, "POST /theme": session,
+		"POST /sign-out": session, "POST /sign-out-everywhere": session,
 		"GET /members": org, "POST /members/invite": org, "POST /members/{account}/access": org,
 		"POST /members/{account}/access/remove": org,
 		"POST /members/{account}/remove":        org,
@@ -99,14 +99,15 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /platform/accounts/{account}/operator": platform, "POST /platform/accounts/{account}/unlock": platform,
 		"POST /platform/accounts/{account}/reset-totp": platform,
 		"GET /platform/nodes":                          platform, "POST /platform/nodes/{node}/grant": platform, "POST /platform/nodes/{node}/revoke": platform,
-		"GET /platform/hosts": platform, "POST /platform/hosts": platform, "POST /platform/hosts/{host}/unassign": platform,
+		"GET /platform/nodes/{node}": platform,
+		"GET /platform/hosts":        platform, "POST /platform/hosts": platform, "POST /platform/hosts/{host}/unassign": platform,
 		"POST /platform/secrets": platform,
 		"GET /platform/notify":   platform, "POST /platform/notify/channels": platform, "POST /platform/notify/channels/{name}": platform,
 		"POST /platform/notify/channels/{name}/delete": platform, "POST /platform/notify/channels/{name}/test": platform,
 		"POST /platform/notify/channels/{name}/secret": platform,
 		"GET /platform/cleanup":                        platform, "POST /platform/cleanup/{node}": platform,
 		"GET /{$}": list, "GET /events/overview": list, "GET /apps": list, "GET /audit": query, "GET /backups": list,
-		"GET /secrets":    list,
+		"GET /secrets":    org,
 		"GET /apps/{app}": path, "GET /apps/{app}/deployments": path, "GET /apps/{app}/domains": path,
 		"GET /apps/{app}/env": path, "GET /apps/{app}/resources": path, "GET /apps/{app}/backups": path,
 		"GET /apps/{app}/logs": path, "GET /apps/{app}/settings": path, "GET /apps/{app}/audit": path,
@@ -114,13 +115,16 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /apps/{app}/events": path, "GET /apps/{app}/logs/stream": path, "GET /apps/{app}/metrics.json": path,
 		"GET /logs": query, "GET /logs/stream": query, "GET /logs/metrics.json": query,
 		"POST /apps/{app}/env": path, "POST /apps/{app}/env/reset": path, "POST /apps/{app}/secrets": path,
+		"GET /apps/{app}/secrets/{name}/delete": path, "POST /apps/{app}/secrets/{name}/delete": path,
+		"GET /secrets/box/{name}/delete": org, "POST /secrets/box/{name}/delete": org,
+		"GET /secrets/{name}/delete": org, "POST /secrets/{name}/delete": org,
 		"POST /apps/{app}/backups/run": path, "POST /apps/{app}/backups/check": path,
 		"POST /apps/{app}/redeploy/preview": path, "POST /apps/{app}/redeploy": path,
 		"POST /apps/{app}/deploy": path, "POST /deploy": org, "POST /apps/{app}/runs": path,
 		"POST /apps/{app}/resources/{resource}/import": path, "POST /apps/{app}/volumes/{volume}/copy": path,
 		"POST /apps/{app}/domains/preview": path, "POST /apps/{app}/domains": path, "POST /apps/{app}/domains/reset": path,
 		"POST /apps/{app}/jobs/{job}/run": path, "POST /apps/{app}/runs/{id}/stop": path,
-		"POST /apps/{app}/rename": orgPath, "GET /apps/{app}/move": orgPath, "POST /apps/{app}/move": orgPath,
+		"GET /apps/{app}/remove": orgPath, "POST /apps/{app}/remove": orgPath, "POST /apps/{app}/rename": orgPath, "GET /apps/{app}/move": orgPath, "POST /apps/{app}/move": orgPath,
 		"POST /checklist/{item}/dismiss": org, "POST /checklist/{item}/restore": org, "POST /recovery-key/confirm": org,
 		"GET /nodes": org, "POST /nodes/join-token": org,
 		"POST /backups/run": form, "POST /backups/check": form, "POST /backups/secrets": org,
@@ -135,7 +139,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /notify/rules":                  rules, "POST /notify/rules/{name}": rules, "POST /notify/rules/{name}/delete": rules,
 		// The inbox: its ?app= filter answers y as an unknown app (the
 		// page with the refusal); a mute names its app in its form.
-		"GET /notifications": query, "POST /notifications/read": session,
+		"GET /notifications/unread": session, "GET /notifications": query, "POST /notifications/read": session,
 		"POST /notifications/mutes": form, "POST /notifications/mutes/{id}/delete": member,
 	}
 	var patterns []string
@@ -152,7 +156,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		}
 	}
 
-	vars := map[string]string{"id": "rn-0123456789", "job": "nightly", "resource": "data", "volume": "data"}
+	vars := map[string]string{"name": "KEY", "id": "rn-0123456789", "job": "nightly", "resource": "data", "volume": "data"}
 	call := func(pattern string, c uiAppCase, app string) (int, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(ctx, testwait.Ceiling) // a ceiling on the answer
@@ -245,7 +249,8 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 			t.Errorf("%s on x = %d %q, refused as outside the member's scope", pattern, xcode, xbody)
 		}
 		if method, p, _ := strings.Cut(pattern, " "); method == http.MethodGet && !strings.Contains(p, "{id}") && xcode != http.StatusOK &&
-			!(xcode == http.StatusConflict && strings.Contains(xbody, "telemetry is off")) { // the charts' data: served, telemetry is off
+			!(xcode == http.StatusConflict && strings.Contains(xbody, "telemetry is off")) && // the charts' data: served, telemetry is off
+			!(xcode == http.StatusForbidden && strings.Contains(xbody, "secrets.write")) { // a deployer sets and deletes no secret
 			t.Errorf("%s on x = %d %.200q, want 200", pattern, xcode, xbody)
 		}
 	}
