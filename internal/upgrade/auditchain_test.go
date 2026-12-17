@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -257,7 +258,9 @@ func TestRollbackPutsTheKeyAsideAnywhere(t *testing.T) {
 			if ee := new(exec.ExitError); !errors.As(err, &ee) || ee.ExitCode() != 77 {
 				t.Fatalf("it wasn't stopped at that step: %v\n%s", err, out)
 			}
-			if StoppedRollback(b.paths.StateDB) == nil && b.runsNew() {
+			// "went back noted" is before anything changes: the new release may
+			// start on its own database then.
+			if step != "went back noted" && StoppedRollback(b.paths.StateDB) == nil && b.runsNew() {
 				t.Error("the new release would start meanwhile")
 			}
 			b.sd.onStart = b.serve
@@ -374,9 +377,40 @@ func signingBox(t *testing.T) *box {
 			b.appendTo(ctx, l, "neworg", 1)
 			must(t, l.MoveKey(ctx))
 		})
+		if b.differ {
+			onDB(t, b.paths.StateDB, func(db *sql.DB) {
+				_, err := db.Exec(`CREATE INDEX audit_newer ON audit (at)`)
+				must(t, err)
+			})
+		}
 	}
 	b.failsHealth()
 	return b
+}
+
+// A rollback that can't carry the log over says in audit.went-back.json, and in
+// its log, which entries of each log it took away: what an alert compares with
+// what a node or a computer saw.
+func TestRollbackRecordsWhatItTookAway(t *testing.T) {
+	b := signingBox(t)
+	b.differ = true
+	var log bytes.Buffer
+	u := b.upgrader(true, false)
+	u.Log = &log
+	if err := u.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("err = %v", err)
+	}
+	went := b.wentBack()
+	want := []audit.LostRange{{Org: "default", From: 4, To: 5}, {Org: "neworg", From: 1, To: 1}}
+	if went.Carried || fmt.Sprint(went.Lost) != fmt.Sprint(want) {
+		t.Errorf("%s: %+v, want lost %v", WentBackFile, went, want)
+	}
+	if !strings.Contains(log.String(), "takes entries 4 to 5 of the log of default away") {
+		t.Errorf("the log doesn't say what was taken away:\n%s", log.String())
+	}
+	if !went.Explains("default", 5) || went.Explains("default", 6) || went.Explains("default", 3) {
+		t.Errorf("Explains: %+v", went.Lost)
+	}
 }
 
 // checkedLog is the check of every log of the box, by a process of its own.
@@ -485,4 +519,51 @@ func killedCarry(t *testing.T) {
 	u := b.upgrader(true, false)
 	u.Systemd, u.at = stopAfter{b.sd, stop}, stop
 	t.Fatal("not stopped: ", u.Run(context.Background()))
+}
+
+// The signing key is in no backup the upgrade makes, and the rehearsal's copy
+// has none either; the rehearsal leaves the real one alone. (The state backup:
+// cmd/sheerglassd.)
+func TestSigningKeyInNoBackup(t *testing.T) {
+	b := oldBox(t)
+	b.auditFiles()
+	key := b.fileOf(audit.KeyFile)
+	keyInfo, err := os.Stat(b.stateFile(audit.KeyFile))
+	must(t, err)
+	u := b.upgrader(true, false)
+	sawCopy := false
+	u.at = func(step string) {
+		switch step {
+		case "rehearsal copied":
+			sawCopy = true
+			ents, err := os.ReadDir(filepath.Join(u.work, "rehearsal"))
+			must(t, err)
+			for _, e := range ents {
+				if strings.HasPrefix(e.Name(), "audit.") {
+					t.Errorf("the rehearsal's copy has %s", e.Name())
+				}
+			}
+		case "release installed":
+			now, err := os.Stat(b.stateFile(audit.KeyFile))
+			must(t, err)
+			if b.fileOf(audit.KeyFile) != key || !now.ModTime().Equal(keyInfo.ModTime()) {
+				t.Error("the rehearsal touched the signing key")
+			}
+		}
+	}
+	must(t, u.Run(context.Background()))
+	if !sawCopy {
+		t.Fatal("no rehearsal, so this proves nothing")
+	}
+	for _, d := range b.backups() {
+		must(t, filepath.WalkDir(filepath.Join(b.paths.Backups, d), func(p string, e os.DirEntry, err error) error {
+			if err != nil || e.IsDir() {
+				return err
+			}
+			if raw := b.read(p); strings.HasPrefix(e.Name(), audit.KeyFile) || bytes.Contains(raw, []byte(keyBefore)) {
+				t.Errorf("the upgrade's backup has the signing key in %s", p)
+			}
+			return nil
+		}))
+	}
 }

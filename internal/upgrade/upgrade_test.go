@@ -86,6 +86,8 @@ type box struct {
 	stage string
 	sd    *fakeSystemd
 	chk   *fakeCheck
+	// differ: the new release's audit tables differ (signingBox).
+	differ bool
 }
 
 func newBox(t *testing.T) *box {

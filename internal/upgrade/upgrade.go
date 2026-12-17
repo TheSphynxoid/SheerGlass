@@ -1174,11 +1174,14 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 				return fmt.Errorf("%w (the server is stopped, and no file was restored)", err)
 			}
 		}
-		carried := u.carryLogOver(ctx, dir, next, m)
+		w, err := u.noteRollback(ctx, dir, next, m)
+		if err != nil {
+			return err
+		}
 		if err := u.replaceDB(ctx, next); err != nil {
 			return err
 		}
-		if err := u.auditFilesBack(dir, m, carried); err != nil {
+		if err := u.auditFilesBack(dir, m, w); err != nil {
 			return fmt.Errorf("put the audit log's files back with the database: %w (run the rollback again)", err)
 		}
 		if m.Format != formatV2 {

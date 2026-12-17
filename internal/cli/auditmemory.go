@@ -643,7 +643,7 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 		if strings.TrimSpace(w.reason) == "" {
 			out.conflict = fmt.Errorf("the new log doesn't hold entry %d with the hash that this computer saw, so it can't be taken as the same log over an accepted break. "+
 				"A break that was accepted after entries were gone, or a server that was installed anew, does that. "+
-				"If you know which, run `sheerglass audit verify --accept-restart --reason \"...\"`; the reason is kept in %s", was.head.Seq, w.path)
+				"If you know which, run `sheerglass audit verify --accept-restart --reason \"...\"`; the reason is kept in %s%s", was.head.Seq, w.path, wentBackSays(top, org, was.head.Seq))
 			return out
 		}
 		// The person's word: the new log is checked as at a first look.
@@ -659,7 +659,7 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 		walk = true
 	case newest.Seq < was.head.Seq:
 		return refuse("the audit log ends at entry %d, but %s. A backup of the server's database that was put back explains this, "+
-			"and so does somebody removing entries. Ask an operator of this server", newest.Seq, saw())
+			"and so does somebody removing entries. Ask an operator of this server%s", newest.Seq, saw(), wentBackSays(top, org, newest.Seq+1, was.head.Seq))
 	case newest.Seq == was.head.Seq && newest.Hash != was.head.Hash:
 		return refuse("entry %d of the audit log is not the one that this computer saw: %s, and its hash differs. "+
 			"A backup that was put back and written to since explains this, and so does a changed log. Ask an operator of this server", newest.Seq, saw())
@@ -907,4 +907,23 @@ func (c *CLI) auditForget(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(c.Stdout, "Forgotten. The line stays in %s, marked forgotten; the next look begins afresh.\n", path)
 	return nil
+}
+
+// wentBackSays is what the server's record of its last rollback or restore says
+// about entries seqs of org's log, as a sentence to add; "" without one. It
+// decides nothing: what doesn't continue stays a conflict.
+func wentBackSays(p *api.AuditProof, org string, seqs ...int64) string {
+	if p == nil || p.WentBack == nil {
+		return ""
+	}
+	w := audit.WentBack{Time: p.WentBack.At, Cause: p.WentBack.Cause, Carried: p.WentBack.Carried}
+	for _, r := range p.WentBack.Lost[:min(len(p.WentBack.Lost), 100)] {
+		w.Lost = append(w.Lost, audit.LostRange{Org: org, From: r.From, To: r.To})
+	}
+	switch w.Cause {
+	case "rollback", "restore":
+	default:
+		w.Cause = "" // the server's word, which is no word of SheerGlass's
+	}
+	return ". " + termLine(strings.TrimSuffix(w.Says(org, seqs), "."))
 }

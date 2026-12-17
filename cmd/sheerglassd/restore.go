@@ -13,7 +13,9 @@ import (
 	"strings"
 
 	"golang.org/x/term"
+	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
@@ -144,6 +146,7 @@ func runRestore(args []string, out io.Writer) error {
 		return fmt.Errorf("restore: %w", err)
 	}
 	done = true
+	noteRestore(ctx, out, cfg.StateDir, dbPath, snap.Short)
 	fmt.Fprintf(out, `Restored the SheerGlass state from snapshot %s (taken %s) into %s.
 The master key was written back from the recovery key to %s, and %s.
 
@@ -162,6 +165,37 @@ Next, on this box:
 See "Recovering a lost box" in docs/install.md.
 `, snap.Short, snap.Time.UTC().Format("2006-01-02 15:04 UTC"), dbPath, keyPath, checked, cfg.StateDir, cfg.StateDir)
 	return nil
+}
+
+// noteRestore puts the audit log's files of before aside and says what the
+// restore replaced (audit.NoteRestore): the heads, and the entries they named
+// that the restored database lacks. The restore is done by then: a failure
+// here is said, and changes nothing about it.
+func noteRestore(ctx context.Context, out io.Writer, stateDir, dbPath, snapshot string) {
+	ends, err := store.AuditLogEnds(ctx, dbPath, false)
+	if err != nil {
+		fmt.Fprintf(out, "warning: where the restored audit logs end can't be read: %v\n", err)
+	}
+	w, err := audit.NoteRestore(stateDir, snapshot, ends, time.Now())
+	if err != nil {
+		fmt.Fprintf(out, "warning: the audit log's files of before could not all be put aside, or %s not written: %v\n", audit.WentBackFile, err)
+	}
+	switch {
+	case len(w.HeadsBefore) == 0:
+		fmt.Fprintln(out, "The audit log: no heads of it were here, as on a lost box, so nothing names the entries written after the snapshot.")
+	default:
+		fmt.Fprintln(out, "The audit log: the restore replaces these heads of it:")
+		for _, h := range w.HeadsBefore[:min(len(w.HeadsBefore), 20)] {
+			fmt.Fprintf(out, "  %s\n", h)
+		}
+		for _, r := range w.Lost[:min(len(w.Lost), 20)] {
+			fmt.Fprintf(out, "  entries %d to %d of the log of %s are not in the snapshot\n", r.From, r.To, store.Printed(r.Org))
+		}
+	}
+	for _, p := range w.PutAside {
+		fmt.Fprintf(out, "  put aside: %s\n", p)
+	}
+	fmt.Fprintf(out, "%s in %s says so. Nothing is signed until the break is accepted (step 6).\n\n", audit.WentBackFile, stateDir)
 }
 
 // checkRestoredVault opens the restored database (running any migration

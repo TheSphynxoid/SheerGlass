@@ -79,6 +79,7 @@ var storeExceptions = []allowed{
 	{"internal/store/keyring.go", "Store.putKey", "stores a new key, wrapped, for the organisation activeKey or migration 0024 names"},
 	{"internal/store/forupgrade.go", "rewrapDataKeys", "root's copy of a backup's database, which nothing serves: its data keys wrapped again with the box's master key (RewrapDatabase)"},
 	{"internal/store/forupgrade.go", "CarryAuditOver", "root's copy of a backup's database, which nothing serves: a rollback between two releases that both sign gives it the audit log (every organisation's, whole) and the data keys its entries need from the database it replaces, unread (upgrade.carryLogOver)"},
+	{"internal/store/forupgrade.go", "AuditLogEnds", "box: where every organisation's audit log ends in a database that a rollback or restore replaces or puts back, for its record of what it took away; organisation ids and numbers only"},
 	{"internal/store/rotate.go", "Store.RotationState", "box: how many data keys are rotated out, for the box's encryption state; returns counts only"},
 	{"internal/store/rotate.go", "Store.StartRotation", "box: rotate-keys rotates every organisation's data keys out (the hash key aside) and makes new ones, wrapped as putKey wraps them"},
 	{"internal/store/rotate.go", "Store.rotatedKeys", "box: the ids of the rotated data keys, for RotateStep; no key leaves the store"},

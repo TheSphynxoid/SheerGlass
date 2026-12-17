@@ -701,6 +701,22 @@ type AuditBreak struct {
 	FirstBad int64     `json:"first_bad,omitempty"`
 }
 
+// AuditWentBack is a rollback or a restore of the server's database (Cause) at
+// At: the entries of the log it took away, or Carried, when the log was carried
+// over and lost nothing.
+type AuditWentBack struct {
+	At      time.Time    `json:"at"`
+	Cause   string       `json:"cause"`
+	Carried bool         `json:"carried,omitempty"`
+	Lost    []AuditRange `json:"lost"`
+}
+
+// AuditRange is entries From to To.
+type AuditRange struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+
 // AuditProof answers GET /v1/audit/proof: what each entry after After adds to
 // the log's hash. Whoever remembers the hash of an entry computes the hash of
 // the newest one from it, and so sees that the log only grew. After is the
@@ -717,6 +733,10 @@ type AuditProof struct {
 	// HeadLine is the newest entry as the one line that a machine outside the
 	// server keeps (`sheerglass audit head`); "" before the log is signed.
 	HeadLine string `json:"head_line,omitempty"`
+	// WentBack is the server's record of its last rollback or restore, as far
+	// as it concerns this log: what it took away. An explanation for a person,
+	// never a proof.
+	WentBack *AuditWentBack `json:"went_back,omitempty"`
 }
 
 // AuditLink is one entry of a proof. Content is "" for an entry that can't be

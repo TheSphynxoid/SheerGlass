@@ -419,3 +419,38 @@ func carriedJSON() string {
 	b, _ := json.Marshal(carriedTables)
 	return string(b)
 }
+
+// AuditLogEnds is the newest entry of each organisation's audit log in the
+// database at path, which nothing writes: a rollback's or a restore's record of
+// what it took away. A database of any release since the audit log is read
+// alike. With alone (nothing has it open, and its WAL, if any, is folded or
+// none) it is read as immutable, so no file is made beside it.
+func AuditLogEnds(ctx context.Context, path string, alone bool) (map[string]int64, error) {
+	path, err := resolvePath(path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	db, err := openReadOnly(path, alone)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(ctx, `SELECT org_id, max(seq) FROM audit WHERE typeof(seq)='integer' GROUP BY org_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var org string
+		var seq int64
+		if err := rows.Scan(&org, &seq); err != nil {
+			return nil, err
+		}
+		out[org] = seq
+	}
+	return out, rows.Err()
+}

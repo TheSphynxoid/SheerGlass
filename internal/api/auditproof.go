@@ -61,6 +61,7 @@ func (s *Service) auditProof(ctx context.Context, sc *store.Scoped, after int64,
 	for _, k := range p.Links {
 		out.Links = append(out.Links, AuditLink{Seq: k.Seq, Content: k.Content, Salt: k.Salt, Entry: k.Entry})
 	}
+	out.WentBack = s.auditWentBack(p.Org)
 	if p.LogID != "" && p.Seq > 0 && p.Hash != "" {
 		out.HeadLine = audit.Head{LogID: p.LogID, Org: p.Org, Seq: p.Seq, Hash: p.Hash}.Line(s.now())
 	}

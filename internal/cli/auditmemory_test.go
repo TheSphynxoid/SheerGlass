@@ -946,3 +946,44 @@ func TestSignInAfterAcceptedOrgIsQuiet(t *testing.T) {
 		}
 	}
 }
+
+// After a rollback, the CLI reports the entries it saw that are gone, and says
+// whether the server's record of the rollback explains them: one more missing
+// than it took away is said not to fit. Either way it stays a conflict.
+func TestRollbackAndAgainSaidByTheCLI(t *testing.T) {
+	for name, c := range map[string]struct {
+		lost []api.AuditRange
+		says string
+	}{
+		"the rollback took them": {lost: []api.AuditRange{{From: 4, To: 5}}, says: "that fits what is missing"},
+		"one more than it took":  {lost: []api.AuditRange{{From: 4, To: 4}}, says: "which doesn't explain entry 5"},
+		"no record":              {says: "Ask an operator of this server"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newProofLog(t)
+			a.add(t, "owner", 3)
+			early := a.copied(t)
+			a.add(t, "owner", 2)
+			h := newHarness(t)
+			s := serveProof(t, h, a)
+			if code := h.run("audit", "verify"); code != 0 {
+				t.Fatalf("the first look: exit %d: %s%s", code, h.stdout, h.stderr)
+			}
+			s.set(func(s *proofServer) {
+				s.log = early
+				if c.lost != nil {
+					s.lieAll = func(p *api.AuditProof) {
+						p.WentBack = &api.AuditWentBack{At: time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC), Cause: "rollback", Lost: c.lost}
+					}
+				}
+			})
+			h.reset()
+			if code := h.run("audit", "verify"); code != exitOther {
+				t.Errorf("exit %d: %s%s", code, h.stdout, h.stderr)
+			}
+			if !strings.Contains(h.stderr.String(), "ends at entry 3") || !strings.Contains(h.stderr.String(), c.says) {
+				t.Errorf("it says: %s", h.stderr)
+			}
+		})
+	}
+}

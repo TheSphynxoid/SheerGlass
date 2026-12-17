@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -174,6 +175,33 @@ func (s *Service) raiseFindings(ctx context.Context, sc *store.Scoped, now time.
 	}
 	if n := len(fs) - 5; n > 0 {
 		text.what = append(text.what, fmt.Sprintf("And %d more.", n))
+	}
+	// Entries that are gone: whether the recorded rollback or restore explains
+	// them is said, and decides nothing.
+	// What is missing is what lies beyond where the log ends now: a signed head
+	// that doesn't fit leaves the entries before it unvouched, not missing.
+	gone := map[string][]int64{}
+	var ends map[string]int64
+	for _, p := range fs {
+		if p.Reason != audit.ReasonGone || p.From <= 0 {
+			continue
+		}
+		if ends == nil {
+			ends = map[string]int64{}
+			if all, err := s.st.AuditLogs(ctx); err == nil {
+				for _, e := range all {
+					ends[e.Org] = e.Seq
+				}
+			}
+		}
+		if from := max(p.From, ends[p.Org]+1); from <= p.To {
+			gone[p.Org] = append(gone[p.Org], from, p.To)
+		}
+	}
+	for _, o := range slices.Sorted(maps.Keys(gone)) {
+		if says := s.wentBackSays(o, gone[o]); says != "" {
+			text.what = append(text.what, says)
+		}
 	}
 	if len(foreign) > 0 {
 		// Counted: their names were chosen by whoever made them, and are on the

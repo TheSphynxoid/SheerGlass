@@ -481,6 +481,22 @@
           },
           "start": {
             "type": "string"
+          },
+          "went_back": {
+            "$ref": "#/components/schemas/AuditWentBack",
+            "description": "WentBack is the server's record of its last rollback or restore, as far as it concerns this log: what it took away. An explanation for a person, never a proof."
+          }
+        },
+        "type": "object"
+      },
+      "AuditRange": {
+        "description": "AuditRange is entries From to To.",
+        "properties": {
+          "from": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -540,6 +556,28 @@
           },
           "verified": {
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "AuditWentBack": {
+        "description": "AuditWentBack is a rollback or a restore of the server's database (Cause) at At: the entries of the log it took away, or Carried, when the log was carried over and lost nothing.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "carried": {
+            "type": "boolean"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "lost": {
+            "items": {
+              "$ref": "#/components/schemas/AuditRange"
+            },
+            "type": "array"
           }
         },
         "type": "object"

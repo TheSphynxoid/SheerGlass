@@ -861,6 +861,9 @@ func KeptHeads(b []byte) (logID string, heads []Head, err error) {
 // <name>.aside-<time>.
 const asideMark = ".aside-"
 
+// AsideMark is in the name of a file put aside: <name>.aside-<backup>.
+const AsideMark = asideMark
+
 // PutAsideKeys are the signing keys in dir that a rollback put aside, by name:
 // an earlier log's, whose database went back to a release that signs nothing.
 // The first seal of the next log names them.

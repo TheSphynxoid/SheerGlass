@@ -210,6 +210,9 @@ func (s *Service) witnessAlert(ctx context.Context, node, nodeName, org string, 
 		"A backup of the database that was put back (sheerglassd restore, or a rollback) explains that. Otherwise the log was cut back, "+
 		"replaced or changed after the node saw it. The node keeps what it saw in its journal and in the file audit-heads of its state folder "+
 		"(`sheerglass-agent audit-heads`), which nothing on this server can change; the Platform audit page shows what the nodes say.", nodeName, what, which)
+	if says := s.wentBackSays(org, seqs); says != "" {
+		e.Body += "\n\n" + says
+	}
 	return s.raiseIfDue(ctx, sc, e, now)
 }
 
@@ -282,4 +285,43 @@ func maxTime(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// wentBack is the server's record of the last rollback or restore
+// (audit.WentBackFile); ok is false without one, or without a state folder.
+func (s *Service) wentBack() (w audit.WentBack, ok bool, err error) {
+	if s.atRest.StateDir == "" {
+		return audit.WentBack{}, false, nil
+	}
+	return audit.ReadWentBack(s.atRest.StateDir)
+}
+
+// wentBackSays is a sentence on whether the recorded rollback or restore
+// explains that entries seqs of org's log are missing, or not as they were; ""
+// without a record. It is said beside an alert and never holds one back: the
+// record is the server's own word.
+func (s *Service) wentBackSays(org string, seqs []int64) string {
+	w, ok, err := s.wentBack()
+	switch {
+	case err != nil:
+		return "The server's record of the last rollback or restore (" + audit.WentBackFile + ") can't be read, so nothing says whether one explains this."
+	case !ok:
+		return ""
+	}
+	return w.Says(org, seqs)
+}
+
+// auditWentBack is the record as far as it concerns org's log, for a proof.
+func (s *Service) auditWentBack(org string) *AuditWentBack {
+	w, ok, err := s.wentBack()
+	if err != nil || !ok {
+		return nil
+	}
+	out := &AuditWentBack{At: w.Time.UTC(), Cause: w.Cause, Carried: w.Carried, Lost: []AuditRange{}}
+	for _, r := range w.Lost {
+		if r.Org == org {
+			out.Lost = append(out.Lost, AuditRange{From: r.From, To: r.To})
+		}
+	}
+	return out
 }
