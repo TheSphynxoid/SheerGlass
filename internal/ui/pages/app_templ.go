@@ -241,12 +241,12 @@ func SectionLabel(sec string) string {
 var undeployedSections = map[string]bool{SecOverview: true, SecEnv: true, SecSettings: true, SecAudit: true}
 
 // AppNav is the sidebar inside app, with sec current; deployed is whether
-// the app ever was.
-func AppNav(app, sec string, deployed bool) *components.NavContext {
+// the app ever was, and noLogs whether the session reads no logs of it.
+func AppNav(app, sec string, deployed, noLogs bool) *components.NavContext {
 	c := &components.NavContext{Back: components.NavItem{Key: "apps", Label: "← All apps", Href: "/apps", Icon: "arrow-left"},
 		Title: app, Active: sec}
 	for _, it := range appSections {
-		if !deployed && !undeployedSections[it.Key] {
+		if !deployed && !undeployedSections[it.Key] || noLogs && it.Key == SecLogs {
 			continue
 		}
 		it.Href = SectionPath(app, it.Key)

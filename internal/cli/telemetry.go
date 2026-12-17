@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"strings"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
 
 // DefaultLogsSince is how far back logs starts.
@@ -33,6 +37,11 @@ func (c *CLI) logs(ctx context.Context, args []string) error {
 		return err
 	}
 	rc, err := cl.Logs(ctx, pos[0], service, *since, *follow)
+	var ae *api.Error
+	if errors.As(err, &ae) && ae.Status == http.StatusForbidden && strings.Contains(ae.Message, "logs.read") {
+		// A viewer reads no app logs: they can carry the app's secrets.
+		return errors.New("your role can't read logs: a viewer doesn't, as an app's logs can carry its secrets; ask for the deployer role if you need them")
+	}
 	if err != nil {
 		return err
 	}

@@ -203,7 +203,8 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 	p := pages.AppProps{Layout: u.shell(r, q, title, "apps"), Section: sec, Name: app, CSRF: q.csrf(), SpecVersion: d.SpecVersion,
 		Domain: strings.Join(d.Domains, ", "), Node: d.Node, Telemetry: telemetry}
 	p.NotDeployed = neverDeployed(d.AppSummary)
-	p.Layout.Context = pages.AppNav(app, sec, !p.NotDeployed)
+	noLogs := u.svc.Admit(r.Context(), q.actor, api.Check{Kind: api.CheckApp, Perm: authz.LogsRead}, app) != nil
+	p.Layout.Context = pages.AppNav(app, sec, !p.NotDeployed, noLogs)
 	p.Actions = u.appActions(r, q, app)
 	if p.NotDeployed {
 		p.Actions.Targets = nil // a move is for a deployed app
@@ -646,8 +647,8 @@ func logLine(line string) string {
 // ends with the client, the session or the server, and closes the
 // upstream read with it.
 func (u *UI) logStream(w http.ResponseWriter, r *http.Request, q *request) {
-	if ar, ok := u.appReadsOr(w, r, q.actor, r.PathValue("app")); ok {
-		u.streamLogs(w, r, q, ar)
+	if lr, ok := u.appLogReadsOr(w, r, q.actor, r.PathValue("app")); ok {
+		u.streamLogs(w, r, q, lr)
 	}
 }
 
@@ -683,8 +684,8 @@ func lastLogTime(r *http.Request) (time.Time, bool) {
 }
 
 // streamLogs is logStream for app, shared with the Logs page's stream.
-func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, ar appReader) {
-	app := ar.app
+func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, lr appLogReader) {
+	app := lr.app
 	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
@@ -700,13 +701,13 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, ar a
 	if resuming {
 		since = min(since, max(time.Since(resume)+time.Second, time.Second))
 	}
-	if _, err := ar.deployments(r.Context(), 1); err != nil {
+	if _, err := lr.deployments(r.Context(), 1); err != nil {
 		serviceRefusal(w, err)
 		return
 	}
 	// The stream follows with or without telemetry: the past lines, then
 	// the nodes' live ones.
-	body, err := ar.logs(r.Context(), r.URL.Query().Get("service"), since, true)
+	body, err := lr.logs(r.Context(), r.URL.Query().Get("service"), since, true)
 	if err != nil {
 		serviceRefusal(w, err)
 		return

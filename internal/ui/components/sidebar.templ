@@ -57,10 +57,14 @@ func NavOf(public, appScoped bool) []NavItem { return navWith(public, appScoped,
 
 // navWith is NavOf without Settings when noSettings is set (the session
 // holds no settings.read).
-func navWith(public, appScoped, noSettings bool) []NavItem {
+func navWith(public, appScoped, noSettings bool) []NavItem { return navHiding(public, appScoped, noSettings, false) }
+
+// navHiding is navWith without Logs when noLogs is set (a viewer, who reads
+// no app logs).
+func navHiding(public, appScoped, noSettings, noLogs bool) []NavItem {
 	var out []NavItem
 	for _, it := range Nav {
-		if public && privateNav[it.Key] || appScoped && !appScopedNav[it.Key] || noSettings && it.Key == "settings" {
+		if public && privateNav[it.Key] || appScoped && !appScopedNav[it.Key] || noSettings && it.Key == "settings" || noLogs && it.Key == "logs" {
 			continue
 		}
 		out = append(out, it)
@@ -115,16 +119,16 @@ templ SidebarPending(active, version string, platform, only, public bool, pendin
 // when appScoped is set (NavOf), and without Settings when noSettings is
 // set (navWith).
 templ SidebarFor(active, version string, platform, only, public, appScoped, noSettings bool, pending int) {
-	@SidebarUnread(active, version, platform, only, public, appScoped, noSettings, pending, Unread{})
+	@SidebarUnread(active, version, platform, only, public, appScoped, noSettings, false, pending, Unread{})
 }
 
 // SidebarUnread is SidebarFor with the person's unread notifications shown
-// beside Notifications.
-templ SidebarUnread(active, version string, platform, only, public, appScoped, noSettings bool, pending int, unread Unread) {
+// beside Notifications, and without Logs when noLogs is set.
+templ SidebarUnread(active, version string, platform, only, public, appScoped, noSettings, noLogs bool, pending int, unread Unread) {
 	@sidebarShell(version) {
 		<nav class="nav" aria-label="Main">
 			if !only {
-				for _, it := range navWith(public, appScoped, noSettings) {
+				for _, it := range navHiding(public, appScoped, noSettings, noLogs) {
 					@navEntry(it, it.Key == active, pending, unread)
 				}
 			}

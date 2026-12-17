@@ -44,6 +44,7 @@ var gates = []struct {
 	{"appReader", "appReads", api.CheckApp, appReadNeeds},
 	{"memberReader", "memberReads", api.CheckMember, 0},
 	{"boxReader", "boxReads", api.CheckOperator, 0},
+	{"appLogReader", "appLogReads", api.CheckApp, appLogNeeds},
 }
 
 // funcRecv is fd's receiver type name, "" for a package function.

@@ -43,6 +43,7 @@ type (
 	appGate    struct{}
 	memberGate struct{}
 	boxGate    struct{}
+	logGate    struct{}
 )
 
 // orgReader reads the organisation's own state for a page. It reads only
@@ -151,8 +152,10 @@ func (o orgReader) verifyAudit(ctx context.Context) (int64, error) {
 }
 
 // appReadNeeds are what an appReader needs on its app: the viewer's
-// permissions that apply to an app, which every role on an app holds.
-var appReadNeeds = authz.SetOf(authz.AppRead, authz.EnvRead, authz.LogsRead, authz.AuditRead, authz.NotifyRead)
+// permissions that apply to an app, which every role on an app holds. Not
+// logs.read: a viewer reads no app logs (a route that shows them asks for
+// it itself).
+var appReadNeeds = authz.SetOf(authz.AppRead, authz.EnvRead, authz.AuditRead, authz.NotifyRead)
 
 // appReader reads one app for a page whose route names no app in its path
 // (the logs page's ?app=, the lists' per-app reads).
@@ -249,9 +252,54 @@ func (ar appReader) deployments(ctx context.Context, limit int) ([]api.Deploymen
 	return ar.u.svc.Deployments(ctx, ar.a, ar.app, limit)
 }
 
+// appLogNeeds are what an appLogReader needs on its app: an appReader's,
+// and logs.read, which a viewer does not hold (an app's output can carry
+// its secrets, and SheerGlass has no redactor for it yet).
+var appLogNeeds = appReadNeeds | authz.SetOf(authz.LogsRead)
+
+// appLogReader reads one app's logs for a page whose route names no app in
+// its path (the Logs page's stream, ?app=).
+type appLogReader struct {
+	gate logGate
+	u    *UI
+	a    api.Actor
+	app  string
+}
+
+// appLogReads is a's appLogReader of app, admitted for appLogNeeds on it.
+// An app a does not reach is refused as an unknown one is (404); one it
+// reads without its logs, for the missing logs.read.
+func (u *UI) appLogReads(ctx context.Context, a api.Actor, app string) (appLogReader, error) {
+	for _, p := range authz.All() {
+		if !appLogNeeds.Has(p) {
+			continue
+		}
+		if err := u.svc.Admit(ctx, a, api.Check{Kind: api.CheckApp, Perm: p}, app); err != nil {
+			return appLogReader{}, err
+		}
+	}
+	return appLogReader{u: u, a: a, app: app}, nil
+}
+
+// appLogReadsOr is u.appLogReads for a handler: a refusal is answered, and
+// ok is false.
+func (u *UI) appLogReadsOr(w http.ResponseWriter, r *http.Request, a api.Actor, app string) (appLogReader, bool) {
+	lr, err := u.appLogReads(r.Context(), a, app)
+	if err != nil {
+		serviceRefusal(w, err)
+		return lr, false
+	}
+	return lr, true
+}
+
+// deployments are the app's latest deployments (limit of them).
+func (lr appLogReader) deployments(ctx context.Context, limit int) ([]api.Deployment, error) {
+	return lr.u.svc.Deployments(ctx, lr.a, lr.app, limit)
+}
+
 // logs is the app's log read (Service.Logs).
-func (ar appReader) logs(ctx context.Context, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
-	return ar.u.svc.Logs(ctx, ar.a, ar.app, service, since, follow)
+func (lr appLogReader) logs(ctx context.Context, service string, since time.Duration, follow bool) (io.ReadCloser, error) {
+	return lr.u.svc.Logs(ctx, lr.a, lr.app, service, since, follow)
 }
 
 // appReadsOr is u.appReads for a handler: a refusal (an unknown app's 404

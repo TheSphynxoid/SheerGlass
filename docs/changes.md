@@ -62,6 +62,11 @@ release you know. The whole story of a release is in
   reason. A refused deploy of an agent's is in the audit log as
   `deploy.failed`. A domain served by an app you can't reach is refused
   without that app's name.
+- Viewers no longer read app logs, because logs can carry secrets: `logs`,
+  log follows and a run's output answer 403 (`logs.read`) to a viewer, on
+  the organisation or on an app, and `sheerglass logs` says "your role can't
+  read logs". A viewer's token from before is kept, and refused for logs at
+  use. Give a person who needs them the deployer role.
 - New for operators: `sheerglass platform status` and
   `sheerglass platform nodes show <node>`, what the box's Platform page shows.
 

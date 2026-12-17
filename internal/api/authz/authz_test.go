@@ -9,7 +9,10 @@ import (
 )
 
 func TestBuiltinRoles(t *testing.T) {
-	viewer := "app.read env.read logs.read audit.read notify.read org.read settings.read"
+	// A viewer reads no app logs (v0.19.0, the owner's decision): an app's
+	// output can carry its secrets, and SheerGlass has no redactor for it
+	// yet. Give logs.read back to the viewer once one exists.
+	viewer := "app.read env.read audit.read notify.read org.read settings.read"
 	deployer := "app.read env.read logs.read audit.read deploy env.write domain.write notify.read org.read settings.read"
 	admin := "app.read env.read logs.read audit.read deploy env.write domain.write secrets.read secrets.write data.import app.manage " +
 		"notify.read notify.manage org.read settings.read settings.write dns.write org.write members.invite tokens.manage"
@@ -56,8 +59,10 @@ func TestSetOps(t *testing.T) {
 func TestScopeSet(t *testing.T) {
 	viewer, _ := BuiltinRole(Viewer)
 	owner, _ := BuiltinRole(Owner)
-	if got := ScopeSet([]string{"read"}, false); got != viewer {
-		t.Errorf("read = %v, want viewer's set", got.Names())
+	// The read scope keeps logs.read: a deployer's read token reads logs, a
+	// viewer's is held to the role at use.
+	if got := ScopeSet([]string{"read"}, false); got != viewer|SetOf(LogsRead) {
+		t.Errorf("read = %v, want viewer's set and logs.read", got.Names())
 	}
 	if got := ScopeSet([]string{"read"}, false); got.Has(TokensManage) {
 		t.Error("read holds tokens.manage")
@@ -73,7 +78,7 @@ func TestScopeSet(t *testing.T) {
 		t.Error("secrets alone holds settings.write")
 	}
 	d := ScopeSet([]string{"deploy"}, false)
-	if d != viewer|SetOf(Deploy, EnvWrite, DomainWrite) {
+	if d != viewer|SetOf(LogsRead, Deploy, EnvWrite, DomainWrite) {
 		t.Errorf("deploy = %v", d.Names())
 	}
 	if got := ScopeSet([]string{"admin"}, false); got != owner {

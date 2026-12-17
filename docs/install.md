@@ -555,6 +555,12 @@ permission at organisation scope` (see [docs/agents.md](agents.md),
 "Permissions and roles"). `sheerglass login` works for them as for anyone,
 and a token they make on **Tokens** is limited to their apps.
 
+A **viewer**, on the organisation or on an app, reads no app logs: an app's
+output can carry its secrets, and SheerGlass has no redactor for it yet. The
+sidebar has no Logs for them, and a link to a log page answers 403 as any
+missing permission does. Give a person who needs logs the deployer role. A
+viewer's token made before v0.19.0 is kept, and its log reads are refused.
+
 An **operator** account also sees a **Platform** group at the foot of the
 sidebar, under its own label: **Overview** (what needs attention, and every
 node's disks, memory and state: see "Looking after the nodes" below),

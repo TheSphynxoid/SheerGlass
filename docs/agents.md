@@ -1400,12 +1400,17 @@ Backups page sets a target's repository password, write-only.
   `members.invite`, `members.manage`, `tokens.manage` (others' tokens and
   agent grants, integration tokens), `org.delete`.
 
-  The built-in roles (`sheerglass roles` lists them):
+  The built-in roles (`sheerglass roles` lists them). A viewer reads no
+  app logs (v0.19.0 on): an app's output, its logs, follows and run
+  output, can carry its secrets, and SheerGlass has no redactor for it yet.
+  A viewer's token from before keeps its `read` scope; the server refuses
+  its log reads at use (403, `logs.read`), and it isn't deleted. `logs`
+  says "your role can't read logs"; the web UI shows a viewer no Logs.
 
   | Role | Permissions |
   |---|---|
-  | viewer | `app.read env.read logs.read audit.read org.read settings.read` |
-  | deployer | viewer's, and `deploy env.write domain.write` |
+  | viewer | `app.read env.read audit.read notify.read org.read settings.read` |
+  | deployer | viewer's, and `logs.read deploy env.write domain.write` |
   | admin | deployer's, and `secrets.read secrets.write data.import app.manage settings.write dns.write org.write members.invite tokens.manage` |
   | owner | admin's, and `members.manage org.delete app.move` |
 

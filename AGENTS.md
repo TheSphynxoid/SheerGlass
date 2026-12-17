@@ -154,7 +154,9 @@ code:
   entries on the sign-in path.
 - `internal/api` guards scoped access (a role is held on the organisation
   or on one app). `TestBuiltinRoles` (in `internal/api/authz`) keeps the
-  four built-in roles' permission sets frozen.
+  four built-in roles' permission sets frozen
+  (a viewer holds no `logs.read` since v0.19.0: no redactor for app output yet;
+  `TestViewerReadsNoLogs` and, in `internal/ui`, `TestViewerSeesNoLogs`).
   `TestIntegrationTokenNeverManages` keeps an integration token from
   managing tokens, members or invites. `TestRollbackFailsClosed` keeps
   `members.role` (what a release before v0.15.0 reads) empty for every set

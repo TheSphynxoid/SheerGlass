@@ -439,8 +439,8 @@ func TestLogsFollowEndsWhenAccessEnds(t *testing.T) {
 	conf.VLPort = hs.Listener.Addr().(*net.TCPAddr).Port
 	f := newFixtureWith(t, time.Second, withTelemetry(conf))
 	f.srv.Service().logsRecheck = 20 * time.Millisecond
-	deployGalerie(t, f) // the store is read by its containers' names
-	vic := memberActor(t, f.st, org, "vic", RoleViewer)
+	deployGalerie(t, f)                                   // the store is read by its containers' names
+	vic := memberActor(t, f.st, org, "vic", RoleDeployer) // a viewer reads no logs
 	for _, tc := range []struct {
 		name string
 		end  func(tok string)

@@ -232,6 +232,7 @@ func (u *UI) shell(r *http.Request, q *request, title, active string) components
 	// Settings is offered to whoever may open it (its route's permissions),
 	// on either listener.
 	l.NoSettings = !q.actor.HoldsAll(authz.SetOf(authz.SettingsRead, authz.AppRead, authz.OrgRead))
+	l.NoLogs = !q.actor.Holds(authz.LogsRead)
 	if o, ok := u.orgReads(q.actor); ok {
 		l.Node, l.UpdateNotice = o.nodeName(r.Context()), o.updateNotice()
 	} else {

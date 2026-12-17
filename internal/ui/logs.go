@@ -29,8 +29,8 @@ func logsApp(w http.ResponseWriter, r *http.Request) (string, bool) {
 // logsStream tails ?app='s logs: the app page's stream.
 func (u *UI) logsStream(w http.ResponseWriter, r *http.Request, q *request) {
 	if app, ok := logsApp(w, r); ok {
-		if ar, ok := u.appReadsOr(w, r, q.actor, app); ok {
-			u.streamLogs(w, r, q, ar)
+		if lr, ok := u.appLogReadsOr(w, r, q.actor, app); ok {
+			u.streamLogs(w, r, q, lr)
 		}
 	}
 }
