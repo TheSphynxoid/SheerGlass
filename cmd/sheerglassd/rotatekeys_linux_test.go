@@ -3,8 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
