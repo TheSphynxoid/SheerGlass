@@ -196,7 +196,7 @@ func newSecretsFixtureWith(t *testing.T, uiOpt func(o *Options), cf ingress.Clou
 	}}
 	save("cloudflare.api_token", s.secretValues["cloudflare"])
 	save("backup.targets", []config.TargetConf{
-		{Name: "b2", Repo: "s3:https://s3.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true},
+		{Name: "b2", Repo: "rest:https://backup.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true},
 		{Name: "rest", Repo: "rest:https://backup:" + s.secretValues["backup repo url password"] + "@rest.example.test/repo",
 			PasswordSecret: "REST_RESTIC_PASSWORD", Offbox: true},
 	})
