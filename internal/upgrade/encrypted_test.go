@@ -688,7 +688,8 @@ func TestHealthWaitsForProgress(t *testing.T) {
 		var said []string
 		u.Progress = func(msg string) { said = append(said, msg) }
 		must(t, u.Run(context.Background()))
-		if !b.runsNew() || len(said) < 3 || !strings.Contains(strings.Join(said, "\n"), "removing old plain text") || !strings.Contains(said[0], "will pause for about") {
+		if !b.runsNew() || len(said) < 3 || !strings.Contains(strings.Join(said, "\n"), "removing old plain text") || !strings.Contains(said[0], "will pause for about") ||
+			!strings.Contains(said[0], "control plane") || !strings.Contains(said[0], "its restart included") {
 			t.Errorf("said %q", said)
 		}
 	})
@@ -1228,4 +1229,21 @@ func TestLeftoverNextCopyRemoved(t *testing.T) {
 	if !fileExists(keep) {
 		t.Error("something else went")
 	}
+}
+
+// The told pause is the control plane's whole time away: the restart around the
+// migration as well as the migration, never less than what the trial with real
+// binaries measured for what its rehearsal took (Task 23: a rehearsal of about
+// 2 s was 6.7 s away, one of about 15 s was 31.5 s).
+func TestToldPauseIncludesTheRestart(t *testing.T) {
+	for _, c := range []struct{ work, measured time.Duration }{
+		{2 * time.Second, 6700 * time.Millisecond},
+		{time.Second, 6600 * time.Millisecond},
+		{15 * time.Second, 31500 * time.Millisecond},
+	} {
+		if got := pauseOf(c.work); got < c.measured {
+			t.Errorf("work %s: told %s, measured %s", c.work, got, c.measured)
+		}
+	}
+	// What is said is TestHealthWaitsForProgress's.
 }

@@ -81,7 +81,7 @@ func (u *Upgrader) prepareDB(ctx context.Context) error {
 		return err
 	}
 	u.step("rehearsed")
-	u.say("The control plane will pause for about %s. Apps keep running.", seconds(u.rehearsal.Pause))
+	u.say("The control plane (its API, web UI and CLI) will pause for about %s, its restart included. Apps keep running and serving.", seconds(u.rehearsal.Pause))
 	return nil
 }
 
@@ -146,7 +146,7 @@ func (u *Upgrader) rehearse(ctx context.Context) (Rehearsal, error) {
 		return r, fmt.Errorf("stopped; nothing was changed: %w", ctx.Err())
 	}
 	if errors.Is(err, errTooSlow) {
-		return r, u.tooLong("more than", 2*took)
+		return r, u.tooLong("more than", pauseOf(2*took))
 	}
 	if err != nil {
 		return r, fmt.Errorf("refused: the new release can't bring a copy of the database up to date: %w. Nothing was changed, and the running release goes on", err)
@@ -155,12 +155,23 @@ func (u *Upgrader) rehearse(ctx context.Context) (Rehearsal, error) {
 	if err != nil {
 		return r, fmt.Errorf("refused: writing to the database's disk: %w; nothing was changed", err)
 	}
-	r.Pause = 2*took + time.Duration(3*float64(r.DBBytes)/perSecond*float64(time.Second))
+	r.Pause = pauseOf(2*took + time.Duration(3*float64(r.DBBytes)/perSecond*float64(time.Second)))
 	if r.Pause > u.Opts.MaxPause {
 		return r, u.tooLong("about", r.Pause)
 	}
 	return r, nil
 }
+
+// restartPause is what a restart of the control plane takes beyond its work on
+// the database: the old server stops, the new one starts, checks its keys and
+// its audit log, and answers. Measured with real binaries at 5 to 10 s
+// (Task 23), on a box with a small database.
+const restartPause = 5 * time.Second
+
+// pauseOf is the control plane's whole pause for work, the rehearsed migration
+// and rewrite: on the live database, beside a server that stops and one that
+// starts, they took about twice what the rehearsal on a copy did (Task 23).
+func pauseOf(work time.Duration) time.Duration { return restartPause + 2*work }
 
 // tooLong is the refusal of a pause over the limit.
 func (u *Upgrader) tooLong(about string, d time.Duration) error {
