@@ -81,9 +81,16 @@ func Title(e Event) string {
 		if t = "the audit log does not check out"; e.severity() == Warning {
 			t = "part of the audit log can't be checked"
 		}
+		if node != "" {
+			// A node's word, which may be wrong itself.
+			t = "node " + node + " says the audit log does not check out"
+		}
 	case AuditBoxBroken:
 		if t = "the server's audit logs do not check out"; e.severity() == Warning {
 			t = "part of the server's audit logs can't be checked"
+		}
+		if node != "" {
+			t = "node " + node + " says the server's audit logs do not check out"
 		}
 	case AuditAccepted:
 		t = "the problem with the audit log is over"

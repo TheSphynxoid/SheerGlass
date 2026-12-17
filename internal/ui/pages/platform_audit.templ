@@ -172,6 +172,7 @@ templ auditCheck(csrf string, c AuditCheck) {
 				</tbody>
 			</table>
 			<p class="panel-note">What the nodes say is kept in memory, never in the database. A node’s own journal and its file audit-heads (<code>sheerglass-agent audit-heads</code>) are the record nothing on this server can change.</p>
+			<p class="panel-note">A node can be wrong too: one that was changed or taken over can say that it saw anything. When only one node says so and the server’s own check finds nothing, look at that node first.</p>
 		} else {
 			<p class="panel-note">No node keeps the heads of the logs yet: agents of v0.20.0 and later do, every quarter of an hour.</p>
 		}

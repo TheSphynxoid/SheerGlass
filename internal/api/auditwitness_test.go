@@ -176,8 +176,11 @@ func TestFalseConflictIsDropped(t *testing.T) {
 	}
 	f.want(t, "real claims, many times", "broken:critical", "", "")
 	if body := f.sent(t, f.o1, false)[0].Body; !strings.Contains(body, "n-one") || !strings.Contains(body, "entries 2, 3") ||
-		!strings.Contains(body, "backup") {
-		t.Errorf("the alert doesn't name the node, the entries and a backup put back first: %s", body)
+		!strings.Contains(body, "backup") || !strings.Contains(body, "the node itself is wrong") {
+		t.Errorf("the alert doesn't name the node, the entries, a backup put back first and the node as a cause: %s", body)
+	}
+	if title := f.sent(t, f.o1, false)[0].Title; !strings.Contains(title, "node n-one says") {
+		t.Errorf("the title doesn't say it is the node's word: %q", title)
 	}
 	// The daily check finding the log intact closes nothing of it.
 	f.check(t, 24*time.Hour, 0, true)

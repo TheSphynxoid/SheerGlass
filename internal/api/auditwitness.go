@@ -206,9 +206,11 @@ func (s *Service) witnessAlert(ctx context.Context, node, nodeName, org string, 
 			what += fmt.Sprintf(" and %d more", len(seqs)-10)
 		}
 	}
-	e.Body = fmt.Sprintf("Node %s saw %s of %s, and the log doesn't have them now as the node saw them. "+
+	e.Body = fmt.Sprintf("Node %s says that it saw %s of %s, and the log doesn't have them now as the node saw them. "+
 		"A backup of the database that was put back (sheerglassd restore, or a rollback) explains that. Otherwise the log was cut back, "+
-		"replaced or changed after the node saw it. The node keeps what it saw in its journal and in the file audit-heads of its state folder "+
+		"replaced or changed after the node saw it, or the node itself is wrong: a node that was changed or taken over can say this of any log it may see. "+
+		"When only this node says so and the server's own check finds nothing, look at the node first. "+
+		"The node keeps what it saw in its journal and in the file audit-heads of its state folder "+
 		"(`sheerglass-agent audit-heads`), which nothing on this server can change; the Platform audit page shows what the nodes say.", nodeName, what, which)
 	if says := s.wentBackSays(org, seqs); says != "" {
 		e.Body += "\n\n" + says
