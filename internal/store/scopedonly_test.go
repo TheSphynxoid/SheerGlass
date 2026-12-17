@@ -45,6 +45,7 @@ var scopeAllowlist = []allowed{
 	{"internal/api/fragments.go", "Service.compose", "composition reads the node's granted organisations, its flags and its stored assignment through that node's handle, bound to the caller's transaction"},
 	{"internal/api/confighash.go", "Service.composeLost", "the repair of a node's stored assignment seals what it composed to the node's key through that node's handle, bound to its transaction"},
 	{"internal/api/recompose.go", "Service.recomposeIn", "a recompose composes and seals each node's assignment to its key through that node's handle, bound to the recompose's transaction"},
+	{"cmd/sheerglassd/rotatekeys.go", "auditOnce", "rotate-keys on the box: reads the box's own audit log (_platform) for the rotation's entry, so that a rerun after a kill writes it once; it reads no organisation's"},
 	{"cmd/sheerglassd/main.go", "systemSettings", "SheerGlass's own settings reads: the legacy import at start and the server's settings holder, which loads each organisation's snapshot outside any caller's access; settings secrets are the pseudo-app _platform's, which only an all-apps handle reaches"},
 }
 
