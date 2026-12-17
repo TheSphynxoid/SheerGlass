@@ -57,7 +57,7 @@ func TestRollbackWithABoundKey(t *testing.T) {
 	dir := b.dirs()[0]
 	m, err := readManifest(dir)
 	must(t, err)
-	m.From = "v0.20.0"
+	m.From = "v0.19.1"
 	must(t, writeManifest(dir, m))
 	u = b.upgrader(true, false)
 	u.Log = &log

@@ -15,6 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -124,9 +125,8 @@ func fillBox(t *testing.T, f *uiFixture, nodes []boxNode) {
 			}
 			containers = append(containers, c)
 			rep.Containers = append(rep.Containers, api.ContainerState{Name: name, State: "running"})
-			_, err := db.ExecContext(ctx, `INSERT INTO app_fragments(org_id,app,node_id,fragment,deployment,generation) VALUES(?,?,?,'{}','d1',1)`,
-				ids[n.orgs[0]], fmt.Sprintf("canary-host-%d", i), reg.NodeID)
-			must(err)
+			must(storetest.Exec(ctx, f.st, `INSERT INTO app_fragments(org_id,app,node_id,fragment,deployment,generation) VALUES(?,?,?,'{}','d1',1)`,
+				ids[n.orgs[0]], fmt.Sprintf("canary-host-%d", i), reg.NodeID))
 		}
 		for i := range n.failed {
 			rep.Containers = append(rep.Containers, api.ContainerState{Name: fmt.Sprintf("canary-container-x%d", i), State: "exited", Error: "canary-value"})

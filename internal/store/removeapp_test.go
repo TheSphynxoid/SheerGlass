@@ -25,7 +25,8 @@ func seedUndeployed(t *testing.T) *Store {
 	ctx := context.Background()
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.q.ExecContext(ctx, q, args...); err != nil {
+		// Encrypted columns by their plain names (v0.20.0).
+		if err := execPlain(s, q, args...); err != nil {
 			t.Fatalf("seed %q: %v", q, err)
 		}
 	}
@@ -232,7 +233,7 @@ func TestRemoveAppLeavesNothing(t *testing.T) {
 // makes is enough, and nothing is written.
 func TestRemoveAppRefusesADeployedOne(t *testing.T) {
 	inserts := map[string]string{
-		"specs": `INSERT INTO specs(org_id,app,version,raw,digest,created_at) VALUES('o1','shop',1,x'00','d',1)`,
+		"specs": `INSERT INTO specs(org_id,app,version,raw,created_at) VALUES('o1','shop',1,'name: shop',1)`,
 		"deployments": `INSERT INTO deployments(org_id,id,app,spec_version,images,state,error,actor,started_at,finished_at)
 			VALUES('o1','d','shop',1,'{}','failed','e','x',1,1)`,
 		"app_fragments": `INSERT INTO app_fragments(org_id,app,node_id,fragment,deployment,generation) VALUES('o1','shop','n','{}','d',1)`,
@@ -253,7 +254,7 @@ func TestRemoveAppRefusesADeployedOne(t *testing.T) {
 		t.Run(table, func(t *testing.T) {
 			s := seedUndeployed(t)
 			ctx := context.Background()
-			if _, err := s.q.ExecContext(ctx, q); err != nil {
+			if err := execPlain(s, q); err != nil {
 				t.Fatal(err)
 			}
 			recs, err := everyApp(s, "o1").AppRecords(ctx, "shop")

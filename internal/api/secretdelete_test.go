@@ -20,6 +20,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
@@ -440,7 +441,7 @@ func TestDatabasePasswordIsNotDeleted(t *testing.T) {
 	}
 	setSpec := func(raw []byte) {
 		t.Helper()
-		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE specs SET raw=? WHERE app='shop' AND version=1`, raw); err != nil {
+		if err := storetest.Exec(ctx, f.st, `UPDATE specs SET raw=? WHERE app='shop' AND version=1`, raw); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -476,8 +477,8 @@ func TestDeleteDamagedSecret(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
 	usedShop(t, f)
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE secrets SET ciphertext=x'00' WHERE app='shop'`); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"IDLE", "API_KEY"} {
+		damageCell(t, f, "secrets", "value_enc", "app='shop' AND name=?", name)
 	}
 	for _, name := range []string{"IDLE", "API_KEY"} {
 		if err := f.owner.DeleteSecret(ctx, "shop", name, deletePlan(t, f, "shop", name).Digest); err != nil {

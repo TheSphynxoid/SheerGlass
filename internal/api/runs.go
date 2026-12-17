@@ -436,10 +436,13 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		}
 	} else if err := checkRunForm(image); err != nil {
 		return RunInfo{}, err
+	} else if err := checkRunImage(image); err != nil {
+		return RunInfo{}, err
 	}
 	// The live image too: one stored before the rule may hold a password.
-	if err := checkRunImage(image); err != nil {
-		return RunInfo{}, err
+	// Its form is the app's own (an app stored with an odd image goes on).
+	if !plainImageRef.MatchString(image) {
+		return RunInfo{}, serviceErr(KindInvalid, "the image %s", oddAt)
 	}
 	envNames := slices.Sorted(maps.Keys(req.Env))
 	// 3. The secrets, checked through the vault; the values are discarded.

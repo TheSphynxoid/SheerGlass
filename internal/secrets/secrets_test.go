@@ -643,7 +643,13 @@ func TestDeleteDamagedSecret(t *testing.T) {
 	if err := f.v.Set(ctx, f.all("default"), "shop", "API_KEY", secretValue, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE secrets SET ciphertext=x'00' WHERE app='shop'`); err != nil {
+	q := store.Unscoped(f.st, "test")
+	var b []byte
+	if err := q.QueryRowContext(ctx, `SELECT value_enc FROM secrets WHERE app='shop'`).Scan(&b); err != nil {
+		t.Fatal(err)
+	}
+	b[len(b)-1] ^= 1 // still the encrypted format, but it doesn't open
+	if _, err := q.ExecContext(ctx, `UPDATE secrets SET value_enc=? WHERE app='shop'`, b); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.v.Resolve(ctx, f.all("default"), "shop", "API_KEY"); err == nil {

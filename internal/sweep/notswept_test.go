@@ -9,6 +9,18 @@ func b64url(b []byte) string { return base64.URLEncoding.EncodeToString(b) }
 // grouped, each group with the code that keeps a secret out of what it
 // writes.
 var notSwept = []struct{ why, entries string }{
+	{"names a box secret and the digest of a plan: the value is never read, only deleted (DeletePlatformSecret, deletePlanned in internal/api/secretdelete.go); an operator's, as the delete of an app's secret that the sweep sends", `
+		method DeletePlatformSecret
+		route DELETE /v1/platform/secrets/{name}
+	`},
+	{"names variables and the SHA-256 of the value a person saw, compared with the value now and dropped; the entry env.confirm names the variables (ConfirmEnv in internal/api/envseen.go)", `
+		method ConfirmEnv
+		route POST /v1/apps/{app}/env/confirm
+	`},
+	{"takes an organisation's slug and answers a new session (SwitchOrg in internal/api/switchorg.go): no text a secret could be in", `
+		method SwitchOrg
+		route POST /v1/account/org
+	`},
 	{"takes ids, names checked by their forms, and flags only: no text a secret could be in (the handlers decode path ids and fixed fields; appNameRe, settings.Lookup, the store's ids)", `
 		method DeleteChannel
 		method DeleteMute

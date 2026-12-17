@@ -37,7 +37,7 @@ func (u *UI) platformEncryptionPage(w http.ResponseWriter, r *http.Request, q *r
 		}
 		switch f.Kind {
 		case api.FactTodo:
-			row.Badge, row.Word = components.BadgeWarn, "To do"
+			row.Badge, row.Word = components.BadgeNeutral, "To do"
 			p.Todo = append(p.Todo, row)
 			continue
 		case api.FactWaiting:

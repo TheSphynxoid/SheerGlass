@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
-	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
 const evilURL = "https://elsewhere.example.net"
@@ -64,7 +64,7 @@ func TestApprovalClearsOnlyWhatItSaidWasUnseen(t *testing.T) {
 		}
 		if !said {
 			// As round 1 worded it: the name, not that it is unseen.
-			if _, err := store.Unscoped(h.st, "test: an approval that names the variable only").ExecContext(context.Background(),
+			if err := storetest.Exec(context.Background(), h.st,
 				`UPDATE approval_holds SET summary=? WHERE id=?`, "deploy `blog`\nthe env of `site` changes: `site.API_URL`", id); err != nil {
 				t.Fatal(err)
 			}

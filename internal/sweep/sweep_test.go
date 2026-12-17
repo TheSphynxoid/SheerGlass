@@ -96,6 +96,8 @@ var allowedPlain = map[string]allowance{
 	"agent/assignment.json.applying": {[]string{"as it is"}, "the same assignment, while it is applied"},
 	"UI GET /apps/{app}":             {[]string{"as it is"}, "the app's page shows what GET /v1/apps/{app} answers"},
 	"UI GET /apps/{app}/env":         {[]string{"as it is"}, "the env page shows what GET /v1/apps/{app}/env answers"},
+	"UI GET /apps/{app}/secrets/{name}/delete": {[]string{"as it is"},
+		"the env page with the deletion's dialog over it: the page shows what GET /v1/apps/{app}/env answers, the dialog names only"},
 	"UI GET /apps/{app}/settings": {[]string{"as it is"},
 		"the app's settings show its env as GET /v1/apps/{app}/env does, to whoever holds app.read and env.read"},
 	"UI GET /apps/{app}/runs":      {[]string{"as it is"}, "the runs page shows what GET /v1/apps/{app}/runs answers"},
@@ -138,6 +140,8 @@ var sweepCalls = []string{
 	"method ApproveHold", "method DenyHold", "method FillSecret", "method RequestSecretFill",
 	"route POST /v1/apps/{app}/secrets/{name}/fill",
 	"method Import", "route POST /v1/apps/{app}/resources/{resource}/import", "route POST /v1/nodes/{id}/imports",
+	"method MakeApp", "method DeleteSecret", "route DELETE /v1/apps/{app}/secrets/{name}", "method RemoveApp", "route POST /v1/apps/{app}/remove",
+	"method DeleteBackupSecret", "route DELETE /v1/backups/secrets/{name}",
 	"method CopyOut", "route GET /v1/apps/{app}/volumes/{volume}/files", "route POST /v1/nodes/{id}/copies/{copy}",
 }
 
@@ -269,6 +273,38 @@ func TestSecretSweep(t *testing.T) {
 			return fmt.Errorf("the typed value answered %d", code)
 		}
 		return nil
+	})
+
+	// A new app made with its first secret, which is then deleted, and the
+	// app removed; an organisation's own secret set and deleted (main's
+	// v0.19 writes): what is left names them, never the value.
+	b.step(t, []string{"method MakeApp", "method DeleteSecret", "route DELETE /v1/apps/{app}/secrets/{name}", "method RemoveApp", "route POST /v1/apps/{app}/remove",
+		"method DeleteBackupSecret", "route DELETE /v1/backups/secrets/{name}"}, func() error {
+		if err := cl.MakeApp(ctx, "fresh2", "FIRST", mk); err != nil {
+			return err
+		}
+		p, err := cl.PlanDeleteSecret(ctx, "fresh2", "FIRST")
+		if err != nil {
+			return err
+		}
+		if err := cl.DeleteSecret(ctx, "fresh2", "FIRST", p.Digest); err != nil {
+			return err
+		}
+		rp, err := cl.PlanRemoveApp(ctx, "fresh2")
+		if err != nil {
+			return err
+		}
+		if _, err := cl.RemoveApp(ctx, "fresh2", rp.Digest); err != nil {
+			return err
+		}
+		if err := cl.SetBackupSecret(ctx, "OLD_PW", mk); err != nil {
+			return err
+		}
+		bp, err := cl.PlanDeleteBackupSecret(ctx, "OLD_PW")
+		if err != nil {
+			return err
+		}
+		return cl.DeleteBackupSecret(ctx, "OLD_PW", bp.Digest)
 	})
 
 	// An import into the app's database: first pg_dump fails with text that

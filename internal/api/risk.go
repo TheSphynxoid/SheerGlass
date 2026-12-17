@@ -213,6 +213,10 @@ func fewNames(names []string) string {
 // which could become an app again before the method runs.
 type RiskRule func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error)
 
+// unreadableSettingsHeld ends the summary of a request held because the
+// organisation's settings can't be read.
+const unreadableSettingsHeld = " (this organisation's settings can't be read, so every action is held for approval)"
+
 // always makes a rule that holds every request of its method.
 func always(summary string) RiskRule {
 	return func(context.Context, *Service, Actor, HeldRequest) (Risk, error) {
@@ -319,7 +323,7 @@ func (s *Service) assessRisk(ctx context.Context, a Actor, method string, req He
 	why := ""
 	switch {
 	case unreadable(err):
-		why = " (this organisation's settings can't be read, so every action is held for approval)"
+		why = unreadableSettingsHeld
 	case err != nil:
 		return Risk{}, err
 	case slices.Contains(snap.AgentExtraRisky, method):
@@ -469,6 +473,11 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 		return Risk{}, err
 	}
 	snap, err := s.snapshot(ctx, a.Org)
+	if unreadable(err) {
+		// The spec can't be made without them, nor what the organisation
+		// holds told: held, as every action then is (assessRisk).
+		return Risk{Risky: true, Summary: "deploy " + code(app) + unreadableSettingsHeld}, nil
+	}
 	if err != nil {
 		return Risk{}, err
 	}

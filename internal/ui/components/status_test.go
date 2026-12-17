@@ -22,6 +22,9 @@ var plainWords = map[string]BadgeKind{
 	"Security": BadgeErr, "Affected": BadgeErr, "No known problem": BadgeOK, "Not known": BadgeWarn,
 	// The box's last release check (updates.go).
 	"Checking": BadgeAccent, "Finished": BadgeOK, "Not started": BadgeErr,
+	// The encryption at rest (platform_encryption.go), and an audit entry
+	// whose encrypted part doesn't open (audit.templ).
+	"Under way": BadgeAccent, "Choice": BadgeNeutral, "Option": BadgeAccent, "Can’t be opened": BadgeErr,
 }
 
 // computedBadges are the badges whose word is not written where they stand,
@@ -45,6 +48,7 @@ var computedBadges = map[string]string{
 	"pages/dns.templ: r.Kind, r.State":                                                     "dns.go",
 	"pages/updates.templ: v.Kind, v.Word":                                                  "updateState",
 	"pages/audit.templ: p.ChainKind, p.ChainWord":                                          "audit.go",
+	"pages/platform_encryption.templ: f.Badge, f.Word":                                     "platform_encryption.go",
 	"pages/settings.templ: components.BadgeNeutral, z.Status":                              "Cloudflare's own word for a zone that is not active",
 	`pages/overview.templ: components.BadgeWarn, strconv.Itoa(c.Restarting)+" restarting"`: "a count",
 	`pages/overview.templ: components.BadgeErr, strconv.Itoa(c.Failed)+" failed"`:          "a count",
