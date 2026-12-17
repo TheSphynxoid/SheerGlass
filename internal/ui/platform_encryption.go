@@ -31,6 +31,9 @@ func (u *UI) platformEncryptionPage(w http.ResponseWriter, r *http.Request, q *r
 			row.Command = f.Do
 		} else {
 			row.Step = f.Do
+			if strings.Contains(f.Do, " in docs/install.md") {
+				row.Doc = "/docs/install.md"
+			}
 		}
 		switch f.Kind {
 		case api.FactTodo:

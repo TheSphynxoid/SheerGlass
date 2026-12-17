@@ -89,10 +89,11 @@ subcommands:
                                root, while the server runs; --master (as root): a new master key and
                                recovery key, which you type back before anything uses it
   scrub                        remove the plain text of before v0.19.0 from the state database, when
-                               the server gave it up; as the server's user, with the server stopped
+                               the server gave it up; as the server's user (root with a key bound to
+                               the TPM), with the server stopped
   clear-setting [KEY]          put back to its default a setting of the default organisation that can't
                                be opened and keeps the server from starting; as the server's user, with
-                               the server stopped; without KEY, name those
+                               the server stopped (as root with a key bound to the TPM); without KEY, name those
   version                      print the build's version
 `
 
@@ -1091,7 +1092,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 		UpdatePaths: serverUpdatePaths(cfg.StateDir),
 		// The encryption page: where this start's key came from, and
 		// whether the machine could bind it to a TPM.
-		AtRest: api.AtRestHost{StateDir: cfg.StateDir, KeyFrom: keyFrom, TPM: masterkey.TPMReady},
+		AtRest: api.AtRestHost{StateDir: cfg.StateDir, KeyFrom: keyFrom, TPM: masterkey.TPMSystemd},
 		// The public listener tells Status whether the proxies reach it.
 		PublicActivity: &api.PublicActivity{},
 		// Join tokens carry the private listener's pin as it is on disk now,

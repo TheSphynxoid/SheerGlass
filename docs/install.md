@@ -281,6 +281,10 @@ sudo -u sheerglass sheerglassd scrub
 sudo systemctl start sheerglassd.socket sheerglassd
 ```
 
+With the master key bound to the TPM, only root opens it: run `sudo sheerglassd
+scrub` instead. It gives what it made in the state folder back to the server's
+user. `clear-setting` is the same.
+
 A state backup, a restore or a rollback that was killed can leave a whole copy of
 the database in that folder (`self-backup-...`, `state.db.restore`,
 `.state.db.restore-...`). Each start removes them, and so does the command, but
@@ -1992,8 +1996,9 @@ again repairs them:
   sudo systemctl start sheerglassd.socket sheerglassd
   ```
 
-  It asks first, and clears only a setting that can't be opened; without a key
-  it names those. What the setting held is lost, so set it again once the
+  With the master key bound to the TPM, run it as root (`sudo sheerglassd
+  clear-setting <key>`). It asks first, and clears only a setting that can't be
+  opened; without a key it names those. What the setting held is lost, so set it again once the
   server runs. The next start writes `settings.cleared` to the audit log, with
   who ran the command. Or put back a backup of the state database ("Rolling
   back by hand", "Recovering a lost box").

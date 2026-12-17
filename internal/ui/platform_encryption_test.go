@@ -52,6 +52,16 @@ func TestPlatformEncryptionPage(t *testing.T) {
 	if !strings.Contains(page, `data-copy="sudo systemctl stop sheerglassd.socket sheerglassd && sudo -u sheerglass sheerglassd scrub; sudo systemctl start`) {
 		t.Errorf("the command can't be copied: %.4000s", page)
 	}
+	join, err := api.CreateJoinToken(context.Background(), f.st, f.log, fixtureOrg, "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.NewClient(f.hs.URL, "").Register(context.Background(), join, api.NodeInfo{Name: "west-1", Arch: "amd64"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if page := encryptionPage(t, f); !strings.Contains(page, `<a class="link" href="/docs/install.md">See "Agents on other nodes" in docs/install.md</a>`) {
+		t.Errorf("the docs aren't linked: %.4000s", page)
+	}
 	if !strings.Contains(page, `href="/platform/encryption"`) {
 		t.Error("the sidebar doesn't name the page")
 	}
@@ -61,7 +71,7 @@ func TestPlatformEncryptionPage(t *testing.T) {
 // notice: not among what is left to do, and with bind-key's own check.
 func TestTPMNoticeOnThePage(t *testing.T) {
 	f := newUIFixtureWith(t, func(o *api.Options) {
-		o.AtRest = api.AtRestHost{TPM: func(context.Context) bool { return true }}
+		o.AtRest = api.AtRestHost{TPM: func(context.Context) int { return 257 }}
 	})
 	f.signIn(t)
 	page := encryptionPage(t, f)

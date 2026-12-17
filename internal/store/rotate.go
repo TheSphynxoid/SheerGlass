@@ -41,12 +41,14 @@ type rotation struct {
 	// total is how many values were under a rotated key when the pass began,
 	// and done how many it has looked at since: left's estimate.
 	total, done int64
+	// stuck: the last step found only values that don't open.
+	stuck bool
 }
 
 // reset begins a pass anew for other rotated keys.
 func (r *rotation) reset() {
 	r.cursor, r.skip, r.ids = map[string]int64{}, map[string]map[int64]bool{}, map[atrest.KeyID]bool{}
-	r.total, r.done = -1, 0
+	r.total, r.done, r.stuck = -1, 0, false
 	if r.logged == nil {
 		r.logged = map[string]bool{}
 	}
@@ -72,6 +74,19 @@ func (s *Store) RotationState(ctx context.Context) (RotationState, error) {
 		st.Since = fromTS(at.Int64)
 	}
 	return st, nil
+}
+
+// RotationStuck says whether this process's last rotation step found only
+// values that don't open (ErrRotationStuck): the rotation can't finish by
+// itself.
+func (s *Store) RotationStuck() bool {
+	if s.ring == nil {
+		return false
+	}
+	r := &s.ring.rot
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stuck
 }
 
 // RotationLeft is how many values are still sealed with a key rotated out:
@@ -213,6 +228,7 @@ func (s *Store) RotateStep(ctx context.Context, rows int) (left int64, err error
 	if err != nil {
 		return 0, fmt.Errorf("store: rotate the data keys: %w", err)
 	}
+	r.stuck = len(stuck) > 0
 	if left == 0 {
 		// The old keys' rows are zeroed in the file (secure_delete); the WAL
 		// may still hold them until it is written back.

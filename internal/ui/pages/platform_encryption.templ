@@ -14,6 +14,8 @@ type EncryptionFact struct {
 	Badge            components.BadgeKind
 	Word             string
 	Command, Step    string
+	// Doc is the shipped doc the step names ("" none), linked.
+	Doc string
 }
 
 // PlatformEncryptionProps is /platform/encryption: what is left to do, then
@@ -66,7 +68,9 @@ templ encryptionFact(f EncryptionFact) {
 			if f.Command != "" {
 				@components.CopyBox(f.Command)
 			}
-			if f.Step != "" {
+			if f.Step != "" && f.Doc != "" {
+				<p><a class="link" href={ templ.SafeURL(f.Doc) }>{ f.Step }</a></p>
+			} else if f.Step != "" {
 				<p>{ f.Step }</p>
 			}
 		</div>

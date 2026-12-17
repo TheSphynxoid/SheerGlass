@@ -210,18 +210,18 @@ func ReadSource(stateDir string) (Source, error) {
 	return s, err
 }
 
-// TPMReady says whether this machine could hold the master key in its TPM:
-// a TPM 2.0 (/sys/class/tpm) and systemd 250 or newer, which loads encrypted
-// credentials. It decides nothing: bind-key tries first whether this systemd
-// opens what it encrypts.
-func TPMReady(ctx context.Context) bool {
-	return tpmReady(ctx, "/sys/class/tpm", SystemCreds)
+// TPMSystemd is this machine's systemd version when it has a TPM 2.0
+// (/sys/class/tpm), else 0: the encryption page offers bind-key from 250 on,
+// and says that 252 to 254 can't. It decides nothing: bind-key tries first
+// whether this systemd opens what it encrypts.
+func TPMSystemd(ctx context.Context) int {
+	return tpmSystemd(ctx, "/sys/class/tpm", SystemCreds)
 }
 
-func tpmReady(ctx context.Context, class string, c Creds) bool {
+func tpmSystemd(ctx context.Context, class string, c Creds) int {
 	ds, err := os.ReadDir(class)
 	if err != nil {
-		return false
+		return 0
 	}
 	two := false
 	for _, d := range ds {
@@ -229,8 +229,11 @@ func tpmReady(ctx context.Context, class string, c Creds) bool {
 		two = two || err == nil && strings.TrimSpace(string(b)) == "2"
 	}
 	if !two {
-		return false
+		return 0
 	}
 	v, err := c.Version(ctx)
-	return err == nil && v >= 250
+	if err != nil {
+		return 0
+	}
+	return v
 }

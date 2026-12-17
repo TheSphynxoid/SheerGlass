@@ -169,12 +169,11 @@ type oldCreds struct{ fakeCreds }
 
 func (oldCreds) Version(context.Context) (int, error) { return 249, nil }
 
-// A TPM 2.0 and systemd 250 or newer: ready; a TPM 1.2, none, or an older
-// systemd: not.
-func TestTPMReady(t *testing.T) {
+// A TPM 2.0 gives systemd's version; a TPM 1.2 or none gives 0.
+func TestTPMSystemd(t *testing.T) {
 	ctx := context.Background()
 	class := t.TempDir()
-	if tpmReady(ctx, class, &fakeCreds{}) {
+	if tpmSystemd(ctx, class, &fakeCreds{}) != 0 {
 		t.Error("no TPM: ready")
 	}
 	dev := filepath.Join(class, "tpm0")
@@ -184,19 +183,19 @@ func TestTPMReady(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dev, "tpm_version_major"), []byte("1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if tpmReady(ctx, class, &fakeCreds{}) {
+	if tpmSystemd(ctx, class, &fakeCreds{}) != 0 {
 		t.Error("a TPM 1.2: ready")
 	}
 	if err := os.WriteFile(filepath.Join(dev, "tpm_version_major"), []byte("2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !tpmReady(ctx, class, &fakeCreds{}) {
-		t.Error("a TPM 2.0, systemd 257: not ready")
+	if tpmSystemd(ctx, class, &fakeCreds{}) != 257 {
+		t.Error("a TPM 2.0, systemd 257: not 257")
 	}
-	if tpmReady(ctx, class, &oldCreds{}) {
-		t.Error("systemd 249: ready")
+	if tpmSystemd(ctx, class, &oldCreds{}) != 249 {
+		t.Error("systemd 249: not told")
 	}
-	if tpmReady(ctx, filepath.Join(class, "none"), &fakeCreds{}) {
+	if tpmSystemd(ctx, filepath.Join(class, "none"), &fakeCreds{}) != 0 {
 		t.Error("no class folder: ready")
 	}
 }

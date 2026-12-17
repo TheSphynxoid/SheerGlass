@@ -6,3 +6,7 @@ package main
 func lockState(string) (release func(), err error) { return func() {}, nil }
 
 func ownState(string) error { return nil }
+
+func owners(string) map[string]int { return nil }
+
+func giveBack(string, map[string]int) error { return nil }

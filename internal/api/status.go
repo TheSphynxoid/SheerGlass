@@ -75,6 +75,10 @@ func (s *Service) Status(ctx context.Context, a Actor) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	if !a.Operator || IsPublic(ctx) {
+		// Only an operator can act on a node's agent.
+		out.Warnings = slices.DeleteFunc(out.Warnings, func(w Warning) bool { return w.Kind == WarnPlaintextSecrets })
+	}
 	out.Warnings = append(append(sec, atRest...), out.Warnings...)
 	return out, nil
 }

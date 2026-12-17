@@ -41,3 +41,46 @@ func ownState(stateDir string) error {
 	}
 	return nil
 }
+
+// owners is the owner of each entry of stateDir, by name.
+func owners(stateDir string) map[string]int {
+	out := map[string]int{}
+	ents, err := os.ReadDir(stateDir)
+	if err != nil {
+		return out
+	}
+	for _, e := range ents {
+		if fi, err := os.Lstat(filepath.Join(stateDir, e.Name())); err == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				out[e.Name()] = int(st.Uid)
+			}
+		}
+	}
+	return out
+}
+
+// giveBack gives the state folder's owner every entry of it that root made
+// or replaced since before (owners, taken before the command): what root
+// leaves there would keep the server out. An entry that was root's before
+// stays root's; a link is changed itself, never followed.
+func giveBack(stateDir string, before map[string]int) error {
+	fi, err := os.Stat(stateDir)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	var errs []error
+	for name, uid := range owners(stateDir) {
+		was, existed := before[name]
+		if uid != 0 || existed && was == 0 {
+			continue
+		}
+		if err := os.Lchown(filepath.Join(stateDir, name), int(st.Uid), int(st.Gid)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}

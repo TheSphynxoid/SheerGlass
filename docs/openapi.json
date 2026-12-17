@@ -950,6 +950,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "rotation_stuck": {
+            "description": "RotationStuck: the server's last step of it found only values that don't open, so it can't finish by itself.",
+            "type": "boolean"
+          },
           "scrub_pending": {
             "description": "ScrubPending: plain text from before encryption is still in the state database's file (or in a copy beside it), because the start could not remove it. ScrubbedAt is when the file was written anew.",
             "type": "boolean"
@@ -972,8 +976,11 @@
             "type": "boolean"
           },
           "tpm": {
-            "description": "TPM: this machine has a TPM 2.0 (/sys/class/tpm) and systemd 250 or newer, so the key could be bound to it.",
+            "description": "TPM: this machine has a TPM 2.0 (/sys/class/tpm) and systemd 250 or newer, so the key could be bound to it. TPMSystemd is that systemd's version: bind-key tries first, and 252 to 254 can't do it.",
             "type": "boolean"
+          },
+          "tpm_systemd": {
+            "type": "integer"
           },
           "unkeyed_nodes": {
             "description": "UnkeyedNodes have no sealing key (an older agent): secrets bound for them travel and are stored in their assignment as plain text.",

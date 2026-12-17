@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,7 +40,7 @@ type clearedSetting struct {
 // default organisation whose stored value can't be opened keeps the server
 // from starting; this puts it back to its default, with the server stopped.
 // Run it as the server's user. Without KEY it names the damaged settings.
-func runClearSetting(args []string, out io.Writer) error {
+func runClearSetting(args []string, out io.Writer) (err error) {
 	fs := flag.NewFlagSet("clear-setting", flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	if err := fs.Parse(args); err != nil {
@@ -51,9 +53,11 @@ func runClearSetting(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("clear-setting: %w", err)
 	}
-	if err := ownState(cfg.StateDir); err != nil {
+	done, err := stateAccess(cfg.StateDir)
+	if err != nil {
 		return fmt.Errorf("clear-setting: %w", err)
 	}
+	defer func() { err = errors.Join(err, done()) }() // after the lock and the database are closed
 	release, err := lockState(cfg.StateDir)
 	if errors.Is(err, errStateInUse) {
 		return errors.New("clear-setting: the server is running: stop it and its socket first (sudo systemctl stop sheerglassd.socket sheerglassd); nothing was changed")
@@ -86,6 +90,9 @@ func runClearSetting(args []string, out io.Writer) error {
 	if _, ok := settings.Lookup(key); !ok {
 		return fmt.Errorf("clear-setting: %q is no setting", key)
 	}
+	if !slices.Contains(damaged, key) {
+		return fmt.Errorf("clear-setting: %s: %w", key, settings.ErrNotDamaged)
+	}
 	fmt.Fprintf(out, "The setting %s of organisation %s can't be opened. Clearing it puts it back to its default; what it held is lost, "+
 		"and you set it again once the server runs.\n", key, org)
 	fmt.Fprint(promptOut, "Type yes to clear it: ")
@@ -93,11 +100,17 @@ func runClearSetting(args []string, out io.Writer) error {
 	if rerr != nil && (answer == "" || !errors.Is(rerr, io.EOF)) || strings.TrimSpace(answer) != "yes" {
 		return errors.New("clear-setting: not confirmed; nothing was changed")
 	}
-	if err := ss.ClearDamaged(ctx, sc, key); err != nil {
-		return fmt.Errorf("clear-setting: %w", err)
+	// The note is on disk before the row goes, so the audit entry is never
+	// lost; a start records only a clear that happened (recordClearedSettings).
+	c := clearedSetting{Org: org, Key: key, At: time.Now().UTC(), By: whoRuns()}
+	if err := noteCleared(cfg.StateDir, c); err != nil {
+		return fmt.Errorf("clear-setting: the note for the audit log could not be written: %w; nothing was changed", err)
 	}
-	if err := noteCleared(cfg.StateDir, clearedSetting{Org: org, Key: key, At: time.Now().UTC(), By: whoRuns()}); err != nil {
-		return fmt.Errorf("clear-setting: %s is cleared, but the note for the audit log could not be written: %w", key, err)
+	if err := ss.ClearDamaged(ctx, sc, key); err != nil {
+		// Taken back, so that the note names only clears; if that fails too,
+		// the next start sees the setting still damaged and audits nothing.
+		_ = dropCleared(cfg.StateDir, c)
+		return fmt.Errorf("clear-setting: %w", err)
 	}
 	fmt.Fprintf(out, "Cleared %s: it is at its default. The next start records this in the audit log. "+
 		"Start the server (sudo systemctl start sheerglassd.socket sheerglassd), then set it again.\n", key)
@@ -115,22 +128,52 @@ func whoRuns() string {
 	return "unknown"
 }
 
-// noteCleared adds c to the state folder's clearedNote.
+// noteCleared adds c to the state folder's clearedNote, flushed.
 func noteCleared(stateDir string, c clearedSetting) error {
 	p := filepath.Join(stateDir, clearedNote)
 	list, err := readCleared(p)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	b, err := json.Marshal(append(list, c))
+	return writeCleared(stateDir, append(list, c))
+}
+
+// dropCleared takes c out of the state folder's clearedNote.
+func dropCleared(stateDir string, c clearedSetting) error {
+	list, err := readCleared(filepath.Join(stateDir, clearedNote))
+	if err != nil {
+		return err
+	}
+	return writeCleared(stateDir, slices.DeleteFunc(list, func(x clearedSetting) bool { return x.Org == c.Org && x.Key == c.Key && x.At.Equal(c.At) }))
+}
+
+// writeCleared writes list as clearedNote, through a flushed temporary file
+// and a flushed folder.
+func writeCleared(stateDir string, list []clearedSetting) error {
+	p := filepath.Join(stateDir, clearedNote)
+	b, err := json.Marshal(list)
 	if err != nil {
 		return err
 	}
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		return err
+	}
+	return syncFolder(stateDir)
 }
 
 // readCleared reads clearedNote at p, bounded.
@@ -147,9 +190,11 @@ func readCleared(p string) ([]clearedSetting, error) {
 
 // recordClearedSettings writes an audit entry settings.cleared for each
 // setting clear-setting cleared, at the start after it, and then removes the
-// note. An entry already written (a start that stopped before the removal) is
-// not written again. A failure is logged and stops nothing: the next start
-// tries again.
+// note. The note is written before the row goes, so a setting still damaged
+// was not cleared (the command stopped): it is said in the log, not audited.
+// An entry already written (a start that stopped before the removal) is not
+// written again. A note that can't be read is set aside once, and named. A
+// failure is logged and stops nothing: the next start tries again.
 func recordClearedSettings(ctx context.Context, st *store.Store, stateDir string, logw io.Writer) {
 	p := filepath.Join(stateDir, clearedNote)
 	list, err := readCleared(p)
@@ -157,11 +202,26 @@ func recordClearedSettings(ctx context.Context, st *store.Store, stateDir string
 		return
 	}
 	if err != nil {
-		fmt.Fprintf(logw, "sheerglassd: %s can't be read, so the settings that clear-setting cleared are not in the audit log: %v\n", p, err)
+		aside := p + ".unreadable-" + strconv.FormatInt(time.Now().Unix(), 10)
+		if rerr := os.Rename(p, aside); rerr != nil {
+			fmt.Fprintf(logw, "sheerglassd: %s can't be read (%v), nor set aside: %v\n", p, err, rerr)
+			return
+		}
+		fmt.Fprintf(logw, "sheerglassd: %s can't be read, so the settings that clear-setting cleared are not in the audit log: %v. It is set aside as %s\n", p, err, aside)
 		return
 	}
 	log := audit.New(st)
+	ss := settings.NewStore(secrets.New(log), log)
 	for _, c := range list {
+		damaged, err := ss.Damaged(ctx, st.For(store.NewScope(c.Org, store.AppSet{All: true})))
+		if err != nil {
+			fmt.Fprintf(logw, "sheerglassd: recording that %s was cleared: %v (tried again at the next start)\n", c.Key, err)
+			return
+		}
+		if slices.Contains(damaged, c.Key) {
+			fmt.Fprintf(logw, "sheerglassd: clear-setting stopped before it cleared %s of organisation %s: it still can't be opened\n", c.Key, c.Org)
+			continue
+		}
 		at := c.At.UTC().Format(time.RFC3339Nano)
 		sc := st.For(store.NewScope(c.Org, store.AppSet{All: true}))
 		es, err := log.List(ctx, sc, audit.Filter{Action: "settings.cleared", Target: c.Key})

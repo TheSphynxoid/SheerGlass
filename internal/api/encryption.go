@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
@@ -29,9 +30,10 @@ type AtRestHost struct {
 	// KeyFrom is where this start's master key came from: masterkey.FromFile,
 	// FromCredential or FromTPM ("" is a file).
 	KeyFrom string
-	// TPM says whether this machine has a TPM 2.0 and a systemd that loads
-	// encrypted credentials (250 or newer); nil is no. It is asked once.
-	TPM func(context.Context) bool
+	// TPM is this machine's systemd version when it has a TPM 2.0, 0 without
+	// one (masterkey.TPMSystemd); nil is none. It is asked once, with a
+	// context of the server's, not a request's, which may be gone.
+	TPM func(context.Context) int
 }
 
 // EncryptionView answers GET /v1/platform/encryption.
@@ -45,6 +47,9 @@ type EncryptionView struct {
 	// out, and RotationSince when that rotation began (nil: none unfinished).
 	RotationLeft  int64      `json:"rotation_left"`
 	RotationSince *time.Time `json:"rotation_since,omitempty"`
+	// RotationStuck: the server's last step of it found only values that
+	// don't open, so it can't finish by itself.
+	RotationStuck bool `json:"rotation_stuck"`
 	// MasterRotation: a rotation of the master key is unfinished (rotate-keys
 	// --master was stopped); upgrades are refused until it is finished.
 	MasterRotation bool `json:"master_rotation"`
@@ -53,8 +58,10 @@ type EncryptionView struct {
 	// machine's TPM).
 	MasterKey string `json:"master_key"`
 	// TPM: this machine has a TPM 2.0 (/sys/class/tpm) and systemd 250 or
-	// newer, so the key could be bound to it.
-	TPM bool `json:"tpm"`
+	// newer, so the key could be bound to it. TPMSystemd is that systemd's
+	// version: bind-key tries first, and 252 to 254 can't do it.
+	TPM        bool `json:"tpm"`
+	TPMSystemd int  `json:"tpm_systemd,omitempty"`
 	// OldBackups is how many upgrade backups from before encryption still
 	// hold the database as plain text and a copy of the master key, waiting
 	// for check-recovery-key.
@@ -82,9 +89,12 @@ const staleAfter = 24 * time.Hour
 
 // tpmOnce remembers the answer of AtRestHost.TPM.
 type tpmOnce struct {
-	once sync.Once
-	has  bool
+	once    sync.Once
+	systemd int
 }
+
+// tpmProbeLimit bounds the probe (it runs systemctl --version).
+const tpmProbeLimit = 30 * time.Second
 
 // handleEncryption answers GET /v1/platform/encryption.
 func (s *Server) handleEncryption(w http.ResponseWriter, r *http.Request, p principal) {
@@ -130,11 +140,20 @@ func (s *Service) Encryption(ctx context.Context, a Actor) (EncryptionView, erro
 		if v.RotationLeft, err = s.st.RotationLeft(ctx); err != nil {
 			return EncryptionView{}, err
 		}
+		v.RotationStuck = s.st.RotationStuck()
 	}
 	_, v.MasterRotation = s.masterRotation()
 	if s.atRest.TPM != nil {
-		s.tpm.once.Do(func() { s.tpm.has = s.atRest.TPM(ctx) })
-		v.TPM = s.tpm.has
+		s.tpm.once.Do(func() {
+			// Not the request's context: a request that is gone would leave
+			// "no TPM" until the next start.
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tpmProbeLimit)
+			defer cancel()
+			s.tpm.systemd = s.atRest.TPM(pctx)
+		})
+		if s.tpm.systemd >= 250 {
+			v.TPM, v.TPMSystemd = true, s.tpm.systemd
+		}
 	}
 	if s.updatePaths.OldBackups != "" {
 		if n, err := upgrade.ReadOldBackupsNote(s.updatePaths.OldBackups); err == nil && n.Waiting > 0 {
@@ -168,17 +187,57 @@ func (s *Service) Encryption(ctx context.Context, a Actor) (EncryptionView, erro
 	}
 	if snap.Cloudflare.TokenSet {
 		v.CloudflareToken = true
-		v.UnmanagedZones = -1
-		if zs, err := s.Zones(ctx, def); err == nil {
-			v.UnmanagedZones = 0
-			for _, z := range zs.Zones {
-				if !z.Managed {
-					v.UnmanagedZones++
-				}
+		v.UnmanagedZones = s.unmanagedZones(ctx, def, snap)
+	}
+	return v, nil
+}
+
+// zoneCount is the encryption page's count of zones the Cloudflare token
+// reaches and SheerGlass doesn't manage, kept for a while: Cloudflare is not
+// asked on every look at the page.
+type zoneCount struct {
+	mu   sync.Mutex
+	snap any // the settings snapshot it was counted under
+	at   time.Time
+	n    int
+}
+
+// How long a count is kept, and how long Cloudflare may take to answer.
+const (
+	zoneCountFor     = 5 * time.Minute
+	zoneCountFailFor = time.Minute
+	zoneCountLimit   = 10 * time.Second
+)
+
+// unmanagedZones counts the zones the token reaches that aren't managed, -1
+// when Cloudflare can't tell within zoneCountLimit. A new snapshot (a saved
+// setting) counts again.
+func (s *Service) unmanagedZones(ctx context.Context, org string, snap *settings.Snapshot) int {
+	c := &s.zoneCount
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	keep := zoneCountFor
+	if c.n < 0 {
+		keep = zoneCountFailFor
+	}
+	if c.snap == any(snap) && s.now().Sub(c.at) < keep {
+		return c.n
+	}
+	zctx, cancel := context.WithTimeout(ctx, zoneCountLimit)
+	defer cancel()
+	n := -1
+	if zs, err := s.Zones(zctx, org); err == nil {
+		n = 0
+		for _, z := range zs.Zones {
+			if !z.Managed {
+				n++
 			}
 		}
 	}
-	return v, nil
+	if ctx.Err() == nil { // a request that is gone counts nothing
+		c.snap, c.at, c.n = snap, s.now(), n
+	}
+	return n
 }
 
 // masterRotation says whether a rotation of the master key is unfinished,
@@ -211,18 +270,27 @@ func (s *Service) atRestWarnings(ctx context.Context, a Actor) ([]Warning, error
 	if err != nil {
 		return nil, err
 	}
-	if scrub.Pending {
+	from := s.atRest.KeyFrom
+	switch {
+	case scrub.Pending && !scrub.DoneAt.IsZero():
+		out = append(out, Warning{Kind: WarnScrubPending, Message: "Old copies of the state database beside it may still hold plain text from before v0.20.0, " +
+			"which the server's start could not remove; the database itself holds none. On the box, run `" + scrubCommand(from) + "`"})
+	case scrub.Pending:
 		out = append(out, Warning{Kind: WarnScrubPending, Message: "The state database still holds plain text from before v0.20.0, " +
-			"which the server's start could not remove. On the box, run `" + scrubCommand + "`"})
+			"which the server's start could not remove. On the box, run `" + scrubCommand(from) + "`"})
 	}
 	now := s.now()
 	rot, err := s.st.RotationState(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if rot.Rotated > 0 && now.Sub(rot.Since) > staleAfter {
+	switch {
+	case rot.Rotated > 0 && s.st.RotationStuck():
+		out = append(out, Warning{Kind: WarnRotationUnfinished, Message: "A rotation of the data keys is stuck: values under the old keys don't open, so those keys are kept. " +
+			"On the box, run `" + rotateCommand(from) + "`: it names them"})
+	case rot.Rotated > 0 && now.Sub(rot.Since) > staleAfter:
 		out = append(out, Warning{Kind: WarnRotationUnfinished, Message: "A rotation of the data keys began " + rot.Since.Local().Format("2 Jan 15:04") +
-			" and isn't finished. On the box, run `" + rotateCommand + "`: it finishes it, or names the values that keep it"})
+			" and isn't finished. On the box, run `" + rotateCommand(from) + "`: it finishes it, or names the values that keep it"})
 	}
 	if since, ok := s.masterRotation(); ok && !since.IsZero() && now.Sub(since) > staleAfter {
 		out = append(out, Warning{Kind: WarnRotationUnfinished, Message: "A rotation of the master key isn't finished, and upgrades are refused until it is. " +
@@ -231,12 +299,27 @@ func (s *Service) atRestWarnings(ctx context.Context, a Actor) ([]Warning, error
 	return out, nil
 }
 
-// The box commands the page and the warnings name.
-const (
-	scrubCommand        = "sudo systemctl stop sheerglassd.socket sheerglassd && sudo -u sheerglass sheerglassd scrub; sudo systemctl start sheerglassd.socket sheerglassd"
-	rotateCommand       = "sudo -u sheerglass sheerglassd rotate-keys"
-	rotateMasterCommand = "sudo sheerglassd rotate-keys --master"
-)
+// The box commands the page and the warnings name. With the key bound to
+// the TPM only root opens it, so the commands are root's then.
+const rotateMasterCommand = "sudo sheerglassd rotate-keys --master"
+
+// asWho is how a command that opens the state database is run, for a key
+// from keyFrom: as the server's user, or as root when the key is bound.
+func asWho(keyFrom string) string {
+	if keyFrom == "tpm" {
+		return "sudo sheerglassd"
+	}
+	return "sudo -u sheerglass sheerglassd"
+}
+
+func scrubCommand(keyFrom string) string {
+	return "sudo systemctl stop sheerglassd.socket sheerglassd && " + asWho(keyFrom) + " scrub; sudo systemctl start sheerglassd.socket sheerglassd"
+}
+
+func rotateCommand(keyFrom string) string { return asWho(keyFrom) + " rotate-keys" }
+
+// agentsDoc is where a node's agent that lags is explained.
+const agentsDoc = `See "Agents on other nodes" in docs/install.md`
 
 // Topics of the facts, in the order they are shown.
 const (
@@ -276,10 +359,14 @@ func (v EncryptionView) Facts(now time.Time) []EncryptionFact {
 	add := func(topic, kind, state, do string) {
 		out = append(out, EncryptionFact{Topic: topic, Kind: kind, State: state, Do: do})
 	}
-	if v.ScrubPending {
-		add(FactDatabase, FactTodo, "Encrypted, but plain text from before v0.20.0 is still in the file, or in a copy beside it: the server's start could not remove it.",
-			scrubCommand)
-	} else {
+	switch {
+	case v.ScrubPending && v.ScrubbedAt != nil:
+		add(FactDatabase, FactTodo, "Encrypted, and the file holds no plain text from before v0.20.0, but old copies of it beside it may: the server's start could not remove them.",
+			scrubCommand(v.MasterKey))
+	case v.ScrubPending:
+		add(FactDatabase, FactTodo, "Encrypted, but plain text from before v0.20.0 is still in the file: the server's start could not remove it.",
+			scrubCommand(v.MasterKey))
+	default:
 		s := "Encrypted. No plain text from before v0.20.0 is left in the file."
 		if v.ScrubbedAt != nil {
 			s = "Encrypted. No plain text from before v0.20.0 is left in the file, written anew on " + v.ScrubbedAt.Local().Format("2 Jan 2006") + "."
@@ -287,13 +374,17 @@ func (v EncryptionView) Facts(now time.Time) []EncryptionFact {
 		add(FactDatabase, FactDone, s, "")
 	}
 	switch {
+	case v.RotationSince != nil && v.RotationStuck:
+		add(FactDataKeys, FactTodo, fmt.Sprintf("A rotation began on %s and is stuck: of the %d values still under the old keys, some don't open, so those keys are kept. "+
+			"The command names them.", v.RotationSince.Local().Format("2 Jan 15:04"), v.RotationLeft), rotateCommand(v.MasterKey))
 	case v.RotationSince != nil && now.Sub(*v.RotationSince) > staleAfter:
 		add(FactDataKeys, FactTodo, fmt.Sprintf("A rotation began on %s and isn't finished: %d values are still under the old keys. "+
-			"The command finishes it, or names the values that keep it.", v.RotationSince.Local().Format("2 Jan 15:04"), v.RotationLeft), rotateCommand)
+			"The command finishes it, or names the values that keep it.", v.RotationSince.Local().Format("2 Jan 15:04"), v.RotationLeft), rotateCommand(v.MasterKey))
 	case v.RotationSince != nil:
-		add(FactDataKeys, FactWaiting, fmt.Sprintf("A rotation is under way: %d values left. The server finishes it by itself, a batch a minute.", v.RotationLeft), "")
+		add(FactDataKeys, FactWaiting, fmt.Sprintf("A rotation is under way: %d values left. The server works through it by itself, "+
+			"and tries again a minute after an error.", v.RotationLeft), "")
 	default:
-		add(FactDataKeys, FactDone, "No rotation is unfinished. New data keys are made whenever you choose, with "+rotateCommand+" on the box.", "")
+		add(FactDataKeys, FactDone, "No rotation is unfinished. New data keys are made whenever you choose, with "+rotateCommand(v.MasterKey)+" on the box.", "")
 	}
 	if v.MasterRotation {
 		add(FactMasterRotation, FactTodo, "A rotation of the master key isn't finished. Upgrades are refused until it is.", rotateMasterCommand)
@@ -306,10 +397,14 @@ func (v EncryptionView) Facts(now time.Time) []EncryptionFact {
 		add(FactMasterKey, FactDone, "Given to the server by systemd, as a credential.", "")
 	default:
 		const file = "In master.key in the state folder, the default: whoever copies the whole disk can open the database."
-		if v.TPM {
-			add(FactMasterKey, FactNotice, file+" This machine has a TPM 2.0 and systemd 250 or newer, so the key can be bound to it, by choice. "+
+		switch {
+		case v.TPM && v.TPMSystemd > 0 && v.TPMSystemd < 255:
+			add(FactMasterKey, FactNotice, file+fmt.Sprintf(" This machine has a TPM 2.0 and systemd %d, so the key may be bound to it, by choice. ", v.TPMSystemd)+
+				"bind-key checks first whether this systemd can do it, and changes nothing if not: systemd 252 to 254 can't, 255 or newer can.", "sudo sheerglassd bind-key")
+		case v.TPM:
+			add(FactMasterKey, FactNotice, file+" This machine has a TPM 2.0 and systemd 255 or newer, so the key can be bound to it, by choice. "+
 				"bind-key checks first whether this systemd can do it, and changes nothing if not.", "sudo sheerglassd bind-key")
-		} else {
+		default:
 			add(FactMasterKey, FactChoice, file+" Binding it to a TPM is a choice on a machine that has one.", "")
 		}
 	}
@@ -325,7 +420,8 @@ func (v EncryptionView) Facts(now time.Time) []EncryptionFact {
 			have, them, their = " has no sealing key (an older agent)", "it", "its assignment"
 		}
 		add(FactNodes, FactTodo, strings.Join(v.UnkeyedNodes, ", ")+have+": secrets bound for "+them+" travel and are stored in "+their+" unsealed. "+
-			"A later release will send "+them+" no new secrets.", "Upgrade the agent on "+strings.Join(v.UnkeyedNodes, ", "))
+			"A later release will send "+them+" no new secrets. Agents follow the server by themselves, so such a node is offline, or its agent can't upgrade itself.",
+			agentsDoc)
 	} else {
 		add(FactNodes, FactDone, "Every node has a sealing key: secrets bound for a node are sealed to it.", "")
 	}
@@ -337,7 +433,7 @@ func (v EncryptionView) Facts(now time.Time) []EncryptionFact {
 			"so it can read every container's env. The default is off: the agent measures the containers itself.", "")
 	case len(v.SocketNodes) > 0:
 		add(FactSocket, FactWaiting, "sg-otel on "+strings.Join(v.SocketNodes, ", ")+" still has the Docker socket, and can read every container's env, "+
-			"until the node's agent is v0.20.0 or newer and measures the containers itself.", "Upgrade the agent on "+strings.Join(v.SocketNodes, ", "))
+			"until the node's agent is v0.20.0 or newer and measures the containers itself. Agents follow the server by themselves.", agentsDoc)
 	default:
 		add(FactSocket, FactDone, "sg-otel has no Docker socket: the agent measures the containers, the default. "+
 			"telemetry.collector_docker_socket gives it back, by choice.", "")
@@ -347,8 +443,9 @@ func (v EncryptionView) Facts(now time.Time) []EncryptionFact {
 	case v.UnmanagedZones < 0:
 		add(FactCloudflare, FactNotice, "Whether the token reaches zones that SheerGlass doesn't manage couldn't be told: Cloudflare didn't list them.", "")
 	case v.UnmanagedZones > 0:
-		add(FactCloudflare, FactTodo, fmt.Sprintf("The token also reaches %d zones that SheerGlass doesn't manage: whoever reads it can change their records.", v.UnmanagedZones),
-			"Limit the token to the managed zones in Cloudflare's dashboard (My Profile, API Tokens)")
+		add(FactCloudflare, FactNotice, fmt.Sprintf("The token also reaches %d zones that SheerGlass doesn't manage: whoever reads it can change their records. "+
+			"If that is on purpose, nothing is to do; the default is a token limited to the managed zones.", v.UnmanagedZones),
+			"To limit it: Cloudflare's dashboard, My Profile, API Tokens")
 	default:
 		add(FactCloudflare, FactDone, "The token reaches only the zones SheerGlass manages.", "")
 	}

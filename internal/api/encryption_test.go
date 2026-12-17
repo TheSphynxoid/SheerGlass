@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,7 +25,7 @@ type atRestBox struct {
 	*fixture
 	dir  string
 	note string
-	tpm  bool
+	tpm  int // the machine's systemd version with a TPM 2.0; 0 without one
 }
 
 func newAtRestBox(t *testing.T, keyFrom string, opt func(*fixtureConf)) *atRestBox {
@@ -32,7 +33,12 @@ func newAtRestBox(t *testing.T, keyFrom string, opt func(*fixtureConf)) *atRestB
 	b := &atRestBox{dir: t.TempDir()}
 	b.note = filepath.Join(b.dir, upgrade.OldBackupsNoteName)
 	b.fixture = newFixtureWith(t, time.Second, func(o *fixtureConf) {
-		o.AtRest = AtRestHost{StateDir: b.dir, KeyFrom: keyFrom, TPM: func(context.Context) bool { return b.tpm }}
+		o.AtRest = AtRestHost{StateDir: b.dir, KeyFrom: keyFrom, TPM: func(ctx context.Context) int {
+			if ctx.Err() != nil {
+				return 0 // a probe cut off says nothing
+			}
+			return b.tpm
+		}}
 		o.UpdatePaths.OldBackups = b.note
 		if opt != nil {
 			opt(o)
@@ -142,9 +148,20 @@ func TestEncryptionView(t *testing.T) {
 	// Where the key is, and whether the machine could bind it: the machine
 	// is asked once.
 	withTPM := newAtRestBox(t, "tpm", nil)
-	withTPM.tpm = true
-	if v := withTPM.view(t); !v.TPM || v.MasterKey != "tpm" {
-		t.Errorf("tpm %v, master key %q; want a TPM, bound", v.TPM, v.MasterKey)
+	withTPM.tpm = 257
+	// A request that is gone doesn't cut the probe off: its answer stays.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := withTPM.srv.Service().Encryption(gone, grantOp()); err != nil && gone.Err() == nil {
+		t.Fatal(err)
+	}
+	if v := withTPM.view(t); !v.TPM || v.TPMSystemd != 257 || v.MasterKey != "tpm" {
+		t.Errorf("tpm %v (systemd %d), master key %q; want a TPM, bound", v.TPM, v.TPMSystemd, v.MasterKey)
+	}
+	old := newAtRestBox(t, "", nil)
+	old.tpm = 249
+	if v := old.view(t); v.TPM {
+		t.Error("systemd 249 counts as able to bind")
 	}
 
 	// The older upgrade backups.
@@ -188,6 +205,10 @@ func TestEncryptionView(t *testing.T) {
 	cf.mu.Lock()
 	cf.check = &ingress.TokenCheck{Active: true, Missing: []string{"Zone:Read"}}
 	cf.mu.Unlock()
+	svc := b.srv.Service()
+	svc.zoneCount.mu.Lock()
+	svc.zoneCount.snap = nil // the count is kept a while: forget it
+	svc.zoneCount.mu.Unlock()
 	if v := b.view(t); v.UnmanagedZones != -1 {
 		t.Errorf("unmanaged zones = %d when they can't be listed, want -1", v.UnmanagedZones)
 	}
@@ -364,12 +385,17 @@ func TestTPMNotice(t *testing.T) {
 	if f := notice(v); f == nil || f.Kind != FactChoice || f.Do != "" {
 		t.Errorf("no TPM: %+v", f)
 	}
+	// systemd 250 to 254: bind-key tries first, and 252 to 254 fail.
+	v = EncryptionView{MasterKey: "file", TPM: true, TPMSystemd: 252}
+	if f := notice(v); f == nil || f.Kind != FactNotice || !strings.Contains(f.State, "systemd 252") || !strings.Contains(f.State, "255 or newer") {
+		t.Errorf("systemd 252: %+v", f)
+	}
 	v = EncryptionView{MasterKey: "tpm", TPM: true}
 	if f := notice(v); f == nil || f.Kind != FactDone || !strings.Contains(f.State, "bind-key --undo") {
 		t.Errorf("bound: %+v", f)
 	}
 	b := newAtRestBox(t, "", nil)
-	b.tpm = true
+	b.tpm = 257
 	if w := atRestWarnings(t, context.Background(), b.fixture, grantOp(), "tpm"); len(w) != 0 {
 		t.Errorf("a TPM is a warning: %v", w)
 	}
@@ -411,5 +437,148 @@ func TestEncryptionFactsSayWhatToDo(t *testing.T) {
 		if f.Kind == FactTodo || f.Kind == FactWaiting {
 			t.Errorf("nothing left, and %s says: %+v", f.Topic, f)
 		}
+	}
+}
+
+// factOf is v's fact of topic.
+func factOf(v EncryptionView, topic string) *EncryptionFact {
+	for _, f := range v.Facts(time.Now()) {
+		if f.Topic == topic {
+			return &f
+		}
+	}
+	return nil
+}
+
+// With the key bound to the TPM only root opens it: every command the facts
+// and the warnings give is root's.
+func TestFactsWithABoundKey(t *testing.T) {
+	day := time.Now().Add(-25 * time.Hour)
+	v := EncryptionView{MasterKey: "tpm", ScrubPending: true, RotationSince: &day, RotationLeft: 3}
+	if f := factOf(v, FactDatabase); f == nil || !strings.Contains(f.Do, "&& sudo sheerglassd scrub;") {
+		t.Errorf("scrub, bound: %+v", f)
+	}
+	if f := factOf(v, FactDataKeys); f == nil || f.Do != "sudo sheerglassd rotate-keys" {
+		t.Errorf("rotate-keys, bound: %+v", f)
+	}
+	b := newAtRestBox(t, "tpm", nil)
+	setScrub(t, b.fixture, true, time.Time{})
+	ctx := context.Background()
+	if _, err := b.st.StartRotation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Unscoped(b.st, "the test dates the rotation back").ExecContext(ctx,
+		`UPDATE data_keys SET created_at=? WHERE active=0`, time.Now().Add(-25*time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	st, err := b.srv.Service().Status(ctx, grantOp())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range st.Warnings {
+		if strings.Contains(w.Message, "sudo -u sheerglass") {
+			t.Errorf("a bound box is told to run as the server's user: %+v", w)
+		}
+	}
+}
+
+// A rotation stuck on values that don't open is to do at once, in the facts
+// and the warnings, and said to be stuck.
+func TestRotationStuckAtOnce(t *testing.T) {
+	ctx := context.Background()
+	b := newAtRestBox(t, "", nil)
+	if _, err := b.st.StartRotation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// One value under a rotated key that doesn't open.
+	if _, err := store.Unscoped(b.st, "the test damages a value").ExecContext(ctx,
+		`UPDATE secrets SET value_enc=CAST(substr(value_enc,1,11) || randomblob(40) AS BLOB) WHERE name='SESSION_SECRET'`); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		left, err := b.st.RotateStep(ctx, 1000)
+		if errors.Is(err, store.ErrRotationStuck) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left == 0 {
+			t.Fatal("the rotation finished over a value that doesn't open")
+		}
+	}
+	v := b.view(t)
+	if !v.RotationStuck {
+		t.Fatal("not stuck")
+	}
+	if f := factOf(v, FactDataKeys); f == nil || f.Kind != FactTodo || !strings.Contains(f.State, "stuck") {
+		t.Errorf("stuck: %+v", f)
+	}
+	if w := atRestWarnings(t, ctx, b.fixture, grantOp(), WarnRotationUnfinished); len(w) != 1 || !strings.Contains(w[0].Message, "stuck") {
+		t.Errorf("stuck, warnings: %+v", w)
+	}
+}
+
+// When only copies beside the database are left, the warning and the fact
+// say so: the file itself is clean.
+func TestScrubCopiesOnlyWording(t *testing.T) {
+	ctx := context.Background()
+	b := newAtRestBox(t, "", nil)
+	setScrub(t, b.fixture, true, time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	w := atRestWarnings(t, ctx, b.fixture, grantOp(), WarnScrubPending)
+	if len(w) != 1 || strings.Contains(w[0].Message, "database still holds") || !strings.Contains(w[0].Message, "copies") {
+		t.Errorf("copies only: %+v", w)
+	}
+	if f := factOf(b.view(t), FactDatabase); f == nil || !strings.Contains(f.State, "copies") || strings.Contains(f.State, "still in the file") {
+		t.Errorf("copies only, fact: %+v", f)
+	}
+}
+
+// A broad token may be chosen: it is an option with advice, never "to do".
+// Cloudflare is asked once for a while, not on every look at the page.
+func TestCloudflareTokenIsAChoice(t *testing.T) {
+	cf := newFakeCloudflare()
+	cf.zones = []ingress.Zone{{ID: zoneShop, Name: "example.com", Status: "active"}, {ID: zoneOther, Name: "other.org", Status: "active"}}
+	b := newAtRestBox(t, "", func(o *fixtureConf) { o.Cloudflare = cf })
+	mustSaveSettings(t, b.fixture, map[string]any{
+		"cloudflare.zones":     []config.ZoneConf{{ID: zoneShop, Name: "example.com"}},
+		"cloudflare.api_token": "cf-t0ken-value",
+	}, false)
+	v := b.view(t)
+	if f := factOf(v, FactCloudflare); f == nil || f.Kind != FactNotice || !strings.Contains(f.State, "on purpose") {
+		t.Errorf("a broad token: %+v", f)
+	}
+	cf.mu.Lock()
+	reads := cf.reads
+	cf.mu.Unlock()
+	b.view(t)
+	cf.mu.Lock()
+	again := cf.reads
+	cf.mu.Unlock()
+	if again != reads {
+		t.Errorf("Cloudflare asked again at once: %d reads, then %d", reads, again)
+	}
+}
+
+// Secrets that travel unsealed are the operators' to act on: an owner who
+// isn't one isn't warned.
+func TestPlaintextWarningOnlyOperators(t *testing.T) {
+	ctx := context.Background()
+	b := newAtRestBox(t, "", nil)
+	owner := adminOf(org)
+	owner.Access = testAccess(org, "alice", RoleOwner)
+	if w := atRestWarnings(t, ctx, b.fixture, owner, WarnPlaintextSecrets); len(w) != 0 {
+		t.Errorf("an owner who isn't an operator: %+v", w)
+	}
+	if w := atRestWarnings(t, ctx, b.fixture, grantOp(), WarnPlaintextSecrets); len(w) != 1 {
+		t.Errorf("an operator: %+v", w)
+	}
+}
+
+// A node without a key points to how agents follow the server.
+func TestUnkeyedNodePointsToTheDocs(t *testing.T) {
+	f := factOf(EncryptionView{MasterKey: "file", UnkeyedNodes: []string{"west-1"}}, FactNodes)
+	if f == nil || !strings.Contains(f.Do, `"Agents on other nodes" in docs/install.md`) {
+		t.Errorf("unkeyed: %+v", f)
 	}
 }

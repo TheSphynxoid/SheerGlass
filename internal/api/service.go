@@ -133,6 +133,7 @@ type Service struct {
 	updatePaths  UpdatePaths
 	atRest       AtRestHost // Options.AtRest
 	tpm          tpmOnce    // atRest.TPM's answer
+	zoneCount    zoneCount  // the encryption page's count of unmanaged zones
 	publicListen string     // Options.PublicListen
 	updateMu     sync.Mutex
 	releaseHTTP  *http.Client

@@ -81,7 +81,7 @@ func (f *stateFiles) removeCopies(logw io.Writer) error {
 
 // runScrub is `sheerglassd scrub`: what a start does by itself, for a database
 // where it failed. Run it as the user sheerglassd runs as.
-func runScrub(args []string, out io.Writer) error {
+func runScrub(args []string, out io.Writer) (err error) {
 	fs := flag.NewFlagSet("scrub", flag.ContinueOnError)
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	if err := fs.Parse(args); err != nil {
@@ -95,9 +95,11 @@ func runScrub(args []string, out io.Writer) error {
 		return fmt.Errorf("scrub: %w", err)
 	}
 	// Before the database is opened: that alone makes files beside it.
-	if err := ownState(cfg.StateDir); err != nil {
+	done, err := stateAccess(cfg.StateDir)
+	if err != nil {
 		return fmt.Errorf("scrub: %w", err)
 	}
+	defer func() { err = errors.Join(err, done()) }() // after the lock and the database are closed
 	release, err := lockState(cfg.StateDir)
 	if errors.Is(err, errStateInUse) {
 		return errors.New("scrub: the server is running: stop it and its socket first (sudo systemctl stop sheerglassd.socket sheerglassd); nothing was changed")
