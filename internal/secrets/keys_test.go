@@ -19,10 +19,10 @@ func TestLoadMasterKeyWithNext(t *testing.T) {
 	if c, n, err := LoadMasterKey(dir); err != nil || !bytes.Equal(c, cur) || n != nil {
 		t.Fatalf("without next: %v", err)
 	}
-	if err := WriteNextMasterKey(dir, next); err != nil {
+	if err := WriteNextMasterKey(dir, next, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteNextMasterKey(dir, cur); err == nil {
+	if err := WriteNextMasterKey(dir, cur, nil); err == nil {
 		t.Error("a second next key was written over the first")
 	}
 	if c, n, err := LoadMasterKey(dir); err != nil || !bytes.Equal(c, cur) || !bytes.Equal(n, next) {

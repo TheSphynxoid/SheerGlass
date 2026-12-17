@@ -21,8 +21,10 @@ func (fileCreds) Version(context.Context) (int, error) { return 257, nil }
 func (fileCreds) Encrypt(_ context.Context, _ string, plain []byte, out string) error {
 	return os.WriteFile(out, plain, 0o600)
 }
-func (fileCreds) Decrypt(_ context.Context, _ string, p string) ([]byte, error) { return os.ReadFile(p) }
-func (fileCreds) HasTPM(context.Context) bool                                    { return true }
+func (fileCreds) Decrypt(_ context.Context, _ string, p string) ([]byte, error) {
+	return os.ReadFile(p)
+}
+func (fileCreds) HasTPM(context.Context) bool { return true }
 
 // bindLive binds the box's key: the credential, the drop-in and the marker,
 // and no master.key.

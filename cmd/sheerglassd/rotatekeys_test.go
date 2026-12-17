@@ -405,3 +405,21 @@ func TestServerFinishesARotation(t *testing.T) {
 		t.Errorf("%+v, %v\n%s", s, err, logw.String())
 	}
 }
+
+// A key file that can't be given the server's user stops the rotation: it is
+// an error, never dropped, and nothing is wrapped with the new key.
+func TestMasterRotationChownFailureStops(t *testing.T) {
+	b := newRotBox(t)
+	old := rotateChown
+	t.Cleanup(func() { rotateChown = old })
+	rotateChown = func(ref string, paths ...string) error { return errors.New("chown refused") }
+	if _, err := b.rotate(answers(madeUpNextMaster)); err == nil || !strings.Contains(err.Error(), "chown refused") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := store.CheckKey(context.Background(), filepath.Join(b.state, stateDB), store.Options{Master: b.old}); err != nil {
+		t.Errorf("something is under the new key: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(b.state, secrets.NextMasterKeyFile)); err == nil {
+		t.Error("master.key.next is there although it couldn't be given its owner")
+	}
+}

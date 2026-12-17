@@ -138,8 +138,9 @@ func LoadMasterKey(stateDir string) (current, next []byte, err error) {
 
 // WriteNextMasterKey writes key to stateDir's NextMasterKeyFile, mode 0600,
 // so that the name never holds part of a key: a temporary file is written,
-// flushed and renamed, and the folder flushed. It refuses to overwrite one.
-func WriteNextMasterKey(stateDir string, key []byte) error {
+// flushed, given its owner by own (unless nil), and renamed, and the folder
+// flushed. It refuses to overwrite one. Any error leaves no file.
+func WriteNextMasterKey(stateDir string, key []byte, own func(path string) error) error {
 	if len(key) != KeySize {
 		return fmt.Errorf("secrets: master key has %d bytes, want %d", len(key), KeySize)
 	}
@@ -151,6 +152,12 @@ func WriteNextMasterKey(stateDir string, key []byte) error {
 	os.Remove(tmp) // a killed run's
 	if err := WriteMasterKey(tmp, key); err != nil {
 		return err
+	}
+	if own != nil {
+		if err := own(tmp); err != nil {
+			os.Remove(tmp)
+			return fmt.Errorf("secrets: give the next master key its owner: %w", err)
+		}
 	}
 	if err := os.Rename(tmp, p); err != nil {
 		os.Remove(tmp)

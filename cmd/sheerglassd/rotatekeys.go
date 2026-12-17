@@ -34,6 +34,9 @@ var (
 	} = upgrade.Systemctl{}
 	rotateAsRoot = func() bool { return os.Geteuid() == 0 }
 	newMasterKey = secrets.NewMasterKey
+	// rotateChown gives files the owner of the state folder (the server's
+	// user).
+	rotateChown = upgrade.ChownLike
 	// rotateAt, when set, is called at each step of rotate-keys --master.
 	rotateAt func(step string)
 )
@@ -183,6 +186,11 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	keyPath := filepath.Join(dir, masterKeyFile)
 	nextPath := filepath.Join(dir, secrets.NextMasterKeyFile)
 	oldPath := filepath.Join(dir, secrets.OldMasterKeyFile)
+	// Every key file there is the server's: a run killed before it gave one
+	// its owner left it root's, which the server can't read.
+	if err := rotateChown(dir, keyPath, nextPath, oldPath); err != nil {
+		return fmt.Errorf("rotate-keys --master: give the key files the owner of %s: %w. Nothing was changed", dir, err)
+	}
 	in := bufio.NewReader(stdin)
 	u := &upgrade.Upgrader{Paths: upgrade.Paths{Backups: backups, MasterKey: keyPath, StateDB: filepath.Join(dir, stateDB)}, Log: out, DBOptions: dbOptions}
 
@@ -226,10 +234,9 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			if next, _, err = newMasterKey(); err != nil {
 				return fmt.Errorf("rotate-keys --master: %w", err)
 			}
-			if err := secrets.WriteNextMasterKey(dir, next); err != nil {
+			if err := secrets.WriteNextMasterKey(dir, next, func(p string) error { return rotateChown(dir, p) }); err != nil {
 				return fmt.Errorf("rotate-keys --master: %w; nothing was changed", err)
 			}
-			_ = upgrade.ChownLike(dir, nextPath)
 			rotateStep("next written")
 		} else {
 			fmt.Fprintln(out, "A rotation of the master key is unfinished: it goes on from where it stopped.")
@@ -326,7 +333,9 @@ is lost):
 	if err != nil {
 		return fmt.Errorf("rotate-keys --master: keep the old key: %w; run it again", err)
 	}
-	_ = upgrade.ChownLike(cfg.StateDir, oldPath)
+	if err := rotateChown(cfg.StateDir, oldPath); err != nil {
+		return fmt.Errorf("rotate-keys --master: give %s its owner: %w; run it again", oldPath, err)
+	}
 	rotateStep("old key kept")
 	if fileExists(filepath.Join(cfg.StateDir, masterkey.BoundFile)) && !fileExists(keyPath) {
 		// Bound to the TPM: the new key goes into the credential, and the
