@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -63,8 +64,8 @@ subcommands:
   upgrade --request            fetch, verify and install the release asked for in
                                /var/lib/sheerglassd/upgrade-request.json, as root; run by
                                sheerglass-update.service
-  upgrade --check              record the latest published release in
-                               /var/lib/sheerglass-update/latest.json; run by
+  upgrade --check              record the latest published release and the signed list of
+                               security fixes in /var/lib/sheerglass-update; run by
                                sheerglass-update-check.service
   rollback [--backup DIR] [--yes]
                                put back the release an upgrade replaced, database included, as root
@@ -194,6 +195,9 @@ func runInit(args []string, out io.Writer) error {
 	}); err != nil {
 		return err
 	}
+	if err := turnPatchesOn(ctx, st, log, cfg); err != nil {
+		return err
+	}
 	join, err := api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass", tokenPin(cfg))
 	if err != nil {
 		return err
@@ -224,9 +228,25 @@ The box token, which sheerglassd upgrade and rollback use, was written to %s
 Join token (%s; give it to the agent with `+"`sheerglass-agent join`"+`):
 
     %s
+
+This server installs patch releases, which only fix things, by itself. To turn
+that off, once you are signed in: `+"`sheerglass settings set updates.auto_patch=false`"+`
 `, cfg.StateDir, recovery, dbPath, *invitePath, int(api.InviteTTL.Hours()), cfg.OrgDefault, invite, *boxPath,
 		api.JoinTokenValidity, join)
 	return nil
+}
+
+// turnPatchesOn stores updates.auto_patch as on, audited as every save of a
+// setting. Only init does this. The setting's default stays off, so a server
+// set up before this, or restored from a backup, keeps what it has.
+func turnPatchesOn(ctx context.Context, st *store.Store, log *audit.Log, cfg *config.Server) error {
+	master, err := secrets.LoadMasterKey(filepath.Join(cfg.StateDir, masterKeyFile))
+	if err != nil {
+		return err
+	}
+	_, _, err = settings.NewStore(secrets.New(log, master), log).Commit(ctx, "sheerglass",
+		systemSettings(st, cfg.OrgDefault), map[string]json.RawMessage{"updates.auto_patch": json.RawMessage("true")})
+	return err
 }
 
 // runJoinToken mints a join token over the state in the config's state_dir
@@ -443,7 +463,8 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 		PublicHost: host,
 	})
 	mux := http.NewServeMux()
-	mux.Handle("/v1/", api.NewServer(srv.Service(), surface).Handler())
+	public := api.NewServer(srv.Service(), surface)
+	mux.Handle("/v1/", public.Handler())
 	// Agent access: the OAuth endpoints and their discovery documents, on
 	// the public entry only. The issuer follows public.hostname live.
 	oauth := api.RequireClientAddr(api.OAuthHandler(srv.Service(), func() string {
@@ -458,8 +479,9 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 	// is), behind the same session, CSRF and Origin checks.
 	mux.Handle("/oauth/authorize", u.Handler())
 	mux.Handle("/assets/", u.AssetHandler())
+	signedIn := func(r *http.Request) bool { return public.SignedIn(r) || u.SignedIn(r) }
 	for _, m := range docs.Mounts {
-		mux.Handle(m, docs.Handler())
+		mux.Handle(m, docs.Handler(version, signedIn))
 	}
 	mux.Handle("/", u.Handler())
 	return api.PublicEntry{Peers: peers, Host: host, Mode: mode, Activity: s.opts.PublicActivity}.Wrap(mux), nil
@@ -489,7 +511,7 @@ func (s *server) handler(srv *api.Server) (http.Handler, error) {
 	mux.Handle("/.well-known/", api.OAuthPrivateHandler())
 	mux.Handle("/assets/", u.AssetHandler())
 	for _, m := range docs.Mounts {
-		mux.Handle(m, docs.Handler())
+		mux.Handle(m, docs.Handler(version, nil))
 	}
 	mux.Handle("/", u.Handler())
 	return mux, nil
@@ -733,8 +755,8 @@ func systemVault(st *store.Store, v *secrets.Vault) secrets.Orgs {
 	})
 }
 
-// systemSettings is SheerGlass's own handle on org's settings: the legacy
-// import at start and the server's settings holder, which loads each org's
+// systemSettings is SheerGlass's own handle on org's settings: init's one
+// save, the legacy import at start and the server's settings holder, which loads each org's
 // snapshot for the running server, outside any caller's access. Settings
 // are organisation rows whose secrets live under the pseudo-app
 // settings.PlatformApp, which only an all-apps handle reaches.

@@ -10,7 +10,7 @@ func (c *CLI) recoveryKey(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "confirm" {
 		return c.recoveryKeyConfirm(ctx, args[1:])
 	}
-	return errors.New("usage: sheerglass recovery-key confirm")
+	return unknownSub(args, errors.New("usage: sheerglass recovery-key confirm"))
 }
 
 // recoveryKeyConfirm records that the owner stored the recovery key off the

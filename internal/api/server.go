@@ -193,6 +193,8 @@ func (s *Server) Service() *Service { return s.service }
 func (s *Server) Handler() http.Handler {
 	h := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// The answers are one caller's and of one moment.
+		w.Header().Set("Cache-Control", "no-store")
 		if s.public {
 			r = r.WithContext(WithPublic(r.Context()))
 		}
@@ -375,6 +377,11 @@ func (s *Service) Info(ctx context.Context, a Actor) (Info, error) {
 	return info, nil
 }
 
+// ServerVersionHeader carries the server's version, which the CLI compares
+// with its own. Only a caller with a valid token gets it, on either listener,
+// and only with an answer that is no refusal.
+const ServerVersionHeader = "Sheerglass-Server-Version"
+
 type handler func(w http.ResponseWriter, r *http.Request, p principal)
 
 // perm admits an API token passing a's check; a node token passes none. A
@@ -463,8 +470,26 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 				return
 			}
 		}
+		s.tellVersion(w)
 		h(w, r, p)
 	}
+}
+
+// tellVersion puts the server's version on the answer to a caller whose
+// token and rights were checked. If the handler refuses the request after
+// all, writeJSON takes it off again.
+func (s *Server) tellVersion(w http.ResponseWriter) {
+	if s.version != "" {
+		w.Header().Set(ServerVersionHeader, s.version)
+	}
+}
+
+// SignedIn reports whether r carries a valid token, other than a node's: who
+// may know the server's version on the public listener. Whatever goes wrong
+// is a no.
+func (s *Server) SignedIn(r *http.Request) bool {
+	p, err := s.authenticate(r.Context(), bearer(r))
+	return err == nil && p.kind != kindNode
 }
 
 // admits checks actor against a route's access a, on app for an app
@@ -515,6 +540,7 @@ func (s *Server) account(h handler) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "forbidden: this needs your own sign-in token (sheerglass login)")
 			return
 		}
+		s.tellVersion(w)
 		h(w, r.WithContext(audit.WithSource(r.Context(), audit.SourceCLI)), p)
 	}
 }
@@ -549,6 +575,9 @@ func (s *Server) auth(w http.ResponseWriter, r *http.Request) (principal, bool) 
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	if code >= http.StatusBadRequest {
+		w.Header().Del(ServerVersionHeader)
+	}
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }

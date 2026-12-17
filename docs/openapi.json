@@ -2866,6 +2866,164 @@
         },
         "type": "object"
       },
+      "SecurityAgent": {
+        "description": "SecurityAgent is a node whose agent has a known security problem that the server does not have, or may have one.",
+        "properties": {
+          "last_seen": {
+            "description": "when the node last polled; null for never",
+            "format": "date-time",
+            "type": "string"
+          },
+          "message": {
+            "description": "Message says which node it is, what is known, and what to do.",
+            "type": "string"
+          },
+          "node": {
+            "description": "\"\" for a node that the caller's organisation is not granted",
+            "type": "string"
+          },
+          "problems": {
+            "description": "Problems are the ids of the problems it has, and Severity is the worst one's; empty for an unknown one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "state": {
+            "description": "affected, unknown",
+            "type": "string"
+          },
+          "version": {
+            "description": "as last heard; \"\" when not known",
+            "type": "string"
+          },
+          "waiting": {
+            "description": "Waiting: the node polled moments ago, and not yet since SheerGlass started. There is no warning of it.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "SecurityFix": {
+        "description": "SecurityFix is a problem the running version has, and what fixes it.",
+        "properties": {
+          "advisory_url": {
+            "description": "\"\" when there is no advisory",
+            "type": "string"
+          },
+          "allows": {
+            "description": "what an attacker could do",
+            "type": "string"
+          },
+          "also_installed": {
+            "description": "what automatic updates will install instead of InstallVersion",
+            "type": "string"
+          },
+          "automatic": {
+            "description": "the server installs InstallVersion by itself",
+            "type": "boolean"
+          },
+          "by_hand": {
+            "description": "InstallVersion is not a patch of the running minor, so it never installs itself",
+            "type": "boolean"
+          },
+          "do": {
+            "description": "what to do about it",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "install_version": {
+            "description": "the published version that fixes it, of the running minor first; \"\" if none yet",
+            "type": "string"
+          },
+          "limited": {
+            "description": "the running version limits the problem",
+            "type": "boolean"
+          },
+          "limits": {
+            "description": "InstallVersion only limits it: no published version fixes it, or WhyNot names the one that does",
+            "type": "boolean"
+          },
+          "not_yours": {
+            "description": "the caller can't request it: updates belong to the default organisation",
+            "type": "boolean"
+          },
+          "others_remain": {
+            "description": "InstallVersion has other known problems: no published version is free of all",
+            "type": "boolean"
+          },
+          "patch_leaves": {
+            "description": "what PatchVersion leaves open, to go on after its name",
+            "type": "string"
+          },
+          "patch_limits": {
+            "description": "PatchVersion only limits it",
+            "type": "boolean"
+          },
+          "patch_version": {
+            "description": "a patch of the running minor that fixes it too, when InstallVersion is a new minor",
+            "type": "string"
+          },
+          "pending_version": {
+            "description": "has the fix, and is not published yet",
+            "type": "string"
+          },
+          "severity": {
+            "description": "low, medium, high, critical",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "why_not": {
+            "description": "which published version fixes it, and why it is not advised; with no InstallVersion, or one that only limits it",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SecurityState": {
+        "description": "SecurityState says whether the running version, or an agent on a node, has a known security problem.",
+        "properties": {
+          "agents": {
+            "description": "Agents are the nodes whose agent has a problem that this version does not have, or may have one, the worst first. They count in State.",
+            "items": {
+              "$ref": "#/components/schemas/SecurityAgent"
+            },
+            "type": "array"
+          },
+          "check_failed": {
+            "description": "CheckFailed says that the check has a fault. That the first one is still to come is none.",
+            "type": "boolean"
+          },
+          "checked_at": {
+            "description": "CheckedAt is the last check that was in order.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "fixes": {
+            "description": "the problems this version has, the worst first",
+            "items": {
+              "$ref": "#/components/schemas/SecurityFix"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "Reason says why the server's own answer is unknown and what to do (each agent has a message of its own), or, beside \"affected\", what is wrong with the check, or that the first one is still to come.",
+            "type": "string"
+          },
+          "state": {
+            "description": "affected, not_affected, unknown; the worst of the server's and the agents'",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SettingView": {
         "description": "SettingView is one platform setting as the CLI and the UI show it: what it is, its default, its value and who set it. Value is null for a secret (Set tells whether one is stored). An unset key, including a Required one, reports source \"default\" with Value equal to Default; clients flag unset required keys with Required && Source == \"default\".",
         "properties": {
@@ -3073,7 +3231,7 @@
             "type": "string"
           },
           "warnings": {
-            "description": "Warnings are what needs the owner's attention (WarnSelfBackup, WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable, WarnJobFailed).",
+            "description": "Warnings are what needs the owner's attention (WarnSelfBackup, WarnBackupFailed, WarnSettingApply, WarnRecoveryKey, WarnUpdateAvailable, WarnSecurityProblem, WarnSecurityCheck, WarnSecurityAgent, WarnAutoPatchPaused, WarnJobFailed).",
             "items": {
               "$ref": "#/components/schemas/Warning"
             },
@@ -3161,11 +3319,52 @@
         },
         "type": "object"
       },
+      "UpdateCheck": {
+        "description": "UpdateCheck is the last release check, or the one asked for or running.",
+        "properties": {
+          "asked_at": {
+            "description": "the last request of this server; zero for none",
+            "format": "date-time",
+            "type": "string"
+          },
+          "by_hand": {
+            "description": "ByHand is set when this box can't be asked: why, and what to run there instead.",
+            "type": "string"
+          },
+          "ended_at": {
+            "description": "zero until it ends",
+            "format": "date-time",
+            "type": "string"
+          },
+          "message": {
+            "description": "Message says why it failed or did not start, and what to run.",
+            "type": "string"
+          },
+          "started_at": {
+            "description": "zero when it did not begin, or its time is not known",
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "description": "State is \"asked\", \"running\", \"done\", \"failed\" or \"not_started\" (asked for, and the box did not begin); \"\" when nothing is known of any, or Message says why that can't be told.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateInfo": {
         "description": "UpdateInfo answers GET /v1/update: what runs, the newest release the box saw and the newest patch of the running minor, the request waiting for the root side, and the last request's progress. Fields the box has no file for are empty.",
         "properties": {
           "auto_patch": {
             "type": "boolean"
+          },
+          "auto_patch_paused": {
+            "description": "AutoPatchPaused says why automatic updates install nothing although AutoPatch is on, and what to do; \"\" when nothing keeps them.",
+            "type": "string"
+          },
+          "check": {
+            "$ref": "#/components/schemas/UpdateCheck",
+            "description": "Check is the last release check, or the one under way; null for an organisation that updates don't belong to."
           },
           "checked_at": {
             "format": "date-time",
@@ -3186,6 +3385,10 @@
           },
           "running": {
             "type": "string"
+          },
+          "security": {
+            "$ref": "#/components/schemas/SecurityState",
+            "description": "Security is whether the running version has a known security problem; null for whoever may not see it."
           },
           "stuck": {
             "description": "Stuck: a request file has waited longer than UpdateStuckAfter, so the box's update units no longer pick requests up (most likely systemd's start limit); UpdateStuckHint says how to revive them.",
@@ -10771,6 +10974,39 @@
           }
         },
         "summary": "Ask the box to install a release.",
+        "tags": [
+          "update"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/update/check": {
+      "post": {
+        "operationId": "RequestUpdateCheck",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateCheck"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Ask the box to look for new releases now, at most once a minute.",
         "tags": [
           "update"
         ],

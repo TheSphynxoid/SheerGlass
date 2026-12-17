@@ -188,6 +188,10 @@ func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.
 		if public && !publicWarning(w) {
 			continue
 		}
+		// The banner above the page says it.
+		if w.Kind == api.WarnSecurityProblem {
+			continue
+		}
 		// A warning the checklist already lists as to do is said once, there.
 		if w.Kind == api.WarnRecoveryKey && open["recovery-key"] ||
 			w.Kind == api.WarnSelfBackup && open["offbox-backup"] {
@@ -301,6 +305,10 @@ func warnLine(w api.Warning) pages.WarnLine {
 		return pages.WarnLine{Word: "Settings", Message: w.Message}
 	case api.WarnRecoveryKey:
 		return pages.WarnLine{Word: "Recovery key", Message: w.Message}
+	case api.WarnSecurityCheck, api.WarnSecurityAgent:
+		return pages.WarnLine{Word: "Security", Message: noBackticks(w.Message)}
+	case api.WarnAutoPatchPaused:
+		return pages.WarnLine{Word: "Updates", Message: noBackticks(w.Message)}
 	case api.WarnOlderBuild:
 		return pages.WarnLine{Word: "Build", Message: w.Key + ": " + w.Message}
 	}

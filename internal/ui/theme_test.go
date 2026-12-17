@@ -299,7 +299,7 @@ func TestThemeOnEveryPage(t *testing.T) {
 		}
 		for _, rt := range routes {
 			if rt.Method != http.MethodGet || rt.guard == stream || !served[rt.Route] ||
-				rt.Pattern == "/settings/updates/status" { // a part of the Updates page
+				rt.Pattern == "/settings/updates/status" || rt.Pattern == "/settings/updates/check" { // parts of the Updates page
 				continue
 			}
 			path, ok := paths[routeKey(rt.Route)]

@@ -21,7 +21,7 @@ import (
 // put in the form (the visitor sent it; nothing else is looked up). A
 // visitor signed in to an account is also offered to join with it.
 func (u *UI) invitePage(w http.ResponseWriter, r *http.Request, _ *request) {
-	p := pages.InviteProps{Assets: u.assets, Version: u.version, Code: r.PathValue("code")}
+	p := pages.InviteProps{Assets: u.assets, Version: u.versionForAnyone(), Code: r.PathValue("code")}
 	u.signedInVisitor(r, &p)
 	render(w, r, http.StatusOK, pages.Invite(p))
 }
@@ -58,7 +58,7 @@ func (u *UI) joinOrg(w http.ResponseWriter, r *http.Request, q *request) {
 			internalError(w, err)
 			return
 		}
-		render(w, r, status, pages.Invite(pages.InviteProps{Assets: u.assets, Version: u.version, Code: code,
+		render(w, r, status, pages.Invite(pages.InviteProps{Assets: u.assets, Version: u.versionForAnyone(), Code: code,
 			Account: q.actor.Name, CSRF: q.csrf(), JoinMessage: msg}))
 		return
 	}
@@ -83,7 +83,7 @@ func (u *UI) acceptInvite(w http.ResponseWriter, r *http.Request, _ *request) {
 			internalError(w, err)
 			return
 		}
-		p := pages.InviteProps{Assets: u.assets, Version: u.version, Code: code, Name: name, Message: msg}
+		p := pages.InviteProps{Assets: u.assets, Version: u.versionForAnyone(), Code: code, Name: name, Message: msg}
 		u.signedInVisitor(r, &p)
 		render(w, r, status, pages.Invite(p))
 		return
@@ -129,7 +129,7 @@ func (u *UI) enrol(w http.ResponseWriter, r *http.Request, _ *request) {
 // renderEnrol renders the authenticator page, with the URI's QR code when
 // it carries one. A URI the encoder cannot hold is shown as text only.
 func (u *UI) renderEnrol(w http.ResponseWriter, r *http.Request, code int, p pages.EnrolProps) {
-	p.Assets, p.Version = u.assets, u.version
+	p.Assets, p.Version = u.assets, u.versionForAnyone()
 	if p.URI != "" {
 		svg, err := qr.SVG(p.URI)
 		if err != nil {

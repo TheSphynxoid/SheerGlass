@@ -27,6 +27,8 @@ jobs:
       - run: go test -tags docker -timeout 15m ./internal/runtime/docker/ ./internal/ingress/
       # Builds everything but the signature; the signing key is not in this job.
       - run: sh scripts/release.sh build "$GITHUB_REF_NAME"
+      # Servers on older releases must be able to install this one.
+      - run: sh scripts/compat-release.sh --dist dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -71,8 +73,31 @@ jobs:
           cache: false
       - run: sh scripts/test-shards.sh -race -timeout 20m others ./internal/api
 
+  # The CLI runs on people's own computers, and replaces its own program
+  # there (sheerglass self-update). Some of its tests are for Windows or macOS
+  # alone, so the other jobs never run them.
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./cmd/sheerglass/ ./internal/cli/ ./internal/release/
+      - run: go test -timeout 15m ./internal/cli/ ./internal/release/
+
   publish:
-    needs: [build, race-api, race]
+    needs: [build, race-api, race, cli]
     environment: release
     runs-on: ubuntu-latest
     permissions:
@@ -88,9 +113,14 @@ jobs:
           cache: false
       # The build job ran every test and dependency, so nothing it made is
       # run in this job, which holds the key. The tool is built before the
-      # artifact is there, and the artifact stays out of the checkout.
+      # artifact is there, and the artifact stays out of the checkout and of
+      # the tool's folder. The tool's hash is checked again before it runs.
       - name: Build the release tool
-        run: go build -o "$RUNNER_TEMP/releasesign" ./tools/releasesign
+        id: tool
+        run: |
+          mkdir "$RUNNER_TEMP/tool"
+          go build -o "$RUNNER_TEMP/tool/releasesign" ./tools/releasesign
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/tool/releasesign" | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
@@ -104,20 +134,44 @@ jobs:
             sheerglass-linux-amd64 sheerglass-linux-arm64 \
             sheerglass-darwin-amd64 sheerglass-darwin-arm64 \
             sheerglass-windows-amd64.exe \
-            release.json SHA256SUMS signing-keys.pub signing-keys.pub.sig; do
+            release.json SHA256SUMS signing-keys.pub signing-keys.pub.sig \
+            security-notice.json; do
             test -f "$RUNNER_TEMP/artifact/dist/$f"
             test ! -L "$RUNNER_TEMP/artifact/dist/$f"
             cp "$RUNNER_TEMP/artifact/dist/$f" dist/
           done
           test ! -L "$RUNNER_TEMP/artifact/release-notes.md"
           cp "$RUNNER_TEMP/artifact/release-notes.md" "$RUNNER_TEMP/"
+      - name: The notice is the tag's own
+        run: git show "$GITHUB_SHA:release/security.json" | cmp - dist/security-notice.json
+      # The approval can come days after the build, and a newer release or
+      # list in between, and the tag can have moved. This job starts after it
+      # and has fetched the tags. Of an annotated tag, the last line that
+      # ls-remote prints is the commit.
+      - name: Check the rules again
+        env:
+          TOOL_SHA256: ${{ steps.tool.outputs.sha256 }}
+        run: |
+          echo "$TOOL_SHA256  $RUNNER_TEMP/tool/releasesign" | sha256sum -c -
+          at=$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME" "refs/tags/$GITHUB_REF_NAME^{}" | tail -n 1 | cut -f 1)
+          echo "The tag points to ${at:-nothing}, and this job signs $GITHUB_SHA"
+          test "$at" = "$GITHUB_SHA"
+          "$RUNNER_TEMP/tool/releasesign" patch-rule --tag "$GITHUB_REF_NAME"
+          "$RUNNER_TEMP/tool/releasesign" branch-rule --tag "$GITHUB_REF_NAME"
+          "$RUNNER_TEMP/tool/releasesign" notice-rule --tag "$GITHUB_REF_NAME"
       - name: Sign
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: '"$RUNNER_TEMP/releasesign" sign --key-env RELEASE_SIGNING_KEY dist/SHA256SUMS'
+          TOOL_SHA256: ${{ steps.tool.outputs.sha256 }}
+        run: |
+          echo "$TOOL_SHA256  $RUNNER_TEMP/tool/releasesign" | sha256sum -c -
+          "$RUNNER_TEMP/tool/releasesign" sign --key-env RELEASE_SIGNING_KEY dist/SHA256SUMS
       - name: Verify the signature chain
-        run: '"$RUNNER_TEMP/releasesign" verify --dir dist --version "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"'
+        run: '"$RUNNER_TEMP/tool/releasesign" verify --dir dist --version "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"'
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+        # A patch of an older minor must not become GitHub's "Latest".
+        run: |
+          latest=$("$RUNNER_TEMP/tool/releasesign" is-latest --tag "$GITHUB_REF_NAME")
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest="$latest" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"

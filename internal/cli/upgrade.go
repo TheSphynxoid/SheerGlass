@@ -34,10 +34,12 @@ const upgradeUnit = "sheerglass-upgrade"
 // then the agent, each health-checked and rolled back on failure.
 func (c *CLI) upgrade(ctx context.Context, args []string) error {
 	f := c.newFlags("upgrade", "upgrade [--to vX.Y.Z] [--yes] [--no-wait]   (ask the box to install a signed release; default: the latest)\n"+
+		"       sheerglass upgrade --check [--no-wait]   (ask the box to look for new releases now; installs nothing)\n"+
 		"       sheerglass upgrade --ssh <user@host> [--server-only|--agent-only] [--allow-downgrade] [--from <dir>]   (recovery: copy this build over SSH, as before)")
 	to := f.String("to", "", "the release to install, vX.Y.Z (default: the latest the box knows)")
 	yes := f.Bool("yes", false, "do not ask for confirmation")
 	noWait := f.Bool("no-wait", false, "return once the box has the request")
+	check := f.Bool("check", false, "ask the box to look for new releases now, and install nothing")
 	target := f.String("ssh", "", "the box, as for ssh: user@host")
 	from := f.String("from", "", "directory holding the Linux sheerglassd and sheerglass-agent (default: bin/linux-<arch> next to this CLI's directory)")
 	serverOnly := f.Bool("server-only", false, "upgrade only sheerglassd")
@@ -49,6 +51,12 @@ func (c *CLI) upgrade(ctx context.Context, args []string) error {
 	}
 	if len(pos) != 0 || (*serverOnly && *agentOnly) {
 		return f.usageError()
+	}
+	if *check {
+		if *to != "" || *yes || *target != "" || *from != "" || *serverOnly || *agentOnly || *allowDowngrade {
+			return f.usageError()
+		}
+		return c.upgradeCheck(ctx, f, *noWait)
 	}
 	if *target == "" {
 		if *serverOnly || *agentOnly || *allowDowngrade || *from != "" {

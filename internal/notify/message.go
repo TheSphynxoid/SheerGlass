@@ -70,6 +70,13 @@ func Title(e Event) string {
 		t = "channel " + s + " was turned off"
 	case UpgradeAvailable:
 		t = "SheerGlass " + s + " is available"
+	case SecurityAffected:
+		t = "this server has a known security problem, " + s
+		if node != "" {
+			t = "agent on " + node + ": known security problem, " + s
+		}
+	case SecurityFixed:
+		t = "security problem " + s + " is fixed"
 	default:
 		t = string(e.Kind) + ": " + s
 	}

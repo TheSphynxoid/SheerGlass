@@ -38,7 +38,7 @@ func (c *CLI) secret(ctx context.Context, args []string) error {
 				func(cl *api.Client, p []string, plan string) error { return cl.DeleteSecret(ctx, p[0], p[1], plan) })
 		}
 	}
-	return errors.New("usage: sheerglass secret set|fill|reveal|list|delete <app> [<NAME>]")
+	return unknownSub(args, errors.New("usage: sheerglass secret set|fill|reveal|list|delete <app> [<NAME>]"))
 }
 
 // secretDelete is "<what> <args>" (n of them, the secret's name last): it
@@ -201,7 +201,7 @@ func (c *CLI) secretScoped(ctx context.Context, what string, args []string, set 
 			func(cl *api.Client, p []string, digest string) error { return del(cl, ctx, p[0], digest) })
 	}
 	if len(args) == 0 || args[0] != "set" {
-		return errors.New("usage: sheerglass " + what + " set <NAME> (value on stdin) | delete <NAME>")
+		return unknownSub(args, errors.New("usage: sheerglass "+what+" set <NAME> (value on stdin) | delete <NAME>"))
 	}
 	f := c.newFlags(what+" set", what+" set <NAME> (value on stdin)")
 	pos, err := f.parse(args[1:])

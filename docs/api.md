@@ -14,6 +14,16 @@ does.
   sends only the fields of the server's version (check `GET /v1/info`).
 - A token goes in `Authorization: Bearer <token>`.
 - A success is `200` with a JSON body, or `204` with none.
+- Every answer under `/v1/` has `Cache-Control: no-store`.
+- A success for a token that an organisation, account or operator route
+  admits carries the server's version in `Sheerglass-Server-Version`, on both
+  listeners. A refusal never does, so nobody learns the version without a
+  valid token.
+- `GET /llms.txt` and the documents it links need no token. This page,
+  `llms.txt` and the guide begin with one line that names their release and a
+  fingerprint of the documents' text. On the public entry a caller without a
+  valid token or a browser that is signed in gets only the fingerprint, and `/docs/changes.md` (what changed
+  in each release) answers `401`.
 
 ## Errors
 
@@ -78,8 +88,9 @@ v0.16.x or older sends no `code`; a client then has only the status.
 - `routes` lists every route the listener that answered serves, as
   `METHOD /pattern`. Before using a route newer than the oldest server it
   talks to, a client checks it is listed. A listener answers a route it does
-  not serve with `404` and code `unknown_route`; the CLI then says the
-  server is likely older than it.
+  not serve with `404` and code `unknown_route`; the CLI then asks
+  `GET /v1/info` and says which of the two is older.
+  [changes.md](changes.md) says what each release changed.
 
 ## The reference
 

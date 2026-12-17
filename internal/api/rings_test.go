@@ -21,7 +21,7 @@ import (
 func TestPlatformRoutesNeedOperator(t *testing.T) {
 	// Operator routes outside /v1/platform/ until R2 moves them. A new entry
 	// here is a decision, not a convenience: it fails this test.
-	r2 := []string{"POST /v1/upgrades", "POST /v1/update", "POST /v1/join-tokens"}
+	r2 := []string{"POST /v1/upgrades", "POST /v1/update", "POST /v1/update/check", "POST /v1/join-tokens"}
 	for _, rt := range routeTable {
 		_, path, _ := strings.Cut(rt.pattern, " ")
 		if strings.HasPrefix(path, "/v1/platform/") {

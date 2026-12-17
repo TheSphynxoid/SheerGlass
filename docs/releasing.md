@@ -4,12 +4,27 @@ SheerGlass versions follow [semantic versioning](https://semver.org):
 `vMAJOR.MINOR.PATCH`. Before 1.0, a MINOR release may change how things work
 (a milestone), and a PATCH release only fixes.
 
-A release is an annotated git tag on main:
+A release is an annotated git tag on main (a patch of an older minor: on its
+[maintenance branch](#patches-for-an-older-minor)). Push the branch, tag, check
+the tag against the rules a release must meet, then push the tag:
 
 ```sh
+git push origin main
 git tag -a v0.3.0 -m "v0.3.0: one-command upgrade"
-git push origin v0.3.0
+git fetch origin
+go run ./tools/releasesign patch-rule --tag v0.3.0 &&
+  go run ./tools/releasesign branch-rule --tag v0.3.0 &&
+  go run ./tools/releasesign notice-rule --tag v0.3.0 &&
+  git push origin v0.3.0
 ```
+
+The build checks the same rules and stops at the first that fails. A tag that
+fails one is never released: delete it, because its list of security fixes
+can stand in the way of the next release.
+
+**Never delete a published release or its tag, however bad it is.** That can't be
+undone. A tag without a release may go; a release may not. See "When a release is
+bad, or a job fails".
 
 A release that changes the tunnel connector (its image, command, health
 check or addresses) or how it is rolled gets one more check before it is
@@ -36,8 +51,11 @@ refused regardless. `sheerglass upgrade` without `--ssh` (the box upgrades
 itself) has no such flag: it only installs a release newer than the
 running one, and going back is `sheerglass rollback`.
 
-A release adds its row to the table below and names itself in the README's
-**Status** line, in the same commit (`internal/docs` checks the two agree).
+A release adds its row to the table below, names itself in the README's
+**Status** line and has its entry in [changes.md](changes.md), in the same
+commit (`internal/docs` checks that they agree). That entry says what somebody
+who operates SheerGlass must do differently, in a few short lines, or "Nothing
+to do differently."
 
 Released so far:
 
@@ -70,19 +88,35 @@ Released so far:
 | v0.17.4 | Security fix for agent approvals, no migration. An agent could word a request so that the approved action ran with a different value from the one shown. An agent's request that names a key twice in one JSON object, also in another case, is now refused (400). It affects v0.13.1 to v0.17.3: upgrade if agents use your organisation. People's own requests are unchanged |
 | v0.18.0 | Notifications and image cleanup. Migration 0023, so a minor release; the upgrade restarts no app container. SheerGlass says when something goes wrong, and when it is right again: a deploy, backup or job failed, a backup missed, a service down, restarting or unhealthy, a node down, a token or the public certificate expiring, a disk filling up, a cleanup failed, a new release. Each person has an inbox (`sheerglass notifications`, the bell in the web UI) and can verify an email address (`sheerglass account email`) and mute kinds. An organisation adds channels (chat and push services, or a signed webhook; `notify channels`) and rules that say who hears what (`notify rules`), with two rules to start from; operators have the box's own channels (`platform notify channels`) and set the mail server (`smtp.*`). Private addresses are refused unless an operator lists the host (`notify.allowed_private_hosts`). Once a node's Docker disk is fuller than `cleanup.threshold`, its agent removes images that SheerGlass pulled and nothing needs, never in the first 7 days (`cleanup.*`, `sheerglass platform cleanup`). Errors are in SheerGlass's own words: what Docker says of a failed container, run or cleanup is replaced by the reason it means and no longer stored, audited or shown, and the errors of backups and imports are kept without secret values. An agent's settings save now waits for approval unless the setting is on a short safe list, and an approval shows where a masked address sends to. An agent's deploy that pins, changes or drops a network's address range (`ipv4_subnet`, `ipv6_subnet`) waits for approval too, and the approval names the network and the range; so does one that changes where a service runs (`placement`, or a node that no longer fits it), one that removes a service, a volume or a database, one that turns backups off or changes their schedule or off-box target, and one that changes a database's version or a volume's `owner`. Changing the host of `registry`, or `registry.username`, needs the pull token again in the same save, from everyone. The Updates page, the CLI and automatic patches find the newest patch of the running minor, also when a newer minor is out. `sheerglassd` refuses a state database from a newer release before it writes anything. CPU figures are right with every version of the metrics collector: from v0.150.0 of it on they were far too low. Upgrade every node's agent: an older one reports no disk use and no restarts, and cleans up nothing |
 | v0.18.1 | Fixes, no migration. Upgrade the server and every node's agent: the fix for health checks is in the agent. On Docker 25 to 28, a deploy of a service with a health check waited until it timed out, because those versions list no health; SheerGlass now reads it from the container itself. After the upgrade, deployments still waiting there finish, a service that has been unhealthy for a long time alerts at once, and a `HEALTHCHECK` in an image counts too. A stopped service with a health check alerts once, as down, and no longer as unhealthy as well. SheerGlass needs Docker 25 or newer, and the docs say so; nothing new is refused on an older one. A command, deploy, secret or override under an app's former name does nothing and answers with the name the app has now (still a 404 `not_found`, now with `renamed_to`), so a project or an agent that kept the old name no longer makes a second app by accident. A new app on a name that another app once had needs `--new-app` (`"new_app": true` in the API), which waits for approval when an agent asks; a script that renames an app and deploys a new one under its old name has to add it. Renaming an app back works, also when a refused deploy left its old name behind. `audit --app <former name>` is an error (exit 3) instead of an empty list. An upgrade that was cut off and left a status dated in the future no longer blocks the next one. The Secrets page no longer lists a group for the notification channels |
+| v0.19.0 | Security updates. **Before you upgrade a server behind a strict firewall, let it reach `github.com` and `release-assets.githubusercontent.com` as well as `api.github.com`**: the regular check now downloads a file too, and without them the server soon says that it does not know whether it is safe (see "Upgrading to v0.19.0 (security updates)" in docs/install.md). Every release carries a signed list of all security fixes so far, and each server compares its own version with it every 6 hours. A server with a known problem says so until it is updated: a critical alert to the operators and the box channels, a red banner on every page of the private address, and warnings in `sheerglass status` and `sheerglass upgrade`, each with the version that fixes it. "Not known" is a warning, never "safe". A server set up with v0.19.0 or later installs patch releases by itself (`updates.auto_patch`); an existing one keeps its setting. Also: "Check now" on the Updates page and `sheerglass upgrade --check` look for a new release at once; `sheerglass self-update` updates the CLI on your computer, from the signed release; `sheerglass docs` prints the documents of the server in use, which name their release, and `sheerglass docs changes` says what is different since the release an agent knows; `sheerglass.exe` has its icon, name and version in Windows' file properties; docs/install.md says how to remove SheerGlass from a box, step by step; and an upgrade that was cut off is recognised also after the server's clock was wrong, so the next one can start |
 
 ## How a release is built
 
 Pushing a tag `vX.Y.Z` starts `.github/workflows/release.yml`. It vets and
 tests the code (the plain run, the race detector, and the tests tagged
 `docker` against the runner's Docker), then in a build job (no secrets, read-only) runs
-`sh scripts/release.sh build <tag>`: every binary, `release.json` and an
-unsigned `SHA256SUMS`. A second job, the only one that sees the signing key,
-signs `SHA256SUMS`, checks the whole signature chain against the built-in root
-keys (`releasesign verify`), and publishes the GitHub Release (`gh release
-create`; notes from the tag's row in the table above, or "Release <tag>" if
-there is none). The script refuses a checkout that is not clean and exactly at
-the tag, and one where the build changed a tracked file.
+`sh scripts/release.sh build <tag>`: every binary, `release.json`, the
+security notice and an unsigned `SHA256SUMS`, and checks that servers on
+v0.17.4 and v0.18.0 would take the result (`sh scripts/compat-release.sh`).
+Other jobs run the race detector, and the CLI's tests on Windows and macOS,
+where `sheerglass self-update` replaces a running program.
+
+A last job, the only one that sees the signing key, starts once all of them have
+ended well (`TestPublishWaitsForEveryJob`) and the owner approves. It runs nothing that the build made, because a bad test or dependency
+there could otherwise take the key: it builds the release tool from the tag
+before it fetches the build, unpacks that outside the checkout and takes the
+release's files by name (`TestSigningJobRunsNothingFromTheBuild`). It keeps the
+tool's hash from before the fetch and checks it before the tool first runs and
+again before it gets the key. It compares the notice with the commit's, checks
+that the tag still points to the commit it signs, and checks the rules again,
+with the tags of that moment. Then it signs `SHA256SUMS`, checks the whole signature chain against the
+built-in root keys (`releasesign verify`), and publishes the GitHub Release (`gh
+release create`). The release's notes are the tag's row in the table above, or
+"Release <tag>" if there is none, and then what the security notice says about
+each problem the release fixes or limits.
+
+`release.sh` refuses a checkout that is not clean and exactly at the tag, and
+one where the build changed a tracked file.
 
 The runner has one version of Docker. After a change to the Docker driver, run
 its tagged tests on Docker 25 and 28 too, in throwaway Docker-in-Docker
@@ -97,16 +131,432 @@ The release holds these assets:
 - `sheerglassd-linux-amd64`, `sheerglassd-linux-arm64`
 - `sheerglass-agent-linux-amd64`, `sheerglass-agent-linux-arm64`
 - `sheerglass-linux-amd64`, `sheerglass-linux-arm64`, `sheerglass-darwin-amd64`,
-  `sheerglass-darwin-arm64`, `sheerglass-windows-amd64.exe` (the CLI)
+  `sheerglass-darwin-arm64`, `sheerglass-windows-amd64.exe` (the CLI; its icon
+  and the version in its file properties come from `tools/winres`)
 - `release.json`: the version, the git commit and the database schema number
+- `security-notice.json`: the list of every security fix so far
 - `SHA256SUMS` and `SHA256SUMS.sig`
 - `signing-keys.pub` and `signing-keys.pub.sig`
+
+### When a release is bad, or a job fails
+
+**A published release is bad: leave it there, and release the next patch.** Don't
+delete it or its tag, and don't turn it into a draft or a pre-release:
+
+- GitHub keeps the tag name of a deleted
+  [immutable release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+  blocked for good, so the version can never be published again.
+- Servers that run it, or have seen its security notice, no longer find it. They
+  say `older`, "Somebody may be hiding newer ones", until they get a newer
+  release. That alarm is false, and nobody can call it back.
+
+Instead, at once:
+
+1. Put a warning at the top of its notes on GitHub. Title and notes can still be
+   changed; the files can't.
+2. Take the bad change back on its branch (`git revert`) and release that as the
+   next patch, v0.19.2 after v0.19.1. Until then servers go on being offered the
+   bad one, and those with automatic patches install it. They never go back by
+   themselves to an older one.
+3. If the bad release has a security flaw, it is a security fix: follow "The order
+   of a security fix".
+
+**Nothing is published yet, and a job failed.** First look at the releases page,
+signed in, so that you see drafts too.
+
+| What you find | What to do |
+|---|---|
+| The release is published; only the job's answer was lost | Nothing. Don't run the job again |
+| A draft of it, left by a cut-off upload | Delete the draft (nobody has seen it), then go on with the next lines |
+| The job stopped for a reason outside the commit: network, GitHub, a runner, a wrong `RELEASE_SIGNING_KEY` | Correct that, then "Re-run failed jobs" |
+| "Check the rules again" names a stray tag, one that was never released | Delete that tag, then "Re-run failed jobs" |
+| A test, a build step or a rule fails because of what is in the commit | Delete the tag, correct it, tag again: the whole build |
+| The tag was moved, or the run is older than 30 days | Delete the tag and push it again: the whole build |
+
+"Re-run failed jobs", in the run on GitHub or with
+`gh run rerun <run id> --failed`, uses the same commit and tag. If only the
+publishing job failed, it takes the files that the build job saved, so it needs
+minutes and no new tests. It checks the rules and the signature chain again, and
+may ask for the approval again. Use it whenever nothing in the commit has to
+change. With a security fix, that is the fastest way out: the problem is already
+public.
 
 ### The patch rule
 
 A patch release (`vX.Y.Z` with Z above 0) may not carry a database migration:
 `releasesign patch-rule` fails the build if `internal/store/migrations`
 differs from `vX.Y.0`. A change that needs a migration is a minor release.
+
+### The branch rule
+
+`releasesign branch-rule` fails the build unless the tag is on the branch its
+version is released from, as pushed to GitHub: `main` for the newest minor,
+`release/vX.Y` once a newer minor has a tag. The tag must contain the release
+before it in its own minor, and no newer release. It warns, in the summary of
+the workflow's run, when an older minor gets a patch after the 30 days that
+`SECURITY.md` promises, or when two newer minors are out.
+
+### The security notice
+
+`release/security.json` lists every security fix and the versions each flaw
+is in. Every release carries it as `security-notice.json`, signed through
+`SHA256SUMS`, and it is built into the server. The comment at the top of
+`internal/release/sign.go` says what may change in its format. To add a flaw:
+
+1. Find the commit that brought it in, and add a line with the flaw's id and
+   that commit to `release/security-origins.txt`. Did it come back after a
+   fix, or was it copied to an older minor? Add a line for that commit too.
+   If the older minor got the copy and its correction before its next release,
+   no release of it had the flaw. Then write
+   `SG-2026-002 <copy> harmless <correction> <a short reason>`. The correction
+   is the full commit of the one on `main`, if the older minor got it by
+   `git cherry-pick -x`, or else the older minor's own. If the copy already
+   holds the correction, name the copy twice.
+2. `affected`: ranges with both ends included, from the first release with
+   that commit up to the release before each fix.
+3. `fixed`: the first release with the fix in each minor that gets one. Also
+   vX.Y.0, if it does not have the flaw and `fixed_from` names it, or an affected
+   release of that minor comes later.
+4. `fixed_from`: look at the newest tag. If it doesn't have the fix, write
+   `""`. Otherwise name the release in which the newest minor got it. From
+   there on, every higher version counts as safe.
+5. `limited`: the releases that make the problem smaller and don't fix it. They
+   are still affected, so they stay inside a range, and their servers still warn.
+   Every later release of that minor without the fix has the limit too: add it as
+   well. Leave the key out if there is none.
+6. `do`: what people should do, in each supported minor. If one has neither a fix
+   nor a limit, name it: "On v0.18, upgrade to v0.19.1."
+7. Raise `serial` by one. Never take an entry out. While a flaw has no fix,
+   every new release extends its range.
+8. Name the id in the fixed release's row in the table above, and in that of one
+   that limits the problem.
+
+`releasesign notice-rule` fails the build if the list does not fit the tags:
+
+- a release whose history has the flaw's commit, and no version listed as fixed
+  after it, must be in a range, and no other release may be. A higher number is
+  no proof of a fix: v0.19.0 may be older than the fix in v0.18.5;
+- servers on the release being made, or on any release of the two newest
+  minors, must be able to tell whether they are affected;
+- `fixed_from` may be `""` only while one of those two minors is still affected;
+- a `git cherry-pick -x` of a commit that brought the flaw in must be in
+  `security-origins.txt` too, also when it is harmless;
+- every release with a harmless copy must have the named correction, or a
+  `cherry-pick -x` of it, and have got it after the copy;
+- every key must be one the format has, and every id in `security-origins.txt`
+  one of the list;
+- `serial` is one higher than in the list before it if anything changed, and
+  the same if nothing did. No entry is gone or has become another flaw (another
+  title and other commits), and no other tag has a newer list;
+- a fixed release's row in the table names the flaw.
+
+It warns, in the summary of the workflow's run, so read that before approving:
+
+- a copy is marked harmless, and the list before had no such mark or another
+  one. Check that the commit named as the correction really corrects the flaw:
+  if not, servers with the copy are told that they are safe;
+- an entry newly names as fixed a release that was out before and has the
+  flaw's commit;
+- an entry no longer calls a release affected that the list before it did;
+- the newest release of a supported minor still has the flaw, isn't in `limited`,
+  and `do` doesn't name that minor (as `v0.18`);
+- a release has no list, though it was made after the first one that has;
+- the list reaches 128 KiB or 250 fixes, half of what servers accept.
+
+**What it cannot prove, so check it yourself:** that the commits in
+`security-origins.txt` are the right ones and none is missing, above all when a
+flaw came back in a later patch, and that each release in `fixed` really has the
+fix. A copy made without `cherry-pick -x`, or rewritten, leaves no trace that a
+tool could follow.
+
+**Tags.** The rules compare with the tags there are:
+
+- They can't see a tag that was deleted or moved. On GitHub, let only the owner
+  create, move or delete `v*` tags.
+- A stray tag with a high version can refuse a release, or keep one from
+  becoming GitHub's "Latest", which the quick check of servers on v0.17 reads.
+  The same happens while a newer tag exists whose release failed. Delete a stray
+  tag; after a failed release, finish that one first or mark the latest release
+  by hand.
+
+`releasesign notice-notes --tag <tag>` prints the security section of the
+release's notes, which `release.sh` adds to them: each problem that the release
+fixes, limits, or still has.
+
+### The order of a security fix
+
+The release notes, the notice and the advisory on GitHub all come from the
+entry in `release/security.json`, so write the texts there and nowhere else.
+Everyone can read this repository: from the push in step 4 on, the problem is
+public. Until then nothing about it leaves your machine but the private draft.
+
+The steps name one fix for two minors, v0.19.1 and v0.18.5. With one minor, leave
+out the other. You need `gh`, signed in as someone who manages the repository's
+security advisories, and for step 3 a Linux machine of your own with Docker, Go
+and a C compiler.
+
+**Work in a clone of its own,** from the first commit to the push in step 4. In
+your usual checkout, any `git push origin main`, or a push with `--tags`, would
+give the problem away.
+
+```sh
+git clone https://github.com/TheSphynxoid/SheerGlass.git sg-fix && cd sg-fix
+git switch release/v0.18 && git switch main
+```
+
+1. **Make the draft.** Write the entry ("The security notice", above), without
+   `advisory`, then:
+
+   ```sh
+   sh scripts/advisory.sh draft SG-2026-002
+   ```
+
+   It shows the text, asks, makes a draft that only maintainers see, and prints
+   its id. Put that in the entry: `"advisory": "GHSA-…"`. Run `draft` again
+   whenever the entry changes.
+
+   If the problem was reported on GitHub, the report is the advisory. First save
+   the reporter's text somewhere private, because `draft` replaces it. Then
+   accept the report as a draft on GitHub, put its id in the entry, and run
+   `draft`. Before it asks, it shows the title and the start of the text it
+   replaces: check that they are about this problem.
+2. **Review the fix without publishing it.** Commit it and the entry in this
+   clone, on `main` and on `release/v0.18` ("Patches for an older minor",
+   below). No push, no pull request, and no commit message or branch name that
+   tells what the problem is.
+3. **Tag, and run the whole build here first.** A build that fails on GitHub
+   fails when the fix is already public. A second clone, made from this one,
+   sees your branches as if they were pushed, so every rule can run:
+
+   ```sh
+   git tag -a v0.19.1 -m "v0.19.1" main &&
+   git tag -a v0.18.5 -m "v0.18.5" release/v0.18 &&
+   git clone . ../sg-fix-check && cd ../sg-fix-check &&
+   for t in v0.18.5 v0.19.1; do
+     git checkout -q $t && go vet ./... && go test ./... &&
+       sh scripts/test-shards.sh -race -timeout 25m ./internal/api 4 &&
+       sh scripts/test-shards.sh -race -timeout 25m others ./internal/api &&
+       go test -tags docker -timeout 15m ./internal/runtime/docker/ ./internal/ingress/ &&
+       sh scripts/release.sh build $t && sh scripts/compat-release.sh --dist dist &&
+       echo "$t: ready" || { echo "$t: STOP"; break; }
+   done
+   cd ../sg-fix
+   ```
+
+   These are the commands of the jobs before `publish` in
+   `.github/workflows/release.yml`; if the tag's own file has others, run those.
+   Only the job `cli` is missing: it needs Windows and macOS. If the fix touches
+   the CLI, run its two commands on such a computer too. Go on only when every tag
+   says `ready`, and read the warnings of `notice-rule`. After a `STOP`, delete
+   both tags (`git tag -d`) and `../sg-fix-check`, correct it, and repeat this
+   step.
+4. **Push everything at once:**
+
+   ```sh
+   git push --atomic origin main release/v0.18 v0.18.5 v0.19.1
+   ```
+
+   If it is refused because somebody pushed meanwhile, nothing was pushed. Delete
+   both tags (`git tag -d`) and `../sg-fix-check`, take their commits in, and
+   repeat step 3: the old tags don't hold their commits.
+
+   **Approve nothing until every job before `publish` is green, for every tag.**
+   GitHub asks for the approval of a tag only then. Wait until it asks for all of
+   them, and also until the `test` run of both branches is green: it has checks
+   that the release doesn't repeat, such as the one for known vulnerabilities. A
+   red one there is for you to judge. Then approve all of them, the older minor
+   first. A release on its own would name a problem that the other version still
+   has.
+
+   If a job fails after all, the fix is public without a release, so be quick. "When a release is bad, or a job fails", above,
+   says whether "Re-run failed jobs" is enough. If the commit must change, delete
+   that tag on GitHub and in the clone, and `../sg-fix-check`, correct it, and
+   repeat steps 3 and 4 for it. Never delete a release that is published. Leave
+   the advisory a draft until every release is out.
+5. **Publish the advisory** as soon as both releases are there, then compare:
+
+   ```sh
+   sh scripts/advisory.sh publish SG-2026-002
+   sh scripts/advisory.sh check SG-2026-002
+   ```
+
+   `publish` refuses while a version in `fixed` isn't published, shows the text
+   and asks. If the newest version has no fix yet, it says so before it asks.
+   `check` compares the advisory, and the notes and the notice of each version in
+   `fixed`, with the entry, and sends nothing. Then delete both clones.
+
+**If step 5 fails,** nobody is left uninformed: the notice and the release notes
+already say everything. Read the reason and repeat the command. `publish` sends
+nothing if GitHub has it all, so running it twice does no harm. What `check` can
+find:
+
+- the advisory differs: run `publish` again, which corrects it;
+- a release's notes differ: somebody changed them. Correct them on GitHub
+  (`releasesign notice-notes --tag <tag>` prints the section);
+- a release's notice differs: your checkout isn't the released one. Update it;
+- no published release has the entry as it is here in the newest list: your
+  checkout is ahead of the releases, or the entry went back to an older text.
+  See below;
+- "has an older list" is no failure: that release came before the entry's last
+  change and can't know of it.
+
+**To correct an entry later,** change it, raise `serial`, and release that as any
+other release. A signed notice is never changed. Once the new release is
+published, run `publish` and `check` again: they accept the entry from the newest
+release of either supported minor.
+
+**An advisory for a problem without a fix,** because it is already being used or
+because the fix takes longer, is published by hand: make the draft as in step 1,
+then publish it on GitHub's page. `advisory.sh publish` refuses until a version is
+in `fixed`; from then on it brings the advisory up to date.
+
+### When the fix needs a migration
+
+A patch carries no migration, so such a fix can only come in a new minor, which no
+server installs by itself. A patch that limits the problem goes first. The steps
+are those of "The order of a security fix", twice. Here v0.18 and v0.19 are
+supported, and the fix comes in v0.20.0.
+
+**First the limit,** v0.18.6 and v0.19.2:
+
+1. Make the smallest change without a migration that closes the way in, or most of
+   it: refuse the request, switch the feature off. On `main` first, then on
+   `release/v0.18`. If a minor can't get one, leave it out of `limited` and tell
+   its people in `do` what to do instead.
+2. In the entry: ranges up to v0.18.6 and v0.19.2, both included (one range, if
+   everything before has the flaw); `"fixed": []`; `"fixed_from": ""`;
+   `"limited": ["v0.18.6", "v0.19.2"]`. `do` says to install them, what is still
+   possible afterwards, and that the fix follows in a new minor.
+3. Steps 1 to 4 of the order. The release notes say "limits this problem and is
+   still affected", and servers go on warning after the update. That is right.
+4. Instead of step 5, publish the draft by hand on GitHub's page, as soon as both
+   releases are there.
+
+**Then the fix,** v0.20.0 from `main`, with the migration:
+
+1. In the entry: `"fixed": ["v0.20.0"]`, `"fixed_from": "v0.20.0"`. The ranges and
+   `limited` stay. If v0.19 had another patch meanwhile, it belongs in both. `do`
+   says to upgrade to v0.20.0 by hand, also on v0.19.
+2. Steps 2 to 5 of the order, with one tag. `advisory.sh publish` works now.
+3. The same day, make `release/v0.19` ("Patches for an older minor").
+
+If the limit fails somewhere on the way, nothing is lost but time. Don't hold it
+back until the fix is ready.
+
+### Patches for an older minor
+
+A serious security fix also goes to the minor before the newest, for 30 days.
+
+1. **Make the branch on the day the next minor is released,** not on the day of
+   the first fix: then there is no time for it. From the newest tag of that minor:
+
+   ```sh
+   git clone https://github.com/TheSphynxoid/SheerGlass.git sg-branch && cd sg-branch
+   git switch -c release/v0.19 v0.19.3
+   git push origin release/v0.19
+   ```
+
+   `release/v0.18` alone needs a first commit as well: see "The branch for v0.18".
+2. Fix on `main` first, then `git cherry-pick -x` onto the branch. A fix that
+   differs there gets its own review.
+3. Commit the same `release/security.json`, byte for byte, and
+   `release/security-origins.txt` on both branches, and the release's row in
+   the table above, in version order. On `main` add the older minor's row too.
+4. Push both branches and both tags together, as in "The order of a security
+   fix". Approve the older minor first. It doesn't become GitHub's "Latest"
+   release, also if it is published last.
+5. After 30 days the branch takes no more fixes. It stays.
+
+#### The branch for v0.18
+
+The v0.18 releases are from before the security notice, so their branch needs the
+notice and today's release tools first. They change nothing that a server does. Do
+this on the day v0.19.0 is released, when its tag is there, on a Linux machine with
+Go and a C compiler. Run all the blocks in the same shell. The first one begins at
+the newest v0.18 tag, whichever that is:
+
+```sh
+git clone https://github.com/TheSphynxoid/SheerGlass.git sg-branch && cd sg-branch &&
+old=$(git tag -l 'v0.18.*' --sort=-v:refname | head -n 1) &&
+next=v0.18.$((${old##*.} + 1)) &&
+git switch -c release/v0.18 "$old" &&
+git checkout v0.19.0 -- \
+  .github/workflows/release.yml .github/workflows/test.yml \
+  scripts/release.sh scripts/compat-release.sh scripts/advisory.sh \
+  scripts/test-shards.sh internal/store/storetest/storetest.go \
+  tools/releasesign tools/testshards docs.go \
+  release/security.json release/security-origins.txt \
+  internal/release/notice.go internal/release/notice_test.go \
+  internal/release/testdata/notice_format1.json internal/release/sign.go &&
+for f in release.yml test.yml; do
+  sed -i -e '/^  # The CLI runs on people/,/^$/d' \
+    -e '/^    needs:/s/, cli\]/]/' .github/workflows/$f
+done &&
+git add .github/workflows &&
+echo "from $old, for $next" &&
+git diff --cached --name-only -- '*.go' ':!tools' ':!*_test.go'
+```
+
+After the line with the two versions, it must print these four names and no other:
+
+```
+docs.go
+internal/release/notice.go
+internal/release/sign.go
+internal/store/storetest/storetest.go
+```
+
+- `docs.go` builds the list in, `notice.go` reads it, and no program of v0.18 uses
+  either. `sign.go` differs only in its comment. `storetest.go` is for tests alone:
+  they no longer wait for the disk, and the workflows' time limits count on that.
+- **Never take all of `internal/release`.** Its `fetch.go` is the code that
+  downloads an upgrade as root, and v0.19's is another one. If `fetch.go` or any
+  other name is printed, start again in a new clone.
+- The `sed` takes out the job `cli`, for `sheerglass self-update`, which v0.18
+  doesn't have. `publish` then no longer waits for it.
+- `docs/releasing.md` stays v0.18's own and gets only rows. The guide to follow is
+  the one on `main`.
+
+Then check, commit, and try the rules as if the next v0.18 release were made now.
+The tag is only for the trial and is never pushed:
+
+```sh
+go vet ./... && GOOS=linux go vet ./cmd/... ./internal/upgrade/ &&
+  go test ./tools/... ./internal/release/ ./internal/docs/ &&
+  sh scripts/test-shards.sh -race ./internal/names 2 &&
+  sh scripts/compat-release.sh &&
+  git commit -s -m "release: the security notice and today's release tools" &&
+  git tag "$next" && git clone . ../sg-branch-check && cd ../sg-branch-check &&
+  go run ./tools/releasesign patch-rule --tag "$next" &&
+  go run ./tools/releasesign branch-rule --tag "$next" &&
+  go run ./tools/releasesign notice-rule --tag "$next" && echo ready
+```
+
+`TestWorkflowsNameWhatIsThere` in it checks that every script and package the
+workflows run has come along. If it names one, v0.19.0's workflows have grown since
+this list was written: start again with that file in the list.
+
+If it says `ready`, run the whole build once, while there is no hurry: the loop of
+step 3 in "The order of a security fix", with `for t in "$next"`, in
+`sg-branch-check`. It needs Docker as well. Then go back,
+delete the trial and push the branch, by its name alone:
+
+```sh
+cd ../sg-branch && git tag -d "$next" && rm -rf ../sg-branch-check &&
+  git push origin release/v0.18
+```
+
+If it doesn't, nothing has left your machine: read the error, delete both clones,
+and start again.
+
+A maintenance branch is no easier way to a signed release. Its tags start the
+same workflow, with the same rules and tests, and the signing key is in the
+same `release` environment, which needs the owner's approval for every tag. But
+a tag runs the workflow and the rules as they are in the tagged commit, so the
+rules catch mistakes, not someone who can push a commit and a tag. Against
+that stand the approval and GitHub's own rules: `release/v*` is protected like
+`main`, and the owner checks, before approving, that the commit is on that
+branch and that its workflow is the expected one.
 
 ### Keys
 
@@ -141,7 +591,11 @@ To rotate the root key (rare; do it before the old one is lost or suspected):
 add the new root public key as a second line of `internal/release/rootkeys.txt`
 and ship a release (a box trusts either root while both are listed), sign the
 bundle with the new root key, wait until the boxes have upgraded, then remove
-the old line. A box that pins `root_keys` in `release.yaml` needs that
+the old line. `scripts/compat-release.sh` signs with keys of its own, so it
+does not notice when older servers no longer trust the real ones. After any
+change to the root keys or the bundle, check by hand that a root key built into
+each release that should still upgrade has signed `release/signing-keys.pub`.
+A box that pins `root_keys` in `release.yaml` needs that
 file edited by hand. A lost root key with no second root means every box needs
 its pinned key changed by hand (see the follow-ups).
 
@@ -159,7 +613,7 @@ into it), with `<arch>` the box's (`amd64` for x86_64, `arm64` for aarch64):
 ```sh
 d=$(mktemp -d)                                   # the release, as published
 gh release download v0.5.0 --repo TheSphynxoid/SheerGlass --dir "$d"
-go run ./tools/releasesign verify --dir "$d" --version v0.5.0
+go run ./tools/releasesign verify --dir "$d" --version v0.5.0 --allow-no-notice
 s=$(mktemp -d)                                   # the two binaries, under the names the upgrade copies
 cp "$d/sheerglassd-linux-<arch>" "$s/sheerglassd"
 cp "$d/sheerglass-agent-linux-<arch>" "$s/sheerglass-agent"
@@ -170,6 +624,7 @@ ssh <user>@<box> sheerglassd version              # must print exactly v0.5.0
 `verify` checks the whole signature chain and that every file in the
 directory is listed in `SHA256SUMS` with the right digest, which is why the
 renamed copies go into a second directory rather than beside the originals.
+`--allow-no-notice` is for releases from before the security notice.
 Use a v0.5.0 CLI for the `upgrade` (the release's `sheerglass-<os>-<arch>`
 from the same directory will do). If `sheerglassd version` prints anything
 other than `v0.5.0`, stop: the box will refuse update requests.

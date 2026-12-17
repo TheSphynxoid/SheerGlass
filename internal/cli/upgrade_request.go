@@ -1,11 +1,11 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,26 +52,39 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 		return err
 	}
 	c.printLastUpgrade(info.Last)
+	if info.AutoPatchPaused != "" {
+		fmt.Fprintln(c.Stdout, oneLineCell(info.AutoPatchPaused))
+	}
 	target := to
+	named := ""
 	if target == "" {
+		named = c.printSecurity(info)
 		if info.Latest == "" || semver.Compare(info.Latest, info.Running) <= 0 {
-			fmt.Fprintln(c.Stdout, "no newer release is known; the box checks daily")
+			if info.Security != nil && len(info.Security.Fixes) > 0 && info.Security.Fixes[0].NotYours {
+				return nil // the server tells this organisation no release
+			}
+			if info.Security != nil && info.Security.CheckFailed {
+				fmt.Fprintln(c.Stdout, "no newer release is known, but there may be one: see above")
+				return nil
+			}
+			fmt.Fprintln(c.Stdout, "no newer release is known; the box checks every 6 hours, or now with sheerglass upgrade --check")
 			return nil
 		}
 		target = info.Latest
+		if s := info.Security; s != nil && len(s.Fixes) > 0 &&
+			!slices.ContainsFunc(s.Fixes, func(f api.SecurityFix) bool { return f.InstallVersion == target }) {
+			fmt.Fprintf(c.Stdout, "Without --to, this command installs the newest release: %s.\n", target)
+		}
 	}
 	fmt.Fprintf(c.Stdout, "%s -> %s\n", orDash(info.Running), target)
-	if to == "" && info.LatestPatch != "" && info.LatestPatch != target {
+	if to == "" && info.LatestPatch != "" && info.LatestPatch != target && info.LatestPatch != named {
 		fmt.Fprintf(c.Stdout, "%s is the newest patch of the running %s; to install that instead: sheerglass upgrade --to %s\n",
 			info.LatestPatch, semver.MajorMinor(info.Running), info.LatestPatch)
 	}
 	if !yes {
-		if !stdinIsTerminal(c.Stdin) {
-			return errors.New("pass --yes to upgrade without being asked")
-		}
-		fmt.Fprint(c.Stdout, "Upgrade? [y/N] ")
-		line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
-		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+		if ok, err := c.askYes("Upgrade?", "pass --yes to upgrade without being asked"); err != nil {
+			return err
+		} else if !ok {
 			return errors.New("not upgraded")
 		}
 	}
@@ -86,7 +99,50 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 	if noWait {
 		return nil
 	}
-	return c.followUpgrade(ctx, cl, target, prevAt)
+	if err := c.followUpgrade(ctx, cl, target, prevAt); err != nil {
+		return err
+	}
+	c.offerSelfUpdate(ctx, f, target, yes)
+	return nil
+}
+
+// printSecurity says whether the running version has a known security
+// problem, what fixes it, and why the answer can't be relied on, if so. It
+// returns the patch it named with its command, "" for none. An older server
+// sends nothing of it.
+func (c *CLI) printSecurity(info *api.UpdateInfo) (named string) {
+	s := info.Security
+	if s == nil {
+		return ""
+	}
+	say := func(indent, text string) { fmt.Fprintln(c.Stdout, indent+oneLineCell(text)) }
+	for _, f := range s.Fixes {
+		say("", "This server has a known security problem ("+f.Severity+"): "+f.Title)
+		next := f.Next(info.Running)
+		if f.InstallVersion != "" && !f.ByHand {
+			named = f.InstallVersion
+			if info.Latest != f.InstallVersion && !f.Automatic && !f.NotYours {
+				next = f.WithoutNewMinor()
+			}
+		}
+		if f.PatchVersion != "" && !f.NotYours {
+			named = f.PatchVersion
+		}
+		say("  ", "It allows: "+f.Allows)
+		say("  ", "What to do: "+f.Do)
+		say("  ", next)
+		if f.AdvisoryURL != "" {
+			say("  ", "Advisory: "+f.AdvisoryURL)
+		}
+		say("  ", "Id: "+f.ID)
+	}
+	if d := s.Doubt(); d != "" {
+		say("", d)
+	}
+	for _, a := range s.Agents {
+		say("", a.Message)
+	}
+	return named
 }
 
 // printLastUpgrade shows the last upgrade request's status, if there is one.
@@ -149,9 +205,8 @@ func (c *CLI) followUpgrade(ctx context.Context, cl *api.Client, target string, 
 		downSince = time.Time{}
 		s := info.Last
 		// This request's status: not the one before the request (whose date
-		// may lie in the future, if the box's clock was wrong), for this
-		// target, or a refusal (failed, no target) of a request the root side
-		// could not even read.
+		// may lie in the future, if the box's clock was wrong), for this target, or a refusal (failed, no target) of a request the
+		// root side could not even read.
 		mine := s != nil && !s.At.Equal(prevAt) && (s.To == target || (s.To == "" && s.State == upgrade.StateFailed))
 		if !mine {
 			pending := info.Pending != nil && info.Pending.Version == target
@@ -166,7 +221,7 @@ func (c *CLI) followUpgrade(ctx context.Context, cl *api.Client, target string, 
 						"(systemd's start limit, after repeated failures). On the box, run `%s`; journalctl -u sheerglass-update says what failed",
 						stall, api.UpdateResetCommand)
 				}
-				return false, fmt.Errorf("the box took the request but did not start it within %s: look at journalctl -u sheerglass-update on the box", stall)
+				return false, fmt.Errorf("the box took the request but did not start it within %s, or could not record that. A full disk does that: look at df -h /var/lib/sheerglass-update on the box. journalctl -u sheerglass-update there says what failed", stall)
 			}
 			return false, nil
 		}

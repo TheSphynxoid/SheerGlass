@@ -131,6 +131,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /dns": org, "POST /dns/delete": org,
 		"POST /secrets/{app}": path,
 		"GET /settings":       org, "GET /settings/updates": org, "GET /settings/updates/status": org,
+		"GET /settings/updates/check": org, "POST /settings/updates/check": org,
 		"POST /settings/updates": org, "GET /settings/{group}": org, "POST /settings/{group}/preview": org,
 		"POST /settings/{group}": org,
 		"GET /notify":            list, "POST /notify/channels": org, "POST /notify/channels/{name}": org,

@@ -69,6 +69,8 @@ func TestTitles(t *testing.T) {
 		{Event{Kind: TokenExpiring, Subject: "ci", Expires: exp}, "token ci expires 2026-12-20"},
 		{Event{Kind: ChannelDisabled, Subject: "ops"}, "channel ops was turned off"},
 		{Event{Kind: UpgradeAvailable, Subject: "v0.18.1"}, "SheerGlass v0.18.1 is available"},
+		{Event{Kind: SecurityAffected, Subject: "SG-2026-002"}, "this server has a known security problem, SG-2026-002"},
+		{Event{Kind: SecurityFixed, Subject: "SG-2026-002"}, "security problem SG-2026-002 is fixed"},
 	}
 	for _, c := range cases {
 		if got := Title(c.e); got != c.want {

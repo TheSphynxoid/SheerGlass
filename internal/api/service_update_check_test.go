@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	sheerglass "github.com/TheSphynxoid/sheerglass"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
@@ -109,6 +110,8 @@ func TestUpdateInfoIgnoresInvalidAndFailedFetches(t *testing.T) {
 	}{
 		"invalid tag": {200, `[{"tag_name":"v0.4.2-rc1"}]`},
 		"not json":    {200, `<html>`},
+		"too long":    {200, `[{"tag_name":"v0.4.` + strings.Repeat("9", 60) + `"}]`},
+		"after 100":   {200, `[` + strings.Repeat(`{},`, 100) + `{"tag_name":"v0.4.2"}]`},
 		"not a list":  {200, `{"tag_name":"v0.4.2"}`},
 		"empty list":  {200, `[]`},
 		"error":       {500, `secret-looking body`},
@@ -315,5 +318,215 @@ func TestWatcherFindsThePatchBehindANewerMinor(t *testing.T) {
 	}
 	if got := raised(c); got != "v0.4.5" {
 		t.Errorf("raised %q, want the one release once", got)
+	}
+}
+
+// securityFile writes what the root side's check left, age ago.
+func (c *checkFixture) securityFile(t *testing.T, age time.Duration, change func(*upgrade.SecurityFile), versions ...string) {
+	t.Helper()
+	at := time.Now().Add(-age).UTC()
+	f := upgrade.SecurityFile{CheckedAt: at, OKAt: at, Versions: versions, Notice: sheerglass.SecurityNotice}
+	if change != nil {
+		change(&f)
+	}
+	if err := upgrade.WriteSecurity(c.paths.Security, f); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The root side's check leaves the whole list, so a patch behind a newer
+// minor is found without asking the API again, and also when the server
+// can't ask: the token of a private repository is root's.
+func TestTheRootChecksListFindsThePatch(t *testing.T) {
+	auto := map[string]any{"updates.auto_patch": true}
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		extra string
+		age   time.Duration
+	}{
+		"fresh":              {"", time.Minute},
+		"private repository": {"token_file: /etc/sheerglass/release.token\n", 5 * time.Hour},
+	} {
+		c := newCheckFixtureAuto(t, 200, `[{"tag_name":"v0.4.9"}]`, tc.extra, auto)
+		c.latestFile(t, "v0.5.0", tc.age)
+		c.securityFile(t, tc.age, nil, "v0.5.0", "v0.4.5", "v0.4.4")
+		info, err := c.owner.Update(ctx)
+		if err != nil || info.Latest != "v0.5.0" || info.LatestPatch != "v0.4.5" {
+			t.Errorf("%s: latest %q, patch %q, %v", name, info.Latest, info.LatestPatch, err)
+		}
+		if d := time.Since(info.CheckedAt) - tc.age; d < 0 || d > time.Minute {
+			t.Errorf("%s: checked at %v", name, info.CheckedAt)
+		}
+		if v, err := c.srv.Service().AutoUpdate(ctx, DefaultOrg); err != nil || v != "v0.4.5" {
+			t.Errorf("%s: requested %q, %v", name, v, err)
+		}
+		if n := c.hits.Load(); n != 0 {
+			t.Errorf("%s: %d requests", name, n)
+		}
+	}
+}
+
+// In doubt about the root side's file the server asks the API itself,
+// however fresh latest.json is, and keeps what the file names too.
+func TestADoubtfulRootListIsCheckedAgain(t *testing.T) {
+	ctx := context.Background()
+	raw := func(body string) func(*testing.T, *checkFixture) {
+		return func(t *testing.T, c *checkFixture) {
+			if err := os.WriteFile(c.paths.Security, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	for name, write := range map[string]func(*testing.T, *checkFixture){
+		"old": func(t *testing.T, c *checkFixture) { c.securityFile(t, 11*time.Minute, nil, "v0.4.1") },
+		"from the future": func(t *testing.T, c *checkFixture) {
+			c.securityFile(t, -time.Hour, nil, "v0.4.1")
+		},
+		"a problem": func(t *testing.T, c *checkFixture) {
+			c.securityFile(t, time.Minute, func(f *upgrade.SecurityFile) { f.Problem = upgrade.SecurityOlder }, "v0.4.1")
+		},
+		// The list then is that of an earlier check.
+		"unreachable": func(t *testing.T, c *checkFixture) {
+			c.securityFile(t, time.Minute, func(f *upgrade.SecurityFile) { f.Problem = upgrade.SecurityUnreachable }, "v0.4.1")
+		},
+		"no versions":     func(t *testing.T, c *checkFixture) { c.securityFile(t, time.Minute, nil) },
+		"an unknown word": raw(`{"checked_at":"` + now + `","ok_at":"0001-01-01T00:00:00Z","problem":"expired","versions":["v0.4.1"]}`),
+		"no time":         raw(`{"versions":["v0.4.1"]}`),
+		"unreadable":      raw(`{garbage`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCheckFixture(t, 200, `[{"tag_name":"v0.5.0"},{"tag_name":"v0.4.5"}]`, "")
+			c.latestFile(t, "v0.4.1", time.Minute)
+			write(t, c)
+			info, err := c.owner.Update(ctx)
+			if err != nil || info.Latest != "v0.5.0" || info.LatestPatch != "v0.4.5" || c.hits.Load() != 1 {
+				t.Fatalf("latest %q, patch %q, hits %d, %v", info.Latest, info.LatestPatch, c.hits.Load(), err)
+			}
+		})
+	}
+
+	// Somebody may be hiding releases from the server's own check instead:
+	// what the file names still counts.
+	c := newCheckFixture(t, 200, `[{"tag_name":"v0.4.0"}]`, "")
+	c.securityFile(t, time.Minute, func(f *upgrade.SecurityFile) { f.Problem = upgrade.SecurityOlder }, "v0.5.0", "v0.4.5")
+	if info, err := c.owner.Update(ctx); err != nil || info.Latest != "v0.5.0" || info.LatestPatch != "v0.4.5" || c.hits.Load() != 1 {
+		t.Fatalf("%+v, hits %d, %v", info, c.hits.Load(), err)
+	}
+}
+
+// When the server's own check fails too, the answer carries the time of the
+// last check in order, or none: never "checked just now".
+func TestDoubtIsNeverUpToDate(t *testing.T) {
+	ctx := context.Background()
+	c := newCheckFixture(t, 500, ``, "")
+	c.latestFile(t, "v0.4.0", time.Minute)
+	c.securityFile(t, time.Minute, func(f *upgrade.SecurityFile) {
+		f.Problem, f.OKAt = upgrade.SecurityOlder, f.OKAt.Add(-48*time.Hour)
+	}, "v0.4.0")
+	info, err := c.owner.Update(ctx)
+	if err != nil || c.hits.Load() != 1 {
+		t.Fatalf("hits %d, %v", c.hits.Load(), err)
+	}
+	if d := time.Since(info.CheckedAt); d < 48*time.Hour || d > 49*time.Hour {
+		t.Errorf("a problem: checked at %v", info.CheckedAt)
+	}
+	if err := os.WriteFile(c.paths.Security, []byte("{garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := c.owner.Update(ctx); err != nil || info.Latest != "v0.4.0" || !info.CheckedAt.IsZero() {
+		t.Errorf("unreadable: %+v, %v", info, err)
+	}
+	// Missing is "not checked yet": latest.json counts as before.
+	os.Remove(c.paths.Security)
+	if info, err := c.owner.Update(ctx); err != nil || info.CheckedAt.IsZero() {
+		t.Errorf("missing: %+v, %v", info, err)
+	}
+}
+
+// With a good list from the root side the watcher asks nobody; in doubt it
+// looks itself once a day, also when no newer minor is known.
+func TestWatcherUsesTheRootList(t *testing.T) {
+	ctx := context.Background()
+	list := `[{"tag_name":"v0.5.0"},{"tag_name":"v0.4.5"}]`
+	raised := func(c *checkFixture) string {
+		var subjects []string
+		for _, e := range pendingOf(t, c.fixture, org, true, notify.UpgradeAvailable) {
+			subjects = append(subjects, e.Subject)
+		}
+		slices.Sort(subjects)
+		return strings.Join(slices.Compact(subjects), ",")
+	}
+
+	c := newCheckFixture(t, 200, list, "")
+	c.latestFile(t, "v0.5.0", 5*time.Hour)
+	c.securityFile(t, 5*time.Hour, nil, "v0.5.0", "v0.4.3")
+	if err := c.srv.Service().watchReleases(ctx, time.Now()); err != nil || c.hits.Load() != 0 {
+		t.Errorf("a good list: %d requests, %v", c.hits.Load(), err)
+	}
+	if got := raised(c); got != "v0.4.3,v0.5.0" {
+		t.Errorf("a good list: raised %s", got)
+	}
+
+	for name, age := range map[string]time.Duration{"a problem": time.Minute, "a day old": 25 * time.Hour} {
+		c := newCheckFixture(t, 200, list, "")
+		c.latestFile(t, "v0.4.0", age)
+		c.securityFile(t, age, func(f *upgrade.SecurityFile) {
+			if name == "a problem" {
+				f.Problem = upgrade.SecurityOlder
+			}
+		}, "v0.4.0")
+		now := time.Now()
+		for range 2 {
+			if err := c.srv.Service().watchReleases(ctx, now); err != nil || c.hits.Load() != 1 {
+				t.Errorf("%s: %d requests, %v", name, c.hits.Load(), err)
+			}
+		}
+		if got := raised(c); got != "v0.4.5,v0.5.0" {
+			t.Errorf("%s: raised %s", name, got)
+		}
+	}
+}
+
+// The server's own answer gives way to a newer list of the root side that is
+// in order: a release may have been withdrawn since.
+func TestAnOlderOwnAnswerGivesWay(t *testing.T) {
+	c := newCheckFixture(t, 200, `[]`, "")
+	svc := c.srv.Service()
+	own := func(age time.Duration) {
+		svc.latestCache.mu.Lock()
+		defer svc.latestCache.mu.Unlock()
+		svc.latestCache.versions, svc.latestCache.okAt = []string{"v0.4.9"}, time.Now().Add(-age)
+	}
+	own(48 * time.Hour)
+	c.securityFile(t, time.Minute, nil, "v0.4.5")
+	if v := svc.UpdateAvailable(org); v != "v0.4.5" {
+		t.Errorf("an older own answer: %q", v)
+	}
+	c.securityFile(t, time.Minute, func(f *upgrade.SecurityFile) { f.Problem = upgrade.SecurityOlder }, "v0.4.5")
+	if v := svc.UpdateAvailable(org); v != "v0.4.9" {
+		t.Errorf("the newer list is in doubt: %q", v)
+	}
+	own(0)
+	c.securityFile(t, time.Minute, nil, "v0.4.5")
+	if v := svc.UpdateAvailable(org); v != "v0.4.9" {
+		t.Errorf("a newer own answer: %q", v)
+	}
+}
+
+// A time in the future is no time: it neither stops the server's own check
+// nor is shown.
+func TestLatestFileFromTheFuture(t *testing.T) {
+	c := newCheckFixture(t, 200, `[{"tag_name":"v0.4.5"}]`, "")
+	c.latestFile(t, "v0.4.1", -48*time.Hour)
+	info, err := c.owner.Update(context.Background())
+	if err != nil || info.Latest != "v0.4.5" || c.hits.Load() != 1 {
+		t.Errorf("latest %q, hits %d, %v", info.Latest, c.hits.Load(), err)
+	}
+	c = newCheckFixture(t, 200, `[]`, "")
+	c.latestFile(t, "v0.4.5", -48*time.Hour)
+	c.securityFile(t, time.Minute, nil, "v0.4.5")
+	if info, err := c.owner.Update(context.Background()); err != nil || info.Latest != "v0.4.5" || info.CheckedAt.After(time.Now()) {
+		t.Errorf("beside a good list: %+v, %v", info, err)
 	}
 }

@@ -18,6 +18,7 @@ import (
 type updFixture struct {
 	*fixture
 	paths UpdatePaths
+	wants string // what says that the check's path unit is enabled
 }
 
 func newUpdateFixture(t *testing.T, running string, extra map[string]any) *updFixture {
@@ -31,7 +32,8 @@ func newUpdateFixtureWith(t *testing.T, running string, extra map[string]any, re
 	t.Helper()
 	dir := t.TempDir()
 	paths := UpdatePaths{Request: filepath.Join(dir, "state", "upgrade-request.json"),
-		Status: filepath.Join(dir, "root", "status.json"), Latest: filepath.Join(dir, "root", "latest.json"), ReleaseConfig: releaseConfig}
+		Status: filepath.Join(dir, "root", "status.json"), Latest: filepath.Join(dir, "root", "latest.json"),
+		Security: filepath.Join(dir, "root", "security.json"), ReleaseConfig: releaseConfig}
 	for _, p := range []string{paths.Request, paths.Status} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -283,6 +285,9 @@ func TestAutoPatchDecision(t *testing.T) {
 		{"completed same version, old", "v0.4.0", "v0.4.2", &upgrade.Status{State: upgrade.StateCompleted, To: "v0.4.2", At: now.Add(-72 * time.Hour)}, false, true, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if upgrade.Outdated(c.last, now) {
+				c.last.State, c.last.CutOffIn = upgrade.StateFailed, c.last.State // as lastUpgrade gives it
+			}
 			got, ok := autoPatchDecision(c.running, strings.Fields(c.published), c.last, c.pending, c.on, now, nil)
 			if got != c.want || ok != (c.want != "") {
 				t.Fatalf("got %q, %v; want %q", got, ok, c.want)
@@ -334,7 +339,7 @@ func TestUpdatesBelongToTheDefaultOrg(t *testing.T) {
 	if _, err := os.Stat(u.paths.Request); err == nil {
 		t.Fatal("request written for another org")
 	}
-	info, err := svc.UpdateInfo(ctx, "other")
+	info, err := svc.UpdateInfo(ctx, other)
 	if err != nil || info.Running != "v0.4.0" || info.Latest != "" || info.Pending != nil || info.Last != nil {
 		t.Fatalf("other org info = %+v, %v", info, err)
 	}
@@ -440,6 +445,36 @@ func TestSkippedPatch(t *testing.T) {
 		if v, ok := autoPatchDecision("v0.18.0", []string{"v0.19.2", "v0.18.4", "v0.18.5", "v0.18.6"}, l, false, true, now, skipped); !ok || v != "v0.18.6" {
 			t.Errorf("v0.18.6 published: %q, %v", v, ok)
 		}
+	}
+
+	// A bad release may be withdrawn: the ones before it stay out too. The
+	// last status says so as well, should skipped.json lack the version.
+	byHand := &upgrade.Status{State: upgrade.StateRolledBack, From: "v0.18.5", To: "v0.18.0", At: now}
+	failed := &upgrade.Status{State: upgrade.StateFailed, From: "v0.18.0", To: "v0.18.5", Backup: "/b", At: now}
+	for name, tc := range map[string]struct {
+		last    *upgrade.Status
+		skipped map[string]bool
+	}{
+		"skipped":                 {nil, skipped},
+		"rolled back":             {last, nil},
+		"rolled back by hand":     {byHand, nil},
+		"failed after its backup": {failed, nil},
+	} {
+		if v, ok := autoPatchDecision("v0.18.0", []string{"v0.19.2", "v0.18.4"}, tc.last, false, true, now, tc.skipped); ok || v != "" {
+			t.Errorf("%s, v0.18.5 withdrawn: requested %q", name, v)
+		}
+		if v, ok := autoPatchDecision("v0.18.0", []string{"v0.19.2", "v0.18.4", "v0.18.6"}, tc.last, false, true, now, tc.skipped); !ok || v != "v0.18.6" {
+			t.Errorf("%s, v0.18.6 published: %q, %v", name, v, ok)
+		}
+	}
+	// A failure that changed nothing, such as a download's, holds nothing back.
+	download := &upgrade.Status{State: upgrade.StateFailed, From: "v0.18.0", To: "v0.18.5", At: now}
+	if v, ok := autoPatchDecision("v0.18.0", []string{"v0.18.4"}, download, false, true, now, nil); !ok || v != "v0.18.4" {
+		t.Errorf("v0.18.5 failed without a backup: %q, %v", v, ok)
+	}
+	// One of another minor holds nothing back.
+	if v, ok := autoPatchDecision("v0.18.0", []string{"v0.18.4"}, nil, false, true, now, map[string]bool{"v0.19.2": true}); !ok || v != "v0.18.4" {
+		t.Errorf("v0.19.2 skipped: %q, %v", v, ok)
 	}
 }
 

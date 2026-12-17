@@ -31,7 +31,7 @@ func (c *CLI) apps(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pos) != 0 {
-		return f.usageError()
+		return unknownSub(pos, f.usageError())
 	}
 	cl, err := c.client(f)
 	if err != nil {

@@ -204,6 +204,28 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 			}}
 		},
 	}
+	// A server with a flaw, updated with its agent before the recovery is made.
+	security := func(fixed bool) func(t *testing.T) world {
+		return func(t *testing.T) world {
+			s := newSecFixture(t, "v0.4.0", nil)
+			return world{s.fixture, func(n int, now time.Time) {
+				s.now = now
+				s.write(t, noticeJSON(t, 2, flaw(nil)), nil, "v0.4.5")
+				if fixed && n == 1 {
+					s.now = now.Add(-time.Hour)
+					s.write(t, noticeJSON(t, 2, flaw(nil)), nil, "v0.4.5")
+					s.pass(t)
+					s.svc.version = "v0.4.5"
+					s.follows(t, "v0.4.5")
+					s.now = now
+				}
+				restartWatch(s.svc)
+				watchAt(t, s.svc, now)
+			}}
+		}
+	}
+	producers[notify.SecurityAffected] = security(false)
+	producers[notify.SecurityFixed] = security(true)
 	for _, k := range notify.Kinds() {
 		t.Run(string(k), func(t *testing.T) {
 			make := producers[k]

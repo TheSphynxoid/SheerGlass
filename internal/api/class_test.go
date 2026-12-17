@@ -12,7 +12,7 @@ import (
 // plan's Ruling 3): everything else that is not a node route is public. A
 // route that changes class must change this list on purpose.
 var reviewedPrivate = []string{
-	"POST /v1/upgrades", "GET /v1/update", "POST /v1/update", "POST /v1/join-tokens", "POST /v1/nodes/register",
+	"POST /v1/upgrades", "GET /v1/update", "POST /v1/update", "POST /v1/update/check", "POST /v1/join-tokens", "POST /v1/nodes/register",
 	"GET /v1/zones", "GET /v1/dns", "DELETE /v1/dns/{zone}/{id}", "POST /v1/recovery-key/confirm",
 	"POST /v1/platform/invites", "GET /v1/platform/orgs", "GET /v1/platform/accounts",
 	"PUT /v1/platform/accounts/{account}/operator", "POST /v1/platform/accounts/{account}/unlock",

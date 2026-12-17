@@ -53,6 +53,9 @@ type Client struct {
 	// Dated, if set, receives the server's time of every successful answer
 	// that has one (its Date header, to the second).
 	Dated func(time.Time)
+	// ServerVersion, if set, is told the server's version with each answer
+	// that worked, if the server says it (ServerVersionHeader).
+	ServerVersion func(string)
 	// ApprovalWait, if set, makes a request an agent's grant holds for a
 	// person's approval wait for it: the client prints "approval needed:
 	// <url>" there, polls the approval, and sends the request again with
@@ -184,6 +187,7 @@ func (c *Client) finish(resp *http.Response, method, path string, out any) (bool
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return false, nil, responseError(resp)
 	}
+	c.heard(resp)
 	if c.Notice != nil {
 		if n := strings.TrimSpace(resp.Header.Get("Sheerglass-Notice")); n != "" {
 			fmt.Fprintf(c.Notice, "notice: %s\n", n)
@@ -203,6 +207,13 @@ func (c *Client) finish(resp *http.Response, method, path string, out any) (bool
 		}
 	}
 	return true, resp.Header, nil
+}
+
+// heard passes on the server's version of an answer that worked.
+func (c *Client) heard(resp *http.Response) {
+	if v := resp.Header.Get(ServerVersionHeader); v != "" && c.ServerVersion != nil {
+		c.ServerVersion(v)
+	}
 }
 
 func seg(s string) string { return url.PathEscape(s) }
@@ -508,6 +519,7 @@ func (c *Client) Logs(ctx context.Context, app, service string, since time.Durat
 		defer resp.Body.Close()
 		return nil, responseError(resp)
 	}
+	c.heard(resp)
 	return resp.Body, nil
 }
 
@@ -1045,6 +1057,7 @@ func (c *Client) CopyOut(ctx context.Context, app, volume, path string, max int6
 		}
 		approval = id
 	}
+	c.heard(resp)
 	kind := resp.Header.Get(HeaderCopyKind)
 	if kind != CopyFile && kind != CopyTar {
 		resp.Body.Close()

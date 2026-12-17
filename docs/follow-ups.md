@@ -24,12 +24,6 @@ listed.
   X25519 + ML-KEM-768 seal (a new sealed-file version, old ones still
   read), and hybrid Ed25519 + ML-DSA release signatures once Go's standard
   library carries ML-DSA (a new root key, rolled out like a key rotation).
-- **A box with a private release repository sees no patch behind a newer
-  minor.** With `token_file` in `release.yaml` only root can read the list of
-  releases, and its daily check records the newest release alone, so such a
-  box is not offered (nor takes by itself) a patch of its own minor once a
-  newer one is out. `sheerglass upgrade --to vX.Y.Z` still installs it. Fix:
-  have the root check record every published version.
 - **The CLI does not update itself.** Download a new one from the release
   (`gh release download` while the repository is private) and replace it.
   Fix: `sheerglass self-update`, verified like the box side.
@@ -40,9 +34,10 @@ listed.
   whose `/usr/local/bin/sheerglass-agent` is a plain file. Fix: one
   supervised run on a second node before relying on it.
 - **Each node's agent version is only in the server's memory.** It is
-  refilled by the next polls after a restart; until then the operator's pages
-  and `platform nodes show` say that it is unknown, and `status` and the
-  organisation's Nodes page don't show it. Fix: store it with the node.
+  refilled by the next polls after a restart; until then the operator's pages,
+  `platform nodes show` and the security answer say that it is unknown, and
+  `status` and the organisation's Nodes page don't show it. Fix: store it
+  with the node, and show it on the Nodes page.
 - **A node's failure record can be lost in a race.** The agent rewrites
   `upgrade-result.json` (marking an outcome reported) while a root
   `self-upgrade --to` may be writing a new failure; the later write wins, so
@@ -75,6 +70,21 @@ listed.
   replace it (only a plain file is replaced). Only something writing as the
   sheerglass user can cause it. Fix: rename the directory aside instead of
   failing.
+- **A backup made while the clock was ahead counts as the newest.** Backup
+  directories are named by time, and `sheerglassd rollback` without `--backup`
+  and the pruning go by the name. So the rollback plans that older upgrade; it
+  shows its plan first, and refuses one the box no longer runs. `--backup`
+  with the right directory is the way around. Fix: order them by a number in
+  the manifest, or pass over names in the future.
+- **The Updates page does not name a full disk** when the root side took a
+  request and could not write `status.json`: it goes on showing the attempt
+  before. `sheerglass upgrade` names it as a likely cause after 3 minutes, but
+  does not know it. Fix: the server remembers the request it wrote and says
+  when no status follows it, with the free space of that disk.
+- **A full disk of the database is named only for an upgrade request.** Every
+  other write answers "internal error", with the cause in the server's log.
+  Fix: one answer for `store.IsFull` wherever an internal error is answered,
+  without telling one organisation about the box.
 - **A stuck update request is told only by its age.** sheerglassd cannot
   see systemd's state, so a request file older than 2 minutes counts as
   stuck (the path unit failed, most likely at its start limit), and the
@@ -175,9 +185,25 @@ listed.
 - **An urgent build change cannot be applied before the next deploy.** A
   release that changes how containers are built (a new build version)
   applies only at each app's next deploy, which suits a cosmetic change
-  but not a security fix. Fix: a marker in the signed `release.json` that
-  the change is urgent, and after the upgrade is confirmed healthy, a
-  rolling, audited redeploy of each app in turn.
+  but not a security fix. No release has needed it. Until one does, the
+  entry in the security notice says to redeploy, and the warning about older
+  builds in `sheerglass status` names the apps. Fix: say in the signed list
+  that the change is urgent (not in `release.json`, where an older server
+  refuses a key it doesn't know), and once the upgrade is confirmed healthy
+  redeploy one app at a time, audited. An app that can't be replaced without a
+  gap waits for a person's OK. What makes it more than a small change:
+  - a redeploy today also applies later changes to secrets, env and images,
+    so an unattended one could change an app. It needs a build that starts
+    from what is deployed;
+  - it needs a queue that survives a restart, waits for each node's agent
+    and stops after the first failure;
+  - it needs a place to give that OK.
+- **Somebody who controls the GitHub account can hold back a new list of
+  security fixes.** They can't forge one, and a server refuses an older one
+  than it has. But a list has no end date, because each signing needs the
+  owner's approval, so a server that is shown no newer one goes on saying "no
+  known problem". Fix: a short-lived statement of the newest serial, signed
+  again every week by a key that signs nothing else.
 - **A build change reaches only the app being deployed, and never the
   platform's containers.** The server stamps a new build version only on
   the containers of the app being deployed (and on a container new to a
@@ -1447,7 +1473,7 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   plane through the public hostname. It waits for bring-your-own-node (its
   node routes, guard and tests exist but stay unreachable).
 - **The operator routes outside `/v1/platform/` move in R2.** `POST
-  /v1/upgrades`, `POST /v1/update` and `POST /v1/join-tokens` need an
+  /v1/upgrades`, `POST /v1/update`, `POST /v1/update/check` and `POST /v1/join-tokens` need an
   operator but live outside the prefix; `TestPlatformRoutesNeedOperator`
   lists them and fails on any other. Fix: move them under `/v1/platform/`.
 - **`_platform` on the apps secrets route stops being accepted in R2.** It
@@ -1728,6 +1754,69 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   (`deployImages` and resource changes), shared by the UI, the hold and
   the CLI.
 
+## `sheerglass self-update` (v0.19.0)
+
+- **An older CLI refuses `self_update` in `cli.yaml`**, as it refuses every
+  key it does not know. After going back to a release before v0.19.0, the
+  line has to be removed by hand.
+- **On Windows, a disk that can't replace a running program in one step**
+  (FAT, some network drives, Windows before 2016) has one moment in the swap
+  with no program under its name. A kill
+  exactly then leaves `sheerglass-self-update-old.exe`, which puts itself
+  back when it is started.
+- **A newer release can be hidden, not forged.** The list of releases is not
+  signed. Whoever can change it can make `self-update` say that nothing newer
+  exists, but can't make it install an older or unsigned one as the newest.
+- **What an update cut off by a kill left** (`.sheerglass-update`, at most one
+  download) stays until the next update.
+- **A new file belongs to whoever updates.** On Linux and macOS the mode is
+  kept, but after `sudo sheerglass self-update` the program belongs to root,
+  whoever owned it before.
+- **A copy that a Linux package put in place** (apt, dnf, Nix, Snap) is not
+  recognised, since no such package is published.
+- **winget and Chocolatey in folders of the person's own choice** are taken
+  for copies put there by hand, and replaced. They are known by the names of
+  their folders only (and `ChocolateyInstall`), as they leave nothing next to
+  the program that tells them for sure. Scoop is known by its
+  `manifest.json` and `install.json`.
+- **On a network drive**, the server may show another owner than the one who
+  made a folder, or not let rights be changed. An update is then refused, or
+  asks for the folder `.sheerglass-update` to be removed after one that was
+  cut off. Nothing is replaced.
+- **Each update makes about 9 requests to GitHub's API**, which allows 60 an
+  hour per address without a token. Many people behind one address could
+  reach that. `internal/release` can download from the files' plain
+  addresses, as it does for the security notice.
+
+## Fresh documents for agents (v0.19.0)
+
+- **A CLI from before v0.19.0 still prints its own documents** and says
+  nothing about their age, and no server can change that. Update it once by
+  hand.
+- **The documents' text tells a careful reader the release.** On the public
+  address nobody who isn't signed in is told the version, but the documents are
+  the same for everybody: the newest row of docs/releasing.md, the README's
+  status line and any sentence about a new command show about which release
+  runs, and the fingerprint can be compared with that of a published release.
+  The web UI's files do the same: the sign-in page loads them, and their
+  addresses hold a hash of their content.
+  Fix: serve strangers only what they need to sign in, if it ever matters.
+- **Every command but `docs` sends the saved token to the server that
+  `--server` names,** whichever it is. People use two addresses for one
+  server, the private and the public one, so a command can't tell another
+  server from another address. Somebody who names a wrong server gives it the
+  token. Fix: keep in `cli.yaml` for which addresses a token is, or let the
+  server name its addresses.
+- **Ctrl-C while an agent's token is renewed can take up to 30 seconds** if
+  the server has the old token and doesn't answer: the answer is the only copy
+  of the new one. A program that is killed loses it, and the agent has to sign
+  in again.
+- **An agent that uses a person's own token is taken for that person,** so
+  it gets no line about an old CLI when stderr is no terminal. Agents are
+  told to use `sheerglass login --agent`.
+- **The test that a new command is in the list of changes looks at commands,
+  not at flags**, and not at `sheerglassd`'s commands.
+
 ## Notifications (v0.18.0)
 
 - **No notification when a node's Docker doesn't answer.** The node polls
@@ -1990,9 +2079,31 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   and at the certificate 6 hours. And as the watches run before the
   deliveries, very slow ones can hold a pass up for up to 2 minutes. Fix:
   count a watch as run only when it worked, and one time limit for all.
+- **An operator who is a member of no organisation sees a known security
+  problem only in the UI.** `GET /v1/update` and `GET /v1/status` need an
+  organisation, and no `/v1/platform/` route gives the same. The notice of a
+  newer release has the same gap. Fix: a `/v1/platform/update` route, and the
+  CLI falling back to it.
+- **A restored database and a lost `security.json` together forget the newest
+  security list.** The server remembers its serial in the database, and the
+  root side keeps the list itself. With a database from before that list and
+  no file, only the built-in list and open alerts are left to tell an older
+  list from the newest. The same goes for a server that installs a new version
+  and goes back to the old one before any check has fetched the newer list:
+  for up to 3 days after its last good check, the old version can say that it
+  has no known problem. The next check, within 6 hours, puts that right. Fix:
+  none known; to last, it needs somebody who can also hide the newer releases.
 - **The watcher's `seen/` rows are never deleted.** A small row stays for each
   backup job and target that never ran, after the job is gone. Fix: drop
   those no assignment names, as the service rows are.
+- **An agent that stays behind an open alert raises no second one at once.** The
+  alert of the problem stays open and comes again after 7 days; the banner and
+  `status` name the node meanwhile. Fix: send it again once the agent has been
+  behind for an hour.
+- **Two readers of GitHub's release list.** `fetchVersions` in
+  `internal/api/service_update_check.go` and `Source.Versions` in
+  `internal/release/fetch.go` have the same filter and limits, written twice, so
+  a later change can miss one. Fix: let the server use `Source.Versions`.
 - **Small clean-ups in the code.** The SMTP TLS names and the default port are
   declared in both `internal/notify` and `internal/settings`; the Shoutrrr
   recorder reads up to 4 KiB of an answer with its lock held, and words a

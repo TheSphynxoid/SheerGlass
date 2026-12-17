@@ -178,6 +178,7 @@ var methodTable = map[string]methodDecl{
 	"DNS":             {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"UpdateAvailable": {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"PatchAvailable":  {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
+	"Security":        {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"UpdateInfo":      {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"UpdatesOrg":      {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
 	"IgnoredKeys":     {check: orgCheck(authz.OrgRead), risk: notRisky, reads: true},
@@ -279,6 +280,7 @@ var methodTable = map[string]methodDecl{
 	"AutoUpdate": {check: operatorCheck(), risk: notRisky},
 	// Operators see organisations' names, not their content, and manage
 	// accounts; each account write needs a reason.
+	"BoxSecurity":    {check: operatorCheck(), risk: notRisky, reads: true},
 	"Accounts":       {check: operatorCheck(), risk: notRisky, reads: true},
 	"PlatformAudit":  {check: operatorCheck(), risk: notRisky, reads: true},
 	"PlatformOrgs":   {check: operatorCheck(), risk: notRisky, reads: true},
@@ -343,7 +345,9 @@ var methodTable = map[string]methodDecl{
 	"RecordSelfBackup":    {check: operatorCheck(), risk: notRisky},
 	"RecordUpgrade":       {check: operatorCheck(), risk: notRisky},
 	"RequestUpdate":       {check: operatorCheck(), risk: always("update the box")},
-	"SelfBackupTarget":    {check: operatorCheck(), risk: notRisky, reads: true},
+	// Installs nothing; an agent is refused it like every operator method.
+	"RequestUpdateCheck": {check: operatorCheck(), risk: always("make the box look for releases")},
+	"SelfBackupTarget":   {check: operatorCheck(), risk: notRisky, reads: true},
 }
 
 // methodsWhere is f of each method of methodTable for which f says so.

@@ -898,6 +898,7 @@
   }
   .setting-actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
     margin-top: auto;
@@ -949,6 +950,7 @@
   .banner-text {
     flex: 1;
     min-width: 12ch;
+    overflow-wrap: anywhere;
   }
   .banner-text .m {
     color: var(--color-muted);
@@ -1681,6 +1683,7 @@
   .panel-note {
     margin: 0;
     padding: 14px 16px;
+    overflow-wrap: anywhere;
     font-size: 13px;
     color: var(--color-muted);
   }

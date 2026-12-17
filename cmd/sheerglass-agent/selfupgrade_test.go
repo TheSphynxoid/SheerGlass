@@ -385,6 +385,39 @@ func TestSelfUpgradeRefusedBeforeAnyChangeCountsAsAFailure(t *testing.T) {
 	}
 }
 
+// A box upgrade dated in the future says nothing about whether one runs:
+// the lock, which the self-upgrade takes next, does.
+func TestSelfUpgradeToAfterAStatusFromTheFuture(t *testing.T) {
+	for _, locked := range []bool{false, true} {
+		b := newSelfBox(t, "v0.5.0")
+		b.locked = locked
+		if err := upgrade.WriteStatus(filepath.Join(b.s.updateDir, updateStatus),
+			upgrade.Status{State: upgrade.StateUpgrading, At: b.s.now().Add(30 * 24 * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		err := b.s.fetchAndStage(context.Background(), "v0.6.0")
+		if locked != (err != nil) || locked != (len(b.execs) == 0) {
+			t.Errorf("locked %v: %v, execs %v", locked, err, b.execs)
+		}
+	}
+}
+
+// A stage from when the clock was ahead is old too.
+func TestSelfUpgradePrunesAStageFromTheFuture(t *testing.T) {
+	b := newSelfBox(t, "v0.5.0")
+	for name, age := range map[string]time.Duration{"agent-stage-1": -30 * 24 * time.Hour, "agent-stage-2": time.Hour} {
+		p := filepath.Join(b.s.updateDir, name)
+		at := b.s.now().Add(-age)
+		if err := errors.Join(os.Mkdir(p, 0o700), os.Chtimes(p, at, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.s.pruneStages()
+	if ents, _ := os.ReadDir(b.s.updateDir); len(ents) != 1 || ents[0].Name() != "agent-stage-2" {
+		t.Fatalf("left %v", ents)
+	}
+}
+
 // A box upgrade runs and the clock was set back: its status says nothing,
 // and the lock still keeps the agent's own upgrade out. Cut off, it doesn't.
 func TestSelfUpgradeToWithAStatusFromTheFuture(t *testing.T) {

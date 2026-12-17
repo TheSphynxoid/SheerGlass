@@ -398,6 +398,8 @@ var routes = []struct {
 	{Route{http.MethodGet, "/settings/updates", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesPage},
 	{Route{http.MethodGet, "/settings/updates/status", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesStatus},
 	{Route{http.MethodPost, "/settings/updates", api.ClassPrivate}, action, needsOperator(authz.OrgRead), (*UI).updatesUpgrade},
+	{Route{http.MethodGet, "/settings/updates/check", api.ClassPrivate}, page, needsOrg(authz.SettingsRead, authz.OrgRead), (*UI).updatesCheck},
+	{Route{http.MethodPost, "/settings/updates/check", api.ClassPrivate}, action, needsOperator(authz.OrgRead), (*UI).updatesAskCheck},
 	{Route{http.MethodGet, "/settings/{group}", api.ClassPublic}, page, needsOrg(authz.SettingsRead, authz.AppRead, authz.OrgRead), (*UI).settingsGroup},
 	{Route{http.MethodPost, "/settings/{group}/preview", api.ClassPublic}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsPreview},
 	{Route{http.MethodPost, "/settings/{group}", api.ClassPublic}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead, authz.SettingsRead), (*UI).settingsSave},

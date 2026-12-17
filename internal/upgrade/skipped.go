@@ -37,7 +37,7 @@ var skipReasons = map[string]bool{SkipFailed: true, SkipRolledBack: true, SkipMa
 
 // ReadSkipped reads skipped.json at path; a missing file is an empty list.
 func ReadSkipped(path string) ([]SkippedEntry, error) {
-	b, err := readSkippedFile(path)
+	b, err := readSmallFile(path, maxStateFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -101,9 +101,9 @@ func AddSkipped(path, version, reason string, now time.Time) (lost, err error) {
 	return lost, writeAtomic(path, append(b, '\n'), 0o644)
 }
 
-// readSkippedFile reads skipped.json without following a symbolic link or
-// blocking on a FIFO, and only a regular file of at most maxStateFile bytes.
-func readSkippedFile(path string) ([]byte, error) {
+// readSmallFile reads path without following a symbolic link or blocking on
+// a FIFO, and only a regular file of at most limit bytes.
+func readSmallFile(path string, limit int64) ([]byte, error) {
 	f, err := openNoFollow(path)
 	if err != nil {
 		return nil, err
@@ -116,14 +116,14 @@ func readSkippedFile(path string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	if fi.Size() > maxStateFile {
+	if fi.Size() > limit {
 		return nil, fmt.Errorf("%s is too large", path)
 	}
-	b, err := io.ReadAll(io.LimitReader(f, maxStateFile+1))
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > maxStateFile {
+	if int64(len(b)) > limit {
 		return nil, fmt.Errorf("%s is too large", path)
 	}
 	return b, nil

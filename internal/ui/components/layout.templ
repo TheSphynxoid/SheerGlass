@@ -30,12 +30,15 @@ type LayoutProps struct {
 	// set, a one-line notice linking to the Updates page shows under the
 	// top bar.
 	UpdateNotice string
+	// Security is set while the running version has a known security
+	// problem: a banner on every page that nothing dismisses.
+	Security *SecurityBanner
 	// Operator shows the Platform group in the sidebar (the session's
 	// account is an operator); PlatformOnly is a session of no
 	// organisation: the group stands alone and the topbar has no account
 	// page.
 	// Public is the public listener's shell: no operator screens (the
-	// caller leaves Operator and UpdateNotice unset too).
+	// caller leaves Operator, UpdateNotice and Security unset too).
 	Operator, PlatformOnly bool
 	Public                 bool
 	// Pending is how many requests wait for the signed-in person's
@@ -56,6 +59,12 @@ type LayoutProps struct {
 	// bell in the top bar, the sidebar's Notifications and the tab's title
 	// show it (nothing at 0, "99+" above 99).
 	Unread Unread
+}
+
+// SecurityBanner says which known security problem this server has, and
+// what to do. Text holds words from outside; Href is the page with the rest.
+type SecurityBanner struct {
+	Text, Href string
 }
 
 // OrgChoice is one organisation of the switcher: the slug the switch form
@@ -117,6 +126,13 @@ templ Layout(p LayoutProps) {
 			}
 			<div class="shell-main">
 				@Topbar(p)
+				if p.Security != nil {
+					<div class="banner banner-err" role="alert" data-security-banner>
+						@Badge(BadgeErr, "Security")
+						<div class="banner-text">{ p.Security.Text }</div>
+						@LinkButton(ButtonDefault, "Open Updates", p.Security.Href)
+					</div>
+				}
 				if p.UpdateNotice != "" {
 					<div class="banner banner-warn" role="status" data-update-notice>
 						@Badge(BadgeWarn, "Update")

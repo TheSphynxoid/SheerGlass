@@ -28,7 +28,7 @@ func (c *CLI) orgs(ctx context.Context, args []string) error {
 			return c.orgsDelete(ctx, args[1:])
 		}
 	}
-	return errors.New("usage: sheerglass " + orgsUsage)
+	return unknownSub(args, errors.New("usage: sheerglass "+orgsUsage))
 }
 
 func (c *CLI) orgsCreate(ctx context.Context, args []string) error {
@@ -131,7 +131,7 @@ func (c *CLI) members(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pos) != 0 {
-		return errors.New("usage: sheerglass " + membersUsage)
+		return unknownSub(pos, errors.New("usage: sheerglass "+membersUsage))
 	}
 	cl, err := c.client(f)
 	if err != nil {

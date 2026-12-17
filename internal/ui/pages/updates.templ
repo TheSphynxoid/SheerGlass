@@ -22,8 +22,18 @@ type UpdateView struct {
 	// first; none when nothing is newer, or a request or upgrade is under
 	// way.
 	Targets []string
+	// Security is whether the running version has a known security problem;
+	// nil for whoever may not see it.
+	Security *SecurityView
+	// Doubt: the signed check can't be relied on, which the time in Checked
+	// does not tell. Never: no check was in order, so there is no time.
+	Doubt, Never bool
+	// Check is the last release check, and Check now.
+	Check CheckView
 	// AutoPatch is the automatic patch updates setting.
 	AutoPatch bool
+	// AutoPaused says why automatic updates install nothing though they are on.
+	AutoPaused string
 	// Active: a request waits or an upgrade runs, so the status polls.
 	Active bool
 	// Pending is the version a waiting request names.
@@ -38,6 +48,37 @@ type UpdateView struct {
 	Word            string
 	From, To        string
 	Message, Backup string
+}
+
+// CheckView is the last release check: its state as a badge and a line on it.
+type CheckView struct {
+	Kind       components.BadgeKind
+	Word, Line string
+	// Active: one was asked for or runs, so the state polls.
+	Active bool
+	// CanAsk shows the Check now button: an operator, a box that takes the
+	// request, and no check under way. ByHand is why the box can't be asked
+	// and what to run there instead, for an operator.
+	CanAsk bool
+	ByHand string
+}
+
+// SecurityView is the security panel: the answer as a badge, the last check
+// that was in order ("" for none), what is wrong with the check, if anything,
+// and the known problems of the running version.
+type SecurityView struct {
+	Kind            components.BadgeKind
+	Word            string
+	Checked, Reason string
+	Agents          []string // what is known of each agent with a problem, and what to do
+	Problems        []SecurityProblem
+}
+
+// SecurityProblem is one known problem. Its texts come from outside.
+type SecurityProblem struct {
+	ID, Severity, Title, Allows, Do string
+	Next                            string // which release fixes it
+	Advisory                        string // the advisory's address, "" for none
 }
 
 // UpdatesProps is the Updates page. Notice is a refusal of the last post.
@@ -64,6 +105,12 @@ templ Updates(p UpdatesProps) {
 				@NoticeLine(*p.Notice)
 			</div>
 		}
+		if p.View.Security != nil {
+			<section class="panel" aria-labelledby="security-h">
+				<h2 id="security-h" class="section-title">Security</h2>
+				@SecurityStatus(*p.View.Security)
+			</section>
+		}
 		<section class="panel" aria-labelledby="update-h">
 			<h2 id="update-h" class="section-title">Releases</h2>
 			<dl class="kv">
@@ -72,11 +119,23 @@ templ Updates(p UpdatesProps) {
 				if p.View.Owner {
 					<dt>Latest</dt>
 					<dd>
-						if p.View.Latest == "" {
+						if p.View.Latest == "" && p.View.Doubt {
+							<span class="cell-muted">Not checked yet, or the check failed: see Security</span>
+						} else if p.View.Latest == "" {
 							<span class="cell-muted">Not checked yet</span>
 						} else {
 							<code>{ p.View.Latest }</code>
-							<span class="cell-muted">checked { p.View.Checked }</span>
+							<span class="cell-muted">
+								if p.View.Never && !p.View.Doubt {
+									not checked yet
+								} else if p.View.Never {
+									no check was in order yet, see Security
+								} else if p.View.Doubt {
+									checked { p.View.Checked }, but the signed check was not in order, see Security
+								} else {
+									checked { p.View.Checked }
+								}
+							</span>
 						}
 					</dd>
 					if p.View.Patch != "" {
@@ -91,9 +150,27 @@ templ Updates(p UpdatesProps) {
 							@components.StatusBadge(components.StatusOff)
 						}
 						<a class="link" href="/settings/general">Change in Settings</a>
+						if p.View.AutoPaused != "" {
+							<p class="panel-note">{ p.View.AutoPaused }</p>
+						}
+					</dd>
+					<dt>Last check</dt>
+					<dd>
+						@CheckStatus(p.View.Check)
 					</dd>
 				}
 			</dl>
+			if p.View.Check.ByHand != "" {
+				<p class="panel-note">{ p.View.Check.ByHand }</p>
+			}
+			if p.View.Check.CanAsk {
+				<form method="post" action="/settings/updates/check">
+					<input type="hidden" name="csrf" value={ p.CSRF }/>
+					<div class="setting-actions">
+						<button type="submit" class="btn">Check now</button>
+					</div>
+				</form>
+			}
 			if len(p.View.Targets) > 0 {
 				<div class="setting-actions">
 					for i, v := range p.View.Targets {
@@ -114,6 +191,65 @@ templ Updates(p UpdatesProps) {
 				@UpdateStatus(p.View)
 			</section>
 		}
+	}
+}
+
+// CheckStatus is how the last release check stands: the fragment the page
+// holds and the check's route answers. It polls while one is under way.
+templ CheckStatus(v CheckView) {
+	if v.Active {
+		<div id="update-check" hx-get="/settings/updates/check" hx-trigger="every 2s" hx-swap="outerHTML">
+			@checkStatusBody(v)
+		</div>
+	} else {
+		<div id="update-check">
+			@checkStatusBody(v)
+		</div>
+	}
+}
+
+templ checkStatusBody(v CheckView) {
+	if v.Word == "" && v.Line != "" {
+		<span class="cell-muted">{ v.Line }</span>
+	} else if v.Word == "" {
+		<span class="cell-muted">None yet</span>
+	} else {
+		@components.Badge(v.Kind, v.Word)
+		<span class="cell-muted">{ v.Line }</span>
+	}
+}
+
+// SecurityStatus is what is known of the running version's security.
+templ SecurityStatus(v SecurityView) {
+	<p class="panel-note">
+		@components.Badge(v.Kind, v.Word)
+		if v.Checked != "" {
+			<span class="cell-muted">{ " last good check " + v.Checked }</span>
+		}
+	</p>
+	if v.Reason != "" {
+		<p class="panel-note">{ v.Reason }</p>
+	}
+	for _, a := range v.Agents {
+		<p class="panel-note">{ a }</p>
+	}
+	for _, f := range v.Problems {
+		<p class="panel-note">
+			<strong>{ f.Title }</strong>
+			<br/>
+			{ "Severity: " + f.Severity }
+			<br/>
+			{ "What it allows: " + f.Allows }
+			<br/>
+			{ "What to do: " + f.Do }
+			<br/>
+			{ "Fix: " + f.Next }
+			<br/>
+			{ "Id: " + f.ID }
+			if f.Advisory != "" {
+				<a class="link" href={ templ.SafeURL(f.Advisory) } rel="noreferrer">Advisory on GitHub</a>
+			}
+		</p>
 	}
 }
 

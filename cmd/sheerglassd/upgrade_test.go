@@ -10,6 +10,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
 
 func TestInstallUnitsWritesTheSocketFromListen(t *testing.T) {
@@ -83,6 +84,24 @@ func TestReleaseConfigWritesOnlyIfAbsent(t *testing.T) {
 	}
 }
 
+// The server writes the file that the unit watches, and looks for that unit.
+func TestTheCheckUnitWatchesTheServersRequest(t *testing.T) {
+	all, err := units.All("127.0.0.1:7700", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := serverUpdatePaths("/var/lib/sheerglassd")
+	if p.CheckUnit != "/etc/systemd/system/sheerglass-update-check.path" || p.Check != "/var/lib/sheerglass-update/check.json" {
+		t.Fatalf("%+v", p)
+	}
+	for _, u := range all {
+		if u.Name == units.CheckPath && strings.Contains(u.Content, "\nPathChanged="+p.CheckRequest+"\n") {
+			return
+		}
+	}
+	t.Fatalf("no unit watches %s", p.CheckRequest)
+}
+
 func TestInstallUnitsWritesTheUpdateUnits(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "sheerglassd.yaml")
@@ -92,7 +111,7 @@ func TestInstallUnitsWritesTheUpdateUnits(t *testing.T) {
 	if err := run([]string{"install-units", "-config", cfg, "-dir", dir}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range []string{"sheerglass-update.path", "sheerglass-update.service", "sheerglass-update-check.timer", "sheerglass-update-check.service"} {
+	for _, u := range []string{"sheerglass-update.path", "sheerglass-update.service", "sheerglass-update-check.timer", "sheerglass-update-check.service", "sheerglass-update-check.path"} {
 		if _, err := os.Stat(filepath.Join(dir, u)); err != nil {
 			t.Errorf("%s: %v", u, err)
 		}

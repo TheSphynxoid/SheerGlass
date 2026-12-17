@@ -47,7 +47,7 @@ func (c *CLI) platformCleanup(ctx context.Context, args []string) error {
 		fmt.Fprintf(c.Stdout, "cleanup of %s requested (%s): the node runs it at its next check\n", pos[1], id)
 		return nil
 	}
-	return f.usageError()
+	return unknownSub(pos, f.usageError(), "run")
 }
 
 // printCleanup prints one line per node, then its runs, newest first,

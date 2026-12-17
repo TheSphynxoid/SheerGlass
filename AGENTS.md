@@ -111,9 +111,26 @@ code:
   refusal shown in that dialog. Add a page that gets such a form to its list.
 - `internal/cli` and `cmd/sheerglassd` check that every command is named in
   `docs/agents.md`. Document a new command there.
+- `internal/cli`'s `TestChangesNameEveryCommand` keeps
+  `internal/cli/testdata/commands.txt`, the commands and the release that
+  brought or removed each, equal to the usage text, and wants each one since
+  v0.15.0 named in that release's entry in `docs/changes.md`. Add a line and
+  the entry with a new or removed command. `internal/docs`'s
+  `TestEveryReleaseHasItsChanges` wants an entry for every release in
+  `docs/releasing.md`. Write there what an agent must do differently, also
+  when a command's meaning changes or something is newly refused: no test
+  sees that.
+- The public listener tells nobody who isn't signed in its version. In
+  `cmd/sheerglassd`, `TestStrangersLearnNoVersion` compares everything a
+  stranger can get there from two versions, whole bodies and all headers. A
+  new route that answers without a sign-in needs a case in `strangerCases`, and
+  a new mount of `publicHandler` its routes. `TestServerVersionOnlyToSignedInCallers`
+  holds the header, `TestDocsTellStrangersNoVersion` the docs. The docs'
+  fingerprint covers only files that everybody can read
+  (`TestFingerprintCoversTheOperatingDocs`).
 - The docs ship inside the binaries (`docs.go` at the root embeds them;
-  `internal/docs` serves them at `/llms.txt` and prints them for
-  `sheerglass docs`). `internal/docs` checks that every relative link in
+  `internal/docs` serves them at `/llms.txt`, and `sheerglass docs` prints
+  the server's, or its own when there is none). `internal/docs` checks that every relative link in
   them names a shipped file. A new doc that `llms.txt` or a shipped doc
   links to must be added to the `//go:embed` list in `docs.go`.
   `TestCitedSectionsExist` keeps every section the code cites by title
@@ -207,6 +224,11 @@ code:
   or another, away from the runs, copies, log reads, imports and backup
   results of another node; a new `nodeOnly` route that takes an id besides
   the node's own must be added to its table.
+- `cmd/sheerglassd` keeps "Removing SheerGlass from a box" in
+  docs/install.md complete (`TestUninstallNamesWhatIsInstalled`): a new unit
+  or directory on a box is named there, with the step that removes it.
+  `TestCheckDoesNotReadItsRequest` keeps a release check on request from
+  taking anything from who asked.
 - `internal/store` guards the migrations: `TestMigrationNumbering` (names
   `NNNN_name.sql`, contiguous from 0001), `TestMigrationsAreNotEdited`
   (every file's hash is in `internal/store/migrations.sum`) and
@@ -517,6 +539,26 @@ code:
   status files, audit) and is sent only to the API host. A patch release
   carries no migration (`tools/releasesign patch-rule`). Tests in
   `internal/release` and `cmd/sheerglassd` assert these; keep them.
+- **A security fix needs an entry in `release/security.json`,** and the commit
+  that brought the flaw in, in `release/security-origins.txt`. The release
+  notes, the advisory on GitHub and what servers say all come from that entry,
+  so word the problem nowhere else. Follow "The order of a security fix" in
+  `docs/releasing.md`: until the releases are pushed, the problem is named in
+  no push, commit message, branch name or public text. Run
+  `scripts/advisory.sh` only when the owner asks: it writes to GitHub. The
+  tests that guard this:
+  - in `tools/releasesign`, `TestNoticeRule` and `TestListAgainstHistory`
+    compare the list with the history of every tag, `TestOneSource` keeps the
+    notes and the advisory to the entry, `TestAdvisoryPublish` refuses an
+    advisory before its releases are out, and `TestSecurityPolicyAgrees` keeps
+    `SECURITY.md` to what `branch-rule` enforces;
+  - in `internal/release`, `TestFormat1StillReads` and
+    `TestNoticeIgnoresUnknownKeys` keep released servers able to read later
+    lists, and `TestUncoveredIsNotSafe` never calls a version safe without a
+    reason;
+  - in `internal/api`, `TestSecurityState` and `TestUnreadableIsNeverNotAffected`
+    keep "not known" apart from "not affected", and `TestSecurityAudience` (in
+    `internal/ui` too) keeps the answer off the public listener.
 - **Code that runs as root on a box** (`internal/upgrade`, `internal/agent`,
   `internal/runtime/docker`, `internal/backup` (its scheduler runs inside
   the agent), `cmd/sheerglassd/update.go`,

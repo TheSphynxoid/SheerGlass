@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,14 +21,38 @@ const testToken = "ghp_SECRETtoken1234567890"
 // fakeSource is a release source that writes the named assets into the
 // stage directory (as Fetch does, mode 0600) or fails.
 type fakeSource struct {
-	latest   string
-	err      error
-	schema   int
-	fetched  []string
-	gotNames []string
+	latest    string
+	versions  []string          // the published releases; nil is latest and v0.5.0, which runs
+	notices   map[string]string // by version; one not here was published without a list
+	noticeErr map[string]error
+	read      []string // the versions whose notice was asked for
+	page      bool     // the page of releases was full
+	err       error
+	schema    int
+	fetched   []string
+	gotNames  []string
 }
 
-func (f *fakeSource) Latest(ctx context.Context) (string, error) { return f.latest, f.err }
+func (f *fakeSource) Versions(ctx context.Context) ([]string, bool, error) {
+	if f.err != nil {
+		return nil, false, f.err
+	}
+	if f.versions == nil {
+		return []string{f.latest, "v0.5.0"}, f.page, nil
+	}
+	return f.versions, f.page, nil
+}
+
+func (f *fakeSource) FetchNotice(ctx context.Context, version string) ([]byte, error) {
+	f.read = append(f.read, version)
+	if err := f.noticeErr[version]; err != nil {
+		return nil, err
+	}
+	if n, ok := f.notices[version]; ok {
+		return []byte(n), nil
+	}
+	return nil, release.ErrNoNotice
+}
 
 func (f *fakeSource) Fetch(ctx context.Context, version string, names []string, dir string) (*release.Manifest, error) {
 	f.fetched = append(f.fetched, version)
@@ -52,17 +77,18 @@ type execCall struct {
 }
 
 type harness struct {
-	u     *updater
-	src   *fakeSource
-	execs []execCall
-	locks int
-	out   *bytes.Buffer
+	u        *updater
+	src      *fakeSource
+	execs    []execCall
+	locks    int
+	checking bool // a check holds its lock
+	out      *bytes.Buffer
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	root := t.TempDir()
-	h := &harness{src: &fakeSource{latest: "v0.5.1", schema: 14}, out: &bytes.Buffer{}}
+	h := &harness{src: &fakeSource{latest: "v0.5.1", schema: 14, notices: map[string]string{"v0.5.1": noticeJSON(1, "v0.4.1")}}, out: &bytes.Buffer{}}
 	state := filepath.Join(root, "sheerglass-update")
 	if err := os.MkdirAll(state, 0o755); err != nil {
 		t.Fatal(err)
@@ -87,6 +113,8 @@ func newHarness(t *testing.T) *harness {
 			h.locks++
 			return func() { h.locks-- }, nil
 		},
+		// The same lock; only the way to it differs.
+		lockExisting: func() (func(), error) { return h.u.lock() },
 		exec: func(path string, argv, env []string) error {
 			c := execCall{path: path, argv: argv, env: env, stageFiles: map[string]os.FileMode{}}
 			if len(argv) > 3 {
@@ -103,7 +131,18 @@ func newHarness(t *testing.T) *harness {
 			return nil
 		},
 		environ: func() []string { return []string{"PATH=/usr/bin", "LANG=C"} },
-		log:     h.out,
+		builtin: []byte(noticeJSON(1, "v0.4.1")),
+		tryLock: func(p string) (func(), error) {
+			if p != filepath.Join(state, "check.lock") {
+				t.Errorf("lock at %s", p)
+			}
+			if h.checking {
+				return nil, upgrade.ErrLocked
+			}
+			h.checking = true
+			return func() { h.checking = false }, nil
+		},
+		log: h.out,
 	}
 	if err := os.WriteFile(h.u.paths.AgentConfig, []byte("node_name: box\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -520,25 +559,31 @@ func TestStaleStatusMarkedInterrupted(t *testing.T) {
 	})
 }
 
-// An upgrade that was cut off while the clock was ahead ends at the next
-// check, and does not keep the next request out.
+// A date in the future says nothing about an upgrade; the box's lock does.
 func TestStatusFromTheFuture(t *testing.T) {
+	month := 30 * 24 * time.Hour
+	busy := func() (func(), error) { return nil, errors.New("another upgrade is already running on this box") }
 	for _, state := range []string{upgrade.StateFetching, upgrade.StateVerified, upgrade.StateUpgrading} {
-		old := upgrade.Status{State: state, From: "v0.5.0", To: "v0.5.1"}
-		t.Run(state+", the check", func(t *testing.T) {
+		old := upgrade.Status{State: state, From: "v0.5.0", To: "v0.5.1", Auto: true}
+		t.Run(state+", cut off, the check", func(t *testing.T) {
 			h := newHarness(t)
-			old.At = h.u.now().Add(30 * 24 * time.Hour)
+			old.At = h.u.now().Add(month)
 			h.writeStatus(t, old)
 			if err := h.u.check(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if s := h.status(t); s.State != upgrade.StateFailed || !strings.Contains(s.Message, "interrupted") || !s.At.Equal(h.u.now()) {
+			s := h.status(t)
+			if s.State != upgrade.StateFailed || !strings.Contains(s.Message, "interrupted") || !strings.Contains(s.Message, "clock") ||
+				!s.At.Equal(h.u.now()) || s.To != old.To || !s.Auto {
 				t.Fatalf("status = %+v", s)
 			}
+			if h.locks != 0 {
+				t.Fatal("the lock is still held")
+			}
 		})
-		t.Run(state+", a request", func(t *testing.T) {
+		t.Run(state+", cut off, the next request", func(t *testing.T) {
 			h := newHarness(t)
-			old.At = h.u.now().Add(30 * 24 * time.Hour)
+			old.At = h.u.now().Add(month)
 			h.writeStatus(t, old)
 			h.request(t, `{"version":"v0.5.1"}`)
 			if err := h.u.request(context.Background()); err != nil {
@@ -548,6 +593,106 @@ func TestStatusFromTheFuture(t *testing.T) {
 				t.Fatalf("%d started, status = %+v", len(h.execs), s)
 			}
 		})
+		t.Run(state+", cut off, a refused request", func(t *testing.T) {
+			h := newHarness(t)
+			old.At = h.u.now().Add(month)
+			h.writeStatus(t, old)
+			h.request(t, `{"version":"v0.1.0"}`)
+			h.refused(t, "not newer")
+		})
+		// The clock was set back, or far ahead, while the upgrade runs.
+		for _, at := range []time.Duration{month, -month} {
+			t.Run(state+", still running", func(t *testing.T) {
+				h := newHarness(t)
+				old.At = h.u.now().Add(at)
+				h.writeStatus(t, old)
+				h.u.lock = busy
+				if err := h.u.check(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				h.request(t, `{"version":"v0.5.1"}`)
+				if err := h.u.request(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if s := h.status(t); *s != old || len(h.execs) != 0 || len(h.src.fetched) != 0 {
+					t.Fatalf("status = %+v, started %d, fetched %v", s, len(h.execs), h.src.fetched)
+				}
+				h.requestGone(t)
+			})
+		}
+	}
+}
+
+// The check can't make or write a lock file: its unit sees /run read-only.
+func TestTheCheckNeverNeedsToWriteTheLock(t *testing.T) {
+	h := newHarness(t)
+	h.writeStatus(t, upgrade.Status{State: upgrade.StateFetching, To: "v0.5.1", At: h.u.now().Add(time.Hour)})
+	h.u.lockExisting = func() (func(), error) { return func() {}, nil }
+	h.u.lock = func() (func(), error) {
+		t.Error("the check took the lock for writing")
+		return nil, errors.New("read-only file system")
+	}
+	if err := h.u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.status(t); s.State != upgrade.StateFailed {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+// The release is installed here: only whether the server runs it, which the
+// server knows, tells how to call it.
+func TestTheCheckLeavesAnUpgradeToTheInstalledRelease(t *testing.T) {
+	h := newHarness(t)
+	old := upgrade.Status{State: upgrade.StateUpgrading, From: "v0.4.9", To: "v0.5.0", At: h.u.now().Add(-2 * time.Hour)}
+	h.writeStatus(t, old)
+	if err := h.u.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.status(t); *s != old {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+// A stage may be in use as long as the lock is held.
+func TestNoStageIsPrunedWhileAnUpgradeRuns(t *testing.T) {
+	h := newHarness(t)
+	p := filepath.Join(h.u.paths.StateDir, "stage-1")
+	long := h.u.now().Add(-48 * time.Hour)
+	if err := errors.Join(os.Mkdir(p, 0o700), os.Chtimes(p, long, long)); err != nil {
+		t.Fatal(err)
+	}
+	free := h.u.lock
+	h.u.lock = func() (func(), error) { return nil, errors.New("another upgrade is already running on this box") }
+	h.request(t, `{"version":"v0.6.0"}`)
+	if err := h.u.request(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("pruned: %v", err)
+	}
+	h.u.lock = free
+	h.request(t, `{"version":"v0.6.0"}`)
+	if err := h.u.request(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("left: %v", err)
+	}
+}
+
+// The outcome may be written while the check waits to look.
+func TestExpireLooksAgainUnderTheLock(t *testing.T) {
+	h := newHarness(t)
+	h.writeStatus(t, upgrade.Status{State: upgrade.StateUpgrading, To: "v0.5.1", At: h.u.now().Add(time.Hour)})
+	done := upgrade.Status{State: upgrade.StateCompleted, To: "v0.5.1", At: h.u.now()}
+	h.u.lock = func() (func(), error) {
+		h.writeStatus(t, done)
+		return func() {}, nil
+	}
+	h.u.expireStale()
+	if s := h.status(t); *s != done {
+		t.Fatalf("status = %+v", s)
 	}
 }
 
@@ -675,10 +820,16 @@ func TestOldStagesPruned(t *testing.T) {
 	os.Chtimes(other, long, long)
 	recent := h.u.now().Add(-time.Hour)
 	os.Chtimes(fresh, recent, recent)
-	h.request(t, `{"version":"v0.1.0"}`)
+	future := filepath.Join(h.u.paths.StateDir, "stage-789") // the clock was ahead
+	os.MkdirAll(future, 0o700)
+	ahead := h.u.now().Add(30 * 24 * time.Hour)
+	os.Chtimes(future, ahead, ahead)
+	h.request(t, `{"version":"v0.6.0"}`)
 	h.u.request(context.Background())
-	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("old stage left: %v", err)
+	for _, d := range []string{old, future} {
+		if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("old stage %s left: %v", d, err)
+		}
 	}
 	for _, d := range []string{fresh, other} {
 		if _, err := os.Stat(d); err != nil {
@@ -794,3 +945,35 @@ func TestChildStatus(t *testing.T) {
 }
 
 func isWindows() bool { return runtime.GOOS == "windows" }
+
+// The release check holds the lock for a moment while it marks an old
+// upgrade: a request waits that long, and no longer than lockTries looks.
+func TestRequestTriesTheLockAgain(t *testing.T) {
+	for _, tc := range []struct{ busy, waits int }{{0, 0}, {1, 1}, {lockTries - 1, lockTries - 1}, {lockTries + 5, lockTries - 1}} {
+		h := newHarness(t)
+		free, left, waits := h.u.lock, tc.busy, 0
+		h.u.lock = func() (func(), error) {
+			if left > 0 {
+				left--
+				return nil, fmt.Errorf("busy: %w", upgrade.ErrLocked)
+			}
+			return free()
+		}
+		h.u.lockWait = func(context.Context) error { waits++; return nil }
+		h.request(t, `{"version":"v0.5.1"}`)
+		if err := h.u.request(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if refused := strings.Contains(h.out.String(), "refused"); refused != (tc.busy >= lockTries) || waits != tc.waits {
+			t.Errorf("busy %d times: refused %v, waited %d times\n%s", tc.busy, refused, waits, h.out.String())
+		}
+	}
+	// Another error is none that passes.
+	h := newHarness(t)
+	h.u.lock = func() (func(), error) { return nil, errors.New("no such directory") }
+	h.u.lockWait = func(context.Context) error { t.Error("waited"); return nil }
+	h.request(t, `{"version":"v0.5.1"}`)
+	if err := h.u.request(context.Background()); err != nil || !strings.Contains(h.out.String(), "no such directory") {
+		t.Errorf("%v\n%s", err, h.out.String())
+	}
+}

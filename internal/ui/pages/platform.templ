@@ -13,7 +13,9 @@ func itoa(n int) string { return strconv.Itoa(n) }
 type PlatformProps struct {
 	Layout  components.LayoutProps
 	Figures PlatformFigures
-	CSRF    string
+	// Security is whether the running version has a known security problem.
+	Security *SecurityView
+	CSRF     string
 	// Notice is the answer to setting a box secret.
 	Notice *Notice
 	// BoxSecretNames are the box secrets' names to suggest.
@@ -34,6 +36,12 @@ templ PlatformOverview(p PlatformProps) {
 			@SectionNotice(p.Notice, "platform")
 			@platformPanels(p.Figures)
 		</div>
+		if p.Security != nil {
+			<section class="panel" aria-labelledby="platform-security-h">
+				<h2 id="platform-security-h" class="section-title">Security</h2>
+				@SecurityStatus(*p.Security)
+			</section>
+		}
 		@boxSecretsPanel(p.CSRF, p.BoxSecretNames)
 	}
 }

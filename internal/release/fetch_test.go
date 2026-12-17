@@ -5,17 +5,20 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
@@ -41,6 +44,7 @@ type fakeGH struct {
 	loop     bool // api: asset endpoint redirects to itself
 	back     bool // blob: redirect back to the API host
 	backAuth []string
+	direct   bool // api: name each asset's download address
 }
 
 func sumHex(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -96,7 +100,11 @@ func newFake(t *testing.T) *fakeGH {
 		case r.URL.Path == "/repos/o/r/releases/tags/v1.2.3":
 			var as []string
 			for n, id := range f.names {
-				as = append(as, fmt.Sprintf(`{"id":%d,"name":%q,"size":%d}`, id, n, len(f.assets[id])))
+				addr := ""
+				if f.direct {
+					addr = fmt.Sprintf("%s/blob/%d", f.blob.URL, id)
+				}
+				as = append(as, fmt.Sprintf(`{"id":%d,"name":%q,"size":%d,"browser_download_url":%q}`, id, n, len(f.assets[id]), addr))
 			}
 			fmt.Fprintf(w, `{"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[%s]}`, strings.Join(as, ","))
 		case r.URL.Path == "/repos/o/r/releases":
@@ -570,5 +578,361 @@ func TestLatestIgnoresDraftsAndPrereleases(t *testing.T) {
 	f.listJSON = `[]`
 	if _, err := f.source().Latest(context.Background()); err == nil {
 		t.Fatal("empty list accepted")
+	}
+}
+
+func TestVersionsNewestFirst(t *testing.T) {
+	f := newFake(t)
+	f.listJSON = `[
+	 {"tag_name":"v0.18.5"},
+	 {"tag_name":"v0.19.1"},
+	 {"tag_name":"v0.19.1"},
+	 {"tag_name":"v0.9.0"},
+	 {"tag_name":"v0.18.10"},
+	 {"tag_name":"v2.0.0","draft":true},
+	 {"tag_name":"v1.5.0","prerelease":true},
+	 {"tag_name":"v1.0.0-rc1"},
+	 {"tag_name":"v1.0.` + strings.Repeat("1", 5000) + `"},
+	 {"tag_name":"nightly"}]`
+	got, full, err := f.source().Versions(context.Background())
+	if err != nil || full || strings.Join(got, " ") != "v0.19.1 v0.18.10 v0.18.5 v0.9.0" {
+		t.Fatalf("got %v %v", got, err)
+	}
+	for _, list := range []string{`[]`, `{}`, `[{"tag_name":"nightly"}]`, `nonsense`} {
+		f.listJSON = list
+		if got, _, err := f.source().Versions(context.Background()); err == nil {
+			t.Errorf("%s: no error, got %v", list, got)
+		}
+	}
+	var many []string
+	for i := range MaxVersions {
+		many = append(many, fmt.Sprintf(`{"tag_name":"v0.%d.0"}`, i))
+	}
+	f.listJSON = "[" + strings.Join(many, ",") + "]"
+	got, full, err = f.source().Versions(context.Background())
+	if err != nil || !full || len(got) != MaxVersions || got[0] != fmt.Sprintf("v0.%d.0", MaxVersions-1) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	// The page is full also where some of it is left out.
+	many[0] = `{"tag_name":"v0.0.0","prerelease":true}`
+	f.listJSON = "[" + strings.Join(many, ",") + "]"
+	got, full, err = f.source().Versions(context.Background())
+	if err != nil || !full || len(got) != MaxVersions-1 {
+		t.Fatalf("%d versions, full %v, %v", len(got), full, err)
+	}
+	// More than was asked for.
+	f.listJSON = "[" + strings.Join(append(many, `{"tag_name":"v9.0.0"}`), ",") + "]"
+	if got, _, err := f.source().Versions(context.Background()); err == nil {
+		t.Fatalf("%d versions", len(got))
+	}
+}
+
+// What FetchNotice returns is what the release's keys signed, byte for byte,
+// and it says which of three things went wrong: the chain does not hold, the
+// signed release never had a list, or neither could be found out.
+func TestFetchNoticeChecksTheChain(t *testing.T) {
+	const name = "security-notice.json"
+	// Not a notice, nor JSON: FetchNotice must not parse it.
+	list := []byte(" {\"not\": a <list> & never parsed\r\n\n")
+	_, stranger := genKey(t)
+	remove := func(f *fakeGH, name string) { delete(f.names, name) }
+	cases := []struct {
+		name  string
+		spoil func(f *fakeGH)
+		want  error // nil: any error but the two
+	}{
+		{"a changed byte", func(f *fakeGH) { f.assets[f.names[name]] = append([]byte("x"), list[1:]...) }, ErrNotVerified},
+		{"sums signed by an unknown key", func(f *fakeGH) {
+			f.set("SHA256SUMS.sig", Sign(stranger, f.assets[f.names["SHA256SUMS"]]))
+		}, ErrNotVerified},
+		{"keys signed by an unknown root", func(f *fakeGH) {
+			f.set("signing-keys.pub.sig", Sign(stranger, f.assets[f.names["signing-keys.pub"]]))
+			f.resign()
+		}, ErrNotVerified},
+		{"no signature", func(f *fakeGH) { remove(f, "SHA256SUMS.sig") }, ErrNotVerified},
+		{"there, but not in SHA256SUMS", func(f *fakeGH) {
+			s, _ := ParseSums(f.assets[f.names["SHA256SUMS"]])
+			delete(s, name)
+			f.set("SHA256SUMS", s.Bytes())
+			f.set("SHA256SUMS.sig", Sign(f.sigPriv, s.Bytes()))
+		}, ErrNotVerified},
+		{"in SHA256SUMS, but taken out of the release", func(f *fakeGH) { remove(f, name) }, ErrNotVerified},
+		{"never had one", func(f *fakeGH) {
+			id := f.names[name]
+			remove(f, name)
+			f.resign()
+			delete(f.assets, id)
+		}, ErrNoNotice},
+		// The signed files of an older release, which had no list, in the
+		// place of this one's.
+		{"another release's files without a list", func(f *fakeGH) {
+			remove(f, name)
+			f.set("release.json", []byte(fmt.Sprintf(`{"version":"v1.2.2","commit":"%s","schema":3}`, strings.Repeat("a", 40))))
+			f.resign()
+		}, ErrNotVerified},
+		{"over the limit", func(f *fakeGH) {
+			f.set(name, make([]byte, maxNotice+1))
+			f.resign()
+		}, ErrNotVerified},
+		{"no answer", func(f *fakeGH) { f.loop = true }, nil},
+	}
+	tmp := t.TempDir()
+	for _, env := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(env, tmp)
+	}
+	fresh := func(t *testing.T) *fakeGH {
+		f := newFake(t)
+		f.set(name, list)
+		f.resign()
+		return f
+	}
+	t.Run("good", func(t *testing.T) {
+		b, err := fresh(t).source().FetchNotice(context.Background(), "v1.2.3")
+		if err != nil || string(b) != string(list) {
+			t.Fatalf("got %q %v", b, err)
+		}
+	})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := fresh(t)
+			c.spoil(f)
+			for _, token := range []string{testToken, ""} {
+				s := f.source()
+				s.Token = token
+				b, err := s.FetchNotice(context.Background(), "v1.2.3")
+				if err == nil || b != nil {
+					t.Fatalf("got %q %v", b, err)
+				}
+				for _, kind := range []error{ErrNotVerified, ErrNoNotice} {
+					if errors.Is(err, kind) != (kind == c.want) {
+						t.Errorf("token %q: is %q: %v, for: %v", token, kind, errors.Is(err, kind), err)
+					}
+				}
+			}
+		})
+	}
+	if n := dirFiles(t, tmp); len(n) != 0 {
+		t.Errorf("temporary files left: %v", n)
+	}
+	if _, err := fresh(t).source().FetchNotice(context.Background(), "../v1.2.3"); err == nil {
+		t.Error("a bad version was asked for")
+	}
+}
+
+// A list that is far too large is not read to its end.
+func TestFetchNoticeStopsAtTheLimit(t *testing.T) {
+	f := newFake(t)
+	f.set("security-notice.json", make([]byte, 64<<20))
+	f.resign()
+	if _, err := f.source().FetchNotice(context.Background(), "v1.2.3"); !errors.Is(err, ErrNotVerified) {
+		t.Fatalf("err = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.served > 16<<20 { // as in TestFetchOversize: what the socket buffers may hold
+		t.Fatalf("server sent %d bytes", f.served)
+	}
+}
+
+func TestFetchNoticeGivesUpInTime(t *testing.T) {
+	f := newFake(t)
+	f.stall = true
+	old := noticeTimeout
+	noticeTimeout = 300 * time.Millisecond
+	defer func() { noticeTimeout = old }()
+	start := time.Now()
+	_, err := f.source().FetchNotice(context.Background(), "v1.2.3")
+	if err == nil || errors.Is(err, ErrNotVerified) || errors.Is(err, ErrNoNotice) {
+		t.Fatalf("err = %v", err)
+	}
+	if took := time.Since(start); took > testwait.Ceiling {
+		t.Fatalf("took %v", took)
+	}
+}
+
+func TestFetchNoticeTokenOnlyToAPIHost(t *testing.T) {
+	f := newFake(t)
+	f.set("security-notice.json", []byte("x"))
+	f.resign()
+	if _, err := f.source().FetchNotice(context.Background(), "v1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.blobAuth) != 6 {
+		t.Fatalf("%d downloads, want 6", len(f.blobAuth))
+	}
+	for _, a := range f.blobAuth {
+		if a != "" {
+			t.Fatalf("the storage host saw Authorization %q", a)
+		}
+	}
+}
+
+// What a server answers goes to the journal, and for an upgrade to
+// status.json: whatever part of the answer it was, it is one line, of
+// limited length, with nothing a terminal acts on.
+func TestErrorsAreOneLine(t *testing.T) {
+	const evil = "oops\nrelease check: forged \x1b[31mred\u202e"
+	var answer func(w http.ResponseWriter, r *http.Request)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answer(w, r) }))
+	defer srv.Close()
+	raw := func(w http.ResponseWriter, head string) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		fmt.Fprintf(c, "%s\r\nContent-Length: 0\r\n\r\n", head)
+		c.Close()
+	}
+	for name, f := range map[string]func(w http.ResponseWriter, r *http.Request){
+		"body": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500); fmt.Fprint(w, evil) },
+		"path of a redirect": func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/x") {
+				w.WriteHeader(500)
+				return
+			}
+			w.Header().Set("Location", "/x"+url.PathEscape(evil))
+			w.WriteHeader(302)
+		},
+		"a long path": func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/x") {
+				w.WriteHeader(500)
+				return
+			}
+			w.Header().Set("Location", "/x"+strings.Repeat("y", 50000))
+			w.WriteHeader(302)
+		},
+		"status text": func(w http.ResponseWriter, r *http.Request) { raw(w, "HTTP/1.1 500 \x1b[31mred\u202e") },
+		"a bad Location": func(w http.ResponseWriter, r *http.Request) {
+			raw(w, "HTTP/1.1 302 Found\r\nLocation: http://[\x1b\u202e")
+		},
+		"a malformed head": func(w http.ResponseWriter, r *http.Request) { raw(w, "HTTP/1.1 \x1b[31m\u202e") },
+	} {
+		for _, token := range []string{testToken, ""} {
+			answer = f
+			s := Source{APIURL: srv.URL, Repo: "o/r", Token: token}
+			_, _, verr := s.Versions(context.Background())
+			_, nerr := s.FetchNotice(context.Background(), "v1.2.3")
+			_, ferr := s.Fetch(context.Background(), "v1.2.3", nil, t.TempDir())
+			for _, err := range []error{verr, nerr, ferr} {
+				if err == nil || len(err.Error()) > 1100 || strings.ContainsFunc(err.Error(), func(r rune) bool { return !unicode.IsPrint(r) }) {
+					t.Errorf("%s: %.300q", name, fmt.Sprint(err))
+				}
+			}
+		}
+	}
+}
+
+// An answer within the size limit can hold millions of small elements, each
+// many times larger in memory.
+func TestAnswersWithTooManyElements(t *testing.T) {
+	many := "[" + strings.Repeat("{},", int(maxAPI)/3-2) + "{}]"
+	cases := map[string]func() error{
+		"releases": func() error { _, err := parseReleases([]byte(many)); return err },
+		"assets of a release": func() error {
+			_, err := parseRelease([]byte(`{"tag_name":"v1.2.3","assets":` + many + `}`))
+			return err
+		},
+	}
+	for name, parse := range cases {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		err := parse()
+		runtime.ReadMemStats(&after)
+		if err == nil || !strings.Contains(err.Error(), "too many") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 150 {
+			t.Errorf("%s: %d MiB", name, used)
+		}
+	}
+	// The assets in the list of releases are not read at all.
+	before := runtime.MemStats{}
+	runtime.ReadMemStats(&before)
+	rels, err := parseReleases([]byte(`[{"tag_name":"v1.2.3","assets":` + many + `}]`))
+	after := runtime.MemStats{}
+	runtime.ReadMemStats(&after)
+	if err != nil || len(rels) != 1 || (after.TotalAlloc-before.TotalAlloc)>>20 > 150 {
+		t.Errorf("assets in the list: %d, %v, %d MiB", len(rels), err, (after.TotalAlloc-before.TotalAlloc)>>20)
+	}
+	for _, bad := range []string{``, `{}`, `[{}`, `[{}] x`, `[1]`} {
+		if _, err := parseReleases([]byte(bad)); err == nil {
+			t.Errorf("%q: parsed", bad)
+		}
+	}
+	if rel, err := parseRelease([]byte(`{"tag_name":"v1.2.3","assets":null}`)); err != nil || len(rel.Assets) != 0 {
+		t.Errorf("no assets: %v", err)
+	}
+}
+
+// GitHub counts API requests, 60 an hour without a token, and not downloads.
+func TestFetchNoticeSparesTheAPI(t *testing.T) {
+	get := func(f *fakeGH, token string) (api, blob int, err error) {
+		f.set("security-notice.json", []byte("x"))
+		f.resign()
+		s := f.source()
+		s.Token = token
+		_, err = s.FetchNotice(context.Background(), "v1.2.3")
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, a := range f.blobAuth {
+			if a != "" {
+				t.Errorf("the storage host saw Authorization %q", a)
+			}
+		}
+		return len(f.apiAuth), len(f.blobAuth), err
+	}
+	f := newFake(t)
+	f.direct = true
+	if api, blob, err := get(f, ""); err != nil || api != 1 || blob != 6 {
+		t.Errorf("%d API requests, %d downloads, %v", api, blob, err)
+	}
+	// A private repository's files come through the API only.
+	f = newFake(t)
+	f.direct = true
+	if api, _, err := get(f, testToken); err != nil || api != 7 {
+		t.Errorf("with a token: %d API requests, %v", api, err)
+	}
+}
+
+func TestDownloadAddress(t *testing.T) {
+	for _, c := range []struct{ api, token, address, want string }{
+		{"https://api.example.com", "", "https://example.com/a", "https://example.com/a"},
+		{"https://api.example.com", "t", "https://example.com/a", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"https://api.example.com/", "", "", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"https://api.example.com", "", "http://example.com/a", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"https://api.example.com", "", "HTTP://127.0.0.1:9/a", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"HTTPS://api.example.com", "", "HTTP://127.0.0.1:9/a", "HTTPS://api.example.com/repos/o/r/releases/assets/7"},
+		{"HTTP://127.0.0.1:1", "", "http://127.0.0.1:2/a", "http://127.0.0.1:2/a"},
+		{"https://api.example.com", "", "file:///etc/passwd", "https://api.example.com/repos/o/r/releases/assets/7"},
+		{"http://127.0.0.1:1", "", "http://127.0.0.1:2/a", "http://127.0.0.1:2/a"},
+		{"http://127.0.0.1:1", "", "http://example.com/a", "http://127.0.0.1:1/repos/o/r/releases/assets/7"},
+	} {
+		s := Source{APIURL: c.api, Repo: "o/r", Token: c.token}
+		if got := s.downloadURL(ghAsset{ID: 7, Address: c.address}); got != c.want {
+			t.Errorf("%+v: got %s", c, got)
+		}
+	}
+}
+
+func TestHasAsset(t *testing.T) {
+	f := newFake(t)
+	ctx := context.Background()
+	for name, want := range map[string]bool{"sheerglass-linux-amd64": true, "sheerglass-plan9-386": false} {
+		if got, err := f.source().HasAsset(ctx, "v1.2.3", name); err != nil || got != want {
+			t.Errorf("HasAsset(%s) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	if _, err := f.source().HasAsset(ctx, "v9.9.9", "sheerglass-linux-amd64"); !errors.Is(err, ErrNoRelease) {
+		t.Errorf("a version nobody published: %v, want ErrNoRelease", err)
+	}
+	if _, err := f.source().HasAsset(ctx, "v1.2.3/../x", "sheerglass-linux-amd64"); err == nil || errors.Is(err, ErrNoRelease) {
+		t.Errorf("an invalid version: %v", err)
+	}
+	f.api.Close()
+	if _, err := f.source().HasAsset(ctx, "v1.2.3", "sheerglass-linux-amd64"); err == nil || errors.Is(err, ErrNoRelease) {
+		t.Errorf("no connection: %v, want an error that doesn't say the release is missing", err)
 	}
 }

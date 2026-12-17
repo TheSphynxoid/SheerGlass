@@ -241,7 +241,9 @@ func (f *Follower) Follow(ctx context.Context, target string) bool {
 		}
 		return false
 	}
-	if s, err := upgrade.ReadStatus(f.UpdateStatus); err == nil && upgrade.Running(s, f.Now()) {
+	// When its date says nothing, the box's lock decides, which the
+	// self-upgrade takes.
+	if s, err := upgrade.ReadStatus(f.UpdateStatus); err == nil && upgrade.RunningByDate(s, f.Now()) {
 		f.logf("sheerglass-agent: an upgrade of this box is running (%s); following %s at a later poll", s.State, target)
 		return false
 	}

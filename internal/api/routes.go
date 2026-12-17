@@ -126,6 +126,8 @@ var routeTable = []route{
 		doc: routeDoc{Summary: "The running version, the newest release and the newest patch of the running minor.", Out: []any{UpdateInfo{}}}},
 	{pattern: "POST /v1/update", access: orgOperator, class: ClassPrivate, method: "RequestUpdate", h: (*Server).handleRequestUpdate,
 		doc: routeDoc{Summary: "Ask the box to install a release.", In: UpdateRequest{}, Status: http.StatusAccepted}},
+	{pattern: "POST /v1/update/check", access: orgOperator, class: ClassPrivate, method: "RequestUpdateCheck", h: (*Server).handleRequestUpdateCheck,
+		doc: routeDoc{Summary: "Ask the box to look for new releases now, at most once a minute.", Out: []any{UpdateCheck{}}, Status: http.StatusAccepted}},
 	{pattern: "POST /v1/join-tokens", access: orgOperator, class: ClassPrivate, method: "MintJoinToken", h: (*Server).handleJoinToken,
 		doc: routeDoc{Summary: "Mint a token a new node joins with.", In: JoinTokenRequest{}, Out: []any{JoinTokenResponse{}}}},
 	// The node protocol (agents only).

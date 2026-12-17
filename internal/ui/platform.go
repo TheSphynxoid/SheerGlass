@@ -35,7 +35,7 @@ func (u *UI) platformShell(r *http.Request, q *request, title, active string) co
 		l := components.LayoutProps{
 			Title: title, Active: active, Org: "Platform", Account: q.actor.Name,
 			CSRF: q.csrf(), Assets: u.assets, Version: u.version, Operator: true, PlatformOnly: true,
-			Unread: u.unread(r.Context(), q.actor),
+			Unread: u.unread(r.Context(), q.actor), Security: u.securityBanner(r.Context(), q.actor),
 		}
 		// An account that has since become a member of an organisation can
 		// switch into it without signing in again.
@@ -83,6 +83,10 @@ func (u *UI) platformOverviewWith(w http.ResponseWriter, r *http.Request, q *req
 		}
 	}
 	p.Figures = platformFigures(o, u.boxLinks(q), u.now())
+	if st := u.security(r.Context(), q.actor); st != nil {
+		v := securityView(st, u.version)
+		p.Security, p.Layout.Security = &v, u.bannerOf(st, q.actor)
+	}
 	render(w, r, code, pages.PlatformOverview(p))
 }
 
