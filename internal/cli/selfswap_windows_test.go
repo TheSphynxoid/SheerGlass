@@ -282,11 +282,15 @@ func TestSelfUpdateOfAProgramOnlyToRun(t *testing.T) {
 		}
 	}
 	only(strings.TrimSpace(string(who)))
+	// The list the program has now. /inheritance:r keeps the entries a file
+	// has of its own, and /reset takes them away, so the first list may hold
+	// entries this one doesn't: on GitHub's Windows runners it does.
+	want = rights(t, s.prog)
 	if code := s.run("self-update", "--yes", "--to", "v1.3.0"); code != 0 {
 		t.Errorf("read-only: exit %d: %s", code, s.stderr)
 	}
 	if fi, err := os.Stat(s.prog); err != nil || fi.Mode().Perm()&0o200 != 0 || rights(t, s.prog) != want || s.runs(t) != "v1.3.0" {
-		t.Errorf("read-only: %v, %v, rights %s, %s", fi.Mode(), err, rights(t, s.prog), s.runs(t))
+		t.Errorf("read-only: %v, %v, rights %s, want %s, %s", fi.Mode(), err, rights(t, s.prog), want, s.runs(t))
 	}
 	s.cli.Version = "v1.3.0"
 
