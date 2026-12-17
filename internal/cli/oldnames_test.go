@@ -423,14 +423,24 @@ func TestSpecTempFile(t *testing.T) {
 	if _, err := changeSpecName(io.Discard, path, []byte(oldSpec), "shop"); err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Dir(tried) != dir || !strings.HasPrefix(filepath.Base(tried), ".sheerglass-tmp-") {
-		t.Errorf("written as %s", tried)
+	// The spec's folder is the one its links lead to: the temporary folder
+	// is a link on macOS (/var is /private/var) and a short name on Windows
+	// (RUNNER~1), so the same folder may be named otherwise.
+	folder, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, err := os.Stat(filepath.Dir(tried)); err != nil || !os.SameFile(in, folder) || !strings.HasPrefix(filepath.Base(tried), ".sheerglass-tmp-") {
+		t.Errorf("written as %s, not beside %s (%v)", tried, dir, err)
 	}
 	if b, _ := os.ReadFile(path); string(b) != strings.Replace(oldSpec, "storefront", "shop", 1) {
 		t.Errorf("the file is now %q", b)
 	}
 	if _, err := os.Stat(tried); err == nil {
 		t.Errorf("left behind: %s", tried)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".sheerglass-tmp-*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }
 
