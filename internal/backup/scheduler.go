@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -88,9 +87,12 @@ type due struct {
 // SetJobs and Request may be called from any goroutine; the work runs in
 // Run's (or the caller of Tick's) goroutine.
 type Scheduler struct {
-	// secrets is what a tool's text loses before it is logged or reported:
-	// the assignment's secret values and its targets' passwords (SetJobs).
-	secrets atomic.Pointer[redact.Set]
+	// Secrets returns the held assignment's secret values (its containers'
+	// env), which a tool's text may quote. It is asked only when an error's
+	// text is to be logged or reported, and nothing it returns is kept
+	// beyond that: the scheduler holds no app secret between runs. An
+	// error from it withholds the text. Nil: no app secrets.
+	Secrets func() ([]string, error)
 
 	Restic   *Restic
 	Exec     Execer
@@ -179,25 +181,38 @@ func (s *Scheduler) logf(format string, args ...any) {
 	}
 }
 
-// SetJobs replaces the jobs (from a newly applied assignment). secrets are
-// the assignment's secret values (its containers' env), which a tool's text
-// may quote: every error the scheduler logs or reports loses them, and the
-// jobs' targets' passwords, in every form (redact.Secrets).
-func (s *Scheduler) SetJobs(jobs []model.BackupJob, secrets ...string) {
-	values := slices.Clone(secrets)
-	for _, j := range jobs {
-		for _, t := range j.Targets {
-			values = append(values, t.Password)
-		}
-	}
-	s.secrets.Store(redact.New(values...))
+// SetJobs replaces the jobs (from a newly applied assignment).
+func (s *Scheduler) SetJobs(jobs []model.BackupJob) {
 	s.mu.Lock()
 	s.jobs = append([]model.BackupJob(nil), jobs...)
 	s.mu.Unlock()
 }
 
-// scrubbed is text without the jobs' secrets (SetJobs).
-func (s *Scheduler) scrubbed(text string) string { return s.secrets.Load().Text(text) }
+// scrubbed is text without the held assignment's secret values (Secrets)
+// and the jobs' targets' passwords, in every form (redact.Secrets). The
+// values live for this call only. When they can't be told, nothing of the
+// text goes on.
+func (s *Scheduler) scrubbed(text string) string {
+	if text == "" {
+		return ""
+	}
+	var values []string
+	if s.Secrets != nil {
+		v, err := s.Secrets()
+		if err != nil {
+			return redact.Marker
+		}
+		values = v
+	}
+	s.mu.Lock()
+	for _, j := range s.jobs {
+		for _, t := range j.Targets {
+			values = append(values, t.Password)
+		}
+	}
+	s.mu.Unlock()
+	return redact.New(values...).Text(text)
+}
 
 // Request queues an on-demand run. A request id already seen is ignored,
 // so a request fetched again before its result was delivered runs once.

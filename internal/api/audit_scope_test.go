@@ -564,3 +564,33 @@ func TestDamagedAuditEntryStopsNothing(t *testing.T) {
 		t.Errorf("the rename wrote a damaged entry again, with no data (%d, then %d)", n, got)
 	}
 }
+
+// The digest of a spec in spec.put is shown only while the app is in the
+// organisation (sweep re-review N1): after a move, a member of the source
+// who could never read the moved app's specs gets no hash to test a guess
+// of a value in them against. The rest of the entry stays.
+func TestMovedAwayAppsSpecDigestHidden(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	digests := func() (n, without int) {
+		t.Helper()
+		es, err := r.svc.Audit(ctx, r.op, AuditQuery{Action: "spec.put"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range es {
+			n++
+			if _, ok := e.Data["digest"]; !ok {
+				without++
+			}
+		}
+		return n, without
+	}
+	if n, without := digests(); n == 0 || without != 0 {
+		t.Fatalf("before the move: %d spec.put entries, %d without a digest", n, without)
+	}
+	r.move(t, "perline")
+	if n, without := digests(); n == 0 || without != n {
+		t.Errorf("after the move: %d spec.put entries, %d without a digest; want none shown", n, without)
+	}
+}

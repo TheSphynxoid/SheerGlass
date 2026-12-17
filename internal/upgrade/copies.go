@@ -1,8 +1,11 @@
 package upgrade
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -59,16 +62,40 @@ func RandomName(s string, at time.Time) bool {
 }
 
 // restoreCopyMark is between the database's name and the number in the name
-// of what a rollback writes beside it (writeBesideDB).
+// of what a rollback wrote beside it before v0.20.0: os.CreateTemp's number,
+// which keeps the doubt rule (RandomName).
 const restoreCopyMark = ".restore-"
 
+// restoreCopyOurs is between the database's name and the 16 hex digits of
+// what a rollback writes beside it now (writeBesideDB): a form nobody else
+// gives, so it is certainly ours, whatever its time.
+const restoreCopyOurs = ".restore-sg-"
+
+// restoreCopyDigits is how many lowercase hex digits follow restoreCopyOurs.
+const restoreCopyDigits = 16
+
 // IsRestoreCopy reports whether name is what a rollback writes beside the
-// database db before it takes its place; ours is false when it has that form and
-// is still in doubt (RandomName).
+// database db before it takes its place; ours is false when it has the old
+// form and is still in doubt (RandomName).
 func IsRestoreCopy(name, db string, at time.Time) (form, ours bool) {
+	if h, ok := strings.CutPrefix(name, "."+db+restoreCopyOurs); ok {
+		if len(h) != restoreCopyDigits || strings.Trim(h, "0123456789abcdef") != "" {
+			return false, false
+		}
+		return true, true
+	}
 	n, ok := strings.CutPrefix(name, "."+db+restoreCopyMark)
 	if !ok || n == "" || strings.Trim(n, "0123456789") != "" {
 		return false, false
 	}
 	return true, RandomName(n, at)
+}
+
+// restoreCopyName is a new name in restoreCopyOurs' form, beside db.
+func restoreCopyName(db string) (string, error) {
+	var b [restoreCopyDigits / 2]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(db), "."+filepath.Base(db)+restoreCopyOurs+hex.EncodeToString(b[:])), nil
 }

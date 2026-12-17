@@ -353,7 +353,13 @@ func writeBesideDB(db string, write func(io.Writer) error) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(db), "."+filepath.Base(db)+restoreCopyMark+"*") // 0600
+	name, err := restoreCopyName(db)
+	if err != nil {
+		return "", err
+	}
+	// O_EXCL: a name that is there already (a link put there among them) is
+	// never opened.
+	tmp, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", err
 	}

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,6 +38,13 @@ import (
 // polls); and in every GET route's answer and every UI page, as the owner
 // and as an app member. Upgrades and rollbacks are root's and run real
 // programs: Task 23's trial runs Search and SearchDB after them.
+//
+// Tool text in the agent's journal is covered too (root review F3): the
+// import step below makes pg_dump fail with text that quotes the secret,
+// and the agent's log is searched. The server's intake redacts a node's
+// result again (redactWith), so the server's side was safe before; the
+// agent's own log line was not, and the backup scheduler now scrubs it
+// with the held assignment's values, opened for that error only.
 
 // The sweep uses two markers. The secret one goes where a secret goes: a
 // vault secret, a run's --env value, a channel's URL, a backup repository's
@@ -101,7 +110,8 @@ var allowedPlain = map[string]allowance{
 var specDigest = []string{"SHA-256 of the spec, hex", "SHA-256 of the spec, first 8 bytes"}
 
 const specDigestWhy = "the spec's digest in spec.put, to whoever reads the app's log; every grant of audit.read holds " +
-	"app.read too (TestAuditReadersReadTheSpec), so whoever sees the digest may read the spec itself"
+	"app.read too (TestAuditReadersReadTheSpec), so whoever sees the digest may read the spec itself; an app that is not in " +
+	"the organisation any more (moved away, deleted) has its digest hidden (TestMovedAwayAppsSpecDigestHidden)"
 
 // allowed says whether f is in one of allow's places, in a form it names.
 func allowed(allow map[string]allowance, f Finding, base string) bool {
@@ -249,7 +259,16 @@ func TestSecretSweep(t *testing.T) {
 			return fmt.Errorf("a person's fill-in request answered %d %s", code, out)
 		}
 		id := b.held(t, agentTok, "POST", "/v1/apps/shop/secrets/FILLED/fill", "")
-		return b.svc.FillSecret(ctx, dana.actor, dana.actor.SessionHash, id, mk)
+		// The person types the value into the UI's form (sweep re-review
+		// N2): first onto a request that asks for an approval, which is
+		// refused and shows the page again, then onto the fill-in.
+		if code := b.uiPost(t, "/approvals/"+b.ids["GET /v1/approvals/{id}"]+"/fill", url.Values{"value": {mk}}, dana.cookie); code/100 != 4 {
+			return fmt.Errorf("a value typed onto an approval's request answered %d, want refused", code)
+		}
+		if code := b.uiPost(t, "/approvals/"+id+"/fill", url.Values{"value": {mk}}, dana.cookie); code != http.StatusSeeOther {
+			return fmt.Errorf("the typed value answered %d", code)
+		}
+		return nil
 	})
 
 	// An import into the app's database: first pg_dump fails with text that

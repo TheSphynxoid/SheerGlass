@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,5 +54,62 @@ func TestRandomName(t *testing.T) {
 	}
 	if doubt > 20 {
 		t.Errorf("%d of 1000 real names are in doubt", doubt)
+	}
+}
+
+// What a rollback writes beside the database has a name of its own (root
+// review F4): ".state.db.restore-sg-" and 16 hex digits, certainly ours
+// whatever its time. The old form, a bare number, keeps the doubt rule.
+func TestRestoreCopyNameIsCertainlyOurs(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name       string
+		form, ours bool
+	}{
+		{".state.db.restore-sg-0123456789abcdef", true, true},
+		{".state.db.restore-sg-0000000020261216", true, true},
+		{".state.db.restore-sg-0123456789ABCDEF", false, false},
+		{".state.db.restore-sg-0123", false, false},
+		{".state.db.restore-sg-0123456789abcdef0", false, false},
+		{".state.db.restore-sg-", false, false},
+		{".state.db.restore-3735928559", true, true},
+		{".state.db.restore-20261216", true, false},
+		{".state.db.restore-1234", true, false},
+	}
+	for _, c := range cases {
+		if form, ours := IsRestoreCopy(c.name, "state.db", now); form != c.form || ours != c.ours {
+			t.Errorf("%s: form %v ours %v, want %v %v", c.name, form, ours, c.form, c.ours)
+		}
+	}
+}
+
+// A rollback stopped after its copy was written leaves it; the next run's
+// cleanup removes it, every time (the old random number was in doubt about
+// once in 900 runs).
+func TestStoppedRollbacksCopyAlwaysRemoved(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "state.db")
+	if err := os.WriteFile(db, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	u := &Upgrader{Paths: Paths{StateDB: db}, Log: &log, Now: time.Now}
+	for i := range 3000 {
+		p, err := writeBesideDB(db, func(w io.Writer) error { _, err := w.Write([]byte("copy")); return err })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if form, ours := IsRestoreCopy(filepath.Base(p), "state.db", time.Now()); !form || !ours {
+			t.Fatalf("run %d: %s is not certainly ours", i, p)
+		}
+		if err := u.cleanState(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Fatalf("run %d: %s was left (%v): %s", i, p, err, log.String())
+		}
+	}
+	if strings.Contains(log.String(), "left alone") {
+		t.Errorf("a copy was left alone: %s", log.String())
 	}
 }

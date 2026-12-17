@@ -291,8 +291,11 @@ func TestCopyNamesAreTheirMakers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"."+filepath.Base(db)+restoreCopyMark+"*"`) {
+	if !strings.Contains(string(b), `restoreCopyName(db)`) {
 		t.Error("a rollback gives its copy another name now: upgrade.IsRestoreCopy must follow")
+	}
+	if form, ours := upgrade.IsRestoreCopy("."+stateDB+".restore-sg-00112233445566ff", stateDB, time.Now()); !form || !ours {
+		t.Error("a rollback's copy of today's form is not certainly ours")
 	}
 	dir := t.TempDir()
 	f, err := os.CreateTemp(dir, "."+stateDB+".restore-*")

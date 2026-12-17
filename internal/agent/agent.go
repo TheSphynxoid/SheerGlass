@@ -113,13 +113,17 @@ type Agent struct {
 	// (heldAssignment): it decides which containers a read may reach. Set
 	// with current (hold), never changed in place.
 	held atomic.Pointer[model.Assignment]
-	// scrubHeld is the scrubber of the held assignment, made once for it
-	// (heldScrubber); under a.mu.
+	// scrubHeld is the scrubber of the held assignment, kept only while a
+	// container has an error and for scrubKeep at most (heldScrubber); under
+	// a.mu.
 	scrubHeld heldScrub
+	// scrubClock dates scrubHeld and pullPWs (clock.Real when nil).
+	scrubClock clock.Clock
 	// pullPWs are the registry passwords opened for pulls since an apply
-	// last took them (notePullPassword), under pullMu.
+	// last took them, for scrubKeep at most (notePullPassword), under
+	// pullMu.
 	pullMu  sync.Mutex
-	pullPWs []string
+	pullPWs []pullPW
 	applied int64       // its generation
 	seen    int64       // highest generation received, applied or rejected
 	pending []api.Event // events not yet delivered
@@ -526,7 +530,12 @@ func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 
 // hold makes as the assignment log reads are checked against
 // (heldAssignment). It runs wherever current is set.
-func (a *Agent) hold(as *model.Assignment) { a.held.Store(as) }
+// A change drops the old one's opened secret values (forgetScrubber).
+func (a *Agent) hold(as *model.Assignment) {
+	if a.held.Swap(as) != as {
+		a.forgetScrubber()
+	}
+}
 
 // heldAssignment is the assignment the node holds (current, as last set),
 // nil before one is; safe from any goroutine. It is never changed in place.
@@ -576,9 +585,6 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	rep, err := a.Runtime.Apply(ctx, opened)
 	// Docker may quote a value it was given: no secret value goes on.
 	scrub := newScrubber(opened, a.takePullPasswords()...)
-	if as == a.heldAssignment() {
-		a.scrubHeld = heldScrub{as: as, s: scrub}
-	}
 	err = scrub.err(err)
 	// Recorded whatever the outcome: a failed apply may have pulled some.
 	a.noteImages(rep.Images)
@@ -594,6 +600,8 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		a.event(EventRuntime, scrub.text(e))
 	}
 	states := toStates(rep.Containers, func() scrubber { return scrub })
+	// Kept for the reports after it only while a container has an error.
+	a.keepScrubber(as, scrub, states)
 	a.heldByRun = err != nil && as == a.current && errors.Is(err, runtime.ErrRunHoldsNetwork)
 	if err != nil {
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)
@@ -622,6 +630,7 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 // the report reached the server.
 func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	seq := a.reportStarts.Add(1)
+	a.expireScrub()
 	r := api.Report{Generation: a.applied, Seen: a.seen, Containers: states, Events: a.pending,
 		Volumes: a.volumeUsage(ctx)}
 	if !a.disksRefused {
@@ -644,7 +653,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			a.logf("sheerglass-agent: list running containers: %v", err)
 			r.ContainersUnknown = true
 		} else {
-			r.Containers = toStates(obs, a.heldScrubber)
+			r.Containers = a.statesOf(obs)
 		}
 	}
 	// What the backstop compares against: the containers as observed,

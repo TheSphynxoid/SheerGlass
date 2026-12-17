@@ -290,7 +290,10 @@ the database in that folder (`self-backup-...`, `state.db.restore`,
 `.state.db.restore-...`). Each start removes them, and so does the command, but
 only what SheerGlass certainly made. Anything else of such a name stays, and the
 log names it: a folder with a date or a small number in its name or with another
-file in it, a link, a `state.db.restore` that is a whole database. If it holds a
+file in it, a link, a `state.db.restore` that is a whole database, and a
+`.state.db.restore-<number>` that an older release's rollback left, when the
+number reads as a date. A rollback names its copy `.state.db.restore-sg-...`
+now, which is always removed. If it holds a
 copy that you don't need, remove it yourself. A copy under a name of your own
 stays too, and nothing tells you of it.
 

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -430,9 +431,17 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 	if err != nil {
 		return nil, err
 	}
+	gone, err := specDigestsGone(ctx, sc, es)
+	if err != nil {
+		return nil, err
+	}
 	for _, e := range es {
 		ae := AuditEntry{Seq: e.Seq, Actor: e.Actor, Action: e.Action, Target: e.Target, Source: e.Source,
 			Data: e.Data, At: e.At, Unreadable: e.Unreadable}
+		if gone(e) {
+			ae.Data = maps.Clone(e.Data)
+			delete(ae.Data, "digest")
+		}
 		// A digest has no key and no salt up to version 3, and covers every
 		// entry before it: a hash would let a reader test a guess of what it
 		// isn't shown, the reason of an entry from before v0.18.0. The chain is
@@ -443,6 +452,45 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 		out = append(out, ae)
 	}
 	return out, nil
+}
+
+// specDigestsGone tells the spec.put entries of es whose digest is not shown:
+// those of an app that is not in the organisation any more (moved away, or
+// deleted). A member who joined since never could read its specs, and the
+// spec's plain SHA-256 would let them test a guess of a value in one. An
+// entry without an app id, from before entries carried one, is matched by
+// its app's name. The entry itself stays as it is: the chain is checked
+// against it.
+func specDigestsGone(ctx context.Context, sc *store.Scoped, es []audit.Entry) (func(audit.Entry) bool, error) {
+	if !slices.ContainsFunc(es, hasSpecDigest) {
+		return func(audit.Entry) bool { return false }, nil
+	}
+	apps, err := sc.Apps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids, names := map[string]bool{}, map[string]bool{}
+	for _, a := range apps {
+		ids[a.ID], names[a.Name] = true, true
+	}
+	return func(e audit.Entry) bool {
+		if !hasSpecDigest(e) {
+			return false
+		}
+		if e.AppID != "" {
+			return !ids[e.AppID]
+		}
+		name := e.App
+		if name == "" {
+			name = e.Target
+		}
+		return !names[name]
+	}, nil
+}
+
+func hasSpecDigest(e audit.Entry) bool {
+	_, ok := e.Data["digest"]
+	return e.Action == "spec.put" && ok
 }
 
 // VerifyAudit checks the hash chain of a's org: firstBad is the seq of the

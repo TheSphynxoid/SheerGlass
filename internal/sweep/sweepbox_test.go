@@ -694,6 +694,39 @@ func (b *sweepBox) uiPages(t *testing.T, m *Marker, who string, p *person, app, 
 	return out
 }
 
+// uiPost posts form to the UI's path as the browser of the session cookie
+// does (its Origin and CSRF token); the recorder sees the answer, which is
+// not followed. It returns the status.
+func (b *sweepBox) uiPost(t *testing.T, path string, form url.Values, cookie string) int {
+	t.Helper()
+	form = maps2(form)
+	form.Set("csrf", session.CSRFToken(cookie))
+	req, err := http.NewRequest(http.MethodPost, b.uiSrv.URL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", b.uiSrv.URL)
+	req.AddCookie(&http.Cookie{Name: session.CookieName, Value: cookie})
+	client := b.rec.client(true)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, res.Body)
+	return res.StatusCode
+}
+
+func maps2(v url.Values) url.Values {
+	out := url.Values{}
+	for k, vs := range v {
+		out[k] = append([]string(nil), vs...)
+	}
+	return out
+}
+
 // get reads url with an Authorization header or a session cookie.
 func (b *sweepBox) get(t *testing.T, url, auth, cookie string) (int, []byte) {
 	t.Helper()

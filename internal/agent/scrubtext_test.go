@@ -6,7 +6,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
@@ -158,5 +160,122 @@ func TestHeldScrubberMadeOncePerGeneration(t *testing.T) {
 	a.hold(&next)
 	if again := a.heldScrubber(); again.set == first.set {
 		t.Error("a new generation kept the old scrubber")
+	}
+}
+
+// The held assignment's secret values stay in the agent's memory only while
+// some container has an error, and for at most scrubKeep: the sealed design
+// (root review F1). A report that finds no error drops them; a later error
+// opens the assignment again.
+func TestHeldScrubberLivesOnlyWhileAnErrorDoes(t *testing.T) {
+	const secret = "s3cr3t-api-key-value"
+	held := &model.Assignment{Generation: 1, Containers: []model.Container{{Name: "web",
+		Env: map[string]string{"API_KEY": secret}, SecretEnv: []string{"API_KEY"}}}}
+	failing := []runtime.Observed{{Name: "web", State: "exited", Error: "exited: " + secret}}
+	healthy := []runtime.Observed{{Name: "web", State: "running"}}
+	rt := &fakeRuntime{running: failing}
+	fs := newFakeServer(t)
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+	clk := clock.NewFake(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
+	a.scrubClock = clk
+	a.hold(held)
+	a.report(context.Background(), nil)
+	if a.scrubHeld.as == nil {
+		t.Fatal("a report with an error kept no scrubber")
+	}
+	rt.running = healthy
+	a.report(context.Background(), nil)
+	if a.scrubHeld.as != nil || a.scrubHeld.s.set != nil {
+		t.Error("a report without an error kept the secret values")
+	}
+	rt.running = failing
+	a.report(context.Background(), nil)
+	first := a.scrubHeld.s.set
+	if first == nil {
+		t.Fatal("the error came back and nothing was opened")
+	}
+	clk.Advance(scrubKeep + time.Second)
+	a.report(context.Background(), nil)
+	if a.scrubHeld.s.set == first {
+		t.Error("the values outlived scrubKeep while the error lasted")
+	}
+	clk.Advance(scrubKeep + time.Second)
+	rt.running = nil
+	a.report(context.Background(), nil)
+	if a.scrubHeld.as != nil {
+		t.Error("kept after the error went")
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for i, raw := range fs.raw {
+		if strings.Contains(raw, secret) {
+			t.Errorf("report %d keeps the secret: %s", i, raw)
+		}
+	}
+}
+
+// A scrubber past scrubKeep is dropped at the next report even when nothing
+// is listed (the engine did not answer).
+func TestHeldScrubberExpiresWithoutAListing(t *testing.T) {
+	held := &model.Assignment{Generation: 1, Containers: []model.Container{{Name: "web",
+		Env: map[string]string{"API_KEY": "s3cr3t-api-key-value"}, SecretEnv: []string{"API_KEY"}}}}
+	fs := newFakeServer(t)
+	rt := &fakeRuntime{runningErr: errors.New("engine down")}
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+	clk := clock.NewFake(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
+	a.scrubClock = clk
+	a.hold(held)
+	a.mu.Lock()
+	a.heldScrubber()
+	a.mu.Unlock()
+	clk.Advance(scrubKeep + time.Second)
+	a.report(context.Background(), nil)
+	if a.scrubHeld.as != nil {
+		t.Error("the values outlived scrubKeep")
+	}
+}
+
+// A change of the held assignment drops the old one's scrubber at once
+// (root review F2): a rotated secret's old value does not stay.
+func TestHeldScrubberDroppedWhenTheHoldChanges(t *testing.T) {
+	a := newTestAgent(t, "http://unused.invalid", t.TempDir(), &fakeRuntime{})
+	held := &model.Assignment{Generation: 1, Containers: []model.Container{{Name: "web",
+		Env: map[string]string{"API_KEY": "s3cr3t-api-key-value"}, SecretEnv: []string{"API_KEY"}}}}
+	a.hold(held)
+	a.heldScrubber()
+	next := *held
+	next.Generation = 2
+	a.hold(&next)
+	if a.scrubHeld.as != nil || a.scrubHeld.s.set != nil {
+		t.Error("the old generation's values stay after the hold changed")
+	}
+}
+
+// An apply whose containers have no error keeps no scrubber.
+func TestApplyWithoutAnErrorKeepsNoScrubber(t *testing.T) {
+	fs := newFakeServer(t)
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), &fakeRuntime{})
+	as := &model.Assignment{Generation: 1, Containers: []model.Container{{Name: "web",
+		Env: map[string]string{"API_KEY": "s3cr3t-api-key-value"}, SecretEnv: []string{"API_KEY"}}}}
+	a.hold(as)
+	a.mu.Lock()
+	a.apply(context.Background(), as)
+	a.mu.Unlock()
+	if a.scrubHeld.as != nil {
+		t.Error("an apply without an error kept the secret values")
+	}
+}
+
+// Registry passwords opened for a pull outside an apply do not wait for the
+// next apply longer than scrubKeep.
+func TestPullPasswordsExpire(t *testing.T) {
+	a := newTestAgent(t, "http://unused.invalid", t.TempDir(), &fakeRuntime{})
+	clk := clock.NewFake(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
+	a.scrubClock = clk
+	a.notePullPassword("registry-pull-pw-2")
+	clk.Advance(scrubKeep + time.Second)
+	a.expireScrub()
+	if got := a.takePullPasswords(); len(got) != 0 {
+		t.Errorf("pull passwords outlived scrubKeep: %d", len(got))
 	}
 }
