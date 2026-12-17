@@ -3785,6 +3785,27 @@ Example: `{"small": {"cpus": 0.5, "memory_mb": 512}, "medium": {"cpus": 1, "memo
 
 ## Notes
 
+**Core dumps.** `sheerglassd` and `sheerglass-agent` hold the master key,
+repository passwords and app secrets in memory, so they never write a core
+dump. Their units, and the update units, set `LimitCORE=0`, which the programs
+they run (restic, pg_dump) inherit. The programs also mark themselves not
+dumpable first thing (`PR_SET_DUMPABLE` 0, and a core limit of 0): that is what
+works where the kernel pipes dumps to a program (Ubuntu's apport,
+systemd-coredump), which ignores the limit, and it makes their `/proc` files
+root's, so another process of the same user can't read their environment or
+memory. An agent that upgrades itself sets it again after the exec. If you
+must debug a crash on purpose, on a box that holds no real secrets, allow
+dumps with a drop-in (`systemctl edit sheerglassd`):
+
+```ini
+[Service]
+LimitCORE=infinity
+Environment=SHEERGLASS_ALLOW_CORE_DUMPS=1
+```
+
+The program then logs a warning at every start. Remove the drop-in, and any
+dump, when you are done: a dump holds the master key.
+
 **App logs, with and without telemetry.** `sheerglass logs <app>
 [service|resource] [--since D]` and the UI's Logs page work with telemetry
 off. They read past logs from the nodes' own containers: `--since` defaults

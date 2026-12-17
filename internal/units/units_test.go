@@ -260,3 +260,27 @@ func TestPublicSocketUnitRefusesNonPrivateAddresses(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Every service that SheerGlass installs, each of which holds or reads a key,
+// writes no core dump: LimitCORE=0 in [Service]. The processes mark themselves
+// not dumpable too (internal/nodump), which works where dumps are piped.
+func TestUnitsForbidCoreDumps(t *testing.T) {
+	us, err := All("100.64.0.7:7700", "10.200.0.1:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, u := range us {
+		if !strings.HasSuffix(u.Name, ".service") {
+			continue
+		}
+		n++
+		_, service, ok := strings.Cut(u.Content, "\n[Service]\n")
+		if service, _, _ = strings.Cut(service, "\n["); !ok || !strings.Contains("\n"+service+"\n", "\nLimitCORE=0\n") {
+			t.Errorf("%s: no LimitCORE=0 in [Service]", u.Name)
+		}
+	}
+	if n < 4 {
+		t.Errorf("only %d services", n)
+	}
+}

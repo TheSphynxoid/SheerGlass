@@ -20,6 +20,10 @@ ExecStart=/usr/local/bin/sheerglassd upgrade --check
 StateDirectory=sheerglass-update
 StateDirectoryMode=0755
 TimeoutStartSec=15min
+# Keys and passwords may be in its memory: no core dump. The
+# process also marks itself not dumpable; docs/install.md, "Core dumps", says
+# how to allow them on purpose.
+LimitCORE=0
 # Far above what a check needs. Should an answer from outside ever take more,
 # this is stopped and not an app; the last good files stay.
 MemoryMax=384M

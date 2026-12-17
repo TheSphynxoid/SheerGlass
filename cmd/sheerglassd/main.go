@@ -34,6 +34,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/docs"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/nodump"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/startup"
@@ -99,6 +100,13 @@ const (
 var version = "dev"
 
 func main() {
+	// Before anything reads a key: no core dump, nothing in /proc for another
+	// process of this user. A failure is said, and stops nothing.
+	if allowed, err := nodump.Set(); err != nil {
+		fmt.Fprintf(os.Stderr, "sheerglassd: warning: core dumps could not be turned off: %v\n", err)
+	} else if allowed {
+		fmt.Fprintf(os.Stderr, "sheerglassd: warning: core dumps are allowed (%s=1): a dump would hold the master key\n", nodump.AllowEnv)
+	}
 	if os.Geteuid() == 0 {
 		// A killed upgrade's plain copy of the database goes now, not only at
 		// the next upgrade.

@@ -32,6 +32,10 @@ StateDirectoryMode=0755
 # checks and the agent's report come on top. Killed mid-swap, the box would
 # be left between releases, so the margin is generous.
 TimeoutStartSec=60min
+# Keys and passwords may be in its memory: no core dump. The
+# process also marks itself not dumpable; docs/install.md, "Core dumps", says
+# how to allow them on purpose.
+LimitCORE=0
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectKernelTunables=yes

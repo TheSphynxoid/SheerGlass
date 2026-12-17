@@ -23,6 +23,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/nodump"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime/docker"
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
@@ -54,6 +55,14 @@ const defaultConfig = "/etc/sheerglass/agent.yaml"
 var version = "dev"
 
 func main() {
+	// Before anything reads a key: no core dump, nothing in /proc for another
+	// process. After the self-upgrade's exec, which clears the mark, the new
+	// program sets it again here. A failure is said, and stops nothing.
+	if allowed, err := nodump.Set(); err != nil {
+		fmt.Fprintf(os.Stderr, "sheerglass-agent: warning: core dumps could not be turned off: %v\n", err)
+	} else if allowed {
+		fmt.Fprintf(os.Stderr, "sheerglass-agent: warning: core dumps are allowed (%s=1): a dump would hold keys and passwords\n", nodump.AllowEnv)
+	}
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "sheerglass-agent: %v\n", err)
 		os.Exit(1)

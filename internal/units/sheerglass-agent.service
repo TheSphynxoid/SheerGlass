@@ -17,6 +17,10 @@ ExecStart=/usr/local/bin/sheerglass-agent run --config /etc/sheerglass/agent.yam
 Restart=on-failure
 RestartSec=5s
 UMask=0077
+# Keys and passwords may be in its memory: no core dump. The
+# process also marks itself not dumpable; docs/install.md, "Core dumps", says
+# how to allow them on purpose.
+LimitCORE=0
 StateDirectory=sheerglass
 StateDirectoryMode=0700
 CacheDirectory=sheerglass-agent
