@@ -221,3 +221,75 @@ func killedHeadsRollback(t *testing.T) {
 	u.Systemd, u.at = stopAfter{b.sd, stop}, stop
 	t.Fatal("not stopped: ", u.Run(context.Background()))
 }
+
+// A rollback to a database without periods, stopped at every step of putting
+// the key and the heads aside, is finished by the rollback run again: neither is
+// left in place, each is kept under one name, and audit.went-back.json names
+// them as the first run saw them.
+func TestRollbackPutsTheKeyAsideAnywhere(t *testing.T) {
+	if os.Getenv("SG_ASIDE_KILL_ROOT") != "" {
+		killedAsideRollback(t)
+		return
+	}
+	for _, step := range []string{"database replaced", "went back noted", "audit file put aside", "audit files back", "binary back"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			b := oldBox(t)
+			cmd := exec.Command(os.Args[0], "-test.run=^TestRollbackPutsTheKeyAsideAnywhere$")
+			cmd.Env = append(os.Environ(), "SG_ASIDE_KILL_ROOT="+filepath.Dir(b.paths.Bin), "SG_ASIDE_KILL_AT="+step)
+			out, err := cmd.CombinedOutput()
+			if ee := new(exec.ExitError); !errors.As(err, &ee) || ee.ExitCode() != 77 {
+				t.Fatalf("it wasn't stopped at that step: %v\n%s", err, out)
+			}
+			if StoppedRollback(b.paths.StateDB) == nil && b.runsNew() {
+				t.Error("the new release would start meanwhile")
+			}
+			b.sd.onStart = b.serve
+			u := b.upgrader(true, false)
+			rp, err := u.PlanRollback("", true, false)
+			must(t, err)
+			must(t, u.Rollback(context.Background(), rp))
+			for _, n := range []string{audit.KeyFile, audit.HeadsFile} {
+				if b.fileOf(n) != "" {
+					t.Errorf("%s is left in place", n)
+				}
+			}
+			went := b.wentBack()
+			if len(went.PutAside) != 2 {
+				t.Fatalf("put aside %v", went.PutAside)
+			}
+			for _, n := range went.PutAside {
+				if got := b.fileOf(n); got != keyNew && got != headsNew {
+					t.Errorf("%s holds %q", n, got)
+				}
+			}
+			b.noLeftovers(t)
+		})
+	}
+}
+
+func killedAsideRollback(t *testing.T) {
+	root, at := os.Getenv("SG_ASIDE_KILL_ROOT"), os.Getenv("SG_ASIDE_KILL_AT")
+	b := &box{t: t, paths: Paths{Bin: filepath.Join(root, "bin"), Releases: filepath.Join(root, "releases"), UnitDir: filepath.Join(root, "units"),
+		StateDB: filepath.Join(root, "state", "state.db"), MasterKey: filepath.Join(root, "state", "master.key"), Backups: filepath.Join(root, "backups")},
+		stage: filepath.Join(root, "stage"), chk: &fakeCheck{server: func() error { return nil }}}
+	b.sd = &fakeSystemd{active: map[string]bool{units.Server: true, units.Agent: true, units.Socket: true}, fail: map[string]error{}}
+	b.sd.onStart = func() {
+		b.serve()
+		if b.runsNew() && StoppedRollback(b.paths.StateDB) == nil {
+			write(t, b.stateFile(audit.KeyFile), keyNew)
+			write(t, b.stateFile(audit.HeadsFile), headsNew)
+		}
+	}
+	b.failsHealth()
+	rolling := false
+	stop := func(step string) {
+		rolling = rolling || step == "backup opened"
+		if rolling && step == at {
+			os.Exit(77)
+		}
+	}
+	u := b.upgrader(true, false)
+	u.Systemd, u.at = stopAfter{b.sd, stop}, stop
+	t.Fatal("not stopped: ", u.Run(context.Background()))
+}

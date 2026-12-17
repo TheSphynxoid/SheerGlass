@@ -220,11 +220,13 @@ func (u *Upgrader) auditFilesBack(dir string, m *manifest) error {
 		if err := u.noteWentBack(w); err != nil {
 			return err
 		}
+		u.step("went back noted")
 		for i, n := range there {
 			if err := os.Rename(filepath.Join(state, n), filepath.Join(state, w.PutAside[i])); err != nil {
 				return err
 			}
 			u.logf("audit: %s was put aside as %s: the release put back signs nothing", n, w.PutAside[i])
+			u.step("audit file put aside")
 		}
 		if err := syncDir(state); err != nil {
 			return err

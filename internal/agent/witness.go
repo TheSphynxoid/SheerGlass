@@ -97,7 +97,7 @@ var errHeadsUnreadable = errors.New("the heads file can't be read")
 
 func readHeadsFile(path string) (*headsMemory, error) {
 	m := &headsMemory{}
-	f, err := os.Open(path)
+	f, err := openHeads(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return m, nil
 	}
