@@ -226,7 +226,7 @@ func (f *fakeExec) all() []execCall {
 
 var localTarget = model.BackupTarget{Name: LocalTarget, Repo: LocalRepo, Password: localPassword}
 
-var offboxTarget = model.BackupTarget{Name: "b2", Repo: "s3:https://s3.example.com/bucket", Password: offboxPassword, Offbox: true}
+var offboxTarget = model.BackupTarget{Name: "b2", Repo: "rest:https://backup.example.com/bucket", Password: offboxPassword, Offbox: true}
 
 func pgJob(targets ...model.BackupTarget) model.BackupJob {
 	if len(targets) == 0 {
@@ -1134,5 +1134,34 @@ func TestSelfBackupToAnUnwritableFolderFailsFast(t *testing.T) {
 		if len(probed) != 1 || probed[0] != filepath.Dir(repo) {
 			t.Errorf("probed %v", probed)
 		}
+	}
+}
+
+// An s3: repository gets no access keys from SheerGlass, so every restic run
+// against one fails at once with the plain reason, before restic runs, on the
+// server and on a node alike; a resource backed up to one shows as failed with
+// that reason before any run.
+func TestS3RepositoryFailsAtOnce(t *testing.T) {
+	r := newFakeRunner()
+	rs := &Restic{Runner: r}
+	for _, repo := range []string{"s3:https://s3.example.com/bucket", " S3:s3.amazonaws.com/b"} {
+		tg := model.BackupTarget{Name: "b2", Repo: repo, Password: "pw"}
+		if err := rs.Run(context.Background(), tg, []string{"snapshots"}, nil, nil); err == nil || !strings.Contains(err.Error(), S3NotSupported) {
+			t.Errorf("%s: %v", repo, err)
+		}
+		if _, err := rs.Backup(context.Background(), tg, []string{"/x"}, nil); err == nil || !strings.Contains(err.Error(), S3NotSupported) {
+			t.Errorf("%s: backup: %v", repo, err)
+		}
+	}
+	if len(r.calls) != 0 {
+		t.Errorf("restic ran: %+v", r.calls)
+	}
+	if UnsupportedRepo("sftp:backup@example.com:/r") != "" || UnsupportedRepo("rest:https://h/r") != "" || UnsupportedRepo("/mnt/x") != "" {
+		t.Error("another repository is called unsupported")
+	}
+	st := Compute("galerie/db", false, []TargetInfo{{Name: "local"}, {Name: "b2", Offbox: true, Unsupported: UnsupportedRepo("s3:https://s3.example.com/b")}},
+		[]Result{{App: "galerie", Resource: "db", Target: "local", Kind: KindBackup, OK: true, At: time.Now()}}, time.Now())
+	if st.State != StateFailed || !strings.Contains(st.LastError, S3NotSupported) || !strings.Contains(st.LastError, "b2") {
+		t.Errorf("status %+v", st)
 	}
 }

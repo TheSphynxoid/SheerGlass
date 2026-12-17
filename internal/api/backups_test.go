@@ -17,7 +17,7 @@ import (
 const b2Password = "b2-r3stic-p4ssword"
 
 var b2Conf = config.BackupConf{Schedule: "0 3 * * *", Targets: []config.TargetConf{
-	{Name: "b2", Repo: "s3:https://s3.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true, PricePerGBMonth: 0.006},
+	{Name: "b2", Repo: "rest:https://backup.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true, PricePerGBMonth: 0.006},
 	{Name: "nas", Repo: "/mnt/nas/restic", PasswordSecret: "NAS_RESTIC_PASSWORD"},
 }}
 
@@ -81,7 +81,7 @@ func TestDeployPlansBackupJobs(t *testing.T) {
 	wantMedia := model.BackupJob{Org: org, App: "galerie", Resource: "media", Kind: model.BackupVolume,
 		Path: "default/galerie/media", Schedule: "0 3 * * *",
 		Targets: []model.BackupTarget{{Name: "local", Repo: "backups/restic", Password: local},
-			{Name: "b2", Repo: "s3:https://s3.example.com/bucket", Password: b2Password, Offbox: true}}}
+			{Name: "b2", Repo: "rest:https://backup.example.com/bucket", Password: b2Password, Offbox: true}}}
 	if !ok || !jobsEqual(media, wantMedia) {
 		t.Errorf("media job = %+v, want %+v", media, wantMedia)
 	}
@@ -539,4 +539,50 @@ func wakeWaiters(f *fixture, key string) int {
 		return w.n
 	}
 	return 0
+}
+
+// An s3: target stored before v0.20.0 is kept, but no backup to it can work:
+// before any run, the backups it holds and the control plane's own backup show
+// as failed with the plain reason, in Backups, the status and its warnings, so
+// that nobody believes they have backups there.
+func TestStoredS3TargetShowsAsFailed(t *testing.T) {
+	conf := b2Conf
+	conf.Targets = append([]config.TargetConf(nil), b2Conf.Targets...)
+	conf.Targets[0].Repo = "s3:https://s3.example.com/bucket"
+	conf.SelfTarget = "b2"
+	f := newBackupFixture(t, conf)
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieWith(t, "    backup:\n      offbox: b2\n"), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	bs, err := f.owner.Backups(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := false
+	for _, st := range bs {
+		if slices.Contains(st.Targets, "b2") {
+			failed = true
+			if st.State != backup.StateFailed || !strings.Contains(st.LastError, backup.S3NotSupported) {
+				t.Errorf("status = %+v", st)
+			}
+		}
+	}
+	if !failed {
+		t.Errorf("no resource is backed up to b2: %+v", bs)
+	}
+	st, err := f.owner.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.SelfBackup, "failed") || !strings.Contains(st.SelfBackup, backup.S3NotSupported) {
+		t.Errorf("self_backup = %q", st.SelfBackup)
+	}
+	warned := false
+	for _, w := range st.Warnings {
+		warned = warned || w.Kind == WarnSelfBackup && strings.Contains(w.Message, backup.S3NotSupported)
+	}
+	if !warned {
+		t.Errorf("no warning: %+v", st.Warnings)
+	}
 }

@@ -342,8 +342,9 @@ func TestTargetRepositoryNeedsOperator(t *testing.T) {
 
 // SheerGlass doesn't give restic an s3: repository's access keys yet, so a new
 // s3: target is refused, an operator's too, with a reason that says what to use
-// instead. A target stored before (as stored or sent back masked) is kept: it
-// may work with keys a person gave restic outside SheerGlass.
+// instead. A target stored before (as stored or sent back masked) is kept, so
+// that the other targets can be saved; TestStoredS3TargetShowsAsFailed shows it
+// failed.
 func TestS3TargetRefusedUntilItGetsItsKeys(t *testing.T) {
 	old := config.TargetConf{Name: "b2", Repo: "s3:https://key:s3cr3t@s3.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true}
 	f := newFixtureWith(t, time.Second, func(c *fixtureConf) { c.Settings["backup.targets"] = []config.TargetConf{old} })

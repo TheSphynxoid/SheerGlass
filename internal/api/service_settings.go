@@ -426,8 +426,9 @@ const s3NotYet = "backup.targets: target %s: s3: repositories aren't supported y
 
 // checkS3Targets refuses, from anyone, a backup.targets save with an s3:
 // target that isn't stored as it is (or sent back masked): a new one, or one
-// moved to another repository. One stored before is kept, since it may work
-// with keys given to restic outside SheerGlass. A value that doesn't decode is
+// moved to another repository. One stored before is kept, so that a save of
+// the other targets goes through; every backup to it fails at once
+// (backup.UnsupportedRepo) and shows as failed. A value that doesn't decode is
 // left to Propose.
 func checkS3Targets(values map[string]json.RawMessage, cur *settings.Snapshot) error {
 	raw, ok := values["backup.targets"]

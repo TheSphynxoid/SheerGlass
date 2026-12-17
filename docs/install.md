@@ -556,7 +556,10 @@ its password alone: `sftp:` (the ssh key of the user the server or agent
 runs as) or `rest:` (a password in the URL is kept in the vault). A new
 `s3:` target is refused for now: SheerGlass doesn't yet give restic a
 bucket's access keys, so its backups would fail; a later release adds them.
-A target stored before is kept as it is.
+A target stored before is kept, but no backup to it can work: each attempt
+fails at once with that reason, raises `backup.failed`, and the Backups page,
+`sheerglass backup status` and `sheerglass status` show what it holds as
+failed. Move such a target to an `sftp:` or `rest:` repository.
 
 A `repo` that is a local folder (a mounted second disk, say) works only
 once the unit that writes it may write there: the server's unit

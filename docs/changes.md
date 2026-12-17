@@ -37,7 +37,9 @@ release you know. The whole story of a release is in
   so, with about when (`signs_at` in `GET /v1/audit/proof`). It is no break;
   wait and run it again.
 - A new `s3:` backup target is refused: SheerGlass doesn't give restic the
-  bucket's access keys yet. Use `sftp:` or `rest:`. One stored before is kept.
+  bucket's access keys yet. Use `sftp:` or `rest:`. One stored before is kept,
+  but each backup to it fails at once with that reason, and the status shows
+  it failed: move it.
 - `sheerglass status` waits 30 seconds at most for a server that took the
   connection and doesn't answer, and says where to look on the box.
 

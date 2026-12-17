@@ -50,6 +50,10 @@ type TargetInfo struct {
 	Name            string
 	Offbox          bool
 	PricePerGBMonth float64 // 0 = unknown
+	// Unsupported is why no backup to it can work (UnsupportedRepo), "" when
+	// one can: the resource then shows as failed for that reason, before and
+	// after any run.
+	Unsupported string
 }
 
 // Status is one resource's backup state. Resource is "<app>/<resource>".
@@ -133,6 +137,11 @@ func Compute(resource string, off bool, targets []TargetInfo, runs []Result, now
 			if st.LastError == "" {
 				st.LastError = r.Kind + " on " + r.Target + " failed"
 			}
+		}
+	}
+	for _, t := range targets {
+		if t.Unsupported != "" {
+			st.LastError = "target " + t.Name + ": " + t.Unsupported
 		}
 	}
 	var cost float64

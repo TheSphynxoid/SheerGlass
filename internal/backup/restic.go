@@ -275,6 +275,19 @@ func isURL(repo string) bool {
 	return true
 }
 
+// S3NotSupported is why an s3: repository can't be used yet: SheerGlass gives
+// restic the repository and its password, not a bucket's access keys.
+const S3NotSupported = "s3: repositories aren't supported yet: SheerGlass doesn't give restic the bucket's access keys, so no backup to it can work. " +
+	"A later release adds them; until then use an sftp: or rest: repository (see \"Backup targets\" in docs/install.md)"
+
+// UnsupportedRepo is why repo can't be backed up to, "" when it can.
+func UnsupportedRepo(repo string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(repo)), "s3:") {
+		return S3NotSupported
+	}
+	return ""
+}
+
 // probeWrite reports whether this process can write in dir: it makes a file
 // there and removes it. Tests replace it.
 var probeWrite = func(dir string) error {
@@ -324,6 +337,9 @@ func (r *Restic) CheckWritable(t model.BackupTarget) error {
 
 // Run runs restic args against t, creating its repository first if needed.
 func (r *Restic) Run(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader, stdout io.Writer) error {
+	if why := UnsupportedRepo(t.Repo); why != "" {
+		return fmt.Errorf("target %s: %s", t.Name, why)
+	}
 	if err := r.Ensure(ctx, t); err != nil {
 		return err
 	}
@@ -331,6 +347,10 @@ func (r *Restic) Run(ctx context.Context, t model.BackupTarget, args []string, s
 }
 
 func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader, stdout io.Writer) error {
+	// Before restic runs: it would only fail later, or wait, without the keys.
+	if why := UnsupportedRepo(t.Repo); why != "" {
+		return fmt.Errorf("target %s: %s", t.Name, why)
+	}
 	repo, err := r.Repo(t)
 	if err != nil {
 		return err
@@ -390,6 +410,9 @@ func (r *Restic) Prune(ctx context.Context, t model.BackupTarget) error {
 // file name, and the tags) and returns the bytes it added to the
 // repository, read from restic's JSON summary (0 when restic printed none).
 func (r *Restic) Backup(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader) (int64, error) {
+	if why := UnsupportedRepo(t.Repo); why != "" {
+		return 0, fmt.Errorf("target %s: %s", t.Name, why)
+	}
 	if err := r.CheckWritable(t); err != nil {
 		return 0, err
 	}

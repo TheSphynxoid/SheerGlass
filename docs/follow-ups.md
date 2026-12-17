@@ -367,9 +367,9 @@ listed.
   until it reaches the credential (install.md says so). Fix: write `.next` as
   a credential too when the key is bound.
 - **`s3:` backup targets get no access keys.** SheerGlass gives restic the
-  repository and its password only, so a new `s3:` target is refused (one
-  stored before is kept, and works only with keys given to restic outside
-  SheerGlass). Fix, the owner wants it: the access key and secret key in the
+  repository and its password only, so a new `s3:` target is refused, and
+  one stored before is kept but each backup to it fails at once, shown as
+  failed. Fix, the owner wants it: the access key and secret key in the
   vault, the endpoint and region with the target, passed to restic in its
   environment on the server and the nodes, sealed for the nodes, and the
   "a stored secret doesn't follow a changed destination" rule for the keys.

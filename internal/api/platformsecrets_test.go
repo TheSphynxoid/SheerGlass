@@ -57,8 +57,8 @@ func adminToken(t *testing.T, f *fixture, o, name string) string {
 }
 
 var selfConf = config.BackupConf{Schedule: "0 3 * * *", SelfTarget: "offsite", Targets: []config.TargetConf{
-	{Name: "offsite", Repo: "s3:https://s3.example.com/self", PasswordSecret: "OFFSITE_PW", Offbox: true},
-	{Name: "b2", Repo: "s3:https://s3.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true},
+	{Name: "offsite", Repo: "rest:https://backup.example.com/self", PasswordSecret: "OFFSITE_PW", Offbox: true},
+	{Name: "b2", Repo: "rest:https://backup.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true},
 }}
 
 func TestBoxSecretNeedsOperator(t *testing.T) {
@@ -291,7 +291,7 @@ func TestSettingsVaultNamesOnlyThroughSettings(t *testing.T) {
 // when the off-box self target's password secret is that name.
 func TestLocalPasswordNotReplacedAsBoxSecret(t *testing.T) {
 	conf := config.BackupConf{Schedule: "0 3 * * *", SelfTarget: "offsite", Targets: []config.TargetConf{
-		{Name: "offsite", Repo: "s3:https://s3.example.com/self", PasswordSecret: backup.LocalPasswordSecret, Offbox: true},
+		{Name: "offsite", Repo: "rest:https://backup.example.com/self", PasswordSecret: backup.LocalPasswordSecret, Offbox: true},
 	}}
 	f := newBackupFixture(t, conf)
 	ctx := context.Background()

@@ -324,6 +324,7 @@ func (s *Service) backupStatuses(ctx context.Context, sc *store.Scoped) ([]Backu
 				if c, ok := targetConf(snap, t.Name); ok {
 					ti.PricePerGBMonth = c.PricePerGBMonth
 				}
+				ti.Unsupported = backup.UnsupportedRepo(t.Repo)
 				targets = append(targets, ti)
 			}
 			runs, err := runs(ctx, sc, j.App, j.Resource)
@@ -396,6 +397,16 @@ func (s *Service) selfBackupRuns(ctx context.Context, sc *store.Scoped) (target 
 		if last.OK {
 			lastOK = last.At
 		}
+	}
+	// A target that no backup can work on is failed before its first run,
+	// and whatever an old run said.
+	if why := backup.UnsupportedRepo(t.Repo); why != "" {
+		r := backup.Result{App: backup.SelfApp, Resource: backup.SelfResource, Target: t.Name, Kind: backup.KindBackup,
+			Error: "target " + t.Name + ": " + why, At: time.Now().UTC()}
+		if last != nil {
+			r.At = last.At
+		}
+		last = &r
 	}
 	return t.Name, last, lastOK, nil
 }
