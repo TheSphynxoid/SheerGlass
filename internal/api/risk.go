@@ -714,7 +714,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	}
 	changed := slices.Concat(
 		fewLines(images, "changed image"), fewLines(addedImages, "added service"), fewLines(domains, "new domain"),
-		ofFew("the secret names of %s change", names), gaining, envs, unseenLine(unseen, vals, listed), ofFew("the mounts of %s change", mounts),
+		ofFew("the secret names of %s change", names), gaining, envs, unseenLine(unseen, vals, listed), unknownSeenLine(seen, unseen), ofFew("the mounts of %s change", mounts),
 		ofFew("the health command of %s changes", healths), fewLines(jobs, "changed job"), fewLines(addedJobs, "added job"),
 		fewLines(nets, "changed network"), fewLines(places, "changed placement"), ofFew("the update mode of %s changes", modes),
 		// All of them: any one could cut the box off.
@@ -1314,6 +1314,15 @@ func changedEnv(sn string, svc, old spec.Service, ovr []store.Override, vals map
 		}
 	}
 	return strings.Join(out, ", ")
+}
+
+// unknownSeenLine says why every variable counts as unseen, when it does
+// (envSeen.unknown) and one goes out beside the app's secrets.
+func unknownSeenLine(seen envSeen, unseen []string) []string {
+	if !seen.unknown || len(unseen) == 0 {
+		return nil
+	}
+	return []string{"every env value counts as unseen: " + unseenUnknownWhy}
 }
 
 // unseenLine names, every one with its value, the unseen variables no other

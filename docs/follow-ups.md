@@ -1324,13 +1324,6 @@ listed.
     is no command that sets one setting while it is stopped.
   - The box's own secrets (the tunnel token, the DNS challenge token) stop
     every composition until they are set again.
-- **An audit entry that doesn't open is left out of what an agent's env is
-  known to be seen by a person** (`readEnvSeenOf`). The state is read from the
-  entries of `env.set`, `env.reset`, `env.confirm`, `deploy.start` and
-  `env.carry`, and a damaged one adds or clears nothing: a variable it marked
-  as unseen may then count as seen. Failing closed (every override and file
-  variable unseen) needs the spec there; until then a damaged entry of the log
-  is told by `audit verify` and on the platform page.
 - **After a rollback to a release before v0.20.0, that release's own `rollback`
   can't go back further.** It doesn't know the encrypted backups. Use the newer
   `sheerglassd` (`/usr/local/lib/sheerglass/releases/<version>/sheerglassd rollback

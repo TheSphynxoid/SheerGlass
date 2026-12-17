@@ -247,3 +247,45 @@ func TestPersonDeployWarnsOfUnseenEnv(t *testing.T) {
 		t.Errorf("warns after confirming: %q", res.Warnings)
 	}
 }
+
+// An audit entry of what a person has seen that can't be opened makes what
+// is seen unknown: every variable of the app counts as unseen, so an agent's
+// deploy is held and the approval and the Env page say why, until a person
+// confirms them (fails closed, as the env rule does everywhere).
+func TestDamagedSeenEntryMakesEveryVariableUnseen(t *testing.T) {
+	h := newHoldFixture(t)
+	ctx := context.Background()
+	h.putSecret(t, "blog", "TOKEN", "v")
+	if _, err := h.owner.Deploy(ctx, "blog", blogEnv(map[string]string{"MODE": "web"}, "TOKEN"), nil); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, h.fixture, "blog")
+	if r := h.agentRedeploy(t); r.Risky {
+		t.Fatalf("fixture: a redeploy with everything seen is held: %s", holdSummary(r))
+	}
+	damageCell(t, h.fixture, "audit", "data_enc", "action='deploy.start' AND app_id IS NOT NULL ORDER BY seq DESC LIMIT 1")
+	r := h.agentRedeploy(t)
+	if sum := holdSummary(r); !r.Risky || !strings.Contains(sum, "`site.MODE`") || !strings.Contains(sum, "can't be opened") {
+		t.Errorf("the redeploy after the damage:\n%s", sum)
+	}
+	owner := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: SourceUI, Access: adminOf(org).Access}
+	view, err := h.srv.Service().Env(ctx, owner, "blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mode EnvVar
+	for _, v := range view["site"] {
+		if v.Name == "MODE" {
+			mode = v
+		}
+	}
+	if !mode.Unseen || !strings.Contains(mode.UnseenWhy, "can't be opened") {
+		t.Fatalf("MODE on the Env page: %+v", mode)
+	}
+	if err := h.srv.Service().ConfirmEnv(ctx, owner, "blog", []EnvConfirmVar{{Name: "site.MODE", ValueSHA256: mode.UnseenSHA256}}); err != nil {
+		t.Fatal(err)
+	}
+	if r := h.agentRedeploy(t); r.Risky {
+		t.Errorf("held after a person confirmed:\n%s", holdSummary(r))
+	}
+}

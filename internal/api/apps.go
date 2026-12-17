@@ -1136,6 +1136,9 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 			if view[sn][i].Name == k {
 				view[sn][i].Unseen = true
 				view[sn][i].UnseenSHA256 = valueSHA256(vals[n])
+				if seen.unknown {
+					view[sn][i].UnseenWhy = unseenUnknownWhy
+				}
 			}
 		}
 	}

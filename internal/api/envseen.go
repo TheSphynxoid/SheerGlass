@@ -54,7 +54,17 @@ type envSeen struct {
 	ov, file map[string]bool
 	base     bool
 	was      map[string]bool
+	// unknown: an entry since the last whole state can't be opened, so what
+	// a person has seen can't be told: every variable of the app counts as
+	// unseen (fails closed) until a person confirms it, and base writes the
+	// state whole again then.
+	unknown bool
 }
+
+// unseenUnknownWhy is why every variable counts as unseen when an entry
+// can't be opened.
+const unseenUnknownWhy = "an entry of the audit log that records which values a person has seen can't be opened, " +
+	"so no value of this app counts as seen until a person confirms it"
 
 func newEnvSeen() envSeen {
 	return envSeen{ov: map[string]bool{}, file: map[string]bool{}, was: map[string]bool{}}
@@ -128,10 +138,14 @@ func (s *Service) readEnvSeenOf(ctx context.Context, sc *store.Scoped, app, id s
 	slices.SortFunc(es, func(a, b audit.Entry) int { return int(a.Seq - b.Seq) })
 	found := false
 	for _, x := range es {
+		if x.Unreadable {
+			e.unknown, found = true, true
+			continue
+		}
 		if b, ok := x.Data[envBaseKey]; ok {
 			e.ov, e.file = map[string]bool{}, map[string]bool{}
 			e.apply(dataNames(b), true)
-			found = true
+			e.unknown, found = false, true
 		}
 		if v, ok := x.Data[envAddKey]; ok {
 			e.apply(dataNames(v), true)
@@ -141,6 +155,30 @@ func (s *Service) readEnvSeenOf(ctx context.Context, sc *store.Scoped, app, id s
 			e.apply(dataNames(v), false)
 			found = true
 		}
+	}
+	if e.unknown {
+		// Every variable of the app, as it is now, is unseen.
+		e.base = true
+		ovr, err := sc.Overrides(ctx, app)
+		if err != nil {
+			return e, err
+		}
+		for _, o := range ovr {
+			if sn, name, ok := strings.Cut(o.Path, ".env."); ok {
+				e.ov[sn+"."+name] = true
+			}
+		}
+		if sp, err := storedApp(ctx, sc, app); err == nil && sp != nil {
+			for sn, svc := range sp.Services {
+				for k := range svc.Env {
+					e.file[sn+"."+k] = true
+				}
+			}
+		} else if err != nil && !unreadable(err) {
+			return e, err
+		}
+		e.was = e.layered()
+		return e, nil
 	}
 	if !found {
 		// Nothing recorded: an override whose latest env.set an agent made

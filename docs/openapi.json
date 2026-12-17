@@ -4705,6 +4705,10 @@
             "description": "UnseenSHA256, of an unseen variable, is the hex SHA-256 of its value as set (before any reference in it is expanded): what confirming it names, so that a value changed since is not confirmed unseen.",
             "type": "string"
           },
+          "unseen_why": {
+            "description": "UnseenWhy, when set, is why an unseen variable counts as one although it may have been seen (an entry of the audit log can't be opened).",
+            "type": "string"
+          },
           "value": {
             "type": "string"
           }

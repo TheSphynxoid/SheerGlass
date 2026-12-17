@@ -1338,7 +1338,9 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   confirms it with the value they saw (`env confirm`, a person's command: it
   shows the values and asks, and an agent is refused it), or approves a
   deploy whose approval says it is unseen, with its value. A value that
-  changed since it was shown is not confirmed. An
+  changed since it was shown is not confirmed. If an entry of the audit log
+  that records what a person has seen can't be opened, every variable of the
+  app counts as unseen (`unseen_why` says so) until a person confirms it. An
   organisation that wants every env change held adds `SetEnv`
   and `ResetEnv` to its `agents.extra_risky` setting (see
   `docs/install.md`). A secret can be such a host too, so an agent's new

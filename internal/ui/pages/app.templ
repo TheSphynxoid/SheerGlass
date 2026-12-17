@@ -42,6 +42,8 @@ type EnvRow struct {
 	Unseen bool
 	// UnseenSHA256 is the hash of the value shown, which Confirm sends.
 	UnseenSHA256 string
+	// UnseenWhy, when set, says why it counts as unseen instead.
+	UnseenWhy string
 }
 
 // EnvService is one service's variables.
@@ -556,7 +558,9 @@ templ EnvPanel(p AppProps) {
 								if v.Note != "" {
 									<div class="cell-muted cell-sub">{ v.Note }</div>
 								}
-								if v.Unseen {
+								if v.Unseen && v.UnseenWhy != "" {
+									<div class="cell-sub" data-env-unseen={ v.Key }>Not known to be seen: { v.UnseenWhy }.</div>
+								} else if v.Unseen {
 									<div class="cell-sub" data-env-unseen={ v.Key }>An agent set this without approval, and no person has confirmed it.</div>
 								}
 							</td>
