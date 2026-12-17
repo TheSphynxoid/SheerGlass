@@ -50,6 +50,9 @@ type Row struct {
 	// Err is why the value can't be opened (store.IsUnreadable): Value is
 	// then nil. Saving the setting again replaces it.
 	Err error
+	// stored is the value as the row holds it: for backup.targets, without
+	// the repositories' passwords, which Value has back in place.
+	stored json.RawMessage
 }
 
 // Change is one key a save changes. Old and New are nil when the key is
@@ -125,7 +128,7 @@ func (s *Store) Load(ctx context.Context, sc *store.Scoped) (*Snapshot, map[stri
 // (every stored one, when the rest doesn't fit together without them).
 // Only a comparison that takes them for unknown may use it.
 func (s *Store) Repairing(ctx context.Context, sc *store.Scoped) (*Snapshot, map[string]Row, error) {
-	rows, err := readRows(ctx, sc)
+	rows, err := readRows(ctx, sc, s.vault)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -289,7 +292,7 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor string, sc *store.Scoped
 	defer s.lock(org)()
 	err = sc.Tx(ctx, func(in *store.Scoped) error {
 		changed = false
-		rows, err := readRows(ctx, in)
+		rows, err := readRows(ctx, in, s.vault)
 		if err != nil {
 			return err
 		}
@@ -388,12 +391,25 @@ func write(ctx context.Context, sc *store.Scoped, v *secrets.Vault, actor string
 			logged = append(logged, map[string]any{"key": c.Key, "secret": true})
 			continue
 		case c.New == nil:
+			if c.Key == "backup.targets" {
+				if _, err := splitTargets(ctx, sc, v, actor, nil, p.stored[c.Key]); err != nil {
+					return nil, err
+				}
+			}
 			if _, err := sc.Q().ExecContext(ctx, `DELETE FROM settings WHERE org_id=@sg_org AND key=@key`,
 				sql.Named("key", c.Key)); err != nil {
 				return nil, fmt.Errorf("settings: reset %s: %w", c.Key, err)
 			}
 		default:
-			if err := putRow(ctx, sc, c.Key, string(c.New), now, actor); err != nil {
+			value := []byte(c.New)
+			if c.Key == "backup.targets" {
+				// The repositories' passwords go into the vault.
+				var err error
+				if value, err = splitTargets(ctx, sc, v, actor, c.New, p.stored[c.Key]); err != nil {
+					return nil, err
+				}
+			}
+			if err := putRow(ctx, sc, c.Key, string(value), now, actor); err != nil {
 				return nil, fmt.Errorf("settings: save %s: %w", c.Key, err)
 			}
 		}
@@ -463,7 +479,8 @@ type saveplan struct {
 	group   Group
 	snap    *Snapshot
 	changes []Change
-	secrets map[string]string // setting key to value, for secret keys
+	secrets map[string]string          // setting key to value, for secret keys
+	stored  map[string]json.RawMessage // the rows as they hold the values now
 }
 
 // invalidError marks a save refused for its values: it matches ErrInvalid
@@ -526,7 +543,7 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 		return nil, invalid(err)
 	}
 
-	rows, err := readRows(ctx, sc)
+	rows, err := readRows(ctx, sc, v)
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +553,10 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 	}
 	merged, unread := readable(rows)
 	unread = slices.DeleteFunc(unread, func(k string) bool { _, saved := values[k]; return saved })
-	p := &saveplan{secrets: map[string]string{}}
+	p := &saveplan{secrets: map[string]string{}, stored: map[string]json.RawMessage{}}
+	for k, r := range rows {
+		p.stored[k] = r.stored
+	}
 	newVals := map[string]json.RawMessage{}
 	for _, k := range keys {
 		e, _ := Lookup(k)
@@ -600,7 +620,7 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 // readRows returns the stored rows of the handle's organisation. Rows of
 // keys no longer in the registry, and any secret key, are skipped. One that
 // can't be opened is there with its Err.
-func readRows(ctx context.Context, sc *store.Scoped) (map[string]Row, error) {
+func readRows(ctx context.Context, sc *store.Scoped, vault *secrets.Vault) (map[string]Row, error) {
 	org := sc.Org()
 	rs, err := sc.Q().QueryContext(ctx, `SELECT key, value_enc, updated_at, updated_by FROM settings WHERE org_id=@sg_org`)
 	if err != nil {
@@ -629,7 +649,18 @@ func readRows(ctx context.Context, sc *store.Scoped) (map[string]Row, error) {
 		} else if err != nil {
 			return nil, fmt.Errorf("settings: read %s of org %q: %w", k, org, err)
 		}
-		r.Value = json.RawMessage(v)
+		r.Value, r.stored = json.RawMessage(v), json.RawMessage(v)
+		if k == "backup.targets" && r.Err == nil {
+			// The repositories' passwords, back from the vault.
+			joined, err := joinTargets(ctx, sc, vault, v)
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, secrets.ErrDecrypt) {
+				r.Value, r.Err = nil, err
+			} else if err != nil {
+				return nil, fmt.Errorf("settings: read %s of org %q: %w", k, org, err)
+			} else {
+				r.Value = joined
+			}
+		}
 		r.UpdatedAt = time.Unix(0, at).UTC()
 		out[k] = r
 	}

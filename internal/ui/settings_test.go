@@ -485,8 +485,11 @@ func TestBackupRepoPasswordMasked(t *testing.T) {
 	if err := storetest.Read(t, f.st).QueryRowContext(context.Background(), `SELECT value FROM settings WHERE org_id=? AND key='backup.targets'`, fixtureOrg).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stored, pw) || strings.Contains(stored, settings.RepoPasswordMask) || !strings.Contains(stored, "0.01") {
-		t.Errorf("stored targets lost the password or the edit: %s", stored)
+	// The password is kept in the vault (repo_password_secret), never in the
+	// row, and the masked save kept it there.
+	if strings.Contains(stored, pw) || strings.Contains(stored, settings.RepoPasswordMask) || !strings.Contains(stored, "0.01") ||
+		!strings.Contains(stored, settings.RepoPasswordPrefix) {
+		t.Errorf("stored targets hold the password, or lost its secret or the edit: %s", stored)
 	}
 
 	// The repo first, so the preview's clipped line reaches it.

@@ -74,7 +74,7 @@ func Import(ctx context.Context, s *Store, sc *store.Scoped, l *config.Legacy, r
 	}
 	res := ImportResult{Warnings: warnings}
 	err = sc.Tx(ctx, func(in *store.Scoped) error {
-		rows, err := readRows(ctx, in)
+		rows, err := readRows(ctx, in, s.vault)
 		if err != nil {
 			return err
 		}

@@ -54,6 +54,9 @@ func (s *Service) boxSecret(ctx context.Context, org, name string) (bool, error)
 // settings (sheerglass settings set <key>, PUT /v1/settings), which applies
 // the system-setting rule; the secrets routes refuse it.
 func settingKeyOf(name string) string {
+	if settings.IsRepoPasswordName(name) {
+		return "backup.targets"
+	}
 	for _, e := range settings.All() {
 		if e.VaultName != "" && e.VaultName == name {
 			return e.Key

@@ -1054,6 +1054,13 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 	if len(ignored) > 0 {
 		fmt.Fprintf(logw, "sheerglassd: values in sheerglassd.yaml are ignored; remove them: %s\n", strings.Join(ignored, ", "))
 	}
+	// Repository passwords still in the backup targets of a database from
+	// before v0.20.0 go into the vault, once (each organisation in one
+	// transaction; an interrupted start does it again).
+	// It stops nothing: the passwords stay where they are until it works.
+	if err := moveRepoPasswords(ctx, st, ss, logw); err != nil {
+		fmt.Fprintf(logw, "sheerglassd: ERROR: %v (tried again at the next start; the targets work as they are)\n", err)
+	}
 	holder := settings.NewHolder(cfg.OrgDefault, func(ctx context.Context, org string) (*settings.Snapshot, error) {
 		return ss.Snapshot(ctx, systemSettings(st, org))
 	})
@@ -1130,6 +1137,24 @@ func systemVault(st *store.Store, v *secrets.Vault) secrets.Orgs {
 // snapshot for the running server, outside any caller's access. Settings
 // are organisation rows whose secrets live under the pseudo-app
 // settings.PlatformApp, which only an all-apps handle reaches.
+// moveRepoPasswords is settings.MoveRepoPasswords for every organisation.
+func moveRepoPasswords(ctx context.Context, st *store.Store, ss *settings.Store, logw io.Writer) error {
+	orgs, err := st.Orgs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, o := range orgs {
+		moved, err := ss.MoveRepoPasswords(ctx, systemSettings(st, o.ID))
+		if err != nil {
+			return fmt.Errorf("moving the repository passwords of organisation %q into the vault: %w", o.ID, err)
+		}
+		if moved {
+			fmt.Fprintf(logw, "sheerglassd: the backup targets' repository passwords of organisation %q are kept in the vault now\n", o.ID)
+		}
+	}
+	return nil
+}
+
 func systemSettings(st *store.Store, org string) *store.Scoped {
 	return st.For(store.NewScope(org, store.AppSet{All: true}))
 }

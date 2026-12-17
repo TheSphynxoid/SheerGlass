@@ -255,6 +255,8 @@ func validTargets(ts []config.TargetConf) error {
 			return fmt.Errorf("target %q: password_secret %q must be a secret name matching %s", t.Name, t.PasswordSecret, secretNameRe)
 		case t.PricePerGBMonth < 0:
 			return fmt.Errorf("target %q: price_per_gb_month must not be negative", t.Name)
+		case t.RepoPasswordSecret != "":
+			return fmt.Errorf("target %q: repo_password_secret is SheerGlass's own: give the password in the repo URL", t.Name)
 		}
 		seen[t.Name] = true
 	}

@@ -60,6 +60,11 @@ type TargetConf struct {
 	// PricePerGBMonth, when set, estimates the monthly cost of backups
 	// stored on the target.
 	PricePerGBMonth float64 `yaml:"price_per_gb_month" json:"price_per_gb_month"`
+	// RepoPasswordSecret names the vault secret that holds the password of
+	// Repo's URL, which the stored setting leaves out. SheerGlass alone sets
+	// it, and puts the password back before anything reads Repo; a save that
+	// names it is refused.
+	RepoPasswordSecret string `yaml:"-" json:"repo_password_secret,omitempty"`
 }
 
 type BackupConf struct {
