@@ -407,7 +407,11 @@ code:
   `TestTerminalGetsNoControlCodes` escapes what reaches the terminal,
   `TestAcceptRestartChecksTheOldHead` takes a new log id unasked only over the old
   head, and `TestMemoryLockHolds` and `TestStatusRefusesLinksBeyondTheNewest`
-  hold the lock and the check of the newest entry.
+  hold the lock and the check of the newest entry. `TestNoAlarmForPeopleWhoDidNothingWrong`
+  keeps a sign-in that never saw the log quiet, `TestSignInToAnotherOrgIsAConflict`
+  keeps a sign-in from moving the memory to another organisation unseen,
+  `TestServerTextCantForgeLines` keeps a server's line breaks escaped, and
+  `TestReasonStillChecksEntries` checks a log taken with `--reason` entry by entry.
 - `internal/notify` and `internal/api` guard notifications. A notifier never
   fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
   through `notify.Egress`, which refuses private addresses

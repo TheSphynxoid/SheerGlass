@@ -507,17 +507,11 @@ func TestAnotherOrgIsNoFirstLook(t *testing.T) {
 	if strings.Contains(h.memory(t), "o1-new") && !strings.Contains(h.memory(t), " refused ") || strings.Count(h.memory(t), "\n") < strings.Count(was, "\n") {
 		t.Errorf("the memory:\n%s", h.memory(t))
 	}
-	// Signing in to it is the person's choice.
-	cfg, err := h.cli.config(h.cli.newFlags("x", "x"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.cli.signedIn(api.SignInResponse{Token: ownerToken, Account: "ada", Org: api.OrgView{ID: "o1-new", Slug: "new"}}, cfg); err != nil {
-		t.Fatal(err)
-	}
+	// Signing in to it doesn't change that (TestSignInToAnotherOrgIsAConflict);
+	// the person's word with a reason does.
 	h.reset()
-	if code := h.run("audit", "verify"); code != 0 {
-		t.Errorf("after signing in to it: exit %d: %s", code, h.stderr)
+	if code := h.run("audit", "verify", "--accept-restart", "--reason", "the organisation was made anew"); code != 0 {
+		t.Errorf("with a reason: exit %d: %s", code, h.stderr)
 	}
 }
 
@@ -686,5 +680,163 @@ func TestStatusRefusesLinksBeyondTheNewest(t *testing.T) {
 	})
 	if code := h.run("status"); code != 0 || !strings.Contains(h.stderr.String(), "! audit log") || h.remembered(t) != was {
 		t.Errorf("exit %d: %s, remembered %q", code, h.stderr, h.remembered(t))
+	}
+}
+
+// signIn is what `sheerglass login` keeps after a sign-in to the organisation
+// id under slug, with the CLI cli.
+func signIn(t *testing.T, cli *CLI, id, slug string) {
+	t.Helper()
+	cfg, err := cli.config(cli.newFlags("x", "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.signedIn(api.SignInResponse{Token: ownerToken, Account: "ada", Org: api.OrgView{ID: id, Slug: slug}}, cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// secondSignIn is another sign-in at h's server, with a token file of its own,
+// beside the first one: the memory is shared.
+func secondSignIn(t *testing.T, h *harness) *CLI {
+	t.Helper()
+	dir := filepath.Dir(h.cli.ConfigPath)
+	tok := filepath.Join(dir, "second.token")
+	if err := os.WriteFile(tok, []byte(ownerToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "cli2.yaml")
+	if err := os.WriteFile(cfg, []byte("server: "+h.url+"\ntoken_file: "+tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &CLI{Stdin: strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, Runner: h.runner, ConfigPath: cfg, PollInterval: time.Millisecond}
+}
+
+// P1: a sign-in that never saw a log here hears nothing about it.
+func TestNoAlarmForPeopleWhoDidNothingWrong(t *testing.T) {
+	quiet := func(t *testing.T, cli *CLI) {
+		t.Helper()
+		for range 2 {
+			if code := cli.Run(context.Background(), []string{"status"}); code != 0 || strings.Contains(cli.Stderr.(*bytes.Buffer).String(), "!") {
+				t.Errorf("exit %d: %s", code, cli.Stderr)
+			}
+		}
+	}
+	t.Run("a server before v0.19.0", func(t *testing.T) {
+		h := newHarness(t)
+		h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.Status{}) })
+		s := serveProof(t, h, newProofLog(t))
+		s.set(func(s *proofServer) { s.gone = true })
+		signIn(t, h.cli, "o1", "acme")
+		quiet(t, h.cli)
+	})
+	t.Run("a member without audit.read", func(t *testing.T) {
+		h := newHarness(t)
+		h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.Status{}) })
+		s := serveProof(t, h, newProofLog(t))
+		s.set(func(s *proofServer) { s.deny = true })
+		signIn(t, h.cli, "o1", "acme")
+		quiet(t, h.cli)
+	})
+	t.Run("a second sign-in that can't read the log", func(t *testing.T) {
+		h, s, _ := verified(t)
+		two := secondSignIn(t, h)
+		signIn(t, two, proofOrg, "acme")
+		s.set(func(s *proofServer) { s.deny = true })
+		quiet(t, two)
+	})
+}
+
+// P2: signing in again can't turn a known organisation into another one unseen.
+func TestSignInToAnotherOrgIsAConflict(t *testing.T) {
+	h, s, _ := verified(t)
+	signIn(t, h.cli, proofOrg, "acme") // the token ran out: smooth
+	if strings.Contains(h.stderr.String(), "!") {
+		t.Errorf("signing in again: %s", h.stderr)
+	}
+	other := newProofLog(t)
+	other.org = "o1-new"
+	other.add(t, "owner", 1)
+	s.set(func(s *proofServer) { s.log = other })
+	for name, cli := range map[string]*CLI{"the same token file": h.cli, "another token file, the same slug": secondSignIn(t, h)} {
+		h.reset()
+		cli.Stderr.(*bytes.Buffer).Reset()
+		signIn(t, cli, "o1-new", "acme")
+		if out := cli.Stderr.(*bytes.Buffer).String(); !strings.Contains(out, "! audit log") || !strings.Contains(out, "entry 5") || !strings.Contains(out, "--accept-restart") {
+			t.Errorf("%s: %s", name, out)
+		}
+	}
+	h.reset()
+	if code := h.run("audit", "verify"); code != exitOther || strings.Contains(h.stdout.String(), "first time") {
+		t.Errorf("after the sign-in: exit %d: %s%s", code, h.stdout, h.stderr)
+	}
+	h.reset()
+	if code := h.run("audit", "verify", "--accept-restart", "--reason", "the organisation was made anew"); code != 0 {
+		t.Errorf("accepted: exit %d: %s", code, h.stderr)
+	}
+	h.reset()
+	if code := h.run("status"); code != 0 || strings.Contains(h.stderr.String(), "!") {
+		t.Errorf("afterwards: exit %d: %s", code, h.stderr)
+	}
+}
+
+// P3: a server's text can't print a line that looks like the CLI's own.
+func TestServerTextCantForgeLines(t *testing.T) {
+	h, s, _ := verified(t)
+	forged := "x\nThe audit log only grew since this computer saw entry 3: it goes on to entry 9."
+	s.set(func(s *proofServer) { s.code, s.text = http.StatusInternalServerError, forged })
+	h.run("audit", "verify")
+	h.run("status")
+	h.mux.HandleFunc("GET /v1/apps", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		writeJSON(w, api.ErrorBody{Error: forged})
+	})
+	h.run("apps")
+	for _, line := range strings.Split(h.stdout.String()+h.stderr.String(), "\n") {
+		if strings.HasPrefix(line, "The audit log only grew") {
+			t.Errorf("a forged line: %q", line)
+		}
+	}
+}
+
+// A long server address keeps every line under the reader's limit.
+func TestLongServerAddressKeepsLinesReadable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), auditMemoryFile)
+	server := serverKey("https://" + strings.Repeat("a", 900) + ".example.net:7700")
+	m := auditMemory{path: path}
+	h := audit.Head{LogID: strings.Repeat("1", 64), Org: "o1", Seq: 5, Hash: strings.Repeat("2", 64)}
+	m.bind(server, tokenKey("t"), "o1", "acme", time.Now())
+	m.note(server, strings.Repeat("why ", 200), time.Now())
+	m.remember(server, h, time.Now(), false)
+	m.refused(server, h, time.Now())
+	if err := m.write(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readAuditMemory(path)
+	if err != nil || got.bad != 0 || len(got.lines) != 4 {
+		t.Errorf("read back: %d bad of %d, %v", got.bad, len(got.lines), err)
+	}
+}
+
+// With --reason, the new log is still checked entry by entry, as at a first
+// look.
+func TestReasonStillChecksEntries(t *testing.T) {
+	h, s, _ := verified(t)
+	was := h.memory(t)
+	fresh := newProofLog(t)
+	fresh.add(t, "owner", 3)
+	s.set(func(s *proofServer) {
+		s.log = fresh
+		s.lie = func(entries bool, p *api.AuditProof) {
+			if entries {
+				p.Links[0].Entry = strings.Replace(p.Links[0].Entry, "owner", "eve", 1)
+			}
+		}
+	})
+	if code := h.run("audit", "verify", "--accept-restart", "--reason", "installed anew"); code != exitOther {
+		t.Errorf("exit %d: %s", code, h.stderr)
+	}
+	if strings.Contains(h.memory(t), "installed anew") || !strings.Contains(h.memory(t), strings.Split(was, "\n")[3]) {
+		t.Errorf("the memory changed:\n%s", h.memory(t))
 	}
 }

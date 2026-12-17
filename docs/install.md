@@ -1824,7 +1824,11 @@ log, and its hash, in the file `audit-heads` beside `cli.yaml` (mode 0600, one l
 for each server and organisation, nothing secret). The organisation is the one
 you signed in to with `sheerglass login` (or, for a token file written by hand,
 the one the server first answered for): a server that answers for another one is
-a conflict, not a new log. A line in the file that can't be read is passed over,
+a conflict, not a new log. Signing in again, as when the token runs out, changes
+nothing; a sign-in whose organisation has another id than the one whose log you
+saw under that name says so, and the log stays the old one's until you run
+`audit verify --accept-restart --reason "..."`, which checks the new one entry by
+entry. A line in the file that can't be read is passed over,
 and said. Each time they check that the
 server's log continues it: the tool computes the hashes itself, from what each
 entry since adds, and `audit verify` also checks every entry since against its
@@ -1848,13 +1852,14 @@ the newest entry, so a log that stands still is noticed too.
   Then it remembers the new log; the old line stays as `replaced`. If the entry
   isn't there (a reinstalled server, or a break accepted after entries were gone),
   it asks for your reason: `--accept-restart --reason "..."`, kept in the file.
-- **A server that answered proofs before** and now answers none, whatever it
-  answers instead (a refusal, an error, nothing), is reported: `audit verify`
-  fails and `status` warns. A token that lost its right, a server that is down,
+- **A server that answered proofs before** to this sign-in, and now answers none,
+  whatever it answers instead (a refusal, an error, nothing), is reported: `audit
+  verify` fails and `status` warns. A sign-in that never saw the log, such as one
+  without `audit.read`, hears nothing. A token that lost its right, a server that is down,
   an older release that was put back and a server that hides something all do
   that. One that never answered is an older release, and nothing is kept.
 - **Text from the server** is shown with every character that a terminal acts on
-  escaped.
+  escaped, line breaks too.
 - **A server that moves to another address** starts afresh there, as a new one.
 - **A head kept elsewhere:** `sheerglass audit head --out FILE`, or "Download
   head" on the Audit page, writes one line. `audit verify --head FILE` compares

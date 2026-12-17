@@ -104,7 +104,7 @@ func (c *CLI) signedIn(res api.SignInResponse, cfg Config) error {
 	if err := writeToken(tokenFile, res.Token); err != nil {
 		return err
 	}
-	c.rememberSignIn(context.Background(), cfg, res.Org.ID)
+	c.rememberSignIn(context.Background(), cfg, res.Org.ID, res.Org.Slug)
 	if res.Org.ID == "" {
 		fmt.Fprintf(c.Stdout, "signed in as %s to the platform (an operator of no organisation: only `sheerglass platform` "+
 			"and `invite --platform` work) until %s; token written to %s\n", res.Account, when(res.ExpiresAt), tokenFile)

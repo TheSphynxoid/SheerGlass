@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -40,7 +41,7 @@ const auditMemoryHeader = "# The newest audit log entry that this computer saw o
 // The kinds of lines that are no head: the organisation that a sign-in is of,
 // and a person's reason.
 const (
-	kindSignedIn = "signed-in" // <server> signed-in <token key> <org> <time>
+	kindSignedIn = "signed-in" // <server> signed-in <token key> <org> <slug or -> <time> [saw]
 	kindNote     = "note"      // <server> note <time> <text>
 )
 
@@ -50,9 +51,11 @@ type memLine struct {
 	head         audit.Head
 	at           time.Time
 	// A signed-in line: token is tokenKey of the token file, org its
-	// organisation. A note: text.
-	kind, token, org, text string
-	raw                    string // a line that is none of these, kept as it is
+	// organisation, slug the name the person chose it by ("" if unknown), saw
+	// whether a head was remembered through it. A note: text.
+	kind, token, org, slug, text string
+	saw                          bool
+	raw                          string // a line that is none of these, kept as it is
 }
 
 func (l memLine) String() string {
@@ -60,7 +63,11 @@ func (l memLine) String() string {
 	case l.raw != "":
 		return l.raw
 	case l.kind == kindSignedIn:
-		return l.server + " " + kindSignedIn + " " + l.token + " " + l.org + " " + l.at.UTC().Format(time.RFC3339)
+		slug, saw := cmp.Or(l.slug, "-"), ""
+		if l.saw {
+			saw = " saw"
+		}
+		return l.server + " " + kindSignedIn + " " + l.token + " " + l.org + " " + slug + " " + l.at.UTC().Format(time.RFC3339) + saw
 	case l.kind == kindNote:
 		return l.server + " " + kindNote + " " + l.at.UTC().Format(time.RFC3339) + " " + l.text
 	case l.mark != "":
@@ -100,12 +107,16 @@ func parseMemLine(s string) (memLine, bool) {
 		return memLine{}, false
 	}
 	f := strings.Fields(s)
-	if len(f) == 5 && f[1] == kindSignedIn {
-		at, err := time.Parse(time.RFC3339, f[4])
-		if err != nil || !plainID(f[0], 512) || !isHex(f[2], 32) || !plainID(f[3], 64) {
+	if (len(f) == 6 || len(f) == 7 && f[6] == "saw") && f[1] == kindSignedIn {
+		at, err := time.Parse(time.RFC3339, f[5])
+		if err != nil || !plainID(f[0], 512) || !isHex(f[2], 32) || !plainID(f[3], 64) || !plainID(f[4], 64) {
 			return memLine{}, false
 		}
-		return memLine{server: f[0], kind: kindSignedIn, token: f[2], org: f[3], at: at}, true
+		slug := f[4]
+		if slug == "-" {
+			slug = ""
+		}
+		return memLine{server: f[0], kind: kindSignedIn, token: f[2], org: f[3], slug: slug, at: at, saw: len(f) == 7}, true
 	}
 	if len(f) >= 3 && f[1] == kindNote {
 		at, err := time.Parse(time.RFC3339, f[2])
@@ -193,22 +204,46 @@ func (m auditMemory) seen(server string) (memLine, bool) {
 	return memLine{}, false
 }
 
-// signedIn is the organisation that the token with key token is of on server.
-func (m auditMemory) signedIn(server, token string) (string, bool) {
+// signedIn is the sign-in line of the token with key token on server.
+func (m auditMemory) signedIn(server, token string) (memLine, bool) {
 	for _, l := range m.lines {
 		if l.kind == kindSignedIn && l.server == server && l.token == token {
-			return l.org, true
+			return l, true
 		}
 	}
-	return "", false
+	return memLine{}, false
 }
 
-// bind makes org the organisation of token on server.
-func (m *auditMemory) bind(server, token, org string, at time.Time) {
+// bySlug is a sign-in line on server to the organisation called slug.
+func (m auditMemory) bySlug(server, slug string) (memLine, bool) {
+	for _, l := range m.lines {
+		if slug != "" && l.kind == kindSignedIn && l.server == server && l.slug == slug {
+			return l, true
+		}
+	}
+	return memLine{}, false
+}
+
+// bind makes org the organisation of token on server. slug "" keeps the one
+// known; a head seen through it stays seen while the organisation is the same.
+func (m *auditMemory) bind(server, token, org, slug string, at time.Time) {
+	saw := false
+	if was, ok := m.signedIn(server, token); ok && was.org == org {
+		saw, slug = was.saw, cmp.Or(slug, was.slug)
+	}
 	m.lines = slices.DeleteFunc(m.lines, func(l memLine) bool {
 		return l.kind == kindSignedIn && l.server == server && l.token == token
 	})
-	m.lines = append(m.lines, memLine{server: server, kind: kindSignedIn, token: token, org: org, at: at})
+	m.lines = append(m.lines, memLine{server: server, kind: kindSignedIn, token: token, org: org, slug: slug, at: at, saw: saw})
+}
+
+// sawThrough marks that a head was remembered through token's sign-in.
+func (m *auditMemory) sawThrough(server, token string) {
+	for i, l := range m.lines {
+		if l.kind == kindSignedIn && l.server == server && l.token == token {
+			m.lines[i].saw = true
+		}
+	}
 }
 
 // note keeps a person's reason, on one line.
@@ -299,14 +334,21 @@ func tokenKey(tokenFile string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// termSafe is text from a server or a file as a terminal may show it: every
-// character that a terminal may act on is escaped, a line break and a tab
-// excepted.
-func termSafe(s string) string {
+// termSafe is the CLI's own text, with text from outside in it, as a terminal
+// may show it: every character that a terminal may act on is escaped, a line
+// break and a tab excepted. Text from outside goes through termLine first.
+func termSafe(s string) string { return escapeTerm(s, true) }
+
+// termLine is text from outside (a server, a file) as it may be shown within a
+// line of the CLI's own: also a line break is escaped, so that it can't begin a
+// line that looks like the CLI's.
+func termLine(s string) string { return escapeTerm(s, false) }
+
+func escapeTerm(s string, lines bool) string {
 	var b strings.Builder
 	for _, r := range s {
 		switch {
-		case r == '\n' || r == '\t' || r != utf8.RuneError && strconv.IsPrint(r):
+		case lines && (r == '\n' || r == '\t') || r != utf8.RuneError && strconv.IsPrint(r):
 			b.WriteRune(r)
 		case r == utf8.RuneError:
 			b.WriteString(`\ufffd`)
@@ -320,17 +362,56 @@ func termSafe(s string) string {
 }
 
 // rememberSignIn keeps the organisation that a sign-in is of, so that the server
-// can't answer for another one unseen. A failure is told, and stops nothing.
-func (c *CLI) rememberSignIn(ctx context.Context, cfg Config, org string) {
+// can't answer for another one unseen. A sign-in that maps this token file, or
+// the slug, to another organisation id than the one whose log this computer
+// saw is a conflict: the token is written, but the memory stays with the old
+// organisation until the person says otherwise. A failure is told, and stops
+// nothing.
+func (c *CLI) rememberSignIn(ctx context.Context, cfg Config, org, slug string) {
 	p, err := c.configPath()
 	if err != nil || org == "" || !plainID(org, 64) {
 		return
 	}
-	path := filepath.Join(filepath.Dir(p), auditMemoryFile)
-	server := strings.TrimRight(cfg.Server, "/")
-	if err := c.updateAuditMemory(ctx, path, func(m *auditMemory) { m.bind(server, tokenKey(cfg.TokenFile), org, c.now()) }); err != nil {
-		fmt.Fprintf(c.Stderr, "note: the organisation of this sign-in could not be kept in %s: %v\n", path, err)
+	if !plainID(slug, 64) {
+		slug = ""
 	}
+	path := filepath.Join(filepath.Dir(p), auditMemoryFile)
+	server, token := serverKey(strings.TrimRight(cfg.Server, "/")), tokenKey(cfg.TokenFile)
+	var conflict string
+	err = c.updateAuditMemory(ctx, path, func(m *auditMemory) {
+		for _, known := range []func() (memLine, bool){func() (memLine, bool) { return m.signedIn(server, token) }, func() (memLine, bool) { return m.bySlug(server, slug) }} {
+			l, ok := known()
+			if !ok || l.org == org {
+				continue
+			}
+			if head, ok := m.current(server, l.org); ok {
+				conflict = fmt.Sprintf("this sign-in names the organisation %s with the id %s, but this computer saw entry %d of its log under the id %s on %s. "+
+					"An organisation or a server that was made anew under the same name does that, and so does a server that shows another log. "+
+					"Ask an operator of this server. If they confirm it, run `sheerglass audit verify --accept-restart --reason \"...\"`: "+
+					"this computer then checks the new organisation's log and remembers it, and keeps the old head",
+					cmp.Or(slug, l.slug, "?"), org, head.head.Seq, l.org, when(head.at))
+				m.bind(server, token, l.org, cmp.Or(slug, l.slug), c.now()) // stays with what was seen
+				return
+			}
+		}
+		m.bind(server, token, org, slug, c.now())
+	})
+	if err != nil {
+		fmt.Fprintf(c.Stderr, "note: the organisation of this sign-in could not be kept in %s: %s\n", path, termLine(err.Error()))
+	}
+	if conflict != "" {
+		fmt.Fprintln(c.Stderr, "! audit log: "+termSafe(conflict))
+	}
+}
+
+// serverKey names a server in the memory: its address, or a hash of a long one,
+// so that every line stays short.
+func serverKey(server string) string {
+	if len(server) <= 200 {
+		return server
+	}
+	sum := sha256.Sum256([]byte(server))
+	return "sha256:" + hex.EncodeToString(sum[:16])
 }
 
 // afterMemoryRead is called between reading and writing the memory, for a test.
@@ -384,7 +465,7 @@ const farAfter = int64(1) << 62
 
 func (c *CLI) witness(ctx context.Context, cl *api.Client, f *flags, w witness) witnessed {
 	cfg, _ := c.config(f)
-	w.c, w.cl, w.server, w.now, w.token = c, cl, strings.TrimRight(cfg.Server, "/"), c.now(), tokenKey(cfg.TokenFile)
+	w.c, w.cl, w.server, w.now, w.token = c, cl, serverKey(strings.TrimRight(cfg.Server, "/")), c.now(), tokenKey(cfg.TokenFile)
 	if p, err := c.configPath(); err == nil {
 		w.path = filepath.Join(filepath.Dir(p), auditMemoryFile)
 	}
@@ -398,11 +479,14 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 	} else if mem.bad > 0 && w.base == nil {
 		out.warning = fmt.Sprintf("%d line(s) of %s can't be read: they are kept as they are, and passed over", mem.bad, w.path)
 	}
-	bound, isBound := mem.signedIn(w.server, w.token)
-	lastSeen, seen := mem.seen(w.server)
-	seen = seen || isBound || w.base != nil
+	// Seen is a log that this sign-in saw: only then can the server not go
+	// quiet. A sign-in alone, or another sign-in's head, is no reason.
+	binding, isBound := mem.signedIn(w.server, w.token)
+	bound := binding.org
+	lastSeen, seen := mem.current(w.server, bound)
+	seen = seen && isBound && binding.saw
 	if w.base != nil {
-		lastSeen = memLine{head: *w.base}
+		lastSeen, seen = memLine{head: *w.base}, true
 	}
 	top, err := w.cl.AuditProof(ctx, farAfter, false)
 	var he *api.Error
@@ -414,8 +498,8 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 	case err != nil && seen:
 		// Once a log was seen, a server can't go quiet: whatever stops the
 		// proof is said.
-		out.conflict = fmt.Errorf("the audit log can't be compared with what this computer saw: the server answered no proof (%v). "+
-			"A token that lost its right to read the log, or a server that is down, does that, and so does a server that hides something", err)
+		out.conflict = fmt.Errorf("the audit log can't be compared with what this computer saw: the server answered no proof (%s). "+
+			"A token that lost its right to read the log, or a server that is down, does that, and so does a server that hides something", termLine(err.Error()))
 		return out
 	case errors.As(err, &he) && he.Status == http.StatusNotFound:
 		out.notes = append(out.notes, "This server can't show a proof of its audit log yet (a release before v0.19.0), so this computer remembers nothing of it.")
@@ -423,7 +507,7 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 	case errors.As(err, &he) && (he.Status == http.StatusForbidden || he.Status == http.StatusUnauthorized):
 		return witnessed{} // the log isn't this token's to read
 	case err != nil:
-		out.warning = fmt.Sprintf("the audit log could not be compared with what this computer saw: %v", err)
+		out.warning = fmt.Sprintf("the audit log could not be compared with what this computer saw: %s", termLine(err.Error()))
 		return out
 	}
 	if top.LogID == "" && top.Seq == 0 && !seen {
@@ -441,6 +525,10 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 		org = w.base.Org
 	case isBound:
 		org = bound
+	}
+	switchOrg := newest.Org != org && w.restart && strings.TrimSpace(w.reason) != "" && w.base == nil
+	if switchOrg {
+		org = newest.Org // the person's word: checked as at a first look
 	}
 	if newest.Org != org {
 		what := "the organisation that this computer knows for this sign-in"
@@ -460,6 +548,9 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 	case merr == nil:
 		was, known = mem.current(w.server, org)
 	}
+	if switchOrg {
+		was, known = memLine{}, false
+	}
 	refuse := func(format string, args ...any) witnessed {
 		out.conflict = fmt.Errorf(format, args...)
 		if w.base == nil && merr == nil {
@@ -477,6 +568,7 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 	}
 	h := was.head
 	proven := false // with restart: the old head is in the new log
+	walk := false   // with a reason: the new log, from its start
 	switch {
 	case !known:
 		if !w.entries {
@@ -486,7 +578,7 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 		// The first look: the start is trusted, and everything after it checked.
 		p, err := w.cl.AuditProof(ctx, 0, true)
 		if err != nil {
-			out.warning = fmt.Sprintf("the audit log could not be compared: %v", err)
+			out.warning = fmt.Sprintf("the audit log could not be compared: %s", termLine(err.Error()))
 			return out
 		}
 		h = audit.Head{LogID: p.LogID, Org: org, Seq: p.After, Hash: p.Start}
@@ -516,7 +608,17 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 				"If you know which, run `sheerglass audit verify --accept-restart --reason \"...\"`; the reason is kept in %s", was.head.Seq, w.path)
 			return out
 		}
-		h = newest
+		// The person's word: the new log is checked as at a first look.
+		p, err := w.cl.AuditProof(ctx, 0, w.entries)
+		if err != nil {
+			out.conflict = fmt.Errorf("the new audit log can't be compared: %s", termLine(err.Error()))
+			return out
+		}
+		h = audit.Head{LogID: p.LogID, Org: org, Seq: p.After, Hash: p.Start}
+		if h.Seq == 0 {
+			h.Hash = audit.GenesisHash
+		}
+		walk = true
 	case newest.Seq < was.head.Seq:
 		return refuse("the audit log ends at entry %d, but %s. A backup of the server's database that was put back explains this, "+
 			"and so does somebody removing entries. Ask an operator of this server", newest.Seq, saw())
@@ -524,20 +626,20 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 		return refuse("entry %d of the audit log is not the one that this computer saw: %s, and its hash differs. "+
 			"A backup that was put back and written to since explains this, and so does a changed log. Ask an operator of this server", newest.Seq, saw())
 	}
-	if was.head.LogID == newest.LogID || !known {
+	if was.head.LogID == newest.LogID || !known || walk {
 		at, err := w.follow(ctx, &h, &newest, h.Seq < newest.Seq)
 		switch {
-		case errors.Is(err, audit.ErrConflict) && !known:
+		case errors.Is(err, audit.ErrConflict) && (!known || walk):
 			return refuse("the server's audit log doesn't check out: %v", err)
 		case errors.Is(err, audit.ErrConflict):
 			return refuse("%s, and the server's audit log doesn't continue it: %v. Ask an operator of this server", saw(), err)
 		case errors.Is(err, errUnreadable):
 			out.warning = err.Error()
 		case err != nil && known:
-			out.conflict = fmt.Errorf("the audit log can't be compared with what this computer saw: %v", err)
+			out.conflict = fmt.Errorf("the audit log can't be compared with what this computer saw: %s", termLine(err.Error()))
 			return out
 		case err != nil:
-			out.warning = err.Error()
+			out.warning = termLine(err.Error())
 		}
 		if !at.IsZero() {
 			defer func() { out.notes = append(out.notes, fmt.Sprintf("The newest entry is of %s.", when(at))) }()
@@ -548,6 +650,8 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 	}
 	out.head = h
 	switch {
+	case switchOrg:
+		out.notes = append(out.notes, fmt.Sprintf("This computer now remembers the log of the organisation %s, for the reason you gave, up to entry %d; the old organisation's head is kept in %s.", org, h.Seq, w.path))
 	case !known && merr != nil:
 		out.notes = append(out.notes, fmt.Sprintf("The audit log checks out up to entry %d, as far as this computer can tell without its memory.", h.Seq))
 	case !known:
@@ -565,10 +669,14 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 	}
 	if w.base == nil && merr == nil {
 		if err := w.update(ctx, func(m *auditMemory) {
-			if !isBound {
-				m.bind(w.server, w.token, org, w.now)
+			if !isBound || switchOrg {
+				m.bind(w.server, w.token, org, binding.slug, w.now)
 			}
-			if was.head.LogID != "" && was.head.LogID != h.LogID && !proven {
+			m.sawThrough(w.server, w.token)
+			switch {
+			case switchOrg:
+				m.note(w.server, "another organisation id ("+org+") taken without proof: "+w.reason, w.now)
+			case was.head.LogID != "" && was.head.LogID != h.LogID && !proven:
 				m.note(w.server, "another log id taken without proof: "+w.reason, w.now)
 			}
 			m.remember(w.server, h, w.now, w.restart)
@@ -591,7 +699,7 @@ func (w witness) follow(ctx context.Context, h, newest *audit.Head, needed bool)
 	for needed {
 		p, err := w.cl.AuditProof(ctx, h.Seq, w.entries)
 		if err != nil {
-			return at, fmt.Errorf("the audit log could not be compared after entry %d: %w", h.Seq, err)
+			return at, fmt.Errorf("the audit log could not be compared after entry %d: %s", h.Seq, termLine(err.Error()))
 		}
 		switch {
 		case p.LogID != h.LogID:
