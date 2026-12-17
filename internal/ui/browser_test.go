@@ -59,6 +59,53 @@ type browseOpts struct {
 	// Answer, when set, may answer a request in SheerGlass's place: it
 	// returns false to leave it to SheerGlass.
 	Answer func(http.ResponseWriter, *http.Request) bool
+	// Shots, when set, takes pictures of the window (pageShots.take).
+	Shots *pageShots
+}
+
+// pageShots takes pictures of a test's window into dir, for a person to look
+// at: SG_SHOTS names the folder, and without it nothing is taken.
+type pageShots struct {
+	mu   sync.Mutex
+	conn *devTools
+	dir  string
+}
+
+// newPageShots is the pictures of a test, or nil when SG_SHOTS is not set.
+func newPageShots() *pageShots {
+	if d := os.Getenv("SG_SHOTS"); d != "" {
+		return &pageShots{dir: d}
+	}
+	return nil
+}
+
+func (s *pageShots) use(c *devTools) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conn = c
+}
+
+// take writes the window as it is now to name.png.
+func (s *pageShots) take(name string) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn == nil {
+		return errors.New("no page to take a picture of")
+	}
+	res, err := s.conn.result("Page.captureScreenshot", map[string]any{"format": "png"})
+	if err != nil {
+		return err
+	}
+	var shot struct {
+		Data []byte `json:"data"`
+	}
+	if err := json.Unmarshal(res, &shot); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(s.dir, name+".png"), shot.Data, 0o644)
 }
 
 // browserResult is the page as the script left it, and what it wrote.
@@ -423,6 +470,9 @@ func openPage(ctx context.Context, profile, u string, o browseOpts) error {
 		return err
 	}
 	defer conn.Close()
+	if o.Shots != nil {
+		o.Shots.use(conn)
+	}
 	for _, c := range []struct {
 		method string
 		params map[string]any
@@ -482,20 +532,26 @@ func dialDevTools(ctx context.Context, ws string) (*devTools, error) {
 
 // call sends one command and waits for its answer.
 func (d *devTools) call(method string, params map[string]any) error {
+	_, err := d.result(method, params)
+	return err
+}
+
+// result sends one command and returns its answer's result.
+func (d *devTools) result(method string, params map[string]any) (json.RawMessage, error) {
 	d.n++
 	b, err := json.Marshal(map[string]any{"id": d.n, "method": method, "params": params})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// One text frame; a client's is masked, here with zeros.
 	frame := binary.BigEndian.AppendUint16([]byte{0x81, 0x80 | 126}, uint16(len(b)))
 	if _, err := d.Write(append(append(frame, 0, 0, 0, 0), b...)); err != nil {
-		return err
+		return nil, err
 	}
 	for {
 		var head [2]byte
 		if _, err := io.ReadFull(d.r, head[:]); err != nil {
-			return err
+			return nil, err
 		}
 		n := uint64(head[1] & 0x7f)
 		if n >= 126 {
@@ -504,7 +560,7 @@ func (d *devTools) call(method string, params map[string]any) error {
 				long = make([]byte, 8)
 			}
 			if _, err := io.ReadFull(d.r, long); err != nil {
-				return err
+				return nil, err
 			}
 			n = 0
 			for _, x := range long {
@@ -512,22 +568,23 @@ func (d *devTools) call(method string, params map[string]any) error {
 			}
 		}
 		var a struct {
-			ID    int `json:"id"`
-			Error *struct {
+			ID     int             `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
 		text := make([]byte, n)
 		if _, err := io.ReadFull(d.r, text); err != nil {
-			return err
+			return nil, err
 		}
 		if err := json.Unmarshal(text, &a); err != nil || a.ID != d.n {
 			continue // an event, not the answer
 		}
 		if a.Error != nil {
-			return fmt.Errorf("%s: %s", method, a.Error.Message)
+			return nil, fmt.Errorf("%s: %s", method, a.Error.Message)
 		}
-		return nil
+		return a.Result, nil
 	}
 }
 
