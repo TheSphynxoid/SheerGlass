@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/robfig/cron/v3"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/redact"
 )
 
 // StateFile, in the agent's state dir, keeps each job's last run times so a
@@ -86,6 +88,10 @@ type due struct {
 // SetJobs and Request may be called from any goroutine; the work runs in
 // Run's (or the caller of Tick's) goroutine.
 type Scheduler struct {
+	// secrets is what a tool's text loses before it is logged or reported:
+	// the assignment's secret values and its targets' passwords (SetJobs).
+	secrets atomic.Pointer[redact.Set]
+
 	Restic   *Restic
 	Exec     Execer
 	DataRoot string // volume jobs' paths lie under <DataRoot>/volumes
@@ -173,12 +179,25 @@ func (s *Scheduler) logf(format string, args ...any) {
 	}
 }
 
-// SetJobs replaces the jobs (from a newly applied assignment).
-func (s *Scheduler) SetJobs(jobs []model.BackupJob) {
+// SetJobs replaces the jobs (from a newly applied assignment). secrets are
+// the assignment's secret values (its containers' env), which a tool's text
+// may quote: every error the scheduler logs or reports loses them, and the
+// jobs' targets' passwords, in every form (redact.Secrets).
+func (s *Scheduler) SetJobs(jobs []model.BackupJob, secrets ...string) {
+	values := slices.Clone(secrets)
+	for _, j := range jobs {
+		for _, t := range j.Targets {
+			values = append(values, t.Password)
+		}
+	}
+	s.secrets.Store(redact.New(values...))
 	s.mu.Lock()
 	s.jobs = append([]model.BackupJob(nil), jobs...)
 	s.mu.Unlock()
 }
+
+// scrubbed is text without the jobs' secrets (SetJobs).
+func (s *Scheduler) scrubbed(text string) string { return s.secrets.Load().Text(text) }
 
 // Request queues an on-demand run. A request id already seen is ignored,
 // so a request fetched again before its result was delivered runs once.
@@ -356,7 +375,7 @@ func (s *Scheduler) prune(ctx context.Context, jobs []model.BackupJob, startup b
 				continue
 			}
 			if err := s.pruneHeld(ctx, t); err != nil {
-				s.logf("sheerglass-agent: prune of target %s failed: %s", t.Name, scrubTargets(err, j))
+				s.logf("sheerglass-agent: prune of target %s failed: %s", t.Name, s.scrubbed(scrubTargets(err, j)))
 				continue
 			}
 			st.LastPrune = s.now()
@@ -499,7 +518,7 @@ func (s *Scheduler) check(ctx context.Context, j model.BackupJob, full bool, req
 func (s *Scheduler) result(j model.BackupJob, t model.BackupTarget, kind, reqID string, err error) Result {
 	r := Result{RequestID: reqID, Org: j.Org, App: j.App, Resource: j.Resource, Target: t.Name, Kind: kind, OK: err == nil, At: s.now().UTC()}
 	if err != nil {
-		r.Error = scrubTargets(err, j)
+		r.Error = s.scrubbed(scrubTargets(err, j))
 		s.logf("sheerglass-agent: %s of %s/%s on %s failed: %s", kind, j.App, j.Resource, t.Name, r.Error)
 	}
 	return r

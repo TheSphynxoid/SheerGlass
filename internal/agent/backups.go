@@ -108,7 +108,8 @@ func (a *Agent) setBackupJobs(as *model.Assignment) {
 		a.logf("sheerglass-agent: backup jobs of generation %d not set: %v", as.Generation, err)
 		return
 	}
-	a.backups.SetJobs(opened.Backups)
+	// A tool's text (pg_dump's, restic's) loses the secret values too.
+	a.backups.SetJobs(opened.Backups, secretEnvValues(opened)...)
 }
 
 // runBackups starts the scheduler, if enabled; the returned func waits for

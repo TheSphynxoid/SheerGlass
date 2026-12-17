@@ -23,15 +23,8 @@ type scrubber struct {
 // containers' secret env values, its backup targets' passwords, and more
 // (the registry passwords opened for its pulls).
 func newScrubber(opened *model.Assignment, more ...string) scrubber {
-	values := slices.Clone(more)
+	values := append(slices.Clone(more), secretEnvValues(opened)...)
 	if opened != nil {
-		for _, c := range opened.Containers {
-			for _, name := range c.SecretEnv {
-				if v := c.Env[name]; v != "" {
-					values = append(values, v)
-				}
-			}
-		}
 		for _, j := range opened.Backups {
 			for _, t := range j.Targets {
 				values = append(values, t.Password)
@@ -39,6 +32,23 @@ func newScrubber(opened *model.Assignment, more ...string) scrubber {
 		}
 	}
 	return scrubber{set: redact.New(values...)}
+}
+
+// secretEnvValues are the secret env values of an opened assignment's
+// containers.
+func secretEnvValues(opened *model.Assignment) []string {
+	var values []string
+	if opened == nil {
+		return nil
+	}
+	for _, c := range opened.Containers {
+		for _, name := range c.SecretEnv {
+			if v := c.Env[name]; v != "" {
+				values = append(values, v)
+			}
+		}
+	}
+	return values
 }
 
 // heldScrub is the scrubber of one held assignment, made once for it.
