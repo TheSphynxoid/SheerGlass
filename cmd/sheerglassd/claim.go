@@ -20,7 +20,6 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
-	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 const (
@@ -67,11 +66,6 @@ func openState(cfgPath string) (*config.Server, *store.Store, error) {
 	keys, err := loadMasters(cfg.StateDir)
 	if err != nil {
 		return nil, nil, err
-	}
-	if os.Geteuid() == 0 {
-		// As root (a key bound to the TPM needs it): the files SQLite adds
-		// beside the database are the server's, even if this is killed.
-		prepareDBFiles(dbPath)
 	}
 	st, err := store.OpenCurrent(context.Background(), dbPath, keys.options())
 	if err != nil {
@@ -288,18 +282,4 @@ func runRevokeLegacyTokens(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "Retired %d old owner token(s); they no longer work.\n"+
 		"The file %s is still there: once you have a root-only copy (step 4 above), delete it with: sudo rm %s\n", n, *ownerPath, *ownerPath)
 	return nil
-}
-
-// prepareDBFiles makes the WAL files beside db, where they are missing, as
-// empty files of db's owner, so that SQLite run as root opens them instead of
-// making files of root's, which the server could not open.
-func prepareDBFiles(db string) {
-	for _, p := range []string{db + "-wal", db + "-shm"} {
-		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			continue // there already, or it can't be made: SQLite says
-		}
-		f.Close()
-		_ = upgrade.ChownLike(db, p)
-	}
 }
