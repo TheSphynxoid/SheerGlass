@@ -19,6 +19,11 @@ func lockState(stateDir string) (release func(), err error) {
 	if err != nil {
 		return nil, err
 	}
+	// Made by root (scrub or clear-setting on a bound box): the server's.
+	if err := ownLikeFolder(f, stateDir); err != nil {
+		f.Close()
+		return nil, err
+	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
 		f.Close()
 		return nil, errStateInUse
@@ -59,28 +64,64 @@ func owners(stateDir string) map[string]int {
 	return out
 }
 
-// giveBack gives the state folder's owner every entry of it that root made
-// or replaced since before (owners, taken before the command): what root
-// leaves there would keep the server out. An entry that was root's before
-// stays root's; a link is changed itself, never followed.
+// syscallNoFollow refuses to open a link.
+const syscallNoFollow = syscall.O_NOFOLLOW
+
+// givenBack are the names in the state folder that scrub and clear-setting
+// make, the only ones giveBack changes.
+var givenBack = []string{clearedNote, clearedNote + ".tmp", "serve.lock", stateDB + "-wal", stateDB + "-shm", stateDB + "-journal"}
+
+// giveBack gives the state folder's owner each entry of givenBack that root
+// made or replaced since before (owners, taken before the command): what
+// root leaves there would keep the server out. Only a regular file with one
+// link is changed, never through a link; an entry that was root's before
+// stays root's.
 func giveBack(stateDir string, before map[string]int) error {
-	fi, err := os.Stat(stateDir)
-	if err != nil {
-		return err
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
+	uid, gid, ok := folderOwner(stateDir)
 	if !ok {
 		return nil
 	}
 	var errs []error
-	for name, uid := range owners(stateDir) {
-		was, existed := before[name]
-		if uid != 0 || existed && was == 0 {
+	for _, name := range givenBack {
+		p := filepath.Join(stateDir, name)
+		fi, err := os.Lstat(p)
+		if err != nil {
 			continue
 		}
-		if err := os.Lchown(filepath.Join(stateDir, name), int(st.Uid), int(st.Gid)); err != nil {
+		st, sok := fi.Sys().(*syscall.Stat_t)
+		was, existed := before[name]
+		if !sok || st.Uid != 0 || existed && was == 0 || !fi.Mode().IsRegular() || st.Nlink != 1 {
+			continue
+		}
+		if err := os.Lchown(p, uid, gid); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// folderOwner is the owner of dir.
+func folderOwner(dir string) (uid, gid int, ok bool) {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return 0, 0, false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, false
+	}
+	return int(st.Uid), int(st.Gid), true
+}
+
+// ownLikeFolder gives an open file that root just made the folder's owner,
+// before anything is in it: a kill leaves no file of root's.
+func ownLikeFolder(f *os.File, dir string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	uid, gid, ok := folderOwner(dir)
+	if !ok || uid == 0 {
+		return nil
+	}
+	return f.Chown(uid, gid)
 }

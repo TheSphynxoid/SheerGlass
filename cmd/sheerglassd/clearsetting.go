@@ -156,11 +156,14 @@ func writeCleared(stateDir string, list []clearedSetting) error {
 		return err
 	}
 	tmp := p + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscallNoFollow, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(b)
+	err = ownLikeFolder(f, stateDir)
+	if err == nil {
+		_, err = f.Write(b)
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -170,11 +173,20 @@ func writeCleared(stateDir string, list []clearedSetting) error {
 	if err != nil {
 		return err
 	}
+	if beforeNoteRename != nil {
+		if err := beforeNoteRename(); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(tmp, p); err != nil {
 		return err
 	}
 	return syncFolder(stateDir)
 }
+
+// beforeNoteRename, when set (tests), runs before the note's rename; an error
+// stops there, as a kill would.
+var beforeNoteRename func() error
 
 // readCleared reads clearedNote at p, bounded.
 func readCleared(p string) ([]clearedSetting, error) {

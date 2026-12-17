@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"context"
 	"io/fs"
 	"os"
@@ -78,5 +79,83 @@ func TestRootLeavesTheStateFolderTheServers(t *testing.T) {
 	chownTree(t, plainState, server)
 	if err := run([]string{"scrub", "-config", plain.cfg}, &out); err == nil || !strings.Contains(err.Error(), "belongs to another user") {
 		t.Errorf("scrub as root, not bound: %v", err)
+	}
+}
+
+// D1: the note is the server's from the moment root writes it: a run killed
+// before the rename leaves no root-owned file.
+func TestNoteIsTheServersAsItIsWritten(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	const server = 65534
+	dir := t.TempDir()
+	if err := os.Chown(dir, server, server); err != nil {
+		t.Fatal(err)
+	}
+	old := beforeNoteRename
+	beforeNoteRename = func() error { return errors.New("killed") }
+	t.Cleanup(func() { beforeNoteRename = old })
+	if err := noteCleared(dir, clearedSetting{Org: "default", Key: "domain"}); err == nil {
+		t.Fatal("the stop point did nothing")
+	}
+	fi, err := os.Lstat(filepath.Join(dir, clearedNote+".tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uid := fi.Sys().(*syscall.Stat_t).Uid; uid != server {
+		t.Errorf("the note's temporary file belongs to %d", uid)
+	}
+}
+
+// D2: giveBack changes only the names these commands make, with one link,
+// and never follows a link; anything else root made stays root's.
+func TestGiveBackOnlyItsOwnNames(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	const server = 65534
+	dir := t.TempDir()
+	if err := os.Chown(dir, server, server); err != nil {
+		t.Fatal(err)
+	}
+	before := owners(dir)
+	write := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write(clearedNote)
+	write("serve.lock")
+	write("other-file")
+	elsewhere := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(elsewhere, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(elsewhere, filepath.Join(dir, "state.db-wal")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(dir, "state.db-shm")); err != nil {
+		t.Fatal(err)
+	}
+	if err := giveBack(dir, before); err != nil {
+		t.Fatal(err)
+	}
+	uid := func(p string) uint32 {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Sys().(*syscall.Stat_t).Uid
+	}
+	for name, want := range map[string]uint32{clearedNote: server, "serve.lock": server, "other-file": 0, "state.db-wal": 0} {
+		if got := uid(filepath.Join(dir, name)); got != want {
+			t.Errorf("%s belongs to %d, want %d", name, got, want)
+		}
+	}
+	if got := uid(elsewhere); got != 0 {
+		t.Errorf("a link was followed: its target belongs to %d", got)
 	}
 }
