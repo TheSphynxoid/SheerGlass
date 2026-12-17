@@ -33,14 +33,16 @@ const hashConfig = "container-config"
 // sameConfig reports whether stored, a hash text of a stored assignment or of
 // the applied record, is of the config that computed was just taken of. It is
 // the only place that takes an unkeyed stored hash for an answer.
-func sameConfig(k atrest.Key, stored string, computed atrest.OldHash) bool {
-	return k.MatchesOldOrKeyed(hashConfig, stored, computed)
+func sameConfig(ks atrest.HashKeys, stored string, computed atrest.OldHash) bool {
+	return ks.MatchesOldOrKeyed(hashConfig, stored, computed)
 }
 
 // nodeHashes is what the server knows of the hash texts a node's containers
 // may have.
 type nodeHashes struct {
-	key atrest.Key
+	// key is every hash key: a container keeps the hash a key that a rotation
+	// of the master key replaced made, as long as its config stays the same.
+	key atrest.HashKeys
 	// stored is the containers of the node's stored assignment, by name: nil
 	// when it has none, or one that can't be opened (lost).
 	stored map[string]*model.Container
@@ -58,7 +60,7 @@ type nodeHashes struct {
 // stored assignment that can't be opened is gone without, when there is an
 // applied record to take its place.
 func readNodeHashes(ctx context.Context, tx *store.Store, nodeID string, repair bool) (*nodeHashes, error) {
-	k, err := tx.HashKey(ctx)
+	k, err := tx.HashKeys(ctx)
 	if err != nil {
 		return nil, err
 	}

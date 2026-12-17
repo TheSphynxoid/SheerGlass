@@ -19,6 +19,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
@@ -62,8 +63,12 @@ func runRotateKeys(args []string, out io.Writer) error {
 	cfgPath := fs.String("config", defaultConfig, "server config file")
 	master := fs.Bool("master", false, "rotate the master key itself (as root); a new recovery key replaces the old one")
 	backups := fs.String("backups", defaultBackups, "where upgrades copy the current release aside (--master)")
+	keepOld := fs.Bool("keep-old-recovery", false, "with --master: leave the old recovery key's restic key on the state repository, so that it alone still opens it")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *keepOld && !*master {
+		return fmt.Errorf("rotate-keys: --keep-old-recovery goes with --master\n%s", usage)
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("rotate-keys: unexpected argument %q\n%s", fs.Arg(0), usage)
@@ -73,7 +78,7 @@ func runRotateKeys(args []string, out io.Writer) error {
 		return fmt.Errorf("rotate-keys: %w", err)
 	}
 	if *master {
-		return rotateMaster(context.Background(), cfg, *cfgPath, *backups, out)
+		return rotateMaster(context.Background(), cfg, *cfgPath, *backups, *keepOld, out)
 	}
 	return rotateDataKeys(context.Background(), cfg, *cfgPath, out)
 }
@@ -165,17 +170,24 @@ func ownDatabaseFiles(stateDir string) {
 //     with either key from now on.
 //  2. The person types the new recovery key back: nothing is wrapped with a
 //     key whose recovery key nobody has.
-//  3. The data keys are wrapped with it, in one transaction.
+//  3. The data keys are wrapped with it, in one transaction, with a new hash
+//     key and new data keys.
 //  4. The old key is kept in master.key.old.enc, encrypted with the new one,
 //     and flushed; then master.key.next takes master.key's place.
 //  5. The server is restarted with the new key alone.
 //  6. Each upgrade backup gets the key its database opens with, encrypted
 //     with the new key, and then its files are rewrapped (RewrapBackups).
 //  7. master.key.old.enc goes once every backup is done.
+//  8. The values are sealed again with the new data keys (finishRenewedKeys).
+//
+// Step 3 also makes a new hash key and new data keys under the new key
+// (store.RenewKeys), and step 4 retires the old recovery key: the next state
+// backup takes its restic key off the state repository, unless keepOld
+// (--keep-old-recovery).
 //
 // A run that was stopped is finished by the next one, which says so. It holds
 // the upgrade's lock throughout: two rewraps of one file would damage it.
-func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups string, out io.Writer) error {
+func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups string, keepOld bool, out io.Writer) error {
 	if !rotateAsRoot() {
 		return errors.New("rotate-keys --master: run it as root (sudo): it changes the master key's files and the upgrade backups")
 	}
@@ -231,8 +243,12 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			fmt.Fprint(out, `This makes a new master key, and with it a new recovery key.
 
   - The state database and the upgrade backups on this box are moved to the new key.
+  - The data keys and the hash key are replaced too: whoever has the old key and a
+    copy of the database from before opens nothing written from now on.
   - Off-box backups of the state database taken before now still need the OLD
-    recovery key: keep it for as long as you may restore one of them.
+    recovery key: keep it for as long as you may restore one of them. The next
+    state backup takes the old recovery key off the state repository, unless you
+    ran this with --keep-old-recovery.
   - The control plane restarts twice; apps keep running.
 
 `)
@@ -273,7 +289,7 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			}
 			rotateStep("new key in place")
 		} else {
-			if err := rotateDatabase(ctx, cfgPath, cfg, current, next, in, out, oldPath, nextPath, keyPath); err != nil {
+			if err := rotateDatabase(ctx, cfgPath, cfg, current, next, keepOld, in, out, oldPath, nextPath, keyPath); err != nil {
 				return err
 			}
 			current, old = next, current
@@ -307,6 +323,9 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	if err := upgrade.MarkRecoveryKeyChecked(backups, current); err != nil {
 		fmt.Fprintf(out, "warning: %v\n", err)
 	}
+	if err := finishRenewedKeys(ctx, cfgPath, dir, out); err != nil {
+		fmt.Fprintf(out, "warning: %v; the server finishes it by itself, once a minute\n", err)
+	}
 	holder := keyPath
 	if fileExists(filepath.Join(dir, masterkey.BoundFile)) {
 		holder = masterkey.CredPath + " (with this machine's TPM)"
@@ -316,8 +335,29 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	return nil
 }
 
+// finishRenewedKeys seals every value again with the data keys that RenewKeys
+// made, as rotate-keys does; the server does the same once a minute.
+func finishRenewedKeys(ctx context.Context, cfgPath, stateDir string, out io.Writer) (err error) {
+	_, st, _, err := openState(cfgPath)
+	if err != nil {
+		return fmt.Errorf("the values are sealed again with the new data keys later: %w", err)
+	}
+	defer func() {
+		if cerr := st.Close(); err == nil && cerr != nil {
+			err = cerr
+		}
+		ownDatabaseFiles(stateDir)
+	}()
+	state, err := st.RotationState(ctx)
+	if err != nil || state.Rotated == 0 {
+		return err
+	}
+	fmt.Fprintf(out, "%d data keys were replaced by new ones, and the hash key too. Every value is now encrypted again with the new keys.\n", state.Rotated)
+	return finishDataRotation(ctx, st, out)
+}
+
 // rotateDatabase is steps 1 to 5 of rotateMaster, with current and next.
-func rotateDatabase(ctx context.Context, cfgPath string, cfg *config.Server, current, next []byte, in *bufio.Reader, out io.Writer,
+func rotateDatabase(ctx context.Context, cfgPath string, cfg *config.Server, current, next []byte, keepOld bool, in *bufio.Reader, out io.Writer,
 	oldPath, nextPath, keyPath string) (err error) {
 	_, st, log, err := openState(cfgPath)
 	if err != nil {
@@ -334,6 +374,17 @@ func rotateDatabase(ctx context.Context, cfgPath string, cfg *config.Server, cur
 		return fmt.Errorf("rotate-keys --master: %w", err)
 	}
 	if !wrapped {
+		// The data keys are replaced with the master key, in one transaction:
+		// an unfinished rotation of theirs goes first, as its new keys may be
+		// in a copy of the database from before.
+		if state, err := st.RotationState(ctx); err != nil {
+			return fmt.Errorf("rotate-keys --master: %w", err)
+		} else if state.Rotated > 0 {
+			fmt.Fprintf(out, "A rotation of the data keys from %s is unfinished: it is finished first.\n", state.Since.UTC().Format("2006-01-02 15:04 UTC"))
+			if err := finishDataRotation(ctx, st, out); err != nil {
+				return fmt.Errorf("%w. Nothing is under the new master key yet", err)
+			}
+		}
 		// Nothing is under the new key yet: its recovery key is shown, and
 		// typed back, before anything is.
 		fmt.Fprintf(out, `
@@ -361,7 +412,9 @@ is lost):
 			return fmt.Errorf("rotate-keys --master: restart the server, so that it reads the new key: %w; nothing is under the new key yet: run this again", err)
 		}
 		rotateStep("server knows both keys")
-		if err := st.RewrapKeys(ctx, next); err != nil {
+		// Wrapped with the new key, and a new hash key and new data keys
+		// under it, in one transaction.
+		if err := st.RenewKeys(ctx, next); err != nil {
 			return fmt.Errorf("rotate-keys --master: %w; run it again", err)
 		}
 	}
@@ -398,6 +451,24 @@ is lost):
 		return fmt.Errorf("rotate-keys --master: give %s its owner: %w; run it again", oldPath, err)
 	}
 	rotateStep("old key kept")
+	// The old recovery key's restic key is taken off the state repository by
+	// the next state backup, unless the person keeps it; the ones earlier
+	// rotations retired go under the new key, which alone the server will have.
+	write := func(p string, b []byte) error {
+		if err := upgrade.WriteAtomic(p, b, 0o600); err != nil {
+			return err
+		}
+		return rotateChown(cfg.StateDir, p)
+	}
+	if err := backup.ResealRetired(cfg.StateDir, current, next, write); err != nil {
+		return fmt.Errorf("rotate-keys --master: keep the recovery keys earlier rotations retired: %w; run it again", err)
+	}
+	if !keepOld && subtle.ConstantTimeCompare(current, next) != 1 {
+		if err := backup.RetireRecoveryKey(cfg.StateDir, current, next, write); err != nil {
+			return fmt.Errorf("rotate-keys --master: retire the old recovery key: %w; run it again", err)
+		}
+	}
+	rotateStep("old recovery key retired")
 	// The audit log's signing key goes to the new key now, before the server
 	// runs with it alone; the server opens it with either meanwhile.
 	if err := rewrapAuditKeys(ctx, st, cfg.StateDir, next, current, out); err != nil {

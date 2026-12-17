@@ -368,6 +368,18 @@ func TestKeyedHashRecreatesNothing(t *testing.T) {
 			// check, which every release since v0.14.0 made it again for.
 			b.applyAll(t, "agents upgraded", "sg-cloudflared")
 			redeploy("new agents")
+			// A rotation of the master key replaces the hash key: the hashes
+			// made with the old one still match, so nothing is made again.
+			if err := b.st.RenewKeys(ctx, bytes.Repeat([]byte{9}, 32)); err != nil {
+				t.Fatal(err)
+			}
+			for left := int64(1); left > 0; {
+				var err error
+				if left, err = b.st.RotateStep(ctx, 50); err != nil {
+					t.Fatal(err)
+				}
+			}
+			redeploy("hash key renewed")
 			if _, err := store.Unscoped(b.st, "end the fixture's work").ExecContext(ctx, `UPDATE runs SET state='failed'`); err != nil {
 				t.Fatal(err)
 			}

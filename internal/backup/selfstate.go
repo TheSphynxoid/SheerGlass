@@ -111,6 +111,9 @@ type Self struct {
 	// Master is the vault's master key: the recovery key's password on
 	// the target's repository is derived from it (SelfRecoveryPassword).
 	Master []byte
+	// Retired is the folder of the recovery keys that rotations of the master
+	// key retired (RetireRecoveryKey): the state folder. "" takes none off.
+	Retired string
 	// MasterNext is the next master key while a rotation of it is unfinished
 	// (nil otherwise). The database's keys may be wrapped by either, so the
 	// repository gets the recovery key of both: whichever key a snapshot's
@@ -223,6 +226,7 @@ func (s *Self) backup(ctx context.Context, t model.BackupTarget) (int64, error) 
 			return 0, err
 		}
 	}
+	s.removeRetired(ctx, t)
 	return s.Restic.Size(ctx, t, tags)
 }
 

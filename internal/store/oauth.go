@@ -426,11 +426,11 @@ func (s *Store) CodeByUserCode(ctx context.Context, h string) (OAuthCode, error)
 	if h == "" {
 		return OAuthCode{}, ErrNotFound
 	}
-	h, err := s.keyed(ctx, hashUserCode, h)
+	hs, err := s.keyedAll(ctx, hashUserCode, h)
 	if err != nil {
 		return OAuthCode{}, err
 	}
-	c, err := scanCode(s.q.QueryRowContext(ctx, `SELECT `+codeCols+` FROM oauth_codes WHERE user_code_hash=?`, h))
+	c, err := scanCode(s.q.QueryRowContext(ctx, `SELECT `+codeCols+` FROM oauth_codes WHERE user_code_hash IN (SELECT value FROM json_each(?))`, hs))
 	if errors.Is(err, sql.ErrNoRows) {
 		return OAuthCode{}, ErrNotFound
 	}
@@ -741,13 +741,13 @@ func (s *Store) UseTicket(ctx context.Context, id, requestHash string, now time.
 	if requestHash == "" {
 		return h, ErrTicketRefused
 	}
-	requestHash, err := s.keyed(ctx, hashRequest, requestHash, id)
+	requestHash, err := s.keyedAll(ctx, hashRequest, requestHash, id)
 	if err != nil {
 		return h, err
 	}
 	err = s.Tx(ctx, func(tx *Store) (err error) {
 		h, err = tx.scanHold(ctx, tx.q.QueryRowContext(ctx, `UPDATE approval_holds SET state='used'
-			WHERE id=? AND state='approved' AND request_hash=? AND ticket_until>? RETURNING `+holdCols,
+			WHERE id=? AND state='approved' AND request_hash IN (SELECT value FROM json_each(?)) AND ticket_until>? RETURNING `+holdCols,
 			id, requestHash, now.UnixNano()))
 		return err
 	})
@@ -837,14 +837,14 @@ func (sc *Scoped) RecordCommand(ctx context.Context, account, app, argvHash stri
 
 // KnownCommand reports whether RecordCommand has seen the command.
 func (sc *Scoped) KnownCommand(ctx context.Context, account, app, argvHash string) (bool, error) {
-	argvHash, err := sc.st.keyed(ctx, hashCommand, argvHash, sc.scope.org, account)
+	argvHash, err := sc.st.keyedAll(ctx, hashCommand, argvHash, sc.scope.org, account)
 	if err != nil {
 		return false, err
 	}
 	var n int
 	err = sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM approved_commands
 		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps)))
-		AND account_id=@account AND app=@app AND argv_hash=@hash`,
+		AND account_id=@account AND app=@app AND argv_hash IN (SELECT value FROM json_each(@hash))`,
 		sql.Named("account", account), sql.Named("app", app), sql.Named("hash", argvHash)).Scan(&n)
 	return n > 0, err
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -22,8 +23,10 @@ import (
 // never deleted while a value needs it, so the rotation can stop at any point:
 // the next RotateStep, in this process or another, goes on from there.
 //
-// The hash key is never rotated: every keyed hash would change, and with them
-// the containers' config hashes (and so the containers).
+// StartRotation leaves the hash key alone. RenewKeys, a rotation of the master
+// key, replaces it too: the old one stays, never active again, so that every
+// hash made with it still matches (atrest.HashKeys), and no rotation of the
+// data keys counts it or deletes it.
 
 // ErrRotationStuck is RotateStep's error when the only values left under a
 // rotated key are ones that don't open: their keys are kept, and nothing more
@@ -67,7 +70,7 @@ type RotationState struct {
 func (s *Store) RotationState(ctx context.Context) (RotationState, error) {
 	var st RotationState
 	var at sql.NullInt64
-	if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*), MAX(created_at) FROM data_keys WHERE active=0`).Scan(&st.Rotated, &at); err != nil {
+	if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*), MAX(created_at) FROM data_keys WHERE active=0 AND purpose<>?`, purposeHash).Scan(&st.Rotated, &at); err != nil {
 		return RotationState{}, fmt.Errorf("store: read the rotation of the data keys: %w", err)
 	}
 	if at.Valid {
@@ -114,46 +117,9 @@ func (s *Store) StartRotation(ctx context.Context) (started bool, err error) {
 	if s.ring == nil {
 		return false, errors.New("store: the store has no keys")
 	}
-	err = s.Tx(ctx, func(tx *Store) error {
-		var n int
-		if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM data_keys WHERE active=0`).Scan(&n); err != nil {
-			return err
-		}
-		if n > 0 {
-			return nil
-		}
-		type active struct{ org, purpose string }
-		rows, err := tx.q.QueryContext(ctx, `SELECT org_id, purpose FROM data_keys WHERE active=1 AND purpose<>? ORDER BY org_id, purpose`, purposeHash)
-		if err != nil {
-			return err
-		}
-		var keys []active
-		for rows.Next() {
-			var a active
-			if err := rows.Scan(&a.org, &a.purpose); err != nil {
-				rows.Close()
-				return err
-			}
-			keys = append(keys, a)
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		now := time.Now().UnixNano()
-		for _, a := range keys {
-			// The rotated key's time says when it was rotated out.
-			if _, err := tx.q.ExecContext(ctx, `UPDATE data_keys SET active=0, created_at=? WHERE org_id=? AND purpose=? AND active=1`, now, a.org, a.purpose); err != nil {
-				return err
-			}
-			if _, err := tx.addKey(ctx, a.org, a.purpose); err != nil {
-				return err
-			}
-		}
-		started = len(keys) > 0
-		return nil
+	err = s.Tx(ctx, func(tx *Store) (err error) {
+		started, err = tx.startRotation(ctx)
+		return err
 	})
 	if err != nil {
 		return false, fmt.Errorf("store: start a rotation of the data keys: %w", err)
@@ -162,6 +128,48 @@ func (s *Store) StartRotation(ctx context.Context) (started bool, err error) {
 	s.ring.rot.reset()
 	s.ring.rot.mu.Unlock()
 	return started, nil
+}
+
+// startRotation is StartRotation in the transaction s is bound to.
+func (s *Store) startRotation(ctx context.Context) (started bool, err error) {
+	var n int
+	if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM data_keys WHERE active=0 AND purpose<>?`, purposeHash).Scan(&n); err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return false, nil
+	}
+	type active struct{ org, purpose string }
+	rows, err := s.q.QueryContext(ctx, `SELECT org_id, purpose FROM data_keys WHERE active=1 AND purpose<>? ORDER BY org_id, purpose`, purposeHash)
+	if err != nil {
+		return false, err
+	}
+	var keys []active
+	for rows.Next() {
+		var a active
+		if err := rows.Scan(&a.org, &a.purpose); err != nil {
+			rows.Close()
+			return false, err
+		}
+		keys = append(keys, a)
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	now := time.Now().UnixNano()
+	for _, a := range keys {
+		// The rotated key's time says when it was rotated out.
+		if _, err := s.q.ExecContext(ctx, `UPDATE data_keys SET active=0, created_at=? WHERE org_id=? AND purpose=? AND active=1`, now, a.org, a.purpose); err != nil {
+			return false, err
+		}
+		if _, err := s.addKey(ctx, a.org, a.purpose); err != nil {
+			return false, err
+		}
+	}
+	return len(keys) > 0, nil
 }
 
 // RotateStep seals up to rows values of rotated keys again with the active
@@ -258,7 +266,7 @@ func sameIDs(have map[atrest.KeyID]bool, ids []atrest.KeyID) bool {
 
 // rotatedKeys is the ids of the keys rotated out.
 func (s *Store) rotatedKeys(ctx context.Context) ([]atrest.KeyID, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT id FROM data_keys WHERE active=0 ORDER BY id`)
+	rows, err := s.q.QueryContext(ctx, `SELECT id FROM data_keys WHERE active=0 AND purpose<>? ORDER BY id`, purposeHash)
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +459,7 @@ func (s *Store) finishPass(ctx context.Context, r *rotation, ids []atrest.KeyID)
 		if used[id] {
 			continue
 		}
-		if _, err := s.q.ExecContext(ctx, `DELETE FROM data_keys WHERE id=? AND active=0`, id.String()); err != nil {
+		if _, err := s.q.ExecContext(ctx, `DELETE FROM data_keys WHERE id=? AND active=0 AND purpose<>?`, id.String(), purposeHash); err != nil {
 			return 0, nil, fmt.Errorf("delete the rotated key %v: %w", id, err)
 		}
 	}
@@ -486,54 +494,146 @@ func (s *Store) RewrapKeys(ctx context.Context, next []byte) error {
 	if !slices.ContainsFunc(s.ring.masters, func(k atrest.Key) bool { return k.ID() == nextKey.ID() }) {
 		s.ring.masters = append(s.ring.masters, nextKey)
 	}
+	err = s.Tx(ctx, func(tx *Store) error { return tx.rewrapKeys(ctx, nextKey) })
+	if err != nil {
+		return fmt.Errorf("store: wrap the data keys with the new master key: %w", err)
+	}
+	return nil
+}
+
+// RenewKeys is RewrapKeys, and in the same transaction, under next, a new
+// hash key and a rotation of every data key (StartRotation): whoever has the
+// old master key and a copy of the database from before opens nothing sealed,
+// and tests no hash made, after it. The old hash key stays, never active
+// again, so that every hash made with it still matches; the old data keys go
+// once RotateStep has sealed their values again. It refuses while a rotation
+// of the data keys is unfinished: that one's new keys may be in such a copy.
+// Like RewrapKeys, it leaves alone a database whose keys are all under next.
+func (s *Store) RenewKeys(ctx context.Context, next []byte) error {
+	if s.ring == nil {
+		return errors.New("store: the store has no keys")
+	}
+	nextKey, err := atrest.MasterKey(next)
+	if err != nil {
+		return fmt.Errorf("store: the next master key can't be used: %w", err)
+	}
+	if !slices.ContainsFunc(s.ring.masters, func(k atrest.Key) bool { return k.ID() == nextKey.ID() }) {
+		s.ring.masters = append(s.ring.masters, nextKey)
+	}
+	var hash atrest.Key
 	err = s.Tx(ctx, func(tx *Store) error {
-		type row struct {
-			id, org, purpose string
-			wrapped          atrest.Sealed
+		if wrapped, err := tx.KeysWrappedBy(ctx, next); err != nil || wrapped {
+			return err
 		}
-		rows, err := tx.q.QueryContext(ctx, `SELECT id, org_id, purpose, wrapped FROM data_keys ORDER BY id`)
+		var unfinished int
+		if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM data_keys WHERE active=0 AND purpose<>?`, purposeHash).Scan(&unfinished); err != nil {
+			return err
+		}
+		if unfinished > 0 {
+			return errors.New("a rotation of the data keys is unfinished: finish it first")
+		}
+		if err := tx.rewrapKeys(ctx, nextKey); err != nil {
+			return err
+		}
+		var err error
+		if hash, err = tx.renewHashKey(ctx, nextKey); err != nil {
+			return err
+		}
+		_, err = tx.startRotation(ctx)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("store: renew the keys under the new master key: %w", err)
+	}
+	if hash.ID() != (atrest.KeyID{}) {
+		s.ring.useHash(hash)
+	}
+	s.ring.rot.mu.Lock()
+	s.ring.rot.reset()
+	s.ring.rot.mu.Unlock()
+	return nil
+}
+
+// renewHashKey makes a new active hash key, wrapped by master, and keeps the
+// one it replaces inactive, in the transaction s is bound to.
+func (s *Store) renewHashKey(ctx context.Context, master atrest.Key) (atrest.Key, error) {
+	var id atrest.KeyID
+	if _, err := rand.Read(id[:]); err != nil {
+		return atrest.Key{}, err
+	}
+	_, secret, err := atrest.RandomKey()
+	if err != nil {
+		return atrest.Key{}, err
+	}
+	defer clear(secret)
+	k, err := atrest.NewKey(id, secret)
+	if err != nil {
+		return atrest.Key{}, err
+	}
+	p, err := wrappedPlace(id, "", purposeHash)
+	if err != nil {
+		return atrest.Key{}, err
+	}
+	wrapped, err := master.Seal(p, secret)
+	if err != nil {
+		return atrest.Key{}, err
+	}
+	now := time.Now().UnixNano()
+	if _, err := s.q.ExecContext(ctx, `UPDATE data_keys SET active=0 WHERE org_id='' AND purpose=? AND active=1`, purposeHash); err != nil {
+		return atrest.Key{}, err
+	}
+	if _, err := s.q.ExecContext(ctx, `INSERT INTO data_keys(id,org_id,purpose,wrapped,active,created_at) VALUES(?,'',?,?,1,?)`,
+		id.String(), purposeHash, wrapped, now); err != nil {
+		return atrest.Key{}, err
+	}
+	s.ring.keep(id, dataKey{k, "", purposeHash})
+	return k, nil
+}
+
+// rewrapKeys is RewrapKeys's work, in the transaction s is bound to.
+func (s *Store) rewrapKeys(ctx context.Context, nextKey atrest.Key) error {
+	type row struct {
+		id, org, purpose string
+		wrapped          atrest.Sealed
+	}
+	rows, err := s.q.QueryContext(ctx, `SELECT id, org_id, purpose, wrapped FROM data_keys ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	var all []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.org, &r.purpose, &r.wrapped); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, r)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range all {
+		if by, _ := r.wrapped.KeyID(); by == nextKey.ID() {
+			continue
+		}
+		id, k, err := s.ring.unwrapSecret(r.id, r.org, r.purpose, r.wrapped)
 		if err != nil {
 			return err
 		}
-		var all []row
-		for rows.Next() {
-			var r row
-			if err := rows.Scan(&r.id, &r.org, &r.purpose, &r.wrapped); err != nil {
-				rows.Close()
-				return err
-			}
-			all = append(all, r)
+		p, err := wrappedPlace(id, r.org, r.purpose)
+		if err == nil {
+			r.wrapped, err = nextKey.Seal(p, k)
 		}
-		if err := rows.Close(); err != nil {
+		clear(k)
+		if err != nil {
 			return err
 		}
-		if err := rows.Err(); err != nil {
+		if _, err := s.q.ExecContext(ctx, `UPDATE data_keys SET wrapped=? WHERE id=?`, r.wrapped, r.id); err != nil {
 			return err
 		}
-		for _, r := range all {
-			if by, _ := r.wrapped.KeyID(); by == nextKey.ID() {
-				continue
-			}
-			id, k, err := tx.ring.unwrapSecret(r.id, r.org, r.purpose, r.wrapped)
-			if err != nil {
-				return err
-			}
-			p, err := wrappedPlace(id, r.org, r.purpose)
-			if err == nil {
-				r.wrapped, err = nextKey.Seal(p, k)
-			}
-			clear(k)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.q.ExecContext(ctx, `UPDATE data_keys SET wrapped=? WHERE id=?`, r.wrapped, r.id); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("store: wrap the data keys with the new master key: %w", err)
 	}
 	return nil
 }

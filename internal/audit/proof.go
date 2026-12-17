@@ -163,9 +163,15 @@ func (l *Log) proofLink(ctx context.Context, sc *store.Scoped, e stored, entry b
 	if err != nil {
 		return k, nil // the data is no JSON
 	}
+	// The salt of the hash key the entry was written with.
 	salt, err := l.salt(ctx, sc.Org(), e.seq)
 	if err != nil {
 		return k, err
+	}
+	if prev, hash, herr := e.hashes.open(ctx, sc, e.seq, int(e.version)); herr == nil {
+		if salt, _, err = l.saltOf(ctx, sc.Org(), e.seq, text, prev, hash); err != nil {
+			return k, err
+		}
 	}
 	k.Content = contentHash(salt, text)
 	if entry {

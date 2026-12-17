@@ -85,9 +85,12 @@ subcommands:
   bind-key [--undo]            as root, by choice: bind the master key to this machine's TPM (systemd 250
                                or newer with the tpm2-tss libraries, the recovery key typed in); --undo
                                writes master.key back from the recovery key
-  rotate-keys [--master]       encrypt every value again with new data keys, as the server's user or
+  rotate-keys [--master [--keep-old-recovery]]
+                               encrypt every value again with new data keys, as the server's user or
                                root, while the server runs; --master (as root): a new master key and
-                               recovery key, which you type back before anything uses it
+                               recovery key, which you type back before anything uses it, and new
+                               data keys and hash key; the next state backup takes the old recovery
+                               key off the state repository unless --keep-old-recovery
   scrub                        remove the plain text of before v0.20.0 from the state database, when
                                the server gave it up; as the server's user (root with a key bound to
                                the TPM), with the server stopped
@@ -825,8 +828,9 @@ func (s *server) start(ctx context.Context, logw io.Writer) (*api.Server, *selfB
 	var srv *api.Server
 	self := &backup.Self{
 		Store:      s.st,
-		Restic:     &backup.Restic{Runner: backup.ExecRunner{Path: s.cfg.ResticPath}, DataRoot: s.cfg.StateDir},
+		Restic:     &backup.Restic{Runner: backup.ExecRunner{Path: s.cfg.ResticPath}, DataRoot: s.cfg.StateDir, Unit: backup.ServerUnit},
 		TempDir:    s.cfg.StateDir,
+		Retired:    s.cfg.StateDir,
 		Master:     s.master,
 		MasterNext: s.masterNext,
 		Org:        org,

@@ -51,12 +51,12 @@ func (l *Log) oldTexts(ctx context.Context) (oldTexts, error) {
 }
 
 func (l *Log) fits(ctx context.Context, e Entry, data, prev, hash string) (bool, error) {
-	salt, err := l.salt(ctx, e.OrgID, e.Seq)
-	if err != nil {
-		return false, err
-	}
 	text, err := entryText(e.DigestVersion, e.Seq, e.OrgID, e.Actor, e.Source, e.Action, e.Target, e.AppID, data, e.At)
-	return err == nil && linkHash(prev, contentHash(salt, text)) == hash, nil
+	if err != nil {
+		return false, nil
+	}
+	_, fits, err := l.saltOf(ctx, e.OrgID, e.Seq, text, prev, hash)
+	return fits, err
 }
 
 // sealedOldTexts is what the platform log's newest readable seal has, and

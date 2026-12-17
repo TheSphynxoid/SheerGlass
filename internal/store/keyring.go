@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -30,7 +31,11 @@ type keyring struct {
 	schemaBefore, schemaAfter string
 
 	masters []atrest.Key // the next one too, while a rotation is unfinished
-	hash    atrest.Key   // set once, by openKeys
+	// hashes is the active hash key, then those that rotations of the master
+	// key replaced, newest first (atrest.HashKeys). Set by openKeys, and by
+	// RenewKeys in its own process.
+	hashMu sync.RWMutex
+	hashes atrest.HashKeys
 
 	mu   sync.RWMutex
 	byID map[atrest.KeyID]dataKey
@@ -316,13 +321,95 @@ func (s *Store) openKeys(ctx context.Context, schema int) error {
 	if err != nil {
 		return err
 	}
+	var hashes atrest.HashKeys
 	for id, k := range keys {
 		s.ring.keep(id, k)
 		if k.purpose == purposeHash {
-			s.ring.hash = k.key
+			hashes = append(hashes, k.key)
 		}
 	}
+	old, err := oldHashKeys(ctx, s.q, s.ring)
+	if err != nil {
+		return err
+	}
+	s.ring.hashMu.Lock()
+	s.ring.hashes = append(hashes, old...)
+	s.ring.hashMu.Unlock()
 	return nil
+}
+
+// oldHashKeys opens the hash keys that rotations of the master key replaced,
+// newest first.
+func oldHashKeys(ctx context.Context, q Querier, r *keyring) (atrest.HashKeys, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, wrapped FROM data_keys WHERE org_id='' AND purpose=? AND active=0 ORDER BY created_at DESC, id`, purposeHash)
+	if err != nil {
+		return nil, fmt.Errorf("store: read the earlier hash keys: %w", err)
+	}
+	type row struct {
+		id      string
+		wrapped atrest.Sealed
+	}
+	var all []row
+	for rows.Next() {
+		var x row
+		if err := rows.Scan(&x.id, &x.wrapped); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		all = append(all, x)
+	}
+	if err := errors.Join(rows.Close(), rows.Err()); err != nil {
+		return nil, err
+	}
+	var out atrest.HashKeys
+	for _, x := range all {
+		id, k, err := r.unwrap(x.id, "", purposeHash, x.wrapped)
+		if err != nil {
+			return nil, fmt.Errorf("store: open an earlier %w", err)
+		}
+		r.keep(id, k)
+		out = append(out, k.key)
+	}
+	return out, nil
+}
+
+// ReloadHashKeys reads the hash keys again: a rotation of the master key that
+// another process ran (rotate-keys) made a new one, which this process uses
+// from then on. changed says whether there was one it didn't have.
+func (s *Store) ReloadHashKeys(ctx context.Context) (changed bool, err error) {
+	if s.ring == nil {
+		return false, errors.New("store: the store has no keys")
+	}
+	keys, err := boxKeys(ctx, s.q, s.ring)
+	if err != nil {
+		return false, err
+	}
+	var hashes atrest.HashKeys
+	for id, k := range keys {
+		s.ring.keep(id, k)
+		if k.purpose == purposeHash {
+			hashes = append(hashes, k.key)
+		}
+	}
+	old, err := oldHashKeys(ctx, s.q, s.ring)
+	if err != nil {
+		return false, err
+	}
+	hashes = append(hashes, old...)
+	s.ring.hashMu.Lock()
+	defer s.ring.hashMu.Unlock()
+	changed = len(hashes) != len(s.ring.hashes) || len(hashes) > 0 && hashes[0].ID() != s.ring.hashes[0].ID()
+	if changed {
+		s.ring.hashes = hashes
+	}
+	return changed, nil
+}
+
+// useHash makes k the active hash key, the one before it an earlier one.
+func (r *keyring) useHash(k atrest.Key) {
+	r.hashMu.Lock()
+	defer r.hashMu.Unlock()
+	r.hashes = append(atrest.HashKeys{k}, r.hashes...)
 }
 
 // boxKeys opens the active box and hash keys in q's data_keys.
@@ -362,13 +449,28 @@ func (s *Store) OldTextBefore(ctx context.Context) (time.Time, error) {
 	return time.Unix(0, at).UTC(), nil
 }
 
-// HashKey is the key of every keyed hash. Opening the store opened it, so it
-// is never the zero Key without an error.
-func (s *Store) HashKey(context.Context) (atrest.Key, error) {
-	if s.ring == nil || s.ring.hash.ID() == (atrest.KeyID{}) {
-		return atrest.Key{}, errors.New("store: the hash key is not open")
+// HashKey is the key new keyed hashes are made with. Opening the store opened
+// it, so it is never the zero Key without an error.
+func (s *Store) HashKey(ctx context.Context) (atrest.Key, error) {
+	ks, err := s.HashKeys(ctx)
+	if err != nil {
+		return atrest.Key{}, err
 	}
-	return s.ring.hash, nil
+	return ks[0], nil
+}
+
+// HashKeys is every hash key, the active one first: what checks a stored
+// keyed hash, whichever key made it.
+func (s *Store) HashKeys(context.Context) (atrest.HashKeys, error) {
+	if s.ring == nil {
+		return nil, errors.New("store: the hash key is not open")
+	}
+	s.ring.hashMu.RLock()
+	defer s.ring.hashMu.RUnlock()
+	if len(s.ring.hashes) == 0 || s.ring.hashes[0].ID() == (atrest.KeyID{}) {
+		return nil, errors.New("store: the hash key is not open")
+	}
+	return slices.Clone(s.ring.hashes), nil
 }
 
 // CheckKey refuses a master key that isn't the database's at path

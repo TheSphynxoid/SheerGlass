@@ -74,6 +74,25 @@ func (s *Store) keyed(ctx context.Context, purpose, hash string, place ...string
 	return k.Hash(purpose, text), nil
 }
 
+// keyedAll is what may be stored of hash at place, under each hash key (a
+// rotation of the master key leaves the older hashes as they are), as a JSON
+// list for json_each: what a lookup compares a stored hash with.
+func (s *Store) keyedAll(ctx context.Context, purpose, hash string, place ...string) (string, error) {
+	if hash == "" {
+		return "[]", nil
+	}
+	ks, err := s.HashKeys(ctx)
+	if err != nil {
+		return "", err
+	}
+	text, err := placed(hash, place...)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(ks.All(purpose, text))
+	return string(b), err
+}
+
 // convertHashes puts the hash key on every row of keyedHashes, and checks
 // each, read back, against the key as it is stored.
 func (e *encrypter) convertHashes(ctx context.Context) error {

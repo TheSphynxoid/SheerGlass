@@ -81,13 +81,55 @@ func entryText(version int, seq int64, org, actor, source, action, target, appID
 	return json.Marshal(m)
 }
 
-// salt is the salt of the entry seq of org's log.
+// salt is the salt a new entry seq of org's log gets: of the active hash key.
 func (l *Log) salt(ctx context.Context, org string, seq int64) (string, error) {
-	k, err := l.st.HashKey(ctx)
+	ss, err := l.salts(ctx, org, seq)
 	if err != nil {
 		return "", err
 	}
-	return k.Hash("audit-salt", org+"/"+decimal(seq)), nil
+	return ss[0], nil
+}
+
+// salts is what the salt of the entry seq of org's log may be: of each hash
+// key, the active one first. An entry written before a rotation of the master
+// key has the salt of a key it replaced, which the store keeps. The salt hides
+// the entry from whoever has the database alone; it vouches for nothing, so
+// the one that fits the entry's hash is its salt (saltOf).
+func (l *Log) salts(ctx context.Context, org string, seq int64) ([]string, error) {
+	ks, err := l.st.HashKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ks.All("audit-salt", org+"/"+decimal(seq)), nil
+}
+
+// saltOf is the salt of the v4 entry seq of org's log whose text is text and
+// whose hashes are prev and hash: the one of salts with which they fit, else
+// the active key's (and the entry doesn't fit).
+func (l *Log) saltOf(ctx context.Context, org string, seq int64, text []byte, prev, hash string) (salt string, fits bool, err error) {
+	ss, err := l.salts(ctx, org, seq)
+	if err != nil {
+		return "", false, err
+	}
+	for _, s := range ss {
+		if linkHash(prev, contentHash(s, text)) == hash {
+			return s, true, nil
+		}
+	}
+	// Another process may have rotated the master key, and written with the
+	// new hash key since: read them again, once.
+	if changed, err := l.st.ReloadHashKeys(ctx); err != nil || !changed {
+		return ss[0], false, err
+	}
+	if ss, err = l.salts(ctx, org, seq); err != nil {
+		return "", false, err
+	}
+	for _, s := range ss {
+		if linkHash(prev, contentHash(s, text)) == hash {
+			return s, true, nil
+		}
+	}
+	return ss[0], false, nil
 }
 
 // contentHash is the first step of digest v4. A salt always has the same

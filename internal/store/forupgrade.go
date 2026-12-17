@@ -471,8 +471,9 @@ func AuditLogEnds(ctx context.Context, path string, alone bool) (map[string]int6
 // each such key once no value names it. A value that doesn't open keeps its
 // key.
 func foldCarriedKeys(ctx context.Context, tx *Store) (int, error) {
-	rows, err := tx.q.QueryContext(ctx, `SELECT id FROM main.data_keys WHERE active=0 AND id IN (SELECT id FROM newer.data_keys)
-		AND id NOT IN (SELECT id FROM newer.data_keys WHERE active=0)`)
+	// A hash key isn't folded: what it made is hashes, which name it.
+	rows, err := tx.q.QueryContext(ctx, `SELECT id FROM main.data_keys WHERE active=0 AND purpose<>? AND id IN (SELECT id FROM newer.data_keys)
+		AND id NOT IN (SELECT id FROM newer.data_keys WHERE active=0)`, purposeHash)
 	if err != nil {
 		return 0, err
 	}

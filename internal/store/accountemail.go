@@ -61,11 +61,11 @@ func (s *Store) PutEmailVerification(ctx context.Context, v EmailVerification) (
 // EmailHashMatches reports whether stored, a hash of EmailVerificationOf's, is
 // of hash, which the server has just computed.
 func (s *Store) EmailHashMatches(ctx context.Context, stored, hash string) (bool, error) {
-	k, err := s.HashKey(ctx)
+	ks, err := s.HashKeys(ctx)
 	if err != nil {
 		return false, err
 	}
-	return hash != "" && k.HashMatches(hashEmailCode, stored, hash), nil
+	return hash != "" && ks.HashMatches(hashEmailCode, stored, hash), nil
 }
 
 // EmailVerificationOf is accountID's pending check; ErrNotFound if there

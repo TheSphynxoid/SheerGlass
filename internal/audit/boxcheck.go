@@ -882,15 +882,19 @@ func (w *walker) entry(ctx context.Context, sc *store.Scoped, e stored) (hash st
 		w.snap.add(e.seq, append(columns, "unreadable", e.raw, string(e.data), string(e.hashes.sealed), e.hashes.prev, e.hashes.hash)...)
 		return hash, nil
 	}
-	salt, err := w.l.salt(ctx, sc.Org(), e.seq)
-	if err != nil {
-		return "", err
-	}
 	text, err := entryText(int(e.version), e.seq, sc.Org(), e.actor, e.source, e.action, e.target, e.appID, string(data), time.Unix(0, e.at))
 	if err != nil { // the data is no JSON
+		salt, err := w.l.salt(ctx, sc.Org(), e.seq)
+		if err != nil {
+			return "", err
+		}
 		w.wrong(e.seq, e.seq, ReasonAltered)
 		w.snap.add(e.seq, append(columns, "malformed", contentHash(salt, data))...)
 		return hash, nil
+	}
+	salt, _, err := w.l.saltOf(ctx, sc.Org(), e.seq, text, prev, hash)
+	if err != nil {
+		return "", err
 	}
 	content := contentHash(salt, text)
 	// The text of v1 names no version and no source, nor that of v2 the app.

@@ -19,6 +19,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -68,6 +69,7 @@ type rotBox struct {
 	state, backups, lock string
 	old                  []byte
 	restarts             *fakeRestarts
+	flags                []string // rotate-keys --master's others
 }
 
 func newRotBox(t *testing.T) *rotBox {
@@ -137,7 +139,7 @@ func (b *rotBox) replace(t *testing.T) {
 func (b *rotBox) rotate(typed string) (string, error) {
 	stdin = strings.NewReader(typed)
 	var out bytes.Buffer
-	err := run([]string{"rotate-keys", "--master", "-config", b.cfg, "--backups", b.backups}, &out)
+	err := run(append([]string{"rotate-keys", "--master", "-config", b.cfg, "--backups", b.backups}, b.flags...), &out)
 	return out.String(), err
 }
 
@@ -214,10 +216,32 @@ func (b *rotBox) finished(t *testing.T) {
 	if err := b.starts(t); err != nil {
 		t.Errorf("the server wouldn't start: %v", err)
 	}
+	b.renewed(t)
+	if files, err := backup.RetiredFiles(b.state); err != nil || len(files) != 1 {
+		t.Errorf("the old recovery key isn't retired once: %v, %v", files, err)
+	}
+}
+
+// renewed checks that the hash key and the data keys were replaced too, and
+// every value sealed again: the old hash key is kept, inactive.
+func (b *rotBox) renewed(t *testing.T) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(b.state, stateDB), store.Options{Master: madeUpNextMaster})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ks, err := st.HashKeys(context.Background())
+	if err != nil || len(ks) != 2 {
+		t.Errorf("hash keys %d, %v: the hash key wasn't replaced", len(ks), err)
+	}
+	if left, err := st.RotationLeft(context.Background()); err != nil || left != 0 {
+		t.Errorf("%d values aren't under the new data keys, %v", left, err)
+	}
 }
 
 // masterRotationSteps are rotate-keys --master's stop points, in order.
-var masterRotationSteps = []string{"next written", "server knows both keys", "data keys rewrapped", "old key kept", "audit key moved", "new key in place",
+var masterRotationSteps = []string{"next written", "server knows both keys", "data keys rewrapped", "old key kept", "old recovery key retired", "audit key moved", "new key in place",
 	"server restarted", "backups rewrapped", "old key removed"}
 
 // Stopped at every step, the server starts with the keys there (the data keys
@@ -283,6 +307,24 @@ func killedRotation(t *testing.T) {
 	}
 	said, err := b.rotate(answers(madeUpNextMaster))
 	t.Fatalf("not stopped: %v\n%s", err, said)
+}
+
+// --keep-old-recovery keeps the old recovery key's restic key: nothing is
+// retired, and the rotation is the same otherwise.
+func TestMasterRotationKeepsOldRecoveryOnRequest(t *testing.T) {
+	b := newRotBox(t)
+	b.flags = []string{"--keep-old-recovery"}
+	if said, err := b.rotate(answers(madeUpNextMaster)); err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	if files, err := backup.RetiredFiles(b.state); err != nil || len(files) != 0 {
+		t.Errorf("retired: %v, %v", files, err)
+	}
+	b.renewed(t)
+	var out bytes.Buffer
+	if err := run([]string{"rotate-keys", "--keep-old-recovery", "-config", b.cfg}, &out); err == nil {
+		t.Error("--keep-old-recovery without --master was taken")
+	}
 }
 
 // A whole run: the person confirms, sees the new recovery key once, types it
@@ -596,7 +638,7 @@ func TestBoundMasterRotationInterruptedAnywhere(t *testing.T) {
 		killedRotation(t)
 		return
 	}
-	steps := []string{"next written", "data keys rewrapped", "old key kept", "credential replaced", "key file aside", "key file zeroed",
+	steps := []string{"next written", "data keys rewrapped", "old key kept", "old recovery key retired", "credential replaced", "key file aside", "key file zeroed",
 		"new key in place", "server restarted", "backups rewrapped"}
 	for _, step := range steps {
 		t.Run(step, func(t *testing.T) {

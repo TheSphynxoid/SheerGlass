@@ -64,3 +64,69 @@ func (k Key) MatchesOldOrKeyed(purpose, stored string, computed OldHash) bool {
 	}
 	return keyed || subtle.ConstantTimeCompare([]byte(stored), []byte(computed.text)) == 1
 }
+
+// HashKeys is every hash key a database has: the one new hashes are made with
+// first, then those that rotations of the master key replaced, which older
+// hashes name. A rotation never makes a stored hash wrong: each is checked with
+// the key its id names.
+type HashKeys []Key
+
+// Hash is the active key's Hash. It panics with no key, as Key.Hash does.
+func (ks HashKeys) Hash(purpose, text string) string {
+	if len(ks) == 0 {
+		panic("atrest: Hash with no key")
+	}
+	return ks[0].Hash(purpose, text)
+}
+
+// of is the key whose id stored names, if it is one of ks.
+func (ks HashKeys) of(stored string) (Key, bool) {
+	rest, ok := strings.CutPrefix(stored, hashPrefix)
+	if !ok {
+		return Key{}, false
+	}
+	raw, _, ok := strings.Cut(rest, ".")
+	if !ok {
+		return Key{}, false
+	}
+	id, err := ParseKeyID(raw)
+	if err != nil {
+		return Key{}, false
+	}
+	for _, k := range ks {
+		if k.ID() == id {
+			return k, true
+		}
+	}
+	return Key{}, false
+}
+
+// HashMatches is Key.HashMatches with the key stored names; a hash of a key
+// that isn't among ks matches nothing.
+func (ks HashKeys) HashMatches(purpose, stored, text string) bool {
+	k, ok := ks.of(stored)
+	return ok && k.HashMatches(purpose, stored, text)
+}
+
+// MatchesOldOrKeyed is Key.MatchesOldOrKeyed with the key stored names, or
+// with the active key for a stored hash that is unkeyed.
+func (ks HashKeys) MatchesOldOrKeyed(purpose, stored string, computed OldHash) bool {
+	k, ok := ks.of(stored)
+	if !ok {
+		if len(ks) == 0 {
+			return false
+		}
+		k = ks[0]
+	}
+	return k.MatchesOldOrKeyed(purpose, stored, computed)
+}
+
+// All is the Hash of text under each key, active first: what a stored hash
+// of text may be, to look it up.
+func (ks HashKeys) All(purpose, text string) []string {
+	out := make([]string, len(ks))
+	for i, k := range ks {
+		out[i] = k.Hash(purpose, text)
+	}
+	return out
+}
