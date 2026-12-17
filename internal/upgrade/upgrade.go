@@ -133,6 +133,10 @@ type Paths struct {
 	// ReleaseConfig is the box's release.yaml (/etc/sheerglass/release.yaml),
 	// written with the defaults when absent; "" skips it.
 	ReleaseConfig string
+	// OldBackupsNote is where the count of older backups that wait for the
+	// recovery key is kept for the server to show (WriteOldBackupsNote); ""
+	// keeps none.
+	OldBackupsNote string
 }
 
 // Options say what to upgrade.

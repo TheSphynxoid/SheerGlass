@@ -439,6 +439,9 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := upgrade.StoppedRollback(filepath.Join(f.cfg.StateDir, stateDB)); err != nil {
+		return err
+	}
 	rep := startup.NewReporter(f.cfg.StateDir, version, clock.Real, log.Printf)
 	defer func() { // unless it got ready
 		if ctx.Err() != nil {

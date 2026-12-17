@@ -56,6 +56,7 @@ func runDecryptBackup(args []string, out io.Writer) error {
 			return fmt.Errorf("decrypt-backup: %w (or give the recovery key, with --recovery-key-stdin)", err)
 		}
 	}
+	defer clear(master) // as far as Go allows
 	made, err := upgrade.DecryptBackup(dir, *to, master)
 	if err != nil {
 		return fmt.Errorf("decrypt-backup: %w", err)

@@ -156,7 +156,9 @@ func LoadMasterKey(path string) ([]byte, error) {
 }
 
 // regularFile refuses anything at path but a regular file, a link to one
-// included: SQLite, as root, would wait for ever on a FIFO there.
+// included: SQLite, as root, would wait for ever on a FIFO there. The file can
+// be swapped between this check and SQLite's open; only the server's own user
+// can do that, and all it gains is a stopped upgrade.
 func regularFile(path string) error {
 	fi, err := os.Stat(path)
 	if err != nil {

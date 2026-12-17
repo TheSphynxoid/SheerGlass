@@ -208,6 +208,9 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 	if m := s.autoPatchPaused(org, snap.AutoPatchUpdates); m != "" {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnAutoPatchPaused, Message: m})
 	}
+	if m := s.oldBackups(org); m != "" {
+		out.Warnings = append(out.Warnings, Warning{Kind: WarnOldBackups, Message: m})
+	}
 	if !snap.RecoveryKeyConfirmed {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnRecoveryKey, Message: recoveryKeyWarning,
 			Key: recoveryKeySetting})

@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 )
@@ -21,6 +23,9 @@ func TestCheckRecoveryKey(t *testing.T) {
 	old, oldLock := stdin, recoveryLockFile
 	t.Cleanup(func() { stdin, recoveryLockFile = old, oldLock })
 	recoveryLockFile = filepath.Join(t.TempDir(), "upgrade.lock")
+	oldNote := recoveryNote
+	t.Cleanup(func() { recoveryNote = oldNote })
+	recoveryNote = ""
 	check := func(key string) (string, error) {
 		stdin = strings.NewReader(key + "\n")
 		var said bytes.Buffer
@@ -51,5 +56,29 @@ func TestCheckRecoveryKey(t *testing.T) {
 	}
 	if err := run([]string{"check-recovery-key", "extra"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "usage") {
 		t.Errorf("an argument: %v", err)
+	}
+}
+
+// A reboot in the middle of a rollback starts the server: it refuses, says
+// what to run, and leaves the database as it is.
+func TestServeRefusesAStoppedRollback(t *testing.T) {
+	b := newBox(t)
+	db := filepath.Join(b.dir, "state", "state.db")
+	if err := os.WriteFile(filepath.Join(b.dir, "state", ".state.db-wal.aside"), []byte("wal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	err = serve(ctx, b.cfg, &log)
+	if err == nil || !strings.Contains(err.Error(), "sudo sheerglassd rollback") {
+		t.Fatalf("err = %v", err)
+	}
+	if after, _ := os.ReadFile(db); !bytes.Equal(after, before) {
+		t.Error("the database changed")
 	}
 }

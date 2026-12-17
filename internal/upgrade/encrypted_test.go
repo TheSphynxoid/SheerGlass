@@ -75,6 +75,9 @@ func (b *box) runsNew() bool {
 // database up to date, and the old one refuses one that isn't its own.
 func (b *box) serve() {
 	b.t.Helper()
+	if StoppedRollback(b.paths.StateDB) != nil {
+		return // as the real one, it refuses and changes nothing
+	}
 	if !b.runsNew() {
 		v, err := store.SchemaVersion(context.Background(), b.paths.StateDB)
 		must(b.t, err)
@@ -714,7 +717,12 @@ func TestStoppedAtEachStep(t *testing.T) {
 				if ee := new(exec.ExitError); !errors.As(err, &ee) || ee.ExitCode() != 77 {
 					t.Fatalf("it wasn't stopped at that step: %v\n%s", err, out)
 				}
-				// What would start now, starts.
+				// What would start now, starts: a reboot. Once the WAL is set
+				// aside, the new release refuses, and the rollback is run again.
+				refusing := kind == "rollback" && (step == "WAL set aside" || step == "database replaced")
+				if err := StoppedRollback(b.paths.StateDB); (err != nil) != refusing || err != nil && !strings.Contains(err.Error(), "sudo sheerglassd rollback") {
+					t.Errorf("a start: %v", err)
+				}
 				if b.runsNew() {
 					b.serve()
 				} else if rows(t, b.paths.StateDB) != before {
@@ -1036,7 +1044,7 @@ func TestLeftoverNextCopyRemoved(t *testing.T) {
 	b := oldBox(t)
 	must(t, b.upgrader(true, false).Run(context.Background()))
 	dir := b.dirs()[0]
-	for _, n := range []string{"." + encryptedDB + ".next", ".." + encryptedDB + ".next.new-123"} {
+	for _, n := range []string{"." + encryptedDB + ".next", ".." + encryptedDB + ".next.new-123", "." + encryptedDB + ".new-456"} {
 		write(t, filepath.Join(dir, n), "x")
 	}
 	keep := filepath.Join(dir, "notes")
@@ -1047,7 +1055,7 @@ func TestLeftoverNextCopyRemoved(t *testing.T) {
 	ents, err := os.ReadDir(dir)
 	must(t, err)
 	for _, e := range ents {
-		if strings.Contains(e.Name(), ".next") {
+		if strings.HasPrefix(e.Name(), ".") {
 			t.Errorf("%s is left", e.Name())
 		}
 	}

@@ -18,6 +18,10 @@ import (
 // replace it.
 var recoveryLockFile = upgrade.LockFile
 
+// recoveryNote is where check-recovery-key tells the server of the older
+// backups; tests replace it.
+var recoveryNote = filepath.Join(updateStateDir, upgrade.OldBackupsNoteName)
+
 // runCheckRecoveryKey compares the recovery key that a person types with the
 // box's master key. Only when they match are the copies of the master key in
 // older upgrade backups removed (upgrade.RecoveryKeyChecked): after that, the
@@ -51,6 +55,10 @@ func runCheckRecoveryKey(args []string, out io.Writer) error {
 	if err == nil && subtle.ConstantTimeCompare(key, master) != 1 {
 		err = errors.New("it is not the recovery key of " + keyPath)
 	}
+	// The typed key is cleared as far as Go allows: the line it came as is a
+	// string, which can't be. master stays for what follows, and goes with it.
+	clear(key)
+	defer clear(master)
 	if err != nil {
 		return fmt.Errorf("check-recovery-key: %w. Nothing was changed: the older upgrade backups keep their copies of the master key. "+
 			"Find the right recovery key, and run this again", err)
@@ -65,11 +73,12 @@ func runCheckRecoveryKey(args []string, out io.Writer) error {
 	}
 	defer release()
 	u := &upgrade.Upgrader{
-		Paths:     upgrade.Paths{Backups: *backups, MasterKey: keyPath, StateDB: filepath.Join(cfg.StateDir, stateDB)},
+		Paths: upgrade.Paths{Backups: *backups, MasterKey: keyPath, StateDB: filepath.Join(cfg.StateDir, stateDB),
+			OldBackupsNote: recoveryNote},
 		Log:       out,
 		DBOptions: dbOptions,
 	}
-	if err := u.RecoveryKeyChecked(context.Background()); err != nil {
+	if err := u.RecoveryKeyChecked(context.Background(), master); err != nil {
 		return fmt.Errorf("check-recovery-key: the key is right, but: %w", err)
 	}
 	return nil

@@ -349,7 +349,7 @@ func writeBesideDB(db string, write func(io.Writer) error) (string, error) {
 // replaced. So a run killed in between leaves the old database's WAL whole.
 func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 	db := u.Paths.StateDB
-	aside := filepath.Join(filepath.Dir(db), "."+filepath.Base(db)+"-wal.aside")
+	aside := walAside(db)
 	err := regularFile(db)
 	if err == nil {
 		if err = regularFile(db + "-wal"); errors.Is(err, os.ErrNotExist) {
@@ -363,7 +363,15 @@ func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 		u.logf("warning: %v; the database is replaced all the same", err)
 	}
 	u.step("WAL folded")
-	if err := os.Rename(db+"-wal", aside); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// Without a WAL an empty file stands in: until the rollback ends, a start
+	// refuses all the same (StoppedRollback), as the database may be the
+	// backup's under the new release's binary.
+	if err := os.Rename(db+"-wal", aside); errors.Is(err, os.ErrNotExist) {
+		err = os.WriteFile(aside, nil, 0o600)
+		if err != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	if err := os.Remove(db + "-shm"); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -380,8 +388,31 @@ func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 		return err
 	}
 	u.step("database replaced")
+	// While it is there, a start refuses (StoppedRollback): so it must go, or
+	// the rollback fails and is run again.
 	if err := os.Remove(aside); err != nil && !errors.Is(err, os.ErrNotExist) {
-		u.logf("warning: removing %s: %v", aside, err)
+		return fmt.Errorf("remove %s: %w", aside, err)
 	}
-	return nil
+	return syncDir(filepath.Dir(db))
+}
+
+// walAside is where replaceDB sets the WAL of the database at db aside.
+func walAside(db string) string {
+	return filepath.Join(filepath.Dir(db), "."+filepath.Base(db)+"-wal.aside")
+}
+
+// StoppedRollback refuses a start of the server on the database at db while
+// a rollback that was stopped has set its WAL aside: the database may lack
+// what is in it, or already be the backup's. The file is there only between
+// the moment the WAL is set aside and the end of a rollback that replaced the
+// database, which removes it or fails; so it never stops a healthy server.
+func StoppedRollback(db string) error {
+	p := walAside(db)
+	if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return fmt.Errorf("a rollback of an upgrade was stopped halfway (%s is there), so the database may not be whole; nothing was started. "+
+		"Run `sudo sheerglassd rollback` to finish it", p)
 }

@@ -425,6 +425,10 @@ const (
 	// WarnAutoPatchPaused: automatic patch updates are on and install
 	// nothing, because the list of versions to skip can't be read.
 	WarnAutoPatchPaused = "auto-patch-paused"
+	// WarnOldBackups: older upgrade backups on the box hold the state
+	// database as plain text and a copy of the master key, until the recovery
+	// key is checked (sudo sheerglassd check-recovery-key).
+	WarnOldBackups = "old-backups"
 	// WarnJobFailed: a job's latest finished run failed or timed out.
 	// Message names the job, when, the exit code and the run to read.
 	WarnJobFailed = "job-failed"

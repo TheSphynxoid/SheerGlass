@@ -166,8 +166,9 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 			MasterKey: filepath.Join(cfg.StateDir, masterKeyFile),
 			Backups:   backups,
 			// Every upgrade writes release.yaml when the box has none.
-			ReleaseConfig: config.DefaultReleaseFile,
-			WorkMount:     upgradeWorkDir,
+			ReleaseConfig:  config.DefaultReleaseFile,
+			WorkMount:      upgradeWorkDir,
+			OldBackupsNote: filepath.Join(updateStateDir, upgrade.OldBackupsNoteName),
 		},
 		Systemd:   upgrade.Systemctl{},
 		Check:     apiCheck{c: localAPIClient(cfg.StateDir, cfg.Listen, token)},

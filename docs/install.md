@@ -1395,7 +1395,8 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    nothing if they differ. If they match, it encrypts those backups in place
    (`state.db` becomes `state.db.enc`) and removes the copies of the key, and
    every later upgrade does the same for this key. Until then the upgrade leaves
-   them as they are and says so, with how many there are. **From then on only
+   them as they are and says so, with how many there are, and so do
+   `sheerglass status` and the Updates page. **From then on only
    `/var/lib/sheerglassd/master.key` and your recovery key open the database and
    its backups.** `sheerglass rollback` goes back to them as before. One with
    another master key in it, or that SheerGlass may not have made, stays as it
@@ -1819,7 +1820,10 @@ back the same way.
 
 The database is opened with the box's master key before anything stops. If that
 fails, the server runs on and the message says how to go on ("Rolling back by
-hand"). After a rollback to a release before v0.19.0, env values, old error
+hand"). A rollback that is stopped while it replaces the database (a reboot,
+say) leaves `.state.db-wal.aside` in the state folder; until it is gone the
+server refuses to start and says to run `sudo sheerglassd rollback`, which
+finishes the job. After a rollback to a release before v0.19.0, env values, old error
 texts and the like are in the database as plain text again, as that release
 keeps them. That release doesn't know the encrypted backups: its own `rollback`
 can't use them, and its upgrade to a v0.18.x patch prunes them among the oldest,

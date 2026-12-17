@@ -2116,7 +2116,8 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   Only if they match does it encrypt the older upgrade backups and remove their
   copies of the master key. After that only `master.key` and the recovery key
   open the database and its backups, so tell the person so before they run it.
-  A wrong key changes nothing.
+  A wrong key changes nothing. While older backups wait for it, `sheerglass
+  status` warns (`old-backups`), and so does the Updates page.
 - `sudo sheerglassd decrypt-backup <folder> --out <file>` writes the database of an
   upgrade's backup (`/root/sheerglass-backups/<UTC time>`) to a file that must not
   exist yet, with the box's master key, or with the recovery key on stdin

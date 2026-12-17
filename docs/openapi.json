@@ -2912,6 +2912,10 @@
             "description": "LatestPatch is the newest release of the running version's own major.minor, when one newer than it was seen: Latest itself, or a patch beside a newer minor.",
             "type": "string"
           },
+          "old_backups": {
+            "description": "OldBackups says that older upgrade backups on the box still hold the state database as plain text with a copy of the master key, and what to run; \"\" when none do.",
+            "type": "string"
+          },
           "pending": {
             "$ref": "#/components/schemas/upgrade.Request"
           },

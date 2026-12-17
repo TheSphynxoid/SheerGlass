@@ -131,11 +131,25 @@ func TestOldBackupsWaitForTheRecoveryKey(t *testing.T) {
 			}
 		})
 	}
+	note := filepath.Join(t.TempDir(), OldBackupsNoteName)
+	b.paths.OldBackupsNote = note
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	if n, err := ReadOldBackupsNote(note); err != nil || n.Waiting != 1 {
+		t.Errorf("note %+v, %v", n, err)
+	}
+	// The key that was compared is marked, not what master.key holds by then.
+	must(t, os.WriteFile(b.paths.MasterKey, bytes.Repeat([]byte{7}, 32), 0o600))
 	var log bytes.Buffer
 	u := b.upgrader(true, false)
 	u.Log = &log
-	must(t, u.RecoveryKeyChecked(context.Background()))
+	must(t, u.RecoveryKeyChecked(context.Background(), fixtureMaster))
 	wantEncrypted(t, d)
+	if ok, err := u.recoveryChecked(fixtureMaster); err != nil || !ok {
+		t.Errorf("the compared key isn't marked: %v", err)
+	}
+	if n, err := ReadOldBackupsNote(note); err != nil || n.Waiting != 0 {
+		t.Errorf("note %+v, %v", n, err)
+	}
 	if !strings.Contains(log.String(), "From now on only "+b.paths.MasterKey+" and your recovery key open") {
 		t.Errorf("log:\n%s", log.String())
 	}

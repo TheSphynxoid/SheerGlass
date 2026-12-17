@@ -213,8 +213,9 @@ func RemoveLeftoverWork(lockFile, backups, mount string) (removed []string, err 
 	return removed, nil
 }
 
-// removeNext removes from a backup the copy of its database that freshenDB was
-// writing when it was killed: the backup has its own one whole.
+// removeNext removes from a backup the copy of its database that freshenDB, or
+// the encryption of an older backup, was writing when it was killed: the backup
+// has its own one whole.
 func removeNext(dir string) error {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -222,7 +223,8 @@ func removeNext(dir string) error {
 	}
 	var errs []error
 	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), "."+encryptedDB+".next") || strings.HasPrefix(e.Name(), ".."+encryptedDB+".next") {
+		if n := e.Name(); strings.HasPrefix(n, "."+encryptedDB+".next") || strings.HasPrefix(n, ".."+encryptedDB+".next") ||
+			strings.HasPrefix(n, "."+encryptedDB+".new-") {
 			errs = append(errs, os.Remove(filepath.Join(dir, e.Name())))
 		}
 	}

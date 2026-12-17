@@ -34,6 +34,8 @@ type UpdateView struct {
 	AutoPatch bool
 	// AutoPaused says why automatic updates install nothing though they are on.
 	AutoPaused string
+	// OldBackups says that older upgrade backups wait for the recovery key.
+	OldBackups string
 	// Active: a request waits or an upgrade runs, so the status polls.
 	Active bool
 	// Pending is the version a waiting request names.
@@ -152,6 +154,9 @@ templ Updates(p UpdatesProps) {
 						<a href="/settings/general">Change in Settings</a>
 						if p.View.AutoPaused != "" {
 							<p class="panel-note">{ p.View.AutoPaused }</p>
+						}
+						if p.View.OldBackups != "" {
+							<p class="panel-note">{ p.View.OldBackups }</p>
 						}
 					</dd>
 					<dt>Last check</dt>

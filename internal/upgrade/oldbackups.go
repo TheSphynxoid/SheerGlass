@@ -3,6 +3,7 @@ package upgrade
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -56,6 +57,9 @@ func (u *Upgrader) encryptOldBackups(ctx context.Context, master []byte) []error
 		u.logf("From now on only %s and your recovery key open the state database and its backups: "+
 			"no backup on this box holds a copy of the key any more. Keep the recovery key safe, off this box", u.Paths.MasterKey)
 	}
+	if err := WriteOldBackupsNote(u.Paths.OldBackupsNote, waiting); err != nil {
+		u.logf("warning: %v", err)
+	}
 	if waiting > 0 {
 		errs = append(errs, fmt.Errorf("%d older backups in %s still hold the state database as plain text, with a copy of the master key. "+
 			"They stay as they are until you have shown that you have the recovery key: run `sudo sheerglassd check-recovery-key`, "+
@@ -88,14 +92,10 @@ func (u *Upgrader) recoveryChecked(master []byte) (bool, error) {
 
 // RecoveryKeyChecked records that a person has shown the recovery key of the
 // box's master key, and then encrypts the older backups (encryptOldBackups).
-// The caller compared the key with the master key, and holds the upgrade lock.
-// The errors name what was left as it is.
-func (u *Upgrader) RecoveryKeyChecked(ctx context.Context) error {
+// master is the key that the caller compared with the recovery key; the caller
+// holds the upgrade lock. The errors name what was left as it is.
+func (u *Upgrader) RecoveryKeyChecked(ctx context.Context, master []byte) error {
 	u.defaults()
-	master, err := LoadMasterKey(u.Paths.MasterKey)
-	if err != nil {
-		return err
-	}
 	id, err := keyID(master)
 	if err != nil {
 		return err
@@ -290,4 +290,45 @@ func DecryptBackup(dir, out string, master []byte) (string, error) {
 		from = ", from " + m.From
 	}
 	return m.DBTime.UTC().Format("2006-01-02 15:04 UTC") + from, syncDir(filepath.Dir(out))
+}
+
+// OldBackupsNoteName is the note's name in the update units' state folder.
+const OldBackupsNoteName = "old-backups.json"
+
+// OldBackupsNote is what the root side tells the server of the older backups:
+// how many hold the database as plain text and a copy of the master key,
+// waiting for the recovery key to be checked.
+type OldBackupsNote struct {
+	Waiting int `json:"waiting"`
+}
+
+// WriteOldBackupsNote writes the note to path, readable by the server; "" or
+// a folder that isn't there (a box without the update units) writes none.
+func WriteOldBackupsNote(path string, waiting int) error {
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Dir(path)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	b, err := json.Marshal(OldBackupsNote{Waiting: waiting})
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(path, append(b, '\n'), 0o644); err != nil {
+		return fmt.Errorf("the note of the older backups: %w", err)
+	}
+	return nil
+}
+
+// ReadOldBackupsNote reads the note at path: no file is no backup waiting.
+func ReadOldBackupsNote(path string) (OldBackupsNote, error) {
+	var n OldBackupsNote
+	b, err := readSmallFile(path, 4096)
+	if errors.Is(err, os.ErrNotExist) {
+		return n, nil
+	} else if err != nil {
+		return n, err
+	}
+	return n, json.Unmarshal(b, &n)
 }
