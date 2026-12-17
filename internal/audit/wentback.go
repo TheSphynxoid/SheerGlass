@@ -37,7 +37,26 @@ type WentBack struct {
 	// put back, so it never went back, and the heads stay.
 	Carried bool   `json:"carried,omitempty"`
 	Note    string `json:"note,omitempty"`
+
+	// Word is whose word the record is, as ReadWentBackOf found it; never
+	// written.
+	Word Word `json:"-"`
 }
+
+// Word is how far a record of the state folder is vouched for. The state
+// folder is the server's user's, who can write it; root keeps its own copy
+// beside the update state (/var/lib/sheerglass-update), which that user can
+// only read.
+type Word int
+
+const (
+	// Unconfirmed: root keeps no copy, so the record is the server user's word.
+	Unconfirmed Word = iota
+	// Confirmed: root's copy says the same.
+	Confirmed
+	// Differs: root's copy says something else; the record is root's copy's.
+	Differs
+)
 
 // LostRange is entries From to To of Org's log.
 type LostRange struct {
@@ -82,6 +101,35 @@ func ReadWentBack(dir string) (w WentBack, ok bool, err error) {
 	return w, true, nil
 }
 
+// ReadWentBackOf reads the record in the state folder dir and root's copy at
+// rootCopy ("" for none), and says whose word it is (Word). When they differ,
+// root's copy is the record, and it says so.
+func ReadWentBackOf(dir, rootCopy string) (w WentBack, ok bool, err error) {
+	w, ok, err = ReadWentBack(dir)
+	if err != nil || rootCopy == "" {
+		return w, ok, err
+	}
+	b, rerr := readSmallFile(rootCopy, maxWentBack)
+	if errors.Is(rerr, fs.ErrNotExist) {
+		return w, ok, nil
+	}
+	var root WentBack
+	if rerr != nil || json.Unmarshal(b, &root) != nil {
+		if ok {
+			w.Word = Differs
+		}
+		return w, ok, nil
+	}
+	mine, _ := json.Marshal(w)
+	theirs, _ := json.Marshal(root)
+	if ok && string(mine) == string(theirs) {
+		w.Word = Confirmed
+		return w, true, nil
+	}
+	root.Word = Differs
+	return root, true, nil
+}
+
 // Explains reports whether entry seq of org's log is one the recorded event
 // took away.
 func (w WentBack) Explains(org string, seq int64) bool {
@@ -117,7 +165,15 @@ func (w WentBack) Says(org string, seqs []int64) string {
 	if len(not) > 10 {
 		not = append(not[:10], fmt.Sprintf("and %d more", len(not)-10))
 	}
-	head := fmt.Sprintf("The server records %s on %s (%s in its state folder)", what, at, WentBackFile)
+	var head string
+	switch w.Word {
+	case Confirmed:
+		head = fmt.Sprintf("The server's record (%s), which root's copy confirms, tells of %s on %s", WentBackFile, what, at)
+	case Differs:
+		head = fmt.Sprintf("The server's record (%s) differs from root's copy, so somebody changed one of them; root's copy tells of %s on %s", WentBackFile, what, at)
+	default:
+		head = fmt.Sprintf("The server's record (%s, written by the server's own user, with no copy of root's to confirm it) tells of %s on %s", WentBackFile, what, at)
+	}
 	switch {
 	case len(took) == 0 && w.Carried:
 		return head + " that carried the log over and took no entry of it away, so it explains none of this."
@@ -140,9 +196,9 @@ var auditFiles = []string{KeyFile, NextKeyFile, HeadsFile, NextHeadsFile}
 // deleted: nothing is signed until a person accepts the break, which begins a
 // new log, and no heads of another state of the log stand beside this one.
 // What it replaced, and the entries the heads named that the database lacks,
-// go into WentBackFile. On a lost box there is nothing to put aside, and
+// go into WentBackFile, and into root's copy at rootCopy ("" for none). On a lost box there is nothing to put aside, and
 // nothing says which entries came after the snapshot.
-func NoteRestore(dir, snapshot string, ends map[string]int64, now time.Time) (WentBack, error) {
+func NoteRestore(dir, rootCopy, snapshot string, ends map[string]int64, now time.Time) (WentBack, error) {
 	w := WentBack{Time: now.UTC(), Cause: "restore", Backup: snapshot}
 	if b, err := readSmallFile(filepath.Join(dir, HeadsFile), maxHeadsFile); err == nil {
 		if _, heads, err := KeptHeads(b); err == nil {
@@ -177,8 +233,21 @@ func NoteRestore(dir, snapshot string, ends map[string]int64, now time.Time) (We
 	if err != nil {
 		return w, err
 	}
-	if err := writeFile(dir, WentBackFile, append(b, '\n')); err != nil {
+	b = append(b, '\n')
+	if err := writeFile(dir, WentBackFile, b); err != nil {
 		return w, err
+	}
+	if rootCopy != "" {
+		// Root's, beside the update state: the server's user can't change it.
+		if err := os.MkdirAll(filepath.Dir(rootCopy), 0o755); err != nil {
+			return w, err
+		}
+		if err := writeFile(filepath.Dir(rootCopy), filepath.Base(rootCopy), b); err != nil {
+			return w, err
+		}
+		if err := os.Chmod(rootCopy, 0o644); err != nil {
+			return w, err
+		}
 	}
 	for _, aside := range w.PutAside {
 		n, _, _ := strings.Cut(aside, asideMark)

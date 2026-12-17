@@ -137,6 +137,10 @@ type Paths struct {
 	// recovery key is kept for the server to show (WriteOldBackupsNote); ""
 	// keeps none.
 	OldBackupsNote string
+	// WentBackCopy is root's copy of audit.went-back.json, beside the update
+	// state, which the server's user can read and not write: it confirms the
+	// record of the state folder (audit.ReadWentBackOf). "" keeps none.
+	WentBackCopy string
 }
 
 // Options say what to upgrade.

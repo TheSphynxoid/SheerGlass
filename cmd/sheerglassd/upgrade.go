@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -171,6 +172,7 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 			ReleaseConfig:  config.DefaultReleaseFile,
 			WorkMount:      upgradeWorkDir,
 			OldBackupsNote: filepath.Join(updateStateDir, upgrade.OldBackupsNoteName),
+			WentBackCopy:   filepath.Join(updateStateDir, audit.WentBackFile),
 		},
 		Systemd:   upgrade.Systemctl{},
 		Check:     apiCheck{c: localAPIClient(cfg.StateDir, cfg.Listen, token), before: before},

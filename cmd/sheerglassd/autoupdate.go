@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
@@ -19,7 +20,7 @@ func serverUpdatePaths(stateDir string) api.UpdatePaths {
 	if filepath.ToSlash(filepath.Clean(stateDir)) != path.Dir(defaultRequestFile) {
 		return api.UpdatePaths{}
 	}
-	return api.UpdatePaths{Request: defaultRequestFile, Status: updateStateDir + "/" + statusName, Latest: updateStateDir + "/" + latestName, Security: updateStateDir + "/" + securityName, Skipped: updateStateDir + "/" + skippedName, OldBackups: updateStateDir + "/" + upgrade.OldBackupsNoteName,
+	return api.UpdatePaths{Request: defaultRequestFile, Status: updateStateDir + "/" + statusName, Latest: updateStateDir + "/" + latestName, Security: updateStateDir + "/" + securityName, Skipped: updateStateDir + "/" + skippedName, OldBackups: updateStateDir + "/" + upgrade.OldBackupsNoteName, WentBack: updateStateDir + "/" + audit.WentBackFile,
 		CheckRequest: checkRequestFile, CheckUnit: units.Dir + "/" + units.CheckPath, Check: updateStateDir + "/" + checkRunName, CheckLock: updateStateDir + "/" + checkLockName,
 		ReleaseConfig: config.DefaultReleaseFile, Lock: upgrade.LockFile}
 }

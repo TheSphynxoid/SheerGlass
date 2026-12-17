@@ -2493,7 +2493,12 @@ the backup folder or snapshot, the heads of the log they replaced, the entries o
 each log that the database put back lacks (`lost`), and the files they put aside.
 The rollback also writes the heads it replaces and the entries it takes away into
 its `upgrade.log`; the restore prints them. The file is an explanation for a
-person, never a proof: no check skips anything because of it. The server's alert
+person, never a proof: no check skips anything because of it. The state directory
+is the server's user's, so that user can write the record too. Root keeps a copy
+in `/var/lib/sheerglass-update/audit.went-back.json`, which that user can only
+read, and the sentence below says whether root's copy confirms the record, is
+missing (the record is then only the server user's word), or differs (somebody
+changed one of them; root's copy counts). The server's alert
 of entries that are gone, a node's alert and `sheerglass audit verify` say whether
 it fits what is missing, or that more is missing than it took, which you should
 treat as a break-in until somebody knows why.
@@ -2503,7 +2508,9 @@ treat as a break-in until somebody knows why.
   heads, and the data keys they need, go into the database put back, when these
   tables are alike in both. The log doesn't go back, the key still fits, and there
   is nothing to accept; entries about things the older database doesn't have stay,
-  as they did happen. When the tables differ, the rollback puts the backup's heads
+  as they did happen. Their entries are sealed again with the older database's own
+  data keys. Those keys come back with any rollback: if the newer release ran
+  `rotate-keys`, run it again after rolling back. When the tables differ, the rollback puts the backup's heads
   back with its database instead, and says why; the check then reports the entries
   written since as gone, as the record says.
 - **A rollback to a release that signs nothing** (before v0.20.0) puts `audit.key`,
@@ -2532,6 +2539,14 @@ log id isn't the one you noted, and `--head FILE` when the log no longer holds a
 entry of a head line kept elsewhere (`sheerglass audit head`, `sheerglass-agent
 audit-heads`). It exits with 1 when anything doesn't check out. On a machine you
 trust, it shows what a server that was taken over can't hide from it.
+
+Take the copy while the server is stopped (`systemctl stop sheerglassd.socket
+sheerglassd`): a copy taken while it writes can catch the database and its WAL at
+different moments, and then reports a break that isn't one, or doesn't open.
+`audit-check`'s own copy is in the temporary folder (`$TMPDIR`, else `/tmp`), in a
+folder `sheerglass-audit-check-…` that only the user who ran it can read. It is
+removed when the check ends or is interrupted with Ctrl-C or SIGTERM; after a
+SIGKILL or a power cut, delete it yourself: it is a copy of the database.
 
 **Moving to another machine.** Stop the server, copy the whole state directory,
 `audit.key` included, and never start both. A copy made while the server runs may

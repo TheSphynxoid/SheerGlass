@@ -372,6 +372,7 @@ func signingBox(t *testing.T) *box {
 			return
 		}
 		write(t, b.stateFile("new release ran"), "yes")
+		b.rotateDataKeys()
 		b.signingLog(func(ctx context.Context, l *audit.Log) {
 			b.appendTo(ctx, l, "default", 2)
 			b.appendTo(ctx, l, "neworg", 1)
@@ -397,6 +398,7 @@ func TestRollbackRecordsWhatItTookAway(t *testing.T) {
 	var log bytes.Buffer
 	u := b.upgrader(true, false)
 	u.Log = &log
+	u.Paths.WentBackCopy = filepath.Join(t.TempDir(), "update", WentBackFile)
 	if err := u.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "rolled back") {
 		t.Fatalf("err = %v", err)
 	}
@@ -411,6 +413,40 @@ func TestRollbackRecordsWhatItTookAway(t *testing.T) {
 	if !went.Explains("default", 5) || went.Explains("default", 6) || went.Explains("default", 3) {
 		t.Errorf("Explains: %+v", went.Lost)
 	}
+	// Root keeps a copy that the server's user can't change, and it agrees.
+	if w, ok, err := audit.ReadWentBackOf(filepath.Dir(b.paths.StateDB), u.Paths.WentBackCopy); err != nil || !ok || w.Word != audit.Confirmed {
+		t.Errorf("root's copy: %+v, %v, %v", w, ok, err)
+	}
+}
+
+// rotateDataKeys is rotate-keys, run to its end by the new release: its
+// entries from then on are sealed with keys the database before doesn't have.
+func (b *box) rotateDataKeys() {
+	b.t.Helper()
+	st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
+	must(b.t, err)
+	defer st.Close()
+	ctx := context.Background()
+	_, err = st.StartRotation(ctx)
+	must(b.t, err)
+	for {
+		left, err := st.RotateStep(ctx, 1000)
+		must(b.t, err)
+		if left == 0 {
+			return
+		}
+	}
+}
+
+// rotatedOut is how many data keys of the database are rotated out: what the
+// server takes for a rotation that isn't finished.
+func (b *box) rotatedOut() int {
+	b.t.Helper()
+	n := 0
+	onDB(b.t, b.paths.StateDB, func(db *sql.DB) {
+		must(b.t, db.QueryRow(`SELECT count(*) FROM data_keys WHERE active=0`).Scan(&n))
+	})
+	return n
 }
 
 // checkedLog is the check of every log of the box, by a process of its own.
@@ -448,6 +484,11 @@ func TestRollbackCarriesTheLogOver(t *testing.T) {
 		}
 		if went := b.wentBack(); !went.Carried {
 			t.Errorf("%s: %+v", WentBackFile, went)
+		}
+		// The keys that came with the log were folded into the database's
+		// own: nothing looks like a rotation that nobody ran.
+		if n := b.rotatedOut(); n != 0 {
+			t.Errorf("%d data keys look rotated out", n)
 		}
 		b.noLeftovers(t)
 	}
@@ -502,6 +543,7 @@ func killedCarry(t *testing.T) {
 			return
 		}
 		write(t, b.stateFile("new release ran"), "yes")
+		b.rotateDataKeys()
 		b.signingLog(func(ctx context.Context, l *audit.Log) {
 			b.appendTo(ctx, l, "default", 2)
 			b.appendTo(ctx, l, "neworg", 1)

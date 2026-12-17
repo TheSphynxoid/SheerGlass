@@ -917,6 +917,12 @@ func wentBackSays(p *api.AuditProof, org string, seqs ...int64) string {
 		return ""
 	}
 	w := audit.WentBack{Time: p.WentBack.At, Cause: p.WentBack.Cause, Carried: p.WentBack.Carried}
+	switch {
+	case p.WentBack.Differs:
+		w.Word = audit.Differs
+	case p.WentBack.Confirmed:
+		w.Word = audit.Confirmed
+	}
 	for _, r := range p.WentBack.Lost[:min(len(p.WentBack.Lost), 100)] {
 		w.Lost = append(w.Lost, audit.LostRange{Org: org, From: r.From, To: r.To})
 	}

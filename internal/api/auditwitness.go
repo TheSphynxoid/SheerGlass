@@ -293,7 +293,7 @@ func (s *Service) wentBack() (w audit.WentBack, ok bool, err error) {
 	if s.atRest.StateDir == "" {
 		return audit.WentBack{}, false, nil
 	}
-	return audit.ReadWentBack(s.atRest.StateDir)
+	return audit.ReadWentBackOf(s.atRest.StateDir, s.updatePaths.WentBack)
 }
 
 // wentBackSays is a sentence on whether the recorded rollback or restore
@@ -317,7 +317,8 @@ func (s *Service) auditWentBack(org string) *AuditWentBack {
 	if err != nil || !ok {
 		return nil
 	}
-	out := &AuditWentBack{At: w.Time.UTC(), Cause: w.Cause, Carried: w.Carried, Lost: []AuditRange{}}
+	out := &AuditWentBack{At: w.Time.UTC(), Cause: w.Cause, Carried: w.Carried, Lost: []AuditRange{},
+		Confirmed: w.Word == audit.Confirmed, Differs: w.Word == audit.Differs}
 	for _, r := range w.Lost {
 		if r.Org == org {
 			out.Lost = append(out.Lost, AuditRange{From: r.From, To: r.To})

@@ -709,6 +709,11 @@ type AuditWentBack struct {
 	Cause   string       `json:"cause"`
 	Carried bool         `json:"carried,omitempty"`
 	Lost    []AuditRange `json:"lost"`
+	// Confirmed: root's copy of the record says the same; Differs: it says
+	// something else, and this is root's. Neither: the record is only the
+	// word of the server's own user.
+	Confirmed bool `json:"confirmed,omitempty"`
+	Differs   bool `json:"differs,omitempty"`
 }
 
 // AuditRange is entries From to To.

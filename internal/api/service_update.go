@@ -41,6 +41,8 @@ type UpdatePaths struct {
 	// OldBackups is the root side's count of older upgrade backups that wait
 	// for the recovery key to be checked (upgrade.OldBackupsNote).
 	OldBackups string
+	// WentBack is root's copy of audit.went-back.json (audit.ReadWentBackOf).
+	WentBack string
 }
 
 // UpdateInfo answers GET /v1/update: what runs, the newest release the box

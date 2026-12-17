@@ -97,3 +97,58 @@ func TestRollbackAndAgain(t *testing.T) {
 		})
 	}
 }
+
+// The sentence says whose word the record is: the server's own user's alone, or
+// confirmed by root's copy beside the update state; and plainly when the two
+// differ, in which case root's copy is what counts. The server's user can write
+// the state folder, not root's copy.
+func TestRollbackRecordSaysWhoseWordItIs(t *testing.T) {
+	lost := func(f witnessFixture, from, to int64) audit.LostRange {
+		return audit.LostRange{Org: f.o1, From: from, To: to}
+	}
+	for name, c := range map[string]struct {
+		root func(t *testing.T, f witnessFixture, p string) // root's copy
+		says string
+	}{
+		"no copy of root's": {says: "written by the server's own user"},
+		"root's copy says the same": {root: func(t *testing.T, f witnessFixture, p string) {
+			raw, err := os.ReadFile(filepath.Join(f.dir, audit.WentBackFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, says: "which root's copy confirms, tells of a rollback on 2026-12-15 08:00 UTC that took entries 4 to 5 of this log away: that fits"},
+		"the state folder's was changed": {root: func(t *testing.T, f witnessFixture, p string) {
+			noteWentBack(t, filepath.Dir(p), lost(f, 9, 9))
+			if err := os.Rename(filepath.Join(filepath.Dir(p), audit.WentBackFile), p); err != nil {
+				t.Fatal(err)
+			}
+		}, says: "differs from root's copy, so somebody changed one of them; root's copy tells of a rollback on 2026-12-15 08:00 UTC that took entries 9 of this log away, which doesn't explain entry 4"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newWitnessFixture(t)
+			f.svc.atRest.StateDir = f.dir
+			noteWentBack(t, f.dir, lost(f, 4, 5))
+			if c.root != nil {
+				p := filepath.Join(t.TempDir(), audit.WentBackFile)
+				c.root(t, f, p)
+				f.svc.updatePaths.WentBack = p
+			}
+			other := strings.Repeat("ab", 32)
+			if _, err := f.n1.AuditWitness(context.Background(), f.n1ID, AuditWitnessRequest{Known: []AuditWitnessKnown{{Org: f.o1, Seq: 5}},
+				Conflicts: []AuditWitnessConflict{{Org: f.o1, Seq: 4, Hash: other}, {Org: f.o1, Seq: 5, Hash: other}}}); err != nil {
+				t.Fatal(err)
+			}
+			f.route(t, f.t0.Add(time.Minute))
+			es := f.sent(t, f.o1, false)
+			if len(es) == 0 {
+				t.Fatal("nothing was raised")
+			}
+			if body := es[len(es)-1].Body; !strings.Contains(body, c.says) {
+				t.Errorf("the alert says:\n%s", body)
+			}
+		})
+	}
+}

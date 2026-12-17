@@ -573,6 +573,13 @@
           "cause": {
             "type": "string"
           },
+          "confirmed": {
+            "description": "Confirmed: root's copy of the record says the same; Differs: it says something else, and this is root's. Neither: the record is only the word of the server's own user.",
+            "type": "boolean"
+          },
+          "differs": {
+            "type": "boolean"
+          },
           "lost": {
             "items": {
               "$ref": "#/components/schemas/AuditRange"

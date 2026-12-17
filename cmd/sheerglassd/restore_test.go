@@ -379,12 +379,16 @@ func TestRestoreReportsWhereItGoesOn(t *testing.T) {
 					}
 				}
 			}
+			rootCopy := filepath.Join(t.TempDir(), "update", audit.WentBackFile)
+			was := restoreWentBackCopy
+			restoreWentBackCopy = rootCopy
+			t.Cleanup(func() { restoreWentBackCopy = was })
 			out, err := b.restore(t, recovery, "-repo", repo)
 			if err != nil {
 				t.Fatalf("restore: %v\n%s", err, out)
 			}
-			w, ok, err := audit.ReadWentBack(b.state)
-			if err != nil || !ok || w.Cause != "restore" {
+			w, ok, err := audit.ReadWentBackOf(b.state, rootCopy)
+			if err != nil || !ok || w.Cause != "restore" || w.Word != audit.Confirmed {
 				t.Fatalf("%s: %+v, %v, %v", audit.WentBackFile, w, ok, err)
 			}
 			if lost {

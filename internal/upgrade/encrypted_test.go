@@ -733,6 +733,11 @@ func TestHealthWaitsForProgress(t *testing.T) {
 	}
 }
 
+// upgradeStops are the steps of an upgrade that the kill tests stop at, every
+// one, from each release.
+var upgradeStops = []string{"rehearsal copied", "rehearsed", "release installed", "binaries copied", "database copied", "database encrypted", "manifest written",
+	"backed up", "units written", "linked", "daemon-reload", "restart " + units.Server, "started", "enable " + units.Socket + " " + units.Server}
+
 // Both kinds of a run, stopped at any step as by a power cut, leave the old
 // release with its whole database, or the new one with a database it can open;
 // and the next upgrade or rollback gets there, and clears up.
@@ -742,8 +747,7 @@ func TestStoppedAtEachStep(t *testing.T) {
 		return
 	}
 	steps := map[string][]string{
-		"upgrade": {"rehearsal copied", "rehearsed", "release installed", "binaries copied", "database copied", "database encrypted", "manifest written",
-			"backed up", "units written", "linked", "daemon-reload", "restart " + units.Server, "started", "enable " + units.Socket + " " + units.Server},
+		"upgrade": upgradeStops,
 		// The server wrote after its database was copied: it is copied again.
 		"written":  {"database copied again", "linked", "restart " + units.Server},
 		"rollback": {"backup opened", "stop " + units.Socket + " " + units.Server, "new server stopped", "WAL folded", "WAL set aside", "database replaced", "binary back", "WAL marker removed", "started"},
@@ -811,8 +815,7 @@ func TestStoppedAtEachStepFromEachRelease(t *testing.T) {
 		return
 	}
 	steps := map[string][]string{
-		"upgrade": {"rehearsal copied", "release installed", "database encrypted", "manifest written", "backed up", "linked",
-			"restart " + units.Server, "started", "enable " + units.Socket + " " + units.Server},
+		"upgrade": upgradeStops,
 		"rollback": {"backup opened", "new server stopped", "went back noted", "WAL folded", "WAL set aside", "database replaced",
 			"audit file put aside", "audit files back", "binary back", "WAL marker removed", "started"},
 	}

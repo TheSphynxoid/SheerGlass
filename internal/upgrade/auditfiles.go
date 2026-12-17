@@ -163,13 +163,27 @@ func (u *Upgrader) writeStateFile(name string, b []byte) error {
 	return syncDir(dir)
 }
 
-// writeWentBack writes WentBackFile.
+// writeWentBack writes WentBackFile, and root's copy of it (Paths.WentBackCopy),
+// which the server's user can't change. Without root's copy the record is only
+// that user's word, which the alerts then say.
 func (u *Upgrader) writeWentBack(w wentBack) error {
 	b, err := json.MarshalIndent(w, "", "  ")
 	if err != nil {
 		return err
 	}
-	return u.writeStateFile(WentBackFile, append(b, '\n'))
+	b = append(b, '\n')
+	if err := u.writeStateFile(WentBackFile, b); err != nil {
+		return err
+	}
+	if p := u.Paths.WentBackCopy; p != "" {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err == nil {
+			err = writeAtomic(p, b, 0o644)
+		}
+		if err != nil {
+			u.logf("warning: root's copy of %s, %s, could not be written: %v; the alerts then call the record the server's own word", WentBackFile, p, err)
+		}
+	}
+	return nil
 }
 
 // wentBackOf is the record in WentBackFile, if it tells of cause from backup.
@@ -202,13 +216,17 @@ func (u *Upgrader) noteRollback(ctx context.Context, dir, next string, m *manife
 		} else if !store.Encrypted(v) {
 			return false, "the database replaced doesn't sign"
 		}
-		c, err := store.CarryAuditOver(ctx, db, next)
+		masters, err := BoxMasters(u.Paths.MasterKey)
+		if err != nil {
+			return false, fmt.Sprintf("the master key can't be read: %v", err)
+		}
+		c, err := store.CarryAuditOver(ctx, db, next, masters[0])
 		if errors.Is(err, store.ErrNotCarried) {
 			return false, "the audit log's tables differ between the two releases"
 		} else if err != nil {
 			return false, err.Error()
 		}
-		u.logf("audit: the audit log was carried over into the database put back: %d entries (it had %d), %d data keys added", c.Entries, c.Was, c.Keys)
+		u.logf("audit: the audit log was carried over into the database put back: %d entries (it had %d), %d data keys added, %d values sealed again with its own keys", c.Entries, c.Was, c.Keys, c.Resealed)
 		u.step("log carried over")
 		return true, ""
 	}
@@ -255,7 +273,8 @@ func (u *Upgrader) noteRollback(ctx context.Context, dir, next string, m *manife
 		carried, why := carry()
 		if carried {
 			w.Carried, w.HeadsAfter = true, w.HeadsBefore
-			w.Note = "the audit log of the database replaced was carried into the one put back, so it didn't go back; the signing key and the heads stay"
+			w.Note = "the audit log of the database replaced was carried into the one put back, so it didn't go back; the signing key and the heads stay. " +
+				"Its entries are sealed with the data keys of the database put back; a data-key rotation the newer release ran is not in it, so run rotate-keys again"
 			break
 		}
 		w.HeadsAfter = headLines(dir)

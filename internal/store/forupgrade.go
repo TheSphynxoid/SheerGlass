@@ -278,12 +278,17 @@ var ErrNotCarried = errors.New("store: the audit log's tables differ between the
 type Carried struct {
 	Entries, Was int64 // the entries now, and before
 	Keys         int   // data keys added
+	// Resealed is the values sealed again with the database's own active key,
+	// because their key's organisation and purpose had one already.
+	Resealed int
 }
 
 // CarryAuditOver makes the audit log of the database at to, which nothing else
 // uses, the one of the database at from, which is only read and whose WAL is
 // folded: its entries, periods and signed heads, and the data keys that to
-// lacks (one whose purpose has an active key in to comes in inactive). So a
+// lacks. A key whose organisation and purpose have an active key in to is
+// not kept: the values sealed with it are sealed again with that key, opened
+// with master, so nothing looks like a rotation that nobody ran. So a
 // rollback between two releases that both sign never puts the log back, and
 // the signing key still fits. Entries that tell of what to doesn't have stay:
 // they did happen.
@@ -291,10 +296,13 @@ type Carried struct {
 // It is one transaction, and only when both databases have these tables word
 // for word alike, with the same indexes and nothing else on them
 // (ErrNotCarried); otherwise nothing changes.
-func CarryAuditOver(ctx context.Context, from, to string) (Carried, error) {
+func CarryAuditOver(ctx context.Context, from, to string, master []byte) (Carried, error) {
 	var out Carried
-	from, err := resolvePath(from)
+	ring, err := newKeyring(Options{Master: master})
 	if err != nil {
+		return out, err
+	}
+	if from, err = resolvePath(from); err != nil {
 		return out, err
 	}
 	if to, err = resolvePath(to); err != nil {
@@ -389,6 +397,9 @@ func CarryAuditOver(ctx context.Context, from, to string) (Carried, error) {
 	}
 	keys, _ := res.RowsAffected()
 	out.Keys = int(keys)
+	if out.Resealed, err = foldCarriedKeys(ctx, &Store{q: tx, tx: true, ring: ring}); err != nil {
+		return out, fmt.Errorf("store: seal the carried entries with the database's own keys: %w", err)
+	}
 	// What was read is what was written: every table whole.
 	for _, t := range carriedTables[:3] {
 		var differ int
@@ -453,4 +464,78 @@ func AuditLogEnds(ctx context.Context, path string, alone bool) (map[string]int6
 		out[org] = seq
 	}
 	return out, rows.Err()
+}
+
+// foldCarriedKeys seals the audit log's values that name a key that came in
+// inactive (CarryAuditOver) with their organisation's active key, and deletes
+// each such key once no value names it. A value that doesn't open keeps its
+// key.
+func foldCarriedKeys(ctx context.Context, tx *Store) (int, error) {
+	rows, err := tx.q.QueryContext(ctx, `SELECT id FROM main.data_keys WHERE active=0 AND id IN (SELECT id FROM newer.data_keys)
+		AND id NOT IN (SELECT id FROM newer.data_keys WHERE active=0)`)
+	if err != nil {
+		return 0, err
+	}
+	var ids []atrest.KeyID
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		id, err := atrest.ParseKeyID(raw)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Close(), rows.Err()); err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	done := 0
+	for _, c := range SealedColumns {
+		if c.Table != "audit" {
+			continue
+		}
+		after := int64(0)
+		for {
+			rs, err := tx.columnRows(ctx, c, ids, after, 1000)
+			if err != nil {
+				return done, fmt.Errorf("%s.%s: %w", c.Table, c.New, err)
+			}
+			if len(rs) == 0 {
+				break
+			}
+			for _, r := range rs {
+				after = r.rowid
+				ok, err := tx.resealOne(ctx, c, r)
+				if err != nil {
+					return done, err
+				}
+				if ok {
+					done++
+				}
+			}
+		}
+	}
+	for _, id := range ids {
+		left := false
+		for _, c := range SealedColumns {
+			if c.Table != "audit" {
+				continue
+			}
+			rs, err := tx.columnRows(ctx, c, []atrest.KeyID{id}, 0, 1)
+			if err != nil {
+				return done, err
+			}
+			left = left || len(rs) > 0
+		}
+		if !left {
+			if _, err := tx.q.ExecContext(ctx, `DELETE FROM main.data_keys WHERE id=?`, id.String()); err != nil {
+				return done, err
+			}
+		}
+	}
+	return done, nil
 }

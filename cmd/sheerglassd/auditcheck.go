@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
@@ -18,6 +20,13 @@ import (
 // auditCheckFiles are what audit-check reads of a state folder: the database
 // and the audit log's files beside it.
 var auditCheckFiles = []string{stateDB, stateDB + "-wal", audit.KeyFile, audit.NextKeyFile, audit.HeadsFile, audit.NextHeadsFile, secrets.OldMasterKeyFile}
+
+// auditCheckPrefix begins the name of audit-check's copy in the temporary
+// folder.
+const auditCheckPrefix = "sheerglass-audit-check-"
+
+// auditCheckCopied is called once the copy is made; tests stop there.
+var auditCheckCopied = func(work string) {}
 
 // maxCheckedFile bounds a file of the folder that is not the database.
 const maxCheckedFile = 64 << 20
@@ -76,16 +85,28 @@ func runAuditCheck(args []string, out io.Writer) error {
 		master, next = keys.current, keys.next
 	}
 	defer clear(master)
-	work, err := os.MkdirTemp("", "sheerglass-audit-check-")
+	work, err := os.MkdirTemp("", auditCheckPrefix)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
+	// Interrupted (Ctrl-C, SIGTERM), the copy goes too: it is a copy of the
+	// database. Only a SIGKILL leaves it (install.md says where).
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	go func() {
+		if _, ok := <-sigs; ok {
+			os.RemoveAll(work)
+			os.Exit(130)
+		}
+	}()
 	for _, n := range auditCheckFiles {
 		if err := copyChecked(filepath.Join(*dir, n), filepath.Join(work, n)); err != nil {
 			return fmt.Errorf("audit-check: %w", err)
 		}
 	}
+	auditCheckCopied(work)
 	ctx := context.Background()
 	opts := dbOptions(master)
 	opts.MasterNext = next
