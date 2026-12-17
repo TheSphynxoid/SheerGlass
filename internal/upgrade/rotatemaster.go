@@ -62,6 +62,18 @@ func (u *Upgrader) refuseUnfinishedRotation() error {
 	return nil
 }
 
+// refuseRollbackDuringRotation refuses a rollback of the server while a
+// rotation of the master key is unfinished: the release it goes back to may
+// not know the command that finishes it, and the backups that are half moved
+// need the keys it left.
+func (u *Upgrader) refuseRollbackDuringRotation() error {
+	if p, ok := RotationUnfinished(filepath.Dir(u.Paths.MasterKey)); ok {
+		return fmt.Errorf("refused: %w (%s is there); finish it first with `sudo sheerglassd rotate-keys --master`, then roll back. Nothing was changed",
+			ErrRotationUnfinished, p)
+	}
+	return nil
+}
+
 // SealOldMasterKey is the content of the state folder's OldMasterKeyFile: old,
 // encrypted with next.
 func SealOldMasterKey(old, next []byte) ([]byte, error) {

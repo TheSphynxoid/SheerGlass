@@ -1423,6 +1423,11 @@ func (u *Upgrader) PlanRollback(dir string, server, agent bool) (*RollbackPlan, 
 	if !server && !agent {
 		server, agent = true, true
 	}
+	if server {
+		if err := u.refuseRollbackDuringRotation(); err != nil {
+			return nil, err
+		}
+	}
 	if dir == "" {
 		ents, err := os.ReadDir(u.Paths.Backups)
 		if err != nil {
@@ -1498,6 +1503,11 @@ func needsRollback(part string) bool {
 // audit log.
 func (u *Upgrader) Rollback(ctx context.Context, rp *RollbackPlan) error {
 	u.defaults()
+	if rp.Server {
+		if err := u.refuseRollbackDuringRotation(); err != nil {
+			return err
+		}
+	}
 	ctx = context.WithoutCancel(ctx)
 	if err := u.clean(); err != nil {
 		u.logf("warning: removing what a stopped upgrade left: %v", err)

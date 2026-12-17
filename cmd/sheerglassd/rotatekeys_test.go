@@ -423,3 +423,41 @@ func TestMasterRotationChownFailureStops(t *testing.T) {
 		t.Error("master.key.next is there although it couldn't be given its owner")
 	}
 }
+
+// A rollback of the server is refused while a rotation of the master key is
+// unfinished, and names the command that finishes it; then it goes.
+func TestRollbackRefusedDuringARotation(t *testing.T) {
+	if os.Getenv("SG_ROTATE_KILL_CFG") != "" {
+		killedRotation(t)
+		return
+	}
+	for _, step := range []string{"next written", "data keys rewrapped", "new key in place"} {
+		t.Run(step, func(t *testing.T) {
+			b := newRotBox(t)
+			cmd := exec.Command(os.Args[0], "-test.run=^TestRollbackRefusedDuringARotation$")
+			cmd.Env = append(os.Environ(), "SG_ROTATE_KILL_CFG="+b.cfg, "SG_ROTATE_KILL_AT="+step,
+				"SG_ROTATE_KILL_BACKUPS="+b.backups, "SG_ROTATE_KILL_LOCK="+b.lock)
+			if out, err := cmd.CombinedOutput(); !strings.Contains(fmt.Sprint(err), "77") {
+				t.Fatalf("not stopped: %v\n%s", err, out)
+			}
+			u := &upgrade.Upgrader{Paths: upgrade.Paths{Backups: b.backups, MasterKey: filepath.Join(b.state, masterKeyFile),
+				StateDB: filepath.Join(b.state, stateDB)}, Log: io.Discard, DBOptions: dbOptions}
+			before := dirFiles(t, b.state)
+			if _, err := u.PlanRollback("", true, false); !errors.Is(err, upgrade.ErrRotationUnfinished) || !strings.Contains(err.Error(), "rotate-keys --master") {
+				t.Errorf("plan: %v", err)
+			}
+			if err := u.Rollback(context.Background(), &upgrade.RollbackPlan{Dir: filepath.Join(b.backups, "20261203T000000Z"), Server: true}); !errors.Is(err, upgrade.ErrRotationUnfinished) {
+				t.Errorf("rollback: %v", err)
+			}
+			if !mapsEqual(dirFiles(t, b.state), before) {
+				t.Error("the state folder changed")
+			}
+			if _, err := b.rotate(answers(madeUpNextMaster)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := u.PlanRollback("", true, false); errors.Is(err, upgrade.ErrRotationUnfinished) {
+				t.Errorf("still refused once finished: %v", err)
+			}
+		})
+	}
+}

@@ -47,8 +47,8 @@ func (b *box) opens(t *testing.T, dir string) error {
 }
 
 // An upgrade backup from before a rotation of the master key still rolls
-// back, before its files are rewrapped (the old key kept in the state folder)
-// and after, and the box keeps its new key.
+// back once its files are rewrapped, and the box keeps its new key; before,
+// while the rotation is unfinished, a rollback is refused.
 func TestMasterRotationKeepsRollbacks(t *testing.T) {
 	for _, rewrapped := range []bool{false, true} {
 		t.Run(fmt.Sprint("rewrapped ", rewrapped), func(t *testing.T) {
@@ -66,6 +66,13 @@ func TestMasterRotationKeepsRollbacks(t *testing.T) {
 				}
 			}
 			u := b.upgrader(true, false)
+			if !rewrapped {
+				// Unfinished: refused until rotate-keys --master is done.
+				if _, err := u.PlanRollback("", false, false); !errors.Is(err, ErrRotationUnfinished) {
+					t.Fatalf("a rollback during the rotation: %v", err)
+				}
+				return
+			}
 			rp, err := u.PlanRollback("", false, false)
 			must(t, err)
 			must(t, u.Rollback(context.Background(), rp))
