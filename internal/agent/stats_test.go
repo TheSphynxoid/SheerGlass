@@ -109,8 +109,8 @@ func TestStatsNeverHoldsUpWork(t *testing.T) {
 	rt := &statsRuntime{fakeRuntime: &fakeRuntime{}}
 	dir := t.TempDir()
 	a := newTestAgent(t, fs.srv.URL, dir, rt)
-	clk := clock.NewFake(time.Now())
-	a.statsClock = clk
+	clk, tclk := clock.NewFake(time.Now()), clock.NewFake(time.Now())
+	a.statsClock, a.statsTimeoutClock = clk, tclk
 	var mu sync.Mutex
 	var logs []string
 	a.Logf = func(f string, args ...any) {
@@ -133,11 +133,17 @@ func TestStatsNeverHoldsUpWork(t *testing.T) {
 	// Rounds that fail, all within the hour: one line. Each poll of the
 	// condition moves the clock on by one round's time; 3 rounds' worth (a
 	// minute and a half) stays well within the hour.
-	advanced := time.Duration(0)
+	// A round's request hangs at the metrics store until its own timer (on
+	// tclk) ends it, which the test moves only once the request has arrived:
+	// nothing here depends on how fast the machine is.
+	advanced, ended := time.Duration(0), int32(0)
 	runFor(t, a, func() bool {
 		if got.Load() < 3 || count(rt.appliedGens(), 2) < 1 || logged() < 1 {
-			// Only when the loop waits for its next round, so no move of the
-			// clock is lost while a round runs.
+			if got.Load() > ended && tclk.Waiting() > 0 {
+				tclk.Advance(a.statsTimeout)
+				ended++
+			}
+			// Only when the loop waits for its next round.
 			if clk.Waiting() > 0 && advanced < 30*time.Minute {
 				clk.Advance(statsEvery)
 				advanced += statsEvery

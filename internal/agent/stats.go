@@ -43,6 +43,7 @@ var statsLabels = []string{resolve.LabelManaged, resolve.LabelOrg, resolve.Label
 type statsSender struct {
 	a       *Agent
 	clk     clock.Clock
+	tclk    clock.Clock // times a round out
 	timeout time.Duration
 	http    *http.Client
 	mu      sync.Mutex
@@ -61,9 +62,14 @@ func (a *Agent) runStats(ctx context.Context) (stop func()) {
 	if timeout <= 0 {
 		timeout = statsTimeout
 	}
-	s := &statsSender{a: a, clk: a.statsClock, timeout: timeout, http: &http.Client{Timeout: timeout}}
+	// The round's own timer bounds it (round), on the agent's clock: the
+	// client has no deadline of its own.
+	s := &statsSender{a: a, clk: a.statsClock, tclk: a.statsTimeoutClock, timeout: timeout, http: &http.Client{}}
 	if s.clk == nil {
 		s.clk = clock.Real
+	}
+	if s.tclk == nil {
+		s.tclk = s.clk
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -85,8 +91,17 @@ func (a *Agent) runStats(ctx context.Context) (stop func()) {
 
 // round measures and sends once; a failure is logged once an hour.
 func (s *statsSender) round(ctx context.Context, r runtime.StatsReader, t model.StatsTarget) {
-	rctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
+	rctx, cancel := context.WithCancel(ctx)
+	timer := s.tclk.NewTimer(s.timeout)
+	ended := make(chan struct{})
+	go func() {
+		select {
+		case <-timer.C():
+			cancel()
+		case <-ended:
+		}
+	}()
+	defer func() { close(ended); timer.Stop(); cancel() }()
 	err := s.send(rctx, r, t)
 	if err == nil || ctx.Err() != nil {
 		return

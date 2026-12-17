@@ -154,6 +154,9 @@ type Agent struct {
 	// statsTimeout bounds one round (statsTimeout when 0).
 	statsClock   clock.Clock
 	statsTimeout time.Duration
+	// statsTimeoutClock times a round out (statsClock when nil): a test
+	// moves it apart from the rounds' schedule.
+	statsTimeoutClock clock.Clock
 	// imageUptime is the uptime the record checks its clock against
 	// (uptime when nil, unless imageClock is set: then none).
 	imageUptime func() (boot string, up time.Duration)
