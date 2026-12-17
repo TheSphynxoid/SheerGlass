@@ -166,11 +166,9 @@ var notSwept = []struct{ why, entries string }{
 		route POST /v1/nodes/{id}/copies/{copy}
 		route POST /v1/nodes/{id}/imports
 		route POST /v1/nodes/{id}/logs/{req}`},
-	{"not yet swept, held meanwhile by their own guards: a move reseals every column (TestRehomeResealsEveryColumn, TestMoveNeverLogsSecrets); an import's spec and result are sealed (imports.spec_enc, result_enc); a copy streams and stores nothing (copy.go's copyTable); a hold keeps its request sealed and masked (approval_holds.masked_request_enc, TestOAuthPathsNeverLogSecrets)", `
-		method MoveApp
+	{"not yet swept, held meanwhile by their own guards: an import's spec and result are sealed (imports.spec_enc, result_enc); a copy streams and stores nothing (copy.go's copyTable); a hold keeps its request sealed and masked (approval_holds.masked_request_enc, TestOAuthPathsNeverLogSecrets)", `
 		method Import
 		method CopyOut
 		method ApproveHold
-		route POST /v1/apps/{app}/move
 		route POST /v1/apps/{app}/resources/{resource}/import`},
 }

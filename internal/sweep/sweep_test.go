@@ -3,6 +3,7 @@ package sweep
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -201,6 +202,7 @@ type sweepBox struct {
 	docker             *fakeDocker
 	serverLog, agentLg *buffer
 	stopAgent          func()
+	nodeID             string
 	did                map[string]bool
 }
 
@@ -259,6 +261,7 @@ func newSweepBox(t *testing.T, m *Marker) *sweepBox {
 		t.Fatal(err)
 	}
 	b.did["route POST /v1/nodes/register"] = true
+	b.nodeID = reg.NodeID
 	a := agent.New(api.NewClient(b.hs.URL, reg.NodeToken), reg.NodeID, b.agentDir, b.docker)
 	a.PollTimeout, a.Backoff, a.MaxBackoff = time.Second, 10*time.Millisecond, 100*time.Millisecond
 	a.Logf = func(format string, args ...any) { fmt.Fprintf(b.agentLg, format+"\n", args...) }
@@ -309,6 +312,7 @@ var sweepCalls = []string{
 	"route POST /v1/nodes/{id}/runs/{run}/finish", "route POST /v1/nodes/{id}/report",
 	"method RevealSecret", "route POST /v1/apps/{app}/secrets/{name}/reveal",
 	"method CreateChannel", "route POST /v1/notify/channels", "method RenameApp", "route POST /v1/apps/{app}/rename",
+	"method MoveApp", "route POST /v1/apps/{app}/move",
 	"route POST /v1/nodes/register",
 }
 
@@ -339,6 +343,8 @@ func TestSecretSweep(t *testing.T) {
 		_, err := cl.Deploy(ctx, "shop", spec, nil)
 		return err
 	})
+	// A pipe: the secret copied into another app's vault, by reference.
+	b.step(t, []string{"pipe"}, func() error { return cl.CopySecret(ctx, "blog", "API_KEY", "shop/API_KEY") })
 	b.appliedWith(t, "LITERAL="+pl)
 	b.appliedWith(t, "API_KEY="+mk)
 	b.step(t, []string{"method SetEnv", "route PUT /v1/apps/{app}/env/{name}"}, func() error { return cl.SetEnv(ctx, "shop", "web.OVERRIDE", pl) })
@@ -433,20 +439,45 @@ func TestSecretSweep(t *testing.T) {
 		}
 	}
 
-	for _, c := range sweepCalls {
-		if !b.did[c] {
-			t.Errorf("%s is listed as swept and was not called", c)
-		}
-	}
 	if !strings.Contains(b.docker.env(), mk) || !strings.Contains(b.docker.env(), pl) {
 		t.Fatal("the node never got the marker: the sweep proves nothing")
 	}
 
+	// An app member: a viewer of store alone, with a token of its own.
+	memberTok := b.appMember(t, "store")
 	found := map[*Marker][]Finding{}
-	b.m = m
-	found[m] = b.getRoutes(t, "store", runID)
-	b.m = p
-	found[p] = b.getRoutes(t, "store", runID)
+	readAll := func(toks ...string) {
+		for _, tok := range toks {
+			b.m = m
+			found[m] = append(found[m], b.getRoutes(t, tok, "store", runID)...)
+			b.m = p
+			found[p] = append(found[p], b.getRoutes(t, tok, "store", runID)...)
+		}
+	}
+	readAll(b.ownerTok, memberTok)
+	// A move into another organisation, by an operator who owns both: every
+	// sealed value of the app is sealed again under its keys. Then its routes
+	// there are read too.
+	var acmeTok string
+	b.step(t, []string{"method MoveApp", "route POST /v1/apps/{app}/move"}, func() error {
+		var err error
+		acmeTok, err = b.moveAway(t, "store")
+		return err
+	})
+	readAll(acmeTok)
+	// The keys are rotated again, after the move.
+	if _, err := b.st.StartRotation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		left, err := b.st.RotateStep(ctx, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left == 0 {
+			break
+		}
+	}
 	b.stopAgent()
 	for _, mm := range []*Marker{m, p} {
 		found[mm] = append(found[mm], mm.Find("the server's log", b.serverLog.Bytes())...)
@@ -491,6 +522,11 @@ func TestSecretSweep(t *testing.T) {
 		a, _ := os.ReadFile(filepath.Join(b.agentDir, "assignment.json"))
 		t.Logf("assignment:\n%.3000s", a)
 	}
+	for _, c := range sweepCalls {
+		if !b.did[c] {
+			t.Errorf("%s is listed as swept and was not called", c)
+		}
+	}
 	// Kept for the tests of its values, which run after this one.
 	db, err := os.ReadFile(filepath.Join(b.stateDir, "state.db"))
 	if err != nil {
@@ -500,6 +536,88 @@ func TestSecretSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sweepDB = filepath.Join(keepDir, "state.db")
+}
+
+// moveAway moves app to a second organisation (an app moves at most once in
+// this release), through the API, as an operator who owns both, and returns
+// that operator's token there.
+func (b *sweepBox) moveAway(t *testing.T, app string) (string, error) {
+	t.Helper()
+	ctx := context.Background()
+	acme, err := b.st.CreateOrg(ctx, "acme", "Acme")
+	if err != nil {
+		return "", err
+	}
+	acc, err := b.st.CreateAccount(ctx, "olga", "hash", true)
+	if err != nil {
+		return "", err
+	}
+	if err := b.st.SetAccountTOTP(ctx, acc.ID, 2); err != nil {
+		return "", err
+	}
+	tok := func(org string) (string, error) {
+		sc := b.st.For(store.NewScope(org, store.AppSet{All: true}))
+		if err := sc.SetMember(ctx, acc.ID, "owner", ""); err != nil {
+			return "", err
+		}
+		t := "olga-" + New().Value
+		sum := sha256.Sum256([]byte(t))
+		_, err := sc.PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: org, AccountID: acc.ID,
+			Kind: "personal", Name: "laptop", Scopes: []string{"admin"}})
+		return t, err
+	}
+	here, err := tok(api.DefaultOrg)
+	if err != nil {
+		return "", err
+	}
+	there, err := tok(acme.ID)
+	if err != nil {
+		return "", err
+	}
+	if err := b.st.GrantNode(ctx, b.nodeID, acme.ID, "test", time.Now()); err != nil {
+		return "", err
+	}
+	move := func(token, from, to string) error {
+		cl := api.NewClient(b.hs.URL, token)
+		var plan *api.MovePlan
+		testwait.ForErr(t, "a move's plan", func() error {
+			var err error
+			plan, err = cl.PlanMove(ctx, from, to, "")
+			return err
+		})
+		_, err := cl.MoveApp(ctx, from, to, "", plan.Digest)
+		return err
+	}
+	if err := move(here, app, "acme"); err != nil {
+		return "", fmt.Errorf("to acme: %w", err)
+	}
+	return there, nil
+}
+
+// appMember makes an account that is a viewer of app alone, and a token of
+// it, as SheerGlass stores one (the hash of a random token).
+func (b *sweepBox) appMember(t *testing.T, app string) string {
+	t.Helper()
+	ctx := context.Background()
+	sc := b.st.For(store.NewScope(api.DefaultOrg, store.AppSet{All: true}))
+	acc, err := b.st.CreateAccount(ctx, "vera", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appID, err := sc.AppIDByName(ctx, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.SetBindings(ctx, acc.ID, []store.RoleBinding{{RoleID: "viewer", ScopeKind: store.ScopeKindApp, ScopeID: appID}}); err != nil {
+		t.Fatal(err)
+	}
+	tok := "vera-" + New().Value
+	sum := sha256.Sum256([]byte(tok))
+	if _, err := sc.PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: api.DefaultOrg, AccountID: acc.ID,
+		Kind: "personal", Name: "laptop", Scopes: []string{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	return tok
 }
 
 // sweepDB is the database TestSecretSweep left, for the tests of its values,
@@ -521,7 +639,7 @@ var pathParam = regexp.MustCompile(`\{[a-z$]*\}`)
 
 // getRoutes reads every GET route as the owner and returns where the marker
 // is, by route.
-func (b *sweepBox) getRoutes(t *testing.T, app, runID string) []Finding {
+func (b *sweepBox) getRoutes(t *testing.T, tok, app, runID string) []Finding {
 	t.Helper()
 	fill := map[string]string{"{app}": app, "{name}": "API_KEY", "{node}": "box", "{job}": "nightly", "{id}": runID,
 		"{service}": "web", "{org}": api.DefaultOrg, "{slug}": api.DefaultOrg, "{$}": ""}
@@ -540,7 +658,7 @@ func (b *sweepBox) getRoutes(t *testing.T, app, runID string) []Finding {
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, b.hs.URL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+b.ownerTok)
+		req.Header.Set("Authorization", "Bearer "+tok)
 		res, err := http.DefaultClient.Do(req)
 		if err == nil {
 			body, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
@@ -556,7 +674,7 @@ func (b *sweepBox) getRoutes(t *testing.T, app, runID string) []Finding {
 		}
 		cancel()
 	}
-	if read < 20 {
+	if read < 10 {
 		t.Errorf("only %d GET routes answered: the sweep read little", read)
 	}
 	return out
