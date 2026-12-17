@@ -290,7 +290,7 @@ func TestBindTakesItBackWhenTheServerHasNoCredential(t *testing.T) {
 	b.unchanged(t)
 }
 
-var bindSteps = []string{"encrypted", "installed", "restarted", "file removed"}
+var bindSteps = []string{"encrypted", "installed", "restarted", "key file aside", "key file zeroed", "file removed"}
 
 // Stopped at every step, master.key goes only after a start with the
 // credential; the server starts each time, and the next run finishes.
@@ -309,7 +309,7 @@ func TestBindInterruptedAnywhere(t *testing.T) {
 				t.Fatalf("it wasn't stopped there: %v\n%s", err, out)
 			}
 			_, fileErr := os.Stat(filepath.Join(b.state, masterKeyFile))
-			if step != "file removed" && fileErr != nil {
+			if (step == "encrypted" || step == "installed" || step == "restarted") && fileErr != nil {
 				t.Errorf("master.key went before a start with the credential: %v", fileErr)
 			}
 			if err := b.start(false); err != nil {
@@ -318,15 +318,19 @@ func TestBindInterruptedAnywhere(t *testing.T) {
 			if p, err := startup.Read(b.state); err != nil || p.Phase != startup.Ready {
 				t.Fatalf("the server wouldn't start: %+v, %v", p, err)
 			}
-			if step == "file removed" {
-				b.bound(t)
-				return
-			}
 			b.typed(b.master)
-			if said, err := b.bind(); err != nil {
+			said, err := b.bind()
+			if fileErr != nil {
+				// The file went: bound already, and the next run says so and
+				// removes what the stopped one left beside it.
+				if err == nil || !strings.Contains(err.Error(), "already") {
+					t.Fatalf("the next run: %v\n%s", err, said)
+				}
+			} else if err != nil {
 				t.Fatalf("the next run: %v\n%s", err, said)
 			}
 			b.bound(t)
+			noAside(t, b.state)
 		})
 	}
 }
@@ -383,5 +387,40 @@ func TestCommandsWithABoundKey(t *testing.T) {
 	}
 	if !mapsEqual(dirFiles(t, b.state), before) {
 		t.Error("serve changed the state folder")
+	}
+}
+
+// noAside fails when a key file set aside for removal is left.
+func noAside(t *testing.T, dir string) {
+	t.Helper()
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".removing") {
+			t.Errorf("%s is left", e.Name())
+		}
+	}
+}
+
+// Stopped while it removes master.key, bind-key --undo of a box whose file
+// is gone still works; a zeroed file is never taken for the key.
+func TestUndoAfterAStoppedRemoval(t *testing.T) {
+	b := newBindBox(t)
+	b.typed(b.master)
+	if _, err := b.bind(); err != nil {
+		t.Fatal(err)
+	}
+	// What an overwrite stopped before its unlink would leave under the name.
+	if err := os.WriteFile(filepath.Join(b.state, masterKeyFile), make([]byte, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadMasters(b.state); err == nil {
+		t.Error("a zeroed master.key was taken for the key")
+	}
+	b.typed(b.master)
+	if said, err := b.bind("--undo"); err != nil {
+		t.Fatalf("undo over a zeroed file: %v\n%s", err, said)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b.state, masterKeyFile)); !bytes.Equal(got, b.master) {
+		t.Error("master.key isn't the key")
 	}
 }

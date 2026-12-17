@@ -38,3 +38,15 @@ func TestLoadMasterKeyWithNext(t *testing.T) {
 		t.Errorf("a damaged next key: %v", err)
 	}
 }
+
+// A key of 32 zero bytes is what an overwrite that was stopped leaves: it is
+// never taken for a key.
+func TestReadMasterKeyRefusesZeros(t *testing.T) {
+	p := filepath.Join(t.TempDir(), MasterKeyFile)
+	if err := os.WriteFile(p, make([]byte, KeySize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadMasterKey(p); err == nil || !strings.Contains(err.Error(), "zero") {
+		t.Errorf("err = %v", err)
+	}
+}

@@ -129,8 +129,8 @@ func chownLike(ref string, paths ...string) error {
 	return nil
 }
 
-// keyEnv is masterkey.System; tests replace it.
-var keyEnv = masterkey.System
+// KeyEnv is masterkey.System; tests replace it.
+var KeyEnv = masterkey.System
 
 // LoadMasterKey reads the master key at path, as root, from a folder that the
 // server's user owns: only a regular file of the key's size is read, so that a
@@ -143,7 +143,7 @@ func LoadMasterKey(path string) ([]byte, error) {
 	f, err := openNoBlock(path)
 	if errors.Is(err, os.ErrNotExist) && filepath.Base(path) == secrets.MasterKeyFile {
 		if _, berr := os.Lstat(filepath.Join(filepath.Dir(path), masterkey.BoundFile)); berr == nil {
-			env := keyEnv()
+			env := KeyEnv()
 			env.CredentialsDir = "" // root opens it itself
 			k, err := env.Load(filepath.Dir(path))
 			if err != nil {
@@ -171,6 +171,9 @@ func LoadMasterKey(path string) ([]byte, error) {
 	n, err := io.ReadFull(f, b)
 	if !errors.Is(err, io.ErrUnexpectedEOF) || n != atrest.KeySize {
 		return nil, fmt.Errorf("the master key %s changed while it was read", path)
+	}
+	if secrets.IsZeroKey(b[:n]) {
+		return nil, fmt.Errorf("the master key %s holds only zero bytes, which a stopped overwrite leaves: remove it", path)
 	}
 	return b[:n], nil
 }

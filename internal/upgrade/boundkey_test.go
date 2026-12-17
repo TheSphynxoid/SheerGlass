@@ -31,10 +31,10 @@ func (fileCreds) HasTPM(context.Context) bool { return true }
 func (b *box) bindLive(t *testing.T) {
 	t.Helper()
 	etc := t.TempDir()
-	oldCred, oldDir, oldEnv := masterkey.CredPath, masterkey.DropInDir, keyEnv
-	t.Cleanup(func() { masterkey.CredPath, masterkey.DropInDir, keyEnv = oldCred, oldDir, oldEnv })
+	oldCred, oldDir, oldEnv := masterkey.CredPath, masterkey.DropInDir, KeyEnv
+	t.Cleanup(func() { masterkey.CredPath, masterkey.DropInDir, KeyEnv = oldCred, oldDir, oldEnv })
 	masterkey.CredPath, masterkey.DropInDir = filepath.Join(etc, "master.cred"), filepath.Join(etc, "sheerglassd.service.d")
-	keyEnv = func() masterkey.Env { return masterkey.Env{Root: true, Creds: fileCreds{}} }
+	KeyEnv = func() masterkey.Env { return masterkey.Env{Root: true, Creds: fileCreds{}} }
 	must(t, os.WriteFile(masterkey.CredPath, fixtureMaster, 0o600))
 	must(t, os.MkdirAll(masterkey.DropInDir, 0o755))
 	must(t, os.WriteFile(masterkey.DropIn(), []byte(masterkey.DropInContent(masterkey.CredPath)), 0o644))

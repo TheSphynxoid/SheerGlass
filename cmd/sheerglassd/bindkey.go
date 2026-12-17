@@ -62,6 +62,9 @@ func runBindKey(args []string, out io.Writer) error {
 		return errors.New("bind-key: run it as root (sudo): it writes the credential and systemd's drop-in. Nothing was changed")
 	}
 	ctx := context.Background()
+	if err := finishRemovals(cfg.StateDir); err != nil {
+		return fmt.Errorf("bind-key: %w", err)
+	}
 	if *undo {
 		return unbindKey(ctx, cfg, env, out)
 	}
@@ -193,7 +196,8 @@ Type the recovery key to go on.
 	}
 	bindStep("restarted")
 	if err := bindHealth(ctx, dir, since); err != nil {
-		return undo(fmt.Errorf("the server didn't start with the key from the TPM: %w", err))
+		return undo(fmt.Errorf("the server didn't start with the key from the TPM: %w (a server that is only slow to become ready, after a long migration, say, "+
+			"gets this too: nothing is lost; run bind-key again once it starts quickly)", err))
 	}
 	if err := removeKeyFile(keyPath); err != nil {
 		return fmt.Errorf("bind-key: the key is bound and the server runs with it, but %s could not be removed: %w; remove it by hand", keyPath, err)
@@ -236,9 +240,31 @@ func healthyWithTPM(ctx context.Context, stateDir string, since time.Time) error
 	}
 }
 
-// removeKeyFile overwrites the key file with zeros, flushes it, and removes it.
+// removeKeyFile removes a key file: it is first renamed aside, to a name no
+// reader looks at, then overwritten with zeros, flushed and removed. So a stop
+// at any point never leaves zeros, or a key half gone, under the key's name.
+// (On an SSD or a copy-on-write file system the old blocks may stay all the
+// same: install.md says so.)
 func removeKeyFile(path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	aside := asideName(path)
+	if err := os.Rename(path, aside); err != nil {
+		return err
+	}
+	if err := syncFolder(filepath.Dir(path)); err != nil {
+		return err
+	}
+	keyFileStep("key file aside")
+	return eraseAside(aside)
+}
+
+// asideName is where removeKeyFile puts path before it erases it.
+func asideName(path string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".removing")
+}
+
+// eraseAside overwrites a file set aside with zeros and removes it.
+func eraseAside(aside string) error {
+	f, err := os.OpenFile(aside, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -252,10 +278,32 @@ func removeKeyFile(path string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil {
+	keyFileStep("key file zeroed")
+	if err := os.Remove(aside); err != nil {
 		return err
 	}
-	return syncFolder(filepath.Dir(path))
+	return syncFolder(filepath.Dir(aside))
+}
+
+// finishRemovals erases the key files that a stopped removeKeyFile set aside
+// in dir: their removal was decided before it was stopped.
+func finishRemovals(dir string) error {
+	for _, n := range []string{masterKeyFile, secrets.NextMasterKeyFile} {
+		aside := asideName(filepath.Join(dir, n))
+		if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := eraseAside(aside); err != nil {
+			return fmt.Errorf("erase %s, which a stopped run set aside: %w", aside, err)
+		}
+	}
+	return nil
+}
+
+// keyFileStep is bindAt and rotateAt, for the steps of removeKeyFile.
+func keyFileStep(name string) {
+	bindStep(name)
+	rotateStep(name)
 }
 
 // unbindKey is bind-key --undo: master.key is written back from the recovery
@@ -288,12 +336,21 @@ func unbindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, out i
 			return fmt.Errorf("bind-key --undo: %s is there and is another key; nothing was changed", keyPath)
 		}
 	} else {
+		if b, rerr := os.ReadFile(keyPath); rerr == nil && len(b) == secrets.KeySize && secrets.IsZeroKey(b) {
+			// What a stopped overwrite left: never a key.
+			if err := os.Remove(keyPath); err != nil {
+				return fmt.Errorf("bind-key --undo: %w. Nothing was changed", err)
+			}
+		}
 		tmp := keyPath + ".undo"
 		os.Remove(tmp)
 		if err := secrets.WriteMasterKey(tmp, key); err != nil {
 			return fmt.Errorf("bind-key --undo: %w. Nothing was changed", err)
 		}
-		_ = upgrade.ChownLike(dir, tmp)
+		if err := rotateChown(dir, tmp); err != nil {
+			os.Remove(tmp)
+			return fmt.Errorf("bind-key --undo: give %s the owner of %s: %w. Nothing was changed", tmp, dir, err)
+		}
 		if err := os.Rename(tmp, keyPath); err != nil {
 			os.Remove(tmp)
 			return fmt.Errorf("bind-key --undo: %w. Nothing was changed", err)

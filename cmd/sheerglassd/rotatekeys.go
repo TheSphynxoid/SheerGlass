@@ -196,6 +196,9 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	if err := rotateChown(dir, keyPath, nextPath, oldPath); err != nil {
 		return fmt.Errorf("rotate-keys --master: give the key files the owner of %s: %w. Nothing was changed", dir, err)
 	}
+	if err := finishRemovals(dir); err != nil {
+		return fmt.Errorf("rotate-keys --master: %w", err)
+	}
 	in := bufio.NewReader(stdin)
 	u := &upgrade.Upgrader{Paths: upgrade.Paths{Backups: backups, MasterKey: keyPath, StateDB: filepath.Join(dir, stateDB)}, Log: out, DBOptions: dbOptions}
 
@@ -223,6 +226,7 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			return fmt.Errorf("rotate-keys --master: %w", err)
 		}
 		next := keys.next
+		resumed := next != nil
 		if next == nil {
 			fmt.Fprint(out, `This makes a new master key, and with it a new recovery key.
 
@@ -252,10 +256,28 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 		current = keys.current
 		defer clear(current)
 		defer clear(next)
-		if err := rotateDatabase(ctx, cfgPath, cfg, current, next, in, out, oldPath, nextPath, keyPath); err != nil {
-			return err
+		if resumed && subtle.ConstantTimeCompare(current, next) == 1 {
+			// The key in place is the next one already: a bound rotation put
+			// it into the credential and was stopped before master.key.next
+			// went. The old key is in master.key.old.enc, which stays as it is.
+			b, err := os.ReadFile(oldPath)
+			if err != nil {
+				return fmt.Errorf("rotate-keys --master: the new key is in place, but %s can't be read: %w", oldPath, err)
+			}
+			if old, err = upgrade.OpenOldMasterKey(b, current); err != nil {
+				return fmt.Errorf("rotate-keys --master: %s: %w", oldPath, err)
+			}
+			defer clear(old)
+			if err := removeKeyFile(nextPath); err != nil {
+				return fmt.Errorf("rotate-keys --master: %w; run it again", err)
+			}
+			rotateStep("new key in place")
+		} else {
+			if err := rotateDatabase(ctx, cfgPath, cfg, current, next, in, out, oldPath, nextPath, keyPath); err != nil {
+				return err
+			}
+			current, old = next, current
 		}
-		current, old = next, current
 	}
 	if err := u.RewrapBackups(ctx, old, current); err != nil {
 		return fmt.Errorf("rotate-keys --master: the new master key is in place, but not every upgrade backup is moved to it yet: %w. "+
@@ -334,12 +356,26 @@ is lost):
 			fmt.Fprintf(out, "warning: the rotation could not be recorded in the audit log: %v\n", err)
 		}
 	}
-	enc, err := upgrade.SealOldMasterKey(current, next)
-	if err == nil {
-		err = upgrade.WriteAtomic(oldPath, enc, 0o600)
-	}
-	if err != nil {
-		return fmt.Errorf("rotate-keys --master: keep the old key: %w; run it again", err)
+	// master.key.old.enc is written once, and never over another key than
+	// the one it holds: it may be the only copy of the old key on the box.
+	if b, err := os.ReadFile(oldPath); err == nil {
+		kept, err := upgrade.OpenOldMasterKey(b, next)
+		same := err == nil && subtle.ConstantTimeCompare(kept, current) == 1
+		clear(kept)
+		if !same {
+			return fmt.Errorf("rotate-keys --master: %s holds another key than the one in use (%v); it is left as it is, and nothing more is done. "+
+				"Keep the file and the old recovery key", oldPath, err)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		enc, err := upgrade.SealOldMasterKey(current, next)
+		if err == nil {
+			err = upgrade.WriteAtomic(oldPath, enc, 0o600)
+		}
+		if err != nil {
+			return fmt.Errorf("rotate-keys --master: keep the old key: %w; run it again", err)
+		}
+	} else {
+		return fmt.Errorf("rotate-keys --master: %w", err)
 	}
 	if err := rotateChown(cfg.StateDir, oldPath); err != nil {
 		return fmt.Errorf("rotate-keys --master: give %s its owner: %w; run it again", oldPath, err)
@@ -351,6 +387,7 @@ is lost):
 		if err := replaceCredential(ctx, keyEnv(), next); err != nil {
 			return fmt.Errorf("rotate-keys --master: put the new key into the TPM's credential: %w; run it again", err)
 		}
+		rotateStep("credential replaced")
 		if err := removeKeyFile(nextPath); err != nil {
 			return fmt.Errorf("rotate-keys --master: %w; run it again", err)
 		}

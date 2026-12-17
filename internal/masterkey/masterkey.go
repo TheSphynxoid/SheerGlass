@@ -145,7 +145,7 @@ func (e Env) Load(stateDir string) (Keys, error) {
 		return Keys{}, fmt.Errorf("%w (%s), and %s can't be opened: %v. Nothing was opened or made. %s",
 			ErrBound, filepath.Join(stateDir, BoundFile), CredPath, err, way)
 	}
-	if len(b) != secrets.KeySize {
+	if len(b) != secrets.KeySize || secrets.IsZeroKey(b) {
 		clear(b)
 		return Keys{}, fmt.Errorf("%w, and %s holds no master key. %s", ErrBound, CredPath, way)
 	}
@@ -165,9 +165,9 @@ func readKey(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(b) != secrets.KeySize {
+	if len(b) != secrets.KeySize || secrets.IsZeroKey(b) {
 		clear(b)
-		return nil, fmt.Errorf("it has %d bytes, want %d", len(b), secrets.KeySize)
+		return nil, fmt.Errorf("it holds no key (%d bytes)", len(b))
 	}
 	return b, nil
 }

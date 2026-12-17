@@ -113,7 +113,22 @@ func ReadMasterKey(path string) ([]byte, error) {
 	if len(b) != KeySize {
 		return nil, fmt.Errorf("secrets: master key file %s has %d bytes, want %d", path, len(b), KeySize)
 	}
+	if IsZeroKey(b) {
+		return nil, fmt.Errorf("secrets: master key file %s holds only zero bytes: what an overwrite that was stopped leaves, never a key. "+
+			"Remove it; if it was the only copy, put the key back from the recovery key", path)
+	}
 	return b, nil
+}
+
+// IsZeroKey reports whether key is all zero bytes: what a stopped overwrite
+// leaves, never a key.
+func IsZeroKey(key []byte) bool {
+	for _, c := range key {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // LoadMasterKey reads the master key in stateDir and, while a rotation of it

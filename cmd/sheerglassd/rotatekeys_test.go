@@ -19,6 +19,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
@@ -241,6 +242,9 @@ func killedRotation(t *testing.T) {
 	b := &rotBox{box: &box{cfg: os.Getenv("SG_ROTATE_KILL_CFG")}, backups: os.Getenv("SG_ROTATE_KILL_BACKUPS"),
 		lock: os.Getenv("SG_ROTATE_KILL_LOCK"), restarts: &fakeRestarts{}}
 	b.replace(t)
+	if etc := os.Getenv("SG_ROTATE_BOUND"); etc != "" {
+		bindRotBox(t, b, etc)
+	}
 	at := os.Getenv("SG_ROTATE_KILL_AT")
 	rotateAt = func(step string) {
 		if step == at {
@@ -512,5 +516,91 @@ func TestRotationAuditedOnceAfterAKill(t *testing.T) {
 	}
 	if n := countAudit(t, b.state, madeUpNextMaster, "keys.rotated"); n != 1 {
 		t.Errorf("keys.rotated %d times", n)
+	}
+}
+
+// bindRotBox binds b's key to a made-up TPM whose files are in etc: the
+// credential, the drop-in and the marker; master.key goes (when it is there).
+func bindRotBox(t *testing.T, b *rotBox, etc string) {
+	t.Helper()
+	creds := &tpmCreds{version: 257}
+	oldEnv, oldUEnv, oldCred, oldDrop := keyEnv, upgrade.KeyEnv, masterkey.CredPath, masterkey.DropInDir
+	t.Cleanup(func() {
+		keyEnv, upgrade.KeyEnv, masterkey.CredPath, masterkey.DropInDir = oldEnv, oldUEnv, oldCred, oldDrop
+	})
+	keyEnv = func() masterkey.Env { return masterkey.Env{Root: true, Creds: creds} }
+	upgrade.KeyEnv = keyEnv
+	masterkey.CredPath, masterkey.DropInDir = filepath.Join(etc, "master.cred"), filepath.Join(etc, "sheerglassd.service.d")
+	state := filepath.Join(filepath.Dir(b.cfg), "state")
+	if _, err := os.Stat(masterkey.CredPath); err == nil {
+		return // the parent bound it
+	}
+	if err := os.MkdirAll(etc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	key, err := secrets.ReadMasterKey(filepath.Join(state, masterKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := creds.Encrypt(context.Background(), masterkey.CredName, key, masterkey.CredPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, masterkey.BoundFile), []byte("bound\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(state, masterKeyFile)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A rotation of a key bound to the TPM, stopped at every step, also between
+// putting the new key into the credential and removing master.key.next, and
+// inside that removal: the server starts, every backup opens with the box's
+// keys, the old key is never lost, and the next run finishes.
+func TestBoundMasterRotationInterruptedAnywhere(t *testing.T) {
+	if os.Getenv("SG_ROTATE_KILL_CFG") != "" {
+		killedRotation(t)
+		return
+	}
+	steps := []string{"next written", "data keys rewrapped", "old key kept", "credential replaced", "key file aside", "key file zeroed",
+		"new key in place", "server restarted", "backups rewrapped"}
+	for _, step := range steps {
+		t.Run(step, func(t *testing.T) {
+			b := newRotBox(t)
+			etc := filepath.Join(t.TempDir(), "etc")
+			bindRotBox(t, b, etc)
+			cmd := exec.Command(os.Args[0], "-test.run=^TestBoundMasterRotationInterruptedAnywhere$")
+			cmd.Env = append(os.Environ(), "SG_ROTATE_KILL_CFG="+b.cfg, "SG_ROTATE_KILL_AT="+step, "SG_ROTATE_BOUND="+etc,
+				"SG_ROTATE_KILL_BACKUPS="+b.backups, "SG_ROTATE_KILL_LOCK="+b.lock)
+			if out, err := cmd.CombinedOutput(); !strings.Contains(fmt.Sprint(err), "77") {
+				t.Fatalf("not stopped: %v\n%s", err, out)
+			}
+			if err := b.starts(t); err != nil {
+				t.Fatalf("the server wouldn't start: %v", err)
+			}
+			masters, err := upgrade.BoxMasters(filepath.Join(b.state, masterKeyFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.backupsOpen(t, masters); err != nil {
+				t.Fatalf("a backup doesn't open: %v", err)
+			}
+			if said, err := b.rotate(answers(madeUpNextMaster)); err != nil {
+				t.Fatalf("the next run: %v\n%s", err, said)
+			}
+			keys, err := loadMasters(b.state)
+			if err != nil || !bytes.Equal(keys.current, madeUpNextMaster) || keys.from != masterkey.FromTPM {
+				t.Fatalf("after: %v", err)
+			}
+			for _, n := range []string{masterKeyFile, secrets.NextMasterKeyFile, secrets.OldMasterKeyFile} {
+				if _, err := os.Stat(filepath.Join(b.state, n)); err == nil {
+					t.Errorf("%s is left", n)
+				}
+			}
+			noAside(t, b.state)
+			if err := b.backupsOpen(t, [][]byte{madeUpNextMaster}); err != nil {
+				t.Errorf("a backup doesn't open with the new key: %v", err)
+			}
+		})
 	}
 }
