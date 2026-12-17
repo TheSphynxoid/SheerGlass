@@ -17,6 +17,11 @@ var plainWords = map[string]BadgeKind{
 	"Saved": BadgeOK, "Not applied": BadgeWarn, "Not seen by the token": BadgeWarn,
 	"0 restarting": BadgeNeutral, "0 failed": BadgeNeutral,
 	"Chain verified": BadgeOK, "Chain broken at #": BadgeErr,
+	// The running version's security (security.go): "Not known" is a
+	// warning, never "safe".
+	"Security": BadgeErr, "Affected": BadgeErr, "No known problem": BadgeOK, "Not known": BadgeWarn,
+	// The box's last release check (updates.go).
+	"Checking": BadgeAccent, "Finished": BadgeOK, "Not started": BadgeErr,
 }
 
 // computedBadges are the badges whose word is not written where they stand,

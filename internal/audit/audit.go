@@ -350,7 +350,7 @@ func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, er
 // when its action is in none of these families.
 var OrgActionFamilies = []string{
 	"account", "approval", "auth", "cleanup", "dns", "host", "invite", "member", "node", "notify", "oauth", "operator",
-	"org", "platform", "ps", "recovery_key", "settings", "signin", "token", "tunnel", "ui", "upgrade",
+	"org", "platform", "ps", "recovery_key", "session", "settings", "signin", "token", "tunnel", "ui", "upgrade",
 }
 
 // legacyMatch is the condition, on an audit row, that it is from before
