@@ -136,7 +136,9 @@ func TestStatsNeverHoldsUpWork(t *testing.T) {
 	advanced := time.Duration(0)
 	runFor(t, a, func() bool {
 		if got.Load() < 3 || count(rt.appliedGens(), 2) < 1 || logged() < 1 {
-			if advanced < 30*time.Minute {
+			// Only when the loop waits for its next round, so no move of the
+			// clock is lost while a round runs.
+			if clk.Waiting() > 0 && advanced < 30*time.Minute {
 				clk.Advance(statsEvery)
 				advanced += statsEvery
 			}
