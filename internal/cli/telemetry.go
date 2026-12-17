@@ -40,7 +40,11 @@ func (c *CLI) logs(ctx context.Context, args []string) error {
 	var ae *api.Error
 	if errors.As(err, &ae) && ae.Status == http.StatusForbidden && strings.Contains(ae.Message, "logs.read") {
 		// A viewer reads no app logs: they can carry the app's secrets.
-		return errors.New("your role can't read logs: a viewer doesn't, as an app's logs can carry its secrets; ask for the deployer role if you need them")
+		// Keep the API's status and code, so the exit code and --json stay
+		// those of a refusal; only the sentence is the CLI's own.
+		refused := *ae
+		refused.Message = "your role can't read logs: a viewer doesn't, as an app's logs can carry its secrets; ask for the deployer role if you need them"
+		return &refused
 	}
 	if err != nil {
 		return err

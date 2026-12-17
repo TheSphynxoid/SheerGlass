@@ -15,8 +15,9 @@ func TestLogsRefusedForTheRole(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		writeJSON(w, api.ErrorBody{Error: "forbidden: this needs the logs.read permission", Code: api.CodeForbidden})
 	})
-	if code := h.run("logs", "shop"); code == 0 {
-		t.Fatal("logs refused exits 0")
+	// The exit code is the one docs/agents.md gives a refusal (4).
+	if code := h.run("logs", "shop"); code != 4 {
+		t.Fatalf("logs refused exits %d, want 4", code)
 	}
 	if got := h.stderr.String(); !strings.Contains(got, "your role can't read logs") {
 		t.Errorf("stderr %q", got)
