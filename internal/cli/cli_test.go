@@ -855,3 +855,24 @@ func TestDeployOutsideGitSendsNoCommit(t *testing.T) {
 		t.Errorf("stdout = %q", h.stdout)
 	}
 }
+
+// A server that takes the connection and never answers (a server that can't
+// start, behind its socket) doesn't hold status up: after a bounded wait it
+// says so plainly, and where to look.
+func TestStatusDoesntWaitForever(t *testing.T) {
+	was := statusWait
+	statusWait = 50 * time.Millisecond
+	t.Cleanup(func() { statusWait = was })
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	done := make(chan int)
+	go func() { done <- h.run("status") }()
+	select {
+	case code := <-done:
+		if code == 0 || !strings.Contains(h.stderr.String(), "didn't answer") || !strings.Contains(h.stderr.String(), "systemctl status sheerglassd") {
+			t.Errorf("exit %d: %s", code, h.stderr)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("status still waits")
+	}
+}

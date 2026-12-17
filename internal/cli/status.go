@@ -2,14 +2,30 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 )
+
+// statusWait bounds how long status waits for the server's answer: a server
+// that can't start (its master key, say) stays behind its socket, which takes
+// the connection and never answers. A variable so tests need not wait.
+var statusWait = 30 * time.Second
+
+var errNoAnswer = errors.New("no answer in time")
+
+// noAnswer is status's error for a server that took the connection and said
+// nothing.
+func noAnswer(server string) error {
+	return fmt.Errorf("the server at %s took the connection but didn't answer within %s. A server that can't start does that: "+
+		"its socket waits for it. On the box, `systemctl status sheerglassd` and `journalctl -u sheerglassd -n 50` say why", termLine(server), statusWait)
+}
 
 // status prints the control plane's own backup state first, then the
 // warnings, then apps with their latest deployment, nodes, backups and
@@ -29,13 +45,20 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := cl.Status(ctx)
+	sctx, cancel := context.WithTimeoutCause(ctx, statusWait, errNoAnswer)
+	defer cancel()
+	st, err := cl.Status(sctx)
 	if err != nil {
+		if errors.Is(context.Cause(sctx), errNoAnswer) {
+			return noAnswer(shownServer(cl.BaseURL))
+		}
 		return err
 	}
 	// The audit log, compared with what this computer saw: one page at most,
 	// and quiet unless something is new or wrong.
-	if r := c.witness(ctx, cl, f, witness{onePage: true}); r.conflict != nil {
+	wctx, wcancel := context.WithTimeout(ctx, statusWait)
+	defer wcancel()
+	if r := c.witness(wctx, cl, f, witness{onePage: true}); r.conflict != nil {
 		fmt.Fprintln(c.Stderr, "! audit log: "+termSafe(r.conflict.Error())+". `sheerglass audit verify` says more.")
 	} else {
 		c.report(r, true)
