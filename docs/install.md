@@ -235,7 +235,15 @@ So:
   ("Upgrading"); one that you copied elsewhere stays as it is. SheerGlass's own
   backup of the database goes only to restic repositories, which encrypt; keep off-box restic repositories' passwords in
   the vault, not beside them;
-- anyone who is root on the box can read both files, and so every secret.
+- anyone who is root on the box can read both files, and so every secret;
+- encryption keeps the state from being read, not from being written. Whoever
+  can write the state folder (`state.db` and the files beside it), or can put
+  a snapshot of their own into the state's backup repository that is later
+  restored, can take control of SheerGlass and, through it, read every secret.
+  That has been so since accounts and tokens came (v0.8.0). Guard the right to
+  write both as closely as the master key: the state folder is the server's
+  user's and root's alone, and the state repository's password and the
+  recovery key give that right too.
 
 **What is left to do, in one place.** The platform's Encryption page (and
 `sheerglass platform encryption`, for operators) says whether old plain text is
@@ -551,15 +559,42 @@ recovery key alone opens it: write the target's `repo` down beside the
 recovery key, with whatever restic needs to reach it (for `s3:` the access
 keys, for `sftp:` the ssh key). See "Recovering a lost box".
 
-**Backup targets.** A target's `repo` is any repository restic reaches with
-its password alone: `sftp:` (the ssh key of the user the server or agent
-runs as) or `rest:` (a password in the URL is kept in the vault). A new
-`s3:` target is refused for now: SheerGlass doesn't yet give restic a
-bucket's access keys, so its backups would fail; a later release adds them.
-A target stored before is kept, but no backup to it can work: each attempt
-fails at once with that reason, raises `backup.failed`, and the Backups page,
-`sheerglass backup status` and `sheerglass status` show what it holds as
-failed. Move such a target to an `sftp:` or `rest:` repository.
+**Backup targets.** A target's `repo` is any restic repository. `sftp:`
+(the ssh key of the user the server or agent runs as) and `rest:` (a password
+in the URL is kept in the vault) need nothing more than the target's
+password. `s3:`, `b2:`, `azure:`, `gs:` and `swift:` also need the cloud's
+access keys, which SheerGlass doesn't keep: restic reads them from the
+environment it runs in.
+
+**Keys for a cloud repository.** Restic runs in the server's environment for
+the control plane's own backup (`backup.self_target`), and in each agent's
+for the backups of apps on its node, so the keys go to both units with a
+systemd drop-in. The variables are, for `s3:`, `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY`; `b2:`, `B2_ACCOUNT_ID` and `B2_ACCOUNT_KEY`;
+`azure:`, `AZURE_ACCOUNT_NAME` and `AZURE_ACCOUNT_KEY` (or
+`AZURE_ACCOUNT_SAS`); `gs:`, `GOOGLE_PROJECT_ID` and
+`GOOGLE_APPLICATION_CREDENTIALS`; `swift:`, `OS_AUTH_URL` and the rest of
+restic's `OS_*` set. For `s3:` on the server:
+
+```sh
+sudo mkdir -p /etc/systemd/system/sheerglassd.service.d
+sudo install -m 600 /dev/null /etc/systemd/system/sheerglassd.service.d/backup-keys.conf
+sudoedit /etc/systemd/system/sheerglassd.service.d/backup-keys.conf
+#   [Service]
+#   Environment=AWS_ACCESS_KEY_ID=<access key id>
+#   Environment=AWS_SECRET_ACCESS_KEY=<secret access key>
+sudo systemctl daemon-reload && sudo systemctl restart sheerglassd
+```
+
+and the same in `/etc/systemd/system/sheerglass-agent.service.d/backup-keys.conf`
+on every node whose apps back up there, restarting `sheerglass-agent`. Restic
+also finds keys that an instance role or a credentials file in root's home
+gives it, so SheerGlass refuses nothing for want of them: where a unit's
+environment lacks the variables, the Backups page, `sheerglass backup status`
+and `sheerglass status` say so, naming the variables and the drop-in (never a
+value), until a backup to that target succeeds; and a run that fails there
+says it first, raising `backup.failed`. Restores and reads of a repository
+always run.
 
 A `repo` that is a local folder (a mounted second disk, say) works only
 once the unit that writes it may write there: the server's unit
@@ -1255,12 +1290,17 @@ kept it.
    the same `sheerglassd.yaml` (in particular `state_dir` and `org_default`).
    Do not run `sheerglassd init`.
 2. **Restore the state**, as root, with restic's credentials for the
-   repository in the environment:
+   repository in the environment ("Keys for a cloud repository" names them;
+   `sudo -E` keeps them). For an `s3:` repository:
 
    ```sh
+   read -r AWS_ACCESS_KEY_ID && read -rs AWS_SECRET_ACCESS_KEY   # typed, the second not shown
+   export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
    sudo -E sheerglassd restore --repo 's3:https://s3.example.com/bucket'
    # Recovery key: (typed, not shown; or piped on stdin)
    ```
+
+   Without them, the restore fails and says which variables are missing.
 
    It writes `state.db` from the newest state snapshot (`--snapshot <id>`
    for another) and the master key from the recovery key, checks that the
@@ -1480,8 +1520,10 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    next `sheerglassd` command that runs as root (any of them removes it), or the
    one in memory until a reboot. Without either, remove it yourself:
    `umount /run/sheerglass-upgrade; rm -rf /run/sheerglass-upgrade /root/sheerglass-backups/.sheerglass-work`. From that it says for about how long the control plane (its API, web UI and
-   CLI) will pause, its restart included, and refuses more than 2 minutes:
-   `--max-pause 5m` (with `--ssh`) allows more. In the trial with real binaries
+   CLI) will pause, its restart included, and refuses when that estimate is
+   more than 2 minutes: `--max-pause 5m` (with `--ssh`) allows more. It checks
+   the estimate, not the pause itself, which can be a little longer (a cold
+   disk cache, the checks of the new server's first start). In the trial with real binaries
    a 13 MB database paused the control plane for about 7 s, and one of 309 MB
    for about 30 s. Apps keep running and serving during the pause. Whatever it refuses here, nothing was
    stopped or changed, and the message says what to do.
@@ -2170,8 +2212,7 @@ box's own, are encrypted with data keys kept in the state database.
 root) replaces every one of them but the hash key, and encrypts every value
 again with the new keys, 50 values to a transaction, while the server runs; a
 write waits for one such batch at most. Each old key is deleted once no value
-needs it. The hash key stays, because the keyed hashes (and the containers'
-config hashes) would change with it: no container is recreated. A run that is
+needs it. The hash key stays; `rotate-keys --master` replaces it too (below). A run that is
 stopped (a power cut, a full disk) loses nothing: run it again, or let the
 server finish it, at its start and once a minute. It is also the remedy for a
 key that has encrypted very many values: random nonces are safe for about 4
@@ -2181,8 +2222,11 @@ off-box backups keep the old keys inside their copies of the database, so they
 open as before. Audited as `keys.rotated`, without any key.
 
 **Rotating the master key.** `sudo sheerglassd rotate-keys --master` makes a
-new master key, and with it a new recovery key. Do it when the old key or the
-recovery key may have been seen by someone else. It asks you to confirm, then:
+new master key, and with it a new recovery key, new data keys and a new hash
+key. Do it when the old key or the recovery key may have been seen by someone
+else: whoever has the old key and a copy of the database from before then opens
+nothing written after the rotation, nor tests a guess against a keyed hash made
+after it. It asks you to confirm, then:
 
 1. writes the new key to `master.key.next` (the server's user's, mode 0600);
 2. shows the new recovery key, once, and asks you to type it back. Store it
@@ -2192,9 +2236,13 @@ recovery key may have been seen by someone else. It asks you to confirm, then:
    only now, before the key was typed back. Never remove it, or
    `master.key.old.enc`, later;
 3. restarts the server, which then opens the database with either key, and
-   wraps the data keys with the new key, in one transaction (audited as
-   `keys.master_rotated`, with the key's id and no key), keeps the old key in
-   `master.key.old.enc`, encrypted with the new one, encrypts the audit log's
+   wraps the data keys with the new key, in one transaction with a new hash key
+   and new data keys under it (audited as `keys.master_rotated`, with the key's
+   id and no key). The old hash key is kept, never used for a new hash again, so
+   that every hash made with it still matches: no container is recreated, and
+   the audit log checks out across the rotation. Then it keeps the old key in
+   `master.key.old.enc`, encrypted with the new one, retires the old recovery
+   key (below), encrypts the audit log's
    signing key (`audit.key`, and `audit.key.next` if it is there) with the new
    key, puts the new key in place of `master.key` (or into the TPM's
    credential, if the key is bound), and restarts the server with it alone.
@@ -2211,7 +2259,10 @@ recovery key may have been seen by someone else. It asks you to confirm, then:
    may have moved it meanwhile), and removes `master.key.old.enc` once every
    backup is done. While the running server started before the new key was
    known, and so would seal the signing key with the old one, the old key is
-   kept instead, and the command says to restart the server and run it again.
+   kept instead, and the command says to restart the server and run it again;
+6. encrypts every value again with the new data keys, as `rotate-keys` does,
+   and deletes the old data keys (audited as `keys.rotated`). If it is stopped
+   here, the server finishes it, once a minute.
 
 The control plane restarts twice; apps keep running. Whatever stops it, the
 server starts with the keys that are there, every backup opens, and the next
@@ -2222,16 +2273,23 @@ unfinished: the command names it, and you move it out of
 `/root/sheerglass-backups`. It holds the upgrade's lock, so it waits
 for no upgrade or rollback, and they for it.
 
+A command's fingerprint in the audit log (`command_fp`) is made with the hash
+key, so the same command has another fingerprint after the rotation.
+
 What the old recovery key still opens:
 
 - **Off-box state backups taken before the rotation.** Their databases are
-  under the old key, and the repository keeps the restic key that the old
-  recovery key gives (the next state backup adds the new one). Keep the old
-  recovery key for as long as you may restore one of them. To give those
-  snapshots up, remove the old key from the repository: `restic key list`
-  shows the keys, and `restic key remove <id>` removes the one that is not the
-  new recovery key's (open the repository with the new recovery key's
-  password, or the target's own).
+  under the old key. The repository has a restic key that the old recovery
+  key gives; the next state backup adds the new one's and takes the old one
+  off (it waits, sealed with the new key, in the state folder until then, as
+  `retired-recovery-<id>.enc`). From then on the old recovery key alone opens
+  nothing in the repository: to restore a snapshot from before the rotation,
+  give `sheerglassd restore` the target's own password
+  (`--repo-password-file`) and the old recovery key. Keep both for as long as
+  you may restore one of them. To keep the old recovery key's restic key
+  instead, so that it alone still opens the repository (and every snapshot in
+  it, also those taken after the rotation, whose databases it can't open), run
+  the rotation with `--keep-old-recovery`.
 - **Upgrade backups of before v0.20.0 that still hold a copy of the key**
   (`master.key` beside `state.db`, waiting for `check-recovery-key`). They keep
   their own copy; a rollback to one makes its database open with the box's key
@@ -2262,6 +2320,10 @@ What it doesn't do:
   them). Copies you made yourself are yours to remove.
 - **The apps' secrets on the node.** Docker's own files still hold every
   container's environment (see "Sealed secrets").
+- **Somebody who can write the disk.** Binding keeps a disk that is taken
+  from being read, not from being written: whoever can write the state folder
+  while the machine is away from you can take control of SheerGlass once it
+  runs again (see "The state database is encrypted with the master key").
 
 It needs:
 
@@ -2334,7 +2396,9 @@ made the log is **not signed yet**, which is no break: `sheerglass status` and
 `sheerglass audit verify` say so, with about when the server signs it, and
 change nothing. A computer or a node that saw the log signed before (as after a
 rollback) says that it can't compare until then; a node waits up to an hour
-for the signature before it calls it a conflict. The first key isn't made at
+for the signature, counted from when it first saw the log unsigned (a restart of
+the agent doesn't start it again), before it calls it a conflict, and warns when
+the log is then signed under another log id. The first key isn't made at
 once on purpose: an upgrade that fails in those 15 minutes is rolled back
 without a log id that a computer or node could have remembered, so it raises
 no alarm.
@@ -2355,7 +2419,7 @@ pages say when the log was last checked. Nothing else stops: deploys, backups
 and upgrades go on.
 
 **What the check finds.** Somebody who can write the database, but has neither
-the keys nor control of the server, can do damage, but not unseen:
+the keys nor control of the server, can't change what was logged unseen:
 
 - An entry that was changed, added, removed or put elsewhere is found.
 - Triggers and views in the database have no effect on the server, and the check
@@ -2382,6 +2446,13 @@ the keys nor control of the server, can do damage, but not unseen:
   something behind that goes on working.
 - **A whole new log** with a key of their own. It has another log id, which only
   somebody who noted the old one can notice: the command line tool does.
+- **What is done through SheerGlass by whoever could write its state.** Somebody
+  who can write the database, or a state snapshot that is later restored, can
+  take control of SheerGlass without any key (see "The state database is
+  encrypted with the master key"). What they then do through the server is
+  logged and signed like any other action, in the name they act under. The
+  check shows what was changed in the log, not who should have been able to
+  act.
 
 **What your own computer remembers.** `sheerglass status`, `sheerglass audit`
 and `sheerglass audit verify` keep the newest entry they saw of the organisation's
@@ -2993,21 +3064,25 @@ whether its version has a known security problem. See "Security updates" below.
 **Upgrading to v0.20.0 (encryption at rest and a signed audit log).** v0.20.0
 is a minor release with a migration. What to do and expect, in order:
 
-- **Have your recovery key at hand,** and check it first if you are unsure:
-  `sudo sheerglassd check-recovery-key`. From v0.20.0 the upgrade's backups no
-  longer carry `master.key`, so the recovery key is the way back when that file
-  is lost. Running the same command after the upgrade encrypts the older upgrade
-  backups (from before v0.20.0) and removes their plain copies of the key (step
-  9 of "Upgrading" above); until then the Encryption page and `sheerglass
-  status` say how many wait.
+- **Before the upgrade, know where your recovery key is** (`sheerglassd init`
+  showed it). From v0.20.0 the upgrade's backups no longer carry `master.key`,
+  so the recovery key is the way back when that file is lost. The release you
+  upgrade from has no command that checks the key; nothing is at risk in
+  between, as the older upgrade backups keep their copy of the key until the
+  key is checked.
+- **After the upgrade, check it:** `sudo sheerglassd check-recovery-key`. It
+  reads the key you type, and once it fits, encrypts the older upgrade backups
+  (from before v0.20.0) and removes their plain copies of the key (step 9 of
+  "Upgrading" above); until then the Encryption page and `sheerglass status`
+  say how many wait.
 - **Free space beside the database:** up to 5.5 times its size for the first
   start, and as much again as 1 GB at most for the apps on that disk ("The
   first start of v0.20.0 takes longer"). The upgrade checks it first and
   refuses, changing nothing, when it isn't there.
 - **The control plane pauses once,** while the new server encrypts the
   database and writes it anew. The upgrade says for about how long first, its
-  restart included, and refuses more than 2 minutes unless `--max-pause` allows
-  it. In the trial, a 13 MB database paused it for about 7 s and one of 309 MB
+  restart included, and refuses when that estimate is more than 2 minutes,
+  unless `--max-pause` allows it: it checks the estimate, not the pause itself. In the trial, a 13 MB database paused it for about 7 s and one of 309 MB
   for about 30 s. Apps keep running and serving; the agents wait and go on.
 - **Telemetry:** once each telemetry node's agent is upgraded, `sg-otel` is
   recreated once, without the Docker socket, and a few log lines of that
@@ -4163,7 +4238,7 @@ Example: `30 2 * * *`
 
 Backup targets. Type: list. Default: `[]`. Scope: org. Applies: reschedule.
 
-Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox. A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. A new s3: repository is refused for now: SheerGlass doesn't give restic the bucket's access keys yet.
+Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox. A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see "Keys for a cloud repository" in docs/install.md).
 
 Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`
 

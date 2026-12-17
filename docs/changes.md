@@ -36,10 +36,17 @@ release you know. The whole story of a release is in
   rollback or a restore, the audit log is not signed yet: `audit verify` says
   so, with about when (`signs_at` in `GET /v1/audit/proof`). It is no break;
   wait and run it again.
-- A new `s3:` backup target is refused: SheerGlass doesn't give restic the
-  bucket's access keys yet. Use `sftp:` or `rest:`. One stored before is kept,
-  but each backup to it fails at once with that reason, and the status shows
-  it failed: move it.
+- A backup target on `s3:`, `b2:`, `azure:`, `gs:` or `swift:` needs the
+  cloud's access keys in the environment of the server and the agents, as
+  before. Where a unit lacks them, `status`, `backup status` (`no_keys` in
+  `GET /v1/backups`, a `backup-keys` warning) and a failed run say so, naming
+  the variables and the drop-in to add on the box. Tell your person: only they
+  can add it.
+- `sheerglassd rotate-keys --master` replaces the data keys and the hash key
+  too, and the next state backup takes the old recovery key off the state
+  repository (`--keep-old-recovery` keeps it). A snapshot from before the
+  rotation is then restored with the target's own password and the old
+  recovery key.
 - `sheerglass status` waits 30 seconds at most for a server that took the
   connection and doesn't answer, and says where to look on the box.
 

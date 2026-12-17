@@ -345,12 +345,12 @@ listed.
   is already running holds back every dump due while it runs, until it
   ends. Fix: two lanes (database jobs, volume jobs and imports), with the
   scheduler's state behind a lock and one lock per repository for prune.
-- **The old recovery key's restic key is never removed.** After
-  `rotate-keys --master` the state repository keeps the restic key that the
-  old recovery key gives, so snapshots from before the rotation (whose
-  databases need the old key) still open with it alone. install.md says how
-  to remove it by hand. Fix, if wanted: a flag that removes it once a state
-  backup under the new key has run.
+- **A snapshot from before `rotate-keys --master` needs two secrets to
+  restore.** Once the old recovery key's restic key is taken off the state
+  repository, `sheerglassd restore` opens the repository with the target's own
+  password (`--repo-password-file`) and the database with the old recovery key.
+  Fix, if wanted: let restore take the new recovery key for the repository and
+  the old one for the database.
 - **Upgrade backups of before v0.20.0 that wait for `check-recovery-key` keep
   their copy of the old master key after `rotate-keys --master`.** Their copy
   is no longer the box's key, so `check-recovery-key` leaves them alone as
@@ -366,12 +366,13 @@ listed.
 - **A rotation of a bound key keeps the new key in plain `master.key.next`**
   until it reaches the credential (install.md says so). Fix: write `.next` as
   a credential too when the key is bound.
-- **`s3:` backup targets get no access keys.** SheerGlass gives restic the
-  repository and its password only, so a new `s3:` target is refused, and
-  one stored before is kept but each backup to it fails at once, shown as
-  failed. Fix, the owner wants it: the access key and secret key in the
-  vault, the endpoint and region with the target, passed to restic in its
-  environment on the server and the nodes, sealed for the nodes, and the
+- **A cloud backup target's access keys are set on the box by hand.**
+  SheerGlass gives restic the repository and its password only; the keys of an
+  `s3:`, `b2:`, `azure:`, `gs:` or `swift:` repository come from a drop-in in
+  each unit's environment (install.md, "Keys for a cloud repository"), and
+  SheerGlass only says when they are missing. Fix, the owner wants it: the
+  keys in the vault, the endpoint and region with the target, passed to restic
+  in its environment on the server and the nodes, sealed for the nodes, and the
   "a stored secret doesn't follow a changed destination" rule for the keys.
 - **A local folder as a backup target needs a drop-in by hand.** The units
   write only their own folders, so install.md gives the `ReadWritePaths=`
@@ -383,6 +384,31 @@ listed.
   says so after 30 seconds, other commands wait until Ctrl-C, and so do the
   agents' polls. Fix: a response-header timeout on the CLI's client for
   requests that don't stream, and the same message.
+- **Encryption at rest protects the state against reading, not writing.**
+  Whoever can write the state folder, or a state snapshot that is later
+  restored, can take control of SheerGlass. That has been so since v0.8.0, and
+  install.md says it. Fix, planned for v0.21.0: what grants access in the
+  database, and the state backups, can't be changed unseen without the master
+  key.
+- **The private listener's TLS key lies in the state folder unencrypted.**
+  Whoever reads the folder (a copy of it, or a disk taken from a box whose key
+  is bound to the TPM) holds the key that clients and nodes pin. Fix: seal it
+  with the master key, or at least name it in "The state database is
+  encrypted with the master key" among what a copy gives.
+- **A password's hash can be tried against guesses with the database alone.**
+  The column is argon2id, which makes each guess slow, but nothing in it needs
+  the master key. Fix: mix the hash key into the hash, in a new form beside
+  the old one, or encrypt the column.
+- **An encrypted value is bound to its app's name, not the app.** A rename
+  frees a name, and a new app may take it. Needs somebody who can write the
+  database, who has the larger problem above anyway. Fix: bind the app's id
+  (or its data identity) in the value's place.
+- **Audit entries that no node pins while a log isn't signed.** While a log isn't
+  signed (up to an hour after a start that found no key), nodes don't move
+  their heads, so the entries of that stretch and up to one round after are
+  pinned by no node. A node warns when the log comes back under another log
+  id. Fix, if it matters: let the server make its first key sooner when no
+  upgrade can still be rolled back.
 - **The vault process and file delivery are the next steps of encryption at
   rest.** Today the server opens every secret itself and holds the audit
   signing key; a separate vault process would take both over (with

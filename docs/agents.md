@@ -409,10 +409,12 @@ person's decision.
 For about 15 minutes after the upgrade to v0.20.0, and after a start that
 follows a rollback or a restore, the log is **not signed yet**: `GET
 /v1/audit/proof` answers an empty `log_id` with `signs_at`, about when the
-first key is made. That is no break, and no attack: `audit verify` says it and
-exits 0 on a computer that saw nothing of the log, and on one that saw it signed
-before it says it can't compare until then (exit 1). Wait until `signs_at` and
-run it again.
+first key is made. A start after an upgrade, a rollback or a restore does that,
+and it is no break: `audit verify` says it and exits 0 on a computer that saw
+nothing of the log, and on one that saw it signed before it says it can't
+compare until then (exit 1). Wait until `signs_at` and run it again. A log that
+is still not signed well after `signs_at` is a conflict: a server that hides
+something looks the same. Tell your person.
 
 An entry whose encrypted part is damaged is listed with `(can't be opened)`
 after its target (`"unreadable": true` in JSON), and without its data.
@@ -2380,15 +2382,20 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   ("Binding the master key to the TPM" in install.md).
 - `sudo -u sheerglass sheerglassd rotate-keys` encrypts every value of the state
   database again with new data keys while the server runs, and deletes the old
-  keys. The hash key stays, so no container is recreated. A run that stopped is
+  keys. The hash key stays (`--master` replaces it, keeping the old one for the
+  hashes it made); no container is recreated. A run that stopped is
   finished by the next one or by the server ("Rotating the data keys" in
   install.md).
 - `sudo sheerglassd rotate-keys --master` makes a new master key and recovery
-  key. The person confirms, sees the new recovery key once and types it back:
-  never ask for either key in a chat, and don't run it for them unattended. The
-  control plane restarts twice. Off-box state backups from before it still need
-  the old recovery key ("Rotating the master key" in install.md). While one is
-  unfinished, an upgrade is refused: run the command again.
+  key, and new data keys and a new hash key, so that the old key and an old
+  copy of the database open nothing written afterwards. The person confirms,
+  sees the new recovery key once and types it back: never ask for either key in
+  a chat, and don't run it for them unattended. The control plane restarts
+  twice. Off-box state backups from before it still need the old recovery key,
+  and, once the next state backup has taken the old recovery key off the state
+  repository, the target's own password too; `--keep-old-recovery` leaves it
+  there ("Rotating the master key" in install.md). While one is unfinished, an
+  upgrade is refused: run the command again.
 - `sudo -u sheerglass sheerglassd scrub` removes the plain text of before
   v0.20.0 from the state database's file. `serve` does that once by itself, so it
   is needed only when the log says that it gave up. It refuses while the server
@@ -2604,7 +2611,9 @@ On every node, `sheerglass-agent` runs as root:
   kept for good). Every quarter of an hour the agent checks that each log only
   grew; a conflict goes to its journal and to the server, which raises
   `audit.broken` with the node's name unless its log still has that head.
-  With `--org`, one line for `sheerglass audit verify --head FILE`. The file
+  That alert is the node's word: a node that was changed or taken over can say
+  it of any log it may see, so when only one node says so and the server's own
+  check finds nothing, look at that node first. With `--org`, one line for `sheerglass audit verify --head FILE`. The file
   (`<state_dir>/audit-heads`) holds nothing secret.
 - `sheerglass-agent self-upgrade` is not for you: the agent starts it (see
   "Agents follow the server" below).
@@ -2796,6 +2805,8 @@ Flags:
 - `--from <dir>` picks another build directory.
 - A downgrade is refused unless `--allow-downgrade` is given.
 - `--max-pause 5m` accepts a longer pause of the control plane than 2 minutes.
+  It is compared with the upgrade's estimate, not with the pause as it happens,
+  which can be a little longer.
 - `--to`, `--yes` and `--no-wait` do not go with `--ssh`.
 
 **`rollback`:**

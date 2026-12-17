@@ -359,7 +359,30 @@ code:
   stored hash in `sameConfig`. `TestLostAssignmentRecreatesNothing` and
   `TestLostAssignmentIsLeftWhenUnsure` do the same for a stored assignment that
   can't be opened and is made again. A prior hash is never computed again: a
-  rename or a move changes it.
+  rename or a move changes it. `TestKeyedHashRecreatesNothing` also renews the
+  hash key (a rotation of the master key) and recreates nothing.
+- The store, the audit log and `rotate-keys --master` guard a rotation of the
+  master key. It makes a new hash key and new data keys in the transaction that
+  wraps them with the new key (`store.RenewKeys`); the old hash key stays,
+  inactive, and every stored hash is checked with the key its id names
+  (`atrest.HashKeys`). `TestOldMasterOpensNothingAfterRenewal`
+  (`internal/secrets`) gives a thief the old key, an old copy and the new file,
+  and finds nothing written after it open nor any hash made after it testable.
+  `TestRenewKeysKeepsEveryHashFound` (`internal/store`) finds every keyed hash
+  from before (commands, tickets, user codes, email codes), and
+  `TestRenewedHashKeyKeepsTheLogIntact` (`internal/audit`) checks the log across
+  it, also in a process that knew only the old key. `TestRetiredRecoveryKeyTakenOff`
+  (`internal/backup`) takes the old recovery key's restic key off the state
+  repository at the next state backup, never one still in use;
+  `TestMasterRotationKeepsOldRecoveryOnRequest` keeps it with
+  `--keep-old-recovery`.
+- `internal/backup` and `internal/api` guard cloud backup targets, whose
+  access keys restic reads from the environment of the unit it runs in.
+  Nothing is refused for want of them, and restores and reads always run:
+  `TestKeyedRepositoryWithoutKeys` makes a failure say the missing variables
+  and the drop-in first, never a value, and `TestKeyedTargetWithoutKeysIsSaid`
+  has Status and Backups say it for the server and for a node until a backup
+  there works.
 - `internal/api`, `internal/store` and `internal/runtime/docker` guard
   renaming and moving an app. `TestAppRenameRecreatesNothing`,
   `TestMoveStopsNoContainer` and `TestRelabelledAssignmentKeepsContainers`
@@ -502,7 +525,9 @@ code:
   start that found none) is said as that, never as malformed:
   `TestProofSaysWhenTheFirstKeyComes`, and in `internal/cli`
   `TestNotSignedYetIsSaidAsThat` and in `internal/agent`
-  `TestNotSignedYetIsWaitedFor`, which keeps a node waiting an hour at most.
+  `TestNotSignedYetIsWaitedFor`, which keeps a node waiting an hour at most, and
+  `TestNotSignedYetSurvivesARestart`, which counts that hour across a restart of
+  the agent (the heads file keeps since when) and warns of a new log id after it.
   `TestNodeSeesOnlyGrantedLogs` (`internal/api`) answers a node's witness only
   for the logs of the organisations it is granted.
   `TestNoContainerGetsTheDockerSocket` keeps the Docker socket out of every
@@ -735,12 +760,19 @@ code:
     `internal/ui` too) keeps the answer off the public listener.
 - **Code that runs as root on a box** (`internal/upgrade`, `internal/agent`,
   `internal/runtime/docker`, `internal/backup` (its scheduler runs inside
-  the agent), `internal/masterkey`, `internal/nodump`,
+  the agent), `internal/masterkey`, `internal/nodump`, `internal/secrets` and
+  `internal/release` (the key commands and `update.go` use them as root),
+  `internal/api/tlsowner_linux.go`,
   `cmd/sheerglassd/update.go`, `cmd/sheerglassd/autoupdate.go`,
+  `cmd/sheerglassd/upgrade.go` (`upgrade`, `rollback`), the root branch of
+  `cmd/sheerglassd/main.go` (`RemoveLeftoverWork` at every root invocation,
+  `install-units`, `release-config`),
   `cmd/sheerglassd/claim.go` (`box-token`, `revoke-legacy-tokens`), the box
   commands on the keys and the database (`bindkey.go`, `rotatekeys.go`,
   `recoverykey.go`, `scrub.go`, `clearsetting.go`, `decryptbackup.go`,
-  `restore.go`, `auditcheck.go`, `auditkey.go` in `cmd/sheerglassd`),
+  `restore.go`, `auditcheck.go`, `auditkey.go` in `cmd/sheerglassd`), and what
+  they share (`stateaccess.go`, the root path with a bound key and its chowns;
+  `statelock_linux.go`; `copies.go`, whose `removeCopies` `scrub` runs),
   `cmd/sheerglass-agent/selfupgrade.go`, and the agent's follow code in
   `internal/agent/follow.go`) gets a review before it merges.
 - **Commits:** stage files by explicit path. No AI attribution trailers.
