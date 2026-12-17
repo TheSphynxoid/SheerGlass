@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
@@ -20,19 +21,39 @@ import (
 const NamesKeyFile = "names.key"
 
 // Namer names repositories with a key of its own (HMAC-SHA256).
-type Namer struct{ key []byte }
+type Namer struct {
+	key []byte
+	// ephemeral: the key lives in this process only, so nothing is
+	// migrated to names made with it.
+	ephemeral bool
+}
 
-// RepoNamer is the Namer of the key in dir, made (0600) when there is none or
-// it is damaged: the names then change once, and at worst a repository's
-// check, prune or size measurement runs early.
+// ErrNamesKeyReplaced is RepoNamer's error, beside a usable Namer, when the
+// key file couldn't be read: it was set aside and a new one made.
+var ErrNamesKeyReplaced = errors.New("the key of the repositories' names could not be read")
+
+// RepoNamer is the Namer of the key in dir, made (0600) when there is none.
+// One that can't be read, or is damaged, is set aside (names.key.bad-<time>)
+// and a new one made: the Namer is then returned with ErrNamesKeyReplaced,
+// for the caller to log. The names then change once, and at worst a
+// repository's check, prune or size measurement runs early.
 func RepoNamer(dir string) (*Namer, error) {
 	p := filepath.Join(dir, NamesKeyFile)
 	b, err := os.ReadFile(p)
 	if err == nil && len(b) == 32 {
 		return &Namer{key: b}, nil
 	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read %s: %w", p, err)
+	var replaced error
+	if !errors.Is(err, os.ErrNotExist) {
+		why := "it is damaged"
+		if err != nil {
+			why = err.Error()
+		}
+		bad := fmt.Sprintf("%s.bad-%d", p, time.Now().Unix())
+		if rerr := os.Rename(p, bad); rerr != nil {
+			return nil, fmt.Errorf("%w (%s), and it can't be set aside: %v", ErrNamesKeyReplaced, why, rerr)
+		}
+		replaced = fmt.Errorf("%w (%s): it was set aside as %s, and a new one made", ErrNamesKeyReplaced, why, bad)
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
@@ -62,15 +83,25 @@ func RepoNamer(dir string) (*Namer, error) {
 		os.Remove(tmp.Name())
 		return nil, fmt.Errorf("write %s: %w", p, err)
 	}
-	return &Namer{key: key}, nil
+	syncFolder(dir)
+	return &Namer{key: key}, replaced
+}
+
+// syncFolder flushes dir's names, where the system allows it.
+func syncFolder(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
 }
 
 // ephemeralNamer is a Namer whose key lives in this process only: for names
-// that are never written down (the control plane's own state backup).
+// that are never written down (the control plane's own state backup), or an
+// agent whose key file can't be written.
 func ephemeralNamer() *Namer {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key) // never fails
-	return &Namer{key: key}
+	return &Namer{key: key, ephemeral: true}
 }
 
 // Name is repo's name: "repo:" and 32 hex digits.
@@ -82,6 +113,23 @@ func (n *Namer) Name(repo string) string {
 
 // WasNamed reports whether old is repo's name from before names were keyed.
 func (n *Namer) WasNamed(old, repo string) bool { return old == repoKey(repo) }
+
+// keyedRe is the form of a keyed name (Namer.Name).
+var keyedRe = regexp.MustCompile(`^repo:[0-9a-f]{32}$`)
+
+// zeroFile overwrites the file at p with zeros, in place, and flushes it. On
+// an SSD or a copy-on-write file system the old blocks may stay all the same.
+func zeroFile(p string) {
+	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
+		_, _ = f.Write(make([]byte, fi.Size()))
+		_ = f.Sync()
+	}
+}
 
 // unkeyedRe is the form of a name from before names were keyed (repoKey).
 var unkeyedRe = regexp.MustCompile(`^repo:[0-9a-f]{16}$`)
@@ -95,7 +143,13 @@ func (s *Scheduler) migrateNames(jobs []model.BackupJob) {
 		return
 	}
 	s.namesMigrated = true
+	s.Restic.keyOf(model.BackupTarget{}) // makes Names
+	if s.Restic.Names.ephemeral {
+		// Names that are lost at the next start: the state stays as it is.
+		return
+	}
 	changed := false
+	current := map[string]bool{}
 	for _, j := range jobs {
 		for _, t := range j.Targets {
 			repo, err := s.Restic.Repo(t)
@@ -103,6 +157,7 @@ func (s *Scheduler) migrateNames(jobs []model.BackupJob) {
 				continue
 			}
 			old, name := repoKey(repo), s.Restic.keyOf(t)
+			current[name] = true
 			if st, ok := s.state[old]; ok {
 				if s.state[name] == nil {
 					s.state[name] = st
@@ -121,18 +176,29 @@ func (s *Scheduler) migrateNames(jobs []model.BackupJob) {
 			}
 		}
 	}
+	// Every unkeyed name goes, and every keyed one no job names now (of a
+	// key that was replaced, or a repository given up).
+	gone := func(k string) bool { return unkeyedRe.MatchString(k) || keyedRe.MatchString(k) && !current[k] }
+	hadUnkeyed := false
 	for k, st := range s.state {
-		if unkeyedRe.MatchString(k) {
+		if gone(k) {
+			hadUnkeyed = hadUnkeyed || unkeyedRe.MatchString(k)
 			delete(s.state, k)
 			changed = true
 			continue
 		}
 		for sk := range st.Sizes {
-			if unkeyedRe.MatchString(sk) {
+			if gone(sk) {
+				hadUnkeyed = hadUnkeyed || unkeyedRe.MatchString(sk)
 				delete(st.Sizes, sk)
 				changed = true
 			}
 		}
+	}
+	if hadUnkeyed {
+		// The file held hashes a guess can be tested against: its blocks are
+		// overwritten before it is replaced.
+		zeroFile(filepath.Join(s.StateDir, StateFile))
 	}
 	if changed {
 		if err := s.save(); err != nil {

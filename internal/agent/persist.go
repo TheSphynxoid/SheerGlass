@@ -165,7 +165,9 @@ func removeOldAssignments(dir string) (removed []string, err error) {
 		if !oldAssignmentRe.MatchString(e.Name()) || !e.Type().IsRegular() {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+		p := filepath.Join(dir, e.Name())
+		zeroKeyFile(p)
+		if err := os.Remove(p); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -175,4 +177,19 @@ func removeOldAssignments(dir string) (removed []string, err error) {
 		syncDir(dir)
 	}
 	return removed, errors.Join(errs...)
+}
+
+// zeroKeyFile overwrites the file at p with zeros, in place, and flushes it,
+// before it is removed. On an SSD or a copy-on-write file system the old
+// blocks may stay all the same.
+func zeroKeyFile(p string) {
+	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil {
+		_, _ = f.Write(make([]byte, fi.Size()))
+		_ = f.Sync()
+	}
 }

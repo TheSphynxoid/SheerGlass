@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,7 +109,7 @@ func TestNamesKeyLost(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, NamesKeyFile), []byte("short"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if n3, err := RepoNamer(dir); err != nil || n3 == nil {
+	if n3, err := RepoNamer(dir); n3 == nil || !errors.Is(err, ErrNamesKeyReplaced) {
 		t.Errorf("a damaged key file: %v", err)
 	}
 }
@@ -123,5 +124,48 @@ func TestSelfBackupNames(t *testing.T) {
 	}
 	if r.keyOf(model.BackupTarget{Name: "offsite", Repo: namedRepo}) != k {
 		t.Error("not stable")
+	}
+}
+
+// A key file that can't be read is set aside and a new one made, with an
+// error to log; keyed names of a replaced key are dropped; an agent with a key
+// of its process only migrates nothing.
+func TestNamesKeyReplacedAndStaleNamesDropped(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, NamesKeyFile), []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := RepoNamer(dir)
+	if n == nil || !errors.Is(err, ErrNamesKeyReplaced) {
+		t.Fatalf("%v", err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, NamesKeyFile+".bad-*")); len(m) != 1 {
+		t.Errorf("not set aside: %v", m)
+	}
+	j := model.BackupJob{Org: "default", App: "shop", Resource: "db", Kind: model.BackupPostgres, Schedule: "0 3 * * *",
+		Targets: []model.BackupTarget{{Name: "offsite", Repo: namedRepo, Password: "x"}}}
+	stale := "repo:" + strings.Repeat("ab", 16)
+	b, _ := json.Marshal(map[string]*jobState{stale: {LastPrune: time.Now()}, key(j): {Sizes: map[string]*sizeState{stale: {Measured: 1}}}})
+	if err := os.WriteFile(filepath.Join(dir, StateFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewScheduler(&Restic{Runner: newFakeRunner(), Names: n}, nil, t.TempDir(), dir, func(context.Context, Result) error { return nil })
+	s.load()
+	s.migrateNames([]model.BackupJob{j})
+	if raw, _ := os.ReadFile(filepath.Join(dir, StateFile)); bytes.Contains(raw, []byte(stale)) {
+		t.Errorf("a stale keyed name is left: %s", raw)
+	}
+	// A key of the process only: nothing is renamed or dropped.
+	dir2 := t.TempDir()
+	old := repoKey(namedRepo)
+	b, _ = json.Marshal(map[string]*jobState{old: {LastPrune: time.Now()}})
+	if err := os.WriteFile(filepath.Join(dir2, StateFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s2 := NewScheduler(&Restic{Runner: newFakeRunner()}, nil, t.TempDir(), dir2, func(context.Context, Result) error { return nil })
+	s2.load()
+	s2.migrateNames([]model.BackupJob{j})
+	if s2.state[old] == nil {
+		t.Error("the state was renamed under a key of the process only")
 	}
 }
