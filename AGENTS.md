@@ -265,18 +265,26 @@ code:
   `dbOptions` (`TestEveryOpenRewritesOldTexts`): the migration then also
   rewrites the errors from before v0.18.0 (`api.OldText`).
 - `internal/sweep` is the marked-secret sweep. `TestSecretSweep` runs one
-  server, one agent with a fake Docker, and sends a fresh secret marker and a
-  plain one through the features, then searches the raw bytes of `state.db`
-  (free pages included), its `-wal` and `-shm`, both state folders, both logs
-  and every GET route for every form of them (`sweep.Marker.Forms`). A finding
-  outside `allowedSecret` or `allowedPlain` is a bug to fix, not an entry for
-  the list. `TestSweepCoversEveryWrite` keeps every entry of
-  `api.WriteSurface()` (each non-GET route, each method not declared a read)
-  swept or in `notSwept` with the code that keeps secrets out of it: a new
-  write fails it. `TestColumnValuesMatchTheirKind` and
-  `TestNoUnsaltedAuditHash` check the sweep's database against
-  `store.Columns`. `sweep.Search` is also run after a real upgrade and rollback
-  (the release trial).
+  server, the UI, one agent with a fake Docker, and sends a fresh secret
+  marker and a plain one through the features (an agent's hold and its
+  approval, a fill-in, an import, a copy out of a volume and a node key
+  rotation among them), then searches the raw bytes of `state.db` (free pages
+  included), its `-wal` and `-shm`, both state folders and the node's data;
+  every value of the database through SQL (`sweep.Marker.SearchDB`: a form
+  across two overflow pages is not in the raw file); both logs; every answer
+  of the API to a write and to the agent's polls; and every GET route and UI
+  page, as an owner and as an app member, for every form of them
+  (`sweep.Marker.Forms`). A finding outside `allowedSecret` or
+  `allowedPlain`, each of which names its place and its forms, is a bug to
+  fix, not an entry for the list. `TestSweepCoversEveryWrite` keeps every
+  entry of `api.WriteSurface()` (each non-GET route, each GET flagged
+  `writes`, each method not declared a read) swept or in `notSwept` with the
+  code that keeps secrets out of it: a new write fails it, and so does a GET
+  whose method is no read until it is flagged
+  (`TestGetsThatWriteAreInTheWriteSurface`). `TestColumnValuesMatchTheirKind`
+  and `TestNoUnsaltedAuditHash` check the sweep's database against
+  `store.Columns`. `sweep.Search` and `SearchDB` are also run after a real
+  upgrade and rollback (the release trial).
 - `internal/names`, `internal/api` and `internal/runtime/docker` guard
   names and shared nodes. A Docker object's name is read from its record
   (`objects`) and built only by `internal/names`

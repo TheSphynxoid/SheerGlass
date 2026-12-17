@@ -3,303 +3,113 @@ package sweep
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
-	"net/http"
-	"net/http/httptest"
-	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/agent"
 	"github.com/TheSphynxoid/sheerglass/internal/api"
-	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
-	"github.com/TheSphynxoid/sheerglass/internal/model"
-	"github.com/TheSphynxoid/sheerglass/internal/runtime"
-	"github.com/TheSphynxoid/sheerglass/internal/secrets"
-	"github.com/TheSphynxoid/sheerglass/internal/settings"
+	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
-	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 	_ "modernc.org/sqlite"
 )
 
 // The marked-secret sweep: one server (the real service, store, vault,
-// settings and audit log over HTTP), one agent (internal/agent with a fake
-// Docker), and a fresh marker sent through the features below. Then the raw
-// bytes of state.db, its -wal and -shm, both state folders, the server's and
-// the agent's logs and every GET route's answer are searched for every form
-// of it. Upgrades and rollbacks are root's and run real programs: Task 23's
-// trial runs Search after them.
+// settings and audit log over HTTP, and the UI), one agent (internal/agent
+// with a fake Docker), and a fresh marker sent through the features below.
+// Then every form of it is looked for: in the raw bytes of state.db, its
+// -wal and -shm, both state folders and the node's data; in every value of
+// every column of every table, read through SQL; in the server's and the
+// agent's logs; in every answer the API gave (to writes, and to the agent's
+// polls); and in every GET route's answer and every UI page, as the owner
+// and as an app member. Upgrades and rollbacks are root's and run real
+// programs: Task 23's trial runs Search and SearchDB after them.
 
 // The sweep uses two markers. The secret one goes where a secret goes: a
 // vault secret, a run's --env value, a channel's URL, a backup repository's
-// password, Docker's text quoting a value. The plain one goes where the
-// person writes plain configuration: a literal env value, an override, a
-// command; members who read the app see those by design, and a value that
-// looks like a password is warned of at deploy.
+// password, an agent's held value and a typed fill-in, Docker's and a tool's
+// text quoting a value, a volume's file. The plain one goes where the person
+// writes plain configuration: a literal env value, an override, a command;
+// members who read the app see those by design, and a value that looks like
+// a password is warned of at deploy.
 
-// allowedSecret are the places where the secret marker may be, each with
-// why: none. A finding anywhere fails the sweep: it is a bug to fix, not an
-// entry here. (Docker's own records are the fake's, in memory.)
-var allowedSecret = map[string]string{}
-
-// allowedPlain are the places where the plain marker may be, each with why.
-var allowedPlain = map[string]string{
-	"GET /v1/apps/{app}":             "the app's spec, to whoever reads the app: plain configuration the person wrote",
-	"GET /v1/apps/{app}/env":         "plain env values and overrides, to whoever reads the app; a secret's value is masked there",
-	"GET /v1/apps/{app}/runs":        "a run's own command, to whoever may read the run: the person who ran it typed it",
-	"GET /v1/runs/{id}":              "a run's own command, to whoever may read the run",
-	"GET /v1/runs/{id}/output":       "a run's own output, to whoever may read the run: the program printed it",
-	"GET /v1/audit":                  "the spec's digest in deploy.start, to whoever reads the app's log: the spec itself is readable",
-	"agent/assignment.json":          "the node's assignment holds plain env as Docker will; secret values in it are sealed to the node's key",
-	"agent/assignment.json.applying": "the same assignment, while it is applied",
+// allowance is a place where a marker may be: in these forms only (review
+// M4), and why.
+type allowance struct {
+	forms []string
+	why   string
 }
 
-// buffer is a log that both sides write to.
-type buffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
+// allowedSecret are the places where the secret marker may be. A finding
+// anywhere else fails the sweep: it is a bug to fix, not an entry here.
+// (Docker's own records are the fake's, in memory.)
+var allowedSecret = map[string]allowance{
+	"answer to POST /v1/apps/{app}/secrets/{name}/reveal": {[]string{"as it is"},
+		"the reveal's own answer, to whoever holds secrets.read on the app"},
+	"GET /v1/apps/{app}/volumes/{volume}/files": {[]string{"as it is"},
+		"a volume's own file, copied out to whoever holds secrets.read on the app"},
 }
 
-func (b *buffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.Write(p)
+// allowedPlain are the places where the plain marker may be.
+var allowedPlain = map[string]allowance{
+	"GET /v1/apps/{app}": {[]string{"as it is"},
+		"the app's spec, to whoever reads the app: plain configuration the person wrote"},
+	"GET /v1/apps/{app}/env": {[]string{"as it is"},
+		"plain env values and overrides, to whoever reads the app; a secret's value is masked there"},
+	"GET /v1/apps/{app}/runs": {[]string{"as it is"},
+		"a run's own command, to whoever may read the run: the person who ran it typed it"},
+	"GET /v1/runs/{id}": {[]string{"as it is"}, "a run's own command, to whoever may read the run"},
+	"GET /v1/runs/{id}/output": {[]string{"as it is", "base64, aligned 0", "base64, aligned 1", "base64, aligned 2"},
+		"a run's own output, to whoever may read the run: the program printed it; the answer carries it in base64"},
+	"GET /v1/audit":                      {specDigest, specDigestWhy},
+	"UI GET /audit":                      {specDigest, specDigestWhy},
+	"UI GET /apps/{app}/audit":           {specDigest, specDigestWhy},
+	"answer to POST /v1/apps/{app}/runs": {[]string{"as it is"}, "the run's own command, to the person who started it"},
+	"answer to POST /v1/apps/{app}/jobs/{job}/run": {[]string{"as it is"},
+		"the job's own command, to the person who ran it, who may read the app's spec"},
+	"answer to GET /v1/nodes/{id}/assignment": {[]string{"as it is"},
+		"the node's assignment holds plain env as Docker will; secret values in it are sealed to the node's key"},
+	"answer to GET /v1/nodes/{id}/runs": {[]string{"as it is"},
+		"a run's command and plain env, to the node that runs it; secret values are sealed to its key"},
+	"agent/assignment.json":          {[]string{"as it is"}, "the node's assignment, as its answer above"},
+	"agent/assignment.json.applying": {[]string{"as it is"}, "the same assignment, while it is applied"},
+	"UI GET /apps/{app}":             {[]string{"as it is"}, "the app's page shows what GET /v1/apps/{app} answers"},
+	"UI GET /apps/{app}/env":         {[]string{"as it is"}, "the env page shows what GET /v1/apps/{app}/env answers"},
+	"UI GET /apps/{app}/settings": {[]string{"as it is"},
+		"the app's settings show its env as GET /v1/apps/{app}/env does, to whoever holds app.read and env.read"},
+	"UI GET /apps/{app}/runs":      {[]string{"as it is"}, "the runs page shows what GET /v1/apps/{app}/runs answers"},
+	"UI GET /apps/{app}/runs/{id}": {[]string{"as it is"}, "a run's page shows what GET /v1/runs/{id} answers"},
+	"UI GET /apps/{app}/runs/{id}/output": {[]string{"as it is"},
+		"a run's output, as GET /v1/runs/{id}/output answers it"},
 }
 
-func (b *buffer) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return slices.Clone(b.b.Bytes())
-}
+// specDigest are the forms of the spec's plain SHA-256 in spec.put: whole,
+// and its first 8 bytes (the sweep's form of old repository names, which
+// any hex of the digest starts with).
+var specDigest = []string{"SHA-256 of the spec, hex", "SHA-256 of the spec, first 8 bytes"}
 
-// fakeDocker is the agent's runtime. What it is given, env included, it keeps
-// in memory: the one place outside SheerGlass where the marker is meant to
-// be (Docker's own records on a real node).
-type fakeDocker struct {
-	mu       sync.Mutex
-	applied  []*model.Assignment
-	running  []runtime.Observed
-	runs     map[string]runtime.RunSpec
-	applyErr error
-}
+const specDigestWhy = "the spec's digest in spec.put, to whoever reads the app's log; every grant of audit.read holds " +
+	"app.read too (TestAuditReadersReadTheSpec), so whoever sees the digest may read the spec itself"
 
-func (f *fakeDocker) Apply(_ context.Context, a *model.Assignment) (runtime.Report, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.applied = append(f.applied, a)
-	if f.applyErr != nil {
-		return runtime.Report{}, f.applyErr
+// allowed says whether f is in one of allow's places, in a form it names.
+func allowed(allow map[string]allowance, f Finding, base string) bool {
+	place := f.Place
+	if rel, err := filepath.Rel(base, place); err == nil && !strings.HasPrefix(rel, "..") {
+		place = filepath.ToSlash(rel)
 	}
-	f.running = nil
-	for _, c := range a.Containers {
-		f.running = append(f.running, runtime.Observed{Name: c.Name, State: runtime.StateRunning, ConfigHash: c.ConfigHash})
-	}
-	return runtime.Report{Containers: slices.Clone(f.running)}, nil
-}
-
-// env is every env value and run command the fake was given.
-func (f *fakeDocker) env() string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var b strings.Builder
-	for _, a := range f.applied {
-		for _, c := range a.Containers {
-			for k, v := range c.Env {
-				fmt.Fprintf(&b, "%s %s=%s\n", c.Name, k, v)
-			}
-		}
-	}
-	for _, r := range f.runs {
-		for k, v := range r.Container.Env {
-			fmt.Fprintf(&b, "run %s=%s\n", k, v)
-		}
-		fmt.Fprintf(&b, "run %v\n", r.Container.Cmd)
-	}
-	return b.String()
-}
-
-func (f *fakeDocker) Exec(context.Context, string, []string, io.Writer) error { return nil }
-func (f *fakeDocker) ExecInput(_ context.Context, _ string, _ []string, in io.Reader, _ io.Writer) error {
-	_, err := io.Copy(io.Discard, in)
-	return err
-}
-func (f *fakeDocker) ExportFrom(context.Context, string, []string, io.Writer) error { return nil }
-func (f *fakeDocker) Running(context.Context) ([]runtime.Observed, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.running), nil
-}
-func (f *fakeDocker) StartRun(_ context.Context, s runtime.RunSpec) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.runs == nil {
-		f.runs = map[string]runtime.RunSpec{}
-	}
-	f.runs[s.ID] = s
-	return nil
-}
-
-// RunLogs prints the run's command: output that holds the marker.
-func (f *fakeDocker) RunLogs(_ context.Context, id string, _ time.Time, w io.Writer) error {
-	f.mu.Lock()
-	s := f.runs[id]
-	f.mu.Unlock()
-	_, err := fmt.Fprintln(w, strings.Join(s.Container.Cmd, " "))
-	return err
-}
-func (f *fakeDocker) WaitRun(context.Context, string) (int, error)         { return 0, nil }
-func (f *fakeDocker) StopRun(context.Context, string) error                { return nil }
-func (f *fakeDocker) RemoveRun(context.Context, string) error              { return nil }
-func (f *fakeDocker) Runs(context.Context) ([]runtime.RunContainer, error) { return nil, nil }
-func (f *fakeDocker) ContainerLogs(context.Context, string, time.Time, io.Writer) error {
-	return runtime.ErrNoContainer
-}
-func (f *fakeDocker) FollowLogs(context.Context, string, time.Time, io.Writer) error {
-	return runtime.ErrNoContainer
-}
-func (f *fakeDocker) Watch(ctx context.Context, _ func()) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-func (f *fakeDocker) Disks(context.Context) ([]runtime.Disk, error)   { return nil, nil }
-func (f *fakeDocker) Images(context.Context) ([]runtime.Image, error) { return nil, nil }
-func (f *fakeDocker) UntagImage(context.Context, string, string) (bool, error) {
-	return false, runtime.ErrImageKept
-}
-
-// resolver says every notification host is a public address; nothing is
-// dialled in the sweep.
-type resolver struct{}
-
-func (resolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
-	return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
-}
-
-// sweepBox is the server, the agent and what they write.
-type sweepBox struct {
-	m                  *Marker
-	stateDir, agentDir string
-	st                 *store.Store
-	svc                *api.Service
-	hs                 *httptest.Server
-	ownerTok           string
-	owner              api.Actor
-	docker             *fakeDocker
-	serverLog, agentLg *buffer
-	stopAgent          func()
-	nodeID             string
-	did                map[string]bool
-}
-
-// step runs one feature of the sweep and records the writes it covers.
-func (b *sweepBox) step(t *testing.T, covers []string, fn func() error) {
-	t.Helper()
-	if err := fn(); err != nil {
-		t.Fatalf("%v: %v", covers, err)
-	}
-	for _, c := range covers {
-		b.did[c] = true
-	}
-}
-
-func newSweepBox(t *testing.T, m *Marker) *sweepBox {
-	t.Helper()
-	dir := t.TempDir()
-	b := &sweepBox{m: m, stateDir: filepath.Join(dir, "state"), agentDir: filepath.Join(dir, "agent"),
-		docker: &fakeDocker{}, serverLog: &buffer{}, agentLg: &buffer{}, did: map[string]bool{}}
-	for _, d := range []string{b.stateDir, b.agentDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The server's log goes here, to be searched.
-	log.SetOutput(b.serverLog)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	st, err := storetest.Open(t, filepath.Join(b.stateDir, "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.st = st
-	alog := audit.New(st)
-	vault := secrets.New(alog)
-	ss := settings.NewStore(vault, alog)
-	holder := settings.NewHolder(api.DefaultOrg, func(ctx context.Context, org string) (*settings.Snapshot, error) {
-		snap, _, err := ss.Load(ctx, st.For(store.NewScope(org, store.AppSet{All: true})))
-		return snap, err
-	})
-	b.svc = api.NewService(api.Options{Store: st, Audit: alog, Vault: vault, Settings: holder, SettingsStore: ss,
-		PollTimeout: time.Second, NotifyResolver: resolver{}})
-	b.hs = httptest.NewServer(api.NewServer(b.svc).Handler())
-	ctx := context.Background()
-	if b.ownerTok, err = api.CreateLegacyOwnerToken(ctx, st, alog, api.DefaultOrg); err != nil {
-		t.Fatal(err)
-	}
-	b.owner = api.OwnerActor(api.DefaultOrg, api.SourceCLI)
-	b.owner.Operator = true
-	join, err := api.CreateJoinToken(ctx, st, alog, api.DefaultOrg, "sheerglass", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg, err := api.NewClient(b.hs.URL, "").Register(ctx, join, api.NodeInfo{Name: "box", Arch: "amd64", Location: "datacenter",
-		Availability: "always-on", CPUs: 4, MemoryMB: 8192}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.did["route POST /v1/nodes/register"] = true
-	b.nodeID = reg.NodeID
-	a := agent.New(api.NewClient(b.hs.URL, reg.NodeToken), reg.NodeID, b.agentDir, b.docker)
-	a.PollTimeout, a.Backoff, a.MaxBackoff = time.Second, 10*time.Millisecond, 100*time.Millisecond
-	a.Logf = func(format string, args ...any) { fmt.Fprintf(b.agentLg, format+"\n", args...) }
-	actx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() { defer close(done); _ = a.Run(actx) }()
-	var once sync.Once
-	b.stopAgent = func() { once.Do(func() { cancel(); <-done }) }
-	t.Cleanup(func() {
-		if t.Failed() { // the markers are made up: their logs may be shown
-			t.Logf("the agent's log:\n%s\nthe server's log:\n%.4000s", b.agentLg.Bytes(), b.serverLog.Bytes())
-		}
-	})
-	t.Cleanup(func() {
-		b.stopAgent()
-		b.hs.Close()
-		st.Close()
-	})
-	return b
-}
-
-func settingsReq(t *testing.T, vals map[string]any) api.SettingsRequest {
-	t.Helper()
-	req := api.SettingsRequest{Values: map[string]json.RawMessage{}}
-	for k, v := range vals {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Values[k] = raw
-	}
-	return req
-}
-
-// appliedWith waits until the fake was given an env holding want.
-func (b *sweepBox) appliedWith(t *testing.T, want string) {
-	t.Helper()
-	testwait.For(t, "the node was given "+want, func() bool { return strings.Contains(b.docker.env(), want) })
+	return slices.Contains(allow[place].forms, f.Form)
 }
 
 // sweepCalls are the entries of api.WriteSurface that TestSecretSweep sends
@@ -310,24 +120,49 @@ var sweepCalls = []string{
 	"method StartRun", "route POST /v1/apps/{app}/runs", "method RunJob", "route POST /v1/apps/{app}/jobs/{job}/run",
 	"route POST /v1/nodes/{id}/runs/{run}/started", "route POST /v1/nodes/{id}/runs/{run}/output",
 	"route POST /v1/nodes/{id}/runs/{run}/finish", "route POST /v1/nodes/{id}/report",
+	"route GET /v1/nodes/{id}/assignment", "route GET /v1/nodes/{id}/runs",
 	"method RevealSecret", "route POST /v1/apps/{app}/secrets/{name}/reveal",
 	"method CreateChannel", "route POST /v1/notify/channels", "method RenameApp", "route POST /v1/apps/{app}/rename",
 	"method MoveApp", "route POST /v1/apps/{app}/move",
 	"route POST /v1/nodes/register",
+	"method ApproveHold", "method DenyHold", "method FillSecret", "method RequestSecretFill",
+	"route POST /v1/apps/{app}/secrets/{name}/fill",
+	"method Import", "route POST /v1/apps/{app}/resources/{resource}/import", "route POST /v1/nodes/{id}/imports",
+	"method CopyOut", "route GET /v1/apps/{app}/volumes/{volume}/files", "route POST /v1/nodes/{id}/copies/{copy}",
+}
+
+// rotateKeys rotates the data keys: every value is sealed again.
+func rotateKeys(t *testing.T, st *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := st.StartRotation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		left, err := st.RotateStep(ctx, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left == 0 {
+			return
+		}
+	}
 }
 
 // TestSecretSweep sends a fresh marker through every feature, then finds it
 // nowhere but where it must be.
 func TestSecretSweep(t *testing.T) {
 	m, p := New(), New()
-	b := newSweepBox(t, m)
+	b := newSweepBox(t, m, p)
 	ctx := context.Background()
 	mk, pl := m.Value, p.Value
-	spec := "name: shop\nservices:\n  web:\n    image: nginx:1.27\n    env:\n      LITERAL: " + pl + "\n    secrets: [API_KEY]\n" +
+	spec := "name: shop\nservices:\n  web:\n    image: nginx:1.27\n    env:\n      LITERAL: " + pl +
+		"\n      DATABASE_URL: ${resources.db.url}\n    secrets: [API_KEY]\n    mounts:\n      /data: files\n" +
+		"resources:\n  db:\n    postgres: \"17\"\n  files:\n    volume:\n      owner: \"1000:1000\"\n" +
 		"jobs:\n  nightly:\n    service: web\n    command: [echo, " + pl + "]\n    schedule: \"0 3 * * *\"\n    env:\n      FOO: " + pl + "\n"
-	p.Contain([]byte(spec))
+	p.Contain("the spec", []byte(spec))
 
-	cl := api.NewClient(b.hs.URL, b.ownerTok)
+	cl := b.client(b.ownerTok)
 	b.step(t, []string{"method SaveSettings", "route PUT /v1/settings"}, func() error {
 		for _, vals := range []map[string]any{{"domain": "example.net", "registry": "ghcr.io/example"}, {"ingress.node": "box"}} {
 			if _, err := cl.PutSettings(ctx, settingsReq(t, vals).Values, false); err != nil {
@@ -340,13 +175,18 @@ func TestSecretSweep(t *testing.T) {
 		return cl.SetSecret(ctx, "shop", "API_KEY", mk)
 	})
 	b.step(t, []string{"method Deploy", "route POST /v1/apps/{app}/deploy"}, func() error {
-		_, err := cl.Deploy(ctx, "shop", spec, nil)
+		id, err := cl.Deploy(ctx, "shop", spec, nil)
+		b.ids["GET /v1/deployments/{id}"] = id
 		return err
 	})
 	// A pipe: the secret copied into another app's vault, by reference.
 	b.step(t, []string{"pipe"}, func() error { return cl.CopySecret(ctx, "blog", "API_KEY", "shop/API_KEY") })
 	b.appliedWith(t, "LITERAL="+pl)
 	b.appliedWith(t, "API_KEY="+mk)
+	testwait.For(t, "the deploy done", func() bool {
+		d, err := b.svc.Deployment(ctx, b.owner, b.ids["GET /v1/deployments/{id}"])
+		return err == nil && d.State == api.DeployDone
+	})
 	b.step(t, []string{"method SetEnv", "route PUT /v1/apps/{app}/env/{name}"}, func() error { return cl.SetEnv(ctx, "shop", "web.OVERRIDE", pl) })
 	// The override goes out with the next deploy (the failing one below).
 
@@ -354,7 +194,7 @@ func TestSecretSweep(t *testing.T) {
 	b.step(t, []string{"method StartRun", "route POST /v1/apps/{app}/runs"}, func() error {
 		cmd := []string{"echo", pl}
 		argv, _ := json.Marshal(cmd)
-		p.Contain(argv)
+		p.Contain("the run's command", argv)
 		r, err := cl.StartRun(ctx, "shop", api.RunRequest{Service: "web", Command: cmd, Env: map[string]string{"RUN_ENV": mk}})
 		runID = r.ID
 		return err
@@ -367,9 +207,10 @@ func TestSecretSweep(t *testing.T) {
 		_, err := cl.RunJob(ctx, "shop", "nightly")
 		return err
 	})
-	// The node ran both, through its own routes.
+	// The node ran both, through its own routes, and polled for them.
 	for _, c := range []string{"route POST /v1/nodes/{id}/runs/{run}/started", "route POST /v1/nodes/{id}/runs/{run}/output",
-		"route POST /v1/nodes/{id}/runs/{run}/finish", "route POST /v1/nodes/{id}/report"} {
+		"route POST /v1/nodes/{id}/runs/{run}/finish", "route POST /v1/nodes/{id}/report",
+		"route GET /v1/nodes/{id}/assignment", "route GET /v1/nodes/{id}/runs"} {
 		b.did[c] = true
 	}
 	b.step(t, []string{"method RevealSecret", "route POST /v1/apps/{app}/secrets/{name}/reveal"}, func() error {
@@ -380,15 +221,82 @@ func TestSecretSweep(t *testing.T) {
 		return err
 	})
 
+	// An agent's request, held for its person and approved with a session
+	// that proved its authenticator just now; another, denied.
+	dana := b.signIn(t, "dana", api.DefaultOrg, "")
+	agentTok := b.agentToken(t, dana, api.DefaultOrg)
+	b.step(t, []string{"method ApproveHold", "method DenyHold"}, func() error {
+		body := `{"value":"` + mk + `"}`
+		// A new secret is the agent's to set; one the app uses is held.
+		if code, out := b.call(t, agentTok, "PUT", "/v1/apps/shop/secrets/AGENT_KEY", body, nil); code/100 != 2 {
+			return fmt.Errorf("the agent's new secret answered %d %s", code, out)
+		}
+		id := b.held(t, agentTok, "PUT", "/v1/apps/shop/secrets/API_KEY", body)
+		b.ids["GET /v1/approvals/{id}"] = id
+		if err := b.svc.ApproveHold(ctx, dana.actor, dana.actor.SessionHash, id); err != nil {
+			return err
+		}
+		if code, out := b.call(t, agentTok, "PUT", "/v1/apps/shop/secrets/API_KEY", body, map[string]string{"Approval": id}); code/100 != 2 {
+			return fmt.Errorf("the approved request answered %d %s", code, out)
+		}
+		denied := b.held(t, agentTok, "PUT", "/v1/apps/shop/secrets/API_KEY", body)
+		return b.svc.DenyHold(ctx, dana.actor, dana.actor.SessionHash, denied)
+	})
+	// A fill-in: the agent asks, the person types the value.
+	b.step(t, []string{"method FillSecret", "method RequestSecretFill", "route POST /v1/apps/{app}/secrets/{name}/fill"}, func() error {
+		// A person's request is refused: only an agent asks.
+		if code, out := b.call(t, b.ownerTok, "POST", "/v1/apps/shop/secrets/FILLED/fill", "", nil); code != 400 {
+			return fmt.Errorf("a person's fill-in request answered %d %s", code, out)
+		}
+		id := b.held(t, agentTok, "POST", "/v1/apps/shop/secrets/FILLED/fill", "")
+		return b.svc.FillSecret(ctx, dana.actor, dana.actor.SessionHash, id, mk)
+	})
+
+	// An import into the app's database: first pg_dump fails with text that
+	// quotes the secret, then it writes a dump that holds it.
+	b.step(t, []string{"method Import", "route POST /v1/apps/{app}/resources/{resource}/import", "route POST /v1/nodes/{id}/imports"}, func() error {
+		req := api.ImportRequest{Kind: backup.ImportPostgres, FromContainer: "legacy-postgres-1", Database: "legacy", User: "legacy"}
+		b.docker.mu.Lock()
+		b.docker.dumpErr = errors.New(`pg_dump: error: connection to server failed: FATAL: password authentication failed (password "` + mk + `")`)
+		b.docker.mu.Unlock()
+		if err := b.importAndWait(t, cl, req, api.ImportFailed); err != nil {
+			return err
+		}
+		b.docker.mu.Lock()
+		b.docker.dumpErr, b.docker.dump = nil, []byte("PGDMP\x00 INSERT INTO items VALUES ('"+mk+"')")
+		b.docker.mu.Unlock()
+		return b.importAndWait(t, cl, req, api.ImportDone)
+	})
+
+	// A volume's file that holds the secret, copied out.
+	b.step(t, []string{"method CopyOut", "route GET /v1/apps/{app}/volumes/{volume}/files", "route POST /v1/nodes/{id}/copies/{copy}"}, func() error {
+		file, err := b.volumeFile("files", "secret.txt", mk)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(file)
+		rc, _, err := cl.CopyOut(ctx, "shop", "files", "secret.txt", 4096)
+		if err != nil {
+			return err
+		}
+		got, err := io.ReadAll(rc)
+		rc.Close()
+		if err == nil && !bytes.Contains(got, []byte(mk)) {
+			err = fmt.Errorf("the copy gave %q", got)
+		}
+		return err
+	})
+
 	b.step(t, []string{"method CreateChannel", "route POST /v1/notify/channels"}, func() error {
 		_, err := cl.CreateChannel(ctx, api.ChannelRequest{Name: "ops", Service: "ntfy", URL: "ntfy://ntfy.example.net/" + mk})
 		return err
 	})
 	b.step(t, []string{"method SaveSettings"}, func() error {
 		repo := "rest:https://backup:" + mk + "@backup.example.net/shop"
-		m.Contain([]byte(repo))
-		_, err := b.svc.SaveSettings(ctx, b.owner, settingsReq(t, map[string]any{
+		m.Contain("the repository's URL", []byte(repo))
+		res, err := b.svc.SaveSettings(ctx, b.owner, settingsReq(t, map[string]any{
 			"backup.targets": []config.TargetConf{{Name: "offsite", Repo: repo, PasswordSecret: "RESTIC_OFFSITE", Offbox: true}}}), false)
+		b.rec.seeValue("answer of method SaveSettings", res)
 		return err
 	})
 
@@ -397,7 +305,8 @@ func TestSecretSweep(t *testing.T) {
 	b.docker.applyErr = errors.New("Error response from daemon: invalid env " + mk)
 	b.docker.mu.Unlock()
 	b.step(t, []string{"method Deploy"}, func() error {
-		_, err := b.svc.Deploy(ctx, b.owner, "shop", api.DeployRequest{Spec: strings.Replace(spec, "nginx:1.27", "nginx:1.28", 1)})
+		res, err := b.svc.Deploy(ctx, b.owner, "shop", api.DeployRequest{Spec: strings.Replace(spec, "nginx:1.27", "nginx:1.28", 1)})
+		b.rec.seeValue("answer of method Deploy", res)
 		return err
 	})
 	testwait.For(t, "the node tried the failing deploy", func() bool {
@@ -425,72 +334,82 @@ func TestSecretSweep(t *testing.T) {
 		return nil
 	})
 
-	// The keys are rotated: every value is sealed again.
-	if _, err := b.st.StartRotation(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for {
-		left, err := b.st.RotateStep(ctx, 1000)
+	// The node's key is rotated: its assignment is sealed again to the new one.
+	b.step(t, []string{"node key rotation"}, func() error {
+		id, err := agent.RotateKey(b.agentDir)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		if left == 0 {
-			break
-		}
-	}
+		testwait.For(t, "the node's new key in use", func() bool {
+			_, have, err := b.st.NodeKey(ctx, b.nodeID)
+			if err != nil || have != id {
+				return false
+			}
+			raw, err := os.ReadFile(filepath.Join(b.agentDir, "assignment.json"))
+			var as struct {
+				SealedTo string `json:"sealed_to"`
+			}
+			return err == nil && json.Unmarshal(raw, &as) == nil && as.SealedTo == id
+		})
+		return nil
+	})
 
-	if !strings.Contains(b.docker.env(), mk) || !strings.Contains(b.docker.env(), pl) {
+	rotateKeys(t, b.st)
+	if env := b.docker.env(); !strings.Contains(env, mk) || !strings.Contains(env, pl) {
 		t.Fatal("the node never got the marker: the sweep proves nothing")
 	}
 
-	// An app member: a viewer of store alone, with a token of its own.
-	memberTok := b.appMember(t, "store")
 	found := map[*Marker][]Finding{}
-	readAll := func(toks ...string) {
-		for _, tok := range toks {
-			b.m = m
-			found[m] = append(found[m], b.getRoutes(t, tok, "store", runID)...)
-			b.m = p
-			found[p] = append(found[p], b.getRoutes(t, tok, "store", runID)...)
-		}
+	// Every GET route and every UI page, as the owner and as an app member.
+	vera := b.signIn(t, "vera", api.DefaultOrg, "store")
+	memberTok := b.personalToken(t, vera, api.DefaultOrg, "read")
+	for _, mm := range []*Marker{m, p} {
+		found[mm] = append(found[mm], b.getRoutes(t, mm, "the owner", b.ownerTok, "store", runID, true)...)
+		found[mm] = append(found[mm], b.getRoutes(t, mm, "an app member", memberTok, "store", runID, false)...)
+		found[mm] = append(found[mm], b.uiPages(t, mm, "the owner", dana, "store", runID)...)
+		found[mm] = append(found[mm], b.uiPages(t, mm, "an app member", vera, "store", runID)...)
 	}
-	readAll(b.ownerTok, memberTok)
+	// The hold, as its agent and its person read it.
+	for _, mm := range []*Marker{m, p} {
+		code, body := b.get(t, b.hs.URL+"/v1/approvals/"+b.ids["GET /v1/approvals/{id}"], "Bearer "+agentTok, "")
+		if code != 200 {
+			t.Errorf("GET /v1/approvals/{id} as its agent answered %d", code)
+		}
+		found[mm] = append(found[mm], mm.Find("GET /v1/approvals/{id}", body)...)
+		found[mm] = append(found[mm], b.getRoutes(t, mm, "an owner's account", b.personalToken(t, dana, api.DefaultOrg, "admin"), "store", runID, false)...)
+	}
 	// A move into another organisation, by an operator who owns both: every
 	// sealed value of the app is sealed again under its keys. Then its routes
-	// there are read too.
-	var acmeTok string
+	// and pages there are read too.
+	var olga *person
+	var olgaTok string
 	b.step(t, []string{"method MoveApp", "route POST /v1/apps/{app}/move"}, func() error {
 		var err error
-		acmeTok, err = b.moveAway(t, "store")
+		olga, olgaTok, err = b.moveAway(t, "store")
 		return err
 	})
-	readAll(acmeTok)
+	for _, mm := range []*Marker{m, p} {
+		found[mm] = append(found[mm], b.getRoutes(t, mm, "the owner there", olgaTok, "store", runID, false)...)
+		found[mm] = append(found[mm], b.uiPages(t, mm, "the owner there", olga, "store", runID)...)
+	}
 	// The keys are rotated again, after the move.
-	if _, err := b.st.StartRotation(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for {
-		left, err := b.st.RotateStep(ctx, 1000)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if left == 0 {
-			break
-		}
-	}
+	rotateKeys(t, b.st)
 	b.stopAgent()
 	for _, mm := range []*Marker{m, p} {
+		found[mm] = append(found[mm], b.rec.findings(mm)...)
 		found[mm] = append(found[mm], mm.Find("the server's log", b.serverLog.Bytes())...)
 		found[mm] = append(found[mm], mm.Find("the agent's log", b.agentLg.Bytes())...)
 		// The files as they lie: the database with its free pages, its WAL,
-		// and both state folders.
-		more, err := mm.Search(b.stateDir, b.agentDir)
+		// both state folders and the node's data.
+		more, err := mm.Search(b.stateDir, b.agentDir, b.dataDir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		found[mm] = append(found[mm], more...)
 	}
-	// Once more after the WAL is written back into the file.
+	// Once more after the WAL is written back into the file, and every value
+	// of the database through SQL (review I1: a form across two overflow
+	// pages is not in the raw file).
 	if err := b.st.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -500,27 +419,26 @@ func TestSecretSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 		found[mm] = append(found[mm], more...)
+		more, err = mm.SearchDB(filepath.Join(b.stateDir, "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found[mm] = append(found[mm], more...)
 	}
 	base := filepath.Dir(b.stateDir)
-	for mm, allowed := range map[*Marker]map[string]string{m: allowedSecret, p: allowedPlain} {
+	for mm, allow := range map[*Marker]map[string]allowance{m: allowedSecret, p: allowedPlain} {
 		kind := "secret"
 		if mm == p {
 			kind = "plain"
 		}
 		for _, f := range found[mm] {
-			place := f.Place
-			if rel, err := filepath.Rel(base, place); err == nil && !strings.HasPrefix(rel, "..") {
-				place = filepath.ToSlash(rel)
-			}
-			if allowed[place] == "" {
+			if !allowed(allow, f, base) {
 				t.Errorf("the %s marker is where it must not be: %s", kind, f)
 			}
 		}
 	}
 	if os.Getenv("SWEEP_SHOW") != "" {
 		t.Logf("agent log:\n%s", b.agentLg.Bytes())
-		a, _ := os.ReadFile(filepath.Join(b.agentDir, "assignment.json"))
-		t.Logf("assignment:\n%.3000s", a)
 	}
 	for _, c := range sweepCalls {
 		if !b.did[c] {
@@ -538,86 +456,110 @@ func TestSecretSweep(t *testing.T) {
 	sweepDB = filepath.Join(keepDir, "state.db")
 }
 
+func settingsReq(t *testing.T, vals map[string]any) api.SettingsRequest {
+	t.Helper()
+	req := api.SettingsRequest{Values: map[string]json.RawMessage{}}
+	for k, v := range vals {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Values[k] = raw
+	}
+	return req
+}
+
+// importAndWait asks for an import and waits until it is in state want.
+func (b *sweepBox) importAndWait(t *testing.T, cl *api.Client, req api.ImportRequest, want string) error {
+	t.Helper()
+	ctx := context.Background()
+	var id string
+	testwait.ForErr(t, "the import's request", func() error { // the node has the app's database first
+		var err error
+		id, err = cl.Import(ctx, "shop", "db", req)
+		return err
+	})
+	b.ids["GET /v1/imports/{id}"] = id
+	var st api.ImportStatus
+	testwait.For(t, "the import ended", func() bool {
+		var err error
+		st, err = b.svc.ImportStatus(ctx, b.owner, id)
+		return err == nil && st.State != api.ImportPending
+	})
+	if st.State != want {
+		return fmt.Errorf("import %s: %s (%s), want %s", id, st.State, st.Error, want)
+	}
+	return nil
+}
+
+// volumeFile writes a file holding text into the node's directory of the
+// volume name, as an app would, and returns its path.
+func (b *sweepBox) volumeFile(name, file, text string) (string, error) {
+	as := b.docker.last()
+	if as == nil {
+		return "", errors.New("no assignment")
+	}
+	for _, v := range as.Volumes {
+		if !strings.HasSuffix(v.Path, "/"+name) { // the resource's, by its path
+			continue
+		}
+		dir, err := volume.Dir(b.dataDir, v)
+		if err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+		path := filepath.Join(dir, file)
+		return path, os.WriteFile(path, []byte(text), 0o600)
+	}
+	return "", fmt.Errorf("no volume %s in the assignment", name)
+}
+
+// personalToken is a personal API token of p in org with scopes, stored as
+// SheerGlass stores one (the hash of a random token).
+func (b *sweepBox) personalToken(t *testing.T, p *person, org string, scopes ...string) string {
+	t.Helper()
+	tok := "sgp_" + randomToken()
+	sc := b.st.For(store.NewScope(org, store.AppSet{All: true}))
+	if _, err := sc.PutAPIToken(context.Background(), store.APIToken{Hash: hashOf(tok), OrgID: org, AccountID: p.id,
+		Kind: "personal", Name: "laptop", Scopes: scopes}); err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
 // moveAway moves app to a second organisation (an app moves at most once in
 // this release), through the API, as an operator who owns both, and returns
-// that operator's token there.
-func (b *sweepBox) moveAway(t *testing.T, app string) (string, error) {
+// that operator, signed in there, and a token of it there.
+func (b *sweepBox) moveAway(t *testing.T, app string) (*person, string, error) {
 	t.Helper()
 	ctx := context.Background()
 	acme, err := b.st.CreateOrg(ctx, "acme", "Acme")
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	acc, err := b.st.CreateAccount(ctx, "olga", "hash", true)
-	if err != nil {
-		return "", err
+	here := b.signIn(t, "olga", api.DefaultOrg, "")
+	if err := b.st.SetAccountOperator(ctx, here.id, true); err != nil {
+		return nil, "", err
 	}
-	if err := b.st.SetAccountTOTP(ctx, acc.ID, 2); err != nil {
-		return "", err
-	}
-	tok := func(org string) (string, error) {
-		sc := b.st.For(store.NewScope(org, store.AppSet{All: true}))
-		if err := sc.SetMember(ctx, acc.ID, "owner", ""); err != nil {
-			return "", err
-		}
-		t := "olga-" + New().Value
-		sum := sha256.Sum256([]byte(t))
-		_, err := sc.PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: org, AccountID: acc.ID,
-			Kind: "personal", Name: "laptop", Scopes: []string{"admin"}})
-		return t, err
-	}
-	here, err := tok(api.DefaultOrg)
-	if err != nil {
-		return "", err
-	}
-	there, err := tok(acme.ID)
-	if err != nil {
-		return "", err
-	}
+	there := b.signIn(t, "olga", acme.ID, "")
+	hereTok := b.personalToken(t, here, api.DefaultOrg, "admin")
+	thereTok := b.personalToken(t, there, acme.ID, "admin")
 	if err := b.st.GrantNode(ctx, b.nodeID, acme.ID, "test", time.Now()); err != nil {
-		return "", err
+		return nil, "", err
 	}
-	move := func(token, from, to string) error {
-		cl := api.NewClient(b.hs.URL, token)
-		var plan *api.MovePlan
-		testwait.ForErr(t, "a move's plan", func() error {
-			var err error
-			plan, err = cl.PlanMove(ctx, from, to, "")
-			return err
-		})
-		_, err := cl.MoveApp(ctx, from, to, "", plan.Digest)
+	cl := b.client(hereTok)
+	var plan *api.MovePlan
+	testwait.ForErr(t, "a move's plan", func() error {
+		var err error
+		plan, err = cl.PlanMove(ctx, app, "acme", "")
 		return err
+	})
+	if _, err := cl.MoveApp(ctx, app, "acme", "", plan.Digest); err != nil {
+		return nil, "", fmt.Errorf("to acme: %w", err)
 	}
-	if err := move(here, app, "acme"); err != nil {
-		return "", fmt.Errorf("to acme: %w", err)
-	}
-	return there, nil
-}
-
-// appMember makes an account that is a viewer of app alone, and a token of
-// it, as SheerGlass stores one (the hash of a random token).
-func (b *sweepBox) appMember(t *testing.T, app string) string {
-	t.Helper()
-	ctx := context.Background()
-	sc := b.st.For(store.NewScope(api.DefaultOrg, store.AppSet{All: true}))
-	acc, err := b.st.CreateAccount(ctx, "vera", "hash", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	appID, err := sc.AppIDByName(ctx, app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := sc.SetBindings(ctx, acc.ID, []store.RoleBinding{{RoleID: "viewer", ScopeKind: store.ScopeKindApp, ScopeID: appID}}); err != nil {
-		t.Fatal(err)
-	}
-	tok := "vera-" + New().Value
-	sum := sha256.Sum256([]byte(tok))
-	if _, err := sc.PutAPIToken(ctx, store.APIToken{Hash: hex.EncodeToString(sum[:]), OrgID: api.DefaultOrg, AccountID: acc.ID,
-		Kind: "personal", Name: "laptop", Scopes: []string{"read"}}); err != nil {
-		t.Fatal(err)
-	}
-	return tok
+	return there, thereTok, nil
 }
 
 // sweepDB is the database TestSecretSweep left, for the tests of its values,
@@ -634,58 +576,12 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// pathParam is a route's {param}.
-var pathParam = regexp.MustCompile(`\{[a-z$]*\}`)
-
-// getRoutes reads every GET route as the owner and returns where the marker
-// is, by route.
-func (b *sweepBox) getRoutes(t *testing.T, tok, app, runID string) []Finding {
-	t.Helper()
-	fill := map[string]string{"{app}": app, "{name}": "API_KEY", "{node}": "box", "{job}": "nightly", "{id}": runID,
-		"{service}": "web", "{org}": api.DefaultOrg, "{slug}": api.DefaultOrg, "{$}": ""}
-	var out []Finding
-	read := 0
-	for _, r := range api.Routes() {
-		method, pattern, _ := strings.Cut(r, " ")
-		if method != http.MethodGet || strings.Contains(pattern, "follow") || strings.HasPrefix(pattern, "/v1/nodes/") {
-			continue // a stream, or a node's own route
-		}
-		path := pathParam.ReplaceAllStringFunc(pattern, func(p string) string {
-			if v, ok := fill[p]; ok {
-				return v
-			}
-			return "x"
-		})
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, b.hs.URL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		res, err := http.DefaultClient.Do(req)
-		if err == nil {
-			body, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
-			res.Body.Close()
-			if res.StatusCode == http.StatusOK {
-				read++
-			}
-			found := b.m.Find(r, body)
-			if len(found) > 0 && os.Getenv("SWEEP_SHOW") != "" {
-				t.Logf("%s:\n%.2500s", r, body)
-			}
-			out = append(out, found...)
-		}
-		cancel()
-	}
-	if read < 10 {
-		t.Errorf("only %d GET routes answered: the sweep read little", read)
-	}
-	return out
-}
-
 // Each form, planted in each kind of place the sweep searches, is found: a
 // file deep in a folder, a log or an answer, the WAL, and a free page of a
 // database, which SQL no longer shows.
 func TestSweepFindsPlantedMarkers(t *testing.T) {
 	m := Of(`mk<"/+ é>`)
-	m.Contain([]byte("spec holding " + m.Value))
+	m.Contain("the spec", []byte("spec holding "+m.Value))
 	forms := m.Forms()
 	names := map[string]bool{}
 	for _, f := range forms {
@@ -693,7 +589,7 @@ func TestSweepFindsPlantedMarkers(t *testing.T) {
 	}
 	for _, want := range []string{"as it is", "base64, aligned 0", "base64, aligned 1", "base64, aligned 2",
 		"hex", "HEX", "URL-encoded", "URL path-encoded", "JSON-escaped", "SHA-256, hex", "SHA-256, base64",
-		"SHA-256 of text 0, hex", "SHA-256 of text 0, first 8 bytes"} {
+		"SHA-256 of the spec, hex", "SHA-256 of the spec, first 8 bytes"} {
 		if !names[want] {
 			t.Errorf("no form %q", want)
 		}
@@ -888,4 +784,51 @@ func TestColumnValuesMatchTheirKind(t *testing.T) {
 			t.Errorf("no value of kind %s was looked at", k)
 		}
 	}
+}
+
+// A marker in a long value is found through SQL wherever it lies, across
+// the boundary of two overflow pages too, where the raw file has a pointer
+// in the middle of it (review I1).
+func TestSearchDBFindsMarkersAcrossPages(t *testing.T) {
+	m := New()
+	db := filepath.Join(t.TempDir(), "x.db")
+	d, err := sql.Open("sqlite", db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.SetMaxOpenConns(1)
+	if _, err := d.Exec(`CREATE TABLE t (v TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	const rows, stride, length = 700, 7, 6000
+	for i := range rows {
+		off := i * stride
+		v := strings.Repeat("a", off) + m.Value + strings.Repeat("b", length-off)
+		if _, err := d.Exec(`INSERT INTO t VALUES (?)`, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Close()
+	got, err := m.SearchDB(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countForm(got, "as it is"); n != rows {
+		t.Errorf("SearchDB found %d of %d", n, rows)
+	}
+	raw, err := m.Search(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the raw file shows the marker in %d places of %d rows (Find reports one a file)", len(raw), rows)
+}
+
+func countForm(fs []Finding, form string) int {
+	n := 0
+	for _, f := range fs {
+		if f.Form == form {
+			n++
+		}
+	}
+	return n
 }

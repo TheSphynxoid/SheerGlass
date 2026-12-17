@@ -7,8 +7,7 @@ func b64url(b []byte) string { return base64.URLEncoding.EncodeToString(b) }
 
 // notSwept are the writes TestSecretSweep doesn't send the marker through,
 // grouped, each group with the code that keeps a secret out of what it
-// writes. The last group is what the sweep should still cover: each names
-// the guard that holds it until then.
+// writes.
 var notSwept = []struct{ why, entries string }{
 	{"takes ids, names checked by their forms, and flags only: no text a secret could be in (the handlers decode path ids and fixed fields; appNameRe, settings.Lookup, the store's ids)", `
 		method DeleteChannel
@@ -34,7 +33,8 @@ var notSwept = []struct{ why, entries string }{
 		method RequestCleanup
 		method RunBackup
 		method CheckBackup
-		method DenyHold
+		method SetOperator
+		method UnlockAccount
 		route DELETE /v1/apps/{app}/domains/{service}
 		route DELETE /v1/apps/{app}/env/{name}
 		route DELETE /v1/dns/{zone}/{id}
@@ -55,7 +55,9 @@ var notSwept = []struct{ why, entries string }{
 		route POST /v1/backups/check
 		route POST /v1/platform/cleanup/{node}
 		route POST /v1/recovery-key/confirm
-		route POST /v1/org/leave`},
+		route POST /v1/org/leave
+		route PUT /v1/platform/accounts/{account}/operator
+		route POST /v1/platform/accounts/{account}/unlock`},
 	{"asks the box to update to a version, which must be a plain vMAJOR.MINOR.PATCH (release.ValidVersion, upgrade.WriteRequest)", `
 		method RequestUpdate
 		method RequestUpdateCheck
@@ -77,7 +79,6 @@ var notSwept = []struct{ why, entries string }{
 		method RefreshGrant
 		method PollDevice
 		method PendingCode
-		method RegisterClient
 		route POST /v1/tokens
 		route POST /v1/org/invites
 		route POST /v1/platform/invites
@@ -91,8 +92,6 @@ var notSwept = []struct{ why, entries string }{
 		method RotateTOTP
 		method ConfirmRotateTOTP
 		method ResetTOTP
-		method UnlockAccount
-		method SetOperator
 		method AcceptInvite
 		method JoinOrg
 		method SetAccountEmail
@@ -106,16 +105,14 @@ var notSwept = []struct{ why, entries string }{
 		route PUT /v1/account/email
 		route POST /v1/invites/accept
 		route POST /v1/platform/accounts/{account}/reset-totp
-		route POST /v1/platform/accounts/{account}/unlock
-		route PUT /v1/platform/accounts/{account}/operator`},
+`},
 	{"the same store write as a swept one: a value goes into the vault through secrets.Vault.Set, sealed as SetSecret's (secrets.value_enc, SealedColumns)", `
 		method SetBackupSecret
 		method SetPlatformSecret
-		method FillSecret
-		method RequestSecretFill
 		route PUT /v1/backups/secrets/{name}
-		route PUT /v1/platform/secrets/{name}
-		route POST /v1/apps/{app}/secrets/{name}/fill`},
+		route PUT /v1/platform/secrets/{name}`},
+	{"an OAuth client's name and redirect URIs, which whoever registers it chooses: plain text by design, no secret goes there; the name and the URIs are checked by their form, and a stranger's registrations are limited (oauth.go checkRegistration, registrationsPerHour, maxUngrantedClients)", `
+		method RegisterClient`},
 	{"the same code as a swept channel write: the URL goes into the vault, only its service and host are shown (notifychannels.go, notify_channels.display; TestChannelSecretNeverShown); a test's answer is redacted (TestOutcomeDetailStaysWhereItIsShown)", `
 		method UpdateChannel
 		method TestChannel
@@ -163,12 +160,5 @@ var notSwept = []struct{ why, entries string }{
 	{"what a node sends: node bodies hold no free text (nodetext.go's intake, plainNodeStrings; TestNodeBodiesHoldNoFreeText, TestPlainNodeStringsAreChecked), and an error is replaced by SheerGlass's own words", `
 		route POST /v1/nodes/{id}/backups
 		route POST /v1/nodes/{id}/cleanup
-		route POST /v1/nodes/{id}/copies/{copy}
-		route POST /v1/nodes/{id}/imports
 		route POST /v1/nodes/{id}/logs/{req}`},
-	{"not yet swept, held meanwhile by their own guards: an import's spec and result are sealed (imports.spec_enc, result_enc); a copy streams and stores nothing (copy.go's copyTable); a hold keeps its request sealed and masked (approval_holds.masked_request_enc, TestOAuthPathsNeverLogSecrets)", `
-		method Import
-		method CopyOut
-		method ApproveHold
-		route POST /v1/apps/{app}/resources/{resource}/import`},
 }
