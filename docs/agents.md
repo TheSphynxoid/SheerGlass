@@ -2323,6 +2323,12 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   a new log id ("The audit log's signatures" in install.md), and prints the file that keeps the
   text of what it removed from the database. It refuses to run as
   root. Only a person decides this, so an agent never runs it with `--reason`.
+- `sheerglassd audit-check --state-dir DIR [--log-id ID] [--head FILE]` checks
+  the audit logs of a stopped server's state directory, or of a copy of it on
+  another machine, with its master key. It reads only (it works on a copy of its
+  own), migrates nothing, refuses another release's schema, and exits 1 when the
+  logs, the log id or the head don't check out ("Checking a copy on another
+  machine" in install.md).
 - Only `serve`, `init` and `restore` migrate the state database. After a
   newer `sheerglassd` is put in place, `join-token`, `claim-owner`,
   `box-token`, `audit-accept` and `revoke-legacy-tokens` stop with "start sheerglassd first"

@@ -2487,6 +2487,52 @@ If an organisation's key is missing from the database, its entries can't be
 judged, and nothing is accepted. It may be back with a backup of the database. If
 it is lost for good, add `--leave-out-locked`.
 
+**After a rollback or a restore.** Both write
+`/var/lib/sheerglassd/audit.went-back.json`: when, why (`rollback` or `restore`),
+the backup folder or snapshot, the heads of the log they replaced, the entries of
+each log that the database put back lacks (`lost`), and the files they put aside.
+The rollback also writes the heads it replaces and the entries it takes away into
+its `upgrade.log`; the restore prints them. The file is an explanation for a
+person, never a proof: no check skips anything because of it. The server's alert
+of entries that are gone, a node's alert and `sheerglass audit verify` say whether
+it fits what is missing, or that more is missing than it took, which you should
+treat as a break-in until somebody knows why.
+
+- **A rollback between two releases that both sign** (from v0.20.0 on) carries
+  the audit log over: the newer database's entries, signing periods and signed
+  heads, and the data keys they need, go into the database put back, when these
+  tables are alike in both. The log doesn't go back, the key still fits, and there
+  is nothing to accept; entries about things the older database doesn't have stay,
+  as they did happen. When the tables differ, the rollback puts the backup's heads
+  back with its database instead, and says why; the check then reports the entries
+  written since as gone, as the record says.
+- **A rollback to a release that signs nothing** (before v0.20.0) puts `audit.key`,
+  `audit.key.next`, `audit.heads` and `audit.heads.next` aside: each is renamed
+  `<name>.aside-<backup folder>` (`-2`, `-3` when that name is taken), never
+  deleted. The next upgrade begins a new log, and its first seal names the keys
+  that were put aside.
+- **A restore** puts the same files aside as `<name>.aside-restore-<snapshot>`, so
+  nothing is signed until you accept the break, which begins a new log. On a lost
+  box there is nothing to put aside, and nothing names the entries written after
+  the snapshot.
+
+The files put aside, `audit.heads.damaged` and `audit.removed-….json` stay in the
+state directory until you remove them; none of them is in a backup. Keep them as
+long as a break they tell of may still be looked into. An upgrade backup has
+`audit.heads` and `audit.heads.next` as they were when its database was copied,
+never `audit.key`; the state backup has the database alone.
+
+**Checking a copy on another machine.** `sheerglassd audit-check --state-dir DIR`
+checks the audit logs of a stopped server's state directory, or of a copy of it,
+and needs its master key (`master.key` in `DIR`, or `--master-key-file`). It
+changes no byte of the directory and migrates nothing: it works on a copy of its
+own in the temporary folder, which it removes, and refuses a database of another
+release's schema (use that release's `sheerglassd`). `--log-id ID` fails when the
+log id isn't the one you noted, and `--head FILE` when the log no longer holds an
+entry of a head line kept elsewhere (`sheerglass audit head`, `sheerglass-agent
+audit-heads`). It exits with 1 when anything doesn't check out. On a machine you
+trust, it shows what a server that was taken over can't hide from it.
+
 **Moving to another machine.** Stop the server, copy the whole state directory,
 `audit.key` included, and never start both. A copy made while the server runs may
 have a key that doesn't belong to its database.

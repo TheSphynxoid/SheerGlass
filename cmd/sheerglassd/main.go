@@ -96,6 +96,9 @@ subcommands:
                                the server stopped (as root with a key bound to the TPM); without KEY, name those
   audit-accept [--reason TEXT] show what is wrong with the audit logs and their signing key; with a
                                reason, accept it and sign with a new key from then on
+  audit-check --state-dir DIR [--log-id ID] [--head FILE]
+                               check the audit logs of a stopped server's state folder, or of a copy of
+                               it on another machine, with its master key; reads only, migrates nothing
   version                      print the build's version
 `
 
@@ -185,6 +188,8 @@ func runCommand(args []string, out io.Writer) error {
 		return runRotateKeys(args[1:], out)
 	case "audit-accept":
 		return runAuditAccept(args[1:], out)
+	case "audit-check":
+		return runAuditCheck(args[1:], out)
 	case "scrub":
 		return runScrub(args[1:], out)
 	case "clear-setting":
