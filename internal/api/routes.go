@@ -22,6 +22,10 @@ type route struct {
 	// (TestRouteMethodMatchesReach); a route that names a method with no
 	// risk reaches only such methods. Other routes name none.
 	method string
+	// writes flags a GET that writes, so it is in WriteSurface: one whose
+	// method is no read (TestGetsThatWriteAreInTheWriteSurface checks those),
+	// or a node's poll that changes what is stored.
+	writes bool
 	// h is the handler.
 	h func(*Server, http.ResponseWriter, *http.Request, principal)
 	// doc is what the API reference says of it (openapi.go): checked
@@ -122,7 +126,7 @@ var routeTable = []route{
 	// The node protocol (agents only).
 	{pattern: "POST /v1/nodes/register", access: anyone, class: ClassPrivate, method: "", h: (*Server).handleRegister,
 		doc: routeDoc{Summary: "Register a node with a join token.", In: RegisterRequest{}, Out: []any{RegisterResponse{}}}},
-	{pattern: "GET /v1/nodes/{id}/assignment", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleAssignment,
+	{pattern: "GET /v1/nodes/{id}/assignment", access: nodeOnly, class: ClassNode, method: "", writes: true, h: (*Server).handleAssignment,
 		doc: routeDoc{Summary: "Long-poll the node's assignment.", Out: []any{model.Assignment{}}, Also: []int{http.StatusNoContent},
 			Query: []queryParam{q("after", "integer", "The generation the node has: answer only a newer one."),
 				qCapRoll, qCapRename, qCapStats, qCapSeal, qAlive, q("version", "string", "The agent's version.")},
@@ -163,7 +167,7 @@ var routeTable = []route{
 			Query: []queryParam{q("from", "integer", "The byte offset to read from."), q("wait", "string", "Wait up to this duration (25s) for new output.")}}},
 	{pattern: "POST /v1/runs/{id}/stop", access: needsAny(authz.Deploy), class: ClassPublic, method: "StopRun", h: (*Server).handleStopRun,
 		doc: routeDoc{Summary: "Stop a run."}},
-	{pattern: "GET /v1/nodes/{id}/runs", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleNodeRuns,
+	{pattern: "GET /v1/nodes/{id}/runs", access: nodeOnly, class: ClassNode, method: "", writes: true, h: (*Server).handleNodeRuns,
 		doc: routeDoc{Summary: "The node's runs to start or stop.", Out: []any{NodeRuns{}}, Query: []queryParam{q("max", "integer", "At most this many runs to claim."), qCapSeal}}},
 	{pattern: "POST /v1/nodes/{id}/runs/{run}/started", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleRunStarted,
 		doc: routeDoc{Summary: "Report that a run started."}},
@@ -173,7 +177,7 @@ var routeTable = []route{
 	{pattern: "POST /v1/nodes/{id}/runs/{run}/finish", access: nodeOnly, class: ClassNode, method: "", h: (*Server).handleRunFinish,
 		doc: routeDoc{Summary: "Report a run's end.", In: RunFinish{}}},
 	// Volumes.
-	{pattern: "GET /v1/apps/{app}/volumes/{volume}/files", access: needsApp(authz.SecretsRead), class: ClassPublic, method: "CopyOut", h: (*Server).handleCopyOut,
+	{pattern: "GET /v1/apps/{app}/volumes/{volume}/files", access: needsApp(authz.SecretsRead), class: ClassPublic, method: "CopyOut", writes: true, h: (*Server).handleCopyOut,
 		doc: routeDoc{Summary: "Copy a file or directory out of a volume.", RawOut: "application/octet-stream",
 			Query: []queryParam{q("path", "string", "The path inside the volume."), q("max", "integer", "The largest body to send, in bytes.")},
 			Note:  "X-SheerGlass-Kind says whether the body is a file or a tar."}},
