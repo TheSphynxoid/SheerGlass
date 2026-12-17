@@ -77,7 +77,12 @@ func TestWatchTriggersReport(t *testing.T) {
 			changed()
 		}
 		// The ten wait for the window: a third timer (the debounce) is armed.
+		// The first of them armed it; one more may still wait in the channel,
+		// and taken after the window's report it would rightly arm another
+		// window (its change could have missed a report that failed), so the
+		// window ends only once every change was taken.
 		testwait.For(t, "the debounce timer", func() bool { return fake.Waiting() == 3 })
+		testwait.For(t, "the ten changes taken", func() bool { return len(a.watching.Load().dirty) == 0 })
 		if n := fs.reportCount(); n != 1 {
 			t.Fatalf("%d reports inside the 15 s window, want 1", n)
 		}
