@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -66,6 +67,12 @@ const (
 	conflictRefused = "conflict refused "
 )
 
+// unsignedMark starts the line that says since when a log the node holds a
+// head of has been shown as not signed yet: "unsigned-since <org> <time>". It
+// is kept in the file so that a restart of the agent doesn't start the hour
+// again. An agent older than it keeps the line as it is.
+const unsignedMark = "unsigned-since "
+
 const headsHeader = "# The newest audit log entry that this node saw of each log it may see, and the heads\n" +
 	"# that a later log didn't continue (\"conflict\"). Keep this file; it holds nothing secret.\n" +
 	"# `sheerglass audit verify --head FILE` compares a log with a head line of it.\n"
@@ -92,8 +99,11 @@ type headConflict struct {
 type headsMemory struct {
 	heads     []heldHead // one for each organisation's log
 	conflicts []headConflict
-	other     []string // lines it can't read, kept as they are
-	damaged   int      // of them, lines of a head or a conflict
+	// unsigned is since when each log the node holds a head of has been
+	// shown as not signed yet, by organisation.
+	unsigned map[string]time.Time
+	other    []string // lines it can't read, kept as they are
+	damaged  int      // of them, lines of a head or a conflict
 }
 
 // errHeadsUnreadable is a heads file that can't be used as it is: it is set
@@ -125,6 +135,20 @@ func readHeadsFile(path string) (*headsMemory, error) {
 	for sc.Scan() {
 		line := sc.Text()
 		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, unsignedMark); ok {
+			org, at, _ := strings.Cut(rest, " ")
+			t, err := time.Parse(time.RFC3339, at)
+			if err != nil || !witnessOrg.MatchString(org) {
+				m.other = append(m.other, line)
+				m.damaged++
+				continue
+			}
+			if m.unsigned == nil {
+				m.unsigned = map[string]time.Time{}
+			}
+			m.unsigned[org] = t.UTC()
 			continue
 		}
 		mark, rest := "", line
@@ -181,6 +205,9 @@ func (m *headsMemory) bytes() []byte {
 			b.WriteString(conflictRefused + c.refused.line() + "\n")
 		}
 	}
+	for _, org := range slices.Sorted(maps.Keys(m.unsigned)) {
+		b.WriteString(unsignedMark + org + " " + m.unsigned[org].UTC().Format(time.RFC3339) + "\n")
+	}
 	for _, l := range m.other {
 		b.WriteString(l + "\n")
 	}
@@ -219,12 +246,14 @@ func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func
 		if i >= 0 && p.LogID == "" {
 			// Not signed yet: a start after a rollback or a restore. The head
 			// is kept, and compared once the log is signed; only a log that
-			// stays unsigned is a conflict.
-			since, first := notes.unsignedSince(p.Org, now)
+			// stays unsigned is a conflict. Since when is kept in the file, so
+			// that a restart of the agent doesn't start the hour again.
+			since, first := m.unsignedSince(p.Org, now)
+			changed = changed || first
 			had := m.heads[i]
 			switch {
 			case now.Sub(since) < witnessUnsignedFor:
-				if first {
+				if notes.once("unsigned/" + p.Org) {
 					logf("sheerglass-agent: audit: the server says that the log of organisation %s isn't signed yet (a start after a rollback or a restore does that); "+
 						"this node keeps its head of entry %d and compares it once the log is signed", p.Org, had.Seq)
 				}
@@ -235,7 +264,12 @@ func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func
 			}
 			continue
 		}
-		notes.signed(p.Org)
+		_, wasUnsigned := m.unsigned[p.Org]
+		if wasUnsigned {
+			delete(m.unsigned, p.Org)
+			notes.forget("unsigned/" + p.Org)
+			changed = true
+		}
 		uncomparable := p.LogID == "" || !audit.IsHash(p.LogID) || p.Seq < 0 || p.Seq > 0 && !audit.IsHash(p.Hash)
 		if i < 0 {
 			if !uncomparable && p.Seq > 0 && len(m.heads) < maxHeads {
@@ -260,7 +294,14 @@ func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func
 		got, err := continued(had.Head, p)
 		if err == nil {
 			if got.Seq != had.Seq || got.LogID != had.LogID {
-				if got.LogID != had.LogID {
+				switch {
+				case got.LogID != had.LogID && wasUnsigned:
+					// The entries since the node's head were pinned by
+					// no node while the log was unsigned: worth a look.
+					logf("sheerglass-agent: WARNING: audit: the log of organisation %s is signed again, with another log id, after it wasn't signed for a while; "+
+						"it continues entry %d that this node saw, but nothing outside the server vouches for the entries since. A restore or a rollback does that; "+
+						"if none was made, check the log (`sheerglass audit verify`)", p.Org, had.Seq)
+				case got.LogID != had.LogID:
 					logf("sheerglass-agent: audit: the log of organisation %s has another log id since entry %d (an operator accepted a break); it still continues what this node saw", p.Org, had.Seq)
 				}
 				m.heads[i] = heldHead{got, now}
@@ -369,34 +410,24 @@ type witness struct {
 // before an ERROR says that it can't tell whether the logs were changed.
 const witnessFailingFor = 24 * time.Hour
 
-// witnessNotes is what the agent said once about its heads, in memory, and
-// since when each log it holds a head of is shown as not signed yet.
+// witnessNotes is what the agent said once about its heads, in memory.
 type witnessNotes struct {
-	mu       sync.Mutex
-	said     map[string]bool
-	unsigned map[string]time.Time
+	mu   sync.Mutex
+	said map[string]bool
 }
 
 // unsignedSince is when org's log was first shown as not signed yet, since it
-// was last shown signed; first is true when that is now.
-func (n *witnessNotes) unsignedSince(org string, now time.Time) (since time.Time, first bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if t, ok := n.unsigned[org]; ok {
+// was last shown signed; first is true when that is now. A time after now (the
+// clock was set back) counts as now.
+func (m *headsMemory) unsignedSince(org string, now time.Time) (since time.Time, first bool) {
+	if t, ok := m.unsigned[org]; ok && !t.After(now) {
 		return t, false
 	}
-	if n.unsigned == nil {
-		n.unsigned = map[string]time.Time{}
+	if m.unsigned == nil {
+		m.unsigned = map[string]time.Time{}
 	}
-	n.unsigned[org] = now
-	return now, true
-}
-
-// signed forgets that org's log was shown as not signed.
-func (n *witnessNotes) signed(org string) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	delete(n.unsigned, org)
+	m.unsigned[org] = now.UTC().Truncate(time.Second)
+	return m.unsigned[org], true
 }
 
 // once reports whether key wasn't said yet, and marks it said.

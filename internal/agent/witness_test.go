@@ -600,3 +600,51 @@ func TestNotSignedYetIsWaitedFor(t *testing.T) {
 		t.Errorf("unsigned for long: %s\n%s", w.journal(), w.file(t))
 	}
 }
+
+// The hour a log may stay unsigned is counted from when the node first saw
+// it so, also across a restart of the agent: the time is kept in the heads
+// file. A log that is then signed with another log id is a WARNING: nothing
+// outside the server pinned the entries since.
+func TestNotSignedYetSurvivesARestart(t *testing.T) {
+	a := newWitnessLog(t)
+	a.add(t, "owner", 3)
+	s := serveWitness(t, a)
+	w := newWitnessAgent(t, s.srv.URL)
+	w.round(t)
+	had := headOf(t, w.file(t))
+	s.set(func(s *witnessServer) { s.lie = func(p *api.AuditProof) { p.LogID = "" } })
+	start := time.Now()
+	if err := w.witnessRound(context.Background(), start); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(w.file(t), unsignedMark) {
+		t.Fatalf("since when isn't kept:\n%s", w.file(t))
+	}
+	restarted := func() *witnessAgent {
+		r := &witnessAgent{Agent: newTestAgent(t, s.srv.URL, w.StateDir, &fakeRuntime{})}
+		r.Logf = func(f string, args ...any) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.logs = append(r.logs, fmt.Sprintf(f, args...))
+		}
+		return r
+	}
+	r := restarted()
+	if err := r.witnessRound(context.Background(), start.Add(witnessUnsignedFor+time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.journal(), "still isn't signed") || !strings.Contains(r.file(t), conflictHad+had) {
+		t.Errorf("a restart started the hour again:\n%s\n%s", r.journal(), r.file(t))
+	}
+	// Signed again under another log id, continuing the head: a warning, and
+	// the mark goes.
+	other := strings.Repeat("ab", 32)
+	s.set(func(s *witnessServer) { s.lie = func(p *api.AuditProof) { p.LogID = other } })
+	r = restarted()
+	if err := r.witnessRound(context.Background(), start.Add(2*witnessUnsignedFor)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.journal(), "WARNING: audit") || strings.Contains(r.file(t), unsignedMark) {
+		t.Errorf("signed again:\n%s\n%s", r.journal(), r.file(t))
+	}
+}
