@@ -551,6 +551,32 @@ recovery key alone opens it: write the target's `repo` down beside the
 recovery key, with whatever restic needs to reach it (for `s3:` the access
 keys, for `sftp:` the ssh key). See "Recovering a lost box".
 
+**Backup targets.** A target's `repo` is any repository restic reaches with
+its password alone: `sftp:` (the ssh key of the user the server or agent
+runs as) or `rest:` (a password in the URL is kept in the vault). A new
+`s3:` target is refused for now: SheerGlass doesn't yet give restic a
+bucket's access keys, so its backups would fail; a later release adds them.
+A target stored before is kept as it is.
+
+A `repo` that is a local folder (a mounted second disk, say) works only
+once the unit that writes it may write there: the server's unit
+(`ProtectSystem=strict`) writes only `/var/lib/sheerglassd`, and the agent's
+only `/var/lib/sheerglass` and `/srv/sheerglass`. Until then a backup to it
+fails at once, naming the folder. For the state backup to
+`/mnt/offbox/restic`, owned by the server's user:
+
+```sh
+sudo mkdir -p /mnt/offbox/restic && sudo chown sheerglass:sheerglass /mnt/offbox/restic
+sudo mkdir -p /etc/systemd/system/sheerglassd.service.d
+printf '[Service]\nReadWritePaths=/mnt/offbox/restic\n' | sudo tee /etc/systemd/system/sheerglassd.service.d/20-backup-folder.conf
+sudo systemctl daemon-reload && sudo systemctl restart sheerglassd
+```
+
+For app backups to such a folder, give the agent the same line in
+`/etc/systemd/system/sheerglass-agent.service.d/20-backup-folder.conf`.
+A folder on the box's own disk is no off-box copy: mark it `offbox` only
+when the disk can be taken away from the box.
+
 To copy every app's volumes and databases off the box as well, set
 `backup.offbox_default` to an off-box target (the same one or another):
 each resource whose spec names no `backup.offbox` of its own is then backed
@@ -4068,7 +4094,7 @@ Example: `30 2 * * *`
 
 Backup targets. Type: list. Default: `[]`. Scope: org. Applies: reschedule.
 
-Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox. A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it.
+Restic repositories backups can go to, besides each node's own "local" target. Each names the _platform secret holding its password; mark the ones off the box with offbox. A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. A new s3: repository is refused for now: SheerGlass doesn't give restic the bucket's access keys yet.
 
 Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`
 
@@ -4076,7 +4102,7 @@ Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "p
 
 Control plane backup target. Type: string. Default: `""`. Scope: org. Applies: reschedule.
 
-The backup target the control plane's own state goes to; it must be one of the targets above. While it is empty, the status warns that the state is not backed up off the box.
+The backup target the control plane's own state goes to; it must be one of the targets above. While it is empty, the status warns that the state is not backed up off the box. A target whose repo is a local folder (a mounted disk) needs a drop-in that lets the server write it: its unit may write only its state folder.
 
 System setting in the default organisation: an operator saves it there.
 

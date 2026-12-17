@@ -275,6 +275,53 @@ func isURL(repo string) bool {
 	return true
 }
 
+// probeWrite reports whether this process can write in dir: it makes a file
+// there and removes it. Tests replace it.
+var probeWrite = func(dir string) error {
+	f, err := os.CreateTemp(dir, ".sheerglass-write-")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	f.Close()
+	return os.Remove(name)
+}
+
+// CheckWritable refuses at once a repository in a local folder that this
+// process can't write: restic retries each write that fails for minutes
+// before it gives up, so a backup would seem to hang. A systemd unit writes
+// only the folders it names (the server its state folder), which is the usual
+// cause. It probes the folder restic writes first: the repository's locks, or
+// the nearest folder that is there. A repository that isn't a local folder
+// passes.
+func (r *Restic) CheckWritable(t model.BackupTarget) error {
+	repo, err := r.Repo(t)
+	if err != nil || isURL(repo) {
+		return err
+	}
+	dir := filepath.Join(repo, "locks")
+	for {
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
+	if err := probeWrite(dir); err != nil {
+		why := err.Error()
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			why = pe.Err.Error()
+		}
+		return fmt.Errorf("target %s: this process can't write the folder %s (%s), so restic could only retry. "+
+			"A systemd unit writes only the folders it names: give it this one with a drop-in (see \"Backup targets\" in docs/install.md)", t.Name, dir, why)
+	}
+	return nil
+}
+
 // Run runs restic args against t, creating its repository first if needed.
 func (r *Restic) Run(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader, stdout io.Writer) error {
 	if err := r.Ensure(ctx, t); err != nil {
@@ -343,6 +390,9 @@ func (r *Restic) Prune(ctx context.Context, t model.BackupTarget) error {
 // file name, and the tags) and returns the bytes it added to the
 // repository, read from restic's JSON summary (0 when restic printed none).
 func (r *Restic) Backup(ctx context.Context, t model.BackupTarget, args []string, stdin io.Reader) (int64, error) {
+	if err := r.CheckWritable(t); err != nil {
+		return 0, err
+	}
 	var sum summaryWriter
 	full := append([]string{"backup", "--json", "--quiet"}, args...)
 	if err := r.Run(ctx, t, full, stdin, &sum); err != nil {

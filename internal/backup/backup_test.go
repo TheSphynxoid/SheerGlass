@@ -1087,3 +1087,52 @@ func TestSelfBackedUp(t *testing.T) {
 		}
 	}
 }
+
+// A state backup to a local folder that this process can't write (a systemd
+// unit writes only the folders it names) fails at once with a plain reason,
+// before restic runs: restic itself retries such a write for minutes. A
+// repository that isn't a local folder isn't probed.
+func TestSelfBackupToAnUnwritableFolderFailsFast(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state.db"), store.Options{Master: testMaster})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	repo := filepath.Join(dir, "offbox", "repo")
+	if err := os.MkdirAll(filepath.Dir(repo), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	was := probeWrite
+	t.Cleanup(func() { probeWrite = was })
+	var probed []string
+	probeWrite = func(d string) error { probed = append(probed, d); return errors.New("read-only file system") }
+	for _, c := range []struct {
+		repo  string
+		fails bool
+	}{{repo, true}, {"sftp:backup@example.com:/srv/restic", false}} {
+		r := newFakeRunner()
+		var rec []Result
+		self := &Self{Store: st, Restic: &Restic{Runner: r}, TempDir: dir, Org: "default", Master: testMaster,
+			Target: func(context.Context) (*model.BackupTarget, error) {
+				t := offboxTarget
+				t.Repo = c.repo
+				return &t, nil
+			},
+			Record: func(_ context.Context, res Result) error { rec = append(rec, res); return nil }}
+		res, _ := self.Once(context.Background())
+		if !c.fails {
+			if !res.OK {
+				t.Errorf("%s: %+v", c.repo, res)
+			}
+			continue
+		}
+		if res.OK || !strings.Contains(res.Error, "read-only file system") || !strings.Contains(res.Error, "Backup targets") ||
+			len(r.sub("backup")) != 0 || len(r.sub("init")) != 0 {
+			t.Errorf("%s: %+v, restic ran %d times", c.repo, res, len(r.calls))
+		}
+		if len(probed) != 1 || probed[0] != filepath.Dir(repo) {
+			t.Errorf("probed %v", probed)
+		}
+	}
+}

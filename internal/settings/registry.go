@@ -357,13 +357,15 @@ var registry = []Entry{
 		Explain: "Restic repositories backups can go to, besides each node's own \"local\" target. " +
 			"Each names the _platform secret holding its password; mark the ones off the box with offbox. " +
 			"A password in a repo URL (rest:https://user:password@host/) is kept in the vault, not in the setting, and shown masked. " +
-			"Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it.",
+			"Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. " +
+			"A new s3: repository is refused for now: SheerGlass doesn't give restic the bucket's access keys yet.",
 	}, "a list of targets", validTargets, func(s *Snapshot, v []config.TargetConf) { s.Backup.Targets = v }),
 	def(Entry{
 		Key: "backup.self_target", Title: "Control plane backup target", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,
 		Type: "string", Default: "", Example: "offsite",
 		Explain: "The backup target the control plane's own state goes to; it must be one of the targets above. " +
-			"While it is empty, the status warns that the state is not backed up off the box.",
+			"While it is empty, the status warns that the state is not backed up off the box. " +
+			"A target whose repo is a local folder (a mounted disk) needs a drop-in that lets the server write it: its unit may write only its state folder.",
 	}, "", validSelfTarget, func(s *Snapshot, v string) { s.Backup.SelfTarget = v }),
 	def(Entry{
 		Key: "backup.offbox_default", Title: "Off-box copy of app backups", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,

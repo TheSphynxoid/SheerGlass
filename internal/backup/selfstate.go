@@ -185,6 +185,9 @@ func (s *Self) Once(ctx context.Context) (Result, bool) {
 }
 
 func (s *Self) backup(ctx context.Context, t model.BackupTarget) (int64, error) {
+	if err := s.Restic.CheckWritable(t); err != nil {
+		return 0, err
+	}
 	dir, err := os.MkdirTemp(s.TempDir, SelfCopyPrefix)
 	if err != nil {
 		return 0, err
