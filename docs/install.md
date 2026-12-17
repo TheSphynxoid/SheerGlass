@@ -1460,8 +1460,9 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    `/usr/local/bin/sheerglass-agent` are links to the release that runs, and
    the upgrade only switches the links.
 5. Records `upgrade.started` in the audit log, through the running release,
-   and copies that release aside to `/root/sheerglass-backups/<UTC time>/`:
-   the units, both binaries and a consistent copy of the database, encrypted
+   and copies that release aside to `/root/sheerglass-backups/<UTC time>/`
+   (`<UTC time>-0002` and on for another one of the same second, as after a
+   stopped run): the units, both binaries and a consistent copy of the database, encrypted
    with the master key (`state.db.enc`). The key itself isn't in it. The copy
    is opened again and compared before anything changes. It keeps the last 5 such
    directories, counting agent-only upgrades (an agent upgrading itself,

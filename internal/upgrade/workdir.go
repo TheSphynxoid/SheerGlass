@@ -21,7 +21,7 @@ import (
 const diskWorkDir = ".sheerglass-work" // in Paths.Backups
 
 // newBackupRe is the name of a backup that isn't whole yet.
-var newBackupRe = regexp.MustCompile(`^\.new-\d{8}T\d{6}Z$`)
+var newBackupRe = regexp.MustCompile(`^\.new-\d{8}T\d{6}Z(-\d{4})?$`)
 
 // memoryKept is the memory that stays for everything else on the box, beyond
 // what SpaceFor keeps free of a disk.

@@ -260,7 +260,9 @@ func (m *manifest) has(list []string, name string) bool {
 }
 
 var (
-	backupDirRe  = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
+	// backupDirRe is a backup folder's name: its second, and a number from 2
+	// on for a second that has one already. Sorted by name, they are in order.
+	backupDirRe  = regexp.MustCompile(`^\d{8}T\d{6}Z(-\d{4})?$`)
 	releaseDirRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 	unsafeNameRe = regexp.MustCompile(`[^A-Za-z0-9._+-]`)
 )
@@ -660,12 +662,8 @@ func (u *Upgrader) backup(ctx context.Context, p *plan, rel string) (_ string, _
 	if err := os.MkdirAll(u.Paths.Backups, 0o700); err != nil {
 		return "", nil, err
 	}
-	final := filepath.Join(u.Paths.Backups, now.Format("20060102T150405Z"))
-	dir := filepath.Join(u.Paths.Backups, ".new-"+filepath.Base(final))
-	if _, err := os.Lstat(final); err == nil {
-		return "", nil, backupDirError(&os.PathError{Op: "mkdir", Path: final, Err: os.ErrExist})
-	}
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	final, dir, err := u.newBackupDir(now)
+	if err != nil {
 		return "", nil, backupDirError(err)
 	}
 	m := &manifest{Time: now, From: u.from, To: u.Opts.Version, Release: rel, Links: map[string]string{}, AgentOnly: !p.server,
@@ -723,6 +721,30 @@ func (u *Upgrader) backup(ctx context.Context, p *plan, rel string) (_ string, _
 		return "", nil, err
 	}
 	return final, m, syncDir(u.Paths.Backups)
+}
+
+// newBackupDir makes the folder a backup is written in (dir, renamed to final
+// when it is whole): named by now's second, and a number from 2 on when that
+// second has a backup, whole or begun, already. The folder is made with
+// exclusive create, so no two runs ever share one.
+func (u *Upgrader) newBackupDir(now time.Time) (final, dir string, err error) {
+	second := now.Format("20060102T150405Z")
+	for n := 1; n <= 9999; n++ {
+		name := second
+		if n > 1 {
+			name = fmt.Sprintf("%s-%04d", second, n)
+		}
+		final = filepath.Join(u.Paths.Backups, name)
+		dir = filepath.Join(u.Paths.Backups, ".new-"+name)
+		if _, err := os.Lstat(final); err == nil {
+			continue
+		}
+		if err = os.Mkdir(dir, 0o700); errors.Is(err, os.ErrExist) {
+			continue
+		}
+		return final, dir, err
+	}
+	return "", "", &os.PathError{Op: "mkdir", Path: filepath.Join(u.Paths.Backups, second), Err: os.ErrExist}
 }
 
 // backupDirError is err, why a backup directory was not made, with a hint
