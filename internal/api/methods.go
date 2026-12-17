@@ -283,14 +283,22 @@ var methodTable = map[string]methodDecl{
 	"AutoUpdate": {check: operatorCheck(), risk: notRisky},
 	// Operators see organisations' names, not their content, and manage
 	// accounts; each account write needs a reason.
-	"BoxSecurity":    {check: operatorCheck(), risk: notRisky, reads: true},
-	"Accounts":       {check: operatorCheck(), risk: notRisky, reads: true},
-	"PlatformAudit":  {check: operatorCheck(), risk: notRisky, reads: true},
-	"PlatformOrgs":   {check: operatorCheck(), risk: notRisky, reads: true},
-	"PendingInvites": {check: operatorCheck(), risk: notRisky, reads: true},
-	"ResetTOTP":      {check: operatorCheck(), risk: always("reset an account's authenticator")},
-	"SetOperator":    {check: operatorCheck(), risk: always("change who operates the box")},
-	"UnlockAccount":  {check: operatorCheck(), risk: always("unlock an account")},
+	"BoxSecurity":   {check: operatorCheck(), risk: notRisky, reads: true},
+	"Accounts":      {check: operatorCheck(), risk: notRisky, reads: true},
+	"PlatformAudit": {check: operatorCheck(), risk: notRisky, reads: true},
+	// The audit logs' check and their proofs: numbers, hashes and fixed
+	// sentences; the proof of an organisation's log has its entries.
+	"AuditProof":          {check: orgCheck(authz.AuditRead), risk: notRisky, reads: true, member: true},
+	"PlatformAuditProof":  {check: operatorCheck(), risk: notRisky, reads: true},
+	"PlatformAuditVerify": {check: operatorCheck(), risk: notRisky, reads: true},
+	"LastPlatformAudit":   {check: operatorCheck(), risk: notRisky, reads: true},
+	"AcceptAuditBreak":    {check: operatorCheck(), risk: always("accept a break in the audit log"), notForAgents: "accept a break in the audit log"},
+	"CheckAudit":          {check: operatorCheck(), risk: notRisky}, // sheerglassd's loop: checks and raises
+	"PlatformOrgs":        {check: operatorCheck(), risk: notRisky, reads: true},
+	"PendingInvites":      {check: operatorCheck(), risk: notRisky, reads: true},
+	"ResetTOTP":           {check: operatorCheck(), risk: always("reset an account's authenticator")},
+	"SetOperator":         {check: operatorCheck(), risk: always("change who operates the box")},
+	"UnlockAccount":       {check: operatorCheck(), risk: always("unlock an account")},
 	// The box's nodes: which organisations use each.
 	"PlatformNodes":   {check: operatorCheck(), risk: notRisky, reads: true},
 	"GrantNode":       {check: operatorCheck(), risk: always("let an organisation use a node"), notForAgents: "grant nodes"},

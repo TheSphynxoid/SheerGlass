@@ -94,6 +94,8 @@ subcommands:
   clear-setting [KEY]          put back to its default a setting of the default organisation that can't
                                be opened and keeps the server from starting; as the server's user, with
                                the server stopped (as root with a key bound to the TPM); without KEY, name those
+  audit-accept [--reason TEXT] show what is wrong with the audit logs and their signing key; with a
+                               reason, accept it and sign with a new key from then on
   version                      print the build's version
 `
 
@@ -181,6 +183,8 @@ func runCommand(args []string, out io.Writer) error {
 		return runBindKey(args[1:], out)
 	case "rotate-keys":
 		return runRotateKeys(args[1:], out)
+	case "audit-accept":
+		return runAuditAccept(args[1:], out)
 	case "scrub":
 		return runScrub(args[1:], out)
 	case "clear-setting":
@@ -216,7 +220,8 @@ func runInit(args []string, out io.Writer) error {
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	keyPath := filepath.Join(cfg.StateDir, masterKeyFile)
 	dbFiles := []string{dbPath, dbPath + "-wal", dbPath + "-shm"}
-	found, err := existing(append(slices.Clone(dbFiles), keyPath, *invitePath, *boxPath)...)
+	auditKeys := []string{filepath.Join(cfg.StateDir, audit.KeyFile), filepath.Join(cfg.StateDir, audit.NextKeyFile), filepath.Join(cfg.StateDir, audit.HeadsFile), filepath.Join(cfg.StateDir, audit.NextHeadsFile)}
+	found, err := existing(slices.Concat(dbFiles, []string{keyPath, *invitePath, *boxPath}, auditKeys)...)
 	if err != nil {
 		return err
 	}
@@ -263,8 +268,12 @@ func runInit(args []string, out io.Writer) error {
 		return err
 	}
 	defer st.Close()
-	log := audit.New(st)
-	ctx := context.Background()
+	log, ctx := newLog(st, cfg.StateDir, master), context.Background()
+	// There was none when init began, so any from here on is its own.
+	made = append(made, auditKeys...)
+	if err := log.Start(ctx); err != nil {
+		return err
+	}
 	invite, err := api.CreateInitInvite(ctx, st, log, cfg.OrgDefault)
 	if err != nil {
 		return err
@@ -394,13 +403,12 @@ func runJoinToken(args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("join-token: unexpected argument %q\n%s", fs.Arg(0), usage)
 	}
-	cfg, st, err := openState(*cfgPath)
+	cfg, st, log, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("join-token: %w", err)
 	}
 	defer st.Close()
 	ctx := context.Background()
-	log := audit.New(st)
 	var tok string
 	if *replace == "" {
 		tok, err = api.CreateJoinToken(ctx, st, log, cfg.OrgDefault, "sheerglass", tokenPin(cfg))
@@ -537,7 +545,7 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	warnUnfinishedRotation(f.cfg.StateDir, logw)
 	rctx, stopRotations := context.WithCancel(ctx)
 	rotations := make(chan struct{})
-	go func() { defer close(rotations); finishRotations(rctx, s.st, clock.Real, logw) }()
+	go func() { defer close(rotations); finishRotations(rctx, s.st, s.log, clock.Real, logw) }()
 	defer func() { stopRotations(); <-rotations }() // before the store is closed
 	srv, loop, err := s.start(ctx, logw)
 	if err != nil {
@@ -568,6 +576,19 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	go runOAuthSweep(ctx, srv.Service(), time.Hour)
 	go runRenames(ctx, srv.Service(), s.opts.RenameWake, renameEvery, renameSettle, clock.Real)
 	go runSettle(ctx, srv.Service(), settleEvery, clock.Real)
+	go s.opts.Audit.KeepMoving(ctx, clock.Real, func(ctx context.Context, from int64, daily bool) {
+		if err := srv.Service().CheckAudit(ctx, time.Now(), from, daily); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(logw, "sheerglassd: %v\n", err)
+		}
+	})
+	go s.opts.Audit.KeepHeads(ctx, clock.Real)
+	defer func() { // before the database is closed
+		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := s.opts.Audit.Keep(last); err != nil {
+			fmt.Fprintf(logw, "sheerglassd: %v\n", err)
+		}
+	}()
 	go runNotify(ctx, srv.Service(), notifyEvery, watchEvery, clock.Real)
 	running.Store(s)
 	private.open(h)
@@ -879,6 +900,8 @@ type server struct {
 	// password is derived from it. masterNext is the next one while a
 	// rotation of it is unfinished.
 	master, masterNext []byte
+	// log is the audit log, signed with the box's key.
+	log *audit.Log
 }
 
 // loadMaster reads the master key of the state in stateDir. It never makes
@@ -1012,12 +1035,18 @@ func (f *stateFiles) open(ctx context.Context, report func(phase string, done, t
 		return nil, wrongKey(err, cfg.StateDir)
 	}
 	scrubAtStart(ctx, f, st, report, logw)
-	recordClearedSettings(ctx, st, cfg.StateDir, logw)
+	log := newLog(st, cfg.StateDir, f.master, f.next)
+	recordClearedSettings(ctx, st, log, cfg.StateDir, logw)
 	if err := ctx.Err(); err != nil {
 		st.Close()
 		return nil, err
 	}
-	s, err := newServer(ctx, cfg, st, f.master, f.from, f.legacy, logw)
+	// Without its key the server works, and says so here and in every check.
+	if err := log.Ready(ctx); err != nil {
+		fmt.Fprintf(logw, "sheerglassd: ERROR: the audit log can't be signed, so the check of the log will report it: %v; "+
+			"see \"The audit log's signatures\" in docs/install.md\n", err)
+	}
+	s, err := newServer(ctx, cfg, st, log, f.master, f.from, f.legacy, logw)
 	if err != nil {
 		st.Close()
 		return nil, err
@@ -1047,8 +1076,7 @@ func (s *server) plainHTTP() bool {
 	return err != nil || snap.ListenPlainHTTP
 }
 
-func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master []byte, keyFrom string, legacy *config.Legacy, logw io.Writer) (*server, error) {
-	log := audit.New(st)
+func newServer(ctx context.Context, cfg *config.Server, st *store.Store, log *audit.Log, master []byte, keyFrom string, legacy *config.Legacy, logw io.Writer) (*server, error) {
 	vault := secrets.New(log)
 	system := systemVault(st, vault)
 	ss := settings.NewStore(vault, log)
@@ -1112,7 +1140,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 		// The gateways the nodes reported outlive a restart.
 		opts.EdgeGatewaysFile = filepath.Join(cfg.StateDir, api.EdgeGatewaysFile)
 	}
-	return &server{cfg: cfg, st: st, holder: holder, opts: opts, master: append([]byte(nil), master...)}, nil
+	return &server{cfg: cfg, st: st, holder: holder, opts: opts, master: append([]byte(nil), master...), log: log}, nil
 }
 
 // logIgnoredCloudflare logs one line for each organisation but def whose

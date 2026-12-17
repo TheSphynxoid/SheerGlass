@@ -59,6 +59,7 @@ var readRoutes = map[string]string{
 	"GET /apps/{app}/secrets/{name}/delete": "/apps/galerie/secrets/SESSION_SECRET/delete",
 	"GET /secrets/{name}/delete":            "/secrets/OLD_TARGET_PASSWORD/delete",
 	"GET /secrets/box/{name}/delete":        "/secrets/box/TUNNEL_TOKEN/delete",
+	"GET /audit/head":                       "/audit/head",
 	"GET /audit":                            "/audit",
 	"GET /logs":                             "/logs",
 	"GET /logs/stream":                      "/logs/stream?app=galerie&since=1h",
@@ -618,6 +619,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /platform/accounts/{account}/operator":   {form: url.Values{"reason": {app}, "on": {"true"}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/unlock":     {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/reset-totp": {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
+		"POST /platform/audit/accept":                  {form: url.Values{"log_id": {app}, "problems_id": {app}, "reason": {""}}},
 		// Unknown nodes, organisations and hosts; a secret typed where a
 		// slip could put one (the organisation). A host is not a secret (a
 		// refusal quotes it): one that is no hostname.

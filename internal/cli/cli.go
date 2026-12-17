@@ -83,6 +83,10 @@ commands:
   logs <app> [service|resource] [-f] [--since 1h]
   metrics <app> [--json]
   audit [--verify] [--json]
+  audit verify [--head FILE] [--accept-restart] [--json]
+                                 (check that the audit log is complete and unchanged, and only grew since this computer saw it)
+  audit head [--out FILE]        (the newest entry's number and hash, to keep elsewhere and compare with later)
+  audit forget [--yes]           (give up this sign-in's remembered head, when the token may no longer read the log)
   recovery-key confirm           (after storing the recovery key off this box)
   join-token [--replace <node>]  (mint a node join token, shown once)
   orgs create <slug> [--name N]  (a new organisation; you become its owner)
@@ -146,6 +150,9 @@ commands:
   platform secret delete <NAME> [--yes] [--force]
                                  (operators: delete one of the box's own secrets for good)
   platform audit [--action A]    (operators: the platform audit log)
+  platform audit verify [--json] (operators: check every audit log and the signing keys)
+  platform audit accept --reason "..." [--leave-out-locked] [--without-text]
+                                 (operators: accept a break whose cause you know; every later check still names it)
   platform notify channels [--json]
                                  (operators: the box's channels; every box event goes to each)
   platform notify channels add <name> --service S
@@ -298,11 +305,22 @@ func (c *CLI) exitCode(err error) int {
 	}
 	code := exitFor(err)
 	msg := c.sayWhoIsOlder(explain(err))
+	text := termSafe(msg.Error())
+	if ae := (*api.Error)(nil); errors.As(err, &ae) {
+		// The server's words: not a line of their own. What the CLI adds
+		// around them (an old name's advice) keeps its lines.
+		full, theirs := msg.Error(), ae.Error()
+		if i := strings.Index(full, theirs); i >= 0 {
+			text = termSafe(full[:i]) + termLine(theirs) + termSafe(full[i+len(theirs):])
+		} else {
+			text = termLine(full)
+		}
+	}
 	if !c.jsonErrors {
-		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
+		fmt.Fprintf(c.Stderr, "sheerglass: %s\n", text)
 		if re := (*api.Error)(nil); errors.As(err, &re) && re.OldName {
 			if cmd := c.commandNow(re); cmd != "" {
-				fmt.Fprintf(c.Stderr, "if you mean %s, the command is: %s\n", re.RenamedTo, cmd)
+				fmt.Fprintf(c.Stderr, "if you mean %s, the command is: %s\n", termLine(re.RenamedTo), termLine(cmd))
 			}
 		}
 		return code
@@ -318,7 +336,7 @@ func (c *CLI) exitCode(err error) int {
 		out.Code = "usage"
 	}
 	if err := json.NewEncoder(c.Stderr).Encode(out); err != nil {
-		fmt.Fprintf(c.Stderr, "sheerglass: %v\n", msg)
+		fmt.Fprintf(c.Stderr, "sheerglass: %s\n", text)
 	}
 	return code
 }

@@ -145,7 +145,7 @@ var columnGroups = []columnGroup{
 	{KindPublic, "a PKCE challenge, the hash of a verifier the client made at random and sends in the clear itself", `oauth_codes.challenge`},
 	{KindPublic, "a route's pattern from SheerGlass's own table, never a request's path", `approval_holds.pattern`},
 	{KindPublic, "what an entry is about: an id, a name or a host; any value goes in data_enc", `audit.target`},
-	{KindPublic, "empty since 0024: the hashes of every entry are in old_hashes_enc, so nobody with the file can test a guess of an entry; a later release fills them salted", `
+	{KindPublic, "an entry's hash from digest version 4 on, over the entry and a salt that is a keyed hash of its place (internal/audit/digest4.go): nobody with the file can test a guess of an entry; empty for an entry from before, whose hashes are in old_hashes_enc", `
 		audit.hash audit.prev_hash`},
 	{KindPublic, "the hash of an organisation's newest entry, signed: its entries' hashes are themselves sealed or salted, so it lets nobody test a guess", `
 		audit_heads.hash`},

@@ -242,8 +242,8 @@ func TestOldRunEntriesShowNoCommand(t *testing.T) {
 				programs = append(programs, p)
 			}
 		}
-		if bad, err := log.Verify(ctx, sc); err != nil || bad != 0 {
-			t.Errorf("the log of %s: entry %d doesn't verify, %v", o.Slug, bad, err)
+		if bad, err := log.Verify(ctx, sc); err != nil || bad.FirstBad != 0 {
+			t.Errorf("the log of %s: entry %+v doesn't verify, %v", o.Slug, bad, err)
 		}
 		stored, err := storetest.Plain(ctx, st, "audit", "data", "org_id=? AND action='run.started'", o.ID)
 		if err != nil || !strings.Contains(strings.Join(stored, ""), "marker-command") {
@@ -257,8 +257,9 @@ func TestOldRunEntriesShowNoCommand(t *testing.T) {
 }
 
 // The audit log keeps what was written, and shows no reason from before
-// v0.18.0: under "error", and under "message" in a node's event. No hash is
-// given with which a guess of one could be tested.
+// v0.18.0: under "error", and under "message" in a node's event. That no hash is
+// given with which a guess of one could be tested is
+// TestNoHashWithoutASaltInTheAnswers.
 func TestOldAuditErrorHiddenButVerified(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
@@ -286,9 +287,6 @@ func TestOldAuditErrorHiddenButVerified(t *testing.T) {
 		t.Helper()
 		seen := 0
 		for _, e := range es {
-			if e.Hash != "" || e.PrevHash != "" {
-				t.Errorf("%s: entry %d has a hash", how, e.Seq)
-			}
 			w, ok := want[e.Seq]
 			if !ok {
 				continue
@@ -316,8 +314,8 @@ func TestOldAuditErrorHiddenButVerified(t *testing.T) {
 	if _, body := rawGet(t, f, "/v1/audit"); strings.Contains(body, quoted) || !strings.Contains(body, OldReasonHidden) {
 		t.Error("the answer holds a part of an old message")
 	}
-	if bad, err := f.log.Verify(ctx, sc); bad != 0 || err != nil {
-		t.Errorf("Verify = %d, %v", bad, err)
+	if bad, err := f.log.Verify(ctx, sc); bad.FirstBad != 0 || err != nil {
+		t.Errorf("Verify = %+v, %v", bad, err)
 	}
 	if v, err := storetest.Plain(ctx, f.st, "audit", "data", "org_id=? AND seq=?", org, failed); err != nil || len(v) != 1 || !strings.Contains(v[0], quoted) {
 		t.Errorf("the stored entry = %q, %v; want it as it was written", v, err)

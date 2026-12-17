@@ -89,7 +89,7 @@ func rotateDataKeys(ctx context.Context, cfg *config.Server, cfgPath string, out
 			return fmt.Errorf("rotate-keys: %w", err)
 		}
 	}
-	_, st, err := openState(cfgPath)
+	_, st, log, err := openState(cfgPath)
 	if err != nil {
 		return fmt.Errorf("rotate-keys: %w", err)
 	}
@@ -110,7 +110,7 @@ func rotateDataKeys(ctx context.Context, cfg *config.Server, cfgPath string, out
 	if state.Rotated > 0 {
 		// Once for each rotation, also when a run was killed before it.
 		since := strconv.FormatInt(state.Since.UnixNano(), 10)
-		if err := auditOnce(ctx, st, "keys.rotated", "data_keys", map[string]any{"keys": state.Rotated, "since": since}, "since"); err != nil {
+		if err := auditOnce(ctx, st, log, "keys.rotated", "data_keys", map[string]any{"keys": state.Rotated, "since": since}, "since"); err != nil {
 			fmt.Fprintf(out, "warning: the rotation could not be recorded in the audit log: %v\n", err)
 		}
 	}
@@ -284,6 +284,12 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			"The old key is kept in %s, encrypted with the new one, until they are: run `sudo sheerglassd rotate-keys --master` again", err, oldPath)
 	}
 	rotateStep("backups rewrapped")
+	// Again, before the old key goes: the server may have moved the signing
+	// key under the old one in between.
+	if err := rewrapAuditKeysAt(ctx, cfgPath, dir, current, old, out); err != nil {
+		return fmt.Errorf("rotate-keys --master: the new master key is in place, but %w. "+
+			"The old key is kept in %s, encrypted with the new one: run `sudo sheerglassd rotate-keys --master` again", err, oldPath)
+	}
 	if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("rotate-keys --master: remove %s: %w", oldPath, err)
 	}
@@ -302,7 +308,7 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 // rotateDatabase is steps 1 to 5 of rotateMaster, with current and next.
 func rotateDatabase(ctx context.Context, cfgPath string, cfg *config.Server, current, next []byte, in *bufio.Reader, out io.Writer,
 	oldPath, nextPath, keyPath string) (err error) {
-	_, st, err := openState(cfgPath)
+	_, st, log, err := openState(cfgPath)
 	if err != nil {
 		return fmt.Errorf("rotate-keys --master: %w", err)
 	}
@@ -352,7 +358,7 @@ is lost):
 	// Once for each new key, also when a run was killed before it: the key's
 	// id is no secret (every backup's manifest has it).
 	if id, err := atrest.MasterKey(next); err == nil {
-		if err := auditOnce(ctx, st, "keys.master_rotated", masterKeyFile, map[string]any{"key_id": id.ID().String()}, "key_id"); err != nil {
+		if err := auditOnce(ctx, st, log, "keys.master_rotated", masterKeyFile, map[string]any{"key_id": id.ID().String()}, "key_id"); err != nil {
 			fmt.Fprintf(out, "warning: the rotation could not be recorded in the audit log: %v\n", err)
 		}
 	}
@@ -381,6 +387,12 @@ is lost):
 		return fmt.Errorf("rotate-keys --master: give %s its owner: %w; run it again", oldPath, err)
 	}
 	rotateStep("old key kept")
+	// The audit log's signing key goes to the new key now, before the server
+	// runs with it alone; the server opens it with either meanwhile.
+	if err := rewrapAuditKeys(ctx, st, cfg.StateDir, next, current, out); err != nil {
+		return fmt.Errorf("rotate-keys --master: %w; run it again", err)
+	}
+	rotateStep("audit key moved")
 	if fileExists(filepath.Join(cfg.StateDir, masterkey.BoundFile)) && !fileExists(keyPath) {
 		// Bound to the TPM: the new key goes into the credential, and the
 		// file of the next key goes.
@@ -403,6 +415,38 @@ is lost):
 	}
 	rotateStep("server restarted")
 	return nil
+}
+
+// rewrapAuditKeys encrypts the audit log's key files with to, from from
+// (audit.RewrapKeyFiles), with st's write lock. A file that neither key opens
+// was lost or damaged before, which the audit check reports: it is said here
+// and left, and the rotation goes on.
+func rewrapAuditKeys(ctx context.Context, st *store.Store, stateDir string, to, from []byte, out io.Writer) error {
+	err := audit.RewrapKeyFiles(ctx, st, stateDir, to, from)
+	if errors.Is(err, audit.ErrKeyFileUnopened) {
+		fmt.Fprintf(out, "warning: the audit log's signing key opens with neither master key, and is left as it is: %v. "+
+			"The audit check reports it; see \"The audit log's signatures\" in docs/install.md\n", err)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the audit log's signing key could not be encrypted with the new master key: %w", err)
+	}
+	return nil
+}
+
+// rewrapAuditKeysAt is rewrapAuditKeys on the state of cfgPath, opened for it.
+func rewrapAuditKeysAt(ctx context.Context, cfgPath, stateDir string, to, from []byte, out io.Writer) (err error) {
+	_, st, _, err := openState(cfgPath)
+	if err != nil {
+		return fmt.Errorf("the audit log's signing key could not be moved: %w", err)
+	}
+	defer func() {
+		if cerr := st.Close(); err == nil && cerr != nil {
+			err = cerr
+		}
+		ownDatabaseFiles(stateDir)
+	}()
+	return rewrapAuditKeys(ctx, st, stateDir, to, from, out)
 }
 
 // confirm asks the person to type yes.
@@ -452,9 +496,9 @@ func syncFolder(dir string) error {
 // at the server's start and once a minute, a batch to a transaction. One that
 // is stuck on values that don't open is said once, and not tried again until
 // the next start.
-func finishRotations(ctx context.Context, st *store.Store, clk clock.Clock, logw io.Writer) {
+func finishRotations(ctx context.Context, st *store.Store, log *audit.Log, clk clock.Clock, logw io.Writer) {
 	for {
-		if stuck := finishRotationNow(ctx, st, logw); stuck {
+		if stuck := finishRotationNow(ctx, st, log, logw); stuck {
 			return
 		}
 		select {
@@ -466,14 +510,14 @@ func finishRotations(ctx context.Context, st *store.Store, clk clock.Clock, logw
 }
 
 // finishRotationNow is one try of finishRotations.
-func finishRotationNow(ctx context.Context, st *store.Store, logw io.Writer) (stuck bool) {
+func finishRotationNow(ctx context.Context, st *store.Store, log *audit.Log, logw io.Writer) (stuck bool) {
 	state, err := st.RotationState(ctx)
 	if err != nil || state.Rotated == 0 {
 		return false
 	}
 	// A run of rotate-keys killed before its entry: written once, here too.
 	since := strconv.FormatInt(state.Since.UnixNano(), 10)
-	if err := auditOnce(ctx, st, "keys.rotated", "data_keys", map[string]any{"keys": state.Rotated, "since": since}, "since"); err != nil {
+	if err := auditOnce(ctx, st, log, "keys.rotated", "data_keys", map[string]any{"keys": state.Rotated, "since": since}, "since"); err != nil {
 		fmt.Fprintf(logw, "sheerglassd: the rotation of the data keys could not be recorded in the audit log: %v\n", err)
 	}
 	for ctx.Err() == nil {
@@ -504,8 +548,9 @@ func warnUnfinishedRotation(stateDir string, logw io.Writer) {
 
 // auditOnce appends an entry of action to the box's audit log unless one with
 // the same value under key is there.
-func auditOnce(ctx context.Context, st *store.Store, action, target string, data map[string]any, key string) error {
-	log := audit.New(st)
+// auditOnce writes action to the platform's log through log (signed), unless
+// an entry with the same data[key] is there.
+func auditOnce(ctx context.Context, st *store.Store, log *audit.Log, action, target string, data map[string]any, key string) error {
 	es, err := log.List(ctx, st.For(store.NewScope(platformAuditOrg, store.AppSet{All: true})), audit.Filter{Action: action})
 	if err != nil {
 		return err

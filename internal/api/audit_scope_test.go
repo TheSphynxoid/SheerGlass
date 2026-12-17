@@ -51,7 +51,7 @@ func carriesAppID(t *testing.T, f *fixture, app string, actions ...string) {
 			t.Errorf("no %s entry", action)
 			continue
 		}
-		if last.AppID != id || last.DigestVersion != audit.DigestV3 {
+		if last.AppID != id || last.DigestVersion != audit.DigestV4 {
 			t.Errorf("%s %s: app_id %q (v%d), want %s", action, last.Target, last.AppID, last.DigestVersion, id)
 		}
 	}
@@ -313,8 +313,8 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 		if want := "forbidden: this needs the audit.read permission at organisation scope"; err.Error() != want {
 			t.Errorf("VerifyAudit refusal = %q, want %q", err, want)
 		}
-		if bad, err := svc.VerifyAudit(ctx, owner); err != nil || bad != 0 {
-			t.Errorf("%s: owner VerifyAudit = %d, %v", org, bad, err)
+		if bad, err := svc.VerifyAudit(ctx, owner); err != nil || bad.FirstBad != 0 {
+			t.Errorf("%s: owner VerifyAudit = %+v, %v", org, bad, err)
 		}
 	}
 
@@ -396,8 +396,8 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 	if got := seqsAs(OwnerActor(orgs[1], SourceCLI), AuditQuery{App: "x"}); !slices.Equal(got, wants[1]) {
 		t.Errorf("the other organisation's owner filtering on x sees %v, want %v", got, wants[1])
 	}
-	if bad, err := svc.VerifyAudit(ctx, owner); err != nil || bad != 0 {
-		t.Errorf("shop's chain after the rename: VerifyAudit = %d, %v", bad, err)
+	if bad, err := svc.VerifyAudit(ctx, owner); err != nil || bad.FirstBad != 0 {
+		t.Errorf("shop's chain after the rename: VerifyAudit = %+v, %v", bad, err)
 	}
 }
 
@@ -592,5 +592,57 @@ func TestMovedAwayAppsSpecDigestHidden(t *testing.T) {
 	r.move(t, "perline")
 	if n, without := digests(); n == 0 || without != n {
 		t.Errorf("after the move: %d spec.put entries, %d without a digest; want none shown", n, without)
+	}
+}
+
+// From digest v4 on the answers have the hashes again: those have a salt. An
+// entry from before has none, and its hash is in no answer: not as its own, nor
+// as the prev_hash of the entry after it.
+func TestNoHashWithoutASaltInTheAnswers(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	if err := storetest.Exec(ctx, f.st, `DELETE FROM audit`); err != nil {
+		t.Fatal(err)
+	}
+	old := ""
+	{ // an entry as v0.18.0 wrote it
+		at := time.Now().UTC()
+		b, err := json.Marshal(map[string]any{"seq": 1, "org_id": org, "actor": "owner", "action": "a.old", "target": "", "data": json.RawMessage(`{}`),
+			"at": at.Format(time.RFC3339Nano), "v": audit.DigestV3, "source": audit.SourceCLI, "app_id": ""})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(append([]byte(audit.GenesisHash), b...))
+		old = hex.EncodeToString(sum[:])
+		if err := storetest.Exec(ctx, f.st, `INSERT INTO audit(org_id, seq, actor, source, digest_version, action, target, data, at, prev_hash, hash)
+			VALUES (?,1,'owner','cli',3,'a.old','','{}',?,?,?)`, org, at.UnixNano(), audit.GenesisHash, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var new [2]audit.Entry
+	for i := range new {
+		e, err := f.log.Append(ctx, audit.Entry{OrgID: org, Actor: "owner", Action: "a.new"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		new[i] = e
+	}
+	if new[0].PrevHash != old {
+		t.Fatalf("the fixture's old hash is not the one the log continues")
+	}
+	if r, err := f.owner.VerifyAudit(ctx); err != nil || !r.Verified {
+		t.Fatalf("verify: %+v, %v", r, err)
+	}
+	res, err := f.owner.AuditList(ctx, AuditQuery{Action: ""})
+	if err != nil || len(res.Entries) < 3 {
+		t.Fatalf("%d entries, %v", len(res.Entries), err)
+	}
+	for i, want := range [][2]string{{"", ""}, {"", new[0].Hash}, {new[0].Hash, new[1].Hash}} {
+		if e := res.Entries[i]; e.PrevHash != want[0] || e.Hash != want[1] {
+			t.Errorf("entry %d: prev_hash %q, hash %q; want %q", e.Seq, e.PrevHash, e.Hash, want)
+		}
+	}
+	if _, body := rawGet(t, f, "/v1/audit"); strings.Contains(body, old) {
+		t.Error("the answer holds the old hash")
 	}
 }

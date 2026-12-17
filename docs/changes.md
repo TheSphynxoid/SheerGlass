@@ -10,6 +10,15 @@ release you know. The whole story of a release is in
 
 ## v0.20.0
 
+- The audit log can't be rewritten unseen: each organisation's log is signed by
+  a key of the box that moves on, the server checks it, and an operator is
+  alerted when it doesn't check out. New: `sheerglass audit verify` (checks the
+  log and remembers where it ended, so that a log that went back is told),
+  `sheerglass audit head`, `sheerglass audit forget`,
+  `sheerglass platform audit verify`, and
+  `sheerglass platform audit accept --reason "..."` (operators) after a break
+  whose cause is known; on the box, `sheerglassd audit-accept`. See "The audit
+  log's signatures" in install.md.
 - The state database, its backups and the upgrade's backups are encrypted.
   New: `sheerglass platform encryption [--json]` (operators) says what is
   encrypted, what is left to do, and the command on the box that finishes

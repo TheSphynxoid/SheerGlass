@@ -294,8 +294,8 @@ func TestBoxChannelLeavesNoTraceInDefaultOrg(t *testing.T) {
 			t.Errorf("the platform log has no %s: %s", want, platform)
 		}
 	}
-	if v, err := f.log.Verify(ctx, allApps(f.st, platformOrg)); err != nil || v != 0 {
-		t.Errorf("platform chain verify = %d, %v", v, err)
+	if v, err := f.log.Verify(ctx, allApps(f.st, platformOrg)); err != nil || v.FirstBad != 0 {
+		t.Errorf("platform chain verify = %+v, %v", v, err)
 	}
 	// The organisation's own channel is audited in its own log, as before.
 	if _, err := svc.CreateChannel(ctx, member, ChannelRequest{Name: "ops", Service: "slack", URL: slackURL}); err != nil {

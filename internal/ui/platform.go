@@ -459,8 +459,63 @@ func platformAuditHref(actor, action string, before int64) string {
 }
 
 // platformAuditPage is /platform/audit, for ?actor=&action=&before=: the
-// platform log, newest first. Reading it is itself recorded there.
+// platform log, newest first, below the state of all audit logs (?check=now
+// checks them first). Reading it is itself recorded there.
 func (u *UI) platformAuditPage(w http.ResponseWriter, r *http.Request, q *request) {
+	u.platformAuditWith(w, r, q, http.StatusOK, nil)
+}
+
+// platformAcceptAudit accepts the problems of the audit logs that the form
+// names.
+func (u *UI) platformAcceptAudit(w http.ResponseWriter, r *http.Request, q *request) {
+	v, err := u.svc.AcceptAuditBreak(r.Context(), q.actor, api.PlatformAuditAcceptRequest{LogID: formValue(r, "log_id"), ProblemsID: formValue(r, "problems_id"),
+		Reason: formValue(r, "reason"), LeaveOutLocked: formValue(r, "leave_out_locked") == "true", WithoutText: formValue(r, "without_text") == "true"})
+	if err != nil {
+		code, _ := api.ErrorStatus(err)
+		if code == http.StatusInternalServerError {
+			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
+		}
+		n := appNotice(secPlatform, err)
+		u.platformAuditWith(w, r, q, code, &n)
+		return
+	}
+	n := pages.Notice{Section: secPlatform, Message: "Accepted. The logs are signed again from here on, under a new log id. The command line tool on people\u2019s computers will say that the log began anew: tell them."}
+	if v.RemovedFile != "" {
+		n.Details = append(n.Details, "What was removed from the database is in "+v.RemovedFile+" in the server's state folder.")
+	}
+	u.platformAuditWith(w, r, q, http.StatusOK, &n)
+}
+
+// auditCheckProps is v as the page shows it.
+func auditCheckProps(v *api.PlatformAuditVerify) pages.AuditCheck {
+	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" }
+	c := pages.AuditCheck{LogID: v.LogID, ProblemsID: v.ProblemsID, CheckedAt: at(v.CheckedAt), Foreign: v.Foreign, Locked: v.Locked, Worded: v.FromUpdate, Hint: v.Hint}
+	c.Kind, c.Word = auditBadge(v.State)
+	if !v.LastIntact.IsZero() && v.State != "intact" {
+		c.LastIntact = at(v.LastIntact)
+	}
+	for _, p := range v.Problems {
+		row := pages.AuditProblem{Log: p.Org, Reason: p.Reason}
+		switch {
+		case p.Org == "":
+			row.Log = "All logs"
+		case p.Org == api.PlatformSessionOrg:
+			row.Log = "The platform's log"
+		}
+		if p.From > 0 {
+			if row.Entries = "#" + strconv.FormatInt(p.From, 10); p.To > p.From {
+				row.Entries += " to #" + strconv.FormatInt(p.To, 10)
+			}
+		}
+		c.Problems = append(c.Problems, row)
+	}
+	for _, b := range v.Breaks {
+		c.Breaks = append(c.Breaks, pages.AcceptedBreak{At: at(b.At), By: b.By, Reason: b.Reason})
+	}
+	return c
+}
+
+func (u *UI) platformAuditWith(w http.ResponseWriter, r *http.Request, q *request, code int, n *pages.Notice) {
 	qs := r.URL.Query()
 	actor, action := qs.Get("actor"), qs.Get("action")
 	var before int64
@@ -483,7 +538,17 @@ func (u *UI) platformAuditPage(w http.ResponseWriter, r *http.Request, q *reques
 		internalError(w, err)
 		return
 	}
-	p := pages.PlatformAuditProps{Layout: u.platformShell(r, q, "Platform audit", "platform-audit"), Actor: actor, Action: action}
+	p := pages.PlatformAuditProps{Layout: u.platformShell(r, q, "Platform audit", "platform-audit"), Actor: actor, Action: action, CSRF: q.csrf(), Notice: n}
+	check := u.svc.LastPlatformAudit
+	if qs.Get("check") == "now" || code == http.StatusConflict { // refused: it may have changed
+		check = u.svc.PlatformAuditVerify
+	}
+	if v, err := check(r.Context(), q.actor); err != nil {
+		log.Printf("sheerglassd: ui: the check of the audit logs: %v", err)
+		p.Check = pages.AuditCheck{Kind: components.BadgeWarn, Word: "Can’t be checked", Failed: true}
+	} else {
+		p.Check = auditCheckProps(v)
+	}
 	if len(es) > platformAuditPageSize {
 		es = es[:platformAuditPageSize]
 		p.OlderHref = platformAuditHref(actor, action, es[len(es)-1].Seq)
@@ -493,5 +558,5 @@ func (u *UI) platformAuditPage(w http.ResponseWriter, r *http.Request, q *reques
 		p.NewestHref = platformAuditHref(actor, action, 0)
 	}
 	p.Rows = auditRows(es)
-	render(w, r, http.StatusOK, pages.PlatformAudit(p))
+	render(w, r, code, pages.PlatformAudit(p))
 }

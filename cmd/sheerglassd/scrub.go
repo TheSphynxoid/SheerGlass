@@ -108,7 +108,7 @@ func runScrub(args []string, out io.Writer) (err error) {
 		return fmt.Errorf("scrub: %w", err)
 	}
 	defer release()
-	_, st, err := openState(*cfgPath)
+	_, st, _, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("scrub: %w", err)
 	}

@@ -1154,14 +1154,14 @@ func TestAuditSourceFromTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	es := f.auditActions(t)
-	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV3 {
+	if e, ok := findEntry(es, "deploy.start"); !ok || e.Source != audit.SourceCLI || e.DigestVersion != audit.DigestV4 {
 		t.Errorf("deploy.start = %+v (found %v)", e, ok)
 	}
 	if e, ok := findEntry(f.platformActions(t), "node.event"); !ok || e.Source != audit.SourceAgent {
 		t.Errorf("node.event = %+v (found %v)", e, ok)
 	}
-	if bad, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || bad != 0 {
-		t.Errorf("verify %d %v", bad, err)
+	if bad, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || bad.FirstBad != 0 {
+		t.Errorf("verify %+v %v", bad, err)
 	}
 	// The API exposes source and filters on it, newest first, with a cursor.
 	res, err := f.owner.AuditList(ctx, AuditQuery{Source: "agent", Newest: true})

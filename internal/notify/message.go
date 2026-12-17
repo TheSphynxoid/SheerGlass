@@ -77,6 +77,18 @@ func Title(e Event) string {
 		}
 	case SecurityFixed:
 		t = "security problem " + s + " is fixed"
+	case AuditBroken:
+		if t = "the audit log does not check out"; e.severity() == Warning {
+			t = "part of the audit log can't be checked"
+		}
+	case AuditBoxBroken:
+		if t = "the server's audit logs do not check out"; e.severity() == Warning {
+			t = "part of the server's audit logs can't be checked"
+		}
+	case AuditAccepted:
+		t = "the problem with the audit log is over"
+	case AuditBoxAccepted:
+		t = "the problem with the server's audit logs is over"
 	default:
 		t = string(e.Kind) + ": " + s
 	}

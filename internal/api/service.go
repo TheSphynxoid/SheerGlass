@@ -197,6 +197,8 @@ type Service struct {
 	// audited is which reads were written to the platform log lately
 	// (platformoverview.go).
 	audited auditedReads
+	// audits is what the checks of the audit logs remember.
+	audits auditWatch
 
 	// Clients built from each org's snapshot, kept until it changes.
 	mu      sync.Mutex

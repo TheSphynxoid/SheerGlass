@@ -250,15 +250,11 @@ func (s *Service) MarkRead(ctx context.Context, a Actor, req MarkReadRequest) er
 	if err != nil {
 		return err
 	}
-	// An agent never marks a critical alert read: it stays unread, on the
-	// bell, until the person sees it.
-	keep := ""
-	if a.IsAgent() {
-		keep = string(notify.Critical)
-	}
+	// An agent never marks a critical alert, or one about the audit log, read:
+	// it stays unread, on the bell, until the person sees it.
 	now := s.now()
 	for _, src := range srcs {
-		if _, err := src.sc.MarkRead(ctx, a.Account, ids, src.box, keep, now); err != nil {
+		if _, err := src.sc.MarkRead(ctx, a.Account, ids, src.box, a.IsAgent(), now); err != nil {
 			return err
 		}
 	}

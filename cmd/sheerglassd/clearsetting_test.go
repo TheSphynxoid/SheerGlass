@@ -69,7 +69,7 @@ func TestClearSetting(t *testing.T) {
 	// The next start records it, once.
 	var logw bytes.Buffer
 	for range 2 {
-		recordClearedSettings(ctx, b.st, state, &logw)
+		recordClearedSettings(ctx, b.st, audit.New(b.st), state, &logw)
 	}
 	es, err := log.List(ctx, sc, audit.Filter{Action: "settings.cleared"})
 	if err != nil || len(es) != 1 || es[0].Target != "domain" {
@@ -110,7 +110,7 @@ func TestClearedNoteOnlyForAClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logw bytes.Buffer
-	recordClearedSettings(ctx, b.st, state, &logw)
+	recordClearedSettings(ctx, b.st, audit.New(b.st), state, &logw)
 	es, err := audit.New(b.st).List(ctx, b.st.For(store.NewScope("default", store.AppSet{All: true})), audit.Filter{Action: "settings.cleared"})
 	if err != nil || len(es) != 0 || !strings.Contains(logw.String(), "stopped before it cleared domain") {
 		t.Errorf("entries %v %v\n%s", es, err, logw.String())
@@ -129,7 +129,7 @@ func TestUnreadableNoteSetAside(t *testing.T) {
 	}
 	var logw bytes.Buffer
 	for range 2 {
-		recordClearedSettings(context.Background(), b.st, state, &logw)
+		recordClearedSettings(context.Background(), b.st, audit.New(b.st), state, &logw)
 	}
 	if n := strings.Count(logw.String(), "can't be read"); n != 1 {
 		t.Errorf("said %d times:\n%s", n, logw.String())
@@ -169,7 +169,7 @@ func TestBoundBoxScrubAndClearAsRoot(t *testing.T) {
 	if err := run([]string{"clear-setting", "-config", b.cfg, "domain"}, &out); err != nil {
 		t.Fatalf("clear-setting as root, bound: %v\n%s", err, out.String())
 	}
-	_, st, err := openState(b.cfg)
+	_, st, _, err := openState(b.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

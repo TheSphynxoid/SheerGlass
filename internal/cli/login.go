@@ -99,10 +99,12 @@ func signInErr(err error) error {
 }
 
 // signedIn writes res's token to the token file and says who and where.
-func (c *CLI) signedIn(res api.SignInResponse, tokenFile string) error {
+func (c *CLI) signedIn(res api.SignInResponse, cfg Config) error {
+	tokenFile := cfg.TokenFile
 	if err := writeToken(tokenFile, res.Token); err != nil {
 		return err
 	}
+	c.rememberSignIn(context.Background(), cfg, res.Org.ID, res.Org.Slug)
 	if res.Org.ID == "" {
 		fmt.Fprintf(c.Stdout, "signed in as %s to the platform (an operator of no organisation: only `sheerglass platform` "+
 			"and `invite --platform` work) until %s; token written to %s\n", res.Account, when(res.ExpiresAt), tokenFile)
@@ -360,14 +362,14 @@ func (c *CLI) signIn(ctx context.Context, f *flags, org string, confirm bool) er
 			return err
 		}
 		fmt.Fprintln(c.Stdout)
-		return c.confirmCodes(ctx, cl, p, res.Account, pw, org, cfg.TokenFile)
+		return c.confirmCodes(ctx, cl, p, res.Account, pw, org, cfg)
 	}
-	return c.signedIn(res, cfg.TokenFile)
+	return c.signedIn(res, cfg)
 }
 
 // confirmCodes asks for codes (confirmTries at most) until one confirms
 // account's pending TOTP, then signs in.
-func (c *CLI) confirmCodes(ctx context.Context, cl *api.Client, p *prompter, account, pw, org, tokenFile string) error {
+func (c *CLI) confirmCodes(ctx context.Context, cl *api.Client, p *prompter, account, pw, org string, cfg Config) error {
 	for try := 1; ; try++ {
 		code, err := p.secret("authenticator code: ")
 		if err != nil {
@@ -375,7 +377,7 @@ func (c *CLI) confirmCodes(ctx context.Context, cl *api.Client, p *prompter, acc
 		}
 		res, err := cl.ConfirmTOTP(ctx, api.SignInBody{Account: account, Password: pw, TOTP: code, Org: org})
 		if err == nil {
-			return c.signedIn(res, tokenFile)
+			return c.signedIn(res, cfg)
 		}
 		if err = signInErr(err); !errors.Is(err, errSignInRefused) {
 			return err
@@ -445,7 +447,7 @@ func (c *CLI) acceptInvite(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintln(c.Stdout)
-	return c.confirmCodes(ctx, cl, p, name, pw, "", cfg.TokenFile)
+	return c.confirmCodes(ctx, cl, p, name, pw, "", cfg)
 }
 
 // hasToken reports whether the token file holds a token: the CLI is signed

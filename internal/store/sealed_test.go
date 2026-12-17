@@ -244,9 +244,10 @@ func TestRowKeyText(t *testing.T) {
 }
 
 // TestRowKeysSpelledOnce: outside the store's own two files nobody builds an
-// atrest.Place, and the row given to Seal and Unseal comes from RowKey.
+// atrest.Place, but for the audit log's signing key, which is a file and in no
+// column, and the row given to Seal and Unseal comes from RowKey.
 func TestRowKeysSpelledOnce(t *testing.T) {
-	places := map[string]bool{"internal/store/sealed.go": true, "internal/store/keyring.go": true}
+	places := map[string]bool{"internal/store/sealed.go": true, "internal/store/keyring.go": true, "internal/audit/signer.go": true}
 	rowArg := map[string]int{"Seal": 3, "SealBox": 3, "Unseal": 3, "UnsealBox": 3}
 	root, err := filepath.Abs("../..")
 	if err != nil {

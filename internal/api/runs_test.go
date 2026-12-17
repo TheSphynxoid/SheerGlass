@@ -868,6 +868,7 @@ func TestNodeRunsKeepsClaimedRunsOnALaterError(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The store fails to claim the second run.
+	store.TriggersForTest(t, f.st)
 	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `CREATE TRIGGER fail_claim BEFORE UPDATE OF fetched_at ON runs
 		WHEN NEW.id='`+second.ID+`' BEGIN SELECT RAISE(ABORT, 'claim failed'); END`); err != nil {
 		t.Fatal(err)

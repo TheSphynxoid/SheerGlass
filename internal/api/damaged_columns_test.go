@@ -928,3 +928,157 @@ func TestUnreadableSettingsHoldAnAgentsActions(t *testing.T) {
 		t.Errorf("%+v, %v", r, err)
 	}
 }
+
+// signedColumns are the columns that the audit log's signatures are made of, or
+// cover. They aren't encrypted, so columnCases doesn't have them. Each gets a
+// value that its CHECK lets in and that is wrong.
+var signedColumns = map[string][]string{
+	"audit.hash":              {`'x'`, `''`, `printf('%064d', 1)`},
+	"audit.prev_hash":         {`'x'`, `printf('%064d', 1)`},
+	"audit_epochs.kind":       {`'next'`},
+	"audit_epochs.public_key": {`zeroblob(32)`, `printf('%032d', 1)`},
+	"audit_epochs.prev_hash":  {`printf('%032d', 1)`},
+	"audit_epochs.logs_hash":  {`zeroblob(32)`},
+	"audit_epochs.signature":  {`zeroblob(64)`},
+	"audit_epochs.started_at": {`'noon'`},
+	"audit_heads.epoch":       {`'x'`, `99`},
+	"audit_heads.seq":         {`'x'`, `1`},
+	"audit_heads.hash":        {`'x'`},
+	"audit_heads.signature":   {`zeroblob(64)`, `printf('%064d', 1)`},
+	"audit_heads.org_id":      {`'nobody'`},
+	"audit.seq":               {`'x'`},
+	"audit_epochs.epoch":      {`99`},
+}
+
+func TestEverySignedColumnHasADamageCase(t *testing.T) {
+	f := newFixture(t, time.Second)
+	rows, err := store.Unscoped(f.st, "the columns").QueryContext(context.Background(),
+		`SELECT m.name||'.'||p.name FROM sqlite_master m, pragma_table_info(m.name) p WHERE m.name IN ('audit_epochs','audit_heads')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if len(signedColumns[c]) == 0 {
+			t.Errorf("%s has no case in signedColumns: say what a damaged value of it is", c)
+		}
+	}
+	if err := rows.Err(); err != nil || n == 0 {
+		t.Fatal(n, err)
+	}
+}
+
+// Damaged signatures, hashes or periods, and a lost signing key, stop nothing:
+// the server starts, every app of every organisation deploys, every entry is
+// written, people and nodes read what they did. Only the check says it.
+func TestDamagedSignaturesStopNothing(t *testing.T) {
+	src := newColumnBox(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.db")
+	if err := src.st.Backup(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	sign := func(b *columnBox, dir string) {
+		*b.log = *audit.New(b.st, audit.WithSigner(audit.FileSigner(dir, storetest.Master)))
+	}
+	b := &columnBox{fixture: src.reopened(t, path), acme: src.acme, apps: src.apps}
+	sign(b, dir)
+	for range 2 { // the first key, then the second
+		if err := b.log.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range []string{org, b.acme.ID} {
+			if _, err := b.log.Append(ctx, audit.Entry{OrgID: o, Actor: "owner", Action: "a.entry"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if r, err := b.log.CheckAll(ctx, 0); err != nil || len(r.Problems) > 0 {
+		t.Fatalf("the box before the damage: %+v, %v", r, err)
+	}
+	before, _ := nodeAssignment(t, b.fixture, b.nodeID)
+	copied := filepath.Join(dir, "copy.db")
+	if err := b.st.Backup(ctx, copied); err != nil {
+		t.Fatal(err)
+	}
+	db, err := os.ReadFile(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(filepath.Join(dir, audit.KeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type spoil struct{ name, sql string }
+	cases := []spoil{{"the signing key lost", ""}}
+	for c, values := range signedColumns {
+		table, col, _ := strings.Cut(c, ".")
+		where := `org_id='` + org + `' AND epoch=2`
+		switch table {
+		case "audit":
+			where = `org_id='` + org + `' AND seq=(SELECT MAX(seq) FROM audit WHERE org_id='` + org + `')`
+		case "audit_epochs":
+			where = `epoch=2`
+			if col == "kind" {
+				where = `epoch=1`
+			}
+		}
+		for _, v := range values {
+			cases = append(cases, spoil{c + "=" + v, `UPDATE ` + table + ` SET ` + col + `=` + v + ` WHERE ` + where})
+		}
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, raw := range map[string][]byte{"state.db": db, audit.KeyFile: key} {
+				if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b := &columnBox{fixture: src.reopened(t, filepath.Join(dir, "state.db")), acme: src.acme, apps: src.apps}
+			sign(b, dir)
+			q := store.Unscoped(b.st, "damage a signature")
+			if c.sql == "" {
+				if err := os.Remove(filepath.Join(dir, audit.KeyFile)); err != nil {
+					t.Fatal(err)
+				}
+			} else if res, err := q.ExecContext(ctx, c.sql); err != nil {
+				t.Fatal(err)
+			} else if n, _ := res.RowsAffected(); n != 1 {
+				t.Fatalf("%d rows damaged", n)
+			}
+			_ = b.log.Start(ctx) // serve logs its error
+			if err := b.start(); err != nil {
+				t.Errorf("at the start: %v", err)
+			}
+			entries := func() (n int) {
+				if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit`).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			for _, a := range b.apps {
+				n := entries()
+				if _, err := tryDeploy(b.fixture, a.org, a.app, a.spec, a.images); err != nil {
+					t.Errorf("%s of %s can't be deployed: %v", a.app, a.org, err)
+				}
+				if entries() == n {
+					t.Errorf("the deploy of %s of %s left no entry", a.app, a.org)
+				}
+			}
+			b.nodeWorks(t, damage{table: "audit", org: org})
+			b.readsWork(t, damage{}, org, b.acme.ID)
+			sameNode(t, b.fixture, before, "", "")
+			if r, err := b.log.Verify(ctx, allApps(b.st, org)); err != nil || r.FirstBad == 0 {
+				t.Errorf("Verify = %+v, %v; want it reported", r, err)
+			}
+		})
+	}
+}

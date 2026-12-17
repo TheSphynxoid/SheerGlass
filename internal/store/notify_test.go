@@ -201,7 +201,7 @@ func TestInboxFilters(t *testing.T) {
 	putEventInbox(t, all, "acc", NotifyEvent{ID: "e1", AppID: a1, Kind: "deploy.failed", Severity: "critical", DedupKey: "k", At: time.Unix(0, 1)})
 	putEventInbox(t, all, "acc", NotifyEvent{ID: "e2", AppID: a2, Kind: "service.down", Severity: "warning", DedupKey: "k", At: time.Unix(0, 2)})
 	putEventInbox(t, all, "acc", NotifyEvent{ID: "box", Box: true, Kind: "upgrade.available", Severity: "info", DedupKey: "k", At: time.Unix(0, 3)})
-	if _, err := all.MarkRead(ctx, "acc", []string{"e2"}, false, "", time.Unix(0, 9)); err != nil {
+	if _, err := all.MarkRead(ctx, "acc", []string{"e2"}, false, false, time.Unix(0, 9)); err != nil {
 		t.Fatal(err)
 	}
 	ids := func(f InboxFilter) []string {
@@ -255,19 +255,19 @@ func TestMarkReadOnlyOwnRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, err := all.MarkRead(ctx, "acc1", nil, false, "", time.Unix(0, 5)); err != nil || n != 2 {
+	if n, err := all.MarkRead(ctx, "acc1", nil, false, false, time.Unix(0, 5)); err != nil || n != 2 {
 		t.Errorf("MarkRead(acc1, all) = %d, %v; want 2", n, err)
 	}
 	if n, err := all.UnreadCount(ctx, "acc2", false); err != nil || n != 2 {
 		t.Errorf("acc2's unread after acc1 read all = %d, %v; want 2", n, err)
 	}
-	if n, err := all.MarkRead(ctx, "acc2", []string{}, false, "", time.Unix(0, 5)); err != nil || n != 0 {
+	if n, err := all.MarkRead(ctx, "acc2", []string{}, false, false, time.Unix(0, 5)); err != nil || n != 0 {
 		t.Errorf("MarkRead(acc2, none) = %d, %v; want 0", n, err)
 	}
-	if n, err := all.MarkRead(ctx, "acc2", []string{"e2"}, false, "", time.Unix(0, 5)); err != nil || n != 1 {
+	if n, err := all.MarkRead(ctx, "acc2", []string{"e2"}, false, false, time.Unix(0, 5)); err != nil || n != 1 {
 		t.Errorf("MarkRead(acc2, e2) = %d, %v; want 1", n, err)
 	}
-	if n, err := all.MarkRead(ctx, "acc2", []string{"e2"}, false, "", time.Unix(0, 6)); err != nil || n != 0 {
+	if n, err := all.MarkRead(ctx, "acc2", []string{"e2"}, false, false, time.Unix(0, 6)); err != nil || n != 0 {
 		t.Errorf("MarkRead(acc2, e2) again = %d, %v; want 0 (already read)", n, err)
 	}
 }

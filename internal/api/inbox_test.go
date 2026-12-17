@@ -432,6 +432,7 @@ func TestAgentMarkReadKeepsCritical(t *testing.T) {
 	pia := r.people["o1-owner"]
 	inboxRow(t, r.st, r.o1, pia.ID, store.NotifyEvent{ID: "crit", Kind: string(notify.DeployFailed), Severity: string(notify.Critical)})
 	inboxRow(t, r.st, r.o1, pia.ID, store.NotifyEvent{ID: "warn", Kind: string(notify.ServiceDown), Severity: string(notify.Warning)})
+	inboxRow(t, r.st, r.o1, pia.ID, store.NotifyEvent{ID: "audit", Kind: string(notify.AuditBroken), Severity: string(notify.Warning)})
 	agent := putAgent(t, r.st, r.o1, pia.ID, []string{"read"}, time.Time{})
 	for _, body := range []string{`{"ids":["crit"]}`, `{"all":true}`} {
 		if code, _, b := r.call(t, agent.Token, "POST", "/v1/notifications/read", body, nil); code != http.StatusNoContent {
@@ -446,8 +447,8 @@ func TestAgentMarkReadKeepsCritical(t *testing.T) {
 		}
 		return inboxIDs(ns)
 	}
-	if got := unread(); !slices.Equal(got, []string{"crit"}) {
-		t.Errorf("unread after the agent read all = %v, want crit alone", got)
+	if got := unread(); !slices.Equal(slices.Sorted(slices.Values(got)), []string{"audit", "crit"}) {
+		t.Errorf("unread after the agent read all = %v, want crit and audit", got)
 	}
 	if err := r.svc.MarkRead(ctx, personActor(t, r.svc, r.o1, pia), MarkReadRequest{All: true}); err != nil {
 		t.Fatal(err)

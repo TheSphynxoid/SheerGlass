@@ -634,6 +634,7 @@ func TestCommitRollsBackAfterVaultWrite(t *testing.T) {
 	ctx := context.Background()
 	// The settings.change append is the last write of a commit; make it
 	// fail after the row and the vault write (with its secret.set entry).
+	store.TriggersForTest(t, f.st)
 	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `CREATE TRIGGER fail_settings_change BEFORE INSERT ON audit
 		WHEN NEW.action = 'settings.change' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`); err != nil {
 		t.Fatal(err)

@@ -1118,6 +1118,7 @@ func TestPlatformOverviewAudited(t *testing.T) {
 	first := []string{"alice platform.overview " + platformOrg, "alice platform.node n-box1", "alice platform.node n-box2"}
 
 	// A read whose entry fails is refused, and leaves the next one due.
+	store.TriggersForTest(t, f.st) // the log turns triggers off otherwise
 	db := store.Unscoped(f.st, "test: break the audit log")
 	if _, err := db.ExecContext(ctx, `CREATE TRIGGER no_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'broken'); END`); err != nil {
 		t.Fatal(err)

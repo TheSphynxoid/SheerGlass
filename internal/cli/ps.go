@@ -50,12 +50,11 @@ func (c *CLI) ps(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintln(t, head)
 	for _, r := range rows {
-		line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s", orDash(r.App), orDash(r.Service), r.Container, r.Node,
-			r.State, orDash(r.Up), orDash(r.ReportAge))
+		cells := []string{orDash(r.App), orDash(r.Service), r.Container, r.Node, r.State, orDash(r.Up), orDash(r.ReportAge)}
 		if *all {
-			line = orDash(r.Org) + "\t" + line
+			cells = append([]string{orDash(r.Org)}, cells...)
 		}
-		fmt.Fprintln(t, line)
+		t.row(cells...)
 	}
 	return t.Flush()
 }

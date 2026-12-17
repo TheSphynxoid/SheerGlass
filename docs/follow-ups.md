@@ -575,13 +575,27 @@ listed.
   stop being published (their records and routes stay), as the default
   organisation's own do. Fix, if it matters: warn in that save when hosts
   are assigned.
-- **The audit chain is not anchored.** Each entry's hash covers the one
-  before it with plain SHA-256 and no key, and nothing records the head
-  outside the database. `audit --verify` finds an entry changed or removed
-  through SheerGlass, but someone who can write the database can rewrite
-  entries and recompute every hash after them unseen. Fix: send the head
-  hash off the box (the state backup target, or a signed note) at each
-  backup, and have `--verify` compare against the newest one.
+- **Only the CLI remembers the audit log's head.** It notices a log that went
+  back or was replaced, but only when somebody runs it. Fix, if it matters: the
+  nodes remember the head too, and raise it.
+- **Most of the CLI's output still shows a server's text as it is.** Every table
+  escapes what a terminal acts on, and `status`, `apps`, `ps`, `audit` and
+  `platform nodes` also keep a server's line breaks and tabs in their cells
+  (`TestServerTextIsEscaped`). The lines that commands print outside tables still
+  print a server's text raw, control codes included, and the other tables keep
+  its line breaks: the tables of `app`, `dns`, `docs`, `env`, `grants`, `notifications`,
+  `notify`, `orgs`, `platform` (accounts, orgs, audit), `platform cleanup`,
+  `platform hosts`, `secret`, `metrics`, `tokens` and `zones`, and the lines that
+  commands print outside tables (`app`, `deploy`, `backup`, `logs` and others).
+  Fix: move their rows to `table.row`, and their free lines to `termLine`.
+- **What "the same log" is for the CLI.** The memory is kept by the server's
+  address, the sign-in (the token file) and the organisation it was signed in
+  to. A server that moves to another address starts afresh, and a token file
+  written by hand trusts the organisation of the first answer. That trust goes
+  on to its first real sign-in: its sign-in line has no name, so a later `login
+  --org acme` that the server maps to another id is taken as a first look. Fix, if it
+  matters: the log id of the first head is shown at sign-in, for the person to
+  compare with one they keep.
 - **A deleted organisation's audit log stays.** `orgs delete` removes the
   organisation's settings, secrets, members, invites, tokens and sessions,
   but its audit chain is append-only and is kept, under an org id no

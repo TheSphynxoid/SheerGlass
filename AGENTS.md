@@ -457,6 +457,99 @@ code:
   from changing an assigned host's record, and keeps the host in the
   tunnel's routes; `TestAssignedOrgNeverSeesBoxCredentials` keeps the
   box's token, account id and zone ids from the assigned organisation.
+- `internal/audit` guards the audit log. `TestChangedSchemaIsSeen`,
+  `TestChangedRowsAreSeen`, `TestCutInTheSamePeriod`, `TestCutAroundARestart`,
+  `TestOldReasonsStayHidden` and `TestHighestNumberStopsNothing` attack it with SQL alone; a new way goes
+  there first. `internal/store` opens every database with its own driver, which
+  has triggers and views switched off (`TestSwitchedOff`), and compares the whole
+  schema with what the migrations make: make no trigger and no view. The tables'
+  text comes partly from SQLite itself (`ALTER TABLE`), so **an update of
+  `modernc.org/sqlite` can word it differently, and then no server signs its log
+  any more.** `TestUpgradedSchemaIsTheMadeOne` opens a database that each release
+  made. If it fails after an update of the driver, don't release that: go back to
+  the driver before, or make the comparison (`readSchema`) blind to exactly that
+  difference. After a release, add its database to
+  `internal/store/testdata/releases` (a new one, opened once by that release's
+  `store.Open`, with gzip). A test that wants a trigger to fail a write calls
+  `store.TriggersForTest`. `TestMissingKeyIsNoBreak` keeps a key that is missing
+  for a while from counting as damage. An entry and its signature are one
+  write (`TestAppendAndHeadAreOneWrite`), and nothing about the log or its key
+  stops an entry (`TestAppendWithoutAKey`, `TestDamagedRowsStopNothing`, and in
+  `internal/api` `TestDamagedSignaturesStopNothing`, where a new column of
+  `audit_epochs` or `audit_heads` needs a case). `TestRewrittenChainIsSeen`,
+  `TestTakeoverCannotRewriteThePast`, `TestCutAndContinueIsSeen`,
+  `TestEveryHeadFieldIsSigned` and `TestEveryPeriodFieldIsChecked` each make a
+  fake and want it found; `TestOlderDatabasePutBack` also holds what the server
+  can't find, so that the docs claim no more. `TestHashGivesNoGuess` keeps every
+  stored hash useless for testing a guess, and
+  `TestNoHashWithoutASaltInTheAnswers` (`internal/api`) the old ones out of the
+  answers. `TestMoveKilledAnywhere`, `TestMoveIsDurable` and `TestOldKeyIsGone`
+  keep one key that fits the database, and no older one.
+  `TestAcceptKeepsTheBreakVisible` keeps the trace of an accepted break, and
+  `TestAcceptKeepsTheEvidence` what it removed. A name from the schema, or an
+  organisation's id from a row, is shown with `store.Printed` alone. The newest
+  heads are also in `audit.heads`, beside the key (`internal/audit/keep.go`):
+  `TestHeadsFileOlderThanTheDatabase` and `TestHeadsFileIsWholeOrOld` keep a crash
+  and a full disk from looking like a break, `TestHeadsFileGone` a lost file from
+  looking intact. `TestServerThatRestartsMovesItsKey` keeps the key moving.
+  `TestAttackIsNoFaultOfAnUpdate` keeps a changed table from being laid to an
+  update unless its text is word for word what was last found right.
+  `TestEvidenceIsWholeOrNothingGoes` keeps what an accepted break removes whole,
+  or removes nothing without a person's word; `TestEvidenceSpeaksToNoTerminal`
+  escapes it so that it can be turned back exactly, and
+  `TestAcceptTakesOnlyWhatWasShown` compares the schema again in the transaction.
+  `TestWithoutTextKeepsWhatActs` and `TestDecoysDontPushOutTheTrigger` keep the
+  beginning and end of every trigger and view, and short ones whole, when the
+  text can't all be kept, and `TestLeftoverNextHidesNothing` keeps a leftover
+  `audit.heads.next` from hiding a damaged or missing `audit.heads`.
+  `TestHeadsFileGoneInTheFirstPeriod`, `TestKeepWithoutAKey` and
+  `TestClockJumps` keep a lost file, a lost key and a wrong clock from being told
+  as something else.
+  `cmd/sheerglassd` makes its logs with `newLog` alone, which signs
+  (`TestEveryCommandSignsItsEntries`). Only the running server moves the key.
+- `internal/api` and `internal/audit` guard the check that runs by itself.
+  `TestBrokenLogAlertsByItself` raises a break with the organisation whose log
+  it is in, `TestOneAlertForAllLogs` what concerns every log once, with the
+  operators. `TestCouldNotCheckIsNotIntact` keeps a check that could not finish,
+  or a missing key, from counting as intact or as an attack, and makes it
+  critical after a day. `TestABreakKeepsItsName` and
+  `TestChangingBreakIsNoFlood` keep one break to one message, however many
+  entries are written after it. `TestAuditAlertHoldsNoContent` keeps entries out
+  of the messages, and names chosen by whoever changed the database out of the
+  operators' (`TestOneAlertForAllLogs`). `TestGoneByItselfIsSaidSo` says whether
+  an operator accepted a break or it went away by itself, and
+  `TestAgentMarkReadKeepsCritical` keeps every audit alert unread for the
+  person. `TestServerKeepsWorkingWithABrokenLog` keeps a break from
+  stopping any work. `TestDailyCheckStaysQuick` and `TestCheckHoldsUpNoWrite`
+  keep the check short and out of the way. Only a person accepts a break, with a
+  reason, and only what they were shown: `TestAcceptRefused`. A proof goes to a
+  member who reads the whole log (`TestProofNeedsWholeLog`) and gives nothing to
+  guess old entries with (`TestProofGivesNothingToGuessWith`).
+  `TestUpgradeJudgesTheAuditLog` (`cmd/sheerglassd`) stops an upgrade only for a
+  log that was intact before it.
+- `internal/cli` guards what the CLI remembers of the audit log
+  (`auditmemory.go`). `TestCLIFindsEachAttack` has a server with every key show a
+  log that doesn't continue the remembered head, in each way, and
+  `TestCLIChecksEntriesItself` and `TestLyingServerCannotReplayTheOldHash` keep
+  the CLI from taking the server's word. `TestServerWithoutProof` reports a
+  server that stopped giving proofs, `TestMemoryKeepsConflicts` keeps a conflict
+  from being accepted without `--accept-restart` and the memory from being lost,
+  `TestHeadFilesCompare` compares heads kept elsewhere, and
+  `TestQuietWithoutRights` keeps `status` quiet for a token that can't read the
+  log. `TestAnotherOrgIsNoFirstLook` keeps the memory on the organisation of
+  the sign-in, `TestBadAnswerNeverWritten` keeps malformed heads out of it,
+  `TestSeenServerThatStopsAnswering` keeps a seen server from going quiet,
+  `TestTerminalGetsNoControlCodes` escapes what reaches the terminal,
+  `TestAcceptRestartChecksTheOldHead` takes a new log id unasked only over the old
+  head, and `TestMemoryLockHolds` and `TestStatusRefusesLinksBeyondTheNewest`
+  hold the lock and the check of the newest entry. `TestNoAlarmForPeopleWhoDidNothingWrong`
+  keeps a sign-in that never saw the log quiet, `TestSignInToAnotherOrgIsAConflict`
+  keeps a sign-in from moving the memory to another organisation unseen,
+  `TestServerTextCantForgeLines` keeps a server's line breaks escaped, and
+  `TestReasonStillChecksEntries` checks a log taken with `--reason` entry by entry. `TestSwitchingOrganisations` keeps switching between one's own
+  organisations quiet and still compared, `TestAuditForget` gives up a head only
+  when asked, and `TestServerTextIsEscaped` keeps a server's text in the main
+  commands from acting on the terminal or printing a line of its own.
 - `internal/notify` and `internal/api` guard notifications. A notifier never
   fails its job: `TestRaiseNeverFailsTheJob`. Every outgoing connection goes
   through `notify.Egress`, which refuses private addresses

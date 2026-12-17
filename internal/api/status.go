@@ -353,13 +353,13 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 	}
 	out := AuditResponse{Entries: es}
 	if v := q.Get("verify"); v == "1" || v == "true" {
-		bad, err := s.VerifyAudit(ctx, p.as(ctx))
+		res, err := s.VerifyAudit(ctx, p.as(ctx))
 		if err != nil {
 			serviceError(w, err)
 			return
 		}
-		ok := bad == 0
-		out.Verified, out.FirstBad = &ok, bad
+		ok := res.FirstBad == 0
+		out.Verified, out.FirstBad = &ok, res.FirstBad
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -368,12 +368,17 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 // every call and caches nothing: an edit to an old row leaves the head's seq
 // and hash unchanged, so no cheap fingerprint could tell it from a clean chain.
 func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p principal) {
-	bad, err := s.VerifyAudit(r.Context(), p.as(r.Context()))
+	res, err := s.VerifyAudit(r.Context(), p.as(r.Context()))
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AuditVerifyResponse{Verified: bad == 0, FirstBad: bad})
+	out := AuditVerifyResponse{Verified: res.FirstBad == 0, FirstBad: res.FirstBad, Reason: res.Reason, OldEntries: res.OldTo,
+		State: string(res.State), LogID: res.LogID, SignedTo: res.SignedTo, CheckedAt: s.now().UTC()}
+	for _, b := range res.Breaks {
+		out.Breaks = append(out.Breaks, AuditBreak{At: b.At, FirstBad: b.FirstBad})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // Audit lists the org's audit chain filtered by q (q.Verify is ignored:
@@ -442,11 +447,11 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 			ae.Data = maps.Clone(e.Data)
 			delete(ae.Data, "digest")
 		}
-		// A digest has no key and no salt up to version 3, and covers every
-		// entry before it: a hash would let a reader test a guess of what it
-		// isn't shown, the reason of an entry from before v0.18.0. The chain is
-		// the organisation's, so a reader of some apps gets none at all.
-		if sc.AppSet().All && e.DigestVersion > audit.DigestV3 {
+		// The list leaves out every hash without a salt (audit.Entry): with one,
+		// a reader could test a guess of what it isn't shown, the reason of an
+		// entry from before v0.18.0. The chain is the organisation's, so a
+		// reader of some apps gets no hash at all.
+		if sc.AppSet().All {
 			ae.PrevHash, ae.Hash = e.PrevHash, e.Hash
 		}
 		out = append(out, ae)
@@ -493,16 +498,15 @@ func hasSpecDigest(e audit.Entry) bool {
 	return e.Action == "spec.put" && ok
 }
 
-// VerifyAudit checks the hash chain of a's org: firstBad is the seq of the
-// first entry that does not verify, 0 when the chain is intact. It walks
+// VerifyAudit checks the hashes and the signatures of a's org's log. It walks
 // the whole chain, so it needs audit.read at organisation scope.
-func (s *Service) VerifyAudit(ctx context.Context, a Actor) (firstBad int64, err error) {
+func (s *Service) VerifyAudit(ctx context.Context, a Actor) (audit.Result, error) {
 	if err := needPerm(a, authz.AuditRead); err != nil {
-		return 0, err
+		return audit.Result{}, err
 	}
 	sc, err := s.scope(ctx, a, authz.AuditRead)
 	if err != nil {
-		return 0, err
+		return audit.Result{}, err
 	}
 	return s.log.Verify(ctx, sc)
 }

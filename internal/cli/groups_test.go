@@ -14,7 +14,7 @@ var groupsTakingNames = []string{"env", "runs"}
 
 // groupsUsage2 are the groups that answer a word they don't know with
 // exitUsage, as they always did; the others with exitOther.
-var groupsUsage2 = []string{"account email", "apps", "notify channels", "notify rules", "platform accounts", "platform cleanup",
+var groupsUsage2 = []string{"account email", "apps", "audit", "platform audit", "notify channels", "notify rules", "platform accounts", "platform cleanup",
 	"platform hosts", "platform nodes", "platform notify channels"}
 
 // Every group of commands says of a subcommand it doesn't know which side

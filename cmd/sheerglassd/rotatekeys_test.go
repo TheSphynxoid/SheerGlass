@@ -195,7 +195,7 @@ func (b *rotBox) finished(t *testing.T) {
 }
 
 // masterRotationSteps are rotate-keys --master's stop points, in order.
-var masterRotationSteps = []string{"next written", "server knows both keys", "data keys rewrapped", "old key kept", "new key in place",
+var masterRotationSteps = []string{"next written", "server knows both keys", "data keys rewrapped", "old key kept", "audit key moved", "new key in place",
 	"server restarted", "backups rewrapped", "old key removed"}
 
 // Stopped at every step, the server starts with the keys there (the data keys
@@ -225,6 +225,10 @@ func TestMasterRotationInterruptedAnywhere(t *testing.T) {
 			if err := b.backupsOpen(t, masters); err != nil {
 				t.Fatalf("a backup doesn't open: %v", err)
 			}
+			// The server, started with the keys there, signs on.
+			if r := b.auditOf(t); len(r.Problems) != 0 {
+				t.Fatalf("the audit log after the stop: %+v", r.Problems)
+			}
 			said, err := b.rotate(answers(madeUpNextMaster))
 			if err != nil {
 				t.Fatalf("the next run: %v\n%s", err, said)
@@ -233,6 +237,9 @@ func TestMasterRotationInterruptedAnywhere(t *testing.T) {
 				t.Errorf("the next run didn't say that one was unfinished:\n%s", said)
 			}
 			b.finished(t)
+			if r := b.auditOf(t); len(r.Problems) != 0 {
+				t.Errorf("the audit log after the rotation: %+v", r.Problems)
+			}
 		})
 	}
 }
@@ -402,7 +409,7 @@ func TestServerFinishesARotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logw bytes.Buffer
-	if stuck := finishRotationNow(context.Background(), b.st, &logw); stuck {
+	if stuck := finishRotationNow(context.Background(), b.st, audit.New(b.st), &logw); stuck {
 		t.Fatal(logw.String())
 	}
 	if s, err := b.st.RotationState(context.Background()); err != nil || s.Rotated != 0 || !strings.Contains(logw.String(), "finished") {
@@ -606,5 +613,48 @@ func TestBoundMasterRotationInterruptedAnywhere(t *testing.T) {
 				t.Errorf("a backup doesn't open with the new key: %v", err)
 			}
 		})
+	}
+}
+
+// auditOf is what the audit check finds on b's state, opened as the server
+// opens it, with the keys on disk.
+func (b *rotBox) auditOf(t *testing.T) audit.BoxResult {
+	t.Helper()
+	_, st, log, err := openState(b.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if _, err := log.Append(ctx, audit.Entry{OrgID: "default", Actor: "test", Action: "test.entry"}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := log.CheckAll(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// A rotation of the master key moves the audit log's signing key to the new
+// master key too (audit.key and audit.key.next): the log goes on under the
+// same log id, intact, and the old master key opens the files no more. Task 14
+// left this for the merge of the audit log.
+func TestMasterRotationKeepsTheLogID(t *testing.T) {
+	b := newRotBox(t)
+	before := b.auditOf(t)
+	if len(before.Problems) != 0 || before.LogID == "" {
+		t.Fatalf("before: %+v", before)
+	}
+	if said, err := b.rotate(answers(madeUpNextMaster)); err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	b.finished(t)
+	after := b.auditOf(t)
+	if len(after.Problems) != 0 || after.LogID != before.LogID {
+		t.Errorf("after: %+v, log id %s, want %s", after.Problems, after.LogID, before.LogID)
+	}
+	if err := audit.RewrapKeyFiles(context.Background(), b.st, b.state, b.old); !errors.Is(err, audit.ErrKeyFileUnopened) {
+		t.Errorf("the old master key still opens audit.key: %v", err)
 	}
 }

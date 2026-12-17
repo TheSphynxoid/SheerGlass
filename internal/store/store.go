@@ -19,8 +19,6 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
 
@@ -51,6 +49,18 @@ type Store struct {
 	tx   bool
 	ring *keyring // shared with every copy bound to a transaction
 	path string   // the database's file, its links followed
+	// after is what to do once the transaction is committed (AfterCommit).
+	after *[]func()
+}
+
+// AfterCommit calls fn once the transaction that s is bound to is committed,
+// never if it isn't; at once when s is bound to none.
+func (s *Store) AfterCommit(fn func()) {
+	if s.after == nil {
+		fn()
+		return
+	}
+	*s.after = append(*s.after, fn)
 }
 
 // Options is what opening a database needs.
@@ -130,6 +140,7 @@ func OpenContext(ctx context.Context, path string, o Options) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, q: db, ring: ring, path: path}
+	s.noteSchema(context.Background(), &s.ring.schemaBefore)
 	mctx, done := ctx, func(err error) error { return err }
 	if encrypts {
 		size, err := databaseSize(path)
@@ -155,6 +166,8 @@ func OpenContext(ctx context.Context, path string, o Options) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	s.noteSchema(context.Background(), &s.ring.schemaAfter)
+	s.logSchemaChanges(context.Background())
 	return s, nil
 }
 
@@ -206,7 +219,7 @@ func openDB(path string) (*sql.DB, error) {
 	// with SQLITE_BUSY_SNAPSHOT when a read-then-write tx is upgraded.
 	q.Add("_txlock", "immediate")
 	u.RawQuery = q.Encode()
-	return sql.Open("sqlite", u.String())
+	return sql.Open(driverName, u.String())
 }
 
 // Close closes the database.
@@ -342,11 +355,23 @@ func (s *Store) Tx(ctx context.Context, fn func(*Store) error) error {
 	if err != nil {
 		return err
 	}
-	if err := fn(&Store{db: s.db, q: tx, tx: true, ring: s.ring, path: s.path}); err != nil {
+	return s.runTx(tx, fn)
+}
+
+// runTx runs fn in tx, commits it, and then does what fn left for after that.
+func (s *Store) runTx(tx *sql.Tx, fn func(*Store) error) error {
+	var after []func()
+	if err := fn(&Store{db: s.db, q: tx, tx: true, ring: s.ring, path: s.path, after: &after}); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, f := range after {
+		f()
+	}
+	return nil
 }
 
 // Backup writes a consistent snapshot of the database to destPath, which must

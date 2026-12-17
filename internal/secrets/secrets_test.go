@@ -120,8 +120,8 @@ func TestRevealIsAudited(t *testing.T) {
 	if len(reveals) != 1 {
 		t.Fatalf("reveal entries = %d (Resolve must not audit)", len(reveals))
 	}
-	if bad, err := f.log.Verify(ctx, f.all("default")); err != nil || bad != 0 {
-		t.Fatalf("chain broken at %d: %v", bad, err)
+	if bad, err := f.log.Verify(ctx, f.all("default")); err != nil || bad.FirstBad != 0 {
+		t.Fatalf("chain broken at %+v: %v", bad, err)
 	}
 	if reveals[0].Actor != "alice" || !strings.Contains(reveals[0].Target, "API_KEY") {
 		t.Fatalf("reveal entry = %+v", reveals[0])

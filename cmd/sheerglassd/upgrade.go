@@ -159,6 +159,7 @@ func runUpgrade(args []string, out io.Writer) error {
 // recording through the API with token (the box token, or an older box's
 // owner token).
 func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgrade.Upgrader {
+	before := &auditBefore{out: out}
 	u := &upgrade.Upgrader{
 		Paths: upgrade.Paths{
 			Bin: defaultBin, Releases: defaultReleases, UnitDir: units.Dir,
@@ -171,7 +172,7 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 			OldBackupsNote: filepath.Join(updateStateDir, upgrade.OldBackupsNoteName),
 		},
 		Systemd:   upgrade.Systemctl{},
-		Check:     apiCheck{c: localAPIClient(cfg.StateDir, cfg.Listen, token)},
+		Check:     apiCheck{localAPIClient(cfg.StateDir, cfg.Listen, token), before},
 		Opts:      upgrade.Options{Listen: cfg.Listen, PublicListen: usablePublicListen(cfg, out)},
 		Log:       out,
 		DBOptions: dbOptions, SetTempDir: store.SetTempDir,
@@ -180,7 +181,7 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 	// listen until a changed listen has been upgraded onto the socket.
 	if b, err := os.ReadFile(filepath.Join(units.Dir, units.Socket)); err == nil {
 		if cur := units.ListenStream(string(b)); cur != "" && cur != cfg.Listen {
-			u.Current = apiCheck{c: localAPIClient(cfg.StateDir, cur, token)}
+			u.Current = apiCheck{localAPIClient(cfg.StateDir, cur, token), before}
 		}
 	}
 	return u
@@ -348,7 +349,40 @@ func runReleaseConfig(args []string, out io.Writer) error {
 
 // apiCheck checks the release through its own API, with the box token
 // (or an older box's owner token).
-type apiCheck struct{ c *api.Client }
+//
+// The audit log is compared with what the first call found, before anything
+// changed: a log that did not check out then stops no upgrade and no rollback.
+type apiCheck struct {
+	c      *api.Client
+	before *auditBefore // shared by the checks of one run
+}
+
+// auditBefore is what the first check of the audit log found.
+type auditBefore struct {
+	looked, intact bool
+	out            io.Writer
+}
+
+// judge fails only when the log was intact at the first call and is broken now.
+// That it can't be checked just now is for the server's own alert.
+func (b *auditBefore) judge(v *api.AuditVerifyResponse, err error) error {
+	if !b.looked {
+		b.looked, b.intact = true, err == nil && v.Verified
+		if !b.intact {
+			fmt.Fprintln(b.out, "note: the audit log does not check out; that doesn't stop this. `sheerglass audit verify` shows more")
+		}
+		return nil
+	}
+	switch {
+	case !b.intact:
+		return nil
+	case err != nil:
+		return err
+	case v.State == "broken" || v.State == "" && !v.Verified: // "": a release before the signatures
+		return fmt.Errorf("the audit log was intact before and no longer is (first bad entry #%d)", v.FirstBad)
+	}
+	return nil
+}
 
 func (a apiCheck) Server(ctx context.Context) (string, error) {
 	ictx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -361,11 +395,8 @@ func (a apiCheck) Server(ctx context.Context) (string, error) {
 	vctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	v, err := a.c.VerifyAudit(vctx)
-	if err != nil {
+	if err := a.before.judge(v, err); err != nil {
 		return "", err
-	}
-	if !v.Verified {
-		return "", fmt.Errorf("the audit chain does not verify (first bad entry #%d)", v.FirstBad)
 	}
 	return info.Version, nil
 }

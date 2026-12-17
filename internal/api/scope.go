@@ -72,6 +72,7 @@ func (s *Service) nodeScope(p principal) *store.NodeScoped {
 // systemScopeCallers are the functions that call systemScope, each with
 // why it acts on every app of the organisation.
 var systemScopeCallers = map[string]string{
+	"Service.PlatformAuditProof": "an operator reads what continues the platform's log, which has no apps and no members",
 	// Membership itself: who is a member is read or written before any
 	// access exists to scope it.
 	"Service.CreateOrg":            "the new organisation's first owner is written before anyone holds access in it",

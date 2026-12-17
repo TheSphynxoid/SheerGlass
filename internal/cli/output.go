@@ -4,13 +4,38 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 	"time"
 )
 
-// newTable writes tab-separated rows as aligned columns; Flush it.
-func newTable(w io.Writer) *tabwriter.Writer {
-	return tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+// table writes tab-separated rows as aligned columns; Flush it. Nothing it
+// writes holds a character that a terminal acts on, whatever the rows hold.
+type table struct{ *tabwriter.Writer }
+
+// newTable is a table writing to w.
+func newTable(w io.Writer) table {
+	return table{tabwriter.NewWriter(controlFree{w}, 0, 0, 2, ' ', 0)}
+}
+
+// row writes one row of cells that hold text from outside: each is escaped to
+// stay in its cell and on its line.
+func (t table) row(cells ...string) {
+	for i, s := range cells {
+		cells[i] = termLine(s)
+	}
+	fmt.Fprintln(t, strings.Join(cells, "\t"))
+}
+
+// controlFree writes to w with every character that a terminal acts on
+// escaped, line breaks and tabs excepted: the table's own.
+type controlFree struct{ w io.Writer }
+
+func (c controlFree) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(c.w, termSafe(string(p))); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // printJSON writes v as indented JSON, for --json.

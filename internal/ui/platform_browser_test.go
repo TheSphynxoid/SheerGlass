@@ -4,19 +4,41 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
-// setDisk makes node's data disk full to used of its 500 GB, as of now.
+// setDisk makes node's data disk full to used of its 500 GB, as of now. The
+// report is encrypted (v0.20.0): it is opened, changed and sealed again.
 func setDisk(t *testing.T, f *uiFixture, node string, used int64) func() {
 	return func() {
-		_, err := store.Unscoped(f.st, "test: another figure").ExecContext(context.Background(),
-			`UPDATE node_reports SET body=json_set(body, '$.disks[1].used_bytes', ?) WHERE node_id=(SELECT id FROM nodes WHERE name=?)`, used*gb, node)
+		ctx := context.Background()
+		var id string
+		if err := store.Unscoped(f.st, "test: another figure").QueryRowContext(ctx, `SELECT id FROM nodes WHERE name=?`, node).Scan(&id); err != nil {
+			t.Error(err)
+			return
+		}
+		bodies, err := storetest.Plain(ctx, f.st, "node_reports", "body", "node_id=?", id)
+		if err != nil || len(bodies) != 1 {
+			t.Errorf("the report of %s: %v, %v", node, bodies, err)
+			return
+		}
+		var rep map[string]any
+		if err := json.Unmarshal([]byte(bodies[0]), &rep); err != nil {
+			t.Error(err)
+			return
+		}
+		rep["disks"].([]any)[1].(map[string]any)["used_bytes"] = used * gb
+		b, err := json.Marshal(rep)
+		if err == nil {
+			err = storetest.Exec(ctx, f.st, `UPDATE node_reports SET body=? WHERE node_id=?`, string(b), id)
+		}
 		if err != nil {
 			t.Error(err)
 		}

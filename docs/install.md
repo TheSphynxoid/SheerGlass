@@ -200,8 +200,8 @@ prints:
   24 hours).
 
 An `init` that fails removes what it made, so you can run it again. `init`
-makes nothing when the state directory already has a database or a master
-key.
+makes nothing when the state directory already has a database, a master
+key or a signing key (`audit.key`).
 
 `init` also turns on automatic patches (`updates.auto_patch`): the server
 installs signed releases that only fix things by itself, and never a new
@@ -1250,6 +1250,12 @@ kept it.
    (`sudo -u sheerglass sheerglassd tls fingerprint`): `sheerglass login
    --pin <pin>` on the laptop, `sheerglass-agent pins add <pin>` on nodes
    that survived.
+
+   Then have the audit log signed again: `sudo -u sheerglass sheerglassd
+   audit-accept --reason "restored the backup of <date>"`. Until then new entries
+   have no signature, and `sheerglass audit --verify` reports it: the signing key
+   is in no backup, and what was logged after this one is gone ("The audit log's
+   signatures").
 4. **Re-register the lost nodes** with
    `sudo -u sheerglass sheerglassd join-token --replace <node-name>` and
    `sheerglass-agent join --token <join-token>` (step 7), then redeploy the
@@ -1909,6 +1915,12 @@ Apps keep running. But containers that changed since the upgrade are made again
 at the next deploy on their node, because the database that comes back doesn't
 know them. A database container is then restarted too, if it is one of them.
 
+The audit log goes back too. If the newer release ran for more than 15 minutes,
+its signing key has moved on and no longer fits the older database: `sheerglass
+audit --verify` says so until you run `audit-accept` ("The audit log's
+signatures"). Releases before v0.20.0 have no signatures. When you upgrade again
+after rolling back to one, do the same.
+
 Rollbacks go one upgrade at a time, newest first: an upgrade is rolled back
 only while the box still runs the release it installed, so run it again to
 go back further. `--server-only` and `--agent-only` limit it to one part (for
@@ -2144,15 +2156,20 @@ recovery key may have been seen by someone else. It asks you to confirm, then:
 3. restarts the server, which then opens the database with either key, and
    wraps the data keys with the new key, in one transaction (audited as
    `keys.master_rotated`, with the key's id and no key), keeps the old key in
-   `master.key.old.enc`, encrypted with the new one, puts the new key in place
-   of `master.key` (or into the TPM's credential, if the key is bound), and
-   restarts the server with it alone;
+   `master.key.old.enc`, encrypted with the new one, encrypts the audit log's
+   signing key (`audit.key`, and `audit.key.next` if it is there) with the new
+   key, puts the new key in place of `master.key` (or into the TPM's
+   credential, if the key is bound), and restarts the server with it alone.
+   The server opens the signing key with any of the keys meanwhile, so the log
+   keeps its log id and stays signed;
 4. moves every upgrade backup in `/root/sheerglass-backups` to the new key: the
    key its database opens with is kept in the folder
    (`master.key.db.enc`, encrypted with the new key), and only then is the
    backup's file rewrapped. A rollback, and `decrypt-backup`, make such a
    database open with the box's key before it is used;
-5. removes `master.key.old.enc` once every backup is done.
+5. encrypts the audit log's signing key with the new key once more (the server
+   may have moved it meanwhile), and removes `master.key.old.enc` once every
+   backup is done.
 
 The control plane restarts twice; apps keep running. Whatever stops it, the
 server starts with the keys that are there, every backup opens, and the next
@@ -2245,6 +2262,211 @@ server's. `rotate-keys --master` puts the new key into the credential. A
 rollback to a release before v0.20.0, which doesn't know a bound key, writes
 `master.key` back, removes the drop-in and says so: bind it again after the
 next upgrade.
+
+**The audit log's signatures.** Every entry's hash covers the entry before it,
+and the server signs the newest entry of each log as it writes it.
+`sheerglass audit --verify` checks both. The signing key is
+`/var/lib/sheerglassd/audit.key`, encrypted with the master key. It moves on
+every 15 minutes in which something was logged, otherwise once a day: a new key
+is made, the old one signs it together with the state of every log, and is then
+erased. The key is in no backup, so that nobody can sign another history with
+one.
+
+For the first 15 minutes after a start the key stays as it is, and after the
+upgrade to v0.20.0 there is none yet. (A key that is more than a day old, as
+after a long stop, moves after two minutes.)
+
+Beside the key is `/var/lib/sheerglassd/audit.heads`, signed with it. It has the
+number and the hash of the newest entry of each log, and nothing secret. The
+server writes it once a minute while something is logged, when the key moves and
+when it stops, and compares the database with it when it starts. After the first
+signature, and after a break is accepted, the first one is `audit.heads.next`
+until `audit.heads` is written.
+
+**The server checks by itself:** everything once it has run for a quarter of an
+hour and then once a day, and what is new every 15 minutes. Once the check of
+everything takes longer than a minute, it is done once a week, and daily only
+what came since. A break raises `audit.broken` to the owners and admins of the
+organisation whose log it is, and `audit.box_broken` to the operators. The Audit
+pages say when the log was last checked. Nothing else stops: deploys, backups
+and upgrades go on.
+
+**What the check finds.** Somebody who can write the database, but has neither
+the keys nor control of the server, can do damage, but not unseen:
+
+- An entry that was changed, added, removed or put elsewhere is found.
+- Triggers and views in the database have no effect on the server, and the check
+  names everything in the database that SheerGlass didn't make. Until a person
+  has looked at it, nothing is signed.
+- An entry is read back before the action it is about goes through. If something
+  in the database keeps the entry out, the action fails.
+- When the newest entries are cut off, the running server notices, because it
+  remembers them, and a server that starts finds it with `audit.heads`. So it
+  does when entries that it could not sign are deleted later. Only after a crash
+  or a power cut can the last minute before it be missing unseen.
+
+**What it doesn't find:**
+
+- **The newest entries cut off by somebody who can also write to
+  `/var/lib/sheerglassd`:** the ones since the key last moved. They can put an
+  older `audit.heads` back. That is the server's user and root. The command line
+  tool on your own computer finds it, below.
+- **What somebody does who has taken over the server.** They can't change what
+  was logged before the key last moved: the signatures no longer fit. But they
+  can rewrite what came after, write false entries from then on, or leave entries
+  out, and they can make the server itself say that all is well. Nothing on the
+  server can prevent that. Somebody who was there for a moment can also leave
+  something behind that goes on working.
+- **A whole new log** with a key of their own. It has another log id, which only
+  somebody who noted the old one can notice: the command line tool does.
+
+**What your own computer remembers.** `sheerglass status`, `sheerglass audit`
+and `sheerglass audit verify` keep the newest entry they saw of the organisation's
+log, and its hash, in the file `audit-heads` beside `cli.yaml` (mode 0600, one line
+for each server and organisation, nothing secret). The organisation is the one
+you signed in to with `sheerglass login` (or, for a token file written by hand,
+the one the server first answered for): a server that answers for another one is
+a conflict, not a new log. Signing in again, as when the token runs out, changes
+nothing, and neither does switching between your organisations with `sheerglass
+org use`: each organisation's head is kept, and compared again when you switch
+back. Only a sign-in whose organisation has another id than the one whose log you
+saw under that name says so, and the log stays the old one's until you run
+`audit verify --accept-restart --reason "..."`, which checks the new one entry by
+entry. A line in the file that can't be read is passed over,
+and said. Each time they check that the
+server's log continues it: the tool computes the hashes itself, from what each
+entry since adds, and `audit verify` also checks every entry since against its
+hash. A server that is somebody else's can sign anything, but it can't show a log
+that continues what you saw unless it does. `audit verify` prints the time of
+the newest entry, so a log that stands still is noticed too.
+
+- **The first look** at a server trusts what it shows, and says so. A second
+  computer, or one whose file was lost, starts afresh; another server has lines
+  of its own, and signing in to it changes nothing of the first one's.
+- **A conflict** is never accepted by itself: the log went back, an entry has
+  another hash, the entries don't lead to the newest one, or the log id changed.
+  `audit verify` fails with exit code 1 and says what this computer saw;
+  `status` warns. What the server showed is kept in the file as a `refused` line.
+  A backup of the database that was put back explains the first two as well as
+  somebody removing entries; ask an operator before you think the worst.
+- **Another log id** comes with every accepted break, as after a restore, and with
+  a server that was installed anew at the same address. Once an operator has told
+  you of it, `sheerglass audit verify --accept-restart` checks that the entry you
+  saw is still in the new log, with its hash: an accepted break keeps every entry.
+  Then it remembers the new log; the old line stays as `replaced`. If the entry
+  isn't there (a reinstalled server, or a break accepted after entries were gone),
+  it asks for your reason: `--accept-restart --reason "..."`, kept in the file.
+- **A server that answered proofs before** to this sign-in, and now answers none,
+  whatever it answers instead (a refusal, an error, nothing), is reported: `audit
+  verify` fails and `status` warns. A sign-in that never saw the log, such as one
+  without `audit.read`, hears nothing. A token that lost its right, a server that is down,
+  an older release that was put back and a server that hides something all do
+  that. One that never answered is an older release, and nothing is kept.
+- **Text from the server** is shown with every character that a terminal acts on
+  escaped, line breaks too.
+- **A server that moves to another address** starts afresh there, as a new one.
+- **A sign-in that may no longer read the log,** because its permissions were
+  taken away, makes every `status` warn. If that is the cause, `sheerglass audit
+  forget` gives up this sign-in's head on this server (it shows the head and asks
+  first, or takes `--yes`); the line stays in the file, marked `forgotten`, and the
+  next look begins afresh. Don't use it to silence a warning whose cause you don't
+  know.
+- **A head kept elsewhere:** `sheerglass audit head --out FILE`, or "Download
+  head" on the Audit page, writes one line. `audit verify --head FILE` compares
+  the server with it later, from any computer, and leaves the memory as it is.
+- **What it can't see:** the part of the log before the first head it saw, and
+  what a power cut takes back: a head can be shown just before its entry is safe
+  on the server's disk, so after one the log may end a few entries before what you
+  saw. Without `audit.read` on the whole organisation nothing is compared.
+- **What happened before the log was first signed.** The first signature vouches
+  for the log as it was that day. Each log then has an entry `audit.sealed` with
+  the number of entries and the first broken one, if any, and `--verify` says up
+  to which entry that goes. The seal also makes one thing permanent: the time (in
+  the table `at_rest`) up to which old reasons for failures are hidden, because
+  they may hold secrets. Somebody who changed that time in the database before the
+  first seal has it sealed so, and whoever reads that organisation's log then sees
+  the old reasons.
+- **An old key that was left on the disk.** It is overwritten in its file, but an
+  SSD, a copy-on-write file system or a snapshot of the disk may keep the old
+  blocks. Whoever has those and the master key can sign for that period.
+
+A problem with the log's signatures or its key doesn't stop SheerGlass. Entries go
+on being written, without a signature where one isn't possible, and the server's
+journal and `--verify` say from which entry on. What each reason means, and what
+to do:
+
+- **`the signing key is missing or can't be opened`:** make the file readable
+  again. If you moved it, put it back, and give it to the server's user: `chown
+  sheerglass:sheerglass` and `chmod 600`. If it is gone, accept the break, below.
+- **`the signing key does not belong to this database`:** an older database was
+  put back, by a rollback, by restoring a backup, or by somebody else. The
+  entries written since that copy are gone. If it was you, accept the break.
+- **`the log was never signed`:** if there is an `audit.key`, the database is from
+  before v0.20.0, as after a rollback and a second upgrade. Accept the break.
+- **`the signing key has not moved for two days`:** the journal says why. Often the
+  file belongs to another user, or the disk is full. A wrong clock does it too,
+  when a command looks while the server is stopped. Nothing needs to be accepted,
+  and `audit-accept` refuses to: it goes on by itself when the cause is gone.
+- **`the file with the newest entries' numbers is missing, or can't be read or
+  written`:** `audit.heads`. If you moved it, or it belongs to another user, put
+  that right. If the disk is full, make room. A file that was gone or damaged when
+  the server started is made anew, but nobody can tell then whether the newest
+  entries are still there, so this stays until you accept it. A damaged one is
+  kept as `audit.heads.damaged`.
+- **`entries that this server wrote are gone`:** the log ends before the newest
+  entry that the server wrote. A backup of the database that was put back, or a
+  rollback, does that. If it was neither, somebody removed them.
+- **`the database is not as SheerGlass made it`:** something was added to the
+  database, or changed in it. The journal and `audit-accept` name it. This
+  includes an index that somebody made by hand to speed something up. While it is
+  there, nothing is signed, and the entries written meanwhile stay `not signed`
+  also when it is gone, until you accept that. Accepting removes what was added,
+  and keeps the text that made it in a file `audit.removed-….json` in the state
+  directory, which the entry names. The rows of an added table are gone then, so
+  copy the state directory first if you don't know where it came from. If the
+  text can't be kept whole, because it is very long or the disk is full, nothing
+  is removed. Then copy the directory, with the server stopped, and go on with
+  `--without-text`; the entry says that the text is incomplete. The file then has
+  triggers and views whole first, as far as 8 MiB go, and of everything else the
+  beginning and the end of each text. A table that was
+  changed can't be put right so: put a backup of the database back.
+- **`this version of SheerGlass expects the database's tables in other words`:**
+  the tables are word for word as they were when the server last found them right,
+  so it is probably a fault of the last update, and needn't be an attack. Nothing
+  was lost, but entries aren't signed until it is put right. Please report
+  it. Go back with `sheerglass rollback`, or wait for the next patch, and then
+  accept the break if it is still named. If the tables themselves changed around
+  an update, the server says `the database is not as SheerGlass made it` instead,
+  and that it can't tell who did it. Then copy the state directory, report it, and
+  treat it as a break-in if nobody can explain it.
+- **`the logs do not fit the list that was signed when the key moved`:** the list
+  is one hash over all logs, so every organisation's check says this, also when
+  only one log was changed.
+- **Any other reason** means that entries or signatures were changed or damaged.
+  Find out how before you accept it, and keep a copy of the state directory.
+
+To accept a break, run as the server's user, while the server runs:
+
+```sh
+sudo -u sheerglass sheerglassd audit-accept                        # lists the problems, changes nothing
+sudo -u sheerglass sheerglassd audit-accept --reason "restored the backup of 3 May"
+```
+
+Nothing is repaired in the log. Each log is sealed as it is now, and signed with
+a new key under a new log id. What changes after that is found again. The break
+stays visible: the platform's log has `audit.break_accepted` with the reason, the
+problems and the old log id, each log has another `audit.sealed`, and every later
+check names it. The entry also has the name of the user who ran `sudo`, but that
+name isn't proven: the server's user can set it to anything. Until you accept a
+break, the log it is in stays unsigned from there on.
+
+If an organisation's key is missing from the database, its entries can't be
+judged, and nothing is accepted. It may be back with a backup of the database. If
+it is lost for good, add `--leave-out-locked`.
+
+**Moving to another machine.** Stop the server, copy the whole state directory,
+`audit.key` included, and never start both. A copy made while the server runs may
+have a key that doesn't belong to its database.
 
 **The state database is missing.** `serve` doesn't start when
 `/var/lib/sheerglassd/state.db` is missing or empty while the master key is

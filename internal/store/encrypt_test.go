@@ -500,6 +500,7 @@ func TestMigrationStopsOnABadValue(t *testing.T) {
 
 // A failure at any point of 0024 undoes all of it.
 func TestMigrationFailsWhole(t *testing.T) {
+	TriggersForTest(t)
 	// A trigger stops the step at a table's first row.
 	for _, table := range sealedTables() {
 		t.Run("at "+table.name, func(t *testing.T) {
@@ -639,6 +640,7 @@ func TestMigrationFailsWhole(t *testing.T) {
 // From a release before v0.18.0 a failed 0024 undoes 0023 too. That release
 // goes on with the database, and what it writes then is an old text as well.
 func TestFailedUpgradeLeavesTheOldRelease(t *testing.T) {
+	TriggersForTest(t)
 	for _, version := range []string{"v0_15_3", "v0_17_4"} {
 		t.Run(version, func(t *testing.T) {
 			p := fixtureCopy(t, version)

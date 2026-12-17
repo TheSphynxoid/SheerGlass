@@ -66,14 +66,13 @@ func runClearSetting(args []string, out io.Writer) (err error) {
 		return fmt.Errorf("clear-setting: %w", err)
 	}
 	defer release()
-	_, st, err := openState(*cfgPath)
+	_, st, log, err := openState(*cfgPath)
 	if err != nil {
 		return fmt.Errorf("clear-setting: %w", err)
 	}
 	defer st.Close()
 	ctx := context.Background()
 	org := cfg.OrgDefault
-	log := audit.New(st)
 	ss := settings.NewStore(secrets.New(log), log)
 	sc := st.For(store.NewScope(org, store.AppSet{All: true}))
 	damaged, err := ss.Damaged(ctx, sc)
@@ -207,7 +206,7 @@ func readCleared(p string) ([]clearedSetting, error) {
 // An entry already written (a start that stopped before the removal) is not
 // written again. A note that can't be read is set aside once, and named. A
 // failure is logged and stops nothing: the next start tries again.
-func recordClearedSettings(ctx context.Context, st *store.Store, stateDir string, logw io.Writer) {
+func recordClearedSettings(ctx context.Context, st *store.Store, log *audit.Log, stateDir string, logw io.Writer) {
 	p := filepath.Join(stateDir, clearedNote)
 	list, err := readCleared(p)
 	if errors.Is(err, os.ErrNotExist) {
@@ -222,7 +221,6 @@ func recordClearedSettings(ctx context.Context, st *store.Store, stateDir string
 		fmt.Fprintf(logw, "sheerglassd: %s can't be read, so the settings that clear-setting cleared are not in the audit log: %v. It is set aside as %s\n", p, err, aside)
 		return
 	}
-	log := audit.New(st)
 	ss := settings.NewStore(secrets.New(log), log)
 	for _, c := range list {
 		damaged, err := ss.Damaged(ctx, st.For(store.NewScope(c.Org, store.AppSet{All: true})))

@@ -55,7 +55,7 @@ func (c *CLI) apps(ctx context.Context, args []string) error {
 		if d := a.LatestDeployment; d != nil {
 			deployed = when(d.StartedAt)
 		}
-		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\n", a.Name, marked(a.Status, a.Status == "failed" || a.Status == "degraded"),
+		t.row(a.Name, marked(a.Status, a.Status == "failed" || a.Status == "degraded"),
 			orDash(a.Node), orDash(strings.Join(a.Domains, ", ")), deployed)
 	}
 	return t.Flush()

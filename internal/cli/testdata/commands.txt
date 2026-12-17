@@ -1,16 +1,19 @@
 # Every command of sheerglass and the release that brought it ("-": before
 # v0.15.0). For one that a release removed: removed: <command> <release>.
 accept-invite -
-account email v0.18.0
 account email set v0.18.0
+account email v0.18.0
 account email verify v0.18.0
 account rotate-totp -
 app -
 apps -
-apps remove v0.19.0
 apps move v0.17.0
+apps remove v0.19.0
 apps rename v0.17.0
 audit -
+audit forget v0.20.0
+audit head v0.20.0
+audit verify v0.20.0
 backup check -
 backup list -
 backup restore v0.15.3
@@ -41,19 +44,19 @@ members remove -
 members set -
 members unset v0.15.0
 metrics -
-notifications v0.18.0
 notifications read v0.18.0
-notify channels v0.18.0
+notifications v0.18.0
 notify channels add v0.18.0
 notify channels remove v0.18.0
 notify channels rotate-secret v0.18.0
 notify channels set v0.18.0
 notify channels test v0.18.0
+notify channels v0.18.0
 notify mute v0.18.0
 notify mutes v0.18.0
-notify rules v0.18.0
 notify rules remove v0.18.0
 notify rules set v0.18.0
+notify rules v0.18.0
 notify unmute v0.18.0
 org use -
 orgs create -
@@ -64,22 +67,24 @@ platform accounts operator -
 platform accounts reset-totp -
 platform accounts unlock -
 platform audit -
-platform cleanup v0.18.0
+platform audit accept v0.20.0
+platform audit verify v0.20.0
 platform cleanup run v0.18.0
+platform cleanup v0.18.0
 platform encryption v0.20.0
-platform hosts v0.16.0
 platform hosts assign v0.16.0
 platform hosts unassign v0.16.0
-platform nodes v0.16.0
-platform nodes show v0.19.0
+platform hosts v0.16.0
 platform nodes grant v0.16.0
 platform nodes revoke v0.16.0
-platform notify channels v0.18.0
+platform nodes show v0.19.0
+platform nodes v0.16.0
 platform notify channels add v0.18.0
 platform notify channels remove v0.18.0
 platform notify channels rotate-secret v0.18.0
 platform notify channels set v0.18.0
 platform notify channels test v0.18.0
+platform notify channels v0.18.0
 platform orgs -
 platform secret delete v0.19.0
 platform secret set -
@@ -96,10 +101,10 @@ runs -
 runs logs -
 runs show -
 runs stop -
+secret delete v0.19.0
 secret fill -
 secret list -
 secret reveal -
-secret delete v0.19.0
 secret set -
 self-update v0.19.0
 settings explain -

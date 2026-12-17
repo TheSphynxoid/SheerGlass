@@ -233,8 +233,8 @@ func TestAgentAuditNamesAgent(t *testing.T) {
 	if !seen {
 		t.Error("no entry by dana's own token with source cli")
 	}
-	if v, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || v != 0 {
-		t.Errorf("verify = %d, %v", v, err)
+	if v, err := f.log.Verify(ctx, allApps(f.st, org)); err != nil || v.FirstBad != 0 {
+		t.Errorf("verify = %+v, %v", v, err)
 	}
 }
 
@@ -292,6 +292,10 @@ func TestNeverForAgents(t *testing.T) {
 		"RevokeNodeGrant": func() error { return svc.RevokeNodeGrant(ctx, a, "box", org) },
 		"RequestCleanup":  func() error { _, err := svc.RequestCleanup(ctx, a, "box"); return err },
 		// Host assignments: an operator's alone.
+		"AcceptAuditBreak": func() error {
+			_, err := svc.AcceptAuditBreak(ctx, a, PlatformAuditAcceptRequest{Reason: "why"})
+			return err
+		},
 		"AssignHost": func() error {
 			_, err := svc.AssignHost(ctx, a, "perline.example.net", HostAssignRequest{Org: "acme"})
 			return err

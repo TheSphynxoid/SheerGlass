@@ -638,10 +638,11 @@ type VolumeUsage struct {
 }
 
 // AuditEntry is one audit record. In one from before v0.18.0, a reason that
-// may quote Docker or another tool is replaced (OldReasonHidden). PrevHash and
-// Hash are empty for an entry whose digest has no salt (up to version 3), with
-// which a guess of such a reason could be tested, and for a reader limited to
-// some apps: the chain is the whole organisation's.
+// may quote Docker or another tool is replaced (OldReasonHidden). A hash from
+// before v0.20.0 has no salt, and a guess of such a reason could be tested with
+// it: so PrevHash and Hash are empty for those entries, as is the PrevHash of
+// the first one after them. Both are empty for a reader limited to some apps:
+// the chain is the whole organisation's.
 type AuditEntry struct {
 	Seq      int64          `json:"seq"`
 	Actor    string         `json:"actor"`
@@ -664,11 +665,126 @@ type AuditResponse struct {
 	FirstBad int64        `json:"first_bad,omitempty"`
 }
 
-// AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when the
-// whole chain checks out, else FirstBad is the seq of the first broken entry.
+// AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when every
+// hash and every signature checks out, else FirstBad is the seq of the first
+// entry that nothing vouches for (which may be gone, or not written yet) and
+// Reason says why, in one of a few fixed sentences.
+//
+// OldEntries is how many entries, the first ones, were there when the log was
+// first signed, or when a break was accepted. Of them the check proves only that
+// they have not changed since.
 type AuditVerifyResponse struct {
-	Verified bool  `json:"verified"`
-	FirstBad int64 `json:"first_bad,omitempty"`
+	Verified   bool   `json:"verified"`
+	FirstBad   int64  `json:"first_bad,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	OldEntries int64  `json:"old_entries,omitempty"`
+	// State is "intact", "broken" or "unknown": something can't be read, or
+	// only what all logs of the server share is wrong. Verified is true only for
+	// intact.
+	State string `json:"state"`
+	// LogID names the log: the fingerprint of its first signing key, "" before
+	// the first signature. A machine that remembers it sees when the server
+	// begins another log.
+	LogID     string    `json:"log_id,omitempty"`
+	SignedTo  int64     `json:"signed_to,omitempty"` // the newest signed entry
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+	// Breaks are the breaks that an operator accepted. They stay here for good,
+	// also while Verified is true.
+	Breaks []AuditBreak `json:"breaks,omitempty"`
+}
+
+// AuditBreak is a break in the audit logs or their signatures that an operator
+// accepted at At. FirstBad is the first bad entry of this log then; without it,
+// this log was intact, and the break was another one's or the signing key's.
+type AuditBreak struct {
+	At       time.Time `json:"at"`
+	FirstBad int64     `json:"first_bad,omitempty"`
+}
+
+// AuditProof answers GET /v1/audit/proof: what each entry after After adds to
+// the log's hash. Whoever remembers the hash of an entry computes the hash of
+// the newest one from it, and so sees that the log only grew. After is the
+// number asked for, or the first one that a proof can begin after. Start is that
+// entry's hash, "" when the log doesn't have the entry.
+type AuditProof struct {
+	LogID string      `json:"log_id"`
+	Org   string      `json:"org"`
+	After int64       `json:"after"`
+	Start string      `json:"start"`
+	Links []AuditLink `json:"links"`
+	Seq   int64       `json:"seq"`  // the newest entry
+	Hash  string      `json:"hash"` // its hash
+	// HeadLine is the newest entry as the one line that a machine outside the
+	// server keeps (`sheerglass audit head`); "" before the log is signed.
+	HeadLine string `json:"head_line,omitempty"`
+}
+
+// AuditLink is one entry of a proof. Content is "" for an entry that can't be
+// opened.
+type AuditLink struct {
+	Seq     int64  `json:"seq"`
+	Content string `json:"content"`
+	Salt    string `json:"salt,omitempty"`  // with entries=1
+	Entry   string `json:"entry,omitempty"` // with entries=1: the exact text that was hashed
+}
+
+// PlatformAuditVerify answers GET /v1/platform/audit/verify: the state of every
+// log and of the signing keys. ProblemsID names exactly these problems, for
+// accepting them.
+type PlatformAuditVerify struct {
+	State     string    `json:"state"`
+	LogID     string    `json:"log_id,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
+	// LastIntact is when the server's own check last found nothing; zero if it
+	// never did.
+	LastIntact time.Time              `json:"last_intact,omitzero"`
+	Problems   []PlatformAuditProblem `json:"problems"`
+	ProblemsID string                 `json:"problems_id,omitempty"`
+	// Locked is true when an organisation's key is missing from the database, so
+	// that accepting needs leave_out_locked.
+	Locked bool `json:"locked,omitempty"`
+	// Hint is a sentence or two to show beside the problems.
+	Hint string `json:"hint,omitempty"`
+	// FromUpdate is true when the problem is probably a fault of an update of
+	// SheerGlass, which accepting does not put right.
+	FromUpdate bool                 `json:"from_update,omitempty"`
+	Foreign    []string             `json:"foreign,omitempty"` // what is in the database that SheerGlass didn't make
+	Breaks     []PlatformAuditBreak `json:"breaks"`
+	// RemovedFile is, after accepting, the file of the server's state folder
+	// that has the text of what was removed from the database.
+	RemovedFile string `json:"removed_file,omitempty"`
+}
+
+// PlatformAuditProblem is entries From to To of an organisation's log that the
+// check can't vouch for. Org is its slug, the platform's log "_platform", and ""
+// for what concerns the keys or every log.
+type PlatformAuditProblem struct {
+	Org    string `json:"org,omitempty"`
+	From   int64  `json:"from,omitempty"`
+	To     int64  `json:"to,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// PlatformAuditBreak is a break that was accepted. By and Reason are empty when
+// the entry that says so can't be read.
+type PlatformAuditBreak struct {
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Reason string    `json:"reason"`
+}
+
+// PlatformAuditAcceptRequest is POST /v1/platform/audit/accept's body: the log
+// id and the problems as they were shown, and why they are right.
+type PlatformAuditAcceptRequest struct {
+	LogID      string `json:"log_id"`
+	ProblemsID string `json:"problems_id"`
+	Reason     string `json:"reason"`
+	// LeaveOutLocked accepts although an organisation's key is missing from the
+	// database, because it is lost for good.
+	LeaveOutLocked bool `json:"leave_out_locked,omitempty"`
+	// WithoutText accepts although the text of what is removed from the database
+	// can't be kept whole.
+	WithoutText bool `json:"without_text,omitempty"`
 }
 
 // SettingView is one platform setting as the CLI and the UI show it: what

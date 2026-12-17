@@ -14,7 +14,6 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
@@ -157,6 +156,9 @@ Next, on this box:
      sheerglass-agent join on the new machine. Redeploy the apps.
   5. Restore each resource's data from its off-box target:
      sheerglass backup restore <app>/<resource> --from <target> --replace
+  6. Have the audit log signed again: the signing key is in no backup, and entries written since the
+     backup are gone, so "sheerglass audit --verify" reports it until a person accepts it:
+     sudo -u sheerglass sheerglassd audit-accept --reason "restored the backup of ..."
 See "Recovering a lost box" in docs/install.md.
 `, snap.Short, snap.Time.UTC().Format("2006-01-02 15:04 UTC"), dbPath, keyPath, checked, cfg.StateDir, cfg.StateDir)
 	return nil
@@ -172,7 +174,7 @@ func checkRestoredVault(ctx context.Context, dbPath string, master []byte, org s
 		return "", fmt.Errorf("open the restored database: %w", err)
 	}
 	defer st.Close()
-	log := audit.New(st)
+	log := newLog(st, filepath.Dir(dbPath), master)
 	vault := secrets.New(log)
 	snap, err := settings.NewStore(vault, log).Snapshot(ctx, systemSettings(st, org))
 	if err != nil {

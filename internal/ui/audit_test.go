@@ -6,7 +6,6 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -34,7 +33,7 @@ func TestAuditPageNewestFirstAndFilters(t *testing.T) {
 	if i1 < 0 || i2 < 0 || i2 > i1 {
 		t.Errorf("not newest first: first at %d, second at %d", i1, i2)
 	}
-	for _, want := range []string{"Chain verified", `name="source"`, `name="actor"`, `name="action"`, `name="app"`, `<option value="oauth"`} {
+	for _, want := range []string{">Intact<", `name="source"`, `name="actor"`, `name="action"`, `name="app"`, `<option value="oauth"`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("the audit page lacks %q", want)
 		}
@@ -87,7 +86,7 @@ func TestAuditBrokenBadge(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := getPage(t, f, "/audit")
-	if !strings.Contains(b, "Chain broken at #1") || strings.Contains(b, "Chain verified") {
+	if !strings.Contains(b, "Something is wrong from entry #1 on") || strings.Contains(b, ">Intact<") {
 		t.Errorf("no broken badge")
 	}
 }
@@ -108,7 +107,7 @@ func TestAuditListsADamagedEntry(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := getPage(t, f, "/audit")
-		for _, want := range []string{"Chain broken at #" + strconv.FormatInt(seq, 10), "zz.one", "zz.two", "Can\u2019t be opened"} {
+		for _, want := range []string{">Can\u2019t be checked<", "zz.one", "zz.two", "Can\u2019t be opened"} {
 			if !strings.Contains(b, want) {
 				t.Errorf("entry %d damaged: the page has no %q", at, want)
 			}
@@ -119,7 +118,7 @@ func TestAuditListsADamagedEntry(t *testing.T) {
 func TestAuditVerifyCache(t *testing.T) {
 	f := newSecretsFixture(t)
 	b := getPage(t, f, "/audit")
-	if !strings.Contains(b, "Chain verified") {
+	if !strings.Contains(b, ">Intact<") {
 		t.Fatal("not verified")
 	}
 	// Same head: the result is reused (a quiet tamper stays unseen by the page
@@ -127,12 +126,12 @@ func TestAuditVerifyCache(t *testing.T) {
 	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1`); err != nil {
 		t.Fatal(err)
 	}
-	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Chain verified") {
+	if b = getPage(t, f, "/audit"); !strings.Contains(b, ">Intact<") {
 		t.Error("the cached result was not reused for the same head")
 	}
 	// A new entry moves the head and re-verifies.
 	addAudit(t, f, "ui", "owner", "zz.more", "galerie", nil)
-	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Chain broken at #1") {
+	if b = getPage(t, f, "/audit"); !strings.Contains(b, "Something is wrong from entry #1 on") {
 		t.Error("a new head did not invalidate the cache")
 	}
 }
@@ -152,8 +151,8 @@ func TestAuditVerifyCacheGatedFirst(t *testing.T) {
 	if !ok {
 		t.Fatal("the owner has no orgReader")
 	}
-	if bad, err := o.chainState(r); err != nil || bad != 0 {
-		t.Fatalf("owner's chain state = %d, %v", bad, err)
+	if s, err := o.chainState(r); err != nil || s.state != "intact" {
+		t.Fatalf("owner's chain state = %+v, %v", s, err)
 	}
 	every := f.st.For(store.NewScope(fixtureOrg, store.AppSet{All: true}))
 	apps, err := every.Apps(ctx)
@@ -185,7 +184,7 @@ func TestAuditVerifyCacheGatedFirst(t *testing.T) {
 	if _, err := f.svc.VerifyAudit(ctx, vera); err == nil {
 		t.Error("VerifyAudit admitted an app-scoped member")
 	}
-	if b := getPageAs(t, f, vera, "/audit"); strings.Contains(b, "Chain verified") || strings.Contains(b, "Hash chain") {
+	if b := getPageAs(t, f, vera, "/audit"); strings.Contains(b, ">Intact<") || strings.Contains(b, "complete and unchanged") {
 		t.Error("an app-scoped member's audit page shows the chain state")
 	}
 }
@@ -209,5 +208,47 @@ func TestAuditDataEscaped(t *testing.T) {
 	b := getPage(t, f, "/audit")
 	if strings.Contains(b, "<script>alert(1)") || !strings.Contains(b, "&lt;script&gt;alert(1)") {
 		t.Error("audit data is not escaped")
+	}
+}
+
+// The operators' page says what is wrong with the logs and takes the reason;
+// accepted, the break stays named.
+func TestPlatformAuditAccept(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
+	b := getPage(t, f, "/platform/audit")
+	if !strings.Contains(b, ">Intact<") || strings.Contains(b, `action="/platform/audit/accept"`) {
+		t.Fatal("an intact log: no badge, or a form")
+	}
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `UPDATE audit SET actor='mallory' WHERE seq=1 AND org_id=?`, fixtureOrg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Unscoped(f.st, "test").ExecContext(context.Background(), `CREATE TRIGGER helper AFTER INSERT ON runs BEGIN SELECT 1; END`); err != nil {
+		t.Fatal(err)
+	}
+	if b = getPage(t, f, "/platform/audit"); !strings.Contains(b, ">Intact<") {
+		t.Error("the page checks everything at each view")
+	}
+	b = getPage(t, f, "/platform/audit?check=now")
+	for _, want := range []string{">Broken<", "the entry does not fit its hash", "#1", "All logs", "trigger helper on runs: added", `action="/platform/audit/accept"`, "own takeover", `name="problems_id" value="`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the page has no %q", want)
+		}
+	}
+	if strings.Contains(b, "mallory") {
+		t.Error("the page shows something from an organisation's entry")
+	}
+}
+
+// The head to download is the organisation's newest entry, as the CLI reads it;
+// a member limited to an app gets none.
+func TestAuditHeadDownload(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
+	if b := getPage(t, f, "/audit/head"); !strings.HasPrefix(b, "# The audit log isn't signed yet") {
+		t.Errorf("before the first signature: %q", b)
+	}
+	if b := getPage(t, f, "/audit"); !strings.Contains(b, `href="/audit/head"`) {
+		t.Error("the page has no download")
 	}
 }

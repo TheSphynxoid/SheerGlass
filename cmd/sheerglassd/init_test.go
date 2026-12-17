@@ -168,7 +168,7 @@ func TestServerReadsTheRootChecksList(t *testing.T) {
 		t.Errorf("elsewhere: %+v", p)
 	}
 	b := newBox(t)
-	s, err := newServer(context.Background(), &config.Server{StateDir: "/var/lib/sheerglassd", OrgDefault: "default"}, b.st,
+	s, err := newServer(context.Background(), &config.Server{StateDir: "/var/lib/sheerglassd", OrgDefault: "default"}, b.st, audit.New(b.st),
 		make([]byte, secrets.KeySize), "file", nil, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
