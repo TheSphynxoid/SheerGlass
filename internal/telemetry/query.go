@@ -164,8 +164,11 @@ func (q *Query) Metrics(ctx context.Context, app string, ref AppRef) (Summary, e
 	byKey := map[[2]string]*ServiceMetrics{}
 	for i, expr := range []string{
 		cpuExpr(by, sel),
-		sum + "(container_memory_usage_total" + sel + ")",
-		sum + "(increase(container_restarts" + sel + "[1h]))",
+		// One figure per container: while sg-otel's series and the agent's
+		// both lie in the lookback (the switch to the agent's), a container
+		// is not counted twice.
+		sum + "(max by (" + by + ", " + containerNameAttr + ") (container_memory_usage_total" + sel + "))",
+		sum + "(max by (" + by + ", " + containerNameAttr + ") (increase(container_restarts" + sel + "[1h])))",
 	} {
 		samples, err := q.instant(ctx, expr)
 		if err != nil {

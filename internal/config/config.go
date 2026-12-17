@@ -90,6 +90,10 @@ type TelemetryConf struct {
 	LogsRetention    string            `yaml:"logs_retention"`
 	VMPort           int               `yaml:"vm_port"`
 	VLPort           int               `yaml:"vl_port"`
+	// CollectorSocket gives sg-otel the Docker socket and its docker_stats
+	// receiver even where the node's agent measures the containers itself:
+	// an operator's choice, off by default (a setting only).
+	CollectorSocket bool `yaml:"-"`
 }
 
 // Telemetry defaults and image keys.

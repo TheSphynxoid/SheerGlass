@@ -3339,6 +3339,10 @@
             "description": "SealedTo is the key id (see package seal) of the node key the secret values in this assignment are sealed to; empty when none are.",
             "type": "string"
           },
+          "stats": {
+            "$ref": "#/components/schemas/model.StatsTarget",
+            "description": "Stats, on the telemetry node of an agent that announced stats=1, is where the agent sends its containers' figures: VictoriaMetrics on 127.0.0.1. nil elsewhere, and for an older agent."
+          },
           "volumes": {
             "items": {
               "$ref": "#/components/schemas/model.VolumeSpec"
@@ -3817,6 +3821,19 @@
             "type": "string"
           },
           "size_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "model.StatsTarget": {
+        "description": "StatsTarget is VictoriaMetrics' port on the node's loopback address.",
+        "properties": {
+          "host": {
+            "description": "Host is the node's name, the host_name every figure carries, as sg-otel's did.",
+            "type": "string"
+          },
+          "port": {
             "type": "integer"
           }
         },
@@ -6528,6 +6545,14 @@
             "description": "1: the agent can rename a running container.",
             "in": "query",
             "name": "rename",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1: the agent measures its containers and sends the figures to VictoriaMetrics itself.",
+            "in": "query",
+            "name": "stats",
             "schema": {
               "type": "string"
             }

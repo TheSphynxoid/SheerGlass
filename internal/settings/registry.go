@@ -489,6 +489,13 @@ var registry = []Entry{
 			"Change it only if another program already uses it.",
 	}, "", validPort, func(s *Snapshot, v int) { s.Telemetry.VMPort = v }),
 	def(Entry{
+		Key: "telemetry.collector_docker_socket", Title: "Collector reads Docker", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
+		Type: "bool", Default: false, Example: "true",
+		Explain: "Off: from v0.20.0 the agent measures the containers on the telemetry node and sends the figures to the metrics store, " +
+			"and sg-otel has no Docker socket, which would let it read every container's environment. " +
+			"On: sg-otel keeps the Docker socket and measures them itself, as before v0.20.0. Changing it recreates sg-otel.",
+	}, "", func(bool) error { return nil }, func(s *Snapshot, v bool) { s.Telemetry.CollectorSocket = v }),
+	def(Entry{
 		Key: "telemetry.vl_port", Title: "Logs store port", Group: GroupTelemetry, Scope: ScopeServer, Apply: ApplyRecompose,
 		Type: "int", Default: config.DefaultVLPort, Example: "19428",
 		Explain: "The port VictoriaLogs, the logs store, listens on at 127.0.0.1 on the telemetry node. " +

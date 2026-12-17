@@ -684,13 +684,35 @@ func (s *Store) NodeRenames(ctx context.Context, nodeID string) (bool, error) {
 	return s.nodeFlag(ctx, "renames", nodeID)
 }
 
-// nodeFlag reads a node's flag column col (rolling or renames).
+// SetNodeStats stores whether a node's agent measures its containers and
+// sends the figures to VictoriaMetrics itself (stats=1 on its poll), and
+// reports whether that changed what was stored. A node that does not exist
+// is ErrNotFound.
+func (s *Store) SetNodeStats(ctx context.Context, nodeID string, on bool) (changed bool, err error) {
+	return s.setNodeFlag(ctx, "stats", nodeID, on)
+}
+
+// NodeStats reports whether a node's agent said it measures its containers.
+// A node that does not exist is ErrNotFound.
+func (s *Store) NodeStats(ctx context.Context, nodeID string) (bool, error) {
+	return s.nodeFlag(ctx, "stats", nodeID)
+}
+
+// nodeFlagQueries are, by flag column, its read and its conditional write.
+var nodeFlagQueries = map[string][2]string{
+	"rolling": {`SELECT rolling FROM nodes WHERE id=?`, `UPDATE nodes SET rolling=? WHERE id=? AND rolling<>?`},
+	"renames": {`SELECT renames FROM nodes WHERE id=?`, `UPDATE nodes SET renames=? WHERE id=? AND renames<>?`},
+	"stats":   {`SELECT stats FROM nodes WHERE id=?`, `UPDATE nodes SET stats=? WHERE id=? AND stats<>?`},
+}
+
+// nodeFlag reads a node's flag column col (rolling, renames or stats).
 func (s *Store) nodeFlag(ctx context.Context, col, nodeID string) (bool, error) {
 	var v int
-	q := `SELECT rolling FROM nodes WHERE id=?`
-	if col == "renames" {
-		q = `SELECT renames FROM nodes WHERE id=?`
+	qs, ok := nodeFlagQueries[col]
+	if !ok {
+		return false, fmt.Errorf("store: no node flag %q", col)
 	}
+	q := qs[0]
 	err := s.q.QueryRowContext(ctx, q, nodeID).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrNotFound
@@ -711,11 +733,7 @@ func (s *Store) setNodeFlag(ctx context.Context, col, nodeID string, on bool) (b
 	}
 	// One conditional statement, so two polls at once cannot both see a
 	// change.
-	q := `UPDATE nodes SET rolling=? WHERE id=? AND rolling<>?`
-	if col == "renames" {
-		q = `UPDATE nodes SET renames=? WHERE id=? AND renames<>?`
-	}
-	res, err := s.q.ExecContext(ctx, q, v, nodeID, v)
+	res, err := s.q.ExecContext(ctx, nodeFlagQueries[col][1], v, nodeID, v)
 	if err != nil {
 		return false, err
 	}

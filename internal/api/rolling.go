@@ -35,6 +35,11 @@ const rollingCapability = "rolling"
 // renameCapability is the poll query key (value "1") an A2b agent sends.
 const renameCapability = "rename"
 
+// statsCapability is the poll query key (value "1") of an agent that
+// measures its containers and sends the figures to VictoriaMetrics itself
+// (v0.20.0): on the telemetry node, sg-otel then loses the Docker socket.
+const statsCapability = "stats"
+
 // finishAssignment ends a compose of node's assignment a, on plaintext
 // before sealing: for a node that cannot rename (renames false) every
 // pending rename is undone first (keepOldNames); then for a rolling node
@@ -470,4 +475,28 @@ func olderContainers(ctx context.Context, q *store.Store, org string, own map[st
 		}
 	}
 	return older, nil
+}
+
+// noteStats stores whether nodeID's agent said it measures its containers
+// (on), as noteRolling does the rolling flag: a change audits node.stats (as
+// actor) and recomposes the node, so the telemetry node's assignment gains
+// the metrics store's port and sg-otel loses the Docker socket (or the
+// reverse, for an agent rolled back), under a raised generation; the flag is
+// put back when that recompose fails. A poll that changes nothing only reads.
+func (s *Server) noteStats(ctx context.Context, nodeID, actor string, on bool) error {
+	changed, err := s.st.SetNodeStats(ctx, nodeID, on)
+	if err != nil || !changed {
+		return err
+	}
+	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
+		if _, rerr := s.st.SetNodeStats(ctx, nodeID, !on); rerr != nil {
+			log.Printf("sheerglassd: api: node %s: restoring its stats flag: %v", nodeID, rerr)
+		}
+		return err
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actor, Action: "node.stats",
+		Target: nodeID, Data: map[string]any{"on": on}}); err != nil {
+		log.Printf("sheerglassd: api: node %s: audit node.stats (on=%v): %v", nodeID, on, err)
+	}
+	return nil
 }

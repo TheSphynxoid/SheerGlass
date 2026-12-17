@@ -53,6 +53,10 @@ type Client struct {
 	// ServerVersion, if set, is told the server's version with each answer
 	// that worked, if the server says it (ServerVersionHeader).
 	ServerVersion func(string)
+	// Stats, set by an agent that measures its containers and sends the
+	// figures to VictoriaMetrics itself, says so on each assignment poll
+	// (stats=1).
+	Stats bool
 	// ApprovalWait, if set, makes a request an agent's grant holds for a
 	// person's approval wait for it: the client prints "approval needed:
 	// <url>" there, polls the approval, and sends the request again with
@@ -553,6 +557,9 @@ func (c *Client) poll(ctx context.Context, nodeID string, after int64, version s
 	path := "/v1/nodes/" + seg(nodeID) + "/assignment?after=" + strconv.FormatInt(after, 10) + "&" + sealCapability + "=1&" + rollingCapability + "=1&" + renameCapability + "=1&" + aliveMark + "=" + alive
 	if rotate {
 		path += "&" + rotateQuery + "=1"
+	}
+	if c.Stats {
+		path += "&" + statsCapability + "=1"
 	}
 	if version != "" {
 		path += "&version=" + url.QueryEscape(version)

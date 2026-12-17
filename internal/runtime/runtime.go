@@ -194,3 +194,22 @@ type ImageUse struct {
 	Pulled                        bool
 	Org, App, Service, Deployment string
 }
+
+// ContainerStats is what the agent sends VictoriaMetrics of one managed
+// container: its CPU counter, memory without the inactive file cache, and
+// restarts, with what names it.
+type ContainerStats struct {
+	ID, Name, Image, Hostname string
+	Labels                    map[string]string
+	// CPUNanos is the CPU time used since the container started.
+	CPUNanos uint64
+	// MemoryBytes is the memory used, the inactive file cache left out.
+	MemoryBytes uint64
+	Restarts    int
+}
+
+// StatsReader is a Runtime that measures its managed containers (the Docker
+// driver).
+type StatsReader interface {
+	Stats(ctx context.Context) ([]ContainerStats, error)
+}

@@ -3849,6 +3849,16 @@ System setting: an operator saves it.
 
 Example: `18428`
 
+#### `telemetry.collector_docker_socket`
+
+Collector reads Docker. Type: bool. Default: `false`. Scope: server. Applies: recompose.
+
+Off: from v0.20.0 the agent measures the containers on the telemetry node and sends the figures to the metrics store, and sg-otel has no Docker socket, which would let it read every container's environment. On: sg-otel keeps the Docker socket and measures them itself, as before v0.20.0. Changing it recreates sg-otel.
+
+System setting: an operator saves it.
+
+Example: `true`
+
 #### `telemetry.vl_port`
 
 Logs store port. Type: int. Default: `19428`. Scope: server. Applies: recompose.
@@ -4016,11 +4026,28 @@ node's fluentd containers cannot be read, so the node refuses the whole
 read and shows only `# node <name>: the node could not read the logs of
 container <container>`.
 
-**sg-otel and the Docker socket.** With telemetry on, the collector
-container `sg-otel` has `/var/run/docker.sock` mounted read-only to read
-container stats. Read-only refers to the file mount: anything that can talk
-to the Docker socket is root-equivalent on the box. Only enable telemetry
-with collector images you trust and pin.
+**sg-otel and the Docker socket.** Before v0.20.0 the collector container
+`sg-otel` had `/var/run/docker.sock` mounted read-only to read container
+stats. Read-only refers to the file mount: anything that can talk to the
+Docker socket is root-equivalent on the box, and can read every container's
+environment. From v0.20.0 the agent of the telemetry node measures the
+managed containers itself, every 30 seconds, and sends their CPU counter,
+memory and restarts to VictoriaMetrics on 127.0.0.1 (`telemetry.vm_port`),
+with the labels sg-otel gave them, so the graphs go on. An agent of v0.20.0
+says so on its poll (`stats=1`); the server then recomposes the telemetry
+node once: sg-otel is recreated without the socket and without its
+`docker_stats` receiver, and nothing else on the node changes; no app
+container restarts. Until the node's agent is upgraded, sg-otel keeps the
+socket, so the metrics never go dark. What the upgrade does to running
+things: sg-otel is stopped (with its grace time, so it sends what it holds)
+and started again, once. The apps' log driver keeps what it can't send
+meanwhile, but lines sg-otel had taken and not yet stored are lost: a
+handful, at most a few dozen. For a minute or two after the switch both
+sg-otel's last figures and the agent's are in the store; the summary takes
+one per container. To give sg-otel the socket again on purpose (a collector
+receiver of your own that needs it), set
+`telemetry.collector_docker_socket=true`: sg-otel is recreated with the
+socket and measures the containers as before, and the agent sends nothing.
 
 **Docker daemon settings.** SheerGlass never edits `/etc/docker/daemon.json`,
 never restarts Docker and only touches Docker objects labelled

@@ -20,6 +20,18 @@ type Assignment struct {
 	// SealedTo is the key id (see package seal) of the node key the secret
 	// values in this assignment are sealed to; empty when none are.
 	SealedTo string `json:"sealed_to,omitempty"`
+	// Stats, on the telemetry node of an agent that announced stats=1, is
+	// where the agent sends its containers' figures: VictoriaMetrics on
+	// 127.0.0.1. nil elsewhere, and for an older agent.
+	Stats *StatsTarget `json:"stats,omitempty"`
+}
+
+// StatsTarget is VictoriaMetrics' port on the node's loopback address.
+type StatsTarget struct {
+	Port int `json:"port"`
+	// Host is the node's name, the host_name every figure carries, as
+	// sg-otel's did.
+	Host string `json:"host"`
 }
 
 // RegistryAuth is a registry login: Host is the registry host (ghcr.io).

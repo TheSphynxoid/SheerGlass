@@ -139,6 +139,10 @@ type Agent struct {
 	imagesOnce sync.Once
 	images     *imageBook
 	imageClock clock.Clock
+	// statsClock is the measuring loop's clock (clock.Real when nil), and
+	// statsTimeout bounds one round (statsTimeout when 0).
+	statsClock   clock.Clock
+	statsTimeout time.Duration
 	// imageUptime is the uptime the record checks its clock against
 	// (uptime when nil, unless imageClock is set: then none).
 	imageUptime func() (boot string, up time.Duration)
@@ -274,6 +278,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	// is never left waiting.
 	defer a.runWatch(ctx)()
 	defer a.runCleanup(ctx)()
+	// Beside the work, never in its way (stats.go).
+	defer a.runStats(ctx)()
 	a.mu.Lock()
 	a.locked = true
 	defer func() { a.locked = false; a.mu.Unlock() }()

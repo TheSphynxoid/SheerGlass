@@ -71,7 +71,11 @@ var netNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 // Metrics go to VictoriaMetrics at vmURL by remote write, logs to
 // VictoriaLogs at vlURL over OTLP/HTTP; OTLP traces are dropped (no trace
 // store yet).
-func CollectorConfig(node string, vmURL, vlURL string, nets []AppNet) ([]byte, error) {
+//
+// dockerStats keeps the docker_stats receiver, which reads the Docker socket,
+// and its pipeline: for an agent that doesn't measure the containers itself,
+// or by the operator's choice (telemetry.collector_docker_socket).
+func CollectorConfig(node string, vmURL, vlURL string, nets []AppNet, dockerStats bool) ([]byte, error) {
 	if node == "" {
 		return nil, errors.New("telemetry: collector: no node name")
 	}
@@ -160,6 +164,12 @@ func CollectorConfig(node string, vmURL, vlURL string, nets []AppNet) ([]byte, e
 	receivers := cfg["receivers"].(map[string]any)
 	processors := cfg["processors"].(map[string]any)
 	pipelines := cfg["service"].(map[string]any)["pipelines"].(map[string]any)
+	if !dockerStats {
+		// The agent sends the containers' figures to VictoriaMetrics.
+		delete(receivers, "docker_stats")
+		delete(processors, "filter/managed")
+		delete(pipelines, "metrics/containers")
+	}
 	for _, n := range nets {
 		host := OtelName + "." + n.Name
 		recv, stamp := "otlp/"+n.Name, "resource/"+n.Name

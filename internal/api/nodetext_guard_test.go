@@ -262,6 +262,7 @@ var nodeQueries = map[string]string{
 	sealCapability:    "compared with 1",
 	rollingCapability: "compared with 1",
 	renameCapability:  "compared with 1",
+	statsCapability:   "compared with 1",
 	aliveMark:         "compared with 1 and applying (followers.seen)",
 }
 

@@ -604,7 +604,13 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 				}
 			}
 		}
-		if err := kept.without(out, func() error { return plat.telemetry.add(plat.org, plat.deployment, out, idents) }); err != nil {
+		// An agent that measures the containers itself (stats=1) gets the
+		// metrics store's port, and sg-otel no Docker socket.
+		stats, err := tx.NodeStats(ctx, nodeID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, nil, err
+		}
+		if err := kept.without(out, func() error { return plat.telemetry.add(plat.org, plat.deployment, out, idents, stats) }); err != nil {
 			return nil, nil, err
 		}
 	}

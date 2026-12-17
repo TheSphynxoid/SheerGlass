@@ -84,7 +84,13 @@ type appNetKey struct{ org, app, net string }
 // never changes: sg-otel's configuration, and so sg-otel, stays as it was
 // through one, and no two apps' identities are alike. A network with no
 // identity in idents is stamped with its labels.
-func (t *telemetryPlatform) add(org, deployment string, a *model.Assignment, idents map[appNetKey]store.DataIdentity) error {
+//
+// stats says that the node's agent measures the containers and sends the
+// figures to VictoriaMetrics itself (it announced stats=1): the assignment
+// then names the store's port (model.Assignment.Stats), and sg-otel gets no
+// Docker socket, unless the operator chose to keep it
+// (telemetry.collector_docker_socket), when the agent is sent no port.
+func (t *telemetryPlatform) add(org, deployment string, a *model.Assignment, idents map[appNetKey]store.DataIdentity, stats bool) error {
 	byName := map[string]telemetry.AppNet{}
 	shared := map[string]bool{}
 	for _, n := range a.Networks {
@@ -112,9 +118,12 @@ func (t *telemetryPlatform) add(org, deployment string, a *model.Assignment, ide
 			return err
 		}
 	}
-	cs, ns, vs, err := telemetry.Platform(t.conf, org, deployment, t.nodeName, nets)
+	cs, ns, vs, err := telemetry.Platform(t.conf, org, deployment, t.nodeName, nets, stats)
 	if err != nil {
 		return err
+	}
+	if stats && !telemetry.SocketForCollector(t.conf, stats) {
+		a.Stats = &model.StatsTarget{Port: t.conf.VMPort, Host: t.nodeName}
 	}
 	a.Containers = append(a.Containers, cs...)
 	a.Networks = append(a.Networks, ns...)

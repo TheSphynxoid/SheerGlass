@@ -2077,3 +2077,13 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   tells a box channel by its URL prefix; and the held request of a new
   channel has a trailing space in its summary. None changes what a person
   can do. Fix: when the code is next touched.
+
+## Telemetry without the Docker socket (v0.20.0)
+
+- **A recreated sg-otel can lose a few log lines.** What sg-otel had taken
+  and not yet stored is gone when it is recreated (2 of 3,730 lines when it
+  was stopped first, in Task 1's measurement). The fluentd log driver can
+  wait for a receipt (`fluentd-request-ack`), but a container's log options
+  can't change without recreating it, so turning it on would restart every
+  app. Fix: set it for new containers, so it spreads as apps are redeployed.
+
