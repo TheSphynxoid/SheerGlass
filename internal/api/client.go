@@ -1334,6 +1334,14 @@ func (c *Client) RequestCleanup(ctx context.Context, node string) (string, error
 	return out.Request, err
 }
 
+// Encryption is what is encrypted at rest on the box and what is left to
+// do (operators only).
+func (c *Client) Encryption(ctx context.Context) (EncryptionView, error) {
+	var out EncryptionView
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/encryption", c.Token, nil, &out)
+	return out, err
+}
+
 // PlatformHosts lists every assigned host with its organisation
 // (operators only).
 func (c *Client) PlatformHosts(ctx context.Context) ([]PlatformHost, error) {

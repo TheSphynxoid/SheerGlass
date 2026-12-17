@@ -264,3 +264,33 @@ func TestPlatformHostsCommand(t *testing.T) {
 		t.Errorf("a refused command sent %v", h.sent()[n:])
 	}
 }
+
+// platform encryption prints each fact of the view, with the command that
+// finishes it; --json is the view. Only an operator reads it.
+func TestPlatformEncryptionCommand(t *testing.T) {
+	h, st := operatorServer(t)
+	ctx := context.Background()
+	if _, err := store.Unscoped(st, "test").ExecContext(ctx, `UPDATE at_rest SET scrub='pending'`); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("platform", "encryption"); code != 0 {
+		t.Fatalf("platform encryption: exit %d: %s", code, h.stderr)
+	}
+	out := h.stdout.String()
+	for _, want := range []string{api.FactDatabase, "sudo -u sheerglass sheerglassd scrub", api.FactMasterKey, api.FactDataKeys} {
+		if !strings.Contains(out, want) {
+			t.Errorf("platform encryption lacks %q:\n%s", want, out)
+		}
+	}
+	h.stdout.Reset()
+	if code := h.run("platform", "encryption", "--json"); code != 0 {
+		t.Fatalf("platform encryption --json: exit %d: %s", code, h.stderr)
+	}
+	var v api.EncryptionView
+	if err := json.Unmarshal(h.stdout.Bytes(), &v); err != nil || !v.ScrubPending || v.MasterKey != "file" {
+		t.Errorf("--json = %s (%v)", h.stdout, err)
+	}
+	if code := h.run("platform", "encryption", "extra"); code == 0 {
+		t.Error("an argument is accepted")
+	}
+}

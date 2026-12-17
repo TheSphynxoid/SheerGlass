@@ -163,3 +163,40 @@ func TestSource(t *testing.T) {
 }
 
 func timeZero() time.Time { return time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC) }
+
+// oldCreds is a systemd too old to load encrypted credentials.
+type oldCreds struct{ fakeCreds }
+
+func (oldCreds) Version(context.Context) (int, error) { return 249, nil }
+
+// A TPM 2.0 and systemd 250 or newer: ready; a TPM 1.2, none, or an older
+// systemd: not.
+func TestTPMReady(t *testing.T) {
+	ctx := context.Background()
+	class := t.TempDir()
+	if tpmReady(ctx, class, &fakeCreds{}) {
+		t.Error("no TPM: ready")
+	}
+	dev := filepath.Join(class, "tpm0")
+	if err := os.MkdirAll(dev, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dev, "tpm_version_major"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if tpmReady(ctx, class, &fakeCreds{}) {
+		t.Error("a TPM 1.2: ready")
+	}
+	if err := os.WriteFile(filepath.Join(dev, "tpm_version_major"), []byte("2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !tpmReady(ctx, class, &fakeCreds{}) {
+		t.Error("a TPM 2.0, systemd 257: not ready")
+	}
+	if tpmReady(ctx, class, &oldCreds{}) {
+		t.Error("systemd 249: ready")
+	}
+	if tpmReady(ctx, filepath.Join(class, "none"), &fakeCreds{}) {
+		t.Error("no class folder: ready")
+	}
+}

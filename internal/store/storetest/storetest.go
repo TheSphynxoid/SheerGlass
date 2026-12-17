@@ -52,6 +52,12 @@ var template = sync.OnceValues(func() ([]byte, error) {
 		return nil, err
 	}
 	defer st.Close()
+	// As a started server leaves it: a new database holds no plain text, and
+	// serve's first start marks it scrubbed (sheerglassd scrubAtStart).
+	if _, err := store.Unscoped(st, "a test database starts as a started server leaves it").ExecContext(context.Background(),
+		`UPDATE at_rest SET scrub='done', scrub_attempts=0`); err != nil {
+		return nil, err
+	}
 	out := filepath.Join(dir, "template.db")
 	if err := st.Backup(context.Background(), out); err != nil {
 		return nil, err

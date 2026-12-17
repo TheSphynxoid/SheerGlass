@@ -1843,6 +1843,7 @@ sheerglass platform notify channels test pager  # sends a test message, prints t
 sheerglass platform notify channels rotate-secret hook   # a webhook's new signing secret, shown once
 sheerglass platform cleanup [--json]            # each node's image cleanup: pending requests, latest runs, what they removed and freed
 sheerglass platform cleanup run box             # clean up node box's images now, whatever its disk; queued until its agent runs it
+sheerglass platform encryption [--json]         # what is encrypted at rest on the box, what is left to do, and the box command that finishes each
 ```
 
 - **The box's channels** are where the box's own events go: a disk filling, a
@@ -2149,6 +2150,17 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   v0.19.0 from the state database's file. `serve` does that once by itself, so it
   is needed only when the log says that it gave up. It refuses while the server
   runs: stop `sheerglassd.socket` and `sheerglassd` first.
+- `sheerglass platform encryption` (operators) shows what is encrypted on the
+  box and what is left to do, with the command for each; `status` warns
+  operators of a scrub given up (`scrub-pending`) and of a rotation unfinished
+  for a day (`rotation-unfinished`). The commands are your person's to run on
+  the box.
+- `sudo -u sheerglass sheerglassd clear-setting KEY` puts back to its default a
+  setting of the default organisation that can't be opened, which keeps the
+  server from starting (its log names it). It refuses while the server runs and
+  asks first; without KEY it names those that can't be opened. What the setting
+  held is lost: set it again once the server runs. The next start writes
+  `settings.cleared` to the audit log. Only your person runs it, on the box.
 - `sheerglassd tls fingerprint` prints the private listener's server key pin
   (`sha256:` and the hex SHA-256 of the certificate's public key). The listener
   answers TLS and plain HTTP on the same port, told apart by the first byte;

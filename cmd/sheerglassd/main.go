@@ -90,6 +90,9 @@ subcommands:
                                recovery key, which you type back before anything uses it
   scrub                        remove the plain text of before v0.19.0 from the state database, when
                                the server gave it up; as the server's user, with the server stopped
+  clear-setting [KEY]          put back to its default a setting of the default organisation that can't
+                               be opened and keeps the server from starting; as the server's user, with
+                               the server stopped; without KEY, name those
   version                      print the build's version
 `
 
@@ -179,6 +182,8 @@ func runCommand(args []string, out io.Writer) error {
 		return runRotateKeys(args[1:], out)
 	case "scrub":
 		return runScrub(args[1:], out)
+	case "clear-setting":
+		return runClearSetting(args[1:], out)
 	case "version", "--version":
 		return runVersion(out)
 	default:
@@ -1006,11 +1011,12 @@ func (f *stateFiles) open(ctx context.Context, report func(phase string, done, t
 		return nil, wrongKey(err, cfg.StateDir)
 	}
 	scrubAtStart(ctx, f, st, report, logw)
+	recordClearedSettings(ctx, st, cfg.StateDir, logw)
 	if err := ctx.Err(); err != nil {
 		st.Close()
 		return nil, err
 	}
-	s, err := newServer(ctx, cfg, st, f.master, f.legacy, logw)
+	s, err := newServer(ctx, cfg, st, f.master, f.from, f.legacy, logw)
 	if err != nil {
 		st.Close()
 		return nil, err
@@ -1040,7 +1046,7 @@ func (s *server) plainHTTP() bool {
 	return err != nil || snap.ListenPlainHTTP
 }
 
-func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master []byte, legacy *config.Legacy, logw io.Writer) (*server, error) {
+func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master []byte, keyFrom string, legacy *config.Legacy, logw io.Writer) (*server, error) {
 	log := audit.New(st)
 	vault := secrets.New(log)
 	system := systemVault(st, vault)
@@ -1083,6 +1089,9 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, master 
 		Store: st, Audit: log, Vault: vault, Data: newDataDriver(system, holder),
 		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
 		UpdatePaths: serverUpdatePaths(cfg.StateDir),
+		// The encryption page: where this start's key came from, and
+		// whether the machine could bind it to a TPM.
+		AtRest: api.AtRestHost{StateDir: cfg.StateDir, KeyFrom: keyFrom, TPM: masterkey.TPMReady},
 		// The public listener tells Status whether the proxies reach it.
 		PublicActivity: &api.PublicActivity{},
 		// Join tokens carry the private listener's pin as it is on disk now,

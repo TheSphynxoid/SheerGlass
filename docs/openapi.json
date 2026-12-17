@@ -923,6 +923,71 @@
         },
         "type": "object"
       },
+      "EncryptionView": {
+        "description": "EncryptionView answers GET /v1/platform/encryption.",
+        "properties": {
+          "cloudflare_token": {
+            "description": "CloudflareToken: a Cloudflare API token is set. UnmanagedZones is how many zones it reaches that SheerGlass doesn't manage; -1 when that could not be told.",
+            "type": "boolean"
+          },
+          "master_key": {
+            "description": "MasterKey is where the master key comes from: \"file\" (master.key, the default), \"credential\" (a systemd credential) or \"tpm\" (bound to this machine's TPM).",
+            "type": "string"
+          },
+          "master_rotation": {
+            "description": "MasterRotation: a rotation of the master key is unfinished (rotate-keys --master was stopped); upgrades are refused until it is finished.",
+            "type": "boolean"
+          },
+          "old_backups": {
+            "description": "OldBackups is how many upgrade backups from before encryption still hold the database as plain text and a copy of the master key, waiting for check-recovery-key.",
+            "type": "integer"
+          },
+          "rotation_left": {
+            "description": "RotationLeft is how many values are still under a data key rotated out, and RotationSince when that rotation began (nil: none unfinished).",
+            "type": "integer"
+          },
+          "rotation_since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "scrub_pending": {
+            "description": "ScrubPending: plain text from before encryption is still in the state database's file (or in a copy beside it), because the start could not remove it. ScrubbedAt is when the file was written anew.",
+            "type": "boolean"
+          },
+          "scrubbed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "socket_by_choice": {
+            "type": "boolean"
+          },
+          "socket_nodes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "telemetry": {
+            "description": "Telemetry: sg-otel runs (telemetry is on). SocketNodes are the nodes where it still has the Docker socket, so it can read every container's env: by choice (SocketByChoice, telemetry.collector_docker_socket) or until the node's agent measures the containers itself.",
+            "type": "boolean"
+          },
+          "tpm": {
+            "description": "TPM: this machine has a TPM 2.0 (/sys/class/tpm) and systemd 250 or newer, so the key could be bound to it.",
+            "type": "boolean"
+          },
+          "unkeyed_nodes": {
+            "description": "UnkeyedNodes have no sealing key (an older agent): secrets bound for them travel and are stored in their assignment as plain text.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unmanaged_zones": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "EnvResponse": {
         "description": "EnvResponse is the env view of an app.",
         "properties": {
@@ -8731,6 +8796,39 @@
           }
         },
         "summary": "Ask a node to clean up its images now; the request waits until a run answers it.",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/encryption": {
+      "get": {
+        "operationId": "Encryption",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EncryptionView"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "What is encrypted at rest on the box, and what is left to do, with the command for each: states and counts, never a key.",
         "tags": [
           "platform"
         ],

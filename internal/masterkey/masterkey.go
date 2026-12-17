@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
@@ -207,4 +208,29 @@ func ReadSource(stateDir string) (Source, error) {
 	var s Source
 	err = json.NewDecoder(io.LimitReader(f, 4096)).Decode(&s)
 	return s, err
+}
+
+// TPMReady says whether this machine could hold the master key in its TPM:
+// a TPM 2.0 (/sys/class/tpm) and systemd 250 or newer, which loads encrypted
+// credentials. It decides nothing: bind-key tries first whether this systemd
+// opens what it encrypts.
+func TPMReady(ctx context.Context) bool {
+	return tpmReady(ctx, "/sys/class/tpm", SystemCreds)
+}
+
+func tpmReady(ctx context.Context, class string, c Creds) bool {
+	ds, err := os.ReadDir(class)
+	if err != nil {
+		return false
+	}
+	two := false
+	for _, d := range ds {
+		b, err := os.ReadFile(filepath.Join(class, d.Name(), "tpm_version_major"))
+		two = two || err == nil && strings.TrimSpace(string(b)) == "2"
+	}
+	if !two {
+		return false
+	}
+	v, err := c.Version(ctx)
+	return err == nil && v >= 250
 }

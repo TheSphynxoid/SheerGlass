@@ -277,6 +277,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"PUT /v1/platform/nodes/{node}/grants/{org}":      skipOperator,
 		"DELETE /v1/platform/nodes/{node}/grants/{org}":   skipOperator,
 		"GET /v1/platform/hosts":                          skipOperator,
+		"GET /v1/platform/encryption":                     skipOperator,
 		"GET /v1/platform/ps":                             skipOperator,
 		"PUT /v1/platform/hosts/{host}":                   skipOperator,
 		"DELETE /v1/platform/hosts/{host}":                skipOperator,

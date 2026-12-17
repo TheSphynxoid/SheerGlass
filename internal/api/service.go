@@ -96,6 +96,9 @@ type Options struct {
 	// NotifyResolver looks up the hosts notifications are sent to (nil:
 	// the system's). Tests set a fake, so they never do real DNS.
 	NotifyResolver notify.Resolver
+	// AtRest is what the server knows of its machine for the encryption
+	// page (encryption.go).
+	AtRest AtRestHost
 }
 
 // Service is the control plane's operations over its dependencies.
@@ -128,7 +131,9 @@ type Service struct {
 	ignored      []string
 	version      string
 	updatePaths  UpdatePaths
-	publicListen string // Options.PublicListen
+	atRest       AtRestHost // Options.AtRest
+	tpm          tpmOnce    // atRest.TPM's answer
+	publicListen string     // Options.PublicListen
 	updateMu     sync.Mutex
 	releaseHTTP  *http.Client
 	latestCache  latestCache
@@ -218,7 +223,7 @@ func NewService(opts Options) *Service {
 	s := &Service{
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
-		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, builtinNotice: sheerglass.SecurityNotice, releaseHTTP: opts.ReleaseHTTP,
+		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, atRest: opts.AtRest, builtinNotice: sheerglass.SecurityNotice, releaseHTTP: opts.ReleaseHTTP,
 		poll: opts.PollTimeout, clock: opts.Now, renameWake: opts.RenameWake, moveFault: opts.MoveFault, notify: notifyDeps{resolver: opts.NotifyResolver}, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
 	}
 	if s.settings == nil {

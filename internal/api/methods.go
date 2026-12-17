@@ -286,6 +286,8 @@ var methodTable = map[string]methodDecl{
 	"UnassignHost":  {check: operatorCheck(), risk: always("take a hostname from an organisation"), notForAgents: "unassign hostnames"},
 	// The box's containers of every organisation.
 	"PlatformPS": {check: operatorCheck(), risk: notRisky, reads: true},
+	// Encryption at rest: its state, the operators'.
+	"Encryption": {check: operatorCheck(), risk: notRisky, reads: true},
 
 	// Image cleanup on the nodes: the operators'.
 	"CleanupStatus":  {check: operatorCheck(), risk: notRisky, reads: true},

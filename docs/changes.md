@@ -8,6 +8,16 @@ release you know. The whole story of a release is in
 [releasing.md](releasing.md) and in "Upgrading to ..." in
 [install.md](install.md).
 
+## v0.20.0
+
+- The state database, its backups and the upgrade's backups are encrypted.
+  New: `sheerglass platform encryption [--json]` (operators) says what is
+  encrypted, what is left to do, and the command on the box that finishes
+  each. `sheerglass status` warns operators when old plain text is still in
+  the database (`scrub-pending`) or a key rotation has been unfinished for a
+  day (`rotation-unfinished`). Each names a command to run on the box; tell
+  your person, who runs it.
+
 ## v0.19.0
 
 - `sheerglass docs <topic>` prints the document of the server in use, no

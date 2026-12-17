@@ -18,7 +18,7 @@ const platformLog = "_platform"
 // platformPages are the operator's GET pages (the org page names the
 // fixture's organisation).
 var platformPages = []string{"/platform", "/platform/orgs", "/platform/orgs/" + fixtureOrg, "/platform/accounts", "/platform/audit",
-	"/platform/nodes", "/platform/hosts", "/platform/notify"}
+	"/platform/nodes", "/platform/hosts", "/platform/notify", "/platform/encryption"}
 
 // platformEntries are the platform log's entries with action.
 func (f *uiFixture) platformEntries(t *testing.T, action string) []audit.Entry {

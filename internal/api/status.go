@@ -71,7 +71,11 @@ func (s *Service) Status(ctx context.Context, a Actor) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out.Warnings = append(sec, out.Warnings...)
+	atRest, err := s.atRestWarnings(ctx, a)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(append(sec, atRest...), out.Warnings...)
 	return out, nil
 }
 
@@ -233,7 +237,7 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 	}
 	if len(unkeyed) > 0 {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnPlaintextSecrets,
-			Message: "Secrets bound for " + strings.Join(unkeyed, ", ") + " are not sealed: upgrade the agent on each"})
+			Message: "Secrets bound for " + strings.Join(unkeyed, ", ") + " are not sealed: upgrade the agent on each; a later release will send them no new secrets"})
 	}
 	if kind, msg, err := s.publicGatewayProblem(ctx, org, snap); err != nil {
 		return Status{}, err

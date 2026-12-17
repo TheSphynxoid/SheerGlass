@@ -63,6 +63,7 @@ platform accounts unlock -
 platform audit -
 platform cleanup v0.18.0
 platform cleanup run v0.18.0
+platform encryption v0.20.0
 platform hosts v0.16.0
 platform hosts assign v0.16.0
 platform hosts unassign v0.16.0

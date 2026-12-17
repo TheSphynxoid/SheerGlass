@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	platformUsage         = "platform orgs | platform nodes [grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit | platform notify channels [add|set|remove|test|rotate-secret] ... | platform cleanup [run <node>]"
+	platformUsage         = "platform orgs | platform nodes [grant|revoke <node> <org>] | platform hosts [assign <host> [--subtree] --to <org> | unassign <host>] | platform secret set <NAME> | platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] --reason \"...\" | platform audit | platform notify channels [add|set|remove|test|rotate-secret] ... | platform cleanup [run <node>] | platform encryption"
 	platformAccountsUsage = "platform accounts [operator <account> on|off | unlock <account> | reset-totp <account>] [--json] [--reason \"...\"]"
 )
 
@@ -42,6 +42,8 @@ func (c *CLI) platform(ctx context.Context, args []string) error {
 		args = args[1:]
 	case "cleanup":
 		return c.platformCleanup(ctx, args[1:])
+	case "encryption":
+		return c.platformEncryption(ctx, args[1:])
 	case "secret":
 		return c.secretScoped(ctx, "platform secret", args[1:], (*api.Client).SetPlatformSecret)
 	}

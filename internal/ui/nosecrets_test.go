@@ -88,6 +88,7 @@ var readRoutes = map[string]string{
 	"GET /platform/hosts":          "/platform/hosts",
 	"GET /platform/notify":         "/platform/notify",
 	"GET /platform/cleanup":        "/platform/cleanup",
+	"GET /platform/encryption":     "/platform/encryption",
 }
 
 // moreReadPaths are further samples of routes in readRoutes that the sweep

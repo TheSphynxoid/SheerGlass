@@ -237,6 +237,19 @@ So:
   the vault, not beside them;
 - anyone who is root on the box can read both files, and so every secret.
 
+**What is left to do, in one place.** The platform's Encryption page (and
+`sheerglass platform encryption`, for operators) says whether old plain text is
+still in the database, whether a key rotation is unfinished, where the master
+key is and whether this machine could bind it to a TPM, whether older upgrade
+backups wait for `check-recovery-key`, which nodes get secrets unsealed, where
+`sg-otel` still has the Docker socket, and whether the Cloudflare token reaches
+zones that SheerGlass doesn't manage. Each line that needs something names the
+command to run on the box; the page itself changes nothing. A choice, such as
+binding the key or giving `sg-otel` the socket back, is shown with its default.
+`sheerglass status` and the Overview warn operators when the scrub was given up
+(`scrub-pending`) or a rotation has been unfinished for a day
+(`rotation-unfinished`).
+
 **The first start of v0.19.0 takes longer.** It encrypts the old values, checks
 each, and then writes the database file anew, so that no old plain text is left
 in it. For most boxes that takes a few seconds, for a database of some hundred
@@ -1970,8 +1983,20 @@ again repairs them:
   setting is saved again. If several are damaged, save each.
 - **A setting of the default organisation:** the server still runs until it is
   restarted, and saving the setting again repairs it. After that it doesn't
-  start, and names the setting. Put back a backup of the state database
-  ("Rolling back by hand", "Recovering a lost box").
+  start, and names the setting. Since v0.20.0, put that one setting back to its
+  default, with the server stopped, as its user:
+
+  ```sh
+  sudo systemctl stop sheerglassd.socket sheerglassd
+  sudo -u sheerglass sheerglassd clear-setting <key>
+  sudo systemctl start sheerglassd.socket sheerglassd
+  ```
+
+  It asks first, and clears only a setting that can't be opened; without a key
+  it names those. What the setting held is lost, so set it again once the
+  server runs. The next start writes `settings.cleared` to the audit log, with
+  who ran the command. Or put back a backup of the state database ("Rolling
+  back by hand", "Recovering a lost box").
 - **A notification channel's URL or signing secret:** the channel is turned
   off, its waiting messages are dropped, and its list entry says what to do.
   Set the URL again, or make a new signing secret, and turn the channel on. The

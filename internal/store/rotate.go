@@ -74,6 +74,23 @@ func (s *Store) RotationState(ctx context.Context) (RotationState, error) {
 	return st, nil
 }
 
+// RotationLeft is how many values are still sealed with a key rotated out:
+// 0 when no rotation is unfinished. It reads every encrypted column.
+func (s *Store) RotationLeft(ctx context.Context) (int64, error) {
+	ids, err := s.rotatedKeys(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("store: read the rotation of the data keys: %w", err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	n, err := s.underRotated(ctx, ids)
+	if err != nil {
+		return 0, fmt.Errorf("store: read the rotation of the data keys: %w", err)
+	}
+	return n, nil
+}
+
 // StartRotation rotates every data key out but the hash key, and makes a new
 // active key for each, in one transaction. While an earlier rotation is
 // unfinished (a rotated key is still there) it makes none, and RotateStep goes

@@ -429,6 +429,14 @@ const (
 	// database as plain text and a copy of the master key, until the recovery
 	// key is checked (sudo sheerglassd check-recovery-key).
 	WarnOldBackups = "old-backups"
+	// WarnScrubPending: the state database still holds plain text from
+	// before encryption, which the server's start could not remove.
+	// Operators only; Message names the command (sheerglassd scrub).
+	WarnScrubPending = "scrub-pending"
+	// WarnRotationUnfinished: a rotation of the data keys or of the master
+	// key began over a day ago and isn't finished. Operators only; Message
+	// names the command that finishes it.
+	WarnRotationUnfinished = "rotation-unfinished"
 	// WarnJobFailed: a job's latest finished run failed or timed out.
 	// Message names the job, when, the exit code and the run to read.
 	WarnJobFailed = "job-failed"
