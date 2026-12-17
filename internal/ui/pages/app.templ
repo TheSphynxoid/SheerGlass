@@ -119,6 +119,11 @@ type AppProps struct {
 	// OlderBuild is the WarnOlderBuild message when a container of the app
 	// was built by an older SheerGlass ("" otherwise).
 	OlderBuild  string
+	// RenamedFrom is the name the app had until RenamedAt, while its project
+	// may still have it ("" otherwise).
+	RenamedFrom, RenamedAt string
+	// RenameWarning says that the app's name was another app's before.
+	RenameWarning string
 	Deployments []DeployRow
 	Now time.Time // what the deployments' ages count from
 	// Live is whether the latest deployment is still running: only then

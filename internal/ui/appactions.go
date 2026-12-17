@@ -539,7 +539,7 @@ func (u *UI) moveApp(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	v := pages.MoveDoneView{App: res.App, To: res.To, ToName: res.To, Name: res.Name, Secrets: res.Secrets,
-		Settling: res.State != "", CSRF: q.csrf()}
+		Settling: res.State != "", CSRF: q.csrf(), Next: res.Next}
 	if orgs, err := u.svc.AccountOrgs(ctx, q.sess.AccountID); err == nil {
 		for _, o := range orgs {
 			if o.Slug == res.To {

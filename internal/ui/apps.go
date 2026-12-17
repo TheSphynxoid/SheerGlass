@@ -210,6 +210,10 @@ func (u *UI) appProps(r *http.Request, q *request, app, sec string) (pages.AppPr
 		p.Actions.CanRemove = q.actor.HoldsAll(authz.SetOf(authz.AppManage, authz.SecretsWrite))
 	}
 	p.StatusKind, p.Status = appStatus(api.AppStatus{LatestDeployment: d.LatestDeployment}, states[app])
+	if d.RenamedFrom != "" {
+		p.RenamedFrom, p.RenamedAt = d.RenamedFrom, when(*d.RenamedAt)
+	}
+	p.RenameWarning = d.RenameWarning
 	if p.Domain == "" {
 		p.Domain = "—"
 	}

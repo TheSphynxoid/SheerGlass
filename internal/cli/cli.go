@@ -42,8 +42,8 @@ commands:
                                  (--new-app makes a second app under another's former name, and is refused if there is an app of that name)
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
   apps [--json]
-  apps rename <app> <new> [--yes]
-                                 (rename an app in this organisation; nothing restarts; its data keeps its name)
+  apps rename <app> <new> [--yes] [--update-spec]
+                                 (rename an app in this organisation; nothing restarts; its data keeps its name; --update-spec changes the name in ./sheerglass.yaml too)
   apps remove <app> [--yes]      (remove an app that was never deployed, with its secrets; shows what goes with it first)
   apps move <app> --to <org> [--name N] [--yes] [--json]
                                  (operators who own both: move an app and its records to another organisation; nothing restarts)

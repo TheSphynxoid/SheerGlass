@@ -309,7 +309,13 @@ func (s *Service) App(ctx context.Context, a Actor, app string) (AppDetail, erro
 	if d.Warnings, err = olderBuildWarningsOf(ctx, s.st, sc, app); err != nil {
 		return AppDetail{}, err
 	}
-	return d, setAppState(ctx, sc, &d)
+	if err := setAppState(ctx, sc, &d); err != nil {
+		return AppDetail{}, err
+	}
+	if err := s.renameNotice(ctx, sc, a, app, &d); err != nil {
+		return AppDetail{}, err
+	}
+	return d, nil
 }
 
 // Deployments lists an app's deployments, newest first: limit of them, 0

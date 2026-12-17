@@ -241,7 +241,7 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 		if err != nil {
 			return err
 		}
-		if err := s.freeOldName(ctx, tx, a, own, to); err != nil {
+		if err := s.freeOldName(ctx, tx, a, own, to, now); err != nil {
 			return err
 		}
 		moved, err := store.RehomeApp(ctx, own, own, app, to, staleBefore, s.vault)
@@ -277,7 +277,13 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 			Data: map[string]any{"from": app, "to": to, "secrets": secrets}}); err != nil {
 			return err
 		}
-		res = RenameResult{From: app, To: to, Secrets: len(secrets), State: store.AppRenaming}
+		warning := ""
+		if read, err := s.scope(ctx, a, authz.AppRead); err == nil {
+			if warning, err = s.takenNameWarning(ctx, read.In(tx), tx, a, to); err != nil {
+				return err
+			}
+		}
+		res = RenameResult{Warning: warning, From: app, To: to, Secrets: len(secrets), State: store.AppRenaming, Next: nextAfterRename(app, to)}
 		return nil
 	})
 	if err != nil {
@@ -389,7 +395,7 @@ func (s *Service) MoveApp(ctx context.Context, a Actor, app string, req MoveRequ
 	if err != nil {
 		return MoveResult{}, err
 	}
-	res := MoveResult{App: app, To: p.To, Name: p.Name, Plan: p, Secrets: len(p.Secrets), State: store.AppMoving}
+	res := MoveResult{App: app, To: p.To, Name: p.Name, Plan: p, Secrets: len(p.Secrets), State: store.AppMoving, Next: nextAfterRename(app, p.Name)}
 	s.unchecked.move(m.src, app, m.dst, p.Name)
 	if s.moveFault != nil {
 		if err := s.moveFault("settle"); err != nil {
@@ -699,6 +705,13 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		// 10. Backups.
 		if out.Warnings, err = s.moveBackups(ctx, to, sp, srcSnap, dstSnap, srcOrg.Slug, dstOrg.Slug); err != nil {
 			return err
+		}
+		// The target's apps that had the name: their projects deploy here.
+		if fs, err := s.renamedIn(ctx, to, tx, name); err != nil {
+			return err
+		} else if len(fs) > 0 {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%q was another app's name in %s before: %s. A project that still has that name will deploy to this app once it is moved",
+				name, dstOrg.Slug, formerList(fs)))
 		}
 
 		// 11. Its specs, fragments, legacy entries and state.

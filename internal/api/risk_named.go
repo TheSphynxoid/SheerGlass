@@ -188,7 +188,7 @@ func setMemberAccessAsk(ctx context.Context, s *Service, a Actor, req HeldReques
 	if body.Apps != nil && len(body.Apps) == 0 {
 		return "", errNoApps
 	}
-	_, apps, err := resolveApps(ctx, s.st, a, authz.MembersManage, body.Apps)
+	_, apps, err := s.resolveApps(ctx, s.st, a, authz.MembersManage, body.Apps)
 	if err != nil {
 		return "", err
 	}

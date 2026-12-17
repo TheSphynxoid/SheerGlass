@@ -129,3 +129,31 @@ func TestRemoveUnderAnOldName(t *testing.T) {
 		t.Errorf("apps %v, %v", got, err)
 	}
 }
+
+// The app's page says that its project may still have the old name, until a
+// spec is deployed under the new one.
+func TestAppPageSaysTheOldName(t *testing.T) {
+	f, owner := renamedFixture(t)
+	const says = "This app was called storefront until "
+	if !strings.Contains(getPage(t, f, "/apps/shop"), says) {
+		t.Error("the page of a renamed app does not say so")
+	}
+	if _, err := f.svc.Deploy(context.Background(), owner, "shop", api.DeployRequest{Spec: oldNameSpec("shop")}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(getPage(t, f, "/apps/shop"), says) {
+		t.Error("the page still says so after a deploy under the new name")
+	}
+	// An app that takes the former name is warned of the other's project.
+	ctx := context.Background()
+	if _, err := f.svc.Deploy(ctx, owner, "blog", api.DeployRequest{Spec: oldNameSpec("blog")}); err != nil {
+		t.Fatal(err)
+	}
+	markDeployed(t, f, "blog")
+	if _, err := f.svc.RenameApp(ctx, owner, "blog", api.RenameRequest{Name: "storefront"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(getPage(t, f, "/apps/storefront"), "storefront&#34; was another app&#39;s name before: &#34;shop&#34;") {
+		t.Error("the page does not warn that the name was another app's")
+	}
+}

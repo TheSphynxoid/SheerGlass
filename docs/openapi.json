@@ -181,6 +181,18 @@
           "node": {
             "type": "string"
           },
+          "rename_warning": {
+            "description": "RenameWarning is RenameResult's Warning, for 30 days after the rename.",
+            "type": "string"
+          },
+          "renamed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "renamed_from": {
+            "description": "RenamedFrom is the name the app had until RenamedAt, while its project may still have it: for 30 days, or until a spec is deployed under the name now.",
+            "type": "string"
+          },
           "resources": {
             "items": {
               "type": "string"
@@ -1443,12 +1455,15 @@
         "type": "object"
       },
       "MoveResult": {
-        "description": "MoveResult answers a move: the app's name before (App), the target's slug (To) and the app's name there (Name), the plan the move carried out (its digest the one confirmed), how many secrets followed the app, and its state: \"\" once its nodes are composed again, else \"moving\" (the settling pass finishes it).",
+        "description": "MoveResult answers a move: the app's name before (App), the target's slug (To) and the app's name there (Name), the plan the move carried out (its digest the one confirmed), how many secrets followed the app, and its state: \"\" once its nodes are composed again, else \"moving\" (the settling pass finishes it). Next says what is left to do in the project, \"\" when the app kept its name.",
         "properties": {
           "app": {
             "type": "string"
           },
           "name": {
+            "type": "string"
+          },
+          "next": {
             "type": "string"
           },
           "plan": {
@@ -2369,9 +2384,12 @@
         "type": "object"
       },
       "RenameResult": {
-        "description": "RenameResult answers a rename: the names from and to, how many secrets followed the app, and its state: \"\" once its nodes are composed again, else \"renaming\" (the settling pass finishes it).",
+        "description": "RenameResult answers a rename: the names from and to, how many secrets followed the app, and its state: \"\" once its nodes are composed again, else \"renaming\" (the settling pass finishes it). Next says what is left to do in the project; Warning, that the new name was another app's before, whose project may still deploy under it.",
         "properties": {
           "from": {
+            "type": "string"
+          },
+          "next": {
             "type": "string"
           },
           "secrets": {
@@ -2381,6 +2399,9 @@
             "type": "string"
           },
           "to": {
+            "type": "string"
+          },
+          "warning": {
             "type": "string"
           }
         },

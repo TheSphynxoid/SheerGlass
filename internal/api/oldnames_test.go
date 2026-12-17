@@ -438,6 +438,90 @@ func TestRenameBackOverALeftoverRow(t *testing.T) {
 	}
 }
 
+// TestNoNewAccessOnALeftoverRow: a role, a token, an invite or an agent's
+// consent can't be limited to the row that a refused first deploy left under
+// a former name. It is refused as if the row weren't there.
+func TestNoNewAccessOnALeftoverRow(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	renameTo(t, f, "storefront", "shop")
+	if _, err := allApps(f.st, org).EnsureApp(ctx, "storefront"); err != nil {
+		t.Fatal(err)
+	}
+	memberActor(t, f.st, org, "eve", RoleViewer)
+	apps := []string{"storefront"}
+	_, err := svc.SetMemberAccess(ctx, owner, "eve", AccessRequest{Role: RoleDeployer, Apps: apps})
+	renamed(t, "role", err, "shop")
+	_, err = svc.CreateInvite(ctx, owner, InviteRequest{Role: RoleDeployer, Apps: apps})
+	renamed(t, "invite", err, "shop")
+	_, err = svc.CreateToken(ctx, memberActor(t, f.st, org, "ada", RoleAdmin), TokenRequest{Name: "ci", Scopes: []Scope{ScopeDeploy}, Apps: apps})
+	renamed(t, "token", err, "shop")
+	for app, reached := range map[string]bool{"storefront": false, "shop": true} {
+		if id, err := svc.consentAppID(ctx, owner.Access, org, app); err != nil || (id != "") != reached {
+			t.Errorf("consent on %s: %q, %v", app, id, err)
+		}
+	}
+}
+
+// TestRenameBackOverGivenAccess: access given on a left-over row before that
+// was refused is never left tied to a deleted row, and never widened. A role,
+// a token and an agent's access refuse the rename until somebody who may has
+// taken them away; an invite, which nobody can take away, goes with the row.
+func TestRenameBackOverGivenAccess(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	renameTo(t, f, "storefront", "shop")
+	all := allApps(f.st, org)
+	row, err := all.EnsureApp(ctx, "storefront")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shop, far := appIDOf(t, f.st, org, "shop"), time.Now().Add(time.Hour)
+	eve := memberActor(t, f.st, org, "eve", RoleViewer)
+	ada := memberActor(t, f.st, org, "ada", RoleViewer) // eve's own tokens go with her role
+	if err := errors.Join(
+		all.SetBindings(ctx, eve.Account, []store.RoleBinding{{RoleID: string(RoleViewer), ScopeKind: store.ScopeKindOrg},
+			{RoleID: string(RoleDeployer), ScopeKind: store.ScopeKindApp, ScopeID: row.ID}}),
+		all.PutGrant(ctx, store.AgentGrant{ID: "g1", OrgID: org, AccountID: ada.Account, ClientID: "c1", Scopes: []string{"read"}, Apps: []string{row.ID}, ExpiresAt: far}),
+		all.PutInvite(ctx, store.Invite{Hash: "only", OrgID: org, Role: string(RoleViewer), Apps: []string{row.ID}, ExpiresAt: far}),
+		all.PutInvite(ctx, store.Invite{Hash: "other", OrgID: org, Role: string(RoleViewer), Apps: []string{shop}, ExpiresAt: far}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := all.PutAPIToken(ctx, store.APIToken{ID: "t1", Hash: "h1", AccountID: ada.Account, Kind: "personal", Name: "ci", Scopes: []string{"read"}, Apps: []string{row.ID, shop}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		tied string
+		take func() error
+	}{
+		{"1 role, 1 token, 1 agent's access", func() error { _, err := svc.RemoveMemberAccess(ctx, owner, "eve", "storefront"); return err }},
+		{"1 token, 1 agent's access", func() error { return svc.RevokeToken(ctx, owner, "t1") }},
+		{"1 agent's access", func() error { return svc.RevokeGrant(ctx, owner, "g1") }},
+	} {
+		_, err := svc.RenameApp(ctx, owner, "shop", RenameRequest{Name: "storefront"})
+		if CodeOf(err) != CodeConflict || !strings.Contains(err.Error(), "("+step.tied+")") {
+			t.Errorf("with %s: %v", step.tied, err)
+		}
+		if got := appNamesOf(t, f); got != "shop storefront" {
+			t.Errorf("a refused rename changed the apps: %s", got)
+		}
+		if err := step.take(); err != nil {
+			t.Fatalf("taking away from %s: %v", step.tied, err)
+		}
+	}
+	renameTo(t, f, "shop", "storefront")
+	if _, err := f.st.TakeInvite(ctx, "only", time.Now()); !errors.Is(err, store.ErrInviteInvalid) {
+		t.Errorf("the invite limited to the row: %v", err)
+	}
+	if inv, err := f.st.TakeInvite(ctx, "other", time.Now()); err != nil || !slices.Equal(inv.Apps, []string{shop}) {
+		t.Errorf("the other invite: %+v, %v", inv, err)
+	}
+	if bs, err := all.Bindings(ctx, eve.Account); err != nil || len(bs) != 1 || bs[0].ScopeKind != store.ScopeKindOrg {
+		t.Errorf("eve's roles: %+v, %v", bs, err)
+	}
+}
+
 // TestRenamedWhileDeploying: the deploy that loses to a rename says the new
 // name, and makes nothing.
 func TestRenamedWhileDeploying(t *testing.T) {
@@ -703,5 +787,138 @@ func TestNewAppSecretUnderAnOldName(t *testing.T) {
 		if err := f.owner.MakeApp(ctx, "storefront", "KEY", "v2"); kindOfHTTP(err) != http.StatusConflict {
 			t.Errorf("a second time: %v", err)
 		}
+	}
+}
+
+// TestMoveTargetNameRefusedAtSource: after a move as shop, a deploy under
+// shop in the organisation it left is refused as a former name, unless it
+// asks for a new app: a project whose file was changed before its person
+// signed in to the target makes no second app.
+func TestMoveTargetNameRefusedAtSource(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	deployPlain(t, r.fixture, "storefront")
+	r.moveApp(t, "storefront", "shop")
+	_, err := r.svc.Deploy(ctx, r.op, "shop", DeployRequest{Spec: plainSpec("shop")})
+	msg := renamed(t, "shop in the organisation it left", err, "")
+	if want := fmt.Sprintf(`"storefront" was moved to organisation acme as "shop" on %s. Nothing was deployed. To work with that app, sign in to that organisation. Only if a second, empty app called "shop" is wanted`, today()); !strings.HasPrefix(msg, want) {
+		t.Errorf("got  %s\nwant %s", msg, want)
+	}
+	if got := appNamesOf(t, r.fixture); strings.Contains(" "+got+" ", " shop ") {
+		t.Errorf("the apps: %s", got)
+	}
+	if _, err := r.svc.Deploy(ctx, r.op, "shop", DeployRequest{Spec: plainSpec("shop"), NewApp: true}); err != nil {
+		t.Errorf("a new app: %v", err)
+	}
+}
+
+// TestMovePlanWarnsOfAFormerName: a move onto a name that another app of the
+// target had says so in the plan, before anybody confirms it.
+func TestMovePlanWarnsOfAFormerName(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	deployPlain(t, r.fixture, "storefront")
+	if _, err := allApps(r.st, r.acme.ID).PutSpec(ctx, "shop", []byte(plainSpec("shop")), "olga"); err != nil {
+		t.Fatal(err)
+	}
+	inAcme := r.actor(t, r.acme.ID, r.olga.ID, "olga", true)
+	if _, err := r.svc.RenameApp(ctx, inAcme, "shop", RenameRequest{Name: "kiosk"}); err != nil {
+		t.Fatal(err)
+	}
+	want := `"shop" was another app's name in acme before: "kiosk" (renamed on ` + today() + `). A project that still has that name will deploy to this app once it is moved`
+	for name, warns := range map[string]bool{"shop": true, "boutique": false} {
+		p, err := r.svc.PlanMove(ctx, r.op, "storefront", MoveRequest{To: "acme", Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(p.Warnings, want) != warns || !warns && slices.ContainsFunc(p.Warnings, func(w string) bool { return strings.Contains(w, "another app's name") }) {
+			t.Errorf("as %s: %q", name, p.Warnings)
+		}
+	}
+}
+
+// TestProjectMayHaveTheOldName: the answer of a rename says what is left to
+// do, and the app says its former name for 30 days, or until a spec is
+// deployed under the new one; a redeploy, which sends none, changes nothing.
+func TestProjectMayHaveTheOldName(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	from := func() string {
+		t.Helper()
+		d, err := svc.App(ctx, owner, "shop")
+		if err != nil || (d.RenamedFrom == "") != (d.RenamedAt == nil) {
+			t.Fatalf("%q %v, %v", d.RenamedFrom, d.RenamedAt, err)
+		}
+		return d.RenamedFrom
+	}
+	res, err := svc.RenameApp(ctx, owner, "storefront", RenameRequest{Name: "shop"})
+	want := `change the name in the project's sheerglass.yaml to "shop" (name: shop) and commit it; a deploy under "storefront" does not reach this app, and may reach another one`
+	if err != nil || res.Next != want {
+		t.Errorf("next %q, %v", res.Next, err)
+	}
+	if got := from(); got != "storefront" {
+		t.Errorf("after the rename: %q", got)
+	}
+	if _, err := svc.Redeploy(ctx, owner, "shop", RedeployRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := from(); got != "storefront" {
+		t.Errorf("after a redeploy: %q", got)
+	}
+	svc.clock = func() time.Time { return time.Now().Add(staleNameFor + time.Hour) }
+	if got := from(); got != "" {
+		t.Errorf("after 30 days: %q", got)
+	}
+	svc.clock = nil
+	markDone(t, f, "shop")
+	deployPlain(t, f, "shop")
+	if got := from(); got != "" {
+		t.Errorf("after a deploy under the new name: %q", got)
+	}
+	// Renamed back: now the project may say shop.
+	if _, err := svc.RenameApp(ctx, owner, "shop", RenameRequest{Name: "storefront"}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := svc.App(ctx, owner, "storefront"); err != nil || d.RenamedFrom != "shop" || d.RenamedAt == nil {
+		t.Errorf("renamed back: %q %v, %v", d.RenamedFrom, d.RenamedAt, err)
+	}
+}
+
+// TestRenameOntoAFormerName: who takes another app's former name is warned
+// that its project may still deploy under it, in the rename's answer and, for
+// 30 days, in the app's own, if they may read that other app.
+func TestRenameOntoAFormerName(t *testing.T) {
+	f, svc, owner := oldNameRig(t)
+	ctx := context.Background()
+	deployPlain(t, f, "blog")
+	if res, err := svc.RenameApp(ctx, owner, "storefront", RenameRequest{Name: "shop"}); err != nil || res.Warning != "" {
+		t.Errorf("onto a name nobody had: %q, %v", res.Warning, err)
+	}
+	want := `"storefront" was another app's name before: "shop" (renamed on ` + today() + `). A project that still has that name now deploys to this app`
+	res, err := svc.RenameApp(ctx, owner, "blog", RenameRequest{Name: "storefront"})
+	if err != nil || res.Warning != want {
+		t.Errorf("warning %q, %v\nwant    %q", res.Warning, err, want)
+	}
+	warned := func(a Actor) string {
+		t.Helper()
+		d, err := svc.App(ctx, a, "storefront")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.RenameWarning
+	}
+	one := memberActor(t, f.st, org, "bo", RoleDeployer)
+	one.Access.Bindings = []authz.Binding{{Role: RoleDeployer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: appIDOf(t, f.st, org, "storefront")}}}
+	if got := warned(one); got != "" {
+		t.Errorf("a member of this app alone is told of the other: %q", got)
+	}
+	// The other project may still deploy here after this one has.
+	deployPlain(t, f, "storefront")
+	if got := warned(owner); got != want {
+		t.Errorf("the app says %q", got)
+	}
+	svc.clock = func() time.Time { return time.Now().Add(staleNameFor + time.Hour) }
+	if got := warned(owner); got != "" {
+		t.Errorf("after 30 days: %q", got)
 	}
 }

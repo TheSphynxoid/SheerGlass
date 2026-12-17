@@ -83,7 +83,7 @@ func (c *CLI) deploy(ctx context.Context, args []string) error {
 		return err
 	}
 	// Before anything is built: the name may be an app's former one.
-	if err := c.deployName(ctx, cl, path, app.Name, *newApp); err != nil {
+	if raw, app, err = c.deployName(ctx, cl, path, raw, app, *newApp); err != nil {
 		return err
 	}
 	// git state is read once; outside a repo (or without git) no commit is
