@@ -83,8 +83,8 @@ subcommands:
   decrypt-backup FOLDER --out FILE [--recovery-key-stdin]
                                write the encrypted database of an upgrade's backup to a file
   bind-key [--undo]            as root, by choice: bind the master key to this machine's TPM (systemd 250
-                               or newer, the recovery key typed in); --undo writes master.key back from
-                               the recovery key
+                               or newer with the tpm2-tss libraries, the recovery key typed in); --undo
+                               writes master.key back from the recovery key
   rotate-keys [--master]       encrypt every value again with new data keys, as the server's user or
                                root, while the server runs; --master (as root): a new master key and
                                recovery key, which you type back before anything uses it
@@ -312,8 +312,9 @@ It is the only way to decrypt the state database and backups if this machine is 
 
     %s
 
-The secrets in the state database (%s) are encrypted
-with the master key beside it, so whoever has both can read them. Keep both
+The secrets, env values, specs, settings and audit details in the state
+database (%s) are encrypted with the master key beside it,
+so whoever has both can read them. Keep both
 mode 0600, readable only by the sheerglass user (chown -R sheerglass:sheerglass
 and chmod -R go= the state directory now), and back the database up only to
 restic repositories, which encrypt.

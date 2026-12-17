@@ -498,6 +498,16 @@ code:
   or removes nothing without a person's word; `TestEvidenceSpeaksToNoTerminal`
   escapes it so that it can be turned back exactly, and
   `TestAcceptTakesOnlyWhatWasShown` compares the schema again in the transaction.
+  A log that isn't signed yet (no key in the first quarter of an hour after a
+  start that found none) is said as that, never as malformed:
+  `TestProofSaysWhenTheFirstKeyComes`, and in `internal/cli`
+  `TestNotSignedYetIsSaidAsThat` and in `internal/agent`
+  `TestNotSignedYetIsWaitedFor`, which keeps a node waiting an hour at most.
+  `TestNodeSeesOnlyGrantedLogs` (`internal/api`) answers a node's witness only
+  for the logs of the organisations it is granted.
+  `TestNoContainerGetsTheDockerSocket` keeps the Docker socket out of every
+  composed container but `sg-otel` of a node whose agent doesn't measure its
+  containers itself.
   `TestWithoutTextKeepsWhatActs` and `TestDecoysDontPushOutTheTrigger` keep the
   beginning and end of every trigger and view, and short ones whole, when the
   text can't all be kept, and `TestLeftoverNextHidesNothing` keeps a leftover
@@ -725,11 +735,14 @@ code:
     `internal/ui` too) keeps the answer off the public listener.
 - **Code that runs as root on a box** (`internal/upgrade`, `internal/agent`,
   `internal/runtime/docker`, `internal/backup` (its scheduler runs inside
-  the agent), `cmd/sheerglassd/update.go`,
-  `cmd/sheerglassd/autoupdate.go`, `cmd/sheerglassd/claim.go` (`box-token`,
-  `revoke-legacy-tokens`), `cmd/sheerglass-agent/selfupgrade.go`, and the
-  agent's follow code in `internal/agent/follow.go`) gets a review before
-  it merges.
+  the agent), `internal/masterkey`, `internal/nodump`,
+  `cmd/sheerglassd/update.go`, `cmd/sheerglassd/autoupdate.go`,
+  `cmd/sheerglassd/claim.go` (`box-token`, `revoke-legacy-tokens`), the box
+  commands on the keys and the database (`bindkey.go`, `rotatekeys.go`,
+  `recoverykey.go`, `scrub.go`, `clearsetting.go`, `decryptbackup.go`,
+  `restore.go`, `auditcheck.go`, `auditkey.go` in `cmd/sheerglassd`),
+  `cmd/sheerglass-agent/selfupgrade.go`, and the agent's follow code in
+  `internal/agent/follow.go`) gets a review before it merges.
 - **Commits:** stage files by explicit path. No AI attribution trailers.
   Don't push, merge or tag without the owner's approval. Commit as the
   person you work for, with their `Signed-off-by` (`git commit -s`, see

@@ -32,6 +32,14 @@ release you know. The whole story of a release is in
   before it is held) and a run say what to change. Docker can't pull such a
   reference anyway. The first start removes the password from the image
   references stored with earlier deployments.
+- For about 15 minutes after the upgrade, and after a start that follows a
+  rollback or a restore, the audit log is not signed yet: `audit verify` says
+  so, with about when (`signs_at` in `GET /v1/audit/proof`). It is no break;
+  wait and run it again.
+- A new `s3:` backup target is refused: SheerGlass doesn't give restic the
+  bucket's access keys yet. Use `sftp:` or `rest:`. One stored before is kept.
+- `sheerglass status` waits 30 seconds at most for a server that took the
+  connection and doesn't answer, and says where to look on the box.
 
 ## v0.19.1
 

@@ -366,10 +366,28 @@ listed.
 - **A rotation of a bound key keeps the new key in plain `master.key.next`**
   until it reaches the credential (install.md says so). Fix: write `.next` as
   a credential too when the key is bound.
-- **`rotate-keys --master` doesn't rewrap `audit.key` on this branch.** The
-  signing key of the audit chain (audit-chain branch) is encrypted with the
-  master key; the merge must rewrap `audit.key` and `audit.key.next` in the
-  same step as the data keys, before the rename, with readers trying both keys.
+- **`s3:` backup targets get no access keys.** SheerGlass gives restic the
+  repository and its password only, so a new `s3:` target is refused (one
+  stored before is kept, and works only with keys given to restic outside
+  SheerGlass). Fix, the owner wants it: the access key and secret key in the
+  vault, the endpoint and region with the target, passed to restic in its
+  environment on the server and the nodes, sealed for the nodes, and the
+  "a stored secret doesn't follow a changed destination" rule for the keys.
+- **A local folder as a backup target needs a drop-in by hand.** The units
+  write only their own folders, so install.md gives the `ReadWritePaths=`
+  drop-in. Fix, if it matters: `sheerglassd install-units --backup-folder DIR`
+  writes it for both units.
+- **Only `status` waits a bounded time for a server that took the
+  connection.** Behind the socket, a server that can't start (a TPM that no
+  longer opens the key) takes every connection and never answers: `status`
+  says so after 30 seconds, other commands wait until Ctrl-C, and so do the
+  agents' polls. Fix: a response-header timeout on the CLI's client for
+  requests that don't stream, and the same message.
+- **The vault process and file delivery are the next steps of encryption at
+  rest.** Today the server opens every secret itself and holds the audit
+  signing key; a separate vault process would take both over (with
+  `audit.key`), and delivering secrets to containers as files instead of env
+  would take them out of Docker's records on the nodes.
 
 ## Agent data path (performance pass, v0.16.0)
 
@@ -575,9 +593,10 @@ listed.
   stop being published (their records and routes stay), as the default
   organisation's own do. Fix, if it matters: warn in that save when hosts
   are assigned.
-- **Only the CLI remembers the audit log's head.** It notices a log that went
-  back or was replaced, but only when somebody runs it. Fix, if it matters: the
-  nodes remember the head too, and raise it.
+- **Nobody outside the box keeps a head unless a CLI or a node does.** A box
+  with one node and nobody running the CLI keeps its heads on itself only.
+  Fix, if it matters: the newest head of each log in a digest email to the
+  operators, so a copy lies in a mailbox.
 - **Most of the CLI's output still shows a server's text as it is.** Every table
   escapes what a terminal acts on, and `status`, `apps`, `ps`, `audit` and
   `platform nodes` also keep a server's line breaks and tabs in their cells
@@ -1340,6 +1359,11 @@ listed.
   with an unkeyed hash, because nothing tells what the node last failed to
   apply before. Once no such label can be left, `MatchesOldOrKeyed`,
   `mayBeUnkeyed` and the prior hashes can go.
+- **Registry and DNS token scopes are not checked.** The Encryption page tells
+  a Cloudflare token that reaches zones SheerGlass doesn't manage, because it
+  lists them; a registry pull token or a DNS challenge token is taken as it
+  is, and install.md only asks for a narrow one. No check works at every
+  registry.
 - **On a node where some app always fails,** that first generation is never
   applied as a whole, so every change goes on getting an unkeyed hash. Deciding
   it for each container would end that.

@@ -1476,9 +1476,11 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    again. That copy is plain text. If the upgrade is killed, it stays until the
    next `sheerglassd` command that runs as root (any of them removes it), or the
    one in memory until a reboot. Without either, remove it yourself:
-   `umount /run/sheerglass-upgrade; rm -rf /run/sheerglass-upgrade /root/sheerglass-backups/.sheerglass-work`. From that it says for about how long the control plane will pause, and
-   refuses more than 2 minutes: `--max-pause 5m` (with `--ssh`) allows more.
-   Apps keep running during the pause. Whatever it refuses here, nothing was
+   `umount /run/sheerglass-upgrade; rm -rf /run/sheerglass-upgrade /root/sheerglass-backups/.sheerglass-work`. From that it says for about how long the control plane (its API, web UI and
+   CLI) will pause, its restart included, and refuses more than 2 minutes:
+   `--max-pause 5m` (with `--ssh`) allows more. In the trial with real binaries
+   a 13 MB database paused the control plane for about 7 s, and one of 309 MB
+   for about 30 s. Apps keep running and serving during the pause. Whatever it refuses here, nothing was
    stopped or changed, and the message says what to do.
 4. Installs the new release into its own directory,
    `/usr/local/lib/sheerglass/releases/<version>/`. A release directory is
@@ -2266,7 +2268,13 @@ It needs:
   result again and compares, before anything changes. systemd 252 to 254
   (Debian 12) encrypt without PCRs but can't open the result: refused, with
   the version named. Use 255 or newer (Debian 13, Ubuntu 24.04).
-- **A TPM.** Without one, a plain refusal; nothing changes.
+- **A TPM, and the tpm2-tss libraries.** systemd reaches the TPM through
+  them, and a minimal or cloud image may lack one (Ubuntu 24.04's cloud image
+  lacks `libtss2-rc0t64`). Install them first: `sudo apt install
+  libtss2-rc0t64` on Ubuntu 24.04, `sudo apt install libtss2-rc0` on Debian (or
+  `tpm2-tools`, which brings them). `systemd-creds has-tpm2` shows
+  `+libraries` once they are there. Without them, or without a TPM, a plain
+  refusal that says which; nothing changes.
 - **Root, and the recovery key typed in.** Nothing changes without it.
 
 It then installs the credential, the drop-in and `master.key.bound` (which
@@ -2300,6 +2308,12 @@ rollback to a release before v0.20.0, which doesn't know a bound key, writes
 `master.key` back, removes the drop-in and says so: bind it again after the
 next upgrade.
 
+`bind-key` and `bind-key --undo` each write an entry to the platform's audit
+log (`keys.master_bound`, `keys.master_unbound`), with where the key went and
+no key. While the server can't start, `sheerglass status` waits 30 seconds at
+most, then says that the server took the connection and didn't answer, and
+where to look.
+
 **The audit log's signatures.** Every entry's hash covers the entry before it,
 and the server signs the newest entry of each log as it writes it.
 `sheerglass audit --verify` checks both. The signing key is
@@ -2311,7 +2325,16 @@ one.
 
 For the first 15 minutes after a start the key stays as it is, and after the
 upgrade to v0.20.0 there is none yet. (A key that is more than a day old, as
-after a long stop, moves after two minutes.)
+after a long stop, moves after two minutes.) The same holds after a start that
+follows a rollback or a restore that put the key aside. Until the first key is
+made the log is **not signed yet**, which is no break: `sheerglass status` and
+`sheerglass audit verify` say so, with about when the server signs it, and
+change nothing. A computer or a node that saw the log signed before (as after a
+rollback) says that it can't compare until then; a node waits up to an hour
+for the signature before it calls it a conflict. The first key isn't made at
+once on purpose: an upgrade that fails in those 15 minutes is rolled back
+without a log id that a computer or node could have remembered, so it raises
+no alarm.
 
 Beside the key is `/var/lib/sheerglassd/audit.heads`, signed with it. It has the
 number and the hash of the newest entry of each log, and nothing secret. The
@@ -2963,6 +2986,49 @@ whether its version has a known security problem. See "Security updates" below.
 - **Automatic patches stay as they were** on this server: off, unless somebody
   turned them on. To have security fixes install themselves from now on, run
   `sheerglass settings set updates.auto_patch=true`.
+
+**Upgrading to v0.20.0 (encryption at rest and a signed audit log).** v0.20.0
+is a minor release with a migration. What to do and expect, in order:
+
+- **Have your recovery key at hand,** and check it first if you are unsure:
+  `sudo sheerglassd check-recovery-key`. From v0.20.0 the upgrade's backups no
+  longer carry `master.key`, so the recovery key is the way back when that file
+  is lost. Running the same command after the upgrade encrypts the older upgrade
+  backups (from before v0.20.0) and removes their plain copies of the key (step
+  9 of "Upgrading" above); until then the Encryption page and `sheerglass
+  status` say how many wait.
+- **Free space beside the database:** up to 5.5 times its size for the first
+  start, and as much again as 1 GB at most for the apps on that disk ("The
+  first start of v0.20.0 takes longer"). The upgrade checks it first and
+  refuses, changing nothing, when it isn't there.
+- **The control plane pauses once,** while the new server encrypts the
+  database and writes it anew. The upgrade says for about how long first, its
+  restart included, and refuses more than 2 minutes unless `--max-pause` allows
+  it. In the trial, a 13 MB database paused it for about 7 s and one of 309 MB
+  for about 30 s. Apps keep running and serving; the agents wait and go on.
+- **Telemetry:** once each telemetry node's agent is upgraded, `sg-otel` is
+  recreated once, without the Docker socket, and a few log lines of that
+  moment can be lost ("sg-otel and the Docker socket"). No app container is
+  recreated or restarted by the upgrade.
+- **The audit log is signed from this upgrade on.** For the first 15 minutes
+  it isn't yet, and `sheerglass audit verify` says so. New: `sheerglass audit
+  verify`, `audit head`, `audit forget`, `platform audit verify`, `platform
+  audit accept`, and on the box `sheerglassd audit-accept` and `audit-check`.
+  A rollback or a restore later raises an alert that an operator accepts, once
+  the cause is known ("After a rollback or a restore").
+- **Old error texts** from before v0.18.0 are gone or hidden ("Reasons from
+  before v0.18.0"). Off-box state backups from before v0.20.0 hold the database as
+  plain text inside restic's encryption until they age out of the retention.
+  Change existing secrets only if a copy of the database or an upgrade backup
+  may have left the box.
+- **A rollback to a release before v0.20.0** puts the database back as plain
+  text, as that release keeps it, and undoes what was changed since ("Rolling
+  back an upgrade"). That release's own `rollback` doesn't see the new
+  encrypted backups: use the `rollback` of v0.20.0 while it runs.
+- **By choice, afterwards:** bind the master key to the TPM (`sudo sheerglassd
+  bind-key`; install the tpm2-tss libraries first, see "Binding the master key
+  to the TPM"), and rotate the keys (`rotate-keys`, `rotate-keys --master`).
+- **Docker 25 or newer** on every node, as since v0.18.1.
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To

@@ -406,6 +406,14 @@ says what the check can't find, and what to do about each reason. Report a
 broken log to the owner, and change nothing: whether to accept a break is a
 person's decision.
 
+For about 15 minutes after the upgrade to v0.20.0, and after a start that
+follows a rollback or a restore, the log is **not signed yet**: `GET
+/v1/audit/proof` answers an empty `log_id` with `signs_at`, about when the
+first key is made. That is no break, and no attack: `audit verify` says it and
+exits 0 on a computer that saw nothing of the log, and on one that saw it signed
+before it says it can't compare until then (exit 1). Wait until `signs_at` and
+run it again.
+
 An entry whose encrypted part is damaged is listed with `(can't be opened)`
 after its target (`"unreadable": true` in JSON), and without its data.
 `audit --verify` names the first such entry. New entries go on after it. When
@@ -2360,12 +2368,15 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   recovery key in a chat: the person types it. Env values of before v0.20.0 are
   plain text in that file, so remove it afterwards.
 - `sudo sheerglassd bind-key` binds the master key to the machine's TPM, by
-  choice: it needs systemd 250 or newer and the recovery key typed in, checks
+  choice: it needs systemd 250 or newer, the tpm2-tss libraries (`sudo apt
+  install libtss2-rc0t64` on Ubuntu 24.04, `libtss2-rc0` on Debian; a refusal
+  names them when they are missing) and the recovery key typed in, checks
   that systemd opens what it encrypted, and removes `master.key` only after the
   server started with the key from the TPM. Afterwards commands that open the
   state database run as root. If the TPM is reset or replaced, or the disk moves
   to another machine, `sudo sheerglassd bind-key --undo` writes `master.key`
-  back from the recovery key. Never ask for the recovery key in a chat
+  back from the recovery key. Both write an audit entry (`keys.master_bound`,
+  `keys.master_unbound`). Never ask for the recovery key in a chat
   ("Binding the master key to the TPM" in install.md).
 - `sudo -u sheerglass sheerglassd rotate-keys` encrypts every value of the state
   database again with new data keys while the server runs, and deletes the old
@@ -2727,8 +2738,8 @@ each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
    runs `sheerglassd upgrade`, in a transient systemd unit.
 2. Makes sure first that it can work: the master key, the free space and, if the
    database's schema changes, a rehearsal on a copy. It then says for about how
-   long the control plane will pause, and refuses more than 2 minutes. Apps keep
-   running. A refusal has stopped and changed nothing; its message says what to
+   long the control plane (API, web UI, CLI) will pause, its restart included,
+   and refuses more than 2 minutes. Apps keep running. A refusal has stopped and changed nothing; its message says what to
    do. For a longer pause, with the person's consent: `sheerglass upgrade --ssh
    <user@host> --max-pause 5m`.
 3. Installs the release into `/usr/local/lib/sheerglass/releases/<version>/`,
