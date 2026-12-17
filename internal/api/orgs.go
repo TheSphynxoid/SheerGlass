@@ -1158,6 +1158,10 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	if err := checkName("token", req.Name, false); err != nil {
 		return "", err
 	}
+	if strings.HasPrefix(req.Name, signInPrefix) {
+		// Only a sign-in's token is named so: it may switch organisation.
+		return "", serviceErr(KindInvalid, "a token's name may not begin with %q: that is a sign-in's", signInPrefix)
+	}
 	if len(req.Scopes) == 0 {
 		return "", serviceErr(KindInvalid, "a token needs at least one scope")
 	}

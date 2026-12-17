@@ -84,6 +84,8 @@ var methodTable = map[string]methodDecl{
 	// credential (the account's own sign-in, never an agent's) and the
 	// invite code.
 	"JoinOrg": {check: noCheck(), risk: always("accept an invitation"), notForAgents: "accept an invitation"},
+	// A sign-in moved to another organisation: a credential, the person's own.
+	"SwitchOrg": {check: noCheck(), risk: always("switch organisation"), notForAgents: "switch organisation"},
 	// What the web UI needs of its sessions: the session's actor (its
 	// membership is the check), the account's organisations, and whether
 	// the box has an account yet.

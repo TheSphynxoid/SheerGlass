@@ -267,6 +267,8 @@ func TestNeverForAgents(t *testing.T) {
 		"AcceptInvite": nil,
 		// JoinOrg takes the account's own sign-in: never an agent's.
 		"JoinOrg": func() error { _, err := svc.JoinOrg(ctx, a, "code"); return err },
+		// SwitchOrg trades the account's own sign-in: never an agent's.
+		"SwitchOrg": func() error { _, err := svc.SwitchOrg(ctx, a, "acme"); return err },
 		// Consent: an agent can never grant itself (or another) access.
 		"PendingCode": func() error { _, err := svc.PendingCode(ctx, a, "BCDF-GHJK"); return err },
 		"PendingAuthorize": func() error {

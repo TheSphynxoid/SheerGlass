@@ -376,6 +376,8 @@ var routeTable = []route{
 		doc: routeDoc{Summary: "Confirm a new account's authenticator and sign in.", In: SignInBody{}, Out: []any{SignInResponse{}}}},
 	{pattern: "POST /v1/account/totp/rotate", access: signedIn, class: ClassPublic, method: "", h: (*Server).handleRotateTOTP,
 		doc: routeDoc{Summary: "Start rotating the account's authenticator.", In: RotateTOTPBody{}, Out: []any{RotateTOTPResponse{}}}},
+	{pattern: "POST /v1/account/org", access: signedIn, class: ClassPublic, method: "", h: (*Server).handleSwitchOrg,
+		doc: routeDoc{Summary: "Move your own sign-in to another of your organisations.", In: SwitchOrgBody{}, Out: []any{SignInResponse{}}}},
 	{pattern: "POST /v1/account/join", access: signedIn, class: ClassPublic, method: "", h: (*Server).handleJoinOrg,
 		doc: routeDoc{Summary: "Join an organisation with an invite code.", In: JoinOrgBody{}, Out: []any{OrgView{}}}},
 	{pattern: "POST /v1/account/totp/rotate/confirm", access: signedIn, class: ClassPublic, method: "", h: (*Server).handleConfirmRotateTOTP,

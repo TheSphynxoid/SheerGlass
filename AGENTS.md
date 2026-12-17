@@ -181,6 +181,9 @@ code:
   (`TestAgentRoutesAllRuled`). `TestNeverForAgents`
   keeps minting tokens, invites, authenticator rotation, consent and
   approving holds out of an agent's hands whatever it asks.
+  `TestSwitchOrgOnlyForTheOwnSignIn` keeps `POST /v1/account/org` to a
+  person's own sign-in token, and `TestSwitchOrgExchangesTheSignIn` keeps a
+  switch from outliving the sign-in it replaces.
   `TestTicketRefusesChangedRequest` and `TestTicketRechecksRoleAndGrant`
   keep an approval single-use, bound to the exact request (a secret's value
   included), and void once the person's role or the grant changes.

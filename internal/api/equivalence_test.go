@@ -71,6 +71,9 @@ func TestIntegrationTokenNeverManages(t *testing.T) {
 		if code, msg := postAs(t, f, http.MethodDelete, "/v1/tokens/"+adasID, tok, ""); code != http.StatusForbidden && code != http.StatusNotFound {
 			t.Errorf("%v: DELETE another's token = %d %q, want refused", scopes, code, msg)
 		}
+		if code, msg := postAs(t, f, http.MethodPost, "/v1/account/org", tok, `{"org":"default"}`); code != http.StatusForbidden {
+			t.Errorf("%v: POST /v1/account/org = %d %q, want 403", scopes, code, msg)
+		}
 		if code, msg := postAs(t, f, http.MethodPost, "/v1/tokens", tok, `{"name":"x","scopes":["read"],"integration":true}`); code != http.StatusForbidden {
 			t.Errorf("%v: POST /v1/tokens integration = %d %q, want 403", scopes, code, msg)
 		}

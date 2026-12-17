@@ -1316,6 +1316,14 @@ func (c *Client) AcceptInvite(ctx context.Context, code, name, password string) 
 	return out, err
 }
 
+// SwitchOrg moves the client's own sign-in to the organisation slug: the
+// answer carries the new token, and the old one is spent.
+func (c *Client) SwitchOrg(ctx context.Context, slug string) (SignInResponse, error) {
+	var out SignInResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/org", c.Token, SwitchOrgBody{Org: slug}, &out)
+	return out, err
+}
+
 // JoinOrg takes an organisation invite code for the signed-in account (the
 // client's own sign-in token), which joins the invite's organisation, and
 // returns that organisation.
