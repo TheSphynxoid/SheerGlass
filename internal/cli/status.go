@@ -18,6 +18,13 @@ import (
 // the connection and never answers. A variable so tests need not wait.
 var statusWait = 30 * time.Second
 
+// statusDeadline is status's one deadline, statusWait from now, for the
+// status and the audit log's comparison together. A variable so tests can
+// count them.
+var statusDeadline = func(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, statusWait, errNoAnswer)
+}
+
 var errNoAnswer = errors.New("no answer in time")
 
 // noAnswer is status's error for a server that took the connection and said
@@ -45,7 +52,7 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	sctx, cancel := context.WithTimeoutCause(ctx, statusWait, errNoAnswer)
+	sctx, cancel := statusDeadline(ctx)
 	defer cancel()
 	st, err := cl.Status(sctx)
 	if err != nil {
@@ -55,10 +62,9 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 		return err
 	}
 	// The audit log, compared with what this computer saw: one page at most,
-	// and quiet unless something is new or wrong.
-	wctx, wcancel := context.WithTimeout(ctx, statusWait)
-	defer wcancel()
-	if r := c.witness(wctx, cl, f, witness{onePage: true}); r.conflict != nil {
+	// and quiet unless something is new or wrong, within what is left of the
+	// same deadline.
+	if r := c.witness(sctx, cl, f, witness{onePage: true}); r.conflict != nil {
 		fmt.Fprintln(c.Stderr, "! audit log: "+termSafe(r.conflict.Error())+". `sheerglass audit verify` says more.")
 	} else {
 		c.report(r, true)

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -874,5 +875,39 @@ func TestStatusDoesntWaitForever(t *testing.T) {
 		}
 	case <-time.After(time.Minute):
 		t.Fatal("status still waits")
+	}
+}
+
+// status waits statusWait in all: the audit log's comparison runs within what
+// is left of the status's own deadline, not one more of its own. Here the
+// deadline is a cancel the proof's handler pulls: status then ends, as the
+// comparison's request ends with it.
+func TestStatusHasOneDeadline(t *testing.T) {
+	was, wasWait := statusDeadline, statusWait
+	statusWait = time.Hour
+	var end context.CancelCauseFunc
+	var made atomic.Int32
+	statusDeadline = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		made.Add(1)
+		ctx, cancel := context.WithCancelCause(ctx)
+		end = cancel
+		return ctx, func() { cancel(nil) }
+	}
+	t.Cleanup(func() { statusDeadline, statusWait = was, wasWait })
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.Status{}) })
+	h.mux.HandleFunc("GET /v1/audit/proof", func(w http.ResponseWriter, r *http.Request) {
+		end(errNoAnswer)
+		<-r.Context().Done()
+	})
+	done := make(chan int)
+	go func() { done <- h.run("status") }()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("the comparison of the audit log outlived the status's deadline")
+	}
+	if made.Load() != 1 {
+		t.Errorf("%d deadlines", made.Load())
 	}
 }
