@@ -1031,7 +1031,7 @@ func (s *Service) prepareRun(ctx context.Context, inputs map[string]*runInputs, 
 	}
 	setup, err := ri.serviceSetup(ctx, r.Service, r.Image)
 	if err != nil {
-		return NodeRun{}, "could not prepare the run: " + redact.Env(err.Error(), r.PendingEnv), nil
+		return NodeRun{}, "could not prepare the run: " + redact.Secrets(err.Error(), slices.Collect(maps.Values(r.PendingEnv))...), nil // every --env value is secret
 	}
 	if setup.NodeID != r.NodeID {
 		return NodeRun{}, "could not prepare the run: the app's placement changed since its last deploy; redeploy first", nil

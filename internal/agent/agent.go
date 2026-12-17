@@ -583,7 +583,7 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	for _, e := range rep.Events {
 		a.event(EventRuntime, scrub.text(e))
 	}
-	states := scrub.states(toStates(rep.Containers))
+	states := toStates(rep.Containers, func() scrubber { return scrub })
 	a.heldByRun = err != nil && as == a.current && errors.Is(err, runtime.ErrRunHoldsNetwork)
 	if err != nil {
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)
@@ -634,7 +634,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			a.logf("sheerglass-agent: list running containers: %v", err)
 			r.ContainersUnknown = true
 		} else {
-			r.Containers = toStates(obs)
+			r.Containers = toStates(obs, a.heldScrubber)
 		}
 	}
 	// What the backstop compares against: the containers as observed,
@@ -852,12 +852,18 @@ func (a *Agent) registryHosts() []string {
 // toStates converts observed containers. It copies only names, states,
 // engine messages, restart counts, exit codes and times, and the build
 // version label: nothing from a
-// model.Container's Env reaches a report. A container without the label
-// (built before U1, exactly as build 1 builds it) is build 1; an unreadable
-// label is 0.
-func toStates(obs []runtime.Observed) []api.ContainerState {
+// model.Container's Env reaches a report. An engine message may quote one,
+// so each goes through the scrubber, made (scrub) only when there is one. A
+// container without the label (built before U1, exactly as build 1 builds
+// it) is build 1; an unreadable label is 0.
+func toStates(obs []runtime.Observed, scrub func() scrubber) []api.ContainerState {
 	out := make([]api.ContainerState, 0, len(obs))
+	var s *scrubber
 	for _, o := range obs {
+		if o.Error != "" && s == nil {
+			made := scrub()
+			s = &made
+		}
 		bv := 1
 		if v, ok := o.Labels[resolve.LabelBuildVersion]; ok {
 			n, err := strconv.Atoi(v)
@@ -866,8 +872,11 @@ func toStates(obs []runtime.Observed) []api.ContainerState {
 			}
 			bv = n
 		}
-		st := api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, Error: o.Error, BuildVersion: bv,
+		st := api.ContainerState{Name: o.Name, State: o.State, Health: o.Health, BuildVersion: bv,
 			RestartCount: o.RestartCount, ExitCode: o.ExitCode, FinishedAt: o.FinishedAt}
+		if o.Error != "" {
+			st.Error = s.text(o.Error)
+		}
 		if o.State == runtime.StateRunning {
 			st.StartedAt = o.StartedAt // zero when the runtime could not read it
 		}

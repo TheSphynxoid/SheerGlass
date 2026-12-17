@@ -165,14 +165,16 @@ func (s *Self) Once(ctx context.Context) (Result, bool) {
 	}
 	r.OK, r.At = err == nil, s.now().UTC()
 	if err != nil {
+		var pws []string
 		if t != nil {
-			err = scrub(err, t.Password)
+			pws = append(pws, t.Password)
 		}
 		for _, m := range [][]byte{s.Master, s.MasterNext} {
 			if pw, perr := SelfRecoveryPassword(m); m != nil && perr == nil {
-				err = scrub(err, pw)
+				pws = append(pws, pw)
 			}
 		}
+		err = scrub(err, pws...)
 		r.Error = err.Error()
 		s.logf("sheerglassd: backup of the state database failed: %s", r.Error)
 	}

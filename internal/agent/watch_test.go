@@ -328,7 +328,7 @@ func TestOldServerDropsNewFields(t *testing.T) {
 // A new agent's report to a new server carries the new fields only when
 // set: a running container that never exited sends none of them.
 func TestNewFieldsOmittedWhenZero(t *testing.T) {
-	states := toStates([]runtime.Observed{{Name: "sg-a-web", State: runtime.StateRunning}})
+	states := toStates([]runtime.Observed{{Name: "sg-a-web", State: runtime.StateRunning}}, noScrub)
 	b, err := json.Marshal(api.Report{Containers: states})
 	if err != nil {
 		t.Fatal(err)

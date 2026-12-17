@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -69,7 +70,7 @@ type runWorker struct {
 // runTask is one run's goroutine.
 type runTask struct {
 	id, app  string
-	env      map[string]string // the run's env values, to keep them out of logs; nil when adopted
+	scrub    *redact.Set // the run's env values, kept out of its errors (redact.EnvSet); nil when adopted
 	stopOnce sync.Once
 	stop     chan struct{} // closed when the control plane asks for a stop
 }
@@ -82,7 +83,7 @@ func (t *runTask) String() string {
 }
 
 // redact removes the run's env values from an engine or server error.
-func (t *runTask) redact(err error) string { return redact.Env(err.Error(), t.env) }
+func (t *runTask) redact(err error) string { return t.scrub.Text(err.Error()) }
 
 func (t *runTask) requestStop() { t.stopOnce.Do(func() { close(t.stop) }) }
 
@@ -96,11 +97,11 @@ func newRunWorker(a *Agent) *runWorker {
 
 // claimLocked registers a goroutine for id; false if it has one already.
 // Callers hold w.mu.
-func (w *runWorker) claimLocked(id, app string, env map[string]string) (*runTask, bool) {
+func (w *runWorker) claimLocked(id, app string, scrub *redact.Set) (*runTask, bool) {
 	if _, ok := w.active[id]; ok {
 		return nil, false
 	}
-	t := &runTask{id: id, app: app, env: env, stop: make(chan struct{})}
+	t := &runTask{id: id, app: app, scrub: scrub, stop: make(chan struct{})}
 	w.active[id] = t
 	w.wg.Add(1)
 	return t, true
@@ -138,6 +139,8 @@ func (w *runWorker) add(ctx context.Context, nr api.NodeRun) {
 	// is the opened values. A value that cannot be opened ends the run as
 	// failed, naming the container and env name only.
 	c := nr.Container
+	// A sealed value is secret, also where SecretEnv does not name it.
+	secret := slices.Concat(c.SecretEnv, c.Sealed)
 	if err := w.a.openRunContainer(&c); err != nil {
 		if t, ok := w.claimLocked(nr.ID, c.Labels[resolve.LabelApp], nil); ok {
 			go w.finishOnly(ctx, t, api.RunFinish{State: runFailed, Error: err.Error()})
@@ -145,7 +148,7 @@ func (w *runWorker) add(ctx context.Context, nr api.NodeRun) {
 		return
 	}
 	nr.Container = c
-	if t, ok := w.claimLocked(nr.ID, nr.Container.Labels[resolve.LabelApp], nr.Container.Env); ok {
+	if t, ok := w.claimLocked(nr.ID, nr.Container.Labels[resolve.LabelApp], redact.EnvSet(nr.Container.Env, secret)); ok {
 		go w.runNew(ctx, t, nr)
 	}
 }

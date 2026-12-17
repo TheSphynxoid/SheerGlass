@@ -1063,7 +1063,7 @@ func TestToStatesCarriesBuildVersion(t *testing.T) {
 		{Name: "two", State: "running", Labels: map[string]string{resolve.LabelBuildVersion: "2"}},
 		{Name: "none", State: "running"}, // built before U1: build 1
 		{Name: "bad", State: "running", Labels: map[string]string{resolve.LabelBuildVersion: "x"}},
-	})
+	}, noScrub)
 	want := map[string]int{"one": 1, "two": 2, "none": 1, "bad": 0}
 	if len(got) != len(want) {
 		t.Fatalf("states %v", got)
@@ -1216,7 +1216,7 @@ func TestReportCarriesStartedAt(t *testing.T) {
 		t.Errorf("started_at sent %d times, want once (zero is left out): %s", n, raw)
 	}
 	// From a runtime's report (an apply), the same.
-	states := toStates([]runtime.Observed{{Name: "x", State: runtime.StateRunning, StartedAt: started}, {Name: "y", State: "created", StartedAt: started}})
+	states := toStates([]runtime.Observed{{Name: "x", State: runtime.StateRunning, StartedAt: started}, {Name: "y", State: "created", StartedAt: started}}, noScrub)
 	if !states[0].StartedAt.Equal(started) || !states[1].StartedAt.IsZero() {
 		t.Errorf("toStates = %+v", states)
 	}

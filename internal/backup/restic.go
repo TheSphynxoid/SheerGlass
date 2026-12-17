@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/redact"
 )
 
 // The implicit default target: a repository on each node, under its data
@@ -450,12 +451,8 @@ type scrubbed struct {
 func (e *scrubbed) Error() string { return e.msg }
 func (e *scrubbed) Unwrap() error { return e.err }
 
+// scrub is err without any of secrets, in every form a tool may write one in
+// (redact.Secrets: a password URL-encoded in a repository URL among them).
 func scrub(err error, secrets ...string) error {
-	msg := err.Error()
-	for _, s := range secrets {
-		if s != "" {
-			msg = strings.ReplaceAll(msg, s, "[redacted]")
-		}
-	}
-	return &scrubbed{msg: msg, err: errors.Unwrap(err)}
+	return &scrubbed{msg: redact.Secrets(err.Error(), secrets...), err: errors.Unwrap(err)}
 }

@@ -509,10 +509,11 @@ func (s *Scheduler) result(j model.BackupJob, t model.BackupTarget, kind, reqID 
 // Restic's errors are scrubbed already; this catches one target's password
 // in another's message.
 func scrubTargets(err error, j model.BackupJob) string {
+	pws := make([]string, 0, len(j.Targets))
 	for _, o := range j.Targets {
-		err = scrub(err, o.Password)
+		pws = append(pws, o.Password)
 	}
-	return err.Error()
+	return scrub(err, pws...).Error()
 }
 
 // finish persists the state and reports out.
