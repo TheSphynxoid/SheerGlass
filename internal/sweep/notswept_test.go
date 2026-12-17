@@ -1,0 +1,176 @@
+package sweep
+
+import "encoding/base64"
+
+func b64std(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+func b64url(b []byte) string { return base64.URLEncoding.EncodeToString(b) }
+
+// notSwept are the writes TestSecretSweep doesn't send the marker through,
+// grouped, each group with the code that keeps a secret out of what it
+// writes. The last group is what the sweep should still cover: each names
+// the guard that holds it until then.
+var notSwept = []struct{ why, entries string }{
+	{"takes ids, names checked by their forms, and flags only: no text a secret could be in (the handlers decode path ids and fixed fields; appNameRe, settings.Lookup, the store's ids)", `
+		method DeleteChannel
+		method DeleteMute
+		method DeleteRule
+		method DeleteOrg
+		method DeleteBoxChannel
+		method DeleteDNS
+		method LeaveOrg
+		method RemoveMember
+		method RemoveMemberAccess
+		method RevokeGrant
+		method RevokeNodeGrant
+		method RevokeToken
+		method RevokeOAuthToken
+		method ResetEnv
+		method ResetDomain
+		method UnassignHost
+		method StopRun
+		method MarkRead
+		method DismissEmailPrompt
+		method ConfirmRecoveryKey
+		method RequestCleanup
+		method RunBackup
+		method CheckBackup
+		method DenyHold
+		route DELETE /v1/apps/{app}/domains/{service}
+		route DELETE /v1/apps/{app}/env/{name}
+		route DELETE /v1/dns/{zone}/{id}
+		route DELETE /v1/grants/{id}
+		route DELETE /v1/notify/channels/{name}
+		route DELETE /v1/notify/mutes/{id}
+		route DELETE /v1/notify/rules/{name}
+		route DELETE /v1/org
+		route DELETE /v1/org/members/{account}
+		route DELETE /v1/org/members/{account}/access
+		route DELETE /v1/platform/hosts/{host}
+		route DELETE /v1/platform/nodes/{node}/grants/{org}
+		route DELETE /v1/platform/notify/channels/{name}
+		route DELETE /v1/tokens/{id}
+		route POST /v1/runs/{id}/stop
+		route POST /v1/notifications/read
+		route POST /v1/backups/run
+		route POST /v1/backups/check
+		route POST /v1/platform/cleanup/{node}
+		route POST /v1/recovery-key/confirm
+		route POST /v1/org/leave`},
+	{"asks the box to update to a version, which must be a plain vMAJOR.MINOR.PATCH (release.ValidVersion, upgrade.WriteRequest)", `
+		method RequestUpdate
+		method RequestUpdateCheck
+		method RecordUpgrade
+		route POST /v1/update
+		route POST /v1/update/check
+		route POST /v1/upgrades`},
+	{"a token, code or secret that SheerGlass makes at random and shows once to its maker: stored only as its hash or sealed (store.Columns random-hash and keyed-hash, TestColumnValuesMatchTheirKind; a webhook secret in the vault)", `
+		method CreateToken
+		method CreateInvite
+		method CreatePlatformInvite
+		method MintJoinToken
+		method RotateWebhookSecret
+		method RotateBoxWebhookSecret
+		method StartDevice
+		method ConsentCode
+		method ConsentDevice
+		method ExchangeCode
+		method RefreshGrant
+		method PollDevice
+		method PendingCode
+		method RegisterClient
+		route POST /v1/tokens
+		route POST /v1/org/invites
+		route POST /v1/platform/invites
+		route POST /v1/join-tokens
+		route POST /v1/notify/channels/{name}/secret
+		route POST /v1/platform/notify/channels/{name}/secret`},
+	{"a password or an authenticator code: hashed with argon2id (accounts.password) or checked and dropped; TestSignInNeverLogsSecrets and TestOAuthPathsNeverLogSecrets (internal/api) keep them out of logs, errors and audit entries", `
+		method SignIn
+		method ConfirmSignIn
+		method Reauthenticate
+		method RotateTOTP
+		method ConfirmRotateTOTP
+		method ResetTOTP
+		method UnlockAccount
+		method SetOperator
+		method AcceptInvite
+		method JoinOrg
+		method SetAccountEmail
+		method VerifyAccountEmail
+		route POST /v1/signin
+		route POST /v1/account/email/verify
+		route POST /v1/account/join
+		route POST /v1/account/totp
+		route POST /v1/account/totp/rotate
+		route POST /v1/account/totp/rotate/confirm
+		route PUT /v1/account/email
+		route POST /v1/invites/accept
+		route POST /v1/platform/accounts/{account}/reset-totp
+		route POST /v1/platform/accounts/{account}/unlock
+		route PUT /v1/platform/accounts/{account}/operator`},
+	{"the same store write as a swept one: a value goes into the vault through secrets.Vault.Set, sealed as SetSecret's (secrets.value_enc, SealedColumns)", `
+		method SetBackupSecret
+		method SetPlatformSecret
+		method FillSecret
+		method RequestSecretFill
+		route PUT /v1/backups/secrets/{name}
+		route PUT /v1/platform/secrets/{name}
+		route POST /v1/apps/{app}/secrets/{name}/fill`},
+	{"the same code as a swept channel write: the URL goes into the vault, only its service and host are shown (notifychannels.go, notify_channels.display; TestChannelSecretNeverShown); a test's answer is redacted (TestOutcomeDetailStaysWhereItIsShown)", `
+		method UpdateChannel
+		method TestChannel
+		method CreateBoxChannel
+		method UpdateBoxChannel
+		method TestBoxChannel
+		route PATCH /v1/notify/channels/{name}
+		route POST /v1/notify/channels/{name}/test
+		route POST /v1/platform/notify/channels
+		route PATCH /v1/platform/notify/channels/{name}
+		route POST /v1/platform/notify/channels/{name}/test`},
+	{"the same code as the swept deploy: a redeploy reads the sealed stored spec and deploys it through deploy() (service_redeploy.go), and its plan only reads", `
+		method Redeploy
+		method PlanRedeploy
+		route POST /v1/apps/{app}/redeploy`},
+	{"a name, a host or a role, each checked by its form and stored as a name (orgs' slug check, hostname.Canonical, authz's role names, the notify rule's fixed kinds; store.Columns public names)", `
+		method CreateOrg
+		method RenameOrg
+		method AssignHost
+		method GrantNode
+		method SetMemberAccess
+		method SetMute
+		method SaveRule
+		method SetDomain
+		route POST /v1/orgs
+		route PATCH /v1/org
+		route PUT /v1/org/members/{account}
+		route PUT /v1/platform/hosts/{host}
+		route PUT /v1/platform/nodes/{node}/grants/{org}
+		route POST /v1/notify/mutes
+		route PUT /v1/notify/rules/{name}
+		route PUT /v1/apps/{app}/domains/{service}`},
+	{"the server's own loops, which no route reaches (methodTable: operatorCheck): they write what swept writes stored, sealed again (SealedColumns), and fixed words", `
+		method AutoUpdate
+		method JobTick
+		method NotifyDeliver
+		method NotifyWatch
+		method RecomposeStale
+		method RecordSelfBackup
+		method RenamePrefixes
+		method ResealAll
+		method SettleApps
+		method SweepOAuth
+		method AuditRefusal`},
+	{"what a node sends: node bodies hold no free text (nodetext.go's intake, plainNodeStrings; TestNodeBodiesHoldNoFreeText, TestPlainNodeStringsAreChecked), and an error is replaced by SheerGlass's own words", `
+		route POST /v1/nodes/{id}/backups
+		route POST /v1/nodes/{id}/cleanup
+		route POST /v1/nodes/{id}/copies/{copy}
+		route POST /v1/nodes/{id}/imports
+		route POST /v1/nodes/{id}/logs/{req}`},
+	{"not yet swept, held meanwhile by their own guards: a move reseals every column (TestRehomeResealsEveryColumn, TestMoveNeverLogsSecrets); an import's spec and result are sealed (imports.spec_enc, result_enc); a copy streams and stores nothing (copy.go's copyTable); a hold keeps its request sealed and masked (approval_holds.masked_request_enc, TestOAuthPathsNeverLogSecrets)", `
+		method MoveApp
+		method Import
+		method CopyOut
+		method ApproveHold
+		route POST /v1/apps/{app}/move
+		route POST /v1/apps/{app}/resources/{resource}/import`},
+}

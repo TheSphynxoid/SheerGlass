@@ -264,6 +264,19 @@ code:
   methods key it (`TestNoUnkeyedHashStored`). A program opens a database with
   `dbOptions` (`TestEveryOpenRewritesOldTexts`): the migration then also
   rewrites the errors from before v0.18.0 (`api.OldText`).
+- `internal/sweep` is the marked-secret sweep. `TestSecretSweep` runs one
+  server, one agent with a fake Docker, and sends a fresh secret marker and a
+  plain one through the features, then searches the raw bytes of `state.db`
+  (free pages included), its `-wal` and `-shm`, both state folders, both logs
+  and every GET route for every form of them (`sweep.Marker.Forms`). A finding
+  outside `allowedSecret` or `allowedPlain` is a bug to fix, not an entry for
+  the list. `TestSweepCoversEveryWrite` keeps every entry of
+  `api.WriteSurface()` (each non-GET route, each method not declared a read)
+  swept or in `notSwept` with the code that keeps secrets out of it: a new
+  write fails it. `TestColumnValuesMatchTheirKind` and
+  `TestNoUnsaltedAuditHash` check the sweep's database against
+  `store.Columns`. `sweep.Search` is also run after a real upgrade and rollback
+  (the release trial).
 - `internal/names`, `internal/api` and `internal/runtime/docker` guard
   names and shared nodes. A Docker object's name is read from its record
   (`objects`) and built only by `internal/names`
