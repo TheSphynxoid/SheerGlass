@@ -1652,8 +1652,9 @@ still has the old name and the changed file would make a second one. Use
 `--update-spec` only when your person agreed to it. Only the name changes, the
 file is replaced whole or not at all, and the commit is left to you. A link to
 a file outside the folder is left alone. The new file is written beside it, so
-that it keeps the folder's access rules: a `.sheerglass-tmp-*` file that a
-crash left there can be deleted.
+that it keeps the folder's access rules, and has the old file's permissions and
+group (or the file is left as it is): a `.sheerglass-tmp-*` file that a crash
+left there can be deleted.
 
 The API's answer says what is left to do in `next`, and in `warning` that the
 new name was another app's before, whose project may still deploy under it. For

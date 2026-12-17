@@ -445,18 +445,13 @@ func TestSpecKeepsTheFoldersRules(t *testing.T) {
 			t.Skipf("icacls: %v %s", err, out)
 		}
 	} else {
-		gs, _ := os.Getgroups()
-		gid := -1
-		for _, g := range gs {
-			if g != os.Getgid() {
-				gid = g
-			}
-		}
-		if gid < 0 {
-			t.Skip("no second group to give the folder")
-		}
-		if err := errors.Join(os.Chown(dir, -1, gid), os.Chmod(dir, 0o2770)); err != nil {
+		gid := secondGroup(t)
+		// os.Chmod sets setgid from os.ModeSetgid, not from 0o2000.
+		if err := errors.Join(os.Chown(dir, -1, gid), os.Chmod(dir, os.ModeSetgid|0o770)); err != nil {
 			t.Skip("the folder's group can't be set: ", err)
+		}
+		if info, err := os.Stat(dir); err != nil || info.Mode()&os.ModeSetgid == 0 {
+			t.Skip("the folder can't be setgid here")
 		}
 	}
 	path := filepath.Join(dir, SpecFile)
@@ -479,6 +474,9 @@ func TestSpecKeepsTheFoldersRules(t *testing.T) {
 	if runtime.GOOS == "windows" && !strings.Contains(before, ":(I)(R)") {
 		t.Skipf("the folder's entry is not inherited here: %s", before)
 	}
+	if runtime.GOOS != "windows" && groupOf(t, path) != groupOf(t, dir) {
+		t.Fatalf("the setgid folder gave a new file the group %d, not its own %d", groupOf(t, path), groupOf(t, dir))
+	}
 	if _, err := changeSpecName(io.Discard, path, []byte(oldSpec), "shop"); err != nil {
 		t.Fatal(err)
 	}
@@ -488,6 +486,51 @@ func TestSpecKeepsTheFoldersRules(t *testing.T) {
 	if runtime.GOOS != "windows" && groupOf(t, path) != groupOf(t, dir) {
 		t.Errorf("the file's group is %d, the folder's %d", groupOf(t, path), groupOf(t, dir))
 	}
+}
+
+// TestSpecKeepsItsGroup: a spec given a group by hand, in a folder with no
+// rule of its own, keeps that group, which its group bits are meant for.
+func TestSpecKeepsItsGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no groups on Windows")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, SpecFile)
+	if err := os.WriteFile(path, []byte(oldSpec), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	gid := secondGroup(t)
+	if err := os.Chown(path, -1, gid); err != nil {
+		t.Skip("the file's group can't be set: ", err)
+	}
+	if groupOf(t, dir) == uint64(gid) {
+		t.Skip("the folder has that group already")
+	}
+	if _, err := changeSpecName(io.Discard, path, []byte(oldSpec), "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != strings.Replace(oldSpec, "storefront", "shop", 1) {
+		t.Errorf("the file is now %q", b)
+	}
+	if got := groupOf(t, path); got != uint64(gid) {
+		t.Errorf("the file's group is %d, was %d", got, gid)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("the file's mode is %v, %v", info.Mode(), err)
+	}
+}
+
+// secondGroup is a group of this process besides its own, or skips the test.
+func secondGroup(t *testing.T) int {
+	t.Helper()
+	gs, _ := os.Getgroups()
+	for _, g := range gs {
+		if g != os.Getgid() {
+			return g
+		}
+	}
+	t.Skip("no second group")
+	return -1
 }
 
 // groupOf is the group of the file at path (not on Windows).

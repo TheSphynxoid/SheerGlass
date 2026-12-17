@@ -163,7 +163,8 @@ func insideFolder(path string) (string, error) {
 }
 
 // replaceFile replaces the file at path, which holds was, with one that
-// holds now and has its permissions: whole, by a rename, or not at all.
+// holds now and has its permissions and group: whole, by a rename, or not at
+// all.
 func replaceFile(path string, was, now []byte) (err error) {
 	// Opened for writing, so that a file that may not be written stays,
 	// though its folder would let it be replaced.
@@ -179,18 +180,18 @@ func replaceFile(path string, was, now []byte) (err error) {
 		return errors.New("it is not a regular file")
 	}
 	// Beside it, so that the new file takes the folder's inherited access
-	// rules (a setgid group, a default ACL, Windows' inherited entries) as the
-	// old one had them; a file moved in from elsewhere keeps that place's.
-	return replaceFrom(filepath.Dir(path), path, info.Mode().Perm(), was, now)
+	// rules (a default ACL, Windows' inherited entries) as the old one had
+	// them; a file moved in from elsewhere keeps that place's.
+	return replaceFrom(filepath.Dir(path), path, info, was, now)
 }
 
 // tmpPrefix starts the name of the temporary file written beside a spec; the
 // docs say that one a crash left can be deleted.
 const tmpPrefix = ".sheerglass-tmp-"
 
-// replaceFrom writes now to a temporary file in dir, with mode, and renames
-// it to path if path still holds was.
-func replaceFrom(dir, path string, mode os.FileMode, was, now []byte) (err error) {
+// replaceFrom writes now to a temporary file in dir, with the permissions and
+// group of old, and renames it to path if path still holds was.
+func replaceFrom(dir, path string, old os.FileInfo, was, now []byte) (err error) {
 	tmp, err := os.CreateTemp(dir, tmpPrefix+"*")
 	if err != nil {
 		return err
@@ -201,7 +202,11 @@ func replaceFrom(dir, path string, mode os.FileMode, was, now []byte) (err error
 		}
 	}()
 	_, err = tmp.Write(now)
-	if err := errors.Join(err, tmp.Sync(), tmp.Close(), os.Chmod(tmp.Name(), mode)); err != nil {
+	if err := errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	// The group first: a change of group may take away a mode's bits.
+	if err := errors.Join(keepGroup(tmp.Name(), old), os.Chmod(tmp.Name(), old.Mode().Perm())); err != nil {
 		return err
 	}
 	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, was) {
