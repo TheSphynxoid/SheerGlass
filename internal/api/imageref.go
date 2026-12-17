@@ -23,11 +23,13 @@ const oddAt = "has an @ that is not followed by a digest (@sha256:...): an image
 	"give the registry's login with the registry.pull_token setting, or docker login on the node"
 
 // newImagesRefusal is why a deploy may not use the images of sp and images (by
-// service), "" when it may. A reference stored before this rule (in the app's
-// stored spec or its latest deployment) is refused too: Docker can't pull it
-// either, and it would be stored again in the clear (deployments.images). The
-// refusal says what to change.
-func newImagesRefusal(_ context.Context, _ *store.Scoped, _ string, _, sp *spec.App, images map[string]string) (string, error) {
+// service), "" when it may. An image with an @ that doesn't start a digest
+// is refused always, stored before this rule (in the app's stored spec or its
+// latest deployment) or not: it would be a user name and a password, Docker
+// can't pull it either, and it would be stored again in the clear
+// (deployments.images). Then the form rule (newNoImages), which lets an
+// image the app had through. The refusal says what to change.
+func newImagesRefusal(ctx context.Context, sc *store.Scoped, app string, prev, sp *spec.App, images map[string]string) (string, error) {
 	bad := func(image string) bool { return !plainImageRef.MatchString(image) }
 	var names []string
 	for name, svc := range sp.Services {
@@ -40,10 +42,10 @@ func newImagesRefusal(_ context.Context, _ *store.Scoped, _ string, _, sp *spec.
 			names = append(names, name)
 		}
 	}
-	if len(names) == 0 {
-		return "", nil
+	if len(names) > 0 {
+		return fmt.Sprintf("the image of service %q %s", shorten(slices.Min(names), maxCode), oddAt), nil
 	}
-	return fmt.Sprintf("the image of service %q %s", slices.Min(names), oddAt), nil
+	return newNoImages(ctx, sc, app, prev, sp, images)
 }
 
 // checkRunImage refuses an image that a run may not be given. "" is no image.

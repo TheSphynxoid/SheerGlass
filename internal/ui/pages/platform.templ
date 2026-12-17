@@ -8,24 +8,14 @@ import (
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
-// PlatformProps is the operator's overview: counts, the accounts that
-// still lack an authenticator, and the update notice. Nothing in it is an
+// PlatformProps is the operator's overview. Nothing in it is an
 // organisation's content.
 type PlatformProps struct {
-	Layout components.LayoutProps
-	// Orgs, Accounts and Pending are the counts of organisations, accounts
-	// and unused, unexpired invites.
-	Orgs, Accounts, Pending int
-	// Missing are the owners, admins and operators without a confirmed
-	// authenticator, by name; the public hostname waits for them.
-	Missing []string
-	// Update says which releases the box could upgrade to, "" when none was
-	// seen; UpdateHref links to the Updates page (empty for an operator of
-	// no organisation, which has no such page).
-	Update, UpdateHref string
+	Layout  components.LayoutProps
+	Figures PlatformFigures
 	// Security is whether the running version has a known security problem.
 	Security *SecurityView
-	CSRF               string
+	CSRF     string
 	// Notice is the answer to setting a box secret.
 	Notice *Notice
 	// BoxSecretNames are the box secrets' names to suggest.
@@ -35,51 +25,23 @@ type PlatformProps struct {
 // PlatformOverview is /platform.
 templ PlatformOverview(p PlatformProps) {
 	@components.Layout(p.Layout) {
-		@components.PageHeader("Platform", "")
-		@SectionNotice(p.Notice, "platform")
-		@components.Stats() {
-			@components.Stat("Organisations", itoa(p.Orgs), "")
-			@components.Stat("Accounts", itoa(p.Accounts), "")
-			@components.Stat("Pending invites", itoa(p.Pending), "")
-		}
-		<section class="panel" aria-labelledby="platform-totp-h">
-			<h2 id="platform-totp-h" class="section-title">Authenticators</h2>
-			if len(p.Missing) == 0 {
-				<p class="panel-note">
-					@components.Badge(components.BadgeOK, "Confirmed")
-					{ " Every owner, admin and operator has confirmed an authenticator." }
-				</p>
-			} else {
-				<p class="panel-note">
-					@components.Badge(components.BadgeWarn, "Missing")
-					{ " These accounts have no confirmed authenticator. The public hostname stays off until they do:" }
-				</p>
-				<ul class="plain-list">
-					for _, n := range p.Missing {
-						<li><b>{ n }</b></li>
-					}
-				</ul>
-				<p class="panel-note"><a href="/platform/accounts">Accounts</a></p>
-			}
-		</section>
-		<section class="panel" aria-labelledby="platform-update-h">
-			<h2 id="platform-update-h" class="section-title">Updates</h2>
-			if p.Update != "" {
-				<p class="panel-note">
-					@components.Badge(components.BadgeWarn, "Update")
-					if p.UpdateHref != "" {
-						{ " " }<a href={ templ.SafeURL(p.UpdateHref) }>{ p.Update }</a>
-					} else {
-						{ " " + p.Update + ". Upgrade from the box with " }<code>sheerglass upgrade</code>{ "." }
-					}
-				</p>
-			} else {
-				<p class="panel-note">No newer release has been seen.</p>
-			}
-			if p.Security != nil {
+		<div class="figures" data-refresh="/platform">
+			<div class="figures-head">
+				<div>
+					@components.PageHeader("Platform", "")
+					<p class="page-lede">Every node and organisation. Only operators see this.</p>
+				</div>
+				@readAt("platform-read", p.Figures.Now)
+			</div>
+			@SectionNotice(p.Notice, "platform")
+			@platformPanels(p.Figures)
+		</div>
+		if p.Security != nil {
+			<section class="panel" aria-labelledby="platform-security-h">
+				<h2 id="platform-security-h" class="section-title">Security</h2>
 				@SecurityStatus(*p.Security)
-			}
-		</section>
+			</section>
+		}
 		@boxSecretsPanel(p.CSRF, p.BoxSecretNames)
 	}
 }

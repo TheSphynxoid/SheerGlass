@@ -47,5 +47,5 @@ func (u *UI) platformRequestCleanup(w http.ResponseWriter, r *http.Request, q *r
 	node := r.PathValue("node")
 	_, err := u.svc.RequestCleanup(r.Context(), q.actor, node)
 	u.platformAnswer(w, r, q, err, "Asked "+node+" to clean up now: it runs at the node's next check.",
-		func(code int, n *pages.Notice) { u.platformCleanupWith(w, r, q, code, n) })
+		u.answerOn(w, r, q, func(code int, n *pages.Notice) { u.platformCleanupWith(w, r, q, code, n) }))
 }

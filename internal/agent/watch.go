@@ -34,6 +34,7 @@ const (
 func (a *Agent) runWatch(ctx context.Context) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	w := &watcher{a: a, clk: a.watchClk(), dirty: make(chan struct{}, 1)}
+	a.watching.Store(w)
 	done := make(chan struct{}, 2)
 	go func() { defer func() { done <- struct{}{} }(); w.watch(ctx) }()
 	go func() { defer func() { done <- struct{}{} }(); w.reports(ctx) }()

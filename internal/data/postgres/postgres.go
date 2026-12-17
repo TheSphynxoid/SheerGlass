@@ -91,7 +91,7 @@ func (d *Driver) Containers(ctx context.Context, nm *names.Table, id store.DataI
 		return nil, nil, err
 	}
 	vol := model.VolumeSpec{
-		Name: nm.Name(names.Volume, name+"-pgdata"), Path: id.Org + "/" + id.Name + "/" + name + "-pgdata", Owner: owner,
+		Name: nm.Name(names.Volume, VolumeRef(name)), Path: id.Org + "/" + id.Name + "/" + name + "-pgdata", Owner: owner,
 	}
 	c := model.Container{
 		Name:  nm.Name(names.Container, name),
@@ -172,7 +172,7 @@ func dataDir(name, version string) (string, error) {
 // password returns the resource's stored password, generating it the first
 // time. Only a missing secret leads to Generate; other errors are returned.
 func (d *Driver) password(ctx context.Context, org, app, name string) (string, error) {
-	sn := strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_PASSWORD"
+	sn := PasswordSecret(name)
 	if !secretRe.MatchString(sn) {
 		return "", fmt.Errorf("resource %q: password secret name %q must match %s", name, sn, secretRe)
 	}
@@ -188,6 +188,15 @@ func (d *Driver) password(ctx context.Context, org, app, name string) (string, e
 	}
 	return pw, nil
 }
+
+// PasswordSecret is the name of the app secret that holds the password of
+// resource name.
+func PasswordSecret(name string) string {
+	return strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_PASSWORD"
+}
+
+// VolumeRef is what the data volume of resource name is recorded under.
+func VolumeRef(name string) string { return name + "-pgdata" }
 
 // Image is the image a postgres resource of version runs (spec
 // resources.<name>.postgres): image cleanup keeps it by this ref.

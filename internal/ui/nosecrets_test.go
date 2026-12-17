@@ -37,58 +37,64 @@ const sweepRunID = "rn-00000000000000f0"
 // no-secrets sweep. A task that adds a GET route adds its entry;
 // TestNoSecretsInPages fails without it.
 var readRoutes = map[string]string{
-	"GET /{$}":                     "/",
-	"GET /events/overview":         "/events/overview",
-	"GET /apps":                    "/apps",
-	"GET /apps/{app}":              "/apps/galerie",
-	"GET /apps/{app}/deployments":  "/apps/galerie/deployments",
-	"GET /apps/{app}/domains":      "/apps/galerie/domains",
-	"GET /apps/{app}/env":          "/apps/galerie/env",
-	"GET /apps/{app}/resources":    "/apps/galerie/resources",
-	"GET /apps/{app}/backups":      "/apps/galerie/backups",
-	"GET /apps/{app}/logs":         "/apps/galerie/logs?service=api",
-	"GET /apps/{app}/settings":     "/apps/galerie/settings",
-	"GET /apps/{app}/audit":        "/apps/galerie/audit",
-	"GET /apps/{app}/runs":         "/apps/galerie/runs",
-	"GET /apps/{app}/runs/{id}":    "/apps/galerie/runs/" + sweepRunID,
-	"GET /apps/{app}/events":       "/apps/galerie/events",
-	"GET /apps/{app}/logs/stream":  "/apps/galerie/logs/stream?service=api&since=1h",
-	"GET /apps/{app}/metrics.json": "/apps/galerie/metrics.json?range=1h",
-	"GET /apps/{app}/move":         "/apps/galerie/move",
-	"GET /audit":                   "/audit",
-	"GET /logs":                    "/logs",
-	"GET /logs/stream":             "/logs/stream?app=galerie&since=1h",
-	"GET /logs/metrics.json":       "/logs/metrics.json?app=galerie&range=1h",
-	"GET /sign-in":                 "/sign-in",
-	"GET /secrets":                 "/secrets",
-	"GET /nodes":                   "/nodes",
-	"GET /backups":                 "/backups",
-	"GET /dns":                     "/dns",
-	"GET /settings":                "/settings",
-	"GET /settings/updates":        "/settings/updates",
-	"GET /settings/updates/status": "/settings/updates/status",
-	"GET /settings/updates/check":  "/settings/updates/check",
-	"GET /settings/{group}":        "/settings/cloudflare",
-	"GET /members":                 "/members",
-	"GET /tokens":                  "/tokens",
-	"GET /notify":                  "/notify",
-	"GET /notifications":           "/notifications",
-	"GET /approvals":               "/approvals",
-	"GET /account":                 "/account",
-	"GET /account/email/verify":    "/account/email/verify",
-	"GET /invite":                  "/invite",
-	"GET /invite/{code}":           "/invite/sample-invite-code",
-	"GET /enrol":                   "/enrol",
-	"GET /platform":                "/platform",
-	"GET /platform/orgs":           "/platform/orgs",
-	"GET /platform/orgs/{slug}":    "/platform/orgs/" + fixtureOrg,
-	"GET /platform/accounts":       "/platform/accounts",
-	"GET /platform/audit":          "/platform/audit",
-	"GET /platform/nodes":          "/platform/nodes",
-	"GET /platform/hosts":          "/platform/hosts",
-	"GET /platform/notify":         "/platform/notify",
-	"GET /platform/cleanup":        "/platform/cleanup",
-	"GET /platform/encryption":     "/platform/encryption",
+	"GET /{$}":                              "/",
+	"GET /events/overview":                  "/events/overview",
+	"GET /apps":                             "/apps",
+	"GET /apps/{app}":                       "/apps/galerie",
+	"GET /apps/{app}/deployments":           "/apps/galerie/deployments",
+	"GET /apps/{app}/domains":               "/apps/galerie/domains",
+	"GET /apps/{app}/env":                   "/apps/galerie/env",
+	"GET /apps/{app}/resources":             "/apps/galerie/resources",
+	"GET /apps/{app}/backups":               "/apps/galerie/backups",
+	"GET /apps/{app}/logs":                  "/apps/galerie/logs?service=api",
+	"GET /apps/{app}/settings":              "/apps/galerie/settings",
+	"GET /apps/{app}/audit":                 "/apps/galerie/audit",
+	"GET /apps/{app}/runs":                  "/apps/galerie/runs",
+	"GET /apps/{app}/runs/{id}":             "/apps/galerie/runs/" + sweepRunID,
+	"GET /apps/{app}/events":                "/apps/galerie/events",
+	"GET /apps/{app}/logs/stream":           "/apps/galerie/logs/stream?service=api&since=1h",
+	"GET /apps/{app}/metrics.json":          "/apps/galerie/metrics.json?range=1h",
+	"GET /apps/{app}/move":                  "/apps/galerie/move",
+	"GET /apps/{app}/remove":                "/apps/fresh/remove",
+	"GET /apps/{app}/secrets/{name}/delete": "/apps/galerie/secrets/SESSION_SECRET/delete",
+	"GET /secrets/{name}/delete":            "/secrets/OLD_TARGET_PASSWORD/delete",
+	"GET /secrets/box/{name}/delete":        "/secrets/box/TUNNEL_TOKEN/delete",
+	"GET /audit":                            "/audit",
+	"GET /logs":                             "/logs",
+	"GET /logs/stream":                      "/logs/stream?app=galerie&since=1h",
+	"GET /logs/metrics.json":                "/logs/metrics.json?app=galerie&range=1h",
+	"GET /sign-in":                          "/sign-in",
+	"GET /secrets":                          "/secrets",
+	"GET /nodes":                            "/nodes",
+	"GET /backups":                          "/backups",
+	"GET /dns":                              "/dns",
+	"GET /settings":                         "/settings",
+	"GET /settings/updates":                 "/settings/updates",
+	"GET /settings/updates/status":          "/settings/updates/status",
+	"GET /settings/updates/check":           "/settings/updates/check",
+	"GET /settings/{group}":                 "/settings/cloudflare",
+	"GET /members":                          "/members",
+	"GET /tokens":                           "/tokens",
+	"GET /notify":                           "/notify",
+	"GET /notifications":                    "/notifications",
+	"GET /notifications/unread":             "/notifications/unread",
+	"GET /approvals":                        "/approvals",
+	"GET /account":                          "/account",
+	"GET /account/email/verify":             "/account/email/verify",
+	"GET /invite":                           "/invite",
+	"GET /invite/{code}":                    "/invite/sample-invite-code",
+	"GET /enrol":                            "/enrol",
+	"GET /platform":                         "/platform",
+	"GET /platform/orgs":                    "/platform/orgs",
+	"GET /platform/orgs/{slug}":             "/platform/orgs/" + fixtureOrg,
+	"GET /platform/accounts":                "/platform/accounts",
+	"GET /platform/audit":                   "/platform/audit",
+	"GET /platform/nodes":                   "/platform/nodes",
+	"GET /platform/nodes/{node}":            "/platform/nodes/box",
+	"GET /platform/hosts":                   "/platform/hosts",
+	"GET /platform/notify":                  "/platform/notify",
+	"GET /platform/cleanup":                 "/platform/cleanup",
+	"GET /platform/encryption":              "/platform/encryption",
 }
 
 // moreReadPaths are further samples of routes in readRoutes that the sweep
@@ -96,6 +102,16 @@ var readRoutes = map[string]string{
 var moreReadPaths = map[string][]string{
 	"GET /apps/{app}/move":  {"/apps/galerie/move?to=nosuch&name=perline"},
 	"GET /settings/{group}": {"/settings/general", "/settings/ingress", "/settings/backups", "/settings/telemetry", "/settings/sizes"},
+}
+
+// seedRead stores what some of readRoutes' samples need beside the fixture.
+func (f *secretsFixture) seedRead(t *testing.T) {
+	t.Helper()
+	for _, x := range [][2]string{{backup.PlatformApp, "OLD_TARGET_PASSWORD"}, {backup.PlatformApp, "TUNNEL_TOKEN"}, {"fresh", "API_KEY"}} {
+		if _, err := f.svc.SetSecret(context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI), x[0], x[1], f.secretValues["backup password"]); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // sseDeadline bounds the wait for a stream's first event once the stream
@@ -351,6 +367,7 @@ func TestNodeErrorsNeverShowSecrets(t *testing.T) {
 	if err := f.node.Report(ctx, f.nodeID, rep); err != nil {
 		t.Fatal(err)
 	}
+	f.seedRead(t)
 	for key, path := range readRoutes {
 		req, err := http.NewRequest(http.MethodGet, f.hs.URL+path, nil)
 		if err != nil {
@@ -371,6 +388,7 @@ func TestNodeErrorsNeverShowSecrets(t *testing.T) {
 // No secret value ever appears in a page, fragment, header or event.
 func TestNoSecretsInPages(t *testing.T) {
 	f := newSecretsFixture(t)
+	f.seedRead(t)
 
 	// Every GET route has a sample, and every sample is a route.
 	have := map[string]bool{}
@@ -480,6 +498,18 @@ func TestNoSecretsInPages(t *testing.T) {
 		}
 	}
 
+	// The theme form has no parity row: a secret typed in either field is
+	// refused or dropped, never answered.
+	for kind, v := range f.secretValues {
+		for _, form := range []url.Values{{"theme": {v}}, {"theme": {"light"}, "back": {v}}, {"theme": {"light"}, "back": {"/apps?q=" + url.QueryEscape(v)}}} {
+			res := f.post(t, "/theme", form)
+			b, _ := io.ReadAll(res.Body)
+			for _, l := range f.leaks(served{status: res.StatusCode, header: res.Header, body: string(b)}) {
+				t.Errorf("POST /theme with the %s typed in: %s", kind, l)
+			}
+		}
+	}
+
 	// With telemetry on the log and metrics routes answer real content.
 	saveSettings(t, f, fakeTelemetry(t, []string{"started", "request served"}))
 	sweep("telemetry on")
@@ -520,21 +550,26 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 			form: url.Values{"v.cloudflare.api_token": {cf}, "v.cloudflare.account_id": {"not an id!"}}},
 		"POST /settings/{group}": {path: "/settings/cloudflare",
 			form: url.Values{"v.cloudflare.api_token": {cf}, "v.cloudflare.account_id": {"not an id!"}}},
-		"POST /settings/updates":            {form: url.Values{"version": {"not-a-version"}}},
-		"POST /settings/updates/check":      {},
-		"POST /apps/{app}/env":              {form: url.Values{"service": {"web"}, "name": {"bad name!"}, "value": {app}}},
-		"POST /apps/{app}/env/reset":        {form: url.Values{"name": {"web.NO_SUCH_VAR"}}},
-		"POST /apps/{app}/secrets":          {form: url.Values{"name": {"bad name!"}, "value": {app}}},
-		"POST /secrets/{app}":               {form: url.Values{"name": {"bad name!"}, "value": {app}}},
-		"POST /nodes/join-token":            {form: url.Values{"replace": {"no-such-node"}}},
-		"POST /apps/{app}/backups/run":      {form: url.Values{"resource": {"nosuch"}}},
-		"POST /apps/{app}/backups/check":    {form: url.Values{"resource": {"nosuch"}}},
-		"POST /backups/run":                 {form: url.Values{"app": {"galerie"}, "resource": {"nosuch"}}},
-		"POST /backups/check":               {form: url.Values{"app": {"galerie"}, "resource": {"nosuch"}}},
-		"POST /backups/secrets":             {form: url.Values{"name": {"bad name!"}, "value": {app}}},
-		"POST /apps/{app}/redeploy/preview": {form: url.Values{"deployment_id": {"no-such-deployment"}}},
-		"POST /apps/{app}/redeploy":         {form: url.Values{"deployment_id": {"no-such-deployment"}}},
-		"POST /dns/delete":                  {form: url.Values{"zone": {"no-such-zone"}, "id": {cf}, "confirm": {"yes"}}},
+		"POST /settings/updates":                 {form: url.Values{"version": {"not-a-version"}}},
+		"POST /settings/updates/check":           {},
+		"POST /apps/{app}/env":                   {form: url.Values{"service": {"web"}, "name": {"bad name!"}, "value": {app}}},
+		"POST /apps/{app}/env/reset":             {form: url.Values{"name": {"web.NO_SUCH_VAR"}}},
+		"POST /apps/{app}/env/confirm":           {form: url.Values{"name": {"bad name!"}}},
+		"POST /apps/{app}/secrets":               {form: url.Values{"name": {"bad name!"}, "value": {app}}},
+		"POST /secrets/{app}":                    {form: url.Values{"name": {"bad name!"}, "value": {app}}},
+		"POST /apps/{app}/secrets/{name}/delete": {path: "/apps/galerie/secrets/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
+		"POST /apps/{app}/remove":                {path: "/apps/galerie/remove", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
+		"POST /secrets/{name}/delete":            {path: "/secrets/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
+		"POST /secrets/box/{name}/delete":        {path: "/secrets/box/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
+		"POST /nodes/join-token":                 {form: url.Values{"replace": {"no-such-node"}}},
+		"POST /apps/{app}/backups/run":           {form: url.Values{"resource": {"nosuch"}}},
+		"POST /apps/{app}/backups/check":         {form: url.Values{"resource": {"nosuch"}}},
+		"POST /backups/run":                      {form: url.Values{"app": {"galerie"}, "resource": {"nosuch"}}},
+		"POST /backups/check":                    {form: url.Values{"app": {"galerie"}, "resource": {"nosuch"}}},
+		"POST /backups/secrets":                  {form: url.Values{"name": {"bad name!"}, "value": {app}}},
+		"POST /apps/{app}/redeploy/preview":      {form: url.Values{"deployment_id": {"no-such-deployment"}}},
+		"POST /apps/{app}/redeploy":              {form: url.Values{"deployment_id": {"no-such-deployment"}}},
+		"POST /dns/delete":                       {form: url.Values{"zone": {"no-such-zone"}, "id": {cf}, "confirm": {"yes"}}},
 		// A host is not a secret, so none is typed in: an unknown service.
 		"POST /apps/{app}/domains/preview": {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}}},
 		"POST /apps/{app}/domains":         {form: url.Values{"service": {"nosuch"}, "host": {"x.example.com"}, "confirm": {"yes"}}},

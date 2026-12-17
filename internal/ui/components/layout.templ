@@ -15,7 +15,7 @@ type LayoutProps struct {
 	Context *NavContext
 	Org     string // the organisation's name
 	Node    string // empty: the breadcrumb shows the org only
-	// Account is the signed-in account's name, shown by the sign-out menu;
+	// Account is the signed-in account's name, shown by the account menu;
 	// Orgs are the organisations it is a member of, for the switcher (shown
 	// when there is more than one).
 	Account string
@@ -55,9 +55,13 @@ type LayoutProps struct {
 	// NoSettings drops Settings from the sidebar: the session lacks one of
 	// the /settings route's permissions (settings.read, app.read, org.read).
 	NoSettings bool
+	// NoLogs drops Logs from the sidebar: the session reads no app logs (a
+	// viewer).
+	NoLogs bool
 	// Unread is how many of the person's notifications are unread: the
-	// bell in the top bar shows it (nothing at 0, "99+" above 99).
-	Unread int
+	// bell in the top bar, the sidebar's Notifications and the tab's title
+	// show it (nothing at 0, "99+" above 99).
+	Unread Unread
 }
 
 // SecurityBanner says which known security problem this server has, and
@@ -76,10 +80,16 @@ type OrgChoice struct {
 // Document is the HTML document: the head with the embedded assets, and
 // the page (children) in the body. csrf, when set, goes into a meta tag
 // app.js reads; the CSP forbids inline script, so there is no other way
-// to hand it over.
+// to hand it over. A theme the browser chose is set on <html>; for System
+// there is no attribute and the stylesheet follows the computer.
 templ Document(title string, assets AssetPaths, csrf string) {
 	<!DOCTYPE html>
-	<html lang="en">
+	<html
+		lang="en"
+		if theme := ViewOf(ctx).Theme; theme != "system" {
+			data-theme={ theme }
+		}
+	>
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -109,13 +119,13 @@ templ Document(title string, assets AssetPaths, csrf string) {
 // Layout is the app shell: the sidebar, the top bar and the page
 // (children) below it.
 templ Layout(p LayoutProps) {
-	@Document(p.Title, p.Assets, p.CSRF) {
+	@Document(p.Unread.Title(p.Title), p.Assets, p.CSRF) {
 		<a class="skip-link" href="#main">Skip to content</a>
 		<div class="shell">
 			if p.Context != nil {
 				@ContextSidebar(*p.Context, p.Version)
 			} else {
-				@SidebarFor(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.AppScoped, p.NoSettings, p.Pending)
+				@SidebarUnread(p.Active, p.Version, p.Operator, p.PlatformOnly, p.Public, p.AppScoped, p.NoSettings, p.NoLogs, p.Pending, p.Unread)
 			}
 			<div class="shell-main">
 				@Topbar(p)
@@ -130,13 +140,14 @@ templ Layout(p LayoutProps) {
 					<div class="banner banner-warn" role="status" data-update-notice>
 						@Badge(BadgeWarn, "Update")
 						<div class="banner-text">
-							<a href="/settings/updates">{ p.UpdateNotice + " — Update" }</a>
+							<a class="text-link" href="/settings/updates">{ p.UpdateNotice + " — Update" }</a>
 						</div>
 					</div>
 				}
 				<main id="main" class="content" tabindex="-1">
 					{ children... }
 				</main>
+				@Toasts()
 			</div>
 		</div>
 	}

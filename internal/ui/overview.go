@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -227,6 +228,21 @@ func (u *UI) overviewBody(ctx context.Context, a api.Actor, csrf string) (pages.
 		}
 		b.Apps = append(b.Apps, row)
 	}
+	// An app never deployed is in the list, and in no figure above.
+	// Its name is all there is to it: Apps would read every app's spec and
+	// deployment again.
+	never, err := u.svc.UndeployedApps(ctx, a)
+	if err != nil {
+		return b, err
+	}
+	for _, name := range never {
+		if !slices.Contains(names, name) {
+			row := pages.AppRow{Name: name, Href: "/apps/" + name, Domain: "—", Memory: "—", LastBackup: "—"}
+			row.StatusKind, row.Status = components.StatusNotDeployed.Badge()
+			b.Apps = append(b.Apps, row)
+		}
+	}
+	slices.SortStableFunc(b.Apps, func(x, y pages.AppRow) int { return strings.Compare(x.Name, y.Name) })
 	return b, nil
 }
 
@@ -326,23 +342,25 @@ func lastBackup(bs []api.BackupStatus, app string) string {
 func appStatus(a api.AppStatus, st api.AppContainers) (components.BadgeKind, string) {
 	switch api.DeriveAppStatus(a.LatestDeployment, st) {
 	case api.StatusNone:
-		return components.BadgeNeutral, "Not deployed"
+		return components.StatusNotDeployed.Badge()
 	case api.StatusDeploying:
-		return components.BadgeAccent, "Deploying"
+		return components.StatusDeploying.Badge()
 	case api.StatusFailed:
-		return components.BadgeErr, "Failed"
+		return components.StatusFailed.Badge()
 	case api.StatusUnknown:
 		if st.Unknown {
-			return components.BadgeNeutral, "Unknown"
+			return components.StatusUnknown.Badge()
 		}
-		return components.BadgeNeutral, "Waiting"
+		return components.StatusWaiting.Badge()
 	case api.StatusDegraded:
 		if st.Failed > 0 {
-			return components.BadgeErr, "Unhealthy"
+			return components.StatusUnhealthy.Badge()
 		}
-		return components.BadgeWarn, "Restarting"
+		return components.StatusRestarting.Badge()
+	case api.StatusRunning:
+		return components.StatusRunning.Badge()
 	}
-	return components.BadgeOK, "Running"
+	return components.StatusUnknown.Badge()
 }
 
 // lastValue is the last real sample of v.

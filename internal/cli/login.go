@@ -110,6 +110,12 @@ func (c *CLI) signedIn(res api.SignInResponse, tokenFile string) error {
 	}
 	fmt.Fprintf(c.Stdout, "signed in as %s to %s (%s) until %s; token written to %s\n",
 		res.Account, res.Org.Slug, res.Org.Name, when(res.ExpiresAt), tokenFile)
+	c.otherOrgs(res)
+	return nil
+}
+
+// otherOrgs names the account's organisations but res's, to switch to.
+func (c *CLI) otherOrgs(res api.SignInResponse) {
 	var others []string
 	for _, o := range res.Orgs {
 		if o.ID != res.Org.ID {
@@ -119,7 +125,6 @@ func (c *CLI) signedIn(res api.SignInResponse, tokenFile string) error {
 	if len(others) > 0 {
 		fmt.Fprintf(c.Stdout, "your other organisations: %s (sheerglass org use <slug>)\n", strings.Join(others, ", "))
 	}
-	return nil
 }
 
 // login asks for the account's name, password and code, signs in to the
@@ -259,7 +264,55 @@ func (c *CLI) orgUse(ctx context.Context, args []string) error {
 	if len(pos) != 1 {
 		return f.usageError()
 	}
+	if done, err := c.switchOrg(ctx, f, pos[0]); done {
+		return err
+	}
 	return c.signIn(ctx, f, pos[0], false)
+}
+
+// switchOrg moves the sign-in in the token file to the organisation slug,
+// as the web UI's switcher does, and reports whether it is done (or was
+// refused for good). A server that is older, a token that can't switch or a
+// sign-in that ended leave it to signing in again, which it says.
+func (c *CLI) switchOrg(ctx context.Context, f *flags, slug string) (bool, error) {
+	cfg, err := c.config(f)
+	if err != nil {
+		return true, err
+	}
+	tf, err := readTokenFile(cfg.TokenFile)
+	if err != nil || tf.Refresh != "" {
+		return false, nil // not signed in, or an agent's token: sign in
+	}
+	cl, err := c.apiClient(cfg, tf.Access)
+	if err != nil {
+		return true, err
+	}
+	res, err := cl.SwitchOrg(ctx, slug)
+	var ae *api.Error
+	switch {
+	case err == nil:
+		if err := writeToken(cfg.TokenFile, res.Token); err != nil {
+			return true, err
+		}
+		fmt.Fprintf(c.Stdout, "switched to %s (%s), signed in as %s until %s; token written to %s\n",
+			res.Org.Slug, res.Org.Name, res.Account, when(res.ExpiresAt), cfg.TokenFile)
+		c.otherOrgs(res)
+		return true, nil
+	case !errors.As(err, &ae):
+		return true, err
+	case ae.Status == http.StatusConflict:
+		fmt.Fprintf(c.Stdout, "already signed in to %s\n", slug)
+		return true, nil
+	case ae.Code == api.CodeUnknownRoute:
+		fmt.Fprintln(c.Stderr, "this server can't switch a sign-in (it is older than v0.19.0): sign in to "+slug+" instead")
+	case ae.Status == http.StatusForbidden:
+		fmt.Fprintln(c.Stderr, "this token can't switch organisation (only a sign-in's can, from sheerglass login): sign in to "+slug+" instead")
+	case ae.Status == http.StatusUnauthorized:
+		fmt.Fprintln(c.Stderr, "the sign-in has ended: sign in to "+slug+" again")
+	default:
+		return true, err
+	}
+	return false, nil
 }
 
 func (c *CLI) signIn(ctx context.Context, f *flags, org string, confirm bool) error {

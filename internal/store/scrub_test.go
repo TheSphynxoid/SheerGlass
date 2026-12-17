@@ -56,7 +56,7 @@ func filesHold(t *testing.T, path string, texts ...string) []string {
 }
 
 // usedCopy is a fixture that was used: values were replaced and rows deleted,
-// as by releases before v0.19.0, which overwrote nothing. It returns texts that
+// as by releases before v0.20.0, which overwrote nothing. It returns texts that
 // only the old database may have.
 func usedCopy(t *testing.T, version string) (path string, gone []string) {
 	t.Helper()

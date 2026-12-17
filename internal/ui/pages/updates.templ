@@ -89,6 +89,8 @@ type UpdatesProps struct {
 	CSRF   string
 	View   UpdateView
 	Notice *Notice
+	// Elsewhere says where updates are, for another organisation.
+	Elsewhere *UpdatesWhere
 }
 
 // Updates shows the running and the latest release, the last attempt, the
@@ -96,6 +98,7 @@ type UpdatesProps struct {
 templ Updates(p UpdatesProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Updates", "")
+		@UpdatesElsewhere(p.Elsewhere)
 		if p.View.Owner {
 			<nav class="tabs" aria-label="Settings groups">
 				<a class="tab" href="/settings/general">Settings</a>
@@ -147,11 +150,11 @@ templ Updates(p UpdatesProps) {
 					<dt>Automatic patch updates</dt>
 					<dd>
 						if p.View.AutoPatch {
-							@components.Badge(components.BadgeOK, "On")
+							@components.StatusBadge(components.StatusOn)
 						} else {
-							@components.Badge(components.BadgeNeutral, "Off")
+							@components.StatusBadge(components.StatusOff)
 						}
-						<a href="/settings/general">Change in Settings</a>
+						<a class="link" href="/settings/general">Change in Settings</a>
 						if p.View.AutoPaused != "" {
 							<p class="panel-note">{ p.View.AutoPaused }</p>
 						}
@@ -313,7 +316,7 @@ templ updateStatusBody(v UpdateView) {
 		}
 	} else if v.Pending != "" {
 		<p>
-			@components.Badge(components.BadgeAccent, "Requested")
+			@components.StatusBadge(components.StatusRequested)
 			<code>{ v.Pending }</code>
 		</p>
 		if v.StuckHint != "" {

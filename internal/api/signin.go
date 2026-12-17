@@ -812,24 +812,13 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 	}
 	now := s.now()
 	out := SignInResponse{Token: tok, Account: acc.Name, Org: o, Orgs: res.Orgs, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
-	name := "signin " + now.UTC().Format(time.RFC3339)
+	name := signInPrefix + now.UTC().Format(time.RFC3339)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		own := s.systemScope(o.ID).In(tx)
-		// A member's row is needed (as for every access load); the scopes
-		// come from its bindings, never members.role, which is empty for a
-		// member whose roles are all on apps.
-		if _, err := own.Member(ctx, acc.ID); err != nil {
-			return err
-		}
-		bs, err := own.Bindings(ctx, acc.ID)
+		// The role still clamps an operator's org perms (Clamp).
+		scopes, err := signInScopes(ctx, own, acc)
 		if err != nil {
 			return err
-		}
-		scopes := boundScopes(bs)
-		if acc.Operator && !slices.Contains(scopes, string(ScopeAdmin)) {
-			// The operator's powers ride on the admin scope (tokenPrincipal);
-			// the role still clamps the org perms (Clamp).
-			scopes = append(scopes, string(ScopeAdmin))
 		}
 		if len(scopes) == 0 {
 			return serviceErr(KindForbidden, "forbidden: your role in %q allows no token", o.Slug)

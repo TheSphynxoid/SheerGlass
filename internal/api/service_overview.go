@@ -176,6 +176,11 @@ func (s *Service) BackupNights(ctx context.Context, a Actor, n int, now time.Tim
 // stale reports: what it last said about its containers is not shown.
 const NodeOnlineWithin = 2 * time.Minute
 
+// nodeOnline reports whether n was seen within NodeOnlineWithin of now.
+func nodeOnline(n store.Node, now time.Time) bool {
+	return !n.LastSeen.IsZero() && now.Sub(n.LastSeen) < NodeOnlineWithin
+}
+
 // NodeContainer is one managed container as a node last reported it. App
 // is the app it belongs to ("" for containers of no app: the platform's
 // own, or from a spec that is gone).
@@ -253,7 +258,7 @@ func (s *Service) onlineNodes(ctx context.Context, org string, now time.Time) (m
 	}
 	out := map[string]bool{}
 	for _, n := range nodes {
-		if !n.LastSeen.IsZero() && now.Sub(n.LastSeen) < NodeOnlineWithin {
+		if nodeOnline(n, now) {
 			out[n.ID] = true
 		}
 	}
@@ -464,7 +469,9 @@ func (s *Service) appContainerStates(ctx context.Context, sc *store.Scoped) (map
 // ContainerCounts is how many containers are running, restarting or
 // failed.
 type ContainerCounts struct {
-	Running, Restarting, Failed int
+	Running    int `json:"running"`
+	Restarting int `json:"restarting"`
+	Failed     int `json:"failed"`
 }
 
 // CountContainers classifies cs: restarting is docker's "restarting";

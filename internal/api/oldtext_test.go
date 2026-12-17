@@ -210,7 +210,7 @@ func TestUpgradeFromV0174(t *testing.T) {
 	}
 }
 
-// A run's entry from before v0.19.0 is shown with its program, as a new one
+// A run's entry from before v0.20.0 is shown with its program, as a new one
 // is, to everyone who reads the log. What is stored stays, and verifies.
 func TestOldRunEntriesShowNoCommand(t *testing.T) {
 	st := upgraded(t, oldDB(t, "v0_18_0", func(func(string, ...any), int64) {}))

@@ -57,7 +57,8 @@ type UI struct {
 	// every and heartbeat are how often the Overview stream re-renders and
 	// sends a comment; spark shares metrics series between its clients.
 	every, heartbeat time.Duration
-	shutdown         <-chan struct{} // nil: never
+	now              func() time.Time // what a relative time counts from
+	shutdown         <-chan struct{}  // nil: never
 	spark            sparkCache
 	// series fetches the Overview's sparkline series; nil is the
 	// service's MetricsSeries (a test records what is asked).
@@ -80,6 +81,9 @@ type UI struct {
 	// path is never hidden.
 	unserved    map[string]map[string]bool
 	servedPaths map[string]bool
+	// pages are the mux patterns ("GET /apps/{app}") of the signed-in pages
+	// this surface serves: where localPage may send a browser.
+	pages map[string]bool
 }
 
 // Route is one UI route: an HTTP method and a ServeMux pattern.
@@ -103,9 +107,10 @@ const (
 	sameOrigin
 	// page routes need a session.
 	page
-	// stream routes are page routes for event streams: a session, checked
-	// without touching it, so a stream (and its reconnects) never keeps an
-	// idle session alive.
+	// stream routes are page routes for event streams, and for what a page
+	// asks by itself: a session, checked without touching it, so a page left
+	// open (its stream, the reconnects, its questions) never keeps an idle
+	// session alive.
 	stream
 	// action routes change state: a session, the CSRF token and the
 	// Origin.
@@ -267,17 +272,23 @@ var routes = []struct {
 	// organisation: the box's), and their mutes in the session's
 	// organisation (a member's: the service checks it).
 	{Route{http.MethodGet, "/notifications", api.ClassPublic}, page, needSession, (*UI).inboxPage},
+	// Their unread count, which every page asks again now and then: a
+	// stream route, so that a page left open keeps no session alive.
+	{Route{http.MethodGet, "/notifications/unread", api.ClassPublic}, stream, needSession, (*UI).unreadNow},
 	{Route{http.MethodPost, "/notifications/read", api.ClassPublic}, action, needSession, (*UI).markRead},
 	{Route{http.MethodPost, "/notifications/mutes", api.ClassPublic}, action, needMember, (*UI).setMute},
 	{Route{http.MethodPost, "/notifications/mutes/{id}/delete", api.ClassPublic}, action, needMember, (*UI).deleteMute},
 	{Route{http.MethodPost, "/sign-out", api.ClassPublic}, action, needSession, (*UI).signOut},
 	{Route{http.MethodPost, "/sign-out-everywhere", api.ClassPublic}, action, needSession, (*UI).signOutEverywhere},
+	// This browser's theme, a cookie: any session's.
+	{Route{http.MethodPost, "/theme", api.ClassPublic}, action, needSession, (*UI).setTheme},
 	{Route{http.MethodGet, "/platform", api.ClassPrivate}, platform, needPlatform, (*UI).platformOverview},
 	{Route{http.MethodGet, "/platform/orgs", api.ClassPrivate}, platform, needPlatform, (*UI).platformOrgsPage},
 	{Route{http.MethodGet, "/platform/orgs/{slug}", api.ClassPrivate}, platform, needPlatform, (*UI).platformOrgPage},
 	{Route{http.MethodGet, "/platform/accounts", api.ClassPrivate}, platform, needPlatform, (*UI).platformAccountsPage},
 	{Route{http.MethodGet, "/platform/audit", api.ClassPrivate}, platform, needPlatform, (*UI).platformAuditPage},
 	{Route{http.MethodGet, "/platform/nodes", api.ClassPrivate}, platform, needPlatform, (*UI).platformNodesPage},
+	{Route{http.MethodGet, "/platform/nodes/{node}", api.ClassPrivate}, platform, needPlatform, (*UI).platformNodePage},
 	{Route{http.MethodPost, "/platform/nodes/{node}/grant", api.ClassPrivate}, platform, needPlatform, (*UI).platformGrantNode},
 	{Route{http.MethodPost, "/platform/nodes/{node}/revoke", api.ClassPrivate}, platform, needPlatform, (*UI).platformRevokeNode},
 	{Route{http.MethodGet, "/platform/hosts", api.ClassPrivate}, platform, needPlatform, (*UI).platformHostsPage},
@@ -306,7 +317,7 @@ var routes = []struct {
 	{Route{http.MethodGet, "/apps/{app}/env", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appEnvPage},
 	{Route{http.MethodGet, "/apps/{app}/resources", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appResourcesPage},
 	{Route{http.MethodGet, "/apps/{app}/backups", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appBackupsPage},
-	{Route{http.MethodGet, "/apps/{app}/logs", api.ClassPublic}, page, needsApp(authz.AppRead, authz.LogsRead, authz.EnvRead, authz.AuditRead), (*UI).appLogsPage},
+	{Route{http.MethodGet, "/apps/{app}/logs", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appLogsPage},
 	{Route{http.MethodGet, "/apps/{app}/settings", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appSettingsPage},
 	{Route{http.MethodGet, "/apps/{app}/audit", api.ClassPublic}, page, needsApp(authz.AppRead, authz.AuditRead, authz.EnvRead), (*UI).appAuditPage},
 	{Route{http.MethodGet, "/apps/{app}/runs", api.ClassPublic}, page, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).appRunsPage},
@@ -321,7 +332,10 @@ var routes = []struct {
 	{Route{http.MethodGet, "/logs/metrics.json", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).logsMetrics},
 	{Route{http.MethodPost, "/apps/{app}/env", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setEnv},
 	{Route{http.MethodPost, "/apps/{app}/env/reset", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).resetEnv},
+	{Route{http.MethodPost, "/apps/{app}/env/confirm", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).confirmEnv},
 	{Route{http.MethodPost, "/apps/{app}/secrets", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setSecret},
+	{Route{http.MethodGet, "/apps/{app}/secrets/{name}/delete", api.ClassPublic}, page, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deleteSecretPage},
+	{Route{http.MethodPost, "/apps/{app}/secrets/{name}/delete", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deleteSecret},
 	{Route{http.MethodPost, "/apps/{app}/backups/run", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).backupRun},
 	{Route{http.MethodPost, "/apps/{app}/backups/check", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).backupCheck},
 	{Route{http.MethodPost, "/apps/{app}/redeploy/preview", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).redeployPreview},
@@ -346,6 +360,8 @@ var routes = []struct {
 	// and the service checks the operator flag and the target). A refusal
 	// without scripts answers with the app page.
 	{Route{http.MethodPost, "/apps/{app}/rename", api.ClassPublic}, action, needsOrg(authz.AppManage, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).renameApp},
+	{Route{http.MethodGet, "/apps/{app}/remove", api.ClassPublic}, page, needsOrg(authz.AppManage, authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).removeAppPage},
+	{Route{http.MethodPost, "/apps/{app}/remove", api.ClassPublic}, action, needsOrg(authz.AppManage, authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).removeApp},
 	{Route{http.MethodGet, "/apps/{app}/move", api.ClassPublic}, page, needsOrg(authz.AppMove, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).movePage},
 	{Route{http.MethodPost, "/apps/{app}/move", api.ClassPublic}, action, needsOrg(authz.AppMove, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).moveApp},
 	{Route{http.MethodPost, "/checklist/{item}/dismiss", api.ClassPrivate}, action, needsOrg(authz.SettingsWrite, authz.AppRead, authz.OrgRead), (*UI).dismissChecklist},
@@ -360,8 +376,12 @@ var routes = []struct {
 	{Route{http.MethodPost, "/backups/secrets", api.ClassPublic}, action, needsOrg(authz.SecretsWrite, authz.AppRead), (*UI).backupsSetSecret},
 	{Route{http.MethodGet, "/dns", api.ClassPrivate}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).dnsPage},
 	{Route{http.MethodPost, "/dns/delete", api.ClassPrivate}, action, needsOrg(authz.DNSWrite, authz.AppRead, authz.OrgRead), (*UI).dnsDelete},
-	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).secretsPage},
+	{Route{http.MethodGet, "/secrets", api.ClassPublic}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).secretsPage},
 	{Route{http.MethodPost, "/secrets/{app}", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead), (*UI).setSecretPage},
+	{Route{http.MethodGet, "/secrets/{name}/delete", api.ClassPublic}, page, needsOrg(authz.SecretsWrite, authz.AppRead, authz.OrgRead), (*UI).deleteOwnSecretPage},
+	{Route{http.MethodPost, "/secrets/{name}/delete", api.ClassPublic}, action, needsOrg(authz.SecretsWrite, authz.AppRead, authz.OrgRead), (*UI).deleteOwnSecret},
+	{Route{http.MethodGet, "/secrets/box/{name}/delete", api.ClassPrivate}, page, needsOperator(authz.AppRead, authz.OrgRead), (*UI).deleteBoxSecretPage},
+	{Route{http.MethodPost, "/secrets/box/{name}/delete", api.ClassPrivate}, action, needsOperator(authz.AppRead, authz.OrgRead), (*UI).deleteBoxSecret},
 	// Notifications: the organisation's channels (changed with
 	// notify.manage on the organisation) and rules (with notify.manage
 	// anywhere: an admin on some apps sets rules limited to them). Every
@@ -389,8 +409,8 @@ var routes = []struct {
 
 // New builds the UI over o.
 func New(o Options) *UI {
-	u := &UI{svc: o.Service, sessions: o.Sessions, assets: o.Assets, version: o.Version, listen: o.Listen, mux: http.NewServeMux(), surface: o.Surface, publicHost: o.PublicHost,
-		every: o.StreamEvery, heartbeat: o.Heartbeat, zonesTimeout: o.ZonesTimeout, actorOf: nil}
+	u := &UI{svc: o.Service, sessions: o.Sessions, assets: o.Assets, version: o.Version, listen: o.Listen, mux: http.NewServeMux(), pages: map[string]bool{}, surface: o.Surface, publicHost: o.PublicHost,
+		every: o.StreamEvery, heartbeat: o.Heartbeat, zonesTimeout: o.ZonesTimeout, now: time.Now, actorOf: nil}
 	u.actorOf = u.sessionActor
 	if o.Shutdown != nil {
 		u.shutdown = o.Shutdown.Done()
@@ -432,6 +452,9 @@ func New(o Options) *UI {
 				u.servedPaths = map[string]bool{}
 			}
 			u.servedPaths[rt.Pattern] = true
+		}
+		if rt.Method == http.MethodGet && (rt.guard == page || rt.guard == platform) {
+			u.pages[rt.Method+" "+rt.Pattern] = true
 		}
 		u.mux.Handle(rt.Method+" "+rt.Pattern, u.wrap(rt.Route, rt.guard, rt.need, rt.h))
 	}

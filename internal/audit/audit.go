@@ -116,7 +116,7 @@ func Program(argv []string) string {
 }
 
 // hideCommand puts the program in place of the whole command that the entry of
-// a run has from before v0.19.0. The stored entry keeps it: Verify checks the
+// a run has from before v0.20.0. The stored entry keeps it: Verify checks the
 // real one.
 func hideCommand(data map[string]any) {
 	old, ok := data["command"]
@@ -516,7 +516,7 @@ func (l *Log) Has(ctx context.Context, sc *store.Scoped, action string) (bool, e
 // when its action is in none of these families.
 var OrgActionFamilies = []string{
 	"account", "approval", "auth", "cleanup", "dns", "host", "invite", "keys", "member", "node", "notify", "oauth", "operator",
-	"org", "platform", "ps", "recovery_key", "settings", "signin", "token", "tunnel", "ui", "upgrade",
+	"org", "platform", "ps", "recovery_key", "session", "settings", "signin", "token", "tunnel", "ui", "upgrade",
 }
 
 // legacyMatch is the condition, on an audit row, that it is from before

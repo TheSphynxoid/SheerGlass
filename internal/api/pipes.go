@@ -35,6 +35,9 @@ import (
 type SecretValueRequest struct {
 	Value string `json:"value"`
 	From  string `json:"from,omitempty"`
+	// NewApp makes the app with this secret, its first, and is refused if
+	// there is an app of that name (the apps route only).
+	NewApp bool `json:"new_app,omitempty"`
 }
 
 type secretRefKey struct{}
@@ -59,16 +62,16 @@ func secretRefOf(ctx context.Context) (string, bool) {
 }
 
 // readSecretBody reads a secret write's body and puts a reference in ctx.
-func readSecretBody(w http.ResponseWriter, r *http.Request) (ctx context.Context, value string, ok bool) {
+func readSecretBody(w http.ResponseWriter, r *http.Request) (ctx context.Context, value string, newApp, ok bool) {
 	var req SecretValueRequest
 	if !readJSON(w, r, &req) {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	ctx = r.Context()
 	if req.From != "" {
 		ctx = withSecretRef(ctx, req.From)
 	}
-	return ctx, req.Value, true
+	return ctx, req.Value, req.NewApp, true
 }
 
 // parseRef splits "<app>/<NAME>" (this organisation's secret; no
@@ -158,9 +161,9 @@ func secretWriteRule(req HeldRequest, to string, riskyValue bool, valueSummary s
 			return r // the call refuses it: it does nothing
 		}
 		r.Risky = true
-		r.Summary = "copy " + name + " from " + app + " to " + to
+		r.Summary = "copy " + code(name) + " from " + code(app) + " to " + to
 		if target := req.Path["name"]; target != "" && target != name {
-			r.Summary += " as " + target
+			r.Summary += " as " + code(target)
 		}
 		return r
 	}
@@ -184,7 +187,7 @@ func fillRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, er
 	if len(bytes.TrimSpace(req.Body)) > 0 {
 		return Risk{}, nil // refused by the route: a fill-in request carries no value, so none is ever held
 	}
-	return Risk{Risky: true, Summary: fmt.Sprintf("ask you to fill in the secret %s of %s", name, app)}, nil
+	return Risk{Risky: true, Summary: fmt.Sprintf("ask you to fill in the secret %s of %s", code(name), code(app))}, nil
 }
 
 // handleSecretFill answers POST /v1/apps/{app}/secrets/{name}/fill

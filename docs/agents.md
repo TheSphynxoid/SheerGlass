@@ -332,7 +332,11 @@ These come before everything else in this guide.
   `sheerglass settings set <key>` (value on stdin), not with the secrets
   commands: those refuse their vault names (`CLOUDFLARE_API_TOKEN`,
   `PUBLIC_DNS01_TOKEN`, `REGISTRY_PULL_TOKEN`, `SMTP_PASSWORD`) and name the
-  setting.
+  setting. `sheerglass backup secret delete <NAME>` and
+  `sheerglass platform secret delete <NAME>` delete one for good, as under [Env and secrets](#env-and-secrets). Never
+  deleted: `RESTIC_LOCAL_PASSWORD` and the password of a backup target in
+  `backup.targets`, as the backups can't be opened without them, and a
+  settings-managed secret (a setting's secret can be replaced, not cleared).
 
 ## Workflows
 
@@ -343,7 +347,7 @@ sheerglass status                 # nodes, apps, last deployments, backups, warn
 sheerglass ps                     # containers across your nodes: app, service, container, node, state, uptime, report age
 sheerglass ps --app galerie --node box --json
 sheerglass ps --all-orgs          # operators only: every organisation's containers, with its slug (recorded in the platform log)
-sheerglass apps
+sheerglass apps                   # every app; status "none": it holds secrets and was never deployed
 sheerglass app galerie            # one app: state, domains, resources, spec explained, live commit
 sheerglass env galerie            # every env value with its source; secrets masked
 sheerglass secret list galerie
@@ -415,8 +419,37 @@ latest deployment), `/apps/<app>/deployments` (history, redeploy),
 and metrics), `/apps/<app>/settings` (the spec explained, with the
 dashboard's domain overrides marked) and `/apps/<app>/audit` (the audit log
 filtered to the app). "← All apps" goes back to `/apps`. The top-level
-`/secrets` page holds the platform's secrets and those of apps not deployed
-yet; a deployed app's secrets are set and rotated on `/apps/<app>/env`.
+`/secrets` page holds the organisation's own secrets, which SheerGlass itself
+uses; an app's are set and rotated on `/apps/<app>/env`.
+
+An app exists from its first secret on: `sheerglass secret set`, or **New app**
+on the Apps page, makes it. `secret set <app> <NAME> --new-app` (`"new_app":
+true` in the API's body) is refused if there is an app of that name, so it never
+replaces another app's secret; New app does the same. Until its first deploy its status is `none` ("Not
+deployed" in the web UI), it has no spec, node, domain or deployment
+(`latest_deployment` is null), and nothing warns of it. It can be renamed, not
+moved. It stays listed after its last secret is deleted. A command that needs a
+deploy (`env`, `redeploy`, `run`) answers `app "<name>" was never deployed:
+deploy it first` (409).
+
+**Removing an app** is for one that was never deployed, such as one made by a
+typing error: `sheerglass apps remove <app>` (asks, or `--yes`), or **Remove…**
+in the Actions of its page. It first says what goes with the app: its secrets
+by name, its environment overrides, the roles on it, the notification rules and
+mutes for it, and every token, agent grant and invite limited to it (revoked,
+never narrowed; one that serves other apps too comes first and is named with
+them, as they lose it as well; a member left without any role leaves the
+organisation). It also says how many agents' requests outlive the app, such as
+a copy of its secret into another one, or a deploy asked for before the app was
+there, which would make it again. The command and an approval name three
+secrets and three overrides and count the others; the plan and the web's
+question have them all. The audit log stays, the name is free at once, and a new app with it has nothing of
+the old one. An app with any record of a deployment is refused. It needs
+`app.manage` and `secrets.write` on the organisation. API: `GET
+/v1/apps/{app}/remove` answers the plan and its `digest`, `POST` with
+`{"plan":"<digest>"}` carries it out, or answers `409 plan_changed`. Audited as
+`app.remove`. A first deploy that is refused takes back the app it made, so it
+leaves none to remove.
 
 ### Deploy an app
 
@@ -516,9 +549,35 @@ config changes before then is recreated with the new build.
 ```sh
 sheerglass env set galerie api.LOG_LEVEL=debug     # a dashboard override of the spec's value
 sheerglass env reset galerie api.LOG_LEVEL         # back to the spec's value
+sheerglass env confirm galerie api.API_URL        # a person's: shows the value, asks, confirms they saw it
 printf '%s' "$VALUE" | sheerglass secret set galerie SESSION_SECRET
 sheerglass secret reveal galerie SESSION_SECRET    # prints it: only when the owner asks
+sheerglass secret delete galerie SESSION_SECRET    # for good: says what still uses it, then asks
 ```
+
+**Deleting a secret** can't be undone. `secret delete` first prints what still
+uses it, by name: each service and job of the spec with the variables that
+carry it, the runs that wait to start, and the agents' requests that wait for
+approval (one that copies it into another app, say), with their number. What runs now keeps the
+value it has; the next deploy, and runs and scheduled jobs that need it, fail
+until it is set again or the spec no longer names it. A copy made from it with
+`--from` is a secret of its own and stays. `--yes` answers the question for a
+secret nothing uses; one that is used needs `--force`, or its name typed on a
+terminal. The password of a managed database (`<RESOURCE>_PASSWORD`) is never
+deleted: its data can't be opened without it, also after the spec dropped the
+database. If an older spec can't be read, a password you set counts as used, as
+it may be a database's. One that SheerGlass made can go once it is sure that no
+database was made with it, as after a first deploy that was refused. On the web
+it is **Delete…** in the secret's Actions, on `/apps/<app>/env` and `/secrets`;
+a used secret needs its name typed there too.
+
+API: `GET /v1/apps/{app}/secrets/{name}/delete` answers the plan
+(`lost`, what can't be brought back; `uses`; `after`; `digest`; names stand
+between backticks in its sentences), and `DELETE /v1/apps/{app}/secrets/{name}?plan=<digest>`
+deletes the secret if that is still its plan, else answers `409 plan_changed`
+and deletes nothing. `/v1/backups/secrets/{name}` and
+`/v1/platform/secrets/{name}` have the same two. They need what setting the
+secret needs. Audited as `secret.delete`, the name only.
 
 A service gets a secret only if the spec lists it under `secrets:`. A deploy
 warns of an env value written in `sheerglass.yaml` that looks like a secret, by
@@ -667,7 +726,7 @@ sheerglass dns delete old.example.com --yes
   In any other organisation, `dns list` and the DNS page list the hosts
   assigned to it (`ASSIGNED HOST`, `SUBTREE`, in use or unused), read from
   SheerGlass without a Cloudflare call: the box publishes them, and their
-  records are the box's.
+  records are the box's. The web UI shows an unused one as "Not in use".
 - **Deleting needs the owner's yes** (rule 4), and only an unused, tagged
   record in a managed zone can go. A record in use is refused, naming the
   app: change the app's domain first. An untagged record is refused; leave
@@ -820,7 +879,7 @@ routes:
   service of an app; the run itself shows the whole command. The command's first
   word is therefore recorded, as it may be a program's name: it is no place for a
   secret. Nor are its other words, which everyone who reads the app sees in the
-  run: give a secret through `secrets`. An entry from before v0.19.0 is shown with
+  run: give a secret through `secrets`. An entry from before v0.20.0 is shown with
   its `program` alone; the stored one still has the whole command, encrypted.
 - `POST /v1/apps/{app}/jobs/{job}/run` runs a job of the app's latest spec
   now, with its service, command, env, secrets and timeout (trigger `job`,
@@ -828,7 +887,8 @@ routes:
   the job's `concurrency` and leaves its schedule alone.
 - `GET /v1/apps/{app}/runs?job=` lists the app's runs, newest first;
   `GET /v1/runs/{id}` shows one (state `queued`, `running`, `succeeded`,
-  `failed`, `timed_out`, `stopped` or `skipped`, and the exit code).
+  `failed`, `timed_out`, `stopped` or `skipped`, and the exit code). The web
+  UI shows `running` as In progress and `succeeded` as Done.
 - `GET /v1/runs/{id}/output?from=&wait=` returns the output from byte
   offset `from` (the last 256 KiB are kept), waiting up to `wait` (at most
   25 s) for new bytes; `done` is true once the run has finished. The
@@ -1048,8 +1108,14 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
 - `login` writes a personal token named `signin <time>` to the configured
   token file (replacing it, mode 0600). It acts in the organisation
   `--org` names (default: your first by name) with every scope your role
-  there allows, and expires after 12 hours. `org use <slug>` is `login
-  --org <slug>`.
+  there allows, and expires after 12 hours. `org use <slug>` moves that
+  sign-in to another of your organisations without asking anything, as the
+  web UI's switcher does (`POST /v1/account/org`): the token file gets a new
+  token, which ends when the old one would have, and the old one is spent.
+  Only a sign-in's token can switch, never an agent's or one made with
+  `tokens create`; with those, or against a server older than v0.19.0,
+  `org use` says why and signs in again, as `login --org <slug>`. An
+  organisation you are not a member of answers as one that doesn't exist.
 - Every refusal reads the same (`sign-in refused`): a wrong name, password
   or code, a code already used, a locked account or a limited address.
   Every attempt is counted before it is checked, so attempts sent at once
@@ -1179,7 +1245,9 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   reveals a secret; sets a secret of the platform or a backup target, or
   copies one secret into another; sets a new value for a secret the app
   already holds or its spec names (a first value of a secret nothing names
-  yet is not held); copies files out of a volume (`cp`);
+  yet is not held); deletes a secret or removes an app (the approval says
+  what the plan says, the costliest first, and is void once that changed);
+  copies files out of a volume (`cp`);
   changes or resets an app's domain, or deletes a DNS record; changes a
   member's role, removes a member, creates, leaves or deletes an
   organisation; creates a token or an invite; deploys or redeploys with a new image, a
@@ -1201,15 +1269,46 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   changes a notification channel (the approval shows the service and host it
   would send to); or saves a setting, whichever it is, except
   `ui.checklist.dismissed` and `cleanup.time`. A summary names what
-  changes, never values.
+  changes, never values. Names and images that came from the request stand
+  between backticks in it, and a long one is cut. A deploy's says first what
+  is lost, a line for each thing (a database, a volume or a service removed,
+  backups turned off or changed, a domain given up, a move to another node),
+  then what is new or changes, with a few names of each kind and how many
+  more there are. An image is shown by its tag there; the approval's list of
+  images has the digest.
+- **What could never go through is not held.** A request that is refused for
+  what is in it (a spec that does not validate, a run in a service the app
+  does not have, a channel's name or URL that is not one, a setting's value
+  that is refused, a setting only an operator saves) answers with that reason
+  at once: nobody is asked to approve it. A refused deploy is in the audit
+  log as `deploy.failed`, cut short: at most 5 of an agent's in 10 minutes,
+  none twice, and the next one says how many were not recorded
+  (`not_recorded`). A domain another app serves is refused with that app's
+  name only to who reaches the app.
+- **An image is an image reference.** A deploy or a run whose image isn't one
+  (`[registry[:port]/]name[:tag][@sha256:...]`, the name in lower case) is
+  refused with 400, an agent's before it is held. An app whose stored spec,
+  latest deployment or running service has such an image already can go on
+  deploying that one; a run's own image must always be one.
 - **Each query parameter once.** An agent's request that gives a query
   parameter more than once is refused (400) before it is judged or held.
 - **Env changes are held for an app that holds secrets.** An env value
   can point an app's own hosts (a database, SMTP or storage endpoint)
   somewhere else, so that the app sends its credentials there. So `env set`
-  and `env reset` wait for approval when the app has a secret in the vault
-  or its spec names one; for an app with no secrets they run without
-  approval. An organisation that wants every env change held adds `SetEnv`
+  and `env reset` wait for approval when the app has a secret in the vault,
+  its spec names one or has a database, a request waiting for approval would
+  give it one, or the value names a secret or a resource (`${secrets.…}`,
+  `${resources.…}`); for an app with no secrets they run without approval.
+  An agent's env change is checked again when it is written: it may answer
+  409 with the code `retry`, and sent again it waits for approval. An
+  approval of a deploy names the env variables it carries into a service
+  with secrets, each by name and value. A variable an agent set without
+  approval is marked in `env` and on the Env page until a person sets it,
+  confirms it with the value they saw (`env confirm`, a person's command: it
+  shows the values and asks, and an agent is refused it), or approves a
+  deploy whose approval says it is unseen, with its value. A value that
+  changed since it was shown is not confirmed. An
+  organisation that wants every env change held adds `SetEnv`
   and `ResetEnv` to its `agents.extra_risky` setting (see
   `docs/install.md`). A secret can be such a host too, so an agent's new
   value for a secret the app already uses is held the same way. A deploy over
@@ -1259,7 +1358,7 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
 ```sh
 sheerglass orgs create acme --name "Acme Ltd"   # a new organisation; you become its owner
 sheerglass orgs rename --slug acme-co --name "Acme Co"   # the token's organisation
-sheerglass orgs delete [--yes]                  # the token's organisation; refused while it has apps or nodes
+sheerglass orgs delete [--yes]                  # the token's organisation; refused while it has apps (deployed or not) or nodes
 sheerglass members                              # ACCOUNT  ROLE  SCOPE, one line per binding
 sheerglass members set dee viewer               # owner, admin, deployer or viewer, on the organisation (replaces dee's organisation role)
 sheerglass members set dee deployer --app shop  # on one app (repeat --app for more)
@@ -1339,12 +1438,18 @@ Backups page sets a target's repository password, write-only.
   `members.invite`, `members.manage`, `tokens.manage` (others' tokens and
   agent grants, integration tokens), `org.delete`.
 
-  The built-in roles (`sheerglass roles` lists them):
+  The built-in roles (`sheerglass roles` lists them). A viewer reads no
+  app logs (v0.19.0 on): an app's output, its logs, follows and run
+  output, can carry its secrets, and SheerGlass has no redactor for it yet.
+  A viewer's token from before keeps its `read` scope; the server refuses
+  its log reads at use (403, `logs.read`), and it isn't deleted. `logs`
+  says "your role can't read logs"; the web UI shows a viewer an app's
+  Metrics (CPU and memory) and no log lines.
 
   | Role | Permissions |
   |---|---|
-  | viewer | `app.read env.read logs.read audit.read org.read settings.read` |
-  | deployer | viewer's, and `deploy env.write domain.write` |
+  | viewer | `app.read env.read audit.read notify.read org.read settings.read` |
+  | deployer | viewer's, and `logs.read deploy env.write domain.write` |
   | admin | deployer's, and `secrets.read secrets.write data.import app.manage settings.write dns.write org.write members.invite tokens.manage` |
   | owner | admin's, and `members.manage org.delete app.move` |
 
@@ -1364,22 +1469,24 @@ Backups page sets a target's repository password, write-only.
   token with the scopes their roles allow (a deployer's: `read`,
   `deploy`, `builds`); it acts on their apps alone, as their roles do.
 
-  In the web UI an app-scoped member has the sidebar's Apps, Tokens and
-  Approvals (and Account, in the top bar): their apps' pages work within
+  In the web UI an app-scoped member has the sidebar's Apps, Notifications,
+  Tokens and Approvals (and Account, in the top bar): their apps' pages work within
   their role, and an app outside their scope answers 404 as an unknown
   one does. Their pages show nothing of the organisation itself: no
   node in the breadcrumb, no update notice, no setup checklist beyond
   "Deploy your first app" (which they cannot dismiss), no SheerGlass state
   row on Backups, no audit chain badge, no platform secrets, no managed
   zones in the domain picker (they type a whole host), no People with
-  access. The organisation's pages (Members, Nodes, DNS, Settings,
+  access. The organisation's pages (Members, Nodes, DNS, Secrets, Settings,
   Updates) answer 403 `... at organisation scope`. Filling in a secret an
   agent asked for (Approvals) still needs `secrets.write` at organisation
   scope. The Tokens page offers them the scopes their roles hold on every
   one of their apps, and a token made there with no app named is limited
   to their apps (as `sheerglass tokens create --app` names them).
 
-  A viewer also reads app logs, and a run's command line as typed. An
+  A viewer reads no app logs and no run's output (they can carry the app's
+  secrets), but sees a run's command line as typed, and an app's CPU and
+  memory on its Metrics section. An
   operator who is not a member of an organisation sees only names and
   counts of it, never its env, secrets, logs or settings.
 
@@ -1391,7 +1498,9 @@ Backups page sets a target's repository password, write-only.
   or deploying a spec with the same references is allowed. An owner or an
   admin deploys the spec that adds the reference; later deploys by a
   deployer may keep it.
-- Token scopes. `read` carries a viewer's permissions; `deploy` adds
+- Token scopes. `read` carries a viewer's permissions and `logs.read`, which
+  a token holds only when its creator's role has it (never a viewer's);
+  `deploy` adds
   `deploy env.write domain.write`; `write` adds `data.import app.manage
   dns.write org.write members.invite tokens.manage`; `secrets` adds
   `secrets.read secrets.write`; `write` and `secrets` together add
@@ -1413,7 +1522,8 @@ Backups page sets a target's repository password, write-only.
   does the same, and the browser's session moves to the new organisation.
 - `orgs delete` needs `org.delete` (owners). It is refused for
   the server's default organisation and while the organisation has apps or
-  nodes. Otherwise it deletes the organisation's settings, secrets (and
+  nodes. An app that was never deployed counts: the refusal names them, and
+  `apps remove` removes one. Otherwise it deletes the organisation's settings, secrets (and
   their data key), members, invites, tokens and web sessions at once. Its
   audit log stays; `org.delete` is written to it and to the `_platform` log.
 - `members set`, `members unset` and `members remove` need
@@ -1500,7 +1610,9 @@ postgres role and database, the backup tags and dump names, and the names
 of Docker objects it makes later), so a deploy after the change finds the
 same data. The old name is free at once for an app made with it on purpose
 ([An app's former name](#an-apps-former-name)), which starts clean, with a
-data identity of its own.
+data identity of its own. Renaming back is refused while a role, a token or an
+agent's access is still limited to what a refused deploy left under that name;
+take it away first.
 
 The first deploy after a rename or a move replaces only what changed for
 another reason, with two exceptions. With telemetry on, a service's
@@ -1554,7 +1666,28 @@ refused, so check the target before you confirm.
 
 After either, change `name:` in the project's `sheerglass.yaml` to the new
 name and commit it: a deploy under the old name does not reach this app. It is
-refused or, once another app has taken that name, goes to the other app.
+refused or, once another app has taken that name, goes to the other app. After
+a move, run `sheerglass org use <target>` first: in the organisation the app
+left, its new name is refused like the old one, unless `--new-app` asks for a
+second app. `apps move` never changes the file; its plan warns when the new
+name was another app's in the target. Run on a terminal in a folder whose
+`sheerglass.yaml` has the old name, `apps rename` offers to change it;
+`--update-spec` changes it without that question. `--yes` alone leaves the file and says what to change:
+the same file may be deployed to another server or organisation, where the app
+still has the old name and the changed file would make a second one. Use
+`--update-spec` only when your person agreed to it. Only the name changes, the
+file is replaced whole or not at all, and the commit is left to you. A link to
+a file outside the folder is left alone. The new file is written beside it, so
+that it keeps the folder's access rules, and has the old file's permissions and
+group (or the file is left as it is): a `.sheerglass-tmp-*` file that a crash
+left there can be deleted.
+
+The API's answer says what is left to do in `next`, and in `warning` that the
+new name was another app's before, whose project may still deploy under it. For
+30 days, or until a spec is deployed under the new name, the app's page,
+`sheerglass app` and the API (`renamed_from`, `renamed_at`) say that its
+project may still have the old one; they repeat the warning
+(`rename_warning`) for 30 days.
 
 In the web UI both are in the app page's Actions menu, shown only to whoever
 may use them: Rename to a person with `app.manage` on the organisation,
@@ -1592,14 +1725,19 @@ A **deploy** under a former name is refused in the same way, before anything
 is built. There are two ways on:
 
 - The app is meant: change `name:` in `sheerglass.yaml` to the name now, then
-  deploy again. SheerGlass doesn't touch the file.
+  deploy again. On a terminal `sheerglass deploy` offers to do it. It changes
+  the name alone (comments, quotes and line ends stay), goes on with the
+  deploy, and leaves the commit to you.
 - A second, empty app is meant: `sheerglass deploy --new-app` (the API's
   `"new_app": true`). It is refused if there is an app of that name already,
   so leave it out of the next deploys. An agent's is always held for approval.
 
 A secret or an override isn't set under a former name either. If the new app
-needs a secret, its first deploy with `--new-app` is refused for that; then
-set the secret, and deploy again without `--new-app`.
+needs a secret, make it with that secret first: `sheerglass secret set <app>
+<NAME> --new-app` (an agent's is held, and says whose name it was), then
+deploy without `--new-app`. `sheerglass apps remove` under a former name
+removes nothing and names the app now; what a deploy refused before v0.18.1
+left under that name can be removed.
 
 ### Notifications
 
@@ -1813,15 +1951,21 @@ both, for a while (`--for`) or until removed. It stops email only: the
 inbox always gets the event, a critical one above all. A mute is audited
 as `notify.mute` and `notify.unmute`.
 
-In the web UI the bell beside the sign-out menu shows how many are unread
-("99+" above 99) and opens the Inbox page, which filters by organisation,
-app and severity, marks all read, and lists, adds and removes your mutes.
+In the web UI the bell beside the Account menu, the sidebar's Notifications
+and the tab's title show how many are unread ("99+" above 99), with a sign and
+another colour when one is critical; the count follows within a minute while a
+page is looked at, every few minutes in a tab in the background, and at once
+when that is looked at again. Both lead to the Inbox page, which filters by organisation,
+app and severity, marks all read, and lists, adds and removes your mutes. Its
+tab **Channels and rules** opens the organisation's channels.
 
 ### Operators: the platform
 
 ```sh
+sheerglass platform status [--json]             # what needs attention, every node's state and disks, worst first, and the totals
 sheerglass platform orgs [--json]               # every organisation: names, members and their roles (owner, deployer on shop), apps and their state, counts
-sheerglass platform nodes [--json]              # every node: the organisations it is granted to, its apps, when its agent last polled
+sheerglass platform nodes [--json]              # every node: its state (offline: for how long), disks, apps and the organisations it is granted to
+sheerglass platform nodes show box [--json]     # one node: disks, memory, containers, agent, last image cleanup, what each organisation's volumes use
 sheerglass platform nodes grant box acme        # let organisation acme place its apps on node box
 sheerglass platform nodes revoke box acme       # take box away from acme: refused while acme still uses it
 sheerglass platform hosts [--json]              # the hosts in the box's zones assigned to organisations, and whether each is in use
@@ -1845,6 +1989,31 @@ sheerglass platform cleanup [--json]            # each node's image cleanup: pen
 sheerglass platform cleanup run box             # clean up node box's images now, whatever its disk; queued until its agent runs it
 sheerglass platform encryption [--json]         # what is encrypted at rest on the box, what is left to do, and the box command that finishes each
 ```
+
+- **The box at once.** `platform status` (`GET /v1/platform/overview`) starts
+  with what needs attention: a disk 85% full (critical from 95%), a node down
+  or its Docker silent, SheerGlass's own off-box backup, the public entry's
+  certificate, an agent older than the server, a failed image cleanup, an
+  owner, admin or operator with no authenticator. Disks, nodes and the
+  certificate go by the same limits as the notifications. A figure that isn't
+  known is `unknown` (`null` in JSON, with the reason in `unreadable` when
+  the node's record can't be read), never 0: a node whose agent is older than
+  v0.18.0 reports no disks. A figure from an offline node, or from a report
+  25 minutes old or older, is stale: it shows its age, and is in no total,
+  which is why a total says how many nodes it counts. After SheerGlass
+  restarts, figures are stale until each node's next report. `(old)` marks
+  the last disk figures of a node whose Docker doesn't answer
+  (`docker_silent`): they can't be measured until it does, and a full disk is
+  a common cause. `(same disk)` means that Docker and the data directory
+  share one filesystem, counted once. "Set aside" adds up the containers'
+  limits; it is not what they use, and a container without a limit may use
+  any amount ("No limit"). `platform nodes show <node>` gives each
+  organisation's volume use as one sum, never a volume's name. Ages are
+  counted from the server's clock. The tables are for reading: they keep to
+  80 columns, so a node with a long name or many organisations takes more
+  than one line, and `platform nodes` no longer has a LAST SEEN column (STATE
+  says for how long a node is offline). A script uses `--json`, which has
+  `last_seen` and every other figure.
 
 - **The box's channels** are where the box's own events go: a disk filling, a
   cleanup or a control plane backup failed, a certificate expiring, a release
@@ -1907,8 +2076,12 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
   the organisation's audit log. Each such refusal is written to the
   `_platform` log as `operator.refuse` with the organisation and the
   method. The operator's reads are written there too: `platform.orgs`,
-  `platform.nodes`, `platform.hosts`, `platform.accounts` and
-  `platform.audit.read`.
+  `platform.overview`, `platform.nodes`, `platform.node`,
+  `platform.hosts`, `platform.accounts` and `platform.audit.read`. The
+  overview and a node's page are written at most once an hour (for each
+  node) with one credential, however often they are read: each API token
+  and each browser session counts for itself. A token's entry has its id; a
+  session's has source `ui` and doesn't say which session it was.
 - **Nodes are the box's, granted to organisations.** An organisation's
   apps are placed only on the nodes granted to it; with none, its deploy
   is refused and names `platform nodes grant`. `platform nodes` lists
@@ -2002,7 +2175,9 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
   `login --confirm` (see Signing in).
 - The web UI has the same views under `/platform` (a Platform group in the
   sidebar of an operator's session; an operator of no organisation lands
-  there after signing in): overview, organisations, one organisation,
+  there after signing in): overview (what `platform status` says), a page for
+  each node (`/platform/nodes/<node>`, what `platform nodes show` says, with
+  its cleanup, grants and revokes), organisations, one organisation,
   accounts and the platform log, plus the three account actions and the
   operator invite. Each account action and the invite asks for a reason
   and shows what it will do before it acts (the invite's link is shown
@@ -2022,6 +2197,9 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
   `{"on":true,"reason":"..."}`), `POST /v1/platform/accounts/{account}/unlock`
   and `POST /v1/platform/accounts/{account}/reset-totp` (body
   `{"reason":"..."}`; 204), `GET /v1/platform/audit?action=&actor=&target=&order=desc&limit=`,
+  `GET /v1/platform/overview`, `GET /v1/platform/nodes/{node}` (the node, its
+  `volumes` by organisation, its last `cleanup`, and `other_orgs`
+  `[{"slug","name"}]`, those it could be granted to),
   `GET /v1/platform/nodes` (`[{"id","name","orgs":["acme"],"last_seen","apps"}]`),
   `PUT /v1/platform/nodes/{node}/grants/{org}` and
   `DELETE /v1/platform/nodes/{node}/grants/{org}` (no body; 204),
@@ -2109,7 +2287,7 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   only the files it made.
 - `sheerglassd serve` is what the systemd unit runs. While it starts, a request
   waits for 10 seconds at most and is then refused with 503 and the code
-  `starting`: ask again after `Retry-After`. The first start of v0.19.0 can take
+  `starting`: ask again after `Retry-After`. The first start of v0.20.0 can take
   minutes; how far it is, is in the answer and in
   `<state_dir>/start-progress.json`.
 - `sudo sheerglassd check-recovery-key` reads the recovery key (the person types
@@ -2125,7 +2303,7 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   (`--recovery-key-stdin`; then it works on any computer). It changes nothing
   else. Use `rollback` to go back; this is for looking something up, and for a
   rollback by hand ("Rolling back by hand" in install.md). Never ask for the
-  recovery key in a chat: the person types it. Env values of before v0.19.0 are
+  recovery key in a chat: the person types it. Env values of before v0.20.0 are
   plain text in that file, so remove it afterwards.
 - `sudo sheerglassd bind-key` binds the master key to the machine's TPM, by
   choice: it needs systemd 250 or newer and the recovery key typed in, checks
@@ -2147,7 +2325,7 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   the old recovery key ("Rotating the master key" in install.md). While one is
   unfinished, an upgrade is refused: run the command again.
 - `sudo -u sheerglass sheerglassd scrub` removes the plain text of before
-  v0.19.0 from the state database's file. `serve` does that once by itself, so it
+  v0.20.0 from the state database's file. `serve` does that once by itself, so it
   is needed only when the log says that it gave up. It refuses while the server
   runs: stop `sheerglassd.socket` and `sheerglassd` first. With the key bound to
   the TPM, it and `clear-setting` run as root (`sudo sheerglassd ...`), as
@@ -2468,7 +2646,12 @@ shows the running and latest release (and that patch), the last attempt (state, 
 backup directory) and the `updates.auto_patch` setting, and an "Upgrade to vX"
 button for each (confirm dialog, then it follows the state every 2 seconds).
 It also shows the last check, with a "Check now" button for an operator. Only the
-default org sees more than the running version. The deployments list shows
+default org sees more than the running version. In another organisation,
+Settings, the Updates page and `sheerglass upgrade` say that updates are managed
+in the default organisation, to an operator or a member of it: a member gets its
+name and a switch to it (`sheerglass org use <slug>`); the API's answer has
+`elsewhere` and `managed_in`. On the public address, Settings says that updates
+are on the private one. The deployments list shows
 each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
 - `--to vX.Y.Z` names the release (default: the latest). The box refuses one
   that is not newer, or while another request or upgrade is under way.
@@ -2493,7 +2676,7 @@ each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
    database included.
 5. Records `upgrade.started`, then `upgrade.completed` or `upgrade.failed`,
    in the audit log.
-6. Leaves the older backups of upgrades to releases before v0.19.0 as they are
+6. Leaves the older backups of upgrades to releases before v0.20.0 as they are
    (plain database, a copy of the master key) until the recovery key has been
    checked with `sudo sheerglassd check-recovery-key`; then it encrypts them and
    removes those copies.

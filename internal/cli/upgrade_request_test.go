@@ -684,3 +684,22 @@ func TestUpgradeNamesAgentsAndAPause(t *testing.T) {
 		t.Errorf("the check is blamed:\n%s", h.stdout)
 	}
 }
+
+// From another organisation, upgrade says where updates are instead of "no
+// newer release is known".
+func TestUpgradeSaysWhereUpdatesAre(t *testing.T) {
+	for in, want := range map[string]string{
+		"main": "Updates are managed in the default organisation, main: run sheerglass org use main, then sheerglass upgrade.",
+		"":     "Updates are managed in the default organisation, which this account is not a member of.",
+	} {
+		h := newHarness(t)
+		box := &fakeBox{infos: []api.UpdateInfo{{Running: "v0.4.0", Elsewhere: true, ManagedIn: in}}}
+		box.install(h)
+		if code := h.run("upgrade", "--yes"); code != 0 || len(box.posted) != 0 {
+			t.Fatalf("exit %d, posted %v: %s", code, box.posted, h.stderr)
+		}
+		if out := h.stdout.String(); !strings.Contains(out, want) || strings.Contains(out, "no newer release is known") {
+			t.Errorf("output:\n%s", out)
+		}
+	}
+}

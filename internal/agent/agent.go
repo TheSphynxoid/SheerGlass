@@ -199,6 +199,9 @@ type Agent struct {
 	// watchSkipped those it left out (a later report carried the change, or
 	// the engine did not answer in time).
 	watchSent, watchSkipped atomic.Int64
+	// watching is the running watcher, which a test reads to know that the
+	// changes it made were taken.
+	watching atomic.Pointer[watcher]
 	// applies counts the applies begun and ended: the watcher re-lists when
 	// one ran, or ended, between its listing and the lock.
 	applies atomic.Int64

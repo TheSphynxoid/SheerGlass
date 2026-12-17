@@ -100,7 +100,7 @@ func TestCSSHasTokens(t *testing.T) {
 	}
 	css := strings.ToLower(string(b))
 	for _, s := range []string{
-		"#000", "#0b0b0b", "#171717", "#262626", "#404040", "#fff", "#a3a3a3", "#525252",
+		"#000", "#0b0b0b", "#171717", "#262626", "#404040", "#fff", "#a3a3a3", "#8a8a8a",
 		"#4ade80", "#facc15", "#ff3d6e", "#ff8a3d", "#c2571b", "#4a2108",
 		"prefers-reduced-transparency", "prefers-reduced-motion",
 	} {

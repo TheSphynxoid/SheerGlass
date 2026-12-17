@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 )
 
@@ -29,8 +31,8 @@ func logsApp(w http.ResponseWriter, r *http.Request) (string, bool) {
 // logsStream tails ?app='s logs: the app page's stream.
 func (u *UI) logsStream(w http.ResponseWriter, r *http.Request, q *request) {
 	if app, ok := logsApp(w, r); ok {
-		if ar, ok := u.appReadsOr(w, r, q.actor, app); ok {
-			u.streamLogs(w, r, q, ar)
+		if lr, ok := u.appLogReadsOr(w, r, q.actor, app); ok {
+			u.streamLogs(w, r, q, lr)
 		}
 	}
 }
@@ -77,11 +79,20 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		internalError(w, err)
 		return
 	}
-	names := make([]string, len(apps))
-	for i, a := range apps {
-		names[i] = a.Name
-	}
 	app := r.URL.Query().Get("app")
+	var names []string
+	for _, a := range apps {
+		if !neverDeployed(a) {
+			// Only the apps whose logs the session reads: a viewer reads none.
+			if u.svc.Admit(ctx, q.actor, api.Check{Kind: api.CheckApp, Perm: authz.LogsRead}, a.Name) == nil {
+				names = append(names, a.Name)
+			}
+		} else if a.Name == app {
+			// Its own page says that it has none yet.
+			http.Redirect(w, r, pages.SectionPath(app, pages.SecLogs), http.StatusSeeOther)
+			return
+		}
+	}
 	switch {
 	case app == "" && len(names) > 0:
 		app = names[0]
@@ -90,6 +101,7 @@ func (u *UI) logsPage(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	if app == "" {
+		p.Unread = len(apps) > 0
 		render(w, r, http.StatusOK, pages.Logs(p))
 		return
 	}

@@ -1,0 +1,251 @@
+package pages
+
+import (
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// DiskPanel is one disk on a node's page: Title over its bar. Fresh, Old
+// and unknown are as DiskView says.
+type DiskPanel struct {
+	Title string
+	DiskView
+}
+
+// SpaceRow is one thing that takes space on a node: What, on which Disk, and
+// its Size (a Figure: unknown with the reason, or old with its age).
+type SpaceRow struct {
+	What, Disk string
+	Size       string
+	Unknown    bool
+	Note       string
+	// Old says that the figure is old; At is when it was measured, zero for
+	// one that has no time of its own.
+	Old     bool
+	At, Now time.Time
+}
+
+// NodeView is what a node's page shows of it, read at Now.
+type NodeView struct {
+	Now        time.Time
+	Name       string
+	State      components.Status
+	Facts      []Fact
+	Reported   Figure // when the disks were reported, or why that isn't known
+	Disks      []DiskPanel
+	Space      []SpaceRow
+	Machine    []Fact
+	Cleanup    []Fact
+	NoCleanup  string // in place of an empty Cleanup
+	// Warning is what stands at the top of the page; nil for nothing.
+	Warning    *AttentionItem
+	WaitsForIt bool // a cleanup asked for waits for the node to be back
+}
+
+// PlatformNodeProps is /platform/nodes/{node} and the answers of its
+// actions. Row has what the Actions menu needs.
+type PlatformNodeProps struct {
+	Layout components.LayoutProps
+	CSRF   string
+	Notice *Notice
+	Row    PlatformNodeRow
+	Node   NodeView
+}
+
+// fromNode marks a form of the node's page: its answer is that page again.
+templ fromNode() {
+	<input type="hidden" name="from" value="node"/>
+}
+
+// PlatformNode is one node as the operator sees it.
+templ PlatformNode(p PlatformNodeProps) {
+	@components.Layout(p.Layout) {
+		<div class="figures" data-refresh={ nodePagePath(p.Node.Name) }>
+			<div class="figures-head">
+				<a id="node-back" class="link" href="/platform/nodes">
+					@components.Icon("arrow-left")
+					<span>Nodes</span>
+				</a>
+				@readAt("node-read", p.Node.Now)
+			</div>
+			@SectionNotice(p.Notice, "platform")
+			@nodeWarningPart(p.Node)
+			<section class="panel" aria-labelledby="node-h">
+				<div class="node-head">
+					<h1 id="node-h">{ p.Node.Name }</h1>
+					@nodeStatePart(p.Node)
+					<div class="node-actions">
+						<form method="post" action={ templ.SafeURL(cleanupPath(p.Node.Name)) }>
+							<input type="hidden" name="csrf" value={ p.CSRF }/>
+							@fromNode()
+							<button id="node-clean" type="submit" class="btn">Clean up images now</button>
+						</form>
+						@nodeMenuPart(p)
+					</div>
+				</div>
+				@nodeFactsPart(p.Node)
+			</section>
+			@nodePanels(p.Node)
+		</div>
+	}
+}
+
+// PlatformNodeParts are the parts of a node's page that change, for its
+// refresh (data-refresh).
+templ PlatformNodeParts(p PlatformNodeProps) {
+	@readAt("node-read", p.Node.Now)
+	@nodeWarningPart(p.Node)
+	@nodeStatePart(p.Node)
+	@nodeMenuPart(p)
+	@nodeFactsPart(p.Node)
+	@nodePanels(p.Node)
+}
+
+templ nodeWarningPart(n NodeView) {
+	<div id="node-warning" data-part>
+		if n.Warning != nil {
+			<section class="panel need need-warn" aria-label="Needs attention">
+				<ul class="need-list">
+					@attentionItem(*n.Warning)
+				</ul>
+			</section>
+		}
+	</div>
+}
+
+// nodeMenuPart is the Actions menu with its dialogs: what it offers follows
+// from the organisations among the facts, so the two are read together.
+templ nodeMenuPart(p PlatformNodeProps) {
+	<div id="node-menu" data-part>
+		@nodeActions(0, p.Row, p.CSRF, true)
+	</div>
+}
+
+templ nodeStatePart(n NodeView) {
+	<div id="node-state" data-part>
+		@components.StatusBadge(n.State)
+	</div>
+}
+
+templ nodeFactsPart(n NodeView) {
+	<div id="node-facts" data-part>
+		if n.WaitsForIt {
+			<p class="node-waits">You can still ask for a cleanup of its images. It runs when the node is back.</p>
+		}
+		@Facts(n.Facts)
+	</div>
+}
+
+templ nodePanels(n NodeView) {
+	<div id="node-disks" data-part>
+		<section class="panel" aria-labelledby="node-disks-h">
+			<div class="panel-head">
+				<h2 id="node-disks-h" class="section-title">Disks</h2>
+				<div class="node-reported">
+					@FigureValue(n.Reported)
+				</div>
+			</div>
+			<div class="node-disks">
+				for _, d := range n.Disks {
+					@diskPanel(d)
+				}
+			</div>
+		</section>
+	</div>
+	<div id="node-space" data-part>
+		<section class="panel" aria-labelledby="node-space-h">
+			<h2 id="node-space-h" class="section-title">What takes the space</h2>
+			<div class="table-wrap">
+				<table class="tbl space-tbl" role="table" aria-labelledby="node-space-h">
+					<thead role="rowgroup">
+						<tr role="row">
+							<th scope="col" role="columnheader">What</th>
+							<th scope="col" role="columnheader">Disk</th>
+							<th scope="col" role="columnheader">Size</th>
+							<th scope="col" role="columnheader">Measured</th>
+						</tr>
+					</thead>
+					<tbody role="rowgroup">
+						for _, r := range n.Space {
+							<tr role="row">
+								<td role="cell"><b>{ r.What }</b></td>
+								<td role="cell">{ r.Disk }</td>
+								<td role="cell">
+									if r.Unknown {
+										@components.StatusBadge(components.StatusUnknown)
+									} else {
+										{ r.Size }
+									}
+								</td>
+								<td role="cell">
+									if r.Note != "" {
+										<div class="cell-note">{ r.Note }</div>
+									}
+									if r.Old {
+										@oldFigure(r.At, r.Now)
+									} else if !r.At.IsZero() {
+										<div class="cell-note">
+											@components.Time(r.At, r.Now)
+										</div>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	</div>
+	<div id="node-machine" data-part>
+		<section class="panel" aria-labelledby="node-machine-h">
+			<h2 id="node-machine-h" class="section-title">Memory and processor</h2>
+			@Facts(n.Machine)
+		</section>
+	</div>
+	<div id="node-cleanup" data-part>
+		<section class="panel" aria-labelledby="node-cleanup-h">
+			<div class="panel-head">
+				<h2 id="node-cleanup-h" class="section-title">Last image cleanup</h2>
+				<div class="panel-head-actions">
+					<a id="node-cleanups" class="link" href="/platform/cleanup">
+						<span>All runs</span>
+						@components.Icon("arrow-right")
+					</a>
+				</div>
+			</div>
+			if len(n.Cleanup) == 0 {
+				<p class="panel-note">{ n.NoCleanup }</p>
+			} else {
+				@Facts(n.Cleanup)
+			}
+		</section>
+	</div>
+}
+
+templ diskPanel(d DiskPanel) {
+	<div class="node-disk">
+		<div class="node-disk-head">
+			<h3>{ d.Title }</h3>
+			if d.State == DiskUnknown {
+				@components.StatusBadge(components.StatusUnknown)
+			} else {
+				<span>{ pctText(d.Pct) + " full" }</span>
+				if d.Level.Word != "" {
+					@components.StatusBadge(d.Level)
+				}
+			}
+		</div>
+		if d.State == DiskUnknown {
+			<p class="cell-note">{ d.Why }</p>
+		} else {
+			<div class="meter-big">
+				@Meter(d.meter())
+			</div>
+			<p class="cell-note">{ d.Used } used, <b>{ d.Free } free</b>, { d.Total } in all</p>
+			if d.State == DiskStale {
+				@oldFigure(d.At, d.Now)
+			}
+		}
+	</div>
+}

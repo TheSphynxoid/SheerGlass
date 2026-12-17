@@ -6,7 +6,7 @@
 #   sh scripts/compat-release.sh [--dist DIR] [TAG or commit ...]
 #       --dist  the release to try, as scripts/release.sh left it (default:
 #               one with made-up binaries)
-#       TAG     the old releases (default: v0.17.4 and v0.18.0)
+#       TAG     the old releases (default: v0.17.4, v0.18.0 and v0.18.1)
 # It signs a copy with keys made for the run and serves it on a loopback
 # address. An old release that is missing is a failure.
 set -eu
@@ -19,7 +19,7 @@ if [ "${1:-}" = --dist ]; then
 	shift 2
 	[ -f "$dist/release.json" ] || fail "$dist holds no release"
 fi
-[ $# -gt 0 ] || set -- refs/tags/v0.17.4 refs/tags/v0.18.0
+[ $# -gt 0 ] || set -- refs/tags/v0.17.4 refs/tags/v0.18.0 refs/tags/v0.18.1
 for old in "$@"; do
 	git rev-parse --verify --quiet "$old^{commit}" >/dev/null || fail "$old is missing; fetch the tags (git fetch --tags)"
 done

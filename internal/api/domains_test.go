@@ -74,7 +74,7 @@ func TestOverrideHostOutsideManagedZonesIsRefused(t *testing.T) {
 			t.Errorf("error %q lacks %q", err, s)
 		}
 	}
-	if _, err := f.srv.Service().PlanDomainChange(ctx, org, "galerie", "caddy", "live.other.org"); kindOf(err) != KindInvalid {
+	if _, err := f.srv.Service().PlanDomainChange(ctx, OwnerActor(org, "test"), "galerie", "caddy", "live.other.org"); kindOf(err) != KindInvalid {
 		t.Errorf("plan err = %v", err)
 	}
 	if o, _ := allApps(f.st, org).Overrides(ctx, "galerie"); len(o) != 0 {
@@ -318,7 +318,7 @@ func TestSetDomainRefusesATargetWithAnUntaggedRecord(t *testing.T) {
 		{ID: "r-hand", ZoneID: zoneIDGalerie, Name: "live.example.net", Type: "A", Content: "192.0.2.1"},
 	}}
 	deps, _ := allApps(f.st, org).Deployments(ctx, "galerie")
-	_, err := f.srv.Service().PlanDomainChange(ctx, org, "galerie", "caddy", "live.example.net")
+	_, err := f.srv.Service().PlanDomainChange(ctx, OwnerActor(org, "test"), "galerie", "caddy", "live.example.net")
 	if kindOf(err) != KindConflict || !strings.Contains(err.Error(), "live.example.net") || !strings.Contains(err.Error(), "not managed by SheerGlass") {
 		t.Errorf("plan err = %v", err)
 	}
@@ -358,7 +358,7 @@ func TestSetDomainRefusesWhenTheTargetCannotBeChecked(t *testing.T) {
 	ctx := context.Background()
 	cf.hostErr = errors.New("cloudflare: GET dns_records: HTTP 500: boom")
 	deps, _ := allApps(f.st, org).Deployments(ctx, "galerie")
-	if _, err := f.srv.Service().PlanDomainChange(ctx, org, "galerie", "caddy", "live.example.net"); kindOf(err) != KindUnavailable {
+	if _, err := f.srv.Service().PlanDomainChange(ctx, OwnerActor(org, "test"), "galerie", "caddy", "live.example.net"); kindOf(err) != KindUnavailable {
 		t.Errorf("plan err = %v", err)
 	}
 	_, err := f.srv.Service().SetDomain(ctx, ownerActor(), "galerie", "caddy", "live.example.net", false)

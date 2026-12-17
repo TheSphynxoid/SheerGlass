@@ -216,13 +216,33 @@ func (s *Service) CreateChannel(ctx context.Context, a Actor, req ChannelRequest
 	return s.createChannel(ctx, a, channelSet{sc: s.systemScope(a.Org), org: a.Org}, req)
 }
 
-// createChannel adds a channel to cs.
-func (s *Service) createChannel(ctx context.Context, a Actor, cs channelSet, req ChannelRequest) (ChannelCreated, error) {
+// checkNewChannel refuses a new channel for its name or service, and
+// checkChannelUpdate a change of one that changes nothing or gives it a name
+// it can't have. The URL is validateChannelURL's.
+func checkNewChannel(req ChannelRequest) error {
 	if err := checkNotifyName("channel", req.Name); err != nil {
-		return ChannelCreated{}, err
+		return err
 	}
 	if req.Service == "" || !slices.Contains(notify.ChannelServices, req.Service) {
-		return ChannelCreated{}, serviceErr(KindInvalid, "a channel's service is one of %s", strings.Join(notify.ChannelServices, ", "))
+		return serviceErr(KindInvalid, "a channel's service is one of %s", strings.Join(notify.ChannelServices, ", "))
+	}
+	return nil
+}
+
+func checkChannelUpdate(req ChannelUpdate) error {
+	if req.Name == nil && req.URL == nil && req.Enabled == nil {
+		return serviceErr(KindInvalid, "nothing to change: give a new name, a URL, or enabled")
+	}
+	if req.Name != nil {
+		return checkNotifyName("channel", *req.Name)
+	}
+	return nil
+}
+
+// createChannel adds a channel to cs.
+func (s *Service) createChannel(ctx context.Context, a Actor, cs channelSet, req ChannelRequest) (ChannelCreated, error) {
+	if err := checkNewChannel(req); err != nil {
+		return ChannelCreated{}, err
 	}
 	webhook := req.Service == notify.KindWebhook
 	if webhook && a.IsAgent() {
@@ -292,13 +312,8 @@ func (s *Service) UpdateChannel(ctx context.Context, a Actor, name string, req C
 
 // updateChannel changes cs's channel called name.
 func (s *Service) updateChannel(ctx context.Context, a Actor, cs channelSet, name string, req ChannelUpdate) error {
-	if req.Name == nil && req.URL == nil && req.Enabled == nil {
-		return serviceErr(KindInvalid, "nothing to change: give a new name, a URL, or enabled")
-	}
-	if req.Name != nil {
-		if err := checkNotifyName("channel", *req.Name); err != nil {
-			return err
-		}
+	if err := checkChannelUpdate(req); err != nil {
+		return err
 	}
 	cur, err := channelByName(ctx, cs.sc, cs.box, name)
 	if err != nil {

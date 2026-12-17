@@ -69,9 +69,14 @@ const (
 )
 
 var (
-	viewerSet   = SetOf(AppRead, EnvRead, LogsRead, AuditRead, NotifyRead, OrgRead, SettingsRead)
-	deployerSet = viewerSet | SetOf(Deploy, EnvWrite, DomainWrite)
-	adminSet    = deployerSet | SetOf(SecretsRead, SecretsWrite, DataImport, AppManage, NotifyManage,
+	// viewerSet holds no logs.read: an app's output can carry its secrets,
+	// and SheerGlass has no redactor for it yet (v0.19.0).
+	viewerSet   = SetOf(AppRead, EnvRead, AuditRead, NotifyRead, OrgRead, SettingsRead)
+	deployerSet = viewerSet | SetOf(LogsRead, Deploy, EnvWrite, DomainWrite)
+	// readSet is what the read scope, and every scope with it, carries: a
+	// viewer's token is held to the role at use, so it reads no logs.
+	readSet  = viewerSet | SetOf(LogsRead)
+	adminSet = deployerSet | SetOf(SecretsRead, SecretsWrite, DataImport, AppManage, NotifyManage,
 		SettingsWrite, DNSWrite, OrgWrite, MembersInvite, TokensManage)
 	ownerSet = adminSet | SetOf(MembersManage, OrgDelete, AppMove)
 
@@ -101,15 +106,15 @@ func ScopeSet(scopes []string, integration bool) Set {
 	for _, name := range scopes {
 		switch name {
 		case "read":
-			s |= viewerSet
+			s |= readSet
 		case "deploy":
-			s |= viewerSet | SetOf(Deploy, EnvWrite, DomainWrite)
+			s |= readSet | SetOf(Deploy, EnvWrite, DomainWrite)
 		case "write":
 			write = true
-			s |= viewerSet | SetOf(DataImport, AppManage, NotifyManage, DNSWrite, OrgWrite, MembersInvite, TokensManage)
+			s |= readSet | SetOf(DataImport, AppManage, NotifyManage, DNSWrite, OrgWrite, MembersInvite, TokensManage)
 		case "secrets":
 			secrets = true
-			s |= viewerSet | SetOf(SecretsRead, SecretsWrite)
+			s |= readSet | SetOf(SecretsRead, SecretsWrite)
 		case "admin":
 			s |= ownerSet
 		}

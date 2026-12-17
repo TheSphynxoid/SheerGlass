@@ -88,7 +88,7 @@ subcommands:
   rotate-keys [--master]       encrypt every value again with new data keys, as the server's user or
                                root, while the server runs; --master (as root): a new master key and
                                recovery key, which you type back before anything uses it
-  scrub                        remove the plain text of before v0.19.0 from the state database, when
+  scrub                        remove the plain text of before v0.20.0 from the state database, when
                                the server gave it up; as the server's user (root with a key bound to
                                the TPM), with the server stopped
   clear-setting [KEY]          put back to its default a setting of the default organisation that can't
@@ -968,7 +968,7 @@ func readState(cfgPath string) (*stateFiles, error) {
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	if fi, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) || err == nil && fi.Size() == 0 {
 		return nil, fmt.Errorf("the master key is there, but the state database %s is missing or empty; nothing was started or changed. "+
-			"If SheerGlass ran here, put the database back: from the newest upgrade backup (`sheerglassd decrypt-backup` writes it to a file; one of before v0.19.0 has it as state.db, beside its key), or from the off-box backup with "+
+			"If SheerGlass ran here, put the database back: from the newest upgrade backup (`sheerglassd decrypt-backup` writes it to a file; one of before v0.20.0 has it as state.db, beside its key), or from the off-box backup with "+
 			"`sheerglassd restore`, once you moved this folder's files aside. On a new box, run `sheerglassd init` in an empty folder: "+
 			"see \"The state database is missing\" in docs/install.md", dbPath)
 	} else if err != nil {

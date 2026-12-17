@@ -108,6 +108,42 @@ type SettingsProps struct {
 	// UpdatesTab shows the Updates tab (the default org only, on the
 	// private listener).
 	UpdatesTab bool
+	// Updates says where updates are when this page has no Updates tab; nil
+	// says nothing.
+	Updates *UpdatesWhere
+}
+
+// UpdatesWhere says where the box's updates are to a session that can't
+// reach them here: on the private address (Private), or in the default
+// organisation, called Slug when the account is a member of it.
+type UpdatesWhere struct {
+	Private bool
+	Slug    string
+	CSRF    string
+}
+
+// UpdatesElsewhere is that line, with a switch to the default organisation's
+// Updates page when the account may use it.
+templ UpdatesElsewhere(w *UpdatesWhere) {
+	if w != nil {
+		<p class="panel-note updates-where">
+			if w.Private {
+				Updates are on the private address: open Settings there to see and install them.
+			} else if w.Slug != "" {
+				{ "Updates are managed in the default organisation, " + w.Slug + "." }
+			} else {
+				Updates are managed in the default organisation, which this account is not a member of. An owner there can add you.
+			}
+		</p>
+		if !w.Private && w.Slug != "" {
+			<form method="post" action="/org/switch" class="setting-actions">
+				<input type="hidden" name="csrf" value={ w.CSRF }/>
+				<input type="hidden" name="org" value={ w.Slug }/>
+				<input type="hidden" name="next" value="/settings/updates"/>
+				<button type="submit" class="btn">{ "Switch to " + w.Slug }</button>
+			</form>
+		}
+	}
 }
 
 // Settings is the settings page: the group tabs and the group's form.
@@ -127,6 +163,7 @@ templ Settings(p SettingsProps) {
 				<a class="tab" href="/settings/updates">Updates</a>
 			}
 		</nav>
+		@UpdatesElsewhere(p.Updates)
 		<div id="settings-group" class="settings-group">
 			@SettingsContent(p.Group)
 		</div>
@@ -289,9 +326,9 @@ templ settingField(f SettingField) {
 							}
 						case FieldBool:
 							if f.On {
-								@components.Badge(components.BadgeOK, "On")
+								@components.StatusBadge(components.StatusOn)
 							} else {
-								@components.Badge(components.BadgeNeutral, "Off")
+								@components.StatusBadge(components.StatusOff)
 							}
 						case FieldJSON, FieldZones:
 							<pre class="input json" id={ "f-" + f.Key } aria-labelledby={ "t-" + f.Key } aria-describedby={ "d-" + f.Key }>{ f.Value }</pre>
@@ -351,7 +388,7 @@ templ settingField(f SettingField) {
 						@components.Badge(components.BadgeNeutral, "No")
 					}
 					if f.Key == "backup.recovery_key_confirmed" {
-						<span class="cell-muted">Not editable here: press Confirm stored in the <a href="/">Overview</a> checklist, or run <code>sheerglass recovery-key confirm</code>.</span>
+						<span class="cell-muted">Not editable here: press Confirm stored in the <a class="text-link" href="/">Overview</a> checklist, or run <code>sheerglass recovery-key confirm</code>.</span>
 					} else {
 						<span class="cell-muted">Not editable here: it has its own action.</span>
 					}

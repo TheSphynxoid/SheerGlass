@@ -73,9 +73,13 @@ func scopeLimit(scopes []Scope, integration bool, apps []string) authz.Limit {
 // token or a grant: its permissions, except that admin asks for an
 // admin's (an owner's admin token then carries the owner's).
 func scopeNeeds(sc Scope) authz.Set {
-	if sc == ScopeAdmin {
+	switch sc {
+	case ScopeAdmin:
 		s, _ := authz.BuiltinRole(RoleAdmin)
 		return s
+	case ScopeRead:
+		// A viewer's sign-in carries read, which it holds without logs.
+		return roleSet(RoleViewer)
 	}
 	return authz.ScopeSet([]string{string(sc)}, false)
 }

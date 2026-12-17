@@ -230,8 +230,8 @@ So:
 - keep `master.key` apart from every copy of `state.db`, and keep both 0600,
   owned by `sheerglass`, in the 0700 state directory; `sheerglassd` runs with
   `UMask=0077`, so files it creates stay that way;
-- still treat a copy of `state.db` as private, and one from before v0.19.0 as
-  plain text. The upgrade to v0.19.0 encrypts those in its own older backups
+- still treat a copy of `state.db` as private, and one from before v0.20.0 as
+  plain text. The upgrade to v0.20.0 encrypts those in its own older backups
   ("Upgrading"); one that you copied elsewhere stays as it is. SheerGlass's own
   backup of the database goes only to restic repositories, which encrypt; keep off-box restic repositories' passwords in
   the vault, not beside them;
@@ -250,7 +250,7 @@ binding the key or giving `sg-otel` the socket back, is shown with its default.
 (`scrub-pending`) or a rotation has been unfinished for a day
 (`rotation-unfinished`).
 
-**The first start of v0.19.0 takes longer.** It encrypts the old values, checks
+**The first start of v0.20.0 takes longer.** It encrypts the old values, checks
 each, and then writes the database file anew, so that no old plain text is left
 in it. For most boxes that takes a few seconds, for a database of some hundred
 megabytes a minute or more. Apps keep running. A request that comes in meanwhile
@@ -303,7 +303,7 @@ while the start runs, keep their contents until something else is written there.
 On an SSD nothing can overwrite them for certain. Only full-disk encryption
 protects a disk that is stolen or thrown away.
 
-**Containers from before v0.19.0 keep an old hash.** SheerGlass labels each
+**Containers from before v0.20.0 keep an old hash.** SheerGlass labels each
 container with a hash of its configuration, its secret values included. The hash
 is made with a key now. A container that was there before the upgrade keeps the
 old one, made without a key, because changing a label means making the container
@@ -524,7 +524,8 @@ sheerglass accept-invite <code>
 It asks for an account name and a password (twice), prints the
 authenticator URI once and asks for a code from it, then signs in and
 writes a 12-hour token to `token_file`. Later, `sheerglass login` signs in
-again.
+again, and `sheerglass org use <slug>` moves that sign-in to another of your
+organisations without asking again.
 
 `sheerglass status` should show the node with its arch, `no apps`, and,
 until the state has an off-box backup, the warning
@@ -536,7 +537,10 @@ add the target to `backup.targets` and set `backup.self_target` to its name
 (step 11 and the reference below). Once `backup.self_target` names the
 target, and it is marked off-box (`"offbox": true`), its password is the
 box's own, and only an operator replaces it, with
-`sheerglass platform secret set <PASSWORD_SECRET>`. Its entry in
+`sheerglass platform secret set <PASSWORD_SECRET>`. A password can't be
+deleted while `backup.targets` names it; once no target does, `sheerglass
+backup secret delete <PASSWORD_SECRET>` deletes it, and the backups made with
+it can't be opened any more. Its entry in
 `backup.targets` needs an operator to change or remove whether or not it is
 marked off-box. No restart is needed. The off-box copy of
 `state.db` is a restic
@@ -592,9 +596,27 @@ code), choose a name and a password, add the secret shown (as a QR code and
 as text, once) to an authenticator app, and confirm with a code from it.
 Signing in starts a session in your first organisation (by name) in that
 browser; the password is not kept. A session ends after 12 hours without
-use, or 7 days after sign-in, whichever comes first. **Sign out** ends this
-browser's session; **Sign out everywhere** ends every session of your
+use, or 7 days after sign-in, whichever comes first. In the **Account**
+menu, **Sign out** ends this browser's session; **Sign out everywhere** ends every session of your
 account, in every organisation.
+
+The same menu holds the **theme**: **System** (the default) follows the
+computer's light or dark setting, **Dark** and **Light** stay as chosen. The
+choice is kept in this browser, for the address you opened: the private and
+the public address each have their own. A page always prints in light.
+
+When a change fails, a message says why, and stays until you dismiss it or
+open another page. If it asks you to reload, the change may have been saved:
+look before you do it again.
+
+**New app** on the Apps page makes an app from a name and a first secret, for
+one that needs its secrets before its first deploy. It is listed as "Not
+deployed" until then. **Secrets** holds only what SheerGlass itself uses for
+the organisation; an app's own are on its page.
+
+The bell and the sidebar's **Notifications** show how many of your
+notifications are unread, and open your inbox; the organisation's channels and
+rules are beside it.
 
 An invite for an organisation you are not yet in can be accepted with the
 account you have: open its link while signed in and choose **Join with
@@ -620,14 +642,15 @@ your role and leaves the organisation. A control shows only to a session
 whose role allows it, and the server checks every action again.
 
 A member whose roles are all on apps (app-scoped) sees a shorter sidebar:
-**Apps**, **Tokens** and **Approvals**, with **Account** in the top bar.
+**Apps**, **Notifications**, **Tokens** and **Approvals**, with **Account** in
+the top bar.
 Their apps' pages work as for anyone with their role; every other app
 answers 404, as one that does not exist. Nothing of the organisation
 itself is shown to them: not the node, the update notice, the setup
 checklist (beyond deploying a first app), the control plane's own backup,
 the audit chain's badge, the platform's secrets, the managed zones (the
 domain form takes a whole host) or who else has access; Members, Nodes,
-DNS and Settings answer 403. The CLI and the API answer them the same way:
+DNS, Secrets and Settings answer 403. The CLI and the API answer them the same way:
 lists (`apps`, `status`, `backup list`, `audit`, `tokens`, `grants`) hold
 only their apps, any other app is `app "<name>" not found`, and an
 organisation route answers 403 `forbidden: this needs the <perm>
@@ -635,11 +658,20 @@ permission at organisation scope` (see [docs/agents.md](agents.md),
 "Permissions and roles"). `sheerglass login` works for them as for anyone,
 and a token they make on **Tokens** is limited to their apps.
 
+A **viewer**, on the organisation or on an app, reads no app logs: an app's
+output can carry its secrets, and SheerGlass has no redactor for it yet. An
+app's own sidebar shows them **Metrics** (CPU and memory, no log lines) in
+place of Logs and metrics; the main sidebar shows Logs only to whoever reads
+the logs of at least one app, and a link to a log stream answers 403 as any
+missing permission does. Give a person who needs logs the deployer role. A
+viewer's token made before v0.19.0 is kept, and its log reads are refused.
+
 An **operator** account also sees a **Platform** group at the foot of the
-sidebar, under its own label: **Overview** (counts of organisations,
-accounts and pending invites, the accounts that still lack an authenticator,
-the update notice), **Organisations** (each one's members and roles, its apps
+sidebar, under its own label: **Overview** (what needs attention, and every
+node's disks, memory and state: see "Looking after the nodes" below),
+**Organisations** (each one's members and roles, its apps
 and their state, and its counts: never env, secrets, logs or its own audit),
+**Nodes**, **Hosts**, **Notifications** and **Cleanup** (the box's own),
 **Accounts** and **Platform audit** (the `_platform` log, filtered by actor
 and action). An operator that belongs to no organisation (one made by an
 operator invite) lands on `/platform` after signing in and has only those
@@ -650,6 +682,35 @@ and waits for your confirmation; the reason is written with the change to the
 `_platform` log. Anyone who is not an operator gets a 404 for every
 `/platform` page. These are the same operations as `sheerglass platform ...`
 and `sheerglass invite --platform`.
+
+**Looking after the nodes.** **Platform, Overview** starts with what needs
+attention, the critical first: a disk that fills, a node that is gone or whose
+Docker doesn't answer, SheerGlass's own backup, the public entry's certificate,
+an older agent, a failed cleanup, a missing authenticator. Below it are all
+nodes, the worst first. A node's name opens its page: its disks, how much of
+them each organisation's volumes take, and buttons to clean up its images and
+to grant it to an organisation or take it back. `sheerglass platform status` and
+`sheerglass platform nodes show <node>` say the same. A figure is one of three:
+
+- **Fresh**: the node is online and reported in the last 25 minutes. Only
+  fresh figures raise an alarm and count in the disks' total, which says how
+  many nodes it is of.
+- **Old**: the last one known, with a striped bar, "Old" and its age. The node
+  is offline, its report is late, or SheerGlass just restarted and waits for
+  the next one. When Docker doesn't answer on a node, its disks can't be
+  measured, and nobody knows how old the figure is.
+- **Unknown**: there is none, and the page says why. It doesn't mean that all
+  is well. An agent older than v0.18.0 reports no disks.
+
+**Set aside** is what the containers' limits add up to, not what they use: a
+node can be calm with everything set aside, or busy with little. A container
+without a limit isn't in it and may take any amount; the pages count those.
+What is really in use of the memory and the processor isn't measured for a
+whole node yet.
+
+Both pages read their figures again once a minute while they are open, and say
+when they did. That doesn't keep you signed in: 12 hours after you last did
+something the session ends, as on any page.
 
 The private listener speaks plain HTTP, so keep it on a network you trust or
 that encrypts for you (a Tailscale tailnet's WireGuard, a VPN, a LAN you
@@ -941,7 +1002,8 @@ operator. The Cloudflare page there has no zone picker (listing zones is
 it never serves, and answers 404 to: Platform (`/platform`),
 the server settings, the Updates page, upgrades and update requests, join
 tokens, node registration, the box's self-backup and recovery key. Those
-live on the private listener only. The agent routes of nodes are on the
+live on the private listener only; there, Settings says that updates are on
+the private address. The agent routes of nodes are on the
 private listener always and on the public hostname only while
 `public.nodes` is true.
 
@@ -1002,7 +1064,12 @@ acts with no approvals at all. Those tokens are for CI and integrations.
 Changes to an app's environment (`SetEnv`, `ResetEnv`, or a deploy that
 changes a service's env) are held when the app holds secrets, since an env
 value can point the app's own hosts (a database, SMTP or storage endpoint)
-elsewhere and the app would send its credentials there. For an app with no
+elsewhere and the app would send its credentials there. An agent's env
+change is checked again when it is written, and the approval of a deploy
+names the variables it carries into a service with secrets. A variable an
+agent set without approval (before this release too) is marked on the Env
+page until you set it or confirm it there (or `sheerglass env confirm`),
+with the value you saw. For an app with no
 secrets they run without approval; to hold those too, add `SetEnv` and
 `ResetEnv` to `agents.extra_risky`. Agents never mint tokens or invites,
 approve their own requests or reach the platform routes.
@@ -1417,7 +1484,7 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    `not_attempted`), both versions and the backup directory. A release from
    before these records cannot write them; `upgrade.log` still has them.
 9. Once the server runs the new release, looks at the older backups of upgrades
-   to releases before v0.19.0. They hold the database as plain text, with a copy
+   to releases before v0.20.0. They hold the database as plain text, with a copy
    of the master key beside it. Removing that copy leaves the recovery key as
    the only way back when `master.key` is lost, so it happens only after you
    have shown that you have the recovery key:
@@ -1529,7 +1596,8 @@ then runs `sheerglassd upgrade --request` as root, which:
 Its progress is in `/var/lib/sheerglass-update/status.json` (`state` is
 `fetching`, `verified`, `upgrading`, then `completed`, `failed` or
 `rolled_back`, with `from`, `to`, a `message` saying why, and the `backup`
-directory once there is one). A refused request leaves the service
+directory once there is one). The web UI shows `fetching` as Downloading,
+`verified` as Release verified and `completed` as Done. A refused request leaves the service
 successful, with the reason in `status.json`; nothing on the box changes
 before step 4. Whoever upgrades the box holds `/run/sheerglass-upgrade.lock`
 until the outcome is written. A `fetching`, `verified` or `upgrading` status
@@ -1858,11 +1926,11 @@ fails, the server runs on and the message says how to go on ("Rolling back by
 hand"). A rollback that is stopped while it replaces the database (a reboot,
 say) leaves `.state.db-wal.aside` in the state folder; until it is gone the
 server refuses to start and says to run `sudo sheerglassd rollback`, which
-finishes the job. After a rollback to a release before v0.19.0, env values, old error
+finishes the job. After a rollback to a release before v0.20.0, env values, old error
 texts and the like are in the database as plain text again, as that release
 keeps them. That release doesn't know the encrypted backups: its own `rollback`
 can't use them, and its upgrade to a v0.18.x patch prunes them among the oldest,
-and the v0.19.0 release folder with them (docs/follow-ups.md).
+and the v0.20.0 release folder with them (docs/follow-ups.md).
 
 A rollback uses `/etc/sheerglass/box.token` once it exists. A rollback that
 restores a database without that token gets 401 on its health check and
@@ -1908,7 +1976,7 @@ may still be good.
 1. Get the key, in one of two ways:
 
    - **From an upgrade backup, if one has it.** Only upgrades to a release before
-     v0.19.0 put it there, and the upgrade to v0.19.0 removes it again. So this is
+     v0.20.0 put it there, and the upgrade to v0.20.0 removes it again. So this is
      for a box that didn't get that far, or a backup that was left as it was:
 
      ```sh
@@ -2538,6 +2606,10 @@ In short:
 **Upgrading to v0.19.0 (security updates).** From v0.19.0 on a server knows
 whether its version has a known security problem. See "Security updates" below.
 
+- **A server that stays on v0.18 finds no later v0.18 patch by itself.** Once
+  v0.19.0 is out, automatic patches on v0.18.x look at the newest release
+  alone; install a later v0.18 patch with `sheerglass upgrade --to v0.18.N`,
+  or upgrade to v0.19.
 - **Before the upgrade: a strict firewall needs more open.** If the server may
   only reach hosts you listed, allow `github.com` and
   `release-assets.githubusercontent.com` beside `api.github.com` (table in
@@ -2566,10 +2638,10 @@ keep it stopped, stop both: `systemctl stop sheerglassd.socket sheerglassd`.
 
 **Rolling back by hand.** Only if `sheerglassd rollback` itself cannot run:
 `manifest.v2.json` in the backup directory (`manifest.json` in one of an upgrade
-to a release before v0.19.0) names the release directory that the upgrade
+to a release before v0.20.0) names the release directory that the upgrade
 installed (`release`), and the one each binary linked to before (`links`). The
 database in it is encrypted. Write it to a file first, with the `sheerglassd` of
-v0.19.0 or later, while the server still runs:
+v0.20.0 or later, while the server still runs:
 
 ```sh
 b=/root/sheerglass-backups/<UTC time>
@@ -2598,7 +2670,7 @@ systemctl start sheerglassd.socket sheerglassd   # or just sheerglassd, without 
 
 Skip the lines about `state.db` when the manifest says `"db": false`: the
 database was never touched. A backup that has a `state.db` and a `master.key` is
-from before v0.19.0 and isn't encrypted: `install -m 0600 -o sheerglass -g
+from before v0.20.0 and isn't encrypted: `install -m 0600 -o sheerglass -g
 sheerglass` both into `/var/lib/sheerglassd` instead of the line with `mv`. Use the paths in
 your `sheerglassd.yaml` if `state_dir` differs. The agent
 rolls back the same way, from its link (or `$b/sheerglass-agent`) and

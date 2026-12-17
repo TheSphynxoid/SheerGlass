@@ -56,7 +56,7 @@ func TestEmailPromptShowsUntilDismissed(t *testing.T) {
 	}
 	// The Account page's Email panel shows the address, verified.
 	acc := body(t, g.get(t, gc, "/account", nil))
-	if !strings.Contains(acc, `id="email"`) || !strings.Contains(acc, "dana@example.net") || !strings.Contains(acc, "verified") {
+	if !strings.Contains(acc, `id="email"`) || !strings.Contains(acc, "dana@example.net") || !strings.Contains(acc, ">Verified<") {
 		t.Errorf("the Email panel: %.600s", acc)
 	}
 }

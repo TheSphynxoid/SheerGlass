@@ -50,6 +50,9 @@ type Client struct {
 	// Notice, if set, receives a "notice: <text>" line for every
 	// Sheerglass-Notice header of a successful answer (the CLI's stderr).
 	Notice io.Writer
+	// Dated, if set, receives the server's time of every successful answer
+	// that has one (its Date header, to the second).
+	Dated func(time.Time)
 	// ServerVersion, if set, is told the server's version with each answer
 	// that worked, if the server says it (ServerVersionHeader).
 	ServerVersion func(string)
@@ -192,6 +195,11 @@ func (c *Client) finish(resp *http.Response, method, path string, out any) (bool
 	if c.Notice != nil {
 		if n := strings.TrimSpace(resp.Header.Get("Sheerglass-Notice")); n != "" {
 			fmt.Fprintf(c.Notice, "notice: %s\n", n)
+		}
+	}
+	if c.Dated != nil {
+		if at, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+			c.Dated(at)
 		}
 	}
 	if resp.StatusCode == http.StatusNoContent {
@@ -389,6 +397,13 @@ func (c *Client) Env(ctx context.Context, app string) (map[string][]EnvVar, erro
 	return out.Services, err
 }
 
+// ConfirmEnv marks env variables an agent set as seen by the caller, a
+// person, each with the hash of the value they saw.
+func (c *Client) ConfirmEnv(ctx context.Context, app string, vars []EnvConfirmVar) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/env/confirm", c.Token, EnvConfirmRequest{Vars: vars}, nil)
+	return err
+}
+
 // SetEnv sets a dashboard override; name is "<service>.<NAME>".
 func (c *Client) SetEnv(ctx context.Context, app, name, value string) error {
 	_, err := c.do(ctx, http.MethodPut, "/v1/apps/"+seg(app)+"/env/"+seg(name), c.Token, ValueRequest{Value: value}, nil)
@@ -398,6 +413,13 @@ func (c *Client) SetEnv(ctx context.Context, app, name, value string) error {
 // SetSecret stores or rotates a secret.
 func (c *Client) SetSecret(ctx context.Context, app, name, value string) error {
 	_, err := c.do(ctx, http.MethodPut, "/v1/apps/"+seg(app)+"/secrets/"+seg(name), c.Token, ValueRequest{Value: value}, nil)
+	return err
+}
+
+// MakeApp makes the app called app with its first secret; refused if there
+// is an app of that name.
+func (c *Client) MakeApp(ctx context.Context, app, name, value string) error {
+	_, err := c.do(ctx, http.MethodPut, "/v1/apps/"+seg(app)+"/secrets/"+seg(name), c.Token, SecretValueRequest{Value: value, NewApp: true}, nil)
 	return err
 }
 
@@ -415,6 +437,54 @@ func (c *Client) CopySecret(ctx context.Context, app, name, from string) error {
 func (c *Client) RequestSecretFill(ctx context.Context, app, name string) error {
 	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/secrets/"+seg(name)+"/fill", c.Token, nil, nil)
 	return err
+}
+
+func (c *Client) planDeletion(ctx context.Context, path string) (*SecretDeletePlan, error) {
+	var out SecretDeletePlan
+	if _, err := c.do(ctx, http.MethodGet, path+"/delete", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) deletePlanned(ctx context.Context, path, plan string) error {
+	_, err := c.do(ctx, http.MethodDelete, path+"?"+url.Values{"plan": {plan}}.Encode(), c.Token, nil, nil)
+	return err
+}
+
+// PlanDeleteSecret says what deleting app's secret name does, changing
+// nothing.
+func (c *Client) PlanDeleteSecret(ctx context.Context, app, name string) (*SecretDeletePlan, error) {
+	return c.planDeletion(ctx, "/v1/apps/"+seg(app)+"/secrets/"+seg(name))
+}
+
+// DeleteSecret deletes app's secret name for good, provided that still does
+// what the plan of digest plan (PlanDeleteSecret) says.
+func (c *Client) DeleteSecret(ctx context.Context, app, name, plan string) error {
+	return c.deletePlanned(ctx, "/v1/apps/"+seg(app)+"/secrets/"+seg(name), plan)
+}
+
+// PlanDeleteBackupSecret is PlanDeleteSecret for one of the organisation's
+// own secrets.
+func (c *Client) PlanDeleteBackupSecret(ctx context.Context, name string) (*SecretDeletePlan, error) {
+	return c.planDeletion(ctx, "/v1/backups/secrets/"+seg(name))
+}
+
+// DeleteBackupSecret is DeleteSecret for one of the organisation's own.
+func (c *Client) DeleteBackupSecret(ctx context.Context, name, plan string) error {
+	return c.deletePlanned(ctx, "/v1/backups/secrets/"+seg(name), plan)
+}
+
+// PlanDeletePlatformSecret is PlanDeleteSecret for one of the box's own (an
+// operator).
+func (c *Client) PlanDeletePlatformSecret(ctx context.Context, name string) (*SecretDeletePlan, error) {
+	return c.planDeletion(ctx, "/v1/platform/secrets/"+seg(name))
+}
+
+// DeletePlatformSecret is DeleteSecret for one of the box's own (an
+// operator).
+func (c *Client) DeletePlatformSecret(ctx context.Context, name, plan string) error {
+	return c.deletePlanned(ctx, "/v1/platform/secrets/"+seg(name), plan)
 }
 
 // SetPlatformSecret sets one of the box's own platform secrets (an operator).
@@ -1082,6 +1152,26 @@ func (c *Client) RenameApp(ctx context.Context, app, name string) (*RenameResult
 	return &out, nil
 }
 
+// PlanRemoveApp says what removing app, which was never deployed, takes
+// with it, changing nothing.
+func (c *Client) PlanRemoveApp(ctx context.Context, app string) (*AppRemovePlan, error) {
+	var out AppRemovePlan
+	if _, err := c.do(ctx, http.MethodGet, "/v1/apps/"+seg(app)+"/remove", c.Token, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RemoveApp removes app, provided that still takes with it what the plan of
+// digest plan (PlanRemoveApp) says; it returns what went.
+func (c *Client) RemoveApp(ctx context.Context, app, plan string) (*AppRemovePlan, error) {
+	var out AppRemovePlan
+	if _, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/remove", c.Token, RemoveAppRequest{Plan: plan}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // PlanMove says what moving app into organisation to (a slug), as name
 // ("" keeps its name), would do, changing nothing (operators only).
 func (c *Client) PlanMove(ctx context.Context, app, to, name string) (*MovePlan, error) {
@@ -1240,6 +1330,14 @@ func (c *Client) AcceptInvite(ctx context.Context, code, name, password string) 
 	return out, err
 }
 
+// SwitchOrg moves the client's own sign-in to the organisation slug: the
+// answer carries the new token, and the old one is spent.
+func (c *Client) SwitchOrg(ctx context.Context, slug string) (SignInResponse, error) {
+	var out SignInResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/org", c.Token, SwitchOrgBody{Org: slug}, &out)
+	return out, err
+}
+
 // JoinOrg takes an organisation invite code for the signed-in account (the
 // client's own sign-in token), which joins the invite's organisation, and
 // returns that organisation.
@@ -1309,6 +1407,22 @@ func (c *Client) PlatformOrgs(ctx context.Context) ([]PlatformOrg, error) {
 func (c *Client) PlatformNodes(ctx context.Context) ([]PlatformNode, error) {
 	var out []PlatformNode
 	_, err := c.do(ctx, http.MethodGet, "/v1/platform/nodes", c.Token, nil, &out)
+	return out, err
+}
+
+// PlatformOverview is the box at once: every node's figures, the totals and
+// what needs attention (operators only).
+func (c *Client) PlatformOverview(ctx context.Context) (PlatformOverview, error) {
+	var out PlatformOverview
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/overview", c.Token, nil, &out)
+	return out, err
+}
+
+// PlatformNode is node (by name) with each organisation's volume use there
+// and its last image cleanup (operators only).
+func (c *Client) PlatformNode(ctx context.Context, node string) (PlatformNodeDetail, error) {
+	var out PlatformNodeDetail
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/nodes/"+seg(node), c.Token, nil, &out)
 	return out, err
 }
 

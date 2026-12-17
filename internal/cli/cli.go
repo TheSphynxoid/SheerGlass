@@ -31,7 +31,7 @@ commands:
                                  (sign in with your account, password and authenticator code; writes a 12-hour token)
   login --agent [--org slug] [--scope S ...] [--app A ...]
                                  (for an agent: prints a code for the person to approve in the browser; the token renews itself; --app limits it to those apps)
-  org use <slug>                 (sign in again, for another of your organisations)
+  org use <slug>                 (move your sign-in to another of your organisations)
   account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
   account email [--json]         (your email address, where notifications reach you once it is verified)
   account email set <address>    (asks for a current authenticator code, then mails the address a 6-digit code; "" removes it)
@@ -42,8 +42,9 @@ commands:
                                  (--new-app makes a second app under another's former name, and is refused if there is an app of that name)
   redeploy <app> [--deployment <id>] [--dry-run] [--no-wait] [--timeout 10m]
   apps [--json]
-  apps rename <app> <new> [--yes]
-                                 (rename an app in this organisation; nothing restarts; its data keeps its name)
+  apps rename <app> <new> [--yes] [--update-spec]
+                                 (rename an app in this organisation; nothing restarts; its data keeps its name; --update-spec changes the name in ./sheerglass.yaml too)
+  apps remove <app> [--yes]      (remove an app that was never deployed, with its secrets; shows what goes with it first)
   apps move <app> --to <org> [--name N] [--yes] [--json]
                                  (operators who own both: move an app and its records to another organisation; nothing restarts)
   app <app> [--json]
@@ -54,6 +55,7 @@ commands:
   env <app> [--json]
   env set <app> <service>.<NAME>=<value>
   env reset <app> <service>.<NAME>
+  env confirm <app> <service>.<NAME>... [--yes]
   domain set <app> <service> <host> [--yes] [--no-wait]
                                  (override an exposed service's domain and redeploy its current images)
   domain reset <app> <service> [--yes] [--no-wait]
@@ -64,12 +66,15 @@ commands:
   docs [<topic>] [--offline]     (the docs of the server in use: the operating guide, install, runbooks; --offline: this program's own)
   docs changes [--since vX.Y.Z] [--offline] [--json]
                                  (the server's release and this program's, and what is different since the release you know)
-  secret set <app> <NAME>       (the value is read from stdin)
+  secret set <app> <NAME> [--new-app]
+                                 (the value is read from stdin; --new-app makes the app, and is refused if there is one)
   secret set <app> <NAME> --from <app>/<NAME>
                                  (copy another secret of the organisation: the value never leaves SheerGlass)
   secret fill <app> <NAME>      (an agent asks the person to type the value in the web UI)
   secret list <app> [--json]
   secret reveal <app> <NAME>
+  secret delete <app> <NAME> [--yes] [--force]
+                                 (for good; shows what still uses it first, and needs --force or the typed name if something does)
   settings list [--json]
   settings get <key> [--json]
   settings set [--dry-run] <key>=<value>... | <secret-key>   (a secret's value is read from stdin)
@@ -82,7 +87,7 @@ commands:
   join-token [--replace <node>]  (mint a node join token, shown once)
   orgs create <slug> [--name N]  (a new organisation; you become its owner)
   orgs rename [--slug S] [--name N]
-  orgs delete [--yes]            (the token's organisation; it must have no apps)
+  orgs delete [--yes]            (the token's organisation; it must have no apps, deployed or not)
   members [--json]               (ACCOUNT ROLE SCOPE, one line per binding; without org.read, only yours)
   members set <account> <role> [--app A]...
                                  (owner, admin, deployer or viewer, on the organisation or on each app; revokes their tokens and sessions here)
@@ -119,8 +124,11 @@ commands:
   notifications [--unread] [--org S] [--app A] [--kind K] [--severity S] [--json]
                                  (your inbox, newest first, across your organisations; an agent's: its organisation's)
   notifications read <id>... | --all
+  platform status [--json]       (operators: what needs attention, every node's disks and state, the totals)
   platform orgs [--json]         (operators: every organisation's names, members and apps; never their content)
-  platform nodes [--json]        (operators: every node, the organisations it is granted to, its apps)
+  platform nodes [--json]        (operators: every node, its state, disks and apps, and the organisations it is granted to)
+  platform nodes show <node> [--json]
+                                 (one node: disks, memory, containers, agent, last cleanup, volumes by organisation)
   platform nodes grant <node> <org>
                                  (let an organisation place its apps on a node; a second one needs an upgraded agent)
   platform nodes revoke <node> <org>
@@ -135,6 +143,8 @@ commands:
   platform accounts reset-totp <account> --reason "..."
                                  (a lost device: ends its sessions and tokens; it sets TOTP up again)
   platform secret set <NAME>     (operators: one of the box's own secrets; the value is read from stdin)
+  platform secret delete <NAME> [--yes] [--force]
+                                 (operators: delete one of the box's own secrets for good)
   platform audit [--action A]    (operators: the platform audit log)
   platform notify channels [--json]
                                  (operators: the box's channels; every box event goes to each)
@@ -149,6 +159,8 @@ commands:
   platform encryption [--json]   (operators: what is encrypted at rest on the box, what is left to do, the command for each)
   backup list [--json]
   backup secret set <NAME>       (an organisation's own backup password; the value is read from stdin)
+  backup secret delete <NAME> [--yes] [--force]
+                                 (delete one for good; not one that a backup target in use needs)
   backup run <app>/<resource>
   backup check [--full] <app>/<resource>
   backup restore <app>/<resource> --from <target> [--snapshot <id>] [--replace]
@@ -215,8 +227,8 @@ type CLI struct {
 	args []string
 	ran  *flags
 
-	// clk is the clock of the agent token refresh and its lock (nil:
-	// clock.Real); a fake in tests.
+	// clk is the clock of the agent token refresh and its lock, and of the
+	// ages shown (nil: clock.Real); a fake in tests.
 	clk clock.Clock
 
 	// self is what self-update works on.

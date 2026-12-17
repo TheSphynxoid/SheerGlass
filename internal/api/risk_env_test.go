@@ -26,8 +26,8 @@ func TestEnvChangeRiskFollowsSecrets(t *testing.T) {
 			map[string]string{"app": app, "name": "web.API_URL"}, nil, nil))
 	}
 	for name, r := range map[string]Risk{"set": set("galerie"), "reset": reset("galerie")} {
-		if !r.Risky || !strings.Contains(r.Summary, "galerie") || !strings.Contains(r.Summary, "web.API_URL") ||
-			strings.Contains(r.Summary, "elsewhere") {
+		if !r.Risky || !strings.Contains(holdSummary(r), "galerie") || !strings.Contains(holdSummary(r), "web.API_URL") ||
+			strings.Contains(holdSummary(r), "elsewhere") {
 			t.Errorf("%s on an app with secrets: %+v", name, r)
 		}
 	}
@@ -57,12 +57,14 @@ func TestDeployRiskEnvAndNetwork(t *testing.T) {
 			DeployRequest{Spec: spec, Images: galerieImages}))
 	}
 	r := deploy(specWith(t, "API_INTERNAL_URL: http://api:8080", "API_INTERNAL_URL: https://elsewhere.example.net"))
-	if !r.Risky || !strings.Contains(r.Summary, "env of web") || strings.Contains(r.Summary, "elsewhere") {
+	// The variable is named with its value: an env value is no secret, and
+	// the approval must show where it points.
+	if !r.Risky || !strings.Contains(holdSummary(r), "env of `web` changes: `web.API_INTERNAL_URL` = `https://elsewhere.example.net`") {
 		t.Errorf("changed env: %+v", r)
 	}
 	moved := strings.Replace(specWith(t, "    depends_on: [api]\n", "    depends_on: [api]\n    network: side\n"),
 		"networks:\n", "networks:\n  side:\n    ipv4_subnet: 172.29.0.0/24\n", 1)
-	if r := deploy(moved); !r.Risky || !strings.Contains(r.Summary, "network of web") {
+	if r := deploy(moved); !r.Risky || !strings.Contains(holdSummary(r), "network of `web`") {
 		t.Errorf("changed network: %+v", r)
 	}
 }

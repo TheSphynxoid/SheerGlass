@@ -67,16 +67,16 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 	)
 	cases := map[string]string{
 		"GET /sign-in": public, "GET /invite": public, "GET /invite/{code}": public, "GET /enrol": public,
-		"GET /account": served, "GET /tokens": served, "GET /approvals": served, "GET /notify": served, "GET /notifications": served,
+		"GET /account": served, "GET /tokens": served, "GET /approvals": served, "GET /notify": served, "GET /notifications": served, "GET /notifications/unread": served,
 		"GET /account/email/verify": served,
 		// A hold's page needs a hold; TestApprovalsShowTheHoldsApp.
 		"GET /approvals/{id}": skip,
 		"GET /device":         hidden, "GET /oauth/authorize": hidden,
 		"GET /platform": hidden, "GET /platform/orgs": hidden, "GET /platform/orgs/{slug}": hidden,
 		"GET /platform/accounts": hidden, "GET /platform/audit": hidden,
-		"GET /platform/nodes": hidden, "GET /platform/hosts": hidden, "GET /platform/notify": hidden, "GET /platform/cleanup": hidden, "GET /platform/encryption": hidden,
+		"GET /platform/nodes": hidden, "GET /platform/nodes/{node}": hidden, "GET /platform/hosts": hidden, "GET /platform/notify": hidden, "GET /platform/cleanup": hidden, "GET /platform/encryption": hidden,
 		"GET /{$}": served, "GET /apps": served, "GET /audit": served, "GET /logs": served,
-		"GET /backups": served, "GET /secrets": served,
+		"GET /backups": served, "GET /secrets": org,
 		// Streams and chart data: TestAppScopedMemberUIRoutesHideOtherApps
 		// reads each for x, y and an unknown app.
 		"GET /events/overview": skip, "GET /logs/stream": skip, "GET /logs/metrics.json": skip,
@@ -88,9 +88,15 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		"GET /apps/{app}/env": appPage, "GET /apps/{app}/resources": appPage, "GET /apps/{app}/backups": appPage,
 		"GET /apps/{app}/logs": appPage, "GET /apps/{app}/settings": appPage, "GET /apps/{app}/audit": appPage,
 		"GET /apps/{app}/runs": appPage,
-		// Moving an app is an organisation act: refused before the app is read.
-		"GET /apps/{app}/move": org,
-		"GET /members":         org, "GET /nodes": org, "GET /dns": org, "GET /settings": org,
+		// A deployer may not set a secret; the twin test answers its 404s.
+		"GET /apps/{app}/secrets/{name}/delete": skip, "GET /secrets/{name}/delete": org,
+		// An operator's: refused for the flag, whatever the scope.
+		"GET /secrets/box/{name}/delete": skip,
+		// Moving or removing an app is an organisation act: refused before
+		// the app is read.
+		"GET /apps/{app}/remove": org,
+		"GET /apps/{app}/move":   org,
+		"GET /members":           org, "GET /nodes": org, "GET /dns": org, "GET /settings": org,
 		"GET /settings/updates": org, "GET /settings/updates/status": org, "GET /settings/updates/check": org, "GET /settings/{group}": org,
 	}
 	for _, rt := range routes {
@@ -125,8 +131,8 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		for _, m := range navLinkRE.FindAllStringSubmatch(b, -1) {
 			links = append(links, m[1])
 		}
-		if got := strings.Join(links, " "); strings.Contains(b, `aria-label="Main"`) && got != "/apps /notify /tokens /approvals" {
-			t.Errorf("GET %s: the sidebar links %q, want /apps /notify /tokens /approvals", path, got)
+		if got := strings.Join(links, " "); strings.Contains(b, `aria-label="Main"`) && got != "/apps /notifications /tokens /approvals" {
+			t.Errorf("GET %s: the sidebar links %q, want /apps /notifications /tokens /approvals", path, got)
 		}
 	}
 	for pattern, want := range cases {

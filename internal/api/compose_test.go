@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -582,9 +584,21 @@ func TestPlatformKeepsItsDeploymentOnOtherOrgsDeploy(t *testing.T) {
 		}
 	}
 	otel, _ := container(a1, telemetry.OtelName)
-	var conf string
-	for _, f := range otel.Files {
-		conf += string(f.Content)
+	// Read as the collector reads it: YAML quotes an organisation's id that
+	// happens to look like a number.
+	var conf struct {
+		Receivers map[string]struct {
+			Protocols map[string]map[string]any
+		}
+		Processors map[string]struct {
+			Attributes []map[string]any
+		}
+	}
+	if len(otel.Files) != 1 {
+		t.Fatalf("sg-otel has %d files, want its config alone", len(otel.Files))
+	}
+	if err := yaml.Unmarshal(otel.Files[0].Content, &conf); err != nil {
+		t.Fatal(err)
 	}
 	for _, n := range a1.Networks {
 		if n.Labels[resolve.LabelOrg] != acme.ID {
@@ -593,8 +607,12 @@ func TestPlatformKeepsItsDeploymentOnOtherOrgsDeploy(t *testing.T) {
 		if !slices.Contains(otel.Networks, n.Name) {
 			t.Errorf("sg-otel joins %v, not acme's %s", otel.Networks, n.Name)
 		}
-		if !strings.Contains(conf, "sg-otel."+n.Name+":4318") || !strings.Contains(conf, "value: "+acme.ID+"\n") {
-			t.Errorf("sg-otel's config does not receive and stamp acme's %s:\n%s", n.Name, conf)
+		if got := conf.Receivers["otlp/"+n.Name].Protocols["http"]["endpoint"]; got != "sg-otel."+n.Name+":4318" {
+			t.Errorf("sg-otel receives acme's %s on %v", n.Name, got)
+		}
+		stamp := conf.Processors["resource/"+n.Name].Attributes
+		if !slices.ContainsFunc(stamp, func(a map[string]any) bool { return a["key"] == resolve.LabelOrg && a["value"] == acme.ID }) {
+			t.Errorf("sg-otel stamps %v on what arrives on %s, not acme's id %q", stamp, n.Name, acme.ID)
 		}
 	}
 	for _, c := range a1.Containers {

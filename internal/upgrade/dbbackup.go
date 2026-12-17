@@ -20,7 +20,7 @@ import (
 
 // A backup of a server upgrade holds the database encrypted with the master
 // key (encryptedDB) and not the key, and its manifest is manifestV2. A release
-// before v0.19.0 knows only manifestV1, so it leaves such a backup alone
+// before v0.20.0 knows only manifestV1, so it leaves such a backup alone
 // instead of restoring half of it. The backup of an upgrade of the agent alone
 // has no database and keeps manifestV1. Older backups have manifestV1,
 // plainDB and the key.

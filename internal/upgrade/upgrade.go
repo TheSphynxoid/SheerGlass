@@ -239,7 +239,7 @@ type manifest struct {
 	KeyID  string `json:"key_id,omitempty"`
 	Label  string `json:"label,omitempty"`
 	Schema int    `json:"schema,omitempty"`
-	// OldFiles: the backup is of before v0.19.0 and was encrypted later
+	// OldFiles: the backup is of before v0.20.0 and was encrypted later
 	// (encryptOldBackup), and its old files are still to be removed.
 	OldFiles bool `json:"old_files,omitempty"`
 	// Warnings are problems that did not fail the upgrade (the update units

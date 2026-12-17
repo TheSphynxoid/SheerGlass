@@ -161,7 +161,7 @@ func TestScrubIsPutOffWithoutSpace(t *testing.T) {
 	}
 }
 
-// enlarge adds n audit entries of about 2 KB, as by a release before v0.19.0.
+// enlarge adds n audit entries of about 2 KB, as by a release before v0.20.0.
 func enlarge(t *testing.T, path string, n int) {
 	t.Helper()
 	enlargeBy(t, path, n, 800)

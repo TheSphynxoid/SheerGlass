@@ -165,6 +165,29 @@ func TestCollectorFiltersManagedOnly(t *testing.T) {
 	}
 }
 
+// An organisation's id is 16 random hex digits, now and then all of them
+// decimal or with one e: the collector must still read it as text, or what
+// it stamps is a number that no query for the organisation finds.
+func TestCollectorKeepsANumericOrgText(t *testing.T) {
+	for _, id := range []string{"8720231123520709", "0000000000000012", "87202311235207e9", "8720e31123520709"} {
+		b, err := CollectorConfig("box", vmURL, vlURL, []AppNet{{Name: "sg-shop", Org: id, App: "shop"}}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c collector
+		if err := yaml.Unmarshal(b, &c); err != nil {
+			t.Fatal(err)
+		}
+		attrs, _ := c.Processors["resource/sg-shop"]["attributes"].([]any)
+		if len(attrs) == 0 {
+			t.Fatalf("%s: nothing is stamped", id)
+		}
+		if org, _ := attrs[0].(map[string]any); org["key"] != resolve.LabelOrg || org["value"] != id {
+			t.Errorf("%s: stamps %#v", id, org)
+		}
+	}
+}
+
 func TestCollectorRejectsBadInput(t *testing.T) {
 	for _, in := range [][3]string{{"", vmURL, vlURL}, {"box", "", vlURL}, {"box", vmURL, "sg-victorialogs:9428"}} {
 		if _, err := CollectorConfig(in[0], in[1], in[2], testNets, true); err == nil {

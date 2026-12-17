@@ -204,6 +204,20 @@ func checkName(what, name string, commas bool) error {
 
 func orgView(o store.Org) OrgView { return OrgView{ID: o.ID, Slug: o.Slug, Name: o.Name} }
 
+// checkNewOrg refuses a new organisation for its slug, or its name ("" for
+// the slug).
+func checkNewOrg(slug, name string) error {
+	if !identity.ValidSlug(slug) {
+		return serviceErr(KindInvalid, "invalid organisation slug %q: lowercase letters, digits and dashes", slug)
+	}
+	if name == "" {
+		return nil
+	}
+	return checkName("organisation", name, true)
+}
+
+var errDefaultOrgStays = serviceErr(KindConflict, "the server's default organisation cannot be deleted")
+
 // CreateOrg creates an organisation with slug and name (the slug when
 // empty); the calling account becomes its owner (one org-scope owner
 // binding). It needs org.write in the caller's org; an agent's call is
@@ -219,14 +233,11 @@ func (s *Service) CreateOrg(ctx context.Context, a Actor, slug, name string) (Or
 		return OrgView{}, serviceErr(KindForbidden,
 			"forbidden: creating an organisation needs an account; run `sheerglassd claim-owner` on the server first")
 	}
-	if !identity.ValidSlug(slug) {
-		return OrgView{}, serviceErr(KindInvalid, "invalid organisation slug %q: lowercase letters, digits and dashes", slug)
+	if err := checkNewOrg(slug, name); err != nil {
+		return OrgView{}, err
 	}
 	if name == "" {
 		name = slug
-	}
-	if err := checkName("organisation", name, true); err != nil {
-		return OrgView{}, err
 	}
 	var o store.Org
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
@@ -303,6 +314,30 @@ func plural(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
+// refuseWithApps refuses to delete sc's organisation while it has an app,
+// deployed or not, and names them: their secrets would go with it.
+func refuseWithApps(ctx context.Context, sc *store.Scoped) error {
+	deployed, err := specApps(ctx, sc)
+	if err != nil {
+		return err
+	}
+	never, err := undeployedApps(ctx, sc, deployed)
+	if err != nil {
+		return err
+	}
+	if len(deployed)+len(never) == 0 {
+		return nil
+	}
+	msg := "the organisation still has " + plural(len(deployed)+len(never), "app")
+	if len(deployed) > 0 {
+		msg += "; deployed: " + strings.Join(deployed, ", ") + " (an operator can move one to another organisation: sheerglass apps move)"
+	}
+	if len(never) > 0 {
+		msg += "; never deployed: " + strings.Join(never, ", ") + " (remove each on its page, under Actions, or with sheerglass apps remove <app>)"
+	}
+	return serviceErr(KindConflict, "%s", msg)
+}
+
 // DeleteOrg deletes a's org with its settings, vault secrets and data key,
 // members, invites, tokens and sessions, in one transaction. It needs
 // PermDeleteOrg and is refused for the server's default org and while the
@@ -314,7 +349,7 @@ func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 		return err
 	}
 	if a.Org == s.settings.DefaultOrg() {
-		return serviceErr(KindConflict, "the server's default organisation cannot be deleted")
+		return errDefaultOrgStays
 	}
 	sc, err := s.scope(ctx, a, authz.OrgDelete)
 	if err != nil {
@@ -325,12 +360,8 @@ func (s *Service) DeleteOrg(ctx context.Context, a Actor) error {
 		if err != nil {
 			return err
 		}
-		n, err := sc.In(tx).AppCount(ctx)
-		if err != nil {
+		if err := refuseWithApps(ctx, sc.In(tx)); err != nil {
 			return err
-		}
-		if n > 0 {
-			return serviceErr(KindConflict, "the organisation still has %s; delete them first", plural(n, "app"))
 		}
 		// A node held alone would lose its control plane; a node shared
 		// with other organisations (never named here) is taken away by an
@@ -628,7 +659,23 @@ var errNoApps = &ServiceError{Kind: KindInvalid, Message: "a role limited to app
 // is KindNotFound `app "<name>" not found`, so a refusal never tells one
 // from the other. A principal that is no member of the organisation is
 // refused perm first: it reaches no app and has nothing to be hidden from.
-func resolveApps(ctx context.Context, st *store.Store, a Actor, perm authz.Permission, names []string) (ids, kept []string, err error) {
+// The row a refused first deploy left under a former name is no app to give
+// access on (oldName); only taking access away (RemoveMemberAccess, which
+// asks appsByName itself) still reaches it.
+func (s *Service) resolveApps(ctx context.Context, st *store.Store, a Actor, perm authz.Permission, names []string) (ids, kept []string, err error) {
+	if ids, kept, err = appsByName(ctx, st, a, perm, names); err != nil {
+		return nil, nil, err
+	}
+	for _, n := range kept {
+		if err := s.oldName(ctx, st, a, n); err != nil {
+			return nil, nil, err
+		}
+	}
+	return ids, kept, nil
+}
+
+// appsByName is resolveApps for any row, a left-over one too.
+func appsByName(ctx context.Context, st *store.Store, a Actor, perm authz.Permission, names []string) (ids, kept []string, err error) {
 	if len(names) == 0 {
 		return nil, nil, nil
 	}
@@ -775,7 +822,7 @@ func (s *Service) SetMemberAccess(ctx context.Context, a Actor, account string, 
 		// An empty list is no app at all, never the organisation.
 		return MemberChange{}, errNoApps
 	}
-	ids, names, err := resolveApps(ctx, s.st, a, authz.MembersManage, req.Apps)
+	ids, names, err := s.resolveApps(ctx, s.st, a, authz.MembersManage, req.Apps)
 	if err != nil {
 		return MemberChange{}, s.orOldNames(ctx, a, req.Apps, err)
 	}
@@ -837,7 +884,7 @@ func (s *Service) RemoveMemberAccess(ctx context.Context, a Actor, account, app 
 	if app != "" {
 		appNames = []string{app}
 	}
-	ids, _, err := resolveApps(ctx, s.st, a, authz.MembersManage, appNames)
+	ids, _, err := appsByName(ctx, s.st, a, authz.MembersManage, appNames)
 	if err != nil {
 		return MemberChange{}, s.orOldNames(ctx, a, appNames, err)
 	}
@@ -1038,7 +1085,7 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, req InviteRequest) 
 		// An empty list is no app at all, never the organisation.
 		return "", errNoApps
 	}
-	ids, names, err := resolveApps(ctx, s.st, a, authz.MembersInvite, req.Apps)
+	ids, names, err := s.resolveApps(ctx, s.st, a, authz.MembersInvite, req.Apps)
 	if err != nil {
 		return "", s.orOldNames(ctx, a, req.Apps, err)
 	}
@@ -1111,6 +1158,10 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	if err := checkName("token", req.Name, false); err != nil {
 		return "", err
 	}
+	if strings.HasPrefix(req.Name, signInPrefix) {
+		// Only a sign-in's token is named so: it may switch organisation.
+		return "", serviceErr(KindInvalid, "a token's name may not begin with %q: that is a sign-in's", signInPrefix)
+	}
 	if len(req.Scopes) == 0 {
 		return "", serviceErr(KindInvalid, "a token needs at least one scope")
 	}
@@ -1171,7 +1222,7 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		// answers as an unknown one.
 		now := a
 		now.Access = p
-		ids, apps, err := resolveApps(ctx, tx, now, authz.AppRead, req.Apps)
+		ids, apps, err := s.resolveApps(ctx, tx, now, authz.AppRead, req.Apps)
 		if err != nil {
 			return err
 		}

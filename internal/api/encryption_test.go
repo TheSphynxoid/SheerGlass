@@ -582,3 +582,40 @@ func TestUnkeyedNodePointsToTheDocs(t *testing.T) {
 		t.Errorf("unkeyed: %+v", f)
 	}
 }
+
+// What is left to do for the encryption is in the platform overview's
+// "Needs attention", one item for each, for the page that says how.
+func TestEncryptionTodoNeedsAttention(t *testing.T) {
+	ctx := context.Background()
+	b := newAtRestBox(t, "", nil)
+	items := func() []PlatformAttention {
+		t.Helper()
+		o, err := b.srv.Service().PlatformOverview(ctx, grantOp())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []PlatformAttention
+		for _, a := range o.Attention {
+			if a.Kind == AttentionEncryption {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	base := len(items()) // the fixture's node has no sealing key
+	setScrub(t, b.fixture, true, time.Time{})
+	got := items()
+	if len(got) != base+1 {
+		t.Fatalf("with a scrub pending: %+v", got)
+	}
+	found := false
+	for _, a := range got {
+		found = found || strings.Contains(a.Message, "plain text from before v0.20.0")
+		if a.Severity != "warning" {
+			t.Errorf("severity %q", a.Severity)
+		}
+	}
+	if !found {
+		t.Errorf("the pending scrub isn't named: %+v", got)
+	}
+}

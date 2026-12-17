@@ -100,7 +100,7 @@ templ checklistItem(it ChecklistRow, csrf string) {
 	<li class={ "checklist-item", templ.KV("checklist-done", it.Done) } data-checklist={ it.ID }>
 		<span class="checklist-mark">
 			if it.Done {
-				@components.Badge(components.BadgeOK, "Done")
+				@components.StatusBadge(components.StatusDone)
 			} else {
 				@components.Badge(components.BadgeNeutral, "To do")
 			}

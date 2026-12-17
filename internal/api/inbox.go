@@ -320,6 +320,25 @@ func (s *Service) Mutes(ctx context.Context, a Actor) ([]MuteView, error) {
 	return s.muteViews(ctx, sc, a, s.now())
 }
 
+// checkMute refuses a mute for what is in it, and gives how long it is for, 0
+// for until removed.
+func checkMute(req MuteRequest) (time.Duration, error) {
+	if req.Kind == "" && req.App == "" {
+		return 0, serviceErr(KindInvalid, "a mute names a kind, an app, or both")
+	}
+	if req.Kind != "" && !notify.Kind(req.Kind).Valid() {
+		return 0, errUnknownKind
+	}
+	if req.For == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(req.For)
+	if err != nil || d <= 0 {
+		return 0, serviceErr(KindInvalid, "for must be a positive duration (2h, 30m), or empty for until removed")
+	}
+	return d, nil
+}
+
 // SetMute mutes a kind, an app a reads, or both, in a's organisation, for
 // req.For or until removed. It stops email only. An app a does not read
 // answers as an unknown app. Audited as notify.mute (on the app, for an
@@ -330,19 +349,13 @@ func (s *Service) SetMute(ctx context.Context, a Actor, req MuteRequest) (MuteVi
 	if err != nil {
 		return MuteView{}, err
 	}
-	if req.Kind == "" && req.App == "" {
-		return MuteView{}, serviceErr(KindInvalid, "a mute names a kind, an app, or both")
-	}
-	if req.Kind != "" && !notify.Kind(req.Kind).Valid() {
-		return MuteView{}, errUnknownKind
+	d, err := checkMute(req)
+	if err != nil {
+		return MuteView{}, err
 	}
 	now := s.now()
 	m := store.NotifyMute{AccountID: a.Account, Kind: req.Kind, CreatedAt: now}
-	if req.For != "" {
-		d, err := time.ParseDuration(req.For)
-		if err != nil || d <= 0 {
-			return MuteView{}, serviceErr(KindInvalid, "for must be a positive duration (2h, 30m), or empty for until removed")
-		}
+	if d > 0 {
 		m.Until = now.Add(d)
 	}
 	if req.App != "" {

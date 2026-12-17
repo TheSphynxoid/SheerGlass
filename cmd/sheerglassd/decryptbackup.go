@@ -61,6 +61,6 @@ func runDecryptBackup(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("decrypt-backup: %w", err)
 	}
-	fmt.Fprintf(out, "Wrote the state database of %s to %s (mode 0600). One of before v0.19.0 holds env values and more as plain text: remove the file when you don't need it any more.\n", made, *to)
+	fmt.Fprintf(out, "Wrote the state database of %s to %s (mode 0600). One of before v0.20.0 holds env values and more as plain text: remove the file when you don't need it any more.\n", made, *to)
 	return nil
 }

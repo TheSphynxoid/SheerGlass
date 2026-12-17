@@ -120,7 +120,7 @@ func TestSelfBackupStateBadges(t *testing.T) {
 		state, word string
 		kind        components.BadgeKind
 	}{
-		{backup.SelfProtected, "Protected", components.BadgeOK},
+		{backup.SelfProtected, "Protected off-box", components.BadgeOK},
 		{backup.SelfNone, "On-box only", components.BadgeWarn},
 		{backup.SelfFailed, "Failed", components.BadgeErr},
 		{backup.SelfStale, "Stale", components.BadgeWarn},

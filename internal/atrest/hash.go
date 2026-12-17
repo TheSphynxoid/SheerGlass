@@ -37,7 +37,7 @@ func (k Key) HashMatches(purpose, stored, text string) bool {
 	return subtle.ConstantTimeCompare([]byte(stored), []byte(k.Hash(purpose, text))) == 1
 }
 
-// OldHash is an unkeyed hash, as SheerGlass stored them before v0.19.0,
+// OldHash is an unkeyed hash, as SheerGlass stored them before v0.20.0,
 // that the server has just computed itself from the full content. Only
 // NewOldHash makes one: no conversion, constant, JSON or database row can.
 // The zero OldHash matches nothing.

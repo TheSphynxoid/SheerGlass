@@ -24,6 +24,12 @@ release you know. The whole story of a release is in
   reference anyway. The first start removes the password from the image
   references stored with earlier deployments.
 
+## v0.19.1
+
+- The first published release of v0.19: v0.19.0 was tagged but never released. A server reports
+  v0.19.1; everything listed under v0.19.0 below came with it.
+- A `sheerglass.yaml` that SheerGlass replaces keeps its group as well as its mode.
+
 ## v0.19.0
 
 - `sheerglass docs <topic>` prints the document of the server in use, no
@@ -50,6 +56,49 @@ release you know. The whole story of a release is in
   `release-assets.githubusercontent.com` too.
 - A server set up with v0.19.0 or later installs patch releases by itself
   (`updates.auto_patch`). An older one keeps its setting.
+- New: `sheerglass secret delete`, `sheerglass backup secret delete` and
+  `sheerglass platform secret delete` delete a secret. Each shows first what still uses
+  it; one in use needs `--force`, or its name typed on a terminal.
+- New: `sheerglass apps remove <app>` removes an app that was never deployed,
+  with what goes with it. An agent's is held for approval.
+- In an organisation other than the default, `sheerglass upgrade`, Settings
+  and the Updates page say that updates are managed in the default
+  organisation, and name it to a member of it (`elsewhere` and `managed_in` in
+  `GET /v1/update`). On the public address, Settings says that updates are on
+  the private one.
+- `sheerglass org use <slug>` no longer asks for account, password and code:
+  it moves your sign-in to the other organisation (`POST /v1/account/org`),
+  which ends when the old one would have. Only your own sign-in's token can;
+  with another, or an older server, it signs in again and says why. A token
+  made with `tokens create` may no longer be named `signin ...`.
+- `sheerglass apps rename` changes `name:` in the project's `sheerglass.yaml`
+  when told yes on a terminal, or with `--update-spec`; `--yes` alone only
+  says what to change. `apps move` never changes the file. A rename or move
+  onto a name that another app had warns that its project may still deploy
+  there.
+- A move's plan warns when the target organisation has no `domain`,
+  `registry` or registry pull token; a deploy refused for an unset setting
+  names the organisation it is missing in.
+- An agent's request that could never go through (a spec or image that is
+  refused, an unknown app) is refused at once instead of held, with the
+  reason. A refused deploy of an agent's is in the audit log as
+  `deploy.failed`. A domain served by an app you can't reach is refused
+  without that app's name.
+- Viewers no longer read app logs, because logs can carry secrets: `logs`,
+  log follows and a run's output answer 403 (`logs.read`) to a viewer, on
+  the organisation or on an app, and `sheerglass logs` says "your role can't
+  read logs". A viewer's token from before is kept, and refused for logs at
+  use. Give a person who needs them the deployer role.
+- New for operators: `sheerglass platform status` and
+  `sheerglass platform nodes show <node>`, what the box's Platform page shows.
+- An agent's env change is checked again when it is written: `env set` and
+  `env reset` may answer 409 with the code `retry`; send it again. Approvals
+  name the variables a deploy carries into a service with secrets.
+- New: `sheerglass env confirm <app> <service>.<NAME>... [--yes]`, a
+  person's: `env` and the Env page mark a variable an agent set without
+  approval until a person sets or confirms it. An override an agent set
+  before this release starts marked too, so an agent's deploy of an app with
+  secrets may be held until a person confirms it.
 
 ## v0.18.1
 

@@ -19,7 +19,7 @@ import (
 
 // The config hash of a container covers its secret values, so it is keyed
 // (atrest.Key.Hash). But it is also a label of the running container, which
-// the agent compares as text: a container made before v0.19.0 has the unkeyed
+// the agent compares as text: a container made before v0.20.0 has the unkeyed
 // hash for a label, and is sent that same text for as long as its config stays
 // the same. Every text sent for a config is of that config, so a container is
 // never kept that should be made again. What is taken care of here is the
@@ -167,13 +167,13 @@ func (h *nodeHashes) keyHash(c *model.Container, olds []*model.Container) {
 // under an unkeyed hash that neither its stored assignment nor its applied
 // record has. A deploy that failed, or that the node never got, leaves the
 // container before it running, and once it is taken back that container must
-// be kept. Until the node has applied a generation stored since v0.19.0, only
+// be kept. Until the node has applied a generation stored since v0.20.0, only
 // its labels tell what that was. Sending the unkeyed hash then costs little:
 // once such a generation is applied, the next change of the container is keyed.
 func (h *nodeHashes) mayBeUnkeyed(c model.Container) bool {
 	stored := previous(h.stored, c)
 	if stored != nil && atrest.IsKeyed(stored.ConfigHash) {
-		return false // it changed since v0.19.0, when what ran before was known
+		return false // it changed since v0.20.0, when what ran before was known
 	}
 	if a := previous(h.applied, c); a != nil {
 		return h.unsure[a.Name]

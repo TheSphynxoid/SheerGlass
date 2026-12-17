@@ -23,18 +23,60 @@ import (
 // share a node; what an organisation's members read never names the others.
 
 // PlatformNode is a node as the operator sees it: the organisations it is
-// granted to (by slug), when its agent last polled and how many apps,
-// of every organisation, it holds.
+// granted to (by slug), when its agent last polled, how many apps, of every
+// organisation, it holds, and what is known of the machine
+// (platformoverview.go). What isn't known is null, or "" for Agent.
 type PlatformNode struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
 	Orgs     []string  `json:"orgs"`
 	LastSeen time.Time `json:"last_seen,omitzero"`
 	Apps     int       `json:"apps"`
+
+	// Online is whether the node polled within NodeOnlineWithin.
+	Online bool `json:"online"`
+	// ReportedAt is when its latest report was made (zero: it made none, or
+	// it can't be read). Stale says that what the node reported may no
+	// longer be so: the report is old or from before SheerGlass started, the
+	// node is offline, or DockerSilent.
+	ReportedAt time.Time `json:"reported_at,omitzero"`
+	Stale      bool      `json:"stale"`
+	// DockerSilent says that Docker did not answer the agent for its latest
+	// report. The disks are then not measured: Disks are from before, from a
+	// time that is not known.
+	DockerSilent bool `json:"docker_silent"`
+	// Disks are the filesystems the node measured, fresh or stale; null when
+	// it reported none. One that is not listed is not known.
+	Disks []PlatformDisk `json:"disks"`
+	// Cores and MemoryMB are the machine's, as of its join; null when its
+	// agent could not tell.
+	Cores    *int `json:"cores"`
+	MemoryMB *int `json:"memory_mb"`
+	// CoresSetAside and MemorySetAsideMB add up the limits of the containers
+	// assigned to the node, SheerGlass's own included; NoLimit counts
+	// those with no memory limit and NoCPULimit those with no CPU limit,
+	// which may use more. Null when the assignment can't be read.
+	CoresSetAside    *float64 `json:"cores_set_aside"`
+	MemorySetAsideMB *int     `json:"memory_set_aside_mb"`
+	NoLimit          *int     `json:"no_limit"`
+	NoCPULimit       *int     `json:"no_cpu_limit"`
+	// Containers counts the node's containers in a fresh report; null when
+	// their state is not known.
+	Containers *ContainerCounts `json:"containers"`
+	// Agent is the agent's version ("": unknown); Behind says it is an older
+	// release than the server's.
+	Agent  string `json:"agent,omitempty"`
+	Behind bool   `json:"behind"`
+	// Unreadable names the node's records that are there but can't be read
+	// ("report", "assignment", "cleanup"): why their figures are unknown.
+	Unreadable []string `json:"unreadable,omitempty"`
+
+	bestEffort bool             // the node may sleep (bestEffort)
+	cleanup    *PlatformCleanup // its last image cleanup (lastCleanup)
 }
 
 // PlatformNodes lists every node of the box by name, with the
-// organisations it is granted to and the apps it holds. It needs
+// organisations it is granted to, the apps it holds and its figures. It needs
 // PermOperator. Audited as platform.nodes in the platform log: it names
 // organisations.
 func (s *Service) PlatformNodes(ctx context.Context, a Actor) ([]PlatformNode, error) {
@@ -42,31 +84,9 @@ func (s *Service) PlatformNodes(ctx context.Context, a Actor) ([]PlatformNode, e
 	if err := needOperator(a); err != nil {
 		return nil, err
 	}
-	nodes, err := s.st.AllNodes(ctx)
+	out, err := s.everyNode(ctx, s.now())
 	if err != nil {
 		return nil, fmt.Errorf("api: platform nodes: %w", err)
-	}
-	slugs, err := s.orgSlugs(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("api: platform nodes: %w", err)
-	}
-	out := make([]PlatformNode, 0, len(nodes))
-	for _, n := range nodes {
-		gs, err := s.st.NodeGrants(ctx, n.ID)
-		if err != nil {
-			return nil, fmt.Errorf("api: platform nodes: %w", err)
-		}
-		p := PlatformNode{ID: n.ID, Name: n.Name, Orgs: []string{}, LastSeen: n.LastSeen}
-		for _, o := range gs {
-			use, err := s.systemScope(o).NodeUse(ctx, n.ID, time.Now())
-			if err != nil {
-				return nil, fmt.Errorf("api: platform nodes: %w", err)
-			}
-			p.Apps += len(use.Apps)
-			p.Orgs = append(p.Orgs, slugOf(slugs, o))
-		}
-		slices.Sort(p.Orgs)
-		out = append(out, p)
 	}
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.nodes", Target: platformOrg,
 		Data: map[string]any{"method": "PlatformNodes", "nodes": len(out)}}); err != nil {

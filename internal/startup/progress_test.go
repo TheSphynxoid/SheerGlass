@@ -17,7 +17,7 @@ func TestProgressRoundTrip(t *testing.T) {
 	if _, err := Read(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("no file: %v", err)
 	}
-	want := Progress{"v0.19.0", Checking, 3, 9, time.Unix(1, 2).UTC()}
+	want := Progress{"v0.20.0", Checking, 3, 9, time.Unix(1, 2).UTC()}
 	for _, p := range []Progress{{Phase: Migrating}, want} {
 		if err := Write(dir, p); err != nil {
 			t.Fatal(err)
@@ -88,10 +88,10 @@ func TestProgressHoldsNoText(t *testing.T) {
 func TestReporterRefreshesALongPhase(t *testing.T) {
 	dir := t.TempDir()
 	clk := clock.NewFake(time.Unix(1000, 0))
-	r := NewReporter(dir, "v0.19.0", clk, t.Logf)
+	r := NewReporter(dir, "v0.20.0", clk, t.Logf)
 	at := func(want Progress) {
 		t.Helper()
-		want.Version = "v0.19.0"
+		want.Version = "v0.20.0"
 		testwait.For(t, "the progress file", func() bool {
 			p, err := Read(dir)
 			return err == nil && p == want

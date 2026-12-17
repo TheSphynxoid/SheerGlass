@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -156,6 +157,15 @@ func (u *UI) resetEnv(w http.ResponseWriter, r *http.Request, q *request) {
 		note: fmt.Sprintf("%s is back to the spec file's value, from the next deploy.", name)}, err)
 }
 
+// confirmEnv records that the person has seen a variable an agent set;
+// name is "<service>.<NAME>", sha256 the hash of the value the page showed.
+func (u *UI) confirmEnv(w http.ResponseWriter, r *http.Request, q *request) {
+	app, name := r.PathValue("app"), formValue(r, "name")
+	err := u.svc.ConfirmEnv(r.Context(), u.actor(q), app, []api.EnvConfirmVar{{Name: name, ValueSHA256: formValue(r, "sha256")}})
+	u.appAnswer(w, r, q, app, answered{section: secEnv,
+		note: fmt.Sprintf("%s is confirmed with the value you saw.", name)}, err)
+}
+
 // setSecret stores or rotates a secret. Its answer carries the name and the
 // time, never the value.
 func (u *UI) setSecret(w http.ResponseWriter, r *http.Request, q *request) {
@@ -163,6 +173,67 @@ func (u *UI) setSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	notice, err := u.svc.SetSecret(r.Context(), u.actor(q), app, name, r.PostFormValue("value"))
 	u.appAnswer(w, r, q, app, answered{section: secSecrets,
 		note: fmt.Sprintf("%s was set at %s. A deploy picks it up.", name, time.Now().Local().Format("15:04")) + after(notice)}, err)
+}
+
+// secretConfirmed refuses the deletion of the secret name that the form asks
+// for while something uses it, unless its name was typed. plan and err are
+// what its deletion does now. One that changed since the form was shown is
+// left to the deletion to refuse.
+func secretConfirmed(r *http.Request, name string, plan api.SecretDeletePlan, err error) error {
+	if err != nil {
+		return err
+	}
+	if len(plan.Uses) > 0 && plan.Digest == formValue(r, "plan") && formValue(r, "confirm") != name {
+		return &api.ServiceError{Kind: api.KindInvalid, Message: "Type " + name + " to confirm: it is still used. Nothing was deleted."}
+	}
+	return nil
+}
+
+// secretDeleteView is plan as the question shows it; action is its own
+// path, target what the answer replaces.
+func secretDeleteView(q *request, action, target string, plan api.SecretDeletePlan) *pages.SecretDeleteView {
+	v := &pages.SecretDeleteView{Action: action, Target: target, CSRF: q.csrf(),
+		Name: plan.Name, Lost: plan.Lost, After: plan.After, Digest: plan.Digest}
+	for _, u := range plan.Uses {
+		v.Uses = append(v.Uses, u.Text)
+	}
+	return v
+}
+
+// deleteSecretPage asks before one of the app's secrets is deleted: what
+// still uses it and what follows. htmx gets the dialog alone, a page
+// without scripts the app's secrets with it open. Nothing is written.
+func (u *UI) deleteSecretPage(w http.ResponseWriter, r *http.Request, q *request) {
+	app := r.PathValue("app")
+	plan, err := u.svc.PlanDeleteSecret(r.Context(), q.actor, app, r.PathValue("name"))
+	if err != nil {
+		u.appAnswer(w, r, q, app, answered{section: secSecrets}, err)
+		return
+	}
+	v := secretDeleteView(q, pages.SecretDeletePath(app, plan.Name), "#secrets-panel", plan)
+	if isHTMX(r) {
+		render(w, r, http.StatusOK, pages.SecretDeleteDialog(*v))
+		return
+	}
+	p, err := u.appProps(r, q, app, pages.SecEnv)
+	if err != nil {
+		appFailed(w, err)
+		return
+	}
+	v.Open = true
+	p.SecretDelete = v
+	render(w, r, http.StatusOK, pages.App(p))
+}
+
+// deleteSecret deletes one of the app's secrets, as the question the person
+// answered said (form: plan, and confirm for a used one).
+func (u *UI) deleteSecret(w http.ResponseWriter, r *http.Request, q *request) {
+	app, name := r.PathValue("app"), r.PathValue("name")
+	now, err := u.svc.PlanDeleteSecret(r.Context(), q.actor, app, name)
+	if err = secretConfirmed(r, name, now, err); err == nil {
+		err = u.svc.DeleteSecret(r.Context(), u.actor(q), app, name, formValue(r, "plan"))
+	}
+	u.appAnswer(w, r, q, app, answered{section: secSecrets, errTo: "#" + pages.SecretDeleteNotice, note: name + " was deleted."}, err)
 }
 
 // backupRun queues a backup of one of the app's resources now.
@@ -307,6 +378,55 @@ func (u *UI) renameApp(w http.ResponseWriter, r *http.Request, q *request) {
 	redirect(w, r, pages.SectionPath(res.To, pages.SecOverview))
 }
 
+// removeAppPage asks before an app that was never deployed is removed, with
+// everything that goes with it. htmx gets the dialog alone, a page without
+// scripts the app's page with it open. Nothing is written.
+func (u *UI) removeAppPage(w http.ResponseWriter, r *http.Request, q *request) {
+	app := r.PathValue("app")
+	plan, err := u.svc.PlanRemoveApp(r.Context(), q.actor, app)
+	if oldNameAnswer(w, err) {
+		return
+	}
+	if err != nil {
+		u.appRefused(w, r, q, app, "#"+secApp+"-notice", err)
+		return
+	}
+	v := &pages.AppRemoveView{App: app, CSRF: q.csrf(), Secrets: plan.Secrets, Overrides: plan.Overrides, Dropped: plan.Dropped,
+		Rules: plan.Rules, Mutes: plan.Mutes, Approvals: plan.Approvals, Requests: plan.Requests, Digest: plan.Digest}
+	if isHTMX(r) {
+		render(w, r, http.StatusOK, pages.AppRemoveDialog(*v))
+		return
+	}
+	p, err := u.appProps(r, q, app, pages.SecOverview)
+	if err != nil {
+		appFailed(w, err)
+		return
+	}
+	v.Open = true
+	p.Actions.Remove = v
+	render(w, r, http.StatusOK, pages.App(p))
+}
+
+// removeApp removes the app, as the question the person ticked said (form:
+// plan, confirm), and goes to the apps.
+func (u *UI) removeApp(w http.ResponseWriter, r *http.Request, q *request) {
+	app := r.PathValue("app")
+	var err error
+	if formValue(r, "confirm") == "yes" {
+		_, err = u.svc.RemoveApp(r.Context(), u.actor(q), app, formValue(r, "plan"))
+	} else if _, err = u.svc.PlanRemoveApp(r.Context(), q.actor, app); !api.IsOldName(err) {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the box to confirm. Nothing was removed."}
+	}
+	if oldNameAnswer(w, err) {
+		return
+	}
+	if err != nil {
+		u.appRefused(w, r, q, app, "#app-remove-notice", err)
+		return
+	}
+	redirect(w, r, "/apps?removed="+url.QueryEscape(app))
+}
+
 // movePage is the Move dialog: with to set (?to=&name=), the plan of
 // moving the app there (PlanMove), every line of it, with the confirmation
 // carrying its digest. htmx gets the plan (or the refusal) alone; a page
@@ -428,7 +548,7 @@ func (u *UI) moveApp(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	v := pages.MoveDoneView{App: res.App, To: res.To, ToName: res.To, Name: res.Name, Secrets: res.Secrets,
-		Settling: res.State != "", CSRF: q.csrf()}
+		Settling: res.State != "", CSRF: q.csrf(), Next: res.Next}
 	if orgs, err := u.svc.AccountOrgs(ctx, q.sess.AccountID); err == nil {
 		for _, o := range orgs {
 			if o.Slug == res.To {

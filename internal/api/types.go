@@ -103,12 +103,16 @@ type RenameRequest struct {
 
 // RenameResult answers a rename: the names from and to, how many secrets
 // followed the app, and its state: "" once its nodes are composed again,
-// else "renaming" (the settling pass finishes it).
+// else "renaming" (the settling pass finishes it). Next says what is left to
+// do in the project; Warning, that the new name was another app's before, whose
+// project may still deploy under it.
 type RenameResult struct {
 	From    string `json:"from"`
 	To      string `json:"to"`
 	Secrets int    `json:"secrets"`
 	State   string `json:"state,omitempty"`
+	Next    string `json:"next,omitempty"`
+	Warning string `json:"warning,omitempty"`
 }
 
 // MoveRequest asks to move an app into the organisation To (a slug), as
@@ -161,7 +165,8 @@ type MovePlan struct {
 // slug (To) and the app's name there (Name), the plan the move carried out
 // (its digest the one confirmed), how many secrets followed the app, and
 // its state: "" once its nodes are composed again, else "moving" (the
-// settling pass finishes it).
+// settling pass finishes it). Next says what is left to do in the project,
+// "" when the app kept its name.
 type MoveResult struct {
 	App     string   `json:"app"`
 	To      string   `json:"to"`
@@ -169,6 +174,7 @@ type MoveResult struct {
 	Plan    MovePlan `json:"plan"`
 	Secrets int      `json:"secrets"`
 	State   string   `json:"state,omitempty"`
+	Next    string   `json:"next,omitempty"`
 }
 
 // ImageChange is one service's image moving from one reference to another.
@@ -226,6 +232,20 @@ type DeploymentStatus struct {
 // EnvResponse is the env view of an app.
 type EnvResponse struct {
 	Services map[string][]EnvVar `json:"services"`
+}
+
+// EnvConfirmRequest is the body of POST /v1/apps/{app}/env/confirm: the
+// variables ("<service>.<NAME>") a person has seen, each with its value's
+// hash.
+type EnvConfirmRequest struct {
+	Vars []EnvConfirmVar `json:"vars"`
+}
+
+// EnvConfirmVar is one variable a person confirms: its name and the hex
+// SHA-256 of the value they saw (EnvVar.UnseenSHA256).
+type EnvConfirmVar struct {
+	Name        string `json:"name"`
+	ValueSHA256 string `json:"value_sha256"`
 }
 
 // ValueRequest is the body of PUT env and secret endpoints.
@@ -694,7 +714,7 @@ const (
 	StatusDeploying = "deploying" // latest deployment still rolling out
 	StatusFailed    = "failed"    // latest deployment failed
 	StatusDegraded  = "degraded"  // latest done, a container not running, restarting or unhealthy
-	StatusNone      = "none"      // never deployed
+	StatusNone      = "none"      // never deployed: an app may hold secrets before its first deploy
 	// StatusUnknown: latest done, but a node holding part of the app is
 	// offline or could not list its containers, so nothing can be said.
 	StatusUnknown = "unknown"
@@ -757,6 +777,13 @@ type AppDetail struct {
 	// StateSince is when it was set; nil when State is "".
 	State      string     `json:"state,omitempty"`
 	StateSince *time.Time `json:"state_since,omitempty"`
+	// RenamedFrom is the name the app had until RenamedAt, while its project
+	// may still have it: for 30 days, or until a spec is deployed under the
+	// name now.
+	RenamedFrom string     `json:"renamed_from,omitempty"`
+	RenamedAt   *time.Time `json:"renamed_at,omitempty"`
+	// RenameWarning is RenameResult's Warning, for 30 days after the rename.
+	RenameWarning string `json:"rename_warning,omitempty"`
 }
 
 // JobInfo is one scheduled job of the app's latest spec. Next is the next

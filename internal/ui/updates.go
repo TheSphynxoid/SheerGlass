@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -23,21 +24,21 @@ import (
 func updateState(state string) (components.BadgeKind, string) {
 	switch state {
 	case upgrade.StateRequested:
-		return components.BadgeAccent, "Requested"
+		return components.StatusRequested.Badge()
 	case upgrade.StateFetching:
-		return components.BadgeAccent, "Downloading"
+		return components.StatusDownloading.Badge()
 	case upgrade.StateVerified:
-		return components.BadgeAccent, "Verified"
+		return components.StatusReleaseVerified.Badge()
 	case upgrade.StateUpgrading:
-		return components.BadgeAccent, "Upgrading"
+		return components.StatusUpgrading.Badge()
 	case upgrade.StateCompleted:
-		return components.BadgeOK, "Completed"
+		return components.StatusDone.Badge()
 	case upgrade.StateFailed:
-		return components.BadgeErr, "Failed"
+		return components.StatusFailed.Badge()
 	case upgrade.StateRolledBack:
-		return components.BadgeWarn, "Rolled back"
+		return components.StatusRolledBack.Badge()
 	}
-	return components.BadgeNeutral, state
+	return components.StatusUnknown.Badge()
 }
 
 // checkView is the last release check as the page shows it.
@@ -157,7 +158,38 @@ func (u *UI) updatesProps(r *http.Request, q *request) (pages.UpdatesProps, erro
 	v.Check = checkView(info.Check, u.actor(q).Operator)
 	l := u.shell(r, q, "Updates", "settings")
 	l.Security = u.bannerOf(info.Security, q.actor)
-	return pages.UpdatesProps{Layout: l, CSRF: q.csrf(), View: v}, nil
+	return pages.UpdatesProps{Layout: l, CSRF: q.csrf(), View: v, Elsewhere: u.updatesWhere(r, q)}, nil
+}
+
+// updatesWhere says where the box's updates are to a session whose Settings
+// has no Updates tab: on the private address, for the default organisation
+// on the public one; in the default organisation, for an operator or a
+// member of it whose session is in another. nil for anyone else, and where
+// the tab is.
+func (u *UI) updatesWhere(r *http.Request, q *request) *pages.UpdatesWhere {
+	here := u.svc.UpdatesOrg(q.sess.Org)
+	if api.IsPublic(r.Context()) {
+		if here {
+			return &pages.UpdatesWhere{Private: true}
+		}
+		return nil
+	}
+	if here {
+		return nil
+	}
+	orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
+	if err != nil {
+		log.Printf("sheerglassd: ui: the organisations of the session's account: %v", err)
+	}
+	for _, o := range orgs {
+		if u.svc.UpdatesOrg(o.ID) {
+			return &pages.UpdatesWhere{Slug: o.Slug, CSRF: q.csrf()}
+		}
+	}
+	if q.actor.Operator {
+		return &pages.UpdatesWhere{}
+	}
+	return nil
 }
 
 // updatesPage shows the Updates page.

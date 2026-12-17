@@ -33,10 +33,11 @@ listed.
   (`ProtectSystem=strict`, `NoNewPrivileges`), and the whole swap on a node
   whose `/usr/local/bin/sheerglass-agent` is a plain file. Fix: one
   supervised run on a second node before relying on it.
-- **Each node's agent version is shown only with a security problem.** It is in
-  the server's memory, refilled by the next polls after a restart; what the
-  watcher notes of it serves the security answer alone. Fix: store it with the
-  node and show it on the Nodes page.
+- **Each node's agent version is only in the server's memory.** It is
+  refilled by the next polls after a restart; until then the operator's pages,
+  `platform nodes show` and the security answer say that it is unknown, and
+  `status` and the organisation's Nodes page don't show it. Fix: store it
+  with the node, and show it on the Nodes page.
 - **A node's failure record can be lost in a race.** The agent rewrites
   `upgrade-result.json` (marking an outcome reported) while a root
   `self-upgrade --to` may be writing a new failure; the later write wins, so
@@ -1006,8 +1007,10 @@ listed.
 - **Refused writes are audited without a bound.** Every refused write
   appends an `auth.refuse` entry, so a token hammering a route it lacks
   grows the audit log without limit. Fix: rate-limit or coalesce them.
-- **Viewers read app logs.** Logs need only the read permission; an app
-  that logs secrets exposes them to viewers.
+- **No redactor for app logs.** Since v0.19.0 a viewer reads no app logs
+  or run output, because an app that logs secrets would show them; deployers
+  and above still read them as they are. Fix: redact known secret values in
+  logs, then give logs back to the viewer.
 - **A failed job only raises a status warning.** `WarnJobFailed` shows in
   `sheerglass status` and on the overview; nothing is sent anywhere,
   because SheerGlass has no notifications yet. Fix: route it through
@@ -1093,9 +1096,44 @@ listed.
 
 ## UI
 
-- **Failed htmx requests without a retarget show nothing.** Fix: a
-  `htmx:responseError` handler that shows a generic banner; on 403, ask the
-  user to reload.
+- **A page without htmx that can't be read again after a change shows only
+  "internal error".** The change is done, but nothing says so. What is shown
+  only once (a token, an invite, a webhook's secret, a new
+  authenticator) is shown all the same. Fix: show every change's note when the rest can't be read.
+- **The plain error pages (404, 403, 500) follow no theme.** They are bare
+  text.
+- **A phone's on-screen keyboard may cover a message.** It stands at the
+  window's bottom edge, which iOS and Chrome on Android leave behind the
+  keyboard. Not tried on a phone. Fix: place it by `visualViewport`.
+- **"Waiting" stays for ever on an app without services.** The spec allows
+  one (resources alone, or nothing), and an app whose nodes report no
+  container of it is Waiting (`DeriveAppStatus`). Fix: a word of its own for
+  an app that has nothing to run.
+- **A container can be Starting while its app is Running.** The API counts
+  one whose health check hasn't passed yet as running.
+- **An app is Unhealthy also when its container is Exited, Paused or
+  Created.** Fix: a word such as "Not running".
+- **"Protected off-box" means less for the control plane.** An app's backup
+  was checked too; the control plane's only went off-box within a day.
+- **An app that was deployed can't be removed.** Only one that never was can:
+  nothing stops the containers of an app and deletes its volumes and backups.
+- **A setting's secret can't be cleared.** `cloudflare.api_token`,
+  `public.dns01_token`, `registry.pull_token` and `smtp.password` can be
+  replaced, not taken out, and `secret delete` refuses them. Fix: let a save
+  of null clear one, once the setting that needs it is off.
+- **An agent's request outlives a removed app** if it isn't held on the app: a
+  copy of its secret into another app, and a deploy, or a request to set a
+  value, from before the app was there. The removal says so. Approving one of
+  the second kind makes the app again. Fix: expire both with the app.
+- **A managed database's password stays for good,** also after the spec
+  dropped the database and its volume was deleted by hand: SheerGlass doesn't
+  know that the volume is gone. Fix: delete both when a volume can be deleted.
+- **An app that was never deployed can't be moved** to another organisation:
+  a move is refused, and its secrets have to be set there again.
+- **`sheerglass status` leaves out apps that were never deployed;** `apps`
+  lists them.
+- **Only the deployment history has relative times.** Other tables show
+  exact ones, in the server's zone or in UTC.
 - **Streams retry forever after sign-out or a 409.** They back off to 64s.
   Fix: on `sseError`, check for a redirect to `/sign-in` and stop after N
   failures.
@@ -1112,17 +1150,10 @@ listed.
   Extend it to `pages` and `components`.
 - **The `TestParity` call check accepts any call in the handler body.** This
   is a limit of the guard.
-- **Badge words disagree across screens.** Use "Deploying" in the timeline
-  and "Protected off-box" for the self row.
-- **Reduced transparency misses some surfaces.** `.tab`, `.night`, `.sg-log`
-  and `.checklist-dismissed` stay translucent.
 - **The dismiss and restore race on the checklist** is cosmetic and heals
   itself.
 - **Multi-line env values can't be entered in the UI.** The CLI can.
-- **Accessibility polish:**
-  - Escape doesn't return focus from menus.
-  - `--dim` contrast on small text is low.
-  - The bar chart has no aria-label.
+- **The bar chart has no aria-label.**
 - **The stream code depends on vendored htmx and sse-extension internals.**
   The hidden-tab pause and focus restore rely on htmx 2.0.11 and sse 2.2.4.
   Re-check them on any upgrade.
@@ -1134,9 +1165,6 @@ listed.
   - An operator who is app-scoped in the session's organisation sees no
     update notice on `/platform` (the notice is read through the
     orgReader gate). A platform-only session sees it.
-  - The Members page's "Give a role" and invite forms tick only deployed
-    apps (Service.Apps); an app that holds only secrets is named with
-    `members set --app`.
   - The gates (`internal/ui/gates.go`) ask for the viewer's whole set at
     organisation scope or on the app: right for the built-in roles; a
     custom role lacking one of them would lose the gated parts.
@@ -1155,8 +1183,31 @@ listed.
 - **Themes.** The brand (`internal/brand`: the pixel SG icon and the
   SheerGlass wordmark) borrows from a control-room look: labelled plates,
   annunciator tiles, uppercase monospaced labels, a hazard stripe. The UI
-  itself does not. A theme setting could offer that look for the whole UI
-  (the status tiles fit the Overview), next to today's.
+  itself does not. The theme switch could offer that look for the whole UI
+  (the status tiles fit the Overview), next to System, Dark and Light.
+
+## The operator's overview
+
+- **The memory and the processor in use of a node are Unknown.** Agents report
+  neither; what is shown is what the containers' limits set aside. Fix: the
+  agent reads both from `/proc` and reports them.
+- **Nobody measures what fills the Docker disk.** Images, build cache,
+  container logs and the backups kept on a node are in "Everything else", or
+  Unknown. Fix: the agent measures them now and then.
+- **There is no trend.** Each report replaces the one before, so the pages can't
+  say when a disk will be full. Fix: keep a figure for each disk and day (a
+  migration).
+- **One disk for Docker and the data is recognised by its size.** Two whose
+  total and used bytes each differ by less than 1% are taken as one, so two
+  real disks of one size, equally full, count once, and two ZFS datasets of one
+  pool count its free space twice. Fix: the agent reports the filesystem's
+  identity (the pool's for ZFS).
+- **An organisation's Nodes page shows the disk as it was when the node
+  joined.** The size of the "data volume" there is from the join, and the use
+  is the volumes' alone, not the disk's. Fix: the measured figures, without
+  telling what other organisations on the node store.
+- **A machine whose memory or cores changed shows the old numbers** until its
+  node joins again. Fix: the agent reports them.
 
 ## `sheerglass upgrade` (m3/upgrade review leftovers)
 
@@ -1259,17 +1310,24 @@ listed.
     is no command that sets one setting while it is stopped.
   - The box's own secrets (the tunnel token, the DNS challenge token) stop
     every composition until they are set again.
-- **After a rollback to a release before v0.19.0, that release's own `rollback`
+- **An audit entry that doesn't open is left out of what an agent's env is
+  known to be seen by a person** (`readEnvSeenOf`). The state is read from the
+  entries of `env.set`, `env.reset`, `env.confirm`, `deploy.start` and
+  `env.carry`, and a damaged one adds or clears nothing: a variable it marked
+  as unseen may then count as seen. Failing closed (every override and file
+  variable unseen) needs the spec there; until then a damaged entry of the log
+  is told by `audit verify` and on the platform page.
+- **After a rollback to a release before v0.20.0, that release's own `rollback`
   can't go back further.** It doesn't know the encrypted backups. Use the newer
   `sheerglassd` (`/usr/local/lib/sheerglass/releases/<version>/sheerglassd rollback
   --backup <folder>`), or upgrade again.
 - **An upgrade to a v0.18.x patch after such a rollback prunes encrypted
   backups.** v0.18's pruning counts a folder without a readable `manifest.json`
   among the server's backups, so it deletes the oldest of them beyond its 5,
-  encrypted ones too, and with them the v0.19.0 release folder, which it
+  encrypted ones too, and with them the v0.20.0 release folder, which it
   doesn't know is still named by one. Neither harms the v0.18 that runs. Copy
   the encrypted backups elsewhere first if you want to keep them.
-- **Containers from before v0.19.0 keep an unkeyed config hash** as a label
+- **Containers from before v0.20.0 keep an unkeyed config hash** as a label
   until their config changes, and the server compares with it in one place
   (`sameConfig`). On a node that was upgraded, the first change is still sent
   with an unkeyed hash, because nothing tells what the node last failed to
@@ -1487,6 +1545,26 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## Agent access
 
+- **"What will run" shows a request's characters as they are.** One that turns
+  the text around (U+202E), takes room without being seen (U+2800) or looks
+  like another (a Cyrillic letter in a host name) can mislead whoever reads
+  the request on an approval's page; the summary above it is clean. Fix: show
+  each such character as its code (`\u202e`) there, without changing what
+  runs, and say so once on the page.
+- **A deploy's spec is one long line on an approval's page,** with `\n` for
+  its line breaks. Fix: show it as the file it is.
+- **Some of what a held deploy loses has no line, or no name.** A removed job,
+  a job's new schedule and another `expose` port don't hold a deploy, and one
+  held for something else doesn't say them either. A service that was there
+  and loses a mount can be among the "N more". Fix: say these in a deploy that
+  is held, and name every such service.
+- **An agent can make the list of losses long.** New volumes and databases
+  aren't held, so it can add many, then remove them with one that matters
+  among them; the title counts them, and each has its line. Fix: one line for
+  a kind once there are many, or those that a service uses first.
+- **A dry run of a domain change by an agent is held like the change.** Its
+  approval says the change, though nothing would change. Fix: judge it as a
+  dry run of a redeploy is judged, not held.
 - **Milestones 3 and 4 are not built.** Agent access ships the OAuth server,
   consent, holds and approvals, pipes and `login --agent` (milestones 1 and
   2); milestones 3 and 4 of the design come later.
@@ -1731,6 +1809,11 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   known". Fix: a read-only service method returning the deploy's own plan
   (`deployImages` and resource changes), shared by the UI, the hold and
   the CLI.
+- **A spec whose name the CLI changes under `sudo` becomes root's.** The
+  new file is written beside the old one and renamed over it, with the old
+  file's mode and group, but its owner is whoever runs the command. Fix:
+  give it the old owner when running as root, or refuse and say to run it
+  as the file's owner.
 
 ## `sheerglass self-update` (v0.19.0)
 
@@ -1797,6 +1880,16 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## Notifications (v0.18.0)
 
+- **No notification when a node's Docker doesn't answer.** The node polls
+  and reports, so `node.down` is not raised, and a report that can't list
+  the containers says nothing of them, so neither is `service.down`. The
+  operator's overview shows it (`platform status`, an item of the kind
+  `node`). The agent can't measure the disks then and sends the last figures
+  again, and `disk.low` is still raised from them, while the overview calls
+  them old. Fix: a box event of its own, raised when reports say
+  `containers_unknown` for some minutes and closed by the first that lists
+  them, with the last disk figure when it was high; `disk.low` then skips
+  such reports.
 - **An operator of no organisation reads the box's inbox only in the web
   UI.** The inbox routes (`/v1/notifications`) are member routes, so a
   platform token (an operator with no membership) cannot list or mark the

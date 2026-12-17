@@ -52,6 +52,9 @@ func allAudit(t *testing.T, f fixture, org string) []audit.Entry {
 func TestRoundTrip(t *testing.T) {
 	f := newVault(t)
 	ctx := context.Background()
+	if _, err := f.all("default").EnsureApp(ctx, "galerie"); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.v.Set(ctx, f.all("default"), "galerie", "DB_PASSWORD", secretValue, "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +131,9 @@ func TestRevealIsAudited(t *testing.T) {
 func TestSetAuditHasNoValue(t *testing.T) {
 	f := newVault(t)
 	ctx := context.Background()
+	if _, err := f.all("default").EnsureApp(ctx, "galerie"); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.v.Set(ctx, f.all("default"), "galerie", "API_KEY", secretValue, "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -610,5 +616,40 @@ func TestWriteMasterKeyFlushesTheFolder(t *testing.T) {
 	syncDir = old
 	if err := WriteMasterKey(path, make([]byte, KeySize)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A password is made only for an app that is there: one made for an app
+// that was removed meanwhile would be the next app's of that name.
+func TestGenerateNeedsItsApp(t *testing.T) {
+	f := newVault(t)
+	ctx := context.Background()
+	if _, err := f.v.Generate(ctx, f.all("default"), "shop", "DB_PASSWORD", 16); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("for an app that isn't there: %v, want not found", err)
+	}
+	if ms, err := f.v.List(ctx, f.all("default"), "shop"); err != nil || len(ms) != 0 {
+		t.Errorf("secrets = %v, %v", ms, err)
+	}
+	if _, err := f.v.Generate(ctx, f.all("default"), "_platform", "RESTIC_LOCAL_PASSWORD", 16); err != nil {
+		t.Errorf("the platform's own: %v", err)
+	}
+}
+
+// A secret that can't be decrypted any more can be deleted: nothing is read
+// but its name.
+func TestDeleteDamagedSecret(t *testing.T) {
+	f := newVault(t)
+	ctx := context.Background()
+	if err := f.v.Set(ctx, f.all("default"), "shop", "API_KEY", secretValue, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE secrets SET ciphertext=x'00' WHERE app='shop'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.v.Resolve(ctx, f.all("default"), "shop", "API_KEY"); err == nil {
+		t.Fatal("the damaged secret resolves")
+	}
+	if found, err := f.v.Delete(ctx, f.all("default"), "shop", "API_KEY", "owner"); err != nil || !found {
+		t.Errorf("delete = %v, %v", found, err)
 	}
 }

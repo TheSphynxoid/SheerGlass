@@ -21,7 +21,7 @@ type AppliedHash struct {
 	Deployment string `json:"deployment,omitempty"`
 	// Unsure: the hash is unkeyed, and the container may have another unkeyed
 	// one. The generation it was recorded at failed, or was stored before
-	// v0.19.0, so that a failure was reported to the older server.
+	// v0.20.0, so that a failure was reported to the older server.
 	Unsure bool `json:"unsure,omitempty"`
 }
 

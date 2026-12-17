@@ -42,6 +42,14 @@ them with `go test -tags docker ./internal/runtime/docker/ ./internal/ingress/`.
 Run them too after changing the Docker driver or the ingress, on a machine
 with Docker (they touch only what they labelled).
 
+Tests that run the UI in a real browser (`internal/ui/browser_test.go`)
+carry the build tag `browser`; CI runs them with
+`go test -tags browser ./internal/ui/ -run TestBrowser`. Run them too after
+changing `app.js`, `input.css` or a template. They start an installed Chrome,
+Chromium or Edge (or the one `SG_BROWSER` names) with a profile of its own,
+and end only that one. A test's script waits with `t.until`, never for a
+span of time.
+
 Run all three before saying a change is done. Some tests guard more than
 code:
 
@@ -86,6 +94,21 @@ code:
   keeps every service write reached by a UI route, or in `uiExempt` as
   machinery, a credential or an agent-only flow. A new write fails it
   until the UI does it.
+- `internal/ui` guards how the UI looks. Colours are tokens in
+  `styles/input.css`, with values for dark and light:
+  `TestNoColourOutsideTokens` refuses one written anywhere else,
+  `TestContrastDark` and `TestContrastLight` keep text at 4.5:1 and control
+  borders at 3:1, and `TestLightThemesAgree` and `TestPrintIsLight` keep the
+  copies of the light values the same.
+- `TestBadgeWordsAreListed` (`internal/ui/components`) keeps every badge's
+  word in one list, `components/status.go`, with one colour: a state reads the
+  same on every page, and a value no page knows is `StatusUnknown`. Its
+  failure says what to do with a new word.
+- `TestAgo` and `TestBrowserAgo` run one table, `components/testdata/ago.json`,
+  so that the server and `app.js` word a relative time alike.
+- Among the browser tests, `TestBrowserRefusalInItsDialog` sends every htmx
+  form that stands in a dialog on the pages it lists, and wants the server's
+  refusal shown in that dialog. Add a page that gets such a form to its list.
 - `internal/cli` and `cmd/sheerglassd` check that every command is named in
   `docs/agents.md`. Document a new command there.
 - `internal/cli`'s `TestChangesNameEveryCommand` keeps
@@ -131,7 +154,9 @@ code:
   entries on the sign-in path.
 - `internal/api` guards scoped access (a role is held on the organisation
   or on one app). `TestBuiltinRoles` (in `internal/api/authz`) keeps the
-  four built-in roles' permission sets frozen.
+  four built-in roles' permission sets frozen
+  (a viewer holds no `logs.read` since v0.19.0: no redactor for app output yet;
+  `TestViewerReadsNoLogs` and, in `internal/ui`, `TestViewerSeesNoLogs`).
   `TestIntegrationTokenNeverManages` keeps an integration token from
   managing tokens, members or invites. `TestRollbackFailsClosed` keeps
   `members.role` (what a release before v0.15.0 reads) empty for every set
@@ -158,6 +183,9 @@ code:
   (`TestAgentRoutesAllRuled`). `TestNeverForAgents`
   keeps minting tokens, invites, authenticator rotation, consent and
   approving holds out of an agent's hands whatever it asks.
+  `TestSwitchOrgOnlyForTheOwnSignIn` keeps `POST /v1/account/org` to a
+  person's own sign-in token, and `TestSwitchOrgExchangesTheSignIn` keeps a
+  switch from outliving the sign-in it replaces.
   `TestTicketRefusesChangedRequest` and `TestTicketRechecksRoleAndGrant`
   keep an approval single-use, bound to the exact request (a secret's value
   included), and void once the person's role or the grant changes.
@@ -175,6 +203,12 @@ code:
   (`TestDeployToAnotherNodeIsHeld`) or takes something away or changes what
   keeps the data (`TestDeployThatTakesAwayIsHeld`), and for any mount of a
   new service (`TestRemovedVolumeMountedAgainIsHeld`).
+  What an approval shows of a request's names and values stands as code, on
+  one line and cut (`TestRequestTextIsCode` asks every rule;
+  `TestApprovalPageShowsImagesAsCode`,
+  `TestBrowserApprovalNames`). An image that is no image reference
+  is refused, never held (`TestNoImageIsNotHeld`), but an app that has one
+  already keeps deploying (`TestDeployRefusesNoImage`).
 - `internal/api` guards the rings (what only an operator may change).
   `TestSystemSettingsNeedOperator` and `TestSelfTargetEntryNeedsOperator`
   keep the system settings (every server setting, the default
@@ -355,8 +389,52 @@ code:
   `TestNewAppAlwaysHeld` and `TestAgentNeverMarksALeftoverRow` keep an agent
   from that without an approval, and
   `TestOldNameTellsOnlyWhoSeesTheApp` keeps it from whoever may not read the
-  app. `TestMoveEndToEndFromV0153` takes the v0.15.3
+  app. `TestRemoveUnderAnOldName` (API and UI) removes nothing under a former
+  name, and `TestNewAppSecretUnderAnOldName` lets `secret set --new-app` make
+  a second app there. `TestMoveEndToEndFromV0153` takes the v0.15.3
   fixture through the upgrade, a move, a deploy and a rename.
+- `internal/api` guards deleting. `TestDeleteSecretSeesWhatChangedMeanwhile`
+  and `TestDeployWithASecretDeletedMeanwhile` keep a secret's deletion to the
+  plan that was shown (its uses and its value's time), whatever commits
+  meanwhile. `TestDatabasePasswordIsNotDeleted` and `TestDeleteOwnSecrets`
+  keep the passwords without which a database or the backups can't be opened.
+  `TestDeleteSecretHeldForAgents` holds every deletion of an agent's, and
+  voids the approval once the uses changed.
+  Removing an app that was never deployed:
+  `TestRemoveAppClassifiesEveryTable` (`internal/store`) wants every table
+  that can name an app, or an organisation, to say what the removal does with
+  it, and `TestRemoveAppLeavesNothing` finds no row of the app afterwards but
+  the audit log's and the decided approvals'. `TestRemoveAppRefusesADeployedOne`
+  refuses for a record in any table only a deployment fills.
+  `TestRemoveApp` keeps access limited to the app revoked, never every app's,
+  and `TestWorkAfterTheAppWasRemoved` keeps work that began before from
+  bringing it back. `TestRefusedFirstDeployLeavesNothing` takes back the app a
+  refused first deploy made, and nothing somebody else put there.
+  `TestRemoveAppApprovalSaysEverything`, `TestDeleteSecretHeldForAgents` and
+  `TestApprovalShowsALongSummaryWhole` (`internal/ui`) keep an approval saying
+  all that the plan says. `TestDeletionSaysTheCostliestFirst` and
+  `TestRemovalSaysTheCostliestFirst` keep what an agent can make many of (its
+  requests, runs, secrets) to one line, after what can't be brought back.
+  `TestHeldTextStaysOnItsLine` and `TestOnlyListedRulesHaveLines` keep an agent's
+  text from beginning a line in an approval: `holdSummary` cleans the summary
+  of every rule, only the functions in `linedRules` set `Risk.Lines`, and a
+  name somebody chose goes through `code`, which the web UI shows as code.
+  `TestDeployApprovalSaysLossesFirst` keeps what a deploy takes away (a
+  database, a volume, a service, backups, the app's node) before what it
+  adds, each on a line of its own, whatever an agent adds beside it.
+  `TestEverySummaryNamesWhatItChanges` wants a case for every method an agent
+  can have held, whose summary names what it changes, and
+  `TestImpossibleRequestIsNotHeld` refuses at once what could never go
+  through, with the reason the method itself gives.
+  `TestAgentsRefusedDeployIsAudited` keeps such a deploy in the audit log, cut
+  short and not without end. `TestTakenDomainNamesOnlyAReachableApp` and
+  `TestAgentIsNotToldOfAnUnmanagedRecord` keep a refused domain from telling
+  of an app out of reach, or of a record in Cloudflare before a person
+  approved.
+  `TestDeletionTakesNoLockInItsTransaction` keeps the lock on the deploys
+  under way out of store transactions, as `endDeploy` opens one while it has
+  it; `TestRefusedFirstDeploysEndTogether` keeps one of two refused deploys
+  the last.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in
@@ -423,6 +501,40 @@ code:
   outage. `TestApplyingNodeKeepsItsTurnToUpgrade` keeps the
   polls of a busy node from using up its offer to upgrade.
   `TestNotifyEndToEndTwoOrgs` runs it all for two organisations on one node.
+- `internal/api` guards the operator's overview (`platformoverview.go`).
+  It reads a node as the alerts do, through the same functions:
+  `TestPlatformDiskThresholds` wants the watcher's `disk.low` and the
+  overview's items to be the same, and `TestPlatformNodeDownAsTheAlert` and
+  `TestPlatformNodeDownHeldAsTheAlert` the same for `node.down`. One
+  difference is meant: figures from a report that could not list the
+  containers are old (`TestPlatformDockerSilent`). What isn't known is null or a word, never 0, and a
+  stale figure is in no total (`TestPlatformOverviewStale`,
+  `TestPlatformOverviewNothingCounted`). One node whose report or assignment
+  can't be read hides no other (`TestPlatformOverviewOneNodeUnreadable`).
+  `TestPlatformOverviewNamesNoContent` keeps the names of volumes, domains,
+  images and containers, values and error texts out of both answers, and
+  `TestPlatformOverviewOperatorOnly` keeps both to operators on the private
+  listener. `TestPlatformOverviewAudited` writes a read to the platform log
+  once an hour for each operator and node, and
+  `TestPlatformOverviewAuditedPerCredential` for each API token and
+  UI session of theirs: one its owner isn't using leaves a trace of its own, a
+  copy of one in use does not. In `internal/cli`,
+  `TestPlatformStatusOutput`, `TestPlatformNodesFigures` and
+  `TestPlatformNodesShow` keep the output to 80 columns, unknown figures a
+  word and stale ones with their age.
+- `internal/ui` words those figures on the Platform page and a node's page
+  (`platform_figures.go`, `platform_node.go`): `TestPlatformPage`,
+  `TestPlatformPageQuiet` and `TestPlatformSelfFacts` keep an unknown figure
+  the word Unknown with its reason and an old one called old, neither with
+  a green badge, and the pages free of an organisation's content;
+  `TestPlatformPageDockerSilent` gives no age to figures whose age nobody
+  knows. The parts marked `data-part` are read again once a minute:
+  `TestPlatformRefreshLetsTheSessionEnd` keeps that from keeping a session
+  alive, `TestPlatformPageOneRead` and `TestPlatformNodeOneRead` keep a page
+  to one audited read, and `TestBrowserFiguresRefresh` the focus, the place
+  and an open menu or dialog as they are. A new `data-part` needs an id and
+  a place in the refresh's answer (`TestPlatformRefreshIsThePartsAlone`,
+  `TestPlatformNodeRefresh`).
 - `internal/api` guards text from outside. A message of Docker's is never
   carried: `internal/api/nodetext.go`, the intake, replaces it with one of
   SheerGlass's own sentences (`dockerReasons` in `nodereasons.go`,

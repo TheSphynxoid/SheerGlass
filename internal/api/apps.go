@@ -14,13 +14,16 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -77,9 +80,50 @@ func appName(w http.ResponseWriter, r *http.Request) (string, bool) {
 // sizeNames lists snap's size names.
 func sizeNames(snap *settings.Snapshot) []string { return slices.Sorted(maps.Keys(snap.Sizes)) }
 
-// unsetSetting is the refusal of a deploy while a required setting is unset.
-func unsetSetting(key string) string {
-	return fmt.Sprintf("setting %s is not set: sheerglass settings set %s=<%s>, or Settings › General", key, key, key)
+// deploySpec is the spec of req, a deploy of app in the organisation called
+// slug, or why it is refused for what is in it. An agent's is refused by it
+// before anybody is asked (deployRule).
+func deploySpec(snap *settings.Snapshot, slug, app string, req DeployRequest) (*spec.App, string) {
+	switch {
+	case !validCommit(req.Commit):
+		return nil, "commit must be 40 or 64 lowercase hex characters, optionally followed by -dirty"
+	case snap.Domain == "":
+		return nil, unsetSetting("domain", slug)
+	case snap.Registry == "":
+		return nil, unsetSetting("registry", slug)
+	}
+	sp, err := spec.Parse([]byte(req.Spec))
+	if err != nil {
+		return nil, err.Error()
+	}
+	if sp.Name != app {
+		return nil, fmt.Sprintf("spec name %q does not match app %q", sp.Name, app)
+	}
+	if err := sp.Validate(sizeNames(snap)); err != nil {
+		return nil, err.Error()
+	}
+	return sp, ""
+}
+
+// envName splits the name of an env override, "<service>.<NAME>".
+func envName(name string) (service, env string, err error) {
+	service, env, found := strings.Cut(name, ".")
+	if !found || !appNameRe.MatchString(service) || !spec.EnvNameRe.MatchString(env) {
+		return "", "", serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
+	}
+	return service, env, nil
+}
+
+// unsetSetting is the refusal of a deploy while a required setting is unset
+// in the organisation called slug: who belongs to several knows where.
+func unsetSetting(key, slug string) string {
+	return fmt.Sprintf("setting %s is not set in organisation %s: sheerglass settings set %s=<%s>, or Settings › General", key, slug, key, key)
+}
+
+// orgSlug is the slug of org, for a text.
+func (s *Service) orgSlug(ctx context.Context, org string) (string, error) {
+	o, err := s.st.Org(ctx, org)
+	return o.Slug, err
 }
 
 // errDeployRetry refuses a deploy whose settings moved the ingress or
@@ -246,7 +290,7 @@ func deployPerm(domainChange bool) authz.Permission {
 }
 
 // deploy is Deploy and Redeploy's shared path.
-func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployRequest, rd redeploy) (DeployResponse, error) {
+func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployRequest, rd redeploy) (_ DeployResponse, err error) {
 	ctx = a.with(ctx)
 	if err := checkApp(app); err != nil {
 		return DeployResponse{}, err
@@ -261,6 +305,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	// anything is made for it (its tunnel, a password), and again in the
 	// transaction. A new app (no id yet) is made below (deployData), and
 	// its id read then.
+	made := "" // the id of the app, when this deploy made it
+	s.deploying.begin(a.Org, app)
+	defer func() { s.endDeploy(context.WithoutCancel(ctx), a.Org, app, made, err != nil) }()
 	early, err := readAppID(ctx, sc, app)
 	if err != nil {
 		return DeployResponse{}, err
@@ -293,29 +340,17 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	failKind := func(kind Kind, msg string) (DeployResponse, error) { return failCode(kind, "", msg) }
 	fail := func(msg string) (DeployResponse, error) { return failKind(KindInvalid, msg) }
-	if !validCommit(req.Commit) {
-		return fail("commit must be 40 or 64 lowercase hex characters, optionally followed by -dirty")
-	}
-
 	snap, err := s.snapshot(ctx, a.Org)
 	if err != nil {
 		return DeployResponse{}, err
 	}
-	if snap.Domain == "" {
-		return fail(unsetSetting("domain"))
-	}
-	if snap.Registry == "" {
-		return fail(unsetSetting("registry"))
-	}
-	sp, err := spec.Parse([]byte(req.Spec))
+	slug, err := s.orgSlug(ctx, a.Org)
 	if err != nil {
-		return fail(err.Error())
+		return DeployResponse{}, err
 	}
-	if sp.Name != app {
-		return fail(fmt.Sprintf("spec name %q does not match app %q", sp.Name, app))
-	}
-	if err := sp.Validate(sizeNames(snap)); err != nil {
-		return fail(err.Error())
+	sp, msg := deploySpec(snap, slug, app, req)
+	if msg != "" {
+		return fail(msg)
 	}
 	// The dashboard's domain overrides apply on top of the file: from here
 	// on, sp is the effective app. A file whose domain moved under an
@@ -335,7 +370,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if msg := addedSecretsRefusal(mayReadSecrets, prev, sp); msg != "" {
 		return failKind(KindForbidden, msg)
 	}
-	if rd == (redeploy{}) { // a redeploy's are all stored ones
+	if rd == (redeploy{}) { // a redeploy's images are all stored ones
 		if msg, err := newImagesRefusal(ctx, sc, app, prev, sp, req.Images); err != nil {
 			return DeployResponse{}, err
 		} else if msg != "" {
@@ -404,6 +439,9 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	if err != nil {
 		return DeployResponse{}, err
 	}
+	if early == "" {
+		made = appID
+	}
 	claimed = req.NewApp
 	// The app's names: recorded ones kept, new ones recorded below, in the
 	// deploy's transaction, which reads them again (namesRead): a rename
@@ -420,6 +458,10 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	if full != "" {
 		return fail(full)
+	}
+	before, err := s.vault.List(ctx, sc, app)
+	if err != nil {
+		return DeployResponse{}, err
 	}
 	frags, _, err := resolve.Resolve(ctx, resolve.Input{
 		Org: a.Org, Deployment: depID, App: sp, Images: req.Images, Overrides: ovr,
@@ -446,7 +488,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		return DeployResponse{}, err
 	}
 	ingID := ingressNodeID(snap, plat)
-	msg, err := checkExposed(ctx, s.st, all, snap, sp, frags, nodes, ingID)
+	msg, err = s.checkExposed(ctx, s.st, a, all, snap, sp, frags, nodes, ingID)
 	if err != nil {
 		return DeployResponse{}, err
 	}
@@ -526,6 +568,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	sum := sha256.Sum256([]byte(req.Spec))
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 	var gens map[string]int64
+	var unseen, unseenShown []string // what the deploy carries into secrets unseen, and with its values
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		txs := sc.In(tx)
 		if err := s.refuseDeploying(ctx, txs, app, appID); err != nil {
@@ -603,7 +646,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if ingressNodeID(cur, plat) != ingID {
 			return errDeployRetry{msg: fmt.Sprintf("the ingress node changed while app %s was deploying; deploy again", app)}
 		}
-		msg, err := checkExposed(ctx, tx, all.In(tx), cur, sp, frags, nodes, ingID)
+		msg, err := s.checkExposed(ctx, tx, a, all.In(tx), cur, sp, frags, nodes, ingID)
 		if err != nil {
 			return err
 		}
@@ -629,6 +672,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			if latest != rd.specVersion {
 				return errDeployRetry{msg: "the app changed since the redeploy was planned; try again", code: CodePlanChanged}
 			}
+		}
+		// A secret deleted since it was read is not deployed: whoever
+		// deleted it was told that nothing used it, or what did.
+		if gone, err := s.deletedSince(ctx, txs, app, sp, before); err != nil {
+			return err
+		} else if gone != "" {
+			return errDeployRetry{msg: fmt.Sprintf("the secret %s of app %s was deleted while it was deploying; set it again, then deploy", gone, app)}
 		}
 		// The fragments name the data identity read before the
 		// transaction; it never changes, but an app made again since under
@@ -667,8 +717,23 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if !sameRecorded(namesRead, namesNow) {
 			return errDeployRetry{msg: fmt.Sprintf("the names of app %s changed while it was deploying (its containers are being renamed); deploy again", app)}
 		}
+		// The env a person has not seen, as this deploy leaves it
+		// (deployEnvSeen), against the spec stored until now. One that
+		// can't be opened is compared as none: every value of the file is
+		// then new, which holds an agent's deploy, never passes it.
+		storedBefore, _, err := replacedSpec(ctx, txs, app)
+		if err != nil {
+			return err
+		}
+		seen, err := s.deployEnvSeen(ctx, a, txs, app, storedBefore, sp)
+		if err != nil {
+			return err
+		}
 		version, err := txs.PutSpec(ctx, app, []byte(req.Spec))
 		if err != nil {
+			return err
+		}
+		if unseen, unseenShown, err = s.unseenMeetsSecrets(ctx, txs, app, sp, seen); err != nil {
 			return err
 		}
 		if err := recordMade(ctx, txs, app, nm); err != nil {
@@ -714,6 +779,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if rd.of != "" {
 			start["redeploy_of"] = rd.of
 		}
+		seen.put(start)
 		if _, err = log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "deploy.start", Target: app, App: app, Data: start}); err != nil {
 			return err
 		}
@@ -778,7 +844,150 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			log.Printf("sheerglassd: api: keep warnings of %s: %v", depID, err)
 		}
 	}
+	if len(unseen) > 0 {
+		warnings = append(warnings, unseenWarning(app, unseen, unseenShown))
+	}
 	return DeployResponse{DeploymentID: depID, Warnings: warnings, NewApp: fresh}, nil
+}
+
+// deploys are the deploys under way, by organisation and app. endDeploy
+// opens a store transaction while it has mu, so mu is never taken inside
+// one: the two would wait for each other.
+type deploys struct {
+	mu    sync.Mutex
+	under map[string]*deployed
+}
+
+// deployed is how many deploys of an app are under way, and the id of the
+// app if one of them made it and was refused ("" else).
+type deployed struct {
+	n    int
+	made string
+}
+
+func deployKey(org, app string) string { return org + "\x00" + app }
+
+// begin counts a deploy of org's app; Service.endDeploy ends it.
+func (d *deploys) begin(org, app string) {
+	key := deployKey(org, app)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.under[key] == nil {
+		if d.under == nil {
+			d.under = map[string]*deployed{}
+		}
+		d.under[key] = &deployed{}
+	}
+	d.under[key].n++
+}
+
+// underWay reports whether a deploy of org's app is. It is asked before a
+// store transaction, never inside one (see deploys).
+func (d *deploys) underWay(org, app string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.under[deployKey(org, app)] != nil
+}
+
+// endDeploy ends a deploy of org's app app. If it was refused and made the
+// app (made is its id, "" if it was there), or one beside it did, it removes
+// the app (dropRefusedApp): a refusal leaves nothing behind but its entry in
+// the audit log. While another deploy of the app is under way that is left
+// to the last, which is told and counted under one lock, so that one of them
+// is. A deploy that begins meanwhile waits until this is done.
+func (s *Service) endDeploy(ctx context.Context, org, app, made string, refused bool) {
+	s.deploying.mu.Lock()
+	defer s.deploying.mu.Unlock()
+	key := deployKey(org, app)
+	d := s.deploying.under[key]
+	if refused && made != "" {
+		d.made = made
+	}
+	if d.n--; d.n > 0 {
+		return
+	}
+	delete(s.deploying.under, key)
+	if refused && d.made != "" {
+		s.dropRefusedApp(ctx, org, app, d.made)
+	}
+}
+
+// dropRefusedApp removes org's app app, if it is still the one with id,
+// which a refused deploy made. The app stays if it holds anything but the
+// passwords SheerGlass made for its deploys. It is listed then, and can be
+// removed by hand, so a failure is only logged.
+func (s *Service) dropRefusedApp(ctx context.Context, org, app, id string) {
+	err := s.systemScope(org).Tx(ctx, func(own *store.Scoped) error {
+		recs, err := own.AppRecords(ctx, app)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if recs.ID != id || len(recs.Deployed)+len(recs.Overrides)+len(recs.RulesRemoved)+len(recs.RulesNarrowed)+recs.Mutes > 0 {
+			return nil
+		}
+		d, err := own.AppAccess(ctx, id)
+		if err != nil {
+			return err
+		}
+		if len(d.Bindings)+len(d.Tokens)+len(d.Grants)+len(d.Invites)+d.Holds > 0 {
+			return nil
+		}
+		ms, err := s.vault.List(ctx, own, app)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(ms, func(m secrets.Masked) bool { return m.Source != secrets.SourceGenerated }) {
+			return nil
+		}
+		for _, m := range ms {
+			if _, err := s.vault.Delete(ctx, own, app, m.Name, auditSystemActor); err != nil {
+				return err
+			}
+		}
+		_, err = own.RemoveApp(ctx, app)
+		return err
+	})
+	if err != nil {
+		log.Printf("sheerglassd: api: app %s stays after its refused first deploy: %v", app, err)
+	}
+}
+
+// deletedSince is a secret that a deploy of sp has read and that app no
+// longer has ("" for none), read through tx, the deploy's transaction: a
+// service's, or a job's or a managed database's password that was there
+// before the deploy read any (before). A job may name a secret that isn't
+// set yet, and a password the deploy makes itself can't be deleted.
+func (s *Service) deletedSince(ctx context.Context, tx *store.Scoped, app string, sp *spec.App, before []secrets.Masked) (string, error) {
+	ms, err := s.vault.List(ctx, tx, app)
+	if err != nil {
+		return "", err
+	}
+	has := func(ms []secrets.Masked, name string) bool {
+		return slices.ContainsFunc(ms, func(m secrets.Masked) bool { return m.Name == name })
+	}
+	for _, sn := range slices.Sorted(maps.Keys(sp.Services)) {
+		for _, n := range sp.Services[sn].Secrets {
+			if !has(ms, n) {
+				return n, nil
+			}
+		}
+	}
+	for _, jn := range slices.Sorted(maps.Keys(sp.Jobs)) {
+		for _, n := range sp.Jobs[jn].Secrets {
+			if has(before, n) && !has(ms, n) {
+				return n, nil
+			}
+		}
+	}
+	for _, rn := range slices.Sorted(maps.Keys(sp.Resources)) {
+		if n := postgres.PasswordSecret(rn); sp.Resources[rn].Postgres != "" && has(before, n) && !has(ms, n) {
+			return n, nil
+		}
+	}
+	return "", nil
 }
 
 // handleDeployment answers GET /v1/deployments/{id} (Service.Deployment).
@@ -863,7 +1072,7 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	}
 	raw, _, err := sc.LatestSpec(ctx, app)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, serviceErr(KindNotFound, "app %q has no spec", app)
+		return nil, s.noSpec(ctx, sc, app)
 	}
 	if err != nil {
 		return nil, err
@@ -914,6 +1123,22 @@ func (s *Service) Env(ctx context.Context, who Actor, app string) (map[string][]
 	if err != nil {
 		return nil, &ServiceError{Kind: KindConflict, Message: err.Error()}
 	}
+	// What an agent set that no person has seen is marked, until a person
+	// sets or confirms it (ConfirmEnv).
+	seen, err := s.readEnvSeen(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
+	vals := envValues(a, ovr)
+	for _, n := range seen.now(a, ovr) {
+		sn, k, _ := strings.Cut(n, ".")
+		for i := range view[sn] {
+			if view[sn][i].Name == k {
+				view[sn][i].Unseen = true
+				view[sn][i].UnseenSHA256 = valueSHA256(vals[n])
+			}
+		}
+	}
 	return view, nil
 }
 
@@ -937,9 +1162,9 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 	if err := checkApp(app); err != nil {
 		return err
 	}
-	svc, env, found := strings.Cut(name, ".")
-	if !found || !appNameRe.MatchString(svc) || !spec.EnvNameRe.MatchString(env) {
-		return serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
+	svc, env, err := envName(name)
+	if err != nil {
+		return err
 	}
 	sc, err := s.scope(ctx, a, authz.EnvWrite)
 	if err != nil {
@@ -973,13 +1198,49 @@ func (s *Service) SetEnv(ctx context.Context, a Actor, app, name, value string) 
 				return err
 			}
 		}
+		unheld, err := s.envJudgedAgain(ctx, a, sc.In(tx), app, value)
+		if err != nil {
+			return err
+		}
 		if err := sc.In(tx).PutOverride(ctx, app, svc+".env."+env, value, a.Name); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.set",
-			Target: app + "/" + name, App: app, Data: map[string]any{"app": app, "service": svc, "name": env}})
+		seen, err := s.readEnvSeen(ctx, sc.In(tx), app)
+		if err != nil {
+			return err
+		}
+		if unheld {
+			seen.ov[name] = true
+		} else {
+			delete(seen.ov, name) // a person's, or approved: the approval named it
+		}
+		data := map[string]any{"app": app, "service": svc, "name": env}
+		seen.put(data)
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.set",
+			Target: app + "/" + name, App: app, Data: data})
 		return err
 	})
+}
+
+// envJudgedAgain judges an agent's env change of app (to value, "" for a
+// reset) again in tx, the transaction that writes it, as envRule judged it
+// at the gate: a secret that came meanwhile (set, copied, made with a new
+// app, or waiting in a held request) refuses it, and the agent's request,
+// sent again, is held. An approved request, and anyone else's, is not
+// judged. unheld reports an agent's change that runs unapproved.
+func (s *Service) envJudgedAgain(ctx context.Context, a Actor, tx *store.Scoped, app, value string) (unheld bool, err error) {
+	if !a.IsAgent() || approved(ctx) {
+		return false, nil
+	}
+	held, err := s.envNeedsHold(ctx, tx, app, value)
+	if err != nil {
+		return false, err
+	}
+	if held {
+		return false, serviceErrCode(KindConflict, CodeRetry,
+			"app %q holds secrets now, or will once a request that waits for approval runs: send the request again, and it waits for approval", app)
+	}
+	return true, nil
 }
 
 // handleResetEnv answers DELETE /v1/apps/{app}/env/{name} (Service.ResetEnv).
@@ -999,20 +1260,39 @@ func (s *Service) ResetEnv(ctx context.Context, a Actor, app, name string) error
 	if err := checkApp(app); err != nil {
 		return err
 	}
-	svc, env, found := strings.Cut(name, ".")
-	if !found || !appNameRe.MatchString(svc) || !spec.EnvNameRe.MatchString(env) {
-		return serviceErr(KindInvalid, "%q must be <service>.<NAME>", name)
+	svc, env, err := envName(name)
+	if err != nil {
+		return err
 	}
 	sc, err := s.scope(ctx, a, authz.EnvWrite)
 	if err != nil {
 		return err
 	}
+	s.heldHook(heldTx, app)
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if _, err := s.envJudgedAgain(ctx, a, sc.In(tx), app, ""); err != nil {
+			return err
+		}
 		if err := sc.In(tx).DeleteOverride(ctx, app, svc+".env."+env); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.reset",
-			Target: app + "/" + name, App: app, Data: map[string]any{"app": app, "service": svc, "name": env}})
+		seen, err := s.readEnvSeen(ctx, sc.In(tx), app)
+		if err != nil {
+			return err
+		}
+		delete(seen.ov, name) // the override is gone; the file's entry keeps its own mark
+		if summary, ok := approvalSummary(ctx); ok && seen.file[name] {
+			// unless the approval showed it whole, and said it was unseen
+			if sp, err := storedApp(ctx, sc.In(tx), app); err != nil {
+				return err
+			} else if v, has := fileValue(sp, name); has && approvalShows(summary, unseenMention(name, v), v) {
+				delete(seen.file, name)
+			}
+		}
+		data := map[string]any{"app": app, "service": svc, "name": env}
+		seen.put(data)
+		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "env.reset",
+			Target: app + "/" + name, App: app, Data: data})
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
@@ -1024,12 +1304,18 @@ func (s *Service) ResetEnv(ctx context.Context, a Actor, app, name string) error
 // handleSetSecret answers PUT /v1/apps/{app}/secrets/{name}
 // (Service.SetSecret).
 func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p principal) {
-	ctx, value, ok := readSecretBody(w, r)
+	ctx, value, newApp, ok := readSecretBody(w, r)
 	if !ok {
 		return
 	}
 	app, name := r.PathValue("app"), r.PathValue("name")
-	notice, err := s.SetSecret(ctx, p.as(ctx), app, name, value)
+	var notice string
+	var err error
+	if newApp {
+		err = s.MakeApp(ctx, p.as(ctx), app, name, value)
+	} else {
+		notice, err = s.SetSecret(ctx, p.as(ctx), app, name, value)
+	}
 	if err != nil {
 		serviceError(w, err)
 		return
@@ -1044,12 +1330,31 @@ func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request, p princ
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// MakeApp makes the app called app with its first secret, as SetSecret does
+// for a name nobody has (another app's former name too, which SetSecret
+// refuses), and never replaces anything: if there is an app of that name, or
+// a secret under it, it is refused (KindConflict). The check
+// and the write are one transaction, so of two requests at the same moment
+// one makes the app.
+func (s *Service) MakeApp(ctx context.Context, a Actor, app, name, value string) error {
+	if err := checkApp(app); err != nil {
+		return err
+	}
+	_, err := s.setSecret(ctx, a, app, name, value, true)
+	return err
+}
+
 // SetSecret stores or rotates a secret; the vault audits secret.set. app
 // may also be the platform's own (tunnel token, backup target passwords),
 // so the owner can set them, but not a name a setting owns (KindInvalid);
 // revealing them is refused (RevealSecret). notice, when not empty, is for the
 // answer.
 func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value string) (notice string, err error) {
+	return s.setSecret(ctx, a, app, name, value, false)
+}
+
+// setSecret is SetSecret, and with newApp MakeApp.
+func (s *Service) setSecret(ctx context.Context, a Actor, app, name, value string, newApp bool) (string, error) {
 	ctx = a.with(ctx)
 	if err := s.can(ctx, a, authz.SecretsWrite, app); err != nil {
 		return "", err
@@ -1098,23 +1403,49 @@ func (s *Service) SetSecret(ctx context.Context, a Actor, app, name, value strin
 	if err != nil {
 		return "", err
 	}
-	id, err := s.idToWrite(ctx, a, sc, app)
+	id, err := readAppID(ctx, sc, app)
+	if err == nil && !newApp {
+		err = s.oldName(ctx, s.st, a, app)
+	}
 	if err != nil {
 		return "", err
 	}
 	s.heldHook(heldTx, app)
 	// A secret set before the app's first deploy makes its apps row, in
-	// the same transaction, so the app is in every scoped list.
-	return "", sc.Tx(ctx, func(tx *store.Scoped) error {
-		if id != "" { // never made again
-			if err := s.sameApp(ctx, tx, app, id); err != nil {
+	// the same transaction, so the app is in every scoped list. An app that
+	// was there when this began is never made again: renamed or removed
+	// since, its name is not this secret's to take.
+	return "", s.st.Tx(ctx, func(tx *store.Store) error {
+		txs := sc.In(tx)
+		switch {
+		case newApp:
+			// The row that a refused first deploy left under a former name
+			// is no app, and the name is asked for here.
+			if err := s.oldName(ctx, tx, a, app); IsOldName(err) {
+				break
+			} else if err != nil {
+				return err
+			}
+			now, err := readAppID(ctx, txs, app)
+			if err != nil {
+				return err
+			}
+			held, err := s.vault.List(ctx, txs, app)
+			if err != nil {
+				return err
+			}
+			if now != "" || len(held) > 0 {
+				return serviceErr(KindConflict, "there is an app called %s already; its secrets are set on the app itself", app)
+			}
+		case id != "":
+			if err := s.sameApp(ctx, txs, app, id); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.EnsureApp(ctx, app); err != nil {
+		if _, err := txs.EnsureApp(ctx, app); err != nil {
 			return err
 		}
-		return s.vault.Set(ctx, tx, app, name, value, a.Name)
+		return s.vault.Set(ctx, txs, app, name, value, a.Name)
 	})
 }
 

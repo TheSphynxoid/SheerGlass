@@ -246,6 +246,10 @@ func TestMoveNeverWidensALimit(t *testing.T) {
 	}
 	// The grants' agent tokens carry no limit of their own: listed with
 	// their grants, so a plan over Dropped names every token that goes.
+	shop := []string{w.ids["d/shop"]}
+	if want := map[string][]string{"d-tok-both": shop, "d-grant-both": shop, inviteRef("i-d-both"): shop}; !reflect.DeepEqual(d.Also, want) {
+		t.Errorf("what is dropped also serves %v, want %v", d.Also, want)
+	}
 	if want := []string{"d-grant-both-agent", "d-grant-galerie-agent"}; !reflect.DeepEqual(d.GrantTokens, want) {
 		t.Errorf("dropped grant tokens %v, want %v", d.GrantTokens, want)
 	}

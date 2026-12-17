@@ -28,20 +28,20 @@ func TestDeployThatTakesAwayIsHeld(t *testing.T) {
 		want            []string // nil: not held
 	}{
 		{"nothing", full, full, nil},
-		{"a service", full, web + res + files + db, []string{"service worker is removed"}},
-		{"a service with a domain", web + public, web, []string{"service site is removed and its domain shop.example.com goes"}},
-		{"a volume", full, web + worker + res + db, []string{"volume files is removed"}},
-		{"a database", full, web + worker + res + files, []string{"database db is removed"}},
-		{"everything but web", full, web, []string{"service worker is removed", "database db is removed", "volume files is removed"}},
-		{"a database's backups off", full, full + "    backup: {off: true}\n", []string{"the backups of db are turned off"}},
-		{"a volume's backups off", web + res + files, web + res + files + "    backup: {off: true}\n", []string{"the backups of files are turned off"}},
-		{"backups off, the target too", full + "    backup: {offbox: nas}\n", full + "    backup: {off: true}\n", []string{"the backups of db are turned off"}},
-		{"a backup schedule", full + "    backup: {schedule: \"0 2 * * *\"}\n", full + "    backup: {schedule: \"0 2 1 1 *\"}\n", []string{"the backup policy of db changes"}},
-		{"a backup's off-box target", full + "    backup: {offbox: nas}\n", full + "    backup: {offbox: other}\n", []string{"the backup policy of db changes"}},
-		{"a backup policy dropped", full + "    backup: {offbox: nas}\n", full, []string{"the backup policy of db changes"}},
-		{"a volume's owner", full, strings.Replace(full, "1000:1000", "0:0", 1), []string{"the volume of files changes"}},
-		{"a database's version", full, strings.Replace(full, `"17"`, `"18"`, 1), []string{"the postgres version of db changes"}},
-		{"a volume made a database", web + res + files, web + res + "  files:\n    postgres: \"17\"\n", []string{"the postgres version of files changes", "the volume of files changes"}},
+		{"a service", full, web + res + files + db, []string{"service `worker` is removed"}},
+		{"a service with a domain", web + public, web, []string{"service `site` is removed and its domain `shop.example.com` goes"}},
+		{"a volume", full, web + worker + res + db, []string{"volume `files` is removed"}},
+		{"a database", full, web + worker + res + files, []string{"database `db` is removed"}},
+		{"everything but web", full, web, []string{"database `db` is removed", "volume `files` is removed", "service `worker` is removed"}},
+		{"a database's backups off", full, full + "    backup: {off: true}\n", []string{"the backups of `db` are turned off"}},
+		{"a volume's backups off", web + res + files, web + res + files + "    backup: {off: true}\n", []string{"the backups of `files` are turned off"}},
+		{"backups off, the target too", full + "    backup: {offbox: nas}\n", full + "    backup: {off: true}\n", []string{"the backups of `db` are turned off"}},
+		{"a backup schedule", full + "    backup: {schedule: \"0 2 * * *\"}\n", full + "    backup: {schedule: \"0 2 1 1 *\"}\n", []string{"the backup policy of `db` changes"}},
+		{"a backup's off-box target", full + "    backup: {offbox: nas}\n", full + "    backup: {offbox: other}\n", []string{"the backup policy of `db` changes"}},
+		{"a backup policy dropped", full + "    backup: {offbox: nas}\n", full, []string{"the backup policy of `db` changes"}},
+		{"a volume's owner", full, strings.Replace(full, "1000:1000", "0:0", 1), []string{"the volume of `files` changes"}},
+		{"a database's version", full, strings.Replace(full, `"17"`, `"18"`, 1), []string{"the postgres version of `db` changes"}},
+		{"a volume made a database", web + res + files, web + res + "  files:\n    postgres: \"17\"\n", []string{"volume `files` is removed: a database takes its name"}},
 		{"a volume's size", full, strings.Replace(full, "1GB", "2GB", 1), nil},
 		{"a job", full + job, full, nil},
 		{"a new volume and a new database", web, web + res + files + db, nil},
@@ -58,8 +58,8 @@ func TestDeployThatTakesAwayIsHeld(t *testing.T) {
 			if r.Risky != (c.want != nil) {
 				t.Fatalf("%+v, want risky %v", r, c.want != nil)
 			}
-			if got := strings.Split(strings.TrimPrefix(r.Summary, "deploy shop: "), "; "); r.Risky && !slices.Equal(got, c.want) {
-				t.Errorf("held for %q, want %q", got, c.want)
+			if r.Risky && (!strings.HasPrefix(r.Summary, "deploy `shop`") || !slices.Equal(r.Lines, c.want)) {
+				t.Errorf("held for %q, want %q", r.Lines, c.want)
 			}
 		})
 	}
@@ -84,7 +84,7 @@ func TestRemovedVolumeMountedAgainIsHeld(t *testing.T) {
 	}
 	r := assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", map[string]string{"app": "shop"}, nil,
 		DeployRequest{Spec: web + "  other:\n    image: nginx:1.27\n    mounts: {/in: files}\n" + vol}))
-	if !r.Risky || !strings.Contains(r.Summary, "the mounts of other change") {
+	if !r.Risky || !strings.Contains(holdSummary(r), "the mounts of `other` change") {
 		t.Errorf("%+v, want held for the mount", r)
 	}
 }

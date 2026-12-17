@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,5 +90,70 @@ func TestDeployDialogUnderAnOldName(t *testing.T) {
 	b = body(t, f.post(t, "/deploy", url.Values{"spec": {oldNameSpec("fresh")}}))
 	if !strings.Contains(b, "This makes a new app, fresh.") || strings.Contains(b, `name="new_app"`) || previewConfirm(b) == "" {
 		t.Error("the preview of a new app")
+	}
+}
+
+// Removing an app by its former name removes nothing, confirmed or not, and
+// the page names the app now. What a refused first deploy left under that
+// name is asked about and removed, and the app stays.
+func TestRemoveUnderAnOldName(t *testing.T) {
+	f, owner := renamedFixture(t)
+	const path = "/apps/storefront/remove"
+	for what, res := range map[string]*http.Response{
+		"the question": f.get(t, f.client, path, nil),
+		"unconfirmed":  f.post(t, path, url.Values{"plan": {"sha256:0"}}),
+		"confirmed":    f.post(t, path, url.Values{"plan": {"sha256:0"}, "confirm": {"yes"}}),
+	} {
+		if b := body(t, res); res.StatusCode != http.StatusNotFound || !strings.Contains(b, `"storefront" was renamed to "shop" on `) {
+			t.Errorf("%s = %d %.200s", what, res.StatusCode, b)
+		}
+	}
+	if _, err := f.svc.App(context.Background(), owner, "shop"); err != nil {
+		t.Fatalf("shop: %v", err)
+	}
+	if _, err := allApps(f.st, fixtureOrg).EnsureApp(context.Background(), "storefront"); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.get(t, f.client, path, nil); res.StatusCode != http.StatusOK || !strings.Contains(body(t, res), `action="/apps/storefront/remove"`) {
+		t.Errorf("the question about what is left = %d", res.StatusCode)
+	}
+	plan, err := f.svc.PlanRemoveApp(context.Background(), owner, "storefront")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := f.post(t, path, url.Values{"plan": {plan.Digest}, "confirm": {"yes"}}); res.StatusCode >= 400 {
+		t.Errorf("removing what is left = %d %.200s", res.StatusCode, body(t, res))
+	}
+	apps, err := f.svc.Apps(context.Background(), owner)
+	if got := appNames(apps); err != nil || !slices.Contains(got, "shop") || slices.Contains(got, "storefront") {
+		t.Errorf("apps %v, %v", got, err)
+	}
+}
+
+// The app's page says that its project may still have the old name, until a
+// spec is deployed under the new one.
+func TestAppPageSaysTheOldName(t *testing.T) {
+	f, owner := renamedFixture(t)
+	const says = "This app was called storefront until "
+	if !strings.Contains(getPage(t, f, "/apps/shop"), says) {
+		t.Error("the page of a renamed app does not say so")
+	}
+	if _, err := f.svc.Deploy(context.Background(), owner, "shop", api.DeployRequest{Spec: oldNameSpec("shop")}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(getPage(t, f, "/apps/shop"), says) {
+		t.Error("the page still says so after a deploy under the new name")
+	}
+	// An app that takes the former name is warned of the other's project.
+	ctx := context.Background()
+	if _, err := f.svc.Deploy(ctx, owner, "blog", api.DeployRequest{Spec: oldNameSpec("blog")}); err != nil {
+		t.Fatal(err)
+	}
+	markDeployed(t, f, "blog")
+	if _, err := f.svc.RenameApp(ctx, owner, "blog", api.RenameRequest{Name: "storefront"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(getPage(t, f, "/apps/storefront"), "storefront&#34; was another app&#39;s name before: &#34;shop&#34;") {
+		t.Error("the page does not warn that the name was another app's")
 	}
 }

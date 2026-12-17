@@ -15,7 +15,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
-// encryptOldBackups brings the backups of upgrades before v0.19.0, which hold
+// encryptOldBackups brings the backups of upgrades before v0.20.0, which hold
 // the database as plain text and the master key beside it, into the form of
 // backupDB. Each can be rolled back to at every moment. It changes only what
 // such an upgrade certainly made; the errors name what it left, and why.
@@ -247,7 +247,7 @@ func DecryptBackup(dir, out string, master []byte) (string, error) {
 		return "", err
 	}
 	if m.Format != formatV2 {
-		return "", fmt.Errorf("the backup %s is from before v0.19.0, and its %s is not encrypted: copy it as it is", dir, plainDB)
+		return "", fmt.Errorf("the backup %s is from before v0.20.0, and its %s is not encrypted: copy it as it is", dir, plainDB)
 	}
 	if !m.DB {
 		return "", fmt.Errorf("the backup %s holds no database: that upgrade ended before it was copied", dir)

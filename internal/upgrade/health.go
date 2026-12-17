@@ -153,7 +153,7 @@ func (u *Upgrader) checkScrubbed(ctx context.Context, m *manifest) {
 	if err != nil {
 		u.warn(m, fmt.Sprintf("whether the old plain text is gone from the database can't be told: %v", err))
 	} else if pending {
-		u.warn(m, "old plain text of before v0.19.0 is still in the state folder: journalctl -u "+units.Server+" says why, "+
-			"and the next starts try again (see \"The first start of v0.19.0 takes longer\" in docs/install.md)")
+		u.warn(m, "old plain text of before v0.20.0 is still in the state folder: journalctl -u "+units.Server+" says why, "+
+			"and the next starts try again (see \"The first start of v0.20.0 takes longer\" in docs/install.md)")
 	}
 }

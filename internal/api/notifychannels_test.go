@@ -124,9 +124,9 @@ func TestChannelSecretNeverShown(t *testing.T) {
 }
 
 // A channel's address is in the vault under a name that is no app's: the
-// list of apps that hold secrets leaves it out, or the Secrets page shows a
-// group that nobody can open.
-func TestSecretAppsLeavesChannelsOut(t *testing.T) {
+// lists of apps leave it out, or the Apps page shows one that nobody can
+// open.
+func TestAppListsLeaveChannelsOut(t *testing.T) {
 	f := notifyFixture(t, nil)
 	ctx := context.Background()
 	svc := f.srv.Service()
@@ -134,9 +134,12 @@ func TestSecretAppsLeavesChannelsOut(t *testing.T) {
 	if _, err := svc.CreateChannel(ctx, a, ChannelRequest{Name: "ops", Service: "slack", URL: slackURL}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := svc.SecretApps(ctx, a)
-	if err != nil || slices.Contains(got, notifyVaultApp) {
-		t.Fatalf("apps with secrets = %q, %v; want no %s", got, err, notifyVaultApp)
+	got, err := svc.UndeployedApps(ctx, a)
+	if err != nil || len(got) != 0 {
+		t.Errorf("undeployed apps = %q, %v; want none", got, err)
+	}
+	if apps, err := svc.Apps(ctx, a); err != nil || slices.ContainsFunc(apps, func(x AppSummary) bool { return x.Name == notifyVaultApp }) {
+		t.Errorf("apps = %+v, %v; want no %s", apps, err, notifyVaultApp)
 	}
 }
 

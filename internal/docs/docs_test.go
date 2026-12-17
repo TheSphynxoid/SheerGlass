@@ -257,3 +257,50 @@ func TestHandlerVary(t *testing.T) {
 		}
 	}
 }
+
+// No section of a shipped doc is there twice: a copy left behind by an edit
+// goes stale and contradicts the other. A heading is told by the headings
+// above it, so one title may stand under two parents.
+func TestNoSectionTwice(t *testing.T) {
+	err := fs.WalkDir(FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".md") {
+			return err
+		}
+		b, err := fs.ReadFile(FS(), p)
+		if err != nil {
+			return err
+		}
+		var chain []string
+		seen := map[string]int{}
+		fence := false
+		for i, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(line, "```") {
+				fence = !fence
+				continue
+			}
+			if fence || !strings.HasPrefix(line, "#") {
+				continue
+			}
+			level := len(line) - len(strings.TrimLeft(line, "#"))
+			if level >= len(line) || line[level] != ' ' {
+				continue
+			}
+			if len(chain) >= level {
+				chain = chain[:level-1]
+			}
+			for len(chain) < level-1 {
+				chain = append(chain, "")
+			}
+			chain = append(chain, strings.TrimSpace(line[level:]))
+			key := strings.Join(chain, " › ")
+			if at, ok := seen[key]; ok {
+				t.Errorf("%s: %q is at lines %d and %d", p, key, at, i+1)
+			}
+			seen[key] = i + 1
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

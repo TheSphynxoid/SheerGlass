@@ -1,0 +1,435 @@
+package pages
+
+import (
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// The parts of the operator's pages that show figures. A figure that isn't
+// known is the word Unknown and why; an old one says that it is old.
+
+// The states of a DiskView.
+const (
+	DiskFresh   = "fresh"
+	DiskStale   = "stale"   // what the node said last; At is when, zero when that isn't known
+	DiskUnknown = "unknown" // Why says why
+	DiskSame    = "same"    // the disk is Docker's, shown beside it
+)
+
+// DiskView is how full a disk is: Name names it for a screen reader ("Data
+// disk of north-2"), Level is the state of a fresh one that fills.
+type DiskView struct {
+	Name              string
+	Pct               float64
+	Used, Free, Total string
+	Level             components.Status
+	State, Why        string
+	At, Now           time.Time
+}
+
+// says is the figure in words, for a screen reader.
+func (d DiskView) says() string {
+	s := pctText(d.Pct) + " used"
+	switch {
+	case d.State == DiskStale:
+		s += ", an old figure"
+	case d.Level == components.StatusCritical:
+		s += ", critical"
+	case d.Level == components.StatusNearlyFull:
+		s += ", nearly full"
+	}
+	return s
+}
+
+func (d DiskView) meter() MeterView {
+	kind := ""
+	switch {
+	case d.State == DiskStale:
+		kind = "meter-old"
+	case d.Level == components.StatusCritical:
+		kind = "meter-err"
+	case d.Level == components.StatusNearlyFull:
+		kind = "meter-warn"
+	}
+	return MeterView{Name: d.Name, Says: d.says(), Pct: d.Pct, Kind: kind}
+}
+
+// MeterView is a bar filled to Pct percent: its name, what it says, and a
+// class for its look ("" for the usual one).
+type MeterView struct {
+	Name, Says string
+	Pct        float64
+	Kind       string
+}
+
+// Meter is drawn as a line in an SVG, as the CSP allows no style attribute:
+// so it has its length without a script.
+templ Meter(m MeterView) {
+	<div class={ "meter", m.Kind } role="meter" aria-label={ m.Name } aria-valuemin="0" aria-valuemax="100" aria-valuenow={ wholePct(m.Pct) } aria-valuetext={ m.Says }>
+		<svg aria-hidden="true" focusable="false"><line x1="0" y1="50%" x2={ wholePct(m.Pct) + "%" } y2="50%"></line></svg>
+	</div>
+}
+
+func wholePct(p float64) string { return strconv.Itoa(int(min(max(p, 0), 100))) }
+
+// DiskFigure is one disk in a table's cell.
+templ DiskFigure(d DiskView) {
+	switch d.State {
+		case DiskSame:
+			<span class="cell-note">Same disk as Docker</span>
+		case DiskFresh, DiskStale:
+			<div class="disk-pct">
+				<b>{ pctText(d.Pct) }</b>
+				if d.Level.Word != "" {
+					@components.StatusBadge(d.Level)
+				}
+			</div>
+			@Meter(d.meter())
+			if d.State == DiskFresh {
+				<div class="cell-note">{ d.Free } free</div>
+			} else {
+				@oldFigure(d.At, d.Now)
+			}
+		default:
+			@components.StatusBadge(components.StatusUnknown)
+			<div class="cell-note">{ d.Why }</div>
+	}
+}
+
+// oldFigure says that a figure is old, and how old when that is known.
+templ oldFigure(at, now time.Time) {
+	<div class="cell-note">
+		if at.IsZero() {
+			Old, age not known
+		} else {
+			{ "Old: " }
+			@components.Time(at, now)
+		}
+	</div>
+}
+
+// Figure is a value in words: a state (none when its word is empty), a text,
+// and notes below it. When and At are a last note that ends with a time.
+type Figure struct {
+	Status  components.Status
+	Text    string
+	Notes   []string
+	When    string
+	At, Now time.Time
+}
+
+// FigureValue is a Figure.
+templ FigureValue(f Figure) {
+	if f.Status.Word != "" {
+		@components.StatusBadge(f.Status)
+	}
+	if f.Text != "" {
+		<span>{ f.Text }</span>
+	}
+	for _, n := range f.Notes {
+		<div class="cell-note">{ n }</div>
+	}
+	if !f.At.IsZero() {
+		<div class="cell-note">
+			{ f.When + " " }
+			@components.Time(f.At, f.Now)
+		</div>
+	}
+}
+
+// Fact is a Figure with its name, and a link below it (none without Href).
+type Fact struct {
+	Label string
+	Figure
+	ID, Href, Action string
+}
+
+// Facts are names and values beside each other.
+templ Facts(fs []Fact) {
+	<dl class="facts">
+		for _, f := range fs {
+			<div>
+				<dt class="label">{ f.Label }</dt>
+				<dd>
+					@FigureValue(f.Figure)
+					if f.Href != "" {
+						<div><a id={ f.ID } class="link" href={ templ.SafeURL(f.Href) }>{ f.Action }</a></div>
+					}
+				</dd>
+			</div>
+		}
+	</dl>
+}
+
+// AttentionItem is one thing that needs a person: how grave it is, what it
+// is, what is known of it, and where to look (no link without Href). ID is
+// the link's, the same each time the list is made.
+type AttentionItem struct {
+	ID                          string
+	Status                      components.Status
+	Title, Detail, Href, Action string
+}
+
+// attentionShown is how many items a list shows before the rest is folded:
+// what is below the list must not be pushed out of reach.
+const attentionShown = 8
+
+// AttentionList is what needs attention, the gravest first as given.
+templ AttentionList(items []AttentionItem) {
+	<section class={ "panel need", attentionEdge(items) } aria-labelledby="attention-h">
+		<h2 id="attention-h" class="section-title">Needs attention <span class="need-count">{ itoa(len(items)) }</span></h2>
+		<ul class="need-list">
+			for _, it := range items[:min(len(items), attentionShown)] {
+				@attentionItem(it)
+			}
+		</ul>
+		if len(items) > attentionShown {
+			<details id="attention-more" class="need-more" data-keep-open>
+				<summary id="attention-more-button">{ itoa(len(items) - attentionShown) + " more" + attentionRest(items[attentionShown:]) }</summary>
+				<ul class="need-list">
+					for _, it := range items[attentionShown:] {
+						@attentionItem(it)
+					}
+				</ul>
+			</details>
+		}
+	</section>
+}
+
+func isCritical(it AttentionItem) bool { return it.Status == components.StatusCritical }
+
+// attentionEdge is the list's edge: the error colour with a critical item.
+func attentionEdge(items []AttentionItem) string {
+	for _, it := range items {
+		if isCritical(it) {
+			return "need-err"
+		}
+	}
+	return "need-warn"
+}
+
+// attentionRest says how many of the folded items are critical.
+func attentionRest(items []AttentionItem) string {
+	n := 0
+	for _, it := range items {
+		if isCritical(it) {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return ", " + itoa(n) + " of them critical"
+}
+
+templ attentionItem(it AttentionItem) {
+	<li class="need-item">
+		<div class="need-badge">
+			@components.StatusBadge(it.Status)
+		</div>
+		<div class="need-text">
+			<b>{ it.Title }</b>
+			if it.Detail != "" {
+				<p>{ it.Detail }</p>
+			}
+		</div>
+		if it.Href != "" {
+			<a id={ it.ID } class="btn" href={ templ.SafeURL(it.Href) }>{ it.Action }</a>
+		}
+	</li>
+}
+
+// NodeFigures is one node in the operator's table.
+type NodeFigures struct {
+	Name                             string
+	State, Memory, Cores, Containers Figure
+	Docker, Data                     DiskView
+	Orgs                             string
+}
+
+// Total is a sum over the nodes: Value of Unit with its bar (none when
+// nil), or with Unknown the word.
+type Total struct {
+	Label, Value, Unit string
+	Unknown            bool
+	Meter              *MeterView
+	Notes              []string
+}
+
+// CountLink is a link that says how many there are of something.
+type CountLink struct{ ID, Text, Href string }
+
+// PlatformFigures is what the Platform page shows of the box, read at Now.
+// Quiet stands in place of an empty Attention. AddNode is where a node is
+// added, "" for who can't open that page.
+type PlatformFigures struct {
+	Now       time.Time
+	Attention []AttentionItem
+	Quiet     string
+	Totals    []Total
+	Nodes     []NodeFigures
+	AddNode   string
+	Self      []Fact
+	Counts    []CountLink
+}
+
+// readAt says when a page's figures were read. Without a script the page
+// doesn't refresh, and the exact time below stays true.
+templ readAt(id string, now time.Time) {
+	<div id={ id } data-part class="read-at">
+		{ "Read " }
+		@components.Time(now, now)
+	</div>
+}
+
+// PlatformParts are the parts of the Platform page with figures. app.js gets
+// them again once a minute and replaces those that changed (data-refresh).
+templ PlatformParts(p PlatformFigures) {
+	@readAt("platform-read", p.Now)
+	@platformPanels(p)
+}
+
+templ platformPanels(p PlatformFigures) {
+	<div id="platform-attention" data-part>
+		if len(p.Attention) == 0 {
+			<section class="panel" aria-labelledby="attention-h">
+				<h2 id="attention-h" class="section-title">Needs attention</h2>
+				<p class="panel-note">{ p.Quiet }</p>
+			</section>
+		} else {
+			@AttentionList(p.Attention)
+		}
+	</div>
+	<div id="platform-totals" data-part>
+		if len(p.Nodes) > 0 {
+			<section class="panel stats stats-four" aria-label="All nodes">
+				for _, t := range p.Totals {
+					@totalStat(t)
+				}
+			</section>
+		}
+	</div>
+	<div id="platform-nodes" data-part>
+		if len(p.Nodes) == 0 {
+			@noNode(p.AddNode)
+		} else {
+			@nodesTable(p.Nodes)
+		}
+	</div>
+	<div id="platform-self" data-part>
+		<section class="panel" aria-labelledby="platform-self-h">
+			<h2 id="platform-self-h" class="section-title">SheerGlass itself</h2>
+			@Facts(p.Self)
+		</section>
+	</div>
+	<div id="platform-counts" data-part>
+		<section class="panel" aria-labelledby="platform-counts-h">
+			<h2 id="platform-counts-h" class="section-title">Organisations and accounts</h2>
+			<ul class="counts">
+				for _, c := range p.Counts {
+					<li>
+						<a id={ c.ID } class="link" href={ templ.SafeURL(c.Href) }>{ c.Text }</a>
+					</li>
+				}
+			</ul>
+		</section>
+	</div>
+}
+
+templ totalStat(t Total) {
+	<div class="stat">
+		<div class="label">{ t.Label }</div>
+		<div class="stat-value">
+			if t.Unknown {
+				@components.StatusBadge(components.StatusUnknown)
+			} else {
+				{ t.Value }
+				<small>{ t.Unit }</small>
+			}
+		</div>
+		if t.Meter != nil {
+			@Meter(*t.Meter)
+		}
+		for _, n := range t.Notes {
+			<div class="stat-sub">{ n }</div>
+		}
+	</div>
+}
+
+templ noNode(add string) {
+	<section class="panel empty">
+		<span class="empty-icon">
+			@components.Icon("server")
+		</span>
+		<h2>No node has joined</h2>
+		if add != "" {
+			<p>Apps run on nodes. Make a join token and give it to the agent on a machine; the node shows up here once it connects.</p>
+			<a id="node-add" class="btn" href={ templ.SafeURL(add) }>Add a node</a>
+		} else {
+			<p>
+				Apps run on nodes. Make a join token on the box with
+				<code>sheerglassd join-token</code>
+				and give it to the agent on a machine; the node shows up here once it connects.
+			</p>
+		}
+	</section>
+}
+
+func nodePagePath(node string) string { return "/platform/nodes/" + url.PathEscape(node) }
+
+// nodesTable is the nodes as given, the worst first. On a phone each row is
+// a block of its own (input.css), so that no disk is out of sight; the roles
+// keep it a table for a screen reader then.
+templ nodesTable(ns []NodeFigures) {
+	<section class="panel" aria-labelledby="platform-nodes-h">
+		<div class="panel-head">
+			<h2 id="platform-nodes-h" class="section-title">Nodes, worst first</h2>
+			<div class="panel-head-actions">
+				<a id="nodes-share" class="link" href="/platform/nodes">
+					<span>Share a node</span>
+					@components.Icon("arrow-right")
+				</a>
+			</div>
+		</div>
+		<div class="table-wrap">
+			<table class="tbl nodes-tbl" role="table" aria-labelledby="platform-nodes-h">
+				<thead role="rowgroup">
+					<tr role="row">
+						for _, h := range []string{"Node", "State", "Docker disk", "Data disk", "Memory set aside", "Cores set aside", "Containers", "Organisations"} {
+							<th scope="col" role="columnheader">{ h }</th>
+						}
+					</tr>
+				</thead>
+				<tbody role="rowgroup">
+					for _, n := range ns {
+						<tr id={ "node-row-" + n.Name } role="row">
+							<td role="cell" data-label="Node"><a id={ "node-link-" + n.Name } class="node-link" href={ templ.SafeURL(nodePagePath(n.Name)) }>{ n.Name }</a></td>
+							<td role="cell" data-label="State">
+								@FigureValue(n.State)
+							</td>
+							<td role="cell" data-label="Docker disk">
+								@DiskFigure(n.Docker)
+							</td>
+							<td role="cell" data-label="Data disk">
+								@DiskFigure(n.Data)
+							</td>
+							<td role="cell" data-label="Memory set aside">
+								@FigureValue(n.Memory)
+							</td>
+							<td role="cell" data-label="Cores set aside">
+								@FigureValue(n.Cores)
+							</td>
+							<td role="cell" data-label="Containers">
+								@FigureValue(n.Containers)
+							</td>
+							<td role="cell" data-label="Organisations">{ n.Orgs }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	</section>
+}

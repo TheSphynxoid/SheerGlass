@@ -16,7 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
 
-// olderBackup makes the backup that an upgrade before v0.19.0 left, with the
+// olderBackup makes the backup that an upgrade before v0.20.0 left, with the
 // box's database, its key, and the old binaries. The box's recovery key counts
 // as checked (recoveryShown).
 func (b *box) olderBackup(name string) string {

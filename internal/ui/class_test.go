@@ -13,9 +13,9 @@ import (
 
 // reviewedPrivateUI is the reviewed list of private-only UI path prefixes
 // (the plan's Ruling 3): the platform, the box's updates, DNS, nodes (the
-// join token) and checklist. Every other route is public: the settings
+// join token), checklist and the deletion of the box's own secrets. Every other route is public: the settings
 // pages too, which show only an organisation's own settings there.
-var reviewedPrivateUI = []string{"/platform", "/settings/updates", "/dns", "/nodes", "/checklist", "/recovery-key"}
+var reviewedPrivateUI = []string{"/platform", "/settings/updates", "/dns", "/nodes", "/checklist", "/recovery-key", "/secrets/box"}
 
 func isReviewedPrivate(path string) bool {
 	for _, p := range reviewedPrivateUI {

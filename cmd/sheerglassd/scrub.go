@@ -47,18 +47,18 @@ func scrubAtStart(ctx context.Context, f *stateFiles, st *store.Store, report fu
 	switch err := st.Scrub(ctx, false, copies); {
 	case err == nil:
 		if took := time.Since(began); took > time.Second {
-			fmt.Fprintf(logw, "sheerglassd: removed the plain text of before v0.19.0 from the database, in %s\n", took.Round(time.Second))
+			fmt.Fprintf(logw, "sheerglassd: removed the plain text of before v0.20.0 from the database, in %s\n", took.Round(time.Second))
 		}
 	case ctx.Err() != nil: // told to stop
 	case errors.As(err, new(*store.NoSpaceError)):
-		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database still holds plain text of before v0.19.0, and the server starts all the same: %v. "+
+		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database still holds plain text of before v0.20.0, and the server starts all the same: %v. "+
 			"Once there is room, the next start removes it\n", err)
 	case errors.Is(err, store.ErrCopiesLeft):
-		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database holds no plain text of before v0.19.0 any more, but old copies of it may: %v\n", err)
+		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database holds no plain text of before v0.20.0 any more, but old copies of it may: %v\n", err)
 	case errors.Is(err, store.ErrScrubGivenUp):
-		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database still holds plain text of before v0.19.0: %v; %s\n", err, how)
+		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database still holds plain text of before v0.20.0: %v; %s\n", err, how)
 	default:
-		fmt.Fprintf(logw, "sheerglassd: ERROR: the plain text of before v0.19.0 could not be removed from the state database, and the server starts all the same: %v. "+
+		fmt.Fprintf(logw, "sheerglassd: ERROR: the plain text of before v0.20.0 could not be removed from the state database, and the server starts all the same: %v. "+
 			"The next start tries again; or %s\n", err, how)
 	}
 }
@@ -134,7 +134,7 @@ func runScrub(args []string, out io.Writer) (err error) {
 	} else if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Done in %s: the state database holds no plain text of before v0.19.0 any more, and its folder no copy that SheerGlass left. Start the server: sudo systemctl start sheerglassd.socket sheerglassd\n",
+	fmt.Fprintf(out, "Done in %s: the state database holds no plain text of before v0.20.0 any more, and its folder no copy that SheerGlass left. Start the server: sudo systemctl start sheerglassd.socket sheerglassd\n",
 		time.Since(began).Round(time.Second))
 	return nil
 }

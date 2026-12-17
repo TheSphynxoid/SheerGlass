@@ -163,7 +163,7 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 	}
 	var errs []error
 	for _, n := range nodes {
-		if n.LastSeen.IsZero() || now.Sub(n.LastSeen) >= NodeOnlineWithin {
+		if !nodeOnline(n, now) {
 			delete(s.watch.applying, n.ID)
 			continue // offline: node.down speaks for it
 		}
@@ -182,7 +182,7 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 			errs = append(errs, err)
 			continue
 		}
-		if now.Sub(at) >= reportStaleAfter || at.Before(s.watch.started) {
+		if !reportFresh(at, s.watch.started, now) {
 			continue // too old to say how the node is now
 		}
 		var rep Report
@@ -215,6 +215,13 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// reportFresh reports whether a report made at at still says how its node is
+// at now: it is younger than reportStaleAfter and was made after SheerGlass
+// started (zero: not known).
+func reportFresh(at, started, now time.Time) bool {
+	return now.Sub(at) < reportStaleAfter && !at.Before(started)
 }
 
 // nodeApplies reports whether n is applying an assignment, so that its
@@ -347,24 +354,31 @@ func serviceOf(name string, l map[string]string) string {
 	return name
 }
 
+// diskLevel is how full a filesystem is, in whole percent, and the severity
+// disk.low has at that ("": none). ok is false for figures that say nothing.
+func diskLevel(used, total int64) (pct int, sev notify.Severity, ok bool) {
+	if total <= 0 || used < 0 {
+		return 0, "", false
+	}
+	// In floating point: used*100 would overflow past 92 PB.
+	pct = int(float64(used) * 100 / float64(total))
+	switch {
+	case pct >= diskCritPercent:
+		sev = notify.Critical
+	case pct >= diskWarnPercent:
+		sev = notify.Warning
+	}
+	return pct, sev, true
+}
+
 // watchDisks raises disk.low for each of rep's filesystems at
 // diskWarnPercent or more. A report with no figures (an older agent, a
 // node that cannot measure them) raises nothing.
 func (s *Service) watchDisks(ctx context.Context, n store.Node, rep Report, now time.Time) error {
 	var errs []error
 	for _, d := range rep.Disks {
-		if d.TotalBytes <= 0 || d.UsedBytes < 0 {
-			continue
-		}
-		// In floating point: used*100 would overflow past 92 PB.
-		pct := int(float64(d.UsedBytes) * 100 / float64(d.TotalBytes))
-		var sev notify.Severity
-		switch {
-		case pct >= diskCritPercent:
-			sev = notify.Critical
-		case pct >= diskWarnPercent:
-			sev = notify.Warning
-		default:
+		pct, sev, _ := diskLevel(d.UsedBytes, d.TotalBytes)
+		if sev == "" {
 			continue
 		}
 		e := notify.Event{Kind: notify.DiskLow, Box: true, Severity: sev, Node: n.ID, NodeName: n.Name,

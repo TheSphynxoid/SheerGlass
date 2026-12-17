@@ -32,21 +32,21 @@ const runsListed = 50
 func runBadge(state string) (components.BadgeKind, string) {
 	switch state {
 	case "queued":
-		return components.BadgeNeutral, "Queued"
+		return components.StatusQueued.Badge()
 	case "running":
-		return components.BadgeAccent, "Running"
+		return components.StatusInProgress.Badge()
 	case "succeeded":
-		return components.BadgeOK, "Succeeded"
+		return components.StatusDone.Badge()
 	case "failed":
-		return components.BadgeErr, "Failed"
+		return components.StatusFailed.Badge()
 	case "timed_out":
-		return components.BadgeErr, "Timed out"
+		return components.StatusTimedOut.Badge()
 	case "stopped":
-		return components.BadgeWarn, "Stopped"
+		return components.StatusStopped.Badge()
 	case "skipped":
-		return components.BadgeNeutral, "Skipped"
+		return components.StatusSkipped.Badge()
 	}
-	return components.BadgeNeutral, state
+	return components.StatusUnknown.Badge()
 }
 
 func runRow(app string, r api.RunInfo) pages.RunRow {

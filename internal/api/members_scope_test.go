@@ -347,7 +347,7 @@ func TestAppScopedMemberSeesOnlySelf(t *testing.T) {
 	}
 	rs, err := svc.Roles(ctx, dee)
 	if err != nil || len(rs) != 4 || rs[0].ID != RoleOwner || rs[3].ID != RoleViewer ||
-		!slices.Equal(rs[3].Permissions, []string{"app.read", "env.read", "logs.read", "audit.read", "notify.read", "org.read", "settings.read"}) {
+		!slices.Equal(rs[3].Permissions, []string{"app.read", "env.read", "audit.read", "notify.read", "org.read", "settings.read"}) { // a viewer reads no logs: TestBuiltinRoles
 		t.Errorf("Roles = %+v, %v", rs, err)
 	}
 }

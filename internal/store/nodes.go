@@ -489,3 +489,22 @@ func (nc *NodeScoped) PutVolumeUsage(ctx context.Context, org string, vols []Vol
 		return nil
 	})
 }
+
+// NodeVolumeUse adds up the measured use of the organisation's volumes on
+// node nodeID, and is when the oldest of the figures was reported:
+// ErrNotFound when none is measured there. The figures have no app, so only
+// a handle on every app reads them (else ErrOutOfScope).
+func (sc *Scoped) NodeVolumeUse(ctx context.Context, nodeID string) (used int64, at time.Time, err error) {
+	if !sc.AppSet().All {
+		return 0, time.Time{}, fmt.Errorf("%w: volume use is the organisation's", ErrOutOfScope)
+	}
+	var n, oldest int64
+	if err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(used_bytes), 0), COALESCE(MIN(at), 0) FROM volume_usage
+		WHERE org_id=@sg_org AND node_id=@node`, sql.Named("node", nodeID)).Scan(&n, &used, &oldest); err != nil {
+		return 0, time.Time{}, err
+	}
+	if n == 0 {
+		return 0, time.Time{}, ErrNotFound
+	}
+	return used, fromTS(oldest), nil
+}

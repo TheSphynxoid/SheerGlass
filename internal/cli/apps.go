@@ -20,6 +20,8 @@ func (c *CLI) apps(ctx context.Context, args []string) error {
 			return c.appsRename(ctx, args[1:])
 		case "move":
 			return c.appsMove(ctx, args[1:])
+		case "remove":
+			return c.appsRemove(ctx, args[1:])
 		}
 	}
 	f := c.newFlags("apps", "apps [--json]")
@@ -82,9 +84,20 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 	if *jsonOut {
 		return printJSON(c.Stdout, d)
 	}
+	if d.Status == api.StatusNone && d.SpecVersion == 0 {
+		fmt.Fprintf(c.Stdout, "%s  %s  (never deployed)\nIts secrets wait for the first deploy: sheerglass secret list %s\n"+
+			"Made by mistake? sheerglass apps remove %s\n", d.Name, d.Status, d.Name, d.Name)
+		return nil
+	}
 	fmt.Fprintf(c.Stdout, "%s  %s  (spec v%d, node %s)\n", d.Name, d.Status, d.SpecVersion, orDash(d.Node))
 	if d.LatestDeployment != nil && d.LatestDeployment.Commit != "" {
 		fmt.Fprintf(c.Stdout, "commit: %s\n", shortCommit(d.LatestDeployment.Commit))
+	}
+	if d.RenamedFrom != "" {
+		fmt.Fprintf(c.Stdout, "renamed: it was %s until %s; a project whose %s still says so does not deploy to it\n", d.RenamedFrom, when(*d.RenamedAt), SpecFile)
+	}
+	if d.RenameWarning != "" {
+		fmt.Fprintf(c.Stdout, "warning: %s\n", d.RenameWarning)
 	}
 	if len(d.Domains) > 0 {
 		fmt.Fprintf(c.Stdout, "domains: %s\n", strings.Join(d.Domains, ", "))
@@ -170,8 +183,9 @@ func (c *CLI) waitSettled(ctx context.Context, cl *api.Client, app string) error
 
 // appsRename renames an app inside the organisation. Nothing restarts.
 func (c *CLI) appsRename(ctx context.Context, args []string) error {
-	f := c.newFlags("apps rename", "apps rename <app> <new> [--yes]")
-	yes := f.Bool("yes", false, "rename without asking")
+	f := c.newFlags("apps rename", "apps rename <app> <new> [--yes] [--update-spec]")
+	yes := f.Bool("yes", false, "rename without asking; leaves ./"+SpecFile+" as it is")
+	update := f.Bool("update-spec", false, "also change the name in ./"+SpecFile+", if it has the old one (a "+tmpPrefix+"* file that a crash left beside it can be deleted)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -188,8 +202,13 @@ func (c *CLI) appsRename(ctx context.Context, args []string) error {
 	fmt.Fprintln(c.Stdout, "  nothing restarts; the app's containers, volumes and data keep their names")
 	fmt.Fprintln(c.Stdout, "  its logs, metrics and history stay with the app")
 	fmt.Fprintf(c.Stdout, "  the name %s is free for another app at once\n", app)
-	fmt.Fprintf(c.Stdout, "  change the spec's `name:` to %s by hand before the next deploy: one under %s does not reach this app\n", name, app)
+	fmt.Fprintf(c.Stdout, "  the project's %s has to say name: %s before the next deploy: one under %s does not reach this app, and may reach another one\n", SpecFile, name, app)
 	if !*yes {
+		// Before the question too: the answer of the rename says it again.
+		_, taken := cl.App(ctx, name)
+		if ae := (*api.Error)(nil); errors.As(taken, &ae) && ae.OldName && ae.RenamedTo != app {
+			fmt.Fprintf(c.Stdout, "  warning: %s was another app's name before; a project that still has it would deploy to this app\n", name)
+		}
 		if err := c.confirm(c.Stdout, fmt.Sprintf("rename %s to %s?", app, name)); err != nil {
 			return err
 		}
@@ -198,10 +217,49 @@ func (c *CLI) appsRename(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.waitSettled(ctx, cl, res.To); err != nil {
+	settled := c.waitSettled(ctx, cl, res.To)
+	fmt.Fprintf(c.Stdout, "renamed %s to %s (%d secrets followed)\n", res.From, res.To, res.Secrets)
+	if res.Warning != "" {
+		fmt.Fprintf(c.Stdout, "warning: %s\n", res.Warning)
+	}
+	c.specFollows(c.Stdout, cl.BaseURL, res.From, res.To, *update, !*yes)
+	return settled
+}
+
+// appsRemove removes an app that was never deployed: it shows what goes
+// with it, asks, and sends the digest of what it showed.
+func (c *CLI) appsRemove(ctx context.Context, args []string) error {
+	f := c.newFlags("apps remove", "apps remove <app> [--yes]")
+	yes := f.Bool("yes", false, "remove without asking")
+	pos, err := f.parse(args)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Stdout, "renamed %s to %s (%d secrets followed)\n", res.From, res.To, res.Secrets)
+	if len(pos) != 1 || pos[0] == "" {
+		return f.usageError()
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	p, err := cl.PlanRemoveApp(ctx, pos[0])
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "remove %s, which was never deployed, for good\n", p.App)
+	for _, l := range p.Lines() {
+		fmt.Fprintf(c.Stdout, "  %s\n", l)
+	}
+	fmt.Fprintf(c.Stdout, "  the audit log stays, and the name %s is free at once\n", p.App)
+	if !*yes {
+		if err := c.confirm(c.Stdout, fmt.Sprintf("remove %s? It can't be undone.", p.App)); err != nil {
+			return err
+		}
+	}
+	if _, err := cl.RemoveApp(ctx, p.App, p.Digest); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "removed %s (%d secrets went with it)\n", p.App, len(p.Secrets))
 	return nil
 }
 
@@ -286,11 +344,24 @@ func (c *CLI) appsMove(ctx context.Context, args []string) error {
 		if res.State != "" {
 			fmt.Fprintf(c.Stderr, "%s is still %s; run sheerglass org use %s, then sheerglass apps or ps to watch it\n", res.Name, res.State, res.To)
 		}
+		moveFollows(c.Stderr, res)
 		return printJSON(c.Stdout, res)
 	}
 	fmt.Fprintf(c.Stdout, "moved %s to %s as %s (%d secrets followed)\n", res.App, res.To, res.Name, res.Secrets)
 	if res.State != "" {
 		fmt.Fprintf(c.Stdout, "%s is still %s; run sheerglass org use %s, then sheerglass apps or ps to watch it\n", res.Name, res.State, res.To)
 	}
+	moveFollows(c.Stdout, res)
 	return nil
+}
+
+// moveFollows says what is left to do for the project after a move. Its file
+// is never changed: this session is still signed in to the organisation the
+// app left, where a deploy under the new name would make a second app.
+func moveFollows(out io.Writer, res *api.MoveResult) {
+	if res.Name == res.App {
+		fmt.Fprintf(out, "left to do: run sheerglass org use %s before the next deploy of this project; from this organisation it does not reach the app\n", res.To)
+		return
+	}
+	fmt.Fprintf(out, "left to do: run sheerglass org use %s first, then change name: in the project's %s to %s and commit it; until then a deploy of this project does not reach the app\n", res.To, SpecFile, res.Name)
 }

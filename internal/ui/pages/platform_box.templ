@@ -56,7 +56,7 @@ templ PlatformNodes(p PlatformNodesProps) {
 					<tbody>
 						for i, n := range p.Rows {
 							<tr>
-								<td><b>{ n.Name }</b></td>
+								<td><a id={ rowDialog("node", i, "link") } class="node-link" href={ templ.SafeURL(nodePagePath(n.Name)) }>{ n.Name }</a></td>
 								<td>
 									if len(n.Orgs) == 0 {
 										<span class="cell-muted">none</span>
@@ -67,58 +67,7 @@ templ PlatformNodes(p PlatformNodesProps) {
 								<td>{ itoa(n.Apps) }</td>
 								<td class="cell-muted">{ n.LastSeen }</td>
 								<td class="cell-end">
-									if len(n.Grantable) > 0 || len(n.Orgs) > 0 {
-										@components.RowActions(rowDialog("node", i, "menu"), "Actions for "+n.Name) {
-											if len(n.Grantable) > 0 {
-												@components.ActionItem(rowDialog("node", i, "grant"), "Grant to an organisation…")
-											}
-											if len(n.Orgs) > 0 {
-												@components.ActionItem(rowDialog("node", i, "revoke"), "Revoke from an organisation…")
-											}
-										}
-									}
-									if len(n.Grantable) > 0 {
-										@components.Dialog(rowDialog("node", i, "grant"), "Grant "+n.Name) {
-											<form class="dialog-form" method="post" action={ templ.SafeURL(platformNodePath(n.Name, "grant")) }>
-												<input type="hidden" name="csrf" value={ p.CSRF }/>
-												<p class="modal-note">The organisation may place its apps on this node; its next deploy can use it. The platform log records the grant, and the organisation's own log names the node only.</p>
-												<label class="field">
-													<span class="label">Organisation</span>
-													<select class="input" name="org" required>
-														for _, o := range n.Grantable {
-															<option value={ o.Slug }>{ o.Name + " (" + o.Slug + ")" }</option>
-														}
-													</select>
-												</label>
-												@components.DialogButtons(rowDialog("node", i, "grant")) {
-													<button type="submit" class="btn btn-primary">Grant</button>
-												}
-											</form>
-										}
-									}
-									if len(n.Orgs) > 0 {
-										@components.Dialog(rowDialog("node", i, "revoke"), "Revoke "+n.Name) {
-											<form class="dialog-form" method="post" action={ templ.SafeURL(platformNodePath(n.Name, "revoke")) }>
-												<input type="hidden" name="csrf" value={ p.CSRF }/>
-												<p class="modal-note">The organisation can no longer place apps on this node. Refused while it still has apps, runs, imports or backups there, and for the default organisation's ingress or telemetry node.</p>
-												<label class="field">
-													<span class="label">Organisation</span>
-													<select class="input" name="org" required>
-														for _, o := range n.Orgs {
-															<option value={ o }>{ o }</option>
-														}
-													</select>
-												</label>
-												<label class="check">
-													<input type="checkbox" name="confirm" value="yes" required/>
-													<span>{ "Revoke " + n.Name + " from the organisation" }</span>
-												</label>
-												@components.DialogButtons(rowDialog("node", i, "revoke")) {
-													<button type="submit" class="btn btn-danger">Revoke</button>
-												}
-											</form>
-										}
-									}
+									@nodeActions(i, n, p.CSRF, false)
 								</td>
 							</tr>
 						}
@@ -127,6 +76,70 @@ templ PlatformNodes(p PlatformNodesProps) {
 				</div>
 			}
 		</section>
+	}
+}
+
+// nodeActions is the Actions menu of node n, the i-th of its page, and the
+// dialogs of its items. own says that the page is the node's own, which then
+// shows the answers.
+templ nodeActions(i int, n PlatformNodeRow, csrf string, own bool) {
+	if len(n.Grantable) > 0 || len(n.Orgs) > 0 {
+		@components.RowActions(rowDialog("node", i, "menu"), "Actions for "+n.Name) {
+			if len(n.Grantable) > 0 {
+				@components.ActionItem(rowDialog("node", i, "grant"), "Grant to an organisation…")
+			}
+			if len(n.Orgs) > 0 {
+				@components.ActionItem(rowDialog("node", i, "revoke"), "Revoke from an organisation…")
+			}
+		}
+	}
+	if len(n.Grantable) > 0 {
+		@components.Dialog(rowDialog("node", i, "grant"), "Grant "+n.Name) {
+			<form class="dialog-form" method="post" action={ templ.SafeURL(platformNodePath(n.Name, "grant")) }>
+				<input type="hidden" name="csrf" value={ csrf }/>
+				if own {
+					@fromNode()
+				}
+				<p class="modal-note">The organisation may place its apps on this node; its next deploy can use it. The platform log records the grant, and the organisation's own log names the node only.</p>
+				<label class="field">
+					<span class="label">Organisation</span>
+					<select class="input" name="org" required>
+						for _, o := range n.Grantable {
+							<option value={ o.Slug }>{ o.Name + " (" + o.Slug + ")" }</option>
+						}
+					</select>
+				</label>
+				@components.DialogButtons(rowDialog("node", i, "grant")) {
+					<button id={ rowDialog("node", i, "grant-send") } type="submit" class="btn btn-primary">Grant</button>
+				}
+			</form>
+		}
+	}
+	if len(n.Orgs) > 0 {
+		@components.Dialog(rowDialog("node", i, "revoke"), "Revoke "+n.Name) {
+			<form class="dialog-form" method="post" action={ templ.SafeURL(platformNodePath(n.Name, "revoke")) }>
+				<input type="hidden" name="csrf" value={ csrf }/>
+				if own {
+					@fromNode()
+				}
+				<p class="modal-note">The organisation can no longer place apps on this node. Refused while it still has apps, runs, imports or backups there, and for the default organisation's ingress or telemetry node.</p>
+				<label class="field">
+					<span class="label">Organisation</span>
+					<select class="input" name="org" required>
+						for _, o := range n.Orgs {
+							<option value={ o }>{ o }</option>
+						}
+					</select>
+				</label>
+				<label class="check">
+					<input type="checkbox" name="confirm" value="yes" required/>
+					<span>{ "Revoke " + n.Name + " from the organisation" }</span>
+				</label>
+				@components.DialogButtons(rowDialog("node", i, "revoke")) {
+					<button id={ rowDialog("node", i, "revoke-send") } type="submit" class="btn btn-danger">Revoke</button>
+				}
+			</form>
+		}
 	}
 }
 
@@ -174,7 +187,7 @@ templ PlatformHosts(p PlatformHostsProps) {
 						<tr>
 							<th scope="col">Host</th>
 							<th scope="col">Organisation</th>
-							<th scope="col">In use</th>
+							<th scope="col">State</th>
 							<th scope="col">Assigned</th>
 							<th scope="col"><span class="sr-only">Actions</span></th>
 						</tr>
@@ -191,9 +204,9 @@ templ PlatformHosts(p PlatformHostsProps) {
 								<td>{ h.Org }</td>
 								<td>
 									if h.InUse {
-										@components.Badge(components.BadgeOK, "Served")
+										@components.StatusBadge(components.StatusInUse)
 									} else {
-										<span class="cell-muted">no</span>
+										@components.StatusBadge(components.StatusNotInUse)
 									}
 								</td>
 								<td class="cell-muted">{ h.Created + " by " + h.CreatedBy }</td>

@@ -153,6 +153,20 @@ func (s *Server) handleRenameApp(w http.ResponseWriter, r *http.Request, p princ
 	writeJSON(w, http.StatusOK, res)
 }
 
+// checkRename refuses renaming app to to for the names themselves.
+func checkRename(app, to string) error {
+	if err := checkApp(app); err != nil {
+		return err
+	}
+	if err := checkApp(to); err != nil {
+		return err
+	}
+	if to == app {
+		return serviceErr(KindInvalid, "app %q is already called %s", app, to)
+	}
+	return nil
+}
+
 // RenameApp renames a's organisation's app app to req.Name, in one
 // transaction, touching no Docker object (see the top of this file). It
 // needs app.manage at organisation scope: a rename frees one name and
@@ -171,15 +185,9 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 	if err := needPerm(a, authz.AppManage); err != nil {
 		return RenameResult{}, err
 	}
-	if err := checkApp(app); err != nil {
-		return RenameResult{}, err
-	}
 	to := req.Name
-	if err := checkApp(to); err != nil {
+	if err := checkRename(app, to); err != nil {
 		return RenameResult{}, err
-	}
-	if to == app {
-		return RenameResult{}, serviceErr(KindInvalid, "app %q is already called %s", app, to)
 	}
 	all, err := s.scope(ctx, a, authz.AppManage)
 	if err != nil {
@@ -234,7 +242,7 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 		if err != nil {
 			return err
 		}
-		if err := s.freeOldName(ctx, tx, a, own, to); err != nil {
+		if err := s.freeOldName(ctx, tx, a, own, to, now); err != nil {
 			return err
 		}
 		moved, err := store.RehomeApp(ctx, own, own, app, to, staleBefore, s.vault)
@@ -270,7 +278,13 @@ func (s *Service) RenameApp(ctx context.Context, a Actor, app string, req Rename
 			Data: map[string]any{"from": app, "to": to, "secrets": secrets}}); err != nil {
 			return err
 		}
-		res = RenameResult{From: app, To: to, Secrets: len(secrets), State: store.AppRenaming}
+		warning := ""
+		if read, err := s.scope(ctx, a, authz.AppRead); err == nil {
+			if warning, err = s.takenNameWarning(ctx, read.In(tx), tx, a, to); err != nil {
+				return err
+			}
+		}
+		res = RenameResult{Warning: warning, From: app, To: to, Secrets: len(secrets), State: store.AppRenaming, Next: nextAfterRename(app, to)}
 		return nil
 	})
 	if err != nil {
@@ -312,7 +326,7 @@ const (
 	movePreMoveWarning     = "backups taken before the move stay in %s's repositories: an operator can restore one held in an off-box target by hand " +
 		"(see \"Restoring a backup from before a move\" in docs/install.md), but not one held only in the node's local repository, " +
 		"whose password SheerGlass never shows; take a backup in the target right after the move"
-	moveNeedsPlan          = "a move needs the digest of its plan (plan): plan the move first, then confirm that plan"
+	moveNeedsPlan = "a move needs the digest of its plan (plan): plan the move first, then confirm that plan"
 )
 
 // appMoveAction is the audit action of a move.
@@ -382,7 +396,7 @@ func (s *Service) MoveApp(ctx context.Context, a Actor, app string, req MoveRequ
 	if err != nil {
 		return MoveResult{}, err
 	}
-	res := MoveResult{App: app, To: p.To, Name: p.Name, Plan: p, Secrets: len(p.Secrets), State: store.AppMoving}
+	res := MoveResult{App: app, To: p.To, Name: p.Name, Plan: p, Secrets: len(p.Secrets), State: store.AppMoving, Next: nextAfterRename(app, p.Name)}
 	s.unchecked.move(m.src, app, m.dst, p.Name)
 	if s.moveFault != nil {
 		if err := s.moveFault("settle"); err != nil {
@@ -616,6 +630,11 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 		if err != nil {
 			return err
 		}
+		// The env no person has seen goes with it (carryEnvSeen).
+		envState, err := s.readEnvSeenOf(ctx, from, app, id)
+		if err != nil {
+			return err
+		}
 		if out.PreMoveSnapshots, err = preMoveSnapshots(ctx, from, app); err != nil {
 			return err
 		}
@@ -653,6 +672,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 
 		// 7. Hosts.
 		raw, _, err := to.LatestSpec(ctx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			return serviceErr(KindConflict, "app %q was never deployed, so it cannot be moved: set its secrets in organisation %s instead", app, dstOrg.Slug)
+		}
 		if err != nil {
 			return err
 		}
@@ -686,9 +708,17 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 			return err
 		}
 
-		// 10. Backups.
+		// 10. Backups, and the settings the next deploy needs.
 		if out.Warnings, err = s.moveBackups(ctx, to, sp, srcSnap, dstSnap, srcOrg.Slug, dstOrg.Slug); err != nil {
 			return err
+		}
+		out.Warnings = append(moveSettingsWarnings(srcSnap, dstSnap, srcOrg.Slug, dstOrg.Slug), out.Warnings...)
+		// The target's apps that had the name: their projects deploy here.
+		if fs, err := s.renamedIn(ctx, to, tx, name); err != nil {
+			return err
+		} else if len(fs) > 0 {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%q was another app's name in %s before: %s. A project that still has that name will deploy to this app once it is moved",
+				name, dstOrg.Slug, formerList(fs)))
 		}
 
 		// 11. Its specs, fragments, legacy entries and state.
@@ -705,6 +735,9 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 			return err
 		}
 		if err := s.carryLegacySealEntries(ctx, to, name, legacy); err != nil {
+			return err
+		}
+		if err := s.carryEnvSeen(ctx, to, name, envState); err != nil {
 			return err
 		}
 		if err := fault("fragments"); err != nil {
@@ -899,12 +932,52 @@ func preMoveSnapshots(ctx context.Context, from *store.Scoped, app string) (int,
 }
 
 // moveDrops drops the access src (from, bound to tx) holds on app (id),
-// before its rows move: the bindings on it, every token, agent grant,
-// invite and code limited to it, its holds (DropAppAccess); then removes
-// each member left with no binding through removeMember (member.remove,
-// with move: true). It returns what went, as the plan's sorted lines.
+// before its rows move (dropAccess). It returns what went, as the plan's
+// sorted lines.
 func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Scoped, a Actor, app, id string, src store.Org, now time.Time) ([]string, error) {
-	grants, err := from.Grants(ctx, "")
+	d, err := from.AppAccess(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	lines, err := s.accessLines(ctx, tx, from, app, src.Slug, d, func(n string) string { return n })
+	if err != nil {
+		return nil, err
+	}
+	if d.Holds > 0 {
+		lines = append(lines, fmt.Sprintf("%d approvals expired", d.Holds))
+		slices.Sort(lines)
+	}
+	return lines, s.dropAccess(ctx, tx, from, a, app, id, now, "move")
+}
+
+// dropAccess drops the access sc's organisation holds on its app app (id),
+// which moves away or is removed (why, the key its audit data says it
+// with): the bindings on it, every token, agent grant, invite and code
+// limited to it, its holds (DropAppAccess); then removes each member left
+// with no binding through removeMember (member.remove). sc is bound to tx.
+func (s *Service) dropAccess(ctx context.Context, tx *store.Store, sc *store.Scoped, a Actor, app, id string, now time.Time, why string) error {
+	d, err := sc.DropAppAccess(ctx, id, now)
+	if err != nil {
+		return err
+	}
+	for _, o := range d.Orphans {
+		acc, err := tx.Account(ctx, o)
+		if err != nil {
+			return fmt.Errorf("account %s: %w", o, err)
+		}
+		if _, err := s.removeMember(ctx, tx, sc, a, acc.Name, "member.remove", map[string]any{why: true, "app": app}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// accessLines says what dropAccess drops for app (d, read before it does),
+// in the organisation slug: sorted lines, the approvals aside. A token, a
+// grant or an invite that serves other apps too is named with them, as they
+// lose it as well.
+func (s *Service) accessLines(ctx context.Context, tx *store.Store, sc *store.Scoped, app, slug string, d store.Dropped, name func(string) string) ([]string, error) {
+	grants, err := sc.Grants(ctx, "")
 	if err != nil {
 		return nil, err
 	}
@@ -912,9 +985,22 @@ func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Sc
 	for _, g := range grants {
 		clientOf[g.ID] = g.ClientID
 	}
-	d, err := from.DropAppAccess(ctx, id, now)
+	appName, err := appNames(ctx, sc)
 	if err != nil {
 		return nil, err
+	}
+	also := func(key string) string {
+		var others []string
+		for _, id := range d.Also[key] {
+			if n := appName[id]; n != "" { // not an app that is gone
+				others = append(others, name(n))
+			}
+		}
+		if len(others) == 0 {
+			return ""
+		}
+		slices.Sort(others)
+		return " (also serves " + joinAnd(others) + ")"
 	}
 	accountName := func(id string) (string, error) {
 		acc, err := tx.Account(ctx, id)
@@ -923,32 +1009,36 @@ func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Sc
 		}
 		return acc.Name, nil
 	}
-	lines := []string{}
+	more, lines := []string{}, []string{} // more: what other apps lose too
+	add := func(line, key string) {
+		if serves := also(key); serves != "" {
+			more = append(more, line+serves)
+		} else {
+			lines = append(lines, line)
+		}
+	}
 	for _, b := range d.Bindings {
 		n, err := accountName(b.Account)
 		if err != nil {
 			return nil, err
 		}
-		lines = append(lines, fmt.Sprintf("%s: %s on %s", n, b.Role, app))
+		lines = append(lines, fmt.Sprintf("%s: %s on %s", name(n), name(b.Role), name(app)))
 	}
 	for _, o := range d.Orphans {
 		n, err := accountName(o)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.removeMember(ctx, tx, from, a, n, "member.remove", map[string]any{"move": true, "app": app}); err != nil {
-			return nil, err
-		}
-		lines = append(lines, fmt.Sprintf("%s: removed from %s", n, src.Slug))
+		lines = append(lines, fmt.Sprintf("%s: removed from %s", name(n), name(slug)))
 	}
 	for tid, tname := range d.Tokens {
 		if tname == "" {
 			tname = tid
 		}
-		lines = append(lines, "token "+tname)
+		add("token "+name(tname), tid)
 	}
 	for _, t := range d.GrantTokens {
-		lines = append(lines, "agent token "+t)
+		lines = append(lines, "agent token "+name(t))
 	}
 	for _, g := range d.Grants {
 		client := clientOf[g]
@@ -959,16 +1049,14 @@ func (s *Service) moveDrops(ctx context.Context, tx *store.Store, from *store.Sc
 		case err != nil && !errors.Is(err, store.ErrNotFound):
 			return nil, err
 		}
-		lines = append(lines, "agent grant "+client)
+		add("agent grant "+name(client), g)
 	}
 	for _, i := range d.Invites {
-		lines = append(lines, "invite "+i)
+		add("invite "+name(i), i)
 	}
-	if d.Holds > 0 {
-		lines = append(lines, fmt.Sprintf("%d approvals expired", d.Holds))
-	}
+	slices.Sort(more)
 	slices.Sort(lines)
-	return lines, nil
+	return slices.Concat(more, lines), nil
 }
 
 // hostServers maps each host the apps of sc (a handle on every app of an
@@ -1156,6 +1244,23 @@ func moveRegistry(srcSnap, dstSnap *settings.Snapshot, frags map[string]*model.A
 		}
 	}
 	return serviceErr(KindConflict, "the app's images come from %s, and %s has no pull login for it: set registry, registry.username and registry.pull_token there first", host, slug)
+}
+
+// moveSettingsWarnings say which settings a deploy needs the target (dstSnap,
+// called dstSlug) lacks: the app's next deploy there would be refused, or
+// could pull nothing from a private registry. The move goes through: they are
+// set there afterwards.
+func moveSettingsWarnings(srcSnap, dstSnap *settings.Snapshot, srcSlug, dstSlug string) []string {
+	var out []string
+	for _, k := range []struct{ key, value string }{{"domain", dstSnap.Domain}, {"registry", dstSnap.Registry}} {
+		if k.value == "" {
+			out = append(out, fmt.Sprintf("%s has no %s set: the app's next deploy there is refused until %s is set in %s", dstSlug, k.key, k.key, dstSlug))
+		}
+	}
+	if srcSnap.RegistryTokenSet && !dstSnap.RegistryTokenSet {
+		out = append(out, fmt.Sprintf("%s has no registry pull token, which %s has: an image from a private registry won't be pulled there until registry.pull_token is set in %s", dstSlug, srcSlug, dstSlug))
+	}
+	return out
 }
 
 // moveBackups refuses a move whose spec (sp) names an off-box target the

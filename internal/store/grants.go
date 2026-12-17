@@ -64,6 +64,16 @@ func (u NodeUse) Empty() bool {
 	return len(u.Apps)+len(u.Runs)+len(u.Imports)+len(u.BackupRequests) == 0
 }
 
+// NodeApps counts the handle's apps with a fragment on node nodeID: as many
+// as NodeUse lists in Apps, without its other queries.
+func (sc *Scoped) NodeApps(ctx context.Context, nodeID string) (int, error) {
+	var n int
+	err := sc.Q().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_fragments
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND node_id=@node`,
+		sql.Named("node", nodeID)).Scan(&n)
+	return n, err
+}
+
 // NodeUse returns what the handle's apps hold on node nodeID: what keeps
 // the node's grant to the handle's organisation from being revoked. Imports
 // and backup requests made at or before since are left out.

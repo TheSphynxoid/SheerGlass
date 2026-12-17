@@ -95,7 +95,7 @@ func (b *box) serve() {
 
 func (b *box) progress(phase string, done, total int64) {
 	b.t.Helper()
-	must(b.t, startup.Write(filepath.Dir(b.paths.StateDB), startup.Progress{Version: "v0.19.0", Phase: phase, Done: done, Total: total, UpdatedAt: time.Now()}))
+	must(b.t, startup.Write(filepath.Dir(b.paths.StateDB), startup.Progress{Version: "v0.20.0", Phase: phase, Done: done, Total: total, UpdatedAt: time.Now()}))
 }
 
 func onDB(t *testing.T, path string, fn func(*sql.DB)) {
@@ -326,7 +326,7 @@ func TestUpgradeFailsAfterTheSwitch(t *testing.T) {
 					b.progress(startup.Ready, 0, 0)
 				}
 			}
-		}, false, "old plain text of before v0.19.0 is still"},
+		}, false, "old plain text of before v0.20.0 is still"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := oldBox(t)
@@ -496,7 +496,7 @@ func TestRollbackRestoresExactly(t *testing.T) {
 	}
 }
 
-// A backup of a release before v0.19.0 has the plain database and the key.
+// A backup of a release before v0.20.0 has the plain database and the key.
 func TestRollbackToAnOlderBackup(t *testing.T) {
 	b := oldBox(t)
 	before := rows(t, b.paths.StateDB)

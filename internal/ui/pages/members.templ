@@ -47,6 +47,8 @@ type MembersProps struct {
 	InviteRoles []string
 	Invite      *InviteLink
 	Notice      *Notice
+	// NotRead is set when only what is shown once could be shown.
+	NotRead bool
 }
 
 // knownRole reports whether role is one of roles.
@@ -177,39 +179,43 @@ templ Members(p MembersProps) {
 					@components.CopyBox(p.Invite.Code)
 				</div>
 			}
-			<table class="tbl">
-				<thead>
-					<tr>
-						<th scope="col">Account</th>
-						<th scope="col">Roles</th>
-						if p.Manage {
-							<th scope="col"><span class="sr-only">Actions</span></th>
-						}
-					</tr>
-				</thead>
-				<tbody>
-					for i, m := range People(p.Rows) {
-						<tr data-member={ m.Account }>
-							<td>
-								<b>{ m.Account }</b>
-								if m.Self {
-									<span class="cell-muted">{ " (you)" }</span>
-								}
-							</td>
-							<td>
-								for _, r := range m.Roles {
-									<div class="role-line" data-scope={ r.Scope() }>{ roleLine(r) }</div>
-								}
-							</td>
+			if p.NotRead {
+				@notReadNote("The members", "/members")
+			} else {
+				<table class="tbl">
+					<thead>
+						<tr>
+							<th scope="col">Account</th>
+							<th scope="col">Roles</th>
 							if p.Manage {
-								<td class="cell-end">
-									@memberActions(p, m, i)
-								</td>
+								<th scope="col"><span class="sr-only">Actions</span></th>
 							}
 						</tr>
-					}
-				</tbody>
-			</table>
+					</thead>
+					<tbody>
+						for i, m := range People(p.Rows) {
+							<tr data-member={ m.Account }>
+								<td>
+									<b>{ m.Account }</b>
+									if m.Self {
+										<span class="cell-muted">{ " (you)" }</span>
+									}
+								</td>
+								<td>
+									for _, r := range m.Roles {
+										<div class="role-line" data-scope={ r.Scope() }>{ roleLine(r) }</div>
+									}
+								</td>
+								if p.Manage {
+									<td class="cell-end">
+										@memberActions(p, m, i)
+									</td>
+								}
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
 			if p.Manage {
 				<p class="panel-note">Giving, changing or removing a role, or removing a member, ends their tokens and sessions here. A role on an app gives nothing on the organisation or other apps.</p>
 			}

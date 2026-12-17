@@ -179,9 +179,9 @@ templ OverviewContent(b OverviewBody) {
 				@components.Stat("Node", n.Name, "") {
 					<div class="stat-note">
 						if n.Online {
-							@components.Badge(components.BadgeOK, "Online")
+							@components.StatusBadge(components.StatusOnline)
 						} else {
-							@components.Badge(components.BadgeErr, "Offline")
+							@components.StatusBadge(components.StatusOffline)
 						}
 						<span class="cell-muted">{ n.Arch } · { n.Location }</span>
 					</div>

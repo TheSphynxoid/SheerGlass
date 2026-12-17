@@ -7,6 +7,7 @@ account email verify v0.18.0
 account rotate-totp -
 app -
 apps -
+apps remove v0.19.0
 apps move v0.17.0
 apps rename v0.17.0
 audit -
@@ -14,6 +15,7 @@ backup check -
 backup list -
 backup restore v0.15.3
 backup run -
+backup secret delete v0.19.0
 backup secret set -
 cp -
 deploy -
@@ -24,6 +26,7 @@ docs changes v0.19.0
 domain reset -
 domain set -
 env -
+env confirm v0.19.0
 env reset -
 env set -
 grants -
@@ -68,6 +71,7 @@ platform hosts v0.16.0
 platform hosts assign v0.16.0
 platform hosts unassign v0.16.0
 platform nodes v0.16.0
+platform nodes show v0.19.0
 platform nodes grant v0.16.0
 platform nodes revoke v0.16.0
 platform notify channels v0.18.0
@@ -77,7 +81,9 @@ platform notify channels rotate-secret v0.18.0
 platform notify channels set v0.18.0
 platform notify channels test v0.18.0
 platform orgs -
+platform secret delete v0.19.0
 platform secret set -
+platform status v0.19.0
 ps v0.16.0
 recovery-key confirm -
 redeploy -
@@ -93,6 +99,7 @@ runs stop -
 secret fill -
 secret list -
 secret reveal -
+secret delete v0.19.0
 secret set -
 self-update v0.19.0
 settings explain -

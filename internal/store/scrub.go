@@ -11,7 +11,7 @@ import (
 // is still in the file: in pages that are free now, and in the WAL. VACUUM
 // writes the file anew without them, once. The disk may keep the blocks that the
 // file has given back: see
-// "The first start of v0.19.0 takes longer" in docs/install.md.
+// "The first start of v0.20.0 takes longer" in docs/install.md.
 
 // maxScrubTries is how often a start tries: it costs the same pause each time.
 const maxScrubTries = 3

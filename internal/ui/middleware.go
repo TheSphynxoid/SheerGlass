@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/hmac"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -35,18 +37,20 @@ const maxForm = 64 << 10
 const signInPath = "/sign-in"
 
 // sessionOnly are the routes that need a session and nothing of its actor
-// (needSession): signing out, moving to another organisation and joining
-// one with an invite, which an operator of no organisation may do. A route declared with need 0 that is
-// not listed here is a mistake and panics when the UI is built.
+// (needSession), so an operator of no organisation may use them. A route
+// declared with need 0 that is not listed here is a mistake and panics when
+// the UI is built.
 var sessionOnly = map[string]bool{
 	"POST /sign-out": true, "POST /sign-out-everywhere": true, "POST /org/switch": true, "POST /invite/join": true,
 	// The inbox: an operator's of no organisation holds the box's
 	// notifications.
-	"GET /notifications": true, "POST /notifications/read": true,
+	"GET /notifications": true, "GET /notifications/unread": true, "POST /notifications/read": true,
 	// The account's own email address: the account's, whatever the
 	// session's organisation.
 	"POST /account/email": true, "POST /account/email/verify": true, "GET /account/email/verify": true,
 	"POST /account/email/prompt/dismiss": true,
+	// The theme: this browser's, whoever is signed in.
+	"POST /theme": true,
 }
 
 // platformPath is the operator's overview, where an operator of no
@@ -190,6 +194,15 @@ func internalError(w http.ResponseWriter, err error) {
 	http.Error(w, "internal error (error "+id+" in the server's log)", http.StatusInternalServerError)
 }
 
+// notRead logs err, met while reading the page around something shown only
+// once: a new token, an invite, an authenticator, a webhook's secret. The
+// page then shows that alone, as the caller cannot get it again, and says
+// what it lacks.
+func notRead(r *http.Request, err error) bool {
+	log.Printf("sheerglassd: ui: %s %s: reading the page after the action: %v", r.Method, routeOf(r), err)
+	return true
+}
+
 // wrap applies g's checks, then the access check, before h, the handler of
 // rt. A session's actor without need is refused with 403 (or, for an app it
 // does not reach, the 404 of an unknown app); a refused write (need beyond
@@ -206,7 +219,7 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 		panic("ui: route " + rt.Method + " " + rt.Pattern + ": need does not fit its guard")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(api.ContextWithSource(r.Context(), api.SourceUI))
+		r = r.WithContext(components.WithView(api.ContextWithSource(r.Context(), api.SourceUI), u.viewOf(rt, r)))
 		q := &request{}
 		switch g {
 		case public:
@@ -218,7 +231,10 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 		case page, stream, action, platform:
 			cookie := cookieValue(r)
 			lookup := u.sessions.Lookup
-			if g == stream {
+			if g == stream || g == platform && rt.Method == http.MethodGet && isHTMX(r) {
+				// What a page asks by itself doesn't keep the session alive:
+				// a stream, and the refresh of an operator's page, which
+				// alone asks for one with HX-Request.
 				lookup = u.sessions.Valid
 			}
 			sess, err := lookup(r.Context(), cookie)
@@ -277,7 +293,7 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 					app = r.PathValue("app")
 				}
 				checks := need.checks()
-				if name := r.PathValue("app"); name != "" && app == "" {
+				if name := r.PathValue("app"); name != "" && app == "" && !checksOldName[rt.Pattern] {
 					// A route on the organisation that names an app (rename,
 					// move): its former name is refused too.
 					app, checks = name, append(checks, api.Check{Kind: api.CheckApp, Perm: authz.AppRead})
@@ -311,6 +327,22 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 		}
 		h(u, w, r, q)
 	})
+}
+
+// checksOldName are the routes whose handler answers for an app's former
+// name itself (oldNameAnswer): what a refused first deploy left under one is
+// no app, but can be removed.
+var checksOldName = map[string]bool{"/apps/{app}/remove": true}
+
+// oldNameAnswer answers err, if it refuses an app's former name, as every
+// other route of an app does, and reports whether it did.
+func oldNameAnswer(w http.ResponseWriter, err error) bool {
+	if !api.IsOldName(err) {
+		return false
+	}
+	code, msg := api.ErrorStatus(err)
+	http.Error(w, msg, code)
+	return true
 }
 
 // csrfOK checks a state-changing request: its Origin is this server and it

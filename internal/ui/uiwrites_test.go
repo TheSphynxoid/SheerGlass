@@ -45,7 +45,8 @@ var uiExempt = map[string]string{
 	"StartDevice":       exemptMachinery, // the OAuth device flow: the client asks for a code
 	"SweepOAuth":        exemptMachinery, // the server sweeps expired OAuth codes and grants
 	"RevealSecret":      exemptCredential,
-	"RequestSecretFill": exemptAgentOnly, // an agent asks; the person types the value at POST /approvals/{id}/fill
+	"SwitchOrg":         exemptCredential, // trades a sign-in token; the UI moves its session (POST /org/switch)
+	"RequestSecretFill": exemptAgentOnly,  // an agent asks; the person types the value at POST /approvals/{id}/fill
 }
 
 // Every service write (serviceWrites) is reached by a UI route, through

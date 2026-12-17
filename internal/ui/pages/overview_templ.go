@@ -459,12 +459,12 @@ func OverviewContent(b OverviewBody) templ.Component {
 							return templ_7745c5c3_Err
 						}
 						if n.Online {
-							templ_7745c5c3_Err = components.Badge(components.BadgeOK, "Online").Render(ctx, templ_7745c5c3_Buffer)
+							templ_7745c5c3_Err = components.StatusBadge(components.StatusOnline).Render(ctx, templ_7745c5c3_Buffer)
 							if templ_7745c5c3_Err != nil {
 								return templ_7745c5c3_Err
 							}
 						} else {
-							templ_7745c5c3_Err = components.Badge(components.BadgeErr, "Offline").Render(ctx, templ_7745c5c3_Buffer)
+							templ_7745c5c3_Err = components.StatusBadge(components.StatusOffline).Render(ctx, templ_7745c5c3_Buffer)
 							if templ_7745c5c3_Err != nil {
 								return templ_7745c5c3_Err
 							}

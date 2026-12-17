@@ -12,7 +12,7 @@ import (
 // The hashes of something short or known enough to be guessed are stored
 // keyed (atrest.Key.Hash), so that nobody with the database alone can test a
 // guess. The text under the key is the unkeyed hash that was stored before
-// v0.19.0, so migration 0024 could convert every row where it lies. The
+// v0.20.0, so migration 0024 could convert every row where it lies. The
 // server computes that hash from what came in, and only the store's own
 // methods put the key on it. A stored hash sent back as a hash matches nothing.
 //

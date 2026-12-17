@@ -40,23 +40,38 @@ type InboxProps struct {
 	Mutes      []MuteRow
 	Kinds      []string
 	Notice     *Notice
+	// Channels offers the tab to the channels and rules.
+	Channels bool
 }
 
-// severityBadge is a severity's badge kind.
-func severityBadge(s string) components.BadgeKind {
+// notifyTabs lead from the inbox to the channels and rules, and back.
+templ notifyTabs(inbox bool) {
+	<nav class="tabs" aria-label="Notifications">
+		<a class="tab" href="/notifications" { tabCurrent(inbox)... }>Inbox</a>
+		<a class="tab" href="/notify" { tabCurrent(!inbox)... }>Channels and rules</a>
+	</nav>
+}
+
+// SeverityStatus is how grave a notification is.
+func SeverityStatus(s string) components.Status {
 	switch s {
 	case "critical":
-		return components.BadgeErr
+		return components.StatusCritical
 	case "warning":
-		return components.BadgeWarn
+		return components.StatusWarning
+	case "info":
+		return components.StatusInfo
 	}
-	return components.BadgeNeutral
+	return components.StatusUnknown
 }
 
 // Inbox is the Inbox page.
 templ Inbox(p InboxProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Inbox", "Notifications across your organisations")
+		if p.Channels {
+			@notifyTabs(true)
+		}
 		@SectionNotice(p.Notice, "inbox")
 		<section class="panel" aria-labelledby="inbox-h">
 			<div class="panel-head">
@@ -122,7 +137,7 @@ templ Inbox(p InboxProps) {
 								<tr data-notification={ n.ID }>
 									<td class="cell-muted">{ n.When }</td>
 									<td>
-										@components.Badge(severityBadge(n.Severity), n.Severity)
+										@components.StatusBadge(SeverityStatus(n.Severity))
 									</td>
 									<td>
 										<span class="badge badge-neutral">{ n.Where }</span>

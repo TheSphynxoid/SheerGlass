@@ -267,6 +267,8 @@ func TestNeverForAgents(t *testing.T) {
 		"AcceptInvite": nil,
 		// JoinOrg takes the account's own sign-in: never an agent's.
 		"JoinOrg": func() error { _, err := svc.JoinOrg(ctx, a, "code"); return err },
+		// SwitchOrg trades the account's own sign-in: never an agent's.
+		"SwitchOrg": func() error { _, err := svc.SwitchOrg(ctx, a, "acme"); return err },
 		// Consent: an agent can never grant itself (or another) access.
 		"PendingCode": func() error { _, err := svc.PendingCode(ctx, a, "BCDF-GHJK"); return err },
 		"PendingAuthorize": func() error {
@@ -311,6 +313,10 @@ func TestNeverForAgents(t *testing.T) {
 		},
 		"VerifyAccountEmail":     func() error { return svc.VerifyAccountEmail(ctx, a, EmailVerifyRequest{Code: "123456"}) },
 		"RotateBoxWebhookSecret": func() error { _, err := svc.RotateBoxWebhookSecret(ctx, a, "hook"); return err },
+		// An agent would clear its own mark on an env variable it set.
+		"ConfirmEnv": func() error {
+			return svc.ConfirmEnv(ctx, a, "galerie", []EnvConfirmVar{{Name: "api.WARN_DAYS", ValueSHA256: valueSHA256("x")}})
+		},
 		"ConsentCode": func() error {
 			_, err := svc.ConsentCode(ctx, a, AuthorizeRequest{Issuer: "https://x.example.net", ClientID: cliClientID},
 				Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true})
