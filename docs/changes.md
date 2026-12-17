@@ -44,6 +44,24 @@ release you know. The whole story of a release is in
   organisation, and name it to a member of it (`elsewhere` and `managed_in` in
   `GET /v1/update`). On the public address, Settings says that updates are on
   the private one.
+- `sheerglass org use <slug>` no longer asks for account, password and code:
+  it moves your sign-in to the other organisation (`POST /v1/account/org`),
+  which ends when the old one would have. Only your own sign-in's token can;
+  with another, or an older server, it signs in again and says why. A token
+  made with `tokens create` may no longer be named `signin ...`.
+- `sheerglass apps rename` changes `name:` in the project's `sheerglass.yaml`
+  when told yes on a terminal, or with `--update-spec`; `--yes` alone only
+  says what to change. `apps move` never changes the file. A rename or move
+  onto a name that another app had warns that its project may still deploy
+  there.
+- A move's plan warns when the target organisation has no `domain`,
+  `registry` or registry pull token; a deploy refused for an unset setting
+  names the organisation it is missing in.
+- An agent's request that could never go through (a spec or image that is
+  refused, an unknown app) is refused at once instead of held, with the
+  reason. A refused deploy of an agent's is in the audit log as
+  `deploy.failed`. A domain served by an app you can't reach is refused
+  without that app's name.
 - New for operators: `sheerglass platform status` and
   `sheerglass platform nodes show <node>`, what the box's Platform page shows.
 

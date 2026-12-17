@@ -1083,8 +1083,14 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
 - `login` writes a personal token named `signin <time>` to the configured
   token file (replacing it, mode 0600). It acts in the organisation
   `--org` names (default: your first by name) with every scope your role
-  there allows, and expires after 12 hours. `org use <slug>` is `login
-  --org <slug>`.
+  there allows, and expires after 12 hours. `org use <slug>` moves that
+  sign-in to another of your organisations without asking anything, as the
+  web UI's switcher does (`POST /v1/account/org`): the token file gets a new
+  token, which ends when the old one would have, and the old one is spent.
+  Only a sign-in's token can switch, never an agent's or one made with
+  `tokens create`; with those, or against a server older than v0.19.0,
+  `org use` says why and signs in again, as `login --org <slug>`. An
+  organisation you are not a member of answers as one that doesn't exist.
 - Every refusal reads the same (`sign-in refused`): a wrong name, password
   or code, a code already used, a locked account or a limited address.
   Every attempt is counted before it is checked, so attempts sent at once

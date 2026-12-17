@@ -421,7 +421,8 @@ sheerglass accept-invite <code>
 It asks for an account name and a password (twice), prints the
 authenticator URI once and asks for a code from it, then signs in and
 writes a 12-hour token to `token_file`. Later, `sheerglass login` signs in
-again.
+again, and `sheerglass org use <slug>` moves that sign-in to another of your
+organisations without asking again.
 
 `sheerglass status` should show the node with its arch, `no apps`, and,
 until the state has an off-box backup, the warning
@@ -2117,6 +2118,10 @@ In short:
 **Upgrading to v0.19.0 (security updates).** From v0.19.0 on a server knows
 whether its version has a known security problem. See "Security updates" below.
 
+- **A server that stays on v0.18 finds no later v0.18 patch by itself.** Once
+  v0.19.0 is out, automatic patches on v0.18.x look at the newest release
+  alone; install a later v0.18 patch with `sheerglass upgrade --to v0.18.N`,
+  or upgrade to v0.19.
 - **Before the upgrade: a strict firewall needs more open.** If the server may
   only reach hosts you listed, allow `github.com` and
   `release-assets.githubusercontent.com` beside `api.github.com` (table in
