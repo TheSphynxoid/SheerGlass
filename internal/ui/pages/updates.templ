@@ -87,6 +87,8 @@ type UpdatesProps struct {
 	CSRF   string
 	View   UpdateView
 	Notice *Notice
+	// Elsewhere says where updates are, for another organisation.
+	Elsewhere *UpdatesWhere
 }
 
 // Updates shows the running and the latest release, the last attempt, the
@@ -94,6 +96,7 @@ type UpdatesProps struct {
 templ Updates(p UpdatesProps) {
 	@components.Layout(p.Layout) {
 		@components.PageHeader("Updates", "")
+		@UpdatesElsewhere(p.Elsewhere)
 		if p.View.Owner {
 			<nav class="tabs" aria-label="Settings groups">
 				<a class="tab" href="/settings/general">Settings</a>

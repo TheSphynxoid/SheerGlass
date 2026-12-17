@@ -51,6 +51,20 @@ func (c *CLI) upgradeRequest(ctx context.Context, f *flags, to string, yes, noWa
 	if err != nil {
 		return err
 	}
+	if info.Elsewhere {
+		// Nothing can be asked for from here: say where, and what is known
+		// of the running version's security.
+		where := "Updates are managed in the default organisation, which this account is not a member of."
+		if info.ManagedIn != "" {
+			where = fmt.Sprintf("Updates are managed in the default organisation, %s: run sheerglass org use %s, then sheerglass upgrade.", info.ManagedIn, info.ManagedIn)
+		}
+		fmt.Fprintln(c.Stdout, where)
+		c.printSecurity(info)
+		if to != "" {
+			return errors.New("not upgraded: " + where)
+		}
+		return nil
+	}
 	c.printLastUpgrade(info.Last)
 	if info.AutoPatchPaused != "" {
 		fmt.Fprintln(c.Stdout, oneLineCell(info.AutoPatchPaused))

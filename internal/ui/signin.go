@@ -206,6 +206,12 @@ func (u *UI) switchOrg(w http.ResponseWriter, r *http.Request, q *request) {
 		internalError(w, err)
 		return
 	}
+	// The one page a switch may land on besides the home page: no
+	// redirector to anywhere else.
+	if formValue(r, "next") == "/settings/updates" {
+		redirect(w, r, "/settings/updates")
+		return
+	}
 	redirect(w, r, "/")
 }
 

@@ -67,6 +67,11 @@ type UpdateInfo struct {
 	// Check is the last release check, or the one under way; null for an
 	// organisation that updates don't belong to.
 	Check *UpdateCheck `json:"check"`
+	// Elsewhere: updates belong to the default organisation, not this one;
+	// told to an operator, or a member of that organisation, which then
+	// is ManagedIn (its slug, for org use).
+	Elsewhere bool   `json:"elsewhere,omitempty"`
+	ManagedIn string `json:"managed_in,omitempty"`
 }
 
 // UpdateStuckAfter is how long a request file may wait before it counts as
@@ -155,6 +160,9 @@ func (s *Service) UpdateInfo(ctx context.Context, a Actor) (*UpdateInfo, error) 
 	out := &UpdateInfo{Running: s.version, AutoPatch: snap.AutoPatchUpdates}
 	if org != s.settings.DefaultOrg() {
 		out = &UpdateInfo{Running: s.version} // updates belong to the default org
+		if out.Elsewhere, out.ManagedIn, err = s.updatesWhere(ctx, a); err != nil {
+			return nil, err
+		}
 		out.Security, _, err = s.securityFor(ctx, a, true)
 		return out, err
 	}
@@ -172,6 +180,24 @@ func (s *Service) UpdateInfo(ctx context.Context, a Actor) (*UpdateInfo, error) 
 	}
 	out.Check = s.updateCheck(s.now())
 	return out, nil
+}
+
+// updatesWhere says, to a in another organisation, that updates are the
+// default organisation's, and its slug if a's account is a member of it: an
+// operator, or that member, can go there. Anyone else is told nothing.
+func (s *Service) updatesWhere(ctx context.Context, a Actor) (elsewhere bool, slug string, err error) {
+	if a.Account != "" {
+		orgs, err := s.accountOrgs(ctx, a.Account)
+		if err != nil {
+			return false, "", err
+		}
+		for _, o := range orgs {
+			if o.ID == s.settings.DefaultOrg() {
+				return true, o.Slug, nil
+			}
+		}
+	}
+	return a.Operator, "", nil
 }
 
 // requestPending is true when a request file waits (valid or not).

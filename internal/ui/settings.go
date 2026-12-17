@@ -297,6 +297,7 @@ func (u *UI) renderGroup(w http.ResponseWriter, r *http.Request, q *request, d s
 	}
 	render(w, r, a.code, pages.Settings(pages.SettingsProps{
 		Layout: u.shell(r, q, "Settings", "settings"), Tabs: tabs, Group: g, UpdatesTab: u.svc.UpdatesOrg(q.sess.Org) && !public,
+		Updates: u.updatesWhere(r, q),
 	}))
 }
 

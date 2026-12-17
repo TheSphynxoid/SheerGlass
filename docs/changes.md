@@ -39,6 +39,11 @@ release you know. The whole story of a release is in
   it; one in use needs `--force`, or its name typed on a terminal.
 - New: `sheerglass apps remove <app>` removes an app that was never deployed,
   with what goes with it. An agent's is held for approval.
+- In an organisation other than the default, `sheerglass upgrade`, Settings
+  and the Updates page say that updates are managed in the default
+  organisation, and name it to a member of it (`elsewhere` and `managed_in` in
+  `GET /v1/update`). On the public address, Settings says that updates are on
+  the private one.
 - New for operators: `sheerglass platform status` and
   `sheerglass platform nodes show <node>`, what the box's Platform page shows.
 

@@ -3391,6 +3391,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "elsewhere": {
+            "description": "Elsewhere: updates belong to the default organisation, not this one; told to an operator, or a member of that organisation, which then is ManagedIn (its slug, for org use).",
+            "type": "boolean"
+          },
           "last": {
             "$ref": "#/components/schemas/upgrade.Status"
           },
@@ -3399,6 +3403,9 @@
           },
           "latest_patch": {
             "description": "LatestPatch is the newest release of the running version's own major.minor, when one newer than it was seen: Latest itself, or a patch beside a newer minor.",
+            "type": "string"
+          },
+          "managed_in": {
             "type": "string"
           },
           "pending": {

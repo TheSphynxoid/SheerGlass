@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -157,7 +158,38 @@ func (u *UI) updatesProps(r *http.Request, q *request) (pages.UpdatesProps, erro
 	v.Check = checkView(info.Check, u.actor(q).Operator)
 	l := u.shell(r, q, "Updates", "settings")
 	l.Security = u.bannerOf(info.Security, q.actor)
-	return pages.UpdatesProps{Layout: l, CSRF: q.csrf(), View: v}, nil
+	return pages.UpdatesProps{Layout: l, CSRF: q.csrf(), View: v, Elsewhere: u.updatesWhere(r, q)}, nil
+}
+
+// updatesWhere says where the box's updates are to a session whose Settings
+// has no Updates tab: on the private address, for the default organisation
+// on the public one; in the default organisation, for an operator or a
+// member of it whose session is in another. nil for anyone else, and where
+// the tab is.
+func (u *UI) updatesWhere(r *http.Request, q *request) *pages.UpdatesWhere {
+	here := u.svc.UpdatesOrg(q.sess.Org)
+	if api.IsPublic(r.Context()) {
+		if here {
+			return &pages.UpdatesWhere{Private: true}
+		}
+		return nil
+	}
+	if here {
+		return nil
+	}
+	orgs, err := u.svc.AccountOrgs(r.Context(), q.sess.AccountID)
+	if err != nil {
+		log.Printf("sheerglassd: ui: the organisations of the session's account: %v", err)
+	}
+	for _, o := range orgs {
+		if u.svc.UpdatesOrg(o.ID) {
+			return &pages.UpdatesWhere{Slug: o.Slug, CSRF: q.csrf()}
+		}
+	}
+	if q.actor.Operator {
+		return &pages.UpdatesWhere{}
+	}
+	return nil
 }
 
 // updatesPage shows the Updates page.

@@ -2523,7 +2523,12 @@ shows the running and latest release (and that patch), the last attempt (state, 
 backup directory) and the `updates.auto_patch` setting, and an "Upgrade to vX"
 button for each (confirm dialog, then it follows the state every 2 seconds).
 It also shows the last check, with a "Check now" button for an operator. Only the
-default org sees more than the running version. The deployments list shows
+default org sees more than the running version. In another organisation,
+Settings, the Updates page and `sheerglass upgrade` say that updates are managed
+in the default organisation, to an operator or a member of it: a member gets its
+name and a switch to it (`sheerglass org use <slug>`); the API's answer has
+`elsewhere` and `managed_in`. On the public address, Settings says that updates
+are on the private one. The deployments list shows
 each deployment's commit (first 7 characters, `-dirty` kept, `—` when none).
 - `--to vX.Y.Z` names the release (default: the latest). The box refuses one
   that is not newer, or while another request or upgrade is under way.

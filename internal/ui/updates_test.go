@@ -14,6 +14,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/pages"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
@@ -50,7 +51,11 @@ func newUpdatesFixtureWith(t *testing.T, releaseConfig string) *updatesFixture {
 			t.Fatal(err)
 		}
 	}
-	f := newUIFixtureWith(t, func(o *api.Options) { o.Version = "v0.4.0"; o.UpdatePaths = paths })
+	f := newUIFixtureWith(t, func(o *api.Options) {
+		o.Version, o.UpdatePaths = "v0.4.0", paths
+		ss := settings.NewStore(o.Vault, o.Audit) // for the Settings page
+		o.Settings, o.SettingsStore = settings.NewHolder(fixtureOrg, settingsLoad(ss, o.Store)), ss
+	})
 	f.signIn(t)
 	return &updatesFixture{uiFixture: f, paths: paths}
 }
@@ -329,21 +334,7 @@ func TestUpdateStatusRefreshesAtTheEnd(t *testing.T) {
 func TestUpdatesNonDefaultOrg(t *testing.T) {
 	f := newUpdatesFixture(t)
 	f.latest(t, "v0.5.0")
-	ctx := context.Background()
-	if _, err := api.CreateLegacyOwnerToken(ctx, f.st, f.log, "other"); err != nil { // makes the org
-		t.Fatal(err)
-	}
-	// An operator who owns that org only: the refusal is the org's, not a
-	// missing perm.
-	code, err := f.svc.CreateInvite(ctx, api.OwnerActor("other", api.SourceCLI), api.InviteRequest{Role: api.RoleOwner})
-	if err != nil {
-		t.Fatal(err)
-	}
-	olga := f.confirmed(t, code, "olga")
-	if err := f.svc.SetOperator(ctx, api.OwnerActor("other", api.SourceCLI), olga.Name, true, "the test"); err != nil {
-		t.Fatal(err)
-	}
-	f.signInAs(t, olga)
+	f.signInAs(t, operatorOfAnotherOrg(t, f))
 	for _, path := range []string{"/apps", "/settings/updates"} {
 		b := f.page(t, path)
 		for _, bad := range []string{"is available", "Upgrade to", "Automatic patch updates", "/settings/updates\">Updates", "Check now", "Last check"} {
@@ -488,4 +479,23 @@ func TestUpdatesPageAfterACutOffUpgradeFromTheFuture(t *testing.T) {
 			t.Errorf("the page has %q", not)
 		}
 	}
+}
+
+// operatorOfAnotherOrg is olga, an operator who owns the organisation other
+// only: a refusal is the organisation's, not a missing permission.
+func operatorOfAnotherOrg(t *testing.T, f *updatesFixture) *testAccount {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := api.CreateLegacyOwnerToken(ctx, f.st, f.log, "other"); err != nil { // makes the org
+		t.Fatal(err)
+	}
+	code, err := f.svc.CreateInvite(ctx, api.OwnerActor("other", api.SourceCLI), api.InviteRequest{Role: api.RoleOwner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	olga := f.confirmed(t, code, "olga")
+	if err := f.svc.SetOperator(ctx, api.OwnerActor("other", api.SourceCLI), olga.Name, true, "the test"); err != nil {
+		t.Fatal(err)
+	}
+	return olga
 }
