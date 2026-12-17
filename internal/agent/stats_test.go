@@ -143,8 +143,10 @@ func TestStatsNeverHoldsUpWork(t *testing.T) {
 				tclk.Advance(a.statsTimeout)
 				ended++
 			}
-			// Only when the loop waits for its next round.
-			if clk.Waiting() > 0 && advanced < 30*time.Minute {
+			// Only when the loop waits for its next round, and once the
+			// agent holds an assignment: a round before that sends nothing,
+			// and must not use up the hour while a slow machine starts.
+			if clk.Waiting() > 0 && a.heldAssignment() != nil && advanced < 30*time.Minute {
 				clk.Advance(statsEvery)
 				advanced += statsEvery
 			}
