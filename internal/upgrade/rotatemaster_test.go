@@ -186,3 +186,56 @@ func TestDecryptBackupAfterARotation(t *testing.T) {
 		t.Errorf("the old key: %v", err)
 	}
 }
+
+// A backup under a third key keeps the rotation unfinished: the error names
+// the folder and says to move it out, after which the run finishes.
+func TestRewrapBackupsNamesAForeignBackup(t *testing.T) {
+	b := oldBox(t)
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	foreign := filepath.Join(b.paths.Backups, "20200101T000000Z")
+	must(t, os.MkdirAll(foreign, 0o700))
+	other := bytes.Repeat([]byte{0x33}, atrest.KeySize)
+	must(t, encryptDB(b.paths.StateDB, filepath.Join(foreign, encryptedDB), other, "upgrade-backup/00000000000000aa"))
+	id, err := keyID(other)
+	must(t, err)
+	must(t, writeManifest(foreign, &manifest{Format: formatV2, DB: true, KeyID: id, Label: "upgrade-backup/00000000000000aa"}))
+	b.rotateLive(t, fixtureMaster, rotatedMaster, true)
+	err = b.upgrader(true, false).RewrapBackups(context.Background(), fixtureMaster, rotatedMaster)
+	if err == nil || !strings.Contains(err.Error(), foreign) || !strings.Contains(err.Error(), "move the folder out") {
+		t.Fatalf("err = %v", err)
+	}
+	must(t, os.Rename(foreign, filepath.Join(t.TempDir(), "moved")))
+	must(t, b.upgrader(true, false).RewrapBackups(context.Background(), fixtureMaster, rotatedMaster))
+}
+
+// A rollback to a backup of before v0.20.0 over a damaged master.key says to
+// remove it; then the backup's own copy is put back.
+func TestOlderRollbackOverADamagedKey(t *testing.T) {
+	b := oldBox(t)
+	old := b.read(b.paths.StateDB)
+	must(t, b.upgrader(true, false).Run(context.Background()))
+	dir := b.dirs()[0]
+	m, err := readManifest(dir)
+	must(t, err)
+	must(t, os.Remove(filepath.Join(dir, manifestV2)))
+	must(t, os.Remove(filepath.Join(dir, encryptedDB)))
+	m.Format, m.KeyID, m.Label, m.Schema = 0, "", "", 0
+	must(t, writeManifest(dir, m))
+	must(t, os.WriteFile(filepath.Join(dir, plainDB), old, 0o600))
+	must(t, os.WriteFile(filepath.Join(dir, keyCopy), fixtureMaster, 0o600))
+	must(t, os.WriteFile(b.paths.MasterKey, []byte("damaged"), 0o600))
+	u := b.upgrader(true, false)
+	rp, err := u.PlanRollback("", false, false)
+	must(t, err)
+	if err := u.Rollback(context.Background(), rp); err == nil || !strings.Contains(err.Error(), "remove it") {
+		t.Fatalf("err = %v", err)
+	}
+	must(t, os.Remove(b.paths.MasterKey))
+	u = b.upgrader(true, false)
+	rp, err = u.PlanRollback("", false, false)
+	must(t, err)
+	must(t, u.Rollback(context.Background(), rp))
+	if !bytes.Equal(b.read(b.paths.MasterKey), fixtureMaster) {
+		t.Error("the backup's copy wasn't put back")
+	}
+}

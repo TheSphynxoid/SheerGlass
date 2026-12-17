@@ -218,7 +218,8 @@ func (u *Upgrader) RewrapBackups(ctx context.Context, old, next []byte) error {
 		}
 		dir := filepath.Join(u.Paths.Backups, e.Name())
 		if err := u.rewrapBackup(dir, old, next, oldID, nextID); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", dir, err))
+			errs = append(errs, fmt.Errorf("%s: %w. If it can't be read, or is under another key (copied from another box), "+
+				"move the folder out of %s: then this finishes, and the folder stays as it is for you", dir, err, u.Paths.Backups))
 		}
 	}
 	return errors.Join(errs...)

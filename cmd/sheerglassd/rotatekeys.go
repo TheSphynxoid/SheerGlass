@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/term"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
@@ -105,11 +107,14 @@ func rotateDataKeys(ctx context.Context, cfg *config.Server, cfgPath string, out
 	if err != nil {
 		return fmt.Errorf("rotate-keys: %w", err)
 	}
-	if started {
-		if _, err := audit.New(st).Append(ctx, audit.Entry{OrgID: platformAuditOrg, Actor: rotationActor, Action: "keys.rotated",
-			Target: "data_keys", Data: map[string]any{"keys": state.Rotated}}); err != nil {
+	if state.Rotated > 0 {
+		// Once for each rotation, also when a run was killed before it.
+		since := strconv.FormatInt(state.Since.UnixNano(), 10)
+		if err := auditOnce(ctx, st, "keys.rotated", "data_keys", map[string]any{"keys": state.Rotated, "since": since}, "since"); err != nil {
 			fmt.Fprintf(out, "warning: the rotation could not be recorded in the audit log: %v\n", err)
 		}
+	}
+	if started {
 		fmt.Fprintf(out, "%d data keys were replaced by new ones (the hash key stays). Every value is now encrypted again with the new keys.\n", state.Rotated)
 	} else if state.Rotated > 0 {
 		fmt.Fprintf(out, "A rotation of the data keys from %s is unfinished: it goes on.\n", state.Since.UTC().Format("2006-01-02 15:04 UTC"))
@@ -320,12 +325,15 @@ is lost):
 		if err := st.RewrapKeys(ctx, next); err != nil {
 			return fmt.Errorf("rotate-keys --master: %w; run it again", err)
 		}
-		if _, err := audit.New(st).Append(ctx, audit.Entry{OrgID: platformAuditOrg, Actor: rotationActor, Action: "keys.master_rotated",
-			Target: masterKeyFile}); err != nil {
+	}
+	rotateStep("data keys rewrapped")
+	// Once for each new key, also when a run was killed before it: the key's
+	// id is no secret (every backup's manifest has it).
+	if id, err := atrest.MasterKey(next); err == nil {
+		if err := auditOnce(ctx, st, "keys.master_rotated", masterKeyFile, map[string]any{"key_id": id.ID().String()}, "key_id"); err != nil {
 			fmt.Fprintf(out, "warning: the rotation could not be recorded in the audit log: %v\n", err)
 		}
 	}
-	rotateStep("data keys rewrapped")
 	enc, err := upgrade.SealOldMasterKey(current, next)
 	if err == nil {
 		err = upgrade.WriteAtomic(oldPath, enc, 0o600)
@@ -450,4 +458,21 @@ func warnUnfinishedRotation(stateDir string, logw io.Writer) {
 		fmt.Fprintf(logw, "sheerglassd: WARNING: a rotation of the master key isn't finished (%s is there): run `sudo sheerglassd rotate-keys --master` "+
 			"to finish it; until then an upgrade is refused\n", p)
 	}
+}
+
+// auditOnce appends an entry of action to the box's audit log unless one with
+// the same value under key is there.
+func auditOnce(ctx context.Context, st *store.Store, action, target string, data map[string]any, key string) error {
+	log := audit.New(st)
+	es, err := log.List(ctx, st.For(store.NewScope(platformAuditOrg, store.AppSet{All: true})), audit.Filter{Action: action})
+	if err != nil {
+		return err
+	}
+	for _, e := range es {
+		if fmt.Sprint(e.Data[key]) == fmt.Sprint(data[key]) {
+			return nil
+		}
+	}
+	_, err = log.Append(ctx, audit.Entry{OrgID: platformAuditOrg, Actor: rotationActor, Action: action, Target: target, Data: data})
+	return err
 }

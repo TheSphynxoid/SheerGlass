@@ -293,6 +293,8 @@ func (u *Upgrader) openBackupDB(dir string, m *manifest) (string, error) {
 				err = rewrapRestored(ctx, p, kc, current)
 			} else if errors.Is(err, os.ErrNotExist) {
 				err = nil
+			} else {
+				err = fmt.Errorf("%w. If that file is damaged, remove it: the rollback then puts back this backup's own copy of the key", err)
 			}
 		} else if errors.Is(err, os.ErrNotExist) {
 			err = nil

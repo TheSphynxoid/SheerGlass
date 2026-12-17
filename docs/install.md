@@ -2018,15 +2018,19 @@ open as before. Audited as `keys.rotated`, without any key.
 new master key, and with it a new recovery key. Do it when the old key or the
 recovery key may have been seen by someone else. It asks you to confirm, then:
 
-1. writes the new key to `master.key.next` and restarts the server, which then
-   opens the database with either key;
+1. writes the new key to `master.key.next` (the server's user's, mode 0600);
 2. shows the new recovery key, once, and asks you to type it back. Store it
    outside this box first. Until you have typed it, nothing is under the new
-   key, and the next run shows it again;
-3. wraps the data keys with the new key, in one transaction (audited as
-   `keys.master_rotated`, without any key), keeps the old key in
+   key: a run you stop here is shown the same key again by the next one. To
+   give such a rotation up instead, remove `master.key.next`; that is safe
+   only now, before the key was typed back. Never remove it, or
+   `master.key.old.enc`, later;
+3. restarts the server, which then opens the database with either key, and
+   wraps the data keys with the new key, in one transaction (audited as
+   `keys.master_rotated`, with the key's id and no key), keeps the old key in
    `master.key.old.enc`, encrypted with the new one, puts the new key in place
-   of `master.key`, and restarts the server with it alone;
+   of `master.key` (or into the TPM's credential, if the key is bound), and
+   restarts the server with it alone;
 4. moves every upgrade backup in `/root/sheerglass-backups` to the new key: the
    key its database opens with is kept in the folder
    (`master.key.db.enc`, encrypted with the new key), and only then is the
@@ -2037,7 +2041,10 @@ recovery key may have been seen by someone else. It asks you to confirm, then:
 The control plane restarts twice; apps keep running. Whatever stops it, the
 server starts with the keys that are there, every backup opens, and the next
 run of the command finishes the work and says so. Until then the server logs
-a warning and an upgrade is refused. It holds the upgrade's lock, so it waits
+a warning, and an upgrade or a rollback is refused. A backup folder that can't
+be read, or is under a third key (copied from another box), keeps it
+unfinished: the command names it, and you move it out of
+`/root/sheerglass-backups`. It holds the upgrade's lock, so it waits
 for no upgrade or rollback, and they for it.
 
 What the old recovery key still opens:

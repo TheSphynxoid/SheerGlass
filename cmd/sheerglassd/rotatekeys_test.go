@@ -461,3 +461,56 @@ func TestRollbackRefusedDuringARotation(t *testing.T) {
 		})
 	}
 }
+
+// countAudit is how many entries of action the box's audit log has.
+func countAudit(t *testing.T, state string, master []byte, action string) int {
+	t.Helper()
+	st, err := store.Open(filepath.Join(state, stateDB), store.Options{Master: master})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	es, err := audit.New(st).List(context.Background(), st.For(store.NewScope(platformAuditOrg, store.AppSet{All: true})), audit.Filter{Action: action})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(es)
+}
+
+// A run killed before its audit entry: the next run writes it, once.
+func TestRotationAuditedOnceAfterAKill(t *testing.T) {
+	if os.Getenv("SG_ROTATE_KILL_CFG") != "" {
+		killedRotation(t)
+		return
+	}
+	b := newRotBox(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRotationAuditedOnceAfterAKill$")
+	cmd.Env = append(os.Environ(), "SG_ROTATE_KILL_CFG="+b.cfg, "SG_ROTATE_KILL_AT=data keys rewrapped",
+		"SG_ROTATE_KILL_BACKUPS="+b.backups, "SG_ROTATE_KILL_LOCK="+b.lock)
+	if out, err := cmd.CombinedOutput(); !strings.Contains(fmt.Sprint(err), "77") {
+		t.Fatalf("not stopped: %v\n%s", err, out)
+	}
+	if _, err := b.rotate(answers(madeUpNextMaster)); err != nil {
+		t.Fatal(err)
+	}
+	if n := countAudit(t, b.state, madeUpNextMaster, "keys.master_rotated"); n != 1 {
+		t.Errorf("keys.master_rotated %d times", n)
+	}
+	// The data keys: a rotation started by a run killed before its entry.
+	st, err := store.Open(filepath.Join(b.state, stateDB), store.Options{Master: madeUpNextMaster})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.StartRotation(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	b.st.Close()
+	rotateAsRoot = func() bool { return false }
+	if err := run([]string{"rotate-keys", "-config", b.cfg}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countAudit(t, b.state, madeUpNextMaster, "keys.rotated"); n != 1 {
+		t.Errorf("keys.rotated %d times", n)
+	}
+}
