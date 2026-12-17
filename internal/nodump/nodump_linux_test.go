@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,6 +26,23 @@ func TestProcessNotDumpable(t *testing.T) {
 		t.Skip("needs root, to run the child and the reader as a user without privileges")
 	}
 	const nobody = 65534
+	// The test binary, where a user without privileges can run it.
+	dir, err := os.MkdirTemp("", "nodump-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	bin := filepath.Join(dir, "nodump.test")
+	b, err := os.ReadFile(os.Args[0])
+	if err == nil {
+		err = os.WriteFile(bin, b, 0o755)
+	}
+	if err == nil {
+		err = os.Chmod(dir, 0o755)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name     string
 		env      string
@@ -36,10 +54,10 @@ func TestProcessNotDumpable(t *testing.T) {
 		{"allowed on purpose", AllowEnv + "=1", "1", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestProcessNotDumpable$")
+			cmd := exec.Command(bin, "-test.run=^TestProcessNotDumpable$")
 			cmd.Env = append(os.Environ(), "SG_NODUMP_CHILD=1", "SG_NODUMP_SECRET=made-up-secret", c.env)
 			cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: nobody, Gid: nobody}}
-			cmd.Dir = os.TempDir()
+			cmd.Dir = dir
 			out, err := cmd.StdoutPipe()
 			if err != nil {
 				t.Fatal(err)
