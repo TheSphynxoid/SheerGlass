@@ -45,6 +45,12 @@ func notifyFixture(t *testing.T, opt func(*fixtureConf)) *fixture {
 // captureLog sends the standard logger to a buffer for the test.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
+	// logOnce keeps a message quiet for an hour, in the whole process: a
+	// test run again (-count) or after another that logged the same text
+	// would see nothing. A test that reads the log starts with none known.
+	loggedMu.Lock()
+	clear(logged)
+	loggedMu.Unlock()
 	var buf bytes.Buffer
 	prev := log.Writer()
 	log.SetOutput(&buf)
