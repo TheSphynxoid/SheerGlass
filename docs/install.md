@@ -1462,7 +1462,10 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
 5. Records `upgrade.started` in the audit log, through the running release,
    and copies that release aside to `/root/sheerglass-backups/<UTC time>/`
    (`<UTC time>-0002` and on for another one of the same second, as after a
-   stopped run): the units, both binaries and a consistent copy of the database, encrypted
+   stopped run; after a rollback to v0.19.x or older, that release's prune and
+   rollback don't see the numbered folders: they stay until the next upgrade to
+   v0.20.0 or later prunes them, and the older release's rollback picks the
+   newest plain name, which is right for it): the units, both binaries and a consistent copy of the database, encrypted
    with the master key (`state.db.enc`). The key itself isn't in it. The copy
    is opened again and compared before anything changes. It keeps the last 5 such
    directories, counting agent-only upgrades (an agent upgrading itself,
