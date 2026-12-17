@@ -4043,8 +4043,12 @@ things: sg-otel is stopped (with its grace time, so it sends what it holds)
 and started again, once. The apps' log driver keeps what it can't send
 meanwhile, but lines sg-otel had taken and not yet stored are lost: a
 handful, at most a few dozen. For a minute or two after the switch both
-sg-otel's last figures and the agent's are in the store; the summary takes
-one per container. To give sg-otel the socket again on purpose (a collector
+sg-otel's last figures and the agent's are in the store; the summary and
+the graphs take one per container, and "Restarts (1h)" counts a series from
+its own first value, so the switch shows no restarts. Run containers
+(`sheerglass run`) are not measured any more: sg-otel measured them, but
+nothing showed their figures (a run has no series in an app's summary), and
+they come and go faster than one measurement every 30 seconds sees. To give sg-otel the socket again on purpose (a collector
 receiver of your own that needs it), set
 `telemetry.collector_docker_socket=true`: sg-otel is recreated with the
 socket and measures the containers as before, and the agent sends nothing.

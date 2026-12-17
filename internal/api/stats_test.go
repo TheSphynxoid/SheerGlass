@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -63,5 +64,30 @@ func TestNoContainerGetsTheDockerSocket(t *testing.T) {
 		if (a.ConfigHash != b.ConfigHash) != (b.Name == telemetry.OtelName) {
 			t.Errorf("%s: config hash %s to %s", b.Name, b.ConfigHash, a.ConfigHash)
 		}
+	}
+}
+
+// A recompose that fails after the agent's stats flag changed answers the poll
+// all the same (the node is seen alive), and the next poll tries again.
+func TestStatsRecomposeFailureLetsThePollGoOn(t *testing.T) {
+	f := newFixtureWith(t, time.Second, withTelemetry(telemetryConf))
+	ctx := context.Background()
+	if _, err := f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	statsRecomposeHook = func() error { return errors.New("the recompose failed") }
+	t.Cleanup(func() { statsRecomposeHook = nil })
+	f.node.Stats = true
+	ans, err := f.node.Poll(ctx, f.nodeID, 0, "")
+	if err != nil || ans.Assignment == nil {
+		t.Fatalf("the poll: %v", err)
+	}
+	if on, _ := f.st.NodeStats(ctx, f.nodeID); on {
+		t.Error("the flag stayed on after a failed recompose")
+	}
+	statsRecomposeHook = nil
+	ans, err = f.node.Poll(ctx, f.nodeID, 0, "")
+	if err != nil || ans.Assignment == nil || ans.Assignment.Stats == nil {
+		t.Fatalf("the next poll didn't try again: %v", err)
 	}
 }

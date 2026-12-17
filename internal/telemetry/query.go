@@ -168,7 +168,12 @@ func (q *Query) Metrics(ctx context.Context, app string, ref AppRef) (Summary, e
 		// both lie in the lookback (the switch to the agent's), a container
 		// is not counted twice.
 		sum + "(max by (" + by + ", " + containerNameAttr + ") (container_memory_usage_total" + sel + "))",
-		sum + "(max by (" + by + ", " + containerNameAttr + ") (increase(container_restarts" + sel + "[1h])))",
+		// Restarts within the hour, from the highest and the lowest value a
+		// series had in it: a series that begins in the window (a new
+		// container, or the agent's series at the switch from sg-otel's)
+		// starts from its own first value, never from 0, so what the
+		// container counted before is not taken for restarts.
+		sum + "(max by (" + by + ", " + containerNameAttr + ") (max_over_time(container_restarts" + sel + "[1h]) - min_over_time(container_restarts" + sel + "[1h])))",
 	} {
 		samples, err := q.instant(ctx, expr)
 		if err != nil {
@@ -270,7 +275,7 @@ func (q *Query) Series(ctx context.Context, app string, ref AppRef, rng, step ti
 	sel := MetricsSelector(ref)
 	by := promLabel(resolve.LabelService) + ", " + promLabel(resolve.LabelResource)
 	sum := "sum by (" + by + ") "
-	for i, expr := range []string{cpuExpr(by, sel), sum + "(container_memory_usage_total" + sel + ")"} {
+	for i, expr := range []string{cpuExpr(by, sel), sum + "(max by (" + by + ", " + containerNameAttr + ") (container_memory_usage_total" + sel + "))"} {
 		res, err := q.rangeQuery(ctx, expr, start, end, stepS)
 		if err != nil {
 			return Series{}, err

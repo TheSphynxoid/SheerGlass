@@ -532,15 +532,16 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		internalError(w, err)
 		return
 	}
-	// And of its stats capability: the telemetry node's sg-otel loses the
-	// Docker socket once its agent measures the containers itself.
-	if err := s.noteStats(ctx, p.nodeID, p.actor(), r.URL.Query().Get(statsCapability) == "1"); err != nil {
-		internalError(w, err)
-		return
-	}
 	if err := s.touch(ctx, p.nodeID); err != nil {
 		internalError(w, err)
 		return
+	}
+	// And of its stats capability: the telemetry node's sg-otel loses the
+	// Docker socket once its agent measures the containers itself. A failed
+	// recompose is logged and tried again at the next poll (the flag was put
+	// back): the poll goes on, so the node is not taken for down.
+	if err := s.noteStats(ctx, p.nodeID, p.actor(), r.URL.Query().Get(statsCapability) == "1"); err != nil {
+		log.Printf("sheerglassd: api: node %s: the change of its stats capability is tried again at its next poll: %v", p.nodeID, err)
 	}
 	key := nodeKey(p.nodeID)
 	s.follow.seen(key, r.URL.Query().Get("version"), r.URL.Query().Get(aliveMark), time.Now())

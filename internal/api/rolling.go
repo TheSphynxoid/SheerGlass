@@ -477,6 +477,9 @@ func olderContainers(ctx context.Context, q *store.Store, org string, own map[st
 	return older, nil
 }
 
+// statsRecomposeHook, when set (tests), is noteStats' recompose.
+var statsRecomposeHook func() error
+
 // noteStats stores whether nodeID's agent said it measures its containers
 // (on), as noteRolling does the rolling flag: a change audits node.stats (as
 // actor) and recomposes the node, so the telemetry node's assignment gains
@@ -488,7 +491,11 @@ func (s *Server) noteStats(ctx context.Context, nodeID, actor string, on bool) e
 	if err != nil || !changed {
 		return err
 	}
-	if _, err := s.recompose(ctx, []string{nodeID}, nil, false); err != nil {
+	recompose := func() error { _, err := s.recompose(ctx, []string{nodeID}, nil, false); return err }
+	if statsRecomposeHook != nil {
+		recompose = statsRecomposeHook
+	}
+	if err := recompose(); err != nil {
 		if _, rerr := s.st.SetNodeStats(ctx, nodeID, !on); rerr != nil {
 			log.Printf("sheerglassd: api: node %s: restoring its stats flag: %v", nodeID, rerr)
 		}

@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -61,4 +62,25 @@ func TestSocketGoesWithTheAgent(t *testing.T) {
 	if !reflect.DeepEqual(containersByName(chosen)[OtelName], before[OtelName]) {
 		t.Error("the operator's choice to keep the socket doesn't give sg-otel what it had")
 	}
+}
+
+// Both the summary and the graph take one memory figure per container, and
+// restarts come from a series' own values in the hour, never from 0.
+func TestQueriesTakeOnePerContainer(t *testing.T) {
+	src := readQuerySource(t)
+	if n := strings.Count(src, `"(max by (" + by + ", " + containerNameAttr + ") (container_memory_usage_total"`); n != 2 {
+		t.Errorf("%d memory queries take one per container, want 2", n)
+	}
+	if strings.Contains(src, "increase(container_restarts") || !strings.Contains(src, "min_over_time(container_restarts") {
+		t.Error("restarts would count a new series' first value")
+	}
+}
+
+func readQuerySource(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("query.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
