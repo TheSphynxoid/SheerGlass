@@ -403,5 +403,8 @@ func (a *Agent) RegistryLogin(ctx context.Context, image, org string) (*model.Re
 		return r, own, err
 	}
 	l, err := a.openRegistryAuth(r)
+	if err == nil && l != nil {
+		a.notePullPassword(l.Password) // Docker's text about the pull may quote it
+	}
 	return l, own, err
 }

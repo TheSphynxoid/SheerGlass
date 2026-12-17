@@ -121,3 +121,42 @@ func TestReportsBetweenAppliesLoseSecretValues(t *testing.T) {
 		}
 	})
 }
+
+// The scrubber also takes out the backup target passwords of the assignment
+// and the registry passwords the agent opened for its pulls (root re-review
+// S2).
+func TestScrubberTakesBackupAndPullPasswords(t *testing.T) {
+	const backupPW, pullPW = "backup-target-pw-1", "registry-pull-pw-2"
+	opened := &model.Assignment{Backups: []model.BackupJob{{Targets: []model.BackupTarget{{Name: "offsite", Password: backupPW}}}}}
+	s := newScrubber(opened, pullPW)
+	if got := s.text("restic: " + backupPW + " pull: " + pullPW); strings.Contains(got, backupPW) || strings.Contains(got, pullPW) {
+		t.Errorf("a password stays: %q", got)
+	}
+	a := newTestAgent(t, "http://unused.invalid", t.TempDir(), &fakeRuntime{})
+	a.notePullPassword(pullPW)
+	if got := a.takePullPasswords(); len(got) != 1 || got[0] != pullPW {
+		t.Errorf("pull passwords = %q", got)
+	}
+	if got := a.takePullPasswords(); len(got) != 0 {
+		t.Errorf("taken twice: %q", got)
+	}
+}
+
+// The held generation's scrubber is made once: a container that keeps
+// failing does not open the assignment at every report (root re-review S1).
+func TestHeldScrubberMadeOncePerGeneration(t *testing.T) {
+	a := newTestAgent(t, "http://unused.invalid", t.TempDir(), &fakeRuntime{})
+	held := &model.Assignment{Generation: 1, Containers: []model.Container{{Name: "web",
+		Env: map[string]string{"API_KEY": "s3cr3t-api-key-value"}, SecretEnv: []string{"API_KEY"}}}}
+	a.hold(held)
+	first := a.heldScrubber()
+	if again := a.heldScrubber(); again.set != first.set {
+		t.Error("the held generation's scrubber was made again")
+	}
+	next := *held
+	next.Generation = 2
+	a.hold(&next)
+	if again := a.heldScrubber(); again.set == first.set {
+		t.Error("a new generation kept the old scrubber")
+	}
+}

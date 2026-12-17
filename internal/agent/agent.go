@@ -112,7 +112,14 @@ type Agent struct {
 	// held is current, for the goroutines that serve log reads and follows
 	// (heldAssignment): it decides which containers a read may reach. Set
 	// with current (hold), never changed in place.
-	held    atomic.Pointer[model.Assignment]
+	held atomic.Pointer[model.Assignment]
+	// scrubHeld is the scrubber of the held assignment, made once for it
+	// (heldScrubber); under a.mu.
+	scrubHeld heldScrub
+	// pullPWs are the registry passwords opened for pulls since an apply
+	// last took them (notePullPassword), under pullMu.
+	pullMu  sync.Mutex
+	pullPWs []string
 	applied int64       // its generation
 	seen    int64       // highest generation received, applied or rejected
 	pending []api.Event // events not yet delivered
@@ -568,7 +575,10 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	}
 	rep, err := a.Runtime.Apply(ctx, opened)
 	// Docker may quote a value it was given: no secret value goes on.
-	scrub := newScrubber(opened)
+	scrub := newScrubber(opened, a.takePullPasswords()...)
+	if as == a.heldAssignment() {
+		a.scrubHeld = heldScrub{as: as, s: scrub}
+	}
 	err = scrub.err(err)
 	// Recorded whatever the outcome: a failed apply may have pulled some.
 	a.noteImages(rep.Images)

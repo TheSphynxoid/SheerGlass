@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"slices"
+
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/redact"
 )
@@ -17,9 +19,11 @@ type scrubber struct {
 	withhold bool
 }
 
-// newScrubber is the scrubber of an opened assignment's secret values.
-func newScrubber(opened *model.Assignment) scrubber {
-	var values []string
+// newScrubber is the scrubber of an opened assignment's secret values: its
+// containers' secret env values, its backup targets' passwords, and more
+// (the registry passwords opened for its pulls).
+func newScrubber(opened *model.Assignment, more ...string) scrubber {
+	values := slices.Clone(more)
 	if opened != nil {
 		for _, c := range opened.Containers {
 			for _, name := range c.SecretEnv {
@@ -28,20 +32,62 @@ func newScrubber(opened *model.Assignment) scrubber {
 				}
 			}
 		}
+		for _, j := range opened.Backups {
+			for _, t := range j.Targets {
+				values = append(values, t.Password)
+			}
+		}
 	}
 	return scrubber{set: redact.New(values...)}
 }
 
+// heldScrub is the scrubber of one held assignment, made once for it.
+type heldScrub struct {
+	as *model.Assignment
+	s  scrubber
+}
+
 // heldScrubber is the scrubber of the assignment the node holds, for the
-// containers' errors in a report between applies. It opens the assignment,
-// so toStates asks for it only when an error is there to scrub; one that
-// does not open withholds every text. Callers hold a.mu (the key ring).
+// containers' errors in a report between applies: the one its apply made,
+// or one made from it once, opening it (toStates asks only when an error is
+// there to scrub). One that does not open withholds every text. Callers
+// hold a.mu (the key ring, a.scrubHeld).
 func (a *Agent) heldScrubber() scrubber {
-	opened, err := a.openAssignment(a.heldAssignment())
-	if err != nil {
-		return scrubber{withhold: true}
+	held := a.heldAssignment()
+	if held != nil && a.scrubHeld.as == held {
+		return a.scrubHeld.s
 	}
-	return newScrubber(opened)
+	opened, err := a.openAssignment(held)
+	s := scrubber{withhold: true}
+	if err == nil {
+		s = newScrubber(opened)
+	}
+	a.scrubHeld = heldScrub{as: held, s: s}
+	return s
+}
+
+// notePullPassword records a registry password opened for a pull, for the
+// scrubber of the apply it serves (takePullPasswords). Safe from any
+// goroutine.
+func (a *Agent) notePullPassword(pw string) {
+	if pw == "" {
+		return
+	}
+	a.pullMu.Lock()
+	defer a.pullMu.Unlock()
+	if !slices.Contains(a.pullPWs, pw) {
+		a.pullPWs = append(a.pullPWs, pw)
+	}
+}
+
+// takePullPasswords returns the registry passwords opened since it last ran,
+// and forgets them.
+func (a *Agent) takePullPasswords() []string {
+	a.pullMu.Lock()
+	defer a.pullMu.Unlock()
+	out := a.pullPWs
+	a.pullPWs = nil
+	return out
 }
 
 // noScrub is for states whose errors are never sent (the watcher's shape).
