@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -454,14 +455,16 @@ func TestKeepHeads(t *testing.T) {
 // can't is told of.
 func TestServerThatRestartsMovesItsKey(t *testing.T) {
 	defer func() { timeNow = time.Now }()
-	now := time.Now()
-	timeNow = func() time.Time { return now }
+	// The server's loop reads the time while the test moves it.
+	var nowNanos atomic.Int64
+	nowNanos.Store(time.Now().UnixNano())
+	timeNow = func() time.Time { return time.Unix(0, nowNanos.Load()) }
 	b := newBox(t)
 	b.move(t)
 	period := func() int64 { return b.int(t, `SELECT MAX(epoch) FROM audit_epochs`) }
 	first := period()
 	life := func(c box, long time.Duration) {
-		clk := clock.NewFake(now)
+		clk := clock.NewFake(timeNow())
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { defer close(done); c.l.KeepMoving(ctx, clk, nil) }()
@@ -469,7 +472,7 @@ func TestServerThatRestartsMovesItsKey(t *testing.T) {
 		for range int(long / time.Minute) {
 			clk.BlockUntil(1)
 			clk.Advance(time.Minute)
-			now = now.Add(time.Minute)
+			nowNanos.Add(int64(time.Minute))
 		}
 		clk.BlockUntil(1)
 		cancel()
@@ -485,7 +488,7 @@ func TestServerThatRestartsMovesItsKey(t *testing.T) {
 
 	// A shorter life still: it is told of, and not by a server that has just
 	// begun.
-	now = now.Add(49 * time.Hour)
+	nowNanos.Add(int64(49 * time.Hour))
 	said := logged(t, func() { life(b.forgetful(), time.Minute) })
 	if period() != first+1 || !strings.Contains(said, "has not moved for 4") {
 		t.Errorf("period %d; the journal says %q", period(), said)
@@ -501,7 +504,7 @@ func TestServerThatRestartsMovesItsKey(t *testing.T) {
 
 	// A first key too.
 	n := openBox(t, t.TempDir())
-	now = time.Now().Add(26 * time.Hour)
+	nowNanos.Store(time.Now().Add(26 * time.Hour).UnixNano())
 	life(n, 3*time.Minute)
 	if n.int(t, `SELECT COUNT(*) FROM audit_epochs`) != 1 {
 		t.Error("a database from yesterday got no first key")
