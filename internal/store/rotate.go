@@ -150,7 +150,7 @@ func (s *Store) RotateStep(ctx context.Context, rows int) (left int64, err error
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var stuck []string
-	err = s.Tx(ctx, func(tx *Store) error {
+	step := func(tx *Store) error {
 		ids, err := tx.rotatedKeys(ctx)
 		if err != nil {
 			return err
@@ -183,7 +183,16 @@ func (s *Store) RotateStep(ctx context.Context, rows int) (left int64, err error
 		// that none names.
 		left, stuck, err = tx.finishPass(ctx, r, ids)
 		return err
-	})
+	}
+	// A server that writes all the time can keep the write lock from a step
+	// for longer than the busy timeout: the step is tried again, a few
+	// times, and it never holds the lock long itself.
+	for try := 0; ; try++ {
+		stuck = nil
+		if err = s.Tx(ctx, step); err == nil || !Transient(err) || ctx.Err() != nil || try == 5 {
+			break
+		}
+	}
 	if err != nil {
 		return 0, fmt.Errorf("store: rotate the data keys: %w", err)
 	}
