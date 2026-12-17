@@ -65,9 +65,10 @@ type Risk struct {
 // error means the request could not be judged (the store failed), not that
 // it is refused: a request its method would refuse anyway (a body that does
 // not parse, an unknown app) is not risky, since it does nothing. The one
-// exception is a request that holding would itself put in the wrong place (a
-// password in an image): the rule returns a *ServiceError, and the gate
-// answers with it.
+// exception is a *ServiceError, which answers the request at once: a request
+// that holding would itself put in the wrong place (a password in an image),
+// or a name that could become an app again before the method runs, is refused
+// here, not let through as not risky.
 type RiskRule func(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error)
 
 // always makes a rule that holds every request of its method.
@@ -277,27 +278,60 @@ func deployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk
 	if !decodeBody(req, &body) {
 		return Risk{}, nil
 	}
-	sp, err := spec.Parse([]byte(body.Spec))
-	if err != nil {
+	app := req.Path["app"]
+	sp, specErr := spec.Parse([]byte(body.Spec))
+	if specErr != nil && !body.NewApp {
 		return Risk{}, nil
 	}
-	app := req.Path["app"]
-	sc, err := s.ruleScope(ctx, a, authz.Deploy)
-	if sc == nil || err != nil {
+	// new_app is judged whatever the spec is: no request for one goes by
+	// unapproved.
+	fresh, err := s.checkNewApp(ctx, s.st, a, app, body.NewApp)
+	if err != nil {
 		return Risk{}, err
+	}
+	if specErr != nil {
+		return Risk{}, serviceErr(KindInvalid, "%s", specErr)
 	}
 	// Refused here, not only by the deploy: the hold's summary and the audit
 	// log name the image.
-	prev, _, err := replacedSpec(ctx, sc, app)
-	if err != nil {
+	if sc, err := s.ruleScope(ctx, a, authz.Deploy); err != nil {
 		return Risk{}, err
+	} else if sc != nil {
+		prev, _, err := replacedSpec(ctx, sc, app)
+		if err != nil {
+			return Risk{}, err
+		}
+		if msg, err := newImagesRefusal(ctx, sc, app, prev, sp, body.Images); err != nil {
+			return Risk{}, err
+		} else if msg != "" {
+			return Risk{}, serviceErr(KindInvalid, "%s", msg)
+		}
 	}
-	if msg, err := newImagesRefusal(ctx, sc, app, prev, sp, body.Images); err != nil {
+	r, err := s.deployRisk(ctx, a, app, "deploy", sp, body.Images)
+	if err != nil || !fresh {
+		return r, err
+	}
+	// Whoever approves it must see that it makes an app, and whose name that
+	// was. Asking for one (new_app) is always held.
+	r.Risky = r.Risky || body.NewApp
+	makes := "this makes a new app"
+	var fs []formerApp
+	if sc, err := s.ruleScope(ctx, a, authz.AppRead); err != nil {
 		return Risk{}, err
-	} else if msg != "" {
-		return Risk{}, serviceErr(KindInvalid, "%s", msg)
+	} else if sc != nil {
+		if fs, err = s.hadName(ctx, sc, s.st, a, app); err != nil {
+			return Risk{}, err
+		}
 	}
-	return s.deployRisk(ctx, a, app, "deploy", sp, body.Images)
+	for _, f := range fs {
+		makes += fmt.Sprintf("; its name was another app's before: %s", f)
+	}
+	head := "deploy " + app + ": "
+	if rest := strings.TrimPrefix(r.Summary, head); rest != "" {
+		makes += "; " + rest
+	}
+	r.Summary = head + makes
+	return r, nil
 }
 
 func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
@@ -891,8 +925,11 @@ func setSecretRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (R
 	app, name := req.Path["app"], req.Path["name"]
 	r := secretWriteRule(req, app, app == backup.PlatformApp,
 		"set the secret "+name+" of the platform itself")
-	if r.Risky || app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
+	if app == backup.PlatformApp || checkApp(app) != nil || checkSecretName(name) != nil {
 		return r, nil
+	}
+	if err := s.oldName(ctx, s.st, a, app); err != nil || r.Risky {
+		return r, err
 	}
 	sc, err := s.ruleScope(ctx, a, authz.SecretsWrite)
 	if sc == nil || err != nil {

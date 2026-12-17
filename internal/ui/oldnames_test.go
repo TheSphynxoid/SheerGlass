@@ -1,0 +1,93 @@
+package ui
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+)
+
+// renamedFixture has storefront deployed and renamed to shop.
+func renamedFixture(t *testing.T) (*secretsFixture, api.Actor) {
+	t.Helper()
+	f := newSecretsFixture(t)
+	ctx, owner := context.Background(), api.OwnerActor(fixtureOrg, api.SourceUI)
+	if _, err := f.svc.Deploy(ctx, owner, "storefront", api.DeployRequest{Spec: oldNameSpec("storefront")}); err != nil {
+		t.Fatal(err)
+	}
+	markDeployed(t, f, "storefront")
+	if _, err := f.svc.RenameApp(ctx, owner, "storefront", api.RenameRequest{Name: "shop"}); err != nil {
+		t.Fatal(err)
+	}
+	return f, owner
+}
+
+func oldNameSpec(name string) string {
+	return "name: " + name + "\nservices:\n  site:\n    image: nginx:1.27\n"
+}
+
+// Every page and action of an app answers its former name with its name now,
+// those on the organisation (rename, move) too, and changes nothing.
+func TestOldNamePages(t *testing.T) {
+	f, owner := renamedFixture(t)
+	n := 0
+	for _, rt := range routes {
+		if !strings.Contains(rt.Pattern, "{app}") {
+			continue
+		}
+		n++
+		path := strings.NewReplacer("{app}", "storefront", "{id}", "r-1", "{resource}", "db", "{volume}", "media", "{job}", "nightly").Replace(rt.Pattern)
+		var code int
+		var b string
+		if rt.Method == http.MethodGet {
+			res := f.get(t, f.client, path, nil)
+			code, b = res.StatusCode, body(t, res)
+		} else {
+			res := f.post(t, path, url.Values{"name": {"x"}, "spec": {oldNameSpec("storefront")}})
+			code, b = res.StatusCode, body(t, res)
+		}
+		if code != http.StatusNotFound || !strings.Contains(b, `"storefront" was renamed to "shop" on `) {
+			t.Errorf("%s %s = %d %.200s", rt.Method, path, code, b)
+		}
+	}
+	if n < 20 {
+		t.Errorf("only %d routes with {app}", n)
+	}
+	if as, err := f.svc.Apps(context.Background(), owner); err != nil || strings.Contains(strings.Join(appNames(as), " "), "storefront") {
+		t.Errorf("apps %v, %v", appNames(as), err)
+	}
+}
+
+// The Apps page's Deploy under a former name offers no confirmation until a
+// second app is asked for; the preview says that it makes one.
+func TestDeployDialogUnderAnOldName(t *testing.T) {
+	f, owner := renamedFixture(t)
+	form := url.Values{"spec": {oldNameSpec("storefront")}}
+	b := body(t, f.post(t, "/deploy", form))
+	if !strings.Contains(b, "&#34;storefront&#34; was renamed to &#34;shop&#34; on ") || !strings.Contains(b, `name="new_app"`) || previewConfirm(b) != "" {
+		t.Fatal("the preview under a former name does not say so, or offers to deploy it")
+	}
+	form.Set("new_app", "yes")
+	b = body(t, f.post(t, "/deploy", form))
+	digest := previewConfirm(b)
+	if digest == "" || !strings.Contains(b, "This makes a new app, storefront.") {
+		t.Fatal("the preview of a second app does not say what it makes, or offers no confirmation")
+	}
+	// The box unticked after the preview: previewed again, nothing made.
+	body(t, f.post(t, "/deploy", url.Values{"spec": form["spec"], "confirm": {digest}}))
+	if _, err := f.svc.App(context.Background(), owner, "storefront"); err == nil {
+		t.Fatal("a second app was made without the box ticked")
+	}
+	form.Set("confirm", digest)
+	if res := f.post(t, "/deploy", form); !strings.Contains(body(t, res), "Deploying as ") {
+		t.Errorf("deploy: %d", res.StatusCode)
+	}
+	// A name nobody had: no question, but the preview says it too.
+	b = body(t, f.post(t, "/deploy", url.Values{"spec": {oldNameSpec("fresh")}}))
+	if !strings.Contains(b, "This makes a new app, fresh.") || strings.Contains(b, `name="new_app"`) || previewConfirm(b) == "" {
+		t.Error("the preview of a new app")
+	}
+}

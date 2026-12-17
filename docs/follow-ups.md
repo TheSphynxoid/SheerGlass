@@ -1672,7 +1672,21 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   (its id and data name) is made before its spec is resolved, since its
   names and data paths depend on it; a deploy refused after that (a bad
   resolve, a clash, a full or exposed check) leaves an apps row with no
-  spec. It holds no objects and no data; its next deploy reuses it.
+  spec. It holds no objects and no data; its next deploy reuses it. Under
+  another app's former name it counts as no app, unless the deploy that left
+  it asked for a new one (`new_app`).
+- **A rename inside another request's window can still make a second app.**
+  While a first deploy, secret or override for `fresh` runs, somebody makes an
+  app `fresh` and renames it: the first request then makes `fresh` again,
+  since it asked for former names before that. Likewise a rename onto a name
+  whose app is being made with `new_app` at that moment takes the name, and
+  that deploy is refused. Fix: ask again in the transaction that makes the
+  row.
+- **An agent's sign-in limited to an app by its former name is not told.**
+  `login --agent --app <former name>` ends on the consent page with "The agent
+  asked for an app you cannot give it access to", as for an unknown app: that
+  text never tells which apps exist. Fix: say the name now to a person who may
+  read the app.
 - **The web UI does not show an import's progress.** An import from the
   Resources section answers with its request id and points at the audit
   log, where `import.request` and its result land; `sheerglass resource
@@ -1698,11 +1712,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## `sheerglass self-update` (v0.19.0)
 
-- **No reminder through the public address.** The server tells its version
-  in a header on the private listener only, so a CLI that uses the public
-  hostname never hears it: no reminder, no `auto`, and no "newer than your
-  server" from `self-update`. `sheerglass self-update` works there as
-  everywhere.
 - **An older CLI refuses `self_update` in `cli.yaml`**, as it refuses every
   key it does not know. After going back to a release before v0.19.0, the
   line has to be removed by hand.
@@ -1734,6 +1743,35 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   hour per address without a token. Many people behind one address could
   reach that. `internal/release` can download from the files' plain
   addresses, as it does for the security notice.
+
+## Fresh documents for agents (v0.19.0)
+
+- **A CLI from before v0.19.0 still prints its own documents** and says
+  nothing about their age, and no server can change that. Update it once by
+  hand.
+- **The documents' text tells a careful reader the release.** On the public
+  address nobody who isn't signed in is told the version, but the documents are
+  the same for everybody: the newest row of docs/releasing.md, the README's
+  status line and any sentence about a new command show about which release
+  runs, and the fingerprint can be compared with that of a published release.
+  The web UI's files do the same: the sign-in page loads them, and their
+  addresses hold a hash of their content.
+  Fix: serve strangers only what they need to sign in, if it ever matters.
+- **Every command but `docs` sends the saved token to the server that
+  `--server` names,** whichever it is. People use two addresses for one
+  server, the private and the public one, so a command can't tell another
+  server from another address. Somebody who names a wrong server gives it the
+  token. Fix: keep in `cli.yaml` for which addresses a token is, or let the
+  server name its addresses.
+- **Ctrl-C while an agent's token is renewed can take up to 30 seconds** if
+  the server has the old token and doesn't answer: the answer is the only copy
+  of the new one. A program that is killed loses it, and the agent has to sign
+  in again.
+- **An agent that uses a person's own token is taken for that person,** so
+  it gets no line about an old CLI when stderr is no terminal. Agents are
+  told to use `sheerglass login --agent`.
+- **The test that a new command is in the list of changes looks at commands,
+  not at flags**, and not at `sheerglassd`'s commands.
 
 ## Notifications (v0.18.0)
 

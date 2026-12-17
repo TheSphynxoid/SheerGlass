@@ -43,7 +43,7 @@ func (c *CLI) platformHosts(ctx context.Context, args []string) error {
 		return t.Flush()
 	}
 	if len(pos) != 2 || *jsonOut {
-		return f.usageError()
+		return unknownSub(pos, f.usageError(), "assign", "unassign")
 	}
 	host := pos[1]
 	switch pos[0] {
@@ -79,5 +79,5 @@ func (c *CLI) platformHosts(ctx context.Context, args []string) error {
 		fmt.Fprintf(c.Stdout, "%s is no longer assigned\n", host)
 		return nil
 	}
-	return f.usageError()
+	return unknownSub(pos, f.usageError())
 }

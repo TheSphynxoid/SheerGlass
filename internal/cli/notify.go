@@ -28,7 +28,7 @@ func (c *CLI) notify(ctx context.Context, args []string) error {
 	case "unmute":
 		return c.notifyUnmute(ctx, args[1:])
 	}
-	return errors.New("usage: sheerglass " + notifyUsage)
+	return unknownSub(args, errors.New("usage: sheerglass "+notifyUsage))
 }
 
 // channelCmds is the set of channels the channel commands act on: the
@@ -75,7 +75,7 @@ func (c *CLI) notifyChannels(ctx context.Context, k channelCmds, args []string) 
 		return err
 	}
 	if len(pos) != 0 {
-		return f.usageError()
+		return unknownSub(pos, f.usageError())
 	}
 	cl, err := c.client(f)
 	if err != nil {
@@ -272,7 +272,7 @@ func (c *CLI) notifyRules(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pos) != 0 {
-		return f.usageError()
+		return unknownSub(pos, f.usageError())
 	}
 	cl, err := c.client(f)
 	if err != nil {

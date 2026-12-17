@@ -14,10 +14,16 @@ does.
   sends only the fields of the server's version (check `GET /v1/info`).
 - A token goes in `Authorization: Bearer <token>`.
 - A success is `200` with a JSON body, or `204` with none.
-- On the private listener, a success for a token that an organisation,
-  account or operator route admits carries the server's version in
-  `Sheerglass-Server-Version`. A refusal never does, and the public entry
-  never does.
+- Every answer under `/v1/` has `Cache-Control: no-store`.
+- A success for a token that an organisation, account or operator route
+  admits carries the server's version in `Sheerglass-Server-Version`, on both
+  listeners. A refusal never does, so nobody learns the version without a
+  valid token.
+- `GET /llms.txt` and the documents it links need no token. This page,
+  `llms.txt` and the guide begin with one line that names their release and a
+  fingerprint of the documents' text. On the public entry a caller without a
+  valid token or a browser that is signed in gets only the fingerprint, and `/docs/changes.md` (what changed
+  in each release) answers `401`.
 
 ## Errors
 
@@ -39,7 +45,7 @@ message.
 | `invalid` | 400 | The request is malformed, or refused as it stands. |
 | `unauthenticated` | 401 | No valid token. |
 | `forbidden` | 403 | The token may not do this. |
-| `not_found` | 404 | What the request names does not exist, or is outside the caller's reach (the two answer alike). |
+| `not_found` | 404 | What the request names does not exist, or is outside the caller's reach (the two answer alike). With `renamed_to` in the body, the name is an app's former one and nothing was done: `renamed_to` is the app's name now, or empty when the name was several apps' or the app was moved to another organisation (`error` says which); see [An app's former name](agents.md#an-apps-former-name). Only who may read the app is told. |
 | `conflict` | 409 | The current state refuses the request. |
 | `gone` | 410 | The other side of a transfer stopped reading. |
 | `too_large` | 413 | The body is over its limit. |
@@ -82,8 +88,9 @@ v0.16.x or older sends no `code`; a client then has only the status.
 - `routes` lists every route the listener that answered serves, as
   `METHOD /pattern`. Before using a route newer than the oldest server it
   talks to, a client checks it is listed. A listener answers a route it does
-  not serve with `404` and code `unknown_route`; the CLI then says the
-  server is likely older than it.
+  not serve with `404` and code `unknown_route`; the CLI then asks
+  `GET /v1/info` and says which of the two is older.
+  [changes.md](changes.md) says what each release changed.
 
 ## The reference
 

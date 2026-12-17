@@ -698,19 +698,45 @@ func TestExpireLooksAgainUnderTheLock(t *testing.T) {
 
 // Whoever follows a request must not read that the one before it failed.
 func TestARequestDoesNotMarkTheOneBefore(t *testing.T) {
-	h := newHarness(t)
-	old := upgrade.Status{State: upgrade.StateFetching, To: "v0.5.1", At: h.u.now().Add(time.Hour)}
-	h.writeStatus(t, old)
-	src := h.u.source
-	h.u.source = func() (releaseClient, string, error) {
-		if s := h.status(t); *s != old {
-			t.Errorf("status while the request is taken = %+v", s)
+	for _, at := range []time.Duration{-2 * time.Hour, 30 * 24 * time.Hour} {
+		h := newHarness(t)
+		old := upgrade.Status{State: upgrade.StateFetching, To: "v0.5.1", At: h.u.now().Add(at)}
+		h.writeStatus(t, old)
+		src := h.u.source
+		h.u.source = func() (releaseClient, string, error) {
+			if s := h.status(t); *s != old {
+				t.Errorf("status while the request is taken = %+v", s)
+			}
+			return src()
 		}
-		return src()
+		h.request(t, `{"version":"v0.5.1"}`)
+		if err := h.u.request(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	h.request(t, `{"version":"v0.5.1"}`)
-	if err := h.u.request(context.Background()); err != nil {
-		t.Fatal(err)
+}
+
+// The clock is set back while an upgrade runs, so its status is dated in the
+// future and says nothing. The lock still keeps a second one out, and the
+// first one's status is left to it.
+func TestNoSecondUpgradeWithTheClockSetBack(t *testing.T) {
+	for _, state := range []string{upgrade.StateFetching, upgrade.StateVerified, upgrade.StateUpgrading} {
+		h := newHarness(t)
+		running := upgrade.Status{State: state, From: "v0.5.0", To: "v0.5.1", At: h.u.now()}
+		h.writeStatus(t, running)
+		set := h.u.now().Add(-time.Hour)
+		h.u.now = func() time.Time { return set }
+		h.u.lock = func() (func(), error) { return nil, errors.New("another upgrade is already running on this box") }
+		for _, body := range []string{`{"version":"v0.6.0"}`, `{"version":"v0.5.1","auto":true}`, `garbage`} {
+			h.request(t, body)
+			if err := h.u.request(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			h.requestGone(t)
+		}
+		if s := h.status(t); len(h.src.fetched) != 0 || len(h.execs) != 0 || *s != running {
+			t.Errorf("%s: fetched %v, started %d, status %+v", state, h.src.fetched, len(h.execs), s)
+		}
 	}
 }
 

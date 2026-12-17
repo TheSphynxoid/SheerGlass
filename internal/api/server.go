@@ -193,6 +193,8 @@ func (s *Server) Service() *Service { return s.service }
 func (s *Server) Handler() http.Handler {
 	h := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// The answers are one caller's and of one moment.
+		w.Header().Set("Cache-Control", "no-store")
 		if s.public {
 			r = r.WithContext(WithPublic(r.Context()))
 		}
@@ -376,8 +378,8 @@ func (s *Service) Info(ctx context.Context, a Actor) (Info, error) {
 }
 
 // ServerVersionHeader carries the server's version, which the CLI compares
-// with its own. Only a caller with a valid token gets it, only with an answer
-// that is no refusal, and never on the public listener.
+// with its own. Only a caller with a valid token gets it, on either listener,
+// and only with an answer that is no refusal.
 const ServerVersionHeader = "Sheerglass-Server-Version"
 
 type handler func(w http.ResponseWriter, r *http.Request, p principal)
@@ -408,7 +410,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 		if a.check == CheckApp {
 			app = r.PathValue("app")
 		}
-		refuse := func(permission string, code int, msg string) {
+		refuse := func(permission string, code int, body ErrorBody) {
 			if a.isWrite() {
 				org := p.org
 				if org == "" {
@@ -419,7 +421,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 					return
 				}
 			}
-			writeError(w, code, msg)
+			writeJSON(w, code, body)
 		}
 		if p.kind == kindBox && !slices.Contains(boxRoutes, pattern) {
 			// The box token reaches the upgrade path's routes only.
@@ -431,7 +433,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 			return
 		}
 		if p.org == "" && !platform {
-			refuse(first, http.StatusForbidden, errNoOrg.Message)
+			refuse(first, http.StatusForbidden, ErrorBody{Error: errNoOrg.Message, Code: CodeForbidden})
 			return
 		}
 		check := func() (string, error) { return s.admits(ctx, p.as(ctx), a, app) }
@@ -441,13 +443,24 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 			check = func() (string, error) { return "operator", needOperator(p.as(ctx)) }
 		}
 		if permission, err := check(); err != nil {
+			err = s.orOldName(ctx, p.as(ctx), app, err)
 			if code, _ := ErrorStatus(err); code == http.StatusInternalServerError {
 				internalError(w, err)
 				return
 			}
 			code, msg := refusal(err, permission)
-			refuse(permission, code, msg)
+			body := ErrorBody{Error: msg, Code: statusCode(code)}
+			if IsOldName(err) {
+				_, body = errorAnswer(err)
+			}
+			refuse(permission, code, body)
 			return
+		}
+		if name := r.PathValue("app"); name != "" && !checksOldName[rt.method] {
+			if err := s.oldName(ctx, s.st, p.as(ctx), name); err != nil {
+				serviceError(w, err)
+				return
+			}
 		}
 		r = r.WithContext(ctx)
 		if p.kind == kindAgent {
@@ -457,7 +470,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 				return
 			}
 		}
-		s.tellVersion(w, r)
+		s.tellVersion(w)
 		h(w, r, p)
 	}
 }
@@ -465,10 +478,18 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 // tellVersion puts the server's version on the answer to a caller whose
 // token and rights were checked. If the handler refuses the request after
 // all, writeJSON takes it off again.
-func (s *Server) tellVersion(w http.ResponseWriter, r *http.Request) {
-	if s.version != "" && !s.public && !IsPublic(r.Context()) {
+func (s *Server) tellVersion(w http.ResponseWriter) {
+	if s.version != "" {
 		w.Header().Set(ServerVersionHeader, s.version)
 	}
+}
+
+// SignedIn reports whether r carries a valid token, other than a node's: who
+// may know the server's version on the public listener. Whatever goes wrong
+// is a no.
+func (s *Server) SignedIn(r *http.Request) bool {
+	p, err := s.authenticate(r.Context(), bearer(r))
+	return err == nil && p.kind != kindNode
 }
 
 // admits checks actor against a route's access a, on app for an app
@@ -519,7 +540,7 @@ func (s *Server) account(h handler) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "forbidden: this needs your own sign-in token (sheerglass login)")
 			return
 		}
-		s.tellVersion(w, r)
+		s.tellVersion(w)
 		h(w, r.WithContext(audit.WithSource(r.Context(), audit.SourceCLI)), p)
 	}
 }

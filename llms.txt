@@ -3,12 +3,17 @@
 > A self-hosted platform that deploys the owner's apps from a spec file
 > (`sheerglass.yaml`) onto their own machines. sheerglassd is the control
 > plane: API, web UI, SQLite, secrets vault and a hash-chained audit log. It
-> listens on the box's Tailscale address. sheerglass-agent runs on each
-> machine and drives Docker. sheerglass is the owner's CLI.
+> listens on a private address (a Tailscale one, say) and, if its owner turns
+> that on, on a public one. sheerglass-agent runs on each machine and drives
+> Docker. sheerglass is the owner's CLI.
 
-Every SheerGlass box serves these docs, for the release it runs, at
-http://<box>:7700/llms.txt (tailnet only, no sign-in), and the CLI prints
-them offline with `sheerglass docs`.
+Every SheerGlass box serves these docs, for the release it runs, at /llms.txt
+on its private address and, if it has one, its public address, without a
+sign-in. `sheerglass docs` prints the docs of the server in use.
+
+Did you read these docs before? Don't work from memory: they change with each
+release. `sheerglass docs changes --since <the release you know>` says what is
+different now. See [Stay up to date](docs/agents.md#stay-up-to-date).
 
 To operate SheerGlass (deploy, env and secrets, imports, backups, upgrades),
 read docs/agents.md first. It is enough on its own and is kept in step with the
@@ -29,6 +34,7 @@ See [Agent access](docs/agents.md#agent-access).
 ## Operating
 
 - [Operating guide for agents](docs/agents.md): rules, workflows and commands
+- [What changed](docs/changes.md): for each release, what you must do differently (on a public address, for whoever is signed in)
 - [Agent access](docs/agents.md#agent-access): `sheerglass login --agent`, grants, revoking
 - [Runs, jobs and copying files out](docs/agents.md#runs-jobs-and-copying-files-out): one-off commands, scheduled jobs and `sheerglass cp`
 - [DNS and domains](docs/agents.md#cloudflare-zones): managed Cloudflare zones, and changing an app's domain with `sheerglass domain set` (see [An app's domain](docs/agents.md#an-apps-domain)), and listing or deleting the DNS records SheerGlass created with `sheerglass dns list` and `sheerglass dns delete` (see [DNS records and tunnel routes](docs/agents.md#dns-records-and-tunnel-routes))

@@ -365,13 +365,69 @@ func TestBannerForAnAgent(t *testing.T) {
 		}
 	}()
 	var b string
-	// One page may be read while the poll comes in: wait for both of its parts.
-	testwait.For(t, "the banner and the panel", func() bool {
+	testwait.For(t, "the banner", func() bool {
 		b = html.UnescapeString(f.page(t, "/settings/updates"))
-		return strings.Contains(b, bannerTag) && strings.Contains(b, "Node nas: its agent runs v0.4.4")
+		return strings.Contains(b, bannerTag)
 	})
-	if !strings.Contains(b, "Node nas: its agent has a known security problem (high).") || strings.Contains(b, "No known problem") {
+	// The same page, also one read while the poll came in.
+	if !strings.Contains(b, "Node nas: its agent has a known security problem (high).") ||
+		!strings.Contains(b, "Node nas: its agent runs v0.4.4") || strings.Contains(b, "No known problem") {
 		t.Errorf("the page:\n%s", b)
+	}
+}
+
+// The banner and the panel of one page say the same, also while an agent's
+// poll changes the answer: each page is read while a poll comes in, of an
+// agent with the problem and of one without it in turn.
+func TestBannerAndPanelAgree(t *testing.T) {
+	for _, path := range []string{"/settings/updates", "/platform"} {
+		t.Run(path, func(t *testing.T) {
+			f := flawedFixture(t, "v0.4.5", nil, "v0.4.5")
+			join, err := api.CreateJoinToken(context.Background(), f.st, f.log, fixtureOrg, "sheerglass", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := api.NewClient(f.hs.URL, "").Register(context.Background(), join, api.NodeInfo{Name: "nas", Arch: "amd64", CPUs: 4, MemoryMB: 8192}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			round := func(version string) (banner bool) {
+				ctx, cancel := context.WithCancel(context.Background())
+				req, err := http.NewRequestWithContext(ctx, "GET", f.hs.URL+"/v1/nodes/"+resp.NodeID+"/assignment?version="+version, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+resp.NodeToken)
+				polled := make(chan struct{})
+				defer func() { cancel(); <-polled }()
+				go func() {
+					defer close(polled)
+					if res, err := http.DefaultClient.Do(req); err == nil {
+						res.Body.Close()
+					}
+				}()
+				b := html.UnescapeString(f.page(t, path))
+				banner = strings.Contains(b, bannerTag)
+				if panel := strings.Contains(b, "Node nas: its agent runs v0.4.4"); banner != panel {
+					t.Fatalf("one page: the banner names a problem: %v, the panel: %v", banner, panel)
+				}
+				return banner
+			}
+			rounds, with, without := 0, false, false
+			testwait.For(t, "a page with the problem and one without it", func() bool {
+				for range 20 {
+					for _, v := range []string{"v0.4.4", "v0.4.5"} {
+						if round(v) {
+							with = true
+						} else {
+							without = true
+						}
+					}
+				}
+				rounds++
+				return rounds >= 2 && with && without
+			})
+		})
 	}
 }
 

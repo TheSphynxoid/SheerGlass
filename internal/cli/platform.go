@@ -39,12 +39,13 @@ func (c *CLI) platform(ctx context.Context, args []string) error {
 		if len(args) > 1 && args[1] == "channels" {
 			return c.notifyChannels(ctx, boxChannelCmds, args[2:])
 		}
+		args = args[1:]
 	case "cleanup":
 		return c.platformCleanup(ctx, args[1:])
 	case "secret":
 		return c.secretScoped(ctx, "platform secret", args[1:], (*api.Client).SetPlatformSecret)
 	}
-	return errors.New("usage: sheerglass " + platformUsage)
+	return unknownSub(args, errors.New("usage: sheerglass "+platformUsage))
 }
 
 // platformOrgs lists every organisation: names, members, apps and their
@@ -123,7 +124,7 @@ func (c *CLI) platformAccounts(ctx context.Context, args []string) error {
 		do = func(cl *api.Client) error { return cl.ResetTOTP(ctx, pos[1], *reason) }
 		done = pos[1] + "'s TOTP is reset and its sessions and tokens ended; it sets TOTP up again with `sheerglass login --confirm`"
 	default:
-		return f.usageError()
+		return unknownSub(pos, f.usageError(), "operator", "unlock", "reset-totp")
 	}
 	if strings.TrimSpace(*reason) == "" {
 		return errNoReason

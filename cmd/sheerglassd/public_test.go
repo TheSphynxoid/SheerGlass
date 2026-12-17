@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -497,9 +498,9 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-// Over the assembled listeners, only the private one tells its version in a
-// header, and only to a caller with a valid token.
-func TestServerVersionStaysOffThePublicListener(t *testing.T) {
+// Over the assembled listeners, a server tells its version in a header to a
+// caller with a valid token only.
+func TestServerVersionOnlyWithAToken(t *testing.T) {
 	old := version
 	version = "v1.2.3"
 	defer func() { version = old }()
@@ -515,19 +516,91 @@ func TestServerVersionStaysOffThePublicListener(t *testing.T) {
 		}
 		return f.get(t, addr, path, hdr).Header.Get(api.ServerVersionHeader)
 	}
-	if got := told(f.private, "/v1/info", f.box); got != "v1.2.3" {
-		t.Errorf("the private listener tells a signed-in caller %q", got)
+	for _, addr := range []string{f.private, f.public} {
+		if got := told(addr, "/v1/info", f.box); got != "v1.2.3" {
+			t.Errorf("%s tells a signed-in caller %q", addr, got)
+		}
 	}
 	for _, path := range []string{"/v1/info", "/v1/status", "/v1/update", "/sign-in", "/llms.txt", "/nope"} {
-		for _, token := range []string{"", "wrong", f.box} {
-			if got := told(f.public, path, token); got != "" {
-				t.Errorf("public GET %s (token %v) tells %q", path, token != "", got)
-			}
-		}
 		for _, token := range []string{"", "wrong"} {
+			if got := told(f.public, path, token); got != "" {
+				t.Errorf("public GET %s without a valid token tells %q", path, got)
+			}
 			if got := told(f.private, path, token); got != "" {
 				t.Errorf("private GET %s without a valid token tells %q", path, got)
 			}
 		}
+	}
+}
+
+// Both listeners serve the documents without a sign-in, as llms.txt and the
+// guide say. The private one names its release to everybody; the public one
+// only to a caller with a valid token. A stranger there gets the fingerprint,
+// in an answer that is the same whatever the release, and not the list of
+// changes.
+func TestDocsTellStrangersNoVersion(t *testing.T) {
+	old := version
+	defer func() { version = old }()
+	type answer struct {
+		code int
+		hdr  http.Header
+		body string
+	}
+	var before map[string]answer
+	// Versions that no document names.
+	for _, running := range []string{"v7.31.4", "v7.31.55"} {
+		version = running
+		f := newPublicFixture(t, "auto")
+		stop := f.serve(t)
+		f.waitUp(t, f.private)
+		f.waitUp(t, f.public)
+		get := func(addr, path, token string) answer {
+			hdr := map[string]string{"X-Forwarded-For": "203.0.113.9"}
+			if token != "" {
+				hdr["Authorization"] = "Bearer " + token
+			}
+			res := f.get(t, addr, path, hdr)
+			b, err := io.ReadAll(res.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Header.Del("Date")
+			return answer{res.StatusCode, res.Header, string(b)}
+		}
+		first := func(a answer) string { s, _, _ := strings.Cut(a.body, "\n"); return s }
+		now := map[string]answer{}
+		for _, path := range []string{"/llms.txt", "/docs/agents.md", "/docs/api.md", "/docs/changes.md"} {
+			if a := get(f.private, path, ""); a.code != http.StatusOK || !strings.HasPrefix(first(a), "> For SheerGlass "+running) {
+				t.Errorf("private GET %s: %d %q", path, a.code, first(a))
+			}
+			if a := get(f.public, path, f.box); a.code != http.StatusOK || !strings.HasPrefix(first(a), "> For SheerGlass "+running) ||
+				!strings.Contains(a.hdr.Get("Cache-Control"), "private") {
+				t.Errorf("public GET %s, signed in: %d %q, %v", path, a.code, first(a), a.hdr)
+			}
+			for who, token := range map[string]string{"stranger": "", "wrong token": "wrong"} {
+				a := get(f.public, path, token)
+				if path == "/docs/changes.md" {
+					if a.code != http.StatusUnauthorized || strings.Contains(a.body, "v0.") || len(a.body) > 200 {
+						t.Errorf("public GET %s, %s: %d %.200q", path, who, a.code, a.body)
+					}
+				} else if a.code != http.StatusOK || !strings.HasPrefix(first(a), "> Fingerprint of the documents: ") {
+					t.Errorf("public GET %s, %s: %d %q", path, who, a.code, first(a))
+				}
+				if strings.Contains(a.body, running) {
+					t.Errorf("public GET %s tells a %s the version", path, who)
+				}
+				for k, v := range a.hdr {
+					if strings.Contains(strings.Join(v, " "), running) || k == "Etag" || k == "Last-Modified" {
+						t.Errorf("public GET %s, %s: header %s: %v", path, who, k, v)
+					}
+				}
+				now[who+path] = a
+			}
+		}
+		stop()
+		if before != nil && !reflect.DeepEqual(before, now) {
+			t.Error("a stranger's answer differs from one release to another with the same documents")
+		}
+		before = now
 	}
 }

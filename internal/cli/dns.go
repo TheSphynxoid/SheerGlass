@@ -22,7 +22,7 @@ func (c *CLI) dns(ctx context.Context, args []string) error {
 			return c.dnsDelete(ctx, args[1:])
 		}
 	}
-	return errors.New("usage: sheerglass dns list [--json] | dns delete <host> [--yes]")
+	return unknownSub(args, errors.New("usage: sheerglass dns list [--json] | dns delete <host> [--yes]"))
 }
 
 // dnsState is how a record is shown: in use, unused, or not managed.

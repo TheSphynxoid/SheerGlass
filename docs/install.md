@@ -2458,11 +2458,13 @@ it is. It sends no token, and it never asks for administrator rights.
   `sheerglass-self-update-old.exe` is there: start that file once, and it
   takes its own name back.
 
-**The reminder.** The server tells its version to whoever is signed in, on
-its private address only. When your `sheerglass` is older, a command that
-worked ends with a line that says so, once a day at most. It never comes
-with `--json` or when the error output is no terminal, as in a pipe or a
-scheduled job. `sheerglass upgrade` also offers to update
+**The reminder.** The server tells its version to whoever is signed in, and
+to nobody else on its public address. When your `sheerglass` is older, a
+command that worked ends with a line that says so, once a day at most. It never
+comes with `--json` or when the error output is no terminal, as in a pipe or a
+scheduled job. An AI agent signed in with `sheerglass login --agent` gets its
+own line, also without a terminal: it is told to ask you before it updates the
+program, and how to read what changed. `sheerglass upgrade` also offers to update
 your `sheerglass` once the server is done. `self_update` in `cli.yaml`
 changes this:
 
@@ -2470,7 +2472,7 @@ changes this:
 |---|---|
 | `remind` | the line above; the default |
 | `auto` | it updates to the server's version, where the line above would come and as seldom. It says so, and Ctrl-C stops it. It gives up when nothing arrives for 10 seconds, and after 5 minutes in any case. The command's exit code stays what it was |
-| `off` | nothing |
+| `off` | nothing, for an agent too |
 
 A `sheerglass` from before v0.19.0 refuses a `cli.yaml` with this key. Remove
 the line before you go back to one; `self-update --to` reminds you.

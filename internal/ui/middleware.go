@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/ui/session"
 )
 
@@ -167,6 +168,21 @@ func cookieValue(r *http.Request) string {
 	return c.Value
 }
 
+// SignedIn reports whether r carries the cookie of a session that still
+// admits its account: who may know the server's version on the public surface.
+// It doesn't keep an idle session alive, and whatever goes wrong is a no.
+func (u *UI) SignedIn(r *http.Request) bool {
+	if u.surface.IsPublic() {
+		r = r.WithContext(api.WithPublic(r.Context()))
+	}
+	sess, err := u.sessions.Valid(r.Context(), cookieValue(r))
+	if err != nil {
+		return false
+	}
+	_, err = u.actorOf(r.Context(), sess)
+	return err == nil
+}
+
 // internalError logs err (which never carries a cookie or token) and
 // answers 500, naming the log line's error id.
 func internalError(w http.ResponseWriter, err error) {
@@ -260,7 +276,13 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 				if need.kind == api.CheckApp {
 					app = r.PathValue("app")
 				}
-				for _, c := range need.checks() {
+				checks := need.checks()
+				if name := r.PathValue("app"); name != "" && app == "" {
+					// A route on the organisation that names an app (rename,
+					// move): its former name is refused too.
+					app, checks = name, append(checks, api.Check{Kind: api.CheckApp, Perm: authz.AppRead})
+				}
+				for _, c := range checks {
 					err := u.svc.Admit(r.Context(), q.actor, c, app)
 					if err == nil {
 						continue
@@ -270,7 +292,7 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 						internalError(w, err)
 						return
 					}
-					if need.isWrite() {
+					if need.isWrite() && !api.IsOldName(err) {
 						permission := string(c.Perm)
 						if c.Kind == api.CheckOperator {
 							permission = "operator"

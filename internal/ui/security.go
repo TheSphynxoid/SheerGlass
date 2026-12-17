@@ -35,7 +35,13 @@ func (u *UI) security(ctx context.Context, a api.Actor) *api.SecurityState {
 
 // securityBanner is the shell's banner for a, nil without a known problem.
 func (u *UI) securityBanner(ctx context.Context, a api.Actor) *components.SecurityBanner {
-	st := u.security(ctx, a)
+	return u.bannerOf(u.security(ctx, a), a)
+}
+
+// bannerOf is the banner for a that says st. A page with the security panel
+// makes its banner of the panel's own st: read a second time, st may have
+// changed (an agent's poll came in), and the page would contradict itself.
+func (u *UI) bannerOf(st *api.SecurityState, a api.Actor) *components.SecurityBanner {
 	if st == nil {
 		return nil
 	}

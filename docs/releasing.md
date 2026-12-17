@@ -51,8 +51,11 @@ refused regardless. `sheerglass upgrade` without `--ssh` (the box upgrades
 itself) has no such flag: it only installs a release newer than the
 running one, and going back is `sheerglass rollback`.
 
-A release adds its row to the table below and names itself in the README's
-**Status** line, in the same commit (`internal/docs` checks the two agree).
+A release adds its row to the table below, names itself in the README's
+**Status** line and has its entry in [changes.md](changes.md), in the same
+commit (`internal/docs` checks that they agree). That entry says what somebody
+who operates SheerGlass must do differently, in a few short lines, or "Nothing
+to do differently."
 
 Released so far:
 
@@ -84,7 +87,8 @@ Released so far:
 | v0.17.3 | An organisation's own settings on the public hostname, no migration. The Settings page and `/v1/settings` (list, read, preview, save) are served on the public listener too, with the settings of scope org only (domain, registry and its login, the agent limits, Cloudflare, backups, sizes), so the owners of a second organisation set their own; Settings shows in the sidebar to whoever may open it (`settings.read`, `app.read` and `org.read`). There a server setting answers as an unknown key and a group of server settings is not offered, the Updates page stays private, and the default organisation's system settings are shown read-only with a note that an operator changes them on the private address (a request there never acts as an operator). Also: a move from the wrong organisation says so (the app is not in the organisation you are signed in to: switch to the app's own with `sheerglass org use`, then move it) instead of calling the app already in the target |
 | v0.17.4 | Security fix for agent approvals, no migration. An agent could word a request so that the approved action ran with a different value from the one shown. An agent's request that names a key twice in one JSON object, also in another case, is now refused (400). It affects v0.13.1 to v0.17.3: upgrade if agents use your organisation. People's own requests are unchanged |
 | v0.18.0 | Notifications and image cleanup. Migration 0023, so a minor release; the upgrade restarts no app container. SheerGlass says when something goes wrong, and when it is right again: a deploy, backup or job failed, a backup missed, a service down, restarting or unhealthy, a node down, a token or the public certificate expiring, a disk filling up, a cleanup failed, a new release. Each person has an inbox (`sheerglass notifications`, the bell in the web UI) and can verify an email address (`sheerglass account email`) and mute kinds. An organisation adds channels (chat and push services, or a signed webhook; `notify channels`) and rules that say who hears what (`notify rules`), with two rules to start from; operators have the box's own channels (`platform notify channels`) and set the mail server (`smtp.*`). Private addresses are refused unless an operator lists the host (`notify.allowed_private_hosts`). Once a node's Docker disk is fuller than `cleanup.threshold`, its agent removes images that SheerGlass pulled and nothing needs, never in the first 7 days (`cleanup.*`, `sheerglass platform cleanup`). Errors are in SheerGlass's own words: what Docker says of a failed container, run or cleanup is replaced by the reason it means and no longer stored, audited or shown, and the errors of backups and imports are kept without secret values. An agent's settings save now waits for approval unless the setting is on a short safe list, and an approval shows where a masked address sends to. An agent's deploy that pins, changes or drops a network's address range (`ipv4_subnet`, `ipv6_subnet`) waits for approval too, and the approval names the network and the range; so does one that changes where a service runs (`placement`, or a node that no longer fits it), one that removes a service, a volume or a database, one that turns backups off or changes their schedule or off-box target, and one that changes a database's version or a volume's `owner`. Changing the host of `registry`, or `registry.username`, needs the pull token again in the same save, from everyone. The Updates page, the CLI and automatic patches find the newest patch of the running minor, also when a newer minor is out. `sheerglassd` refuses a state database from a newer release before it writes anything. CPU figures are right with every version of the metrics collector: from v0.150.0 of it on they were far too low. Upgrade every node's agent: an older one reports no disk use and no restarts, and cleans up nothing |
-| v0.19.0 | Security updates, and secrets encrypted at rest. Migration 0024, so a minor release. **Before you upgrade, make sure that you have the recovery key**: the upgrade's backups no longer hold a copy of the master key, and the older ones lose theirs once `sudo sheerglassd check-recovery-key` has checked the recovery key against it. **Small disks are refused:** the first start encrypts the database, which needs free space beside it of 5.5 times its size, and as much again for the apps on that disk, 1 GB at most (for a database of 100 MB, 1.1 GB free); the upgrade checks this before it changes anything. The control plane pauses meanwhile: the upgrade tries it on a copy first, says how long it will take, and refuses before it stops anything if it can't work or would take over 2 minutes (see "Upgrading" in docs/install.md). Apps keep running. **Before you upgrade a server behind a strict firewall, let it reach `github.com` and `release-assets.githubusercontent.com` as well as `api.github.com`**: the regular check now downloads a file too, and without them the server soon says that it does not know whether it is safe (see "Upgrading to v0.19.0 (security updates)" in docs/install.md). Every release carries a signed list of all security fixes so far, and each server compares its own version with it every 6 hours. A server with a known problem says so until it is updated: a critical alert to the operators and the box channels, a red banner on every page of the private address, and warnings in `sheerglass status` and `sheerglass upgrade`, each with the version that fixes it. "Not known" is a warning, never "safe". A server set up with v0.19.0 or later installs patch releases by itself (`updates.auto_patch`); an existing one keeps its setting. Also: "Check now" on the Updates page and `sheerglass upgrade --check` look for a new release at once; `sheerglass self-update` updates the CLI on your computer, from the signed release; `sheerglass.exe` has its icon, name and version in Windows' file properties; docs/install.md says how to remove SheerGlass from a box, step by step; and an upgrade that was cut off is recognised also after the server's clock was wrong, so the next one can start |
+| v0.18.1 | Fixes, no migration. Upgrade the server and every node's agent: the fix for health checks is in the agent. On Docker 25 to 28, a deploy of a service with a health check waited until it timed out, because those versions list no health; SheerGlass now reads it from the container itself. After the upgrade, deployments still waiting there finish, a service that has been unhealthy for a long time alerts at once, and a `HEALTHCHECK` in an image counts too. A stopped service with a health check alerts once, as down, and no longer as unhealthy as well. SheerGlass needs Docker 25 or newer, and the docs say so; nothing new is refused on an older one. A command, deploy, secret or override under an app's former name does nothing and answers with the name the app has now (still a 404 `not_found`, now with `renamed_to`), so a project or an agent that kept the old name no longer makes a second app by accident. A new app on a name that another app once had needs `--new-app` (`"new_app": true` in the API), which waits for approval when an agent asks; a script that renames an app and deploys a new one under its old name has to add it. Renaming an app back works, also when a refused deploy left its old name behind. `audit --app <former name>` is an error (exit 3) instead of an empty list. An upgrade that was cut off and left a status dated in the future no longer blocks the next one. The Secrets page no longer lists a group for the notification channels |
+| v0.19.0 | Security updates, and secrets encrypted at rest. Migration 0024, so a minor release. **Before you upgrade, make sure that you have the recovery key**: the upgrade's backups no longer hold a copy of the master key, and the older ones lose theirs once `sudo sheerglassd check-recovery-key` has checked the recovery key against it. **Small disks are refused:** the first start encrypts the database, which needs free space beside it of 5.5 times its size, and as much again for the apps on that disk, 1 GB at most (for a database of 100 MB, 1.1 GB free); the upgrade checks this before it changes anything. The control plane pauses meanwhile: the upgrade tries it on a copy first, says how long it will take, and refuses before it stops anything if it can't work or would take over 2 minutes (see "Upgrading" in docs/install.md). Apps keep running. **Before you upgrade a server behind a strict firewall, let it reach `github.com` and `release-assets.githubusercontent.com` as well as `api.github.com`**: the regular check now downloads a file too, and without them the server soon says that it does not know whether it is safe (see "Upgrading to v0.19.0 (security updates)" in docs/install.md). Every release carries a signed list of all security fixes so far, and each server compares its own version with it every 6 hours. A server with a known problem says so until it is updated: a critical alert to the operators and the box channels, a red banner on every page of the private address, and warnings in `sheerglass status` and `sheerglass upgrade`, each with the version that fixes it. "Not known" is a warning, never "safe". A server set up with v0.19.0 or later installs patch releases by itself (`updates.auto_patch`); an existing one keeps its setting. Also: "Check now" on the Updates page and `sheerglass upgrade --check` look for a new release at once; `sheerglass self-update` updates the CLI on your computer, from the signed release; `sheerglass docs` prints the documents of the server in use, which name their release, and `sheerglass docs changes` says what is different since the release an agent knows; `sheerglass.exe` has its icon, name and version in Windows' file properties; docs/install.md says how to remove SheerGlass from a box, step by step; and an upgrade that was cut off is recognised also after the server's clock was wrong, so the next one can start |
 
 ## How a release is built
 
@@ -94,9 +98,11 @@ tests the code (the plain run, the race detector, and the tests tagged
 `sh scripts/release.sh build <tag>`: every binary, `release.json`, the
 security notice and an unsigned `SHA256SUMS`, and checks that servers on
 v0.17.4 and v0.18.0 would take the result (`sh scripts/compat-release.sh`).
+Other jobs run the race detector, and the CLI's tests on Windows and macOS,
+where `sheerglass self-update` replaces a running program.
 
-A second job, the only one that sees the signing key, starts once the owner
-approves. It runs nothing that the build made, because a bad test or dependency
+A last job, the only one that sees the signing key, starts once all of them have
+ended well (`TestPublishWaitsForEveryJob`) and the owner approves. It runs nothing that the build made, because a bad test or dependency
 there could otherwise take the key: it builds the release tool from the tag
 before it fetches the build, unpacks that outside the checkout and takes the
 release's files by name (`TestSigningJobRunsNothingFromTheBuild`). It keeps the
@@ -337,11 +343,13 @@ git switch release/v0.18 && git switch main
    cd ../sg-fix
    ```
 
-   These are the commands of the jobs before `publish` in `.github/workflows/release.yml`;
-   if the tag's own file has others (an older minor has no `test-shards.sh`), run
-   those. Go on only when every tag says `ready`, and
-   read the warnings of `notice-rule`. After a `STOP`, delete both tags
-   (`git tag -d`) and `../sg-fix-check`, correct it, and repeat this step.
+   These are the commands of the jobs before `publish` in
+   `.github/workflows/release.yml`; if the tag's own file has others, run those.
+   Only the job `cli` is missing: it needs Windows and macOS. If the fix touches
+   the CLI, run its two commands on such a computer too. Go on only when every tag
+   says `ready`, and read the warnings of `notice-rule`. After a `STOP`, delete
+   both tags (`git tag -d`) and `../sg-fix-check`, correct it, and repeat this
+   step.
 4. **Push everything at once:**
 
    ```sh
@@ -352,10 +360,15 @@ git switch release/v0.18 && git switch main
    both tags (`git tag -d`) and `../sg-fix-check`, take their commits in, and
    repeat step 3: the old tags don't hold their commits.
 
-   **Approve nothing until the build of every tag is green.** Then approve all of
-   them, the older minor first. A release on its own would name a problem that
-   the other version still has. If a job fails after all, the fix is public
-   without a release, so be quick. "When a release is bad, or a job fails", above,
+   **Approve nothing until every job before `publish` is green, for every tag.**
+   GitHub asks for the approval of a tag only then. Wait until it asks for all of
+   them, and also until the `test` run of both branches is green: it has checks
+   that the release doesn't repeat, such as the one for known vulnerabilities. A
+   red one there is for you to judge. Then approve all of them, the older minor
+   first. A release on its own would name a problem that the other version still
+   has.
+
+   If a job fails after all, the fix is public without a release, so be quick. "When a release is bad, or a job fails", above,
    says whether "Re-run failed jobs" is enough. If the commit must change, delete
    that tag on GitHub and in the clone, and `../sg-fix-check`, correct it, and
    repeat steps 3 and 4 for it. Never delete a release that is published. Leave
@@ -456,63 +469,80 @@ A serious security fix also goes to the minor before the newest, for 30 days.
 
 #### The branch for v0.18
 
-v0.18.0 is from before the security notice, so its branch needs the notice and
-today's release tools first. They change nothing that a server does. Do this on the
-day v0.19.0 is released, when its tag is there:
+The v0.18 releases are from before the security notice, so their branch needs the
+notice and today's release tools first. They change nothing that a server does. Do
+this on the day v0.19.0 is released, when its tag is there, on a Linux machine with
+Go and a C compiler. Run all the blocks in the same shell. The first one begins at
+the newest v0.18 tag, whichever that is:
 
 ```sh
 git clone https://github.com/TheSphynxoid/SheerGlass.git sg-branch && cd sg-branch &&
-git switch -c release/v0.18 v0.18.0 &&
+old=$(git tag -l 'v0.18.*' --sort=-v:refname | head -n 1) &&
+next=v0.18.$((${old##*.} + 1)) &&
+git switch -c release/v0.18 "$old" &&
 git checkout v0.19.0 -- \
   .github/workflows/release.yml .github/workflows/test.yml \
   scripts/release.sh scripts/compat-release.sh scripts/advisory.sh \
-  tools/releasesign docs.go \
+  scripts/test-shards.sh internal/store/storetest/storetest.go \
+  tools/releasesign tools/testshards docs.go \
   release/security.json release/security-origins.txt \
   internal/release/notice.go internal/release/notice_test.go \
   internal/release/testdata/notice_format1.json internal/release/sign.go &&
-sed -i '/^  # The CLI runs on people/,/^$/d' .github/workflows/test.yml &&
-git add .github/workflows/test.yml &&
+for f in release.yml test.yml; do
+  sed -i -e '/^  # The CLI runs on people/,/^$/d' \
+    -e '/^    needs:/s/, cli\]/]/' .github/workflows/$f
+done &&
+git add .github/workflows &&
+echo "from $old, for $next" &&
 git diff --cached --name-only -- '*.go' ':!tools' ':!*_test.go'
 ```
 
-Instead of v0.18.0, name the newest v0.18 tag, if there is a later one. The last
-command must print these three names and no other:
+After the line with the two versions, it must print these four names and no other:
 
 ```
 docs.go
 internal/release/notice.go
 internal/release/sign.go
+internal/store/storetest/storetest.go
 ```
 
 - `docs.go` builds the list in, `notice.go` reads it, and no program of v0.18 uses
-  either. `sign.go` differs only in its comment.
+  either. `sign.go` differs only in its comment. `storetest.go` is for tests alone:
+  they no longer wait for the disk, and the workflows' time limits count on that.
 - **Never take all of `internal/release`.** Its `fetch.go` is the code that
   downloads an upgrade as root, and v0.19's is another one. If `fetch.go` or any
   other name is printed, start again in a new clone.
-- The `sed` takes out the job for `sheerglass self-update`, which v0.18 doesn't
-  have.
+- The `sed` takes out the job `cli`, for `sheerglass self-update`, which v0.18
+  doesn't have. `publish` then no longer waits for it.
 - `docs/releasing.md` stays v0.18's own and gets only rows. The guide to follow is
   the one on `main`.
 
-Then check, commit, and try the rules as if v0.18.1 were made now. The tag is only
-for the trial and is never pushed:
+Then check, commit, and try the rules as if the next v0.18 release were made now.
+The tag is only for the trial and is never pushed:
 
 ```sh
 go vet ./... && GOOS=linux go vet ./cmd/... ./internal/upgrade/ &&
-  go test ./tools/releasesign/ ./internal/release/ ./internal/docs/ &&
+  go test ./tools/... ./internal/release/ ./internal/docs/ &&
+  sh scripts/test-shards.sh -race ./internal/names 2 &&
   sh scripts/compat-release.sh &&
   git commit -s -m "release: the security notice and today's release tools" &&
-  git tag v0.18.1 && git clone . ../sg-branch-check && cd ../sg-branch-check &&
-  go run ./tools/releasesign patch-rule --tag v0.18.1 &&
-  go run ./tools/releasesign branch-rule --tag v0.18.1 &&
-  go run ./tools/releasesign notice-rule --tag v0.18.1 && echo ready
+  git tag "$next" && git clone . ../sg-branch-check && cd ../sg-branch-check &&
+  go run ./tools/releasesign patch-rule --tag "$next" &&
+  go run ./tools/releasesign branch-rule --tag "$next" &&
+  go run ./tools/releasesign notice-rule --tag "$next" && echo ready
 ```
 
-If it says `ready`, go back, delete the trial and push the branch, by its name
-alone:
+`TestWorkflowsNameWhatIsThere` in it checks that every script and package the
+workflows run has come along. If it names one, v0.19.0's workflows have grown since
+this list was written: start again with that file in the list.
+
+If it says `ready`, run the whole build once, while there is no hurry: the loop of
+step 3 in "The order of a security fix", with `for t in "$next"`, in
+`sg-branch-check`. It needs Docker as well. Then go back,
+delete the trial and push the branch, by its name alone:
 
 ```sh
-cd ../sg-branch && git tag -d v0.18.1 && rm -rf ../sg-branch-check &&
+cd ../sg-branch && git tag -d "$next" && rm -rf ../sg-branch-check &&
   git push origin release/v0.18
 ```
 

@@ -919,12 +919,9 @@ type oauthHandler struct {
 func OAuthHandler(s *Service, issuer func() string) http.Handler {
 	h := &oauthHandler{s: s, issuer: issuer}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /.well-known/oauth-authorization-server", h.serverMetadata)
-	mux.HandleFunc("GET /.well-known/oauth-protected-resource", h.resourceMetadata)
-	mux.HandleFunc("POST /oauth/register", h.register)
-	mux.HandleFunc("POST /oauth/device_authorization", h.device)
-	mux.HandleFunc("POST /oauth/token", h.token)
-	mux.HandleFunc("POST /oauth/revoke", h.revoke)
+	for _, rt := range oauthRoutes {
+		mux.HandleFunc(rt.pattern, func(w http.ResponseWriter, r *http.Request) { rt.h(h, w, r) })
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if !IsPublic(r.Context()) {
@@ -938,6 +935,29 @@ func OAuthHandler(s *Service, issuer func() string) http.Handler {
 		r = r.WithContext(audit.WithSource(r.Context(), SourceOAuth))
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// oauthRoutes is every route OAuthHandler answers.
+var oauthRoutes = []struct {
+	pattern string
+	h       func(*oauthHandler, http.ResponseWriter, *http.Request)
+}{
+	{"GET /.well-known/oauth-authorization-server", (*oauthHandler).serverMetadata},
+	{"GET /.well-known/oauth-protected-resource", (*oauthHandler).resourceMetadata},
+	{"POST /oauth/register", (*oauthHandler).register},
+	{"POST /oauth/device_authorization", (*oauthHandler).device},
+	{"POST /oauth/token", (*oauthHandler).token},
+	{"POST /oauth/revoke", (*oauthHandler).revoke},
+}
+
+// OAuthRoutes lists the patterns OAuthHandler answers, as Routes does the
+// API's.
+func OAuthRoutes() []string {
+	out := make([]string, len(oauthRoutes))
+	for i, rt := range oauthRoutes {
+		out[i] = rt.pattern
+	}
+	return out
 }
 
 // OAuthPrivateHandler is the private listener's answer to /oauth/ and

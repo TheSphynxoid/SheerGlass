@@ -88,9 +88,26 @@ code:
   until the UI does it.
 - `internal/cli` and `cmd/sheerglassd` check that every command is named in
   `docs/agents.md`. Document a new command there.
+- `internal/cli`'s `TestChangesNameEveryCommand` keeps
+  `internal/cli/testdata/commands.txt`, the commands and the release that
+  brought or removed each, equal to the usage text, and wants each one since
+  v0.15.0 named in that release's entry in `docs/changes.md`. Add a line and
+  the entry with a new or removed command. `internal/docs`'s
+  `TestEveryReleaseHasItsChanges` wants an entry for every release in
+  `docs/releasing.md`. Write there what an agent must do differently, also
+  when a command's meaning changes or something is newly refused: no test
+  sees that.
+- The public listener tells nobody who isn't signed in its version. In
+  `cmd/sheerglassd`, `TestStrangersLearnNoVersion` compares everything a
+  stranger can get there from two versions, whole bodies and all headers. A
+  new route that answers without a sign-in needs a case in `strangerCases`, and
+  a new mount of `publicHandler` its routes. `TestServerVersionOnlyToSignedInCallers`
+  holds the header, `TestDocsTellStrangersNoVersion` the docs. The docs'
+  fingerprint covers only files that everybody can read
+  (`TestFingerprintCoversTheOperatingDocs`).
 - The docs ship inside the binaries (`docs.go` at the root embeds them;
-  `internal/docs` serves them at `/llms.txt` and prints them for
-  `sheerglass docs`). `internal/docs` checks that every relative link in
+  `internal/docs` serves them at `/llms.txt`, and `sheerglass docs` prints
+  the server's, or its own when there is none). `internal/docs` checks that every relative link in
   them names a shipped file. A new doc that `llms.txt` or a shipped doc
   links to must be added to the `//go:embed` list in `docs.go`.
   `TestCitedSectionsExist` keeps every section the code cites by title
@@ -303,7 +320,15 @@ code:
   app); `TestMoveDropsSourceAppBindings` drops the source's roles on the
   app. `TestMoveNeverLogsSecrets` and `TestRenameNeverLogsSecrets` keep
   secret values, ciphertexts, passwords and tokens out of answers, plans,
-  logs and audit entries. `TestMoveEndToEndFromV0153` takes the v0.15.3
+  logs and audit entries. An app's former name
+  (`internal/api/oldnames.go`) makes no second app:
+  `TestOldNameOnEveryRoute` (and `TestOldNamePages` in `internal/ui`) has
+  every route with `{app}` refuse it, `TestDeployUnderAnOldName` and
+  `TestAgentDeployUnderAnOldName` need `new_app` for a new one,
+  `TestNewAppAlwaysHeld` and `TestAgentNeverMarksALeftoverRow` keep an agent
+  from that without an approval, and
+  `TestOldNameTellsOnlyWhoSeesTheApp` keeps it from whoever may not read the
+  app. `TestMoveEndToEndFromV0153` takes the v0.15.3
   fixture through the upgrade, a move, a deploy and a rename.
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and

@@ -162,7 +162,7 @@ func (s *Service) redeployApp(ctx context.Context, a Actor, app string, req Rede
 		if idErr != nil {
 			return RedeployResponse{}, idErr
 		}
-		if err := s.auditDeployFailed(ctx, a, app, depID, ref.Message); err != nil {
+		if err := s.auditDeployFailed(ctx, a, app, depID, ref.Message, false); err != nil {
 			return RedeployResponse{}, err
 		}
 		return RedeployResponse{}, ref.ServiceError

@@ -41,7 +41,7 @@ func (c *CLI) platformNodes(ctx context.Context, args []string) error {
 		return t.Flush()
 	}
 	if len(pos) != 3 || *jsonOut || (pos[0] != "grant" && pos[0] != "revoke") {
-		return f.usageError()
+		return unknownSub(pos, f.usageError(), "grant", "revoke")
 	}
 	node, org := pos[1], pos[2]
 	cl, err := c.client(f)
