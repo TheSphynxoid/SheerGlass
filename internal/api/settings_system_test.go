@@ -339,3 +339,35 @@ func TestTargetRepositoryNeedsOperator(t *testing.T) {
 		notForbidden(t, o+" admin removes it", saveAs(t, f, adminOf(o), map[string]any{"backup.targets": []config.TargetConf{}}, false))
 	}
 }
+
+// SheerGlass doesn't give restic an s3: repository's access keys yet, so a new
+// s3: target is refused, an operator's too, with a reason that says what to use
+// instead. A target stored before (as stored or sent back masked) is kept: it
+// may work with keys a person gave restic outside SheerGlass.
+func TestS3TargetRefusedUntilItGetsItsKeys(t *testing.T) {
+	old := config.TargetConf{Name: "b2", Repo: "s3:https://key:s3cr3t@s3.example.com/bucket", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true}
+	f := newFixtureWith(t, time.Second, func(c *fixtureConf) { c.Settings["backup.targets"] = []config.TargetConf{old} })
+	for _, repo := range []string{"s3:https://s3.example.com/new", "s3:s3.amazonaws.com/bucket"} {
+		ts := []config.TargetConf{old, {Name: "new", Repo: repo, PasswordSecret: "NEW_RESTIC_PASSWORD", Offbox: true}}
+		for _, dry := range []bool{true, false} {
+			err := saveAs(t, f, operatorOf(org), map[string]any{"backup.targets": ts}, dry)
+			var se *ServiceError
+			if !errors.As(err, &se) || se.Kind != KindInvalid || !strings.Contains(err.Error(), "access keys") || !strings.Contains(err.Error(), "sftp:") {
+				t.Errorf("%s (dry %v): %v", repo, dry, err)
+			}
+		}
+	}
+	masked := old
+	masked.Repo = settings.MaskRepo(old.Repo)
+	masked.PricePerGBMonth = 0.006
+	for _, kept := range []config.TargetConf{old, masked} {
+		if err := saveAs(t, f, operatorOf(org), map[string]any{"backup.targets": []config.TargetConf{kept}}, false); err != nil {
+			t.Errorf("kept %s: %v", kept.Repo, err)
+		}
+	}
+	moved := old
+	moved.Repo = "s3:https://s3.example.com/elsewhere"
+	if err := saveAs(t, f, operatorOf(org), map[string]any{"backup.targets": []config.TargetConf{moved}}, false); err == nil || !strings.Contains(err.Error(), "access keys") {
+		t.Errorf("moved to another s3: repository: %v", err)
+	}
+}
