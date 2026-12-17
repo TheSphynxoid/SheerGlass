@@ -62,7 +62,7 @@ const (
 
 // acmeB2 is acme's own b2 target: the name galerie's spec gives, another
 // repository.
-var acmeB2 = config.TargetConf{Name: "b2", Repo: "s3:https://s3.example.com/acme", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true}
+var acmeB2 = config.TargetConf{Name: "b2", Repo: "rest:https://backup.example.com/acme", PasswordSecret: "B2_RESTIC_PASSWORD", Offbox: true}
 
 // moveImages are galerie's images as a build pushes them to ghcr.io (by
 // digest): the source pulls them with its own login.

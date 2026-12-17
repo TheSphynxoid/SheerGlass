@@ -573,7 +573,7 @@ func TestTargetPasswordTakenIntoUseMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	onHeld(t, f, heldTx, 1, func() {
-		targets := append(slices.Clone(selfConf.Targets), config.TargetConf{Name: "new", Repo: "s3:https://s3.example.net/new", PasswordSecret: "NEW_PW", Offbox: true})
+		targets := append(slices.Clone(selfConf.Targets), config.TargetConf{Name: "new", Repo: "rest:https://backup.example.net/new", PasswordSecret: "NEW_PW", Offbox: true})
 		mustSaveSettings(t, f, map[string]any{"backup.targets": targets}, false)
 	})
 	if err := f.owner.DeleteBackupSecret(ctx, "NEW_PW", p.Digest); kindOfHTTP(err) != http.StatusConflict || !vaultHas(t, f, org, "NEW_PW") {

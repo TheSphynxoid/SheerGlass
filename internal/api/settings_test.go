@@ -1634,7 +1634,7 @@ func TestDeployRetriesWhenBackupTargetsChange(t *testing.T) {
 		t.Fatal("deploy never reached the hook")
 	}
 	moved := slices.Clone(b2Conf.Targets)
-	moved[0].Repo = "s3:https://s3.example.com/moved"
+	moved[0].Repo = "rest:https://backup.example.com/moved"
 	mustSaveSettings(t, f, map[string]any{"backup.targets": moved}, false)
 	close(resume)
 	err := <-done

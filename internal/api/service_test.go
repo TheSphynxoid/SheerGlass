@@ -695,6 +695,7 @@ func TestChecklistItems(t *testing.T) {
 		t.Error("offbox-backup done with no self target")
 	}
 	b2 := b2Conf.Targets[0]
+	b2.Repo = "rest:https://backup.example.com/bucket" // a new s3: target is refused
 	if err := f.vault.Set(ctx, allApps(f.st, org), backup.PlatformApp, b2.PasswordSecret, b2Password, "owner"); err != nil {
 		t.Fatal(err)
 	}
