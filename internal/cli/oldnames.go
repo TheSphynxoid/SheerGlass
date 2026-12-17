@@ -202,11 +202,15 @@ func replaceFrom(dir, path string, old os.FileInfo, was, now []byte) (err error)
 		}
 	}()
 	_, err = tmp.Write(now)
-	if err := errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
-		return err
-	}
+	// On the open file, not its path, which another could swap for a link.
 	// The group first: a change of group may take away a mode's bits.
-	if err := errors.Join(keepGroup(tmp.Name(), old), os.Chmod(tmp.Name(), old.Mode().Perm())); err != nil {
+	if err == nil {
+		err = keepGroup(tmp, old)
+	}
+	if err == nil {
+		err = tmp.Chmod(old.Mode().Perm())
+	}
+	if err := errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
 		return err
 	}
 	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, was) {

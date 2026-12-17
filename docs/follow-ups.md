@@ -1755,6 +1755,11 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   known". Fix: a read-only service method returning the deploy's own plan
   (`deployImages` and resource changes), shared by the UI, the hold and
   the CLI.
+- **A spec whose name the CLI changes under `sudo` becomes root's.** The
+  new file is written beside the old one and renamed over it, with the old
+  file's mode and group, but its owner is whoever runs the command. Fix:
+  give it the old owner when running as root, or refuse and say to run it
+  as the file's owner.
 
 ## `sheerglass self-update` (v0.19.0)
 
