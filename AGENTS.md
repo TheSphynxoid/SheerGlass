@@ -241,9 +241,15 @@ code:
   (`internal/store/sealed.go`) is the one list of encrypted columns; they end
   in `_enc`, and the schema refuses plain text in them. A secret, or text from
   outside (a program's output, an error that may quote it), goes only in such
-  a column. `TestEveryTextColumnDecided` fails on a new column that can hold
-  text until it is in `SealedColumns`, or in `plainColumns`
-  (`columns_test.go`) with the reason it stays readable. A value is sealed and
+  a column. `Columns` (`internal/store/columns.go`) is the one place that
+  says how every column of the schema is protected: `encrypted`,
+  `keyed-hash`, `random-hash` (the hash of a random token) or `public` with
+  the reason it stays readable ("not secret" is no reason).
+  `TestEveryColumnListed` fails on a new column, of any type, until it is
+  there, and on a listed one that is gone; `TestColumnKindsHold` keeps
+  `encrypted` equal to `SealedColumns` and `data_keys.wrapped`, each with its
+  `CHECK`, and `keyed-hash` equal to `keyedHashes`. Their values are checked
+  on the sweep's database (`internal/sweep`). A value is sealed and
   opened with a handle's `Seal` and `Unseal` (a node's row: `SealBox`,
   `UnsealBox`), in the transaction that stores it, and its row's key comes
   from `store.RowKey` (`TestRowKeysSpelledOnce`). A value that doesn't open is
