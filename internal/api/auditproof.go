@@ -57,7 +57,7 @@ func (s *Service) auditProof(ctx context.Context, sc *store.Scoped, after int64,
 	if err != nil {
 		return nil, err
 	}
-	out := &AuditProof{LogID: p.LogID, Org: p.Org, After: p.After, Start: p.Start, Links: []AuditLink{}, Seq: p.Seq, Hash: p.Hash}
+	out := &AuditProof{LogID: p.LogID, Org: p.Org, After: p.After, Start: p.Start, Links: []AuditLink{}, Seq: p.Seq, Hash: p.Hash, SignsAt: p.SignsAt}
 	for _, k := range p.Links {
 		out.Links = append(out.Links, AuditLink{Seq: k.Seq, Content: k.Content, Salt: k.Salt, Entry: k.Entry})
 	}

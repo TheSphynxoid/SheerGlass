@@ -548,8 +548,24 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 		out.warning = fmt.Sprintf("the audit log could not be compared with what this computer saw: %s", termLine(err.Error()))
 		return out
 	}
-	if top.LogID == "" && top.Seq == 0 && !seen {
-		out.notes = append(out.notes, "The audit log isn't signed yet, so there is nothing to remember. A server signs it a quarter of an hour after it starts.")
+	if top.LogID == "" {
+		// The server says that its log isn't signed yet: no key was made since
+		// the upgrade to v0.20.0, or since a start after a rollback or a
+		// restore. That is said as it is, never as a malformed head.
+		until := "a quarter of an hour after the server starts"
+		if !top.SignsAt.IsZero() {
+			until = "about " + when(top.SignsAt)
+		}
+		if !seen {
+			out.notes = append(out.notes, fmt.Sprintf("The audit log isn't signed yet, so there is nothing to remember: the server signs it from %s. "+
+				"That is so after the upgrade to v0.20.0, and after a start that follows a rollback or a restore.", until))
+			return out
+		}
+		// Once a log was seen, a server can't go quiet: a log that this
+		// computer saw signed is signed by a later one too.
+		out.conflict = fmt.Errorf("the server says that its audit log isn't signed yet (it signs it from %s), but this computer saw entry %d of a signed log on %s. "+
+			"A start after a rollback or a restore does that, and so does a server that hides something. Run `sheerglass audit verify` again after that time%s",
+			until, lastSeen.head.Seq, when(lastSeen.at), wentBackSays(top, bound, lastSeen.head.Seq))
 		return out
 	}
 	newest := audit.Head{LogID: top.LogID, Org: top.Org, Seq: top.Seq, Hash: top.Hash}

@@ -479,6 +479,11 @@
             "description": "the newest entry",
             "type": "integer"
           },
+          "signs_at": {
+            "description": "SignsAt is, while LogID is \"\" (the log isn't signed yet), about when the server makes its first signing key: a quarter of an hour after a start that found none. Zero when it doesn't know.",
+            "format": "date-time",
+            "type": "string"
+          },
           "start": {
             "type": "string"
           },

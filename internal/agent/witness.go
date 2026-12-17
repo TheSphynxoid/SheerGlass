@@ -52,6 +52,11 @@ const (
 	maxHeads         = 1024
 	maxSentConflicts = 16
 	maxHeadsFile     = 4 << 20
+	// witnessUnsignedFor is how long a log that the node holds a head of may
+	// be shown as not signed yet (no log id) before that is a conflict: a
+	// server makes its first key a quarter of an hour after a start that found
+	// none, and tries again every quarter of an hour.
+	witnessUnsignedFor = time.Hour
 )
 
 // The marks of the lines of a conflict: the head the node had, and the newest
@@ -204,13 +209,33 @@ func (m *headsMemory) request() api.AuditWitnessRequest {
 // take checks each log of an answer against the head the node had, and keeps
 // what follows; a log that doesn't continue it is a conflict. It reports whether
 // the memory changed.
-func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func(string, ...any)) bool {
+func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func(string, ...any), notes *witnessNotes) bool {
 	changed := false
 	for _, p := range r.Logs {
 		if !witnessOrg.MatchString(p.Org) {
 			continue // not a log the file can name
 		}
 		i := m.find(p.Org)
+		if i >= 0 && p.LogID == "" {
+			// Not signed yet: a start after a rollback or a restore. The head
+			// is kept, and compared once the log is signed; only a log that
+			// stays unsigned is a conflict.
+			since, first := notes.unsignedSince(p.Org, now)
+			had := m.heads[i]
+			switch {
+			case now.Sub(since) < witnessUnsignedFor:
+				if first {
+					logf("sheerglass-agent: audit: the server says that the log of organisation %s isn't signed yet (a start after a rollback or a restore does that); "+
+						"this node keeps its head of entry %d and compares it once the log is signed", p.Org, had.Seq)
+				}
+			case !m.hasConflict(had.Head):
+				logf("sheerglass-agent: ERROR: audit: the log of organisation %s still isn't signed, %s after the server first said so; it can't be compared with entry %d that this node saw. "+
+					"The head is kept in %s, and the server is told", p.Org, now.Sub(since).Round(time.Minute), had.Seq, HeadsFile)
+				changed = m.addConflict(headConflict{had: had}, logf) || changed
+			}
+			continue
+		}
+		notes.signed(p.Org)
 		uncomparable := p.LogID == "" || !audit.IsHash(p.LogID) || p.Seq < 0 || p.Seq > 0 && !audit.IsHash(p.Hash)
 		if i < 0 {
 			if !uncomparable && p.Seq > 0 && len(m.heads) < maxHeads {
@@ -344,10 +369,34 @@ type witness struct {
 // before an ERROR says that it can't tell whether the logs were changed.
 const witnessFailingFor = 24 * time.Hour
 
-// witnessNotes is what the agent said once about its heads, in memory.
+// witnessNotes is what the agent said once about its heads, in memory, and
+// since when each log it holds a head of is shown as not signed yet.
 type witnessNotes struct {
-	mu   sync.Mutex
-	said map[string]bool
+	mu       sync.Mutex
+	said     map[string]bool
+	unsigned map[string]time.Time
+}
+
+// unsignedSince is when org's log was first shown as not signed yet, since it
+// was last shown signed; first is true when that is now.
+func (n *witnessNotes) unsignedSince(org string, now time.Time) (since time.Time, first bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if t, ok := n.unsigned[org]; ok {
+		return t, false
+	}
+	if n.unsigned == nil {
+		n.unsigned = map[string]time.Time{}
+	}
+	n.unsigned[org] = now
+	return now, true
+}
+
+// signed forgets that org's log was shown as not signed.
+func (n *witnessNotes) signed(org string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.unsigned, org)
 }
 
 // once reports whether key wasn't said yet, and marks it said.
@@ -485,7 +534,7 @@ func (a *Agent) witnessRound(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	changed := m.take(r, now, a.logf)
+	changed := m.take(r, now, a.logf, &a.witnessNotes)
 	shown := map[string]bool{}
 	for _, p := range r.Logs {
 		shown[p.Org] = true

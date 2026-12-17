@@ -777,6 +777,7 @@ func (l *Log) KeepMoving(ctx context.Context, clk clock.Clock, check func(ctx co
 	starting(true)
 	defer starting(false)
 	wait, idle := l.firstWait(ctx), 0
+	l.expectFirstKey(ctx, clk.Now().Add(wait))
 	for n := 1; clk.Sleep(ctx, wait) == nil; n++ {
 		idle++
 		from := l.newestPeriod(ctx)
@@ -803,10 +804,24 @@ func (l *Log) KeepMoving(ctx context.Context, clk clock.Clock, check func(ctx co
 			}
 		}
 		starting(false)
+		l.expectFirstKey(ctx, clk.Now().Add(wait))
 		if check != nil {
 			check(ctx, from, n%idleMoves == 0)
 		}
 	}
+}
+
+// expectFirstKey keeps at, when there is no key yet, as about when the first
+// one is made: the proof tells it, so that a log that isn't signed yet is said
+// as that. With a key it keeps nothing.
+func (l *Log) expectFirstKey(ctx context.Context, at time.Time) {
+	_, ok, err := l.st.AuditPeriod(ctx, 0)
+	if err != nil || ok {
+		at = time.Time{}
+	}
+	l.state.mu.Lock()
+	l.state.signsAt = at
+	l.state.mu.Unlock()
 }
 
 // newestPeriod is the number of the newest signing period, 0 (check everything)

@@ -987,3 +987,42 @@ func TestRollbackAndAgainSaidByTheCLI(t *testing.T) {
 		})
 	}
 }
+
+// A log with entries that isn't signed yet (the first quarter of an hour after
+// the upgrade to v0.20.0, or after a start that follows a rollback) is said as
+// that: never as malformed, and with no alarm for a computer that saw nothing of
+// it. One that this computer saw signed is a conflict still, said plainly.
+func TestNotSignedYetIsSaidAsThat(t *testing.T) {
+	signsAt := time.Date(2026, 12, 17, 17, 50, 0, 0, time.UTC)
+	t.Run("never seen", func(t *testing.T) {
+		a := openProofLog(t, t.TempDir()) // no key yet
+		a.add(t, "owner", 4)
+		h := newHarness(t)
+		h.mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, api.Status{}) })
+		s := serveProof(t, h, a)
+		s.set(func(s *proofServer) { s.lieAll = func(p *api.AuditProof) { p.SignsAt = signsAt } })
+		code := h.run("audit", "verify")
+		if code != 0 || strings.Contains(h.stderr.String(), "malformed") || !strings.Contains(h.stdout.String(), "isn't signed yet") ||
+			!strings.Contains(h.stdout.String(), "2026-12-17T17:50Z") {
+			t.Errorf("verify: exit %d: %s%s", code, h.stdout, h.stderr)
+		}
+		h.reset()
+		if code := h.run("status"); code != 0 || strings.Contains(h.stderr.String(), "!") {
+			t.Errorf("status: exit %d: %s", code, h.stderr)
+		}
+	})
+	t.Run("seen signed before", func(t *testing.T) {
+		h, s, _ := verified(t)
+		s.set(func(s *proofServer) {
+			s.lieAll = func(p *api.AuditProof) { p.LogID, p.SignsAt = "", signsAt }
+		})
+		code := h.run("audit", "verify")
+		if code != exitOther || strings.Contains(h.stderr.String(), "malformed") || !strings.Contains(h.stderr.String(), "isn't signed yet") {
+			t.Errorf("verify: exit %d: %s", code, h.stderr)
+		}
+		h.reset()
+		if code := h.run("status"); code != 0 || !strings.Contains(h.stderr.String(), "isn't signed yet") {
+			t.Errorf("status: exit %d: %s", code, h.stderr)
+		}
+	})
+}

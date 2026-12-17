@@ -428,12 +428,12 @@ func TestWitnessRoundTimesOut(t *testing.T) {
 	})
 }
 
-// An answer that can't be compared with a head the node holds (no log id, an
-// empty or malformed hash, a negative number) is a conflict, as the CLI takes
-// it; only a log the node holds nothing of may be one that isn't signed yet.
+// An answer that can't be compared with a head the node holds (an empty or
+// malformed hash, a malformed log id, a negative number) is a conflict, as the
+// CLI takes it. A log that isn't signed yet (no log id) is
+// TestNotSignedYetIsWaitedFor's.
 func TestUncomparableAnswerIsAConflict(t *testing.T) {
 	for name, lie := range map[string]func(p *api.AuditProof){
-		"no log id":          func(p *api.AuditProof) { p.LogID = "" },
 		"an empty hash":      func(p *api.AuditProof) { p.Hash = "" },
 		"a malformed hash":   func(p *api.AuditProof) { p.Hash = "zz" },
 		"a malformed log id": func(p *api.AuditProof) { p.LogID = "x" },
@@ -549,5 +549,54 @@ func TestDamagedHeadsFileIsSetAside(t *testing.T) {
 	w.round(t)
 	if !strings.Contains(w.journal(), "can't be read") {
 		t.Errorf("a damaged head line isn't said: %s", w.journal())
+	}
+}
+
+// A log that the server says isn't signed yet (no log id: a start after a
+// rollback or a restore) is no conflict while the server may still be making
+// its first key: the node says so once, plainly, keeps its head and compares it
+// once the log is signed. A log that stays unsigned past witnessUnsignedFor is a
+// conflict, as any other answer that can't be compared.
+func TestNotSignedYetIsWaitedFor(t *testing.T) {
+	a := newWitnessLog(t)
+	a.add(t, "owner", 3)
+	s := serveWitness(t, a)
+	w := newWitnessAgent(t, s.srv.URL)
+	w.round(t)
+	had := headOf(t, w.file(t))
+	a.add(t, "owner", 2)
+	s.set(func(s *witnessServer) { s.lie = func(p *api.AuditProof) { p.LogID = "" } })
+	start := time.Now()
+	for _, after := range []time.Duration{0, time.Minute, witnessUnsignedFor - time.Minute} {
+		if err := w.witnessRound(context.Background(), start.Add(after)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := w.journal()
+	if strings.Contains(j, "ERROR") || strings.Contains(j, "can't be compared") || strings.Count(j, "isn't signed yet") != 1 {
+		t.Errorf("not signed yet, said as an error or more than once:\n%s", j)
+	}
+	if strings.Contains(w.file(t), conflictHad) || headOf(t, w.file(t)) != had {
+		t.Errorf("the head changed:\n%s", w.file(t))
+	}
+	// Signed again, and continuing: nothing more to say.
+	s.set(func(s *witnessServer) { s.lie = nil })
+	if err := w.witnessRound(context.Background(), start.Add(witnessUnsignedFor)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(w.journal(), "ERROR") || headOf(t, w.file(t)) == had {
+		t.Errorf("signed: %s\n%s", w.journal(), w.file(t))
+	}
+	// Unsigned for longer than the wait: a conflict.
+	now := headOf(t, w.file(t))
+	s.set(func(s *witnessServer) { s.lie = func(p *api.AuditProof) { p.LogID = "" } })
+	later := start.Add(2 * witnessUnsignedFor)
+	for _, after := range []time.Duration{0, witnessUnsignedFor + time.Minute} {
+		if err := w.witnessRound(context.Background(), later.Add(after)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(w.journal(), "ERROR: audit") || !strings.Contains(w.journal(), "still isn't signed") || !strings.Contains(w.file(t), conflictHad+now) {
+		t.Errorf("unsigned for long: %s\n%s", w.journal(), w.file(t))
 	}
 }

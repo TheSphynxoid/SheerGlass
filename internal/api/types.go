@@ -738,6 +738,10 @@ type AuditProof struct {
 	// HeadLine is the newest entry as the one line that a machine outside the
 	// server keeps (`sheerglass audit head`); "" before the log is signed.
 	HeadLine string `json:"head_line,omitempty"`
+	// SignsAt is, while LogID is "" (the log isn't signed yet), about when the
+	// server makes its first signing key: a quarter of an hour after a start
+	// that found none. Zero when it doesn't know.
+	SignsAt time.Time `json:"signs_at,omitzero"`
 	// WentBack is the server's record of its last rollback or restore, as far
 	// as it concerns this log: what it took away. An explanation for a person,
 	// never a proof.

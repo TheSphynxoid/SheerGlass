@@ -591,3 +591,40 @@ func TestIdleServerMovesDaily(t *testing.T) {
 	<-done
 	b.intact(t, "after it", "o1")
 }
+
+// While there is no key yet, the proof says when the first one is about to be
+// made, so that a reader can say "not signed yet, until about then"; once it is
+// made, the proof has its log id, and no such time.
+func TestProofSaysWhenTheFirstKeyComes(t *testing.T) {
+	b := openBox(t, t.TempDir())
+	b.add(t, "o1", 2)
+	ctx := context.Background()
+	sc := b.st.For(store.NewScope("o1", store.AppSet{All: true}))
+	proof := func() Proof {
+		t.Helper()
+		p, err := b.l.Proof(ctx, sc, 0, 10, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := proof(); p.LogID != "" || !p.SignsAt.IsZero() || p.Seq != 2 {
+		t.Fatalf("before the loop: %+v", p)
+	}
+	start := time.Date(2026, 12, 17, 17, 35, 0, 0, time.UTC)
+	clk := clock.NewFake(start)
+	lctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); b.l.KeepMoving(lctx, clk, nil) }()
+	clk.BlockUntil(1)
+	if p := proof(); p.LogID != "" || !p.SignsAt.Equal(start.Add(moveEvery)) {
+		t.Errorf("no key yet: log id %q, signs at %v", p.LogID, p.SignsAt)
+	}
+	clk.Advance(moveEvery)
+	clk.BlockUntil(1)
+	if p := proof(); p.LogID == "" || !p.SignsAt.IsZero() {
+		t.Errorf("signed: log id %q, signs at %v", p.LogID, p.SignsAt)
+	}
+	cancel()
+	<-done
+}

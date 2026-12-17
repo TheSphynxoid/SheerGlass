@@ -138,6 +138,7 @@ type logState struct {
 	moved      bool   // this process moved the key, so it needs no clock to tell its age
 	wake       chan struct{}
 	starting   bool             // the server runs, and hasn't come to move the key yet
+	signsAt    time.Time        // with no key yet: about when KeepMoving makes the first one
 	schema     string           // the outline of the schema that was found right
 	stale      bool             // the key has not moved for staleMoves
 	oldTo      map[string]int64 // oldTexts.to

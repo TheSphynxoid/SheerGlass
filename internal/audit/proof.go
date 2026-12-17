@@ -24,6 +24,9 @@ type Proof struct {
 	// Seq and Hash are the newest entry's.
 	Seq  int64
 	Hash string
+	// SignsAt is, while LogID is "", about when the first key is made; zero
+	// when this process doesn't know.
+	SignsAt time.Time
 }
 
 // ProofLink is one entry of a Proof. Salt and Entry, the exact text that was
@@ -55,6 +58,11 @@ func (l *Log) Proof(ctx context.Context, sc *store.Scoped, after int64, limit in
 			out.LogID = logID(p.PublicKey)
 			break
 		}
+	}
+	if out.LogID == "" {
+		l.state.mu.Lock()
+		out.SignsAt = l.state.signsAt
+		l.state.mu.Unlock()
 	}
 	for _, e := range state.Logs {
 		if e.Org == sc.Org() {
