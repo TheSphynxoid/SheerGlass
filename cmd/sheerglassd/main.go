@@ -33,6 +33,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/data/postgres"
 	"github.com/TheSphynxoid/sheerglass/internal/docs"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/nodump"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
@@ -81,6 +82,9 @@ subcommands:
                                encrypt the older upgrade backups and remove their copies of the key
   decrypt-backup FOLDER --out FILE [--recovery-key-stdin]
                                write the encrypted database of an upgrade's backup to a file
+  bind-key [--undo]            as root, by choice: bind the master key to this machine's TPM (systemd 250
+                               or newer, the recovery key typed in); --undo writes master.key back from
+                               the recovery key
   rotate-keys [--master]       encrypt every value again with new data keys, as the server's user or
                                root, while the server runs; --master (as root): a new master key and
                                recovery key, which you type back before anything uses it
@@ -169,6 +173,8 @@ func runCommand(args []string, out io.Writer) error {
 		return runCheckRecoveryKey(args[1:], out)
 	case "decrypt-backup":
 		return runDecryptBackup(args[1:], out)
+	case "bind-key":
+		return runBindKey(args[1:], out)
 	case "rotate-keys":
 		return runRotateKeys(args[1:], out)
 	case "scrub":
@@ -455,6 +461,7 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	if err := upgrade.StoppedRollback(filepath.Join(f.cfg.StateDir, stateDB)); err != nil {
 		return err
 	}
+
 	rep := startup.NewReporter(f.cfg.StateDir, version, clock.Real, log.Printf)
 	defer func() { // unless it got ready
 		if ctx.Err() != nil {
@@ -508,6 +515,10 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	}
 	s.shutdown = ctx
 	defer s.st.Close()
+	// bind-key waits for this: where the key of this start came from.
+	if err := masterkey.WriteSource(f.cfg.StateDir, f.from, time.Now()); err != nil {
+		fmt.Fprintf(logw, "sheerglassd: warning: %v\n", err)
+	}
 	warnUnfinishedRotation(f.cfg.StateDir, logw)
 	rctx, stopRotations := context.WithCancel(ctx)
 	rotations := make(chan struct{})
@@ -862,9 +873,12 @@ func loadMaster(stateDir string) ([]byte, error) {
 	return keys.current, err
 }
 
-// masterKeys is the box's master key, and the next one while a rotation of
-// it is unfinished (nil otherwise).
-type masterKeys struct{ current, next []byte }
+// masterKeys is the box's master key, the next one while a rotation of it is
+// unfinished (nil otherwise), and where the key came from (masterkey.From*).
+type masterKeys struct {
+	current, next []byte
+	from          string
+}
 
 // options is the store's options with both keys.
 func (k masterKeys) options() store.Options {
@@ -873,16 +887,21 @@ func (k masterKeys) options() store.Options {
 	return o
 }
 
-// loadMasters is loadMaster with the next key of an unfinished rotation.
+// loadMasters is loadMaster with the next key of an unfinished rotation: from
+// master.key, or from the credential of a key bound to the TPM
+// (masterkey.Load).
 func loadMasters(stateDir string) (masterKeys, error) {
 	path := filepath.Join(stateDir, masterKeyFile)
-	_, err := secrets.ReadMasterKey(path)
+	k, err := keyEnv().Load(stateDir)
 	if err == nil {
-		master, next, err := secrets.LoadMasterKey(stateDir)
-		if err != nil {
-			return masterKeys{}, err // master.key.next's, which names what to do
-		}
-		return masterKeys{master, next}, nil
+		return masterKeys{k.Current, k.Next, k.From}, nil
+	}
+	if errors.Is(err, masterkey.ErrBound) {
+		return masterKeys{}, err // it names the cause and the way back
+	}
+	if b, rerr := secrets.ReadMasterKey(path); rerr == nil {
+		clear(b)
+		return masterKeys{}, err // master.key.next's, which names what to do
 	}
 	if _, dbErr := os.Lstat(filepath.Join(stateDir, stateDB)); errors.Is(err, os.ErrNotExist) && errors.Is(dbErr, os.ErrNotExist) {
 		return masterKeys{}, fmt.Errorf("there is no state in %s (run `sheerglassd init` first): %w", stateDir, err)
@@ -909,6 +928,7 @@ type stateFiles struct {
 	legacy *config.Legacy
 	master []byte
 	next   []byte // a rotation's next master key, while it is unfinished
+	from   string // where the master key came from (masterkey.From*)
 	locked bool   // no other process uses the state folder
 }
 
@@ -939,7 +959,7 @@ func readState(cfgPath string) (*stateFiles, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return &stateFiles{cfg: cfg, legacy: legacy, master: keys.current, next: keys.next}, nil
+	return &stateFiles{cfg: cfg, legacy: legacy, master: keys.current, next: keys.next, from: keys.from}, nil
 }
 
 // openStore is store.OpenContext; tests replace it.
@@ -962,7 +982,7 @@ func openServer(ctx context.Context, cfgPath string, logw io.Writer) (*server, e
 // logw. The caller closes s.st.
 func (f *stateFiles) open(ctx context.Context, report func(phase string, done, total int64), logw io.Writer) (*server, error) {
 	cfg := f.cfg
-	o := masterKeys{f.master, f.next}.options()
+	o := masterKeys{current: f.master, next: f.next}.options()
 	o.Progress = report
 	st, err := openStore(ctx, filepath.Join(cfg.StateDir, stateDB), o)
 	if full := new(store.NoSpaceError); errors.As(err, &full) && !full.Stopped {

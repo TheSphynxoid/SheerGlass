@@ -2057,6 +2057,47 @@ What the old recovery key still opens:
 
 Nothing on this box opens with the old key alone after the rotation.
 
+**Binding the master key to the TPM.** By choice, and off by default:
+`sudo sheerglassd bind-key` moves the master key from `master.key` into a
+systemd credential that only this machine's TPM opens
+(`/etc/sheerglass/master.cred`, with the drop-in
+`/etc/systemd/system/sheerglassd.service.d/10-master-key.conf`). A stolen disk
+then holds no key. It is bound to the TPM alone, not to boot measurements
+(PCRs), so a firmware or Secure Boot update locks nobody out. It needs:
+
+- **systemd 250 or newer.** An older one ignores `LoadCredentialEncrypted=` and
+  would start the server without its key; it is refused.
+- **A systemd that opens what it encrypted.** bind-key encrypts, opens the
+  result again and compares, before anything changes. systemd 252 to 254
+  (Debian 12) encrypt without PCRs but can't open the result: refused, with
+  the version named. Use 255 or newer (Debian 13, Ubuntu 24.04).
+- **A TPM.** Without one, a plain refusal; nothing changes.
+- **Root, and the recovery key typed in.** Nothing changes without it.
+
+It then installs the credential, the drop-in and `master.key.bound` (which
+holds no secret, only the fact), restarts the server, and waits until the
+server says that its key came from the TPM and is ready. Only then is
+`master.key` overwritten and removed. If the server doesn't start so, the
+credential and the drop-in are taken away again and the server runs with the
+file as before. Whatever stops it, `master.key` is still there until that
+start, and the next run finishes.
+
+**If this machine or its TPM is lost, the recovery key is the only way back.**
+A TPM that is reset or replaced, or this disk in another machine, opens
+nothing: `sudo sheerglassd bind-key --undo` asks for the recovery key, checks
+that it opens the state database, writes `master.key` back, and removes the
+drop-in, the credential and `master.key.bound`. A server that has neither its
+file nor its credential (the drop-in was removed, or systemd ignored it)
+refuses to start before it opens anything, makes no key, and says this.
+
+With a bound key, the commands that open the state database (`join-token`,
+`claim-owner`, `box-token`, `rotate-keys`, `upgrade`) run as root, which opens
+the credential with `systemd-creds`; they leave the database's files the
+server's. `rotate-keys --master` puts the new key into the credential. A
+rollback to a release before v0.20.0, which doesn't know a bound key, writes
+`master.key` back, removes the drop-in and says so: bind it again after the
+next upgrade.
+
 **The state database is missing.** `serve` doesn't start when
 `/var/lib/sheerglassd/state.db` is missing or empty while the master key is
 there. An empty control plane would look healthy with every organisation

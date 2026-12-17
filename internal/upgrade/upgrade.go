@@ -1135,6 +1135,11 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 			return errors.New("the new release is still running after stop (no file was restored)")
 		}
 	}
+	// Before the files: a release that doesn't know a key bound to the TPM
+	// gets master.key, and the database is made to open with that very key.
+	if err := u.unbindForOlder(m); err != nil {
+		return fmt.Errorf("%w (the server is stopped, and no file was restored)", err)
+	}
 	if m.DB {
 		u.step("new server stopped")
 		// A start of the new release removes such copies.

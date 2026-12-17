@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 )
 
 func fileExists(p string) bool {
@@ -127,12 +129,30 @@ func chownLike(ref string, paths ...string) error {
 	return nil
 }
 
+// keyEnv is masterkey.System; tests replace it.
+var keyEnv = masterkey.System
+
 // LoadMasterKey reads the master key at path, as root, from a folder that the
 // server's user owns: only a regular file of the key's size is read, so that a
 // FIFO or a huge file there can neither stop nor fill the reader. A link is
 // followed, as the server follows it.
+//
+// A key bound to the TPM (masterkey.BoundFile beside path, and no file) is
+// opened from its credential with systemd-creds.
 func LoadMasterKey(path string) ([]byte, error) {
 	f, err := openNoBlock(path)
+	if errors.Is(err, os.ErrNotExist) && filepath.Base(path) == secrets.MasterKeyFile {
+		if _, berr := os.Lstat(filepath.Join(filepath.Dir(path), masterkey.BoundFile)); berr == nil {
+			env := keyEnv()
+			env.CredentialsDir = "" // root opens it itself
+			k, err := env.Load(filepath.Dir(path))
+			if err != nil {
+				return nil, err
+			}
+			clear(k.Next)
+			return k.Current, nil
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read the master key: %w", err)
 	}

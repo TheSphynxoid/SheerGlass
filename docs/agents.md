@@ -2126,6 +2126,14 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   rollback by hand ("Rolling back by hand" in install.md). Never ask for the
   recovery key in a chat: the person types it. Env values of before v0.19.0 are
   plain text in that file, so remove it afterwards.
+- `sudo sheerglassd bind-key` binds the master key to the machine's TPM, by
+  choice: it needs systemd 250 or newer and the recovery key typed in, checks
+  that systemd opens what it encrypted, and removes `master.key` only after the
+  server started with the key from the TPM. Afterwards commands that open the
+  state database run as root. If the TPM is reset or replaced, or the disk moves
+  to another machine, `sudo sheerglassd bind-key --undo` writes `master.key`
+  back from the recovery key. Never ask for the recovery key in a chat
+  ("Binding the master key to the TPM" in install.md).
 - `sudo -u sheerglass sheerglassd rotate-keys` encrypts every value of the state
   database again with new data keys while the server runs, and deletes the old
   keys. The hash key stays, so no container is recreated. A run that stopped is

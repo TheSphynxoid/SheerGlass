@@ -19,6 +19,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
@@ -327,7 +328,16 @@ is lost):
 	}
 	_ = upgrade.ChownLike(cfg.StateDir, oldPath)
 	rotateStep("old key kept")
-	if err := os.Rename(nextPath, keyPath); err != nil {
+	if fileExists(filepath.Join(cfg.StateDir, masterkey.BoundFile)) && !fileExists(keyPath) {
+		// Bound to the TPM: the new key goes into the credential, and the
+		// file of the next key goes.
+		if err := replaceCredential(ctx, keyEnv(), next); err != nil {
+			return fmt.Errorf("rotate-keys --master: put the new key into the TPM's credential: %w; run it again", err)
+		}
+		if err := removeKeyFile(nextPath); err != nil {
+			return fmt.Errorf("rotate-keys --master: %w; run it again", err)
+		}
+	} else if err := os.Rename(nextPath, keyPath); err != nil {
 		return fmt.Errorf("rotate-keys --master: put the new key in place: %w; run it again", err)
 	}
 	if err := syncFolder(cfg.StateDir); err != nil {

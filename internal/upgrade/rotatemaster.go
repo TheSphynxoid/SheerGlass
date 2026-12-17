@@ -9,7 +9,10 @@ import (
 	"os"
 	"path/filepath"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -319,4 +322,40 @@ func MarkRecoveryKeyChecked(backups string, master []byte) error {
 		return err
 	}
 	return writeAtomic(filepath.Join(backups, recoveryCheckedFile), []byte(id+"\n"), 0o600)
+}
+
+// boundKeyFrom is the first release that knows a master key bound to the TPM.
+const boundKeyFrom = "v0.20.0"
+
+// unbindForOlder writes master.key back, and takes systemd's drop-in and the
+// credential away, before a rollback to a release that doesn't know a key
+// bound to the TPM: it would start without its key. It says so.
+func (u *Upgrader) unbindForOlder(m *manifest) error {
+	dir := filepath.Dir(u.Paths.MasterKey)
+	marker := filepath.Join(dir, masterkey.BoundFile)
+	if !fileExists(marker) || !semver.IsValid(m.From) || semver.Compare(m.From, boundKeyFrom) >= 0 {
+		return nil
+	}
+	if !fileExists(u.Paths.MasterKey) {
+		key, err := LoadMasterKey(u.Paths.MasterKey)
+		if err != nil {
+			return fmt.Errorf("the master key is bound to the TPM, and %s needs master.key: %w", m.From, err)
+		}
+		err = writeAtomic(u.Paths.MasterKey, key, 0o600)
+		clear(key)
+		if err != nil {
+			return err
+		}
+		if err := chownLike(dir, u.Paths.MasterKey); err != nil {
+			return err
+		}
+	}
+	for _, p := range []string{masterkey.DropIn(), marker, masterkey.CredPath} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	u.logf("the master key was bound to the TPM, which %s doesn't know: %s was written back and %s removed. "+
+		"Bind it again with `sudo sheerglassd bind-key` once this box runs %s or newer again", m.From, u.Paths.MasterKey, masterkey.DropIn(), boundKeyFrom)
+	return nil
 }
