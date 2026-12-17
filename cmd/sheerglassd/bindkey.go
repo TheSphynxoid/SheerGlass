@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
@@ -102,9 +103,13 @@ func bindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, backups
 	// A plain copy elsewhere on the disk would still give the key to whoever
 	// takes it.
 	if copies, _ := filepath.Glob(filepath.Join(backups, "*", masterKeyFile)); len(copies) > 0 {
-		return refuse("%d upgrade backups still hold a plain copy of the master key (%s): a stolen disk would still give the key away. "+
+		hold := fmt.Sprintf("%d upgrade backups still hold", len(copies))
+		if len(copies) == 1 {
+			hold = "1 upgrade backup still holds"
+		}
+		return refuse("%s a plain copy of the master key (%s): a stolen disk would still give the key away. "+
 			"Run `sudo sheerglassd check-recovery-key`, which encrypts them and removes the copies, or move them off this disk; then bind",
-			len(copies), strings.Join(copies, ", "))
+			hold, strings.Join(copies, ", "))
 	}
 	master, err := secrets.ReadMasterKey(keyPath)
 	if errors.Is(err, os.ErrNotExist) && fileExists(filepath.Join(dir, masterkey.BoundFile)) {
@@ -141,8 +146,16 @@ Type the recovery key to go on.
 	}
 	if err := env.Creds.Encrypt(ctx, masterkey.CredName, master, tmp); err != nil {
 		os.Remove(tmp)
-		if !env.Creds.HasTPM(ctx) {
-			return refuse("this machine has no TPM that systemd can use (systemd-creds has-tpm2 says no): %v", err)
+		switch has := env.Creds.HasTPM(ctx); {
+		case has.LacksLibraries():
+			return refuse("systemd can't reach this machine's TPM without the tpm2-tss libraries, which aren't installed (systemd-creds has-tpm2 says -libraries): %v. "+
+				"%s, then run bind-key again", err, masterkey.TPMLibraries)
+		case !has.OK:
+			lacks := ""
+			if len(has.Lacks) > 0 {
+				lacks = ", it lacks " + strings.Join(has.Lacks, ", ")
+			}
+			return refuse("this machine has no TPM that systemd can use (systemd-creds has-tpm2 says no%s): %v", lacks, err)
 		}
 		return refuse("systemd-creds couldn't encrypt the key with the TPM: %v", err)
 	}
@@ -207,6 +220,11 @@ Type the recovery key to go on.
 	if err := bindHealth(ctx, dir, since); err != nil {
 		return undo(fmt.Errorf("the server didn't start with the key from the TPM: %w (a server that is only slow to become ready, after a long migration, say, "+
 			"gets this too: nothing is lost; run bind-key again once it starts quickly)", err))
+	}
+	// Where the master key lives is a fact for the log; written while
+	// master.key is still there to open the database with.
+	if err := auditKeyPlace(cfg, "keys.master_bound", "tpm"); err != nil {
+		fmt.Fprintf(out, "warning: the binding could not be recorded in the audit log: %v\n", err)
 	}
 	if err := removeKeyFile(keyPath); err != nil {
 		return fmt.Errorf("bind-key: the key is bound and the server runs with it, but %s could not be removed: %w; remove it by hand", keyPath, err)
@@ -383,11 +401,31 @@ func unbindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, out i
 	if err := rotateSystemd.Systemctl(ctx, "restart", units.Server); err != nil {
 		errs = append(errs, err)
 	}
+	if err := auditKeyPlace(cfg, "keys.master_unbound", "file"); err != nil {
+		fmt.Fprintf(out, "warning: taking the key back from the TPM could not be recorded in the audit log: %v\n", err)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("bind-key --undo: %s is back, but: %w; run it again", keyPath, err)
 	}
 	fmt.Fprintf(out, "%s is back, and the TPM is used no more; the server was restarted with the file.\n", keyPath)
 	return nil
+}
+
+// auditKeyPlace writes action to the platform's audit log, signed as the
+// server's own entries are: the master key now lives in to ("tpm" or "file").
+// It names no key.
+func auditKeyPlace(cfg *config.Server, action, to string) error {
+	_, st, log, err := openStateDir(cfg)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		st.Close()
+		ownDatabaseFiles(cfg.StateDir)
+	}()
+	_, err = log.Append(context.Background(), audit.Entry{OrgID: platformAuditOrg, Actor: "sheerglassd bind-key", Action: action, Target: masterKeyFile,
+		Data: map[string]any{"to": to}})
+	return err
 }
 
 func fileExists(p string) bool {

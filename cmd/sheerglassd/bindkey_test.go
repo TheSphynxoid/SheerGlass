@@ -23,6 +23,7 @@ import (
 type tpmCreds struct {
 	version  int
 	noTPM    bool // encrypting fails, and has-tpm2 says no
+	noLibs   bool // a TPM, but systemd lacks the tpm2-tss libraries: encrypting fails
 	breaks   bool // it encrypts, and then can't open (systemd 252)
 	otherKey bool // it opens to other bytes
 	replaced bool // the TPM was replaced: nothing opens
@@ -30,8 +31,8 @@ type tpmCreds struct {
 
 func (c *tpmCreds) Version(context.Context) (int, error) { return c.version, nil }
 func (c *tpmCreds) Encrypt(_ context.Context, _ string, plain []byte, out string) error {
-	if c.noTPM {
-		return errors.New("no TPM2 device found")
+	if c.noTPM || c.noLibs {
+		return errors.New("Failed to create TPM2 context: Operation not supported")
 	}
 	return os.WriteFile(out, append([]byte("tpm:"), xorKey(plain)...), 0o600)
 }
@@ -49,7 +50,15 @@ func (c *tpmCreds) Decrypt(_ context.Context, _ string, path string) ([]byte, er
 	}
 	return k, nil
 }
-func (c *tpmCreds) HasTPM(context.Context) bool { return !c.noTPM }
+func (c *tpmCreds) HasTPM(context.Context) masterkey.TPMSupport {
+	switch {
+	case c.noTPM:
+		return masterkey.TPMSupport{Lacks: []string{"firmware", "driver", "system", "subsystem"}}
+	case c.noLibs:
+		return masterkey.TPMSupport{Lacks: []string{"libraries"}}
+	}
+	return masterkey.TPMSupport{OK: true}
+}
 
 func xorKey(b []byte) []byte {
 	out := bytes.Clone(b)
@@ -195,6 +204,9 @@ func TestBindAndUndo(t *testing.T) {
 		t.Errorf("it didn't say what the recovery key is for:\n%s", said)
 	}
 	b.bound(t)
+	if n := countAudit(t, b.state, b.master, "keys.master_bound"); n != 1 {
+		t.Errorf("keys.master_bound %d times", n)
+	}
 	if c, _ := os.ReadFile(masterkey.DropIn()); !strings.Contains(string(c), "LoadCredentialEncrypted=master.key:"+masterkey.CredPath) || strings.Contains(string(c), "pcr") {
 		t.Errorf("drop-in:\n%s", c)
 	}
@@ -215,6 +227,9 @@ func TestBindAndUndo(t *testing.T) {
 	b.unchanged(t)
 	if s, err := masterkey.ReadSource(b.state); err != nil || s.From != masterkey.FromFile {
 		t.Errorf("after undo the server's key came from %+v, %v", s, err)
+	}
+	if n := countAudit(t, b.state, b.master, "keys.master_unbound"); n != 1 {
+		t.Errorf("keys.master_unbound %d times", n)
 	}
 }
 
@@ -239,7 +254,9 @@ func TestBindRefusals(t *testing.T) {
 		set  func(*bindBox, *testing.T)
 		want string
 	}{
-		"no TPM":      {func(b *bindBox, _ *testing.T) { b.creds.noTPM = true }, "no TPM"},
+		"no TPM": {func(b *bindBox, _ *testing.T) { b.creds.noTPM = true }, "no TPM"},
+		"no tpm2-tss libraries": {func(b *bindBox, _ *testing.T) { b.creds.noLibs = true },
+			"apt install libtss2-rc0t64"},
 		"systemd 249": {func(b *bindBox, _ *testing.T) { b.creds.version = 249 }, "systemd 249 ignores LoadCredentialEncrypted="},
 		"not root":    {func(b *bindBox, t *testing.T) { b.replace(t, false) }, "run it as root"},
 	} {
@@ -439,7 +456,8 @@ func TestBindRefusesWhileAPlainCopyExists(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.typed(b.master)
-	if _, err := b.bind(); err == nil || !strings.Contains(err.Error(), "check-recovery-key") || !strings.Contains(err.Error(), old) {
+	if _, err := b.bind(); err == nil || !strings.Contains(err.Error(), "check-recovery-key") || !strings.Contains(err.Error(), old) ||
+		!strings.Contains(err.Error(), "1 upgrade backup still holds") {
 		t.Errorf("err = %v", err)
 	}
 	b.unchanged(t)

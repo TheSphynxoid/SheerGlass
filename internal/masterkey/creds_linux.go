@@ -60,7 +60,16 @@ func (systemdCreds) Decrypt(ctx context.Context, name, path string) ([]byte, err
 	return run(ctx, nil, "systemd-creds", "decrypt", "--name="+name, path, "-")
 }
 
-func (systemdCreds) HasTPM(ctx context.Context) bool {
-	_, err := run(ctx, nil, "systemd-creds", "has-tpm2")
-	return err == nil
+func (systemdCreds) HasTPM(ctx context.Context) TPMSupport {
+	// It exits other than 0 unless it says yes; what it says is on stdout
+	// either way.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	cmd := exec.CommandContext(ctx, "systemd-creds", "has-tpm2")
+	cmd.Stdout = &out
+	err := cmd.Run()
+	t := ParseHasTPM(out.Bytes())
+	t.OK = t.OK && err == nil
+	return t
 }

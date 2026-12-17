@@ -681,3 +681,17 @@ func TestMasterRotationKeepsTheLogID(t *testing.T) {
 		t.Errorf("the old master key still opens audit.key: %v", err)
 	}
 }
+
+// After a rotation of a key bound to the TPM, the closing line names the
+// credential that holds the key, not a master.key that isn't there.
+func TestBoundRotationNamesTheCredential(t *testing.T) {
+	b := newRotBox(t)
+	bindRotBox(t, b, filepath.Join(t.TempDir(), "etc"))
+	said, err := b.rotate(answers(madeUpNextMaster))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, said)
+	}
+	if !strings.Contains(said, "Only "+masterkey.CredPath) || strings.Contains(said, "Only "+filepath.Join(b.state, masterKeyFile)) {
+		t.Errorf("said:\n%s", said)
+	}
+}

@@ -24,7 +24,7 @@ func (fileCreds) Encrypt(_ context.Context, _ string, plain []byte, out string) 
 func (fileCreds) Decrypt(_ context.Context, _ string, p string) ([]byte, error) {
 	return os.ReadFile(p)
 }
-func (fileCreds) HasTPM(context.Context) bool { return true }
+func (fileCreds) HasTPM(context.Context) masterkey.TPMSupport { return masterkey.TPMSupport{OK: true} }
 
 // bindLive binds the box's key: the credential, the drop-in and the marker,
 // and no master.key.

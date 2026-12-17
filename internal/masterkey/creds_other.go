@@ -17,4 +17,4 @@ var errNoSystemd = errors.New("systemd credentials are Linux's")
 func (noCreds) Version(context.Context) (int, error)                    { return 0, errNoSystemd }
 func (noCreds) Encrypt(context.Context, string, []byte, string) error   { return errNoSystemd }
 func (noCreds) Decrypt(context.Context, string, string) ([]byte, error) { return nil, errNoSystemd }
-func (noCreds) HasTPM(context.Context) bool                             { return false }
+func (noCreds) HasTPM(context.Context) TPMSupport                       { return TPMSupport{} }

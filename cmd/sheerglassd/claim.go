@@ -59,6 +59,11 @@ func openState(cfgPath string) (*config.Server, *store.Store, *audit.Log, error)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return openStateDir(cfg)
+}
+
+// openStateDir is openState with the config read.
+func openStateDir(cfg *config.Server) (*config.Server, *store.Store, *audit.Log, error) {
 	dbPath := filepath.Join(cfg.StateDir, stateDB)
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil, nil, nil, fmt.Errorf("no state database at %s. If SheerGlass ran on this box, see \"The state database is missing\" in docs/install.md; "+

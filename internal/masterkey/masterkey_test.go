@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +40,28 @@ func (f *fakeCreds) Decrypt(_ context.Context, _ string, path string) ([]byte, e
 	}
 	return mask(bytes.TrimPrefix(b, []byte("fake-cred:"))), nil
 }
-func (f *fakeCreds) HasTPM(context.Context) bool { return true }
+func (f *fakeCreds) HasTPM(context.Context) TPMSupport { return TPMSupport{OK: true} }
+
+// What systemd-creds has-tpm2 says is read, also its partial answer on a
+// machine whose systemd lacks the tpm2-tss libraries (Ubuntu 24.04's cloud
+// image, seen in the TPM trial).
+func TestParseHasTPM(t *testing.T) {
+	for out, want := range map[string]TPMSupport{
+		"yes\n+firmware\n+driver\n+system\n+subsystem\n+libraries\n":     {OK: true},
+		"partial\n+firmware\n+driver\n+system\n+subsystem\n-libraries\n": {Lacks: []string{"libraries"}},
+		"partial\n-firmware\n+driver\n+system\n+subsystem\n+libraries\n": {Lacks: []string{"firmware"}},
+		"no\n-firmware\n-driver\n-system\n-subsystem\n-libraries\n":      {Lacks: []string{"firmware", "driver", "system", "subsystem", "libraries"}},
+		"": {},
+	} {
+		got := ParseHasTPM([]byte(out))
+		if got.OK != want.OK || !slices.Equal(got.Lacks, want.Lacks) {
+			t.Errorf("%q: %+v, want %+v", out, got, want)
+		}
+	}
+	if !(TPMSupport{Lacks: []string{"firmware", "libraries"}}).LacksLibraries() || (TPMSupport{Lacks: []string{"firmware"}}).LacksLibraries() {
+		t.Error("LacksLibraries")
+	}
+}
 
 func mask(b []byte) []byte {
 	out := bytes.Clone(b)

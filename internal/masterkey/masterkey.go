@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,7 +78,41 @@ type Creds interface {
 	Decrypt(ctx context.Context, name, path string) ([]byte, error)
 	// HasTPM reports what systemd-creds has-tpm2 says. It words a refusal; it
 	// decides nothing, because its answer also covers firmware and driver.
-	HasTPM(ctx context.Context) bool
+	HasTPM(ctx context.Context) TPMSupport
+}
+
+// TPMLibraries says how to install the tpm2-tss libraries that systemd needs
+// to reach a TPM, which a minimal or cloud image may lack.
+const TPMLibraries = "Install them first: `sudo apt install libtss2-rc0t64` on Ubuntu 24.04, `sudo apt install libtss2-rc0` on Debian " +
+	"(or the package tpm2-tools, which brings them)"
+
+// TPMSupport is what systemd-creds has-tpm2 says: OK when it says yes, and
+// what it says is missing (its lines with a minus: firmware, driver, system,
+// subsystem, libraries).
+type TPMSupport struct {
+	OK    bool
+	Lacks []string
+}
+
+// LacksLibraries reports whether systemd lacks the tpm2-tss libraries that it
+// loads to reach the TPM (libtss2-rc and the others), which a TPM in the
+// machine doesn't bring.
+func (t TPMSupport) LacksLibraries() bool { return slices.Contains(t.Lacks, "libraries") }
+
+// ParseHasTPM reads the output of systemd-creds has-tpm2: a first word (yes,
+// partial or no), then a line for each part, with + or - before it.
+func ParseHasTPM(out []byte) TPMSupport {
+	var t TPMSupport
+	for i, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case i == 0:
+			t.OK = line == "yes"
+		case strings.HasPrefix(line, "-") && len(line) > 1 && len(line) <= 32:
+			t.Lacks = append(t.Lacks, line[1:])
+		}
+	}
+	return t
 }
 
 // Env is what Load looks at besides the state folder; tests replace it.

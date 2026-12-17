@@ -307,8 +307,12 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	if err := upgrade.MarkRecoveryKeyChecked(backups, current); err != nil {
 		fmt.Fprintf(out, "warning: %v\n", err)
 	}
+	holder := keyPath
+	if fileExists(filepath.Join(dir, masterkey.BoundFile)) {
+		holder = masterkey.CredPath + " (with this machine's TPM)"
+	}
 	fmt.Fprintf(out, "The master key is rotated. Only %s and the new recovery key open the state database and the upgrade backups on this box. "+
-		"Off-box state backups from before the rotation need the old recovery key.\n", keyPath)
+		"Off-box state backups from before the rotation need the old recovery key.\n", holder)
 	return nil
 }
 

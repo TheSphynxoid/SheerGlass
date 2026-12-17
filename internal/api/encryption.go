@@ -403,7 +403,8 @@ func (v EncryptionView) Facts(now time.Time) []EncryptionFact {
 				"bind-key checks first whether this systemd can do it, and changes nothing if not: systemd 252 to 254 can't, 255 or newer can.", "sudo sheerglassd bind-key")
 		case v.TPM:
 			add(FactMasterKey, FactNotice, file+" This machine has a TPM 2.0 and systemd 255 or newer, so the key can be bound to it, by choice. "+
-				"bind-key checks first whether this systemd can do it, and changes nothing if not.", "sudo sheerglassd bind-key")
+				"bind-key checks first whether this systemd can do it, and changes nothing if not. systemd needs the tpm2-tss libraries for it, "+
+				"which a minimal or cloud image may lack: libtss2-rc0t64 on Ubuntu 24.04, libtss2-rc0 on Debian.", "sudo sheerglassd bind-key")
 		default:
 			add(FactMasterKey, FactChoice, file+" Binding it to a TPM is a choice on a machine that has one.", "")
 		}
