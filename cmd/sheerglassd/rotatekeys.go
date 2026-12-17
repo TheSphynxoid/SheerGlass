@@ -287,7 +287,7 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	// A running server that still seals with the old key would write its next
 	// signing key under a key that is gone once the old key's file is: it is
 	// kept until the server has started with the new one.
-	if err := serverSealsWith(ctx, dir, current); err != nil {
+	if err := serverSealsWith(dir, current); err != nil {
 		return fmt.Errorf("rotate-keys --master: the new master key is in place, but %w. The old key is kept in %s, encrypted with the new one: "+
 			"restart the server (sudo systemctl restart %s), then run `sudo sheerglassd rotate-keys --master` again", err, oldPath, units.Server)
 	}
@@ -424,12 +424,28 @@ is lost):
 	return nil
 }
 
+// serverHoldsState reports whether a server runs on stateDir (serverHoldsLock;
+// a test's own in tests).
+var serverHoldsState = serverHoldsLock
+
+// serverHoldsLock reports whether a server runs on stateDir: it holds
+// serve.lock, under systemd or not. Any error but a free lock counts as one
+// that runs.
+func serverHoldsLock(stateDir string) bool {
+	release, err := lockState(stateDir)
+	if err != nil {
+		return true
+	}
+	release()
+	return false
+}
+
 // serverSealsWith is nil when no server runs, or the one that runs seals new key
 // files with current: sealingKeyFile, which it writes at its start, names
 // current's id. The file is read only to compare; nothing of it is shown.
-func serverSealsWith(ctx context.Context, stateDir string, current []byte) error {
-	if rotateSystemd.Systemctl(ctx, "is-active", "--quiet", units.Server) != nil {
-		return nil // not running: a server that starts reads the new key
+func serverSealsWith(stateDir string, current []byte) error {
+	if !serverHoldsState(stateDir) {
+		return nil // a server that starts reads the new key
 	}
 	k, err := atrest.MasterKey(current)
 	if err != nil {

@@ -30,7 +30,7 @@ var madeUpNextMaster = bytes.Repeat([]byte{0x6b}, atrest.KeySize)
 
 // fakeRestarts records rotate-keys' systemctl calls. A try-restart runs
 // onRestart, which is a server that starts (nil: it doesn't); with inactive, no
-// server runs.
+// server runs (serverHoldsState).
 type fakeRestarts struct {
 	mu        sync.Mutex
 	calls     []string
@@ -43,8 +43,6 @@ func (f *fakeRestarts) Systemctl(_ context.Context, args ...string) error {
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, strings.Join(args, " "))
 	switch {
-	case args[0] == "is-active" && f.inactive:
-		return errors.New("inactive")
 	case args[0] == "try-restart" && f.onRestart != nil && !f.inactive:
 		return f.onRestart()
 	}
@@ -122,10 +120,12 @@ func dbBackupFolder(t *testing.T, dir string, db, master []byte, n int) {
 
 // replace puts the test's own lock, systemctl and key in rotate-keys' way.
 func (b *rotBox) replace(t *testing.T) {
-	oldLock, oldSD, oldRoot, oldNew, oldIn, oldOut, oldAt := rotateLockFile, rotateSystemd, rotateAsRoot, newMasterKey, stdin, promptOut, rotateAt
+	oldLock, oldSD, oldRoot, oldNew, oldIn, oldOut, oldAt, oldHolds := rotateLockFile, rotateSystemd, rotateAsRoot, newMasterKey, stdin, promptOut, rotateAt, serverHoldsState
 	t.Cleanup(func() {
-		rotateLockFile, rotateSystemd, rotateAsRoot, newMasterKey, stdin, promptOut, rotateAt = oldLock, oldSD, oldRoot, oldNew, oldIn, oldOut, oldAt
+		rotateLockFile, rotateSystemd, rotateAsRoot, newMasterKey, stdin, promptOut, rotateAt, serverHoldsState = oldLock, oldSD, oldRoot, oldNew, oldIn, oldOut, oldAt, oldHolds
 	})
+	// A server runs unless the test says none does (serve.lock: rotatekeys_linux_test.go).
+	serverHoldsState = func(string) bool { return !b.restarts.inactive }
 	rotateLockFile, rotateSystemd, promptOut = b.lock, b.restarts, io.Discard
 	rotateAsRoot = func() bool { return true }
 	newMasterKey = func() ([]byte, string, error) {
@@ -305,7 +305,7 @@ func TestRecoveryKeyShownOnce(t *testing.T) {
 		t.Error("the old recovery key is shown")
 	}
 	b.finished(t)
-	if want := []string{"try-restart sheerglassd.service", "try-restart sheerglassd.service", "is-active --quiet sheerglassd.service"}; !slices.Equal(b.restarts.calls, want) {
+	if want := []string{"try-restart sheerglassd.service", "try-restart sheerglassd.service"}; !slices.Equal(b.restarts.calls, want) {
 		t.Errorf("systemctl %q", b.restarts.calls)
 	}
 	st, err := store.Open(filepath.Join(b.state, stateDB), store.Options{Master: madeUpNextMaster})
