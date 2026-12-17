@@ -3,6 +3,7 @@ package upgrade
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
 
@@ -46,7 +49,9 @@ func (b *box) auditFiles() {
 }
 
 // newReleaseWrites makes the new release's start write its own heads and move
-// its key, as one that ran long enough does.
+// its key, as one that ran long enough does. Its audit tables differ from the
+// release before's (an index more), so a rollback can't carry its log over and
+// puts the heads back instead.
 func (b *box) newReleaseWrites() {
 	was := b.sd.onStart
 	b.sd.onStart = func() {
@@ -54,6 +59,11 @@ func (b *box) newReleaseWrites() {
 			was()
 		}
 		if b.runsNew() && StoppedRollback(b.paths.StateDB) == nil {
+			onDB(b.t, b.paths.StateDB, func(db *sql.DB) {
+				if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS audit_newer ON audit (at)`); err != nil {
+					b.t.Fatal(err)
+				}
+			})
 			write(b.t, b.stateFile(audit.HeadsFile), headsNew)
 			must(b.t, os.Remove(b.stateFile(audit.NextHeadsFile)))
 			write(b.t, b.stateFile(audit.KeyFile), keyNew)
@@ -78,7 +88,10 @@ func TestUpgradeKeepsTheHeadsFile(t *testing.T) {
 	b.auditFiles()
 	b.newReleaseWrites()
 	b.failsHealth()
-	err := b.upgrader(true, false).Run(context.Background())
+	var log bytes.Buffer
+	u := b.upgrader(true, false)
+	u.Log = &log
+	err := u.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "rolled back") {
 		t.Fatalf("err = %v", err)
 	}
@@ -103,8 +116,11 @@ func TestUpgradeKeepsTheHeadsFile(t *testing.T) {
 		}
 	}
 	went := b.wentBack()
-	if went.Cause != "rollback" || went.PutAside != nil {
+	if went.Cause != "rollback" || went.PutAside != nil || went.Carried {
 		t.Errorf("audit.went-back.json: %+v", went)
+	}
+	if !strings.Contains(log.String(), "not carried over (the audit log's tables differ") {
+		t.Errorf("the log doesn't say why the audit log stayed:\n%s", log.String())
 	}
 }
 
@@ -280,6 +296,183 @@ func killedAsideRollback(t *testing.T) {
 			write(t, b.stateFile(audit.KeyFile), keyNew)
 			write(t, b.stateFile(audit.HeadsFile), headsNew)
 		}
+	}
+	b.failsHealth()
+	rolling := false
+	stop := func(step string) {
+		rolling = rolling || step == "backup opened"
+		if rolling && step == at {
+			os.Exit(77)
+		}
+	}
+	u := b.upgrader(true, false)
+	u.Systemd, u.at = stopAfter{b.sd, stop}, stop
+	t.Fatal("not stopped: ", u.Run(context.Background()))
+}
+
+// rollbackCheck is a Checker whose rollback's own check is told apart.
+type rollbackCheck struct {
+	*fakeCheck
+	after func() error
+}
+
+func (c rollbackCheck) AfterRollback() Checker {
+	return &fakeCheck{version: c.version, server: c.after, node: c.node}
+}
+
+// The server that a rollback started is checked as such (RollbackChecker), so
+// that what the database put back explains is never a failed rollback.
+func TestRollbackChecksApart(t *testing.T) {
+	b := newBox(t)
+	b.failsHealth()
+	var asked int
+	u := b.upgrader(true, false)
+	u.Check = rollbackCheck{b.chk, func() error { asked++; return nil }}
+	if err := u.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "rolled back to the previous release") {
+		t.Fatalf("err = %v", err)
+	}
+	if asked == 0 {
+		t.Error("the rollback's own check was not the rollback's")
+	}
+}
+
+// signingLog is the box's audit log, as a release that signs keeps it.
+func (b *box) signingLog(fn func(ctx context.Context, l *audit.Log)) {
+	b.t.Helper()
+	st, err := store.Open(b.paths.StateDB, store.Options{Master: storetest.Master})
+	must(b.t, err)
+	defer st.Close()
+	l := audit.New(st, audit.WithSigner(audit.FileSigner(filepath.Dir(b.paths.StateDB), storetest.Master)))
+	fn(context.Background(), l)
+	must(b.t, l.Keep(context.Background()))
+}
+
+func (b *box) appendTo(ctx context.Context, l *audit.Log, org string, n int) {
+	b.t.Helper()
+	for range n {
+		_, err := l.Append(ctx, audit.Entry{OrgID: org, Actor: "owner", Action: "test.done"})
+		must(b.t, err)
+	}
+}
+
+// signingBox is a box whose release signs its log, and whose new release, once
+// started, writes more entries (of an organisation the database before doesn't
+// have too, under a records key of its own) and moves the key.
+func signingBox(t *testing.T) *box {
+	b := newBox(t)
+	b.signingLog(func(ctx context.Context, l *audit.Log) {
+		must(t, l.Start(ctx))
+		b.appendTo(ctx, l, "default", 3)
+	})
+	b.sd.onStart = func() {
+		if !b.runsNew() || StoppedRollback(b.paths.StateDB) != nil || b.fileOf("new release ran") != "" {
+			return
+		}
+		write(t, b.stateFile("new release ran"), "yes")
+		b.signingLog(func(ctx context.Context, l *audit.Log) {
+			b.appendTo(ctx, l, "default", 2)
+			b.appendTo(ctx, l, "neworg", 1)
+			must(t, l.MoveKey(ctx))
+		})
+	}
+	b.failsHealth()
+	return b
+}
+
+// checkedLog is the check of every log of the box, by a process of its own.
+func (b *box) checkedLog() audit.BoxResult {
+	b.t.Helper()
+	var r audit.BoxResult
+	b.signingLog(func(ctx context.Context, l *audit.Log) {
+		var err error
+		r, err = l.CheckAll(ctx, 0)
+		must(b.t, err)
+	})
+	return r
+}
+
+// A rollback between two releases that both sign carries the audit log over,
+// with the data keys its entries need: the log never goes back, the key that
+// moved still fits, and nobody has to accept anything. Entries of what the
+// database put back doesn't have stay: they did happen.
+func TestRollbackCarriesTheLogOver(t *testing.T) {
+	if os.Getenv("SG_CARRY_KILL_ROOT") != "" {
+		killedCarry(t)
+		return
+	}
+	check := func(t *testing.T, b *box) {
+		t.Helper()
+		if r := b.checkedLog(); r.State() != audit.Intact {
+			t.Errorf("after the rollback the log is %s: %+v", r.State(), r.Problems)
+		}
+		var entries, orgs int
+		onDB(t, b.paths.StateDB, func(db *sql.DB) {
+			must(t, db.QueryRow(`SELECT count(*), count(DISTINCT org_id) FROM audit WHERE org_id IN ('default','neworg')`).Scan(&entries, &orgs))
+		})
+		if entries < 6 || orgs != 2 {
+			t.Errorf("the log has %d entries of %d organisations: it went back", entries, orgs)
+		}
+		if went := b.wentBack(); !went.Carried {
+			t.Errorf("%s: %+v", WentBackFile, went)
+		}
+		b.noLeftovers(t)
+	}
+	t.Run("whole", func(t *testing.T) {
+		b := signingBox(t)
+		var log bytes.Buffer
+		u := b.upgrader(true, false)
+		u.Log = &log
+		if err := u.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "rolled back") {
+			t.Fatalf("err = %v", err)
+		}
+		if b.fileOf("new release ran") == "" {
+			t.Fatal("the new release never ran")
+		}
+		check(t, b)
+		if !strings.Contains(log.String(), "carried over") {
+			t.Errorf("the log doesn't say so:\n%s", log.String())
+		}
+	})
+	for _, step := range []string{"backup opened", "new server stopped", "log carried over", "WAL folded", "WAL set aside", "database replaced", "audit files back", "binary back", "WAL marker removed"} {
+		t.Run("stopped at "+step, func(t *testing.T) {
+			t.Parallel()
+			b := signingBox(t)
+			cmd := exec.Command(os.Args[0], "-test.run=^TestRollbackCarriesTheLogOver$")
+			cmd.Env = append(os.Environ(), "SG_CARRY_KILL_ROOT="+filepath.Dir(b.paths.Bin), "SG_CARRY_KILL_AT="+step)
+			out, err := cmd.CombinedOutput()
+			if ee := new(exec.ExitError); !errors.As(err, &ee) || ee.ExitCode() != 77 {
+				t.Fatalf("it wasn't stopped at that step: %v\n%s", err, out)
+			}
+			if StoppedRollback(b.paths.StateDB) == nil && b.runsNew() {
+				if r := b.checkedLog(); r.State() != audit.Intact {
+					t.Errorf("the new release would start on a log that is %s: %+v", r.State(), r.Problems)
+				}
+			}
+			u := b.upgrader(true, false)
+			rp, err := u.PlanRollback("", true, false)
+			must(t, err)
+			must(t, u.Rollback(context.Background(), rp))
+			check(t, b)
+		})
+	}
+}
+
+func killedCarry(t *testing.T) {
+	root, at := os.Getenv("SG_CARRY_KILL_ROOT"), os.Getenv("SG_CARRY_KILL_AT")
+	b := &box{t: t, paths: Paths{Bin: filepath.Join(root, "bin"), Releases: filepath.Join(root, "releases"), UnitDir: filepath.Join(root, "units"),
+		StateDB: filepath.Join(root, "state", "state.db"), MasterKey: filepath.Join(root, "state", "master.key"), Backups: filepath.Join(root, "backups")},
+		stage: filepath.Join(root, "stage"), chk: &fakeCheck{server: func() error { return nil }}}
+	b.sd = &fakeSystemd{active: map[string]bool{units.Server: true, units.Agent: true}, fail: map[string]error{}}
+	b.sd.onStart = func() {
+		if !b.runsNew() || StoppedRollback(b.paths.StateDB) != nil || b.fileOf("new release ran") != "" {
+			return
+		}
+		write(t, b.stateFile("new release ran"), "yes")
+		b.signingLog(func(ctx context.Context, l *audit.Log) {
+			b.appendTo(ctx, l, "default", 2)
+			b.appendTo(ctx, l, "neworg", 1)
+			must(t, l.MoveKey(ctx))
+		})
 	}
 	b.failsHealth()
 	rolling := false

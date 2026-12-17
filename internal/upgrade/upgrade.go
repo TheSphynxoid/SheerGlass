@@ -1174,10 +1174,11 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 				return fmt.Errorf("%w (the server is stopped, and no file was restored)", err)
 			}
 		}
+		carried := u.carryLogOver(ctx, dir, next, m)
 		if err := u.replaceDB(ctx, next); err != nil {
 			return err
 		}
-		if err := u.auditFilesBack(dir, m); err != nil {
+		if err := u.auditFilesBack(dir, m, carried); err != nil {
 			return fmt.Errorf("put the audit log's files back with the database: %w (run the rollback again)", err)
 		}
 		if m.Format != formatV2 {
@@ -1257,7 +1258,18 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 	if err := u.Systemd.Systemctl(ctx, "start", units.Server); err != nil {
 		return err
 	}
-	return u.waitForServer(ctx, func() error { _, err := u.Check.Server(ctx); return err })
+	c := u.Check
+	if r, ok := c.(RollbackChecker); ok {
+		c = r.AfterRollback()
+	}
+	return u.waitForServer(ctx, func() error { _, err := c.Server(ctx); return err })
+}
+
+// RollbackChecker is a Checker that checks the server a rollback started apart:
+// the database of before the upgrade is back, so entries written since are gone
+// by design, which is no failed rollback.
+type RollbackChecker interface {
+	AfterRollback() Checker
 }
 
 // restoreUpdateUnits puts the update units back as they were before the

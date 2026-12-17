@@ -6,9 +6,13 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 )
@@ -260,4 +264,158 @@ func rewrapOldVaultKeys(ctx context.Context, q Querier, from, to cipher.AEAD) er
 		}
 	}
 	return nil
+}
+
+// carriedTables are the tables of the audit log, and the keys its entries are
+// sealed with, that a rollback carries from the newer database into the older.
+var carriedTables = []string{"audit", "audit_epochs", "audit_heads", "data_keys"}
+
+// ErrNotCarried is a carry-over that can't be done: the tables differ between
+// the two databases, or one lacks them. Nothing was changed.
+var ErrNotCarried = errors.New("store: the audit log's tables differ between the two databases")
+
+// Carried says what CarryAuditOver did.
+type Carried struct {
+	Entries, Was int64 // the entries now, and before
+	Keys         int   // data keys added
+}
+
+// CarryAuditOver makes the audit log of the database at to, which nothing else
+// uses, the one of the database at from, which is only read and whose WAL is
+// folded: its entries, periods and signed heads, and the data keys that to
+// lacks (one whose purpose has an active key in to comes in inactive). So a
+// rollback between two releases that both sign never puts the log back, and
+// the signing key still fits. Entries that tell of what to doesn't have stay:
+// they did happen.
+//
+// It is one transaction, and only when both databases have these tables word
+// for word alike, with the same indexes and nothing else on them
+// (ErrNotCarried); otherwise nothing changes.
+func CarryAuditOver(ctx context.Context, from, to string) (Carried, error) {
+	var out Carried
+	from, err := resolvePath(from)
+	if err != nil {
+		return out, err
+	}
+	if to, err = resolvePath(to); err != nil {
+		return out, err
+	}
+	for _, p := range []string{from, to} {
+		if fi, err := os.Lstat(p); err != nil {
+			return out, err
+		} else if !fi.Mode().IsRegular() {
+			return out, fmt.Errorf("store: %s is not a regular file", p)
+		}
+	}
+	db, err := openDB(to)
+	if err != nil {
+		return out, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer c.Close()
+	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(from), "/"), RawQuery: "mode=ro"}
+	if _, err := c.ExecContext(ctx, `ATTACH DATABASE ? AS newer`, u.String()); err != nil {
+		return out, fmt.Errorf("store: open %s: %w", from, err)
+	}
+	defer c.ExecContext(context.WithoutCancel(ctx), `DETACH DATABASE newer`)
+	outline := func(schema string) (string, error) {
+		rows, err := c.QueryContext(ctx, `SELECT type, name, tbl_name, coalesce(sql,'') FROM `+schema+`.sqlite_master
+			WHERE tbl_name IN (SELECT value FROM json_each(?)) ORDER BY type, name`, carriedJSON())
+		if err != nil {
+			return "", err
+		}
+		defer rows.Close()
+		var b strings.Builder
+		tables := 0
+		for rows.Next() {
+			var typ, name, tbl, sql string
+			if err := rows.Scan(&typ, &name, &tbl, &sql); err != nil {
+				return "", err
+			}
+			if typ == "table" {
+				tables++
+			}
+			fmt.Fprintf(&b, "%s\x00%s\x00%s\x00%s\n", typ, name, tbl, sql)
+		}
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		if tables != len(carriedTables) {
+			return "", fmt.Errorf("%w: the %s database lacks some of them", ErrNotCarried, schema)
+		}
+		return b.String(), nil
+	}
+	mine, err := outline("main")
+	if err != nil {
+		return out, err
+	}
+	theirs, err := outline("newer")
+	if err != nil {
+		return out, err
+	}
+	if mine != theirs {
+		return out, ErrNotCarried
+	}
+	tx, err := c.BeginTx(ctx, nil)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM main.audit`).Scan(&out.Was); err != nil {
+		return out, err
+	}
+	for _, q := range []string{
+		`DELETE FROM main.audit_heads`, `DELETE FROM main.audit_epochs`, `DELETE FROM main.audit`,
+		`INSERT INTO main.audit SELECT * FROM newer.audit`,
+		`INSERT INTO main.audit_epochs SELECT * FROM newer.audit_epochs`,
+		`INSERT INTO main.audit_heads SELECT * FROM newer.audit_heads`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return out, fmt.Errorf("store: carry the audit log over: %w", err)
+		}
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO main.data_keys(id, org_id, purpose, wrapped, active, created_at)
+		SELECT n.id, n.org_id, n.purpose, n.wrapped,
+			CASE WHEN EXISTS (SELECT 1 FROM main.data_keys m WHERE m.org_id=n.org_id AND m.purpose=n.purpose AND m.active=1) THEN 0 ELSE n.active END,
+			n.created_at
+		FROM newer.data_keys n WHERE n.id NOT IN (SELECT id FROM main.data_keys) ORDER BY n.active, n.id`)
+	if err != nil {
+		return out, fmt.Errorf("store: carry the data keys over: %w", err)
+	}
+	keys, _ := res.RowsAffected()
+	out.Keys = int(keys)
+	// What was read is what was written: every table whole.
+	for _, t := range carriedTables[:3] {
+		var differ int
+		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM main.`+t+`) != (SELECT count(*) FROM newer.`+t+`)`).Scan(&differ); err != nil {
+			return out, err
+		}
+		if differ != 0 {
+			return out, fmt.Errorf("store: carry the audit log over: %s differs from the newer database's", t)
+		}
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM main.audit`).Scan(&out.Entries); err != nil {
+		return out, err
+	}
+	if err := tx.Commit(); err != nil {
+		return out, err
+	}
+	if _, err := c.ExecContext(ctx, `DETACH DATABASE newer`); err != nil {
+		return out, err
+	}
+	var busy, pages, moved int
+	if err := c.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &pages, &moved); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func carriedJSON() string {
+	b, _ := json.Marshal(carriedTables)
+	return string(b)
 }

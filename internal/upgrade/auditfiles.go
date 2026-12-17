@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,7 +37,10 @@ type wentBack struct {
 	HeadsBefore []string  `json:"heads_before,omitempty"`
 	HeadsAfter  []string  `json:"heads_after,omitempty"`
 	PutAside    []string  `json:"put_aside,omitempty"`
-	Note        string    `json:"note,omitempty"`
+	// Carried: the audit log of the database replaced was carried into the one
+	// put back (carryLogOver), so it never went back, and the heads stay.
+	Carried bool   `json:"carried,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 // headsFiles are the files that travel with the database; auditFiles every
@@ -176,11 +180,8 @@ func (u *Upgrader) writeStateFile(name string, b []byte) error {
 // backup already: a rollback run again after a stop keeps what the first run
 // saw before it changed anything.
 func (u *Upgrader) noteWentBack(w wentBack) error {
-	if b, ok, err := readStateFile(filepath.Join(u.stateDir(), WentBackFile)); err == nil && ok {
-		var was wentBack
-		if json.Unmarshal(b, &was) == nil && was.Cause == w.Cause && was.Backup == w.Backup && w.Backup != "" {
-			return nil
-		}
+	if was, ok := u.wentBackOf(w.Cause, w.Backup); ok && w.Backup != "" && was.Carried == w.Carried {
+		return nil
 	}
 	b, err := json.MarshalIndent(w, "", "  ")
 	if err != nil {
@@ -189,14 +190,86 @@ func (u *Upgrader) noteWentBack(w wentBack) error {
 	return u.writeStateFile(WentBackFile, append(b, '\n'))
 }
 
+// wentBackOf is the record in WentBackFile, if it tells of cause from backup.
+func (u *Upgrader) wentBackOf(cause, backup string) (wentBack, bool) {
+	var was wentBack
+	b, ok, err := readStateFile(filepath.Join(u.stateDir(), WentBackFile))
+	if err != nil || !ok || json.Unmarshal(b, &was) != nil || was.Cause != cause || was.Backup != backup {
+		return wentBack{}, false
+	}
+	return was, true
+}
+
+// carryLogOver carries the audit log of the database that the rollback
+// replaces into next, the backup's, when both sign and their audit tables are
+// alike (store.CarryAuditOver): the log then never goes back, the signing key
+// still fits, and nobody has to accept anything. Anything else, and the
+// rollback goes on the old way, putting the backup's heads back, and says so.
+//
+// The choice is noted (WentBackFile) before the database is replaced: a run
+// again after a stop goes the same way, so the backup's database never stays
+// beside heads of the log it didn't get.
+func (u *Upgrader) carryLogOver(ctx context.Context, dir, next string, m *manifest) bool {
+	if !store.Encrypted(m.Schema) {
+		return false // the release put back signs nothing: auditFilesBack puts the key aside
+	}
+	w := wentBack{Time: u.Now().UTC(), Cause: "rollback", Backup: filepath.Base(dir), Schema: m.Schema, HeadsBefore: headLines(u.stateDir())}
+	was, again := u.wentBackOf(w.Cause, w.Backup)
+	carried, why := false, ""
+	db := u.Paths.StateDB
+	switch {
+	case again && !was.Carried:
+		why = "the first run of this rollback went without it"
+	default:
+		if v, err := store.SchemaVersion(ctx, db); err != nil || !store.Encrypted(v) {
+			why = "the database replaced doesn't sign"
+			if err != nil {
+				why = fmt.Sprintf("the database replaced can't be read: %v", err)
+			}
+			break
+		}
+		if err := u.foldWAL(ctx, db); err != nil {
+			why = fmt.Sprintf("the WAL of the database replaced can't be folded: %v", err)
+			break
+		}
+		c, err := store.CarryAuditOver(ctx, db, next)
+		if err != nil {
+			why = err.Error()
+			if errors.Is(err, store.ErrNotCarried) {
+				why = "the audit log's tables differ between the two releases"
+			}
+			break
+		}
+		carried = true
+		u.logf("audit: the audit log was carried over into the database put back: %d entries (it had %d), %d data keys added", c.Entries, c.Was, c.Keys)
+		u.step("log carried over")
+	}
+	if carried {
+		w.Carried, w.HeadsAfter = true, w.HeadsBefore
+		w.Note = "the audit log of the database replaced was carried into the one put back, so it didn't go back; the signing key and the heads stay"
+	} else {
+		w.HeadsAfter = headLines(dir)
+		u.logf("audit: the audit log was not carried over (%s); the backup's heads are put back with its database, and the check may report the entries written since as gone", why)
+	}
+	if err := u.noteWentBack(w); err != nil {
+		// Without the note a run again might go the other way: the old way it is.
+		u.logf("warning: noting the rollback in %s: %v", WentBackFile, err)
+		return false
+	}
+	return carried
+}
+
 // auditFilesBack brings the audit log's files together with the database that a
 // rollback put back from dir. It runs while the rollback's marker
 // (StoppedRollback) keeps every start out, so a stop anywhere in it is finished
 // by the rollback run again, never seen by a server.
-func (u *Upgrader) auditFilesBack(dir string, m *manifest) error {
+func (u *Upgrader) auditFilesBack(dir string, m *manifest, carried bool) error {
 	state := u.stateDir()
 	w := wentBack{Time: u.Now().UTC(), Cause: "rollback", Backup: filepath.Base(dir), Schema: m.Schema, HeadsBefore: headLines(state)}
 	switch {
+	case carried:
+		// The log in the database is the one the heads tell of.
+		u.logf("audit: the signing key and the heads of the audit log stay: the log was carried over")
 	case !store.Encrypted(m.Schema):
 		// The release before signs nothing, and the next upgrade begins a new
 		// log, which can't while a key is there.

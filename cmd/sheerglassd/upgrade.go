@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -172,7 +173,7 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 			OldBackupsNote: filepath.Join(updateStateDir, upgrade.OldBackupsNoteName),
 		},
 		Systemd:   upgrade.Systemctl{},
-		Check:     apiCheck{localAPIClient(cfg.StateDir, cfg.Listen, token), before},
+		Check:     apiCheck{c: localAPIClient(cfg.StateDir, cfg.Listen, token), before: before},
 		Opts:      upgrade.Options{Listen: cfg.Listen, PublicListen: usablePublicListen(cfg, out)},
 		Log:       out,
 		DBOptions: dbOptions, SetTempDir: store.SetTempDir,
@@ -181,7 +182,7 @@ func newUpgrader(cfg *config.Server, token, backups string, out io.Writer) *upgr
 	// listen until a changed listen has been upgraded onto the socket.
 	if b, err := os.ReadFile(filepath.Join(units.Dir, units.Socket)); err == nil {
 		if cur := units.ListenStream(string(b)); cur != "" && cur != cfg.Listen {
-			u.Current = apiCheck{localAPIClient(cfg.StateDir, cur, token), before}
+			u.Current = apiCheck{c: localAPIClient(cfg.StateDir, cur, token), before: before}
 		}
 	}
 	return u
@@ -355,17 +356,37 @@ func runReleaseConfig(args []string, out io.Writer) error {
 type apiCheck struct {
 	c      *api.Client
 	before *auditBefore // shared by the checks of one run
+	// rollback: this is the rollback's own check, after the database of before
+	// the upgrade was put back.
+	rollback bool
+}
+
+// AfterRollback is the check of the server that a rollback started
+// (upgrade.RollbackChecker).
+func (a apiCheck) AfterRollback() upgrade.Checker {
+	a.rollback = true
+	return a
 }
 
 // auditBefore is what the first check of the audit log found.
 type auditBefore struct {
 	looked, intact bool
+	told           bool // that it doesn't check out now was said
 	out            io.Writer
 }
 
-// judge fails only when the log was intact at the first call and is broken now.
-// That it can't be checked just now is for the server's own alert.
-func (b *auditBefore) judge(v *api.AuditVerifyResponse, err error) error {
+// judge fails only the upgrade's check, when the log was intact at the first
+// call and is broken now. Nothing about the signing key, its heads file or its
+// periods makes a log broken by itself (that is the per-log state's "unknown"),
+// and a check that can't be made decides nothing either: both are for the
+// server's own alert, and said here.
+//
+// The rollback's own check never fails on what it finds: the database of
+// before the upgrade is back, so entries that a newer heads file names are gone
+// by design, and the key may be a period ahead of it. A rollback that is
+// called failed would only be run again, onto the same database. What is found
+// is said, and the server's alert raises it.
+func (b *auditBefore) judge(v *api.AuditVerifyResponse, err error, rollback bool) error {
 	if !b.looked {
 		b.looked, b.intact = true, err == nil && v.Verified
 		if !b.intact {
@@ -373,13 +394,18 @@ func (b *auditBefore) judge(v *api.AuditVerifyResponse, err error) error {
 		}
 		return nil
 	}
-	switch {
-	case !b.intact:
+	if !b.intact {
 		return nil
+	}
+	switch {
 	case err != nil:
 		return err
-	case v.State == "broken" || v.State == "" && !v.Verified: // "": a release before the signatures
-		return fmt.Errorf("the audit log was intact before and no longer is (first bad entry #%d)", v.FirstBad)
+	case !rollback && (v.State == "broken" || v.State == "" && !v.Verified): // "": a release before the signatures
+		return fmt.Errorf("the audit log was intact before and no longer is (first bad entry #%d: %s)", v.FirstBad, cmp.Or(v.Reason, "it does not fit its hash"))
+	case !v.Verified && !b.told:
+		b.told = true
+		fmt.Fprintf(b.out, "note: the audit log was intact before and doesn't check out now (%s, from entry #%d); that doesn't stop this. "+
+			"The server's alert and `sheerglass platform audit verify` say more\n", cmp.Or(v.Reason, cmp.Or(v.State, "broken")), v.FirstBad)
 	}
 	return nil
 }
@@ -395,7 +421,7 @@ func (a apiCheck) Server(ctx context.Context) (string, error) {
 	vctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	v, err := a.c.VerifyAudit(vctx)
-	if err := a.before.judge(v, err); err != nil {
+	if err := a.before.judge(v, err, a.rollback); err != nil {
 		return "", err
 	}
 	return info.Version, nil
