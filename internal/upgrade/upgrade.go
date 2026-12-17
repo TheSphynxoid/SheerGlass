@@ -239,6 +239,9 @@ type manifest struct {
 	KeyID  string `json:"key_id,omitempty"`
 	Label  string `json:"label,omitempty"`
 	Schema int    `json:"schema,omitempty"`
+	// Heads: the backup has the audit log's heads files as they were before
+	// its database was copied (auditfiles.go); one that is absent was absent.
+	Heads bool `json:"heads,omitempty"`
 	// OldFiles: the backup is of before v0.20.0 and was encrypted later
 	// (encryptOldBackup), and its old files are still to be removed.
 	OldFiles bool `json:"old_files,omitempty"`
@@ -1151,6 +1154,9 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 		}
 		if err := u.replaceDB(ctx, next); err != nil {
 			return err
+		}
+		if err := u.auditFilesBack(dir, m); err != nil {
+			return fmt.Errorf("put the audit log's files back with the database: %w (run the rollback again)", err)
 		}
 		if m.Format != formatV2 {
 			// The box's own key stays: openBackupDB made the database open with it.

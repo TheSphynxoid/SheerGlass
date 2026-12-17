@@ -513,6 +513,9 @@ func (l *Log) begin(ctx context.Context, kind string, c *check, leaveOut bool, s
 			}
 			if e.Org == platformLog {
 				s.OldText = oldText
+				if kind == kindFirst {
+					s.PutAside = PutAsideKeys(l.signer.Folder())
+				}
 			}
 			raw, err := json.Marshal(s)
 			if err != nil {

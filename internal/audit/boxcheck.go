@@ -227,6 +227,9 @@ type seal struct {
 	Snapshot string `json:"snapshot"` // of every entry before it (snapshot)
 	// OldText is, in the platform's log alone, oldTexts.to.
 	OldText map[string]int64 `json:"old_text,omitzero"`
+	// PutAside is, in the platform's log alone and in a first seal, the signing
+	// keys of an earlier log that a rollback put aside (PutAsideKeys).
+	PutAside []string `json:"put_aside,omitempty"`
 }
 
 // whole is the handle of SheerGlass's own check on org's whole log.

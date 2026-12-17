@@ -842,3 +842,36 @@ func (l *Log) writeEvidence(rs []removed) (name, hash string, err error) {
 		return name, hash, nil
 	}
 }
+
+// KeptHeads is what a heads file says: its log id and the head of each log. It
+// checks the file's form and that its signature fits the key it names, not
+// whose key that is: for a person to read, never for a check.
+func KeptHeads(b []byte) (logID string, heads []Head, err error) {
+	k, _, err := parseKept(b)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, h := range k.Heads {
+		heads = append(heads, Head{LogID: k.LogID, Org: h.Org, Seq: h.Seq, Hash: h.Hash})
+	}
+	return k.LogID, heads, nil
+}
+
+// asideMark is in the name of a file that a rollback put aside:
+// <name>.aside-<time>.
+const asideMark = ".aside-"
+
+// PutAsideKeys are the signing keys in dir that a rollback put aside, by name:
+// an earlier log's, whose database went back to a release that signs nothing.
+// The first seal of the next log names them.
+func PutAsideKeys(dir string) []string {
+	var out []string
+	for _, n := range []string{KeyFile, NextKeyFile} {
+		m, _ := filepath.Glob(filepath.Join(dir, n+asideMark+"*"))
+		for _, p := range m {
+			out = append(out, filepath.Base(p))
+		}
+	}
+	slices.Sort(out)
+	return out
+}

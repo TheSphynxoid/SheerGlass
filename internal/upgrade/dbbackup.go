@@ -103,6 +103,7 @@ func (u *Upgrader) backupDB(ctx context.Context, dir string, m *manifest) error 
 	}
 	plain := filepath.Join(u.work, plainDB)
 	defer os.Remove(plain)
+	heads := u.headsTaken(m) // first: never newer than the copy
 	if err := u.copyDB(ctx, plain); err != nil {
 		return err
 	}
@@ -120,6 +121,12 @@ func (u *Upgrader) backupDB(ctx context.Context, dir string, m *manifest) error 
 	}
 	u.step("database encrypted")
 	m.DB = true
+	if heads != nil {
+		if err := keepHeads(dir, heads); err != nil {
+			return fmt.Errorf("keep the audit log's heads: %w", err)
+		}
+		m.Heads = true
+	}
 	return nil
 }
 
@@ -178,6 +185,7 @@ func (u *Upgrader) freshenDB(ctx context.Context, dir string, m *manifest) (bool
 	}
 	plain := filepath.Join(u.work, plainDB)
 	defer os.Remove(plain)
+	heads := u.headsTaken(m)
 	if err := u.copyDB(ctx, plain); err != nil {
 		return false, err
 	}
@@ -195,6 +203,15 @@ func (u *Upgrader) freshenDB(ctx context.Context, dir string, m *manifest) (bool
 		return false, err
 	}
 	u.step("database copied again")
+	// After the database: until then the older heads stand beside it, which
+	// the check takes as a log that grew.
+	m.Heads = false
+	if heads != nil {
+		if err := keepHeads(dir, heads); err != nil {
+			return true, fmt.Errorf("keep the audit log's heads: %w", err)
+		}
+		m.Heads = true
+	}
 	m.DBTime = u.checkedAt.UTC()
 	return true, writeManifest(dir, m)
 }
