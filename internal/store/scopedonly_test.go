@@ -64,6 +64,7 @@ var rescopeAllowlist = []allowed{
 // name an owned table and stay unscoped, each with the reason.
 var storeExceptions = []allowed{
 	{"internal/store/store.go", "Store.logSkippedObjects", "box: once at start, after migration 0021, the operator's log names the object names in every organisation's stored fragments that the migration could not record (names only)"},
+	{"internal/store/imagepasswords.go", "Store.takeImagePasswords", "the scrub, box-wide, once: takes a user name and password out of every deployment's stored image references; returns no row"},
 	{"internal/store/encrypt.go", "encryptAtRest", "migration 0024: empties every audit entry's plain hashes once they are encrypted"},
 	{"internal/store/keyring.go", "Store.activeKey", "the key an organisation's values are sealed with, by the organisation the handle (or the box) names; a key leaves the store only inside atrest.Key"},
 	{"internal/store/keyring.go", "Store.keyByID", "the key a stored value names; one of another organisation or purpose than the value's is refused"},

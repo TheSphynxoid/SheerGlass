@@ -122,6 +122,13 @@ func (s *Service) planRedeploy(ctx context.Context, sc *store.Scoped, app, deplo
 			in.plan.Ignored = append(in.plan.Ignored, svc)
 		}
 	}
+	// An image stored before the rule may hold a password: refused as a new
+	// one is, before anything is held or written.
+	if msg, err := newImagesRefusal(ctx, sc, app, nil, sp, in.images); err != nil {
+		return in, err
+	} else if msg != "" {
+		return in, errRefused{serviceErr(KindInvalid, "%s", msg).(*ServiceError)}
+	}
 	return in, nil
 }
 

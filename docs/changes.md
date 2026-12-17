@@ -17,6 +17,12 @@ release you know. The whole story of a release is in
   the database (`scrub-pending`) or a key rotation has been unfinished for a
   day (`rotation-unfinished`). Each names a command to run on the box; tell
   your person, who runs it.
+- An image reference with a user name or password in it (`me:pw@registry/...`)
+  is refused always now, also when the app's stored spec or its last
+  deployment already has it: a deploy, a redeploy (an agent's is refused
+  before it is held) and a run say what to change. Docker can't pull such a
+  reference anyway. The first start removes the password from the image
+  references stored with earlier deployments.
 
 ## v0.19.0
 

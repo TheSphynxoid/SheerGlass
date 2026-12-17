@@ -387,7 +387,9 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		if image = ri.live[req.Service]; image == "" {
 			return RunInfo{}, serviceErr(KindConflict, "%s/%s has no live image (no finished deployment): deploy the app first or give an image", app, req.Service)
 		}
-	} else if err := checkRunImage(image); err != nil {
+	}
+	// The live image too: one stored before the rule may hold a password.
+	if err := checkRunImage(image); err != nil {
 		return RunInfo{}, err
 	}
 	// 3. The command.

@@ -4,18 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
 )
 
-// A new image reference holds an @ only before a digest: a password in front
-// of the registry's name would be shown wherever the image is. An app that is
-// stored with such a reference goes on as it is.
+// An image reference holds an @ only before a digest: a password in front of
+// the registry's name would be stored and shown wherever the image is. One
+// stored before this rule is refused too: Docker can't pull it either, and the
+// refusal says what to change. The stored app can still be read.
 func TestImageReferenceTakesNoPassword(t *testing.T) {
 	const password = "hunter2-in-the-image"
 	const bad = "me:" + password + "@registry.example.net/blog:1"
@@ -60,19 +59,14 @@ func TestImageReferenceTakesNoPassword(t *testing.T) {
 	if _, err := f.srv.Service().App(ctx, adminOf(org), "blog"); err != nil {
 		t.Errorf("read the stored app: %v", err)
 	}
-	if _, err := f.srv.Service().Redeploy(ctx, adminOf(org), "blog", RedeployRequest{}); err != nil {
-		t.Errorf("redeploy the stored app: %v", err)
+	_, err = f.srv.Service().Redeploy(ctx, adminOf(org), "blog", RedeployRequest{})
+	refused("a redeploy of the stored app", err)
+	_, err = f.owner.Deploy(ctx, "blog", with(bad)+"    env:\n      A: \"1\"\n", nil)
+	refused("the stored reference again, with another change", err)
+	refused("a run with the stored image", run(""))
+	if _, err := f.owner.Deploy(ctx, "blog", with("registry.example.net/blog:1"), nil); err != nil {
+		t.Errorf("the reference without the password: %v", err)
 	}
-	markDone(t, f, "blog")
-	if _, err := f.owner.Deploy(ctx, "blog", with(bad)+"    env:\n      A: \"1\"\n", nil); err != nil {
-		t.Errorf("deploy it with another change: %v", err)
-	}
-	markDone(t, f, "blog")
-	if err := run(""); err != nil {
-		t.Errorf("a run with its own image: %v", err)
-	}
-	_, err = f.owner.Deploy(ctx, "blog", with(strings.Replace(bad, "blog:1", "blog:2", 1)), nil)
-	refused("another reference with a password", err)
 }
 
 // An agent's request is refused for its image before it is held: the hold's
@@ -136,9 +130,10 @@ func TestHeldRequestTakesNoPasswordInAnImage(t *testing.T) {
 	}
 }
 
-// An image stored before the rule, with a password in it, is named without
-// the password by whatever is written about it: an agent's held redeploy, the
-// audit log, the reason a run or a container failed, and the notifications.
+// An image stored before the rule, with a password in it, is refused at a
+// redeploy, an agent's or a person's, before anything is held, and nothing
+// written about it quotes the password; a reason that names it leaves the
+// password out.
 func TestStoredImagesPasswordIsNotQuoted(t *testing.T) {
 	const password = "hunter2-in-the-image"
 	const bad = "me:" + password + "@registry.example.net/blog:1"
@@ -163,55 +158,29 @@ func TestStoredImagesPasswordIsNotQuoted(t *testing.T) {
 	}
 	markDone(t, h.fixture, "blog")
 
-	check := func(when, action string) {
-		t.Helper()
-		es := h.auditActions(t)
-		if !slices.ContainsFunc(es, func(e audit.Entry) bool { return e.Action == action && strings.Contains(toJSON(t, e.Data), shown) }) {
-			t.Errorf("%s: no %s names the image", when, action)
-		}
-		for _, e := range es {
-			if strings.Contains(toJSON(t, e), password) {
-				t.Errorf("%s: the audit entry %s has the password", when, e.Action)
-			}
-		}
-		if strings.Contains(logs.String(), password) {
-			t.Errorf("%s: the log has the password", when)
-		}
-	}
-
+	// A redeploy of it, an agent's or a person's, is refused before anything
+	// is held, and says why without the password.
 	const path = "/v1/apps/blog/redeploy"
 	body := toJSON(t, RedeployRequest{DeploymentID: old[0].ID})
-	id := h.heldID(t, http.MethodPost, path, body)
-	hold, err := h.st.Hold(ctx, id)
-	if err != nil {
-		t.Fatal(err)
+	if code, _, answer := h.call(t, h.agent.Token, http.MethodPost, path, body, nil); code != http.StatusBadRequest ||
+		!strings.Contains(answer, "not followed by a digest") || strings.Contains(answer, password) {
+		t.Errorf("an agent's redeploy: %d %s, want 400 that says why", code, strings.ReplaceAll(answer, password, "<the password>"))
 	}
-	if strings.Contains(hold.Summary, password) || !strings.Contains(hold.Summary, "site image changes to "+shown) {
-		t.Error("the summary has the password, or not the image")
+	if holds, err := h.srv.Service().Approvals(ctx, Actor{Org: org, Name: "dana", Account: h.person.ID, Source: SourceUI, Access: adminOf(org).Access}); err != nil || len(holds) != 0 {
+		t.Errorf("held: %d %v", len(holds), err)
 	}
-	if strings.Contains(string(hold.MaskedRequest), password) {
-		t.Error("the stored request has the password")
+	_, err = h.srv.Service().Redeploy(ctx, adminOf(org), "blog", RedeployRequest{DeploymentID: old[0].ID})
+	if err == nil || strings.Contains(err.Error(), password) {
+		t.Errorf("a person's redeploy: %v", err)
 	}
-	check("held", "approval.held")
-	h.approve(t, id)
-	if code, _, answer := h.call(t, h.agent.Token, http.MethodPost, path, body, map[string]string{"Approval": id}); code != http.StatusOK {
-		t.Fatalf("the approved redeploy: %d %s", code, strings.ReplaceAll(answer, password, "<the password>"))
+	for _, e := range h.auditActions(t) {
+		if strings.Contains(toJSON(t, e), password) {
+			t.Errorf("the audit entry %s has the password", e.Action)
+		}
 	}
-	check("redeployed", "deploy.start")
-	if ds, err := allApps(h.st, org).DeploymentsLimit(ctx, "blog", 1); err != nil || ds[0].Images["site"] != bad {
-		t.Errorf("the deployment's own image changed, %v", err)
+	if strings.Contains(logs.String(), password) {
+		t.Error("the log has the password")
 	}
-
-	markDone(t, h.fixture, "blog")
-	run, err := h.srv.Service().StartRun(ctx, adminOf(org), "blog", RunRequest{Service: "site", Command: []string{"true"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	check("run", "run.started")
-	if err := h.node.FinishRun(ctx, h.nodeID, run.ID, RunFinish{State: "failed", Error: "pull image " + bad + ": invalid reference format"}); err != nil {
-		t.Fatal(err)
-	}
-	check("run failed", "run.finished")
 	if got := (subject{image: bad}).imageName(); got != "the image "+shown {
 		t.Error("a reason has the password")
 	}

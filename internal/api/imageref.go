@@ -23,24 +23,12 @@ const oddAt = "has an @ that is not followed by a digest (@sha256:...): an image
 	"give the registry's login with the registry.pull_token setting, or docker login on the node"
 
 // newImagesRefusal is why a deploy may not use the images of sp and images (by
-// service), "" when it may. A reference that the app's stored spec prev (nil
-// if none) or its latest deployment already has is let through: an app stored
-// before this rule can still be deployed.
-func newImagesRefusal(ctx context.Context, sc *store.Scoped, app string, prev, sp *spec.App, images map[string]string) (string, error) {
-	var had []string
-	if prev != nil {
-		for _, svc := range prev.Services {
-			had = append(had, svc.Image)
-		}
-	}
-	ds, err := sc.DeploymentsLimit(ctx, app, 1)
-	if err != nil {
-		return "", err
-	}
-	for _, d := range ds {
-		had = slices.AppendSeq(had, maps.Values(d.Images))
-	}
-	bad := func(image string) bool { return !plainImageRef.MatchString(image) && !slices.Contains(had, image) }
+// service), "" when it may. A reference stored before this rule (in the app's
+// stored spec or its latest deployment) is refused too: Docker can't pull it
+// either, and it would be stored again in the clear (deployments.images). The
+// refusal says what to change.
+func newImagesRefusal(_ context.Context, _ *store.Scoped, _ string, _, sp *spec.App, images map[string]string) (string, error) {
+	bad := func(image string) bool { return !plainImageRef.MatchString(image) }
 	var names []string
 	for name, svc := range sp.Services {
 		if bad(svc.Image) {

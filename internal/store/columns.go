@@ -29,6 +29,12 @@ type Column struct {
 	Why  string
 }
 
+// TokenHashColumns are the columns that hold the hash of a token SheerGlass
+// made at random (api's newToken, stored by hashToken): the random-hash
+// kind, exactly.
+var TokenHashColumns = []string{"api_tokens.hash", "invites.hash", "join_tokens.hash", "node_tokens.hash", "oauth_codes.hash",
+	"refresh_tokens.hash", "sessions.id_hash"}
+
 // Columns is every column, by table and column.
 var Columns = columnsOf(columnGroups)
 
@@ -64,8 +70,7 @@ var columnGroups = []columnGroup{
 	{KindKeyedHash, "a hash of a short code or of a request, keyed so that nobody with the file can test a guess", `
 		approval_holds.request_hash approved_commands.argv_hash email_verifications.token_hash email_verifications.code_hash
 		oauth_codes.user_code_hash`},
-	{KindRandomHash, "a token SheerGlass made at random, of 32 bytes or more: it is looked up by this hash", `
-		api_tokens.hash invites.hash join_tokens.hash node_tokens.hash oauth_codes.hash refresh_tokens.hash sessions.id_hash`},
+	{KindRandomHash, "a token SheerGlass made at random, of 32 bytes or more: it is looked up by this hash", strings.Join(TokenHashColumns, " ")},
 
 	{KindPublic, "an id SheerGlass made at random or by counting, which says nothing of what it names", `
 		accounts.id agent_grants.id agent_grants.org_id agent_grants.account_id agent_grants.client_id api_tokens.id api_tokens.org_id
@@ -92,9 +97,9 @@ var columnGroups = []columnGroup{
 	{KindPublic, "a name people chose, which every page shows and queries find rows by; a name is no place for a secret, and the docs say so", `
 		accounts.name api_tokens.name app_fragments.app approved_commands.app apps.name apps.names apps.data_name backup_requests.app
 		backup_requests.resource backup_runs.app backup_runs.resource backup_runs.target deployments.app imports.app imports.resource
-		job_state.app job_state.job nodes.name nodes.location notify_channels.name notify_events.app notify_rules.name oauth_clients.name
+		job_state.app job_state.job nodes.name notify_channels.name notify_events.app notify_rules.name oauth_clients.name
 		orgs.slug orgs.name orgs.prefix overrides.app roles.name runs.app runs.service runs.job secrets.app secrets.name settings.key
-		specs.app volume_usage.name objects.ref objects.name objects.next_name`},
+		specs.app objects.ref objects.name objects.next_name`},
 	{KindPublic, "who did it: an account's name, an id or SheerGlass itself", `
 		api_tokens.created_by audit.actor backup_requests.actor cleanup_requests.requested_by deployments.actor host_assignments.created_by
 		imports.actor invites.created_by node_grants.created_by notify_channels.created_by notify_rules.created_by overrides.actor
@@ -146,13 +151,17 @@ var columnGroups = []columnGroup{
 		audit_heads.hash`},
 	{KindPublic, "a signing key's public half, a hash of public rows, or a signature: made to be checked by anyone", `
 		nodes.public_key audit_epochs.public_key audit_epochs.prev_hash audit_epochs.logs_hash audit_epochs.signature audit_heads.signature`},
-	{KindPublic, "an image's reference and digest, which a node pulls from its registry by name; a password in a reference is refused before it is stored", `
-		deployments.images runs.image cleanup_runs.removed`},
+	{KindPublic, "an image's reference and digest, which a node pulls from its registry by name; a reference with a user name or password is refused always (newImagesRefusal, checkRunImage), and the scrub takes one stored before v0.18.0 out", `
+		deployments.images runs.image`},
+	{KindPublic, "the images a node's cleanup removed, by reference; the intake takes only image references (dockerName, TestPlainNodeStringsAreChecked)", `cleanup_runs.removed`},
 	{KindPublic, "a commit's hash, which says which code ran", `deployments.commit_sha`},
 	{KindPublic, "a public host name, which DNS shows anyway", `host_assignments.host`},
 	{KindPublic, "a job's schedule and time zone, from its spec", `job_state.schedule`},
-	{KindPublic, "a client's address, kept to limit failed sign-ins and registrations", `login_attempts.key oauth_clients.created_addr`},
-	{KindPublic, "a machine's hardware, as its agent reported it", `nodes.disks nodes.gpus`},
+	{KindPublic, "what failed sign-ins and code checks are counted by: a client's address, an account's or an organisation's id, or a session's hash (as sessions.id_hash holds it); never a name or code that was typed", `login_attempts.key`},
+	{KindPublic, "the address a client registered from, kept to limit registrations", `oauth_clients.created_addr`},
+	{KindPublic, "what a node reports of itself: its location and its volumes' names; the intake keeps free text out (takeNodeInfo's labelForm, dockerName, TestPlainNodeStringsAreChecked)", `
+		nodes.location volume_usage.name`},
+	{KindPublic, "a machine's hardware, as its agent reported it; the intake keeps free text out (takeNodeInfo's labelForm and pathForm, TestPlainNodeStringsAreChecked)", `nodes.disks nodes.gpus`},
 	{KindPublic, "a channel's service and its host, with no path, user or password: the URL is in the vault", `notify_channels.display`},
 	{KindPublic, "names of what an event is about, and a page of SheerGlass, chosen by its code; the event's text is in title_enc and body_enc", `
 		notify_events.subject notify_events.link notify_events.dedup_key notify_state.key`},

@@ -413,3 +413,34 @@ func TestTempDirTooLate(t *testing.T) {
 		t.Errorf("in a new process: %v\n%s", err, out)
 	}
 }
+
+// An image reference with a user name and password before v0.18.0's rule is
+// stored in deployments.images, in the clear: the scrub takes the password
+// out of it, and out of the file.
+func TestScrubTakesPasswordsOutOfImages(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	const password = "hunter2-in-an-old-image"
+	images := `{"site":"me:` + password + `@registry.example.net/blog:1","db":"postgres:16@sha256:` + strings.Repeat("a", 64) + `","web":"me@registry.example.net/web"}`
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO deployments(org_id,id,app,spec_version,images,state,actor,started_at,finished_at)
+		VALUES('o1','d-1','blog',1,?,'done','x',1,1)`, images); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE at_rest SET scrub='pending'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Scrub(ctx, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := s.db.QueryRowContext(ctx, `SELECT images FROM deployments WHERE id='d-1'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"db":"postgres:16@sha256:` + strings.Repeat("a", 64) + `","site":"registry.example.net/blog:1","web":"registry.example.net/web"}`
+	if got != want {
+		t.Errorf("images = %s\nwant %s", got, want)
+	}
+	if hold := filesHold(t, s.path, password); len(hold) > 0 {
+		t.Errorf("the password is still in %v", hold)
+	}
+}

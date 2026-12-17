@@ -48,6 +48,10 @@ func columnProblems(list map[string]map[string]Column, have []string) []string {
 		}
 	}
 	for _, c := range have {
+		t, col, _ := strings.Cut(c, ".")
+		if strings.HasSuffix(col, "_enc") && list[t][col].Kind != KindEncrypted {
+			bad = append(bad, c+" is named as encrypted and isn't listed as encrypted")
+		}
 		if !listed[c] {
 			bad = append(bad, c+" is not in Columns: say how it is protected (encrypted, keyed-hash, random-hash, or public with why)")
 		}
@@ -111,14 +115,28 @@ func TestColumnKindsHold(t *testing.T) {
 	if !slices.Equal(keyed, wantKeyed) {
 		t.Errorf("keyed-hash columns %v, want those keyed at rest (keyedHashes) %v", keyed, wantKeyed)
 	}
+	var random []string
+	for tbl, cs := range Columns {
+		for c, col := range cs {
+			if col.Kind == KindRandomHash {
+				random = append(random, tbl+"."+c)
+			}
+		}
+	}
+	slices.Sort(random)
+	if want := slices.Sorted(slices.Values(TokenHashColumns)); !slices.Equal(random, want) {
+		t.Errorf("random-hash columns %v, want the columns of hashed tokens (TokenHashColumns) %v", random, want)
+	}
 	for _, c := range SealedColumns {
 		var sql string
 		if err := s.db.QueryRowContext(context.Background(), `SELECT sql FROM sqlite_master WHERE type='table' AND name=?`, c.Table).Scan(&sql); err != nil {
 			t.Fatal(err)
 		}
-		check := c.New + ` IS NULL OR (typeof(` + c.New + `)='blob'`
-		if !strings.Contains(sql, check) || !strings.Contains(sql, `substr(`+c.New+`,1,2)=x'5347'`) {
-			t.Errorf("%s.%s has no CHECK that refuses plain text", c.Table, c.New)
+		// The whole CHECK, as 0024 writes it: a weaker one fails.
+		check := c.New + ` BLOB
+    CHECK (` + c.New + ` IS NULL OR (typeof(` + c.New + `)='blob' AND length(` + c.New + `)>=39 AND substr(` + c.New + `,1,2)=x'5347' AND substr(` + c.New + `,3,1) BETWEEN x'01' AND x'1f'))`
+		if !strings.Contains(sql, check) {
+			t.Errorf("%s.%s has not the CHECK that refuses plain text:\n%s", c.Table, c.New, sql)
 		}
 	}
 }
@@ -146,6 +164,10 @@ func TestColumnListCatches(t *testing.T) {
 	list = columnsOf([]columnGroup{{KindPublic, "an id SheerGlass made at random", "planted.id"}, {KindPublic, "not secret", "planted.note"}})
 	if bad := columnProblems(list, []string{"planted.id", "planted.note"}); len(bad) != 1 {
 		t.Errorf("\"not secret\" passes as a reason: %v", bad)
+	}
+	list = columnsOf([]columnGroup{{KindPublic, "an id SheerGlass made at random", "planted.id"}, {KindPublic, "a token, said to be encrypted by its name", "planted.token_enc"}})
+	if bad := columnProblems(list, []string{"planted.id", "planted.token_enc"}); len(bad) != 1 || !strings.Contains(bad[0], "named as encrypted") {
+		t.Errorf("a plain *_enc column: %v", bad)
 	}
 	list = columnsOf([]columnGroup{{"secretish", "an id SheerGlass made at random", "planted.id"}, {KindRandomHash, "", "planted.note"}})
 	if bad := columnProblems(list, []string{"planted.id", "planted.note"}); len(bad) != 1 || !strings.Contains(bad[0], "secretish") {

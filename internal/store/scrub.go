@@ -125,6 +125,7 @@ func (s *Store) scrub(ctx context.Context) (err error) {
 			ctx, done = watchSpace(ctx, s.path, SpaceToScrub, size)
 			return nil
 		}},
+		{"image passwords", func() error { return s.takeImagePasswords(ctx) }},
 		{"vacuum", func() error { _, err := s.db.ExecContext(ctx, `VACUUM`); return err }},
 		{"last checkpoint", func() error { return s.emptyWAL(ctx) }},
 		{"mark", func() error {
