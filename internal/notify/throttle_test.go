@@ -177,7 +177,7 @@ func TestKindTable(t *testing.T) {
 		default:
 			t.Errorf("%s: scope %q", k, k.Scope())
 		}
-		repeats := k == DiskLow || k == BackupMissed || k == BackupFailed || k == CertExpiring || k == CleanupFailed
+		repeats := k == DiskLow || k == BackupMissed || k == BackupFailed || k == CertExpiring || k == CleanupFailed || k == ScrubPending
 		switch {
 		case k == SecurityAffected:
 			if k.Window() != 7*24*time.Hour || !k.Incident() {

@@ -173,7 +173,7 @@ func (k Kind) Incident() bool { return kindTable[k].incident }
 // two messages of one key (15 minutes; a day for cleanup.failed). For an
 // incident it is how often an
 // open key is sent again: a day for backup.failed, backup.missed,
-// disk.low and cert.expiring, 7 days for security.affected, 0 (never,
+// disk.low, cert.expiring and encryption.scrub_pending, 7 days for security.affected, 0 (never,
 // until it closes and re-opens) for the others. A recovery has none.
 func (k Kind) Window() time.Duration { return kindTable[k].window }
 
