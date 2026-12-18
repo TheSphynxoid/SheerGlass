@@ -390,13 +390,10 @@ listed.
   install.md says it.
 - **The private listener's TLS key lies in the state folder unencrypted.**
   Whoever reads the folder (a copy of it, or a disk taken from a box whose key
-  is bound to the TPM) holds the key that clients and nodes pin. Fix: seal it
-  with the master key, or at least name it in "The state database is
-  encrypted with the master key" among what a copy gives.
+  is bound to the TPM) holds the key that clients and nodes pin.
 - **A password's hash can be tried against guesses with the database alone.**
   The column is argon2id, which makes each guess slow, but nothing in it needs
-  the master key. Fix: mix the hash key into the hash, in a new form beside
-  the old one, or encrypt the column.
+  the master key.
 - **An encrypted value is bound to its app's name, not the app.** A rename
   frees a name, and a new app may take it. Needs somebody who can write the
   database, who has the larger problem above anyway. Fix: bind the app's id
