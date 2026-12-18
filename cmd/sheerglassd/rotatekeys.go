@@ -248,7 +248,10 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
   - Off-box backups of the state database taken before now still need the OLD
     recovery key: keep it for as long as you may restore one of them. The next
     state backup takes the old recovery key off the state repository, unless you
-    ran this with --keep-old-recovery.
+    ran this with --keep-old-recovery. That stops only someone who has the old
+    recovery key alone: the repository's own master key stays the same. If a key
+    may have been seen, also point backup.self_target at a new repository, and
+    keep the old one only to restore from.
   - The control plane restarts twice; apps keep running.
 
 `)

@@ -240,10 +240,10 @@ So:
   can write the state folder (`state.db` and the files beside it), or can put
   a snapshot of their own into the state's backup repository that is later
   restored, can take control of SheerGlass and, through it, read every secret.
-  That has been so since accounts and tokens came (v0.8.0). Guard the right to
-  write both as closely as the master key: the state folder is the server's
-  user's and root's alone, and the state repository's password and the
-  recovery key give that right too.
+  That has been so since v0.8.0. Guard the right to write both as closely as
+  the master key: the state folder is the server's user's and root's alone,
+  and the state repository's password and the recovery key give that right
+  too.
 
 **What is left to do, in one place.** The platform's Encryption page (and
 `sheerglass platform encryption`, for operators) says whether old plain text is
@@ -2226,7 +2226,7 @@ new master key, and with it a new recovery key, new data keys and a new hash
 key. Do it when the old key or the recovery key may have been seen by someone
 else: whoever has the old key and a copy of the database from before then opens
 nothing written after the rotation, nor tests a guess against a keyed hash made
-after it. It asks you to confirm, then:
+more than a minute after it. It asks you to confirm, then:
 
 1. writes the new key to `master.key.next` (the server's user's, mode 0600);
 2. shows the new recovery key, once, and asks you to type it back. Store it
@@ -2238,9 +2238,11 @@ after it. It asks you to confirm, then:
 3. restarts the server, which then opens the database with either key, and
    wraps the data keys with the new key, in one transaction with a new hash key
    and new data keys under it (audited as `keys.master_rotated`, with the key's
-   id and no key). The old hash key is kept, never used for a new hash again, so
-   that every hash made with it still matches: no container is recreated, and
-   the audit log checks out across the rotation. Then it keeps the old key in
+   id and no key). The old hash key is kept so that every hash made with it
+   still matches: no container is recreated, and the audit log checks out
+   across the rotation. The running server reads the hash keys again once a
+   minute, and at its restart: it makes no new hash with the old key more than
+   a minute after the new one was made. Then the command keeps the old key in
    `master.key.old.enc`, encrypted with the new one, retires the old recovery
    key (below), encrypts the audit log's
    signing key (`audit.key`, and `audit.key.next` if it is there) with the new
@@ -2282,14 +2284,25 @@ What the old recovery key still opens:
   under the old key. The repository has a restic key that the old recovery
   key gives; the next state backup adds the new one's and takes the old one
   off (it waits, sealed with the new key, in the state folder until then, as
-  `retired-recovery-<id>.enc`). From then on the old recovery key alone opens
-  nothing in the repository: to restore a snapshot from before the rotation,
-  give `sheerglassd restore` the target's own password
+  `retired-recovery-<id>.enc`). From then on the old recovery key alone no
+  longer opens the repository: to restore a snapshot from before the
+  rotation, give `sheerglassd restore` the target's own password
   (`--repo-password-file`) and the old recovery key. Keep both for as long as
   you may restore one of them. To keep the old recovery key's restic key
   instead, so that it alone still opens the repository (and every snapshot in
   it, also those taken after the rotation, whose databases it can't open), run
   the rotation with `--keep-old-recovery`.
+
+  Taking the old recovery key off stops only someone who has that key and
+  nothing else. A restic repository has one master key of its own, which each
+  of its keys opens, and taking a key off doesn't change it: whoever opened
+  the repository with the old recovery key, or kept a copy of its key file
+  (anyone who can read the repository's files can), can still read the
+  repository and, where they can reach its files, write to it. So when the old
+  key or the recovery key may have been seen, also point `backup.self_target`
+  at a new, empty repository, which gets a master key of its own, and keep the
+  old one only to restore from, with `--repo-password-file` and the old
+  recovery key.
 - **Upgrade backups of before v0.20.0 that still hold a copy of the key**
   (`master.key` beside `state.db`, waiting for `check-recovery-key`). They keep
   their own copy; a rollback to one makes its database open with the box's key
@@ -2448,7 +2461,7 @@ the keys nor control of the server, can't change what was logged unseen:
   somebody who noted the old one can notice: the command line tool does.
 - **What is done through SheerGlass by whoever could write its state.** Somebody
   who can write the database, or a state snapshot that is later restored, can
-  take control of SheerGlass without any key (see "The state database is
+  take control of SheerGlass (see "The state database is
   encrypted with the master key"). What they then do through the server is
   logged and signed like any other action, in the name they act under. The
   check shows what was changed in the log, not who should have been able to

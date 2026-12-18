@@ -2370,7 +2370,7 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   recovery key in a chat: the person types it. Env values of before v0.20.0 are
   plain text in that file, so remove it afterwards.
 - `sudo sheerglassd bind-key` binds the master key to the machine's TPM, by
-  choice: it needs systemd 250 or newer, the tpm2-tss libraries (`sudo apt
+  choice: it needs systemd 250 or newer, except 252 to 254, the tpm2-tss libraries (`sudo apt
   install libtss2-rc0t64` on Ubuntu 24.04, `libtss2-rc0` on Debian; a refusal
   names them when they are missing) and the recovery key typed in, checks
   that systemd opens what it encrypted, and removes `master.key` only after the
@@ -2652,7 +2652,9 @@ What an operator does:
 - **`state.db` is encrypted with the master key.** A server whose master key
   isn't its database's refuses to start and changes nothing ("The master key
   is missing" in install.md). Pages written before this version may still hold
-  old values (see follow-ups.md).
+  old values (see follow-ups.md). The encryption keeps the state from being
+  read, not from being written: whoever can write the state folder, or the
+  state repository, can take control of SheerGlass (see install.md).
 
 Switching the private listener to TLS only, in this order (each step can be
 undone; nothing is cut off before the last):

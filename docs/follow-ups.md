@@ -387,9 +387,7 @@ listed.
 - **Encryption at rest protects the state against reading, not writing.**
   Whoever can write the state folder, or a state snapshot that is later
   restored, can take control of SheerGlass. That has been so since v0.8.0, and
-  install.md says it. Fix, planned for v0.21.0: what grants access in the
-  database, and the state backups, can't be changed unseen without the master
-  key.
+  install.md says it.
 - **The private listener's TLS key lies in the state folder unencrypted.**
   Whoever reads the folder (a copy of it, or a disk taken from a box whose key
   is bound to the TPM) holds the key that clients and nodes pin. Fix: seal it

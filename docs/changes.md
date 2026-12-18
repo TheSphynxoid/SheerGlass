@@ -46,7 +46,10 @@ release you know. The whole story of a release is in
   too, and the next state backup takes the old recovery key off the state
   repository (`--keep-old-recovery` keeps it). A snapshot from before the
   rotation is then restored with the target's own password and the old
-  recovery key.
+  recovery key. Taking the key off stops only someone who has the old recovery
+  key alone: the repository's own master key doesn't change. When a key may
+  have been seen, tell your person to also point `backup.self_target` at a new
+  repository, and keep the old one only to restore from.
 - `sheerglass status` waits 30 seconds at most for a server that took the
   connection and doesn't answer, and says where to look on the box.
 
