@@ -423,6 +423,11 @@ func TestAcceptThroughTheAPI(t *testing.T) {
 	if code, body := rawGet(t, f.fixture, "/v1/audit/verify"); code != http.StatusOK || !strings.Contains(body, `"state":"intact"`) || !strings.Contains(body, `"log_id":"`+after.LogID) {
 		t.Errorf("GET /v1/audit/verify = %d %s", code, body)
 	}
+	// The list's own check says intact only with the break beside it.
+	if code, body := rawGet(t, f.fixture, "/v1/audit?verify=1"); code != http.StatusOK || !strings.Contains(body, `"verified":true`) ||
+		!strings.Contains(body, `"state":"intact"`) || !strings.Contains(body, `"breaks":[{"at":`) {
+		t.Errorf("GET /v1/audit?verify=1 = %d %s, want the accepted break with the verdict", code, body)
+	}
 }
 
 // The proof goes to who may verify the log, and to nobody else.

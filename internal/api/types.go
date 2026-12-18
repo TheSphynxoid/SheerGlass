@@ -679,12 +679,18 @@ type AuditEntry struct {
 	Unreadable bool `json:"unreadable,omitempty"`
 }
 
-// AuditResponse answers GET /v1/audit. Verified is set only with ?verify=1;
-// FirstBad is the seq of the first broken entry (0 = intact).
+// AuditResponse answers GET /v1/audit. Verified, State and Breaks are set
+// only with ?verify=1, as GET /v1/audit/verify sets them; FirstBad is the seq
+// of the first broken entry (0 = intact).
 type AuditResponse struct {
 	Entries  []AuditEntry `json:"entries"`
 	Verified *bool        `json:"verified,omitempty"`
 	FirstBad int64        `json:"first_bad,omitempty"`
+	// State is "intact", "broken" or "unknown" (AuditVerifyResponse.State).
+	State string `json:"state,omitempty"`
+	// Breaks are the breaks that an operator accepted, beside the verdict:
+	// a log intact since one is never said intact alone.
+	Breaks []AuditBreak `json:"breaks,omitempty"`
 }
 
 // AuditVerifyResponse answers GET /v1/audit/verify: Verified is true when every

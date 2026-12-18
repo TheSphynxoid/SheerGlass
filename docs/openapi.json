@@ -511,8 +511,15 @@
         "type": "object"
       },
       "AuditResponse": {
-        "description": "AuditResponse answers GET /v1/audit. Verified is set only with ?verify=1; FirstBad is the seq of the first broken entry (0 = intact).",
+        "description": "AuditResponse answers GET /v1/audit. Verified, State and Breaks are set only with ?verify=1, as GET /v1/audit/verify sets them; FirstBad is the seq of the first broken entry (0 = intact).",
         "properties": {
+          "breaks": {
+            "description": "Breaks are the breaks that an operator accepted, beside the verdict: a log intact since one is never said intact alone.",
+            "items": {
+              "$ref": "#/components/schemas/AuditBreak"
+            },
+            "type": "array"
+          },
           "entries": {
             "items": {
               "$ref": "#/components/schemas/AuditEntry"
@@ -521,6 +528,10 @@
           },
           "first_bad": {
             "type": "integer"
+          },
+          "state": {
+            "description": "State is \"intact\", \"broken\" or \"unknown\" (AuditVerifyResponse.State).",
+            "type": "string"
           },
           "verified": {
             "type": "boolean"

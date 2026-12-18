@@ -2964,8 +2964,10 @@ stdout:
 `code` `usage` and no `status`. A server error carries `error_id`, the
 word to look for in `journalctl -u sheerglassd` on the box. Read commands
 that print JSON on success include `apps`, `app`, `ps`, `settings list|get`,
-`secret list`, `metrics`, `audit` (with `--verify`, `verified` and
-`first_bad` too; a broken chain still exits 1), `runs` and `runs show`.
+`secret list`, `metrics`, `audit` (with `--verify`, `verified`,
+`first_bad`, `state` and the accepted `breaks` too: a log intact since a
+break is never `verified` alone; a broken chain still exits 1), `runs` and
+`runs show`.
 
 ## Where to look when something is wrong
 

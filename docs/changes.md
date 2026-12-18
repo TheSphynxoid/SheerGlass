@@ -66,8 +66,9 @@ release you know. The whole story of a release is in
   While such a key waits, the whole node waits for every organisation with
   apps there; only their approvals end it.
 - An accepted break of the audit log is shown wherever the log is shown
-  intact: `status` prints one line for each, as `audit verify` does, and the
-  Audit page shows `Intact since a break` with the list.
+  intact: `status` prints one line for each, as `audit verify` does, the
+  JSON of `audit verify` and `audit --verify` carries them as `breaks` beside
+  `state`, and the Audit page shows `Intact since a break` with the list.
 - `platform nodes grant` waits for an owner of the organisation to approve
   the node's key (`nodes approve-key`), unless that organisation's own join
   token registered the node; meanwhile none of its apps is placed there and

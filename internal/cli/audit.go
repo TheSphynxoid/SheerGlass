@@ -28,7 +28,7 @@ func (c *CLI) audit(ctx context.Context, args []string) error {
 	verify := f.Bool("verify", false, "check the log as well, as audit verify does")
 	source := f.String("source", "", "only entries from cli, ui, agent or system")
 	app := f.String("app", "", "only entries about this app")
-	jsonOut := f.Bool("json", false, "print JSON (with --verify, verified and first_bad too)")
+	jsonOut := f.Bool("json", false, "print JSON (with --verify, verified, first_bad, state and breaks too)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -193,7 +193,8 @@ func auditTarget(e api.AuditEntry) string {
 }
 
 // auditJSON is what audit --json prints: the entries, and when the chain was
-// checked, whether it holds and where it first breaks.
+// checked, whether it holds, where it first breaks, its state and the breaks
+// an operator accepted.
 func auditJSON(res *api.AuditResponse, v *api.AuditVerifyResponse) api.AuditResponse {
 	out := api.AuditResponse{Entries: res.Entries}
 	if out.Entries == nil {
@@ -201,7 +202,7 @@ func auditJSON(res *api.AuditResponse, v *api.AuditVerifyResponse) api.AuditResp
 	}
 	if v != nil {
 		ok := v.Verified
-		out.Verified, out.FirstBad = &ok, v.FirstBad
+		out.Verified, out.FirstBad, out.State, out.Breaks = &ok, v.FirstBad, v.State, v.Breaks
 	}
 	return out
 }

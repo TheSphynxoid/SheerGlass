@@ -372,7 +372,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 			return
 		}
 		ok := res.FirstBad == 0
-		out.Verified, out.FirstBad = &ok, res.FirstBad
+		out.Verified, out.FirstBad, out.State, out.Breaks = &ok, res.FirstBad, string(res.State), auditBreaks(res.Breaks)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -388,10 +388,18 @@ func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request, p pri
 	}
 	out := AuditVerifyResponse{Verified: res.FirstBad == 0, FirstBad: res.FirstBad, Reason: res.Reason, OldEntries: res.OldTo,
 		State: string(res.State), LogID: res.LogID, SignedTo: res.SignedTo, CheckedAt: s.now().UTC()}
-	for _, b := range res.Breaks {
-		out.Breaks = append(out.Breaks, AuditBreak{At: b.At, FirstBad: b.FirstBad})
-	}
+	out.Breaks = auditBreaks(res.Breaks)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// auditBreaks is what an organisation reads of the breaks an operator
+// accepted: when, and its log's first bad entry then.
+func auditBreaks(bs []audit.LogBreak) []AuditBreak {
+	var out []AuditBreak
+	for _, b := range bs {
+		out = append(out, AuditBreak{At: b.At, FirstBad: b.FirstBad})
+	}
+	return out
 }
 
 // Audit lists the org's audit chain filtered by q (q.Verify is ignored:

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
 
 // answer serves body as JSON.
@@ -111,5 +113,18 @@ func TestStatusNamesAcceptedBreaks(t *testing.T) {
 	h.reset()
 	if code := h.run("audit", "verify"); code != 0 || !strings.Contains(h.stdout.String(), "from entry 3 on") {
 		t.Errorf("audit verify: exit %d: %s", code, h.stdout)
+	}
+	// audit --verify --json carries them beside its verdict.
+	h.mux.HandleFunc("GET /v1/audit", answerBody(`{"entries":[]}`))
+	h.reset()
+	if code := h.run("audit", "--verify", "--json"); code != 0 {
+		t.Fatalf("audit --verify --json: exit %d: %s", code, h.stderr)
+	}
+	var got api.AuditResponse
+	if err := json.Unmarshal(h.stdout.Bytes(), &got); err != nil {
+		t.Fatalf("%v: %s", err, h.stdout)
+	}
+	if got.Verified == nil || !*got.Verified || got.State != "intact" || len(got.Breaks) != 1 || got.Breaks[0].FirstBad != 3 {
+		t.Errorf("audit --verify --json = %s, want the break beside the verdict", h.stdout)
 	}
 }
