@@ -86,3 +86,55 @@ func TestChownAndPlainFileRefuseAHardLink(t *testing.T) {
 		t.Errorf("PlainFile of a link = %v, want ErrNotRegular", err)
 	}
 }
+
+// EraseAtMost never writes a file larger than its bound: it is removed, and
+// what it held is as it was (read through a descriptor kept open). A file at
+// most the bound is overwritten as Erase does.
+func TestEraseAtMostNeverWritesPastItsBound(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big")
+	want := make([]byte, 64<<10)
+	for i := range want {
+		want[i] = 'x'
+	}
+	if err := os.WriteFile(big, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := os.Open(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kept.Close()
+	d, err := OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := d.EraseAtMost("big", 32); !errors.Is(err, ErrNotOverwritten) {
+		t.Errorf("err = %v, want ErrNotOverwritten", err)
+	}
+	if _, err := os.Lstat(big); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the name is still there: %v", err)
+	}
+	got := make([]byte, len(want))
+	if _, err := kept.ReadAt(got, 0); err != nil || string(got) != string(want) {
+		t.Errorf("the file larger than its bound was written (%v)", err)
+	}
+
+	small := filepath.Join(dir, "small")
+	if err := os.WriteFile(small, []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keptSmall, err := os.Open(small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keptSmall.Close()
+	if err := d.EraseAtMost("small", 32); err != nil {
+		t.Errorf("a file of its bound: %v", err)
+	}
+	got = make([]byte, 32)
+	if _, err := keptSmall.ReadAt(got, 0); err != nil || string(got) != string(make([]byte, 32)) {
+		t.Errorf("a file of its bound was not zeroed: %q (%v)", got, err)
+	}
+}

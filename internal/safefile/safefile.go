@@ -232,7 +232,19 @@ func (d *Dir) RemoveAll(name string) error {
 // name's file would be emptied. So is one whose overwrite fails: its name goes
 // all the same. Both are ErrNotOverwritten, which says why. One that is not
 // there is no error.
+//
+// Erase writes the file's whole size: it is for files whose size root made or
+// trusts (its own folders). A file that another user can write (a key file set
+// aside in the state folder) goes through EraseAtMost, so that a file planted
+// with a huge size (sparse, taking no room) never has root fill the disk.
 func (d *Dir) Erase(name string) error {
+	return d.EraseAtMost(name, -1)
+}
+
+// EraseAtMost is Erase for a file that should hold at most max bytes: one that
+// holds more is removed without being written, ErrNotOverwritten. A negative
+// max is no bound.
+func (d *Dir) EraseAtMost(name string, max int64) error {
 	fi, err := d.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -242,7 +254,7 @@ func (d *Dir) Erase(name string) error {
 	}
 	var kept error
 	if fi.Mode().IsRegular() {
-		kept = d.overwrite(name)
+		kept = d.overwrite(name, max)
 	}
 	if err := d.Remove(name); err != nil {
 		return errors.Join(err, kept)
@@ -251,8 +263,9 @@ func (d *Dir) Erase(name string) error {
 }
 
 // overwrite zeroes the regular file name of the folder, unless it has another
-// name; what it didn't do is ErrNotOverwritten, with why.
-func (d *Dir) overwrite(name string) error {
+// name or holds more than max bytes (max >= 0); what it didn't do is
+// ErrNotOverwritten, with why.
+func (d *Dir) overwrite(name string, max int64) error {
 	f, err := d.open(name, os.O_WRONLY)
 	if err != nil {
 		return fmt.Errorf("%s: %w: %w", d.Path(name), ErrNotOverwritten, err)
@@ -265,7 +278,10 @@ func (d *Dir) overwrite(name string) error {
 	if n := links(fi); n > 1 {
 		return fmt.Errorf("%s: %w: it has %d names (hard links), and the others would be emptied too", d.Path(name), ErrNotOverwritten, n)
 	}
-	if err := zero(f); err != nil {
+	if max >= 0 && fi.Size() > max {
+		return fmt.Errorf("%s: %w: it has %d bytes, more than the %d it may hold, and is not written", d.Path(name), ErrNotOverwritten, fi.Size(), max)
+	}
+	if err := zero(f, fi.Size()); err != nil {
 		return fmt.Errorf("%s: %w: %w", d.Path(name), ErrNotOverwritten, err)
 	}
 	return nil
@@ -318,17 +334,14 @@ func Chown(path string, uid, gid int) error {
 	return d.Chown(filepath.Base(path), uid, gid)
 }
 
-// zero overwrites all of f with zeros and flushes it.
-func zero(f *os.File) error {
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
+// zero overwrites the first size bytes of f, its size as checked on the open
+// descriptor, with zeros and flushes it: never more, however it grows meanwhile.
+func zero(f *os.File, size int64) error {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 	buf := make([]byte, 1<<20)
-	for left := fi.Size(); left > 0; {
+	for left := size; left > 0; {
 		n := int64(len(buf))
 		if left < n {
 			n = left

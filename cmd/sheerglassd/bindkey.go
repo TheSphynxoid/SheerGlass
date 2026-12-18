@@ -293,7 +293,9 @@ func asideName(path string) string {
 }
 
 // eraseAside overwrites a file set aside with zeros and removes it, through
-// the folder: a link put at its name is removed, never written through.
+// the folder: a link put at its name is removed, never written through, and a
+// file larger than a key is removed unwritten (safefile.EraseAtMost): root
+// never writes more than a key's size into the server's folder.
 func eraseAside(aside string) error {
 	d, err := safefile.OpenDir(filepath.Dir(aside))
 	if err != nil {
@@ -301,13 +303,14 @@ func eraseAside(aside string) error {
 	}
 	defer d.Close()
 	keyFileStep("key file zeroed")
-	return d.Erase(filepath.Base(aside))
+	return d.EraseAtMost(filepath.Base(aside), secrets.KeySize)
 }
 
 // finishRemovals erases the key files that a stopped removeKeyFile set aside
 // in dir: their removal was decided before it was stopped. It returns the
 // files it erased. One removed without being overwritten (it had another
-// name, a hard link, which root never writes through) is erased too, and
+// name, a hard link, which root never writes through, or held more than a
+// key) is erased too, and
 // said in an error that is safefile.ErrNotOverwritten: a warning, no reason
 // to stop.
 func finishRemovals(dir string) (erased []string, err error) {
