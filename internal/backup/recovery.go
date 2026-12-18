@@ -107,27 +107,43 @@ func RetireRecoveryKey(dir string, old, under []byte, write func(path string, b 
 
 // ResealRetired seals each retired recovery key in dir that is under from with
 // to instead: a rotation of the master key keeps them for the server, which
-// has only the new key afterwards.
-func ResealRetired(dir string, from, to []byte, write func(path string, b []byte) error) error {
+// has only the new key afterwards. One that can't be read or opened is set
+// aside (renamed with DamagedSuffix, which no state backup reads) rather than
+// stop the rotation; aside names them, for the caller to say and audit. Its
+// restic key then stays on the state repository.
+func ResealRetired(dir string, from, to []byte, write func(path string, b []byte) error) (aside []string, err error) {
 	files, err := RetiredFiles(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	fromKey, err := atrest.MasterKey(from)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	setAside := func(f string) error {
+		if err := os.Rename(f, f+DamagedSuffix); err != nil {
+			return fmt.Errorf("set %s aside: %w", filepath.Base(f), err)
+		}
+		aside = append(aside, filepath.Base(f))
+		return nil
 	}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
-			return err
+			if err := setAside(f); err != nil {
+				return aside, err
+			}
+			continue
 		}
 		if under, err := atrest.KeyFileUnder(b); err != nil || under != fromKey.ID() {
 			continue // under the new key already, or not ours to read
 		}
 		k, err := atrest.OpenKeyFile(b, from, retiredWhat)
 		if err != nil {
-			return fmt.Errorf("%s: %w", filepath.Base(f), err)
+			if err := setAside(f); err != nil {
+				return aside, err
+			}
+			continue
 		}
 		b, err = atrest.SealKeyFile(k, to, retiredWhat)
 		clear(k)
@@ -135,11 +151,14 @@ func ResealRetired(dir string, from, to []byte, write func(path string, b []byte
 			err = write(f, b)
 		}
 		if err != nil {
-			return err
+			return aside, err
 		}
 	}
-	return nil
+	return aside, nil
 }
+
+// DamagedSuffix is added to the name of a retired file set aside.
+const DamagedSuffix = ".damaged"
 
 // removeRetired takes the restic key of each retired recovery key in
 // s.Retired off t's repository, authorised by t's own password, and then
@@ -154,7 +173,7 @@ func (s *Self) removeRetired(ctx context.Context, t model.BackupTarget) {
 	if err != nil || len(files) == 0 {
 		return
 	}
-	var inUse []string
+	inUse := []string{t.Password}
 	for _, m := range [][]byte{s.Master, s.MasterNext} {
 		if pw, err := SelfRecoveryPassword(m); m != nil && err == nil {
 			inUse = append(inUse, pw)
@@ -163,9 +182,13 @@ func (s *Self) removeRetired(ctx context.Context, t model.BackupTarget) {
 	for _, f := range files {
 		name := filepath.Base(f)
 		b, err := os.ReadFile(f)
+		if err != nil {
+			s.logf("sheerglassd: WARNING: %s, a recovery key retired by a rotation of the master key, can't be read (%v): it is left, and its restic key stays on %s", name, err, t.Name)
+			continue
+		}
 		var k []byte
 		for _, m := range [][]byte{s.Master, s.MasterNext} {
-			if m != nil && err == nil && k == nil {
+			if m != nil && k == nil {
 				k, _ = atrest.OpenKeyFile(b, m, retiredWhat)
 			}
 		}
@@ -182,10 +205,15 @@ func (s *Self) removeRetired(ctx context.Context, t model.BackupTarget) {
 		rt.Password = pw
 		var out bytes.Buffer
 		if err := s.Restic.run(ctx, rt, []string{"key", "list", "--json"}, nil, &out); err != nil {
-			// It opens the repository no more (removed before, or never
-			// added), if the target's own password still does: else the
-			// repository can't be reached now, and it is tried again.
-			if s.Restic.run(ctx, t, []string{"key", "list", "--json"}, nil, io.Discard) != nil {
+			// It is forgotten only when restic says that it opens no key
+			// (removed before, or never added), and the target's own
+			// password still opens the repository. Any other failure (the
+			// network, a lock, the backend) keeps it, and it is tried again.
+			if !wrongPassword(err) {
+				s.logf("sheerglassd: WARNING: whether the recovery key retired by a rotation of the master key still opens the state backup on %s can't be told now; it is tried again at the next state backup", t.Name)
+				continue
+			}
+			if _, err := s.currentKey(ctx, t); err != nil {
 				continue
 			}
 			if rerr := os.Remove(f); rerr == nil {
@@ -193,20 +221,16 @@ func (s *Self) removeRetired(ctx context.Context, t model.BackupTarget) {
 			}
 			continue
 		}
-		var keys []struct {
-			Current bool   `json:"current"`
-			ID      string `json:"id"`
-		}
-		id := ""
-		if json.Unmarshal(bytes.TrimSpace(out.Bytes()), &keys) == nil {
-			for _, k := range keys {
-				if k.Current && resticKeyID.MatchString(k.ID) {
-					id = k.ID
-				}
-			}
-		}
+		id := currentKeyID(out.Bytes())
 		if id == "" {
 			s.logf("sheerglassd: WARNING: the restic key of the recovery key retired by a rotation of the master key can't be told on %s; it stays (tried again at the next state backup)", t.Name)
+			continue
+		}
+		// Right before the removal: the key is not the one the target's own
+		// password opens, whatever restic would refuse.
+		own, err := s.currentKey(ctx, t)
+		if err != nil || own == "" || own == id {
+			s.logf("sheerglassd: WARNING: the restic key of the recovery key retired by a rotation of the master key on %s can't be told apart from the key in use; it stays (tried again at the next state backup)", t.Name)
 			continue
 		}
 		if err := s.Restic.run(ctx, t, []string{"key", "remove", id}, nil, nil); err != nil {
@@ -218,6 +242,55 @@ func (s *Self) removeRetired(ctx context.Context, t model.BackupTarget) {
 		}
 		s.logf("sheerglassd: took the old recovery key off the state backup repository on %s: from now on it opens no snapshot there by itself", t.Name)
 	}
+}
+
+// currentKey is the id of the restic key t's own password opens.
+func (s *Self) currentKey(ctx context.Context, t model.BackupTarget) (string, error) {
+	var out bytes.Buffer
+	if err := s.Restic.run(ctx, t, []string{"key", "list", "--json"}, nil, &out); err != nil {
+		return "", err
+	}
+	return currentKeyID(out.Bytes()), nil
+}
+
+// currentKeyID is the id of the key `key list --json` calls current, "" when
+// none or more than one is.
+func currentKeyID(b []byte) string {
+	var keys []struct {
+		Current bool   `json:"current"`
+		ID      string `json:"id"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(b), &keys) != nil {
+		return ""
+	}
+	id := ""
+	for _, k := range keys {
+		if k.Current {
+			if id != "" || !resticKeyID.MatchString(k.ID) {
+				return ""
+			}
+			id = k.ID
+		}
+	}
+	return id
+}
+
+// wrongPasswordText is restic's fixed text for a password that opens no key.
+// It only classifies a failure; it is never carried.
+const wrongPasswordText = "wrong password or no key found"
+
+// resticWrongPassword is restic's exit code for a password that opens no key,
+// from 0.17 on.
+const resticWrongPassword = 12
+
+// wrongPassword reports whether restic failed because the password opens no
+// key of the repository.
+func wrongPassword(err error) bool {
+	var ex interface{ ExitCode() int }
+	if errors.As(err, &ex) && ex.ExitCode() == resticWrongPassword {
+		return true
+	}
+	return strings.Contains(err.Error(), wrongPasswordText)
 }
 
 // resticKeyID is a restic key's id as `key list` gives it.

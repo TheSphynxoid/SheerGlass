@@ -327,6 +327,44 @@ func TestMasterRotationKeepsOldRecoveryOnRequest(t *testing.T) {
 	}
 }
 
+// A recovery key an earlier rotation retired whose file is damaged doesn't
+// stop a rotation of the master key (nor, through it, an upgrade): it is set
+// aside, said plainly and audited, and the rotation finishes.
+func TestMasterRotationSetsADamagedRetiredFileAside(t *testing.T) {
+	b := newRotBox(t)
+	earlier := bytes.Repeat([]byte{0x5a}, atrest.KeySize)
+	if err := backup.RetireRecoveryKey(b.state, earlier, b.old, func(p string, c []byte) error { return os.WriteFile(p, c, 0o600) }); err != nil {
+		t.Fatal(err)
+	}
+	files, err := backup.RetiredFiles(b.state)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("%v, %v", files, err)
+	}
+	damaged := files[0]
+	c, err := os.ReadFile(damaged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c[len(c)-1] ^= 1
+	if err := os.WriteFile(damaged, c, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	said, err := b.rotate(answers(madeUpNextMaster))
+	if err != nil {
+		t.Fatalf("a damaged retired file stops the rotation: %v\n%s", err, said)
+	}
+	if !strings.Contains(said, "set aside") || !strings.Contains(said, filepath.Base(damaged)) {
+		t.Errorf("not said:\n%s", said)
+	}
+	if _, err := os.Stat(damaged + backup.DamagedSuffix); err != nil {
+		t.Errorf("not kept aside: %v", err)
+	}
+	b.finished(t)
+	if n := countAudit(t, b.state, madeUpNextMaster, "keys.retired_recovery_set_aside"); n != 1 {
+		t.Errorf("audited %d times", n)
+	}
+}
+
 // A whole run: the person confirms, sees the new recovery key once, types it
 // back; the server restarts before anything is under the new key and after;
 // it is audited without key material.

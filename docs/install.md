@@ -2291,7 +2291,12 @@ What the old recovery key still opens:
   you may restore one of them. To keep the old recovery key's restic key
   instead, so that it alone still opens the repository (and every snapshot in
   it, also those taken after the rotation, whose databases it can't open), run
-  the rotation with `--keep-old-recovery`.
+  the rotation with `--keep-old-recovery`. A retired key's file is forgotten
+  only once restic says that the key opens nothing there; any other failure
+  keeps it for the next state backup. One that can't be opened is set aside as
+  `retired-recovery-<id>.enc.damaged`, said and audited
+  (`keys.retired_recovery_set_aside`), and stops no rotation; its restic key
+  then stays on the repository.
 
   Taking the old recovery key off stops only someone who has that key and
   nothing else. A restic repository has one master key of its own, which each

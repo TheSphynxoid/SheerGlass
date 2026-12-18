@@ -141,10 +141,11 @@ func (r ExecRunner) Run(ctx context.Context, c Cmd) error {
 	if len(msg) > stderrTail {
 		msg = "..." + msg[len(msg)-stderrTail:]
 	}
+	// The exit status is wrapped, for its code (wrongPassword).
 	if msg == "" {
-		return fmt.Errorf("%s %s: %v", name, c.Args[0], err)
+		return fmt.Errorf("%s %s: %w", name, c.Args[0], err)
 	}
-	return fmt.Errorf("%s %s: %v: %s", name, c.Args[0], err, msg)
+	return fmt.Errorf("%s %s: %w: %s", name, c.Args[0], err, msg)
 }
 
 // Restic runs restic against targets: it creates a repository on first

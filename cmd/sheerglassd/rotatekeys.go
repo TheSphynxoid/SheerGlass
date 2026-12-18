@@ -463,7 +463,17 @@ is lost):
 		}
 		return rotateChown(cfg.StateDir, p)
 	}
-	if err := backup.ResealRetired(cfg.StateDir, current, next, write); err != nil {
+	aside, err := backup.ResealRetired(cfg.StateDir, current, next, write)
+	// One that can't be opened is set aside, so that it stops no rotation
+	// and no upgrade; its restic key stays on the state repository.
+	for _, name := range aside {
+		fmt.Fprintf(out, "warning: %s, a recovery key an earlier rotation retired, can't be opened: it is set aside as %s, "+
+			"and its restic key stays on the state backup repository\n", name, name+backup.DamagedSuffix)
+		if aerr := auditOnce(ctx, st, log, "keys.retired_recovery_set_aside", name, map[string]any{"file": name}, "file"); aerr != nil {
+			fmt.Fprintf(out, "warning: setting it aside could not be recorded in the audit log: %v\n", aerr)
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("rotate-keys --master: keep the recovery keys earlier rotations retired: %w; run it again", err)
 	}
 	if !keepOld && subtle.ConstantTimeCompare(current, next) != 1 {
