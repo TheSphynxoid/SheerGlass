@@ -80,6 +80,13 @@ release you know. The whole story of a release is in
   waits for the approval as above. `apps move` onto a node whose key awaits
   the target organisation's approval is refused (409) with the
   `nodes approve-key` command; your person approves, then you move again.
+  `platform nodes grant` says when the grant waits, with the key id
+  (`key_approval` in its answer). A deploy to a node that awaits any
+  organisation's approval is refused 409 (exit 5) for every organisation.
+  The approvals, the waiting grants, the moves refused for them and a
+  re-registration under another organisation's token are in the log of each
+  organisation on the node (`node.key_approve`, `node.grant`,
+  `app.move_refused`, `node.reregister`), naming no other organisation.
 
 ## v0.19.1
 
