@@ -61,6 +61,7 @@ const (
 	AuditBoxAccepted  Kind = "audit.box_accepted"
 	NodeKeyChanged    Kind = "node.key_changed"
 	PlainBackups      Kind = "upgrade.plain_backups"
+	ScrubPending      Kind = "encryption.scrub_pending"
 )
 
 type kindInfo struct {
@@ -102,7 +103,7 @@ var kinds = []Kind{
 	TokenExpiring, ChannelDisabled, UpgradeAvailable,
 	SecurityAffected, SecurityFixed,
 	AuditBroken, AuditAccepted, AuditBoxBroken, AuditBoxAccepted,
-	NodeKeyChanged, PlainBackups,
+	NodeKeyChanged, PlainBackups, ScrubPending,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -135,6 +136,8 @@ var kindTable = map[Kind]kindInfo{
 	NodeKeyChanged: {severity: Warning, scope: ScopeOrg, window: window15},
 	// Sent once while older upgrade backups hold plain text: it never closes.
 	PlainBackups: {severity: Warning, scope: ScopeBox, incident: true},
+	// Once a day while the old plain text is still in the database.
+	ScrubPending: {severity: Warning, scope: ScopeBox, incident: true, window: daily},
 }
 
 // Kinds lists every kind, in the spec's order.

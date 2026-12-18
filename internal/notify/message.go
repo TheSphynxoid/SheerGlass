@@ -96,6 +96,8 @@ func Title(e Event) string {
 		t = "the problem with the audit log is over"
 	case AuditBoxAccepted:
 		t = "the problem with the server's audit logs is over"
+	case ScrubPending:
+		t = "the state database still holds plain text from before v0.20.0"
 	case PlainBackups:
 		t = "older upgrade backups hold the state database as plain text"
 	case NodeKeyChanged:

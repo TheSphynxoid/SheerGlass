@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 // The watcher raises the events no job raises: a node that stopped
@@ -220,6 +223,7 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 	run("cert", every, s.watchCert)
 	run("releases", releasesEvery, s.watchReleases)
 	run("plain-backups", releasesEvery, s.watchPlainBackups)
+	run("scrub", releasesEvery, s.watchScrub)
 	run("security", securityEvery, s.watchSecurity)
 	return errors.Join(errs...)
 }
@@ -699,4 +703,41 @@ func (s *Service) watchPlainBackups(ctx context.Context, now time.Time) error {
 	}
 	e := notify.Event{Kind: notify.PlainBackups, Box: true, Body: m, Link: "/platform/encryption"}
 	return s.raiseIfDue(ctx, s.watchScope(def), e, now)
+}
+
+// watchScrub raises encryption.scrub_pending, a box event, once a day while
+// the old plain text from before v0.20.0 is still in the state database: a
+// start tries again by itself, and the message says how to do it now and how
+// long the control plane then pauses, measured on the state folder's disk as
+// the upgrade measures it.
+func (s *Service) watchScrub(ctx context.Context, now time.Time) error {
+	st, err := s.st.ScrubState(ctx)
+	if err != nil || !st.Pending {
+		return err
+	}
+	if due, _, err := watchDue(ctx, s.watchScope(s.settings.DefaultOrg()), notify.Event{Kind: notify.ScrubPending, Box: true,
+		Severity: notify.ScrubPending.Severity()}, now); err != nil || !due {
+		return err
+	}
+	e := notify.Event{Kind: notify.ScrubPending, Box: true, Link: "/platform/encryption", Body: s.scrubMessage(st)}
+	return s.raiseIfDue(ctx, s.watchScope(s.settings.DefaultOrg()), e, now)
+}
+
+// scrubMessage is what encryption.scrub_pending says of st.
+func (s *Service) scrubMessage(st store.ScrubState) string {
+	when := "The next start of the server tries again by itself."
+	if !st.NextTry.IsZero() {
+		when = "The first start of the server after " + st.NextTry.Local().Format("2 Jan 15:04") + " tries again by itself."
+	}
+	pause := ""
+	if dir := s.atRest.StateDir; dir != "" {
+		if fi, err := os.Stat(filepath.Join(dir, "state.db")); err == nil {
+			if d, err := upgrade.ScrubPause(dir, fi.Size()); err == nil {
+				pause = " The control plane (its API, web UI and CLI) then pauses for about " + d.Round(time.Second).String() +
+					", measured on this disk; apps keep running and serving."
+			}
+		}
+	}
+	return "The state database still holds plain text from before v0.20.0. " + when +
+		" To do it now, on the box: `" + scrubCommand(s.atRest.KeyFrom) + "`." + pause
 }

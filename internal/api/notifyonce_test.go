@@ -254,6 +254,14 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 			watchAt(t, s.svc, now)
 		}}
 	}
+	producers[notify.ScrubPending] = func(t *testing.T) world {
+		r, _ := route(t)
+		scrubPendingIn(t, r.fixture)
+		return world{r.fixture, func(n int, now time.Time) {
+			delete(r.svc.watch.last, "scrub")
+			watchAt(t, r.svc, now)
+		}}
+	}
 	producers[notify.SecurityAffected] = security(false)
 	producers[notify.SecurityFixed] = security(true)
 	for _, k := range notify.Kinds() {

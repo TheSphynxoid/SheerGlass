@@ -628,3 +628,74 @@ func TestEncryptionTodoNeedsAttention(t *testing.T) {
 		t.Errorf("the pending scrub isn't named: %+v", got)
 	}
 }
+
+// scrubPendingIn marks f's database as still holding old plain text, and
+// gives the service a state folder whose disk the pause is measured on.
+func scrubPendingIn(t *testing.T, f *fixture) {
+	t.Helper()
+	if _, err := store.Unscoped(f.st, "the test leaves the scrub to do").ExecContext(context.Background(),
+		`UPDATE at_rest SET scrub='pending' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "state.db"), make([]byte, 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.Service().atRest.StateDir = dir
+}
+
+// While the scrub is pending, the operators hear of it once a day: what a start
+// does by itself, the command that does it now, and how long the control plane
+// then pauses. Once it has run, nothing more is raised.
+func TestScrubPendingToldOnceADay(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	scrubPendingIn(t, r.fixture)
+	t0 := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	count := func() (n int, body string) {
+		t.Helper()
+		rows, err := store.Unscoped(r.st, "test: scrub events").QueryContext(ctx,
+			`SELECT COUNT(*) FROM notify_events WHERE kind='encryption.scrub_pending' AND state='routed'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			if err := rows.Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return n, ""
+	}
+	for i, at := range []time.Time{t0, t0.Add(time.Hour), t0.Add(2 * time.Hour)} {
+		delete(r.svc.watch.last, "scrub")
+		watchAt(t, r.svc, at)
+		routeAt(t, r.svc, at.Add(time.Minute))
+		if n, _ := count(); n != 1 {
+			t.Fatalf("round %d: %d messages, want 1", i, n)
+		}
+	}
+	delete(r.svc.watch.last, "scrub")
+	watchAt(t, r.svc, t0.Add(25*time.Hour))
+	routeAt(t, r.svc, t0.Add(25*time.Hour+time.Minute))
+	if n, _ := count(); n != 2 {
+		t.Errorf("a day later: %d messages, want 2", n)
+	}
+	st, err := r.st.ScrubState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := r.svc.scrubMessage(st); !strings.Contains(m, "sheerglassd scrub") || !strings.Contains(m, "pauses for about") ||
+		!strings.Contains(m, "apps keep running") || !strings.Contains(m, "tries again by itself") {
+		t.Errorf("the message: %s", m)
+	}
+	if _, err := store.Unscoped(r.st, "the scrub ran").ExecContext(ctx, `UPDATE at_rest SET scrub='done' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	delete(r.svc.watch.last, "scrub")
+	watchAt(t, r.svc, t0.Add(50*time.Hour))
+	routeAt(t, r.svc, t0.Add(50*time.Hour+time.Minute))
+	if n, _ := count(); n != 2 {
+		t.Errorf("after the scrub ran: %d messages, want 2", n)
+	}
+}

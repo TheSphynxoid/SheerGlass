@@ -252,3 +252,16 @@ func writeSpeed(dir string, size int64) (perSecond float64, err error) {
 	}
 	return float64(n<<20) / max(time.Since(began).Seconds(), 1e-6), nil
 }
+
+// ScrubPause is about how long the control plane pauses while the database of
+// dbBytes, in the folder dir, is written anew by `sheerglassd scrub`, its
+// restart included: measured as the upgrade measures it, from how fast dir's
+// disk takes what is written (VACUUM writes the database and its WAL), with
+// the same margin. Apps don't pause.
+func ScrubPause(dir string, dbBytes int64) (time.Duration, error) {
+	perSecond, err := writeSpeed(dir, dbBytes)
+	if err != nil {
+		return 0, err
+	}
+	return pauseOf(time.Duration(3 * float64(dbBytes) / perSecond * float64(time.Second))), nil
+}

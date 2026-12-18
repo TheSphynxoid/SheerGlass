@@ -620,3 +620,34 @@ func TestFirstStartOverAnOldDatabase(t *testing.T) {
 		t.Errorf("old plain text is in the file after the start (%v)", err)
 	}
 }
+
+// A scrub put off is tried again by the first start once its wait is over,
+// whatever started the server: by hand, or the restart of an upgrade or a
+// patch update (each runs serve, which opens the state with openServer).
+func TestScrubRetriedByTheNextStartAfterItsWait(t *testing.T) {
+	b, _, state := servedBox(t)
+	ctx := context.Background()
+	st, err := openBoxState(t, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Unscoped(st, "failed three times, the last two hours ago").ExecContext(ctx,
+		`UPDATE at_rest SET scrub='pending', scrub_attempts=3, scrub_tried_at=?`, time.Now().Add(-2*time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	var logw bytes.Buffer
+	s, err := openServer(ctx, b.cfg, &logw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.st.Close()
+	st, err = openBoxState(t, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if sc, err := st.ScrubState(ctx); err != nil || sc.Pending {
+		t.Errorf("the start after the wait didn't scrub: %+v, %v\n%s", sc, err, logw.String())
+	}
+}
