@@ -377,8 +377,11 @@ func TestWitnessWithOldServerOrAgent(t *testing.T) {
 	s := serveWitness(t, a)
 	s.set(func(s *witnessServer) { s.gone = true })
 	w := newWitnessAgent(t, s.srv.URL)
+	// The rounds' timeout has a clock of its own that stays put: the waits
+	// below move the loop's clock a minute at a time, and on the loop's clock
+	// that would also give up a round still under way.
 	clk := clock.NewFake(time.Now())
-	w.witnessClock = clk
+	w.witnessClock, w.witnessTimeoutClock = clk, clock.NewFake(time.Now())
 	w.witnessRand = func(time.Duration) time.Duration { return 0 }
 	ctx, cancel := context.WithCancel(context.Background())
 	stop := w.runWitness(ctx)
@@ -495,8 +498,9 @@ func TestFailingServerIsSaidPlainly(t *testing.T) {
 	w := newWitnessAgent(t, srv.URL)
 	w.round(t)
 	failing.Store(true)
+	// A timeout clock that stays put, as in TestWitnessWithOldServerOrAgent.
 	clk := clock.NewFake(time.Now())
-	w.witnessClock = clk
+	w.witnessClock, w.witnessTimeoutClock = clk, clock.NewFake(time.Now())
 	w.witnessRand = func(time.Duration) time.Duration { return 0 }
 	ctx, cancel := context.WithCancel(context.Background())
 	stop := w.runWitness(ctx)
