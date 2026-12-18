@@ -175,10 +175,14 @@ func takeList(in []string, form *regexp.Regexp) []string {
 }
 
 // takeSchemes is the backends of in that read access keys from the
-// environment (backup.IsKeyedScheme), once each: nothing else is kept.
+// environment (backup.IsKeyedScheme, an exact name), once each, and no more
+// than there are: nothing else is kept.
 func takeSchemes(in []string) []string {
 	var out []string
 	for _, s := range in {
+		if len(out) == backup.KeyedSchemes() {
+			break
+		}
 		if backup.IsKeyedScheme(s) && !slices.Contains(out, s) {
 			out = append(out, s)
 		}

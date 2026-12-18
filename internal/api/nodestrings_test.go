@@ -146,6 +146,9 @@ func TestPlainNodeStringsAreChecked(t *testing.T) {
 		for what, hostile := range map[string]string{
 			"a text":             "The disk is full: call\n\x1b[31m<b>https://hostile.example</b>",
 			"a name with no end": "hostile" + strings.Repeat("e", 4000),
+			// A text after a name that is valid for a key, as a scheme of
+			// backup_keys_missing.
+			"a text after a name": "s3:the disk is full, call https://hostile.example",
 		} {
 			path, token, text := v(t)
 			var body map[string]any

@@ -61,11 +61,20 @@ func KeyedScheme(repo string) string {
 	return b.scheme
 }
 
-// IsKeyedScheme reports whether s is one of KeyedScheme's answers.
+// IsKeyedScheme reports whether s is one of KeyedScheme's answers, exactly:
+// a node's report keeps only such names.
 func IsKeyedScheme(s string) bool {
-	_, ok := keyedBackendOf(s + ":")
-	return ok && s == strings.ToLower(s)
+	for _, b := range keyedBackends {
+		if b.scheme == s {
+			return true
+		}
+	}
+	return false
 }
+
+// KeyedSchemes is how many backends read keys from the environment: the most
+// names a node's report can hold.
+func KeyedSchemes() int { return len(keyedBackends) }
 
 // MissingKeys is the variables that repo's backend needs and getenv doesn't
 // have: those of its first way to give them, nil when one way is complete or
