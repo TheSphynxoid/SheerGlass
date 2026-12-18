@@ -115,6 +115,17 @@ func TestRetiredRecoveryKeyTakenOff(t *testing.T) {
 		t.Error("the password is in the log")
 	}
 
+	// While the repository can't be reached, nothing is forgotten.
+	if err := RetireRecoveryKey(dir, oldM, newM, write); err != nil {
+		t.Fatal(err)
+	}
+	keys := runner.keys
+	runner.keys = map[string]string{}
+	s.removeRetired(ctx, t1)
+	if files, _ := RetiredFiles(dir); len(files) != 1 {
+		t.Errorf("forgotten while the repository couldn't be reached: %v", files)
+	}
+	runner.keys = keys
 	// One that opens nothing more is forgotten without a removal.
 	runner.calls = nil
 	if err := RetireRecoveryKey(dir, oldM, newM, write); err != nil {

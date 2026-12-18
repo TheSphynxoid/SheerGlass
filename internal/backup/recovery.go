@@ -182,7 +182,12 @@ func (s *Self) removeRetired(ctx context.Context, t model.BackupTarget) {
 		rt.Password = pw
 		var out bytes.Buffer
 		if err := s.Restic.run(ctx, rt, []string{"key", "list", "--json"}, nil, &out); err != nil {
-			// It opens the repository no more: removed before, or never added.
+			// It opens the repository no more (removed before, or never
+			// added), if the target's own password still does: else the
+			// repository can't be reached now, and it is tried again.
+			if s.Restic.run(ctx, t, []string{"key", "list", "--json"}, nil, io.Discard) != nil {
+				continue
+			}
 			if rerr := os.Remove(f); rerr == nil {
 				s.logf("sheerglassd: the recovery key retired by a rotation of the master key no longer opens the state backup on %s", t.Name)
 			}
