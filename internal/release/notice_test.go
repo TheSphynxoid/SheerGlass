@@ -675,9 +675,11 @@ func TestFirstEntryWording(t *testing.T) {
 	if first == nil || !reflect.DeepEqual(*first, want) {
 		t.Fatalf("the first entry is %+v", first)
 	}
-	// v0.13.0 was tagged, not released, with the same flaw.
-	wantAnswers(t, "the built-in list", mustParse(t, string(sheerglass.SecurityNotice)), "v0.12.0 not_affected",
-		"v0.13.0 affected SG-2026-001", "v0.17.3 affected SG-2026-001", "v0.17.4 not_affected", "v0.18.0 not_affected")
+	// v0.13.0 was tagged, not released, with the same flaw. The later
+	// entries are in the answers too.
+	wantAnswers(t, "the built-in list", mustParse(t, string(sheerglass.SecurityNotice)), "v0.5.0 not_affected",
+		"v0.12.0 affected SG-2026-002", "v0.13.0 affected SG-2026-001 SG-2026-002", "v0.17.3 affected SG-2026-001 SG-2026-002 SG-2026-003",
+		"v0.17.4 affected SG-2026-002 SG-2026-003", "v0.18.0 affected SG-2026-002 SG-2026-003", "v0.20.0 not_affected")
 	doc, err := sheerglass.Docs.ReadFile("docs/releasing.md")
 	if err != nil {
 		t.Fatal(err)

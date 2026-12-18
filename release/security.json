@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "serial": 1,
-  "issued": "2026-12-15",
+  "serial": 2,
+  "issued": "2026-12-18",
   "fixes": [
     {
       "id": "SG-2026-001",
@@ -12,6 +12,26 @@
       "affected": [{"from": "v0.13.0", "to": "v0.17.3"}],
       "fixed": ["v0.17.4"],
       "fixed_from": "v0.17.4"
+    },
+    {
+      "id": "SG-2026-002",
+      "severity": "low",
+      "title": "Backup and import errors could quote an app's secret values",
+      "allows": "When a backup, an import or a prune failed, the tool's error text could quote an app's secret values into the node's log and into the result that the server stores and shows.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. If a backup or an import failed, change the secrets of that app.",
+      "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-003",
+      "severity": "low",
+      "title": "A moved app's spec digests stayed readable in its former organisation",
+      "allows": "After an app was moved to another organisation, people who joined the former organisation later could read the digests of the app's specs in its audit log.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0.",
+      "affected": [{"from": "v0.17.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
     }
   ]
 }

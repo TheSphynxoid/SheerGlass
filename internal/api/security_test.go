@@ -72,6 +72,9 @@ func newSecFixture(t *testing.T, running string, settings map[string]any) *secFi
 	})
 	s.now = time.Now().UTC().Truncate(time.Second)
 	s.svc.clock = func() time.Time { return s.now }
+	// The list built in is the tests' own, of serial 1, whatever the
+	// release's list holds by now.
+	s.svc.builtinNotice = noticeJSON(t, 1)
 	s.follows(t, running)
 	return s
 }

@@ -3,3 +3,5 @@
 # (docs/releasing.md, "The security notice"). A copy that did no harm:
 #   <id> <copy> harmless <correction> <reason>
 SG-2026-001 d82f4d450195c4892b3931458abe19c34250d0ff
+SG-2026-002 a3dca465700ad292d0d85efea4219b565ce018c1
+SG-2026-003 158add4638b71cd7e0f48e789bbb559cca36baa4
