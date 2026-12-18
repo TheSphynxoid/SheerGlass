@@ -67,8 +67,14 @@ func fromStoreNode(n store.Node) NodeStatus {
 // organisation sharing the node.
 func (s *Service) nodeStatuses(ctx context.Context, org, registry string, nodes []store.Node) ([]NodeStatus, error) {
 	out := make([]NodeStatus, 0, len(nodes))
+	holds, err := s.st.OrgNodeKeyHolds(ctx, org)
+	if err != nil {
+		return nil, err
+	}
 	for _, n := range nodes {
-		out = append(out, fromStoreNode(n))
+		ns := fromStoreNode(n)
+		ns.KeyApproval = holds[n.ID]
+		out = append(out, ns)
 	}
 	if registry == "" || len(out) == 0 {
 		return out, nil
@@ -185,12 +191,46 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 				return err
 			}
 		}
-		// A registration is a new machine: it replaces any earlier key (and
-		// clears it when this one sent none).
+		// A registration is a new machine: it replaces any earlier key. A
+		// node that had one never goes back to none: it would be sent
+		// plaintext.
+		oldKey, oldKeyID := "", ""
+		if !fresh {
+			if oldKey, oldKeyID, err = tx.NodeKey(ctx, id); err != nil {
+				return err
+			}
+			if oldKey != "" && req.PublicKey == "" {
+				return errNameTaken{fmt.Sprintf("node %q has a sealing key: it re-registers only with a key of its own "+
+					"(an agent of v0.11.0 or later makes one)", req.Node.Name)}
+			}
+		}
 		if _, _, err := tx.SetNodeKey(ctx, id, req.PublicKey, keyID, time.Now()); err != nil {
 			return err
 		}
 		s.challenges.forget(nodeKey(id))
+		// A new key that nothing proves is the token's organisation's to
+		// trust, and every other organisation granted the node must approve
+		// it before anything of theirs, or anything at all, is sealed to it
+		// or sent to it (nodekeyhold.go). The same key again changes nothing.
+		if !fresh && (keyID == "" || keyID != oldKeyID) {
+			hold := keyID
+			if hold == "" {
+				hold = store.NoKeyHold
+			}
+			held, err := tx.HoldNodeKey(ctx, id, org, hold)
+			if err != nil {
+				return err
+			}
+			if err := s.noteKeyChange(ctx, tx, keyChange{nodeID: id, nodeName: req.Node.Name, actor: "node:" + req.Node.Name,
+				action: "node.key_replace", oldKeyID: oldKeyID, newKeyID: keyID, tokenOrg: org, held: held}); err != nil {
+				return err
+			}
+		} else if !fresh && keyID != "" {
+			// The token's organisation consents to the key it re-registered.
+			if err := tx.ApproveNodeKey(ctx, id, org, keyID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
 		tok, err := putNodeToken(ctx, tx, id)
 		if err != nil {
 			return err
@@ -224,7 +264,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 	// A re-registration changes the node's key (or clears it): what is stored
 	// for it is sealed again. A failure is not the node's to see; the
 	// assignment route seals again before it serves anything.
-	if err := s.resealNode(ctx, resp.NodeID); err != nil {
+	if err := s.resealNode(ctx, resp.NodeID); err != nil && !errors.Is(err, store.ErrKeyHeld) {
 		log.Printf("sheerglassd: node %s: reseal after registration failed", resp.NodeID)
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -459,6 +499,10 @@ func (s *Server) handleRegistryLogin(w http.ResponseWriter, r *http.Request, p p
 	}
 	if l != nil {
 		pub, keyed, err := nodePublicKey(r.Context(), s.st, p.nodeID)
+		if errors.Is(err, store.ErrKeyHeld) {
+			serviceError(w, err)
+			return
+		}
 		if err != nil {
 			internalError(w, err)
 			return
@@ -566,7 +610,11 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		}
 		if a != nil {
 			// Never serve what is not sealed to the node's key now.
-			if a, err = s.sealedAssignment(ctx, p.nodeID, a); err != nil {
+			if a, err = s.sealedAssignment(ctx, p.nodeID, a); errors.Is(err, store.ErrKeyHeld) {
+				// The node keeps what it runs, and is told why.
+				serviceError(w, err)
+				return
+			} else if err != nil {
 				internalError(w, err)
 				return
 			}
@@ -699,12 +747,26 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 			if changed {
 				keyChanged = true
 				s.challenges.forget(nodeKey(p.nodeID))
-				action, data := "node.key_set", map[string]any{"key_id": seal.KeyID(newKey)}
+				action := "node.key_set"
 				if rotated {
-					action, data = "node.key_rotate", map[string]any{"old_key_id": oldID, "new_key_id": seal.KeyID(newKey)}
+					action = "node.key_rotate"
 				}
-				if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: action,
-					Target: p.nodeID, Data: data}); err != nil {
+				// A key proved by the one before carries its approvals,
+				// and the approvals still awaited are of this key now.
+				if _, err := tx.MoveNodeKeyHolds(ctx, p.nodeID, seal.KeyID(newKey)); err != nil {
+					return err
+				}
+				holds, err := tx.NodeKeyHolds(ctx, p.nodeID)
+				if err != nil {
+					return err
+				}
+				held := make([]string, 0, len(holds))
+				for o := range holds {
+					held = append(held, o)
+				}
+				slices.Sort(held)
+				if err := s.noteKeyChange(ctx, tx, keyChange{nodeID: p.nodeID, nodeName: p.nodeName, actor: p.actor(), action: action,
+					oldKeyID: oldID, newKeyID: seal.KeyID(newKey), held: held}); err != nil {
 					return err
 				}
 			}

@@ -488,28 +488,29 @@ func TestNoSilentDowngrade(t *testing.T) {
 	}
 }
 
-func TestReplaceClearsKeyAndFallsBackToPlaintext(t *testing.T) {
+// A node that had a key never re-registers with none: it would be sent its
+// secrets in the clear. The refusal leaves the token unused and the key as it
+// was.
+func TestReplaceNeverClearsAKey(t *testing.T) {
 	f := sealedGalerie(t)
 	ctx := context.Background()
 	f.keyNode(t)
+	_, before, err := f.st.NodeKey(ctx, f.nodeID)
+	if err != nil || before == "" {
+		t.Fatalf("key before: %q %v", before, err)
+	}
 	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, org, "box", "sheerglass", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := NewClient(f.http.URL, "").Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, "")
-	if err != nil {
-		t.Fatal(err)
+	_, err = NewClient(f.http.URL, "").Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, "")
+	wantStatus(t, err, http.StatusConflict)
+	if _, after, _ := f.st.NodeKey(ctx, f.nodeID); after != before {
+		t.Errorf("key after a refused registration = %q, want %q", after, before)
 	}
-	f.nodeTok = reg.NodeToken
-	// The node has no key now: it must be served what it can read.
-	code, body := f.nodeCall(t, http.MethodGet, "/v1/nodes/"+reg.NodeID+"/assignment?after=0", false)
-	if code != http.StatusOK {
-		t.Fatalf("%d %s", code, body)
-	}
-	var a model.Assignment
-	json.Unmarshal([]byte(body), &a)
-	if a.SealedTo != "" || strings.Contains(body, `"sealed"`) || !strings.Contains(body, sessionSecret) {
-		t.Errorf("a node without a key was sent sealed values (sealed_to %q)", a.SealedTo)
+	pub, _ := newKey(t)
+	if _, err := NewClient(f.http.URL, "").Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, pub); err != nil {
+		t.Errorf("the token was spent by the refusal: %v", err)
 	}
 }
 

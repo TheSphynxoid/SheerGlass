@@ -1306,6 +1306,13 @@ func (c *Client) RemoveMember(ctx context.Context, account string) (MemberChange
 	return out, err
 }
 
+// ApproveNodeKey approves, for the organisation, the key node re-registered
+// with, as keyID names it.
+func (c *Client) ApproveNodeKey(ctx context.Context, node, keyID string) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/org/nodes/"+seg(node)+"/approve-key", c.Token, NodeKeyApproval{KeyID: keyID}, nil)
+	return err
+}
+
 // LeaveOrg removes the calling account from the organisation.
 func (c *Client) LeaveOrg(ctx context.Context) (MemberChange, error) {
 	var out MemberChange

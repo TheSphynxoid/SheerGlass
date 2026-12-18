@@ -82,8 +82,8 @@ var columnGroups = []columnGroup{
 		cleanup_requests.node_id cleanup_runs.id cleanup_runs.node_id cleanup_runs.request_id data_keys.id data_keys.org_id
 		deployments.org_id deployments.id email_verifications.account_id host_assignments.org_id imports.org_id imports.id
 		imports.node_id invites.org_id job_state.org_id join_tokens.grant_org join_tokens.node_id join_tokens.replace_node
-		members.org_id members.account_id node_grants.node_id node_grants.org_id node_reports.node_id node_tokens.node_id nodes.id
-		nodes.key_id notify_channels.org_id notify_channels.id notify_deliveries.org_id notify_deliveries.id notify_deliveries.event_id
+		members.org_id members.account_id node_grants.node_id node_grants.org_id node_grants.key_hold node_reports.node_id node_tokens.node_id
+		nodes.id nodes.key_id notify_channels.org_id notify_channels.id notify_deliveries.org_id notify_deliveries.id notify_deliveries.event_id
 		notify_deliveries.channel_id notify_deliveries.account_id notify_events.org_id notify_events.id notify_events.app_id
 		notify_events.node_id notify_inbox.org_id notify_inbox.account_id notify_inbox.event_id notify_inbox.app_id notify_mutes.org_id
 		notify_mutes.id notify_mutes.account_id notify_mutes.app_id notify_rules.org_id notify_rules.id notify_state.org_id

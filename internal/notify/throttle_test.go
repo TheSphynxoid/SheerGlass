@@ -165,7 +165,7 @@ func TestDiskLowEscalates(t *testing.T) {
 
 func TestKindTable(t *testing.T) {
 	ks := Kinds()
-	if len(ks) != 24 {
+	if len(ks) != 25 {
 		t.Fatalf("%d kinds", len(ks))
 	}
 	for _, k := range ks {

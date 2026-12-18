@@ -149,7 +149,7 @@ func (s *Service) recomposeIn(ctx context.Context, tx *store.Store, nodeIDs []st
 			return nil, nil, err
 		}
 		// Config hashes are set (of plaintext); now seal.
-		if _, err := sealAssignment(ctx, node, a, kept); err != nil {
+		if _, err := sealAssignment(ctx, tx, node, a, kept); err != nil {
 			return nil, nil, err
 		}
 		keepDeployments(old, a)
@@ -376,6 +376,9 @@ func (s *Service) recomposeAll(ctx context.Context) ([]NodeEffect, error) {
 	var errs []error
 	for _, n := range nodes {
 		es, err := s.recompose(ctx, []string{n.ID}, nil, false)
+		if errors.Is(err, store.ErrKeyHeld) {
+			continue // its key awaits an approval; Status says so, and the approval recomposes it
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("node %s: %w", n.Name, err))
 			continue

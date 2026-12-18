@@ -269,6 +269,7 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/roles":                                   {kind: scopeList},
 		"PUT /v1/org/members/{account}":                   org403,
 		"DELETE /v1/org/members/{account}":                org403,
+		"POST /v1/org/nodes/{node}/approve-key":           {kind: scopeOrg, vars: map[string]string{"node": "box"}},
 		"DELETE /v1/org/members/{account}/access":         org403,
 		"POST /v1/org/leave":                              {kind: scopeMember}, // run last: dee leaves
 		"POST /v1/org/invites":                            org403,

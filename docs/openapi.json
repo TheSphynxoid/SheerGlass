@@ -1895,6 +1895,16 @@
         },
         "type": "object"
       },
+      "NodeKeyApproval": {
+        "description": "NodeKeyApproval is the body of POST /v1/org/nodes/{node}/approve-key.",
+        "properties": {
+          "key_id": {
+            "description": "KeyID is the key id the approval is for: the node's key now, as the node's status and the notification name it (\"none\" for a node that re-registered with no key).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "NodeLogs": {
         "description": "NodeLogs is one log read for the node: the lines of Containers (all of App's, named from the node's own assignment) from Since, newest kept within Max bytes, as \"<RFC3339Nano time> <service> <message>\" lines merged by time. Answer with POST /v1/nodes/{id}/logs/{ID}.\n\nA follow (Follow set) instead streams the lines of Containers, and of any container its selector (Org, App, and Service or Resource, both empty for all of App's) admits later, from Since until the answer ends. Its first line is LogFollowHello. A follow ignores Max; it carries a small one (logsSlack) so an agent older than follows answers it as a past read, told apart by its first line.",
         "properties": {
@@ -2037,6 +2047,10 @@
             "type": "array"
           },
           "id": {
+            "type": "string"
+          },
+          "key_approval": {
+            "description": "KeyApproval is the id of the key the node re-registered with when it awaits this organisation's approval (\"none\" for no key): nothing is sealed or sent to the node until an owner approves it (POST /v1/org/nodes/{node}/approve-key). Empty when none is awaited.",
             "type": "string"
           },
           "last_seen": {
@@ -9838,6 +9852,56 @@
           }
         },
         "summary": "Remove a member's role on one app.",
+        "tags": [
+          "org"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "members.manage"
+        ]
+      }
+    },
+    "/v1/org/nodes/{node}/approve-key": {
+      "post": {
+        "description": "Only an owner who is a member, never an agent. Until every organisation granted the node approves its key, nothing is sealed or sent to it.",
+        "operationId": "ApproveNodeKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeKeyApproval"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Approve the key a node re-registered with, so that the organisation's secrets are sealed to it.",
         "tags": [
           "org"
         ],

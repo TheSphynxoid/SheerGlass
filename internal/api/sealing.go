@@ -91,12 +91,42 @@ func sealBackups(pub seal.PublicKey, jobs []model.BackupJob, kept *carried) erro
 	return nil
 }
 
-// nodePublicKey returns the key stored for nodeID: ok is false when it has
-// none. A stored key that cannot be sealed to is an error (the caller must
-// not fall back to plaintext).
+// nodePublicKey returns the key to seal to for nodeID: ok is false when it
+// has none. A stored key that cannot be sealed to is an error, and so is a
+// key that an organisation granted the node has not approved (keyHeld): the
+// caller must not fall back to plaintext.
 func nodePublicKey(ctx context.Context, q *store.Store, nodeID string) (pub seal.PublicKey, ok bool, err error) {
+	enc, _, err := q.SealKey(ctx, nodeID)
+	if errors.Is(err, store.ErrKeyHeld) {
+		return seal.PublicKey{}, false, keyHeld(ctx, q, nodeID)
+	}
+	return decodeNodeKey(nodeID, enc, err)
+}
+
+// currentNodeKey is the key stored for nodeID, approved or not: what a key
+// challenge is sealed to, never a secret.
+func currentNodeKey(ctx context.Context, q *store.Store, nodeID string) (pub seal.PublicKey, ok bool, err error) {
 	enc, _, err := q.NodeKey(ctx, nodeID)
 	return decodeNodeKey(nodeID, enc, err)
+}
+
+// keyHeld is the refusal to seal anything to nodeID's key, or send it
+// anything in the clear, while an organisation granted the node has not
+// approved its key (it re-registered with a token of another organisation's).
+// It names the node, never the organisations. errors.Is finds
+// store.ErrKeyHeld in it.
+func keyHeld(ctx context.Context, q *store.Store, nodeID string) error {
+	name := nodeID
+	if nodes, err := q.AllNodes(ctx); err == nil {
+		for _, n := range nodes {
+			if n.ID == nodeID {
+				name = n.Name
+			}
+		}
+	}
+	return errors.Join(serviceErr(KindConflict, "node %s re-registered with a new key, and an owner of each organisation it serves must approve "+
+		"that key before anything is sealed to it: `sheerglass nodes approve-key %s <key id>`, or the Nodes page; until then the node "+
+		"keeps what it runs and is sent nothing new", name, name), store.ErrKeyHeld)
 }
 
 // decodeNodeKey is nodePublicKey of a stored key enc read with err.
@@ -115,13 +145,16 @@ func decodeNodeKey(nodeID, enc string, err error) (pub seal.PublicKey, ok bool, 
 }
 
 // sealAssignment seals the secret values of a, a freshly composed assignment
-// of node's, to the node's key, in place: every SecretEnv value of its
+// of node's, to the node's key, in place (tx names the node in a refusal): every SecretEnv value of its
 // containers and every backup target password; a.SealedTo is then the key id.
 // A node with no key leaves a unchanged and reports false. What kept has was
 // carried over sealed to that key (compose).
-func sealAssignment(ctx context.Context, node *store.NodeScoped, a *model.Assignment, kept *carried) (sealed bool, err error) {
+func sealAssignment(ctx context.Context, tx *store.Store, node *store.NodeScoped, a *model.Assignment, kept *carried) (sealed bool, err error) {
 	nodeID := node.Node()
 	enc, _, err := node.NodeKey(ctx)
+	if errors.Is(err, store.ErrKeyHeld) {
+		return false, keyHeld(ctx, tx, nodeID)
+	}
 	pub, ok, err := decodeNodeKey(nodeID, enc, err)
 	if err != nil || !ok {
 		return false, err
@@ -352,7 +385,9 @@ func (s *Service) ResealAll(ctx context.Context) error {
 				continue
 			}
 		}
-		if err := s.resealNode(ctx, n.ID); err != nil {
+		if err := s.resealNode(ctx, n.ID); errors.Is(err, store.ErrKeyHeld) {
+			continue // its key awaits an approval; Status says so
+		} else if err != nil {
 			// The cause names ids, containers and env names, never values.
 			log.Printf("sheerglassd: node %s: reseal failed: %v", n.ID, err)
 			errs = append(errs, fmt.Errorf("node %s: %w", n.ID, err))

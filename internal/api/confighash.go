@@ -362,7 +362,7 @@ func (s *Service) composeLost(ctx context.Context, nodeID string) (gen int64, er
 		if err != nil {
 			return err
 		}
-		if _, err := sealAssignment(ctx, tx.ForNode(nodeID), a, kept); err != nil {
+		if _, err := sealAssignment(ctx, tx, tx.ForNode(nodeID), a, kept); err != nil {
 			return err
 		}
 		// An app's deployment label is in its fragment; the platform's was

@@ -327,6 +327,11 @@ type NodeStatus struct {
 	// Sealing says the node has a public key, so secrets bound for it are
 	// sealed to it; false means they would travel in plaintext.
 	Sealing bool `json:"sealing"`
+	// KeyApproval is the id of the key the node re-registered with when it
+	// awaits this organisation's approval ("none" for no key): nothing is
+	// sealed or sent to the node until an owner approves it
+	// (POST /v1/org/nodes/{node}/approve-key). Empty when none is awaited.
+	KeyApproval string `json:"key_approval,omitempty"`
 }
 
 // BackupStatus is one resource's backup state; Resource is "<app>/<resource>".
@@ -495,6 +500,11 @@ const (
 	// WarnNodeKeyChanged: a node's key was rotated within the last 7 days.
 	// Message names the node, never the key.
 	WarnNodeKeyChanged = "node-key-changed"
+	// WarnNodeKeyHeld: a node of the organisation re-registered with a new
+	// key that awaits an organisation's approval, and is sent nothing until
+	// then. Key is the node. Message says what to run when the approval
+	// awaited is this organisation's; it names no other organisation.
+	WarnNodeKeyHeld = "node-key-held"
 	// WarnOlderBuild: a rolling node reports a container of the app (Key)
 	// composed by an older SheerGlass build (ContainerState.BuildVersion
 	// below resolve.BuildVersion); the newer build applies at the app's next

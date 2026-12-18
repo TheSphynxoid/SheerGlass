@@ -89,6 +89,8 @@ commands:
   audit forget [--yes]           (give up this sign-in's remembered head, when the token may no longer read the log)
   recovery-key confirm           (after storing the recovery key off this box)
   join-token [--replace <node>]  (mint a node join token, shown once)
+  nodes approve-key <node> <key-id>
+                                 (an owner's approval of the key a node re-registered with; until each organisation on it approves, it is sent nothing)
   orgs create <slug> [--name N]  (a new organisation; you become its owner)
   orgs rename [--slug S] [--name N]
   orgs delete [--yes]            (the token's organisation; it must have no apps, deployed or not)
@@ -382,6 +384,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.backup(ctx, args)
 	case "join-token":
 		return c.joinToken(ctx, args)
+	case "nodes":
+		return c.nodes(ctx, args)
 	case "orgs":
 		return c.orgs(ctx, args)
 	case "members":

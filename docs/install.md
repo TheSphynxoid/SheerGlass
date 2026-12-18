@@ -452,7 +452,15 @@ sudo -u sheerglass sheerglassd join-token --replace <node-name>
 sheerglass-agent join --token <join-token>               # add --reset-state if join asks
 ```
 
-The node keeps its id; its previous node token stops working.
+The node keeps its id; its previous node token stops working. Its new key
+is trusted by the organisation whose token it used, and by no other: on a node
+granted to other organisations too, an owner of each must approve the key
+before anything is sealed to it or sent to it (`sheerglass nodes approve-key
+<node> <key-id>`, or the Nodes page, which show the key id). Until each has,
+the node runs on as it last applied and is sent nothing new; deploys to it are
+refused with the reason. The change is in the audit log of every organisation
+granted the node, and their owners are told (`node.key_changed`). A node that
+had a key never re-registers without one.
 `--reset-state` sets the old assignment aside as
 `assignment.json.bak-<time>`; it holds secret values, so the agent overwrites
 and removes it once it has applied its new assignment without an error (from
@@ -3697,8 +3705,9 @@ sheerglass-agent join --token <join-token>                          # on the nod
 
 (`sheerglass join-token --replace <node-name>` from your laptop does the
 same.) The node keeps its id, gets a new key, and receives its assignment
-sealed to it. Its previous node token stops working. This also covers a wiped
-state directory.
+sealed to it once every other organisation granted the node has approved the
+key (see "7. Join the agent"). Its previous node token stops working. This
+also covers a wiped state directory.
 
 ### TLS on the private listener
 

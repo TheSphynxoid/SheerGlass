@@ -59,6 +59,7 @@ const (
 	AuditAccepted     Kind = "audit.accepted"
 	AuditBoxBroken    Kind = "audit.box_broken"
 	AuditBoxAccepted  Kind = "audit.box_accepted"
+	NodeKeyChanged    Kind = "node.key_changed"
 )
 
 type kindInfo struct {
@@ -100,6 +101,7 @@ var kinds = []Kind{
 	TokenExpiring, ChannelDisabled, UpgradeAvailable,
 	SecurityAffected, SecurityFixed,
 	AuditBroken, AuditAccepted, AuditBoxBroken, AuditBoxAccepted,
+	NodeKeyChanged,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -127,6 +129,9 @@ var kindTable = map[Kind]kindInfo{
 	AuditAccepted:     {severity: Info, scope: ScopeOrg, recovers: []Kind{AuditBroken}},
 	AuditBoxBroken:    {severity: Critical, scope: ScopeBox, incident: true},
 	AuditBoxAccepted:  {severity: Info, scope: ScopeBox, recovers: []Kind{AuditBoxBroken}},
+	// One message per node and key: its raiser sets Critical when the
+	// organisation's approval of the key is awaited.
+	NodeKeyChanged: {severity: Warning, scope: ScopeOrg, window: window15},
 }
 
 // Kinds lists every kind, in the spec's order.

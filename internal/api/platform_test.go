@@ -55,8 +55,9 @@ func operatorAccount(t *testing.T, f *fixture, clock *testClock, name string) (s
 // memberOnlyCalls calls every member-only method as a.
 func memberOnlyCalls(svc *Service, a Actor) map[string]func(context.Context) error {
 	return map[string]func(context.Context) error{
-		"Audit":      func(ctx context.Context) error { _, err := svc.Audit(ctx, a, AuditQuery{}); return err },
-		"AuditProof": func(ctx context.Context) error { _, err := svc.AuditProof(ctx, a, 0, true); return err },
+		"Audit":          func(ctx context.Context) error { _, err := svc.Audit(ctx, a, AuditQuery{}); return err },
+		"ApproveNodeKey": func(ctx context.Context) error { return svc.ApproveNodeKey(ctx, a, "box", "k") },
+		"AuditProof":     func(ctx context.Context) error { _, err := svc.AuditProof(ctx, a, 0, true); return err },
 		"CopyOut": func(ctx context.Context) error {
 			return svc.CopyOut(ctx, a, "galerie", "data", "/", 0, io.Discard, func(string) {})
 		},

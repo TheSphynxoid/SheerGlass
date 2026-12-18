@@ -96,6 +96,10 @@ func Title(e Event) string {
 		t = "the problem with the audit log is over"
 	case AuditBoxAccepted:
 		t = "the problem with the server's audit logs is over"
+	case NodeKeyChanged:
+		if t = "node " + node + "'s key changed"; e.severity() == Critical {
+			t = "node " + node + " has a new key to approve"
+		}
 	default:
 		t = string(e.Kind) + ": " + s
 	}

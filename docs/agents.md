@@ -1848,6 +1848,7 @@ the platform").
 | `audit.accepted` | info | organisation | The check finds nothing wrong any more. It says whether an operator accepted the break, or whether what was found went away by itself, which is worth asking about. |
 | `audit.box_broken` | critical | box | The same for the platform's log, the signing keys, or what all logs share. Of the organisations it says only how many have a problem in their own log, and of what is foreign in the database only how many of which kind: the Platform audit page and `sheerglass platform audit verify` name them. |
 | `audit.box_accepted` | info | box | The same, once it is over. |
+| `node.key_changed` | warning | organisation | A node the organisation uses has a new key; each organisation granted it hears. Critical when it re-registered with a token of another organisation's, and this organisation's owners must approve the key (`sheerglass nodes approve-key`) before the node is sent anything. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 | `security.affected` | critical | box | The running version has a known security problem; one alert for each, whatever its severity, which the text names. |
 | `security.fixed` | info | box | A check that is in order says that the running version does not have it. |
@@ -2264,6 +2265,7 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
 ```sh
 sheerglass join-token                  # a single-use token for `sheerglass-agent join`, shown once
 sheerglass join-token --replace box    # re-register an existing node (destructive for that node's identity)
+sheerglass nodes approve-key box <key-id>   # an owner's approval of the key a node re-registered with
 sheerglass recovery-key confirm        # after the owner stored the recovery key off the box
 ```
 
@@ -2648,7 +2650,15 @@ What an operator does:
   and `sheerglass status` warns for 7 days that the key changed.
 - **A node lost its key:** `sheerglass join-token --replace <node>`, then
   `sheerglass-agent join --token <token>` on the node. Nothing else replaces a
-  key.
+  key. The new key is the token's organisation's to trust: on a node granted
+  to other organisations too, an owner of each must approve it
+  (`sheerglass nodes approve-key <node> <key-id>`, or the Nodes page) before
+  anything is sealed or sent to the node. Until then it runs on as it last
+  applied, its assignment poll and every deploy to it answer 409 naming the
+  command, and `status` has a `node-key-held` warning (`key_approval` on the
+  node). Never approve a key for your person: approving is theirs, and an
+  agent is refused it. A re-registration without a key, of a node that had
+  one, is refused.
 - **`state.db` is encrypted with the master key.** A server whose master key
   isn't its database's refuses to start and changes nothing ("The master key
   is missing" in install.md). Pages written before this version may still hold

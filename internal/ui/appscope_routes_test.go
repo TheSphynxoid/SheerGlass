@@ -90,6 +90,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"GET /members": org, "POST /members/invite": org, "POST /members/{account}/access": org,
 		"POST /members/{account}/access/remove": org,
 		"POST /members/{account}/remove":        org,
+		"POST /nodes/{node}/approve-key":        org,
 		"GET /tokens":                           member, "POST /tokens": member, "POST /tokens/{id}/revoke": member, "POST /grants/{id}/revoke": member,
 		"GET /device": member, "POST /device": member, "GET /oauth/authorize": member, "POST /oauth/authorize": member,
 		"GET /approvals": member, "GET /approvals/{id}": member, "POST /approvals/reauth": member,

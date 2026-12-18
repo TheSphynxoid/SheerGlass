@@ -979,7 +979,10 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 			continue
 		}
 		nr, why, err := s.prepareRun(ctx, inputs, r, now)
-		if err != nil {
+		switch {
+		case errors.Is(err, store.ErrKeyHeld):
+			why = "the node re-registered with a new key that awaits approval, and is sent nothing until it is approved"
+		case err != nil:
 			log.Printf("sheerglassd: run %s: prepare: %v", r.ID, err)
 			why = "could not prepare the run: internal error"
 		}

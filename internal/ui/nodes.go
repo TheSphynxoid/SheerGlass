@@ -17,7 +17,8 @@ import (
 func nodeRow(n api.NodeStatus, v api.DataVolume, now time.Time) pages.NodeRow {
 	c := nodeCard(n, v, now)
 	r := pages.NodeRow{Name: n.Name, ID: n.ID, Arch: n.Arch, Location: n.Location, Availability: n.Availability,
-		Online: c.Online, Seen: c.Seen, Login: "unknown", Used: c.Used, Size: c.Size, HasSize: c.HasSize, Pct: c.Pct}
+		Online: c.Online, Seen: c.Seen, Login: "unknown", Used: c.Used, Size: c.Size, HasSize: c.HasSize, Pct: c.Pct,
+		KeyApproval: n.KeyApproval}
 	if n.RegistryLogin != nil {
 		r.Login = "no"
 		if *n.RegistryLogin {
@@ -114,4 +115,26 @@ func (u *UI) mintJoinToken(w http.ResponseWriter, r *http.Request, q *request) {
 // never leaves the other answer (a token beside a refusal) standing.
 func clearSlot(id string) string {
 	return `<div id="` + id + `" hx-swap-oob="innerHTML"></div>`
+}
+
+// approveNodeKey approves, for the organisation, the key a node re-registered
+// with (an owner's act), and answers with the page and what it did.
+func (u *UI) approveNodeKey(w http.ResponseWriter, r *http.Request, q *request) {
+	node := r.PathValue("node")
+	err := u.svc.ApproveNodeKey(r.Context(), u.actor(q), node, formValue(r, "key_id"))
+	n := pages.Notice{Section: "mint", Message: "Approved the new key of " + node + " for this organisation. Once every organisation on it has, the node is served again."}
+	code := http.StatusOK
+	if err != nil {
+		code, _ = api.ErrorStatus(err)
+		n = appNotice("mint", err)
+		if code == http.StatusInternalServerError {
+			log.Printf("sheerglassd: ui: %s %s: %v", r.Method, routeOf(r), err)
+		}
+	}
+	rows, rerr := u.nodeRows(r, q.actor)
+	if rerr != nil {
+		internalError(w, rerr)
+		return
+	}
+	u.nodesPageWith(w, r, q, code, rows, nil, &n)
 }

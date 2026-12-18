@@ -44,6 +44,7 @@ members remove -
 members set -
 members unset v0.15.0
 metrics -
+nodes approve-key v0.20.0
 notifications read v0.18.0
 notifications v0.18.0
 notify channels add v0.18.0

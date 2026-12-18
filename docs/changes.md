@@ -52,6 +52,13 @@ release you know. The whole story of a release is in
   repository, and keep the old one only to restore from.
 - `sheerglass status` waits 30 seconds at most for a server that took the
   connection and doesn't answer, and says where to look on the box.
+- A node re-registered with `join-token --replace` on a node that other
+  organisations use too is sent nothing until an owner of each approves its new
+  key: new, `sheerglass nodes approve-key <node> <key-id>` (owners only, never
+  an agent's). Meanwhile its poll and any deploy to it answer 409 with the
+  command, and `status` warns (`node-key-held`). A re-registration without a
+  key, of a node that had one, is refused. Every change of a node's key is in
+  the log of each organisation granted it, and raises `node.key_changed`.
 
 ## v0.19.1
 

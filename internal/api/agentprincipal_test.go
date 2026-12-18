@@ -317,6 +317,8 @@ func TestNeverForAgents(t *testing.T) {
 		},
 		"VerifyAccountEmail":     func() error { return svc.VerifyAccountEmail(ctx, a, EmailVerifyRequest{Code: "123456"}) },
 		"RotateBoxWebhookSecret": func() error { _, err := svc.RotateBoxWebhookSecret(ctx, a, "hook"); return err },
+		// Consent to sealing secrets to a node's new key: the person's.
+		"ApproveNodeKey": func() error { return svc.ApproveNodeKey(ctx, a, "box", "k") },
 		// An agent would clear its own mark on an env variable it set.
 		"ConfirmEnv": func() error {
 			return svc.ConfirmEnv(ctx, a, "galerie", []EnvConfirmVar{{Name: "api.WARN_DAYS", ValueSHA256: valueSHA256("x")}})

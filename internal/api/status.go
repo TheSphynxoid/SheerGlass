@@ -240,6 +240,11 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 			unkeyed = append(unkeyed, n.Name)
 		}
 	}
+	held, err := s.heldNodeWarnings(ctx, org, out.Nodes)
+	if err != nil {
+		return Status{}, err
+	}
+	out.Warnings = append(out.Warnings, held...)
 	if len(unkeyed) > 0 {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnPlaintextSecrets,
 			Message: "Secrets bound for " + strings.Join(unkeyed, ", ") + " are not sealed: upgrade the agent on each; a later release will send them no new secrets"})
@@ -292,10 +297,19 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 	return out, nil
 }
 
-// keyRotations are the platform log's node.key_rotate entries since since.
-// Each names a node and key ids only; the caller keeps its own nodes'.
+// keyRotations are the platform log's node.key_rotate and node.key_replace
+// entries since since. Each names a node and key ids only; the caller keeps
+// its own nodes'.
 func (s *Service) keyRotations(ctx context.Context, since time.Time) ([]audit.Entry, error) {
-	return s.log.List(ctx, s.systemScope(platformOrg), audit.Filter{Action: "node.key_rotate", Since: since})
+	var out []audit.Entry
+	for _, action := range []string{"node.key_rotate", "node.key_replace"} {
+		es, err := s.log.List(ctx, s.systemScope(platformOrg), audit.Filter{Action: action, Since: since})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, es...)
+	}
+	return out, nil
 }
 
 // keyChangeWindow is how long a recorded key rotation is a warning.

@@ -254,7 +254,7 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 			}
 			// As recompose stores it: sealed for the node's key, each
 			// container's deployment label kept (a compose is no deployment).
-			if _, err := sealAssignment(ctx, tx.ForNode(id), a, kept); err != nil {
+			if _, err := sealAssignment(ctx, tx, tx.ForNode(id), a, kept); err != nil {
 				return err
 			}
 			keepDeployments(before[id], a)

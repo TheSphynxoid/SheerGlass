@@ -371,6 +371,8 @@ var routes = []struct {
 	{Route{http.MethodPost, "/recovery-key/confirm", api.ClassPrivate}, action, needsOrg(authz.OrgWrite, authz.AppRead, authz.OrgRead), (*UI).confirmRecoveryKey},
 	{Route{http.MethodGet, "/nodes", api.ClassPrivate}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).nodesPage},
 	{Route{http.MethodPost, "/nodes/join-token", api.ClassPrivate}, action, needsOperator(authz.AppRead, authz.OrgRead), (*UI).mintJoinToken},
+	// An owner's approval of the key a node re-registered with.
+	{Route{http.MethodPost, "/nodes/{node}/approve-key", api.ClassPrivate}, action, needsOrg(authz.MembersManage, authz.OrgRead, authz.AppRead), (*UI).approveNodeKey},
 	{Route{http.MethodGet, "/backups", api.ClassPublic}, page, needsAny(authz.AppRead), (*UI).backupsPage},
 	{Route{http.MethodPost, "/backups/run", api.ClassPublic}, action, needsAny(authz.Deploy, authz.AppRead), (*UI).backupsRun},
 	{Route{http.MethodPost, "/backups/check", api.ClassPublic}, action, needsAny(authz.Deploy, authz.AppRead), (*UI).backupsCheck},

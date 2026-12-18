@@ -387,7 +387,7 @@ func (s *Service) replaceFragments(ctx context.Context, own *store.Scoped, tx *s
 			return nil, err
 		}
 		// Config hashes are set (of plaintext) by now; seal for the node's key.
-		if _, err := sealAssignment(ctx, node, a, kept); err != nil {
+		if _, err := sealAssignment(ctx, tx, node, a, kept); err != nil {
 			return nil, err
 		}
 		b, err := json.Marshal(a)

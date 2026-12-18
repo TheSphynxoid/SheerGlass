@@ -277,7 +277,10 @@ var methodTable = map[string]methodDecl{
 	"SetMemberAccess":    {check: orgCheck(authz.MembersManage), risk: asks(setMemberAccessAsk)},
 	"RemoveMemberAccess": {check: orgCheck(authz.MembersManage), risk: asks(removeMemberAccessAsk)},
 	"RemoveMember":       {check: orgCheck(authz.MembersManage), risk: asks(removeMemberAsk)},
-	"DeleteOrg":          {check: orgCheck(authz.OrgDelete), risk: asks(deleteOrgAsk)},
+	// Consent to sealing the organisation's secrets to a node's new key: the
+	// person's, never an agent's.
+	"ApproveNodeKey": {check: orgCheck(authz.MembersManage), risk: always("approve a node's new key"), member: true, notForAgents: "approve a node's key"},
+	"DeleteOrg":      {check: orgCheck(authz.OrgDelete), risk: asks(deleteOrgAsk)},
 
 	// The platform: upgrades and what SheerGlass does on its own.
 	"AutoUpdate": {check: operatorCheck(), risk: notRisky},

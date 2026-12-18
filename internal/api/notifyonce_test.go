@@ -207,6 +207,19 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 		notify.AuditBoxBroken:   func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, false)} },
 		notify.AuditAccepted:    func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, true)} },
 		notify.AuditBoxAccepted: func(t *testing.T) world { f := newAuditFixture(t); return world{f.fixture, breakLog(t, f, true)} },
+		// One change of a node's key, noted twice (a retried transaction):
+		// keyed on the node and the new key.
+		notify.NodeKeyChanged: func(t *testing.T) world {
+			r, _ := route(t)
+			return world{r.fixture, func(n int, _ time.Time) {
+				if err := r.st.Tx(ctx, func(tx *store.Store) error {
+					return r.svc.noteKeyChange(ctx, tx, keyChange{nodeID: r.nodeID, nodeName: "box", actor: "node:box",
+						action: "node.key_rotate", oldKeyID: "k-old", newKeyID: "k-new"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}}
+		},
 	}
 	// A server with a flaw, updated with its agent before the recovery is made.
 	security := func(fixed bool) func(t *testing.T) world {

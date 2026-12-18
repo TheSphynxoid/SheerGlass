@@ -287,13 +287,15 @@ func (nc *NodeScoped) PutAssignment(ctx context.Context, a []byte) (int64, error
 	return nc.st.PutAssignment(ctx, nc.node, a)
 }
 
-// NodeKey returns the node's public key and its id, both empty when it
-// has none; ErrNotFound for a node that does not exist.
+// NodeKey returns the node's public key to seal to and its id, both empty
+// when it has none; ErrNotFound for a node that does not exist, ErrKeyHeld
+// while an organisation granted the node has not approved its key
+// (Store.SealKey).
 func (nc *NodeScoped) NodeKey(ctx context.Context) (publicKey, keyID string, err error) {
 	if err := nc.check(); err != nil {
 		return "", "", err
 	}
-	return nc.st.NodeKey(ctx, nc.node)
+	return nc.st.SealKey(ctx, nc.node)
 }
 
 // NodeRequest is an on-demand request queued for a node: a backup run or

@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"slices"
 	"time"
 )
 
@@ -11,11 +13,126 @@ import (
 // these named operations, never through a handle).
 
 // GrantNode grants node nodeID to org, recording who did it and when. A
-// grant that exists is left as it is.
+// grant that exists is left as it is. A node whose key awaits another
+// organisation's approval (HoldNodeKey) is granted with that key awaiting
+// org's approval too.
 func (s *Store) GrantNode(ctx context.Context, nodeID, org, by string, at time.Time) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO node_grants(node_id, org_id, created_at, created_by) VALUES(?,?,?,?)
-		ON CONFLICT(node_id, org_id) DO NOTHING`, nodeID, org, ts(at), by)
+	_, err := s.q.ExecContext(ctx, `INSERT INTO node_grants(node_id, org_id, created_at, created_by, key_hold)
+		VALUES(?,?,?,?, COALESCE((SELECT MAX(key_hold) FROM node_grants WHERE node_id=?), ''))
+		ON CONFLICT(node_id, org_id) DO NOTHING`, nodeID, org, ts(at), by, nodeID)
 	return err
+}
+
+// ErrKeyHeld is what sealing to a node's key meets while an organisation
+// granted the node has not approved that key (HoldNodeKey): nothing is
+// sealed to it, nor sent in the clear.
+var ErrKeyHeld = errors.New("store: the node's key awaits an organisation's approval")
+
+// NoKeyHold is the hold of a node that re-registered with no key.
+const NoKeyHold = "none"
+
+// HoldNodeKey records that node nodeID's key is now hold (a key id, or
+// NoKeyHold) and that every organisation granted the node but org must
+// approve it before anything of theirs is sealed to it or sent to it; org's
+// own approval is taken as given. It returns the organisations whose
+// approval is now awaited, by id.
+func (s *Store) HoldNodeKey(ctx context.Context, nodeID, org, hold string) ([]string, error) {
+	if hold == "" {
+		return nil, errors.New("store: hold node key: no key id")
+	}
+	if _, err := s.q.ExecContext(ctx, `UPDATE node_grants SET key_hold=CASE WHEN org_id=? THEN '' ELSE ? END WHERE node_id=?`,
+		org, hold, nodeID); err != nil {
+		return nil, err
+	}
+	held, err := s.NodeKeyHolds(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(held))
+	for o := range held {
+		out = append(out, o)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// MoveNodeKeyHolds makes every approval still awaited on node nodeID one of
+// its key now, hold: a key that changed while held is approved afresh. It
+// reports whether any was awaited.
+func (s *Store) MoveNodeKeyHolds(ctx context.Context, nodeID, hold string) (bool, error) {
+	res, err := s.q.ExecContext(ctx, `UPDATE node_grants SET key_hold=? WHERE node_id=? AND key_hold<>''`, hold, nodeID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// NodeKeyHolds maps each organisation granted node nodeID whose approval of
+// its key is awaited to the key id (or NoKeyHold) it is to approve.
+func (s *Store) NodeKeyHolds(ctx context.Context, nodeID string) (map[string]string, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT org_id, key_hold FROM node_grants WHERE node_id=? AND key_hold<>''`, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var o, h string
+		if err := rows.Scan(&o, &h); err != nil {
+			return nil, err
+		}
+		out[o] = h
+	}
+	return out, rows.Err()
+}
+
+// OrgNodeKeyHolds maps each node granted to org whose key awaits org's
+// approval to the key id (or NoKeyHold) it is to approve.
+func (s *Store) OrgNodeKeyHolds(ctx context.Context, org string) (map[string]string, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT node_id, key_hold FROM node_grants WHERE org_id=? AND key_hold<>''`, org)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var n, h string
+		if err := rows.Scan(&n, &h); err != nil {
+			return nil, err
+		}
+		out[n] = h
+	}
+	return out, rows.Err()
+}
+
+// ApproveNodeKey records org's approval of node nodeID's key hold. It is
+// ErrNotFound when org's approval of exactly that key is not awaited.
+func (s *Store) ApproveNodeKey(ctx context.Context, nodeID, org, hold string) error {
+	res, err := s.q.ExecContext(ctx, `UPDATE node_grants SET key_hold='' WHERE node_id=? AND org_id=? AND key_hold=? AND key_hold<>''`,
+		nodeID, org, hold)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SealKey is NodeKey for sealing: ErrKeyHeld while an organisation granted
+// the node has not approved its key.
+func (s *Store) SealKey(ctx context.Context, nodeID string) (publicKey, keyID string, err error) {
+	var held int
+	if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_grants WHERE node_id=? AND key_hold<>''`, nodeID).Scan(&held); err != nil {
+		return "", "", err
+	}
+	if held > 0 {
+		return "", "", ErrKeyHeld
+	}
+	return s.NodeKey(ctx, nodeID)
 }
 
 // RevokeNodeGrant ends org's grant of node nodeID; ErrNotFound when there
