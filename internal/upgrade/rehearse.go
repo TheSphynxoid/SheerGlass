@@ -54,6 +54,9 @@ func (u *Upgrader) prepareDB(ctx context.Context) error {
 	if err := u.schemaGuard(ctx); err != nil {
 		return err
 	}
+	if err := safefile.PlainFile(u.Paths.StateDB); err != nil {
+		return fmt.Errorf("refused: the database: %w; nothing was changed", err)
+	}
 	if err := store.CheckKey(ctx, u.Paths.StateDB, u.DBOptions(u.master)); errors.Is(err, store.ErrWrongMasterKey) {
 		return fmt.Errorf("refused: %s is not the key of the database %s, so the new release could not read it. "+
 			"Nothing was changed; put the right master key there and upgrade again", u.Paths.MasterKey, u.Paths.StateDB)
@@ -210,6 +213,9 @@ func (u *Upgrader) tryMigration(ctx context.Context, path string) (time.Duration
 
 // snapshot writes a consistent copy of the live database to path.
 func (u *Upgrader) snapshot(ctx context.Context, path string) error {
+	if err := regularFile(u.Paths.StateDB); err != nil {
+		return err
+	}
 	err := store.Snapshot(ctx, u.Paths.StateDB, path)
 	// A read-only open as root can create a root-owned -shm file.
 	if cerr := chownLike(u.Paths.StateDB, u.Paths.StateDB+"-wal", u.Paths.StateDB+"-shm"); err == nil {

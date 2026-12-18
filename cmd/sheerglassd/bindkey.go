@@ -66,7 +66,9 @@ func runBindKey(args []string, out io.Writer) error {
 		return errors.New("bind-key: run it as root (sudo): it writes the credential and systemd's drop-in. Nothing was changed")
 	}
 	ctx := context.Background()
-	if _, err := finishRemovals(cfg.StateDir); err != nil {
+	if _, err := finishRemovals(cfg.StateDir); errors.Is(err, safefile.ErrNotOverwritten) {
+		fmt.Fprintf(out, "warning: %v\n", err)
+	} else if err != nil {
 		return fmt.Errorf("bind-key: %w", err)
 	}
 	if *undo {
@@ -112,7 +114,7 @@ func bindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, backups
 			"Run `sudo sheerglassd check-recovery-key`, which encrypts them and removes the copies, or move them off this disk; then bind",
 			hold, strings.Join(copies, ", "))
 	}
-	master, err := secrets.ReadMasterKey(keyPath)
+	master, err := readKeyFile(keyPath)
 	if errors.Is(err, os.ErrNotExist) && fileExists(filepath.Join(dir, masterkey.BoundFile)) {
 		return refuse("the master key is bound to the TPM already; `bind-key --undo` takes it back")
 	}
@@ -304,19 +306,26 @@ func eraseAside(aside string) error {
 
 // finishRemovals erases the key files that a stopped removeKeyFile set aside
 // in dir: their removal was decided before it was stopped. It returns the
-// files it erased.
+// files it erased. One removed without being overwritten (it had another
+// name, a hard link, which root never writes through) is erased too, and
+// said in an error that is safefile.ErrNotOverwritten: a warning, no reason
+// to stop.
 func finishRemovals(dir string) (erased []string, err error) {
+	var unwritten []error
 	for _, n := range []string{masterKeyFile, secrets.NextMasterKeyFile} {
 		aside := asideName(filepath.Join(dir, n))
 		if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err := eraseAside(aside); err != nil {
+		switch err := eraseAside(aside); {
+		case errors.Is(err, safefile.ErrNotOverwritten) && !fileExists(aside):
+			unwritten = append(unwritten, err)
+		case err != nil:
 			return erased, fmt.Errorf("erase %s, which a stopped run set aside: %w", aside, err)
 		}
 		erased = append(erased, aside)
 	}
-	return erased, nil
+	return erased, errors.Join(unwritten...)
 }
 
 // keyFileStep is bindAt and rotateAt, for the steps of removeKeyFile.
@@ -342,13 +351,16 @@ func unbindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, out i
 	}
 	defer clear(key)
 	o := dbOptions(key)
-	if next, err := secrets.ReadMasterKey(filepath.Join(dir, secrets.NextMasterKeyFile)); err == nil {
+	if next, err := readKeyFile(filepath.Join(dir, secrets.NextMasterKeyFile)); err == nil {
 		o.MasterNext = next
+	}
+	if err := safefile.PlainFile(filepath.Join(dir, stateDB)); err != nil {
+		return fmt.Errorf("bind-key --undo: the state database: %w. Nothing was changed", err)
 	}
 	if err := store.CheckKey(ctx, filepath.Join(dir, stateDB), o); err != nil {
 		return fmt.Errorf("bind-key --undo: %w: it is not the recovery key of this state database. Nothing was changed", err)
 	}
-	if have, err := secrets.ReadMasterKey(keyPath); err == nil {
+	if have, err := readKeyFile(keyPath); err == nil {
 		same := subtle.ConstantTimeCompare(have, key) == 1
 		clear(have)
 		if !same {
@@ -361,17 +373,10 @@ func unbindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, out i
 				return fmt.Errorf("bind-key --undo: %w. Nothing was changed", err)
 			}
 		}
-		tmp := keyPath + ".undo"
-		safefile.Remove(tmp)
-		if err := secrets.WriteMasterKey(tmp, key); err != nil {
-			return fmt.Errorf("bind-key --undo: %w. Nothing was changed", err)
-		}
-		if err := rotateChown(dir, tmp); err != nil {
-			safefile.Remove(tmp)
-			return fmt.Errorf("bind-key --undo: give %s the owner of %s: %w. Nothing was changed", tmp, dir, err)
-		}
-		if err := renameInFolder(tmp, keyPath); err != nil {
-			safefile.Remove(tmp)
+		// A new file in the folder, given the folder's owner through its
+		// descriptor and only then named master.key: no name in the folder
+		// is ever chowned, nor written through.
+		if err := writeKeyLikeFolder(dir, masterKeyFile, key); err != nil {
 			return fmt.Errorf("bind-key --undo: %w. Nothing was changed", err)
 		}
 		if err := syncFolder(dir); err != nil {

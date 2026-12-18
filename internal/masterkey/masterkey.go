@@ -233,13 +233,21 @@ func WriteSource(stateDir, from string, at time.Time) error {
 	return os.Rename(tmp, p)
 }
 
-// ReadSource reads what WriteSource wrote.
+// ReadSource reads what WriteSource wrote. Root reads it (bind-key), from a
+// folder the server's user owns: a link at its name is refused, and a FIFO or
+// anything else than a regular file too, without waiting on it.
 func ReadSource(stateDir string) (Source, error) {
-	f, err := os.Open(filepath.Join(stateDir, SourceFile))
+	p := filepath.Join(stateDir, SourceFile)
+	f, err := os.OpenFile(p, os.O_RDONLY|noFollow, 0)
 	if err != nil {
 		return Source{}, err
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return Source{}, err
+	} else if !fi.Mode().IsRegular() {
+		return Source{}, fmt.Errorf("%s is not a regular file", p)
+	}
 	var s Source
 	err = json.NewDecoder(io.LimitReader(f, 4096)).Decode(&s)
 	return s, err

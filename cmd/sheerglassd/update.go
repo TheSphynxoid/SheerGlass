@@ -20,6 +20,7 @@ import (
 	sheerglass "github.com/TheSphynxoid/sheerglass"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/release"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
@@ -484,7 +485,11 @@ func (u *updater) schemaVersion(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return store.SchemaVersion(ctx, filepath.Join(cfg.StateDir, stateDB))
+	db := filepath.Join(cfg.StateDir, stateDB)
+	if err := safefile.PlainFile(db); err != nil {
+		return 0, err
+	}
+	return store.SchemaVersion(ctx, db)
 }
 
 // loadSource reads release.yaml and, when it names one, the token file.

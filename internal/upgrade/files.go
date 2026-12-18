@@ -93,7 +93,20 @@ func syncDir(dir string) error {
 	return nil
 }
 
-// chownLike gives each existing path the owner of ref.
+// FileOwnerLike gives a file the owner of ref through its descriptor: for a
+// file root makes in a folder the server's user owns, before it is named
+// (safefile.Dir.WriteFile).
+func FileOwnerLike(ref string) (func(*os.File) error, error) {
+	o, err := ownerOf(ref)
+	if err != nil {
+		return nil, err
+	}
+	return o.applyFile, nil
+}
+
+// chownLike gives each existing path the owner of ref: a regular file through
+// its descriptor, never through a link, and never one with another name (a
+// hard link, which could name a file of root's elsewhere).
 func chownLike(ref string, paths ...string) error {
 	owner, err := ownerOf(ref)
 	if err != nil {
@@ -160,17 +173,12 @@ func LoadMasterKey(path string) ([]byte, error) {
 	return b[:n], nil
 }
 
-// regularFile refuses anything at path but a regular file, a link to one
-// included: SQLite, as root, would wait for ever on a FIFO there. The file can
-// be swapped between this check and SQLite's open; only the server's own user
-// can do that, and all it gains is a stopped upgrade.
+// regularFile refuses anything at path but a regular file with one name: a
+// link (SQLite follows it, and would act on the file it names as root), a FIFO
+// (SQLite, as root, would wait for ever on it) or a hard link. The file can be
+// swapped between this check and SQLite's open; only the server's own user
+// can do that, and all it gains is a stopped upgrade, or root reading another
+// database, as every such open but foldWAL's reads only.
 func regularFile(path string) error {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-	return nil
+	return safefile.PlainFile(path)
 }

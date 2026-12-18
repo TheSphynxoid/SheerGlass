@@ -74,3 +74,22 @@ func TestDiskWorkSaidAndErased(t *testing.T) {
 		}
 	}
 }
+
+// A working folder that an earlier run left keeps no upgrade from making its
+// own: it is removed, or set aside for the next run to remove.
+func TestLeftWorkFolderNeverBlocks(t *testing.T) {
+	tmp := t.TempDir()
+	var log strings.Builder
+	u := &Upgrader{Paths: Paths{Backups: filepath.Join(tmp, "backups")}, Log: &log, Now: time.Now}
+	u.diskFree = func(string) (int64, bool) { return 0, false }
+	disk := filepath.Join(u.Paths.Backups, diskWorkDir)
+	must(t, os.MkdirAll(disk, 0o700))
+	must(t, os.WriteFile(filepath.Join(disk, plainDB), []byte("plain"), 0o600))
+	if err := u.openWork(1, 0); err != nil {
+		t.Fatalf("a left working folder blocks the upgrade: %v", err)
+	}
+	if fileExists(filepath.Join(disk, plainDB)) {
+		t.Error("the plain copy that was left is still there")
+	}
+	must(t, u.closeWork())
+}

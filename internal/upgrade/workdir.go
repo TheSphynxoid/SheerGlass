@@ -21,6 +21,11 @@ import (
 // fixed, and every upgrade and rollback first removes what a killed one left.
 const diskWorkDir = ".sheerglass-work" // in Paths.Backups
 
+// workAsideRe is the name of a working folder that could not be removed, set
+// aside so that it keeps no upgrade from making its own (openWork); the next
+// run removes it (clean).
+var workAsideRe = regexp.MustCompile(`^\.sheerglass-work\.aside-\d{8}T\d{6}Z$`)
+
 // newBackupRe is the name of a backup that isn't whole yet.
 var newBackupRe = regexp.MustCompile(`^\.new-\d{8}T\d{6}Z(-\d{4})?$`)
 
@@ -47,7 +52,16 @@ func (u *Upgrader) openWork(need, reserve int64) (err error) {
 		return &store.NoSpaceError{Dir: u.Paths.Backups, Need: need, Reserve: reserve, Free: free}
 	}
 	dir := filepath.Join(u.Paths.Backups, diskWorkDir)
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := os.Mkdir(dir, 0o700); errors.Is(err, os.ErrExist) {
+		// What a run left that clean could not remove: it keeps no upgrade
+		// from going on. Removed now, or set aside for the next run.
+		if err := u.clearLeftWork(dir); err != nil {
+			return err
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	u.work, u.workInMemory = dir, false
@@ -67,14 +81,43 @@ func (u *Upgrader) useWork() error {
 	return nil
 }
 
-// leaveWork is closeWork for this run's folder; it may be called again.
-func (u *Upgrader) leaveWork() {
+// clearLeftWork removes dir, a working folder left there, or sets it aside
+// under a name the next run's clean removes, with a warning either way.
+func (u *Upgrader) clearLeftWork(dir string) error {
+	err := safefile.EraseAll(dir)
+	if _, serr := os.Lstat(dir); errors.Is(serr, os.ErrNotExist) {
+		if err != nil {
+			u.logf("warning: removed %s, which an earlier run left: %v", dir, err)
+		}
+		return nil
+	}
+	aside := dir + ".aside-" + u.Now().UTC().Format("20060102T150405Z")
+	if rerr := os.Rename(dir, aside); rerr != nil {
+		return fmt.Errorf("%s, which an earlier run left, can be neither removed (%v) nor set aside: %w", dir, err, rerr)
+	}
+	u.logf("warning: %s, which an earlier run left, could not be removed (%v): it is set aside as %s, and the next upgrade removes it", dir, err, aside)
+	return nil
+}
+
+// leaveWork is closeWork for this run's folder; it may be called again. With
+// m, what could not be overwritten or removed is a warning of the upgrade's
+// (its status says it), else a line of its log.
+func (u *Upgrader) leaveWork(m *manifest) {
 	u.closeWatch()
 	if u.work == "" {
 		return
 	}
 	if err := u.closeWork(); err != nil {
-		u.logf("warning: removing the working folder: %v", err)
+		msg := fmt.Sprintf("removing the working folder, which held a plain copy of the database: %v", err)
+		if errors.Is(err, safefile.ErrNotOverwritten) {
+			msg = fmt.Sprintf("the working folder's plain copy of the database was removed without all of it being overwritten first, "+
+				"so its blocks may still hold it until the disk reuses them: %v", err)
+		}
+		if m != nil {
+			u.warn(m, msg)
+		} else {
+			u.logf("warning: %s", msg)
+		}
 	}
 }
 
@@ -136,7 +179,7 @@ func (u *Upgrader) clean() error {
 		errs = append(errs, err)
 	}
 	for _, e := range ents {
-		if e.IsDir() && newBackupRe.MatchString(e.Name()) {
+		if e.IsDir() && (newBackupRe.MatchString(e.Name()) || workAsideRe.MatchString(e.Name())) {
 			errs = append(errs, safefile.EraseAll(filepath.Join(u.Paths.Backups, e.Name())))
 		}
 		if e.IsDir() && backupDirRe.MatchString(e.Name()) {
@@ -202,8 +245,21 @@ func RemoveLeftoverWork(lockFile, backups, mount string) (removed []string, err 
 		return nil, err
 	}
 	defer release()
-	if disk := filepath.Join(backups, diskWorkDir); fileExists(disk) {
-		if err := safefile.EraseAll(disk); err != nil {
+	left := []string{filepath.Join(backups, diskWorkDir)}
+	if ents, err := os.ReadDir(backups); err == nil {
+		for _, e := range ents {
+			if e.IsDir() && workAsideRe.MatchString(e.Name()) {
+				left = append(left, filepath.Join(backups, e.Name()))
+			}
+		}
+	}
+	for _, disk := range left {
+		if !fileExists(disk) {
+			continue
+		}
+		// Removed even when not all of it could be overwritten first.
+		err := safefile.EraseAll(disk)
+		if fileExists(disk) {
 			return removed, err
 		}
 		removed = append(removed, disk)

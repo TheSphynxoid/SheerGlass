@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 
 	"github.com/TheSphynxoid/sheerglass/internal/safefile"
+	"github.com/TheSphynxoid/sheerglass/internal/secrets"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 // Root acts on the state folder, which the server's user owns, only through
@@ -45,6 +47,48 @@ func openStateFile(p string) (*os.File, error) {
 	}
 	defer d.Close()
 	return d.Open(filepath.Base(p))
+}
+
+// readKeyFile is secrets.ReadMasterKey for root: the master key file at p, read
+// through its folder (a link is refused, a FIFO isn't waited on), of the key's
+// size and not all zeros.
+func readKeyFile(p string) ([]byte, error) {
+	b, err := readStateFile(p, secrets.KeySize)
+	if err != nil {
+		return nil, fmt.Errorf("read master key: %w", err)
+	}
+	if len(b) != secrets.KeySize {
+		return nil, fmt.Errorf("master key file %s has %d bytes, want %d", p, len(b), secrets.KeySize)
+	}
+	if secrets.IsZeroKey(b) {
+		return nil, fmt.Errorf("master key file %s holds only zero bytes: what an overwrite that was stopped leaves, never a key. "+
+			"Remove it; if it was the only copy, put the key back from the recovery key", p)
+	}
+	return b, nil
+}
+
+// keyFileOwner gives a new key file the owner of the folder ref through its
+// descriptor; tests replace it.
+var keyFileOwner = upgrade.FileOwnerLike
+
+// writeKeyLikeFolder writes key as the file name of dir, mode 0600: a new file
+// beside it, given dir's owner through its descriptor, flushed and only then
+// renamed to name, and the folder flushed. No name in the folder is chowned
+// or written through.
+func writeKeyLikeFolder(dir, name string, key []byte) error {
+	own, err := keyFileOwner(dir)
+	if err != nil {
+		return err
+	}
+	d, err := safefile.OpenDir(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := d.WriteFile(name, key, 0o600, own); err != nil {
+		return err
+	}
+	return d.Sync()
 }
 
 // removeAllInFolder removes p, an entry of its folder, and all it holds; a link

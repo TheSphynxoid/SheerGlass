@@ -136,6 +136,9 @@ func (u *Upgrader) backupDB(ctx context.Context, dir string, m *manifest) error 
 // stays open until the switch (closeWatch).
 func (u *Upgrader) copyDB(ctx context.Context, plain string) error {
 	if u.watch == nil {
+		if err := regularFile(u.Paths.StateDB); err != nil {
+			return fmt.Errorf("copy the database: %w", err)
+		}
 		w, err := store.Watch(ctx, u.Paths.StateDB)
 		if err != nil {
 			return fmt.Errorf("copy the database: %w", err)

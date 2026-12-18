@@ -26,14 +26,46 @@ var rootFiles = []string{
 // master key and their folder, and the names these files give such paths.
 var stateNames = []string{"StateDB", "MasterKey", "StateDir", "stateDir", "keyPath", "nextPath", "oldPath", "aside", "walAside"}
 
-// pathCalls are the calls of package os that act on a path, following a link
-// at it or in its folder.
-var pathCalls = map[string]bool{"WriteFile": true, "Chmod": true, "Remove": true, "RemoveAll": true, "Open": true, "OpenFile": true,
-	"ReadFile": true, "Create": true, "CreateTemp": true, "Truncate": true, "Rename": true, "Chown": true, "Lchown": true}
+// pathCalls are the calls, by package, that act on a path, following a link
+// at it or in its folder, or opening what is there whatever it is (a FIFO
+// hangs the reader): those of package os, the readers and writers of the
+// master key and of where it came from, SQLite's opens (a link at state.db
+// is followed), and the walks of a folder (which remove what they meet).
+var pathCalls = map[string]map[string]bool{
+	"os": {"WriteFile": true, "Chmod": true, "Remove": true, "RemoveAll": true, "Open": true, "OpenFile": true,
+		"ReadFile": true, "Create": true, "CreateTemp": true, "Truncate": true, "Rename": true, "Chown": true, "Lchown": true,
+		"Link": true, "Symlink": true, "Mkdir": true, "MkdirAll": true, "MkdirTemp": true, "Chtimes": true},
+	"secrets":   {"ReadMasterKey": true, "WriteMasterKey": true, "WriteNextMasterKey": true, "LoadMasterKeys": true},
+	"masterkey": {"ReadSource": true, "WriteSource": true},
+	"store": {"Open": true, "OpenContext": true, "CheckKey": true, "ScrubPending": true, "SchemaVersion": true, "Snapshot": true,
+		"Watch": true, "FoldWAL": true, "DatabaseSize": true},
+	"filepath": {"Walk": true, "WalkDir": true},
+}
 
 // rootPathCallsAllowed are the calls on a state-folder path that remain, each
 // with why a link there gains nothing (file: function: call).
-var rootPathCallsAllowed = map[string]string{}
+var rootPathCallsAllowed = map[string]string{
+	"update.go: makeStage: os.MkdirTemp": "/var/lib/sheerglass-update is root's own folder, not the server's",
+	"bindkey.go: healthyWithTPM: masterkey.ReadSource": "ReadSource opens with O_NOFOLLOW|O_NONBLOCK and reads a regular file only, " +
+		"4 KB at most; what it says only lets bind-key go on to remove master.key once the server started from the TPM",
+	// SQLite opens the database by its name. Each is a read-only open
+	// (mode=ro, immutable with an empty WAL) of a name checked just before
+	// to be a regular file with one name (safefile.PlainFile); a link put
+	// there since names a database that root then only reads, and the
+	// folder's owner can write state.db itself anyway.
+	"bindkey.go: unbindKey: store.CheckKey":            "a read-only open after safefile.PlainFile: whether the typed key opens it",
+	"rehearse.go: prepareDB: store.CheckKey":           "a read-only open after safefile.PlainFile: whether the master key opens it",
+	"health.go: checkScrubbed: store.ScrubPending":     "a read-only open after safefile.PlainFile: one flag, for a warning",
+	"auditfiles.go: noteRollback: store.SchemaVersion": "a read-only open after regularFile (safefile.PlainFile): the schema number",
+	"dbbackup.go: copyDB: store.Watch":                 "a read-only open after regularFile: SQLite's count of commits",
+	"rehearse.go: prepareDB: store.DatabaseSize":       "a size, after regularFile; nothing is opened",
+	"rehearse.go: prepareDB: store.SchemaVersion":      "a read-only open after regularFile: the schema number",
+	"rehearse.go: rehearse: store.DatabaseSize":        "a size; nothing is opened",
+	"rehearse.go: snapshot: store.Snapshot": "a read-only open after regularFile: a copy into root's own working folder, " +
+		"encrypted there; a link put there since gives the backup another database, which only root reads",
+	"upgrade.go: schemaGuard: store.SchemaVersion":  "a read-only open after regularFile: the schema number",
+	"update.go: schemaVersion: store.SchemaVersion": "a read-only open after safefile.PlainFile: the schema number",
+}
 
 // Root never acts on a path in the state folder with a plain call of package
 // os, which would follow a link the folder's owner put there: it goes through
@@ -113,18 +145,20 @@ func TestRootActsOnUserFoldersOnlyThroughSafefile(t *testing.T) {
 				if !ok {
 					return true
 				}
-				if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "os" || !pathCalls[sel.Sel.Name] {
+				pkg, ok := sel.X.(*ast.Ident)
+				if !ok || !pathCalls[pkg.Name][sel.Sel.Name] {
 					return true
 				}
 				for _, a := range call.Args {
 					if !isTainted(a) {
 						continue
 					}
-					key := filepath.Base(name) + ": " + fn.Name.Name + ": os." + sel.Sel.Name
+					key := filepath.Base(name) + ": " + fn.Name.Name + ": " + pkg.Name + "." + sel.Sel.Name
 					seen[key] = true
 					if _, ok := rootPathCallsAllowed[key]; !ok {
-						t.Errorf("%s: root calls os.%s(%s) on a path in the state folder: go through safefile or a no-follow helper",
-							fset.Position(call.Pos()), sel.Sel.Name, text(a))
+						t.Errorf("%s: root calls %s.%s(%s) on a path in the state folder: go through safefile or a no-follow helper, "+
+							"or list it in rootPathCallsAllowed with why a link or a FIFO there gains nothing",
+							fset.Position(call.Pos()), pkg.Name, sel.Sel.Name, text(a))
 					}
 					break
 				}

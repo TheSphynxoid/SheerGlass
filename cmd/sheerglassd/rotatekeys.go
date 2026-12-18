@@ -209,7 +209,9 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 	if err := rotateChown(dir, keyPath, nextPath, oldPath); err != nil {
 		return fmt.Errorf("rotate-keys --master: give the key files the owner of %s: %w. Nothing was changed", dir, err)
 	}
-	if _, err := finishRemovals(dir); err != nil {
+	if _, err := finishRemovals(dir); errors.Is(err, safefile.ErrNotOverwritten) {
+		fmt.Fprintf(out, "warning: %v\n", err)
+	} else if err != nil {
 		return fmt.Errorf("rotate-keys --master: %w", err)
 	}
 	in := bufio.NewReader(stdin)
@@ -263,8 +265,11 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			if next, _, err = newMasterKey(); err != nil {
 				return fmt.Errorf("rotate-keys --master: %w", err)
 			}
-			if err := secrets.WriteNextMasterKey(dir, next, func(p string) error { return rotateChown(dir, p) }); err != nil {
-				return fmt.Errorf("rotate-keys --master: %w; nothing was changed", err)
+			if _, err := os.Lstat(nextPath); err == nil {
+				return fmt.Errorf("rotate-keys --master: %s is there already; nothing was changed", nextPath)
+			}
+			if err := writeKeyLikeFolder(dir, secrets.NextMasterKeyFile, next); err != nil {
+				return fmt.Errorf("rotate-keys --master: write %s: %w; nothing was changed", nextPath, err)
 			}
 			rotateStep("next written")
 		} else {

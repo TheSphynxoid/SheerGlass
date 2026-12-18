@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/startup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
@@ -149,7 +150,11 @@ func (u *Upgrader) checkScrubbed(ctx context.Context, m *manifest) {
 	if !u.migrates {
 		return
 	}
-	pending, err := store.ScrubPending(ctx, u.Paths.StateDB)
+	err := safefile.PlainFile(u.Paths.StateDB)
+	pending := false
+	if err == nil {
+		pending, err = store.ScrubPending(ctx, u.Paths.StateDB)
+	}
 	if err != nil {
 		u.warn(m, fmt.Sprintf("whether the old plain text is gone from the database can't be told: %v", err))
 	} else if pending {

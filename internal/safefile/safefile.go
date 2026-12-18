@@ -28,6 +28,16 @@ import (
 // else than a regular file.
 var ErrNotRegular = errors.New("not a regular file")
 
+// ErrNotOverwritten is what Erase and EraseAll say of a file they removed
+// without overwriting it first: one with another name (a hard link, whose
+// other name would be emptied too), or one whose overwrite failed. Its blocks
+// may hold what it held.
+var ErrNotOverwritten = errors.New("removed without being overwritten first")
+
+// ErrLinked refuses to change a file that has another name: a hard link that
+// the folder's owner put there could name a file of root's elsewhere.
+var ErrLinked = errors.New("the file has another name (a hard link)")
+
 // Dir is a folder opened for root to act in.
 type Dir struct {
 	r    *os.Root
@@ -217,7 +227,10 @@ func (d *Dir) RemoveAll(name string) error {
 }
 
 // Erase overwrites the regular file name with zeros, flushes it, and removes
-// it; a link or anything else is removed and nothing written. One that is not
+// it; a link or anything else is removed and nothing written. A file with
+// another name (a hard link) is removed and not written either: the other
+// name's file would be emptied. So is one whose overwrite fails: its name goes
+// all the same. Both are ErrNotOverwritten, which says why. One that is not
 // there is no error.
 func (d *Dir) Erase(name string) error {
 	fi, err := d.Lstat(name)
@@ -227,23 +240,82 @@ func (d *Dir) Erase(name string) error {
 	if err != nil {
 		return err
 	}
+	var kept error
 	if fi.Mode().IsRegular() {
-		f, err := d.open(name, os.O_WRONLY)
-		if err != nil {
-			return err
-		}
-		err = zero(f)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return fmt.Errorf("overwrite %s: %w", d.Path(name), err)
-		}
+		kept = d.overwrite(name)
 	}
 	if err := d.Remove(name); err != nil {
+		return errors.Join(err, kept)
+	}
+	return errors.Join(kept, d.Sync())
+}
+
+// overwrite zeroes the regular file name of the folder, unless it has another
+// name; what it didn't do is ErrNotOverwritten, with why.
+func (d *Dir) overwrite(name string) error {
+	f, err := d.open(name, os.O_WRONLY)
+	if err != nil {
+		return fmt.Errorf("%s: %w: %w", d.Path(name), ErrNotOverwritten, err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("%s: %w: %w", d.Path(name), ErrNotOverwritten, err)
+	}
+	if n := links(fi); n > 1 {
+		return fmt.Errorf("%s: %w: it has %d names (hard links), and the others would be emptied too", d.Path(name), ErrNotOverwritten, n)
+	}
+	if err := zero(f); err != nil {
+		return fmt.Errorf("%s: %w: %w", d.Path(name), ErrNotOverwritten, err)
+	}
+	return nil
+}
+
+// Chown gives the regular file name the owner uid and gid through its
+// descriptor, never through a link; a file with another name (a hard link) is
+// refused (ErrLinked).
+func (d *Dir) Chown(name string, uid, gid int) error {
+	f, err := d.open(name, os.O_RDONLY)
+	if err != nil {
 		return err
 	}
-	return d.Sync()
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if links(fi) > 1 {
+		return fmt.Errorf("%s: %w; its owner is left as it is", d.Path(name), ErrLinked)
+	}
+	return f.Chown(uid, gid)
+}
+
+// PlainFile refuses path unless it is a regular file with one name: not a link,
+// a FIFO, a folder or a hard link. For a file that another program (SQLite)
+// opens by its name after it: that program follows a link put there since,
+// so it is for a read-only open only.
+func PlainFile(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s: %w", path, ErrNotRegular)
+	}
+	if links(fi) > 1 {
+		return fmt.Errorf("%s: %w", path, ErrLinked)
+	}
+	return nil
+}
+
+// Chown is Dir.Chown of path in its folder.
+func Chown(path string, uid, gid int) error {
+	d, err := OpenDir(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Chown(filepath.Base(path), uid, gid)
 }
 
 // zero overwrites all of f with zeros and flushes it.
@@ -312,7 +384,10 @@ func Erase(path string) error {
 // EraseAll erases every regular file under the folder path, at any depth,
 // and then removes it: what RemoveAll does, with the files overwritten first.
 // A link in it is removed, never followed. One that is not there is no error.
-// It is for root's own folders (the upgrade's backups and work copies).
+// It is for root's own folders (the upgrade's backups and work copies). The
+// folder is removed even where a file could not be overwritten (a full disk on
+// a copy-on-write file system): a plain copy is not kept whole for that. The
+// error then is ErrNotOverwritten, and says which.
 func EraseAll(path string) error {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -348,10 +423,14 @@ func EraseAll(path string) error {
 	})
 	d.Close()
 	errs = append(errs, walkErr)
-	if err := errors.Join(errs...); err != nil {
-		return err
+	erased := errors.Join(errs...)
+	if err := os.RemoveAll(path); err != nil {
+		return errors.Join(err, erased)
 	}
-	return os.RemoveAll(path)
+	if erased != nil && !errors.Is(erased, ErrNotOverwritten) {
+		erased = fmt.Errorf("%s: %w: %w", path, ErrNotOverwritten, erased)
+	}
+	return erased
 }
 
 type byteReader struct {

@@ -207,6 +207,9 @@ func (u *Upgrader) wentBackOf(cause, backup string) (wentBack, bool) {
 func (u *Upgrader) noteRollback(ctx context.Context, dir, next string, m *manifest) (wentBack, error) {
 	db := u.Paths.StateDB
 	carry := func() (bool, string) {
+		if err := regularFile(db); err != nil {
+			return false, fmt.Sprintf("the database replaced can't be read: %v", err)
+		}
 		if v, err := store.SchemaVersion(ctx, db); err != nil {
 			return false, fmt.Sprintf("the database replaced can't be read: %v", err)
 		} else if !store.Encrypted(v) {
@@ -226,7 +229,9 @@ func (u *Upgrader) noteRollback(ctx context.Context, dir, next string, m *manife
 		u.step("log carried over")
 		return true, ""
 	}
-	if err := u.foldWAL(ctx, db); err != nil {
+	if err := regularFile(db); err != nil {
+		u.logf("warning: %v", err)
+	} else if err := u.foldWAL(ctx, db); err != nil {
 		u.logf("warning: %v", err)
 	}
 	if was, again := u.wentBackOf("rollback", filepath.Base(dir)); again {

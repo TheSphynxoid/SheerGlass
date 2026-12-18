@@ -380,7 +380,7 @@ func (u *Upgrader) Run(ctx context.Context) error {
 		return err
 	}
 	if p.server {
-		defer u.leaveWork()
+		defer u.leaveWork(nil)
 		if err := u.prepareDB(ctx); err != nil {
 			return err
 		}
@@ -591,6 +591,9 @@ func (u *Upgrader) schemaGuard(ctx context.Context) error {
 	latest, err := store.LatestMigration()
 	if err != nil {
 		return err
+	}
+	if err := regularFile(u.Paths.StateDB); err != nil {
+		return fmt.Errorf("read the database's schema version: %w", err)
 	}
 	have, err := store.SchemaVersion(ctx, u.Paths.StateDB)
 	if err != nil {
@@ -973,7 +976,7 @@ func (u *Upgrader) upgradeServer(ctx context.Context, p *plan, dir string, m *ma
 	u.logf("server: switching to the new release")
 	m.Server = PartUpgrading
 	err := u.swapServer(ctx, p, dir, m)
-	u.leaveWork()
+	u.leaveWork(m)
 	if err == nil {
 		err = u.healthy(ctx)
 	}
