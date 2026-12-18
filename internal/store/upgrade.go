@@ -87,8 +87,9 @@ func OpenCurrent(ctx context.Context, path string, o Options) (*Store, error) {
 	return s, nil
 }
 
-// openReadOnly opens path without creating it or applying migrations.
-// immutable reads the file alone, with no locks and without its WAL.
+// openReadOnly opens path without creating it or applying migrations, and
+// writes nothing through it (query_only, besides mode=ro). immutable reads the
+// file alone, with no locks and without its WAL.
 func openReadOnly(path string, immutable bool) (*sql.DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -101,6 +102,7 @@ func openReadOnly(path string, immutable bool) (*sql.DB, error) {
 	q := url.Values{}
 	q.Add("mode", "ro")
 	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
 	if immutable {
 		q.Add("immutable", "1")
 	}
@@ -141,6 +143,16 @@ func Snapshot(ctx context.Context, path, destPath string) error {
 		return err
 	}
 	defer db.Close()
-	_, err = db.ExecContext(ctx, `VACUUM INTO ?`, destPath)
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	// VACUUM INTO writes the copy, which query_only refuses; mode=ro still
+	// keeps the database itself from being written.
+	if _, err := c.ExecContext(ctx, `PRAGMA query_only=0`); err != nil {
+		return err
+	}
+	_, err = c.ExecContext(ctx, `VACUUM INTO ?`, destPath)
 	return err
 }

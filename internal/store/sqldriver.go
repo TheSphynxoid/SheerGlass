@@ -14,9 +14,10 @@ import (
 )
 
 // driverName is the driver of every connection of this package: SQLite with
-// what SheerGlass never uses switched off. Whoever can write the file can put a
-// trigger or a view into it, once, which would go on changing what the server
-// writes and reads.
+// what SheerGlass never uses switched off, and its defensive settings on.
+// Whoever can write the file can put a trigger or a view into it, once, which
+// would go on changing what the server writes and reads; and root reads the
+// file too (an upgrade, a rollback).
 const driverName = "sheerglass-sqlite"
 
 func init() {
@@ -60,13 +61,9 @@ func UnsyncedForTest() {
 // of them, so this reads the connection's handle from it. Should a later driver
 // keep it elsewhere, no database opens, which every test shows.
 func harden(conn sqlite.ExecQuerierContext, _ string) error {
-	v := reflect.ValueOf(conn)
-	if v.Kind() != reflect.Pointer || v.Elem().Kind() != reflect.Struct {
-		return fmt.Errorf("store: the SQLite driver's connection is a %T", conn)
-	}
-	h := v.Elem().FieldByName("db")
-	if h.Kind() != reflect.Uintptr || h.Uint() == 0 {
-		return fmt.Errorf("store: the SQLite driver's connection has no handle")
+	h, err := connHandle(conn)
+	if err != nil {
+		return err
 	}
 	tls := libc.NewTLS()
 	defer tls.Close()
@@ -89,13 +86,53 @@ func harden(conn sqlite.ExecQuerierContext, _ string) error {
 		if s.on {
 			on = 1
 		}
-		if rc := sqlite3.Xsqlite3_db_config(tls, uintptr(h.Uint()), s.op, libc.VaList(args, on, uintptr(0))); rc != sqlite3.SQLITE_OK {
+		if rc := sqlite3.Xsqlite3_db_config(tls, h, s.op, libc.VaList(args, on, uintptr(0))); rc != sqlite3.SQLITE_OK {
 			return fmt.Errorf("store: set up a connection: SQLite's answer is %d", rc)
+		}
+	}
+	// A file whoever can write it may have made to hurt its reader: every
+	// cell's size is checked as it is read, and nothing is read through a
+	// memory map (SQLite's advice for a file it doesn't trust).
+	for _, p := range []string{`PRAGMA cell_size_check=ON`, `PRAGMA mmap_size=0`} {
+		if _, err := conn.ExecContext(context.Background(), p, nil); err != nil {
+			return fmt.Errorf("store: set up a connection: %w", err)
 		}
 	}
 	if unsyncedForTest.Load() {
 		// An error is left to the statement that comes next.
 		_, _ = conn.ExecContext(context.Background(), `PRAGMA synchronous=OFF`, nil)
+	}
+	return nil
+}
+
+// connHandle is the sqlite3 handle of a connection of the driver (what
+// driver.Conn.Raw hands over). Should a later driver keep it elsewhere, no
+// database opens, which every test shows.
+func connHandle(conn any) (uintptr, error) {
+	v := reflect.ValueOf(conn)
+	if v.Kind() != reflect.Pointer || v.Elem().Kind() != reflect.Struct {
+		return 0, fmt.Errorf("store: the SQLite driver's connection is a %T", conn)
+	}
+	h := v.Elem().FieldByName("db")
+	if h.Kind() != reflect.Uintptr || h.Uint() == 0 {
+		return 0, fmt.Errorf("store: the SQLite driver's connection has no handle")
+	}
+	return uintptr(h.Uint()), nil
+}
+
+// dbConfig sets the switch op of the connection h on or off.
+func dbConfig(tls *libc.TLS, h uintptr, op int32, on bool) error {
+	args := libc.Xmalloc(tls, 16)
+	if args == 0 {
+		return fmt.Errorf("store: no memory for a connection")
+	}
+	defer libc.Xfree(tls, args)
+	v := int32(0)
+	if on {
+		v = 1
+	}
+	if rc := sqlite3.Xsqlite3_db_config(tls, h, op, libc.VaList(args, v, uintptr(0))); rc != sqlite3.SQLITE_OK {
+		return fmt.Errorf("store: set up a connection: SQLite's answer is %d", rc)
 	}
 	return nil
 }

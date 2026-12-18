@@ -388,6 +388,12 @@ listed.
   Whoever can write the state folder, or a state snapshot that is later
   restored, can take control of SheerGlass. That has been so since v0.8.0, and
   install.md says it.
+- **Root opens the server's database with SQLite.** An upgrade and a
+  rollback, which run as root, open `state.db` (its schema version, its key
+  check, a snapshot, a watch, the WAL folded in), a file of the server's user,
+  with SQLite's defensive settings. Hardening: make these opens in a child
+  process that runs as the state folder's user and hands back only a small
+  answer, so that root parses none of it.
 - **The private listener's TLS key lies in the state folder unencrypted.**
   Whoever reads the folder (a copy of it, or a disk taken from a box whose key
   is bound to the TPM) holds the key that clients and nodes pin.

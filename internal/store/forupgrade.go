@@ -51,23 +51,76 @@ func ScrubPending(ctx context.Context, path string) (bool, error) {
 
 // FoldWAL moves what is in the WAL of the database at path into its file, so
 // that the file alone is the whole database. Nothing else may be using it.
+//
+// Root calls it (a rollback), on a file of the server's user. So the database
+// must be a regular file with one name, and its WAL and shared memory too (or
+// absent); none is followed if a link. The database is held open from its
+// check (pinned), SQLite opens it without creating it, and nothing is folded
+// unless the file SQLite opened is the one checked: a file put at its name
+// since is closed without a checkpoint, and nothing of it is written.
 func FoldWAL(ctx context.Context, path string) error {
-	fi, err := os.Stat(path + "-wal")
-	if err != nil || fi.Size() == 0 {
+	pin, err := pinPlain(path)
+	if err != nil {
+		return fmt.Errorf("store: move the WAL into the database: %w", err)
+	}
+	defer pin.Close()
+	wal, err := os.Lstat(path + "-wal")
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if _, err := os.Stat(path); err != nil {
+	if err != nil {
 		return err
 	}
-	var db *sql.DB
-	if db, err = openDB(path); err != nil {
+	if !plainInfo(wal) {
+		return fmt.Errorf("store: move the WAL into the database: %s-wal is not a regular file with one name; nothing was changed", path)
+	}
+	if wal.Size() == 0 {
+		return nil
+	}
+	if shm, err := os.Lstat(path + "-shm"); err == nil && !plainInfo(shm) {
+		return fmt.Errorf("store: move the WAL into the database: %s-shm is not a regular file with one name; nothing was changed", path)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if foldHook != nil {
+		foldHook()
+	}
+	db, err := openToFold(path)
+	if err != nil {
 		return err
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1) // the connection checked is the one that folds
+	if err := pin.openedBy(ctx, db); err != nil {
+		return fmt.Errorf("store: move the WAL into the database: %w; nothing was changed", err)
+	}
 	if err := (&Store{db: db, q: db}).emptyWAL(ctx); err != nil {
 		return fmt.Errorf("store: move the WAL into the database: %w", err)
 	}
 	return nil
+}
+
+// foldHook, when set (tests), runs after FoldWAL checked the files and before
+// SQLite opens the database.
+var foldHook func()
+
+// openToFold opens the database at path read-write, never creating it, and
+// sets nothing that writes to it (no journal mode): only FoldWAL's checkpoint
+// does, once the file is known.
+func openToFold(path string) (*sql.DB, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := useTempDir(abs); err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")}
+	q := url.Values{}
+	q.Add("mode", "rw")
+	q.Add("_pragma", "busy_timeout(5000)")
+	u.RawQuery = q.Encode()
+	return sql.Open(driverName, u.String())
 }
 
 // Watcher is a read-only connection to a database that another process uses,
