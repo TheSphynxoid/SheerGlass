@@ -1590,9 +1590,12 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    It compares the key with `/var/lib/sheerglassd/master.key` and changes
    nothing if they differ. If they match, it encrypts those backups in place
    (`state.db` becomes `state.db.enc`) and removes the copies of the key, and
-   every later upgrade does the same for this key. Until then the upgrade leaves
-   them as they are and says so, with how many there are, and so do
-   `sheerglass status` and the Updates page. **From then on only
+   every later upgrade does the same for this key; the plain files are
+   overwritten with zeros before they are removed. Until then the upgrade leaves
+   them as they are, kept as a way back, and its last line says so, with how
+   many there are: **until you run it, a copy of that folder opens everything.**
+   `sheerglass status`, the Overview and the Updates page say so too, and the
+   operators get one notification (`upgrade.plain_backups`). **From then on only
    `/var/lib/sheerglassd/master.key` and your recovery key open the database and
    its backups.** `sheerglass rollback` goes back to them as before. One with
    another master key in it, or that SheerGlass may not have made, stays as it

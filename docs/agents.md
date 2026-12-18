@@ -1854,6 +1854,7 @@ the platform").
 | `audit.box_broken` | critical | box | The same for the platform's log, the signing keys, or what all logs share. Of the organisations it says only how many have a problem in their own log, and of what is foreign in the database only how many of which kind: the Platform audit page and `sheerglass platform audit verify` name them. |
 | `audit.box_accepted` | info | box | The same, once it is over. |
 | `node.key_changed` | warning | organisation | A node the organisation uses has a new key; each organisation granted it hears. Critical when it re-registered with a token of another organisation's, and this organisation's owners must approve the key (`sheerglass nodes approve-key`) before the node is sent anything. |
+| `upgrade.plain_backups` | warning | box | Older upgrade backups on the box still hold the state database as plain text with a copy of the master key: once, while they are there. `sudo sheerglassd check-recovery-key`, with the recovery key at hand, encrypts them; that is your person's to run. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 | `security.affected` | critical | box | The running version has a known security problem; one alert for each, whatever its severity, which the text names. |
 | `security.fixed` | info | box | A check that is in order says that the running version does not have it. |

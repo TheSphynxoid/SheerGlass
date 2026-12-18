@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -129,6 +131,11 @@ func TestOldBackupsWaitForTheRecoveryKey(t *testing.T) {
 				!strings.Contains(log.String(), "only "+b.paths.MasterKey+" and the recovery key open") {
 				t.Errorf("warnings %q\n%s", w, log.String())
 			}
+			// The run's last words say what stays in plain text, and until when.
+			lines := strings.Split(strings.TrimSpace(log.String()), "\n")
+			if last := lines[len(lines)-1]; !strings.Contains(last, "Not done yet: 1 older backups") || !strings.Contains(last, "sudo sheerglassd check-recovery-key") {
+				t.Errorf("the closing line doesn't say it: %q", last)
+			}
 		})
 	}
 	note := filepath.Join(t.TempDir(), OldBackupsNoteName)
@@ -142,8 +149,27 @@ func TestOldBackupsWaitForTheRecoveryKey(t *testing.T) {
 	var log bytes.Buffer
 	u := b.upgrader(true, false)
 	u.Log = &log
+	// What the plain files' blocks hold once they are gone: read through
+	// descriptors opened before (off Windows, which can't remove an open file).
+	var held []*os.File
+	for _, n := range []string{plainDB, keyCopy} {
+		if runtime.GOOS == "windows" {
+			break
+		}
+		f, err := os.Open(filepath.Join(d, n))
+		must(t, err)
+		defer f.Close()
+		held = append(held, f)
+	}
 	must(t, u.RecoveryKeyChecked(context.Background(), fixtureMaster))
 	wantEncrypted(t, d)
+	for _, f := range held {
+		b, err := io.ReadAll(f)
+		must(t, err)
+		if len(b) == 0 || len(bytes.Trim(b, "\x00")) != 0 {
+			t.Errorf("%s was unlinked, not overwritten first", f.Name())
+		}
+	}
 	if ok, err := u.recoveryChecked(fixtureMaster); err != nil || !ok {
 		t.Errorf("the compared key isn't marked: %v", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"io"
 	"os"
 	"path/filepath"
@@ -58,6 +59,7 @@ func (u *Upgrader) encryptOldBackups(ctx context.Context, master []byte) []error
 		u.logf("From now on only %s and your recovery key open the state database and its backups: "+
 			"no backup on this box holds a copy of the key any more. Keep the recovery key safe, off this box", u.Paths.MasterKey)
 	}
+	u.plainWaiting = waiting
 	if err := WriteOldBackupsNote(u.Paths.OldBackupsNote, waiting); err != nil {
 		u.logf("warning: %v", err)
 	}
@@ -68,6 +70,19 @@ func (u *Upgrader) encryptOldBackups(ctx context.Context, master []byte) []error
 			waiting, u.Paths.Backups, u.Paths.MasterKey))
 	}
 	return errs
+}
+
+// sayPlainCopies ends the run's text with what is left in plain text: the
+// older backups that keep the state database and a copy of the master key
+// until the recovery key is checked. They are kept on purpose, as a way back.
+func (u *Upgrader) sayPlainCopies() {
+	if u.plainWaiting == 0 {
+		return
+	}
+	u.logf("Not done yet: %d older backups in %s still hold the state database as plain text, with a copy of the master key, "+
+		"and they stay so until you run `sudo sheerglassd check-recovery-key` with the recovery key at hand. "+
+		"Until then a copy of that folder opens everything; status and the Overview say so, and the operators are told once",
+		u.plainWaiting, u.Paths.Backups)
 }
 
 // recoveryCheckedFile, in Paths.Backups, holds the id of the master key whose
@@ -212,8 +227,10 @@ func (u *Upgrader) removeOldFiles(dir string, m *manifest) error {
 			return fmt.Errorf("%s was left as it is: %w", dir, err)
 		}
 	}
+	// Overwritten with zeros before they go, as a removed master.key is: they
+	// are the database in plain text and a copy of the key.
 	for _, name := range oldFiles {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := safefile.Erase(filepath.Join(dir, name)); err != nil {
 			return fmt.Errorf("%s is encrypted, but its old files are not all removed: %w", dir, err)
 		}
 		u.step("removed " + name)

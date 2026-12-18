@@ -55,6 +55,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/startup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
@@ -209,6 +210,7 @@ type Upgrader struct {
 	dbVersion    int64            // its data_version when it was copied
 	checkedAt    time.Time        // when it was last seen to be so
 	outcome      Outcome          // what the last Run did
+	plainWaiting int              // older backups left in plain text by the last Run (encryptOldBackups)
 }
 
 // Outcome returns what the last Run did: its backup directory and each
@@ -370,6 +372,7 @@ func (u *Upgrader) Run(ctx context.Context) error {
 		u.logf("already up to date: the installed binaries and units match the staged release")
 		if u.Opts.Server {
 			u.protectOldBackups(ctx, &manifest{})
+			u.sayPlainCopies()
 		}
 		return nil
 	}
@@ -460,6 +463,7 @@ func (u *Upgrader) finish(ctx context.Context, dir string, m *manifest, err erro
 				u.logf("warning: saving the outcome in %s: %v", dir, werr)
 			}
 		}
+		u.sayPlainCopies()
 	}
 	return err
 }
@@ -787,7 +791,9 @@ func (u *Upgrader) prune(keep string, keepAgentOnly bool) error {
 	trim := func(dirs []string, n int) ([]string, error) {
 		sort.Strings(dirs)
 		for len(dirs) > n {
-			if err := os.RemoveAll(filepath.Join(u.Paths.Backups, dirs[0])); err != nil {
+			// Erased, not only unlinked: an older one holds the database
+			// as plain text.
+			if err := safefile.EraseAll(filepath.Join(u.Paths.Backups, dirs[0])); err != nil {
 				return nil, err
 			}
 			dirs = dirs[1:]

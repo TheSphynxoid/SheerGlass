@@ -219,6 +219,7 @@ func (s *Service) NotifyWatch(ctx context.Context, now time.Time) error {
 	}
 	run("cert", every, s.watchCert)
 	run("releases", releasesEvery, s.watchReleases)
+	run("plain-backups", releasesEvery, s.watchPlainBackups)
 	run("security", securityEvery, s.watchSecurity)
 	return errors.Join(errs...)
 }
@@ -684,4 +685,18 @@ func (s *Service) watchReleases(ctx context.Context, now time.Time) error {
 		errs = append(errs, s.raiseIfDue(ctx, s.watchScope(def), e, now))
 	}
 	return errors.Join(errs...)
+}
+
+// watchPlainBackups raises upgrade.plain_backups, a box event, once, while
+// older upgrade backups on the box hold the state database as plain text and
+// a copy of the master key (the note the upgrade leaves): until a person runs
+// check-recovery-key. Status and the Overview say it as long as they are there.
+func (s *Service) watchPlainBackups(ctx context.Context, now time.Time) error {
+	def := s.settings.DefaultOrg()
+	m := s.oldBackups(def)
+	if m == "" {
+		return nil
+	}
+	e := notify.Event{Kind: notify.PlainBackups, Box: true, Body: m, Link: "/platform/encryption"}
+	return s.raiseIfDue(ctx, s.watchScope(def), e, now)
 }

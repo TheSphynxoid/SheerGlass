@@ -11,6 +11,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 // Every kind, made to happen twice within its window by what raises it in
@@ -240,6 +241,18 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 				watchAt(t, s.svc, now)
 			}}
 		}
+	}
+	// Older upgrade backups in plain text: one message however often the
+	// watcher looks.
+	producers[notify.PlainBackups] = func(t *testing.T) world {
+		s := newSecFixture(t, "v0.4.0", nil)
+		if err := upgrade.WriteOldBackupsNote(s.paths.OldBackups, 2); err != nil {
+			t.Fatal(err)
+		}
+		return world{s.fixture, func(n int, now time.Time) {
+			delete(s.svc.watch.last, "plain-backups")
+			watchAt(t, s.svc, now)
+		}}
 	}
 	producers[notify.SecurityAffected] = security(false)
 	producers[notify.SecurityFixed] = security(true)

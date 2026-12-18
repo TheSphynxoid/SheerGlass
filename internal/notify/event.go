@@ -60,6 +60,7 @@ const (
 	AuditBoxBroken    Kind = "audit.box_broken"
 	AuditBoxAccepted  Kind = "audit.box_accepted"
 	NodeKeyChanged    Kind = "node.key_changed"
+	PlainBackups      Kind = "upgrade.plain_backups"
 )
 
 type kindInfo struct {
@@ -101,7 +102,7 @@ var kinds = []Kind{
 	TokenExpiring, ChannelDisabled, UpgradeAvailable,
 	SecurityAffected, SecurityFixed,
 	AuditBroken, AuditAccepted, AuditBoxBroken, AuditBoxAccepted,
-	NodeKeyChanged,
+	NodeKeyChanged, PlainBackups,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -132,6 +133,8 @@ var kindTable = map[Kind]kindInfo{
 	// One message per node and key: its raiser sets Critical when the
 	// organisation's approval of the key is awaited.
 	NodeKeyChanged: {severity: Warning, scope: ScopeOrg, window: window15},
+	// Sent once while older upgrade backups hold plain text: it never closes.
+	PlainBackups: {severity: Warning, scope: ScopeBox, incident: true},
 }
 
 // Kinds lists every kind, in the spec's order.
