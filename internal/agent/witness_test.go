@@ -648,3 +648,49 @@ func TestNotSignedYetSurvivesARestart(t *testing.T) {
 		t.Errorf("signed again:\n%s\n%s", r.journal(), r.file(t))
 	}
 }
+
+// The hour a log may stay unsigned ends also when the heads file can't be
+// written (a full disk): the agent keeps the first time it saw the log so in
+// memory, and the earlier of that and the file's counts.
+func TestNotSignedYetEndsWhenTheFileCantBeWritten(t *testing.T) {
+	a := newWitnessLog(t)
+	a.add(t, "owner", 3)
+	s := serveWitness(t, a)
+	w := newWitnessAgent(t, s.srv.URL)
+	w.round(t)
+	s.set(func(s *witnessServer) { s.lie = func(p *api.AuditProof) { p.LogID = "" } })
+	w.writeHeads = func(string, []byte) error { return errors.New("no space left on device") }
+	start := time.Now()
+	for _, after := range []time.Duration{0, 30 * time.Minute, witnessUnsignedFor + time.Minute} {
+		_ = w.witnessRound(context.Background(), start.Add(after)) // the write fails each time
+	}
+	if !strings.Contains(w.journal(), "still isn't signed") {
+		t.Errorf("the hour never ends while the file can't be written:\n%s", w.journal())
+	}
+}
+
+// A mark of a log not signed yet goes once the log is no longer shown unsigned
+// with a head held: a log that drops out of the answers and comes back unsigned
+// much later starts its hour again, and raises no conflict at once.
+func TestStaleUnsignedMarkIsCleared(t *testing.T) {
+	var notes witnessNotes
+	logf := func(string, ...any) {}
+	head := audit.Head{LogID: strings.Repeat("cd", 32), Org: "o1", Seq: 3, Hash: strings.Repeat("ef", 32)}
+	start := time.Now().UTC().Truncate(time.Second)
+	m := &headsMemory{heads: []heldHead{{head, start}}}
+	unsigned := &api.AuditWitnessResponse{Logs: []api.AuditProof{{Org: "o1"}}}
+	if !m.take(unsigned, start, logf, &notes) || m.unsigned["o1"].IsZero() {
+		t.Fatalf("not marked: %+v", m.unsigned)
+	}
+	// Not shown at all.
+	if !m.take(&api.AuditWitnessResponse{}, start.Add(time.Minute), logf, &notes) {
+		t.Error("no change")
+	}
+	if _, ok := m.unsigned["o1"]; ok {
+		t.Fatalf("the mark stays while the log isn't shown: %+v", m.unsigned)
+	}
+	m.take(unsigned, start.Add(3*witnessUnsignedFor), logf, &notes)
+	if len(m.conflicts) != 0 {
+		t.Errorf("a stale mark raised a conflict: %+v", m.conflicts)
+	}
+}

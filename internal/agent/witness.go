@@ -238,6 +238,7 @@ func (m *headsMemory) request() api.AuditWitnessRequest {
 // the memory changed.
 func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func(string, ...any), notes *witnessNotes) bool {
 	changed := false
+	stillUnsigned := map[string]bool{}
 	for _, p := range r.Logs {
 		if !witnessOrg.MatchString(p.Org) {
 			continue // not a log the file can name
@@ -250,6 +251,10 @@ func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func
 			// that a restart of the agent doesn't start the hour again.
 			since, first := m.unsignedSince(p.Org, now)
 			changed = changed || first
+			// The earlier of the file's time and the one this process
+			// kept: a file that can't be written ends the hour too.
+			since = notes.unsignedStart(p.Org, since, now)
+			stillUnsigned[p.Org] = true
 			had := m.heads[i]
 			switch {
 			case now.Sub(since) < witnessUnsignedFor:
@@ -265,6 +270,7 @@ func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func
 			continue
 		}
 		_, wasUnsigned := m.unsigned[p.Org]
+		notes.forgetUnsigned(p.Org)
 		if wasUnsigned {
 			delete(m.unsigned, p.Org)
 			notes.forget("unsigned/" + p.Org)
@@ -325,6 +331,16 @@ func (m *headsMemory) take(r *api.AuditWitnessResponse, now time.Time, logf func
 			m.heads = append(m.heads[:i], m.heads[i+1:]...)
 		}
 		changed = true
+	}
+	// A mark of a log that this answer doesn't show unsigned with a head
+	// held goes: one that comes back unsigned later starts its hour again.
+	for _, org := range slices.Sorted(maps.Keys(m.unsigned)) {
+		if !stillUnsigned[org] {
+			delete(m.unsigned, org)
+			notes.forgetUnsigned(org)
+			notes.forget("unsigned/" + org)
+			changed = true
+		}
 	}
 	return changed
 }
@@ -414,6 +430,33 @@ const witnessFailingFor = 24 * time.Hour
 type witnessNotes struct {
 	mu   sync.Mutex
 	said map[string]bool
+	// unsigned is since when this process has seen each log unsigned: the
+	// bound of the hour when the heads file can't be written.
+	unsigned map[string]time.Time
+}
+
+// unsignedStart is the earlier of since (the file's) and the time this
+// process first saw org's log unsigned, which it keeps. A kept time after now
+// (the clock was set back) counts as since.
+func (n *witnessNotes) unsignedStart(org string, since, now time.Time) time.Time {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.unsigned == nil {
+		n.unsigned = map[string]time.Time{}
+	}
+	kept, ok := n.unsigned[org]
+	if !ok || kept.After(now) || since.Before(kept) {
+		n.unsigned[org] = since
+		return since
+	}
+	return kept
+}
+
+// forgetUnsigned drops what unsignedStart kept of org.
+func (n *witnessNotes) forgetUnsigned(org string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.unsigned, org)
 }
 
 // unsignedSince is when org's log was first shown as not signed yet, since it
@@ -558,7 +601,7 @@ func (a *Agent) witnessRound(ctx context.Context, now time.Time) error {
 		return err
 	}
 	if m.damaged > 0 && a.witnessNotes.once("damaged") {
-		a.logf("sheerglass-agent: audit: %d line(s) of a head or a conflict in %s can't be read; they are kept as they are, "+
+		a.logf("sheerglass-agent: audit: %d line(s) of a head, a conflict or a log not signed yet in %s can't be read; they are kept as they are, "+
 			"and a log whose head line can't be read is taken as new from the next answer", m.damaged, HeadsFile)
 	}
 	r, err := a.Client.AuditWitness(ctx, a.NodeID, m.request())
@@ -579,6 +622,9 @@ func (a *Agent) witnessRound(ctx context.Context, now time.Time) error {
 	}
 	if !changed {
 		return nil
+	}
+	if a.writeHeads != nil {
+		return a.writeHeads(path, m.bytes())
 	}
 	return WriteFileAtomic(path, m.bytes())
 }

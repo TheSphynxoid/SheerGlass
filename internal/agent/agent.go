@@ -167,6 +167,9 @@ type Agent struct {
 	witnessTimeoutClock clock.Clock
 	witnessRand         func(time.Duration) time.Duration
 	witnessNotes        witnessNotes // what was said once (witness.go)
+	// writeHeads writes the heads file (WriteFileAtomic when nil); tests
+	// make it fail.
+	writeHeads func(path string, b []byte) error
 	// imageUptime is the uptime the record checks its clock against
 	// (uptime when nil, unless imageClock is set: then none).
 	imageUptime func() (boot string, up time.Duration)
