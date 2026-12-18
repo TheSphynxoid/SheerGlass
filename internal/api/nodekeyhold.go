@@ -161,7 +161,8 @@ type NodeKeyApproval struct {
 // node is served again. It needs an owner (members.manage at organisation
 // scope) who is a member, never an agent. A key that is not the one awaiting
 // the organisation's approval, or a node that awaits none, is refused.
-// Audited as node.key_approve in the organisation's log and the platform log.
+// Audited as node.key_approve in the organisation's log and the platform log,
+// and in the log of every other organisation granted the node (naming none).
 func (s *Service) ApproveNodeKey(ctx context.Context, a Actor, node, keyID string) error {
 	ctx = a.with(ctx)
 	if err := refuseAgent(a, "ApproveNodeKey"); err != nil {
@@ -219,6 +220,17 @@ func (s *Service) ApproveNodeKey(ctx context.Context, a Actor, node, keyID strin
 		if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "node.key_approve", Target: id,
 			Data: map[string]any{"node": node, "key_id": keyID, "org": a.Org, "awaiting": rest}}); err != nil {
 			return err
+		}
+		// Every other organisation on the node reads that it was approved,
+		// and by none it is named.
+		for _, g := range grants {
+			if g == a.Org {
+				continue
+			}
+			if _, err := log.Append(ctx, audit.Entry{OrgID: g, Actor: "sheerglass", Action: "node.key_approve", Target: id,
+				Data: map[string]any{"node": node, "key_id": keyID, "approved_by": "another organisation"}}); err != nil {
+				return err
+			}
 		}
 		nodeID = id
 		return nil

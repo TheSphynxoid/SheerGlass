@@ -312,7 +312,7 @@ func TestMoveNeverWidensAKeyHold(t *testing.T) {
 		if se.Kind != KindConflict || !strings.Contains(se.Message, "`sheerglass nodes approve-key box "+k+"`") {
 			t.Errorf("= %v %q, want a conflict naming the approval", se.Kind, se.Message)
 		}
-		sameDB(t, "held grant", before, dumpDB(t, r.st))
+		sameDB(t, "held grant", withoutAudit(before), withoutAudit(dumpDB(t, r.st)))
 		if err := r.svc.ApproveNodeKey(ctx, OwnerActor(r.acme.ID, SourceCLI), "box", k); err != nil {
 			t.Fatal(err)
 		}
@@ -336,7 +336,7 @@ func TestMoveNeverWidensAKeyHold(t *testing.T) {
 		if se.Kind != KindConflict || !strings.Contains(se.Message, "`sheerglass nodes approve-key box "+k+"`") {
 			t.Errorf("= %v %q, want a conflict naming the approval", se.Kind, se.Message)
 		}
-		sameDB(t, "re-registration", before, dumpDB(t, r.st))
+		sameDB(t, "re-registration", withoutAudit(before), withoutAudit(dumpDB(t, r.st)))
 		if err := r.st.ApproveNodeKey(ctx, r.nodeID, y.ID, k); err != nil {
 			t.Fatal(err)
 		}
@@ -345,4 +345,15 @@ func TestMoveNeverWidensAKeyHold(t *testing.T) {
 			t.Errorf("after the approval and the move: holds %v (%v)", holds, err)
 		}
 	})
+}
+
+// withoutAudit is d without the audit log's tables: a refused move is
+// audited (TestKeyHoldStepsAreInEveryLog), and changes nothing else.
+func withoutAudit(d map[string][]string) map[string][]string {
+	for k := range d {
+		if strings.HasPrefix(k, "audit") {
+			delete(d, k)
+		}
+	}
+	return d
 }

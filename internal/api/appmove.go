@@ -780,6 +780,11 @@ func (s *Service) moveTx(ctx context.Context, a Actor, app string, req MoveReque
 	if plan && errors.Is(err, errMovePlanned) {
 		return out, moveIDs{}, nil
 	}
+	if held := new(moveHeldError); errors.As(err, &held) {
+		// Refused for the target's key approval, which another person may
+		// have to give: both organisations read it, the plan's refusal too.
+		s.auditMoveRefused(ctx, a, app, src, early, held)
+	}
 	if err != nil {
 		var se *ServiceError
 		if errors.As(err, &se) {
@@ -941,14 +946,49 @@ func moveKeyHeld(ctx context.Context, tx *store.Store, nodeID, node string, dst 
 	if !ok {
 		return nil
 	}
+	held := &moveHeldError{node: node, key: h}
 	if granted {
-		return serviceErr(KindConflict, "node %s re-registered with the key %s, which not every organisation granted it has approved: "+
+		held.se = serviceErr(KindConflict, "node %s re-registered with the key %s, which not every organisation granted it has approved: "+
 			"nothing is sealed to it until each has (`sheerglass nodes approve-key %s %s`, by an owner of each), and no app moves onto it meanwhile; "+
 			"plan the move again then", node, h, node, h)
+		return held
 	}
-	return serviceErr(KindConflict, "node %s awaits the approval of its key %s by organisation %s: no app of %s is placed on it, nor moved onto it, "+
+	held.se = serviceErr(KindConflict, "node %s awaits the approval of its key %s by organisation %s: no app of %s is placed on it, nor moved onto it, "+
 		"until an owner of %s approves it with `sheerglass nodes approve-key %s %s` (in %s); plan the move again then",
 		node, h, dst.Slug, dst.Slug, dst.Slug, node, h, dst.Slug)
+	return held
+}
+
+// moveHeldError is moveKeyHeld's refusal: a conflict (se) for node's key
+// (key) awaiting an approval.
+type moveHeldError struct {
+	se        error
+	node, key string
+}
+
+func (e *moveHeldError) Error() string { return e.se.Error() }
+func (e *moveHeldError) Unwrap() error { return e.se }
+
+// auditMoveRefused writes app.move_refused, a move of app from src to dst
+// refused for held (its plan or the move itself), in both organisations'
+// logs. Names, ids and the refusal only. A failure to write is logged: the
+// refusal stands either way.
+func (s *Service) auditMoveRefused(ctx context.Context, a Actor, app, src string, dst store.Org, held *moveHeldError) {
+	srcOrg, err := s.st.Org(ctx, src)
+	if err != nil {
+		LogInternal("api", fmt.Errorf("move %s: audit its refusal: %w", app, err))
+		return
+	}
+	for _, e := range []audit.Entry{
+		{OrgID: src, Actor: a.Name, Action: "app.move_refused", Target: app,
+			Data: map[string]any{"app": app, "to": dst.Slug, "node": held.node, "key_id": held.key, "reason": held.se.Error()}},
+		{OrgID: dst.ID, Actor: a.Name, Action: "app.move_refused", Target: app,
+			Data: map[string]any{"app": app, "from": srcOrg.Slug, "node": held.node, "key_id": held.key, "reason": held.se.Error()}},
+	} {
+		if _, err := s.log.Append(ctx, e); err != nil {
+			LogInternal("api", fmt.Errorf("move %s: audit its refusal: %w", app, err))
+		}
+	}
 }
 
 // preMoveSnapshots counts app's successful backups (read through from) in

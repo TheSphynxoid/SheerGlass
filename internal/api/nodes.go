@@ -235,6 +235,21 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 			if err := tx.ApproveNodeKey(ctx, id, org, keyID); err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
+			// The same key, but a new token, in the token's organisation's
+			// name: every other organisation on the node reads it.
+			grants, err := tx.NodeGrants(ctx, id)
+			if err != nil {
+				return err
+			}
+			for _, g := range grants {
+				if g == org {
+					continue
+				}
+				if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: g, Actor: "node:" + req.Node.Name, Action: "node.reregister", Target: id,
+					Data: map[string]any{"node": req.Node.Name, "key_id": keyID, "by": "another organisation's join token"}}); err != nil {
+					return err
+				}
+			}
 		}
 		tok, err := putNodeToken(ctx, tx, id)
 		if err != nil {

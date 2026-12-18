@@ -536,6 +536,14 @@ func (s *Service) grantNodeIn(ctx context.Context, tx *store.Store, a Actor, nod
 	}
 	if hold != "" {
 		extra = withData(map[string]any{"key_approval": "awaited", "key_id": hold}, extra)
+		// The organisation the grant was made in reads it too, naming no
+		// other organisation.
+		if a.Org != "" && a.Org != o.ID {
+			if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "node.grant", Target: nodeID,
+				Data: map[string]any{"node": node, "to": "another organisation", "key_approval": "awaited", "key_id": hold}}); err != nil {
+				return false, err
+			}
+		}
 	}
 	return true, s.auditGrant(ctx, tx, a, "node.grant", node, o, extra)
 }
