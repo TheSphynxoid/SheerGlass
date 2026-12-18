@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 )
 
 // Scrubbing. Once migration 0024 has encrypted the old values, their plain text
@@ -13,17 +15,55 @@ import (
 // file has given back: see
 // "The first start of v0.20.0 takes longer" in docs/install.md.
 
-// maxScrubTries is how often a start tries: it costs the same pause each time.
+// maxScrubTries is how often starts try one after another: each costs the same
+// pause. After that a start tries again only once scrubWait has passed since
+// the last try: never given up.
 const maxScrubTries = 3
 
-// ErrScrubGivenUp is Scrub's refusal after maxScrubTries tries that failed, or
-// were cut off.
-var ErrScrubGivenUp = fmt.Errorf("store: removing the old plain text from the database failed %d times, and isn't tried again by itself", maxScrubTries)
+// scrubWait is how long a scrub that failed attempts times waits after its
+// last try: an hour after the third, doubling with each try after, a day at
+// most.
+func scrubWait(attempts int) time.Duration {
+	if attempts < maxScrubTries {
+		return 0
+	}
+	w := time.Hour
+	for range attempts - maxScrubTries {
+		if w *= 2; w >= 24*time.Hour {
+			return 24 * time.Hour
+		}
+	}
+	return w
+}
+
+// scrubClock tells Scrub the time; tests set a fake.
+var scrubClock clock.Clock = clock.Real
+
+// ErrScrubPutOff is Scrub's answer, wrapped in a *ScrubPutOffError, while it
+// waits after tries that failed or were cut off: a start after Next tries
+// again.
+var ErrScrubPutOff = errors.New("store: removing the old plain text from the database failed, and is tried again later")
+
+// ScrubPutOffError says until when the scrub waits, and after how many tries.
+type ScrubPutOffError struct {
+	Tries int
+	Next  time.Time
+}
+
+func (e *ScrubPutOffError) Error() string {
+	return fmt.Sprintf("removing the old plain text from the database failed %d times; the first start after %s tries again",
+		e.Tries, e.Next.Local().Format("2 Jan 15:04"))
+}
+
+func (e *ScrubPutOffError) Unwrap() error { return ErrScrubPutOff }
 
 // ScrubState says whether the old plain text is still to be removed.
 type ScrubState struct {
 	Pending  bool
 	Attempts int // tries since the file was last written anew or forced
+	// TriedAt is when the last try began; NextTry is when a start tries
+	// again (zero: at the next one).
+	TriedAt, NextTry time.Time
 	// DoneAt is when the file was written anew. It is set while Pending when
 	// only copies of the database beside it are left.
 	DoneAt time.Time
@@ -36,12 +76,15 @@ var ErrCopiesLeft = errors.New("store: old copies of the database are left besid
 // ScrubState reads it.
 func (s *Store) ScrubState(ctx context.Context) (ScrubState, error) {
 	var st ScrubState
-	var at int64
-	err := s.q.QueryRowContext(ctx, `SELECT scrub='pending', scrub_attempts, scrubbed_at FROM at_rest WHERE id=1`).Scan(&st.Pending, &st.Attempts, &at)
+	var at, tried int64
+	err := s.q.QueryRowContext(ctx, `SELECT scrub='pending', scrub_attempts, scrubbed_at, scrub_tried_at FROM at_rest WHERE id=1`).Scan(&st.Pending, &st.Attempts, &at, &tried)
 	if err != nil {
 		return ScrubState{}, fmt.Errorf("store: read whether the old plain text is removed: %w", err)
 	}
-	st.DoneAt = fromTS(at)
+	st.DoneAt, st.TriedAt = fromTS(at), fromTS(tried)
+	if w := scrubWait(st.Attempts); w > 0 && st.Pending && st.DoneAt.IsZero() && !st.TriedAt.IsZero() {
+		st.NextTry = st.TriedAt.Add(w)
+	}
 	return st, nil
 }
 
@@ -80,11 +123,12 @@ func (s *Store) Scrub(ctx context.Context, force bool, copies func() error) erro
 		st = ScrubState{}
 	case !st.DoneAt.IsZero():
 		return s.scrubDone(ctx, left)
-	case st.Attempts >= maxScrubTries:
-		return errors.Join(ErrScrubGivenUp, left)
+	case !st.NextTry.IsZero() && scrubClock.Now().Before(st.NextTry):
+		return errors.Join(&ScrubPutOffError{Tries: st.Attempts, Next: st.NextTry}, left)
 	}
 	// Counted first: a try that kills the server counts too.
-	if _, err := s.db.ExecContext(ctx, `UPDATE at_rest SET scrub='pending', scrub_attempts=?, scrubbed_at=0 WHERE id=1`, st.Attempts+1); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE at_rest SET scrub='pending', scrub_attempts=?, scrubbed_at=0, scrub_tried_at=? WHERE id=1`,
+		st.Attempts+1, scrubClock.Now().UnixNano()); err != nil {
 		return errors.Join(fmt.Errorf("store: scrub: %w", err), left)
 	}
 	if err = s.scrub(ctx); err == nil {
@@ -93,8 +137,9 @@ func (s *Store) Scrub(ctx context.Context, force bool, copies func() error) erro
 	after := context.WithoutCancel(ctx)
 	var full *NoSpaceError
 	if ctx.Err() != nil || errors.As(err, &full) {
-		// Told to stop, or put off: that is no failure.
-		if _, uerr := s.db.ExecContext(after, `UPDATE at_rest SET scrub_attempts=? WHERE id=1`, st.Attempts); uerr != nil {
+		// Told to stop, or put off for want of space: that is no failure, and
+		// the next start tries again.
+		if _, uerr := s.db.ExecContext(after, `UPDATE at_rest SET scrub_attempts=?, scrub_tried_at=0 WHERE id=1`, st.Attempts); uerr != nil {
 			err = errors.Join(err, uerr)
 		}
 	}

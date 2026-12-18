@@ -408,15 +408,17 @@ func TestServeOnATakenAddressChangesNothing(t *testing.T) {
 	}
 }
 
-// A scrub that was given up keeps no server from serving; the command does it.
-func TestScrubGivenUpAndTheCommand(t *testing.T) {
+// A scrub put off after failed tries keeps no server from serving, says when
+// a start tries again, and the command does it at once.
+func TestScrubPutOffAndTheCommand(t *testing.T) {
 	b, _, state := servedBox(t)
 	ctx := context.Background()
 	st, err := openBoxState(t, state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Unscoped(st, "failed three times").ExecContext(ctx, `UPDATE at_rest SET scrub='pending', scrub_attempts=3`); err != nil {
+	if _, err := store.Unscoped(st, "failed three times, the last just now").ExecContext(ctx,
+		`UPDATE at_rest SET scrub='pending', scrub_attempts=3, scrub_tried_at=?`, time.Now().UnixNano()); err != nil {
 		t.Fatal(err)
 	}
 	st.Close()
@@ -437,7 +439,7 @@ func TestScrubGivenUpAndTheCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.st.Close()
-	if !strings.Contains(logw.String(), "sudo -u sheerglass sheerglassd scrub") {
+	if !strings.Contains(logw.String(), "sudo -u sheerglass sheerglassd scrub") || !strings.Contains(logw.String(), "tries again") {
 		t.Errorf("the log: %s", logw.String())
 	}
 	pending(true)

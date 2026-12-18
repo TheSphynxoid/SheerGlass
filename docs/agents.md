@@ -2405,14 +2405,16 @@ On the box itself, the same commands exist as `sheerglassd`, run as the
   there ("Rotating the master key" in install.md). While one is unfinished, an
   upgrade is refused: run the command again.
 - `sudo -u sheerglass sheerglassd scrub` removes the plain text of before
-  v0.20.0 from the state database's file. `serve` does that once by itself, so it
-  is needed only when the log says that it gave up. It refuses while the server
+  v0.20.0 from the state database's file. A start does that by itself, and one
+  that fails is tried again by later starts, waiting longer between tries up to
+  a day; the command is for not waiting. It refuses while the server
   runs: stop `sheerglassd.socket` and `sheerglassd` first. With the key bound to
   the TPM, it and `clear-setting` run as root (`sudo sheerglassd ...`), as
   `rotate-keys` does.
 - `sheerglass platform encryption` (operators) shows what is encrypted on the
   box and what is left to do, with the command for each; `status` warns
-  operators of a scrub given up (`scrub-pending`) and of a rotation unfinished
+  operators of a scrub that hasn't run yet (`scrub-pending`, with when the next
+  start tries) and of a rotation unfinished
   for a day (`rotation-unfinished`). The commands are your person's to run on
   the box.
 - `sudo -u sheerglass sheerglassd clear-setting KEY` puts back to its default a

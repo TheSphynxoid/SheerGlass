@@ -55,8 +55,8 @@ func scrubAtStart(ctx context.Context, f *stateFiles, st *store.Store, report fu
 			"Once there is room, the next start removes it\n", err)
 	case errors.Is(err, store.ErrCopiesLeft):
 		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database holds no plain text of before v0.20.0 any more, but old copies of it may: %v\n", err)
-	case errors.Is(err, store.ErrScrubGivenUp):
-		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database still holds plain text of before v0.20.0: %v; %s\n", err, how)
+	case errors.Is(err, store.ErrScrubPutOff):
+		fmt.Fprintf(logw, "sheerglassd: ERROR: the state database still holds plain text of before v0.20.0: %v; or %s\n", err, how)
 	default:
 		fmt.Fprintf(logw, "sheerglassd: ERROR: the plain text of before v0.20.0 could not be removed from the state database, and the server starts all the same: %v. "+
 			"The next start tries again; or %s\n", err, how)

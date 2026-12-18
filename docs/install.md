@@ -254,7 +254,7 @@ backups wait for `check-recovery-key`, which nodes get secrets unsealed, where
 zones that SheerGlass doesn't manage. Each line that needs something names the
 command to run on the box; the page itself changes nothing. A choice, such as
 binding the key or giving `sg-otel` the socket back, is shown with its default.
-`sheerglass status` and the Overview warn operators when the scrub was given up
+`sheerglass status` and the Overview warn operators while the scrub hasn't run
 (`scrub-pending`) or a rotation has been unfinished for a day
 (`rotation-unfinished`).
 
@@ -280,8 +280,11 @@ If another program fills the disk meanwhile, the work stops before it is full,
 and the database is as it was.
 
 If writing the file anew fails in another way, or a start is killed during it, the
-server starts all the same. Two more starts try it again. After that, do it by
-hand:
+server starts all the same. The next two starts try it again; after that a start
+tries again once an hour has passed since the last try, then two, four and so on
+up to a day: it is never given up. The scrub needs the database to itself, so it
+runs only as the server starts, and the `scrub-pending` warning stays until it
+has run, with when the next start tries. Rather than wait, do it by hand:
 
 ```sh
 sudo systemctl stop sheerglassd.socket sheerglassd
@@ -3600,8 +3603,10 @@ node. What can still be read, on purpose or for now:
 
 - the assignment of a node that has **no key yet** (an agent not upgraded),
   on its way to that node;
-- SQLite free pages and the write-ahead log may still hold values written
-  before this version. `VACUUM` is not run for you;
+- SQLite free pages and the write-ahead log hold values written before this
+  version until the scrub has written the file anew (`VACUUM`, run by the first
+  start, and tried again by later ones; "The first start of v0.20.0 takes
+  longer"). Status warns until then (`scrub-pending`);
 - the node itself: once opened, the values are in Docker's container config
   and the running processes' environment, as with any Docker host.
 

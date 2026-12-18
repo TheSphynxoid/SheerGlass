@@ -116,7 +116,7 @@ var columnGroups = []columnGroup{
 		accounts.locked_until accounts.created_at accounts.email_verified_at agent_grants.created_at agent_grants.expires_at
 		agent_grants.last_used api_tokens.expires_at api_tokens.created_at api_tokens.last_used approval_holds.created_at
 		approval_holds.expires_at approval_holds.decided_at approval_holds.ticket_until apps.created_at apps.state_at
-		at_rest.scrubbed_at at_rest.old_text_before audit.at audit_epochs.started_at backup_requests.created_at backup_requests.done_at
+		at_rest.scrubbed_at at_rest.scrub_tried_at at_rest.old_text_before audit.at audit_epochs.started_at backup_requests.created_at backup_requests.done_at
 		backup_runs.at cleanup_requests.at cleanup_requests.finished_at cleanup_runs.started_at cleanup_runs.finished_at
 		data_keys.created_at deployments.started_at deployments.finished_at email_verifications.expires_at host_assignments.created_at
 		imports.created_at imports.done_at invites.expires_at invites.used_at job_state.last_fire join_tokens.created_at

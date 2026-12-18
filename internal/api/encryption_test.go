@@ -311,6 +311,15 @@ func TestAtRestWarnings(t *testing.T) {
 	if len(w) != 1 || !strings.Contains(w[0].Message, "sheerglassd scrub") || !strings.Contains(w[0].Message, "v0.20.0") {
 		t.Errorf("scrub pending: %+v", w)
 	}
+	// Tries that failed: the warning says when a start tries again.
+	if _, err := store.Unscoped(b.st, "the test fails the scrub three times").ExecContext(ctx,
+		`UPDATE at_rest SET scrub_attempts=3, scrub_tried_at=? WHERE id=1`, time.Now().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if w := atRestWarnings(t, ctx, b.fixture, grantOp(), WarnScrubPending); len(w) != 1 || !strings.Contains(w[0].Message, "tries again by itself") ||
+		!strings.Contains(w[0].Message, "3 tries") {
+		t.Errorf("scrub put off: %+v", w)
+	}
 	if w := atRestWarnings(t, ctx, b.fixture, owner, WarnScrubPending); len(w) != 0 {
 		t.Errorf("an owner who isn't an operator is warned: %v", w)
 	}

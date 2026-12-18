@@ -7,12 +7,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // scrubAt sets scrubHook for a test.
@@ -193,7 +195,8 @@ func TestScrubWaitsForTheCopies(t *testing.T) {
 }
 
 // A scrub that fails at any step, as on a full disk, leaves a database that
-// works, and the next one does it. After three it waits to be asked.
+// works, and the next one does it. After three it waits, an hour first, and
+// then a start tries again by itself: it is never given up.
 func TestScrubResumes(t *testing.T) {
 	ctx := context.Background()
 	for _, at := range []string{"checkpoint", "vacuum", "last checkpoint", "mark"} {
@@ -204,6 +207,9 @@ func TestScrubResumes(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
+			fake := clock.NewFake(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC))
+			scrubClock = fake
+			t.Cleanup(func() { scrubClock = clock.Real })
 			full := errors.New("the disk is full")
 			scrubAt(t, func(step string) error {
 				if step == at {
@@ -220,11 +226,13 @@ func TestScrubResumes(t *testing.T) {
 				}
 			}
 			scrubHook = nil
-			if err := s.Scrub(ctx, false, nil); !errors.Is(err, ErrScrubGivenUp) {
-				t.Errorf("the fourth try: %v", err)
+			var off *ScrubPutOffError
+			if err := s.Scrub(ctx, false, nil); !errors.As(err, &off) || !errors.Is(err, ErrScrubPutOff) || !off.Next.Equal(fake.Now().Add(time.Hour)) {
+				t.Errorf("the fourth try at once: %v", err)
 			}
-			if err := s.Scrub(ctx, true, nil); err != nil {
-				t.Fatal(err)
+			fake.Advance(time.Hour)
+			if err := s.Scrub(ctx, false, nil); err != nil {
+				t.Fatalf("the try an hour later: %v", err)
 			}
 			if got := filesHold(t, path, gone...); len(got) > 0 {
 				t.Errorf("still there: %v", got)
@@ -442,5 +450,15 @@ func TestScrubTakesPasswordsOutOfImages(t *testing.T) {
 	}
 	if hold := filesHold(t, s.path, password); len(hold) > 0 {
 		t.Errorf("the password is still in %v", hold)
+	}
+}
+
+// The wait between tries doubles from an hour and stays at a day: however often
+// a scrub fails, a later start tries again.
+func TestScrubWaitIsBounded(t *testing.T) {
+	for attempts, want := range map[int]time.Duration{0: 0, 2: 0, 3: time.Hour, 4: 2 * time.Hour, 7: 16 * time.Hour, 8: 24 * time.Hour, 1000: 24 * time.Hour} {
+		if got := scrubWait(attempts); got != want {
+			t.Errorf("after %d tries: wait %s, want %s", attempts, got, want)
+		}
 	}
 }
