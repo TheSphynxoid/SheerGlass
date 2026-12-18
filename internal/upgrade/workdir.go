@@ -51,7 +51,7 @@ func (u *Upgrader) openWork(need, reserve int64) (err error) {
 		return err
 	}
 	u.work, u.workInMemory = dir, false
-	u.logf("warning: not enough free memory for a copy of the database: its plain copy, and SQLite's temporary files, are written to the disk in %s. "+
+	u.logf("not enough free memory for a copy of the database: its plain copy, and SQLite's temporary files, are written to the disk in %s. "+
 		"They are overwritten with zeros and removed when the upgrade ends, and by the next run of sheerglassd as root if it is killed; "+
 		"on an SSD or a copy-on-write file system the old blocks may stay all the same", dir)
 	return u.useWork()
