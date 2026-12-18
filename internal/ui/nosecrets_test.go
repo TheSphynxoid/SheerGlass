@@ -563,6 +563,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /secrets/{name}/delete":            {path: "/secrets/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
 		"POST /secrets/box/{name}/delete":        {path: "/secrets/box/NOSUCH/delete", form: url.Values{"plan": {"sha256:x"}, "confirm": {"yes"}}},
 		"POST /nodes/join-token":                 {form: url.Values{"replace": {"no-such-node"}}},
+		"POST /nodes/{node}/approve-key":         {path: "/nodes/box/approve-key", form: url.Values{"key_id": {"no-such-key"}}},
 		"POST /apps/{app}/backups/run":           {form: url.Values{"resource": {"nosuch"}}},
 		"POST /apps/{app}/backups/check":         {form: url.Values{"resource": {"nosuch"}}},
 		"POST /backups/run":                      {form: url.Values{"app": {"galerie"}, "resource": {"nosuch"}}},

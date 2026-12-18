@@ -22,6 +22,10 @@ var notSwept = []struct{ why, entries string }{
 		method ConfirmEnv
 		route POST /v1/apps/{app}/env/confirm
 	`},
+	{"names a node and the key id an owner approves; a key id that isn't the node's held one is refused, and what is stored is the empty hold (ApproveNodeKey in internal/api/nodekeyhold.go): no text a secret could be in", `
+		method ApproveNodeKey
+		route POST /v1/org/nodes/{node}/approve-key
+	`},
 	{"takes an organisation's slug and answers a new session (SwitchOrg in internal/api/switchorg.go): no text a secret could be in", `
 		method SwitchOrg
 		route POST /v1/account/org
