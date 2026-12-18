@@ -51,7 +51,14 @@ type Store struct {
 	path string   // the database's file, its links followed
 	// after is what to do once the transaction is committed (AfterCommit).
 	after *[]func()
+	// encrypted is set when this open encrypted the database (EncryptedNow).
+	encrypted bool
 }
+
+// EncryptedNow reports whether the open that made s encrypted the database:
+// its schema was older than v0.20.0's, so the old plain text it left is this
+// open's to scrub (or a new file was made, with all of the schema).
+func (s *Store) EncryptedNow() bool { return s.encrypted }
 
 // AfterCommit calls fn once the transaction that s is bound to is committed,
 // never if it isn't; at once when s is bound to none.
@@ -139,7 +146,7 @@ func OpenContext(ctx context.Context, path string, o Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, q: db, ring: ring, path: path}
+	s := &Store{db: db, q: db, ring: ring, path: path, encrypted: have < encryptMigration}
 	s.noteSchema(context.Background(), &s.ring.schemaBefore)
 	mctx, done := ctx, func(err error) error { return err }
 	if encrypts {

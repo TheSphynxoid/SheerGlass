@@ -42,12 +42,13 @@ func updateStart(dir, version string, held func() bool) bool {
 // upgrade that encrypted it. The server serves whether or not that works: the
 // values in use are encrypted.
 //
-// A retry of a scrub that failed is never made at an update's start
-// (f.updateStart): the update's pause and its health check don't allow for it.
-// The next ordinary start makes it; meanwhile the daily
-// encryption.scrub_pending says so, and `sheerglassd scrub` does it by hand.
-// The first scrub, at the start of the upgrade to v0.20.0, is that upgrade's,
-// and counted in its pause. While a scrub runs, its phase is reported, and the
+// At an update's start (f.updateStart) the scrub is made only when that very
+// start encrypted the database (st.EncryptedNow): the scrub of the upgrade to
+// v0.20.0 is that upgrade's, and counted in its pause. One that an earlier
+// start put off, was stopped in, or failed is left: the update's pause and its
+// health check don't allow for it. The next ordinary start makes it;
+// meanwhile the daily encryption.scrub_pending says so, and
+// `sheerglassd scrub` does it by hand. While a scrub runs, its phase is reported, and the
 // progress file is written again every few seconds (startup.Reporter), which
 // is what a health check that waits reads.
 //
@@ -68,7 +69,7 @@ func scrubAtStart(ctx context.Context, f *stateFiles, st *store.Store, report fu
 		}
 		return
 	}
-	if state.DoneAt.IsZero() && state.Attempts > 0 && f.updateStart {
+	if state.DoneAt.IsZero() && f.updateStart && !st.EncryptedNow() {
 		fmt.Fprintf(logw, "sheerglassd: the state database still holds plain text of before v0.20.0; this start is an update's, "+
 			"so the next start that is not one removes it (or stop the server and run `sudo -u sheerglass sheerglassd scrub`)\n")
 		if err := copies(); err != nil {

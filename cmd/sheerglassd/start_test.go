@@ -418,7 +418,7 @@ func TestScrubPutOffAndTheCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.Unscoped(st, "failed three times, the last just now").ExecContext(ctx,
-		`UPDATE at_rest SET scrub='pending', scrub_attempts=3, scrub_tried_at=?`, time.Now().UnixNano()); err != nil {
+		`UPDATE at_rest SET scrub='pending', scrub_attempts=3, scrubbed_at=0, scrub_tried_at=?`, time.Now().UnixNano()); err != nil {
 		t.Fatal(err)
 	}
 	st.Close()
@@ -631,7 +631,7 @@ func TestScrubRetriedByTheNextStartAfterItsWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.Unscoped(st, "failed three times, the last two hours ago").ExecContext(ctx,
-		`UPDATE at_rest SET scrub='pending', scrub_attempts=3, scrub_tried_at=?`, time.Now().Add(-2*time.Hour).UnixNano()); err != nil {
+		`UPDATE at_rest SET scrub='pending', scrub_attempts=3, scrubbed_at=0, scrub_tried_at=?`, time.Now().Add(-2*time.Hour).UnixNano()); err != nil {
 		t.Fatal(err)
 	}
 	st.Close()
@@ -662,7 +662,7 @@ func TestUpdateStartLeavesTheScrubRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.Unscoped(st, "failed three times, the last two hours ago").ExecContext(ctx,
-		`UPDATE at_rest SET scrub='pending', scrub_attempts=3, scrub_tried_at=?`, time.Now().Add(-2*time.Hour).UnixNano()); err != nil {
+		`UPDATE at_rest SET scrub='pending', scrub_attempts=3, scrubbed_at=0, scrub_tried_at=?`, time.Now().Add(-2*time.Hour).UnixNano()); err != nil {
 		t.Fatal(err)
 	}
 	st.Close()
@@ -687,6 +687,57 @@ func TestUpdateStartLeavesTheScrubRetry(t *testing.T) {
 	}
 	if !strings.Contains(logw.String(), "this start is an update's") {
 		t.Errorf("the log doesn't say why:\n%s", logw.String())
+	}
+}
+
+// A scrub that an earlier start put off for space, or was stopped in (neither
+// counts as a try), is left by an update's start too: only the start that
+// migrated to v0.20.0 scrubs at an update's start, as its pause allows for it
+// (TestFirstStartOverAnOldDatabase). An ordinary start then does it.
+func TestUpdateStartScrubsOnlyWhenItMigrated(t *testing.T) {
+	b, _, state := servedBox(t)
+	ctx := context.Background()
+	st, err := openBoxState(t, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Unscoped(st, "put off for space: no try counted").ExecContext(ctx,
+		`UPDATE at_rest SET scrub='pending', scrub_attempts=0, scrubbed_at=0, scrub_tried_at=0`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	start := func(update bool) store.ScrubState {
+		t.Helper()
+		f, err := readState(b.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.locked, f.updateStart = true, update
+		var logw bytes.Buffer
+		s, err := f.open(ctx, func(string, int64, int64) {}, &logw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.st.Close()
+		if update && !strings.Contains(logw.String(), "this start is an update's") {
+			t.Errorf("the log doesn't say why:\n%s", logw.String())
+		}
+		st, err := openBoxState(t, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		sc, err := st.ScrubState(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sc
+	}
+	if sc := start(true); !sc.Pending || sc.Attempts != 0 {
+		t.Errorf("an update's start that migrated nothing scrubbed: %+v", sc)
+	}
+	if sc := start(false); sc.Pending {
+		t.Errorf("the ordinary start after it didn't scrub: %+v", sc)
 	}
 }
 

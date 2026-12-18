@@ -277,6 +277,12 @@ func runInit(args []string, out io.Writer) error {
 	}
 	defer st.Close()
 	log, ctx := newLog(st, cfg.StateDir, master), context.Background()
+	// A new database holds no plain text of before v0.20.0: its scrub is done
+	// here, on a file of a few pages, and the first start (an update's, by
+	// updateStart, as no start wrote progress yet) has none to do.
+	if err := st.Scrub(ctx, true, nil); err != nil {
+		return err
+	}
 	// There was none when init began, so any from here on is its own.
 	made = append(made, auditKeys...)
 	if err := log.Start(ctx); err != nil {
@@ -987,8 +993,9 @@ type stateFiles struct {
 	next   []byte // a rotation's next master key, while it is unfinished
 	from   string // where the master key came from (masterkey.From*)
 	locked bool   // no other process uses the state folder
-	// updateStart says this start is an update's (updateStart): a retry of
-	// the scrub is left to the next ordinary start.
+	// updateStart says this start is an update's (updateStart): a scrub
+	// that this start's own encryption didn't leave is left to the next
+	// ordinary start.
 	updateStart bool
 }
 
