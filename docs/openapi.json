@@ -1874,6 +1874,16 @@
         },
         "type": "object"
       },
+      "NodeGrantResult": {
+        "description": "NodeGrantResult answers PUT /v1/platform/nodes/{node}/grants/{org}.",
+        "properties": {
+          "key_approval": {
+            "description": "KeyApproval is the key id (or \"none\") that an owner of the organisation must approve before the node takes any of its apps (`sheerglass nodes approve-key`); empty when nothing awaits it.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "NodeInfo": {
         "description": "NodeInfo is what an agent tells the server about its machine.",
         "properties": {
@@ -10760,6 +10770,7 @@
         "x-sheerglass-class": "private"
       },
       "put": {
+        "description": "key_approval is set while the grant waits for an owner of the organisation to approve the node's key (`sheerglass nodes approve-key`).",
         "operationId": "GrantNode",
         "parameters": [
           {
@@ -10780,7 +10791,14 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeGrantResult"
+                }
+              }
+            },
             "description": "Done."
           },
           "default": {

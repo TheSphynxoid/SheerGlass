@@ -263,41 +263,46 @@ func (s *Service) nameClash(ctx context.Context, tx *store.Store, nodeID, org st
 // exists is left as it is. Audited as node.grant in the platform log
 // (node and organisation) and in the organisation's log (the node only);
 // the node is recomposed.
-func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) error {
+func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) (NodeGrantResult, error) {
 	ctx = a.with(ctx)
 	if err := refuseAgent(a, "GrantNode"); err != nil {
-		return err
+		return NodeGrantResult{}, err
 	}
 	if err := needOperator(a); err != nil {
-		return err
+		return NodeGrantResult{}, err
 	}
 	nodeID, err := s.st.NodeIDByName(ctx, node)
 	if errors.Is(err, store.ErrNotFound) {
-		return serviceErr(KindNotFound, "no node %q", typedName(node))
+		return NodeGrantResult{}, serviceErr(KindNotFound, "no node %q", typedName(node))
 	}
 	if err != nil {
-		return fmt.Errorf("api: grant node: %w", err)
+		return NodeGrantResult{}, fmt.Errorf("api: grant node: %w", err)
 	}
 	granted := false
+	var out NodeGrantResult
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		o, err := orgBySlugIn(ctx, tx, org)
 		if err != nil {
 			return err
 		}
-		granted, err = s.grantNodeIn(ctx, tx, a, nodeID, node, o, s.now(), nil, false)
+		if granted, err = s.grantNodeIn(ctx, tx, a, nodeID, node, o, s.now(), nil, false); err != nil {
+			return err
+		}
+		holds, err := tx.NodeKeyHolds(ctx, nodeID)
+		out.KeyApproval = holds[o.ID]
 		return err
 	})
 	if err != nil {
 		var se *ServiceError
 		if errors.As(err, &se) {
-			return err
+			return NodeGrantResult{}, err
 		}
-		return fmt.Errorf("api: grant node: %w", err)
+		return NodeGrantResult{}, fmt.Errorf("api: grant node: %w", err)
 	}
 	if granted {
 		s.recomposeGranted(ctx, nodeID, "grant")
 	}
-	return nil
+	return out, nil
 }
 
 // RevokeNodeGrant ends organisation org's (a slug) use of node (a name).
@@ -459,12 +464,21 @@ func (s *Server) handlePlatformNodes(w http.ResponseWriter, r *http.Request, p p
 	writeJSON(w, http.StatusOK, out)
 }
 
+// NodeGrantResult answers PUT /v1/platform/nodes/{node}/grants/{org}.
+type NodeGrantResult struct {
+	// KeyApproval is the key id (or "none") that an owner of the
+	// organisation must approve before the node takes any of its apps
+	// (`sheerglass nodes approve-key`); empty when nothing awaits it.
+	KeyApproval string `json:"key_approval,omitempty"`
+}
+
 func (s *Server) handleGrantNode(w http.ResponseWriter, r *http.Request, p principal) {
-	if err := s.GrantNode(r.Context(), p.as(r.Context()), r.PathValue("node"), r.PathValue("org")); err != nil {
+	out, err := s.GrantNode(r.Context(), p.as(r.Context()), r.PathValue("node"), r.PathValue("org"))
+	if err != nil {
 		serviceError(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleRevokeNodeGrant(w http.ResponseWriter, r *http.Request, p principal) {

@@ -1485,10 +1485,12 @@ func (c *Client) PlatformNode(ctx context.Context, node string) (PlatformNodeDet
 	return out, err
 }
 
-// GrantNode lets organisation org (a slug) use node (operators only).
-func (c *Client) GrantNode(ctx context.Context, node, org string) error {
-	_, err := c.do(ctx, http.MethodPut, "/v1/platform/nodes/"+seg(node)+"/grants/"+seg(org), c.Token, nil, nil)
-	return err
+// GrantNode lets organisation org (a slug) use node (operators only). An
+// older server answers nothing: the result is then empty.
+func (c *Client) GrantNode(ctx context.Context, node, org string) (NodeGrantResult, error) {
+	var out NodeGrantResult
+	_, err := c.do(ctx, http.MethodPut, "/v1/platform/nodes/"+seg(node)+"/grants/"+seg(org), c.Token, nil, &out)
+	return out, err
 }
 
 // PlatformCleanup lists each node's image cleanup: its pending requests

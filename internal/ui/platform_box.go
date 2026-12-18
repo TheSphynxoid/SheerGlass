@@ -71,8 +71,13 @@ func (u *UI) platformAnswer(w http.ResponseWriter, r *http.Request, q *request, 
 // node.
 func (u *UI) platformGrantNode(w http.ResponseWriter, r *http.Request, q *request) {
 	node, org := r.PathValue("node"), formValue(r, "org")
-	err := u.svc.GrantNode(r.Context(), q.actor, node, org)
-	u.platformAnswer(w, r, q, err, "Granted "+node+" to "+org+".", u.answerOn(w, r, q, func(code int, n *pages.Notice) { u.platformNodesWith(w, r, q, code, n) }))
+	res, err := u.svc.GrantNode(r.Context(), q.actor, node, org)
+	done := "Granted " + node + " to " + org + "."
+	if res.KeyApproval != "" {
+		done = "Granted " + node + " to " + org + ". It waits for an owner of " + org + " to approve its key " + res.KeyApproval +
+			" (sheerglass nodes approve-key " + node + " " + res.KeyApproval + ", or their Nodes page): none of " + org + "'s apps goes there until then."
+	}
+	u.platformAnswer(w, r, q, err, done, u.answerOn(w, r, q, func(code int, n *pages.Notice) { u.platformNodesWith(w, r, q, code, n) }))
 }
 
 // platformRevokeNode ends an organisation's (form: org) use of the node,

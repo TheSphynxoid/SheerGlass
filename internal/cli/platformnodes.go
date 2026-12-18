@@ -45,8 +45,15 @@ func (c *CLI) platformNodes(ctx context.Context, args []string) error {
 		return err
 	}
 	if pos[0] == "grant" {
-		if err := cl.GrantNode(ctx, node, org); err != nil {
+		res, err := cl.GrantNode(ctx, node, org)
+		if err != nil {
 			return err
+		}
+		if res.KeyApproval != "" {
+			fmt.Fprintf(c.Stdout, "Granted node %s to %s. It waits for an owner of %s to approve its key: none of %s's apps goes there, "+
+				"and nothing of %s's is sent to it, until they run `sheerglass nodes approve-key %s %s` (or use the Nodes page). Tell them.\n",
+				node, org, org, org, org, node, termSafe(res.KeyApproval))
+			return nil
 		}
 		fmt.Fprintf(c.Stdout, "%s may now place its apps on node %s\n", org, node)
 		return nil

@@ -82,7 +82,7 @@ func TestGrantedNodeWaitsForTheOrgsApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, node := registerKeyedNode(t, f, org, "aaa", k)
-	if err := svc.GrantNode(ctx, grantOp(), "aaa", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "aaa", "acme")); err != nil {
 		t.Fatal(err)
 	}
 	_, err = svc.Deploy(ctx, OwnerActor(acme.ID, SourceCLI), "shop", DeployRequest{Spec: acmeVolumeSpec})
@@ -132,7 +132,7 @@ func TestRegrantAfterAReRegistrationIsHeld(t *testing.T) {
 	k2, _ := seal.GenerateKey()
 	registerKeyedNode(t, f, acme.ID, "aaa", k1)
 	// The default organisation is granted acme's node, and approves it.
-	if err := svc.GrantNode(ctx, grantOp(), "aaa", org); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "aaa", org)); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.ApproveNodeKey(ctx, OwnerActor(org, SourceCLI), "aaa", k1.KeyID()); err != nil {
@@ -148,7 +148,7 @@ func TestRegrantAfterAReRegistrationIsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, node := joinWith(t, f, repl, "aaa", k2)
-	if err := svc.GrantNode(ctx, grantOp(), "aaa", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "aaa", "acme")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Deploy(ctx, OwnerActor(acme.ID, SourceCLI), "shop", DeployRequest{Spec: acmeVolumeSpec}); err == nil {
@@ -169,7 +169,7 @@ func TestRegrantAfterAReRegistrationIsHeld(t *testing.T) {
 	if _, err := f.st.SetNodeRenames(ctx, id, true); err != nil { // the poll above said it can't
 		t.Fatal(err)
 	}
-	if err := svc.GrantNode(ctx, grantOp(), "aaa", org); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "aaa", org)); err != nil {
 		t.Fatal(err)
 	}
 	if holds, err := f.st.NodeKeyHolds(ctx, id); err != nil || holds[org] != "" {
@@ -185,7 +185,7 @@ func TestKeylessGrantSendsNoPlainText(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	id, node := registerKeyedNode(t, f, org, "nokey", nil)
-	if err := svc.GrantNode(ctx, grantOp(), "nokey", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "nokey", "acme")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Deploy(ctx, OwnerActor(acme.ID, SourceCLI), "shop", DeployRequest{Spec: acmeVolumeSpec}); err == nil ||
@@ -283,7 +283,7 @@ func TestMoveNeverWidensAKeyHold(t *testing.T) {
 		if _, err := r.st.CreateOrg(ctx, "yonder", "Yonder"); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.svc.GrantNode(ctx, grantOp(), "box", "yonder"); err != nil {
+		if err := grantOnly(r.svc.GrantNode(ctx, grantOp(), "box", "yonder")); err != nil {
 			t.Fatal(err)
 		}
 		r.move(t, "")
@@ -300,7 +300,7 @@ func TestMoveNeverWidensAKeyHold(t *testing.T) {
 	})
 	t.Run("the target's own grant awaits its approval", func(t *testing.T) {
 		r := newMoveRig(t, nil)
-		if err := r.svc.GrantNode(ctx, grantOp(), "box", "acme"); err != nil {
+		if err := grantOnly(r.svc.GrantNode(ctx, grantOp(), "box", "acme")); err != nil {
 			t.Fatal(err)
 		}
 		k := keyOf(t, r)

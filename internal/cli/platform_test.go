@@ -146,6 +146,11 @@ func TestPlatformNodesCommand(t *testing.T) {
 	if gs, _ := st.NodeGrants(ctx, "n-box"); !slices.Contains(gs, acme.ID) {
 		t.Errorf("box's grants after grant = %v", gs)
 	}
+	// box was registered by the default organisation: acme's grant waits
+	// for its approval, and the command says so.
+	if out := h.stdout.String(); strings.Contains(out, "may now place") || !strings.Contains(out, "sheerglass nodes approve-key box ") {
+		t.Errorf("platform nodes grant of a held node printed %q", out)
+	}
 	h.stdout.Reset()
 	if code := h.run("platform", "nodes", "--json"); code != 0 {
 		t.Fatalf("platform nodes --json: exit %d: %s", code, h.stderr)

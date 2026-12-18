@@ -155,7 +155,7 @@ func TestGrantSecondOrgNeedsRenamingAgent(t *testing.T) {
 	f, acme := twoOrgs(t, false)
 	ctx := context.Background()
 	svc := f.srv.Service()
-	err := svc.GrantNode(ctx, grantOp(), "box", "acme")
+	err := grantOnly(svc.GrantNode(ctx, grantOp(), "box", "acme"))
 	wantKind(t, "a second organisation on an older agent", err, KindConflict)
 	if !strings.Contains(err.Error(), "upgrade the agent on box first") {
 		t.Errorf("refusal %q does not say to upgrade the agent", err)
@@ -166,14 +166,14 @@ func TestGrantSecondOrgNeedsRenamingAgent(t *testing.T) {
 	if _, err := f.st.SetNodeRenames(ctx, f.nodeID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.GrantNode(ctx, grantOp(), "box", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "box", "acme")); err != nil {
 		t.Fatalf("grant once the agent renames: %v", err)
 	}
 	if !slices.Contains(grantsOf(t, f, f.nodeID), acme.ID) {
 		t.Error("acme not granted box")
 	}
 	// Again: left as it is, not audited twice.
-	if err := svc.GrantNode(ctx, grantOp(), "box", "acme"); err != nil || len(platformEntries(t, f, "node.grant")) != 1 {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "box", "acme")); err != nil || len(platformEntries(t, f, "node.grant")) != 1 {
 		t.Errorf("a second grant = %v, %d entries; want nil and one", err, len(platformEntries(t, f, "node.grant")))
 	}
 
@@ -181,11 +181,11 @@ func TestGrantSecondOrgNeedsRenamingAgent(t *testing.T) {
 	if err := f.st.UpsertNode(ctx, store.Node{ID: "n-spare", Name: "spare"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.GrantNode(ctx, grantOp(), "spare", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "spare", "acme")); err != nil {
 		t.Fatalf("a first grant: %v", err)
 	}
-	wantKind(t, "an unknown node", svc.GrantNode(ctx, grantOp(), "nowhere", "acme"), KindNotFound)
-	wantKind(t, "an unknown organisation", svc.GrantNode(ctx, grantOp(), "box", "nobody"), KindNotFound)
+	wantKind(t, "an unknown node", grantOnly(svc.GrantNode(ctx, grantOp(), "nowhere", "acme")), KindNotFound)
+	wantKind(t, "an unknown organisation", grantOnly(svc.GrantNode(ctx, grantOp(), "box", "nobody")), KindNotFound)
 	wantKind(t, "revoke an unknown organisation", svc.RevokeNodeGrant(ctx, grantOp(), "box", "nobody"), KindNotFound)
 }
 
@@ -222,7 +222,7 @@ func TestGrantsOperatorOnly(t *testing.T) {
 	if slices.Contains(grantsOf(t, f, f.nodeID), acme.ID) {
 		t.Fatal("a refused caller granted the node")
 	}
-	for i, want := range []int{http.StatusOK, http.StatusNoContent, http.StatusNoContent} {
+	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusNoContent} {
 		r := routes[i]
 		if code := nodeCall(t, f, r.method, r.path, opTok, "", nil); code != want {
 			t.Errorf("%s %s by an operator = %d, want %d", r.method, r.path, code, want)
@@ -246,7 +246,7 @@ func TestGrantAudited(t *testing.T) {
 	if _, err := f.st.SetNodeRenames(ctx, f.nodeID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.GrantNode(ctx, grantOp(), "box", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "box", "acme")); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.RevokeNodeGrant(ctx, grantOp(), "box", "acme"); err != nil {
@@ -407,3 +407,6 @@ func TestDeleteOrgNamesRevokeForASharedNode(t *testing.T) {
 		t.Errorf("refusal %q, want %q", err, want)
 	}
 }
+
+// grantOnly is GrantNode's error alone.
+func grantOnly(_ NodeGrantResult, err error) error { return err }

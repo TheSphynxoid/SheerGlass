@@ -92,7 +92,7 @@ func TestGrantRefusedOnALegacyNameClash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = svc.GrantNode(ctx, operatorOf(org), "box", "acme")
+	err = grantOnly(svc.GrantNode(ctx, operatorOf(org), "box", "acme"))
 	wantKind(t, "a grant onto a clashing name", err, KindConflict)
 	for _, want := range []string{"app shop of acme", "container name sg-shop-web", "node box"} {
 		if !strings.Contains(err.Error(), want) {
@@ -114,7 +114,7 @@ func TestGrantRefusedOnALegacyNameClash(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.GrantNode(ctx, operatorOf(org), "box", "acme"); err != nil {
+	if err := grantOnly(svc.GrantNode(ctx, operatorOf(org), "box", "acme")); err != nil {
 		t.Fatalf("grant with no clash left: %v", err)
 	}
 	if gs, _ := st.NodeGrants(ctx, box); !slices.Contains(gs, acme.ID) {
