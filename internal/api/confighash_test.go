@@ -736,8 +736,9 @@ func TestOldHashHasOneCaller(t *testing.T) {
 	}
 	want := []string{
 		"calls MatchesOldOrKeyed: confighash.go sameConfig",
-		"compares hashes: plan.go hashMatches",          // the agent: its label with the text it was sent
-		"compares hashes: recompose.go diffAssignments", // two finished assignments
+		"calls MatchesOldOrKeyed: hash.go MatchesOldOrKeyed", // HashKeys picks the key the stored hash names
+		"compares hashes: plan.go hashMatches",               // the agent: its label with the text it was sent
+		"compares hashes: recompose.go diffAssignments",      // two finished assignments
 	}
 	if got := slices.Sorted(maps.Keys(calls)); !slices.Equal(got, want) {
 		t.Errorf("found %q, want %q", got, want)
