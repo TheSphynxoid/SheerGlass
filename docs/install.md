@@ -298,9 +298,12 @@ and the database is as it was.
 If writing the file anew fails in another way, or a start is killed during it, the
 server starts all the same. The next two starts try it again; after that a start
 tries again once an hour has passed since the last try, then two, four and so on
-up to a day: it is never given up. The scrub needs the database to itself, so it
-runs only as the server starts (a restart by an upgrade or a patch update is a
-start too), and the `scrub-pending` warning stays until it has run, with when
+up to a day (a last try dated in the future, as after the clock was set back,
+leaves no wait): it is never given up. The scrub needs the database to itself, so it
+runs only as the server starts, and never at the restart of an upgrade, a
+rollback or a patch update, nor at the first start of another version: their
+pause and their health check don't allow for it. The next start that is none of
+these tries. The `scrub-pending` warning stays until it has run, with when
 the next start tries. The operators are also told once a day
 (`encryption.scrub_pending`), with how long the control plane would pause for it,
 measured on this disk; apps don't pause. Rather than wait, do it by hand:

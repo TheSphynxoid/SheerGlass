@@ -738,6 +738,7 @@ func (s *Service) scrubMessage(st store.ScrubState) string {
 			}
 		}
 	}
+	when += " A start by an upgrade, a rollback or a patch update leaves it to the next."
 	return "The state database still holds plain text from before v0.20.0. " + when +
 		" To do it now, on the box: `" + scrubCommand(s.atRest.KeyFrom) + "`." + pause
 }

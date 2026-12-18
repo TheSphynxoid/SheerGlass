@@ -82,7 +82,10 @@ func (s *Store) ScrubState(ctx context.Context) (ScrubState, error) {
 		return ScrubState{}, fmt.Errorf("store: read whether the old plain text is removed: %w", err)
 	}
 	st.DoneAt, st.TriedAt = fromTS(at), fromTS(tried)
-	if w := scrubWait(st.Attempts); w > 0 && st.Pending && st.DoneAt.IsZero() && !st.TriedAt.IsZero() {
+	// A try dated in the future (the clock was ahead then, or is behind now)
+	// leaves nothing to wait for: the next try is due now. Counted from it,
+	// every start would put it off again until the clock got there.
+	if w := scrubWait(st.Attempts); w > 0 && st.Pending && st.DoneAt.IsZero() && !st.TriedAt.IsZero() && !st.TriedAt.After(scrubClock.Now()) {
 		st.NextTry = st.TriedAt.Add(w)
 	}
 	return st, nil

@@ -621,9 +621,8 @@ func TestFirstStartOverAnOldDatabase(t *testing.T) {
 	}
 }
 
-// A scrub put off is tried again by the first start once its wait is over,
-// whatever started the server: by hand, or the restart of an upgrade or a
-// patch update (each runs serve, which opens the state with openServer).
+// A scrub put off is tried again by the first start once its wait is over
+// that is not an update's (TestUpdateStartLeavesTheScrubRetry).
 func TestScrubRetriedByTheNextStartAfterItsWait(t *testing.T) {
 	b, _, state := servedBox(t)
 	ctx := context.Background()
@@ -649,5 +648,66 @@ func TestScrubRetriedByTheNextStartAfterItsWait(t *testing.T) {
 	defer st.Close()
 	if sc, err := st.ScrubState(ctx); err != nil || sc.Pending {
 		t.Errorf("the start after the wait didn't scrub: %+v, %v\n%s", sc, err, logw.String())
+	}
+}
+
+// The start of an upgrade, a rollback or a patch update never retries a scrub:
+// its pause and its health check don't allow for it. The scrub stays pending
+// for the next ordinary start, and the log says so.
+func TestUpdateStartLeavesTheScrubRetry(t *testing.T) {
+	b, _, state := servedBox(t)
+	ctx := context.Background()
+	st, err := openBoxState(t, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Unscoped(st, "failed three times, the last two hours ago").ExecContext(ctx,
+		`UPDATE at_rest SET scrub='pending', scrub_attempts=3, scrub_tried_at=?`, time.Now().Add(-2*time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	f, err := readState(b.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.locked, f.updateStart = true, true
+	var logw bytes.Buffer
+	s, err := f.open(ctx, func(string, int64, int64) {}, &logw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.st.Close()
+	st, err = openBoxState(t, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if sc, err := st.ScrubState(ctx); err != nil || !sc.Pending || sc.Attempts != 3 {
+		t.Errorf("an update's start scrubbed, or counted a try: %+v, %v", sc, err)
+	}
+	if !strings.Contains(logw.String(), "this start is an update's") {
+		t.Errorf("the log doesn't say why:\n%s", logw.String())
+	}
+}
+
+// A start is an update's while the upgrade lock is held, and when the version
+// that started last is another one, or can't be told.
+func TestUpdateStartIsTold(t *testing.T) {
+	dir := t.TempDir()
+	never := func() bool { return false }
+	if !updateStart(dir, "v0.20.1", never) {
+		t.Error("no progress file: not an update's start")
+	}
+	if err := startup.Write(dir, startup.Progress{Version: "v0.20.0", Phase: startup.Ready}); err != nil {
+		t.Fatal(err)
+	}
+	if !updateStart(dir, "v0.20.1", never) {
+		t.Error("the first start of v0.20.1 after v0.20.0: not an update's start")
+	}
+	if updateStart(dir, "v0.20.0", never) {
+		t.Error("a second start of v0.20.0 counts as an update's")
+	}
+	if !updateStart(dir, "v0.20.0", func() bool { return true }) {
+		t.Error("a start while the upgrade lock is held: not an update's")
 	}
 }

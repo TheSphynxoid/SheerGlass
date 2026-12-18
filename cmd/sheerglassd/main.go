@@ -494,6 +494,9 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 		fmt.Fprintf(logw, "sheerglassd: WARNING: %v\n", err)
 	}
 
+	// Before this start's progress is written: the last one's says which
+	// version started last.
+	f.updateStart = updateStart(f.cfg.StateDir, version, upgradeLockHeld)
 	rep := startup.NewReporter(f.cfg.StateDir, version, clock.Real, log.Printf)
 	defer func() { // unless it got ready
 		if ctx.Err() != nil {
@@ -984,6 +987,9 @@ type stateFiles struct {
 	next   []byte // a rotation's next master key, while it is unfinished
 	from   string // where the master key came from (masterkey.From*)
 	locked bool   // no other process uses the state folder
+	// updateStart says this start is an update's (updateStart): a retry of
+	// the scrub is left to the next ordinary start.
+	updateStart bool
 }
 
 // readState loads the bootstrap config at cfgPath and the master key, and

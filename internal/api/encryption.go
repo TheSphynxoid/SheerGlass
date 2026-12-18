@@ -279,10 +279,10 @@ func (s *Service) atRestWarnings(ctx context.Context, a Actor) ([]Warning, error
 	case scrub.Pending && !scrub.NextTry.IsZero():
 		out = append(out, Warning{Kind: WarnScrubPending, Message: "The state database still holds plain text from before v0.20.0, " +
 			"which the server's starts could not remove (" + strconv.Itoa(scrub.Attempts) + " tries). The first start after " +
-			scrub.NextTry.Local().Format("2 Jan 15:04") + " tries again by itself; or, on the box, run `" + scrubCommand(from) + "`"})
+			scrub.NextTry.Local().Format("2 Jan 15:04") + " tries again by itself, unless an update started it; or, on the box, run `" + scrubCommand(from) + "`"})
 	case scrub.Pending:
 		out = append(out, Warning{Kind: WarnScrubPending, Message: "The state database still holds plain text from before v0.20.0, " +
-			"which the server's start could not remove. The next start tries again by itself; or, on the box, run `" + scrubCommand(from) + "`"})
+			"which the server's start could not remove. The next start tries again by itself, unless an update started it; or, on the box, run `" + scrubCommand(from) + "`"})
 	}
 	now := s.now()
 	rot, err := s.st.RotationState(ctx)

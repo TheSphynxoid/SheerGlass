@@ -462,3 +462,28 @@ func TestScrubWaitIsBounded(t *testing.T) {
 		}
 	}
 }
+
+// A try saved with a time in the future (the clock was ahead then, or is
+// behind now) leaves nothing to wait for: the next start tries.
+func TestScrubTriedInTheFutureIsDue(t *testing.T) {
+	ctx := context.Background()
+	path, _ := usedCopy(t, "v0_18_0")
+	s, err := Open(path, fixtureOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	fake := clock.NewFake(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC))
+	scrubClock = fake
+	t.Cleanup(func() { scrubClock = clock.Real })
+	if _, err := s.db.ExecContext(ctx, `UPDATE at_rest SET scrub='pending', scrubbed_at=0, scrub_attempts=5, scrub_tried_at=?`,
+		fake.Now().Add(365*24*time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.ScrubState(ctx); err != nil || !st.NextTry.IsZero() {
+		t.Errorf("next try %v (%v), want now", st.NextTry, err)
+	}
+	if err := s.Scrub(ctx, false, nil); err != nil {
+		t.Fatalf("the try: %v", err)
+	}
+}

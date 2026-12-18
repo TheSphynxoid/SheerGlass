@@ -13,14 +13,43 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/startup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
 // errStateInUse is lockState's refusal while another process has the folder.
 var errStateInUse = errors.New("another sheerglassd is using the state folder")
 
+// upgradeLockHeld reports whether an upgrade, a rollback or an automatic
+// patch update runs (it holds upgrade.LockFile while it restarts the server
+// and waits for its health check); one that can't be told counts as running.
+// Tests replace it.
+var upgradeLockHeld = func() bool { return upgrade.ReadLock(upgrade.LockFile).UpgradeRuns() }
+
+// updateStart reports whether a start of version, of the state folder dir, is
+// an update's: an upgrade, rollback or patch update runs (held), or the
+// version that started last, as the progress file in dir says, is another one
+// (or can't be told). The update waits for such a start with a health check,
+// and counted only the first scrub in its pause.
+func updateStart(dir, version string, held func() bool) bool {
+	if held() {
+		return true
+	}
+	last, err := startup.Read(dir)
+	return err != nil || last.Version != version
+}
+
 // scrubAtStart removes the old plain text from st's file once, after the
 // upgrade that encrypted it. The server serves whether or not that works: the
 // values in use are encrypted.
+//
+// A retry of a scrub that failed is never made at an update's start
+// (f.updateStart): the update's pause and its health check don't allow for it.
+// The next ordinary start makes it; meanwhile the daily
+// encryption.scrub_pending says so, and `sheerglassd scrub` does it by hand.
+// The first scrub, at the start of the upgrade to v0.20.0, is that upgrade's,
+// and counted in its pause. While a scrub runs, its phase is reported, and the
+// progress file is written again every few seconds (startup.Reporter), which
+// is what a health check that waits reads.
 //
 // Copies of the database that were left in stateDir go at every start.
 func scrubAtStart(ctx context.Context, f *stateFiles, st *store.Store, report func(phase string, done, total int64), logw io.Writer) {
@@ -34,6 +63,14 @@ func scrubAtStart(ctx context.Context, f *stateFiles, st *store.Store, report fu
 		return
 	}
 	if !state.Pending {
+		if err := copies(); err != nil {
+			fmt.Fprintf(logw, "sheerglassd: ERROR: copies of the state database may be left beside it: %v\n", err)
+		}
+		return
+	}
+	if state.DoneAt.IsZero() && state.Attempts > 0 && f.updateStart {
+		fmt.Fprintf(logw, "sheerglassd: the state database still holds plain text of before v0.20.0; this start is an update's, "+
+			"so the next start that is not one removes it (or stop the server and run `sudo -u sheerglass sheerglassd scrub`)\n")
 		if err := copies(); err != nil {
 			fmt.Fprintf(logw, "sheerglassd: ERROR: copies of the state database may be left beside it: %v\n", err)
 		}
