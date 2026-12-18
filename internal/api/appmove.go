@@ -909,7 +909,7 @@ func (s *Service) moveGrants(ctx context.Context, tx *store.Store, a Actor, frag
 	var granted []string
 	for _, nodeID := range ids {
 		node := nodeNames[nodeID]
-		ok, err := s.grantNodeIn(ctx, tx, a, nodeID, node, dst, now, map[string]any{"move": true})
+		ok, err := s.grantNodeIn(ctx, tx, a, nodeID, node, dst, now, map[string]any{"move": true}, true)
 		if err != nil {
 			return nil, err
 		}

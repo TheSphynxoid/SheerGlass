@@ -83,7 +83,7 @@ var columnGroups = []columnGroup{
 		deployments.org_id deployments.id email_verifications.account_id host_assignments.org_id imports.org_id imports.id
 		imports.node_id invites.org_id job_state.org_id join_tokens.grant_org join_tokens.node_id join_tokens.replace_node
 		members.org_id members.account_id node_grants.node_id node_grants.org_id node_grants.key_hold node_reports.node_id node_tokens.node_id
-		nodes.id nodes.key_id notify_channels.org_id notify_channels.id notify_deliveries.org_id notify_deliveries.id notify_deliveries.event_id
+		nodes.id nodes.key_id nodes.key_org notify_channels.org_id notify_channels.id notify_deliveries.org_id notify_deliveries.id notify_deliveries.event_id
 		notify_deliveries.channel_id notify_deliveries.account_id notify_events.org_id notify_events.id notify_events.app_id
 		notify_events.node_id notify_inbox.org_id notify_inbox.account_id notify_inbox.event_id notify_inbox.app_id notify_mutes.org_id
 		notify_mutes.id notify_mutes.account_id notify_mutes.app_id notify_rules.org_id notify_rules.id notify_state.org_id
@@ -135,7 +135,7 @@ var columnGroups = []columnGroup{
 		runs.output_len specs.version volume_usage.used_bytes volume_usage.cap_bytes`},
 	{KindPublic, "a yes or no, or a state's number", `
 		accounts.totp accounts.operator accounts.email_prompt_dismissed app_fragments.settled backup_runs.ok cleanup_runs.ok
-		data_keys.active host_assignments.subtree imports.ok invites.operator nodes.rolling nodes.renames nodes.stats
+		data_keys.active host_assignments.subtree imports.ok invites.operator node_grants.grant_hold nodes.rolling nodes.renames nodes.stats
 		notify_channels.box notify_channels.enabled notify_events.box notify_inbox.box notify_rules.email notify_rules.enabled
 		notify_state.open oauth_clients.first_party oauth_codes.used runs.stop_requested`},
 	{KindPublic, "an address a person signs in with or was sent a code at; queries find the account by it, and it is shown to operators", `

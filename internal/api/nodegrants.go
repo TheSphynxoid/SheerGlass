@@ -284,7 +284,7 @@ func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) erro
 		if err != nil {
 			return err
 		}
-		granted, err = s.grantNodeIn(ctx, tx, a, nodeID, node, o, s.now(), nil)
+		granted, err = s.grantNodeIn(ctx, tx, a, nodeID, node, o, s.now(), nil, false)
 		return err
 	})
 	if err != nil {
@@ -481,7 +481,12 @@ func (s *Server) handleRevokeNodeGrant(w http.ResponseWriter, r *http.Request, p
 // the node uses. It audits node.grant (with extra) and reports whether it
 // granted. GrantNode and a move both grant through it, so a check added
 // here holds for both.
-func (s *Service) grantNodeIn(ctx context.Context, tx *store.Store, a Actor, nodeID, node string, o store.Org, now time.Time, extra map[string]any) (bool, error) {
+//
+// The grant is held for o's approval of the node's key (grantHold) unless
+// o's own join token registered that key, or consented is set: a move,
+// which an owner of o makes (MoveApp needs one, and is never an agent's),
+// and whose app runs on the node already.
+func (s *Service) grantNodeIn(ctx context.Context, tx *store.Store, a Actor, nodeID, node string, o store.Org, now time.Time, extra map[string]any, consented bool) (bool, error) {
 	gs, err := tx.NodeGrants(ctx, nodeID)
 	if err != nil {
 		return false, err
@@ -511,5 +516,40 @@ func (s *Service) grantNodeIn(ctx context.Context, tx *store.Store, a Actor, nod
 	if err := tx.GrantNode(ctx, nodeID, o.ID, a.Name, now); err != nil {
 		return false, err
 	}
+	hold, err := s.grantHold(ctx, tx, nodeID, node, o, consented)
+	if err != nil {
+		return false, err
+	}
+	if hold != "" {
+		extra = withData(map[string]any{"key_approval": "awaited", "key_id": hold}, extra)
+	}
 	return true, s.auditGrant(ctx, tx, a, "node.grant", node, o, extra)
+}
+
+// grantHold holds o's new grant of node (nodeID) for o's approval of the
+// node's key, in tx, and returns the key id awaited (store.NoKeyHold for a
+// node with no key), "" when none is: o's own join token registered the
+// node's key, or the grant is consented (a move). An organisation's secrets
+// are sealed to a node's key, or sent to a node with none, only with its
+// consent (nodekeyhold.go): an operator's grant alone is not that. Until an
+// owner of o approves (ApproveNodeKey), none of o's apps is placed on the
+// node, and nothing of o's is sealed or sent to it; the node goes on for
+// the other organisations. o's owners are told (node.key_changed, critical).
+func (s *Service) grantHold(ctx context.Context, tx *store.Store, nodeID, node string, o store.Org, consented bool) (string, error) {
+	keyOrg, err := tx.NodeKeyOrg(ctx, nodeID)
+	if err != nil {
+		return "", err
+	}
+	if keyOrg == o.ID {
+		return "", tx.ClearNodeKeyHold(ctx, nodeID, o.ID)
+	}
+	if consented {
+		return "", nil // as GrantNode left it: a hold of a re-registration stays
+	}
+	hold, err := tx.HoldNodeGrant(ctx, nodeID, o.ID)
+	if err != nil {
+		return "", err
+	}
+	s.raise(ctx, tx, grantHeldEvent(o.ID, nodeID, node, hold))
+	return hold, nil
 }

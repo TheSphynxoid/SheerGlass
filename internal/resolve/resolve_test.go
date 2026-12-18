@@ -328,6 +328,33 @@ func TestPlacementUnmet(t *testing.T) {
 	}
 }
 
+// A node whose key awaits the organisation's approval is never chosen: a new
+// app goes to another that fits, or is refused with the command that approves
+// it; an app on such a node is refused there, never moved elsewhere.
+func TestPlacementSkipsHeldNodes(t *testing.T) {
+	held := store.Node{ID: "na", Name: "aaa", Arch: "amd64", KeyHold: "k-held"}
+	free := store.Node{ID: "nb", Name: "bbb", Arch: "amd64"}
+	if n, err := Place(spec.Placement{}, []store.Node{held, free}); err != nil || n.ID != free.ID {
+		t.Errorf("placed on %v (%v), want bbb", n.ID, err)
+	}
+	for _, p := range []spec.Placement{{}, {Node: "aaa"}} {
+		nodes := []store.Node{held}
+		if p.Node != "" {
+			nodes = append(nodes, free)
+		}
+		if _, err := Place(p, nodes); err == nil || !strings.Contains(err.Error(), "approve-key aaa k-held") {
+			t.Errorf("%+v: err = %v, want the hold and its command", p, err)
+		}
+	}
+	in := input(t)
+	box := dcNode
+	box.KeyHold = "k-held"
+	in.Nodes, in.Current = []store.Node{box, {ID: "n0", Name: "another", Arch: "amd64"}}, []string{box.ID}
+	if _, _, err := Resolve(context.Background(), in); err == nil || !strings.Contains(err.Error(), "approve-key box k-held") {
+		t.Errorf("an app on a held node: err = %v, want the hold (never another node)", err)
+	}
+}
+
 func TestMissingImageAndSecret(t *testing.T) {
 	in := input(t)
 	delete(in.Images, "web")

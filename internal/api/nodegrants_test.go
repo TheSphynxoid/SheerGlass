@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -256,9 +257,15 @@ func TestGrantAudited(t *testing.T) {
 		if len(es) != 1 || es[0].Target != "box" || es[0].Data["node"] != "box" || es[0].Data["org"] != "acme" {
 			t.Errorf("platform log %s = %+v; want one, {node: box, org: acme}", action, es)
 		}
+		// The grant says that it awaits acme's approval of the node's key,
+		// which it names (box has none).
 		own := auditEntries(t, f, acme.ID, action)
-		if len(own) != 1 || own[0].Data["node"] != "box" || len(own[0].Data) != 1 {
-			t.Errorf("acme's log %s = %+v; want one, {node: box}", action, own)
+		want := map[string]any{"node": "box"}
+		if action == "node.grant" {
+			want["key_approval"], want["key_id"] = "awaited", store.NoKeyHold
+		}
+		if len(own) != 1 || !reflect.DeepEqual(own[0].Data, want) {
+			t.Errorf("acme's log %s = %+v; want one, %v", action, own, want)
 		}
 		raw, _ := json.Marshal(own)
 		if strings.Contains(string(raw), org) {

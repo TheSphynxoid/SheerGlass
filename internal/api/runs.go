@@ -941,6 +941,12 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 			return NodeRuns{}, err
 		}
 	}
+	// What is sent of an organisation goes only to a node whose key it
+	// approved (unheldOrgs).
+	open, held, err := s.unheldOrgs(ctx, nodeID, orgs)
+	if err != nil {
+		return NodeRuns{}, err
+	}
 	pending, err := nc.PendingRuns(ctx)
 	if err != nil {
 		return NodeRuns{}, err
@@ -950,6 +956,7 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 	for _, r := range pending {
 		switch {
 		case r.State == store.RunRunning:
+			// Sent whatever the hold (unheldOrgs): the run's id alone.
 			out.Stops = append(out.Stops, r.ID)
 			continue
 		case r.StopRequested:
@@ -959,6 +966,11 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 			continue
 		case !r.FetchedAt.IsZero():
 			continue // delivered already; the node reports it
+		case held[r.Org]:
+			if err := s.endRun(ctx, nc, r.Org, r.ID, store.RunFailed, keyHeldWhy); err != nil {
+				log.Printf("sheerglassd: run %s: fail: %v", r.ID, err)
+			}
+			continue
 		case r.Unopened:
 			continue // its key may be back before it runs out
 		case limit >= 0 && len(out.Runs) >= limit:
@@ -999,8 +1011,8 @@ func (s *Service) nodeRuns(ctx context.Context, nc *store.NodeScoped, limit int)
 		}
 		out.Runs = append(out.Runs, nr)
 	}
-	out.Copies = s.copies.take(orgs, nodeID) // last: a failure above loses none
-	out.Logs = s.logReads.take(orgs, nodeID)
+	out.Copies = s.copies.take(open, nodeID) // last: a failure above loses none
+	out.Logs = s.logReads.take(open, nodeID)
 	return out, nil
 }
 

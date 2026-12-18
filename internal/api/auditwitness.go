@@ -113,10 +113,14 @@ func (w *witnessed) note(node string, known map[string]int64, at time.Time) {
 }
 
 // witnessOrgs are the logs node may see: its organisations', and the
-// platform's if the default organisation is one of them.
+// platform's if the default organisation is one of them; never one of an
+// organisation whose approval of the node's key is awaited (unheldOrgs).
 func (s *Service) witnessOrgs(ctx context.Context, node string) ([]string, error) {
 	grants, err := s.st.NodeGrants(ctx, node)
 	if err != nil {
+		return nil, err
+	}
+	if grants, _, err = s.unheldOrgs(ctx, node, grants); err != nil {
 		return nil, err
 	}
 	out := slices.Clone(grants)

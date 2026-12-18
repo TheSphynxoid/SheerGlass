@@ -478,11 +478,40 @@ The node keeps its id; its previous node token stops working. Its new key
 is trusted by the organisation whose token it used, and by no other: on a node
 granted to other organisations too, an owner of each must approve the key
 before anything is sealed to it or sent to it (`sheerglass nodes approve-key
-<node> <key-id>`, or the Nodes page, which show the key id). Until each has,
-the node runs on as it last applied and is sent nothing new; deploys to it are
-refused with the reason. The change is in the audit log of every organisation
-granted the node, and their owners are told (`node.key_changed`). A node that
-had a key never re-registers without one.
+<node> <key-id>`, or the Nodes page, which show the key id). The change is in
+the audit log of every organisation granted the node, and their owners are
+told (`node.key_changed`). A node that had a key never re-registers without
+one.
+
+**While a re-registered key awaits an approval, the whole node waits**, for
+every organisation with apps there, the token's own included: nothing is
+sealed to it, its assignment poll answers 409 with the command, it runs on as
+it last applied, deploys to it are refused with the reason, and runs queued
+for it fail. The way out is the approval of each organisation's owners: an
+organisation that holds out with apps on the node keeps it waiting, as nothing
+changes the node meanwhile (taking its apps off it would too), its grant can't
+be revoked while it uses the node, and no operator can approve for it. Ask its
+owners. An organisation that holds out with nothing on the node an operator
+can take off it (`sheerglass platform nodes revoke <node> <org>`), and the node
+goes on.
+
+**A grant waits for the organisation's approval too.** An operator's
+`sheerglass platform nodes grant <node> <org>` lets the organisation use the
+node only once an owner of it approves the node's key as it is (`none` for a
+node with no key), unless that organisation's own join token registered the
+node: `nodes approve-key`, as above, and its owners are told
+(`node.key_changed`, critical). Until then none of its apps is placed there (a
+deploy that only that node fits is refused with the command), nothing of its is
+sealed or sent to the node, and the node goes on for every other
+organisation. A grant revoked and made again waits again. A move of an app
+grants its target organisation the app's node without waiting: an owner of
+that organisation makes the move.
+
+**What a node that awaits an organisation's approval still gets of it:** the
+stop of a run of that organisation (its id alone), nothing else: no
+assignment part, run, registry login, log read, volume copy, backup or import
+request, or audit log head of it. What the node sends is still taken: its
+reports, and the results of what it already runs.
 `--reset-state` sets the old assignment aside as
 `assignment.json.bak-<time>`; it holds secret values, so the agent overwrites
 and removes it once it has applied its new assignment without an error (from
@@ -2834,7 +2863,10 @@ assigns hostnames in the box's zones to organisations. In short:
   another organisation that served its own domain keeps running, but its
   next deploy is refused until the host is assigned. Details below.
 - **Nodes are shared with `sheerglass platform nodes grant <node>
-  <org>`**, and only once the node's agent runs v0.16.0: a grant to a
+  <org>`** (from v0.20.0 the grant waits for an owner of the organisation to
+  approve the node's key, unless that organisation's join token registered
+  the node: see "7. Join the agent"), and only once the node's agent runs
+  v0.16.0: a grant to a
   second organisation is refused until the agent has polled as this
   release (an older agent cannot keep two organisations' backups apart).
   It is refused too while one of the organisation's Docker names is one

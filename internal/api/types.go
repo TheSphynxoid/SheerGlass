@@ -327,9 +327,11 @@ type NodeStatus struct {
 	// Sealing says the node has a public key, so secrets bound for it are
 	// sealed to it; false means they would travel in plaintext.
 	Sealing bool `json:"sealing"`
-	// KeyApproval is the id of the key the node re-registered with when it
-	// awaits this organisation's approval ("none" for no key): nothing is
-	// sealed or sent to the node until an owner approves it
+	// KeyApproval is the id of the node's key when it awaits this
+	// organisation's approval ("none" for no key): the node re-registered
+	// with it, or was granted to the organisation with it. None of the
+	// organisation's apps is placed on the node, and nothing of its is
+	// sealed or sent to it, until an owner approves it
 	// (POST /v1/org/nodes/{node}/approve-key). Empty when none is awaited.
 	KeyApproval string `json:"key_approval,omitempty"`
 }

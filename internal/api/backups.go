@@ -684,11 +684,21 @@ func (s *Server) handleBackupRequests(w http.ResponseWriter, r *http.Request, p 
 		internalError(w, err)
 		return
 	}
+	// Nor of an organisation whose approval of the node's key is awaited
+	// (unheldOrgs): they wait, and run out with requestTTL.
+	_, held, err := s.unheldOrgs(ctx, p.nodeID, distinctOrgs(reqs))
+	if err != nil {
+		internalError(w, err)
+		return
+	}
 	// A request is stored under the app's name; the node's jobs name the
 	// app by its data name, and so does what it is sent.
 	dataNames := nodeDataNames(nc)
 	out := BackupRequestsResponse{Requests: []BackupRequest{}}
 	for _, q := range reqs {
+		if held[q.Org] {
+			continue
+		}
 		dn, ok, err := dataNames(ctx, q.Org, q.App)
 		if err != nil {
 			internalError(w, err)
@@ -699,13 +709,24 @@ func (s *Server) handleBackupRequests(w http.ResponseWriter, r *http.Request, p 
 		}
 		out.Requests = append(out.Requests, BackupRequest{ID: q.ID, Org: q.Org, App: dn, Resource: q.Resource, Kind: q.Kind})
 	}
-	imports, err := s.pendingImports(ctx, dataNames, nc)
+	imports, err := s.pendingImports(ctx, dataNames, nc, p.nodeID)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
 	out.Requests = append(out.Requests, imports...)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// distinctOrgs is the organisations of reqs, each once.
+func distinctOrgs(reqs []store.NodeRequest) []string {
+	var out []string
+	for _, r := range reqs {
+		if !slices.Contains(out, r.Org) {
+			out = append(out, r.Org)
+		}
+	}
+	return out
 }
 
 // nodeDataNames returns a lookup of an app's data name by its organisation

@@ -14,9 +14,10 @@ type NodeRow struct {
 	Used, Size string
 	HasSize    bool
 	Pct        float64
-	// KeyApproval is the id of the key the node re-registered with, when it
-	// awaits this organisation's approval: nothing is sealed or sent to the
-	// node until then.
+	// KeyApproval is the id of the node's key, when it awaits this
+	// organisation's approval (it re-registered with it, or was granted to
+	// the organisation with it): nothing of the organisation's is placed on,
+	// sealed to or sent to the node until then.
 	KeyApproval string
 }
 
@@ -82,7 +83,7 @@ templ Nodes(p NodesProps) {
 									<b>{ n.Name }</b>
 									<div class="cell-muted">{ n.ID }</div>
 									if n.KeyApproval != "" {
-										<div class="panel-note">New key <code>{ n.KeyApproval }</code> awaits this organisation's approval; the node is sent nothing until then. Approve it only if the change was yours.</div>
+										<div class="panel-note">Key <code>{ n.KeyApproval }</code> awaits this organisation's approval; nothing of this organisation's is placed on the node, sealed to it or sent to it until then. Approve it only if the node or the change was yours.</div>
 										<form class="action-form" method="post" action={ templ.SafeURL("/nodes/" + n.Name + "/approve-key") }>
 											<input type="hidden" name="csrf" value={ p.CSRF }/>
 											<input type="hidden" name="key_id" value={ n.KeyApproval }/>

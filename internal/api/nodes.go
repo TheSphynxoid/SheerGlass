@@ -207,6 +207,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 		if _, _, err := tx.SetNodeKey(ctx, id, req.PublicKey, keyID, time.Now()); err != nil {
 			return err
 		}
+		// The token's organisation registered the key: a later grant of
+		// the node to it is not held (grantHold).
+		if err := tx.SetNodeKeyOrg(ctx, id, org); err != nil {
+			return err
+		}
 		s.challenges.forget(nodeKey(id))
 		// A new key that nothing proves is the token's organisation's to
 		// trust, and every other organisation granted the node must approve
@@ -310,6 +315,11 @@ func (s *Service) registryLogin(ctx context.Context, nc *store.NodeScoped, image
 	nodeID := nc.Node()
 	granted, err := nc.Orgs(ctx)
 	if err != nil {
+		return nil, false, err
+	}
+	// An organisation whose approval of the node's key is awaited is no
+	// organisation of the node's here: no login of its goes to it.
+	if granted, _, err = s.unheldOrgs(ctx, nodeID, granted); err != nil {
 		return nil, false, err
 	}
 	def := s.settings.DefaultOrg()

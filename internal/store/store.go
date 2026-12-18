@@ -631,6 +631,12 @@ type Node struct {
 	// PublicKey (base64) and KeyID are the node's sealing key; empty for a
 	// node that sent none. UpsertNode never writes them (SetNodeKey does).
 	PublicKey, KeyID string
+	// KeyHold is the key id (or NoKeyHold) whose approval the node awaits
+	// from the organisation it was listed for (Nodes), "" when none;
+	// GrantHeld says the hold came from the grant (HoldNodeGrant). Nodes
+	// alone sets them.
+	KeyHold   string
+	GrantHeld bool
 }
 
 // UpsertNode inserts or replaces a node of the box. It grants nothing
@@ -773,8 +779,9 @@ const nodeCols = `n.id,n.name,n.arch,n.location,n.availability,n.cpus,n.memory_m
 
 // Nodes lists the nodes granted to org, ordered by name (then id).
 func (s *Store) Nodes(ctx context.Context, org string) ([]Node, error) {
-	return scanNodes(s.q.QueryContext(ctx, `SELECT `+nodeCols+` FROM nodes n
-		JOIN node_grants g ON g.node_id=n.id AND g.org_id=? ORDER BY n.name, n.id`, org))
+	rows, err := s.q.QueryContext(ctx, `SELECT `+nodeCols+`, g.key_hold, g.grant_hold FROM nodes n
+		JOIN node_grants g ON g.node_id=n.id AND g.org_id=? ORDER BY n.name, n.id`, org)
+	return scanNodesWith(rows, err, func(n *Node) []any { return []any{&n.KeyHold, &n.GrantHeld} })
 }
 
 // AllNodes lists every node of the box, ordered by name (then id).
@@ -783,6 +790,12 @@ func (s *Store) AllNodes(ctx context.Context) ([]Node, error) {
 }
 
 func scanNodes(rows *sql.Rows, err error) ([]Node, error) {
+	return scanNodesWith(rows, err, nil)
+}
+
+// scanNodesWith is scanNodes of rows with the columns extra gives after
+// nodeCols.
+func scanNodesWith(rows *sql.Rows, err error, extra func(*Node) []any) ([]Node, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -792,7 +805,11 @@ func scanNodes(rows *sql.Rows, err error) ([]Node, error) {
 		var n Node
 		var disks, gpus string
 		var seen int64
-		if err := rows.Scan(&n.ID, &n.Name, &n.Arch, &n.Location, &n.Availability, &n.CPUs, &n.MemoryMB, &disks, &gpus, &seen, &n.PublicKey, &n.KeyID); err != nil {
+		dst := []any{&n.ID, &n.Name, &n.Arch, &n.Location, &n.Availability, &n.CPUs, &n.MemoryMB, &disks, &gpus, &seen, &n.PublicKey, &n.KeyID}
+		if extra != nil {
+			dst = append(dst, extra(&n)...)
+		}
+		if err := rows.Scan(dst...); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(disks), &n.Disks); err != nil {

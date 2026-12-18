@@ -110,7 +110,7 @@ func (s *Service) boxIngress(ctx context.Context, tx *store.Store) (*settings.Sn
 	if err != nil {
 		return nil, "", err
 	}
-	return box, ingressNodeID(box, nodes), nil
+	return box, ingressNodeID(box, platformGranted(nodes)), nil
 }
 
 // pinnedSubnet is a subnet a network pins: the network's name in its

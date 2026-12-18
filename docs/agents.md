@@ -1853,7 +1853,7 @@ the platform").
 | `audit.accepted` | info | organisation | The check finds nothing wrong any more. It says whether an operator accepted the break, or whether what was found went away by itself, which is worth asking about. |
 | `audit.box_broken` | critical | box | The same for the platform's log, the signing keys, or what all logs share. Of the organisations it says only how many have a problem in their own log, and of what is foreign in the database only how many of which kind: the Platform audit page and `sheerglass platform audit verify` name them. |
 | `audit.box_accepted` | info | box | The same, once it is over. |
-| `node.key_changed` | warning | organisation | A node the organisation uses has a new key; each organisation granted it hears. Critical when it re-registered with a token of another organisation's, and this organisation's owners must approve the key (`sheerglass nodes approve-key`) before the node is sent anything. |
+| `node.key_changed` | warning | organisation | A node the organisation uses has a new key; each organisation granted it hears. Critical when it re-registered with a token of another organisation's, or an operator granted the organisation a node that another organisation's token registered, and this organisation's owners must approve the key (`sheerglass nodes approve-key`) before the node is sent anything of theirs. |
 | `encryption.scrub_pending` | warning | box | The state database still holds plain text from before v0.20.0: once a day until a start has scrubbed it. It says when a start tries again, the command that does it now, and how long the control plane then pauses (apps don't). Running it is your person's. |
 | `upgrade.plain_backups` | warning | box | Older upgrade backups on the box still hold the state database as plain text with a copy of the master key: once, while they are there. `sudo sheerglassd check-recovery-key`, with the recovery key at hand, encrypts them; that is your person's to run. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
@@ -2147,7 +2147,10 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
   is refused and names `platform nodes grant`. `platform nodes` lists
   every node with every organisation it serves (only an operator sees
   this: an organisation's own views never name the others sharing its
-  node). `grant` lets one more organisation use a node; granting a node
+  node). `grant` lets one more organisation use a node, once an owner of
+  it approves the node's key (`nodes approve-key`; not needed when that
+  organisation's join token registered the node): tell the operator's
+  person that the organisation's owners must do it. Granting a node
   to a second organisation is refused (409) until the node's agent is
   upgraded to this release (it says `rename=1` when it polls), since an
   older agent cannot keep two organisations' backups apart. It is refused
@@ -2281,7 +2284,8 @@ token makes a new node and grants it to the organisation it was minted
 in; an operator grants it to more organisations, or takes it away, with
 `sheerglass platform nodes grant <node> <org>` and
 `sheerglass platform nodes revoke <node> <org>` (see Operators: the
-platform). An organisation's apps go only to the nodes granted to it.
+platform). An organisation's apps go only to the nodes granted to it, and
+not to one whose key it has yet to approve (`key_approval` on the node).
 
 **Where an app runs.** An app runs on one node. A deploy, a run and a job
 keep it on the node it runs on now while every service's `placement`
@@ -2662,12 +2666,27 @@ What an operator does:
   key. The new key is the token's organisation's to trust: on a node granted
   to other organisations too, an owner of each must approve it
   (`sheerglass nodes approve-key <node> <key-id>`, or the Nodes page) before
-  anything is sealed or sent to the node. Until then it runs on as it last
-  applied, its assignment poll and every deploy to it answer 409 naming the
-  command, and `status` has a `node-key-held` warning (`key_approval` on the
-  node). Never approve a key for your person: approving is theirs, and an
-  agent is refused it. A re-registration without a key, of a node that had
-  one, is refused.
+  anything is sealed or sent to the node. Until then the whole node waits,
+  for every organisation with apps there: it runs on as it last applied, its
+  assignment poll and every deploy to it answer 409 naming the command, runs
+  queued for it fail, and `status` has a `node-key-held` warning
+  (`key_approval` on the node). Only each organisation's approval ends that
+  while it has apps there; one with nothing there an operator can revoke.
+  Never approve a key for your person: approving is theirs, and an agent is
+  refused it. A re-registration without a key, of a node that had one, is
+  refused.
+- **A node granted by an operator waits for your person's approval** of its
+  key (`none` for a node with no key), unless your organisation's own join
+  token registered it: `status` warns `node-key-held`, the node lists
+  `key_approval`, and `node.key_changed` (critical) is raised. Meanwhile none
+  of the organisation's apps is placed there (a deploy that only that node
+  fits answers 409 with the command), and nothing of the organisation's is
+  sealed or sent to it; the node goes on for the others. Ask your person
+  whether they asked for the node before they approve.
+- **What a waiting node gets of the organisation that hasn't approved it:**
+  the stop of its runs (an id alone), nothing else (no log read, volume copy,
+  backup or import request, registry login or audit head). Its reports and
+  the results of what it already runs are still taken.
 - **`state.db` is encrypted with the master key.** A server whose master key
   isn't its database's refuses to start and changes nothing ("The master key
   is missing" in install.md). It protects secrets against a copy of the

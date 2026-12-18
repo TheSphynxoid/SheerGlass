@@ -512,15 +512,23 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 // pendingImports lists the imports of nc's node not yet reported (at
 // most requestTTL old), oldest first, as requests naming each app by its
 // data name (dataNames, nodeDataNames's lookup): the node's jobs do. An
-// import of an app that is gone is left out.
+// import of an app that is gone is left out, and so is one of an
+// organisation whose approval of node's key is awaited (unheldOrgs).
 func (s *Server) pendingImports(ctx context.Context, dataNames func(ctx context.Context, org, app string) (string, bool, error),
-	nc *store.NodeScoped) ([]BackupRequest, error) {
+	nc *store.NodeScoped, node string) ([]BackupRequest, error) {
 	rows, err := nc.PendingImports(ctx, time.Now().Add(-requestTTL))
+	if err != nil {
+		return nil, err
+	}
+	_, held, err := s.unheldOrgs(ctx, node, distinctOrgs(rows))
 	if err != nil {
 		return nil, err
 	}
 	var out []BackupRequest
 	for _, r := range rows {
+		if held[r.Org] {
+			continue
+		}
 		var im backup.ImportSpec
 		if err := json.Unmarshal([]byte(r.Spec), &im); err != nil {
 			return nil, fmt.Errorf("import %s: spec: %w", r.ID, err)

@@ -63,6 +63,11 @@ var errGrantsMoved = errors.New("the organisations a node is granted to changed 
 // organisation's containers from the node. A revoke is refused while the
 // organisation has fragments there (RevokeNodeGrant), so this is a store
 // out of step; the refusal names no organisation.
+// errHeldFragments is compose's refusal of a node holding fragments of an
+// organisation whose grant awaits its approval of the node's key: nothing of
+// that organisation's is sealed or sent to the node.
+var errHeldFragments = errors.New("the node holds apps of an organisation that has not approved its key; it is not composed until an owner of that organisation approves it")
+
 var errUngrantedFragments = errors.New("the node holds apps of an organisation it is not granted to; it is not composed until an operator grants it again")
 
 // errDuplicateName is compose's refusal of a node whose apps' fragments
@@ -352,7 +357,17 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 // whatever its name, so the tunnel token and the log collector never reach
 // it.
 func (s *Service) boxNodes(ctx context.Context) ([]store.Node, error) {
-	return s.st.Nodes(ctx, s.settings.DefaultOrg())
+	nodes, err := s.st.Nodes(ctx, s.settings.DefaultOrg())
+	return platformGranted(nodes), err
+}
+
+// platformGranted is those of nodes (the default organisation's) whose grant
+// does not await the default organisation's approval of their key
+// (grantHold): the box's platform, and the tunnel token with it, goes only
+// there. A hold of a re-registration keeps the node where it is: nothing is
+// sealed to it at all until it is approved.
+func platformGranted(nodes []store.Node) []store.Node {
+	return slices.DeleteFunc(nodes, func(n store.Node) bool { return n.GrantHeld })
 }
 
 // platformNodes is those of nodes that are granted to the default
@@ -364,6 +379,7 @@ func (s *Service) platformNodes(ctx context.Context, st *store.Store, nodes []st
 	if err != nil {
 		return nil, err
 	}
+	def = platformGranted(def)
 	return slices.DeleteFunc(slices.Clone(nodes), func(n store.Node) bool {
 		return !slices.ContainsFunc(def, func(d store.Node) bool { return d.ID == n.ID })
 	}), nil
@@ -496,6 +512,12 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			return nil, nil, fmt.Errorf("assignment of %s: %w", nodeID, errUngrantedFragments)
 		}
 	}
+	// Nor is anything composed of an organisation whose grant awaits its
+	// approval of the node's key (grantHold): it never gets there.
+	grantHeld, err := tx.NodeGrantHolds(ctx, nodeID)
+	if err != nil {
+		return nil, nil, err
+	}
 	rolling, err := node.Rolling(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -545,6 +567,9 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 		}
 		if len(p.apps) == 0 {
 			continue
+		}
+		if _, ok := grantHeld[org]; ok {
+			return nil, nil, fmt.Errorf("assignment of %s: %w", nodeID, errHeldFragments)
 		}
 		if _, ok := in.orgs[org]; !ok {
 			return nil, nil, fmt.Errorf("assignment of %s: %w", nodeID, errGrantsMoved)

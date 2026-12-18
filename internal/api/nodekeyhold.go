@@ -22,8 +22,23 @@ import (
 // the node must have an owner approve it (ApproveNodeKey). Until each has,
 // nothing at all is sealed to the node, nor sent to it in the clear
 // (store.ErrKeyHeld): it gets no new assignment, run or registry login and
-// runs on as it last applied. A re-registration with no key, of a node that
-// had one, is refused.
+// runs on as it last applied, for every organisation with apps there. A
+// re-registration with no key, of a node that had one, is refused.
+//
+// A grant is the other way to a node's key: an operator's grant of a node to
+// an organisation is held for that organisation's approval of the node's key
+// as it is (or of its having none) unless that organisation's own join token
+// registered the node (grantHold). Until an owner approves it, none of its
+// apps is placed on the node (resolve.Place), nothing of its is composed
+// there (compose fails closed on such fragments), and the node is sent
+// nothing of its (unheldOrgs); the node goes on for the other organisations.
+// A move grants its target the app's nodes unheld: an owner of the target
+// makes it, and the app runs there already.
+//
+// While an organisation's approval is awaited, of either kind, what the node
+// is sent of that organisation is only the stop of a run (unheldOrgs). What
+// the node sends (its reports, and the results of what it runs) is still
+// taken.
 //
 // Every change of a node's key is audited in the platform log and in the log
 // of every organisation granted the node, and raises node.key_changed to
@@ -109,6 +124,19 @@ func keyChangedEvent(org string, c keyChange) notify.Event {
 	return e
 }
 
+// grantHeldEvent is node.key_changed for org, critical: node (nodeID) was
+// granted to org, and its key, hold, awaits the approval of an owner of org.
+func grantHeldEvent(org, nodeID, node, hold string) notify.Event {
+	what := "its key " + hold + ", which another organisation's join token registered"
+	if hold == store.NoKeyHold {
+		what = "it with no key, so that values would reach it in the clear"
+	}
+	return notify.Event{Kind: notify.NodeKeyChanged, Org: org, Node: nodeID, NodeName: node, Subject: hold, Severity: notify.Critical,
+		Body: fmt.Sprintf("Node %s was granted to this organisation. None of its apps is placed on it, and nothing of its is sealed or sent to it, "+
+			"until an owner approves %s: if you asked for the node, run `sheerglass nodes approve-key %s %s` or use the Nodes page. "+
+			"If you didn't, don't approve it, and tell the box's operators.", node, what, node, hold)}
+}
+
 func keyText(id string) string {
 	if id == "" {
 		return ""
@@ -149,7 +177,6 @@ func (s *Service) ApproveNodeKey(ctx context.Context, a Actor, node, keyID strin
 		return serviceErr(KindInvalid, "key_id is required: the key id the approval is for")
 	}
 	var nodeID string
-	var rest int
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
 		id, err := tx.NodeIDByName(ctx, node)
 		if errors.Is(err, store.ErrNotFound) {
@@ -180,7 +207,7 @@ func (s *Service) ApproveNodeKey(ctx context.Context, a Actor, node, keyID strin
 			return err
 		}
 		delete(holds, a.Org)
-		rest = len(holds)
+		rest := len(holds)
 		log := s.log.In(tx)
 		if _, err := log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "node.key_approve", Target: id,
 			Data: map[string]any{"node": node, "key_id": keyID}}); err != nil {
@@ -196,14 +223,40 @@ func (s *Service) ApproveNodeKey(ctx context.Context, a Actor, node, keyID strin
 	if err != nil {
 		return err
 	}
-	if rest == 0 {
-		// Sealed to the key now; a failure is retried by the node's next
-		// poll, which seals before it serves.
-		if err := s.resealNode(ctx, nodeID); err != nil {
-			LogInternal("api", fmt.Errorf("node %s: reseal after its key was approved: %w", node, err))
-		}
+	// Sealed to the key now, once nothing awaits; a failure is retried by
+	// the node's next poll, which seals before it serves. A hold that is
+	// left (another organisation's) is said by Status.
+	if err := s.resealNode(ctx, nodeID); err != nil && !errors.Is(err, store.ErrKeyHeld) {
+		LogInternal("api", fmt.Errorf("node %s: reseal after its key was approved: %w", node, err))
 	}
 	return nil
+}
+
+// keyHeldWhy is the failure of a run of an organisation that has not approved
+// its node's key: the run is never sent to the node.
+const keyHeldWhy = "the node's key awaits this organisation's approval, and nothing of this organisation's is sent to it until an owner approves it"
+
+// unheldOrgs is orgs (organisations granted node nodeID) less those whose
+// approval of the node's key is awaited, a re-registration's or a grant's:
+// what the node is sent of an organisation (its log reads, volume copies,
+// backup and import requests, registry logins and audit heads) is sent only
+// of these. A stop of a run is sent whatever the hold: it names the run's id
+// alone, and keeps a run that the organisation stopped from going on.
+func (s *Service) unheldOrgs(ctx context.Context, nodeID string, orgs []string) ([]string, map[string]bool, error) {
+	holds, err := s.st.NodeKeyHolds(ctx, nodeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	held := map[string]bool{}
+	out := make([]string, 0, len(orgs))
+	for _, o := range orgs {
+		if _, ok := holds[o]; ok {
+			held[o] = true
+			continue
+		}
+		out = append(out, o)
+	}
+	return out, held, nil
 }
 
 // heldNodeWarnings are Status's warnings of org's nodes whose key awaits an
@@ -219,14 +272,27 @@ func (s *Service) heldNodeWarnings(ctx context.Context, org string, nodes []Node
 		if len(holds) == 0 {
 			continue
 		}
+		grantHolds, err := s.st.NodeGrantHolds(ctx, n.ID)
+		if err != nil {
+			return nil, err
+		}
 		if id, ok := holds[org]; ok {
+			if _, ok := grantHolds[org]; ok {
+				out = append(out, Warning{Kind: WarnNodeKeyHeld, Key: n.Name, Message: "Node " + n.Name + " was granted to this organisation, and its key (" + id +
+					") awaits this organisation's approval: none of its apps is placed on it, and nothing of its is sealed or sent to it, until then. " +
+					"If you asked for the node, run `sheerglass nodes approve-key " + n.Name + " " + id + "`; if you didn't, don't, and tell the box's operators"})
+				continue
+			}
 			out = append(out, Warning{Kind: WarnNodeKeyHeld, Key: n.Name, Message: "Node " + n.Name + " re-registered with a new key (" + id +
-				") that awaits this organisation's approval; it is sent nothing until then. If the change was yours, run `sheerglass nodes approve-key " +
-				n.Name + " " + id + "`; if it wasn't, don't, and tell the box's operators"})
+				") that awaits this organisation's approval; nothing is sealed to it or sent to it until then, for any organisation with apps there. " +
+				"If the change was yours, run `sheerglass nodes approve-key " + n.Name + " " + id + "`; if it wasn't, don't, and tell the box's operators"})
 			continue
 		}
+		if len(holds) == len(grantHolds) {
+			continue // another organisation's grant awaits it: the node goes on for this one
+		}
 		out = append(out, Warning{Kind: WarnNodeKeyHeld, Key: n.Name, Message: "Node " + n.Name +
-			" re-registered with a new key that awaits approval; it is sent nothing until then"})
+			" re-registered with a new key that awaits another organisation's approval; nothing is sealed to it or sent to it until then"})
 	}
 	return out, nil
 }

@@ -631,6 +631,16 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 			if !slices.Contains(gs, a.Org) {
 				return errDeployRetry{msg: fmt.Sprintf("node %s is no longer granted to this organisation; deploy again", nodeNames[nodeID])}
 			}
+			// Nor does it await this organisation's approval of its key,
+			// as a grant made again since may (grantHold).
+			holds, err := tx.NodeKeyHolds(ctx, nodeID)
+			if err != nil {
+				return err
+			}
+			if h, ok := holds[a.Org]; ok {
+				return errDeployRetry{msg: fmt.Sprintf("node %s awaits this organisation's approval of its key %s: nothing of this organisation's is placed on it "+
+					"until an owner approves it with `sheerglass nodes approve-key %s %s`", nodeNames[nodeID], h, nodeNames[nodeID], h)}
+			}
 		}
 		// Another organisation's deploy committed since the check above may
 		// have taken a host or a subnet.
@@ -696,6 +706,7 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		if err != nil {
 			return err
 		}
+		defNodes = platformGranted(defNodes)
 		box.conf, box.deployment, box.telemetry = cur.Ingress, depID, telemetryNode(cur, defNodes)
 		if a.Org != s.settings.DefaultOrg() {
 			// Another organisation's deploy is no deployment of the box's

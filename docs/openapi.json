@@ -2054,7 +2054,7 @@
             "type": "string"
           },
           "key_approval": {
-            "description": "KeyApproval is the id of the key the node re-registered with when it awaits this organisation's approval (\"none\" for no key): nothing is sealed or sent to the node until an owner approves it (POST /v1/org/nodes/{node}/approve-key). Empty when none is awaited.",
+            "description": "KeyApproval is the id of the node's key when it awaits this organisation's approval (\"none\" for no key): the node re-registered with it, or was granted to the organisation with it. None of the organisation's apps is placed on the node, and nothing of its is sealed or sent to it, until an owner approves it (POST /v1/org/nodes/{node}/approve-key). Empty when none is awaited.",
             "type": "string"
           },
           "last_seen": {
@@ -9868,7 +9868,7 @@
     },
     "/v1/org/nodes/{node}/approve-key": {
       "post": {
-        "description": "Only an owner who is a member, never an agent. Until every organisation granted the node approves its key, nothing is sealed or sent to it.",
+        "description": "Only an owner who is a member, never an agent. Until the organisation approves, none of its apps is placed on the node and nothing of its is sealed or sent to it; a re-registered key keeps the whole node waiting until every organisation with apps there has approved it.",
         "operationId": "ApproveNodeKey",
         "parameters": [
           {
@@ -9905,7 +9905,7 @@
             "description": "An error."
           }
         },
-        "summary": "Approve the key a node re-registered with, so that the organisation's secrets are sealed to it.",
+        "summary": "Approve a node's key (one it re-registered with, or the key of a node granted to the organisation), so that the organisation's secrets are sealed to it.",
         "tags": [
           "org"
         ],

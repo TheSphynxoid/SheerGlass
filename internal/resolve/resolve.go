@@ -303,8 +303,13 @@ func home(app *spec.App, nodes []store.Node, current []string) (store.Node, bool
 			continue
 		}
 		fits := true
+		// Whether it fits, held or not: an app on a node that awaits the
+		// organisation's approval stays there, and its deploy is refused
+		// with the hold (Place), never moved to another node.
+		free := n
+		free.KeyHold = ""
 		for _, s := range app.Services {
-			if _, err := Place(s.Placement, []store.Node{n}); err != nil {
+			if _, err := Place(s.Placement, []store.Node{free}); err != nil {
 				fits = false
 				break
 			}
