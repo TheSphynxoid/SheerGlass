@@ -217,8 +217,24 @@ The `chown` matters: `init` ran as root, and `sheerglassd` runs as
 **The state database is encrypted with the master key.** Secrets, env values,
 specs, settings, audit details, run commands and outputs, and text that came
 from outside are encrypted in `/var/lib/sheerglassd/state.db`. The database and
-the master key together give everything. A copy of the database alone still
-shows:
+the master key together give everything.
+
+**What encryption at rest protects, and what it doesn't.** It protects the
+secrets against:
+
+- a copy of the database without its master key (a stolen backup of
+  `state.db`, a copy of the file on its own);
+- a copy of the whole state folder, or of the disk, of a box whose master key
+  is bound to a TPM (`bind-key`, below): the key is then not in the folder.
+
+It doesn't protect them against:
+
+- the control plane itself: code that runs as the server's user (`sheerglass`)
+  holds the master key and can open every organisation's secrets;
+- on a box whose key is not bound to a TPM (the default), a copy of the whole
+  state folder or of the disk: `master.key` is in it, beside the database.
+
+A copy of the database alone still shows:
 
 - names, times, states and sizes: of organisations, accounts, apps, nodes and
   secrets, with their email addresses, client addresses, host names, image

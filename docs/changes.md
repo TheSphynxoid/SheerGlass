@@ -20,6 +20,10 @@ release you know. The whole story of a release is in
   whose cause is known; on the box, `sheerglassd audit-accept`. See "The audit
   log's signatures" in install.md.
 - The state database, its backups and the upgrade's backups are encrypted.
+  That protects secrets against a copy of the database without its key, and
+  against a copy of the whole state folder only where the master key is bound
+  to a TPM; not against the control plane itself, nor, without the TPM, against
+  a copy of the state folder. Promise your person no more than that.
   New: `sheerglass platform encryption [--json]` (operators) says what is
   encrypted, what is left to do, and the command on the box that finishes
   each. `sheerglass status` warns operators when old plain text is still in

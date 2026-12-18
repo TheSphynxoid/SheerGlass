@@ -2670,9 +2670,16 @@ What an operator does:
   one, is refused.
 - **`state.db` is encrypted with the master key.** A server whose master key
   isn't its database's refuses to start and changes nothing ("The master key
-  is missing" in install.md). Pages written before this version may still hold
-  old values (see follow-ups.md). The encryption keeps the state from being
-  read, not from being written: whoever can write the state folder, or the
+  is missing" in install.md). It protects secrets against a copy of the
+  database without its key, and against a copy of the whole state folder only
+  on a box whose master key is bound to a TPM (`bind-key`). It doesn't protect
+  them against the control plane itself (code running as the server's user
+  opens every organisation's secrets), nor, without that binding, against a
+  copy of the state folder, where `master.key` sits beside the database. Don't
+  tell your person more than that. Pages written before this version are
+  written anew by the first start, or a later one if that failed
+  (`scrub-pending`). The encryption keeps the state from being read, not from
+  being written: whoever can write the state folder, or the
   state repository, can take control of SheerGlass (see install.md).
 
 Switching the private listener to TLS only, in this order (each step can be
