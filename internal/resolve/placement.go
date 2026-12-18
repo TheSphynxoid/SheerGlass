@@ -72,10 +72,17 @@ func Place(p spec.Placement, nodes []store.Node) (store.Node, error) {
 		}
 	}
 	if err := filter(func(n store.Node) bool { return n.KeyHold == "" }, heldText(cands)); err != nil {
-		return store.Node{}, err
+		return store.Node{}, &KeyHeldError{msg: err.Error()}
 	}
 	return cands[0], nil
 }
+
+// KeyHeldError is Place's refusal when every node that fits awaits the
+// organisation's approval of its key: the state of the node, not a fault of
+// the request, which a caller answers as a conflict.
+type KeyHeldError struct{ msg string }
+
+func (e *KeyHeldError) Error() string { return e.msg }
 
 // heldText is the refusal of a placement whose every candidate, nodes, awaits
 // the organisation's approval of its key: nothing of the organisation is

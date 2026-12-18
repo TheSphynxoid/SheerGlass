@@ -468,6 +468,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		Nodes: nodes, Current: current, Names: nm, Sizes: snap.Sizes, Vault: s.vault.Source(sc), DataDriver: s.data,
 		Data: dataID, PlatformEnv: platformEnv(snap, a.Org, app),
 	})
+	if held := new(resolve.KeyHeldError); errors.As(err, &held) {
+		// A node's state, as for every other organisation on it
+		// (store.ErrKeyHeld): a conflict, not a bad request.
+		return failKind(KindConflict, err.Error())
+	}
 	if err != nil {
 		return fail(err.Error())
 	}

@@ -218,3 +218,31 @@ func hasWarning(ws []Warning, kind string) bool {
 	}
 	return false
 }
+
+// A deploy to a node whose re-registered key awaits an approval is refused
+// alike for every organisation, the one that must approve it included: a
+// conflict (409, exit 5) that names the command.
+func TestHeldNodeRefusalIsOneConflict(t *testing.T) {
+	f, acme := sharedKeyedNode(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	k2, err := seal.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, acme.ID, "box", "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewClient(f.http.URL, "").Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, seal.EncodePublic(k2.Public)); err != nil {
+		t.Fatal(err)
+	}
+	const spec = "name: fresh\nservices:\n  web:\n    image: nginx:1.27\n"
+	for name, orgID := range map[string]string{"the organisation that must approve": org, "the token's organisation": acme.ID} {
+		_, err := svc.Deploy(ctx, OwnerActor(orgID, SourceCLI), "fresh", DeployRequest{Spec: spec})
+		var se *ServiceError
+		if !errors.As(err, &se) || se.Kind != KindConflict || !strings.Contains(se.Message, "approve-key box") {
+			t.Errorf("%s: deploy = %v, want a conflict naming approve-key", name, err)
+		}
+	}
+}
