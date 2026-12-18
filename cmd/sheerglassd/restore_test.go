@@ -314,7 +314,20 @@ func TestRestoreChecksTheKeyWithTheRepositoryPassword(t *testing.T) {
 				t.Errorf("files left: %v", es)
 			}
 			if _, err := b.restore(t, encode(master), "-repo", "r", "-repo-password-file", pwFile); err != nil {
-				t.Errorf("the right recovery key: %v", err)
+				t.Fatalf("the right recovery key: %v", err)
+			}
+			if upgraded {
+				return
+			}
+			// The restore encrypted a snapshot from before v0.20.0: it
+			// scrubbed it too, as the first start may not.
+			st, err := openBoxState(t, b.state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if sc, err := st.ScrubState(context.Background()); err != nil || sc.Pending {
+				t.Errorf("the restored database still holds plain text of before v0.20.0: %+v %v", sc, err)
 			}
 		})
 	}

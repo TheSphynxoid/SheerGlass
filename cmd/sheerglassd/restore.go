@@ -212,6 +212,21 @@ func checkRestoredVault(ctx context.Context, dbPath string, master []byte, org s
 		return "", fmt.Errorf("open the restored database: %w", err)
 	}
 	defer st.Close()
+	checked, err := checkVault(ctx, st, dbPath, master, org)
+	if err != nil || !st.EncryptedNow() {
+		return checked, err
+	}
+	// A snapshot from before v0.20.0, encrypted by this open: its old plain
+	// text is scrubbed now, as the server's first start may leave it (an
+	// update's start scrubs only what it encrypted itself).
+	if err := st.Scrub(ctx, true, nil); err != nil {
+		return checked + "; the plain text of before v0.20.0 it held is left to the server's next start (or `sudo -u sheerglass sheerglassd scrub`): " + err.Error(), nil
+	}
+	return checked + "; the plain text of before v0.20.0 it held was removed", nil
+}
+
+// checkVault is checkRestoredVault's check, on the opened st.
+func checkVault(ctx context.Context, st *store.Store, dbPath string, master []byte, org string) (string, error) {
 	log := newLog(st, filepath.Dir(dbPath), master)
 	vault := secrets.New(log)
 	snap, err := settings.NewStore(vault, log).Snapshot(ctx, systemSettings(st, org))
