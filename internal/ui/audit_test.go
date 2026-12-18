@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 )
 
 // addAudit appends an entry with the given source.
@@ -250,5 +252,36 @@ func TestAuditHeadDownload(t *testing.T) {
 	}
 	if b := getPage(t, f, "/audit"); !strings.Contains(b, `href="/audit/head"`) {
 		t.Error("the page has no download")
+	}
+}
+
+// A log intact since a break that an operator accepted is never shown Intact
+// alone: the Audit page names the break, when it was accepted and its first
+// bad entry, and so does the operators' page. (The fixture's log isn't
+// signed, so the check's result is the one the page keeps for the head.)
+func TestAcceptedBreakNeverHidden(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
+	head, err := f.svc.Audit(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), api.AuditQuery{Newest: true, Limit: 1})
+	if err != nil || len(head) != 1 {
+		t.Fatal(head, err)
+	}
+	accepted := time.Date(2026, 12, 16, 9, 30, 0, 0, time.UTC)
+	f.ui.verify.put(fixtureOrg, verified{head[0].Seq, head[0].Hash, logState{state: "intact", at: time.Now(),
+		breaks: []api.AuditBreak{{At: accepted, FirstBad: 3}}}})
+	b := getPage(t, f, "/audit")
+	for _, want := range []string{">Intact since a break<", "Intact since the break accepted on 2026-12-16 09:30 UTC", "Breaks that an operator accepted",
+		"This log was broken from entry #3 on."} {
+		if !strings.Contains(b, want) {
+			t.Errorf("the Audit page has no %q", want)
+		}
+	}
+	if strings.Contains(b, ">Intact<") {
+		t.Error("the Audit page shows Intact alone for a log with an accepted break")
+	}
+	c := auditCheckProps(&api.PlatformAuditVerify{State: "intact", CheckedAt: accepted, Breaks: []api.PlatformAuditBreak{{At: accepted, By: "dana", Reason: "restored a backup"}}})
+	if c.Word == components.StatusIntact.Word || len(c.Breaks) != 1 {
+		t.Errorf("the operators' page: %q with %d breaks", c.Word, len(c.Breaks))
 	}
 }

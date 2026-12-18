@@ -50,6 +50,7 @@ type logState struct {
 	state    string // "intact", "broken" or "unknown"
 	firstBad int64
 	at       time.Time
+	breaks   []api.AuditBreak // accepted by an operator, oldest first
 }
 
 // get returns the cached state for org's head, if it is still current.
@@ -119,15 +120,18 @@ func auditHref(f pages.AuditFilters, before int64) string {
 	return "/audit?" + v.Encode()
 }
 
-// auditBadge is the badge of a log's state.
-func auditBadge(state string) (components.BadgeKind, string) {
-	switch state {
-	case "intact":
-		return components.BadgeOK, "Intact"
-	case "broken":
-		return components.BadgeErr, "Broken"
+// auditBadge is the badge of a log's state, with breaks the number of breaks
+// an operator accepted: an intact log with one is never shown Intact alone.
+func auditBadge(state string, breaks int) (components.BadgeKind, string) {
+	switch {
+	case state == "intact" && breaks > 0:
+		return components.StatusIntactSinceBreak.Badge()
+	case state == "intact":
+		return components.StatusIntact.Badge()
+	case state == "broken":
+		return components.StatusBroken.Badge()
 	}
-	return components.BadgeWarn, "Can’t be checked"
+	return components.StatusCantBeChecked.Badge()
 }
 
 // auditPage is the page, for ?app=&actor=&source=&action=&before=.
@@ -164,9 +168,21 @@ func (u *UI) auditPage(w http.ResponseWriter, r *http.Request, q *request) {
 			internalError(w, err)
 			return
 		}
-		p.ChainKind, p.ChainWord = auditBadge(s.state)
+		p.ChainKind, p.ChainWord = auditBadge(s.state, len(s.breaks))
 		p.ChainOK = s.state == "intact"
 		p.ChainNote = "Checked on " + s.at.UTC().Format("2006-01-02 15:04") + " UTC."
+		at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" }
+		for _, b := range s.breaks {
+			row := pages.AuditBreakRow{At: at(b.At), What: "The logs were signed anew, for a break that was not in this log."}
+			if b.FirstBad > 0 {
+				row.What = "This log was broken from entry #" + strconv.FormatInt(b.FirstBad, 10) + " on."
+			}
+			p.Breaks = append(p.Breaks, row)
+		}
+		switch {
+		case s.state == "intact" && len(s.breaks) > 0:
+			p.ChainNote = "Intact since the break accepted on " + at(s.breaks[len(s.breaks)-1].At) + ". " + p.ChainNote
+		}
 		switch s.state {
 		case "broken":
 			p.ChainNote += " Something is wrong from entry #" + strconv.FormatInt(s.firstBad, 10) + " on. A restored backup explains it as well as somebody changing the log. " +

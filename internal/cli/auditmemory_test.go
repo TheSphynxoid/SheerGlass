@@ -277,6 +277,11 @@ func TestWithheldEntryStillChecksTheChain(t *testing.T) {
 	if code := h.run("audit", "verify"); code != 0 || h.remembered(t) == "" {
 		t.Fatalf("exit %d, remembered %q: %s", code, h.remembered(t), h.stderr)
 	}
+	// How many were checked by their hash alone is said: a server may hold
+	// back any of them.
+	if !strings.Contains(h.stdout.String(), "1 entry of this log is held back") {
+		t.Errorf("the withheld link isn't counted: %s", h.stdout)
+	}
 	a.add(t, "owner", 2)
 	s.set(func(s *proofServer) {
 		s.lie = func(entries bool, p *api.AuditProof) {

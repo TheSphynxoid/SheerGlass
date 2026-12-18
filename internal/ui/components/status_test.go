@@ -23,7 +23,7 @@ var plainWords = map[string]BadgeKind{
 	"Checking": BadgeAccent, "Finished": BadgeOK, "Not started": BadgeErr,
 	// The encryption at rest (platform_encryption.go), and an audit entry
 	// whose encrypted part doesn't open (audit.templ).
-	"Under way": BadgeAccent, "Choice": BadgeNeutral, "Option": BadgeAccent, "Intact": BadgeOK, "Broken": BadgeErr, "Can’t be checked": BadgeWarn, "Can’t be opened": BadgeErr,
+	"Under way": BadgeAccent, "Choice": BadgeNeutral, "Option": BadgeAccent, "Can’t be opened": BadgeErr,
 }
 
 // computedBadges are the badges whose word is not written where they stand,

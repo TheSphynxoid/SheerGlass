@@ -486,6 +486,9 @@ type witness struct {
 	now                       time.Time
 	token                     string // tokenKey of the sign-in
 	reason                    string // with restart: why, where it can't be proven
+	// withheld counts the links checked by their hash alone: entries the
+	// server holds back from this reader (follow).
+	withheld *int
 }
 
 // witnessed is what a witness found. Notes are for a person, on stdout for
@@ -511,6 +514,20 @@ func (c *CLI) witness(ctx context.Context, cl *api.Client, f *flags, w witness) 
 }
 
 func (w witness) run(ctx context.Context) (out witnessed) {
+	w.withheld = new(int)
+	defer func() {
+		// A server may hold back any entry: how many it did is said, as
+		// those were checked by the chain alone, not by what they say or
+		// which organisation's they are.
+		if n := *w.withheld; n > 0 && w.entries {
+			what := fmt.Sprintf("%d entries of this log are", n)
+			if n == 1 {
+				what = "1 entry of this log is"
+			}
+			out.notes = append(out.notes, what+" held back from this sign-in: this computer checked that their hashes continue the chain, "+
+				"not what they say or that they are this organisation's. Someone who may read the whole log checks that.")
+		}
+	}()
 	mem, merr := readAuditMemory(w.path)
 	if merr != nil && w.base == nil {
 		out.warning = fmt.Sprintf("this computer's memory of audit logs, %s, can't be read (%v), so nothing was compared, and it was left as it is", w.path, merr)
@@ -673,6 +690,7 @@ func (w witness) run(ctx context.Context) (out witnessed) {
 			h.Hash = audit.GenesisHash
 		}
 		walk = true
+		*w.withheld = 0 // the walk reads again what the try read
 	case newest.Seq < was.head.Seq:
 		return refuse("the audit log ends at entry %d, but %s. A backup of the server's database that was put back explains this, "+
 			"and so does somebody removing entries. Ask an operator of this server%s", newest.Seq, saw(), wentBackSays(top, org, newest.Seq+1, was.head.Seq))
@@ -782,7 +800,11 @@ func (w witness) follow(ctx context.Context, h, newest *audit.Head, needed bool)
 			}
 			// An entry whose text the server holds back from this reader
 			// links the chain by its hash alone.
-			if w.entries && !(k.Withheld && k.Entry == "" && k.Salt == "") {
+			withheld := k.Withheld && k.Entry == "" && k.Salt == ""
+			if withheld && w.withheld != nil {
+				*w.withheld++
+			}
+			if w.entries && !withheld {
 				pl := audit.ProofLink{Link: audit.Link{Seq: k.Seq, Content: k.Content}, Salt: k.Salt, Entry: k.Entry}
 				if err := pl.Check(h.Org); err != nil {
 					return at, err

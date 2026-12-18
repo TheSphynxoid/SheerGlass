@@ -71,6 +71,13 @@ var (
 	StatusStale      = Status{BadgeWarn, "Stale"}
 	StatusNeverRun   = Status{BadgeWarn, "Never run"}
 
+	// An audit log, as its check found it. A log intact since a break that an
+	// operator accepted never shows Intact alone.
+	StatusIntact           = Status{BadgeOK, "Intact"}
+	StatusIntactSinceBreak = Status{BadgeWarn, "Intact since a break"}
+	StatusBroken           = Status{BadgeErr, "Broken"}
+	StatusCantBeChecked    = Status{BadgeWarn, "Can’t be checked"}
+
 	// A setting, or a resource's backup.
 	StatusOn  = Status{BadgeOK, "On"}
 	StatusOff = Status{BadgeNeutral, "Off"}
@@ -112,6 +119,7 @@ var Statuses = []Status{
 	StatusOnline, StatusOffline, StatusLoggedIn, StatusNotLoggedIn,
 	StatusNearlyFull, StatusValid, StatusExpiresSoon, StatusExpired, StatusNewest, StatusUpdateAvailable,
 	StatusProtected, StatusOnBoxOnly, StatusUnverified, StatusStale, StatusNeverRun,
+	StatusIntact, StatusIntactSinceBreak, StatusBroken, StatusCantBeChecked,
 	StatusOn, StatusOff,
 	StatusInUse, StatusNotInUse, StatusUnused, StatusAssigned, StatusNotManaged,
 	StatusVerified, StatusNotVerified, StatusWaitingForCode, StatusConfirmed, StatusNotConfirmed,

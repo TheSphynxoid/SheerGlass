@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -140,13 +141,7 @@ func (c *CLI) auditVerify(ctx context.Context, args []string) error {
 
 // printAuditState prints the accepted breaks, and what an intact log proves.
 func (c *CLI) printAuditState(v *api.AuditVerifyResponse) {
-	for _, b := range v.Breaks {
-		if b.FirstBad > 0 {
-			fmt.Fprintf(c.Stdout, "! An operator accepted a break of this log on %s: it was broken from entry %d on.\n", when(b.At), b.FirstBad)
-		} else {
-			fmt.Fprintf(c.Stdout, "! An operator had the logs signed anew on %s, for a break that was not in this log.\n", when(b.At))
-		}
-	}
+	printAuditBreaks(c.Stdout, v.Breaks)
 	if !v.Verified {
 		return
 	}
@@ -157,6 +152,18 @@ func (c *CLI) printAuditState(v *api.AuditVerifyResponse) {
 			what = "the last accepted break"
 		}
 		fmt.Fprintf(c.Stdout, "Entries 1 to %d were there before %s: the check proves that they have not changed since then, not before.\n", v.OldEntries, what)
+	}
+}
+
+// printAuditBreaks prints one line for each break an operator accepted: an
+// intact log never hides one.
+func printAuditBreaks(out io.Writer, breaks []api.AuditBreak) {
+	for _, b := range breaks {
+		if b.FirstBad > 0 {
+			fmt.Fprintf(out, "! An operator accepted a break of this log on %s: it was broken from entry %d on.\n", when(b.At), b.FirstBad)
+		} else {
+			fmt.Fprintf(out, "! An operator had the logs signed anew on %s, for a break that was not in this log.\n", when(b.At))
+		}
 	}
 }
 

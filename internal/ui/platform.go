@@ -490,7 +490,7 @@ func (u *UI) platformAcceptAudit(w http.ResponseWriter, r *http.Request, q *requ
 func auditCheckProps(v *api.PlatformAuditVerify) pages.AuditCheck {
 	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" }
 	c := pages.AuditCheck{LogID: v.LogID, ProblemsID: v.ProblemsID, CheckedAt: at(v.CheckedAt), Foreign: v.Foreign, Locked: v.Locked, Worded: v.FromUpdate, Hint: v.Hint}
-	c.Kind, c.Word = auditBadge(v.State)
+	c.Kind, c.Word = auditBadge(v.State, len(v.Breaks))
 	if !v.LastIntact.IsZero() && v.State != "intact" {
 		c.LastIntact = at(v.LastIntact)
 	}

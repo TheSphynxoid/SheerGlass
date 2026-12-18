@@ -93,6 +93,13 @@ func (c *CLI) status(ctx context.Context, args []string) error {
 		fmt.Fprintln(c.Stdout, marked(termLine(oneLineCell(msg)), true))
 	}
 
+	// An accepted break of the audit log is said wherever the log is, even
+	// while it is intact since: within what is left of the deadline, and
+	// only for a token that may check the whole log.
+	if v, err := verifyAudit(sctx, cl); err == nil {
+		printAuditBreaks(c.Stdout, v.Breaks)
+	}
+
 	fmt.Fprintln(c.Stdout)
 	if len(st.Apps) == 0 {
 		fmt.Fprintln(c.Stdout, "no apps")

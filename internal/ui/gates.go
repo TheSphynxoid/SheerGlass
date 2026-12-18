@@ -161,7 +161,11 @@ func (o orgReader) verifyAudit(ctx context.Context) (logState, error) {
 	if err != nil {
 		return logState{}, err
 	}
-	return logState{state: string(res.State), firstBad: res.FirstBad, at: time.Now()}, nil
+	s := logState{state: string(res.State), firstBad: res.FirstBad, at: time.Now()}
+	for _, b := range res.Breaks {
+		s.breaks = append(s.breaks, api.AuditBreak{At: b.At, FirstBad: b.FirstBad})
+	}
+	return s, nil
 }
 
 // appReadNeeds are what an appReader needs on its app: the viewer's

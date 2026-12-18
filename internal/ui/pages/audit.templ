@@ -23,6 +23,12 @@ type AuditRow struct {
 	Unreadable bool
 }
 
+// AuditBreakRow is a break of the log that an operator accepted: when, and
+// what it was.
+type AuditBreakRow struct {
+	At, What string
+}
+
 // AuditProps is the Audit page. OlderHref is "" on the last page and
 // NewestHref is "" on the first.
 type AuditProps struct {
@@ -33,6 +39,9 @@ type AuditProps struct {
 	ChainWord  string
 	ChainNote  string
 	ChainOK    bool // the log checks out: no hint to look further
+	// Breaks are the breaks an operator accepted, oldest first: shown
+	// whatever the log's state now.
+	Breaks     []AuditBreakRow
 	Rows       []AuditRow
 	OlderHref  string
 	OlderSeq   int64
@@ -65,6 +74,14 @@ templ Audit(p AuditProps) {
 						{ " " }<code>sheerglass audit verify</code> shows more.
 					}
 				</p>
+				if len(p.Breaks) > 0 {
+					<p class="panel-note">Breaks that an operator accepted:</p>
+					<ul class="panel-note">
+						for _, b := range p.Breaks {
+							<li>{ b.At }: { b.What }</li>
+						}
+					</ul>
+				}
 				<p class="panel-note">Every entry is hashed with the one before it and the newest hash is signed, so a changed or removed entry shows. Somebody who takes over the server itself could still sign a false log: only a copy kept elsewhere shows that. The command line tool remembers the newest entry it saw, and <code>sheerglass audit verify</code> checks that the log only grew since. A head downloaded here does the same on another machine, with <code>--head FILE</code>.</p>
 				<p class="panel-note"><a class="btn" href="/audit/head" download>Download head</a></p>
 			</section>

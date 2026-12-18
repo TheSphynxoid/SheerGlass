@@ -95,3 +95,21 @@ func TestPlatformAuditAcceptShowsWhatCame(t *testing.T) {
 		t.Errorf("printed %s", out)
 	}
 }
+
+// A log intact since an accepted break is never said intact alone: status
+// prints each break as audit verify does.
+func TestStatusNamesAcceptedBreaks(t *testing.T) {
+	h := newHarness(t)
+	h.mux.HandleFunc("GET /v1/status", answerBody(`{}`))
+	h.mux.HandleFunc("GET /v1/audit/verify", answerBody(`{"verified":true,"state":"intact","log_id":"a","breaks":[{"at":"2026-12-16T09:30:00Z","first_bad":3}]}`))
+	if code := h.run("status"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if !strings.Contains(h.stdout.String(), "accepted a break of this log on") || !strings.Contains(h.stdout.String(), "from entry 3 on") {
+		t.Errorf("status doesn't name the break: %s", h.stdout)
+	}
+	h.reset()
+	if code := h.run("audit", "verify"); code != 0 || !strings.Contains(h.stdout.String(), "from entry 3 on") {
+		t.Errorf("audit verify: exit %d: %s", code, h.stdout)
+	}
+}
