@@ -23,6 +23,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/units"
@@ -216,7 +217,7 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 
 	var current, old []byte
 	_, nextErr := os.Lstat(nextPath)
-	if b, err := os.ReadFile(oldPath); err == nil && errors.Is(nextErr, os.ErrNotExist) {
+	if b, err := readStateFile(oldPath, maxOldKeyFile); err == nil && errors.Is(nextErr, os.ErrNotExist) {
 		// Only the backups were left to do.
 		if current, err = upgrade.LoadMasterKey(keyPath); err != nil {
 			return fmt.Errorf("rotate-keys --master: %w", err)
@@ -279,7 +280,7 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 			// The key in place is the next one already: a bound rotation put
 			// it into the credential and was stopped before master.key.next
 			// went. The old key is in master.key.old.enc, which stays as it is.
-			b, err := os.ReadFile(oldPath)
+			b, err := readStateFile(oldPath, maxOldKeyFile)
 			if err != nil {
 				return fmt.Errorf("rotate-keys --master: the new key is in place, but %s can't be read: %w", oldPath, err)
 			}
@@ -316,7 +317,7 @@ func rotateMaster(ctx context.Context, cfg *config.Server, cfgPath, backups stri
 		return fmt.Errorf("rotate-keys --master: the new master key is in place, but %w. "+
 			"The old key is kept in %s, encrypted with the new one: run `sudo sheerglassd rotate-keys --master` again", err, oldPath)
 	}
-	if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := safefile.Remove(oldPath); err != nil {
 		return fmt.Errorf("rotate-keys --master: remove %s: %w", oldPath, err)
 	}
 	if err := syncFolder(dir); err != nil {
@@ -431,7 +432,7 @@ is lost):
 	}
 	// master.key.old.enc is written once, and never over another key than
 	// the one it holds: it may be the only copy of the old key on the box.
-	if b, err := os.ReadFile(oldPath); err == nil {
+	if b, err := readStateFile(oldPath, maxOldKeyFile); err == nil {
 		kept, err := upgrade.OpenOldMasterKey(b, next)
 		same := err == nil && subtle.ConstantTimeCompare(kept, current) == 1
 		clear(kept)
@@ -498,7 +499,7 @@ is lost):
 		if err := removeKeyFile(nextPath); err != nil {
 			return fmt.Errorf("rotate-keys --master: %w; run it again", err)
 		}
-	} else if err := os.Rename(nextPath, keyPath); err != nil {
+	} else if err := renameInFolder(nextPath, keyPath); err != nil {
 		return fmt.Errorf("rotate-keys --master: put the new key in place: %w; run it again", err)
 	}
 	if err := syncFolder(cfg.StateDir); err != nil {
@@ -539,7 +540,7 @@ func serverSealsWith(stateDir string, current []byte) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.Open(filepath.Join(stateDir, sealingKeyFile))
+	f, err := openStateFile(filepath.Join(stateDir, sealingKeyFile))
 	if err == nil {
 		defer f.Close()
 		b, rerr := io.ReadAll(io.LimitReader(f, 128))
@@ -696,3 +697,6 @@ func auditOnce(ctx context.Context, st *store.Store, log *audit.Log, action, tar
 	_, err = log.Append(ctx, audit.Entry{OrgID: platformAuditOrg, Actor: rotationActor, Action: action, Target: target, Data: data})
 	return err
 }
+
+// maxOldKeyFile is more than master.key.old.enc ever holds: one sealed key.
+const maxOldKeyFile = 4096

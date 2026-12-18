@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -374,9 +375,14 @@ func writeBesideDB(db string, write func(io.Writer) error) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// O_EXCL: a name that is there already (a link put there among them) is
-	// never opened.
-	tmp, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	// Made new through the folder: a name that is there already (a link put
+	// there among them) is never opened.
+	state, err := safefile.OpenDir(filepath.Dir(name))
+	if err != nil {
+		return "", err
+	}
+	defer state.Close()
+	tmp, err := state.Create(filepath.Base(name), 0o600)
 	if err != nil {
 		return "", err
 	}
@@ -390,10 +396,10 @@ func writeBesideDB(db string, write func(io.Writer) error) (string, error) {
 		err = cerr
 	}
 	if err != nil {
-		os.Remove(tmp.Name())
+		state.Remove(filepath.Base(name))
 		return "", err
 	}
-	return tmp.Name(), nil
+	return name, nil
 }
 
 // replaceDB renames next over the database, which nothing uses any more. The
@@ -418,28 +424,39 @@ func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 		u.logf("warning: %v; the database is replaced all the same", err)
 	}
 	u.step("WAL folded")
+	// Every name is the state folder's, which its user owns: each is acted on
+	// through the folder (safefile), never through a link put there.
+	if filepath.Dir(next) != filepath.Dir(db) {
+		return fmt.Errorf("the database to put back, %s, is not beside %s", next, db)
+	}
+	state, err := safefile.OpenDir(filepath.Dir(db))
+	if err != nil {
+		return err
+	}
+	defer state.Close()
+	name := filepath.Base(db)
 	// Without a WAL an empty file stands in: until the rollback ends, a start
 	// refuses all the same (StoppedRollback), as the database may be the
-	// backup's under the new release's binary.
-	if err := os.Rename(db+"-wal", aside); errors.Is(err, os.ErrNotExist) {
-		err = os.WriteFile(aside, nil, 0o600)
-		if err != nil {
+	// backup's under the new release's binary. Whatever was at its name is
+	// replaced, never written through.
+	if err := state.Rename(name+"-wal", filepath.Base(aside)); errors.Is(err, os.ErrNotExist) {
+		if err := state.WriteFile(filepath.Base(aside), nil, 0o600, nil); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
 	}
-	if err := os.Remove(db + "-shm"); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := state.Remove(name + "-shm"); err != nil {
 		return err
 	}
-	if err := syncDir(filepath.Dir(db)); err != nil {
+	if err := state.Sync(); err != nil {
 		return err
 	}
 	u.step("WAL set aside")
-	if err := os.Rename(next, db); err != nil {
+	if err := state.Rename(filepath.Base(next), name); err != nil {
 		return err
 	}
-	if err := syncDir(filepath.Dir(db)); err != nil {
+	if err := state.Sync(); err != nil {
 		return err
 	}
 	u.step("database replaced")
@@ -454,10 +471,15 @@ func (u *Upgrader) replaceDB(ctx context.Context, next string) error {
 func (u *Upgrader) dropWALAside() error {
 	db := u.Paths.StateDB
 	aside := walAside(db)
-	if err := os.Remove(aside); err != nil && !errors.Is(err, os.ErrNotExist) {
+	state, err := safefile.OpenDir(filepath.Dir(db))
+	if err != nil {
+		return err
+	}
+	defer state.Close()
+	if err := state.Remove(filepath.Base(aside)); err != nil {
 		return fmt.Errorf("remove %s: %w", aside, err)
 	}
-	if err := syncDir(filepath.Dir(db)); err != nil {
+	if err := state.Sync(); err != nil {
 		return err
 	}
 	u.step("WAL marker removed")

@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 )
 
@@ -63,41 +65,20 @@ func linkBinary(target, dst string) error {
 func WriteAtomic(p string, data []byte, mode os.FileMode) error { return writeAtomic(p, data, mode) }
 
 func writeAtomic(p string, data []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".new-*")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	return finish(tmp, p, mode, err)
+	return writeFrom(p, bytes.NewReader(data), mode)
 }
 
+// writeFrom writes what r gives to p atomically with mode, through the
+// folder's descriptor (safefile): a new file is made beside p, its mode set
+// on the descriptor, and it is renamed over p. A link at p, or put where the
+// new file is, is never followed: the state folder is the server's user's.
 func writeFrom(p string, r io.Reader, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".new-*")
+	d, err := safefile.OpenDir(filepath.Dir(p))
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(tmp, r)
-	return finish(tmp, p, mode, err)
-}
-
-func finish(tmp *os.File, p string, mode os.FileMode, err error) error {
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(tmp.Name(), mode)
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), p)
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return syncDir(filepath.Dir(p))
+	defer d.Close()
+	return d.WriteFrom(filepath.Base(p), r, mode, nil)
 }
 
 // syncDir flushes a directory's entries (a rename) to disk; a no-op where
@@ -135,12 +116,13 @@ var KeyEnv = masterkey.System
 // LoadMasterKey reads the master key at path, as root, from a folder that the
 // server's user owns: only a regular file of the key's size is read, so that a
 // FIFO or a huge file there can neither stop nor fill the reader. A link is
-// followed, as the server follows it.
+// refused: the server's user could point it at any file root can read, and so
+// choose the key the upgrade's backups are encrypted with.
 //
 // A key bound to the TPM (masterkey.BoundFile beside path, and no file) is
 // opened from its credential with systemd-creds.
 func LoadMasterKey(path string) ([]byte, error) {
-	f, err := openNoBlock(path)
+	f, err := openNoFollow(path)
 	if errors.Is(err, os.ErrNotExist) && filepath.Base(path) == secrets.MasterKeyFile {
 		if _, berr := os.Lstat(filepath.Join(filepath.Dir(path), masterkey.BoundFile)); berr == nil {
 			env := KeyEnv()

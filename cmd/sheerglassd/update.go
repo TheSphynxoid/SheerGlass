@@ -467,7 +467,7 @@ func (u *updater) pruneStages() {
 			continue
 		}
 		p := filepath.Join(u.paths.StateDir, e.Name())
-		if err := os.RemoveAll(p); err != nil {
+		if err := removeAllInFolder(p); err != nil {
 			u.logf("upgrade request: pruning %s: %v", p, err)
 		} else {
 			u.logf("upgrade request: pruned %s", p)

@@ -36,7 +36,7 @@ func newLog(st *store.Store, stateDir string, master []byte, next ...[]byte) *au
 			more = append(more, n)
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(stateDir, secrets.OldMasterKeyFile)); err == nil {
+	if b, err := readStateFile(filepath.Join(stateDir, secrets.OldMasterKeyFile), maxOldKeyFile); err == nil {
 		if old, err := upgrade.OpenOldMasterKey(b, append([][]byte{master}, next...)...); err == nil {
 			more = append(more, old)
 		}

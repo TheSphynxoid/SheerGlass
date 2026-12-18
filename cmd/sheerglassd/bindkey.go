@@ -16,6 +16,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/masterkey"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/startup"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -177,7 +178,7 @@ Type the recovery key to go on.
 	undo := func(cause error) error {
 		errs := []error{cause}
 		for _, p := range []string{masterkey.DropIn(), filepath.Join(dir, masterkey.BoundFile), masterkey.CredPath, tmp} {
-			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := safefile.Remove(p); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -274,7 +275,7 @@ func healthyWithTPM(ctx context.Context, stateDir string, since time.Time) error
 // same: install.md says so.)
 func removeKeyFile(path string) error {
 	aside := asideName(path)
-	if err := os.Rename(path, aside); err != nil {
+	if err := renameInFolder(path, aside); err != nil {
 		return err
 	}
 	if err := syncFolder(filepath.Dir(path)); err != nil {
@@ -289,27 +290,16 @@ func asideName(path string) string {
 	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".removing")
 }
 
-// eraseAside overwrites a file set aside with zeros and removes it.
+// eraseAside overwrites a file set aside with zeros and removes it, through
+// the folder: a link put at its name is removed, never written through.
 func eraseAside(aside string) error {
-	f, err := os.OpenFile(aside, os.O_WRONLY, 0)
+	d, err := safefile.OpenDir(filepath.Dir(aside))
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(make([]byte, secrets.KeySize))
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
+	defer d.Close()
 	keyFileStep("key file zeroed")
-	if err := os.Remove(aside); err != nil {
-		return err
-	}
-	return syncFolder(filepath.Dir(aside))
+	return d.Erase(filepath.Base(aside))
 }
 
 // finishRemovals erases the key files that a stopped removeKeyFile set aside
@@ -365,23 +355,23 @@ func unbindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, out i
 			return fmt.Errorf("bind-key --undo: %s is there and is another key; nothing was changed", keyPath)
 		}
 	} else {
-		if b, rerr := os.ReadFile(keyPath); rerr == nil && len(b) == secrets.KeySize && secrets.IsZeroKey(b) {
+		if b, rerr := readStateFile(keyPath, secrets.KeySize); rerr == nil && len(b) == secrets.KeySize && secrets.IsZeroKey(b) {
 			// What a stopped overwrite left: never a key.
-			if err := os.Remove(keyPath); err != nil {
+			if err := safefile.Remove(keyPath); err != nil {
 				return fmt.Errorf("bind-key --undo: %w. Nothing was changed", err)
 			}
 		}
 		tmp := keyPath + ".undo"
-		os.Remove(tmp)
+		safefile.Remove(tmp)
 		if err := secrets.WriteMasterKey(tmp, key); err != nil {
 			return fmt.Errorf("bind-key --undo: %w. Nothing was changed", err)
 		}
 		if err := rotateChown(dir, tmp); err != nil {
-			os.Remove(tmp)
+			safefile.Remove(tmp)
 			return fmt.Errorf("bind-key --undo: give %s the owner of %s: %w. Nothing was changed", tmp, dir, err)
 		}
-		if err := os.Rename(tmp, keyPath); err != nil {
-			os.Remove(tmp)
+		if err := renameInFolder(tmp, keyPath); err != nil {
+			safefile.Remove(tmp)
 			return fmt.Errorf("bind-key --undo: %w. Nothing was changed", err)
 		}
 		if err := syncFolder(dir); err != nil {
@@ -391,7 +381,7 @@ func unbindKey(ctx context.Context, cfg *config.Server, env masterkey.Env, out i
 	bindStep("file written")
 	var errs []error
 	for _, p := range []string{masterkey.DropIn(), filepath.Join(dir, masterkey.BoundFile), masterkey.CredPath} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := safefile.Remove(p); err != nil {
 			errs = append(errs, err)
 		}
 	}

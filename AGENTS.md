@@ -707,6 +707,12 @@ code:
   in it starts again;
   `TestUntagImageKeeps` and `TestCleanupNeverForces` keep a removal to one
   exact ref, checked again right before, never forced, never pruning.
+- `internal/upgrade` guards root in the state folder, which the server's user
+  owns: `TestRootActsOnUserFoldersOnlyThroughSafefile` refuses a plain call of
+  package `os` on a path there in root code (this package and the commands of
+  `sheerglassd` that root runs there, listed in `rootFiles`). Such a file is
+  made, read, renamed, chmodded, erased or removed through the folder's
+  descriptor (`internal/safefile`), never through a link put there.
 
 ## Rules
 
@@ -758,7 +764,7 @@ code:
   - in `internal/api`, `TestSecurityState` and `TestUnreadableIsNeverNotAffected`
     keep "not known" apart from "not affected", and `TestSecurityAudience` (in
     `internal/ui` too) keeps the answer off the public listener.
-- **Code that runs as root on a box** (`internal/upgrade`, `internal/agent`,
+- **Code that runs as root on a box** (`internal/upgrade`, `internal/safefile`, `internal/agent`,
   `internal/runtime/docker`, `internal/backup` (its scheduler runs inside
   the agent), `internal/masterkey`, `internal/nodump`, `internal/secrets` and
   `internal/release` (the key commands and `update.go` use them as root),

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -69,6 +70,17 @@ func readStateFile(p string) (b []byte, ok bool, err error) {
 }
 
 func (u *Upgrader) stateDir() string { return filepath.Dir(u.Paths.StateDB) }
+
+// inState runs fn on the state folder, opened for root to act in through its
+// descriptor (safefile): the folder is its user's.
+func (u *Upgrader) inState(fn func(*safefile.Dir) error) error {
+	d, err := safefile.OpenDir(u.stateDir())
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return fn(d)
+}
 
 // takeHeads reads the heads files as they are now. It is called before the
 // database is copied, so that what is kept is never newer than the copy.
@@ -139,28 +151,12 @@ func (u *Upgrader) writeStateFile(name string, b []byte) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "."+name+".tmp-*")
+	state, err := safefile.OpenDir(dir)
 	if err != nil {
 		return err
 	}
-	_, err = tmp.Write(b)
-	if err == nil {
-		err = owner.applyFile(tmp)
-	}
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), filepath.Join(dir, name))
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return syncDir(dir)
+	defer state.Close()
+	return state.WriteFile(name, b, 0o600, owner.applyFile)
 }
 
 // writeWentBack writes WentBackFile, and root's copy of it (Paths.WentBackCopy),
@@ -320,7 +316,7 @@ func (u *Upgrader) auditFilesBack(dir string, m *manifest, w wentBack) error {
 			if !fileThere(filepath.Join(state, n)) || fileThere(filepath.Join(state, aside)) {
 				continue // put aside by a run that was stopped
 			}
-			if err := os.Rename(filepath.Join(state, n), filepath.Join(state, aside)); err != nil {
+			if err := u.inState(func(d *safefile.Dir) error { return d.Rename(n, aside) }); err != nil {
 				return err
 			}
 			u.logf("audit: %s was put aside as %s: the release put back signs nothing", n, aside)
@@ -345,7 +341,7 @@ func (u *Upgrader) auditFilesBack(dir string, m *manifest, w wentBack) error {
 				if err := u.writeStateFile(n, b); err != nil {
 					return err
 				}
-			} else if err := os.Remove(filepath.Join(state, n)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			} else if err := u.inState(func(d *safefile.Dir) error { return d.Remove(n) }); err != nil {
 				return err
 			}
 		}
