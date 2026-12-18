@@ -238,7 +238,8 @@ func TestGrantsOperatorOnly(t *testing.T) {
 
 // A grant and a revoke are in the platform log naming node and
 // organisation, and in the organisation's log naming the node alone: never
-// the other organisations sharing it.
+// the other organisations sharing it. A grant that waits is in the log of the
+// organisation it was made in too, naming no other.
 func TestGrantAudited(t *testing.T) {
 	f, acme := twoOrgs(t, false)
 	ctx := context.Background()
@@ -271,8 +272,19 @@ func TestGrantAudited(t *testing.T) {
 		if strings.Contains(string(raw), org) {
 			t.Errorf("acme's %s entry names another organisation: %s", action, raw)
 		}
-		if n := len(auditEntries(t, f, org, action)); n != 0 {
-			t.Errorf("the default organisation's log has %d %s entries; it was not granted or revoked", n, action)
+		// The grant was made in the default organisation and waits: its log
+		// reads that, naming no other organisation (TestKeyHoldStepsAreInEveryLog).
+		// The revoke is the platform's and acme's alone.
+		mine := auditEntries(t, f, org, action)
+		wantMine := 0
+		if action == "node.grant" {
+			wantMine = 1
+		}
+		if len(mine) != wantMine {
+			t.Errorf("the default organisation's log has %d %s entries, want %d", len(mine), action, wantMine)
+		}
+		if raw, _ := json.Marshal(mine); strings.Contains(string(raw), acme.ID) || strings.Contains(string(raw), "acme") {
+			t.Errorf("the default organisation's %s entry names acme: %s", action, raw)
 		}
 	}
 }
