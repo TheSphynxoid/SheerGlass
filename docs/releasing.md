@@ -195,8 +195,9 @@ differs from `vX.Y.0`. A change that needs a migration is a minor release.
 version is released from, as pushed to GitHub: `main` for the newest minor,
 `release/vX.Y` once a newer minor has a tag. The tag must contain the release
 before it in its own minor, and no newer release. It warns, in the summary of
-the workflow's run, when an older minor gets a patch after the 30 days that
-`SECURITY.md` promises, or when two newer minors are out.
+the workflow's run, when an older minor gets a patch at all before v1.0 (only
+the newest minor gets fixes then), and from v1.0 on when one gets a patch after
+the 30 days that `SECURITY.md` promises, or when two newer minors are out.
 
 ### The security notice
 
@@ -292,8 +293,9 @@ entry in `release/security.json`, so write the texts there and nowhere else.
 Everyone can read this repository: from the push in step 4 on, the problem is
 public. Until then nothing about it leaves your machine but the private draft.
 
-The steps name one fix for two minors, v0.19.1 and v0.18.5. With one minor, leave
-out the other. You need `gh`, signed in as someone who manages the repository's
+The steps name one fix for two minors, v0.19.1 and v0.18.5, as from v1.0 on.
+Before v1.0 only the newest minor gets the fix: leave out the other, and say in
+`do` that people on the older one upgrade. You need `gh`, signed in as someone who manages the repository's
 security advisories, and for step 3 a Linux machine of your own with Docker, Go
 and a C compiler.
 
@@ -417,7 +419,8 @@ in `fixed`; from then on it brings the advisory up to date.
 A patch carries no migration, so such a fix can only come in a new minor, which no
 server installs by itself. A patch that limits the problem goes first. The steps
 are those of "The order of a security fix", twice. Here v0.18 and v0.19 are
-supported, and the fix comes in v0.20.0.
+supported, as two minors are from v1.0 on (before it, leave out the older one),
+and the fix comes in v0.20.0.
 
 **First the limit,** v0.18.6 and v0.19.2:
 
@@ -447,7 +450,9 @@ back until the fix is ready.
 
 ### Patches for an older minor
 
-A serious security fix also goes to the minor before the newest, for 30 days.
+From v1.0 on, a serious security fix also goes to the minor before the newest,
+for 30 days. Before v1.0 a security fix, however serious, goes to the newest
+minor alone, and `branch-rule` warns of a patch of an older one.
 
 1. **Make the branch on the day the next minor is released,** not on the day of
    the first fix: then there is no time for it. From the newest tag of that minor:

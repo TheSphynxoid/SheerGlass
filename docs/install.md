@@ -1479,7 +1479,7 @@ sheerglass upgrade --to v1.2.3 --yes
 
 or the UI's Updates page, or `updates.auto_patch` for patch releases. When
 the latest release is of a newer minor and the running one has a newer patch
-(a security fix goes to both for 30 days), the box offers that patch too:
+(from v1.0 on, a serious security fix goes to both for 30 days), the box offers that patch too:
 the command and the page name it, and `--to` installs it. The
 laptop sends nothing but the version: the box downloads the release,
 verifies its signatures and installs it (see "How a box upgrades itself"

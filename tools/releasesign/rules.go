@@ -35,7 +35,8 @@ const (
 	noticeWarnBytes = 128 << 10
 	noticeWarnFixes = 250
 
-	// SECURITY.md: the minor before the newest gets fixes this long.
+	// SECURITY.md: from v1.0 on, the minor before the newest gets fixes this
+	// long; before v1.0 it gets none.
 	supportDays = 30
 )
 
@@ -188,6 +189,10 @@ func branchRule(dir, tag string, now time.Time) (warnings []string, err error) {
 	}
 	if len(newer) == 0 {
 		return nil, nil
+	}
+	if semver.Major(tag) == "v0" {
+		return []string{fmt.Sprintf("%s is for a minor version older than the newest, %s: before v1.0 only the newest minor gets fixes (SECURITY.md).",
+			tag, semver.MajorMinor(newer[len(newer)-1]))}, nil
 	}
 	if len(newer) > 1 {
 		warnings = append(warnings, fmt.Sprintf("%s is for a minor version older than the two that get fixes: %s is out too.", tag, newer[1]))
