@@ -33,7 +33,10 @@ import (
 // there (compose fails closed on such fragments), and the node is sent
 // nothing of its (unheldOrgs); the node goes on for the other organisations.
 // A move grants its target the app's nodes unheld: an owner of the target
-// makes it, and the app runs there already.
+// makes it, and the app runs there already. It never carries a hold: another
+// organisation's grant hold is not copied (store.GrantNode), and a move onto
+// a node whose key awaits the target's approval, by its own grant or a
+// re-registration, is refused until the target approves (moveKeyHeld).
 //
 // While an organisation's approval is awaited, of either kind, what the node
 // is sent of that organisation is only the stop of a run (unheldOrgs). What

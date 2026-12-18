@@ -1706,7 +1706,10 @@ plan it just fetched, and the server refuses (`what this move does changed
 since it was planned`, code `plan_changed`, exit 5) if the plan changed in
 between; run it again to see the new plan. With `--json` the plan is
 printed (on stderr) only when the command asks on a terminal; the result
-carries it as `plan`.
+carries it as `plan`. A move onto a node whose key awaits the target's
+approval (`node-key-held` in its `status`) is refused (exit 5) with the
+`nodes approve-key` command to run in the target: that approval is your
+person's, never yours; ask, then plan the move again.
 
 Both commands exit with the codes of "Exit codes and errors as JSON": a
 refused rename or move exits 3, 4 or 5 by its reason (a move without the

@@ -439,7 +439,8 @@ type moveIDs struct {
 //     nodes (F3);
 //  4. nodes: each node of the app not granted to the target is granted,
 //     with GrantNode's own checks (an agent that renames, no name clash),
-//     audited node.grant with move: true;
+//     audited node.grant with move: true; refused while the target's
+//     approval of a node's key is awaited (moveKeyHeld);
 //  5. the source's access to the app is dropped (DropAppAccess, before
 //     the rows move), and each member left with no binding is removed
 //     (removeMember, member.remove with move: true);
@@ -903,6 +904,7 @@ func sharedOnNode(ctx context.Context, st *store.Store, from *store.Scoped, app 
 // moveGrants grants dst every node of frags (an app's fragments, by node)
 // not granted to it yet, with GrantNode's checks and texts, read and
 // written through tx, and audits each node.grant with move: true. It
+// refuses while dst's approval of a node's key is awaited (moveKeyHeld). It
 // returns the nodes granted, by name.
 func (s *Service) moveGrants(ctx context.Context, tx *store.Store, a Actor, frags map[string]*model.Assignment, nodeNames map[string]string, dst store.Org, now time.Time) ([]string, error) {
 	ids := slices.SortedFunc(maps.Keys(frags), func(x, y string) int { return strings.Compare(nodeNames[x], nodeNames[y]) })
@@ -913,11 +915,40 @@ func (s *Service) moveGrants(ctx context.Context, tx *store.Store, a Actor, frag
 		if err != nil {
 			return nil, err
 		}
+		if err := moveKeyHeld(ctx, tx, nodeID, node, dst, ok); err != nil {
+			return nil, err
+		}
 		if ok {
 			granted = append(granted, node)
 		}
 	}
 	return granted, nil
+}
+
+// moveKeyHeld refuses a move onto node (nodeID) while dst's approval of its
+// key is awaited (read through tx, after the move's grant): dst's own grant
+// was held, or the node re-registered with a key that an organisation granted
+// it has not approved, a hold the move's new grant (granted) inherited. The
+// move takes no consent for the key: an approval names the key it approves
+// (ApproveNodeKey), and a move's plan shows none. The way out is the
+// approval, then the move again.
+func moveKeyHeld(ctx context.Context, tx *store.Store, nodeID, node string, dst store.Org, granted bool) error {
+	holds, err := tx.NodeKeyHolds(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	h, ok := holds[dst.ID]
+	if !ok {
+		return nil
+	}
+	if granted {
+		return serviceErr(KindConflict, "node %s re-registered with the key %s, which not every organisation granted it has approved: "+
+			"nothing is sealed to it until each has (`sheerglass nodes approve-key %s %s`, by an owner of each), and no app moves onto it meanwhile; "+
+			"plan the move again then", node, h, node, h)
+	}
+	return serviceErr(KindConflict, "node %s awaits the approval of its key %s by organisation %s: no app of %s is placed on it, nor moved onto it, "+
+		"until an owner of %s approves it with `sheerglass nodes approve-key %s %s` (in %s); plan the move again then",
+		node, h, dst.Slug, dst.Slug, dst.Slug, node, h, dst.Slug)
 }
 
 // preMoveSnapshots counts app's successful backups (read through from) in

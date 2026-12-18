@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/seal"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -257,4 +258,91 @@ func TestHeldOrgIsSentNothing(t *testing.T) {
 	if reqs, err := node.BackupRequests(ctx, reg.NodeID); err != nil || !slices.ContainsFunc(reqs, func(r BackupRequest) bool { return r.ID == runID }) {
 		t.Errorf("after the approval: %+v %v", reqs, err)
 	}
+}
+
+// A move never makes a hold wider than it was, nor carries one
+// organisation's hold to another: another organisation's grant hold stays its
+// own (the node goes on), and a target whose approval of the node's key is
+// awaited, by its own grant or by a re-registration, is refused the move with
+// the command that approves it, changing nothing.
+func TestMoveNeverWidensAKeyHold(t *testing.T) {
+	ctx := context.Background()
+	keyOf := func(t *testing.T, r *moveRig) string {
+		t.Helper()
+		_, id, err := r.st.NodeKey(ctx, r.nodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == "" {
+			return store.NoKeyHold
+		}
+		return id
+	}
+	t.Run("another organisation's grant hold stays its own", func(t *testing.T) {
+		r := newMoveRig(t, nil)
+		if _, err := r.st.CreateOrg(ctx, "yonder", "Yonder"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.svc.GrantNode(ctx, grantOp(), "box", "yonder"); err != nil {
+			t.Fatal(err)
+		}
+		r.move(t, "")
+		if _, _, err := r.st.SealKey(ctx, r.nodeID); err != nil {
+			t.Errorf("after the move the node is sealed to for nobody: %v", err)
+		}
+		holds, err := r.st.NodeKeyHolds(ctx, r.nodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h, ok := holds[r.acme.ID]; ok {
+			t.Errorf("the move left acme awaiting %s, another organisation's hold", h)
+		}
+	})
+	t.Run("the target's own grant awaits its approval", func(t *testing.T) {
+		r := newMoveRig(t, nil)
+		if err := r.svc.GrantNode(ctx, grantOp(), "box", "acme"); err != nil {
+			t.Fatal(err)
+		}
+		k := keyOf(t, r)
+		if holds, err := r.st.NodeKeyHolds(ctx, r.nodeID); err != nil || holds[r.acme.ID] != k {
+			t.Fatalf("acme's grant holds %v (%v), want %s", holds, err, k)
+		}
+		before := dumpDB(t, r.st)
+		se := r.planErr(t, r.op, "galerie", "acme")
+		if se.Kind != KindConflict || !strings.Contains(se.Message, "`sheerglass nodes approve-key box "+k+"`") {
+			t.Errorf("= %v %q, want a conflict naming the approval", se.Kind, se.Message)
+		}
+		sameDB(t, "held grant", before, dumpDB(t, r.st))
+		if err := r.svc.ApproveNodeKey(ctx, OwnerActor(r.acme.ID, SourceCLI), "box", k); err != nil {
+			t.Fatal(err)
+		}
+		r.move(t, "")
+	})
+	t.Run("a re-registration awaits another organisation", func(t *testing.T) {
+		r := newMoveRig(t, nil)
+		y, err := r.st.CreateOrg(ctx, "yonder", "Yonder")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.st.GrantNode(ctx, r.nodeID, y.ID, "op", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		k := keyOf(t, r)
+		if _, err := r.st.HoldNodeKey(ctx, r.nodeID, org, k); err != nil {
+			t.Fatal(err)
+		}
+		before := dumpDB(t, r.st)
+		se := r.planErr(t, r.op, "galerie", "acme")
+		if se.Kind != KindConflict || !strings.Contains(se.Message, "`sheerglass nodes approve-key box "+k+"`") {
+			t.Errorf("= %v %q, want a conflict naming the approval", se.Kind, se.Message)
+		}
+		sameDB(t, "re-registration", before, dumpDB(t, r.st))
+		if err := r.st.ApproveNodeKey(ctx, r.nodeID, y.ID, k); err != nil {
+			t.Fatal(err)
+		}
+		r.move(t, "")
+		if holds, err := r.st.NodeKeyHolds(ctx, r.nodeID); err != nil || len(holds) != 0 {
+			t.Errorf("after the approval and the move: holds %v (%v)", holds, err)
+		}
+	})
 }

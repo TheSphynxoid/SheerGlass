@@ -13,12 +13,14 @@ import (
 // these named operations, never through a handle).
 
 // GrantNode grants node nodeID to org, recording who did it and when. A
-// grant that exists is left as it is. A node whose key awaits another
-// organisation's approval (HoldNodeKey) is granted with that key awaiting
-// org's approval too.
+// grant that exists is left as it is. A node whose re-registered key awaits
+// another organisation's approval (HoldNodeKey) is granted with that key
+// awaiting org's approval too. Another organisation's grant hold
+// (HoldNodeGrant) is its own and is not copied: it keeps only that
+// organisation off the node.
 func (s *Store) GrantNode(ctx context.Context, nodeID, org, by string, at time.Time) error {
 	_, err := s.q.ExecContext(ctx, `INSERT INTO node_grants(node_id, org_id, created_at, created_by, key_hold)
-		VALUES(?,?,?,?, COALESCE((SELECT MAX(key_hold) FROM node_grants WHERE node_id=?), ''))
+		VALUES(?,?,?,?, COALESCE((SELECT MAX(key_hold) FROM node_grants WHERE node_id=? AND grant_hold=0), ''))
 		ON CONFLICT(node_id, org_id) DO NOTHING`, nodeID, org, ts(at), by, nodeID)
 	return err
 }

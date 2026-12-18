@@ -73,7 +73,12 @@ release you know. The whole story of a release is in
   token registered the node; meanwhile none of its apps is placed there and
   nothing of its is sent to the node. A node waiting for an organisation's
   approval is sent only the stops of its runs; no log read, copy, backup or
-  import request of it.
+  import request of it. Grants made before v0.20.0 are kept as they are, not
+  asked again: an owner who doubts one can have an operator revoke it (once
+  the organisation has nothing on the node) and grant it again, which then
+  waits for the approval as above. `apps move` onto a node whose key awaits
+  the target organisation's approval is refused (409) with the
+  `nodes approve-key` command; your person approves, then you move again.
 
 ## v0.19.1
 

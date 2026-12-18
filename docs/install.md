@@ -506,9 +506,16 @@ node: `nodes approve-key`, as above, and its owners are told
 (`node.key_changed`, critical). Until then none of its apps is placed there (a
 deploy that only that node fits is refused with the command), nothing of its is
 sealed or sent to the node, and the node goes on for every other
-organisation. A grant revoked and made again waits again. A move of an app
+organisation. A grant revoked and made again waits again. A grant made before
+v0.20.0 is kept as it was, unheld: revoke and grant it again to have it wait.
+A move of an app
 grants its target organisation the app's node without waiting: an owner of
-that organisation makes the move.
+that organisation makes the move. A move takes no approval of a key, though:
+while the target's approval of the node's key is awaited (its grant waits, or
+the node re-registered with a key that not every organisation granted it has
+approved), the move is refused with `nodes approve-key` and the key id, and
+changes nothing; approve, then move again. Another organisation's waiting
+grant stays its own: a move never makes the whole node wait.
 
 **What a node that awaits an organisation's approval still gets of it:** the
 stop of a run of that organisation (its id alone), nothing else: no
