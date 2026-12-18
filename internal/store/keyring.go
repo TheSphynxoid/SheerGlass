@@ -6,12 +6,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 )
 
 // ErrWrongMasterKey refuses a master key that doesn't open the database's
@@ -403,6 +405,24 @@ func (s *Store) ReloadHashKeys(ctx context.Context) (changed bool, err error) {
 		s.ring.hashes = hashes
 	}
 	return changed, nil
+}
+
+// FollowHashKeys reads the hash keys again once a minute until ctx ends: the
+// server's tick. A rotation of the master key that rotate-keys runs beside the
+// server makes a new hash key, and the server makes no new hash with the old
+// one for more than a minute after it. A read that fails is said to logw and
+// tried again at the next tick.
+func (s *Store) FollowHashKeys(ctx context.Context, clk clock.Clock, logw io.Writer) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-clk.After(time.Minute):
+		}
+		if _, err := s.ReloadHashKeys(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(logw, "sheerglassd: reading the hash keys again: %v (tried again in a minute)\n", err)
+		}
+	}
 }
 
 // useHash makes k the active hash key, the one before it an earlier one.

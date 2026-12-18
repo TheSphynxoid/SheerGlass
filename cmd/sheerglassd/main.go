@@ -554,7 +554,13 @@ func serve(ctx context.Context, cfgPath string, logw io.Writer) (err error) {
 	warnUnfinishedRotation(f.cfg.StateDir, logw)
 	rctx, stopRotations := context.WithCancel(ctx)
 	rotations := make(chan struct{})
-	go func() { defer close(rotations); finishRotations(rctx, s.st, s.log, clock.Real, logw) }()
+	go func() {
+		defer close(rotations)
+		hashKeys := make(chan struct{})
+		go func() { defer close(hashKeys); s.st.FollowHashKeys(rctx, clock.Real, logw) }()
+		finishRotations(rctx, s.st, s.log, clock.Real, logw)
+		<-hashKeys
+	}()
 	defer func() { stopRotations(); <-rotations }() // before the store is closed
 	srv, loop, err := s.start(ctx, logw)
 	if err != nil {
