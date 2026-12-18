@@ -45,7 +45,8 @@ var pathCalls = map[string]map[string]bool{
 // rootPathCallsAllowed are the calls on a state-folder path that remain, each
 // with why a link there gains nothing (file: function: call).
 var rootPathCallsAllowed = map[string]string{
-	"update.go: makeStage: os.MkdirTemp": "/var/lib/sheerglass-update is root's own folder, not the server's",
+	"update.go: makeStage: os.MkdirTemp":   "/var/lib/sheerglass-update is root's own folder, not the server's",
+	"workdir.go: clearLeftWork: os.Rename": "the working folder in Paths.Backups, root's own folder, set aside there",
 	"bindkey.go: healthyWithTPM: masterkey.ReadSource": "ReadSource opens with O_NOFOLLOW|O_NONBLOCK and reads a regular file only, " +
 		"4 KB at most; what it says only lets bind-key go on to remove master.key once the server started from the TPM",
 	// SQLite opens the database by its name. Each is a read-only open
