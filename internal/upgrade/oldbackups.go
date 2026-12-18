@@ -289,7 +289,14 @@ func DecryptBackup(dir, out string, master []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(tmp.Name())
+	done := false
+	defer func() {
+		if done {
+			os.Remove(tmp.Name()) // a second name of out: its data stays
+		} else {
+			safefile.Erase(tmp.Name()) // a plain copy no one gets: overwritten first
+		}
+	}()
 	err = atrest.DecryptFile(io.Writer(tmp), in, file, m.Label+"/"+encryptedDB)
 	if err == nil {
 		err = tmp.Sync()
@@ -310,6 +317,7 @@ func DecryptBackup(dir, out string, master []byte) (string, error) {
 			return "", err
 		}
 	}
+	done = true
 	from := ""
 	if m.From != "" {
 		from = ", from " + m.From

@@ -103,8 +103,8 @@ func (u *Upgrader) backupDB(ctx context.Context, dir string, m *manifest) error 
 		return err
 	}
 	plain := filepath.Join(u.work, plainDB)
-	defer os.Remove(plain)
-	heads := u.headsTaken(m) // first: never newer than the copy
+	defer safefile.Erase(plain) // overwritten first: it may be on the disk
+	heads := u.headsTaken(m)    // first: never newer than the copy
 	if err := u.copyDB(ctx, plain); err != nil {
 		return err
 	}
@@ -185,7 +185,7 @@ func (u *Upgrader) freshenDB(ctx context.Context, dir string, m *manifest) (bool
 		return false, nil
 	}
 	plain := filepath.Join(u.work, plainDB)
-	defer os.Remove(plain)
+	defer safefile.Erase(plain) // overwritten first: it may be on the disk
 	heads := u.headsTaken(m)
 	if err := u.copyDB(ctx, plain); err != nil {
 		return false, err

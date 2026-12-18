@@ -1529,8 +1529,10 @@ Either way, the upgrade itself (`sheerglassd upgrade` on the box):
    release goes on: the master key opens the database, and there is enough free
    space. If the release changes the database's schema, it first does so to a
    copy. The copy is in memory (`/run/sheerglass-upgrade`) if there is enough of
-   it, otherwise in `/root/sheerglass-backups/.sheerglass-work`, and is removed
-   again. That copy is plain text. If the upgrade is killed, it stays until the
+   it, otherwise in `/root/sheerglass-backups/.sheerglass-work`, which the
+   upgrade then says in its log, and is overwritten with zeros and removed
+   again. That copy is plain text: on an SSD or a copy-on-write file system its
+   blocks on the disk may stay all the same. If the upgrade is killed, it stays until the
    next `sheerglassd` command that runs as root (any of them removes it), or the
    one in memory until a reboot. Without either, remove it yourself:
    `umount /run/sheerglass-upgrade; rm -rf /run/sheerglass-upgrade /root/sheerglass-backups/.sheerglass-work`. From that it says for about how long the control plane (its API, web UI and

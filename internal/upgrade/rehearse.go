@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/safefile"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -139,7 +140,7 @@ func (u *Upgrader) rehearse(ctx context.Context) (Rehearsal, error) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return r, fmt.Errorf("refused: the rehearsal: %w; nothing was changed", err)
 	}
-	defer os.RemoveAll(dir)
+	defer safefile.EraseAll(dir) // overwritten first: it may be on the disk
 	mctx, done := u.watchMemory(ctx)
 	took, err := u.tryMigration(mctx, filepath.Join(dir, plainDB))
 	if err = done(err); ctx.Err() != nil {
