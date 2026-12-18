@@ -52,50 +52,89 @@ func ScrubPending(ctx context.Context, path string) (bool, error) {
 // FoldWAL moves what is in the WAL of the database at path into its file, so
 // that the file alone is the whole database. Nothing else may be using it.
 //
-// Root calls it (a rollback), on a file of the server's user. So the database
-// must be a regular file with one name, and its WAL and shared memory too (or
-// absent); none is followed if a link. The database is held open from its
-// check (pinned), SQLite opens it without creating it, and nothing is folded
-// unless the file SQLite opened is the one checked: a file put at its name
-// since is closed without a checkpoint, and nothing of it is written.
+// Root calls it (a rollback), on files of the server's user. The database and
+// its WAL must be regular files with one name, and its shared memory too (or
+// absent); none is followed if a link. Each is held open from its check
+// (pinned). SQLite opens the database without creating it, and the fold is
+// made only on the connection that was checked, once these hold through its
+// descriptors: SQLite's database is the pinned file, under path's own name
+// (so the WAL and shared memory it derives are the ones checked), and the WAL
+// and shared memory it opened are the pinned ones (or, for shared memory it
+// made, a new file), each with one name. Until then the connection makes no
+// checkpoint when it closes, so a refused file is not written by the fold.
 func FoldWAL(ctx context.Context, path string) error {
-	pin, err := pinPlain(path)
+	fail := func(err error) error {
+		return fmt.Errorf("store: move the WAL into the database: %w; nothing was folded", err)
+	}
+	abs, err := filepath.Abs(path)
 	if err != nil {
-		return fmt.Errorf("store: move the WAL into the database: %w", err)
+		return err
+	}
+	pin, err := pinPlain(abs)
+	if err != nil {
+		return fail(err)
 	}
 	defer pin.Close()
-	wal, err := os.Lstat(path + "-wal")
+	wal, err := pinPlain(abs + "-wal")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return err
+		return fail(err)
 	}
-	if !plainInfo(wal) {
-		return fmt.Errorf("store: move the WAL into the database: %s-wal is not a regular file with one name; nothing was changed", path)
-	}
-	if wal.Size() == 0 {
+	defer wal.Close()
+	if wal.size == 0 {
 		return nil
 	}
-	if shm, err := os.Lstat(path + "-shm"); err == nil && !plainInfo(shm) {
-		return fmt.Errorf("store: move the WAL into the database: %s-shm is not a regular file with one name; nothing was changed", path)
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	shm, err := pinPlain(abs + "-shm")
+	if errors.Is(err, os.ErrNotExist) {
+		shm = nil
+	} else if err != nil {
+		return fail(err)
+	} else {
+		defer shm.Close()
 	}
+	// The name SQLite gives the database: path with its folder's links
+	// resolved, and none at its own name.
+	dir, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return fail(err)
+	}
+	name := filepath.Join(dir, filepath.Base(abs))
 	if foldHook != nil {
 		foldHook()
 	}
-	db, err := openToFold(path)
+	db, err := openToFold(abs)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1) // the connection checked is the one that folds
-	if err := pin.openedBy(ctx, db); err != nil {
-		return fmt.Errorf("store: move the WAL into the database: %w; nothing was changed", err)
+	db.SetMaxOpenConns(1)
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return err
 	}
-	if err := (&Store{db: db, q: db}).emptyWAL(ctx); err != nil {
+	defer c.Close()
+	if err := pin.openedBy(c, name); err != nil {
+		return fail(err)
+	}
+	// SQLite opens the WAL and its shared memory with the first read.
+	var v int
+	if err := c.QueryRowContext(ctx, `PRAGMA schema_version`).Scan(&v); err != nil {
+		return fail(err)
+	}
+	if err := sidecarsOpened(name, wal, shm); err != nil {
+		return fail(err)
+	}
+	if err := checkpointsOnClose(c, true); err != nil {
+		return fail(err)
+	}
+	var busy, pages, moved int
+	if err := c.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &pages, &moved); err != nil {
 		return fmt.Errorf("store: move the WAL into the database: %w", err)
+	}
+	if busy != 0 {
+		return errors.New("store: move the WAL into the database: something else is using the database, so its WAL can't be emptied")
 	}
 	return nil
 }

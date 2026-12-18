@@ -92,3 +92,64 @@ func TestFoldWALRefusesALink(t *testing.T) {
 		t.Errorf("the WAL the link names was folded: %v", err)
 	}
 }
+
+// A database renamed and put back as a link to the same file is refused: SQLite
+// would fold the WAL beside the name it resolves, which was never checked.
+func TestFoldWALRefusesADatabaseRenamedBehindALink(t *testing.T) {
+	ctx := context.Background()
+	s, path := testStoreAt(t)
+	dir := t.TempDir()
+	db := walPair(t, s, path, dir, "state.db")
+	other := walPair(t, s, path, t.TempDir(), "other.db")
+	moved := filepath.Join(dir, "x")
+	foldHook = func() {
+		if err := os.Rename(db, moved); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(moved, db); err != nil {
+			t.Error(err)
+		}
+		if err := os.Rename(other+"-wal", moved+"-wal"); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { foldHook = nil })
+	if err := FoldWAL(ctx, db); err == nil {
+		t.Error("FoldWAL folded through a name it didn't check")
+	}
+	if fi, err := os.Stat(moved + "-wal"); err != nil || fi.Size() == 0 {
+		t.Errorf("the WAL beside the renamed file was folded: %v", err)
+	}
+}
+
+// A WAL replaced by a hard link after its check is refused, and the file it
+// names is not folded or truncated.
+func TestFoldWALRefusesAHardLinkedWAL(t *testing.T) {
+	ctx := context.Background()
+	s, path := testStoreAt(t)
+	dir := t.TempDir()
+	db := walPair(t, s, path, dir, "state.db")
+	victim := filepath.Join(t.TempDir(), "victim")
+	want, err := os.ReadFile(db + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(victim, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	foldHook = func() {
+		if err := os.Remove(db + "-wal"); err != nil {
+			t.Error(err)
+		}
+		if err := os.Link(victim, db+"-wal"); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { foldHook = nil })
+	if err := FoldWAL(ctx, db); err == nil {
+		t.Error("FoldWAL folded a WAL with two names")
+	}
+	if b, err := os.ReadFile(victim); err != nil || string(b) != string(want) {
+		t.Errorf("the file the WAL's link names was written (%d bytes, %v)", len(b), err)
+	}
+}

@@ -3,15 +3,13 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
-	"io/fs"
 	"os"
 )
 
-// pinned is a no-op off Unix (tests only): the check is the file's mode.
-type pinned struct{}
+// pinned is a check of the file's mode alone off Unix (tests only).
+type pinned struct{ size int64 }
 
 func pinPlain(path string) (*pinned, error) {
 	fi, err := os.Lstat(path)
@@ -21,11 +19,13 @@ func pinPlain(path string) (*pinned, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	return &pinned{}, nil
+	return &pinned{size: fi.Size()}, nil
 }
 
 func (p *pinned) Close() error { return nil }
 
-func plainInfo(fi fs.FileInfo) bool { return fi.Mode().IsRegular() }
+func (p *pinned) openedBy(*sql.Conn, string) error { return nil }
 
-func (p *pinned) openedBy(context.Context, *sql.DB) error { return nil }
+func checkpointsOnClose(*sql.Conn, bool) error { return nil }
+
+func sidecarsOpened(string, *pinned, *pinned) error { return nil }

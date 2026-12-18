@@ -393,7 +393,10 @@ listed.
   check, a snapshot, a watch, the WAL folded in), a file of the server's user,
   with SQLite's defensive settings. Hardening: make these opens in a child
   process that runs as the state folder's user and hands back only a small
-  answer, so that root parses none of it.
+  answer, so that root parses none of it. Until then, the WAL fold checks the
+  WAL and shared memory SQLite opened through their descriptors, after SQLite
+  opened them; files with a second name are kept out by
+  `fs.protected_hardlinks`, the distributions' default.
 - **The private listener's TLS key lies in the state folder unencrypted.**
   Whoever reads the folder (a copy of it, or a disk taken from a box whose key
   is bound to the TPM) holds the key that clients and nodes pin.
