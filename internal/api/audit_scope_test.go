@@ -711,6 +711,26 @@ func TestEveryEntryTextReaderFilters(t *testing.T) {
 		"auditNamesState":   "reads its own app.names entries before writing one",
 		"keyRotations":      "reads node key changes for a warning naming the node; shows no entry",
 		"ownSignIn":         "reads the token.create entry of the caller's own sign-in; shows none",
+		"madeOnPurpose":     "reads a refused deploy's deploy.failed marker; shows no entry",
+		"nameChanges":       "reads the former names in app.move and app.rename entries; shows no digest",
+		"movedAway":         "reads where moved apps went, from app.move and app.rename entries, for a reader of the whole log; shows no digest",
+	}
+	// isLog reports whether x is the audit log: s.log, s.log.In(st), or a
+	// name the function gave one of those (logs).
+	var isLog func(x ast.Expr, logs map[string]bool) bool
+	isLog = func(x ast.Expr, logs map[string]bool) bool {
+		switch x := x.(type) {
+		case *ast.SelectorExpr:
+			return x.Sel.Name == "log"
+		case *ast.CallExpr:
+			f, ok := x.Fun.(*ast.SelectorExpr)
+			return ok && f.Sel.Name == "In" && isLog(f.X, logs)
+		case *ast.Ident:
+			return logs[x.Name]
+		case *ast.ParenExpr:
+			return isLog(x.X, logs)
+		}
+		return false
 	}
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
@@ -726,6 +746,17 @@ func TestEveryEntryTextReaderFilters(t *testing.T) {
 					continue
 				}
 				reads, filters := false, false
+				logs := map[string]bool{}
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == len(as.Rhs) {
+						for i, l := range as.Lhs {
+							if id, ok := l.(*ast.Ident); ok && isLog(as.Rhs[i], logs) {
+								logs[id.Name] = true
+							}
+						}
+					}
+					return true
+				})
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
 					call, ok := n.(*ast.CallExpr)
 					if !ok {
@@ -733,7 +764,7 @@ func TestEveryEntryTextReaderFilters(t *testing.T) {
 					}
 					switch f := call.Fun.(type) {
 					case *ast.SelectorExpr:
-						if x, ok := f.X.(*ast.SelectorExpr); ok && x.Sel.Name == "log" && (f.Sel.Name == "List" || f.Sel.Name == "Proof") {
+						if isLog(f.X, logs) && (f.Sel.Name == "List" || f.Sel.Name == "Proof") {
 							reads = true
 						}
 					case *ast.Ident:
