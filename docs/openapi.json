@@ -445,6 +445,10 @@
           },
           "seq": {
             "type": "integer"
+          },
+          "withheld": {
+            "description": "Withheld, with entries=1, says that the entry's text and salt are not sent: it holds what the reader may not see (the digest of a spec of an app that is not in the organisation now). Content still links the chain.",
+            "type": "boolean"
           }
         },
         "type": "object"

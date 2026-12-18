@@ -275,3 +275,29 @@ func ReadEntry(text string) (seq int64, org string, at time.Time, err error) {
 	err = json.Unmarshal([]byte(text), &e)
 	return e.Seq, e.Org, e.At, err
 }
+
+// ReadEntryText reads the entry that text, an entry's hashed text (a proof's
+// ProofLink.Entry), is: its number, organisation, actor, action, target, app
+// id and data. What it says is only for deciding what a reader is shown of
+// it; ProofLink.Check vouches for it.
+func ReadEntryText(text string) (Entry, error) {
+	var e struct {
+		Seq    int64           `json:"seq"`
+		Org    string          `json:"org_id"`
+		Actor  string          `json:"actor"`
+		Action string          `json:"action"`
+		Target string          `json:"target"`
+		AppID  string          `json:"app_id"`
+		Data   json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(text), &e); err != nil {
+		return Entry{}, err
+	}
+	out := Entry{Seq: e.Seq, OrgID: e.Org, Actor: e.Actor, Action: e.Action, Target: e.Target, AppID: e.AppID}
+	if len(e.Data) > 0 && string(e.Data) != "null" {
+		if err := json.Unmarshal(e.Data, &out.Data); err != nil {
+			return Entry{}, err
+		}
+	}
+	return out, nil
+}

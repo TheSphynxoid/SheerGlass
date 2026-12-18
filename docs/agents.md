@@ -416,6 +416,11 @@ compare until then (exit 1). Wait until `signs_at` and run it again. A log that
 is still not signed well after `signs_at` is a conflict: a server that hides
 something looks the same. Tell your person.
 
+With `entries=1`, `GET /v1/audit/proof` holds back the text and salt of an
+entry that the list shows only in part (`"withheld": true`, as the digest of a
+spec of an app that is no longer in the organisation): its `content` still links
+the chain, and `audit verify` checks the chain through it.
+
 An entry whose encrypted part is damaged is listed with `(can't be opened)`
 after its target (`"unreadable": true` in JSON), and without its data.
 `audit --verify` names the first such entry. New entries go on after it. When

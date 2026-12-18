@@ -7,6 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -595,6 +599,49 @@ func TestMovedAwayAppsSpecDigestHidden(t *testing.T) {
 	}
 }
 
+// A proof with the entries passes the list's read filter: a spec.put entry
+// whose digest the list holds back is sent without its text or its salt, only
+// with the hash that the chain needs, and the chain still checks out.
+func TestProofHoldsBackWhatTheListHides(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	r.move(t, "perline")
+	p, err := r.svc.AuditProof(ctx, r.op, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withheld := 0
+	var links []audit.Link
+	for _, k := range p.Links {
+		links = append(links, audit.Link{Seq: k.Seq, Content: k.Content})
+		if k.Withheld {
+			withheld++
+			if k.Entry != "" || k.Salt != "" || k.Content == "" {
+				t.Errorf("withheld link %d: entry %q salt %q content %q", k.Seq, k.Entry, k.Salt, k.Content)
+			}
+			continue
+		}
+		if k.Entry == "" {
+			continue
+		}
+		e, err := audit.ReadEntryText(k.Entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := e.Data["digest"]; ok && e.Action == "spec.put" {
+			t.Errorf("entry %d: the proof sends the digest that the list holds back: %s", k.Seq, k.Entry)
+		}
+	}
+	if withheld == 0 {
+		t.Fatal("no entry withheld: the moved app's spec.put entries are sent whole")
+	}
+	start := audit.Head{LogID: p.LogID, Org: p.Org, Seq: p.After, Hash: p.Start}
+	h, err := audit.Continues(start, links)
+	if err != nil || h.Seq != p.Seq || h.Hash != p.Hash {
+		t.Errorf("the chain with withheld entries: %+v %v, want entry %d with %s", h, err, p.Seq, p.Hash)
+	}
+}
+
 // From digest v4 on the answers have the hashes again: those have a salt. An
 // entry from before has none, and its hash is in no answer: not as its own, nor
 // as the prev_hash of the entry after it.
@@ -644,5 +691,76 @@ func TestNoHashWithoutASaltInTheAnswers(t *testing.T) {
 	}
 	if _, body := rawGet(t, f, "/v1/audit"); strings.Contains(body, old) {
 		t.Error("the answer holds the old hash")
+	}
+}
+
+// Every function of the package that reads audit entries (Log.List,
+// Log.Proof) either applies the one read filter (entryReadFilter) to what it
+// shows, or is listed here with why it shows no entry's text to anybody. A
+// new reader fails until it is one or the other.
+func TestEveryEntryTextReaderFilters(t *testing.T) {
+	internalUse := map[string]string{
+		"legacySealEntries": "reads its own marker entries to decide a move; shows none",
+		"lastWriter":        "reads which app and deployment last wrote a DNS record; shows no entry",
+		"readEnvSeenOf":     "reads which env names a person saw; shows no entry",
+		"recordUnchecked":   "reads its own marker entries before writing one",
+		"legacyWarnings":    "reads its own marker entries to word a warning naming the app",
+		"uncheckedByAudit":  "reads its own marker entries; shows none",
+		"renameNotice":      "counts deploys since a rename; shows no entry",
+		"renameGate":        "reads whether an upgrade completed; shows no entry",
+		"auditNamesState":   "reads its own app.names entries before writing one",
+		"keyRotations":      "reads node key changes for a warning naming the node; shows no entry",
+		"ownSignIn":         "reads the token.create entry of the caller's own sign-in; shows none",
+	}
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, pkg := range pkgs {
+		for _, file := range pkg.Files {
+			for _, d := range file.Decls {
+				fn, ok := d.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
+					continue
+				}
+				reads, filters := false, false
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					switch f := call.Fun.(type) {
+					case *ast.SelectorExpr:
+						if x, ok := f.X.(*ast.SelectorExpr); ok && x.Sel.Name == "log" && (f.Sel.Name == "List" || f.Sel.Name == "Proof") {
+							reads = true
+						}
+					case *ast.Ident:
+						filters = filters || f.Name == "entryReadFilter"
+					}
+					return true
+				})
+				if !reads {
+					continue
+				}
+				name := fn.Name.Name
+				seen[name] = true
+				if filters {
+					continue
+				}
+				if _, ok := internalUse[name]; !ok {
+					t.Errorf("%s reads audit entries and applies no entryReadFilter: apply it to what it shows, or list it here with why it shows nothing", name)
+				}
+			}
+		}
+	}
+	for name := range internalUse {
+		if !seen[name] {
+			t.Errorf("%s is listed as a reader of audit entries and reads none: take it off the list", name)
+		}
+	}
+	if !seen["auditList"] {
+		t.Error("auditList, the list of entries, reads no entries: the guard looks in the wrong place")
 	}
 }

@@ -780,7 +780,9 @@ func (w witness) follow(ctx context.Context, h, newest *audit.Head, needed bool)
 				return at, fmt.Errorf("%w: entry %d of the audit log can't be opened on the server, so this computer checked it up to entry %d. "+
 					"`sheerglass audit verify` says more", errUnreadable, k.Seq, h.Seq)
 			}
-			if w.entries {
+			// An entry whose text the server holds back from this reader
+			// links the chain by its hash alone.
+			if w.entries && !(k.Withheld && k.Entry == "" && k.Salt == "") {
 				pl := audit.ProofLink{Link: audit.Link{Seq: k.Seq, Content: k.Content}, Salt: k.Salt, Entry: k.Entry}
 				if err := pl.Check(h.Org); err != nil {
 					return at, err

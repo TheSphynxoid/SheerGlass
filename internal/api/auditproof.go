@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strconv"
 
@@ -58,8 +59,30 @@ func (s *Service) auditProof(ctx context.Context, sc *store.Scoped, after int64,
 		return nil, err
 	}
 	out := &AuditProof{LogID: p.LogID, Org: p.Org, After: p.After, Start: p.Start, Links: []AuditLink{}, Seq: p.Seq, Hash: p.Hash, SignsAt: p.SignsAt}
-	for _, k := range p.Links {
-		out.Links = append(out.Links, AuditLink{Seq: k.Seq, Content: k.Content, Salt: k.Salt, Entry: k.Entry})
+	// The entries' texts pass the read filter that the list of entries
+	// passes: one whose text holds what the reader may not see is not sent,
+	// nor its salt, only the hash that the chain needs.
+	read := make([]audit.Entry, len(p.Links))
+	for i, k := range p.Links {
+		if k.Entry == "" {
+			continue
+		}
+		e, err := audit.ReadEntryText(k.Entry)
+		if err != nil {
+			return nil, err
+		}
+		read[i] = e
+	}
+	shown, err := entryReadFilter(ctx, sc, read)
+	if err != nil {
+		return nil, err
+	}
+	for i, k := range p.Links {
+		l := AuditLink{Seq: k.Seq, Content: k.Content, Salt: k.Salt, Entry: k.Entry}
+		if k.Entry != "" && !shown.whole(read[i]) {
+			l.Salt, l.Entry, l.Withheld = "", "", true
+		}
+		out.Links = append(out.Links, l)
 	}
 	out.WentBack = s.auditWentBack(p.Org)
 	if p.LogID != "" && p.Seq > 0 && p.Hash != "" {
@@ -108,3 +131,34 @@ func (s *Server) handlePlatformAuditProof(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+// entryFilter is the one read filter of audit entries: what a reader of a log
+// is shown of each entry's text. Every reader that shows entry text applies
+// it (TestEveryEntryTextReaderFilters).
+type entryFilter struct {
+	gone func(audit.Entry) bool
+}
+
+// entryReadFilter is the read filter of es, entries of sc's log.
+func entryReadFilter(ctx context.Context, sc *store.Scoped, es []audit.Entry) (entryFilter, error) {
+	gone, err := specDigestsGone(ctx, sc, es)
+	if err != nil {
+		return entryFilter{}, err
+	}
+	return entryFilter{gone: gone}, nil
+}
+
+// data is e's data as a list shows it: without what the reader may not see
+// (the digest of a spec of an app not in the organisation now).
+func (f entryFilter) data(e audit.Entry) map[string]any {
+	if !f.gone(e) {
+		return e.Data
+	}
+	d := maps.Clone(e.Data)
+	delete(d, "digest")
+	return d
+}
+
+// whole reports whether e's exact text may be shown, as a proof shows it:
+// only when nothing of it is held back.
+func (f entryFilter) whole(e audit.Entry) bool { return !f.gone(e) }

@@ -260,6 +260,36 @@ func TestCLIChecksEntriesItself(t *testing.T) {
 	}
 }
 
+// An entry whose text the server holds back from the reader (withheld: a spec
+// digest the list hides too) links the chain by its hash alone: the CLI
+// accepts it and still checks the chain, so a changed hash is still found.
+func TestWithheldEntryStillChecksTheChain(t *testing.T) {
+	a := newProofLog(t)
+	a.add(t, "owner", 3)
+	h := newHarness(t)
+	s := serveProof(t, h, a)
+	withhold := func(entries bool, p *api.AuditProof) {
+		if entries {
+			p.Links[1].Entry, p.Links[1].Salt, p.Links[1].Withheld = "", "", true
+		}
+	}
+	s.set(func(s *proofServer) { s.lie = withhold })
+	if code := h.run("audit", "verify"); code != 0 || h.remembered(t) == "" {
+		t.Fatalf("exit %d, remembered %q: %s", code, h.remembered(t), h.stderr)
+	}
+	a.add(t, "owner", 2)
+	s.set(func(s *proofServer) {
+		s.lie = func(entries bool, p *api.AuditProof) {
+			withhold(entries, p)
+			p.Links[1].Content = strings.Repeat("0", 64)
+		}
+	})
+	h.reset()
+	if code := h.run("audit", "verify"); code == 0 {
+		t.Errorf("a withheld entry with another hash passed: %s", h.stdout)
+	}
+}
+
 // A server can't make the remembered hash its starting point over another log.
 func TestLyingServerCannotReplayTheOldHash(t *testing.T) {
 	a := newProofLog(t)

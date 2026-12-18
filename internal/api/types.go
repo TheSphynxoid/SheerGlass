@@ -775,6 +775,10 @@ type AuditLink struct {
 	Content string `json:"content"`
 	Salt    string `json:"salt,omitempty"`  // with entries=1
 	Entry   string `json:"entry,omitempty"` // with entries=1: the exact text that was hashed
+	// Withheld, with entries=1, says that the entry's text and salt are not
+	// sent: it holds what the reader may not see (the digest of a spec of an
+	// app that is not in the organisation now). Content still links the chain.
+	Withheld bool `json:"withheld,omitempty"`
 }
 
 // PlatformAuditVerify answers GET /v1/platform/audit/verify: the state of every

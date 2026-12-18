@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -450,17 +449,13 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 	if err != nil {
 		return nil, err
 	}
-	gone, err := specDigestsGone(ctx, sc, es)
+	shown, err := entryReadFilter(ctx, sc, es)
 	if err != nil {
 		return nil, err
 	}
 	for _, e := range es {
 		ae := AuditEntry{Seq: e.Seq, Actor: e.Actor, Action: e.Action, Target: e.Target, Source: e.Source,
-			Data: e.Data, At: e.At, Unreadable: e.Unreadable}
-		if gone(e) {
-			ae.Data = maps.Clone(e.Data)
-			delete(ae.Data, "digest")
-		}
+			Data: shown.data(e), At: e.At, Unreadable: e.Unreadable}
 		// The list leaves out every hash without a salt (audit.Entry): with one,
 		// a reader could test a guess of what it isn't shown, the reason of an
 		// entry from before v0.18.0. The chain is the organisation's, so a
