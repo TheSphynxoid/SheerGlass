@@ -550,6 +550,11 @@ func (s *Server) node(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, ok := s.auth(w, r)
 		if !ok {
+			// A node whose token the server doesn't know (its database
+			// went back to before it) runs and polls: status says so.
+			if bearer(r) != "" && len(r.PathValue("id")) <= 64 {
+				s.service.nodeTokenRefused(r.PathValue("id"), s.service.now())
+			}
 			return
 		}
 		if p.kind != kindNode || p.nodeID != r.PathValue("id") {

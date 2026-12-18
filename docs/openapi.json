@@ -3424,6 +3424,11 @@
             "description": "affected, unknown",
             "type": "string"
           },
+          "token_refused": {
+            "description": "TokenRefused is when the node last asked for its work with a token this server doesn't know, after it was last heard from: its agent runs, and it must be registered again (a rollback or a restore of the server's database to before its token, say).",
+            "format": "date-time",
+            "type": "string"
+          },
           "version": {
             "description": "as last heard; \"\" when not known",
             "type": "string"

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +74,11 @@ func TestAgentsCount(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "unknown", 1, 1, []string{"Node nas has not been heard from since", "Its agent ran v0.4.4 then.", "Start the node"}},
+		{"its token is refused", func(t *testing.T, s *secFixture) {
+			nas := s.agentNode(t, "nas", s.now.Add(-5*time.Hour), org)
+			s.svc.nodeTokenRefused(nas, s.now.Add(-time.Minute))
+		}, "unknown", 1, 1, []string{"Node nas has not been heard from since", "a token this server does not know",
+			"sheerglassd join-token --replace nas"}},
 		{"newer than the server", func(t *testing.T, s *secFixture) { s.polls(t, s.agentNode(t, "nas", s.now, org), "v0.5.0") }, "affected", 1, 1,
 			[]string{"Node nas: its agent runs v0.5.0, which has", "It is not older than the server, so it does not follow it. Upgrade the server to a version without the problem that is newer than the agent's: the agent then follows by itself. If there is none yet, install one without the problem on that node by hand: see"}},
 		{"gone, and taken from every organisation", func(t *testing.T, s *secFixture) { s.agentNode(t, "nas", s.now.Add(-5*time.Hour)) }, "not_affected", 0, 0, nil},
@@ -217,5 +223,21 @@ func TestAgentAudience(t *testing.T) {
 	op.Operator = true
 	if got := status(op); !strings.Contains(got, "theirs") || !strings.Contains(got, "shared") {
 		t.Errorf("an operator: %s", got)
+	}
+}
+
+// A node's poll with a token the server doesn't know is noted for that node,
+// and "Start the node" is not what status says of it.
+func TestRefusedNodeTokenIsNoted(t *testing.T) {
+	f := newFixture(t, time.Second)
+	code := nodeCall(t, f, http.MethodGet, "/v1/nodes/"+f.nodeID+"/assignment", "sgn_not-a-token-this-server-knows", "", nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("a poll with an unknown token = %d", code)
+	}
+	if _, ok := f.srv.Service().refusedNodeToken(f.nodeID); !ok {
+		t.Error("the refused poll was not noted for the node")
+	}
+	if code := nodeCall(t, f, http.MethodGet, "/v1/nodes/"+f.nodeID+"/assignment", "", "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("a poll with no token = %d", code)
 	}
 }

@@ -115,6 +115,9 @@ type Service struct {
 	deploying deploys
 	// refusals are the agents' deploys refused lately (auditAgentRefusal).
 	refusals agentRefusals
+	// refusedTokens is when each node last polled with a token this server
+	// doesn't know (nodeTokenRefused).
+	refusedTokens refusedNodeTokens
 
 	// boundaryMu orders the saves and revokes whose checks read another
 	// organisation's state: a cloudflare.zones save (no zone in two
