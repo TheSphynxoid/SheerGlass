@@ -1,4 +1,4 @@
--- Secrets encrypted at rest (v0.19.0). Every column that can hold a secret,
+-- Secrets encrypted at rest (v0.20.0). Every column that can hold a secret,
 -- or text from outside in which one can land, becomes an encrypted one
 -- (<name>_enc), and the plain one goes. Between the two, a step in Go makes
 -- the keys, encrypts every value, opens each again and compares it
@@ -16,14 +16,14 @@ CREATE TABLE data_keys (
     org_id     TEXT NOT NULL,              -- '' for the box's keys
     purpose    TEXT NOT NULL CHECK (purpose IN ('vault','records','box','hash')),
     wrapped    BLOB NOT NULL,              -- by the master key
-    active     INTEGER NOT NULL DEFAULT 1, -- 0: rotated out, deleted once no row uses it
+    active     INTEGER NOT NULL DEFAULT 1, -- 0: rotated out; a data key is deleted once no row uses it, a hash key is kept
     created_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX data_keys_active ON data_keys(org_id, purpose) WHERE active=1;
 
 -- One row: whether the old plain text is scrubbed from the file yet, and the
--- time before which an error text may quote raw output (when migration 0023
--- was applied).
+-- time before which an error text may quote raw output (when migration 0023,
+-- v0.18.0's, was applied).
 CREATE TABLE at_rest (
     id              INTEGER PRIMARY KEY CHECK (id=1),
     scrub           TEXT NOT NULL CHECK (scrub IN ('pending','done')),
