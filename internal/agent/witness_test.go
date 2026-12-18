@@ -694,3 +694,35 @@ func TestStaleUnsignedMarkIsCleared(t *testing.T) {
 		t.Errorf("a stale mark raised a conflict: %+v", m.conflicts)
 	}
 }
+
+// A link whose entry text the server holds back (withheld, as a proof with
+// entries marks one) links the chain by its hash: the node follows and pins
+// the log through it, and a withheld link with another hash is a conflict.
+func TestWitnessFollowsWithheldLinks(t *testing.T) {
+	a := newWitnessLog(t)
+	a.add(t, "owner", 3)
+	s := serveWitness(t, a)
+	withhold := func(p *api.AuditProof) {
+		for i := range p.Links {
+			p.Links[i].Withheld = true
+		}
+	}
+	s.set(func(s *witnessServer) { s.lie = withhold })
+	w := newWitnessAgent(t, s.srv.URL)
+	w.round(t)
+	a.add(t, "owner", 2)
+	w.round(t)
+	want, _ := a.l.Proof(context.Background(), a.st.For(store.NewScope(witnessTestOrg, store.AppSet{All: true})), 0, 0, false)
+	had := headOf(t, w.file(t))
+	if !strings.HasSuffix(had, " "+want.Hash) || strings.Contains(w.file(t), conflictHad) || w.journal() != "" {
+		t.Fatalf("withheld links are not followed: head %q, want %s\n%s\n%s", had, want.Hash, w.file(t), w.journal())
+	}
+	a.add(t, "owner", 2)
+	s.set(func(s *witnessServer) {
+		s.lie = linksOnly(func(p *api.AuditProof) { withhold(p); p.Links[0].Content = strings.Repeat("cd", 32) })
+	})
+	w.round(t)
+	if !strings.Contains(w.file(t), conflictHad+had) {
+		t.Errorf("a withheld link with another hash passed:\n%s", w.file(t))
+	}
+}
