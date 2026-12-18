@@ -29,7 +29,9 @@ func TestStates(t *testing.T) {
 		"an entry changed":   {func(b box) { b.exec(t, `UPDATE audit SET actor='x' WHERE org_id='o1' AND seq=3`) }, Broken, Intact, Broken, []string{"o1"}},
 		"the newest cut off": {func(b box) { b.exec(t, `DELETE FROM audit WHERE org_id='o1' AND seq>8`) }, Broken, Intact, Broken, []string{"o1"}},
 		"an entry that can't be opened": {func(b box) {
-			b.exec(t, `UPDATE audit SET data_enc=CAST(substr(data_enc,1,length(data_enc)-1)||x'00' AS BLOB) WHERE org_id='o1' AND seq=3`)
+			// Never left as it was, also where the last byte is 00 already.
+			b.exec(t, `UPDATE audit SET data_enc=CAST(substr(data_enc,1,length(data_enc)-1)||
+				CASE WHEN substr(data_enc,-1)=x'00' THEN x'02' ELSE x'00' END AS BLOB) WHERE org_id='o1' AND seq=3`)
 		}, Unknown, Intact, Unknown, []string{"o1"}},
 		"the key lost, and entries since":         {func(b box) { must(t, os.Remove(filepath.Join(b.dir, KeyFile))); b.forgetful().add(t, "o1", 2) }, Unknown, Unknown, Unknown, nil},
 		"another period's key, and entries since": {func(b box) { dropPeriod(b); b.forgetful().add(t, "o1", 2) }, Unknown, Unknown, Broken, nil},

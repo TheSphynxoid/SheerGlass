@@ -297,7 +297,10 @@ func TestUnreadableEntryIsPinned(t *testing.T) {
 		"its version": `UPDATE audit SET digest_version=3 WHERE org_id='o1' AND seq=2`,
 		"its bytes":   `UPDATE audit SET data_enc=CAST(substr(data_enc,1,length(data_enc)-1)||x'01' AS BLOB) WHERE org_id='o1' AND seq=2`,
 	} {
-		b := attacked(t, true, `UPDATE audit SET data_enc=CAST(substr(data_enc,1,length(data_enc)-1)||x'00' AS BLOB) WHERE org_id='o1' AND seq=2`)
+		// The last byte made 00, or 02 where it was 00 already (1 in 256): never
+		// left as it was.
+		b := attacked(t, true, `UPDATE audit SET data_enc=CAST(substr(data_enc,1,length(data_enc)-1)||
+			CASE WHEN substr(data_enc,-1)=x'00' THEN x'02' ELSE x'00' END AS BLOB) WHERE org_id='o1' AND seq=2`)
 		must(t, b.accept(t, "vera", "why"))
 		b.intact(t, "accepted", "o1")
 		b.sqlOn(t, q)
