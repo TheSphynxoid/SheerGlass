@@ -311,6 +311,28 @@ func TestRenameWaitsForCompletionRecord(t *testing.T) {
 	}
 }
 
+// A completion recorded late (no server took it when it happened, and a
+// later upgrade or rollback sent it) opens nothing: after a rollback it
+// would stand for an upgrade the box no longer runs, and open the rename
+// before the next upgrade to that version completes.
+func TestRenameIgnoresALateCompletion(t *testing.T) {
+	r := newRenameRig(t)
+	r.renamesOn(r.box, r.far)
+	if err := r.svc.RecordUpgrade(r.ctx, OwnerActor(org, SourceCLI), UpgradeRecord{Event: "completed", From: "v0.15.3", To: renameVersion,
+		Server: "upgraded", Agent: "upgraded", RecordedLate: true, HappenedAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(time.Now())
+	if n := r.nextNames("galerie"); len(n) != 0 {
+		t.Fatalf("next names %v after a late completion record only", n)
+	}
+	r.complete(renameVersion)
+	r.pass(time.Now())
+	if n := r.nextNames("galerie"); len(n) == 0 {
+		t.Error("no next names after the completion itself")
+	}
+}
+
 // The rename waits for every node holding the app to rename: a node that
 // has not said rename=1 keeps its apps' names; once it polls so, the pass
 // is woken and goes on.

@@ -118,8 +118,11 @@ func (s *Service) wakeRenames() {
 
 // renameGate reports whether the box's upgrade to this version is
 // complete: the default organisation's audit log holds upgrade.completed
-// whose to is the running version. A server with no version never opens
-// it.
+// whose to is the running version, recorded when it happened. One
+// recorded late (recorded_late: a later upgrade or rollback sent it) is
+// not taken: after a rollback it stands for an upgrade the box no longer
+// runs, and would open the gate before the next upgrade to this version
+// completes. A server with no version never opens it.
 func (s *Service) renameGate(ctx context.Context) (bool, error) {
 	if s.version == "" {
 		return false, nil
@@ -129,6 +132,9 @@ func (s *Service) renameGate(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	for _, e := range es {
+		if late, _ := e.Data["recorded_late"].(bool); late {
+			continue
+		}
 		if to, _ := e.Data["to"].(string); to == s.version {
 			return true, nil
 		}
