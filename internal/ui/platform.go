@@ -187,14 +187,6 @@ func (u *UI) platformOrgPage(w http.ResponseWriter, r *http.Request, q *request)
 	render(w, r, http.StatusOK, pages.PlatformOrg(p))
 }
 
-// lockedUntil is when an account's lock ends, "" when none is in force.
-func lockedUntil(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format("2006-01-02 15:04 UTC")
-}
-
 // platformAccountsPage is /platform/accounts.
 func (u *UI) platformAccountsPage(w http.ResponseWriter, r *http.Request, q *request) {
 	u.platformAccountsWith(w, r, q, http.StatusOK, nil, nil, nil, nil)
@@ -219,7 +211,7 @@ func (u *UI) platformAccountsWith(w http.ResponseWriter, r *http.Request, q *req
 		Notice: n, Confirm: c, Invite: inv, NotRead: unread}
 	for _, a := range as {
 		p.Rows = append(p.Rows, pages.PlatformAccountRow{Name: a.Name, Operator: a.Operator, TOTP: a.TOTP,
-			Email: a.Email, EmailVerified: a.EmailVerified, Locked: lockedUntil(a.LockedUntil), Orgs: a.Orgs})
+			Email: a.Email, EmailVerified: a.EmailVerified, WrongCodes: a.WrongCodes, Orgs: a.Orgs})
 	}
 	render(w, r, code, pages.PlatformAccounts(p))
 }
@@ -299,8 +291,9 @@ var (
 		button: func(string, bool) string { return "Unlock" },
 		effects: func(a api.AccountView, _ bool, _ bool) []string {
 			out := []string{"Clears the failed sign-ins counted for " + a.Name + ", so its sign-ins stop waiting. Failures never lock an account."}
-			if !a.LockedUntil.IsZero() {
-				out = append(out, a.Name+" has a lock from an older release until "+lockedUntil(a.LockedUntil)+"; this lifts it.")
+			if a.WrongCodes > 0 {
+				out = append(out, fmt.Sprintf("Clears the %d wrong authenticator codes that followed its right password, "+
+					"so no address is refused its codes; whoever sent them knows the password.", a.WrongCodes))
 			}
 			return out
 		},

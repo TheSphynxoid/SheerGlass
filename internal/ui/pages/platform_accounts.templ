@@ -2,6 +2,7 @@ package pages
 
 import (
 	"net/url"
+	"strconv"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
 )
@@ -15,10 +16,10 @@ type PlatformAccountRow struct {
 	// it was verified: an operator sees it, no other member does.
 	Email         string
 	EmailVerified bool
-	// Locked is when a lock set by a release before v0.20.0 ends ("" when
-	// none is in force): nothing locks an account since.
-	Locked string
-	Orgs   []string
+	// WrongCodes is how many wrong authenticator codes followed the
+	// account's right password in the last 15 minutes.
+	WrongCodes int
+	Orgs       []string
 }
 
 // PlatformConfirm is what an account action will do, shown before it is
@@ -98,7 +99,7 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 							<th scope="col">Operator</th>
 							<th scope="col">Authenticator</th>
 							<th scope="col">Email</th>
-							<th scope="col">Locked until</th>
+							<th scope="col">Wrong codes</th>
 							<th scope="col">Organisations</th>
 							<th scope="col"><span class="sr-only">Actions</span></th>
 						</tr>
@@ -131,7 +132,7 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 										}
 									}
 								</td>
-								<td class="cell-muted whitespace-nowrap">{ a.Locked }</td>
+								<td class="cell-muted whitespace-nowrap">{ strconv.Itoa(a.WrongCodes) }</td>
 								<td class="cell-muted">
 									for i, o := range a.Orgs {
 										if i > 0 {

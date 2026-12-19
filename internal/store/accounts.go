@@ -781,6 +781,18 @@ func (s *Store) ClearLoginFailures(ctx context.Context, key string) error {
 	return err
 }
 
+// LoginFailures is how many attempts are counted under key in a window
+// that began less than window before now (0 when none is).
+func (s *Store) LoginFailures(ctx context.Context, key string, now time.Time, window time.Duration) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT failures FROM login_attempts WHERE key=? AND window_start + ? > ?`,
+		key, int64(window), now.UnixNano()).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
 // ClearLoginFailuresUnder forgets the failures counted under key and under
 // every key that begins with key and "|" (an account's pairs with an
 // address or a credential).

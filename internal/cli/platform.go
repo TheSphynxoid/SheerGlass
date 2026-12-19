@@ -158,17 +158,13 @@ func (c *CLI) listAccounts(ctx context.Context, f *flags, jsonOut bool) error {
 		return printJSON(c.Stdout, as)
 	}
 	t := newTable(c.Stdout)
-	fmt.Fprintln(t, "ACCOUNT\tOPERATOR\tTOTP\tEMAIL\tLOCKED UNTIL\tORGS")
+	fmt.Fprintln(t, "ACCOUNT\tOPERATOR\tTOTP\tEMAIL\tWRONG CODES\tORGS")
 	for _, a := range as {
-		locked := "-"
-		if !a.LockedUntil.IsZero() {
-			locked = when(a.LockedUntil)
-		}
 		email := a.Email
 		if email != "" && !a.EmailVerified {
 			email += " (unverified)"
 		}
-		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\n", a.Name, yesNo(a.Operator), yesNo(a.TOTP), dash(email), locked,
+		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%d\t%s\n", a.Name, yesNo(a.Operator), yesNo(a.TOTP), dash(email), a.WrongCodes,
 			dash(strings.Join(a.Orgs, ", ")))
 	}
 	return t.Flush()

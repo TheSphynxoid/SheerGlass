@@ -91,7 +91,7 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 	if pwOK && acc.TOTP == totpConfirmed {
 		// The password is right: the code counts as a sign-in's does
 		// toward the account's limit of wrong codes.
-		if pwOK, codesLimited, err = s.checkCode(ctx, acc, code, "", now); err != nil {
+		if pwOK, codesLimited, err = s.checkCode(ctx, acc, code, a.credential(), "", now); err != nil {
 			return "", err
 		}
 	} else {

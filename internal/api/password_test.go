@@ -248,31 +248,24 @@ func TestChangePasswordRefusalsAreUniformAndCounted(t *testing.T) {
 	}
 }
 
-// Once ten wrong codes followed the right password, the account's code
-// checks are refused for 15 minutes, a change's too; after a change the
-// count is gone.
-func TestChangePasswordUnderTheCodeLimit(t *testing.T) {
+// Wrong codes after the right password, from other addresses, never keep
+// the person from changing it with their own sign-in; a change clears the
+// account's count of wrong codes.
+func TestChangePasswordWhileCodesAreGuessed(t *testing.T) {
 	w := newPasswordWorld(t)
 	ctx := context.Background()
 	bad := wrongCode(w.secret, w.clock.Now())
-	for i := range codeLimitAfter {
-		_, _ = w.svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: fmt.Sprintf("192.0.2.%d", i+1)})
+	for i := range codeLimitAfter + 2 {
+		_, _ = w.svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: fmt.Sprintf("192.0.2.%d", i%3+1)})
 	}
-	if _, err := w.change(w.actorA, danaPassword, w.code(), newPassword); err != errPasswordRefused {
-		t.Fatalf("a change while the codes are limited: %v", err)
-	}
-	if es := auditEntries(t, w.f, platformOrg, "account.password_change.refuse"); len(es) != 1 || es[0].Data["reason"] != "codes limited" {
-		t.Errorf("refusals %+v, want one for codes limited", es)
-	}
-	w.clock.Add(loginWindow)
-	for range codeLimitAfter - 1 {
-		_, _ = w.svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: wrongCode(w.secret, w.clock.Now()), Addr: addrA})
+	if es := auditEntries(t, w.f, platformOrg, "account.codes_limited"); len(es) != 1 {
+		t.Errorf("account.codes_limited entries: %+v, want one", es)
 	}
 	if _, err := w.change(w.actorA, danaPassword, w.code(), newPassword); err != nil {
-		t.Fatal(err)
+		t.Fatalf("a change while codes are guessed elsewhere: %v", err)
 	}
-	if n, err := w.f.st.ReserveLoginAttempt(ctx, codeKey(w.id), w.clock.Now(), loginWindow, 0); err != nil || n != 1 {
-		t.Errorf("the code count after a change = %d (%v), want 1 (this probe)", n, err)
+	if n := codeCount(t, w.f, w.id, w.clock.Now()); n != 0 {
+		t.Errorf("the code count after a change = %d, want 0", n)
 	}
 }
 
@@ -416,12 +409,12 @@ func TestChangePasswordOverHTTP(t *testing.T) {
 // account.codes_guessed tells the person how to change the known password.
 func TestCodesGuessedNamesThePasswordChange(t *testing.T) {
 	body := codesGuessedBody("dana", ", the last from 192.0.2.7")
-	for _, s := range []string{"sheerglass account password", "Account page", "treat it as known"} {
+	for _, s := range []string{"sheerglass account password", "Account page", "treat it as known", "still gets in"} {
 		if !strings.Contains(body, s) {
 			t.Errorf("the event's text %q does not say %q", body, s)
 		}
 	}
-	if strings.Contains(body, "can't change a password") {
+	if strings.Contains(body, "can't change a password") || strings.Contains(body, "Once that wait is over") {
 		t.Errorf("the event's text still says a password can't be changed: %q", body)
 	}
 }

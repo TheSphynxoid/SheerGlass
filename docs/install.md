@@ -829,7 +829,11 @@ and their state, and its counts: never env, secrets, logs or its own audit),
 **Accounts** and **Platform audit** (the `_platform` log, filtered by actor
 and action). An operator that belongs to no organisation (one made by an
 operator invite) lands on `/platform` after signing in and has only those
-pages. The account list has the row actions: unlock, reset the
+pages. The account list counts each account's wrong authenticator codes
+after its right password in the last 15 minutes (someone who sent them knows
+the password; ten from one address refuse that address's codes for 15
+minutes, never the person's from elsewhere) and has the row actions: unlock
+(clears the failed sign-ins and wrong codes), reset the
 authenticator, make or remove an operator; the page also makes an operator
 invite link (shown once). Each asks for a reason, then shows what it will do
 and waits for your confirmation; the reason is written with the change to the

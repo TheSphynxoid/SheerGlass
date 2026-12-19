@@ -183,7 +183,7 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 	if acc.TOTP == totpConfirmed {
 		// The code counts as a sign-in's does toward the account's limit
 		// of wrong codes, and its alert.
-		if good, codesLimited, err = s.checkCode(ctx, acc, req.Code, "", now); err != nil {
+		if good, codesLimited, err = s.checkCode(ctx, acc, req.Code, a.credential(), "", now); err != nil {
 			return err
 		}
 	}

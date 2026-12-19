@@ -49,7 +49,8 @@ func TestPlatformOrgsAndAccounts(t *testing.T) {
 	if code := h.run("platform", "accounts"); code != 0 {
 		t.Fatalf("platform accounts: exit %d: %s", code, h.stderr)
 	}
-	if out := h.stdout.String(); !strings.Contains(out, "dana") || !strings.Contains(out, "olive") {
+	if out := h.stdout.String(); !strings.Contains(out, "dana") || !strings.Contains(out, "olive") ||
+		!strings.Contains(out, "WRONG CODES") || strings.Contains(out, "LOCKED") {
 		t.Errorf("platform accounts = %q", out)
 	}
 	h.stdout.Reset()

@@ -24,12 +24,12 @@ import (
 // tokens the person made keep working, and the answer says so.
 
 // errPasswordRefused is every refusal of the proof: a wrong password or
-// code, a sign-in over its limit of failed checks, the account's codes
-// limited, a password changed meanwhile, or the sign-in used ended
+// code, a sign-in over its limit of failed checks or of wrong codes, a
+// password changed meanwhile, or the sign-in used ended
 // meanwhile.
 var errPasswordRefused = serviceErr(KindForbidden, "refused: wrong password or code, or too many attempts "+
 	"(after 5 failures this sign-in is refused for 15 minutes; sign in again or wait; "+
-	"after 10 wrong codes that followed your right password, your codes are refused for 15 minutes)")
+	"after 10 wrong codes that followed your right password from one sign-in, its codes are refused for 15 minutes)")
 
 // errPasswordNoAuthenticator refuses a change by an account whose
 // authenticator is not set up (an operator reset it): no proof is counted.
@@ -153,7 +153,7 @@ func (s *Service) ChangePassword(ctx context.Context, a Actor, req ChangePasswor
 	if good {
 		// The password is right: the code counts as a sign-in's does
 		// toward the account's limit of wrong codes.
-		if good, codesLimited, err = s.checkCode(ctx, acc, req.TOTP, "", now); err != nil {
+		if good, codesLimited, err = s.checkCode(ctx, acc, req.TOTP, a.credential(), "", now); err != nil {
 			return PasswordChanged{}, err
 		}
 	}

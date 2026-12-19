@@ -57,7 +57,10 @@ type AccountView struct {
 	Operator    bool      `json:"operator"`
 	TOTP        bool      `json:"totp"`
 	LockedUntil time.Time `json:"locked_until,omitzero"`
-	Orgs        []string  `json:"orgs"`
+	// WrongCodes is how many wrong authenticator codes followed the
+	// account's right password in the last loginWindow (checkCode).
+	WrongCodes int      `json:"wrong_codes"`
+	Orgs       []string `json:"orgs"`
 	// Email is the account's address for notifications ("" none), and
 	// EmailVerified whether it was verified: shown to operators and to the
 	// account itself, never to other members.
@@ -206,8 +209,8 @@ func (s *Service) PendingInvites(ctx context.Context, a Actor) (int, error) {
 }
 
 // Accounts lists every account by name: operator, TOTP confirmed, its email
-// address and whether it is verified, a lock in force and its
-// organisations. It needs PermOperator. Audited as
+// address and whether it is verified, a lock an older release left, its
+// wrong codes in the window and its organisations. It needs PermOperator. Audited as
 // platform.accounts in the platform log: it names every organisation's
 // members.
 func (s *Service) Accounts(ctx context.Context, a Actor) ([]AccountView, error) {
@@ -226,6 +229,9 @@ func (s *Service) Accounts(ctx context.Context, a Actor) ([]AccountView, error) 
 			Email: acc.Email, EmailVerified: acc.Email != "" && !acc.EmailVerifiedAt.IsZero()}
 		if acc.LockedUntil.After(now) {
 			v.LockedUntil = acc.LockedUntil.UTC()
+		}
+		if v.WrongCodes, err = s.st.LoginFailures(ctx, codeKey(acc.ID), now, loginWindow); err != nil {
+			return nil, fmt.Errorf("api: accounts: %w", err)
 		}
 		orgs, err := s.accountOrgs(ctx, acc.ID)
 		if err != nil {
@@ -315,9 +321,10 @@ func (s *Service) SetOperator(ctx context.Context, a Actor, account string, on b
 
 // UnlockAccount clears account's failed sign-ins, for reason: the
 // attempts counted under the account and under its pairs with an address
-// or a credential, so its answers stop waiting, its wrong codes (so its
-// code checks are no longer refused), and accounts.locked_until,
-// which only a release before v0.20.0 set. It needs PermOperator. Audited as account.unlock in the platform log.
+// or a credential, so its answers stop waiting, its wrong codes and their
+// pairs (so no address's code checks are refused), and
+// accounts.locked_until, which only a release before v0.20.0 set and
+// nothing reads. It needs PermOperator. Audited as account.unlock in the platform log.
 func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason string) error {
 	return s.accountWrite(ctx, a, account, reason, "account.unlock", func(tx *store.Store, acc store.Account, _ map[string]any) error {
 		if err := tx.LockAccount(ctx, acc.ID, time.Time{}); err != nil {
@@ -326,7 +333,7 @@ func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason st
 		if err := tx.ClearLoginFailuresUnder(ctx, "account:"+acc.ID); err != nil {
 			return err
 		}
-		if err := tx.ClearLoginFailures(ctx, codeKey(acc.ID)); err != nil {
+		if err := tx.ClearLoginFailuresUnder(ctx, codeKey(acc.ID)); err != nil {
 			return err
 		}
 		return tx.ClearLoginFailuresUnder(ctx, "account:public:"+acc.ID)
@@ -334,8 +341,8 @@ func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason st
 }
 
 // ResetTOTP is for a lost device: it sets account's TOTP to none, deletes
-// its seed and ends its sessions and API tokens in every organisation, for
-// reason. The next POST /v1/account/totp with the password sets TOTP up
+// its seed, ends its sessions and API tokens in every organisation and
+// clears its wrong codes, for reason. The next POST /v1/account/totp with the password sets TOTP up
 // again. It needs PermOperator. Audited as account.totp.reset in the
 // platform log.
 func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string) error {
@@ -366,6 +373,10 @@ func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string
 		// An approval the agent has not redeemed yet is no grant; it ends
 		// with the credentials that could have given it.
 		if _, err := tx.DenyApprovedCodes(ctx, acc.ID); err != nil {
+			return err
+		}
+		// The wrong codes counted were of the old seed.
+		if err := tx.ClearLoginFailuresUnder(ctx, codeKey(acc.ID)); err != nil {
 			return err
 		}
 		data["tokens_revoked"], data["sessions_revoked"] = toks, sess

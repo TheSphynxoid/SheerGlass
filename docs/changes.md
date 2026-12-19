@@ -92,14 +92,22 @@ release you know. The whole story of a release is in
   answers wait (from one address up to 30 seconds, from anywhere up to 5),
   and the right password and code always get in. A sign-in that waits is not
   refused: don't retry it while it runs. `platform accounts unlock` now
-  clears the failures counted for an account (and lifts a lock an older
-  release set). Rotating the authenticator, setting the email address and
+  clears the failures counted for an account, its wrong codes too.
+  Rotating the authenticator, setting the email address and
   re-entering a code to approve refuse that one sign-in for 15 minutes
-  after five wrong tries; sign in again. Ten wrong authenticator codes after
-  an account's right password, from any addresses, refuse that account's
-  code checks for 15 minutes and raise `account.codes_guessed` (a box event,
-  also mailed to the account): its password is known to someone. Tell your
-  person at once.
+  after five wrong tries; sign in again. Wrong authenticator codes after an
+  account's right password count as failures do: ten from one address refuse
+  that address's codes for 15 minutes, and never anyone else's, so the
+  person's right password and code still get in from elsewhere. The tenth of
+  the account within 15 minutes, from any addresses, raises
+  `account.codes_guessed` (a box event, also mailed to the account): its
+  password is known to someone. Tell your person at once; they can change it
+  right away. `platform accounts` shows each account's wrong codes (`WRONG
+  CODES`, `wrong_codes`) in place of the lock column.
+- `account email set` (`PUT /v1/account/email`) takes only a sign-in: a
+  token from `sheerglass login` or the web UI. A token made with `tokens
+  create` is refused (403), whatever its scopes, as it is for `account
+  password`; its code counts toward the account's wrong codes.
 - A person can change their own password: new, `sheerglass account password`
   (the current password, a code and the new one, asked without echo;
   `--stdin` reads exactly three lines), the Account page's "Change

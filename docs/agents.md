@@ -1118,8 +1118,9 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   authenticator"), not a token from `tokens create` whatever its scopes
   (403, since v0.20.0), nor an integration, box or old owner token; the web UI needs an
   organisation, the API does not. Wrong password or code, or too many
-  attempts, is one refusal (403) and counts toward the account's
-  five-failure lock. API: `POST /v1/account/totp/rotate` (body
+  attempts, is one refusal (403); five refuse this sign-in's checks for 15
+  minutes, and the code counts toward the account's wrong codes after its
+  right password. API: `POST /v1/account/totp/rotate` (body
   `{"password":"...","totp":"123456"}`, answers `{"totp_uri":"..."}`,
   `no-store`) and `POST /v1/account/totp/rotate/confirm` (body
   `{"totp":"123456"}`; answers `{"integration_tokens_kept":N}`). Audited in the `_platform` log as
@@ -1235,13 +1236,16 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   re-entering a code to approve) count the same way per sign-in: five
   failures refuse that sign-in's checks for 15 minutes, and a new sign-in
   isn't refused. Wrong authenticator codes after the account's right
-  password count on their own, from every address together, and are checked
-  one at a time: ten within 15 minutes refuse the account's code checks for
-  15 minutes from the last (the right code too), and tell the operators and
-  the account's verified email (`account.codes_guessed`, and
-  `account.codes_limited` in the `_platform` log). Only someone with the
-  password can cause it; treat the password as known, and have your person
-  change it (`sheerglass account password`) once the 15 minutes are over. Invite codes tried with
+  password count as failures do, and are checked one at a time: ten from
+  one address (or one sign-in) refuse that address's code checks for 15
+  minutes from the last, and no one else's; the account's answers only
+  wait, so the person's right password and code still get in from
+  elsewhere. The tenth of the account within 15 minutes, from anywhere,
+  tells the operators and the account's verified email
+  (`account.codes_guessed`, and `account.codes_limited` in the `_platform`
+  log). Only someone with the password can cause it; treat the password as
+  known, and have your person change it (`sheerglass account password`)
+  at once. Invite codes tried with
   `accept-invite` count under the address the same way, and a code that is
   unknown, used or expired gets one answer (`invalid invite`). The server
   checks at most four passwords at a time. Sign-ins are audited in the
@@ -1939,7 +1943,7 @@ the platform").
 | `audit.box_accepted` | info | box | The same, once it is over. |
 | `node.key_changed` | warning | organisation | A node the organisation uses has a new key; each organisation granted it hears. Critical when it re-registered with a token of another organisation's, or an operator granted the organisation a node that another organisation's token registered, and this organisation's owners must approve the key (`sheerglass nodes approve-key`) before the node is sent anything of theirs. |
 | `encryption.scrub_pending` | warning | box | The state database still holds plain text from before v0.20.0: once a day until a start has scrubbed it. It says when a start tries again, the command that does it now, and how long the control plane then pauses (apps don't). Running it is your person's. |
-| `account.codes_guessed` | critical | box | Ten wrong authenticator codes followed an account's right password within 15 minutes: its code checks are refused for 15 minutes, and whoever sent them knows the password. Also mailed to the account itself. Tell your person at once: once the 15 minutes are over, they change it with `sheerglass account password` (or the Account page), and wherever else they used it. |
+| `account.codes_guessed` | critical | box | Ten wrong authenticator codes followed an account's right password within 15 minutes, from any addresses: whoever sent them knows the password. An address that sent ten is refused its codes for 15 minutes; the person still gets in from elsewhere. Also mailed to the account itself. Tell your person at once: they change it with `sheerglass account password` (or the Account page), and wherever else they used it. |
 | `upgrade.plain_backups` | warning | box | Older upgrade backups on the box still hold the state database as plain text with a copy of the master key: once, while they are there. `sudo sheerglassd check-recovery-key`, with the recovery key at hand, encrypts them; that is your person's to run. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 | `security.affected` | critical | box | The running version has a known security problem; one alert for each, whatever its severity, which the text names. |
@@ -2114,7 +2118,7 @@ sheerglass platform hosts [--json]              # the hosts in the box's zones a
 sheerglass platform hosts assign perline.example.net --to acme             # let acme serve one host
 sheerglass platform hosts assign apps.example.net --subtree --to acme      # the host and every name under it
 sheerglass platform hosts unassign perline.example.net                     # refused while an app of acme serves it
-sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, email (verified or not), a lock left by an older release, organisations
+sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, email (verified or not), wrong codes in the last 15 minutes, organisations
 sheerglass platform accounts operator dana on --reason "second operator"   # or off
 sheerglass platform accounts unlock dana --reason "ticket 42"
 sheerglass platform accounts reset-totp dana --reason "lost phone"
@@ -2322,9 +2326,12 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
   whose TOTP is confirmed; unenrolled operators do not count), and `on`
   for an account whose TOTP is not confirmed. Turning it off ends the
   account's platform tokens.
-- `unlock` clears an account's failed sign-ins, so its answers stop
-  waiting and its code checks are no longer refused (failures never lock an
-  account since v0.20.0; it also lifts a lock an older release set).
+- `unlock` clears an account's failed sign-ins and wrong codes, so its
+  answers stop waiting and no address is refused its codes. Nothing locks
+  an account since v0.20.0. `platform accounts` counts the wrong codes that
+  followed each account's right password in the last 15 minutes (`WRONG
+  CODES`; `wrong_codes` in `--json`): someone who sent them knows the
+  password.
 - `reset-totp` deletes the account's authenticator seed and ends its
   tokens, web sessions and agents' access in every organisation, and
   denies the approvals no agent has redeemed yet; the person then runs

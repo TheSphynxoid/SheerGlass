@@ -40,12 +40,15 @@ import (
 //     or a token re-proving its account) refuse that credential's checks
 //     for loginWindow; the account's other credentials and sign-ins are
 //     untouched;
-//   - codeLimitAfter wrong authenticator codes of one account after its
-//     right password, from anywhere, refuse its code checks for loginWindow
-//     from the last of them, and tell the operators and the account
-//     (account.codes_guessed): whoever sent them knows the password. Only
-//     the password's holder can move this count, so it keeps no stranger
-//     out. The code checks of one account run one at a time (checkCode).
+//   - wrong authenticator codes of one account after its right password
+//     are counted as passwords are: codeLimitAfter from one address (or,
+//     for a signed-in check, one credential) refuse that address's code
+//     checks for loginWindow from the last of them; nothing refuses the
+//     account's codes from elsewhere, whose answers are only slowed (the
+//     account's count above). The codeLimitAfter-th of the account from
+//     anywhere tells the operators and the account (account.codes_guessed):
+//     whoever sent them knows the password. The code checks of one account
+//     run one at a time (checkCode).
 //
 // A success clears its pair's count and the account's.
 const (
@@ -738,7 +741,7 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 		}
 		return refuse("totp not set up")
 	}
-	if ok, limited, err := s.checkCode(ctx, acc, req.TOTP, req.Addr, now); err != nil || !ok {
+	if ok, limited, err := s.checkCode(ctx, acc, req.TOTP, from, req.Addr, now); err != nil || !ok {
 		if err != nil {
 			return store.Account{}, "", err
 		}
@@ -834,32 +837,46 @@ func (c *codeTurns) take(ctx context.Context, account string) (release func(), e
 }
 
 // codeKey is the key the wrong codes of an account whose password was
-// right are counted under, whatever the listener or address.
+// right are counted under, whatever the listener or address; its pairs
+// with an address or a credential are codeKey(id)+"|"+from.
 func codeKey(accountID string) string { return "code:" + accountID }
 
 // checkCode checks code for acc at now, once acc's password was found
-// right, in acc's turn (codeTurns): counted under codeKey before it is
-// evaluated, refused unevaluated (limited) once codeLimitAfter are
-// counted in the window, and cleared by a right code. The wrong code that
-// reaches the limit is audited and raises account.codes_guessed
-// (codesGuessed); addr is where it came from ("" for a signed-in check).
-func (s *Service) checkCode(ctx context.Context, acc store.Account, code, addr string, now time.Time) (ok, limited bool, err error) {
+// right. It is counted first under acc's pair with from (an address as
+// limitAddr gives it, or a signed-in check's credential): once
+// codeLimitAfter are counted there in the window, it is refused
+// unevaluated (limited), for that pair only. Then, in acc's turn
+// (codeTurns), it is counted under codeKey, whatever its source, and
+// checked; a right code clears its pair's count and the account's. The
+// wrong code that brings the account's count to codeLimitAfter is audited
+// and raises account.codes_guessed (codesGuessed); addr is where it came
+// from ("" for a signed-in check). The account's answers are slowed by
+// its attempts' count (beginAttempt), never refused here.
+func (s *Service) checkCode(ctx context.Context, acc store.Account, code, from, addr string, now time.Time) (ok, limited bool, err error) {
+	pair := codeKey(acc.ID) + "|" + from
+	np, err := s.st.ReserveLoginAttempt(ctx, pair, now, loginWindow, codeLimitAfter)
+	if err != nil {
+		return false, false, fmt.Errorf("api: sign in: %w", err)
+	}
+	if np > codeLimitAfter {
+		return false, true, nil
+	}
 	release, err := s.codes.take(ctx, acc.ID)
 	if err != nil {
 		return false, false, err
 	}
 	defer release()
-	n, err := s.st.ReserveLoginAttempt(ctx, codeKey(acc.ID), now, loginWindow, codeLimitAfter)
+	n, err := s.st.ReserveLoginAttempt(ctx, codeKey(acc.ID), now, loginWindow, 0)
 	if err != nil {
 		return false, false, fmt.Errorf("api: sign in: %w", err)
-	}
-	if n > codeLimitAfter {
-		return false, true, nil
 	}
 	if ok, err = s.useCode(ctx, acc, code, now); err != nil {
 		return false, false, err
 	}
 	if ok {
+		if err := s.st.ClearLoginFailures(ctx, pair); err != nil {
+			return false, false, fmt.Errorf("api: sign in: %w", err)
+		}
 		if err := s.st.ClearLoginFailures(ctx, codeKey(acc.ID)); err != nil {
 			return false, false, fmt.Errorf("api: sign in: %w", err)
 		}
@@ -871,12 +888,12 @@ func (s *Service) checkCode(ctx context.Context, acc store.Account, code, addr s
 	return false, false, nil
 }
 
-// codesGuessed records that acc's code checks are refused for loginWindow
-// after codeLimitAfter wrong codes that followed its right password:
-// account.codes_limited in the platform log, and account.codes_guessed to
-// the operators and, by email, to the account. Neither fails the sign-in.
+// codesGuessed records that codeLimitAfter wrong codes followed acc's right
+// password within loginWindow: account.codes_limited in the platform log,
+// and account.codes_guessed to the operators and, by email, to the
+// account. Neither fails the sign-in.
 func (s *Service) codesGuessed(ctx context.Context, acc store.Account, addr string) {
-	data := map[string]any{"wrong_codes": codeLimitAfter, "refused_for": loginWindow.String()}
+	data := map[string]any{"wrong_codes": codeLimitAfter, "within": loginWindow.String()}
 	if addr != "" {
 		data["addr"] = addr
 	}
@@ -896,10 +913,11 @@ func (s *Service) codesGuessed(ctx context.Context, acc store.Account, addr stri
 // from says where the last code came from ("" when not known).
 func codesGuessedBody(name, from string) string {
 	return fmt.Sprintf("%d wrong authenticator codes followed the right password of account %s within %s%s. "+
-		"Its code checks are refused for %s; the right password and code work again after that. "+
-		"Whoever sent them knows the password: treat it as known. Once that wait is over, the person changes it with "+
+		"Whoever sent them knows the password: treat it as known. "+
+		"An address that sent %d is refused for %s, and the account's answers are slowed; "+
+		"the person's right password and code still gets in. The person changes the password now with "+
 		"`sheerglass account password` or on the Account page (that ends the account's other sign-ins), "+
-		"and wherever else they used it.", codeLimitAfter, name, loginWindow, from, loginWindow)
+		"and wherever else they used it.", codeLimitAfter, name, loginWindow, from, codeLimitAfter, loginWindow)
 }
 
 // useCode checks code against acc's seed at now and records its step, so

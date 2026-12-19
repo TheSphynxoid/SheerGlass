@@ -81,6 +81,10 @@
           },
           "totp": {
             "type": "boolean"
+          },
+          "wrong_codes": {
+            "description": "WrongCodes is how many wrong authenticator codes followed the account's right password in the last loginWindow (checkCode).",
+            "type": "integer"
           }
         },
         "type": "object"

@@ -195,12 +195,13 @@ func wrongCode(secret []byte, now time.Time) string {
 	panic("no wrong code")
 }
 
-// Someone who knows the password and sends wrong codes from many addresses
-// at once gets ten of them checked: then the account's code checks are
-// refused for 15 minutes from anywhere, the owner's right code included,
-// the operators and the account are told once, and after the window the
-// right password and code get in again.
-func TestCodeGuessesFromManyAddressesAreLimited(t *testing.T) {
+// Someone who knows the password and sends wrong codes keeps nobody out.
+// Each address is refused once ten of its codes were wrong, unevaluated,
+// for 15 minutes from the tenth; other addresses' codes are still checked,
+// and the account's answers only wait, up to their bound. The operators and
+// the account are told once, when the account's wrong codes reach ten, and
+// the owner's right password and code get in at once from anywhere else.
+func TestCodeGuessesRefuseOnlyTheirAddress(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
 	svc := f.srv.Service()
@@ -215,15 +216,28 @@ func TestCodeGuessesFromManyAddressesAreLimited(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	for range codeLimitAfter + 2 {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: addrA})
+	}
 	reasons := map[string]int{}
 	for _, e := range auditEntries(t, f, platformOrg, "signin.refuse") {
 		reasons[fmt.Sprint(e.Data["reason"])]++
 	}
-	if reasons["credentials"] != codeLimitAfter || reasons["codes limited"] != 40-codeLimitAfter {
-		t.Errorf("refusals by reason %v, want %d codes checked and the rest refused unchecked", reasons, codeLimitAfter)
+	if reasons["credentials"] != 40+codeLimitAfter || reasons["codes limited"] != 2 {
+		t.Errorf("refusals by reason %v, want %d codes checked and 2 refused unchecked", reasons, 40+codeLimitAfter)
 	}
-	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); !errors.Is(err, errNoToken) {
-		t.Fatalf("the right code within the window: %v, want refused", err)
+	f.waits.take()
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+		t.Fatalf("the owner's right password and code from another address: %v", err)
+	}
+	for _, d := range f.waits.take() {
+		if d > accountDelayMax {
+			t.Errorf("the owner waited %v, want at most %v", d, accountDelayMax)
+		}
+	}
+	clock.Add(30 * time.Second) // a new code
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA}); !errors.Is(err, errNoToken) {
+		t.Errorf("the right code from the limited address: %v, want refused", err)
 	}
 	if es := auditEntries(t, f, platformOrg, "account.codes_limited"); len(es) != 1 || es[0].Target != "dana" {
 		t.Errorf("account.codes_limited entries: %+v, want one for dana", es)
@@ -234,8 +248,68 @@ func TestCodeGuessesFromManyAddressesAreLimited(t *testing.T) {
 		t.Errorf("%d account.codes_guessed events (%v), want 1", n, err)
 	}
 	clock.Add(loginWindow)
-	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
-		t.Fatalf("the right password and code after the window: %v", err)
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA}); err != nil {
+		t.Fatalf("the right password and code from that address after the window: %v", err)
+	}
+}
+
+// The operators' list of accounts counts the wrong codes that followed an
+// account's right password in the window, and unlock clears them, the
+// limited addresses' too.
+func TestAccountsCountWrongCodesAndUnlockClearsThem(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	opID, _ := operatorAccount(t, f, clock, "opal")
+	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
+	bad := wrongCode(secret, clock.Now())
+	for range codeLimitAfter + 1 {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: addrA})
+	}
+	wrong := func() int {
+		t.Helper()
+		views, err := svc.Accounts(ctx, opActor("opal", opID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(views, func(v AccountView) bool { return v.Name == "dana" })
+		if i < 0 {
+			t.Fatalf("no dana in %+v", views)
+		}
+		return views[i].WrongCodes
+	}
+	if n := wrong(); n != codeLimitAfter {
+		t.Errorf("wrong codes = %d, want %d", n, codeLimitAfter)
+	}
+	if err := svc.UnlockAccount(ctx, opActor("opal", opID), "dana", reason); err != nil {
+		t.Fatal(err)
+	}
+	if n := wrong(); n != 0 {
+		t.Errorf("wrong codes after unlock = %d", n)
+	}
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA}); err != nil {
+		t.Errorf("the right code from the address after unlock: %v", err)
+	}
+	clock.Add(30 * time.Second)
+	for range 3 {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: wrongCode(secret, clock.Now()), Addr: addrA})
+	}
+	if n := wrong(); n != 3 {
+		t.Errorf("wrong codes = %d, want 3", n)
+	}
+	clock.Add(loginWindow)
+	if n := wrong(); n != 0 {
+		t.Errorf("wrong codes after the window = %d", n)
+	}
+	// A reset of the authenticator clears them too.
+	for range 3 {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: wrongCode(secret, clock.Now()), Addr: addrA})
+	}
+	if err := svc.ResetTOTP(ctx, opActor("opal", opID), "dana", reason); err != nil {
+		t.Fatal(err)
+	}
+	if n := wrong(); n != 0 {
+		t.Errorf("wrong codes after a reset = %d", n)
 	}
 }
 
