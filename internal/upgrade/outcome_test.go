@@ -205,8 +205,8 @@ func TestRollbackOutcomeWhenTheServerDoesNotStart(t *testing.T) {
 	must(t, err)
 	b.sd.fail["start "+units.Server] = errors.New("job failed")
 	err = u.Rollback(context.Background(), rp)
-	if err == nil || !strings.Contains(err.Error(), "the previous release is back") {
-		t.Fatalf("err = %v", err)
+	if err == nil || !strings.Contains(err.Error(), "the previous release is back") || !ServerNotStarted(err) {
+		t.Fatalf("err = %v (not started: %v)", err, ServerNotStarted(err))
 	}
 	if o := u.Outcome(); o.Server != PartRolledBack || o.Backup != rp.Dir {
 		t.Errorf("outcome %+v, want the server rolled back from %s", o, rp.Dir)

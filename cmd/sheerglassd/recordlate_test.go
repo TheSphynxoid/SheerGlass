@@ -79,19 +79,23 @@ func TestRollbackRecordedWhenTheFilesAreBack(t *testing.T) {
 func TestRollbackStatusSaysWhatFailed(t *testing.T) {
 	notStarted := errors.New("server: the previous release is back, but it hasn't started or answered its health check yet")
 	for _, c := range []struct {
-		rp   upgrade.RollbackPlan
-		o    upgrade.Outcome
-		err  error
-		want string
+		rp         upgrade.RollbackPlan
+		o          upgrade.Outcome
+		err        error
+		notStarted bool
+		want       string
 	}{
-		{upgrade.RollbackPlan{Server: true, Agent: true}, upgrade.Outcome{Server: upgrade.PartRolledBack, Agent: upgrade.PartRolledBack}, nil,
+		{upgrade.RollbackPlan{Server: true, Agent: true}, upgrade.Outcome{Server: upgrade.PartRolledBack, Agent: upgrade.PartRolledBack}, nil, false,
 			"rolled back by sheerglassd rollback"},
-		{upgrade.RollbackPlan{Server: true}, upgrade.Outcome{Server: upgrade.PartRolledBack}, notStarted,
+		{upgrade.RollbackPlan{Server: true}, upgrade.Outcome{Server: upgrade.PartRolledBack}, notStarted, true,
 			"rolled back by sheerglassd rollback; the server hasn't started yet"},
-		{upgrade.RollbackPlan{Server: true, Agent: true}, upgrade.Outcome{Server: upgrade.PartRolledBack, Agent: upgrade.PartRollbackFailed}, errors.New("agent: x"),
+		{upgrade.RollbackPlan{Server: true, Agent: true}, upgrade.Outcome{Server: upgrade.PartRolledBack, Agent: upgrade.PartRollbackFailed}, errors.New("agent: x"), false,
 			"the server was rolled back by sheerglassd rollback, but the agent's rollback failed: see that command's output"},
+		{upgrade.RollbackPlan{Server: true, Agent: true}, upgrade.Outcome{Server: upgrade.PartRolledBack, Agent: upgrade.PartRollbackFailed},
+			errors.Join(notStarted, errors.New("agent: x")), true,
+			"the server was rolled back by sheerglassd rollback but hasn't started yet, and the agent's rollback failed: see that command's output"},
 	} {
-		if got := rollbackMessage(&c.rp, c.o, c.err); got != c.want {
+		if got := rollbackMessage(&c.rp, c.o, c.err, c.notStarted); got != c.want {
 			t.Errorf("%+v %+v %v: %q, want %q", c.rp, c.o, c.err, got, c.want)
 		}
 	}

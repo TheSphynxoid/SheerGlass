@@ -254,20 +254,25 @@ func runRollback(args []string, out io.Writer) error {
 	}
 	err = u.Rollback(context.Background(), rp)
 	if o := u.Outcome(); rollbackRecorded(rp, o, err) {
-		recordRollback(out, updateStateDir, rp.To, rp.From, rollbackMessage(rp, o, err))
+		recordRollback(out, updateStateDir, rp.To, rp.From, rollbackMessage(rp, o, err, upgrade.ServerNotStarted(err)))
 	}
 	return err
 }
 
 // rollbackMessage is the update status's message after a rollback of rp
-// that returned err with outcome o, one rollbackRecorded records: what it
-// left undone, so that a partial rollback does not read as a clean one.
-func rollbackMessage(rp *upgrade.RollbackPlan, o upgrade.Outcome, err error) string {
+// that returned err with outcome o, one rollbackRecorded records, where
+// notStarted says the server's release is back but it hasn't started yet:
+// what it left undone, both parts when both, so that a partial rollback
+// does not read as a clean one.
+func rollbackMessage(rp *upgrade.RollbackPlan, o upgrade.Outcome, err error, notStarted bool) string {
 	const done = "rolled back by sheerglassd rollback"
+	agentFailed := rp.Agent && o.Agent != upgrade.PartRolledBack
 	switch {
 	case err == nil:
 		return done
-	case rp.Agent && o.Agent != upgrade.PartRolledBack:
+	case agentFailed && notStarted:
+		return "the server was rolled back by sheerglassd rollback but hasn't started yet, and the agent's rollback failed: see that command's output"
+	case agentFailed:
 		return "the server was rolled back by sheerglassd rollback, but the agent's rollback failed: see that command's output"
 	}
 	return done + "; the server hasn't started yet"

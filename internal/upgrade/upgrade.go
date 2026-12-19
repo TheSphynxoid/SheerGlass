@@ -1392,6 +1392,19 @@ func (e *notStartedError) Error() string {
 }
 func (e *notStartedError) Unwrap() error { return e.err }
 
+// startPending marks the part of a Rollback's error that says the server's
+// release is back but hasn't started yet.
+type startPending struct{ error }
+
+func (e startPending) Unwrap() error { return e.error }
+
+// ServerNotStarted reports whether err, a Rollback's, says that the
+// server's release is back but the server hasn't started yet.
+func ServerNotStarted(err error) bool {
+	var p startPending
+	return errors.As(err, &p)
+}
+
 // RollbackChecker is a Checker that checks the server a rollback started apart:
 // the database of before the upgrade is back, so entries written since are gone
 // by design, which is no failed rollback.
@@ -1707,8 +1720,8 @@ func (u *Upgrader) Rollback(ctx context.Context, rp *RollbackPlan) error {
 		var down *notStartedError
 		if err := u.rollbackServer(ctx, rp.Dir, m); errors.As(err, &down) {
 			m.Server = PartRolledBack
-			errs = append(errs, fmt.Errorf("server: the previous release is back, but it hasn't started or answered its health check yet: %v; "+
-				"systemd tries again: on the box, systemctl status %s and journalctl -u %s say why", down.err, units.Server, units.Server))
+			errs = append(errs, startPending{fmt.Errorf("server: the previous release is back, but it hasn't started or answered its health check yet: %v; "+
+				"systemd tries again: on the box, systemctl status %s and journalctl -u %s say why", down.err, units.Server, units.Server)})
 		} else if err != nil {
 			m.Server = PartRollbackFailed
 			errs = append(errs, fmt.Errorf("server: %w", err))
