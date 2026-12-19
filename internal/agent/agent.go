@@ -99,6 +99,12 @@ type Agent struct {
 	// keysRefused is set once a server older than the field refused
 	// backup_keys_missing: it is not sent again until the agent restarts.
 	keysRefused bool
+	// imagesRefused is set once a server older than the field refused
+	// images: they are not sent again until the agent restarts. images is
+	// what the last apply had of its containers' images, until a report
+	// delivers it. Under a.mu.
+	imagesRefused bool
+	toReport      []api.ImageReport
 	// orgRefused is set once a server older than the field refused a backup
 	// result's org: it is not sent again until the agent restarts.
 	orgRefused atomic.Bool
@@ -613,6 +619,7 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	err = scrub.err(err)
 	// Recorded whatever the outcome: a failed apply may have pulled some.
 	a.noteImages(rep.Images)
+	a.toReport = imageReports(rep.Images)
 	release()
 	quiet()
 	// Counted again once it returns: a listing the watcher took while it
@@ -665,6 +672,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	}
 	if !a.keysRefused {
 		r.BackupKeysMissing = a.backupKeysMissing()
+	}
+	if !a.imagesRefused {
+		r.Images = a.toReport
 	}
 	r.RegistryHosts = a.registryHosts()
 	r.EdgeGateway = a.edgeGatewayWithin(ctx)
@@ -791,7 +801,17 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	dropUnknownImages := func() {
+		if err != nil && !a.imagesRefused && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "images"`) {
+			a.imagesRefused = true
+			a.logf("sheerglass-agent: the server is older than images and refused them; they are not sent again until the agent restarts")
+			r.Images = nil
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknown := func() {
+		dropUnknownImages()
 		dropUnknownKeys()
 		dropUnknownKey()
 		dropUnknownGateway()
@@ -858,6 +878,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	}
 	a.keyProof = "" // a proof is good for one report
 	a.pending = nil
+	if r.Images != nil {
+		a.toReport = nil
+	}
 	if sent != nil {
 		a.reported.Store(&sent)
 	}
@@ -975,6 +998,20 @@ func (a *Agent) markFailure(states []api.ContainerState, obs []runtime.Observed)
 		return markFailed(states, obs, f.as, f.err)
 	}
 	return states
+}
+
+// imageReports is what the server is told of uses, an apply's images: each
+// container's image's registry digest, and whether the image carries
+// sheerglass.* labels.
+func imageReports(uses []runtime.ImageUse) []api.ImageReport {
+	var out []api.ImageReport
+	for _, u := range uses {
+		if u.Container == "" {
+			continue
+		}
+		out = append(out, api.ImageReport{Container: u.Container, Digest: runtime.RepoDigest(u.Ref, u.Digests), Labelled: u.Labelled})
+	}
+	return out
 }
 
 // applyFailure is an apply of as that failed with err (scrubbed).

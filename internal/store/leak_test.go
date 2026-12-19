@@ -664,6 +664,12 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 				res(sc.PutDeployment(ctx, Deployment{ID: "dep-a1", OrgID: "o2", App: "a1", State: "new", StartedAt: at})),
 			}
 		},
+		"NoteDeploymentDigest": func(sc *Scoped) []result {
+			// a2's deployment under a1's name, and the other organisation's.
+			ok1, err1 := sc.NoteDeploymentDigest(ctx, "a1", "dep-a2", "web", "x:1@sha256:00")
+			ok2, err2 := sc.NoteDeploymentDigest(ctx, "a2", "dep-a2", "web", "x:1@sha256:00")
+			return []result{res(err1, ok1), res(err2, ok2)}
+		},
 		"SetDeploymentWarnings": func(sc *Scoped) []result {
 			return []result{res(sc.SetDeploymentWarnings(ctx, "dep-a2", []string{"new"}))}
 		},

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -127,6 +129,25 @@ func (c *CLI) app(ctx context.Context, args []string) error {
 		}
 		if err := t.Flush(); err != nil {
 			return err
+		}
+	}
+
+	if ld := d.LatestDeployment; ld != nil && len(ld.Digests) > 0 {
+		// What the nodes pulled for the latest deployment: the registry's
+		// digest of each image, as a node reported it.
+		fmt.Fprintln(c.Stdout, "\nIMAGES")
+		t = newTable(c.Stdout)
+		fmt.Fprintln(t, "SERVICE\tIMAGE")
+		for _, name := range slices.Sorted(maps.Keys(ld.Digests)) {
+			fmt.Fprintf(t, "%s\t%s\n", name, ld.Digests[name])
+		}
+		if err := t.Flush(); err != nil {
+			return err
+		}
+	}
+	if ld := d.LatestDeployment; ld != nil {
+		for _, w := range ld.Warnings {
+			fmt.Fprintf(c.Stdout, "warning: %s\n", w)
 		}
 	}
 

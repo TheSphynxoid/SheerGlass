@@ -749,7 +749,9 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		rep.Generation = min(rep.Generation, ceiling)
 		rep.Seen = min(rep.Seen, ceiling)
 		told = s.takeReport(ctx, tx, p.nodeID, rep)
-		body, err := json.Marshal(told)
+		kept := told
+		kept.Images = nil // recorded by track, never kept with the report
+		body, err := json.Marshal(kept)
 		if err != nil {
 			return err
 		}

@@ -195,6 +195,9 @@ type NodeContainer struct {
 	Service    string
 	Platform   bool
 	ReportedAt time.Time
+	// deployment is the deployment the assignment labels it with ("" for
+	// none): the one whose image it runs.
+	deployment string
 }
 
 // appContainerNames maps each container name sc's apps' latest specs
@@ -337,7 +340,7 @@ func (s *Service) reportedContainers(ctx context.Context, sc *store.Scoped, onli
 					svc = l[resolve.LabelResource]
 				}
 				out = append(out, NodeContainer{NodeID: r.NodeID, App: app, ContainerState: c,
-					Service: svc, Platform: l[resolve.LabelApp] == resolve.PlatformApp, ReportedAt: r.At})
+					Service: svc, Platform: l[resolve.LabelApp] == resolve.PlatformApp, ReportedAt: r.At, deployment: l[resolve.LabelDeployment]})
 			}
 		}
 	}

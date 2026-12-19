@@ -1064,6 +1064,13 @@
           "commit": {
             "type": "string"
           },
+          "digests": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Digests are what each service's (or resource's) image was when a node had it for this deployment: name -> \"<reference>@<digest>\", the registry's digest as the node reported it (the reference alone when it reported none).",
+            "type": "object"
+          },
           "error": {
             "type": "string"
           },
@@ -1090,6 +1097,13 @@
           "state": {
             "description": "\"running\" | \"done\" | \"failed\"",
             "type": "string"
+          },
+          "warnings": {
+            "description": "Warnings are what the deploy says beside its outcome: what it could not do outside the machines, and what a node found of its images.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -1531,6 +1545,21 @@
           },
           "to": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ImageReport": {
+        "description": "ImageReport is one container's image as the node had it at an apply. Digest is the registry's digest of it (\"sha256:\" and 64 hex), \"\" when the node knows none (an image built on it); Labelled says the image carries sheerglass.* labels, which SheerGlass never lets its containers take.",
+        "properties": {
+          "container": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "labelled": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -2243,6 +2272,10 @@
             "type": "string"
           },
           "container": {
+            "type": "string"
+          },
+          "digest": {
+            "description": "Digest is the registry's digest of the image it runs, as its node reported it for the container's deployment; \"\" when none was.",
             "type": "string"
           },
           "node": {
@@ -3004,6 +3037,13 @@
           "generation": {
             "description": "the assignment generation applied",
             "type": "integer"
+          },
+          "images": {
+            "description": "Images is what the node had of each container's image at its last apply, sent with the report after it (and again until one is delivered); absent otherwise, and from an older agent. A server older than the field refuses it; the agent then stops sending it.",
+            "items": {
+              "$ref": "#/components/schemas/ImageReport"
+            },
+            "type": "array"
           },
           "key_proof": {
             "description": "KeyProof answers the challenge of a poll (KeyChallengeHeader): the opened nonce, sent with a PublicKey that replaces the stored one. The control plane takes it from here and does not keep it.",

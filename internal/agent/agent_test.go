@@ -53,6 +53,8 @@ type fakeRuntime struct {
 	// images is what Images returns; untag, when set, is UntagImage.
 	images []runtime.Image
 	untag  func(ctx context.Context, id, ref string) (bool, error)
+	// uses is the image uses Apply reports.
+	uses []runtime.ImageUse
 }
 
 func (f *fakeRuntime) Images(context.Context) ([]runtime.Image, error) {
@@ -100,7 +102,7 @@ func (f *fakeRuntime) Apply(_ context.Context, a *model.Assignment) (runtime.Rep
 	for _, c := range a.Containers {
 		f.running = append(f.running, runtime.Observed{Name: c.Name, State: runtime.StateRunning, ConfigHash: c.ConfigHash})
 	}
-	return runtime.Report{Containers: f.running}, nil
+	return runtime.Report{Containers: f.running, Images: f.uses}, nil
 }
 
 func (f *fakeRuntime) Exec(context.Context, string, []string, io.Writer) error { return nil }

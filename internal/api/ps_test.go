@@ -118,14 +118,14 @@ func TestPSJSONHasOnlyTableFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := keys(rows), []string{"app", "container", "node", "report_age", "service", "state", "up"}; !slices.Equal(got, want) {
+	if got, want := keys(rows), []string{"app", "container", "digest", "node", "report_age", "service", "state", "up"}; !slices.Equal(got, want) {
 		t.Errorf("ps keys %v, want %v", got, want)
 	}
 	all, err := svc.PlatformPS(ctx, grantOp(), PSFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := keys(all), []string{"app", "container", "node", "org", "report_age", "service", "state", "up"}; !slices.Equal(got, want) {
+	if got, want := keys(all), []string{"app", "container", "digest", "node", "org", "report_age", "service", "state", "up"}; !slices.Equal(got, want) {
 		t.Errorf("all-orgs keys %v, want %v", got, want)
 	}
 }

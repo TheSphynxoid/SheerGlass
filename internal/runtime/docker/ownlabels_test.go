@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -179,5 +180,31 @@ func TestServiceWithImageRunLabelsIsNoRun(t *testing.T) {
 	}
 	if _, ok := obs[0].Labels[resolve.LabelRun]; ok {
 		t.Errorf("the service is reported with its image's run label: %v", obs[0].Labels)
+	}
+}
+
+// An image's own sheerglass.* labels are told of with its use, and each
+// use names its container.
+func TestImageUseTellsOfLabels(t *testing.T) {
+	var r client.ImageInspectResult
+	if err := json.Unmarshal([]byte(`{"Id":"sha256:1","RepoDigests":["x@sha256:2"],"Config":{"Labels":{"sheerglass.run":"rn-1","other":"x"}}}`), &r.InspectResponse); err != nil {
+		t.Fatal(err)
+	}
+	f := foundFrom(r, true)
+	if !f.Labelled {
+		t.Error("an image with sheerglass.* labels is not told of")
+	}
+	var plain client.ImageInspectResult
+	if err := json.Unmarshal([]byte(`{"Id":"sha256:1","Config":{"Labels":{"other":"x"}}}`), &plain.InspectResponse); err != nil {
+		t.Fatal(err)
+	}
+	if foundFrom(plain, true).Labelled {
+		t.Error("an image without them is told of")
+	}
+	c := model.Container{Name: "sg-abcdef-shop-web", Image: "x:1", Labels: serviceLabels(nil)}
+	uses := imageUses([]model.Container{c}, ensuredImages{byRef: map[string]imageFound{"x:1": f},
+		ok: map[imageOrg]bool{{"x:1", "o1"}: true}})
+	if len(uses) != 1 || uses[0].Container != c.Name || !uses[0].Labelled {
+		t.Errorf("uses = %+v", uses)
 	}
 }

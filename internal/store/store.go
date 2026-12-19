@@ -915,6 +915,10 @@ type Deployment struct {
 	FinishedAt time.Time
 	// Warnings are what the deploy could not do outside the machines.
 	Warnings []string
+	// Digests are what each service's or resource's image was when a node
+	// had it for this deployment: name -> "<reference>@<digest>"
+	// (NoteDeploymentDigest). PutDeployment never writes them.
+	Digests map[string]string
 }
 
 // PutDeployment inserts or updates a deployment keyed by its ID in the
@@ -980,6 +984,22 @@ func (sc *Scoped) SetDeploymentWarnings(ctx context.Context, id string, warnings
 	})
 }
 
+// NoteDeploymentDigest records that, for deployment id of app, the image of
+// name (a service or a resource) was image, "<reference>@<digest>", unless
+// one is recorded for name already. It reports whether it recorded it; a
+// deployment that is not there records nothing.
+func (sc *Scoped) NoteDeploymentDigest(ctx context.Context, app, id, name, image string) (bool, error) {
+	res, err := sc.Q().ExecContext(ctx, `UPDATE deployments SET digests=json_set(digests, '$.' || json_quote(@name), @image)
+		WHERE org_id=@sg_org AND (@sg_all OR app IN (SELECT value FROM json_each(@sg_apps))) AND app=@app AND id=@id
+		AND json_type(digests, '$.' || json_quote(@name)) IS NULL`,
+		sql.Named("app", app), sql.Named("id", id), sql.Named("name", name), sql.Named("image", image))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func marshalWarnings(w []string) (string, error) {
 	if w == nil {
 		w = []string{}
@@ -988,16 +1008,16 @@ func marshalWarnings(w []string) (string, error) {
 	return string(b), err
 }
 
-const deploymentCols = `id,org_id,app,spec_version,images,state,error_enc,actor,started_at,finished_at,warnings_enc,commit_sha`
+const deploymentCols = `id,org_id,app,spec_version,images,state,error_enc,actor,started_at,finished_at,warnings_enc,commit_sha,digests`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func (s *Store) scanDeployment(ctx context.Context, r rowScanner) (Deployment, error) {
 	var d Deployment
-	var images string
+	var images, digests string
 	var errText, warned atrest.Sealed
 	var st, fin int64
-	if err := r.Scan(&d.ID, &d.OrgID, &d.App, &d.SpecVersion, &images, &d.State, &errText, &d.Actor, &st, &fin, &warned, &d.Commit); err != nil {
+	if err := r.Scan(&d.ID, &d.OrgID, &d.App, &d.SpecVersion, &images, &d.State, &errText, &d.Actor, &st, &fin, &warned, &d.Commit, &digests); err != nil {
 		return d, err
 	}
 	var err error
@@ -1016,6 +1036,12 @@ func (s *Store) scanDeployment(ctx context.Context, r rowScanner) (Deployment, e
 	}
 	if err := json.Unmarshal([]byte(warnings), &d.Warnings); err != nil {
 		return d, err
+	}
+	if err := json.Unmarshal([]byte(digests), &d.Digests); err != nil {
+		return d, err
+	}
+	if len(d.Digests) == 0 {
+		d.Digests = nil
 	}
 	if len(d.Warnings) == 0 {
 		d.Warnings = nil

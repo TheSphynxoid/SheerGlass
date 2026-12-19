@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,5 +71,37 @@ func TestFailedApplyMarksWhatItDidNotApply(t *testing.T) {
 	a.report(ctx, nil)
 	if e := byName()["sg-a-web"].Error; e != "" {
 		t.Errorf("after a successful apply: %q", e)
+	}
+}
+
+// The report after an apply tells the server each container's image's
+// registry digest, and whether the image carries sheerglass.* labels; once
+// delivered, it is not sent again.
+func TestReportTellsTheImagesPulled(t *testing.T) {
+	fs := newFakeServer(t)
+	digest := "sha256:" + strings.Repeat("c3", 32)
+	rt := &fakeRuntime{uses: []runtime.ImageUse{
+		{Ref: "example.net/shop/web:1", Digests: []string{"other.net/x@sha256:" + strings.Repeat("00", 32), "example.net/shop/web@" + digest},
+			Container: "sg-a-web", Labelled: true},
+		{Ref: "local:1", Container: "sg-a-db"},
+		{Ref: "example.net/run:1", Digests: []string{"example.net/run@" + digest}}, // a run's: no container
+	}}
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+	ctx := context.Background()
+	as := asg(1, "sg-a-web", "sg-a-db")
+	a.current, a.applied = as, as.Generation
+	a.apply(ctx, as)
+	last := func() api.Report {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return fs.reports[len(fs.reports)-1]
+	}
+	want := []api.ImageReport{{Container: "sg-a-web", Digest: digest, Labelled: true}, {Container: "sg-a-db"}}
+	if got := last().Images; !slices.Equal(got, want) {
+		t.Errorf("images %+v, want %+v", got, want)
+	}
+	a.report(ctx, nil)
+	if got := last().Images; got != nil {
+		t.Errorf("sent again: %+v", got)
 	}
 }

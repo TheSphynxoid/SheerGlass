@@ -28,6 +28,9 @@ type PSRow struct {
 	State     string `json:"state"`
 	Up        string `json:"up"`         // since started_at, rounded to the second; "" when not running
 	ReportAge string `json:"report_age"` // how long ago the node sent the report this is read from
+	// Digest is the registry's digest of the image it runs, as its node
+	// reported it for the container's deployment; "" when none was.
+	Digest string `json:"digest"`
 }
 
 // PS lists the containers of the organisation's nodes that belong to the
@@ -142,6 +145,18 @@ func (s *Service) psRows(ctx context.Context, sc *store.Scoped, f PSFilter, org 
 	}
 	now := s.now()
 	out := make([]PSRow, 0, len(cs))
+	byDeployment := map[string]map[string]string{}
+	digests := func(id string) map[string]string {
+		if d, ok := byDeployment[id]; ok {
+			return d
+		}
+		d, err := sc.Deployment(ctx, id)
+		if err != nil {
+			d = store.Deployment{} // gone, or out of reach: no digest
+		}
+		byDeployment[id] = d.Digests
+		return d.Digests
+	}
 	for _, c := range cs {
 		app := c.App
 		if c.Platform {
@@ -162,10 +177,20 @@ func (s *Service) psRows(ctx context.Context, sc *store.Scoped, f PSFilter, org 
 		if !c.ReportedAt.IsZero() {
 			r.ReportAge = max(now.Sub(c.ReportedAt), 0).Round(time.Second).String()
 		}
+		if !c.Platform && c.deployment != "" {
+			r.Digest = recordedDigest(digests(c.deployment), c.Service)
+		}
 		out = append(out, r)
 	}
 	sortPS(out)
 	return out, nil
+}
+
+// recordedDigest is the digest digests, a deployment's, records for name: "" when
+// none.
+func recordedDigest(digests map[string]string, name string) string {
+	_, d, _ := strings.Cut(digests[name], "@")
+	return d
 }
 
 func sortPS(rows []PSRow) {

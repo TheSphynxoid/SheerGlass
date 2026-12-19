@@ -35,8 +35,8 @@ type pendingFragment struct {
 // SheerGlass's own words (takeReport): a container's error is stored and
 // audited as it is here.
 func (s *Server) track(ctx context.Context, tx *store.Store, nodeID, actor string, rep Report) error {
-	if rep.ContainersUnknown {
-		return nil // no information: neither fails nor completes anything
+	if rep.ContainersUnknown && len(rep.Images) == 0 {
+		return nil
 	}
 	orgs, err := tx.NodeGrants(ctx, nodeID)
 	if err != nil {
@@ -46,10 +46,17 @@ func (s *Server) track(ctx context.Context, tx *store.Store, nodeID, actor strin
 	for _, c := range rep.Containers {
 		states[c.Name] = c
 	}
+	images := reportedImages(ctx, tx, nodeID, rep)
 	for _, org := range orgs {
 		// A node's report settles the deployments of every app placed on
-		// it, of each organisation it serves.
-		if err := s.trackOrg(ctx, tx, s.systemScope(org).In(tx), nodeID, actor, rep, states); err != nil {
+		// it, of each organisation it serves, and records their images.
+		sc := s.systemScope(org).In(tx)
+		if rep.ContainersUnknown {
+			// No information: neither fails nor completes anything.
+		} else if err := s.trackOrg(ctx, tx, sc, nodeID, actor, rep, states); err != nil {
+			return err
+		}
+		if err := s.noteImages(ctx, tx, sc, actor, images); err != nil {
 			return err
 		}
 	}

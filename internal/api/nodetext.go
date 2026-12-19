@@ -136,6 +136,7 @@ var (
 	requestForm = re(`^br-[0-9a-f]{1,32}$`)
 	imageRef    = re(`^(\[[0-9A-Fa-f:.]{2,45}\])?[A-Za-z0-9:][A-Za-z0-9._:/@-]*$`)
 	imageID     = re(`^(sha256:)?[0-9a-f]{1,64}$`)
+	digestForm  = re(`^sha256:[0-9a-f]{64}$`)
 )
 
 // Docker's container and health states.
@@ -185,6 +186,29 @@ func takeSchemes(in []string) []string {
 		}
 		if backup.IsKeyedScheme(s) && !slices.Contains(out, s) {
 			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// maxReportImages is the most images a report's intake takes.
+const maxReportImages = 4096
+
+// takeImages is what a node had of its containers' images: an entry naming
+// a container that has a container's name, with a digest that has a
+// digest's form (else none); nil stays nil.
+func takeImages(in []ImageReport) []ImageReport {
+	if in == nil {
+		return nil
+	}
+	out := []ImageReport{}
+	for _, im := range in {
+		if len(out) == maxReportImages {
+			break
+		}
+		if dockerName.MatchString(im.Container) {
+			im.Digest = formed(im.Digest, digestForm)
+			out = append(out, im)
 		}
 	}
 	return out
@@ -391,6 +415,7 @@ func plainReport(in reportIn, why func(containerStateIn) string) Report {
 	rep.RegistryHosts = takeList(in.RegistryHosts, hostForm)
 	rep.Disks = takeDisks(in.Disks)
 	rep.BackupKeysMissing = takeSchemes(in.BackupKeysMissing)
+	rep.Images = takeImages(in.Images)
 	if gw, err := netip.ParseAddr(in.EdgeGateway); err != nil || !gw.Is4() {
 		rep.EdgeGateway = ""
 	}
