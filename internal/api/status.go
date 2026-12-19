@@ -244,6 +244,7 @@ func (s *Service) orgStatus(ctx context.Context, sc *store.Scoped) (Status, erro
 		return Status{}, err
 	}
 	out.Warnings = append(out.Warnings, held...)
+	out.Warnings = append(out.Warnings, plainNodeWarnings(out.Nodes)...)
 	if len(unkeyed) > 0 {
 		out.Warnings = append(out.Warnings, Warning{Kind: WarnPlaintextSecrets,
 			Message: "Secrets bound for " + strings.Join(unkeyed, ", ") + " are not sealed: upgrade the agent on each; a later release will send them no new secrets"})

@@ -133,6 +133,11 @@ release you know. The whole story of a release is in
   `https://` with `--pin` (ask your person for the pin, from `sheerglassd tls
   fingerprint`). `--insecure-http` speaks plain http all the same, with a
   warning each time; it is your person's choice, never yours.
+- A node that polls over plain HTTP from another machine (joined with a token
+  from before the server's pin) is marked: `status` lists it with
+  `plain_http` and warns `node-plain-http`, naming the fix (re-join it with
+  a join token from v0.20.0 or later); the operators' overview has an
+  `insecure` item and the operators get `node.insecure` once.
 - `join-token --replace <node>` is refused (409) while the organisation's
   grant of that node awaits its owner's approval of the node's key; approve
   it first (`sheerglass nodes approve-key`).

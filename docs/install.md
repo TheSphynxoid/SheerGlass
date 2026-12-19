@@ -3883,8 +3883,13 @@ step, and each step can be undone.
    report: `sheerglass status` shows each node's LAST SEEN moving, and
    `journalctl -u sheerglass-agent -n 20` on a node shows no connection
    errors. Run `sheerglass status` from every laptop with the https address.
-   (SheerGlass does not yet record which transport a node used; see
-   follow-ups.)
+   A node that still polls over plain HTTP from another machine is marked
+   since v0.20.0: `sheerglass status` warns `node-plain-http` with the fix,
+   the Platform page has an item for it, and the operators get
+   `node.insecure` once. A node that joined with a token from before the pin
+   has none: re-join it with a new token (`sheerglass join-token --replace
+   <node>`, then `sheerglass-agent join --token <token>` on the node), or give
+   it the pin and the https address as above.
 6. **Turn plain HTTP off.**
 
    ```sh

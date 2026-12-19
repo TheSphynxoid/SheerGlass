@@ -622,3 +622,22 @@ func TestEncryptionAttentionItems(t *testing.T) {
 		}
 	}
 }
+
+// A node found polling over plain HTTP is an item of the Platform page,
+// with the fix, and a warning of its organisations' overview.
+func TestPlatformPageNodeOverPlainHTTP(t *testing.T) {
+	f := newBox(t, fiveNodes())
+	ctx := context.Background()
+	id, err := f.st.NodeIDByName(ctx, "west-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.SetNodePlainHTTP(ctx, id, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	page := okPage(t, f, "/platform")
+	wantWords(t, "the Platform page", page, "west-1 polls over plain HTTP, without a pinned key", "sheerglass join-token --replace west-1")
+	if strings.Contains(page, "`") {
+		t.Error("the Platform page shows a backtick")
+	}
+}

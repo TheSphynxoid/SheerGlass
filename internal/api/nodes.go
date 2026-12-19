@@ -48,7 +48,7 @@ func toStoreNode(id string, n NodeInfo, seen time.Time) store.Node {
 func fromStoreNode(n store.Node) NodeStatus {
 	out := NodeStatus{ID: n.ID, LastSeen: n.LastSeen, NodeInfo: NodeInfo{Name: n.Name, Arch: n.Arch,
 		Location: n.Location, Availability: n.Availability, CPUs: n.CPUs, MemoryMB: n.MemoryMB,
-		Disks: []Disk{}, GPUs: []GPU{}}, Sealing: n.PublicKey != ""}
+		Disks: []Disk{}, GPUs: []GPU{}}, Sealing: n.PublicKey != "", PlainHTTP: plainHTTPOf(n)}
 	for _, d := range n.Disks {
 		out.Disks = append(out.Disks, Disk{Mount: d.Mount, SizeBytes: d.SizeBytes, FreeBytes: d.FreeBytes})
 	}
@@ -617,6 +617,7 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		internalError(w, err)
 		return
 	}
+	s.notePlainHTTP(ctx, p.nodeID, r)
 	key := nodeKey(p.nodeID)
 	s.follow.seen(key, r.URL.Query().Get("version"), r.URL.Query().Get(aliveMark), time.Now())
 	// A change of the agent's rolling capability recomposes the node; the

@@ -272,6 +272,9 @@ var requestParts = map[string]string{
 	"Context":   "the server's",
 	"Method":    "the route's",
 	"PathValue": "an id, looked up among the node's own records",
+	"TLS":       "the server's: whether the connection is TLS (plainFromElsewhere)",
+	"RemoteAddr": "the connection's peer, as the server's listener saw it: parsed as an address and compared, " +
+		"never kept or logged (plainFromElsewhere)",
 }
 
 // nodeRawBodies are the functions that read a node's body as it is, with

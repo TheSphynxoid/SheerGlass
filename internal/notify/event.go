@@ -65,6 +65,9 @@ const (
 	// CodesGuessed: someone with an account's password got its
 	// authenticator code wrong too often (Subject: the account's name).
 	CodesGuessed Kind = "account.codes_guessed"
+	// NodeInsecure: a node polls the control plane over plain HTTP from
+	// another machine, without a pinned key (NodeName).
+	NodeInsecure Kind = "node.insecure"
 )
 
 type kindInfo struct {
@@ -107,7 +110,7 @@ var kinds = []Kind{
 	SecurityAffected, SecurityFixed,
 	AuditBroken, AuditAccepted, AuditBoxBroken, AuditBoxAccepted,
 	NodeKeyChanged, PlainBackups, ScrubPending,
-	CodesGuessed,
+	CodesGuessed, NodeInsecure,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -145,6 +148,9 @@ var kindTable = map[Kind]kindInfo{
 	// Once per account and window: the operators, and the account itself
 	// by email (boxPlan).
 	CodesGuessed: {severity: Critical, scope: ScopeBox, window: window15},
+	// Once per node, while it holds: it never closes (a poll over TLS
+	// clears the node's mark, not the message).
+	NodeInsecure: {severity: Warning, scope: ScopeBox, incident: true},
 }
 
 // Kinds lists every kind, in the spec's order.

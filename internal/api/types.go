@@ -334,6 +334,9 @@ type NodeStatus struct {
 	// sealed or sent to it, until an owner approves it
 	// (POST /v1/org/nodes/{node}/approve-key). Empty when none is awaited.
 	KeyApproval string `json:"key_approval,omitempty"`
+	// PlainHTTP says the node polls over plain HTTP from another machine,
+	// without a pinned key (WarnNodePlainHTTP says what to do).
+	PlainHTTP bool `json:"plain_http,omitempty"`
 }
 
 // BackupStatus is one resource's backup state; Resource is "<app>/<resource>".
@@ -507,6 +510,10 @@ const (
 	// then. Key is the node. Message says what to run when the approval
 	// awaited is this organisation's; it names no other organisation.
 	WarnNodeKeyHeld = "node-key-held"
+	// WarnNodePlainHTTP: a node of the organisation polls over plain HTTP
+	// from another machine, without a pinned key. Key is the node; Message
+	// says how to re-join it.
+	WarnNodePlainHTTP = "node-plain-http"
 	// WarnOlderBuild: a rolling node reports a container of the app (Key)
 	// composed by an older SheerGlass build (ContainerState.BuildVersion
 	// below resolve.BuildVersion); the newer build applies at the app's next

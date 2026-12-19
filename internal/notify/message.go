@@ -100,6 +100,8 @@ func Title(e Event) string {
 		t = "the state database still holds plain text from before v0.20.0"
 	case CodesGuessed:
 		t = "someone who knows the password of account " + s + " is guessing its authenticator codes"
+	case NodeInsecure:
+		t = "node " + node + " polls the control plane over plain HTTP"
 	case PlainBackups:
 		t = "older upgrade backups hold the state database as plain text"
 	case NodeKeyChanged:

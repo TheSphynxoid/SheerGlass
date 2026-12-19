@@ -62,6 +62,7 @@ const (
 	AttentionCleanup       = "cleanup"
 	AttentionAuthenticator = "authenticator"
 	AttentionEncryption    = "encryption"
+	AttentionInsecure      = "insecure"
 )
 
 // PlatformAttention is one thing an operator should look at: its kind (an
@@ -404,7 +405,7 @@ func (s *Service) everyNode(ctx context.Context, now time.Time) ([]PlatformNode,
 // that can't be read leaves its figures unknown and is named in Unreadable: it fails nothing.
 func (s *Service) platformNode(ctx context.Context, n store.Node, slugs map[string]string, now time.Time) (PlatformNode, error) {
 	p := PlatformNode{ID: n.ID, Name: n.Name, Orgs: []string{}, LastSeen: n.LastSeen, Online: nodeOnline(n, now),
-		bestEffort: bestEffort(n)}
+		PlainHTTP: plainHTTPOf(n), bestEffort: bestEffort(n)}
 	if n.CPUs > 0 {
 		p.Cores = &n.CPUs
 	}
@@ -776,6 +777,11 @@ func (s *Service) platformAttention(o PlatformOverview, now time.Time) []Platfor
 	for _, n := range o.Nodes {
 		if n.Online && n.Behind {
 			add(AttentionVersion, notify.Warning, n.Name, "node "+n.Name+": its agent is "+n.Agent+", older than the server's "+s.version)
+		}
+	}
+	for _, n := range o.Nodes {
+		if n.PlainHTTP {
+			add(AttentionInsecure, notify.NodeInsecure.Severity(), n.Name, plainFix(n.Name))
 		}
 	}
 	for _, n := range o.Nodes {

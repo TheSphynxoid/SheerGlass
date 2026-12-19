@@ -67,6 +67,9 @@ type PlatformNode struct {
 	// release than the server's.
 	Agent  string `json:"agent,omitempty"`
 	Behind bool   `json:"behind"`
+	// PlainHTTP says the node polls over plain HTTP from another machine,
+	// without a pinned key (AttentionInsecure says what to do).
+	PlainHTTP bool `json:"plain_http"`
 	// Unreadable names the node's records that are there but can't be read
 	// ("report", "assignment", "cleanup"): why their figures are unknown.
 	Unreadable []string `json:"unreadable,omitempty"`

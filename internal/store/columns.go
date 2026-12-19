@@ -121,7 +121,7 @@ var columnGroups = []columnGroup{
 		data_keys.created_at deployments.started_at deployments.finished_at email_verifications.expires_at host_assignments.created_at
 		imports.created_at imports.done_at invites.expires_at invites.used_at job_state.last_fire join_tokens.created_at
 		join_tokens.used_at login_attempts.window_start node_grants.created_at node_reports.at node_tokens.created_at nodes.last_seen
-		nodes.key_at notify_channels.created_at notify_deliveries.next_at notify_deliveries.created_at notify_deliveries.sent_at
+		nodes.key_at nodes.plain_http_at notify_channels.created_at notify_deliveries.next_at notify_deliveries.created_at notify_deliveries.sent_at
 		notify_events.at notify_inbox.read_at notify_inbox.at notify_mutes.until notify_mutes.created_at notify_rules.updated_at
 		notify_state.pending_since notify_state.last_sent_at oauth_clients.created_at oauth_codes.expires_at oauth_codes.last_poll
 		objects.created_at orgs.created_at overrides.at refresh_tokens.created_at refresh_tokens.used_at role_bindings.created_at

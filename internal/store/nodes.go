@@ -124,6 +124,32 @@ func (s *Store) TouchNode(ctx context.Context, nodeID string, at time.Time) erro
 	return err
 }
 
+// NodeName is node nodeID's name; ErrNotFound when there is no such node.
+func (s *Store) NodeName(ctx context.Context, nodeID string) (string, error) {
+	var name string
+	err := s.q.QueryRowContext(ctx, `SELECT name FROM nodes WHERE id=?`, nodeID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return name, err
+}
+
+// SetNodePlainHTTP records whether node nodeID polls over plain HTTP from
+// another machine: plain marks it at at, unless it is marked already; not
+// plain clears the mark. It reports whether the mark was new.
+func (s *Store) SetNodePlainHTTP(ctx context.Context, nodeID string, plain bool, at time.Time) (bool, error) {
+	if !plain {
+		_, err := s.q.ExecContext(ctx, `UPDATE nodes SET plain_http_at=0 WHERE id=? AND plain_http_at<>0`, nodeID)
+		return false, err
+	}
+	res, err := s.q.ExecContext(ctx, `UPDATE nodes SET plain_http_at=? WHERE id=? AND plain_http_at=0`, ts(at), nodeID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // PutNodeReport stores body as node nodeID's latest report, made at at.
 func (s *Store) PutNodeReport(ctx context.Context, nodeID, body string, at time.Time) error {
 	return s.Tx(ctx, func(tx *Store) error {

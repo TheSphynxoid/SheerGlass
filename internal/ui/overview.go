@@ -315,6 +315,8 @@ func warnLine(w api.Warning) pages.WarnLine {
 		return pages.WarnLine{Word: "Encryption", Message: noBackticks(w.Message)}
 	case api.WarnNodeKeyHeld:
 		return pages.WarnLine{Error: true, Word: "Node key", Message: noBackticks(w.Message)}
+	case api.WarnNodePlainHTTP:
+		return pages.WarnLine{Error: true, Word: "Plain HTTP", Message: noBackticks(w.Message)}
 	case api.WarnOlderBuild:
 		return pages.WarnLine{Word: "Build", Message: w.Key + ": " + w.Message}
 	}

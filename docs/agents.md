@@ -1941,6 +1941,7 @@ the platform").
 | `audit.accepted` | info | organisation | The check finds nothing wrong any more. It says whether an operator accepted the break, or whether what was found went away by itself, which is worth asking about. |
 | `audit.box_broken` | critical | box | The same for the platform's log, the signing keys, or what all logs share. Of the organisations it says only how many have a problem in their own log, and of what is foreign in the database only how many of which kind: the Platform audit page and `sheerglass platform audit verify` name them. |
 | `audit.box_accepted` | info | box | The same, once it is over. |
+| `node.insecure` | warning | box | A node polls the control plane over plain HTTP from another machine, without a pinned key (it joined with a token from before the server's pin): its token and what it is sent cross the network in the clear. Once per node. The fix, which is your person's or an operator's: re-join it with a join token from v0.20.0 or later (`sheerglass join-token --replace <node>`, then `sheerglass-agent join --token <token>` on the node). |
 | `node.key_changed` | warning | organisation | A node the organisation uses has a new key; each organisation granted it hears. Critical when it re-registered with a token of another organisation's, or an operator granted the organisation a node that another organisation's token registered, and this organisation's owners must approve the key (`sheerglass nodes approve-key`) before the node is sent anything of theirs. |
 | `encryption.scrub_pending` | warning | box | The state database still holds plain text from before v0.20.0: once a day until a start has scrubbed it. It says when a start tries again, the command that does it now, and how long the control plane then pauses (apps don't). Running it is your person's. |
 | `account.codes_guessed` | critical | box | Ten wrong authenticator codes followed an account's right password within 15 minutes, from any addresses: whoever sent them knows the password. An address that sent ten is refused its codes for 15 minutes; the person still gets in from elsewhere. Also mailed to the account itself. Tell your person at once: they change it with `sheerglass account password` (or the Account page), and wherever else they used it. |
@@ -2789,6 +2790,17 @@ What an operator does:
   Never approve a key for your person: approving is theirs, and an agent is
   refused it. A re-registration without a key, of a node that had one, is
   refused.
+- **A node over plain HTTP.** A node whose agent joined with a token from
+  before the server's pin has none, and polls over plain HTTP: its token and
+  what it is sent cross the network in the clear. Since v0.20.0 the server
+  marks it once it polls so from another machine: `status` lists it with
+  `plain_http` and warns `node-plain-http` with the fix, the operators'
+  overview (`platform status`, the Platform page) has an `insecure` item for
+  it (`plain_http` in `platform nodes --json`), and the operators get
+  `node.insecure` once. The fix: re-join it with a join token from v0.20.0 or
+  later, which carries the pin (`sheerglass join-token --replace <node>`, then
+  `sheerglass-agent join --token <token>` on the node). Its next poll over TLS
+  clears the mark. Plain HTTP on the server's own machine marks nothing.
 - **A node granted by an operator waits for your person's approval** of its
   key (`none` for a node with no key), unless your organisation's own join
   token registered it: `status` warns `node-key-held`, the node lists

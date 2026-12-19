@@ -1349,9 +1349,10 @@ listed.
   certificate pair is staged** (only `sheerglassd join-token` does: the service
   has no state directory). Such a token carries the old pin only; the node
   needs `sheerglass-agent pins add <new pin>` before `tls rotate --activate`.
-- **The Nodes page does not show which transport a node used.** Turning
-  plain HTTP off is checked by hand (last seen, agent journals). Record the
-  transport per report and show it.
+- **A node over plain HTTP is marked by its polls only** (since v0.20.0:
+  `node-plain-http`, the Platform page, `node.insecure`). Its other requests
+  (reports, runs, copies) are not looked at, and the Nodes page has no column
+  for it.
 - **TLS-only is not the default.** `listen.plain_http` defaults to true so an
   upgrade changes nothing. Make TLS-only the default for new boxes, then
   remove plain HTTP from the private listener.

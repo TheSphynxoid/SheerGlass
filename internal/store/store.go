@@ -644,6 +644,9 @@ type Node struct {
 	// alone sets them.
 	KeyHold   string
 	GrantHeld bool
+	// PlainHTTPAt is when the node was last found polling over plain HTTP
+	// from another machine; zero when it uses TLS (SetNodePlainHTTP).
+	PlainHTTPAt time.Time
 }
 
 // UpsertNode inserts or replaces a node of the box. It grants nothing
@@ -782,7 +785,7 @@ func (s *Store) setNodeFlag(ctx context.Context, col, nodeID string, on bool) (b
 	return n > 0, nil
 }
 
-const nodeCols = `n.id,n.name,n.arch,n.location,n.availability,n.cpus,n.memory_mb,n.disks,n.gpus,n.last_seen,n.public_key,n.key_id`
+const nodeCols = `n.id,n.name,n.arch,n.location,n.availability,n.cpus,n.memory_mb,n.disks,n.gpus,n.last_seen,n.public_key,n.key_id,n.plain_http_at`
 
 // Nodes lists the nodes granted to org, ordered by name (then id).
 func (s *Store) Nodes(ctx context.Context, org string) ([]Node, error) {
@@ -811,8 +814,8 @@ func scanNodesWith(rows *sql.Rows, err error, extra func(*Node) []any) ([]Node, 
 	for rows.Next() {
 		var n Node
 		var disks, gpus string
-		var seen int64
-		dst := []any{&n.ID, &n.Name, &n.Arch, &n.Location, &n.Availability, &n.CPUs, &n.MemoryMB, &disks, &gpus, &seen, &n.PublicKey, &n.KeyID}
+		var seen, plain int64
+		dst := []any{&n.ID, &n.Name, &n.Arch, &n.Location, &n.Availability, &n.CPUs, &n.MemoryMB, &disks, &gpus, &seen, &n.PublicKey, &n.KeyID, &plain}
 		if extra != nil {
 			dst = append(dst, extra(&n)...)
 		}
@@ -825,7 +828,7 @@ func scanNodesWith(rows *sql.Rows, err error, extra func(*Node) []any) ([]Node, 
 		if err := json.Unmarshal([]byte(gpus), &n.GPUs); err != nil {
 			return nil, err
 		}
-		n.LastSeen = fromTS(seen)
+		n.LastSeen, n.PlainHTTPAt = fromTS(seen), fromTS(plain)
 		out = append(out, n)
 	}
 	return out, rows.Err()

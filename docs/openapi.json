@@ -2125,6 +2125,10 @@
           "name": {
             "type": "string"
           },
+          "plain_http": {
+            "description": "PlainHTTP says the node polls over plain HTTP from another machine, without a pinned key (WarnNodePlainHTTP says what to do).",
+            "type": "boolean"
+          },
           "registry_login": {
             "description": "RegistryLogin says whether the node's Docker is logged in to the configured registry's host, from the node's latest report and the live registry setting. Nil: unknown (no registry set, or an agent that does not report registry hosts).",
             "type": "boolean"
@@ -2664,6 +2668,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "plain_http": {
+            "description": "PlainHTTP says the node polls over plain HTTP from another machine, without a pinned key (AttentionInsecure says what to do).",
+            "type": "boolean"
           },
           "reported_at": {
             "description": "ReportedAt is when its latest report was made (zero: it made none, or it can't be read). Stale says that what the node reported may no longer be so: the report is old or from before SheerGlass started, the node is offline, or DockerSilent.",

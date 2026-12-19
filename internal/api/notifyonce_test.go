@@ -274,6 +274,17 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 			r.svc.codesGuessed(ctx, acc, "192.0.2."+strconv.Itoa(n))
 		}}
 	}
+	// A node over plain HTTP, its mark cleared by a poll over TLS between
+	// the two: one message per node while it holds.
+	producers[notify.NodeInsecure] = func(t *testing.T) world {
+		r, _ := route(t)
+		return world{r.fixture, func(n int, now time.Time) {
+			if n > 1 {
+				pollFrom(t, r.fixture, "100.64.0.2:4000", "100.64.0.1:7700", true)
+			}
+			pollFrom(t, r.fixture, "100.64.0.2:4000", "100.64.0.1:7700", false)
+		}}
+	}
 	producers[notify.SecurityAffected] = security(false)
 	producers[notify.SecurityFixed] = security(true)
 	for _, k := range notify.Kinds() {
