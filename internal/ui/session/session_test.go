@@ -270,6 +270,38 @@ func TestDeleteAll(t *testing.T) {
 	}
 }
 
+// "Sign out everywhere" also denies the codes the account approved and no
+// agent redeemed yet, as a password change does: they would become grants
+// after it. Another account's stay approved.
+func TestDeleteAllDeniesApprovedCodes(t *testing.T) {
+	s, st, log, _ := newStore(t)
+	ctx := context.Background()
+	if _, err := s.Create(ctx, org, "acc-dana", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutOAuthClient(ctx, store.OAuthClient{ID: "client-1", Name: "Claude Code"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ hash, account string }{{"code-dana", "acc-dana"}, {"code-eli", "acc-eli"}} {
+		if err := st.PutCode(ctx, store.OAuthCode{Hash: c.hash, Kind: "code", ClientID: "client-1", OrgID: org, AccountID: c.account,
+			Scopes: []string{"read"}, State: "approved", LifetimeS: 3600, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteAll(ctx, org, "acc-dana", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	for h, want := range map[string]string{"code-dana": "denied", "code-eli": "approved"} {
+		if c, err := st.CodeByHash(ctx, h); err != nil || c.State != want {
+			t.Errorf("%s: state %q (%v), want %q", h, c.State, err, want)
+		}
+	}
+	es, err := log.List(ctx, st.For(store.NewScope(org, store.AppSet{All: true})), audit.Filter{Action: "ui.sign_out_all"})
+	if err != nil || len(es) != 1 || es[0].Data["approvals_denied"] != float64(1) {
+		t.Errorf("ui.sign_out_all entries = %+v, %v", es, err)
+	}
+}
+
 // A session carries its account; Create refuses one without.
 func TestSessionCarriesAccount(t *testing.T) {
 	s, st, log, _ := newStore(t)

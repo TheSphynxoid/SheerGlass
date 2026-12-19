@@ -731,7 +731,10 @@ Signing in starts a session in your first organisation (by name) in that
 browser; the password is not kept. A session ends after 12 hours without
 use, or 7 days after sign-in, whichever comes first. In the **Account**
 menu, **Sign out** ends this browser's session; **Sign out everywhere** ends every session of your
-account, in every organisation.
+account, in every organisation, and denies the access you approved for an
+agent that has not taken it yet (and a sign-in under way at that moment gets
+no session). It leaves sign-in tokens and the access agents already hold:
+changing the password ends those.
 
 The **Account** page changes your password (**Change password**: the current
 one, a code from your authenticator and the new one, twice), as

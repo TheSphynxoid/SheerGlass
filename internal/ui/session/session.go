@@ -265,10 +265,12 @@ func (s *Store) end(ctx context.Context, cookie, action string) error {
 	return nil
 }
 
-// DeleteAll ends every session of account, in every organisation, and
-// audits ui.sign_out_all in the log of each organisation that had one (and
-// in org, the one the caller acts in, whose own session counts) with the
-// number ended there. name is the account's name for the audit.
+// DeleteAll ends every session of account, in every organisation, denies
+// the codes it approved that no agent redeemed yet (store.DenyApprovedCodes),
+// and audits ui.sign_out_all in the log of each organisation that had a
+// session (and in org, the one the caller acts in, whose own session counts)
+// with the number ended there, and in org's the approvals denied. name is
+// the account's name for the audit.
 func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error {
 	if org == "" || account == "" || name == "" {
 		return errors.New("session: org, account and name required")
@@ -283,12 +285,22 @@ func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error 
 		if err := tx.DeleteAccountSessions(ctx, account); err != nil {
 			return err
 		}
+		// A code a session approved and no agent redeemed yet would become
+		// a grant after the sign-out: it ends with the sessions.
+		denied, err := tx.DenyApprovedCodes(ctx, account)
+		if err != nil {
+			return err
+		}
 		if !slices.Contains(orgs, org) {
 			orgs = append(orgs, org)
 		}
 		for _, o := range orgs {
+			data := map[string]any{"sessions": counts[o]}
+			if o == org {
+				data["approvals_denied"] = denied
+			}
 			if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: o, Actor: name, Action: "ui.sign_out_all", Target: o,
-				Data: map[string]any{"sessions": counts[o]}}); err != nil {
+				Data: data}); err != nil {
 				return err
 			}
 		}
