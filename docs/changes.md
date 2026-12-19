@@ -128,6 +128,9 @@ release you know. The whole story of a release is in
   `access_denied`, and you ask for access again. A consent saved after the
   person's web session ended is refused (409); they sign in and consent
   again.
+- `join-token --replace <node>` is refused (409) while the organisation's
+  grant of that node awaits its owner's approval of the node's key; approve
+  it first (`sheerglass nodes approve-key`).
 - `ingress.node` and `telemetry.node` are refused (409) for a node whose grant
   to the default organisation awaits an owner's approval of its key. A save
   of either that restarts other organisations' containers says how many in

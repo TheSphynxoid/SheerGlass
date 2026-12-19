@@ -27,6 +27,9 @@ func (s *Service) MintJoinToken(ctx context.Context, a Actor, replace string) (s
 	if errors.Is(err, errNoSuchNode) {
 		return "", serviceErr(KindNotFound, "no node named %q is registered", replace)
 	}
+	if he := (grantHeldError{}); errors.As(err, &he) {
+		return "", serviceErr(KindConflict, "%s", he.Error())
+	}
 	return tok, err
 }
 

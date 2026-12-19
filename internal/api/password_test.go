@@ -878,4 +878,3 @@ func TestSignInUnderwayWhenEverySessionEnds(t *testing.T) {
 		})
 	}
 }
-

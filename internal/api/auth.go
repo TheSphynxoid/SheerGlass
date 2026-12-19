@@ -220,6 +220,15 @@ func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log
 			return fmt.Errorf("%w: no node named %q is registered", errNoSuchNode, node)
 		}
 		id := nodes[i].ID
+		// Re-registering takes the node's key as org's: only once org
+		// approved the key its grant awaits.
+		holds, err := tx.NodeGrantHolds(ctx, id)
+		if err != nil {
+			return err
+		}
+		if h, held := holds[org]; held {
+			return grantHeldError{node: node, hold: h}
+		}
 		if err := tx.PutJoinToken(ctx, org, hashToken(tok), time.Now(), node); err != nil {
 			return err
 		}
@@ -231,6 +240,20 @@ func CreateReplaceJoinToken(ctx context.Context, st *store.Store, log *audit.Log
 		return "", fmt.Errorf("api: create join token: %w", err)
 	}
 	return tok, nil
+}
+
+// grantHeldError refuses a replace token for a node whose grant to the
+// organisation awaits its approval of the node's key (hold: the key id,
+// or store.NoKeyHold).
+type grantHeldError struct{ node, hold string }
+
+func (e grantHeldError) Error() string {
+	if e.hold == store.NoKeyHold {
+		return fmt.Sprintf("node %q is granted to this organisation but awaits an owner's approval: "+
+			"approve it first with `sheerglass nodes approve-key %s %s`, then mint the token", e.node, e.node, e.hold)
+	}
+	return fmt.Sprintf("node %q is granted to this organisation but its key awaits an owner's approval: "+
+		"approve it first with `sheerglass nodes approve-key %s %s`, then mint the token", e.node, e.node, e.hold)
 }
 
 // createJoinToken issues a join token for org that re-binds no node.

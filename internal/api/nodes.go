@@ -173,6 +173,15 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, _ princi
 			if !slices.Contains(grants, org) {
 				return errNameTaken{fmt.Sprintf("this join token may not re-register node %q", req.Node.Name)}
 			}
+			// Nor one whose grant to it awaits its approval of the node's
+			// key (held again since the token was minted).
+			holds, err := tx.NodeGrantHolds(ctx, id)
+			if err != nil {
+				return err
+			}
+			if _, held := holds[org]; held {
+				return errNameTaken{fmt.Sprintf("this join token may not re-register node %q: its organisation has not approved the node's key", req.Node.Name)}
+			}
 		case errors.Is(err, store.ErrNotFound):
 			id, fresh = newID, true
 		case err != nil:

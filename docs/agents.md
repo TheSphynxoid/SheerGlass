@@ -2386,6 +2386,10 @@ in; an operator grants it to more organisations, or takes it away, with
 `sheerglass platform nodes revoke <node> <org>` (see Operators: the
 platform). An organisation's apps go only to the nodes granted to it, and
 not to one whose key it has yet to approve (`key_approval` on the node).
+`join-token --replace <node>` needs that approval too (409, naming the
+`nodes approve-key` command, since v0.20.0): a re-registration takes the
+node's key as the organisation's own, and a token minted before a grant was
+held again re-registers nothing.
 
 **Where an app runs.** An app runs on one node. A deploy, a run and a job
 keep it on the node it runs on now while every service's `placement`

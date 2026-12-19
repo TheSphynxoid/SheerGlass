@@ -357,3 +357,61 @@ func withoutAudit(d map[string][]string) map[string][]string {
 	}
 	return d
 }
+
+// An organisation whose grant of a node awaits its approval of the node's
+// key mints no replace token for it: re-registering the node would take
+// the key as approved without anyone approving it. Once approved it may.
+func TestReplaceTokenNeedsAnApprovedGrant(t *testing.T) {
+	f, acme := twoOrgs(t, false)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	k, err := seal.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerKeyedNode(t, f, org, "aaa", k)
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "aaa", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	owner := OwnerActor(acme.ID, SourceCLI)
+	if _, err := svc.MintJoinToken(ctx, owner, "aaa"); kindOf(err) != KindConflict || !strings.Contains(err.Error(), "approve-key aaa "+k.KeyID()) {
+		t.Errorf("a replace token on a held grant = %v, want 409 naming the approval", err)
+	}
+	if es := auditEntries(t, f, acme.ID, "token.join.create"); len(es) != 0 {
+		t.Errorf("token.join.create entries %+v", es)
+	}
+	if err := svc.ApproveNodeKey(ctx, owner, "aaa", k.KeyID()); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := svc.MintJoinToken(ctx, owner, "aaa")
+	if err != nil {
+		t.Fatalf("a replace token once the key is approved: %v", err)
+	}
+	// A token minted then, whose grant was held again since, re-registers
+	// nothing.
+	if err := svc.RevokeNodeGrant(ctx, grantOp(), "aaa", "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if err := grantOnly(svc.GrantNode(ctx, grantOp(), "aaa", "acme")); err != nil {
+		t.Fatal(err)
+	}
+	k2, err := seal.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewClient(f.http.URL, "").Register(ctx, tok, NodeInfo{Name: "aaa", Arch: "amd64"}, seal.EncodePublic(k2.Public)); err == nil {
+		t.Error("a replace token re-registered a node whose grant awaits its organisation's approval")
+	}
+	if pub, _, err := f.st.NodeKey(ctx, f.mustNodeID(t, "aaa")); err != nil || pub != seal.EncodePublic(k.Public) {
+		t.Errorf("the node's key changed: %v", err)
+	}
+}
+
+func (f *fixture) mustNodeID(t *testing.T, name string) string {
+	t.Helper()
+	id, err := f.st.NodeIDByName(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
