@@ -10275,7 +10275,7 @@
             "description": "An error."
           }
         },
-        "summary": "Clear an account's failed sign-ins, so its answers stop waiting.",
+        "summary": "Clear an account's failed sign-ins and wrong codes, so its answers stop waiting and no address is refused its codes.",
         "tags": [
           "platform"
         ],

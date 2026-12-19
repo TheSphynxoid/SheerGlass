@@ -263,7 +263,7 @@ var routeTable = []route{
 	{pattern: "PUT /v1/platform/accounts/{account}/operator", access: operatorOnly, class: ClassPrivate, method: "", h: (*Server).handleSetOperator,
 		doc: routeDoc{Summary: "Make an account an operator, or not.", In: OperatorRequest{}}},
 	{pattern: "POST /v1/platform/accounts/{account}/unlock", access: operatorOnly, class: ClassPrivate, method: "", h: (*Server).handleUnlockAccount,
-		doc: routeDoc{Summary: "Clear an account's failed sign-ins, so its answers stop waiting.", In: AccountReasonRequest{}}},
+		doc: routeDoc{Summary: "Clear an account's failed sign-ins and wrong codes, so its answers stop waiting and no address is refused its codes.", In: AccountReasonRequest{}}},
 	{pattern: "POST /v1/platform/accounts/{account}/reset-totp", access: operatorOnly, class: ClassPrivate, method: "", h: (*Server).handleResetTOTP,
 		doc: routeDoc{Summary: "Reset an account's authenticator.", In: AccountReasonRequest{}}},
 	{pattern: "GET /v1/platform/audit", access: operatorOnly, class: ClassPrivate, method: "", h: (*Server).handlePlatformAudit,
