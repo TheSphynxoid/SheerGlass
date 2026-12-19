@@ -345,7 +345,7 @@ These come before everything else in this guide.
 
 ```sh
 sheerglass status                 # nodes, apps, last deployments, backups, warnings
-sheerglass ps                     # containers across your nodes: app, service, container, node, state, uptime, report age
+sheerglass ps                     # containers across your nodes: app, service, container, node, state, uptime, report age, image digest
 sheerglass ps --app galerie --node box --json
 sheerglass ps --all-orgs          # operators only: every organisation's containers, with its slug (recorded in the platform log)
 sheerglass apps                   # every app; status "none": it holds secrets and was never deployed
@@ -534,6 +534,26 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
   deployment's images, and `--deployment <id>` with an earlier one's (a
   quick way back to a known-good build). `--dry-run` prints the image
   changes and changes nothing.
+
+**When a deploy is done.** A deploy is `done` once each node it reaches has
+applied it, and `failed` with a reason when one of its containers can't run.
+A node applies its whole assignment in order and stops at the first
+container it can't apply, which may be another app's: a deploy whose
+container the node did not reach stays `deploying`, with an error that
+begins `Not applied yet.` and says why. Fix or remove what it names, and the
+deploy goes on; `deploy` prints the reason when it gives up waiting, and
+`platform status` shows the node. A deploy whose container disappeared from
+the node ends `failed` (`The container is no longer on the node`).
+
+**Which image ran.** Each deployment records, per service, the digest its
+node pulled (`app <name>` shows them under IMAGES for the latest one, `ps`
+in its DIGEST column, a deployment's `digests` in the API). When a tag comes
+back as another image than at the app's last deployment, the deploy goes
+on, but its warnings say so and the audit log has `deploy.image_changed`
+with both digests: tell your person, and name the image by digest
+(`image@sha256:...`) to deploy only one you checked. An image's own
+`sheerglass.*` labels are not taken (SheerGlass sets every one it reads);
+a deploy of such an image says so in its warnings.
 
 Nodes pull the images using the `registry.pull_token` setting (and
 `registry.username`, needed on any registry but ghcr.io). If neither is set,

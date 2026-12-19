@@ -133,7 +133,32 @@ release you know. The whole story of a release is in
   the start of its error). "The rollback failed
   too" means a release's files could not be put back; when they were and only
   the previous server didn't start (a full disk, say), the upgrade says it
-  rolled back and that the server has not started yet.
+  rolled back and that the server has not started yet. A run that was killed
+  before it recorded how it ended is recorded by the next one as
+  `upgrade.failed`, its error beginning `interrupted:`. A late record's error
+  is shown also where the server's older entries hide theirs.
+- A deploy is no longer `done` while a node has not applied it: when another
+  container of the node's assignment can't be applied, the node stops there,
+  and a deploy whose container it did not reach stays `deploying` with an
+  error that begins `Not applied yet.` and says why. `deploy` waits as
+  before; when it gives up waiting it prints that reason. Fix or remove what
+  the reason names (it may be another app's), and the deploy goes on.
+  `status` and `platform status` show such a node (`AttentionNode`: its
+  assignment is not all applied). A deploy whose container disappeared from
+  the node ends `failed` ("The container is no longer on the node").
+- A node removes its own containers that its assignment no longer names
+  (an app moved off it, say) also when its apply failed on another container.
+  A node whose assignment would leave it no container at all still keeps
+  them, as before. `ps` lists no container without a service.
+- A container's `sheerglass.*` labels come from SheerGlass alone: an image's
+  own are not taken, and a deploy whose image carries any says so in its
+  warnings.
+- Each deployment records the image digest its node pulled for each service
+  (`digests` in a deployment, the IMAGES table of `app`, the DIGEST column
+  and `digest` in `ps`). When a tag comes back as another image than at the
+  app's last deployment, the deploy goes on, says so in its warnings and in
+  the audit log (`deploy.image_changed`). Name an image by digest
+  (`image@sha256:...`) to deploy only the one you checked.
 
 ## v0.19.1
 
