@@ -282,3 +282,39 @@ func TestHeldNodePollIsAConflict(t *testing.T) {
 	_, err = node.Poll(ctx, reg.NodeID, 0, "v0.20.0")
 	wantStatus(t, err, http.StatusConflict)
 }
+
+// A held node whose poll says a capability other than the stored one is
+// still heard from: the poll answers 409, and the node is not taken for
+// down (its last_seen moves), whatever the recompose its capability asks
+// for meets.
+func TestHeldNodeWithAChangedCapabilityStaysAlive(t *testing.T) {
+	f, acme := sharedKeyedNode(t)
+	ctx := context.Background()
+	k2, err := seal.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, acme.ID, "box", "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewClient(f.http.URL, "").Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, seal.EncodePublic(k2.Public))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := NewClient(f.http.URL, reg.NodeToken)
+	for _, col := range []string{"rolling", "renames"} {
+		if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET `+col+`=0, last_seen=1 WHERE id=?`, reg.NodeID); err != nil {
+			t.Fatal(err)
+		}
+		_, err = node.Poll(ctx, reg.NodeID, 0, "v0.20.0")
+		wantStatus(t, err, http.StatusConflict)
+		var seen int64
+		if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT last_seen FROM nodes WHERE id=?`, reg.NodeID).Scan(&seen); err != nil {
+			t.Fatal(err)
+		}
+		if seen <= 1 {
+			t.Errorf("%s changed: the held node's poll left last_seen at %d", col, seen)
+		}
+	}
+}
