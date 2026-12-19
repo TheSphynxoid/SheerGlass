@@ -112,7 +112,7 @@ release you know. The whole story of a release is in
 - `account rotate-totp` (`POST /v1/account/totp/rotate` and its confirm)
   takes only a sign-in: a token from `sheerglass login` or the web UI. A
   token made with `tokens create` is refused (403), whatever its scopes, as
-  it is for `account password`. Fixes SG-2026-005.
+  it is for `account password`.
 - `ingress.node` and `telemetry.node` are refused (409) for a node whose grant
   to the default organisation awaits an owner's approval of its key. A save
   of either that restarts other organisations' containers says how many in
