@@ -35,7 +35,7 @@ func newSwitchRig(t *testing.T) *switchRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := f.srv.Service().signInToken(ctx, SignInResult{AccountID: dana.ID, Orgs: orgs}, "default", "192.0.2.1")
+	res, err := f.srv.Service().signInToken(ctx, SignInResult{AccountID: dana.ID, Orgs: orgs, pwHash: dana.Password}, "default", "192.0.2.1")
 	if err != nil {
 		t.Fatal(err)
 	}

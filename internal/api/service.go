@@ -233,6 +233,8 @@ type Service struct {
 	beforeDeployTx      atomic.Pointer[func()]
 	afterDeployCommit   atomic.Pointer[func()]                  // Deploy, after its transaction commits and before it publishes
 	beforeGrantTx       atomic.Pointer[func()]                  // CreateToken and putInvite, before their transaction
+	beforePasswordTx    atomic.Pointer[func()]                  // ChangePassword, after the proof and before its transaction
+	beforeSignInIssue   atomic.Pointer[func()]                  // signInToken and platformToken, before their transaction
 	beforeHeldTx        atomic.Pointer[func(stage, app string)] // node work held while its app changes (heldHook): after its id read, and before its transaction
 	beforeTicketTx      atomic.Pointer[func()]                  // useTicket, after its checks and before its transaction
 	beforeBackfillWrite atomic.Pointer[func() error]            // backfillFragment, before its write; an error fails it

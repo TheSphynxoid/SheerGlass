@@ -390,16 +390,29 @@ func (u *UI) changePassword(w http.ResponseWriter, r *http.Request, q *request) 
 		err = &api.ServiceError{Kind: api.KindInvalid, Message: "The two new passwords differ. Nothing was changed."}
 	} else {
 		res, err = u.svc.ChangePassword(r.Context(), q.actor, api.ChangePasswordBody{Password: r.PostFormValue("password"),
-			TOTP: formValue(r, "code"), NewPassword: next})
+			TOTP: formValue(r, "code"), NewPassword: next, KeepGrants: formValue(r, "keep_grants") == "yes"})
 	}
 	if err != nil {
 		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n, nil) })
 		return
 	}
 	n := pages.Notice{Section: secAccount, Word: "Done",
-		Message: fmt.Sprintf("Your password was changed. Ended %s and %s of yours; this session stays. %s",
-			plural(res.SessionsEnded, "other session"), plural(res.SignInTokensEnded, "sign-in token"), res.Note)}
+		Message: fmt.Sprintf("Your password was changed. Ended %s and %s of yours; this session stays. %s%s",
+			plural(res.SessionsEnded, "other session"), plural(res.SignInTokensEnded, "sign-in token"), grantsEndedText(res.GrantsEnded), res.Note)}
 	u.accountPageWith(w, r, q, http.StatusOK, &n, nil)
+}
+
+// grantsEndedText names the agents whose access a password change ended
+// ("" for none), as a sentence followed by a space.
+func grantsEndedText(gs []api.EndedGrant) string {
+	if len(gs) == 0 {
+		return ""
+	}
+	names := make([]string, len(gs))
+	for i, g := range gs {
+		names[i] = g.Agent + " in " + g.Org
+	}
+	return "Ended the access of " + strings.Join(names, ", ") + ". "
 }
 
 // confirmRotateTOTP finishes the replacement with a code from the new

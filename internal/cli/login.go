@@ -486,7 +486,7 @@ func (c *CLI) joinOrg(ctx context.Context, f *flags, code string) error {
 }
 
 const (
-	accountPasswordUsage = "account password [--stdin]"
+	accountPasswordUsage = "account password [--stdin] [--keep-grants]"
 	accountUsage         = "account rotate-totp | " + accountPasswordUsage + " | " + accountEmailUsage
 )
 
@@ -522,6 +522,7 @@ func countOf(n int, noun string) string {
 func (c *CLI) accountPassword(ctx context.Context, args []string) error {
 	f := c.newFlags("account password", accountPasswordUsage)
 	fromStdin := f.Bool("stdin", false, "read the current password, a code and the new password on three lines of stdin")
+	keepGrants := f.Bool("keep-grants", false, "keep the access you granted agents (a change ends it otherwise)")
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -549,7 +550,9 @@ func (c *CLI) accountPassword(ctx context.Context, args []string) error {
 			}
 			*v.to = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		}
-		body.TOTP = strings.TrimSpace(body.TOTP)
+		if rest, _ := in.ReadString('\n'); rest != "" {
+			return errors.New("more than three lines on stdin (the current password, a code, the new password); nothing was sent")
+		}
 	} else {
 		p := c.prompter()
 		if body.Password, err = p.secret("current password: "); err != nil {
@@ -569,6 +572,11 @@ func (c *CLI) accountPassword(ctx context.Context, args []string) error {
 			return errors.New("the two new passwords differ; nothing was changed")
 		}
 	}
+	body.TOTP = strings.TrimSpace(body.TOTP)
+	if !sixDigits(body.TOTP) {
+		return errors.New("the code is the 6 digits your authenticator shows now (with --stdin, the second line); nothing was sent")
+	}
+	body.KeepGrants = *keepGrants
 	res, err := cl.ChangePassword(ctx, body)
 	if err != nil {
 		var ae *api.Error
@@ -579,10 +587,36 @@ func (c *CLI) accountPassword(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(c.Stdout, "Your password was changed. Your other sessions and sign-in tokens were ended (%s, %s); this token stays.\n",
 		countOf(res.SessionsEnded, "session"), countOf(res.SignInTokensEnded, "sign-in token"))
+	switch {
+	case *keepGrants:
+		fmt.Fprintf(c.Stdout, "Agents you granted access keep it (%s).\n", countOf(res.GrantsKept, "grant"))
+	case len(res.GrantsEnded) == 0:
+		fmt.Fprintln(c.Stdout, "No agent had access to end.")
+	default:
+		names := make([]string, len(res.GrantsEnded))
+		for i, g := range res.GrantsEnded {
+			names[i] = g.Agent + " in " + g.Org
+		}
+		fmt.Fprintf(c.Stdout, "Ended the access of %s; an agent asks you again for access.\n", strings.Join(names, ", "))
+	}
 	if res.Note != "" {
 		fmt.Fprintln(c.Stdout, res.Note)
 	}
 	return nil
+}
+
+// sixDigits reports whether code is six ASCII digits, as an authenticator
+// shows.
+func sixDigits(code string) bool {
+	if len(code) != 6 {
+		return false
+	}
+	for _, c := range code {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // rotateTOTP replaces your authenticator: it asks for your password and a

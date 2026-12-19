@@ -2253,7 +2253,7 @@ func TestBrowserChangePassword(t *testing.T) {
 		}
 		out.done = document.getElementById("account-notice").textContent.trim().startsWith("Your password was changed") + " " + location.pathname;`})
 	wantOut(t, got, map[string]string{
-		"fields":  "password:current-password code:one-time-code new_password:new-password new_password_again:new-password",
+		"fields":  "password:current-password code:one-time-code new_password:new-password new_password_again:new-password keep_grants:",
 		"fits":    "true",
 		"refused": "The two new passwords differ. Nothing was changed.",
 		"cleared": "",

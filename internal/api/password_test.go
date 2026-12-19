@@ -18,6 +18,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // passwordWorld is dana, an owner of org and a member of acme, with a
@@ -106,6 +107,13 @@ func newPasswordWorld(t *testing.T) *passwordWorld {
 		t.Fatal(err)
 	}
 	return w
+}
+
+// caught is the mails sent so far.
+func (w *passwordWorld) caught() []caughtMail {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]caughtMail(nil), w.mails...)
 }
 
 // code is dana's authenticator code now; the clock then moves a step on.
@@ -331,9 +339,8 @@ func TestChangePasswordIsAuditedAndMailed(t *testing.T) {
 			t.Errorf("account.password_changed in %s: %+v, want one by dana", o, es)
 		}
 	}
-	w.mu.Lock()
-	mails := append([]caughtMail(nil), w.mails...)
-	w.mu.Unlock()
+	testwait.For(t, "the mail about the change", func() bool { return len(w.caught()) > 0 })
+	mails := w.caught()
 	if len(mails) != 1 || mails[0].to != "dana@example.net" || !strings.Contains(mails[0].m.Text, "password") ||
 		!strings.Contains(mails[0].m.Subject, "password") {
 		t.Fatalf("mails %+v, want one to dana's address about her password", mails)
@@ -489,5 +496,180 @@ func TestPlatformSignInChangesItsPassword(t *testing.T) {
 	cl := NewClient(w.f.http.URL, resp.Token)
 	if _, err := cl.ChangePassword(ctx, ChangePasswordBody{Password: danaPassword, TOTP: totpAt(secret, w.clock.Now()), NewPassword: newPassword}); err != nil {
 		t.Fatalf("an operator's platform sign-in: %v", err)
+	}
+}
+
+// An agent's access ends with a change, named in the answer, unless the
+// person asks to keep it.
+func TestChangePasswordEndsAgentsGrants(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	agent := putAgent(t, w.f.st, org, w.id, []string{"read"}, time.Time{})
+	got, err := w.change(w.actorA, danaPassword, w.code(), newPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.GrantsEnded) != 1 || got.GrantsEnded[0] != (EndedGrant{Agent: "Claude Code", Org: "default"}) || got.GrantsKept != 0 {
+		t.Errorf("answer %+v, want Claude Code's grant in default ended", got)
+	}
+	if !strings.Contains(got.Note, "must ask you again") {
+		t.Errorf("note %q", got.Note)
+	}
+	if _, err := w.svc.Authenticate(ctx, agent.Token); err == nil {
+		t.Error("the agent's token still works")
+	}
+	if es := auditEntries(t, w.f, platformOrg, "account.password_changed"); len(es) != 1 || es[0].Data["grants_ended"] != float64(1) {
+		t.Errorf("entries %+v, want grants_ended 1", es)
+	}
+
+	// Kept, when asked.
+	agent = putAgent(t, w.f.st, org, w.id, []string{"read"}, time.Time{})
+	got, err = w.svc.ChangePassword(ctx, w.actorA, ChangePasswordBody{Password: newPassword, TOTP: w.code(), NewPassword: danaPassword, KeepGrants: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.GrantsEnded) != 0 || got.GrantsKept != 1 || !strings.Contains(got.Note, "1 agent you granted access keeps it") {
+		t.Errorf("answer %+v, want the grant kept", got)
+	}
+	if _, err := w.svc.Authenticate(ctx, agent.Token); err != nil {
+		t.Errorf("a kept agent's token: %v", err)
+	}
+}
+
+// A token made by hand under a sign-in's name, before that was refused,
+// and a linked old owner token are the person's own: kept and counted.
+func TestChangePasswordKeepsOldHandMadeTokens(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	sc := allApps(w.f.st, org)
+	for _, tk := range []store.APIToken{
+		{Hash: hashToken("old-signin-named"), OrgID: org, AccountID: w.id, Kind: kindPersonal, Name: "signin ci", Scopes: []string{"read"}, CreatedBy: w.id},
+		{Hash: hashToken("linked-owner"), OrgID: org, AccountID: w.id, Kind: kindLegacyOwner, Name: "owner", Scopes: []string{"admin"}, CreatedBy: "owner"},
+	} {
+		if _, err := sc.PutAPIToken(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := w.change(w.actorA, danaPassword, w.code(), newPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TokensKept != 4 || got.SignInTokensEnded != 1 {
+		t.Errorf("answer %+v, want 4 tokens kept (laptop, ci, signin ci, owner) and token b ended", got)
+	}
+	for _, h := range []string{hashToken("old-signin-named"), hashToken("linked-owner")} {
+		if _, err := w.f.st.APIToken(ctx, h); err != nil {
+			t.Errorf("a token of dana's own ended: %v", err)
+		}
+	}
+}
+
+// The sign-in used must still be there when the change commits: one that
+// ended meanwhile (an authenticator rotation from another sign-in) changes
+// nothing.
+func TestChangePasswordByASignInThatEnded(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	for name, a := range map[string]Actor{"token": w.actorA, "session": w.actorUI} {
+		hook := func() {
+			if _, err := store.Unscoped(w.f.st, "test").ExecContext(ctx, `DELETE FROM api_tokens WHERE hash=?`, a.TokenHash); err != nil {
+				t.Error(err)
+			}
+			if _, err := store.Unscoped(w.f.st, "test").ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, a.SessionHash); err != nil {
+				t.Error(err)
+			}
+		}
+		w.svc.beforePasswordTx.Store(&hook)
+		if _, err := w.change(a, danaPassword, w.code(), newPassword); err != errPasswordRefused {
+			t.Errorf("%s: %v, want refused", name, err)
+		}
+	}
+	w.svc.beforePasswordTx.Store(nil)
+	if es := auditEntries(t, w.f, platformOrg, "account.password_change.refuse"); len(es) != 2 || es[0].Data["reason"] != "sign-in ended" {
+		t.Errorf("refusals %+v", es)
+	}
+	if !w.signsIn(t, danaPassword) {
+		t.Error("the password changed")
+	}
+}
+
+// An account whose authenticator an operator reset is told so, and its
+// try counts nothing.
+func TestChangePasswordWithoutAnAuthenticator(t *testing.T) {
+	w := newPasswordWorld(t)
+	if err := w.f.st.SetAccountTOTP(context.Background(), w.id, totpNone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.change(w.actorA, danaPassword, w.code(), newPassword); err != errPasswordNoAuthenticator {
+		t.Errorf("%v, want the authenticator named", err)
+	}
+	if es := auditEntries(t, w.f, platformOrg, "account.password_change.refuse"); len(es) != 0 {
+		t.Errorf("counted: %+v", es)
+	}
+}
+
+// A code that is not six digits is refused before it counts: a line out
+// of place in a script is no guess at the authenticator.
+func TestChangePasswordCodeForm(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	for _, c := range []string{"", "12345", "1234567", "abcdef", newPassword, " 123456"} {
+		if _, err := w.change(w.actorA, danaPassword, c, newPassword); err != errPasswordCodeForm {
+			t.Errorf("code %q: %v", c, err)
+		}
+	}
+	if n, err := w.f.st.ReserveLoginAttempt(ctx, codeKey(w.id), w.clock.Now(), loginWindow, 0); err != nil || n != 1 {
+		t.Errorf("the code count = %d (%v), want 1 (this probe)", n, err)
+	}
+	if es := auditEntries(t, w.f, platformOrg, "account.password_change.refuse"); len(es) != 0 {
+		t.Errorf("counted: %+v", es)
+	}
+}
+
+// The answer does not wait for the mail.
+func TestChangePasswordDoesNotWaitForTheMail(t *testing.T) {
+	w := newPasswordWorld(t)
+	release := make(chan struct{})
+	w.svc.notify.mail = func(_ context.Context, _ notify.SMTP, to string, m notify.Message) notify.Outcome {
+		<-release
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.mails = append(w.mails, caughtMail{to: to, m: m})
+		return notify.Outcome{OK: true}
+	}
+	if _, err := w.change(w.actorA, danaPassword, w.code(), newPassword); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	testwait.For(t, "the mail after the answer", func() bool { return len(w.caught()) == 1 })
+}
+
+// A sign-in that checked the old password issues nothing once the change
+// committed: it would outlive the change.
+func TestSignInUnderwayWhenThePasswordChanges(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	changed := false
+	hook := func() {
+		if changed {
+			return
+		}
+		changed = true
+		if _, err := w.change(w.actorUI, danaPassword, w.code(), newPassword); err != nil {
+			t.Error(err)
+		}
+	}
+	w.svc.beforeSignInIssue.Store(&hook)
+	var before int
+	if err := store.Unscoped(w.f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	status, raw := signInHTTP(t, w.f, "/v1/signin", SignInBody{Account: "dana", Password: danaPassword, TOTP: w.code()})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("a sign-in under way: %d %s, want 401", status, raw)
+	}
+	var after int
+	if err := store.Unscoped(w.f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE name LIKE 'signin %'`).Scan(&after); err != nil || after != 0 {
+		t.Errorf("%d sign-in tokens after the change (%v), want none", after, err)
 	}
 }

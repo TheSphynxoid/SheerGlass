@@ -122,7 +122,7 @@ templ Account(p AccountProps) {
 		</section>
 		<section class="panel" id="password" aria-labelledby="password-h">
 			<h2 id="password-h" class="section-title">Change your password</h2>
-			<p class="panel-note">Your other sessions and sign-in tokens end. This session stays, and so do the tokens you created and the access you granted agents.</p>
+			<p class="panel-note">Your other sessions and sign-in tokens end, and so does the access you granted agents unless you keep it. This session stays, and so do the tokens you created.</p>
 			<form class="action-form" method="post" action="/account/password">
 				<input type="hidden" name="csrf" value={ p.CSRF }/>
 				<label class="field">
@@ -140,6 +140,10 @@ templ Account(p AccountProps) {
 				<label class="field">
 					<span class="label">New password again</span>
 					<input class="input" type="password" name="new_password_again" required autocomplete="new-password" spellcheck="false"/>
+				</label>
+				<label class="check">
+					<input type="checkbox" name="keep_grants" value="yes"/>
+					<span>Keep the access I granted agents</span>
 				</label>
 				<button type="submit" class="btn">Change password</button>
 			</form>

@@ -355,7 +355,8 @@ func TestPendingSeedDiesWithAReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.next()
-	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(pending, w.clock.Now())); err != errRotateRefused {
+	// The reset ended token a too: its confirm is refused as no sign-in's.
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(pending, w.clock.Now())); kindOf(err) != KindForbidden {
 		t.Errorf("the old pending seed confirmed: %v", err)
 	}
 	w.next()

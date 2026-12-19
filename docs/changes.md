@@ -102,11 +102,13 @@ release you know. The whole story of a release is in
   person at once.
 - A person can change their own password: new, `sheerglass account password`
   (the current password, a code and the new one, asked without echo;
-  `--stdin` reads them on three lines), the Account page's "Change
+  `--stdin` reads exactly three lines), the Account page's "Change
   password", and `POST /v1/account/password`. It ends the account's other
-  sessions and sign-in tokens, and keeps the tokens it created and its
-  agents' access, which the answer says how to review. An agent can't do it
-  (403). After `account.codes_guessed`, have your person change it.
+  sessions and sign-in tokens and the access it granted agents (named in
+  the answer; `--keep-grants` keeps it), and keeps the tokens it created,
+  which the answer says how to review. An agent can't do it (403). After
+  `account.codes_guessed`, have your person change it; your own grant ends
+  then, and you ask for access again.
 - `account rotate-totp` (`POST /v1/account/totp/rotate` and its confirm)
   takes only a sign-in: a token from `sheerglass login` or the web UI. A
   token made with `tokens create` is refused (403), whatever its scopes, as

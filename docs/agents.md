@@ -1130,32 +1130,42 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   change a password; ask the person to do it"): it asks, without echo and
   never as arguments, for the current password, a code from the
   authenticator and the new password twice. `account password --stdin`
-  reads the current password, the code and the new password on three lines
-  of stdin instead, for a person's script. The new password follows the
-  invite's rules (at least 12 characters, at most 1024 bytes) and must
-  differ from the current one; that refusal (400) counts nothing. The
-  current password and the code are checked as `account rotate-totp`
-  checks them: a wrong one, or too many attempts, is one refusal (403,
-  `refused: wrong password or code, or too many attempts ...`), five refuse
-  this sign-in's checks for 15 minutes, and the code counts toward the
-  account's ten wrong codes after its right password. A change ends your
-  *other* sessions and sign-in tokens, in every organisation (not the token
-  or web session used), clears the account's counts of failures, and keeps
-  the API tokens you created and your agents' access: the answer says how
-  many tokens still work and names `sheerglass tokens`, `sheerglass grants`,
-  `sheerglass tokens revoke <id>` and `sheerglass grants revoke <id>`.
-  Review them after a password was known. Only your own sign-in can do it
-  (a token from `sheerglass login`, an operator's platform one included, or
-  the web UI's Account page, "Change password"), not a token from `tokens
-  create` whatever its scopes (403), nor an integration, box or old owner
-  token, and no operator changes another person's password. A verified address gets a
-  mail saying the password was changed. API: `POST /v1/account/password`
-  (body `{"password":"...","totp":"123456","new_password":"..."}`, answers
-  `{"sessions_ended":N,"sign_in_tokens_ended":N,"tokens_kept":N,"note":"..."}`).
-  Audited as `account.password_changed` in the `_platform` log and in each
-  organisation you are a member of, refusals as
-  `account.password_change.refuse` in the `_platform` log (names and counts,
-  never a password or a code).
+  reads exactly three lines of stdin instead, for a person's script: the
+  current password, the code, the new password. A code that is not 6
+  digits, or a fourth line, is refused before anything is sent. The new
+  password follows the invite's rules (at least 12 characters, at most 1024
+  bytes) and must differ from the current one; that refusal (400), a code
+  that is not 6 digits (400), and an account whose authenticator an
+  operator reset (409, "set it up first with `sheerglass login --confirm`")
+  count nothing. The current password and the code are checked as `account
+  rotate-totp` checks them: a wrong one, or too many attempts, is one
+  refusal (403, `refused: wrong password or code, or too many attempts
+  ...`), five refuse this sign-in's checks for 15 minutes, and the code
+  counts toward the account's ten wrong codes after its right password. A
+  change ends your *other* sessions and sign-in tokens, in every
+  organisation (not the token or web session used), and the access you
+  granted agents: the answer names each (`Ended the access of Claude Code
+  in acme`), and an agent then asks your person for access again.
+  `--keep-grants` keeps that access. It clears the account's counts of
+  failures, and keeps the API tokens you created (a token named
+  `signin ...` that was made by hand before v0.19.0 is one of them): the
+  answer says how many still work and names `sheerglass tokens`,
+  `sheerglass grants`, `sheerglass tokens revoke <id>` and
+  `sheerglass grants revoke <id>`. Review them after a password was known.
+  Only your own sign-in can do it (a token from `sheerglass login`, an
+  operator's platform one included, or the web UI's Account page, "Change
+  password", with a box to keep the agents' access), not a token from
+  `tokens create` whatever its scopes (403), nor an integration, box or old
+  owner token, and no operator changes another person's password. A sign-in
+  checked with the old password while the change commits gets no token
+  (401). A verified address gets a mail saying the password was changed.
+  API: `POST /v1/account/password` (body
+  `{"password":"...","totp":"123456","new_password":"...","keep_grants":false}`,
+  answers `{"sessions_ended":N,"sign_in_tokens_ended":N,"grants_ended":[{"agent":"...","org":"..."}],"grants_kept":N,"tokens_kept":N,"note":"..."}`).
+  Audited as `account.password_changed` in the `_platform` log (with the
+  counts) and in each organisation you are a member of, refusals as
+  `account.password_change.refuse` in the `_platform` log (names and
+  counts, never a password or a code).
 - Your email address is where notifications reach you by email (the
   rules that send email, and the box's events for an operator), once it
   is verified. It is optional and yours alone: it is shown to you and to

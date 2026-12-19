@@ -611,3 +611,46 @@ func TestSignInRefusalNamesThePasswordChange(t *testing.T) {
 		t.Errorf("errSignInRefused = %q", errSignInRefused)
 	}
 }
+
+// account password --stdin takes exactly three lines, the second a 6-digit
+// code: lines out of place are refused before anything is sent, so they
+// count as no wrong code. --keep-grants keeps the agents' access; without
+// it the output names the agents whose access ended.
+func TestAccountPasswordInputAndGrants(t *testing.T) {
+	s := newSignInServer(t)
+	secret := s.account(t, "dana", api.RoleDeployer)
+	s.h.cli.Stdin = strings.NewReader("dana\n" + loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n")
+	if code := s.h.run("login"); code != 0 {
+		t.Fatalf("login: exit %d: %s", code, s.h.stderr)
+	}
+	const next = "a brand new passphrase for dana"
+	s.clock.Add(30 * time.Second)
+	for name, in := range map[string]string{
+		"new password where the code goes": loginPassword + "\n" + next + "\n" + next + "\n",
+		"a fourth line":                    loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n" + next + "\n" + next + "\n",
+	} {
+		s.h.stderr.Reset()
+		s.h.cli.Stdin = strings.NewReader(in)
+		if code := s.h.run("account", "password", "--stdin"); code == 0 || !strings.Contains(s.h.stderr.String(), "nothing was sent") {
+			t.Errorf("%s: exit %d, stderr %q", name, code, s.h.stderr)
+		}
+	}
+	s.h.stdout.Reset()
+	s.h.cli.Stdin = strings.NewReader(loginPassword + "\n" + totpCode(secret, s.clock.Now()) + "\n" + next + "\n")
+	if code := s.h.run("account", "password", "--stdin", "--keep-grants"); code != 0 {
+		t.Fatalf("account password --keep-grants: exit %d: %s", code, s.h.stderr)
+	}
+	if out := s.h.stdout.String(); !strings.Contains(out, "Agents you granted access keep it (0 grants).") {
+		t.Errorf("output %q does not say the agents' access was kept", out)
+	}
+	// Without the flag, it says which agents' access ended: none here.
+	s.clock.Add(30 * time.Second)
+	s.h.stdout.Reset()
+	s.h.cli.Stdin = strings.NewReader(next + "\n" + totpCode(secret, s.clock.Now()) + "\n" + loginPassword + "\n")
+	if code := s.h.run("account", "password", "--stdin"); code != 0 {
+		t.Fatalf("account password: exit %d: %s", code, s.h.stderr)
+	}
+	if out := s.h.stdout.String(); !strings.Contains(out, "No agent had access to end.") {
+		t.Errorf("output %q does not say what became of the agents", out)
+	}
+}

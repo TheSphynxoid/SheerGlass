@@ -722,8 +722,11 @@
         "type": "object"
       },
       "ChangePasswordBody": {
-        "description": "ChangePasswordBody is POST /v1/account/password's body: the current password, a current authenticator code and the new password.",
+        "description": "ChangePasswordBody is POST /v1/account/password's body: the current password, a current authenticator code and the new password. KeepGrants keeps the access the account granted agents, which a change otherwise ends.",
         "properties": {
+          "keep_grants": {
+            "type": "boolean"
+          },
           "new_password": {
             "type": "string"
           },
@@ -1304,6 +1307,18 @@
           },
           "unmanaged_zones": {
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "EndedGrant": {
+        "description": "EndedGrant is an agent's access that a password change ended: the agent's name, as it registered, and the organisation's slug.",
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -2256,8 +2271,17 @@
         "type": "object"
       },
       "PasswordChanged": {
-        "description": "PasswordChanged is what a change ended and kept: the account's other UI sessions and sign-in tokens ended, the tokens it made (kept), and a note on those, with the commands to list and revoke them.",
+        "description": "PasswordChanged is what a change ended and kept: the account's other UI sessions and sign-in tokens ended, the agents' grants ended (by agent and organisation) or kept, the tokens it made (kept), and a note on those, with the commands to list and revoke them.",
         "properties": {
+          "grants_ended": {
+            "items": {
+              "$ref": "#/components/schemas/EndedGrant"
+            },
+            "type": "array"
+          },
+          "grants_kept": {
+            "type": "integer"
+          },
           "note": {
             "type": "string"
           },

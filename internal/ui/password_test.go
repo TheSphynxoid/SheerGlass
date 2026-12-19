@@ -3,9 +3,13 @@ package ui
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // Changing the password on the Account page: a refusal changes nothing; a
@@ -20,8 +24,9 @@ func TestChangePasswordInTheBrowser(t *testing.T) {
 		t.Fatalf("second sign-in: %d", res.StatusCode)
 	}
 	const next = "a brand new passphrase for dana"
+	putUIGrant(t, f, "grant-dana", dana.ID, []string{"read"})
 	if page := body(t, f.get(t, f.client, "/account", nil)); !strings.Contains(page, `action="/account/password"`) ||
-		!strings.Contains(page, `autocomplete="new-password"`) {
+		!strings.Contains(page, `autocomplete="new-password"`) || !strings.Contains(page, `name="keep_grants"`) {
 		t.Fatalf("the account page has no password form")
 	}
 	form := func(current, code, n1, n2 string) url.Values {
@@ -37,7 +42,8 @@ func TestChangePasswordInTheBrowser(t *testing.T) {
 	}
 	res = f.post(t, "/account/password", form(uiPassword, totpAt(dana.Secret, f.clock.next()), next, next))
 	page := body(t, res)
-	if res.StatusCode != http.StatusOK || !strings.Contains(page, "Your password was changed") || !strings.Contains(page, "sheerglass tokens revoke") {
+	if res.StatusCode != http.StatusOK || !strings.Contains(page, "Your password was changed") || !strings.Contains(page, "sheerglass tokens revoke") ||
+		!strings.Contains(page, "Ended the access of Claude Code in default") {
 		t.Fatalf("change: %d %.300s", res.StatusCode, page)
 	}
 	if strings.Contains(page, next) || strings.Contains(page, uiPassword) {
@@ -57,5 +63,50 @@ func TestChangePasswordInTheBrowser(t *testing.T) {
 	req.Password = next
 	if _, err := f.svc.SignIn(context.Background(), req); err != nil {
 		t.Errorf("the new password does not sign in: %v", err)
+	}
+}
+
+// A sign-in that checked the old password starts no session once the
+// password changed: the session would outlive the change.
+func TestSignInUnderwayStartsNoSession(t *testing.T) {
+	f := newUIFixture(t)
+	dana := f.defaultAccount(t)
+	ctx := context.Background()
+	res, err := f.svc.SignIn(ctx, signInReq(dana.Name, totpAt(dana.Secret, f.clock.next())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, err := f.st.Account(ctx, dana.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.st.SetAccountPassword(ctx, dana.ID, acc.Password, "$argon2id$changed"); err != nil || !ok {
+		t.Fatalf("change: %v %v", ok, err)
+	}
+	rec := httptest.NewRecorder()
+	if err := f.ui.startSession(rec, httptest.NewRequest(http.MethodPost, "/sign-in", nil), res, dana.Name, ""); !api.IsUnauthenticated(err) {
+		t.Errorf("startSession: %v, want refused", err)
+	}
+	var n int
+	if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE account_id=?`, dana.ID).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d sessions (%v), want none", n, err)
+	}
+}
+
+// With the box ticked, the agents keep their access.
+func TestChangePasswordKeepsGrantsWhenAsked(t *testing.T) {
+	f := newUIFixture(t)
+	f.signIn(t)
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f, "grant-dana", dana.ID, []string{"read"})
+	const next = "a brand new passphrase for dana"
+	res := f.post(t, "/account/password", url.Values{"password": {uiPassword}, "code": {totpAt(dana.Secret, f.clock.next())},
+		"new_password": {next}, "new_password_again": {next}, "keep_grants": {"yes"}})
+	if page := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(page, "1 agent you granted access keeps it") ||
+		strings.Contains(page, "Ended the access of") {
+		t.Fatalf("change: %d %.400s", res.StatusCode, page)
+	}
+	if _, err := f.st.Grant(context.Background(), "grant-dana"); err != nil {
+		t.Errorf("the grant ended: %v", err)
 	}
 }

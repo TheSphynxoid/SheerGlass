@@ -1014,25 +1014,72 @@ func (s *Store) RevokeAccountSessionsExcept(ctx context.Context, account, keep s
 	return s.execCount(ctx, `DELETE FROM sessions WHERE account_id=? AND account_id<>'' AND id_hash<>?`, account, keep)
 }
 
-// RevokeSignInTokensExcept deletes every sign-in token of an account (a
-// personal token whose name begins with prefix, which a token made by
-// hand may not), in every organisation and of none, but the one with hash
-// keep ("" keeps none), and returns how many there were. The tokens the
-// account made stay.
-func (s *Store) RevokeSignInTokensExcept(ctx context.Context, account, prefix, keep string) (int, error) {
-	return s.execCount(ctx, `DELETE FROM api_tokens WHERE account_id=? AND account_id<>'' AND kind='personal'
-		AND substr(name,1,length(?))=? AND hash<>?`, account, prefix, prefix, keep)
+// AccountTokens lists, in every organisation and of none, the tokens that
+// act as an account (its personal, linked legacy owner and agent tokens)
+// and the integration tokens it created.
+func (s *Store) AccountTokens(ctx context.Context, account string) ([]APIToken, error) {
+	if account == "" {
+		return nil, nil
+	}
+	rows, err := s.q.QueryContext(ctx, `SELECT hash,`+tokenListColsQ+`
+		FROM api_tokens WHERE account_id=? OR (kind='integration' AND created_by=?) ORDER BY created_at, id`, account, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []APIToken
+	for rows.Next() {
+		var hash string
+		t, err := scanTokenRow(hashThen{&hash, rows})
+		if err != nil {
+			return nil, err
+		}
+		t.Hash = hash
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
-// TokensMadeBy counts the tokens an account made, in every organisation:
-// its personal tokens but its sign-ins (whose names begin with prefix),
-// and the integration tokens it created.
-func (s *Store) TokensMadeBy(ctx context.Context, account, prefix string) (int, error) {
-	var n int
-	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE
-		(kind='personal' AND account_id=? AND account_id<>'' AND substr(name,1,length(?))<>?)
-		OR (kind='integration' AND created_by=? AND created_by<>'')`, account, prefix, prefix, account).Scan(&n)
-	return n, err
+// hashThen scans a token's hash, then the columns scanTokenRow reads.
+type hashThen struct {
+	hash *string
+	r    rowScanner
+}
+
+func (h hashThen) Scan(dest ...any) error { return h.r.Scan(append([]any{h.hash}, dest...)...) }
+
+// DeleteAccountTokens deletes the tokens of account (as AccountTokens
+// lists them) whose hashes are given, and returns how many there were.
+func (s *Store) DeleteAccountTokens(ctx context.Context, account string, hashes []string) (int, error) {
+	n := 0
+	for _, h := range hashes {
+		k, err := s.execCount(ctx, `DELETE FROM api_tokens WHERE hash=? AND (account_id=? AND account_id<>'' OR (kind='integration' AND created_by=? AND created_by<>''))`,
+			h, account, account)
+		if err != nil {
+			return n, err
+		}
+		n += k
+	}
+	return n, nil
+}
+
+// AccountGrants lists an account's agent grants in every organisation,
+// oldest first.
+func (s *Store) AccountGrants(ctx context.Context, account string) ([]AgentGrant, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT `+grantCols+` FROM agent_grants WHERE account_id=? AND account_id<>'' ORDER BY created_at, id`, account)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentGrant
+	for rows.Next() {
+		g, err := scanGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
 }
 
 // SetAccountPassword replaces an account's password hash, if it is still

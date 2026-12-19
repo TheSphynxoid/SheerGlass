@@ -114,6 +114,25 @@ type SignInResult struct {
 	// Operator is whether the account is an operator: one of no
 	// organisation may use the platform views.
 	Operator bool
+	// pwHash is the password hash the sign-in checked: what it issues is
+	// issued only while the account's password is still that one
+	// (StillValid).
+	pwHash string
+}
+
+// StillValid refuses (errNoToken, as a wrong password is), in tx, a
+// sign-in whose account's password changed since it was checked: a token
+// or session it issues in tx would outlive the change. A result no
+// sign-in made is refused too.
+func (r SignInResult) StillValid(ctx context.Context, tx *store.Store) error {
+	if r.pwHash == "" {
+		return errNoToken
+	}
+	acc, err := tx.Account(ctx, r.AccountID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && acc.Password != r.pwHash) {
+		return errNoToken
+	}
+	return err
 }
 
 // Wire bodies of the sign-in routes.
@@ -646,7 +665,7 @@ func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (
 	if err != nil {
 		return SignInResult{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
-	return SignInResult{AccountID: acc.ID, Orgs: orgs, Operator: acc.Operator}, acc.Name, nil
+	return SignInResult{AccountID: acc.ID, Orgs: orgs, Operator: acc.Operator, pwHash: acc.Password}, acc.Name, nil
 }
 
 // checkSignIn checks req at now and returns the account and why it is
@@ -1027,7 +1046,13 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 	now := s.now()
 	out := SignInResponse{Token: tok, Account: acc.Name, Org: o, Orgs: res.Orgs, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
 	name := signInPrefix + now.UTC().Format(time.RFC3339)
+	if h := s.beforeSignInIssue.Load(); h != nil {
+		(*h)()
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := res.StillValid(ctx, tx); err != nil {
+			return err
+		}
 		own := s.systemScope(o.ID).In(tx)
 		// The role still clamps an operator's org perms (Clamp).
 		scopes, err := signInScopes(ctx, own, acc)
@@ -1051,6 +1076,9 @@ func (s *Service) signInToken(ctx context.Context, res SignInResult, slug, addr 
 		_, err = log.Append(ctx, signinEntry(acc.Name, addr))
 		return err
 	})
+	if errors.Is(err, errNoToken) {
+		return SignInResponse{}, errNoToken
+	}
 	if err != nil {
 		return SignInResponse{}, memberErr("sign-in token", err)
 	}
@@ -1082,7 +1110,13 @@ func (s *Service) platformToken(ctx context.Context, res SignInResult, slug, add
 	now := s.now()
 	out := SignInResponse{Token: tok, Account: acc.Name, Orgs: []OrgView{}, ExpiresAt: now.Add(SignInTokenTTL).UTC()}
 	name := "signin " + now.UTC().Format(time.RFC3339)
+	if h := s.beforeSignInIssue.Load(); h != nil {
+		(*h)()
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := res.StillValid(ctx, tx); err != nil {
+			return err
+		}
 		put, err := tx.PutPlatformToken(ctx, store.APIToken{Hash: hashToken(tok), OrgID: "", AccountID: acc.ID, Kind: kindPersonal,
 			Name: name, Scopes: []string{string(ScopeAdmin)}, CreatedBy: acc.ID, ExpiresAt: out.ExpiresAt, CreatedAt: now.UTC()})
 		if err != nil {
@@ -1096,6 +1130,9 @@ func (s *Service) platformToken(ctx context.Context, res SignInResult, slug, add
 		_, err = log.Append(ctx, signinEntry(acc.Name, addr))
 		return err
 	})
+	if errors.Is(err, errNoToken) {
+		return SignInResponse{}, errNoToken
+	}
 	if err != nil {
 		return SignInResponse{}, fmt.Errorf("api: sign-in token: %w", err)
 	}
@@ -1178,6 +1215,11 @@ func (s *Server) answerSignIn(w http.ResponseWriter, r *http.Request, res SignIn
 		return
 	}
 	out, err := s.signInToken(r.Context(), res, org, addr)
+	if errors.Is(err, errNoToken) {
+		// The password changed while this sign-in was checked.
+		writeError(w, http.StatusUnauthorized, errNoToken.Error())
+		return
+	}
 	if err != nil {
 		serviceError(w, err)
 		return

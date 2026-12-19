@@ -119,6 +119,8 @@ func (u *UI) enrol(w http.ResponseWriter, r *http.Request, _ *request) {
 		return
 	}
 	switch err := u.startSession(w, r, res, req.Account, ""); {
+	case api.IsUnauthenticated(err):
+		u.renderEnrol(w, r, http.StatusUnauthorized, pages.EnrolProps{Account: req.Account, Refused: true})
 	case errors.Is(err, errNoOrganisation):
 		u.renderEnrol(w, r, http.StatusForbidden, pages.EnrolProps{Account: req.Account, Message: err.Error()})
 	case err != nil:

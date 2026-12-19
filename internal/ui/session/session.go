@@ -99,7 +99,10 @@ func uiCtx(ctx context.Context) context.Context { return audit.WithSource(ctx, a
 // audits ui.sign_in and returns the cookie value: 32 random bytes,
 // base64url. It first deletes every session (of any org) past IdleTimeout
 // or MaxAge, so abandoned rows do not pile up.
-func (s *Store) Create(ctx context.Context, org, accountID, name string) (string, error) {
+//
+// Each of checks runs first in the session's transaction; an error of one
+// creates nothing and is returned as it is.
+func (s *Store) Create(ctx context.Context, org, accountID, name string, checks ...func(context.Context, *store.Store) error) (string, error) {
 	if org == "" || accountID == "" || name == "" {
 		return "", errors.New("session: org, account and name required")
 	}
@@ -110,13 +113,22 @@ func (s *Store) Create(ctx context.Context, org, accountID, name string) (string
 	cookie := base64.RawURLEncoding.EncodeToString(b)
 	now := s.Now()
 	ctx = uiCtx(ctx)
+	var refused error
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		for _, check := range checks {
+			if refused = check(ctx, tx); refused != nil {
+				return refused
+			}
+		}
 		if err := tx.PutSession(ctx, org, accountID, hashID(cookie), now, now.Add(-IdleTimeout), now.Add(-MaxAge)); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.sign_in", Target: org})
 		return err
 	})
+	if refused != nil {
+		return "", refused
+	}
 	if err != nil {
 		return "", fmt.Errorf("session: create: %w", err)
 	}

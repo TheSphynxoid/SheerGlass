@@ -2253,11 +2253,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **An operator of no organisation changes their password with the CLI
   only.** The web UI's Account page needs an organisation, as "Replace
   authenticator" does. Fix: the form on a platform page too.
-- **A password change keeps the account's agents' grants.** Only the
-  sign-ins end; the answer names `sheerglass grants revoke`. When a
-  password was known with a code, a grant made meanwhile stays until the
-  person revokes it. Fix: list the grants made since the last change in
-  the answer.
 - **The account list doesn't show an account whose answers wait.** `platform
   accounts` and the Accounts page show only a lock an older release set
   (`locked_until`). Fix: show the end of the account's wait, from its count.
