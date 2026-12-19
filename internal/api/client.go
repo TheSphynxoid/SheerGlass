@@ -1432,6 +1432,15 @@ func (c *Client) ConfirmRotateTOTP(ctx context.Context, code string) (ConfirmRot
 	return out, err
 }
 
+// ChangePassword replaces the signed-in account's password, proved by the
+// current one and an authenticator code; the account's other sessions and
+// sign-in tokens end.
+func (c *Client) ChangePassword(ctx context.Context, body ChangePasswordBody) (PasswordChanged, error) {
+	var out PasswordChanged
+	_, err := c.do(ctx, http.MethodPost, "/v1/account/password", c.Token, body, &out)
+	return out, err
+}
+
 // AccountEmail is the signed-in account's own email address and its state.
 func (c *Client) AccountEmail(ctx context.Context) (EmailView, error) {
 	var out EmailView

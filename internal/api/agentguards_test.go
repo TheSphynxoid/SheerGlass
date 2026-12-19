@@ -199,6 +199,14 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 		}
 	}
 
+	// An agent that sends a person's password to change it is refused, and
+	// neither password reaches a log.
+	const agentOld, agentNew = "agent-typed-old-pw-Rt6y", "agent-typed-new-pw-Bn3m"
+	keep(agentOld, agentNew)
+	if code, _, out := f.call(t, agent, "POST", "/v1/account/password",
+		`{"password":"`+agentOld+`","totp":"123456","new_password":"`+agentNew+`"}`, nil); code != http.StatusForbidden {
+		t.Fatalf("an agent's password change = %d %s, want 403", code, out)
+	}
 	e.form(t, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.str("refresh_token")}, "client_id": {client}})
 	var trail strings.Builder
 	rows, err := storetest.Read(t, f.st).QueryContext(ctx, `SELECT org_id||' '||actor||' '||action||' '||target||' '||data FROM audit`)

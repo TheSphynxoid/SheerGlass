@@ -261,6 +261,10 @@ func TestNeverForAgents(t *testing.T) {
 		},
 		"RotateTOTP":        func() error { _, err := svc.RotateTOTP(ctx, a, "pw", "123456"); return err },
 		"ConfirmRotateTOTP": func() error { _, err := svc.ConfirmRotateTOTP(ctx, a, "123456"); return err },
+		"ChangePassword": func() error {
+			_, err := svc.ChangePassword(ctx, a, ChangePasswordBody{Password: "pw", TOTP: "123456", NewPassword: "a new password here"})
+			return err
+		},
 		// AcceptInvite takes no Actor, so no agent can reach it as a
 		// principal: its refusal is structural (checked below by its
 		// signature), and it has no call here.

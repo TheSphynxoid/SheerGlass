@@ -721,6 +721,21 @@
         },
         "type": "object"
       },
+      "ChangePasswordBody": {
+        "description": "ChangePasswordBody is POST /v1/account/password's body: the current password, a current authenticator code and the new password.",
+        "properties": {
+          "new_password": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "totp": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ChannelCreated": {
         "description": "ChannelCreated answers a new channel. WebhookSecret, for a webhook, is the secret its body is signed with: shown here once, never again.",
         "properties": {
@@ -2236,6 +2251,24 @@
           "up": {
             "description": "since started_at, rounded to the second; \"\" when not running",
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PasswordChanged": {
+        "description": "PasswordChanged is what a change ended and kept: the account's other UI sessions and sign-in tokens ended, the tokens it made (kept), and a note on those, with the commands to list and revoke them.",
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "sessions_ended": {
+            "type": "integer"
+          },
+          "sign_in_tokens_ended": {
+            "type": "integer"
+          },
+          "tokens_kept": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -5276,6 +5309,50 @@
           }
         },
         "summary": "Move your own sign-in to another of your organisations.",
+        "tags": [
+          "account"
+        ],
+        "x-sheerglass-check": "account",
+        "x-sheerglass-class": "public"
+      }
+    },
+    "/v1/account/password": {
+      "post": {
+        "description": "Ends your other sessions and sign-in tokens (not the one used); the tokens you created and your agents' access stay. A wrong password or code, or too many attempts, is one 403.",
+        "operationId": "ChangePassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordChanged"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Change your own password, proved by the current one and an authenticator code.",
         "tags": [
           "account"
         ],

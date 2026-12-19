@@ -4,6 +4,7 @@ accept-invite -
 account email set v0.18.0
 account email v0.18.0
 account email verify v0.18.0
+account password v0.20.0
 account rotate-totp -
 app -
 apps -

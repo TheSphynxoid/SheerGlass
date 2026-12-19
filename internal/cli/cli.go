@@ -33,6 +33,7 @@ commands:
                                  (for an agent: prints a code for the person to approve in the browser; the token renews itself; --app limits it to those apps)
   org use <slug>                 (move your sign-in to another of your organisations)
   account rotate-totp            (replace your authenticator: asks for your password and a current code, shows the new one)
+  account password [--stdin]     (change your password: asks for it, a current code and the new one; ends your other sign-ins)
   account email [--json]         (your email address, where notifications reach you once it is verified)
   account email set <address>    (asks for a current authenticator code, then mails the address a 6-digit code; "" removes it)
   account email verify <code>    (verify the address with the mailed code)

@@ -234,6 +234,9 @@ var routes = []struct {
 	{Route{http.MethodGet, "/account", api.ClassPublic}, page, needMember, (*UI).accountPage},
 	{Route{http.MethodPost, "/account/totp/rotate", api.ClassPublic}, action, needMember, (*UI).rotateTOTP},
 	{Route{http.MethodPost, "/account/totp/rotate/confirm", api.ClassPublic}, action, needMember, (*UI).confirmRotateTOTP},
+	// The account's own password: the service checks the current one and a
+	// code, as the API route's handler does.
+	{Route{http.MethodPost, "/account/password", api.ClassPublic}, action, needMember, (*UI).changePassword},
 	// The account's own email address (any session, an operator's of no
 	// organisation too): set and verified with the service's own checks;
 	// the link's page only shows a button that posts its token; the

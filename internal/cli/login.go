@@ -28,7 +28,8 @@ const (
 // errSignInRefused is the CLI's word for the server's uniform 401.
 var errSignInRefused = errors.New("sign-in refused: wrong account name, password or code, or too many attempts " +
 	"from this address (20 failures refuse it for 15 minutes; failures never lock an account, they make its answers wait), " +
-	"or 10 wrong codes after this account's right password (its codes are refused for 15 minutes, and its operators are told)")
+	"or 10 wrong codes after this account's right password (its codes are refused for 15 minutes, and its operators are told: " +
+	"the password is known, so change it with `sheerglass account password` once they are over)")
 
 // prompter reads answers from stdin: a terminal without echo for secrets,
 // otherwise one line per answer. Prompts go to stderr.
@@ -484,17 +485,104 @@ func (c *CLI) joinOrg(ctx context.Context, f *flags, code string) error {
 	return nil
 }
 
-const accountUsage = "account rotate-totp | " + accountEmailUsage
+const (
+	accountPasswordUsage = "account password [--stdin]"
+	accountUsage         = "account rotate-totp | " + accountPasswordUsage + " | " + accountEmailUsage
+)
 
 // account runs the commands on your own account.
 func (c *CLI) account(ctx context.Context, args []string) error {
-	if len(args) > 0 && args[0] == "email" {
-		return c.accountEmail(ctx, args[1:])
+	if len(args) > 0 {
+		switch args[0] {
+		case "email":
+			return c.accountEmail(ctx, args[1:])
+		case "password":
+			return c.accountPassword(ctx, args[1:])
+		case "rotate-totp":
+			return c.rotateTOTP(ctx, args[1:])
+		}
 	}
-	if len(args) == 0 || args[0] != "rotate-totp" {
-		return unknownSub(args, errors.New("usage: sheerglass "+accountUsage))
+	return unknownSub(args, errors.New("usage: sheerglass "+accountUsage))
+}
+
+// countOf is n with noun, in the plural unless n is 1.
+func countOf(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
 	}
-	return c.rotateTOTP(ctx, args[1:])
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// accountPassword changes your own password: it asks, never echoed and
+// never as arguments, for the current password, a code from your
+// authenticator and the new password twice; with --stdin it reads the
+// current password, the code and the new password on three lines of
+// stdin, for scripts. Your other sessions and sign-in tokens end; this
+// token stays, and so do the tokens you created, which it says.
+func (c *CLI) accountPassword(ctx context.Context, args []string) error {
+	f := c.newFlags("account password", accountPasswordUsage)
+	fromStdin := f.Bool("stdin", false, "read the current password, a code and the new password on three lines of stdin")
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return f.usageError()
+	}
+	if !*fromStdin && !stdinIsTerminal(c.Stdin) {
+		return errors.New("stdin is not a terminal: pass --stdin and send the current password, a code from your authenticator and the new password on three lines")
+	}
+	cl, err := c.client(f)
+	if err != nil {
+		return err
+	}
+	var body api.ChangePasswordBody
+	if *fromStdin {
+		in := bufio.NewReader(c.Stdin)
+		for _, v := range []struct {
+			to   *string
+			what string
+		}{{&body.Password, "the current password"}, {&body.TOTP, "the code"}, {&body.NewPassword, "the new password"}} {
+			line, err := in.ReadString('\n')
+			if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
+				return fmt.Errorf("read %s: no line for it on stdin (three lines: the current password, a code, the new password)", v.what)
+			}
+			*v.to = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		}
+		body.TOTP = strings.TrimSpace(body.TOTP)
+	} else {
+		p := c.prompter()
+		if body.Password, err = p.secret("current password: "); err != nil {
+			return err
+		}
+		if body.TOTP, err = p.secret("code from your authenticator: "); err != nil {
+			return err
+		}
+		if body.NewPassword, err = p.secret("new password: "); err != nil {
+			return err
+		}
+		again, err := p.secret("new password again: ")
+		if err != nil {
+			return err
+		}
+		if again != body.NewPassword {
+			return errors.New("the two new passwords differ; nothing was changed")
+		}
+	}
+	res, err := cl.ChangePassword(ctx, body)
+	if err != nil {
+		var ae *api.Error
+		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 {
+			return fmt.Errorf("%w (nothing was changed)", err)
+		}
+		return err
+	}
+	fmt.Fprintf(c.Stdout, "Your password was changed. Your other sessions and sign-in tokens were ended (%s, %s); this token stays.\n",
+		countOf(res.SessionsEnded, "session"), countOf(res.SignInTokensEnded, "sign-in token"))
+	if res.Note != "" {
+		fmt.Fprintln(c.Stdout, res.Note)
+	}
+	return nil
 }
 
 // rotateTOTP replaces your authenticator: it asks for your password and a

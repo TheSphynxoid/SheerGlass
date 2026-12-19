@@ -161,6 +161,8 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/account/totp/rotate", APIHandler: "handleRotateTOTP", CLI: "account rotate-totp"},
 	{UIRoute: "POST /account/totp/rotate/confirm", UIHandler: "confirmRotateTOTP", ServiceMethod: "ConfirmRotateTOTP",
 		APIRoute: "POST /v1/account/totp/rotate/confirm", APIHandler: "handleConfirmRotateTOTP", CLI: "account rotate-totp"},
+	{UIRoute: "POST /account/password", UIHandler: "changePassword", ServiceMethod: "ChangePassword",
+		APIRoute: "POST /v1/account/password", APIHandler: "handleChangePassword", CLI: "account password"},
 	{UIRoute: "POST /invite", UIHandler: "acceptInvite", ServiceMethod: "AcceptInvite",
 		APIRoute: "POST /v1/invites/accept", APIHandler: "handleAcceptInvite", CLI: "accept-invite"},
 	{UIRoute: "POST /invite/join", UIHandler: "joinOrg", ServiceMethod: "JoinOrg",
@@ -287,7 +289,10 @@ var parityForm = map[string]url.Values{
 	// current code is good once. Confirm gets a wrong code: the new seed
 	// is shown once, so the sweep cannot know it.
 	"POST /account/totp/rotate/confirm": {"code": {"000000"}},
-	"POST /invite":                      {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
+	// A change gets a wrong code: a real one would end the sweep's other
+	// sign-ins.
+	"POST /account/password": {"password": {uiPassword}, "code": {"000000"}, "new_password": {"a long enough new password"}, "new_password_again": {"a long enough new password"}},
+	"POST /invite":           {"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}},
 	// Like POST /invite, an unknown code: a join, like a new organisation,
 	// answers with a redirect alone and moves the session, which the
 	// sweep after the parity posts still reads; a taken slug answers with

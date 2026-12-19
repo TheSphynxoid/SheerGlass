@@ -733,6 +733,19 @@ use, or 7 days after sign-in, whichever comes first. In the **Account**
 menu, **Sign out** ends this browser's session; **Sign out everywhere** ends every session of your
 account, in every organisation.
 
+The **Account** page changes your password (**Change password**: the current
+one, a code from your authenticator and the new one, twice), as
+`sheerglass account password` does. The new one follows the invite's rules
+(at least 12 characters) and differs from the current one. A change ends your
+other sessions and sign-in tokens, in every organisation, and keeps this
+session, the API tokens you created and the access you granted agents:
+review those on the Tokens page (`sheerglass tokens`, `sheerglass grants`)
+when the password was known to someone. Your verified address gets a mail
+saying the password was changed, and each of your organisations finds
+`account.password_changed` in its audit log. An operator of no organisation
+has no Account page and uses the command. No one, an operator included,
+changes another person's password.
+
 The same menu holds the **theme**: **System** (the default) follows the
 computer's light or dark setting, **Dark** and **Light** stay as chosen. The
 choice is kept in this browser, for the address you opened: the private and
@@ -1193,7 +1206,7 @@ Connecting an agent, from your side:
    session ending does not end it. It ends at once if you revoke it
    (Tokens page, "Agent access", or `sheerglass grants revoke <id>`), or if
    you are removed, your roles are lowered, you replace your authenticator
-   or end your tokens.
+   or end your tokens; changing your password does not end it.
 5. Each risky request the agent makes (revealing a secret, deleting,
    changing domains or members, and so on) waits on the Approvals page for
    your approval, again with a fresh authenticator code.

@@ -2217,3 +2217,46 @@ func TestBrowserLinkAloneInLine(t *testing.T) {
 		t.Errorf("looked at %q links alone in a note, want 3", got.Out["looked"])
 	}
 }
+
+// Changing the password on the Account page: the browser is told which
+// fields are the current and which the new password, two new ones that
+// differ are refused with the reason on the page, and a change says what
+// stays.
+func TestBrowserChangePassword(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	dana := f.defaultAccount(t)
+	const next = "a brand new passphrase for dana"
+	first, second := totpAt(dana.Secret, f.clock.next()), totpAt(dana.Secret, f.clock.Now())
+	got := browse(t, f.uiFixture, f.client, "/account", browseOpts{Width: 390, Script: `
+		const form = () => document.querySelector('form[action="/account/password"]');
+		const fill = (current, code, a, b) => {
+			const f = form();
+			f.querySelector('[name="password"]').value = current;
+			f.querySelector('[name="code"]').value = code;
+			f.querySelector('[name="new_password"]').value = a;
+			f.querySelector('[name="new_password_again"]').value = b;
+		};
+		if (visit === 1) {
+			out.fields = [...form().querySelectorAll("input:not([type=hidden])")].map((i) => i.name + ":" + i.autocomplete).join(" ");
+			out.fits = form().getBoundingClientRect().width <= innerWidth;
+			fill(` + "`" + uiPassword + "`" + `, "` + first + `", "` + next + `", "` + next + `x");
+			form().querySelector('button[type="submit"]').click();
+			await t.leaves();
+		}
+		if (visit === 2) {
+			out.refused = document.querySelector("#account-notice .banner-text").textContent.trim();
+			out.cleared = form().querySelector('[name="new_password"]').value;
+			fill(` + "`" + uiPassword + "`" + `, "` + second + `", "` + next + `", "` + next + `");
+			form().querySelector('button[type="submit"]').click();
+			await t.leaves();
+		}
+		out.done = document.getElementById("account-notice").textContent.trim().startsWith("Your password was changed") + " " + location.pathname;`})
+	wantOut(t, got, map[string]string{
+		"fields":  "password:current-password code:one-time-code new_password:new-password new_password_again:new-password",
+		"fits":    "true",
+		"refused": "The two new passwords differ. Nothing was changed.",
+		"cleared": "",
+		"done":    "true /account/password",
+	})
+}

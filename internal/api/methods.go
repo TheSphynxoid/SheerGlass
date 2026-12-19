@@ -107,6 +107,9 @@ var methodTable = map[string]methodDecl{
 	// no organisation may use them).
 	"RotateTOTP":        {check: noCheck(), risk: always("replace the account's authenticator"), notForAgents: "replace an authenticator"},
 	"ConfirmRotateTOTP": {check: noCheck(), risk: always("replace the account's authenticator"), notForAgents: "replace an authenticator"},
+	// The account's own password, proved by the current one and a code, by
+	// the account's own sign-in: no organisation or permission.
+	"ChangePassword": {check: noCheck(), risk: always("change the account's password"), notForAgents: "change a password"},
 	// The account's own email address: read and changed by the account's
 	// own sign-in only (a change proved by an authenticator code), never by
 	// an agent; the prompt to add one is the UI card's own state.

@@ -1124,6 +1124,36 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   `account.totp.rotate.start` and `account.totp.rotate.confirm` (names and
   counts, never a secret). A lost authenticator is `platform accounts
   reset-totp` instead.
+- `sheerglass account password` changes your own password. Your person
+  runs it, never an agent (an agent token or grant gets 403 "agents cannot
+  change a password; ask the person to do it"): it asks, without echo and
+  never as arguments, for the current password, a code from the
+  authenticator and the new password twice. `account password --stdin`
+  reads the current password, the code and the new password on three lines
+  of stdin instead, for a person's script. The new password follows the
+  invite's rules (at least 12 characters, at most 1024 bytes) and must
+  differ from the current one; that refusal (400) counts nothing. The
+  current password and the code are checked as `account rotate-totp`
+  checks them: a wrong one, or too many attempts, is one refusal (403,
+  `refused: wrong password or code, or too many attempts ...`), five refuse
+  this sign-in's checks for 15 minutes, and the code counts toward the
+  account's ten wrong codes after its right password. A change ends your
+  *other* sessions and sign-in tokens, in every organisation (not the token
+  or web session used), clears the account's counts of failures, and keeps
+  the API tokens you created and your agents' access: the answer says how
+  many tokens still work and names `sheerglass tokens`, `sheerglass grants`,
+  `sheerglass tokens revoke <id>` and `sheerglass grants revoke <id>`.
+  Review them after a password was known. Only your own sign-in can do it
+  (a sign-in token, a token from `tokens create`, or the web UI's Account
+  page, "Change password"), not an integration, box or old owner token, and
+  no operator changes another person's password. A verified address gets a
+  mail saying the password was changed. API: `POST /v1/account/password`
+  (body `{"password":"...","totp":"123456","new_password":"..."}`, answers
+  `{"sessions_ended":N,"sign_in_tokens_ended":N,"tokens_kept":N,"note":"..."}`).
+  Audited as `account.password_changed` in the `_platform` log and in each
+  organisation you are a member of, refusals as
+  `account.password_change.refuse` in the `_platform` log (names and counts,
+  never a password or a code).
 - Your email address is where notifications reach you by email (the
   rules that send email, and the box's events for an operator), once it
   is verified. It is optional and yours alone: it is shown to you and to
@@ -1193,7 +1223,8 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   15 minutes from the last (the right code too), and tell the operators and
   the account's verified email (`account.codes_guessed`, and
   `account.codes_limited` in the `_platform` log). Only someone with the
-  password can cause it; treat the password as known. Invite codes tried with
+  password can cause it; treat the password as known, and have your person
+  change it (`sheerglass account password`) once the 15 minutes are over. Invite codes tried with
   `accept-invite` count under the address the same way, and a code that is
   unknown, used or expired gets one answer (`invalid invite`). The server
   checks at most four passwords at a time. Sign-ins are audited in the
@@ -1265,8 +1296,8 @@ sheerglass grants revoke <id>                                # end an agent's ac
   chose, with the scopes they approved, and never more than their role
   allows today (a demotion applies at once). It works on both listeners. It
   never holds the operator permission. Whatever the scopes, an agent cannot
-  mint tokens, invites or platform invites, replace an authenticator, accept
-  an invite, grant consent or revoke grants: those answer 403 "agents
+  mint tokens, invites or platform invites, replace an authenticator, change
+  a password, accept an invite, grant consent or revoke grants: those answer 403 "agents
   cannot ...; ask the person to do it".
 - **A new approval replaces the old one.** When a person approves the same
   agent again, the earlier grant ends (audited `oauth.grant_replaced`).
@@ -1891,7 +1922,7 @@ the platform").
 | `audit.box_accepted` | info | box | The same, once it is over. |
 | `node.key_changed` | warning | organisation | A node the organisation uses has a new key; each organisation granted it hears. Critical when it re-registered with a token of another organisation's, or an operator granted the organisation a node that another organisation's token registered, and this organisation's owners must approve the key (`sheerglass nodes approve-key`) before the node is sent anything of theirs. |
 | `encryption.scrub_pending` | warning | box | The state database still holds plain text from before v0.20.0: once a day until a start has scrubbed it. It says when a start tries again, the command that does it now, and how long the control plane then pauses (apps don't). Running it is your person's. |
-| `account.codes_guessed` | critical | box | Ten wrong authenticator codes followed an account's right password within 15 minutes: its code checks are refused for 15 minutes, and whoever sent them knows the password. Also mailed to the account itself. Tell your person at once; SheerGlass can't change a password yet. |
+| `account.codes_guessed` | critical | box | Ten wrong authenticator codes followed an account's right password within 15 minutes: its code checks are refused for 15 minutes, and whoever sent them knows the password. Also mailed to the account itself. Tell your person at once: once the 15 minutes are over, they change it with `sheerglass account password` (or the Account page), and wherever else they used it. |
 | `upgrade.plain_backups` | warning | box | Older upgrade backups on the box still hold the state database as plain text with a copy of the master key: once, while they are there. `sudo sheerglassd check-recovery-key`, with the recovery key at hand, encrypts them; that is your person's to run. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 | `security.affected` | critical | box | The running version has a known security problem; one alert for each, whatever its severity, which the text names. |

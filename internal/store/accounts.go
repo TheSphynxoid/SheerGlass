@@ -1014,6 +1014,35 @@ func (s *Store) RevokeAccountSessionsExcept(ctx context.Context, account, keep s
 	return s.execCount(ctx, `DELETE FROM sessions WHERE account_id=? AND account_id<>'' AND id_hash<>?`, account, keep)
 }
 
+// RevokeSignInTokensExcept deletes every sign-in token of an account (a
+// personal token whose name begins with prefix, which a token made by
+// hand may not), in every organisation and of none, but the one with hash
+// keep ("" keeps none), and returns how many there were. The tokens the
+// account made stay.
+func (s *Store) RevokeSignInTokensExcept(ctx context.Context, account, prefix, keep string) (int, error) {
+	return s.execCount(ctx, `DELETE FROM api_tokens WHERE account_id=? AND account_id<>'' AND kind='personal'
+		AND substr(name,1,length(?))=? AND hash<>?`, account, prefix, prefix, keep)
+}
+
+// TokensMadeBy counts the tokens an account made, in every organisation:
+// its personal tokens but its sign-ins (whose names begin with prefix),
+// and the integration tokens it created.
+func (s *Store) TokensMadeBy(ctx context.Context, account, prefix string) (int, error) {
+	var n int
+	err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE
+		(kind='personal' AND account_id=? AND account_id<>'' AND substr(name,1,length(?))<>?)
+		OR (kind='integration' AND created_by=? AND created_by<>'')`, account, prefix, prefix, account).Scan(&n)
+	return n, err
+}
+
+// SetAccountPassword replaces an account's password hash, if it is still
+// old (the hash that was checked). It reports whether it did: false when
+// the hash changed meanwhile or there is no such account.
+func (s *Store) SetAccountPassword(ctx context.Context, id, old, hash string) (bool, error) {
+	n, err := s.execCount(ctx, `UPDATE accounts SET password=? WHERE id=? AND password=?`, hash, id, old)
+	return n == 1, err
+}
+
 // RevokePersonalTokensExcept deletes every personal (sign-in) token of an
 // account but the one with hash keep ("" keeps none), and returns how many
 // there were. Its integration and other kinds of token stay.

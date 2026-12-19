@@ -870,11 +870,17 @@ func (s *Service) codesGuessed(ctx context.Context, acc store.Account, addr stri
 		from = ", the last from " + addr
 	}
 	s.raise(ctx, nil, notify.Event{Kind: notify.CodesGuessed, Box: true, Subject: acc.Name, Link: "/platform/accounts",
-		Body: fmt.Sprintf("%d wrong authenticator codes followed the right password of account %s within %s%s. "+
-			"Its code checks are refused for %s; the right password and code work again after that. "+
-			"Whoever sent them knows the password: treat it as known. SheerGlass can't change a password yet, so an operator "+
-			"invites the person again under a new account and removes this one, and the person changes that password "+
-			"wherever else they used it.", codeLimitAfter, acc.Name, loginWindow, from, loginWindow)})
+		Body: codesGuessedBody(acc.Name, from)})
+}
+
+// codesGuessedBody is account.codes_guessed's text for the account name;
+// from says where the last code came from ("" when not known).
+func codesGuessedBody(name, from string) string {
+	return fmt.Sprintf("%d wrong authenticator codes followed the right password of account %s within %s%s. "+
+		"Its code checks are refused for %s; the right password and code work again after that. "+
+		"Whoever sent them knows the password: treat it as known. Once that wait is over, the person changes it with "+
+		"`sheerglass account password` or on the Account page (that ends the account's other sign-ins), "+
+		"and wherever else they used it.", codeLimitAfter, name, loginWindow, from, loginWindow)
 }
 
 // useCode checks code against acc's seed at now and records its step, so

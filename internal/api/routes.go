@@ -410,6 +410,9 @@ var routeTable = []route{
 		doc: routeDoc{Summary: "Join an organisation with an invite code.", In: JoinOrgBody{}, Out: []any{OrgView{}}}},
 	{pattern: "POST /v1/account/totp/rotate/confirm", access: signedIn, class: ClassPublic, method: "", h: (*Server).handleConfirmRotateTOTP,
 		doc: routeDoc{Summary: "Confirm the new authenticator.", In: ConfirmRotateBody{}, Out: []any{ConfirmRotateResponse{}}}},
+	{pattern: "POST /v1/account/password", access: signedIn, class: ClassPublic, method: "", h: (*Server).handleChangePassword,
+		doc: routeDoc{Summary: "Change your own password, proved by the current one and an authenticator code.", In: ChangePasswordBody{}, Out: []any{PasswordChanged{}},
+			Note: "Ends your other sessions and sign-in tokens (not the one used); the tokens you created and your agents' access stay. A wrong password or code, or too many attempts, is one 403."}},
 	// The account's own email address: notifications reach it once it is
 	// verified. Shown only to the account itself (and to operators, in the
 	// account list).

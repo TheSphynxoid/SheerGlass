@@ -100,6 +100,13 @@ release you know. The whole story of a release is in
   code checks for 15 minutes and raise `account.codes_guessed` (a box event,
   also mailed to the account): its password is known to someone. Tell your
   person at once.
+- A person can change their own password: new, `sheerglass account password`
+  (the current password, a code and the new one, asked without echo;
+  `--stdin` reads them on three lines), the Account page's "Change
+  password", and `POST /v1/account/password`. It ends the account's other
+  sessions and sign-in tokens, and keeps the tokens it created and its
+  agents' access, which the answer says how to review. An agent can't do it
+  (403). After `account.codes_guessed`, have your person change it.
 - `ingress.node` and `telemetry.node` are refused (409) for a node whose grant
   to the default organisation awaits an owner's approval of its key. A save
   of either that restarts other organisations' containers says how many in

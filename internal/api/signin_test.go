@@ -268,6 +268,21 @@ func TestSignInNeverLogsSecrets(t *testing.T) {
 	if err := json.Unmarshal(raw, &resp); err != nil || resp.Token == "" {
 		t.Fatalf("response %s: %v", raw, err)
 	}
+	// A change of the password, refused then made, by the token just
+	// issued: neither password nor code reaches a log.
+	const newPassword = "Tr0ub4dor&3-the-new-one"
+	cl := NewClient(f.http.URL, resp.Token)
+	clock.Add(30 * time.Second)
+	changeCode := totpAt(secret, clock.Now())
+	if _, err := cl.ChangePassword(ctx, ChangePasswordBody{Password: wrongPassword, TOTP: changeCode, NewPassword: newPassword}); err == nil {
+		t.Fatal("a change with a wrong password went through")
+	}
+	if _, err := cl.ChangePassword(ctx, ChangePasswordBody{Password: danaPassword, TOTP: changeCode, NewPassword: newPassword}); err != nil {
+		t.Fatalf("change password: %v", err)
+	}
+	if len(auditEntries(t, f, platformOrg, "account.password_changed")) != 1 {
+		t.Fatal("the change was not recorded")
+	}
 	refused := auditEntries(t, f, platformOrg, "signin.refuse")
 	ok := auditEntries(t, f, platformOrg, "signin")
 	if len(refused) != 2 || len(ok) != 1 {
@@ -283,14 +298,14 @@ func TestSignInNeverLogsSecrets(t *testing.T) {
 		}
 		for _, e := range es {
 			b, _ := json.Marshal([]any{e.Actor, e.Target, e.Data})
-			for _, s := range []string{danaPassword, wrongPassword, goodCode, badCode, resp.Token, hashToken(resp.Token)} {
+			for _, s := range []string{danaPassword, wrongPassword, newPassword, goodCode, badCode, changeCode, resp.Token, hashToken(resp.Token)} {
 				if strings.Contains(string(b), s) {
 					t.Errorf("audit entry %s in %s carries a secret: %s", e.Action, o, b)
 				}
 			}
 		}
 	}
-	for _, s := range []string{danaPassword, wrongPassword, goodCode, badCode, resp.Token} {
+	for _, s := range []string{danaPassword, wrongPassword, newPassword, goodCode, badCode, changeCode, resp.Token} {
 		if strings.Contains(buf.String(), s) {
 			t.Errorf("server log carries a secret: %q", buf.String())
 		}

@@ -263,9 +263,10 @@ func TestSentAsTheServerStopsIsStored(t *testing.T) {
 func TestOutcomeDetailStaysWhereItIsShown(t *testing.T) {
 	p := mustCheckAPI(t, "")
 	allowed := map[string]string{
-		"testChannel":     "Send test's answer, to whoever set the channel up",
-		"settle":          "the delivery's stored row",
-		"SetAccountEmail": "the log, beside a general answer",
+		"testChannel":         "Send test's answer, to whoever set the channel up",
+		"settle":              "the delivery's stored row",
+		"SetAccountEmail":     "the log, beside a general answer",
+		"mailPasswordChanged": "the log only: the change's answer says nothing of the mail",
 	}
 	seen := map[string]bool{}
 	for obj, fd := range p.funcs {

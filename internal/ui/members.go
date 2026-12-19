@@ -377,6 +377,31 @@ func (u *UI) rotateTOTP(w http.ResponseWriter, r *http.Request, q *request) {
 	u.accountPageWith(w, r, q, http.StatusOK, nil, seed)
 }
 
+// changePassword changes the account's password: the current one, a
+// current code and the new one twice, which must agree before anything is
+// checked. A refusal is the service's one answer; a change answers with the
+// Account page, saying what ended and what stays.
+func (u *UI) changePassword(w http.ResponseWriter, r *http.Request, q *request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+	next := r.PostFormValue("new_password")
+	var res api.PasswordChanged
+	var err error
+	if next != r.PostFormValue("new_password_again") {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: "The two new passwords differ. Nothing was changed."}
+	} else {
+		res, err = u.svc.ChangePassword(r.Context(), q.actor, api.ChangePasswordBody{Password: r.PostFormValue("password"),
+			TOTP: formValue(r, "code"), NewPassword: next})
+	}
+	if err != nil {
+		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n, nil) })
+		return
+	}
+	n := pages.Notice{Section: secAccount, Word: "Done",
+		Message: fmt.Sprintf("Your password was changed. Ended %s and %s of yours; this session stays. %s",
+			plural(res.SessionsEnded, "other session"), plural(res.SignInTokensEnded, "sign-in token"), res.Note)}
+	u.accountPageWith(w, r, q, http.StatusOK, &n, nil)
+}
+
 // confirmRotateTOTP finishes the replacement with a code from the new
 // seed. The seed is not shown again, so a refusal says to start again.
 func (u *UI) confirmRotateTOTP(w http.ResponseWriter, r *http.Request, q *request) {

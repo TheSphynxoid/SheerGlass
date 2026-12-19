@@ -109,6 +109,8 @@ var storeExceptions = []allowed{
 	{"internal/store/accounts.go", "Store.PutPlatformInvite", "box: an operator invite belongs to no organisation (org_id '')"},
 	{"internal/store/accounts.go", "Store.PutPlatformToken", "box: an operator's platform token belongs to no organisation (org_id '')"},
 	{"internal/store/accounts.go", "Store.RevokePersonalTokensExcept", "account-wide: an account's sign-in tokens in every organisation, for its authenticator rotation"},
+	{"internal/store/accounts.go", "Store.RevokeSignInTokensExcept", "account-wide: an account's sign-in tokens in every organisation and of none, for its own password change"},
+	{"internal/store/accounts.go", "Store.TokensMadeBy", "account-wide: counts the tokens an account made, in every organisation, for its own password change's answer"},
 	{"internal/store/oauth.go", "Store.CountUngrantedClients", "box: OAuth clients are box-wide; a client with a grant in any organisation is granted"},
 	{"internal/store/oauth.go", "Store.DeleteStaleClients", "sweep: OAuth clients are box-wide; a client with a grant in any organisation stays"},
 	{"internal/store/access.go", "Store.AppIDByName", "the check itself resolves an app name before a principal has a handle; it returns only an id"},

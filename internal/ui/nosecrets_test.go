@@ -605,6 +605,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		// A secret typed as the password and as the code: neither is echoed.
 		"POST /account/totp/rotate":         {form: url.Values{"password": {app}, "code": {"not a code"}}},
 		"POST /account/totp/rotate/confirm": {form: url.Values{"code": {app}}},
+		"POST /account/password":            {form: url.Values{"password": {app}, "code": {"not a code"}, "new_password": {"a long enough new password"}, "new_password_again": {"a long enough new password"}}},
 		"POST /invite":                      {form: url.Values{"code": {"no-such-invite"}, "name": {"newbie"}, "password": {"a long enough password"}}},
 		// The code is put back in the form, as POST /invite does: no secret.
 		"POST /invite/join": {form: url.Values{"code": {"no-such-invite"}}},

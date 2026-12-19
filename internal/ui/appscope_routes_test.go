@@ -83,7 +83,7 @@ func TestAppScopedMemberUIRoutesHideOtherApps(t *testing.T) {
 		"POST /invite": public, "GET /enrol": public, "POST /enrol": public,
 		"POST /org/switch": session, "POST /org/leave": session, "GET /account": session, "POST /invite/join": session,
 		"POST /orgs": org, "POST /org/rename": org, "POST /org/delete": org,
-		"POST /account/totp/rotate": session, "POST /account/totp/rotate/confirm": session,
+		"POST /account/totp/rotate": session, "POST /account/totp/rotate/confirm": session, "POST /account/password": session,
 		"POST /account/email": session, "POST /account/email/verify": session, "GET /account/email/verify": session,
 		"POST /account/email/prompt/dismiss": session, "POST /theme": session,
 		"POST /sign-out": session, "POST /sign-out-everywhere": session,

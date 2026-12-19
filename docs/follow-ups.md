@@ -2244,10 +2244,20 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## Sign-in limits and upgrade records (v0.20.0)
 
-- **A password can't be changed.** When `account.codes_guessed` says a
-  password is known, the only way to a new one is a new account (an invite)
-  and removing the old one. Fix: `sheerglass account password`, with the
-  current password and a code, ending the account's other sessions.
+- **No operator can reset another person's password.** A person who lost
+  their password but has their authenticator has no way back in but a new
+  account (an invite) and removing the old one; `account password` needs
+  the current password. Fix: an operator's reset, as `reset-totp` does for
+  the authenticator: the account's sign-ins end and its next sign-in sets a
+  new password with a code, audited and mailed to the account.
+- **An operator of no organisation changes their password with the CLI
+  only.** The web UI's Account page needs an organisation, as "Replace
+  authenticator" does. Fix: the form on a platform page too.
+- **A password change keeps the account's agents' grants.** Only the
+  sign-ins end; the answer names `sheerglass grants revoke`. When a
+  password was known with a code, a grant made meanwhile stays until the
+  person revokes it. Fix: list the grants made since the last change in
+  the answer.
 - **The account list doesn't show an account whose answers wait.** `platform
   accounts` and the Accounts page show only a lock an older release set
   (`locked_until`). Fix: show the end of the account's wait, from its count.
