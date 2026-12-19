@@ -574,6 +574,19 @@ func (s *Server) settling(ctx context.Context, p principal) bool {
 // agent fetches the request now instead of at the end of the poll.
 // ?version is the agent's version; either answer may ask the agent to
 // follow the server's (TargetVersionHeader, follow.go).
+// assignmentError answers a node's request for its assignment that failed
+// with err: a key that awaits an organisation's approval (store.ErrKeyHeld,
+// wherever it came from: a recompose its capabilities asked for, or the
+// seal) is the same 409 with its plain reason, so the node keeps what it
+// runs and is told why; anything else is internal.
+func assignmentError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrKeyHeld) {
+		serviceError(w, err)
+		return
+	}
+	internalError(w, err)
+}
+
 func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p principal) {
 	ctx := r.Context()
 	var after int64
@@ -592,13 +605,13 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	// A change of the agent's rolling capability recomposes the node; the
 	// raised generation answers this poll.
 	if err := s.noteRolling(ctx, p.nodeID, p.actor(), r.URL.Query().Get(rollingCapability) == "1"); err != nil {
-		internalError(w, err)
+		assignmentError(w, err)
 		return
 	}
 	// So does a change of its rename capability: a node that cannot rename
 	// is sent no rename (keepOldNames).
 	if err := s.noteRenames(ctx, p.nodeID, p.actor(), r.URL.Query().Get(renameCapability) == "1"); err != nil {
-		internalError(w, err)
+		assignmentError(w, err)
 		return
 	}
 	if err := s.touch(ctx, p.nodeID); err != nil {
@@ -630,17 +643,13 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		changed := s.wake.wait(key)
 		a, err := s.assignment(ctx, p.nodeID)
 		if err != nil {
-			internalError(w, err)
+			assignmentError(w, err)
 			return
 		}
 		if a != nil {
 			// Never serve what is not sealed to the node's key now.
-			if a, err = s.sealedAssignment(ctx, p.nodeID, a); errors.Is(err, store.ErrKeyHeld) {
-				// The node keeps what it runs, and is told why.
-				serviceError(w, err)
-				return
-			} else if err != nil {
-				internalError(w, err)
+			if a, err = s.sealedAssignment(ctx, p.nodeID, a); err != nil {
+				assignmentError(w, err)
 				return
 			}
 		}

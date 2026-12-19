@@ -246,3 +246,39 @@ func TestHeldNodeRefusalIsOneConflict(t *testing.T) {
 		}
 	}
 }
+
+// A held node's poll, as its agent sends it (every capability it has,
+// whose change recomposes the node), answers the same 409 as a plain
+// request for its assignment, never an internal error.
+func TestHeldNodePollIsAConflict(t *testing.T) {
+	f, acme := sharedKeyedNode(t)
+	ctx := context.Background()
+	k2, err := seal.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, acme.ID, "box", "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewClient(f.http.URL, "").Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, seal.EncodePublic(k2.Public))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := NewClient(f.http.URL, reg.NodeToken)
+	_, plain := node.Assignment(ctx, reg.NodeID, 0)
+	wantStatus(t, plain, http.StatusConflict)
+	for _, stats := range []bool{false, true, false} {
+		node.Stats = stats
+		_, err := node.Poll(ctx, reg.NodeID, 0, "v0.20.0")
+		wantStatus(t, err, http.StatusConflict)
+		if err == nil || plain == nil || err.Error() != plain.Error() {
+			t.Errorf("poll (stats %v) = %v, want %v", stats, err, plain)
+		}
+	}
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET rolling=0, renames=0 WHERE id=?`, reg.NodeID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = node.Poll(ctx, reg.NodeID, 0, "v0.20.0")
+	wantStatus(t, err, http.StatusConflict)
+}
