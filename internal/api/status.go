@@ -17,7 +17,8 @@ import (
 
 func toDeployment(d store.Deployment) *Deployment {
 	return &Deployment{ID: d.ID, App: d.App, SpecVersion: d.SpecVersion, Images: d.Images, State: d.State,
-		Error: d.Error, Actor: d.Actor, Commit: d.Commit, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt}
+		Error: d.Error, Actor: d.Actor, Commit: d.Commit, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt,
+		Digests: d.Digests, Warnings: d.Warnings}
 }
 
 // recoveryKeyWarning is Status's warning until the recovery key is confirmed.

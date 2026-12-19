@@ -115,6 +115,16 @@ type LateRecorder interface {
 	RecordLate(ctx context.Context, ev Event) error
 }
 
+// ErrRecordRefused is what a LateRecorder's error wraps when the server
+// refuses the record itself (not that no server answered): it will never
+// take it, so recordPending keeps it in the upgrade's log alone and goes on.
+var ErrRecordRefused = errors.New("the server refuses the record")
+
+// interruptedError is the error of an upgrade's record that its run never
+// wrote: the run stopped before it knew how it ended (closeInterrupted).
+const interruptedError = "interrupted: the upgrade stopped before it recorded how it ended (it was killed, or the box restarted); " +
+	"its backup directory's " + LogName + " says how far it got"
+
 // Systemd runs systemctl.
 type Systemd interface {
 	Systemctl(ctx context.Context, args ...string) error
@@ -270,6 +280,10 @@ type manifest struct {
 	// (none answered: a full disk, say), oldest first. The next upgrade or
 	// rollback records them before its own (recordPending).
 	Unrecorded []Event `json:"unrecorded,omitempty"`
+	// Open: the run that wrote this backup recorded its start in the audit
+	// log and has not yet recorded how it ended. One still open when the
+	// next upgrade starts was interrupted (closeInterrupted).
+	Open bool `json:"open,omitempty"`
 }
 
 func (m *manifest) has(list []string, name string) bool {
@@ -387,6 +401,9 @@ func (u *Upgrader) Run(ctx context.Context) error {
 	if !p.server && !p.agent {
 		u.logf("already up to date: the installed binaries and units match the staged release")
 		if u.Opts.Server {
+			// What an interrupted run could not record is recorded now.
+			u.closeInterrupted()
+			u.recordPending(ctx, u.Check)
 			u.protectOldBackups(ctx, &manifest{})
 			u.sayPlainCopies()
 		}
@@ -400,6 +417,9 @@ func (u *Upgrader) Run(ctx context.Context) error {
 	current := u.Current
 	if current == nil {
 		current = u.Check
+	}
+	if _, ok := current.(LateRecorder); ok {
+		u.closeInterrupted()
 	}
 	u.recordPending(ctx, current)
 	if p.server {
@@ -463,6 +483,7 @@ func orUnknown(v string) string {
 // (through the release now running) and returns err.
 func (u *Upgrader) finish(ctx context.Context, dir string, m *manifest, err error) error {
 	u.outcome = Outcome{Backup: dir, Server: m.Server, Agent: m.Agent}
+	m.Open = false // its outcome is recorded below, or kept in Unrecorded
 	// Only now: until the switch, the server writes, and a rollback must find
 	// what it needs.
 	if perr := u.prune(dir, m.AgentOnly); perr != nil {
@@ -554,7 +575,13 @@ func (u *Upgrader) recordPending(ctx context.Context, c Checker) {
 			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			err := lr.RecordLate(rctx, ev)
 			cancel()
-			if err != nil {
+			if errors.Is(err, ErrRecordRefused) {
+				// It never will be taken: it would hold back every record
+				// after it. This output and the log keep it.
+				u.logf("warning: the server refuses the record of upgrade.%s of the upgrade in %s (%v), so it is not recorded in the audit log: "+
+					"from %s to %s, server %s, agent %s, error %q", ev.Event, dir, err, orUnknown(ev.From), orUnknown(ev.To),
+					orUnknown(ev.Server), orUnknown(ev.Agent), ev.Error)
+			} else if err != nil {
 				u.logf("warning: the upgrade in %s still could not record upgrade.%s in the audit log (%v); the next upgrade or rollback tries again", dir, ev.Event, err)
 				return
 			}
@@ -565,6 +592,38 @@ func (u *Upgrader) recordPending(ctx context.Context, c Checker) {
 			}
 			u.logf("recorded upgrade.%s of the upgrade in %s in the audit log, which no server could take then", ev.Event, dir)
 		}
+	}
+}
+
+// closeInterrupted gives each backup whose run recorded its start and never
+// how it ended (its manifest still Open: the run was killed, or the box
+// restarted) the record of that end, upgrade.failed as interrupted, for
+// recordPending to record. A run of the agent alone, which records nothing
+// in the audit log, never calls it; the box's upgrade lock keeps another run
+// from being under way meanwhile. A manifest that can't be read or written
+// is left as it is.
+func (u *Upgrader) closeInterrupted() {
+	ents, err := os.ReadDir(u.Paths.Backups)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !e.IsDir() || !backupDirRe.MatchString(e.Name()) {
+			continue
+		}
+		dir := filepath.Join(u.Paths.Backups, e.Name())
+		m, err := readManifest(dir)
+		if err != nil || !m.Open {
+			continue
+		}
+		m.Open = false
+		m.Unrecorded = append(m.Unrecorded, Event{Event: EventFailed, Node: u.Opts.Node, From: m.From, To: m.To,
+			Server: m.Server, Agent: m.Agent, Backup: dir, Error: interruptedError})
+		if err := writeManifest(dir, m); err != nil {
+			u.logf("warning: the upgrade in %s was interrupted, and that could not be noted for the audit log: %v", dir, err)
+			continue
+		}
+		u.logf("the upgrade in %s was interrupted before it recorded how it ended; that is recorded in the audit log now", dir)
 	}
 }
 
@@ -770,6 +829,9 @@ func (u *Upgrader) backup(ctx context.Context, p *plan, rel string) (_ string, _
 	// rollback keeps it.
 	rctx := context.WithoutCancel(ctx)
 	u.record(rctx, u.Current, Event{Event: EventStarted, Server: plannedPart(p.server), Agent: plannedPart(p.agent)}, m, final)
+	// Its end is recorded by finish; until then the run is open, and a run
+	// killed before that is told as interrupted by the next one.
+	_, m.Open = u.Current.(LateRecorder)
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, os.RemoveAll(dir))
@@ -860,21 +922,28 @@ func backupDirError(err error) error {
 // refers to. Agent-only backups and the others are counted apart, so the
 // agent upgrading itself (as often as releases come) never prunes a
 // backup the server could roll back to. A backup without a readable
-// manifest counts with the others.
+// manifest counts with the others. A backup whose manifest holds records no
+// server took yet (Unrecorded) is kept, and counts with none: removing it
+// would lose them.
 func (u *Upgrader) prune(keep string, keepAgentOnly bool) error {
 	ents, err := os.ReadDir(u.Paths.Backups)
 	if err != nil {
 		return err
 	}
-	var agentDirs, otherDirs []string
+	var agentDirs, otherDirs, held []string
 	for _, e := range ents {
 		p := filepath.Join(u.Paths.Backups, e.Name())
 		if !e.IsDir() || !backupDirRe.MatchString(e.Name()) || p == keep {
 			continue
 		}
-		if m, err := readManifest(p); err == nil && m.AgentOnly {
+		m, err := readManifest(p)
+		switch {
+		case err == nil && len(m.Unrecorded) > 0:
+			held = append(held, e.Name())
+			u.logf("keeping %s whatever its age: it holds %d audit record(s) no server took yet, which the next upgrade or rollback records", p, len(m.Unrecorded))
+		case err == nil && m.AgentOnly:
 			agentDirs = append(agentDirs, e.Name())
-		} else {
+		default:
 			otherDirs = append(otherDirs, e.Name())
 		}
 	}
@@ -902,7 +971,7 @@ func (u *Upgrader) prune(keep string, keepAgentOnly bool) error {
 	if otherDirs, err = trim(otherDirs, nOther); err != nil {
 		return err
 	}
-	return u.pruneReleases(append(append(agentDirs, otherDirs...), filepath.Base(keep)))
+	return u.pruneReleases(append(append(append(agentDirs, otherDirs...), held...), filepath.Base(keep)))
 }
 
 func (u *Upgrader) pruneReleases(backups []string) error {

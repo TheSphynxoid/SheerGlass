@@ -200,7 +200,11 @@ func TestDeployReplacementRaisesNothing(t *testing.T) {
 	f := newSvcFixture(t, false)
 	rep := f.healthy()
 	rep.Containers = rep.Containers[1:] // api is gone
-	f.report(t, rep, f.t0)
+	// While the node applies the deployment, it reports the generation it
+	// had: one of the deployment's own without api would end it failed.
+	applying := rep
+	applying.Generation = f.gen - 1
+	f.report(t, applying, f.t0)
 	for _, d := range []time.Duration{0, time.Minute, 2 * time.Minute, 3 * time.Minute, 10 * time.Minute} {
 		if es := f.tick(t, f.t0.Add(d), notify.ServiceDown); len(es) != 0 {
 			t.Fatalf("service.down during a deployment at %v: %+v", d, es)

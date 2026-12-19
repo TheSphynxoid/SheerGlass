@@ -313,6 +313,10 @@ func TestWhoseErrorItIs(t *testing.T) {
 		"container sg-old: start: no space left on device":              "The node's disk is full.",
 		"container sg-b: start: no space left on device":                reasonOther,
 		"container sg-b: host port 80 is also wanted by container sg-a": reasonOther,
+		// A container that runs without its config, as the apply stopped
+		// elsewhere: not applied yet, and why, worded as for any other.
+		NotAppliedPrefix + "container sg-b: start: no space left on device": notAppliedYet + reasonOther,
+		NotAppliedPrefix + "list networks: context deadline exceeded":       notAppliedYet + assignmentFailed + "Docker did not finish in time.",
 	} {
 		if got := takeContainerError(fromOutside(text), s, []string{"sg-a", "sg-b", "sg-n", "sg-v"}); got != want {
 			t.Errorf("%q:\n got %q\nwant %q", text, got, want)

@@ -193,6 +193,11 @@ type ImageUse struct {
 	Digests                       []string
 	Pulled                        bool
 	Org, App, Service, Deployment string
+	// Container is the assignment's container the image is for ("" for a
+	// run's); Labelled says the image carries sheerglass.* labels, which
+	// the container does not take (the runtime sets its own).
+	Container string `json:",omitempty"`
+	Labelled  bool   `json:",omitempty"`
 }
 
 // ContainerStats is what the agent sends VictoriaMetrics of one managed

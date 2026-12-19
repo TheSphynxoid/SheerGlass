@@ -221,7 +221,7 @@ func (w *watcher) report(ctx context.Context, force bool) {
 	var states []api.ContainerState
 	if a.applies.Load() == applies {
 		// Under a.mu: the scrubber opens the held assignment with the ring.
-		states = a.statesOf(obs)
+		states = a.markFailure(a.statesOf(obs), obs)
 	}
 	if a.report(ctx, states) {
 		a.watchSent.Add(1)

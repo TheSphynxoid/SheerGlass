@@ -737,6 +737,7 @@ func TestOldHashHasOneCaller(t *testing.T) {
 	want := []string{
 		"calls MatchesOldOrKeyed: confighash.go sameConfig",
 		"calls MatchesOldOrKeyed: hash.go MatchesOldOrKeyed", // HashKeys picks the key the stored hash names
+		"compares hashes: agent.go applied",                  // the agent: what it observed with what it was sent, after a failed apply
 		"compares hashes: plan.go hashMatches",               // the agent: its label with the text it was sent
 		"compares hashes: recompose.go diffAssignments",      // two finished assignments
 	}

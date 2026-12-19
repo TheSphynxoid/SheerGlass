@@ -35,8 +35,8 @@ type pendingFragment struct {
 // SheerGlass's own words (takeReport): a container's error is stored and
 // audited as it is here.
 func (s *Server) track(ctx context.Context, tx *store.Store, nodeID, actor string, rep Report) error {
-	if rep.ContainersUnknown {
-		return nil // no information: neither fails nor completes anything
+	if rep.ContainersUnknown && len(rep.Images) == 0 {
+		return nil
 	}
 	orgs, err := tx.NodeGrants(ctx, nodeID)
 	if err != nil {
@@ -46,10 +46,17 @@ func (s *Server) track(ctx context.Context, tx *store.Store, nodeID, actor strin
 	for _, c := range rep.Containers {
 		states[c.Name] = c
 	}
+	images := reportedImages(ctx, tx, nodeID, rep)
 	for _, org := range orgs {
 		// A node's report settles the deployments of every app placed on
-		// it, of each organisation it serves.
-		if err := s.trackOrg(ctx, tx, s.systemScope(org).In(tx), nodeID, actor, rep, states); err != nil {
+		// it, of each organisation it serves, and records their images.
+		sc := s.systemScope(org).In(tx)
+		if rep.ContainersUnknown {
+			// No information: neither fails nor completes anything.
+		} else if err := s.trackOrg(ctx, tx, sc, nodeID, actor, rep, states); err != nil {
+			return err
+		}
+		if err := s.noteImages(ctx, tx, sc, actor, images); err != nil {
 			return err
 		}
 	}
@@ -79,15 +86,21 @@ func (s *Server) trackOrg(ctx context.Context, tx *store.Store, sc *store.Scoped
 			}
 			continue
 		}
-		var errs []string
+		var errs, waiting, gone []string
 		up := true
 		for _, c := range pf.frag.Containers {
 			st, ok := states[c.Name]
-			if ok && st.Error != "" {
+			switch {
+			case ok && strings.HasPrefix(st.Error, notAppliedYet):
+				waiting = append(waiting, c.Name+": "+st.Error)
+			case ok && st.Error != "":
 				errs = append(errs, c.Name+": "+st.Error)
 			}
 			if !ok || st.State != StateRunning || (c.Health != nil && st.Health != HealthOK) {
 				up = false
+			}
+			if _, held := states[c.PriorName]; !ok && !(c.PriorName != "" && held) {
+				gone = append(gone, c.Name+": "+containerGone)
 			}
 		}
 		switch {
@@ -98,6 +111,27 @@ func (s *Server) trackOrg(ctx context.Context, tx *store.Store, sc *store.Scoped
 			msg := strings.Join(errs, "; ")
 			if err := s.finish(ctx, tx, sc, nodeID, actor, *d, DeployFailed, msg); err != nil {
 				return err
+			}
+		case len(gone) > 0:
+			// The node applied this generation, or a later one, without an
+			// error and no longer has the container: nothing will make it
+			// again until the next deploy, so the deployment never ends
+			// otherwise.
+			if err := settle(ctx, sc, nodeID, pf); err != nil {
+				return err
+			}
+			if err := s.finish(ctx, tx, sc, nodeID, actor, *d, DeployFailed, strings.Join(gone, "; ")); err != nil {
+				return err
+			}
+		case len(waiting) > 0:
+			// Not applied on the node yet: the deployment stays open and says
+			// why, until the node applies it (its containers then run what it
+			// asks) or a deploy replaces it.
+			if why := strings.Join(waiting, "; "); d.Error != why {
+				d.Error = why
+				if err := sc.PutDeployment(ctx, *d); err != nil {
+					return err
+				}
 			}
 		case up:
 			if err := settle(ctx, sc, nodeID, pf); err != nil {

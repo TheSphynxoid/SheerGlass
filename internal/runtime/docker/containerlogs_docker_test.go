@@ -179,9 +179,9 @@ func TestFollowLogsEndsWhenContainerStops(t *testing.T) {
 func TestFollowLogsRefusesUnmanagedAndRun(t *testing.T) {
 	e := newEnv(t)
 	e.unlabeled(e.name("plain"))
-	runName := e.name("arun")
+	runName := "sg-t" + e.id + "_run_" + e.id // a run's name: only that makes a run
 	rl := e.labels(resolve.LabelService, "talker")
-	rl[resolve.LabelRun] = "r1"
+	rl[resolve.LabelRun] = "rn-" + e.id
 	e.rawContainer(runName, rl, nil, "sleep 30")
 	for _, name := range []string{e.name("plain"), runName} {
 		var out strings.Builder

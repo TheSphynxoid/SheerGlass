@@ -138,7 +138,7 @@ func (d *Driver) sweepFiles(ctx context.Context, files map[string]fileSet, event
 	if len(extra) == 0 {
 		return
 	}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		event("files directories were not swept: list containers: %v", err)
 		return

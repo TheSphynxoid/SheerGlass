@@ -67,16 +67,21 @@ func TestContainerLogsRefusal(t *testing.T) {
 		selector map[string]string
 		ok       bool
 	}{
-		"managed":          {map[string]string{resolve.LabelManaged: "true"}, nil, true},
-		"unlabeled":        {nil, nil, false},
-		"false":            {map[string]string{resolve.LabelManaged: "false"}, nil, false},
-		"run":              {map[string]string{resolve.LabelManaged: "true", resolve.LabelRun: "rn-1"}, nil, false},
-		"selector matches": {map[string]string{resolve.LabelManaged: "true", "test.instance": "a"}, sel, true},
-		"selector missing": {map[string]string{resolve.LabelManaged: "true"}, sel, false},
-		"selector other":   {map[string]string{resolve.LabelManaged: "true", "test.instance": "b"}, sel, false},
+		"managed":              {map[string]string{resolve.LabelManaged: "true"}, nil, true},
+		"an image's run label": {map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "c", resolve.LabelRun: "rn-1"}, nil, true},
+		"unlabeled":            {nil, nil, false},
+		"false":                {map[string]string{resolve.LabelManaged: "false"}, nil, false},
+		"run":                  {map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "c", resolve.LabelRun: "rn-1"}, nil, false},
+		"selector matches":     {map[string]string{resolve.LabelManaged: "true", "test.instance": "a"}, sel, true},
+		"selector missing":     {map[string]string{resolve.LabelManaged: "true"}, sel, false},
+		"selector other":       {map[string]string{resolve.LabelManaged: "true", "test.instance": "b"}, sel, false},
 	} {
 		d := &Driver{Selector: tc.selector}
-		err := d.checkLogsReadable("c", tc.labels)
+		c := "c"
+		if name == "run" {
+			c = "sg-c_run_1"
+		}
+		err := d.checkLogsReadable(c, tc.labels)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v, want ok=%v", name, err, tc.ok)
 		}

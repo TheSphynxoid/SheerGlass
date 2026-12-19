@@ -62,6 +62,16 @@
       "affected": [{"from": "v0.18.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-007",
+      "severity": "medium",
+      "title": "Labels inside an image could make the agent remove a service's container",
+      "allows": "Whoever could publish an image that an app deploys could put labels in it that made the agent take the app's service for a one-off run: the agent could then stop and remove the service's container, or leave it out of the node's report, so that its deploy never finished.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, deploy images only from publishers you trust, and name them by digest.",
+      "affected": [{"from": "v0.7.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
     }
   ]
 }

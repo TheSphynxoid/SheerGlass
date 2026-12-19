@@ -135,6 +135,10 @@ func (s *Service) renameGate(ctx context.Context) (bool, error) {
 		if late, _ := e.Data["recorded_late"].(bool); late {
 			continue
 		}
+		// A record sent late by an upgrader of before recorded_late says so in its error.
+		if why, _ := e.Data["error"].(string); strings.HasPrefix(why, audit.UpgradeLateNote) {
+			continue
+		}
 		if to, _ := e.Data["to"].(string); to == s.version {
 			return true, nil
 		}

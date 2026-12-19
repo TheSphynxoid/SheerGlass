@@ -48,7 +48,7 @@ type imagesUsed struct{ ids, refs map[string]bool }
 // is then unknown, and no image may be taken for unused.
 func (d *Driver) imagesInUse(ctx context.Context) (imagesUsed, error) {
 	u := imagesUsed{ids: map[string]bool{}, refs: map[string]bool{}}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return u, fmt.Errorf("list containers: %w", err)
 	}

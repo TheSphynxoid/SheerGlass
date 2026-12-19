@@ -99,6 +99,12 @@ type Agent struct {
 	// keysRefused is set once a server older than the field refused
 	// backup_keys_missing: it is not sent again until the agent restarts.
 	keysRefused bool
+	// imagesRefused is set once a server older than the field refused
+	// images: they are not sent again until the agent restarts. images is
+	// what the last apply had of its containers' images, until a report
+	// delivers it. Under a.mu.
+	imagesRefused bool
+	toReport      []api.ImageReport
 	// orgRefused is set once a server older than the field refused a backup
 	// result's org: it is not sent again until the agent restarts.
 	orgRefused atomic.Bool
@@ -112,6 +118,10 @@ type Agent struct {
 	keyProof    string
 
 	current *model.Assignment // last applied (or attempted) assignment
+	// failure is the last apply that failed, while no apply of the same
+	// assignment has succeeded since: each report marks the containers it
+	// left as they were (markFailed). Under a.mu.
+	failure applyFailure
 	// held is current, for the goroutines that serve log reads and follows
 	// (heldAssignment): it decides which containers a read may reach. Set
 	// with current (hold), never changed in place.
@@ -609,6 +619,7 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	err = scrub.err(err)
 	// Recorded whatever the outcome: a failed apply may have pulled some.
 	a.noteImages(rep.Images)
+	a.toReport = imageReports(rep.Images)
 	release()
 	quiet()
 	// Counted again once it returns: a listing the watcher took while it
@@ -627,8 +638,10 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	if err != nil {
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)
 		a.event(EventApplyFailed, fmt.Sprintf("generation %d: %v", as.Generation, err))
-		states = markFailed(states, as, err)
+		a.failure = applyFailure{as: as, err: err.Error()}
+		states = markFailed(states, rep.Containers, as, a.failure.err)
 	} else if as == a.current {
+		a.failure = applyFailure{}
 		// Applied without an error: the assignments a join set aside, which
 		// hold secret values, are needed no more.
 		removed, rerr := removeOldAssignments(a.StateDir)
@@ -660,6 +673,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	if !a.keysRefused {
 		r.BackupKeysMissing = a.backupKeysMissing()
 	}
+	if !a.imagesRefused {
+		r.Images = a.toReport
+	}
 	r.RegistryHosts = a.registryHosts()
 	r.EdgeGateway = a.edgeGatewayWithin(ctx)
 	r.PublicKey, r.KeyProof = a.reportKey()
@@ -677,7 +693,7 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			a.logf("sheerglass-agent: list running containers: %v", err)
 			r.ContainersUnknown = true
 		} else {
-			r.Containers = a.statesOf(obs)
+			r.Containers = a.markFailure(a.statesOf(obs), obs)
 		}
 	}
 	// What the backstop compares against: the containers as observed,
@@ -785,7 +801,17 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	dropUnknownImages := func() {
+		if err != nil && !a.imagesRefused && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "images"`) {
+			a.imagesRefused = true
+			a.logf("sheerglass-agent: the server is older than images and refused them; they are not sent again until the agent restarts")
+			r.Images = nil
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknown := func() {
+		dropUnknownImages()
 		dropUnknownKeys()
 		dropUnknownKey()
 		dropUnknownGateway()
@@ -852,6 +878,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	}
 	a.keyProof = "" // a proof is good for one report
 	a.pending = nil
+	if r.Images != nil {
+		a.toReport = nil
+	}
 	if sent != nil {
 		a.reported.Store(&sent)
 	}
@@ -960,24 +989,82 @@ func clearBuild(states []api.ContainerState) {
 	}
 }
 
+// markFailure marks states, of the containers observed as obs, with the
+// last failed apply of the held assignment (markFailed), until an apply of
+// it succeeds: what was not applied is never reported as if it were. Callers
+// hold a.mu.
+func (a *Agent) markFailure(states []api.ContainerState, obs []runtime.Observed) []api.ContainerState {
+	if f := a.failure; f.as != nil && f.as == a.current {
+		return markFailed(states, obs, f.as, f.err)
+	}
+	return states
+}
+
+// imageReports is what the server is told of uses, an apply's images: each
+// container's image's registry digest, and whether the image carries
+// sheerglass.* labels.
+func imageReports(uses []runtime.ImageUse) []api.ImageReport {
+	var out []api.ImageReport
+	for _, u := range uses {
+		if u.Container == "" {
+			continue
+		}
+		out = append(out, api.ImageReport{Container: u.Container, Digest: runtime.RepoDigest(u.Ref, u.Digests), Labelled: u.Labelled})
+	}
+	return out
+}
+
+// applyFailure is an apply of as that failed with err (scrubbed).
+type applyFailure struct {
+	as  *model.Assignment
+	err string
+}
+
 // markFailed gives every container of as that has no reported error the
-// apply error, so the server can fail the deployment instead of waiting.
-func markFailed(states []api.ContainerState, as *model.Assignment, err error) []api.ContainerState {
+// apply error msg: one not running, or not there, so the server can fail
+// the deployment instead of waiting; and one that runs without as's config
+// (applied), marked api.NotAppliedPrefix, so the server never reports a
+// deployment done that the node did not apply. obs is what the runtime
+// observed (their config hashes).
+func markFailed(states []api.ContainerState, obs []runtime.Observed, as *model.Assignment, msg string) []api.ContainerState {
 	idx := map[string]int{}
 	for i, s := range states {
 		idx[s.Name] = i
 	}
+	seen := map[string]runtime.Observed{}
+	for _, o := range obs {
+		seen[o.Name] = o
+	}
 	for _, c := range as.Containers {
 		i, ok := idx[c.Name]
 		if !ok {
-			states = append(states, api.ContainerState{Name: c.Name, Error: err.Error()})
+			states = append(states, api.ContainerState{Name: c.Name, Error: msg})
 			continue
 		}
-		if states[i].Error == "" && states[i].State != api.StateRunning {
-			states[i].Error = err.Error()
+		switch {
+		case states[i].Error != "":
+		case states[i].State != api.StateRunning:
+			states[i].Error = msg
+		case !applied(c, seen[c.Name]):
+			states[i].Error = api.NotAppliedPrefix + msg
 		}
 	}
 	return states
+}
+
+// applied reports whether the observed container o runs c's config: it
+// carries the config hash c wants, or, built before U1 (no build version),
+// c's prior hash, as the runtime's own check has it.
+func applied(c model.Container, o runtime.Observed) bool {
+	want := c.ConfigHash
+	if want == "" {
+		want = c.Labels[resolve.LabelConfigHash]
+	}
+	if o.ConfigHash == want {
+		return true
+	}
+	_, hasBuild := o.Labels[resolve.LabelBuildVersion]
+	return !hasBuild && c.PriorHash != "" && o.ConfigHash == c.PriorHash
 }
 
 // HTTPClient is the agent's HTTP client: a blackholed or half-open server

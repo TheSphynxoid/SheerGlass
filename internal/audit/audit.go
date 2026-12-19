@@ -89,13 +89,27 @@ const OldReasonHidden = "This reason was recorded before v0.18.0 and is not show
 // v0.18.0 kept such a reason: "message" is a node's event.
 var oldTextKeys = []string{"error", "message"}
 
+// UpgradeLateNote begins the error of an upgrade's record that no server took
+// when it happened, sent by a later upgrade or rollback to a server older
+// than RecordedLate (cmd/sheerglassd's RecordLate). Only an upgrader from
+// v0.20.0 on writes it, and what follows is the upgrader's own text, so an
+// entry of upgrade.* whose error begins with it is shown, though such a
+// server's entries count as old.
+const UpgradeLateNote = "recorded late, by a later upgrade or rollback"
+
 // hideOldText takes what may quote Docker out of data, an entry's from before
-// v0.18.0. The stored entry keeps it: Verify checks the real text.
-func hideOldText(data map[string]any) {
+// v0.18.0, of action. The stored entry keeps it: Verify checks the real text.
+// An upgrade's record sent late (UpgradeLateNote) keeps its error.
+func hideOldText(action string, data map[string]any) {
 	for _, k := range oldTextKeys {
-		if v, ok := data[k]; ok && v != "" {
-			data[k] = OldReasonHidden
+		v, ok := data[k]
+		if !ok || v == "" {
+			continue
 		}
+		if s, _ := v.(string); k == "error" && strings.HasPrefix(action, "upgrade.") && strings.HasPrefix(s, UpgradeLateNote) {
+			continue
+		}
+		data[k] = OldReasonHidden
 	}
 }
 
@@ -730,7 +744,7 @@ func listRows(ctx context.Context, sc *store.Scoped, old oldTexts, q string, arg
 			}
 		}
 		if old.has(e, fits) {
-			hideOldText(e.Data)
+			hideOldText(e.Action, e.Data)
 		}
 		hideCommand(e.Data)
 		if e.Source == "" {

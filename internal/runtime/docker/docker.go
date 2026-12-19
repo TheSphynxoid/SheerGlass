@@ -154,14 +154,14 @@ func (d *Driver) Apply(ctx context.Context, a *model.Assignment) (runtime.Report
 	return rep, err
 }
 
-func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Report) error {
+func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Report) (err error) {
 	event := func(format string, args ...any) { rep.Events = append(rep.Events, fmt.Sprintf(format, args...)) }
 
 	cs, err := order(a.Containers)
 	if err != nil {
 		return err
 	}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return fmt.Errorf("list containers: %w", err)
 	}
@@ -175,7 +175,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	managed := map[string]container.Summary{}
 	for _, c := range all {
-		if isManaged(c.Labels, d.Selector) && !isRun(c.Labels) { // runs are outside reconcile
+		if isManaged(c.Labels, d.Selector) && !isRunContainer(c) { // runs are outside reconcile
 			managed[containerName(c)] = c
 		}
 	}
@@ -236,6 +236,16 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err := checkStaticIPs(cs, a.Networks); err != nil {
 		return err
 	}
+	// The assignment is sound. Should the apply fail from here on (another
+	// container's image or port, a create), what it no longer names goes
+	// all the same, as stale would have it at the end: one container that
+	// can't be applied never keeps a removed or moved app's old container,
+	// and the secrets in its env, on the node.
+	defer func() {
+		if err != nil {
+			d.retireAfterFailure(ctx, all, cs, event)
+		}
+	}()
 	if err := checkPorts(ctx, all, portsToCheck(cs, holders)); err != nil {
 		return err
 	}
@@ -305,7 +315,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// container that has the old name now.
 	after := map[string]container.Summary{}
 	for _, c := range all {
-		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
+		if !isManaged(c.Labels, d.Selector) || isRunContainer(c) {
 			after[containerName(c)] = c
 		}
 	}
@@ -316,7 +326,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			renames[c.Name] = s
 		} else if c.PriorName != "" && c.PriorName != c.Name {
 			_, have := managed[c.Name]
-			if old, ok := managed[c.PriorName]; have && ok && !isRun(old.Labels) {
+			if old, ok := managed[c.PriorName]; have && ok && !isRunContainer(old) {
 				event("container %s is kept under its old name beside %s while the assignment names it as %s's old name",
 					c.PriorName, c.Name, c.Name)
 			}
@@ -502,6 +512,36 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	d.volumes = dirs
 	d.mu.Unlock()
 	return nil
+}
+
+// retireAfterFailure removes, after an apply that failed, the managed
+// containers of all (as listed before it) that the assignment cs no longer
+// names: those stale lists, except what a roll of a wanted container may
+// have left under it (<name>-next-..., <name>-old-...), which crash recovery
+// decides on in the next apply. One already gone is passed over; one that
+// can't be removed now is tried again by the next apply.
+func (d *Driver) retireAfterFailure(ctx context.Context, all []container.Summary, cs []model.Container, event func(string, ...any)) {
+	for _, s := range staleAfterFailure(all, cs, d.Selector) {
+		if err := d.remove(ctx, s.ID, staleGrace(s, cs)); err != nil {
+			continue
+		}
+		event("removed container %s (not in the assignment)", containerName(s))
+	}
+}
+
+// staleAfterFailure is what retireAfterFailure removes of all.
+func staleAfterFailure(all []container.Summary, cs []model.Container, selector map[string]string) []container.Summary {
+	return slices.DeleteFunc(stale(all, cs, selector, nil), func(s container.Summary) bool {
+		name := containerName(s)
+		return slices.ContainsFunc(cs, func(c model.Container) bool {
+			for _, n := range []string{c.Name, c.PriorName} {
+				if n != "" && (strings.HasPrefix(name, n+"-next-") || strings.HasPrefix(name, n+"-old-")) {
+					return true
+				}
+			}
+			return false
+		})
+	})
 }
 
 // step is what apply does with one container: act (why), rolled
@@ -779,7 +819,7 @@ func (d *Driver) networkUsers(ctx context.Context, n *network.Summary) ([]contai
 	if err != nil {
 		return nil, fmt.Errorf("inspect network %s: %w", n.Name, err)
 	}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
@@ -821,7 +861,7 @@ func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed ma
 		return err
 	}
 	for _, u := range users {
-		if isRun(u.Labels) {
+		if isRunContainer(u) {
 			continue // refused above; never removed here
 		}
 		if err := d.remove(ctx, u.ID, 0); err != nil {
@@ -1127,6 +1167,7 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 	if h := wantHash(c); h != "" {
 		labels[resolve.LabelConfigHash] = h
 	}
+	withOwnLabels(labels)
 	cfg := &container.Config{
 		Image: c.Image, Cmd: c.Cmd, Env: envList(c.Env), Labels: labels,
 		Healthcheck: healthConfig(c.Health, startPeriod), ExposedPorts: network.PortSet{},
@@ -1792,7 +1833,7 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 	for k, v := range d.Selector {
 		f.Add("label", k+"="+v)
 	}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: f})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true, Filters: f})
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
@@ -1804,7 +1845,7 @@ func (d *Driver) Running(ctx context.Context) ([]runtime.Observed, error) {
 		work []func() // each container's inspect and probe, run ObserveParallel at a time
 	)
 	for _, c := range list.Items {
-		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
+		if !isManaged(c.Labels, d.Selector) || isRunContainer(c) {
 			continue
 		}
 		out = append(out, runtime.Observed{

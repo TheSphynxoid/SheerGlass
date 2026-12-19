@@ -53,6 +53,23 @@ func TestRecordLateSaysWhenToEveryServer(t *testing.T) {
 	}
 }
 
+// A record the server refuses in both of its forms is refused for good
+// (upgrade.ErrRecordRefused): the upgrader passes over it. One that no
+// server answered is not.
+func TestRecordLateRefusedForGood(t *testing.T) {
+	ev := upgrade.Event{Event: upgrade.EventFailed, Node: "box1", Error: "x", At: time.Now()}
+	for status, refused := range map[int]bool{http.StatusBadRequest: true, http.StatusServiceUnavailable: false} {
+		hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, `{"error":"no"}`, status)
+		}))
+		err := apiCheck{c: api.NewClient(hs.URL, "tok")}.RecordLate(context.Background(), ev)
+		hs.Close()
+		if err == nil || errors.Is(err, upgrade.ErrRecordRefused) != refused {
+			t.Errorf("status %d: err = %v, want refused for good %v", status, err, refused)
+		}
+	}
+}
+
 // A manual rollback whose server files are back is recorded (skip list,
 // status), also when its server hasn't started yet; a failed one isn't.
 func TestRollbackRecordedWhenTheFilesAreBack(t *testing.T) {

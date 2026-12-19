@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 )
@@ -44,17 +45,25 @@ func (c *CLI) ps(ctx context.Context, args []string) error {
 		return nil
 	}
 	t := newTable(c.Stdout)
-	head := "APP\tSERVICE\tCONTAINER\tNODE\tSTATE\tUP\tREPORT AGE"
+	head := "APP\tSERVICE\tCONTAINER\tNODE\tSTATE\tUP\tREPORT AGE\tDIGEST"
 	if *all {
 		head = "ORG\t" + head
 	}
 	fmt.Fprintln(t, head)
 	for _, r := range rows {
-		cells := []string{orDash(r.App), orDash(r.Service), r.Container, r.Node, r.State, orDash(r.Up), orDash(r.ReportAge)}
+		cells := []string{orDash(r.App), orDash(r.Service), r.Container, r.Node, r.State, orDash(r.Up), orDash(r.ReportAge), orDash(shortDigest(r.Digest))}
 		if *all {
 			cells = append([]string{orDash(r.Org)}, cells...)
 		}
 		t.row(cells...)
 	}
 	return t.Flush()
+}
+
+// shortDigest is a digest as ps shows it: its algorithm and first 12 hex.
+func shortDigest(d string) string {
+	if alg, hex, ok := strings.Cut(d, ":"); ok && len(hex) > 12 {
+		return alg + ":" + hex[:12]
+	}
+	return d
 }

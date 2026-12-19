@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 func psContainers(rows []PSRow) []string {
@@ -117,14 +118,14 @@ func TestPSJSONHasOnlyTableFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := keys(rows), []string{"app", "container", "node", "report_age", "service", "state", "up"}; !slices.Equal(got, want) {
+	if got, want := keys(rows), []string{"app", "container", "digest", "node", "report_age", "service", "state", "up"}; !slices.Equal(got, want) {
 		t.Errorf("ps keys %v, want %v", got, want)
 	}
 	all, err := svc.PlatformPS(ctx, grantOp(), PSFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := keys(all), []string{"app", "container", "node", "org", "report_age", "service", "state", "up"}; !slices.Equal(got, want) {
+	if got, want := keys(all), []string{"app", "container", "digest", "node", "org", "report_age", "service", "state", "up"}; !slices.Equal(got, want) {
 		t.Errorf("all-orgs keys %v, want %v", got, want)
 	}
 }
@@ -249,5 +250,28 @@ func TestPSUpAndReportAge(t *testing.T) {
 		if r.ReportAge == "" {
 			t.Errorf("%s has no report age", r.Container)
 		}
+	}
+}
+
+// A container of an app that the node's assignment no longer names (an old
+// copy on a former node, which the agent removes) is no row of ps: it has
+// no service.
+func TestPSListsNoContainerWithoutAService(t *testing.T) {
+	f, _ := sharedShops(t)
+	ctx := context.Background()
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO objects(org_id, app_id, kind, ref, name, origin, created_at)
+		VALUES('default', 'id-d-shop', 'container', 'old', 'sg-shop-old', 'migration', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	reportAll(t, f, "sg-shop-old")
+	rows, err := f.srv.Service().PS(ctx, OwnerActor(org, SourceCLI), PSFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(psContainers(rows), "sg-shop-old") {
+		t.Errorf("ps lists the old copy: %+v", rows)
+	}
+	if !slices.Contains(psContainers(rows), "sg-shop-web") {
+		t.Errorf("ps %v lacks sg-shop-web", psContainers(rows))
 	}
 }

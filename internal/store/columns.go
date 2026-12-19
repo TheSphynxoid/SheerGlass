@@ -152,7 +152,7 @@ var columnGroups = []columnGroup{
 	{KindPublic, "a signing key's public half, a hash of public rows, or a signature: made to be checked by anyone", `
 		nodes.public_key audit_epochs.public_key audit_epochs.prev_hash audit_epochs.logs_hash audit_epochs.signature audit_heads.signature`},
 	{KindPublic, "an image's reference and digest, which a node pulls from its registry by name; a reference with a user name or password is refused always (newImagesRefusal, checkRunImage), and the scrub takes one stored before v0.18.0 out", `
-		deployments.images runs.image`},
+		deployments.images deployments.digests runs.image`},
 	{KindPublic, "the images a node's cleanup removed, by reference; the intake takes only image references (dockerName, TestPlainNodeStringsAreChecked)", `cleanup_runs.removed`},
 	{KindPublic, "a commit's hash, which says which code ran", `deployments.commit_sha`},
 	{KindPublic, "a public host name, which DNS shows anyway", `host_assignments.host`},

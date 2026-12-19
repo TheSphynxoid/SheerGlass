@@ -479,7 +479,7 @@ func (a apiCheck) RecordLate(ctx context.Context, ev upgrade.Event) error {
 		return err
 	}
 	rec = upgradeRecord(ev)
-	note := "recorded late, by a later upgrade or rollback"
+	note := audit.UpgradeLateNote
 	if !ev.At.IsZero() {
 		note += "; it happened at " + ev.At.UTC().Format(time.RFC3339)
 	}
@@ -487,7 +487,12 @@ func (a apiCheck) RecordLate(ctx context.Context, ev upgrade.Event) error {
 		note += ": " + rec.Error
 	}
 	rec.Error = note
-	return a.c.RecordUpgrade(ctx, rec)
+	err = a.c.RecordUpgrade(ctx, rec)
+	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest {
+		// Refused in both forms: no server will ever take it.
+		return fmt.Errorf("%w: %w", upgrade.ErrRecordRefused, err)
+	}
+	return err
 }
 
 func (a apiCheck) NodeSeenSince(ctx context.Context, node string, t time.Time) error {

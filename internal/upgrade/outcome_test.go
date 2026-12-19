@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +237,114 @@ func TestStartedRecordKeptByTheCopyAside(t *testing.T) {
 	// that fails takes it away, and the log says so.
 	if !strings.Contains(log.String(), "once the copy aside is complete; if the copy fails, only this output keeps it") {
 		t.Errorf("the log promises a manifest the copy may never write:\n%s", log.String())
+	}
+}
+
+// A run killed after it recorded its start (its manifest still open) is
+// recorded by the next run as interrupted, once; a run that ended leaves
+// nothing open.
+func TestInterruptedRunIsRecorded(t *testing.T) {
+	b := newBox(t)
+	b.upgradeTo("v0.3.0", "\x7fELF v0.3.0")
+	dir := b.dirs()[0]
+	m, err := readManifest(dir)
+	must(t, err)
+	if m.Open {
+		t.Fatal("a finished run left its manifest open")
+	}
+	m.Open, m.Server = true, PartUpgrading // as a kill after the switch leaves it
+	must(t, writeManifest(dir, m))
+	before := len(b.chk.late)
+	b.upgradeTo("v0.3.1", "\x7fELF v0.3.1")
+	late := b.chk.late[before:]
+	if len(late) != 1 || late[0].Event != EventFailed || late[0].Error != interruptedError || late[0].To != "v0.3.0" ||
+		late[0].Server != PartUpgrading || late[0].Backup != dir {
+		t.Fatalf("late records %+v, want the interrupted run's", late)
+	}
+	m, err = readManifest(dir)
+	must(t, err)
+	if m.Open || len(m.Unrecorded) != 0 {
+		t.Errorf("manifest after: open %v, pending %+v", m.Open, m.Unrecorded)
+	}
+	b.upgradeTo("v0.3.2", "\x7fELF v0.3.2")
+	if n := len(b.chk.late) - before; n != 1 {
+		t.Errorf("%d late records, want the one", n)
+	}
+}
+
+// refusingLate is a Checker whose server refuses, for good, the late records
+// whose error is refuse.
+type refusingLate struct {
+	*fakeCheck
+	refuse string
+}
+
+func (r refusingLate) RecordLate(ctx context.Context, ev Event) error {
+	if ev.Error == r.refuse {
+		return fmt.Errorf("%w: 400 bad request", ErrRecordRefused)
+	}
+	return r.fakeCheck.RecordLate(ctx, ev)
+}
+
+// A pending record the server refuses for good is left to the upgrade's log
+// and holds back none after it.
+func TestRefusedRecordHoldsNothingBack(t *testing.T) {
+	b := newBox(t)
+	b.upgradeTo("v0.3.0", "\x7fELF v0.3.0")
+	b.upgradeTo("v0.3.1", "\x7fELF v0.3.1")
+	ds := b.dirs()
+	for i, d := range ds {
+		m, err := readManifest(d)
+		must(t, err)
+		m.Unrecorded = []Event{{Event: EventFailed, Error: "too long " + strconv.Itoa(i)}, {Event: EventCompleted, Error: "fine " + strconv.Itoa(i)}}
+		must(t, writeManifest(d, m))
+	}
+	var log bytes.Buffer
+	u := b.upgrader(true, false)
+	u.Log = &log
+	u.Check = refusingLate{fakeCheck: b.chk, refuse: "too long 0"}
+	write(t, filepath.Join(b.stage, ServerBin), "\x7fELF v0.3.2")
+	before := len(b.chk.late)
+	must(t, u.Run(context.Background()))
+	var got []string
+	for _, ev := range b.chk.late[before:] {
+		got = append(got, ev.Error)
+	}
+	if strings.Join(got, ",") != "fine 0,too long 1,fine 1" {
+		t.Errorf("recorded late %q", got)
+	}
+	if !strings.Contains(log.String(), `refuses the record of upgrade.failed`) || !strings.Contains(log.String(), `"too long 0"`) {
+		t.Errorf("the log does not keep the refused record:\n%s", log.String())
+	}
+	for _, d := range ds {
+		if m, err := readManifest(d); err != nil || len(m.Unrecorded) != 0 {
+			t.Errorf("%s still pending: %+v (%v)", d, m.Unrecorded, err)
+		}
+	}
+}
+
+// Pruning keeps a backup that holds records no server took yet, however
+// old: removing it would lose them.
+func TestPruneKeepsPendingRecords(t *testing.T) {
+	b := newBox(t)
+	b.upgradeTo("v0.3.0", "\x7fELF v0.3.0")
+	b.upgradeTo("v0.3.1", "\x7fELF v0.3.1")
+	oldest := b.dirs()[0]
+	m, err := readManifest(oldest)
+	must(t, err)
+	m.Unrecorded = []Event{{Event: EventCompleted}}
+	must(t, writeManifest(oldest, m))
+	chk := &recordingDown{fakeCheck: b.chk, noRecord: true} // nothing is taken
+	u := b.upgrader(true, false)
+	u.Check, u.Current = chk, chk
+	u.Opts.Keep = 1
+	write(t, filepath.Join(b.stage, ServerBin), "\x7fELF v0.3.2")
+	must(t, u.Run(context.Background()))
+	ds := b.dirs()
+	if !slices.Contains(ds, oldest) {
+		t.Errorf("backups %v: the one holding a pending record was pruned", ds)
+	}
+	if len(ds) != 2 {
+		t.Errorf("backups %v, want the newest and the one holding a record", ds)
 	}
 }

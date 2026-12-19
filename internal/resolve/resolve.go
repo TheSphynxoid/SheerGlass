@@ -101,6 +101,13 @@ const (
 	LabelRunDeadline = "sheerglass.run.deadline"
 )
 
+// ContainerLabels are the sheerglass.* keys SheerGlass reads on a container
+// it made. The runtime creates every container with each of them, empty
+// where it has no value, so that a value an image carries never stands:
+// Docker merges an image's labels into its containers'.
+var ContainerLabels = []string{LabelManaged, LabelOrg, LabelApp, LabelService, LabelResource, LabelNetwork,
+	LabelDeployment, LabelConfigHash, LabelBuildVersion, LabelRun, LabelRunDeadline, LabelNextOf}
+
 // Env sources, lowest precedence first (resource and secret describe where a
 // value came from, not a precedence level).
 const (

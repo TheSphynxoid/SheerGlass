@@ -270,6 +270,14 @@ type Deployment struct {
 	Commit      string            `json:"commit,omitempty"`
 	StartedAt   time.Time         `json:"started_at"`
 	FinishedAt  time.Time         `json:"finished_at"`
+	// Digests are what each service's (or resource's) image was when a
+	// node had it for this deployment: name -> "<reference>@<digest>", the
+	// registry's digest as the node reported it (the reference alone when
+	// it reported none).
+	Digests map[string]string `json:"digests,omitempty"`
+	// Warnings are what the deploy says beside its outcome: what it could
+	// not do outside the machines, and what a node found of its images.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // AppStatus is one app in /v1/status.
@@ -594,6 +602,13 @@ type ContainerState struct {
 	FinishedAt time.Time `json:"finished_at,omitzero"`
 }
 
+// NotAppliedPrefix begins the error an agent reports for a container that
+// runs without its assignment's config because the apply failed elsewhere
+// (another container's error, or the assignment's): the apply's error
+// follows it. The control plane keeps the deployment open, saying it is
+// not applied yet, rather than calling it done.
+const NotAppliedPrefix = "not applied: "
+
 // Event is something the agent wants the owner to know, e.g. a rejected
 // assignment.
 type Event struct {
@@ -650,6 +665,21 @@ type Report struct {
 	// control plane words what to do (backup.NoKeysReason). A server older
 	// than the field refuses it; the agent then stops sending it.
 	BackupKeysMissing []string `json:"backup_keys_missing,omitempty"`
+	// Images is what the node had of each container's image at its last
+	// apply, sent with the report after it (and again until one is
+	// delivered); absent otherwise, and from an older agent. A server older
+	// than the field refuses it; the agent then stops sending it.
+	Images []ImageReport `json:"images,omitempty"`
+}
+
+// ImageReport is one container's image as the node had it at an apply.
+// Digest is the registry's digest of it ("sha256:" and 64 hex), "" when the
+// node knows none (an image built on it); Labelled says the image carries
+// sheerglass.* labels, which SheerGlass never lets its containers take.
+type ImageReport struct {
+	Container string `json:"container"`
+	Digest    string `json:"digest,omitempty"`
+	Labelled  bool   `json:"labelled,omitempty"`
 }
 
 // DiskUsage is one filesystem's measured use, in bytes.

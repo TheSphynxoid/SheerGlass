@@ -2263,3 +2263,44 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **An upgrade's outcome that no server took waits for the next upgrade or
   rollback.** The release check every 6 hours runs as root too, and could
   record it sooner. Fix: let `upgrade --check` record what is pending.
+
+## Node and Docker hardening (v0.21.0)
+
+From the security pass of v0.20.0's release candidates, on the node's side.
+
+- **A deploy's image is named by its tag.** The node now reports the digest
+  it pulled, each deployment records it (`app`, `ps`), and a tag that comes
+  back as another image than at the app's last deployment is said and
+  audited (`deploy.image_changed`), but the deploy goes on. Fix: pin by
+  digest: a spec setting, or a deploy option, that resolves each tag once at
+  the server and sends the node `ref@digest`, so that every node of a deploy,
+  and a rollback, runs the image that was checked.
+- **An image's anonymous `VOLUME`s are made and never removed.** Docker gives
+  every container an anonymous volume, unlabelled, for each `VOLUME` its
+  image declares that the spec does not mount; it lives in Docker's own
+  directory, outside `data_root`, is not backed up, and is left behind when
+  the container is replaced, so they pile up with each deploy. SheerGlass
+  touches only labelled objects, so it removes none. Fix: mount each such
+  path from a labelled volume of the app (or refuse the image until the
+  spec names them), and say on deploy what the image declares.
+- **Containers run with Docker's default capabilities.** In the pass, a
+  service ran as uid 0 with CapEff `a80425fb` (`NET_RAW`, `MKNOD`, `SETUID`
+  among them) and NoNewPrivs 0: inside it, `mknod`, `chown` and raw sockets
+  worked. No way out of the container was found. Fix: drop every capability
+  but what a spec asks for (`cap_add`), set `no-new-privileges`, and offer a
+  non-root user by default where the image allows.
+- **A node left with no app keeps its last app's containers.** A node now
+  removes the containers its assignment no longer names also when its apply
+  failed on another one (the old copies the pass saw after a move and a
+  re-registration), but an assignment with no container at all is still
+  refused while the node runs one (the agent's guard against a server that
+  lost its state), unless only platform containers go. So the last app moved
+  off a node, or removed, keeps running there. Fix: the server confirms the
+  removal (`confirm_remove_all`) when each container it takes away is of an
+  app it moved, removed or placed elsewhere on purpose.
+- **A blocked node keeps every deploy to it waiting.** A container of the
+  node's assignment that can't be applied stops the apply, so the other
+  apps' changes on the node wait too; their deploys now say so ("Not applied
+  yet") and the operator's overview shows the node, but nothing isolates
+  them. Fix: apply each app's containers apart, so that one app's failure
+  holds back only its own.

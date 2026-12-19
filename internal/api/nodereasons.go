@@ -37,6 +37,15 @@ const (
 	// another one failed. It says no more, since that one may be another
 	// organisation's.
 	reasonOther = "The node could not apply its whole assignment, so this container may not be up to date."
+	// notAppliedYet begins the reason of a container that runs without what
+	// its assignment asks, as the apply stopped before it (api's
+	// NotAppliedPrefix): the deployment that asked is not applied yet, and
+	// stays open (tracking.go). The reason of the apply's error follows.
+	notAppliedYet = "Not applied yet. "
+	// containerGone is the reason of a deployment whose container the node
+	// no longer has, though nothing failed to apply: something removed it
+	// after the node made it.
+	containerGone = "The container is no longer on the node: something removed it after the node made it."
 	// runningKept ends the reason of an update that left the old container
 	// serving.
 	runningKept = " The running container was kept."
