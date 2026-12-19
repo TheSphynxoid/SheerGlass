@@ -2710,6 +2710,16 @@ On every node, `sheerglass-agent` runs as root:
   https (the system roots; this is how a tenant's CLI reaches the public
   hostname), and with `--pin` or `server_pins` it trusts exactly those keys and
   never the system roots; it never falls back to plain http on any TLS error.
+  Since v0.20.0 it speaks plain `http://` only to this machine (`localhost`,
+  a loopback address): any other `http://` server is refused, `login`
+  included, with `server ... is plain http:// to another machine ... use
+  https://HOST with --pin ..., or pass --insecure-http`. Every command takes
+  `--insecure-http`, which speaks plain http all the same and warns on
+  stderr each time (`warning: --insecure-http: ...`); it is never saved. Don't
+  add it yourself: it sends the password, codes and tokens in the clear, so
+  it is your person's choice. Ask them for the pin instead
+  (`sheerglassd tls fingerprint` on the box) and use `https://` with
+  `--pin`. A host name over `http://` is refused whatever the flag.
 - `sheerglass-agent pins list|add <pin>|remove <pin>` edits the control
   plane's pins saved in `<state_dir>/server-pin` (see `tls rotate --stage`
   for the order); the file is written atomically, mode 0600.

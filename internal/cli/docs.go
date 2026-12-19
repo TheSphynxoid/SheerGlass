@@ -133,6 +133,7 @@ func (c *CLI) serverDoc(ctx context.Context, f *flags, p string) servedDoc {
 	if f.tokenFile != "" {
 		cfg.TokenFile = f.tokenFile
 	}
+	cfg.InsecureHTTP = f.insecureHTTP
 	if cfg.Server == "" {
 		return servedDoc{why: "no server is set"}
 	}

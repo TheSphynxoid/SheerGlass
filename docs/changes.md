@@ -128,6 +128,11 @@ release you know. The whole story of a release is in
   `access_denied`, and you ask for access again. A consent saved after the
   person's web session ended is refused (409); they sign in and consent
   again.
+- The CLI refuses a plain `http://` server that is not on this machine
+  (loopback or `localhost`), for every command, `login` included: use
+  `https://` with `--pin` (ask your person for the pin, from `sheerglassd tls
+  fingerprint`). `--insecure-http` speaks plain http all the same, with a
+  warning each time; it is your person's choice, never yours.
 - `join-token --replace <node>` is refused (409) while the organisation's
   grant of that node awaits its owner's approval of the node's key; approve
   it first (`sheerglass nodes approve-key`).

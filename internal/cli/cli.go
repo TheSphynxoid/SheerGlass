@@ -444,6 +444,7 @@ type flags struct {
 	usage             string
 	out               io.Writer
 	server, tokenFile string
+	insecureHTTP      bool     // --insecure-http
 	pin               string   // --pin, on the commands that take it
 	args              []string // what parse was given
 }
@@ -462,6 +463,7 @@ func (c *CLI) newFlags(name, usage string) *flags {
 	f := &flags{FlagSet: fs, usage: usage, out: c.Stdout}
 	fs.StringVar(&f.server, "server", "", "control plane URL (overrides the config file)")
 	fs.StringVar(&f.tokenFile, "token-file", "", "token file (overrides the config file)")
+	fs.BoolVar(&f.insecureHTTP, "insecure-http", false, "speak plain http:// to a server that is not on this machine (anyone on the path reads passwords, codes and tokens); use https:// with --pin instead")
 	c.ran = f
 	return f
 }
@@ -512,6 +514,7 @@ func (c *CLI) config(f *flags) (Config, error) {
 	if f.tokenFile != "" {
 		cfg.TokenFile = f.tokenFile
 	}
+	cfg.InsecureHTTP = f.insecureHTTP
 	if f.pin != "" {
 		pin, err := api.NormalizePin(f.pin)
 		if err != nil {
@@ -575,9 +578,11 @@ func (c *CLI) configPath() (string, error) {
 // only through its pinned key (cfg.ServerPins, any one of them; the private
 // listener's certificate is self-signed and the system roots are never
 // consulted), with no fallback to plain http whatever goes wrong; with no pin
-// it is ordinary https (the system roots: the public hostname). An http:// server is plain as
-// before, unless a pin is configured: a pin over http protects nothing, so
-// that is an error too rather than a quiet downgrade.
+// it is ordinary https (the system roots: the public hostname). An http://
+// server is spoken to only on this machine (loopback, localhost), unless
+// cfg.InsecureHTTP (--insecure-http), with a warning on every command; a
+// host name never, and never with a pin configured: a pin over http
+// protects nothing, so that is an error too rather than a quiet downgrade.
 func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 	u, err := url.Parse(cfg.Server)
 	if err != nil || u.Host == "" {
@@ -598,11 +603,20 @@ func (c *CLI) apiClient(cfg Config, token string) (*api.Client, error) {
 		}
 		cl.HTTP = hc
 	case "http":
-		if h := u.Hostname(); !plainHTTPHost(h) {
+		h := u.Hostname()
+		if !plainHTTPHost(h) {
 			return nil, fmt.Errorf("server %s is plain http:// to a host name, which anyone on the path could read or change: use https://%s", shownServer(cfg.Server), u.Host)
 		}
 		if len(cfg.ServerPins) > 0 {
 			return nil, fmt.Errorf("a pin is set but the server %s is http://, which no pin protects: use https://%s, or remove server_pins", shownServer(cfg.Server), u.Host)
+		}
+		if !loopbackHost(h) {
+			if !cfg.InsecureHTTP {
+				return nil, fmt.Errorf("server %s is plain http:// to another machine: anyone on the path could read the password, codes and tokens, or change what is sent. "+
+					"Use https://%s with --pin (from `sheerglassd tls fingerprint` on the box), or pass --insecure-http to send them in the clear all the same", shownServer(cfg.Server), u.Host)
+			}
+			fmt.Fprintf(c.Stderr, "warning: --insecure-http: speaking plain http:// to %s, so anyone on the path can read the password, codes and tokens; use https://%s with --pin instead\n",
+				shownServer(cfg.Server), u.Host)
 		}
 	default:
 		return nil, fmt.Errorf("server %q must start with https:// or http://", shownServer(cfg.Server))
@@ -634,6 +648,16 @@ func plainHTTPHost(h string) bool {
 	}
 	_, err := netip.ParseAddr(strings.SplitN(h, "%", 2)[0])
 	return err == nil
+}
+
+// loopbackHost is whether a host is this machine: localhost or a loopback
+// address. Plain http to it crosses no network.
+func loopbackHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(strings.SplitN(h, "%", 2)[0])
+	return err == nil && a.Unmap().IsLoopback()
 }
 
 // savePin adds the --pin of a command that has worked to the config file.

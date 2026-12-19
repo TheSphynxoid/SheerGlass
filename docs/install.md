@@ -3872,8 +3872,12 @@ step, and each step can be undone.
    under it. A CLI with a pin trusts only that key, never the system
    certificate roots, and never falls back to plain HTTP. (Without `--pin`, an
    `https://` server is checked against the system roots, which is what a
-   server on a public name wants.) An existing CLI config that points at
-   `http://` keeps working until step 6. See "Open the UI" for the browser:
+   server on a public name wants.) Since v0.20.0 the CLI speaks plain
+   `http://` only to this machine (`localhost`, `127.0.0.1`, `[::1]`): to
+   another address it refuses, `login` included, unless the command is given
+   `--insecure-http`, and then it warns on every command that the password,
+   codes and tokens cross the network in the clear. A host name over
+   `http://` is refused whatever the flag. See "Open the UI" for the browser:
    it must be told to trust the certificate.
 5. **Check that everything arrived over TLS.** Restart each agent and see it
    report: `sheerglass status` shows each node's LAST SEEN moving, and
