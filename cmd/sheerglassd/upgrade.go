@@ -253,10 +253,24 @@ func runRollback(args []string, out io.Writer) error {
 		return nil
 	}
 	err = u.Rollback(context.Background(), rp)
-	if rollbackRecorded(rp, u.Outcome(), err) {
-		recordRollback(out, updateStateDir, rp.To, rp.From)
+	if o := u.Outcome(); rollbackRecorded(rp, o, err) {
+		recordRollback(out, updateStateDir, rp.To, rp.From, rollbackMessage(rp, o, err))
 	}
 	return err
+}
+
+// rollbackMessage is the update status's message after a rollback of rp
+// that returned err with outcome o, one rollbackRecorded records: what it
+// left undone, so that a partial rollback does not read as a clean one.
+func rollbackMessage(rp *upgrade.RollbackPlan, o upgrade.Outcome, err error) string {
+	const done = "rolled back by sheerglassd rollback"
+	switch {
+	case err == nil:
+		return done
+	case rp.Agent && o.Agent != upgrade.PartRolledBack:
+		return "the server was rolled back by sheerglassd rollback, but the agent's rollback failed: see that command's output"
+	}
+	return done + "; the server hasn't started yet"
 }
 
 // rollbackRecorded reports whether a rollback of rp that returned err with
@@ -499,7 +513,7 @@ func runVersion(out io.Writer) error {
 // rollback, so the automatic updater does not install the release again.
 // It does nothing without the update state directory (never created here);
 // a failure to write, or an unknown version, is a warning.
-func recordRollback(out io.Writer, dir, from, to string) {
+func recordRollback(out io.Writer, dir, from, to, message string) {
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return
 	}
@@ -517,7 +531,7 @@ func recordRollback(out io.Writer, dir, from, to string) {
 		fmt.Fprintf(out, "warning: could not record the rollback in the skip list: %v\n", err)
 	}
 	err = upgrade.WriteStatus(filepath.Join(dir, statusName), upgrade.Status{State: upgrade.StateRolledBack,
-		From: from, To: to, Message: "rolled back by sheerglassd rollback", At: now})
+		From: from, To: to, Message: message, At: now})
 	if err != nil {
 		fmt.Fprintf(out, "warning: could not record the rollback in the update status: %v\n", err)
 	}

@@ -49,12 +49,12 @@ func TestAutoUpdateLoopRunsAfterTheFirstDelayAndRepeats(t *testing.T) {
 func TestRecordRollbackWritesStatusOnlyWithTheStateDir(t *testing.T) {
 	var out bytes.Buffer
 	missing := filepath.Join(t.TempDir(), "absent")
-	recordRollback(&out, missing, "v0.4.2", "v0.4.1")
+	recordRollback(&out, missing, "v0.4.2", "v0.4.1", "rolled back by sheerglassd rollback")
 	if _, err := os.Stat(missing); err == nil {
 		t.Fatal("the state dir was created")
 	}
 	dir := t.TempDir()
-	recordRollback(&out, dir, "v0.4.2", "v0.4.1")
+	recordRollback(&out, dir, "v0.4.2", "v0.4.1", "rolled back by sheerglassd rollback")
 	s, err := upgrade.ReadStatus(filepath.Join(dir, "status.json"))
 	if err != nil || s.State != upgrade.StateRolledBack || s.From != "v0.4.2" || s.To != "v0.4.1" ||
 		s.Message != "rolled back by sheerglassd rollback" {
@@ -74,7 +74,7 @@ func TestRecordRollbackWarnsWhenItCannotWrite(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "status.json", "x"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	recordRollback(&out, dir, "v0.4.2", "v0.4.1")
+	recordRollback(&out, dir, "v0.4.2", "v0.4.1", "rolled back by sheerglassd rollback")
 	if !strings.Contains(out.String(), "warning") {
 		t.Fatalf("output %q", out.String())
 	}
@@ -83,7 +83,7 @@ func TestRecordRollbackWarnsWhenItCannotWrite(t *testing.T) {
 func TestRecordRollbackAddsToTheSkipList(t *testing.T) {
 	var out bytes.Buffer
 	dir := t.TempDir()
-	recordRollback(&out, dir, "v0.4.2", "v0.4.1")
+	recordRollback(&out, dir, "v0.4.2", "v0.4.1", "rolled back by sheerglassd rollback")
 	set, err := upgrade.SkippedSet(filepath.Join(dir, "skipped.json"))
 	if err != nil || !set["v0.4.2"] {
 		t.Fatalf("skipped = %v, %v", set, err)
@@ -93,7 +93,7 @@ func TestRecordRollbackAddsToTheSkipList(t *testing.T) {
 func TestRecordRollbackWithAnUnknownVersionWarnsAndWritesNothing(t *testing.T) {
 	var out bytes.Buffer
 	dir := t.TempDir()
-	recordRollback(&out, dir, "", "v0.4.1")
+	recordRollback(&out, dir, "", "v0.4.1", "rolled back by sheerglassd rollback")
 	if !strings.Contains(out.String(), "warning") || !strings.Contains(out.String(), "skip list") {
 		t.Fatalf("output %q", out.String())
 	}

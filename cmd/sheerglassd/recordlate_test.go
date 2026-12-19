@@ -73,3 +73,26 @@ func TestRollbackRecordedWhenTheFilesAreBack(t *testing.T) {
 		}
 	}
 }
+
+// The update status says what a rollback left undone: an agent whose
+// rollback failed, a server not started yet.
+func TestRollbackStatusSaysWhatFailed(t *testing.T) {
+	notStarted := errors.New("server: the previous release is back, but it hasn't started or answered its health check yet")
+	for _, c := range []struct {
+		rp   upgrade.RollbackPlan
+		o    upgrade.Outcome
+		err  error
+		want string
+	}{
+		{upgrade.RollbackPlan{Server: true, Agent: true}, upgrade.Outcome{Server: upgrade.PartRolledBack, Agent: upgrade.PartRolledBack}, nil,
+			"rolled back by sheerglassd rollback"},
+		{upgrade.RollbackPlan{Server: true}, upgrade.Outcome{Server: upgrade.PartRolledBack}, notStarted,
+			"rolled back by sheerglassd rollback; the server hasn't started yet"},
+		{upgrade.RollbackPlan{Server: true, Agent: true}, upgrade.Outcome{Server: upgrade.PartRolledBack, Agent: upgrade.PartRollbackFailed}, errors.New("agent: x"),
+			"the server was rolled back by sheerglassd rollback, but the agent's rollback failed: see that command's output"},
+	} {
+		if got := rollbackMessage(&c.rp, c.o, c.err); got != c.want {
+			t.Errorf("%+v %+v %v: %q, want %q", c.rp, c.o, c.err, got, c.want)
+		}
+	}
+}

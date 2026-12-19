@@ -501,7 +501,7 @@ func (u *Upgrader) record(ctx context.Context, c Checker, ev Event, m *manifest,
 	defer cancel()
 	if err := c.Record(rctx, ev); err != nil {
 		if dir == "" {
-			u.logf("warning: could not record upgrade.%s in the audit log (%v); %s keeps it", ev.Event, err, LogName)
+			u.logf("warning: could not record upgrade.%s in the audit log (%v); only this output keeps it", ev.Event, err)
 			return
 		}
 		ev.At = u.Now().UTC()
@@ -509,7 +509,8 @@ func (u *Upgrader) record(ctx context.Context, c Checker, ev Event, m *manifest,
 		if _, serr := os.Stat(dir); errors.Is(serr, os.ErrNotExist) {
 			// The copy aside is still being made: the manifest it writes
 			// at its end keeps the record.
-			u.logf("warning: could not record upgrade.%s in the audit log (%v); this upgrade's manifest keeps it for the next upgrade or rollback", ev.Event, err)
+			u.logf("warning: could not record upgrade.%s in the audit log (%v); this upgrade's manifest keeps it for the next upgrade or rollback "+
+				"once the copy aside is complete; if the copy fails, only this output keeps it", ev.Event, err)
 			return
 		}
 		if werr := writeManifest(dir, m); werr != nil {

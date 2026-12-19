@@ -230,4 +230,9 @@ func TestStartedRecordKeptByTheCopyAside(t *testing.T) {
 	if strings.Contains(log.String(), "nor keep it for later") {
 		t.Errorf("the log says a kept record is lost:\n%s", log.String())
 	}
+	// The manifest keeps it only once the copy aside is complete: a copy
+	// that fails takes it away, and the log says so.
+	if !strings.Contains(log.String(), "once the copy aside is complete; if the copy fails, only this output keeps it") {
+		t.Errorf("the log promises a manifest the copy may never write:\n%s", log.String())
+	}
 }
