@@ -602,6 +602,12 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 		return
 	}
 	s.repairAssignment(ctx, p.nodeID)
+	// The node is alive whatever its poll is answered: one whose key awaits
+	// an approval is refused below, and is not taken for down meanwhile.
+	if err := s.touch(ctx, p.nodeID); err != nil {
+		internalError(w, err)
+		return
+	}
 	// A change of the agent's rolling capability recomposes the node; the
 	// raised generation answers this poll.
 	if err := s.noteRolling(ctx, p.nodeID, p.actor(), r.URL.Query().Get(rollingCapability) == "1"); err != nil {
@@ -612,10 +618,6 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 	// is sent no rename (keepOldNames).
 	if err := s.noteRenames(ctx, p.nodeID, p.actor(), r.URL.Query().Get(renameCapability) == "1"); err != nil {
 		assignmentError(w, err)
-		return
-	}
-	if err := s.touch(ctx, p.nodeID); err != nil {
-		internalError(w, err)
 		return
 	}
 	// And of its stats capability: the telemetry node's sg-otel loses the

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -281,4 +282,40 @@ func TestHeldNodePollIsAConflict(t *testing.T) {
 	}
 	_, err = node.Poll(ctx, reg.NodeID, 0, "v0.20.0")
 	wantStatus(t, err, http.StatusConflict)
+}
+
+// A held node whose agent reports another capability than the stored one
+// (its poll recomposes the node, which the held key refuses) is still seen
+// alive: its poll is a conflict, never a node.down.
+func TestHeldNodeWithAChangedCapabilityIsSeen(t *testing.T) {
+	f, acme := sharedKeyedNode(t)
+	ctx := context.Background()
+	k2, err := seal.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repl, err := CreateReplaceJoinToken(ctx, f.st, f.log, acme.ID, "box", "sheerglass", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := NewClient(f.http.URL, "").Register(ctx, repl, NodeInfo{Name: "box", Arch: "amd64"}, seal.EncodePublic(k2.Public))
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := time.Now().Add(-time.Hour)
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `UPDATE nodes SET rolling=0, renames=0, last_seen=? WHERE id=?`,
+		long.UnixNano(), reg.NodeID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewClient(f.http.URL, reg.NodeToken).Poll(ctx, reg.NodeID, 0, "v0.20.0")
+	wantStatus(t, err, http.StatusConflict)
+	nodes, err := f.st.AllNodes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range nodes {
+		if n.ID == reg.NodeID && !n.LastSeen.After(long.Add(time.Minute)) {
+			t.Errorf("last seen %v: the held node's poll did not count", n.LastSeen)
+		}
+	}
 }

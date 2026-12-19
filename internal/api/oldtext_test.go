@@ -282,6 +282,12 @@ func TestOldAuditErrorHiddenButVerified(t *testing.T) {
 	want[add("node.event", "message", oldPort, before.Add(-time.Hour))] = [2]string{"message", OldReasonHidden}
 	want[add("deploy.failed", "error", "", before.Add(-time.Hour))] = [2]string{"error", ""}
 	want[add("deploy.failed", "error", "A reason of v0.18.0.", before)] = [2]string{"error", "A reason of v0.18.0."}
+	// An upgrade's record that a later upgrade sent, to a server older than
+	// recorded_late, says its real reason: the upgrader wrote it.
+	late := audit.UpgradeLateNote + "; it happened at 2026-12-19T14:30:00Z: the server did not start: no space left on device"
+	want[add("upgrade.failed", "error", late, before.Add(-time.Hour))] = [2]string{"error", late}
+	want[add("upgrade.failed", "error", oldOdd, before.Add(-time.Hour))] = [2]string{"error", OldReasonHidden}
+	want[add("deploy.failed", "error", audit.UpgradeLateNote+": "+oldOdd, before.Add(-time.Hour))] = [2]string{"error", OldReasonHidden}
 
 	check := func(how string, es []AuditEntry) {
 		t.Helper()

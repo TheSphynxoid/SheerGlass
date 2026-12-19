@@ -294,6 +294,20 @@ func TestRenameWaitsForCompletionRecord(t *testing.T) {
 	if n := r.nextNames("galerie"); len(n) != 0 {
 		t.Fatalf("next names %v after a completion to another version", n)
 	}
+	// A completion of this version that a later run recorded late is an
+	// earlier run's, rolled back since perhaps: it opens nothing.
+	if err := r.svc.RecordUpgrade(r.ctx, OwnerActor(org, SourceCLI), UpgradeRecord{Event: "completed", From: "v0.15.3", To: renameVersion,
+		Server: "upgraded", Agent: "upgraded", RecordedLate: true, HappenedAt: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.svc.RecordUpgrade(r.ctx, OwnerActor(org, SourceCLI), UpgradeRecord{Event: "completed", From: "v0.15.3", To: renameVersion,
+		Server: "upgraded", Agent: "upgraded", Error: audit.UpgradeLateNote + "; it happened at 2026-12-19T14:30:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(time.Now())
+	if n := r.nextNames("galerie"); len(n) != 0 {
+		t.Fatalf("next names %v after a completion recorded late", n)
+	}
 	r.woken() // the record wakes the pass, whatever its version
 	r.complete(renameVersion)
 	if !r.woken() {
