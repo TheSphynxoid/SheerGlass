@@ -32,6 +32,16 @@
       "affected": [{"from": "v0.17.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-004",
+      "severity": "medium",
+      "title": "Failed sign-ins could keep an account's owner out",
+      "allows": "Anyone who could reach the sign-in and knew an account's name could keep that account from signing in for as long as they kept trying, operators and owners included: five failed sign-ins locked an account for 15 minutes, whoever made them, and the right password and code were refused meanwhile.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, let only people you trust reach the private address; failures through the public entry lock only sign-ins through the public entry. An operator can lift a lock with sheerglass platform accounts unlock.",
+      "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
     }
   ]
 }

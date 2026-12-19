@@ -460,7 +460,7 @@ const (
 var (
 	errReauthNeeded = serviceErr(KindForbidden, "Enter a code from your authenticator first: approving needs one from the last 5 minutes.")
 	errReauthRefuse = serviceErr(KindForbidden, "That code was not accepted.")
-	errReauthLocked = serviceErr(KindForbidden, "Too many wrong codes. Try again in 15 minutes.")
+	errReauthLocked = serviceErr(KindForbidden, "Too many wrong codes in this session. Sign in again, or try again in 15 minutes.")
 	errHoldDecided  = serviceErr(KindConflict, "This request is no longer waiting for a decision: it was decided, or it ran out.")
 )
 
@@ -622,9 +622,10 @@ func decider(a Actor, method, sessionHash string) error {
 }
 
 // Reauthenticate proves the person at the session sessionHash holds their
-// authenticator: a current code, counted against the account's sign-in lock
-// as a sign-in's are, and never accepted twice. It records the time on the
-// session, which covers approving for reauthFor. The code reaches no log,
+// authenticator: a current code, counted toward the sign-in limits as a
+// sign-in's are (five failures refuse this session's codes for 15
+// minutes), and never accepted twice. It records the time on the session,
+// which covers approving for reauthFor. The code reaches no log,
 // error or audit entry.
 func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code string) error {
 	if err := decider(a, "Reauthenticate", sessionHash); err != nil {
@@ -636,7 +637,7 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 		return fmt.Errorf("api: reauthenticate: %w", err)
 	}
 	now := s.now()
-	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter)
 	if err != nil {
 		return err
 	}
@@ -648,7 +649,7 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 		return e
 	}
 	if !ok {
-		return refuse("locked", errReauthLocked)
+		return refuse("limited", errReauthLocked)
 	}
 	good := false
 	if acc.TOTP == totpConfirmed {
@@ -657,10 +658,10 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 		}
 	}
 	if !good {
-		if err := s.failed(ctx, acc, n, now); err != nil {
-			return err
-		}
 		return refuse("code", errReauthRefuse)
+	}
+	if err := s.cleared(ctx, s.st, at); err != nil {
+		return fmt.Errorf("api: reauthenticate: %w", err)
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		if err := tx.SetReauth(ctx, sessionHash, now); err != nil {

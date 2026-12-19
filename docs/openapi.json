@@ -54,7 +54,7 @@
         "type": "object"
       },
       "AccountView": {
-        "description": "AccountView is an account as the operator sees it. TOTP is whether it is confirmed; LockedUntil is zero unless a lock is in force; Orgs are the organisations it is a member of, by slug.",
+        "description": "AccountView is an account as the operator sees it. TOTP is whether it is confirmed; LockedUntil is zero unless a lock set by a release before v0.20.0 is in force (nothing locks an account since); Orgs are the organisations it is a member of, by slug.",
         "properties": {
           "email": {
             "description": "Email is the account's address for notifications (\"\" none), and EmailVerified whether it was verified: shown to operators and to the account itself, never to other members.",
@@ -10154,7 +10154,7 @@
             "description": "An error."
           }
         },
-        "summary": "Unlock an account locked by failed sign-ins.",
+        "summary": "Clear an account's failed sign-ins, so its answers stop waiting.",
         "tags": [
           "platform"
         ],

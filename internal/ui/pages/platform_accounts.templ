@@ -15,7 +15,8 @@ type PlatformAccountRow struct {
 	// it was verified: an operator sees it, no other member does.
 	Email         string
 	EmailVerified bool
-	// Locked is when the sign-in lock ends ("" when none is in force).
+	// Locked is when a lock set by a release before v0.20.0 ends ("" when
+	// none is in force): nothing locks an account since.
 	Locked string
 	Orgs   []string
 }

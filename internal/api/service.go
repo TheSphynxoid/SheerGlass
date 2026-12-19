@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
@@ -81,8 +82,12 @@ type Options struct {
 	// ReleaseHTTP is the client of the on-demand release check; nil means
 	// a plain client (tests inject one).
 	ReleaseHTTP *http.Client
-	// Now is the clock of sign-in, lockout and TOTP; nil means time.Now.
+	// Now is the clock of sign-in limits and TOTP; nil means time.Now.
 	Now func() time.Time
+	// AttemptClock times the waits of sign-in attempts after failures
+	// (signin.go); nil means the real clock. Tests set one that does not
+	// wait.
+	AttemptClock clock.Clock
 	// RenameWake is sent to (never blocking) when the prefix rename has
 	// something to do now (rename.go): sheerglassd's rename loop runs a
 	// pass. nil: no wake is sent.
@@ -174,6 +179,7 @@ type Service struct {
 	unchecked    uncheckedFrags   // fragments the backfill could not handle (legacyseal.go)
 	clock        func() time.Time // Options.Now; nil means time.Now (now)
 	hashSem      chan struct{}    // argon2id slots (signin.go)
+	nameKey      [32]byte         // keys the counts of names no account has (unknownSubject); memory only
 	// Counts, for tests: password checks (dummy ones included), checks of
 	// an account's own password, and password hashes.
 	pwChecks, pwEvaluated, pwHashes atomic.Int64
@@ -181,9 +187,13 @@ type Service struct {
 	// clk times the waits of long-polls (assignments, run output), of a
 	// copy-out and a past log read for their nodes, and a follow's checks
 	// and backoff (waitClock); nil means clock.Real. Tests set a fake. It
-	// is not clock (Options.Now, the clock of sign-in, lockout and TOTP,
+	// is not clock (Options.Now, the clock of sign-in limits and TOTP,
 	// read through now()): a fake here moves only the waits it times.
 	clk clock.Clock
+	// attemptClk times the waits of sign-in attempts (beginAttempt):
+	// Options.AttemptClock; nil means waitClock. Tests set one that records
+	// them.
+	attemptClk clock.Clock
 	// readLock, when set (tests), tells of UpdatePaths.Lock and CheckLock in
 	// place of upgrade.ReadLock.
 	readLock func(string) upgrade.LockState
@@ -244,8 +254,9 @@ func NewService(opts Options) *Service {
 		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, atRest: opts.AtRest, builtinNotice: sheerglass.SecurityNotice, releaseHTTP: opts.ReleaseHTTP,
-		poll: opts.PollTimeout, clock: opts.Now, renameWake: opts.RenameWake, moveFault: opts.MoveFault, notify: notifyDeps{resolver: opts.NotifyResolver}, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
+		poll: opts.PollTimeout, clock: opts.Now, attemptClk: opts.AttemptClock, renameWake: opts.RenameWake, moveFault: opts.MoveFault, notify: notifyDeps{resolver: opts.NotifyResolver}, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},
 	}
+	rand.Read(s.nameKey[:]) // never fails (crypto/rand)
 	if s.settings == nil {
 		s.settings = settings.NewHolder(DefaultOrg, func(context.Context, string) (*settings.Snapshot, error) {
 			return settings.Build(nil, nil)

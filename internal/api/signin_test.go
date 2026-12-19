@@ -107,37 +107,36 @@ const (
 	addrB        = "198.51.100.7"
 )
 
-func TestSignInLockout(t *testing.T) {
+// Failures of an account make its answers wait, never refuse: the right
+// password and code get in from the same address after five failures, and
+// a success clears the counts.
+func TestSignInFailuresNeverLock(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
 	svc := f.srv.Service()
 	id, secret := newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
-	for i := range 5 {
+	for i := range 6 {
 		_, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: fmt.Sprintf("wrong password %d", i),
 			TOTP: totpAt(secret, clock.Now()), Addr: addrA})
 		if !errors.Is(err, errNoToken) {
 			t.Fatalf("bad password %d: err = %v, want errNoToken", i, err)
 		}
 	}
-	_, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA})
-	if !errors.Is(err, errNoToken) {
-		t.Fatalf("right password on a locked account: err = %v, want errNoToken", err)
+	if w := f.waits.take(); len(w) == 0 {
+		t.Error("six failures made no answer wait")
 	}
-	clock.Add(15 * time.Minute)
 	res, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA})
 	if err != nil {
-		t.Fatalf("after 15 min: %v", err)
+		t.Fatalf("right password after six failures: %v", err)
 	}
 	if res.AccountID != id || len(res.Orgs) != 1 || res.Orgs[0].ID != org {
 		t.Errorf("result = %+v", res)
 	}
-	// The success cleared the failures: four more do not lock.
-	clock.Add(30 * time.Second)
-	for range 4 {
-		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: "wrong again", TOTP: "000000", Addr: addrB})
-	}
-	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
-		t.Fatalf("four failures after a success locked the account: %v", err)
+	// The success cleared the counts: the next failure waits for nothing.
+	f.waits.take()
+	_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: "wrong again", TOTP: "000000", Addr: addrA})
+	if w := f.waits.take(); len(w) != 0 {
+		t.Errorf("a failure after a success waited %v", w)
 	}
 }
 
@@ -146,8 +145,7 @@ func TestSignInAddressLimit(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleViewer)
-	// Twenty failures from one address, over names that do not exist (no
-	// account is locked).
+	// Twenty failures from one address, over names that do not exist.
 	for i := range 20 {
 		_, err := svc.SignIn(ctx, SignInRequest{Account: fmt.Sprintf("nobody%d", i), Password: "whatever it is", TOTP: "123456", Addr: addrA})
 		if !errors.Is(err, errNoToken) {
@@ -194,8 +192,8 @@ func TestSignInRefusalIsUniform(t *testing.T) {
 	ctx := context.Background()
 	svc := f.srv.Service()
 	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
-	_, lockedSecret := newAccount(t, f, clock, "lena", danaPassword, RoleDeployer)
-	for range 5 {
+	newAccount(t, f, clock, "lena", danaPassword, RoleDeployer)
+	for range 6 {
 		_, _ = svc.SignIn(ctx, SignInRequest{Account: "lena", Password: "not lena's password", TOTP: "000000", Addr: addrB})
 	}
 	// An account whose TOTP is not confirmed yet.
@@ -212,7 +210,7 @@ func TestSignInRefusalIsUniform(t *testing.T) {
 		"wrong password": {Account: "dana", Password: "not the password", TOTP: totpAt(secret, now)},
 		"wrong code":     {Account: "dana", Password: danaPassword, TOTP: "000000"},
 		"unknown":        {Account: "nobody", Password: danaPassword, TOTP: totpAt(secret, now)},
-		"locked":         {Account: "lena", Password: danaPassword, TOTP: totpAt(lockedSecret, now)},
+		"slowed":         {Account: "lena", Password: danaPassword, TOTP: "000000"},
 		"totp pending":   {Account: "pete", Password: danaPassword, TOTP: totpAt(uriSecret(t, pendingURI), now)},
 		"empty":          {},
 	}
@@ -503,9 +501,9 @@ func TestPublicHostnameReadyFailsClosed(t *testing.T) {
 	}
 }
 
-// Concurrent attempts are reserved before they are evaluated: ten at once
-// against one account evaluate at most five passwords, and the account is
-// then locked.
+// Concurrent attempts are reserved before they are evaluated: thirty at
+// once from one address evaluate at most twenty passwords, and the
+// address is then refused.
 func TestSignInConcurrentAttemptsAreBounded(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
@@ -513,26 +511,26 @@ func TestSignInConcurrentAttemptsAreBounded(t *testing.T) {
 	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
 	before := svc.pwEvaluated.Load()
 	var wg sync.WaitGroup
-	for i := range 10 {
+	for i := range 30 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			_, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: fmt.Sprintf("wrong password %d", i),
-				TOTP: "000000", Addr: fmt.Sprintf("192.0.2.%d", i)})
+				TOTP: "000000", Addr: addrA})
 			if !errors.Is(err, errNoToken) {
 				t.Errorf("attempt %d: %v", i, err)
 			}
 		}()
 	}
 	wg.Wait()
-	if n := svc.pwEvaluated.Load() - before; n > accountLockAfter {
-		t.Errorf("%d passwords evaluated, want at most %d", n, accountLockAfter)
+	if n := svc.pwEvaluated.Load() - before; n > addressLimitAfter {
+		t.Errorf("%d passwords evaluated, want at most %d", n, addressLimitAfter)
 	}
 	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA}); !errors.Is(err, errNoToken) {
-		t.Fatalf("right password after the burst: %v, want locked", err)
+		t.Fatalf("right password from the limited address: %v, want refused", err)
 	}
-	if acc, _ := f.st.AccountByName(ctx, "dana"); !acc.LockedUntil.After(clock.Now()) {
-		t.Errorf("locked_until = %v, want a lock", acc.LockedUntil)
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+		t.Fatalf("right password from another address after the burst: %v", err)
 	}
 }
 
@@ -612,15 +610,18 @@ func TestSignInRefusalTarget(t *testing.T) {
 	}
 }
 
-// A locked account costs one password check, like an unknown name, so the
-// time of a refusal does not tell whether the account exists.
-func TestLockedAccountCostsAPasswordCheck(t *testing.T) {
+// After failures, an account and a name no account has each cost one
+// password check, so the time of a refusal does not tell whether the
+// account exists.
+func TestSlowedAccountCostsAPasswordCheck(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
 	svc := f.srv.Service()
 	newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
-	for range accountLockAfter {
-		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: "wrong password", Addr: addrA})
+	for _, name := range []string{"dana", "nobody"} {
+		for range accountSlowAfter {
+			_, _ = svc.SignIn(ctx, SignInRequest{Account: name, Password: "wrong password", Addr: addrA})
+		}
 	}
 	for _, name := range []string{"dana", "nobody"} {
 		before := svc.pwChecks.Load()

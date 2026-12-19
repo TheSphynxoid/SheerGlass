@@ -46,7 +46,7 @@ const (
 var (
 	// errEmailRefused is every refusal of the authenticator code that
 	// proves a change: wrong, used, or the account locked.
-	errEmailRefused = serviceErr(KindForbidden, "refused: wrong authenticator code, or too many attempts (an account locks for 15 minutes after 5 failures)")
+	errEmailRefused = serviceErr(KindForbidden, "refused: wrong authenticator code, or too many attempts (after 5 failures this sign-in is refused for 15 minutes; sign in again or wait)")
 	errEmailNoSMTP  = serviceErr(KindConflict, "the box has no SMTP server yet; an operator sets smtp.host in the default organisation's settings")
 	errEmailNoCheck = serviceErr(KindConflict, "no address is waiting for a code; set the email first")
 	errEmailExpired = serviceErr(KindConflict, "the code has expired; set the email again")
@@ -121,7 +121,7 @@ func (s *Service) AccountEmail(ctx context.Context, a Actor) (EmailView, error) 
 
 // SetAccountEmail sets the caller's own address, unverified, after a
 // current authenticator code (checked as RotateTOTP checks one: the
-// attempt counts toward the account's sign-in lock, and a code is good
+// attempt counts toward the sign-in limits, and a code is good
 // once). It stores a check (a 6-digit code, and with the public entry on a
 // link's token, both hashed, for 24 hours, replacing any earlier check),
 // mails them through the box's SMTP server, and only once the server took
@@ -164,12 +164,12 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 		smtp = cfg
 	}
 	now := s.now()
-	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return s.emailRefused(ctx, acc, "locked")
+		return s.emailRefused(ctx, acc, "limited")
 	}
 	good := false
 	if acc.TOTP == totpConfirmed {
@@ -178,10 +178,10 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 		}
 	}
 	if !good {
-		if err := s.failed(ctx, acc, n, now); err != nil {
-			return err
-		}
 		return s.emailRefused(ctx, acc, "code")
+	}
+	if err := s.cleared(ctx, s.st, at); err != nil {
+		return fmt.Errorf("api: account email: %w", err)
 	}
 
 	var code, token string

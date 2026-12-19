@@ -20,6 +20,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/store/storetest"
@@ -126,7 +127,8 @@ func newUIFixtureUI(t *testing.T, opt func(o *api.Options), uiOpt func(o *Option
 	log := audit.New(st)
 	vault := secrets.New(log)
 	clock := &fixClock{t: time.Now().UTC().Truncate(time.Second)}
-	o := api.Options{Store: st, Audit: log, Vault: vault, Version: "test", Now: clock.Now, NotifyResolver: uiNotifyResolver{}}
+	o := api.Options{Store: st, Audit: log, Vault: vault, Version: "test", Now: clock.Now, NotifyResolver: uiNotifyResolver{},
+		AttemptClock: noWait{}}
 	if opt != nil {
 		opt(&o)
 	}
@@ -332,3 +334,8 @@ func (uiNotifyResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.
 	}
 	return nil, fmt.Errorf("lookup %s: no such host", host)
 }
+
+// noWait is a sign-in attempt's clock that never waits (api.Options.AttemptClock).
+type noWait struct{ clock.Clock }
+
+func (noWait) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }

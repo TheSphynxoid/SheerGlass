@@ -383,6 +383,8 @@ func TestResetTOTPEndsSessionsAndTokens(t *testing.T) {
 	}
 }
 
+// Unlock clears an account's failed sign-ins, so its answers stop waiting,
+// and a lock an older release set.
 func TestUnlockAccountClearsTheLock(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
@@ -391,6 +393,9 @@ func TestUnlockAccountClearsTheLock(t *testing.T) {
 	id, secret := newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
 	for range 6 {
 		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: "wrong password!", TOTP: "000000", Addr: addrA})
+	}
+	if err := f.st.LockAccount(ctx, id, clock.Now().Add(loginWindow)); err != nil { // as a release before v0.20.0
+		t.Fatal(err)
 	}
 	views, err := svc.Accounts(ctx, opActor("opal", opID))
 	if err != nil {
@@ -406,6 +411,11 @@ func TestUnlockAccountClearsTheLock(t *testing.T) {
 	acc, _ := f.st.Account(ctx, id)
 	if !acc.LockedUntil.IsZero() {
 		t.Errorf("locked_until after unlock = %v", acc.LockedUntil)
+	}
+	f.waits.take()
+	_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: "wrong password!", TOTP: "000000", Addr: addrA})
+	if w := f.waits.take(); len(w) != 0 {
+		t.Errorf("a failure after unlock waited %v", w)
 	}
 	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
 		t.Errorf("sign-in after unlock: %v", err)

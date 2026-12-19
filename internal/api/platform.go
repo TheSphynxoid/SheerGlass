@@ -49,7 +49,8 @@ type Usage struct {
 }
 
 // AccountView is an account as the operator sees it. TOTP is whether it is
-// confirmed; LockedUntil is zero unless a lock is in force; Orgs are the
+// confirmed; LockedUntil is zero unless a lock set by a release before
+// v0.20.0 is in force (nothing locks an account since); Orgs are the
 // organisations it is a member of, by slug.
 type AccountView struct {
 	Name        string    `json:"name"`
@@ -312,18 +313,19 @@ func (s *Service) SetOperator(ctx context.Context, a Actor, account string, on b
 	})
 }
 
-// UnlockAccount lifts account's sign-in lock, for reason: it clears
-// accounts.locked_until and the attempts counted under the account. It
-// needs PermOperator. Audited as account.unlock in the platform log.
+// UnlockAccount clears account's failed sign-ins, for reason: the
+// attempts counted under the account and under its pairs with an address
+// or a credential, so its answers stop waiting, and accounts.locked_until,
+// which only a release before v0.20.0 set. It needs PermOperator. Audited as account.unlock in the platform log.
 func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason string) error {
 	return s.accountWrite(ctx, a, account, reason, "account.unlock", func(tx *store.Store, acc store.Account, _ map[string]any) error {
 		if err := tx.LockAccount(ctx, acc.ID, time.Time{}); err != nil {
 			return err
 		}
-		if err := tx.ClearLoginFailures(ctx, "account:"+acc.ID); err != nil {
+		if err := tx.ClearLoginFailuresUnder(ctx, "account:"+acc.ID); err != nil {
 			return err
 		}
-		return tx.ClearLoginFailures(ctx, "account:public:"+acc.ID)
+		return tx.ClearLoginFailuresUnder(ctx, "account:public:"+acc.ID)
 	})
 }
 

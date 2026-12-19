@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -18,13 +21,33 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
-// Sign-in limits: accountLockAfter failures of one account within
-// loginWindow lock it for loginWindow; addressLimitAfter failures from one
-// address within loginWindow refuse that address for loginWindow.
+// Sign-in limits. Nothing locks an account: a stranger who knows its name
+// must not keep its owner out. Every check of an account's password or
+// code is counted before it is evaluated, under the account and the
+// address it came from (or, for a signed-in check, the credential), and
+// under the account alone, each in a window of loginWindow:
+//   - addressLimitAfter failures from one address refuse that address for
+//     loginWindow, whatever account it names;
+//   - from the pairDelayAfter-th failure of one account from one address,
+//     that pair's next answers wait, twice as long each time, up to
+//     pairDelayMax;
+//   - from the accountSlowAfter-th failure of one account from anywhere,
+//     its answers wait a second more each time, up to accountDelayMax.
+//     This only slows: a right password and code still get in;
+//   - credentialLimitAfter failures of one signed-in credential (a session
+//     or a token re-proving its account) refuse that credential's checks
+//     for loginWindow; the account's other credentials and sign-ins are
+//     untouched.
+//
+// A success clears its pair's count and the account's.
 const (
-	loginWindow       = 15 * time.Minute
-	accountLockAfter  = 5
-	addressLimitAfter = 20
+	loginWindow          = 15 * time.Minute
+	addressLimitAfter    = 20
+	pairDelayAfter       = 3
+	pairDelayMax         = 30 * time.Second
+	accountSlowAfter     = 5
+	accountDelayMax      = 5 * time.Second
+	credentialLimitAfter = 5
 )
 
 // SignInTokenTTL is how long the token a sign-in returns works.
@@ -431,14 +454,84 @@ func (s *Service) reserve(ctx context.Context, key string, now time.Time, limit 
 	return n, n <= limit, nil
 }
 
-// failed records that the n-th evaluated attempt on acc in the window
-// failed: the accountLockAfter-th sets accounts.locked_until, which shows
-// the lock (listings, unlock). The lock itself is the reservation's count.
-func (s *Service) failed(ctx context.Context, acc store.Account, n int, now time.Time) error {
-	if n < accountLockAfter {
-		return nil
+// attempt is one check of an account's password or code, counted by
+// beginAttempt before it is evaluated.
+type attempt struct {
+	pair, account string // the keys it is counted under
+}
+
+// unknownSubject is what attempts on name, which no account has, are
+// counted by in place of an account's id: a hash of the name keyed with
+// nameKey, which lives in memory only, so login_attempts never holds a
+// typed name (it could be a password typed in the wrong field). Counted
+// and slowed as an account is, a name that does not exist answers as late
+// as one that does.
+func (s *Service) unknownSubject(name string) string {
+	m := hmac.New(sha256.New, s.nameKey[:])
+	m.Write([]byte(name))
+	return "anon:" + hex.EncodeToString(m.Sum(nil)[:16])
+}
+
+// beginAttempt counts one attempt on subject (an account's id, or
+// unknownSubject) from from (an address as limitAddr gives it, or a
+// credential) at now, under the pair and under the account, and waits as
+// long as those counts say (pairDelay, accountDelay) on attemptClk, or
+// until ctx ends. When limit is over 0 and the pair's count is over it,
+// it counts nothing under the account, waits for nothing and reports
+// false: the attempt is not evaluated.
+func (s *Service) beginAttempt(ctx context.Context, subject, from string, now time.Time, limit int) (attempt, bool, error) {
+	acc := accountKey(ctx, subject)
+	at := attempt{pair: acc + "|" + from, account: acc}
+	np, err := s.st.ReserveLoginAttempt(ctx, at.pair, now, loginWindow, limit)
+	if err != nil {
+		return at, false, fmt.Errorf("api: sign in: %w", err)
 	}
-	return s.st.LockAccount(ctx, acc.ID, now.Add(loginWindow))
+	if limit > 0 && np > limit {
+		return at, false, nil
+	}
+	na, err := s.st.ReserveLoginAttempt(ctx, acc, now, loginWindow, 0)
+	if err != nil {
+		return at, false, fmt.Errorf("api: sign in: %w", err)
+	}
+	if d := max(pairDelay(np-1), accountDelay(na-1)); d > 0 {
+		c := s.attemptClk
+		if c == nil {
+			c = s.waitClock()
+		}
+		if err := c.Sleep(ctx, d); err != nil {
+			return at, false, err
+		}
+	}
+	return at, true, nil
+}
+
+// pairDelay is how long an attempt waits after earlier attempts of its
+// account from its address or credential in the window: nothing before
+// pairDelayAfter, then a second, doubled with each one, up to pairDelayMax.
+func pairDelay(earlier int) time.Duration {
+	if earlier < pairDelayAfter {
+		return 0
+	}
+	return min(time.Second<<min(earlier-pairDelayAfter, 6), pairDelayMax)
+}
+
+// accountDelay is how long an attempt waits after earlier attempts of its
+// account from anywhere in the window: nothing before accountSlowAfter,
+// then a second more with each one, up to accountDelayMax. It never
+// refuses.
+func accountDelay(earlier int) time.Duration {
+	if earlier < accountSlowAfter {
+		return 0
+	}
+	return min(time.Duration(earlier-accountSlowAfter+1)*time.Second, accountDelayMax)
+}
+
+// cleared forgets the counts at was counted under, on q: it succeeded.
+func (s *Service) cleared(ctx context.Context, q *store.Store, at attempt) error {
+	if err := q.ClearLoginFailures(ctx, at.pair); err != nil {
+		return err
+	}
+	return q.ClearLoginFailures(ctx, at.account)
 }
 
 // hashing runs fn, an argon2id computation, in one of maxConcurrentHashes
@@ -486,12 +579,14 @@ func signinEntry(name, addr string) audit.Entry {
 
 // SignIn checks an account's password and TOTP code. Any refusal (unknown
 // account, wrong password or code, a replayed code, TOTP not confirmed, a
-// locked account, a limited address) is errNoToken, the same for all.
+// limited address) is errNoToken, the same for all.
 // Each attempt is counted before it is evaluated, atomically, under the
-// address and (for an existing account) the account: twenty in 15 minutes
-// refuse the address for 15 minutes, five lock the account for 15 minutes,
-// however many arrive at once. A success clears the account's count and
-// takes the attempt back from the address's. Refusals are audited
+// address, under the account and the address, and under the account (see
+// the sign-in limits above): twenty in 15 minutes refuse the address for
+// 15 minutes, however many arrive at once; the others only make answers
+// wait, so whatever other addresses do, the right password and code get
+// in. A success clears the account's and the pair's counts and takes the
+// attempt back from the address's. Refusals are audited
 // (signin.refuse) in the platform log, and so is the success (signin):
 // this method's callers issue no token. The token routes record the
 // success when the token is issued.
@@ -547,16 +642,19 @@ func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (
 
 // checkSignIn checks req at now and returns the account and why it is
 // refused ("" when it is not). The attempt is reserved first under the
-// address, then under the account. A refused address reservation
-// evaluates nothing (it applies to known and unknown names alike); a
-// refused account reservation checks the password against dummyHash only,
-// as an unknown name does. Every reserved account attempt counts toward
-// the lock unless it succeeds: a correct password on an account whose
-// TOTP is pending (on /v1/signin) or unset counts too. On success it
-// records the code's step, clears the account's count and takes the
-// attempt back from the address. An error is internal.
+// address: a refused address reservation evaluates nothing (it applies to
+// known and unknown names alike). Then beginAttempt counts it under the
+// account (or, for a name no account has, unknownSubject) and the
+// address, and waits what those counts say; an unknown name's password is
+// then checked against dummyHash, as long as an account's check. Every
+// counted attempt stays a failure unless it succeeds: a correct password
+// on an account whose TOTP is pending (on /v1/signin) or unset counts
+// too. On success it records the code's step, clears the account's and
+// the pair's counts and takes the attempt back from the address. An error
+// is internal.
 func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bool, now time.Time) (store.Account, string, error) {
-	addrKey := "addr:" + limitAddr(ctx, req.Addr)
+	from := limitAddr(ctx, req.Addr)
+	addrKey := "addr:" + from
 	_, ok, err := s.reserve(ctx, addrKey, now, addressLimitAfter)
 	if err != nil || !ok {
 		return store.Account{}, "address limited", err
@@ -566,6 +664,9 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 	}
 	acc, err := s.st.AccountByName(ctx, req.Account)
 	if errors.Is(err, store.ErrNotFound) {
+		if _, _, err := s.beginAttempt(ctx, s.unknownSubject(req.Account), from, now, 0); err != nil {
+			return store.Account{}, "", err
+		}
 		if _, err := s.checkPasswordOf(ctx, dummyHash, req.Password); err != nil {
 			return store.Account{}, "", err
 		}
@@ -574,21 +675,12 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 	if err != nil {
 		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
-	accKey := accountKey(ctx, acc.ID)
-	n, ok, err := s.reserve(ctx, accKey, now, accountLockAfter)
+	at, _, err := s.beginAttempt(ctx, acc.ID, from, now, 0)
 	if err != nil {
 		return store.Account{}, "", err
 	}
-	if !ok {
-		// As long as an unknown name's check: the refusal's timing must not
-		// tell that the account exists.
-		if _, err := s.checkPasswordOf(ctx, dummyHash, req.Password); err != nil {
-			return store.Account{}, "", err
-		}
-		return store.Account{}, "locked", nil
-	}
 	refuse := func(reason string) (store.Account, string, error) {
-		return store.Account{}, reason, s.failed(ctx, acc, n, now)
+		return store.Account{}, reason, nil
 	}
 	s.pwEvaluated.Add(1)
 	pwOK, err := s.checkPasswordOf(ctx, acc.Password, req.Password)
@@ -600,7 +692,7 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 	}
 	if confirm && acc.TOTP == totpNone {
 		// A reset account: the password re-enrols it (enrolTOTP).
-		if err := s.st.ClearLoginFailures(ctx, accKey); err != nil {
+		if err := s.cleared(ctx, s.st, at); err != nil {
 			return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
 		}
 		if err := s.st.ReleaseLoginAttempt(ctx, addrKey); err != nil {
@@ -623,6 +715,9 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 			return store.Account{}, "", err
 		}
 		return refuse("credentials")
+	}
+	if err := s.cleared(ctx, s.st, at); err != nil {
+		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
 	if err := s.st.ReleaseLoginAttempt(ctx, addrKey); err != nil {
 		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
@@ -667,8 +762,8 @@ func (s *Service) enrolTOTP(ctx context.Context, acc store.Account) (string, err
 }
 
 // useCode checks code against acc's seed at now and records its step, so
-// it is never accepted again, then clears acc's count. It reports whether
-// the code was accepted.
+// it is never accepted again. It reports whether the code was accepted;
+// the caller clears its attempt's counts.
 func (s *Service) useCode(ctx context.Context, acc store.Account, code string, now time.Time) (bool, error) {
 	secret, err := s.totpSecret(ctx, acc.ID)
 	if err != nil {
@@ -681,9 +776,6 @@ func (s *Service) useCode(ctx context.Context, acc store.Account, code string, n
 	used, err := s.st.UseTOTPStep(ctx, acc.ID, acc.TOTP, step)
 	if err != nil || !used {
 		return false, err
-	}
-	if err := s.st.ClearLoginFailures(ctx, accountKey(ctx, acc.ID)); err != nil {
-		return false, fmt.Errorf("api: sign in: %w", err)
 	}
 	return true, nil
 }
@@ -707,7 +799,7 @@ func (s *Service) confirmTOTP(ctx context.Context, accountID, code string) error
 	if acc.TOTP != totpPending {
 		return errNoToken
 	}
-	n, ok, err := s.reserve(ctx, accountKey(ctx, acc.ID), now, accountLockAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, "confirm", now, credentialLimitAfter)
 	if err != nil {
 		return err
 	}
@@ -719,10 +811,10 @@ func (s *Service) confirmTOTP(ctx context.Context, accountID, code string) error
 		return fmt.Errorf("api: confirm TOTP: %w", err)
 	}
 	if !ok {
-		if err := s.failed(ctx, acc, n, now); err != nil {
-			return fmt.Errorf("api: confirm TOTP: %w", err)
-		}
 		return errNoToken
+	}
+	if err := s.cleared(ctx, s.st, at); err != nil {
+		return fmt.Errorf("api: confirm TOTP: %w", err)
 	}
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.confirm",
 		Target: acc.Name}); err != nil {

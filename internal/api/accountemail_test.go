@@ -121,7 +121,7 @@ func (w *emailWorld) view(t *testing.T) EmailView {
 }
 
 // A change needs a current authenticator code; a wrong one is refused and
-// counts toward the account's sign-in lock, as RotateTOTP's does.
+// counts toward the sign-in limits, as RotateTOTP's does.
 func TestSetEmailNeedsCode(t *testing.T) {
 	w := newEmailWorld(t, nil)
 	ctx := context.Background()
@@ -140,16 +140,12 @@ func TestSetEmailNeedsCode(t *testing.T) {
 	if err := w.svc.SetAccountEmail(ctx, w.dana, EmailRequest{Email: "dana2@example.net", Code: good}); !errors.Is(err, errEmailRefused) {
 		t.Errorf("a used code: %v", err)
 	}
-	// Five failures lock the account: then even a good code is refused.
+	// Five failures limit this sign-in: then even a good code is refused.
 	for range 4 {
 		_ = w.svc.SetAccountEmail(ctx, w.dana, EmailRequest{Email: "dana2@example.net", Code: "000000"})
 	}
-	acc, err := w.f.st.Account(ctx, w.id)
-	if err != nil || acc.LockedUntil.IsZero() {
-		t.Fatalf("not locked after 5 failures: %+v, %v", acc.LockedUntil, err)
-	}
 	if err := w.svc.SetAccountEmail(ctx, w.dana, EmailRequest{Email: "dana2@example.net", Code: w.code()}); !errors.Is(err, errEmailRefused) {
-		t.Errorf("a good code while locked: %v", err)
+		t.Errorf("a good code from a limited sign-in: %v", err)
 	}
 	if v := w.view(t); v.Email != "dana@example.net" {
 		t.Errorf("the address = %q", v.Email)

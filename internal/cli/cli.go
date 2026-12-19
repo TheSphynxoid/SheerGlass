@@ -143,7 +143,7 @@ commands:
   platform hosts assign <host> [--subtree] --to <org>
                                  (let an organisation serve a host, or with --subtree every name under it)
   platform hosts unassign <host> (refused while an app of the organisation serves it)
-  platform accounts [--json]     (operators: every account, its TOTP, email, lock and organisations)
+  platform accounts [--json]     (operators: every account, its TOTP, email, old lock and organisations)
   platform accounts operator <account> on|off --reason "..."
   platform accounts unlock <account> --reason "..."
   platform accounts reset-totp <account> --reason "..."

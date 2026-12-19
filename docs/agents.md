@@ -1173,11 +1173,20 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   `org use` says why and signs in again, as `login --org <slug>`. An
   organisation you are not a member of answers as one that doesn't exist.
 - Every refusal reads the same (`sign-in refused`): a wrong name, password
-  or code, a code already used, a locked account or a limited address.
-  Every attempt is counted before it is checked, so attempts sent at once
-  count too: five failures of an account within 15 minutes lock it for 15
-  minutes; twenty attempts from one address (a success is taken back)
-  refuse that address for 15 minutes. Invite codes tried with
+  or code, a code already used or a limited address. Every attempt is
+  counted before it is checked, so attempts sent at once count too: twenty
+  attempts from one address (a success is taken back) refuse that address
+  for 15 minutes. Failures never lock an account: after three failures of
+  one account from one address, that address's next answers for it wait 1
+  second, then twice as long each time, up to 30 seconds; after five
+  failures of an account from anywhere, its answers wait a second more each
+  time, up to 5 seconds. A right password and code always get in, whatever
+  other addresses did, and a success clears the account's counts. A name
+  that has no account waits the same. Checks of a signed-in person's
+  password or code (rotating the authenticator, setting the email address,
+  re-entering a code to approve) count the same way per sign-in: five
+  failures refuse that sign-in's checks for 15 minutes, and a new sign-in
+  isn't refused. Invite codes tried with
   `accept-invite` count under the address the same way, and a code that is
   unknown, used or expired gets one answer (`invalid invite`). The server
   checks at most four passwords at a time. Sign-ins are audited in the
@@ -2042,7 +2051,7 @@ sheerglass platform hosts [--json]              # the hosts in the box's zones a
 sheerglass platform hosts assign perline.example.net --to acme             # let acme serve one host
 sheerglass platform hosts assign apps.example.net --subtree --to acme      # the host and every name under it
 sheerglass platform hosts unassign perline.example.net                     # refused while an app of acme serves it
-sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, email (verified or not), a lock in force, organisations
+sheerglass platform accounts [--json]           # every account: operator, TOTP confirmed, email (verified or not), a lock left by an older release, organisations
 sheerglass platform accounts operator dana on --reason "second operator"   # or off
 sheerglass platform accounts unlock dana --reason "ticket 42"
 sheerglass platform accounts reset-totp dana --reason "lost phone"
@@ -2244,8 +2253,9 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
   whose TOTP is confirmed; unenrolled operators do not count), and `on`
   for an account whose TOTP is not confirmed. Turning it off ends the
   account's platform tokens.
-- `unlock` lifts a sign-in lock at once (five failures lock an account for
-  15 minutes).
+- `unlock` clears an account's failed sign-ins, so its answers stop
+  waiting (failures never lock an account since v0.20.0; it also lifts a
+  lock an older release set).
 - `reset-totp` deletes the account's authenticator seed and ends its
   tokens and web sessions in every organisation; the person then runs
   `login --confirm` (see Signing in).

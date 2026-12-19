@@ -781,6 +781,15 @@ func (s *Store) ClearLoginFailures(ctx context.Context, key string) error {
 	return err
 }
 
+// ClearLoginFailuresUnder forgets the failures counted under key and under
+// every key that begins with key and "|" (an account's pairs with an
+// address or a credential).
+func (s *Store) ClearLoginFailuresUnder(ctx context.Context, key string) error {
+	p := key + "|"
+	_, err := s.q.ExecContext(ctx, `DELETE FROM login_attempts WHERE key=? OR substr(key,1,?)=?`, key, len(p), p)
+	return err
+}
+
 // Accounts lists every account, by name.
 func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
 	rows, err := s.q.QueryContext(ctx, `SELECT `+accountCols+` FROM accounts ORDER BY name`)

@@ -87,6 +87,15 @@ release you know. The whole story of a release is in
   re-registration under another organisation's token are in the log of each
   organisation on the node (`node.key_approve`, `node.grant`,
   `app.move_refused`, `node.reregister`), naming no other organisation.
+- Failed sign-ins no longer lock an account. Twenty from one address still
+  refuse that address for 15 minutes; failures of one account make its next
+  answers wait (from one address up to 30 seconds, from anywhere up to 5),
+  and the right password and code always get in. A sign-in that waits is not
+  refused: don't retry it while it runs. `platform accounts unlock` now
+  clears the failures counted for an account (and lifts a lock an older
+  release set). Rotating the authenticator, setting the email address and
+  re-entering a code to approve refuse that one sign-in for 15 minutes
+  after five wrong tries; sign in again.
 
 ## v0.19.1
 

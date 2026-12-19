@@ -298,11 +298,9 @@ var (
 		title:  func(name string, _ bool) string { return "Unlock " + name },
 		button: func(string, bool) string { return "Unlock" },
 		effects: func(a api.AccountView, _ bool, _ bool) []string {
-			out := []string{"Lifts the sign-in lock and clears the failed attempts counted for " + a.Name + "."}
-			if a.LockedUntil.IsZero() {
-				out = append(out, a.Name+" is not locked now.")
-			} else {
-				out = append(out, a.Name+" is locked until "+lockedUntil(a.LockedUntil)+".")
+			out := []string{"Clears the failed sign-ins counted for " + a.Name + ", so its sign-ins stop waiting. Failures never lock an account."}
+			if !a.LockedUntil.IsZero() {
+				out = append(out, a.Name+" has a lock from an older release until "+lockedUntil(a.LockedUntil)+"; this lifts it.")
 			}
 			return out
 		},
@@ -337,7 +335,7 @@ func (u *UI) platformOperator(w http.ResponseWriter, r *http.Request, q *request
 	})
 }
 
-// platformUnlock lifts an account's sign-in lock.
+// platformUnlock clears an account's failed sign-ins.
 func (u *UI) platformUnlock(w http.ResponseWriter, r *http.Request, q *request) {
 	name := r.PathValue("account")
 	u.accountAction(w, r, q, actionUnlock, false, func(reason string) error {

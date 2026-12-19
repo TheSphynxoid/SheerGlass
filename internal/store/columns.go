@@ -157,7 +157,7 @@ var columnGroups = []columnGroup{
 	{KindPublic, "a commit's hash, which says which code ran", `deployments.commit_sha`},
 	{KindPublic, "a public host name, which DNS shows anyway", `host_assignments.host`},
 	{KindPublic, "a job's schedule and time zone, from its spec", `job_state.schedule`},
-	{KindPublic, "what failed sign-ins and code checks are counted by: a client's address, an account's or an organisation's id, or a session's hash (as sessions.id_hash holds it); never a name or code that was typed", `login_attempts.key`},
+	{KindPublic, "what failed sign-ins and code checks are counted by: a client's address, an account's or an organisation's id (alone, or with a client's address or a credential's hash), a session's hash (as sessions.id_hash holds it), or a hash of a name no account has, keyed with a key held only in memory; never a name or code that was typed", `login_attempts.key`},
 	{KindPublic, "the address a client registered from, kept to limit registrations", `oauth_clients.created_addr`},
 	{KindPublic, "what a node reports of itself: its location and its volumes' names; the intake keeps free text out (takeNodeInfo's labelForm, dockerName, TestPlainNodeStringsAreChecked)", `
 		nodes.location volume_usage.name`},

@@ -124,17 +124,17 @@ func TestRotateTOTPRefusalsAreUniformAndCounted(t *testing.T) {
 	if e1 == nil || e2 == nil || e1.Error() != e2.Error() || e1 != errRotateRefused {
 		t.Fatalf("refusals: %v / %v", e1, e2)
 	}
-	// Three more failures lock the account (five in all), the right
-	// credentials included, and sign-in is refused too.
+	// Three more failures limit this sign-in's checks (five in all), the
+	// right credentials included; sign-in itself is not refused.
 	for range 3 {
 		_, _ = w.svc.RotateTOTP(ctx, w.actorA, "wrong password here", good)
 	}
 	w.next()
 	if _, err := w.svc.RotateTOTP(ctx, w.actorA, danaPassword, totpAt(w.secret, w.clock.Now())); err != errRotateRefused {
-		t.Errorf("a locked account rotated: %v", err)
+		t.Errorf("a limited sign-in rotated: %v", err)
 	}
-	if _, err := w.svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(w.secret, w.clock.Now()), Addr: addrB}); err == nil {
-		t.Error("a locked account signed in")
+	if _, err := w.svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(w.secret, w.clock.Now()), Addr: addrB}); err != nil {
+		t.Errorf("sign-in after a sign-in's failed checks: %v", err)
 	}
 	if n := len(auditEntries(t, w.f, platformOrg, "account.totp.rotate.refuse")); n != 6 {
 		t.Errorf("%d refusals audited, want 6", n)

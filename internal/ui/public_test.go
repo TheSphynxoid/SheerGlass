@@ -424,36 +424,36 @@ func TestPublicSignInRefusesAnOperatorOfNoOrganisation(t *testing.T) {
 	}
 }
 
-// Failures on the public entry lock the account for public sign-in only; the
-// private listener counts on its own, and the other way round.
-func TestAccountLocksAreCountedPerSurface(t *testing.T) {
+// Failures on the public entry, or on the private listener, never keep the
+// account out: the right password and code still sign in on both.
+func TestAccountFailuresKeepNobodyOut(t *testing.T) {
 	bad := func(p *publicFixture, a *testAccount) url.Values {
 		return url.Values{"account": {a.Name}, "password": {"wrong password!!"}, "code": {"000000"}}
 	}
-	t.Run("public failures leave the private path open", func(t *testing.T) {
+	t.Run("public failures", func(t *testing.T) {
 		p := newPublicFixture(t)
 		dana := p.defaultAccount(t)
-		for range 5 {
+		for range 6 {
 			p.do(t, http.MethodPost, "/sign-in", p.origin(), "", bad(p, dana))
-		}
-		if res := p.do(t, http.MethodPost, "/sign-in", p.origin(), "", p.formFor(dana)); res.StatusCode == http.StatusSeeOther {
-			t.Error("the public path accepted a locked account")
 		}
 		if res := p.uiFixture.postForm(t, newClient(t), "/sign-in", p.uiFixture.origin(), p.formFor(dana), nil); res.StatusCode != http.StatusSeeOther {
 			t.Errorf("private sign-in after public failures: %d, want 303", res.StatusCode)
 		}
+		if res := p.do(t, http.MethodPost, "/sign-in", p.origin(), "", p.formFor(dana)); res.StatusCode != http.StatusSeeOther {
+			t.Errorf("public sign-in after public failures: %d, want 303", res.StatusCode)
+		}
 	})
-	t.Run("private failures leave the public path open", func(t *testing.T) {
+	t.Run("private failures", func(t *testing.T) {
 		p := newPublicFixture(t)
 		dana := p.defaultAccount(t)
-		for range 5 {
+		for range 6 {
 			p.uiFixture.postForm(t, newClient(t), "/sign-in", p.uiFixture.origin(), bad(p, dana), nil)
-		}
-		if res := p.uiFixture.postForm(t, newClient(t), "/sign-in", p.uiFixture.origin(), p.formFor(dana), nil); res.StatusCode == http.StatusSeeOther {
-			t.Error("the private path accepted a locked account")
 		}
 		if res := p.do(t, http.MethodPost, "/sign-in", p.origin(), "", p.formFor(dana)); res.StatusCode != http.StatusSeeOther {
 			t.Errorf("public sign-in after private failures: %d, want 303", res.StatusCode)
+		}
+		if res := p.uiFixture.postForm(t, newClient(t), "/sign-in", p.uiFixture.origin(), p.formFor(dana), nil); res.StatusCode != http.StatusSeeOther {
+			t.Errorf("private sign-in after private failures: %d, want 303", res.StatusCode)
 		}
 	})
 }

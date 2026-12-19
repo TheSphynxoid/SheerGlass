@@ -85,7 +85,8 @@ type fixture struct {
 	node     *Client
 	nodeID   string
 	nodeTok  string
-	opts     Options // the server's, for reopened
+	opts     Options       // the server's, for reopened
+	waits    *attemptWaits // the sign-in attempts' waits, recorded in place of waited
 }
 
 func galerieSpec(t *testing.T) string {
@@ -159,6 +160,8 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	seedSettings(t, ss, st, conf.Settings)
 	opts := conf.Options
 	srv := New(opts)
+	waits := &attemptWaits{}
+	srv.Service().attemptClk = waits
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 
@@ -170,7 +173,7 @@ func newFixtureWith(t *testing.T, poll time.Duration, opt func(*fixtureConf)) *f
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, owner: testClient(t, hs.URL, ownerTok), opts: opts}
+	f := &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, owner: testClient(t, hs.URL, ownerTok), opts: opts, waits: waits}
 	reg, err := NewClient(hs.URL, "").Register(ctx, joinTok, NodeInfo{
 		Name: "box", Arch: "amd64", Location: "datacenter", Availability: "always-on", CPUs: 4, MemoryMB: 8192,
 	}, "")
@@ -210,9 +213,10 @@ func (f *fixture) reopened(t *testing.T, path string) *fixture {
 		opts.Cloudflare = newFakeCloudflare()
 	}
 	srv := New(opts)
+	srv.Service().attemptClk = f.waits
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
-	return &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, opts: opts,
+	return &fixture{st: st, log: log, vault: vault, settings: ss, holder: holder, srv: srv, http: hs, opts: opts, waits: f.waits,
 		owner: testClient(t, hs.URL, f.owner.Token), node: testClient(t, hs.URL, f.node.Token), nodeID: f.nodeID, nodeTok: f.nodeTok}
 }
 

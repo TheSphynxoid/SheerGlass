@@ -1561,7 +1561,7 @@ func (c *Client) SetOperator(ctx context.Context, account string, on bool, reaso
 	return err
 }
 
-// UnlockAccount lifts an account's sign-in lock, for reason.
+// UnlockAccount clears an account's failed sign-ins, for reason.
 func (c *Client) UnlockAccount(ctx context.Context, account, reason string) error {
 	_, err := c.do(ctx, http.MethodPost, "/v1/platform/accounts/"+seg(account)+"/unlock", c.Token,
 		AccountReasonRequest{Reason: reason}, nil)
