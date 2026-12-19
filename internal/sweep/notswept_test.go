@@ -112,6 +112,7 @@ var notSwept = []struct{ why, entries string }{
 		method Reauthenticate
 		method RotateTOTP
 		method ConfirmRotateTOTP
+		method ChangePassword
 		method ResetTOTP
 		method AcceptInvite
 		method JoinOrg
@@ -123,6 +124,7 @@ var notSwept = []struct{ why, entries string }{
 		route POST /v1/account/totp
 		route POST /v1/account/totp/rotate
 		route POST /v1/account/totp/rotate/confirm
+		route POST /v1/account/password
 		route PUT /v1/account/email
 		route POST /v1/invites/accept
 		route POST /v1/platform/accounts/{account}/reset-totp
