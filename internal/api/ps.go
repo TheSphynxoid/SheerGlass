@@ -150,6 +150,11 @@ func (s *Service) psRows(ctx context.Context, sc *store.Scoped, f PSFilter, org 
 		if f.App != "" && app != f.App {
 			continue
 		}
+		if c.Service == "" {
+			// The node's assignment no longer names it: an old copy, which
+			// the agent removes, and no service of any app.
+			continue
+		}
 		r := PSRow{Org: org, App: app, Service: c.Service, Container: c.Name, Node: names[c.NodeID], State: c.State}
 		if c.State == "running" && !c.StartedAt.IsZero() {
 			r.Up = max(now.Sub(c.StartedAt), 0).Round(time.Second).String()

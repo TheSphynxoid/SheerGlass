@@ -462,6 +462,9 @@ func (s *Service) platformNode(ctx context.Context, n store.Node, slugs map[stri
 		p.DockerSilent, p.Stale = true, true
 	}
 	p.Disks = platformDisks(rep.Disks)
+	// A container error is the apply's: the node's assignment is not all
+	// applied, and the changes after the failure wait.
+	p.blocked = !p.Stale && slices.ContainsFunc(rep.Containers, func(c ContainerState) bool { return c.Error != "" })
 	// What a container does now is known only from a fresh report, and
 	// whether one is missing only with the assignment.
 	if !p.Stale && asgErr == nil {
@@ -740,6 +743,10 @@ func (s *Service) platformAttention(o PlatformOverview, now time.Time) []Platfor
 		}
 		if n.DockerSilent {
 			add(AttentionNode, notify.Warning, n.Name, dockerSilentMessage(n))
+		}
+		if n.blocked {
+			add(AttentionNode, notify.Warning, n.Name, "node "+n.Name+": its assignment is not all applied; "+
+				"a container in it could not be applied, and the deploys to the node wait until it can be or it is removed")
 		}
 	}
 	switch o.SelfBackup.State {

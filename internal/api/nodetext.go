@@ -232,6 +232,13 @@ func takeContainerError(raw outsideText, s subject, names []string) string {
 	if text == "" {
 		return ""
 	}
+	if rest, ok := strings.CutPrefix(text, NotAppliedPrefix); ok {
+		why := takeContainerError(fromOutside(rest), s, names)
+		if why == "" {
+			why = reasonOther
+		}
+		return notAppliedYet + why
+	}
 	if m := containerPrefix.FindStringSubmatch(text); m != nil {
 		if m[1] != s.name && m[1] != s.prior {
 			return reasonOther

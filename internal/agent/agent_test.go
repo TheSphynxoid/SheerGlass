@@ -93,7 +93,8 @@ func (f *fakeRuntime) Apply(_ context.Context, a *model.Assignment) (runtime.Rep
 	defer f.mu.Unlock()
 	f.applied = append(f.applied, a.Generation)
 	if f.applyErr != nil {
-		return runtime.Report{}, f.applyErr
+		// As the driver does: what runs is observed after a failure too.
+		return runtime.Report{Containers: append([]runtime.Observed(nil), f.running...)}, f.applyErr
 	}
 	f.running = nil
 	for _, c := range a.Containers {

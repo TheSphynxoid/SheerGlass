@@ -587,6 +587,13 @@ type ContainerState struct {
 	FinishedAt time.Time `json:"finished_at,omitzero"`
 }
 
+// NotAppliedPrefix begins the error an agent reports for a container that
+// runs without its assignment's config because the apply failed elsewhere
+// (another container's error, or the assignment's): the apply's error
+// follows it. The control plane keeps the deployment open, saying it is
+// not applied yet, rather than calling it done.
+const NotAppliedPrefix = "not applied: "
+
 // Event is something the agent wants the owner to know, e.g. a rejected
 // assignment.
 type Event struct {

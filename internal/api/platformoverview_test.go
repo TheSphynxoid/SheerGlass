@@ -1321,3 +1321,22 @@ func TestPlatformNodesHasFigures(t *testing.T) {
 		t.Errorf("nodes = %s", toJSON(t, ns))
 	}
 }
+
+// A node whose apply failed is named in the attention list: what it holds
+// back waits, and its deploys are not applied (A10). Its words name no
+// container, app or organisation.
+func TestPlatformBlockedNode(t *testing.T) {
+	f, clock := overviewFixture(t, nil)
+	now := clock.Now()
+	storeReport(t, f, overNode(t, f, "blocked", now), Report{Disks: disksAt(10, 10), Containers: []ContainerState{
+		{Name: "sg-abcdef-shop-web", State: StateRunning, Error: notAppliedYet + reasonOther},
+		{Name: "sg-zzzzzz-crm-db", State: StateRunning, Error: "The image is on this node, but this organisation's registry login gives no access to it."}}}, now)
+	storeReport(t, f, overNode(t, f, "fine", now), Report{Disks: disksAt(10, 10), Containers: []ContainerState{
+		{Name: "sg-abcdef-blog-site", State: StateRunning}}}, now)
+	o := overviewOf(t, f)
+	want := []string{"warning blocked: node blocked: its assignment is not all applied; " +
+		"a container in it could not be applied, and the deploys to the node wait until it can be or it is removed"}
+	if got := itemsOf(o, AttentionNode); !slices.Equal(got, want) {
+		t.Errorf("node items =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
