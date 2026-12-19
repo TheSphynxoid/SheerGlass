@@ -318,8 +318,9 @@ func crossesBoundary(values map[string]json.RawMessage) bool {
 // to another organisation (assignedZoneDropped), or a public.hostname
 // assigned to another organisation (KindConflict, naming none); and an
 // ingress.node or telemetry.node naming a registered node none of
-// whose name is granted to the default organisation (KindConflict: the
-// box's platform runs under its grant). cur is the snapshot the save
+// whose name is granted to the default organisation, or whose grant to it
+// awaits an owner's approval of the node's key (KindConflict: the box's
+// platform runs under its approved grant). cur is the snapshot the save
 // replaces, proposed the one it makes.
 func (s *Service) settingsBoundary(ctx context.Context, org string, values map[string]json.RawMessage, cur, proposed *settings.Snapshot) error {
 	def := s.settings.DefaultOrg()
@@ -377,6 +378,14 @@ func (s *Service) settingsBoundary(ctx context.Context, org string, values map[s
 			}
 		}
 		named := func(n store.Node) bool { return n.Name == k.node }
+		if i := slices.IndexFunc(granted, named); i >= 0 && granted[i].GrantHeld {
+			// The box's platform goes only where the grant is approved
+			// (platformGranted): saved now, it would leave the node it is
+			// on and run nowhere until the approval.
+			return serviceErr(KindConflict, "%s: node %s's grant to the default organisation awaits an owner's approval of its key; "+
+				"an owner of the default organisation approves it first (sheerglass nodes approve-key %s <key id>, or the Nodes page)",
+				k.key, k.node, k.node)
+		}
 		// A name no node has yet saves; it takes effect once a node of
 		// that name is granted to the default organisation (boxNodes).
 		if !slices.ContainsFunc(all, named) || slices.ContainsFunc(granted, named) {
@@ -639,11 +648,11 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 		}
 		return s.applyBackups(ctx, org, cur, dryRun)
 	case settings.GroupIngress:
-		return s.applyRecompose(ctx, org, old, cur, []string{old.Ingress.Node, cur.Ingress.Node}, dryRun)
+		return s.applyRecompose(ctx, org, "ingress.node", old, cur, []string{old.Ingress.Node, cur.Ingress.Node}, dryRun)
 	case settings.GroupPublic:
 		return s.applyPublic(ctx, org, old, cur, dryRun)
 	case settings.GroupTelemetry:
-		return s.applyRecompose(ctx, org, old, cur, []string{old.Telemetry.Node, cur.Telemetry.Node}, dryRun)
+		return s.applyRecompose(ctx, org, "telemetry.node", old, cur, []string{old.Telemetry.Node, cur.Telemetry.Node}, dryRun)
 	}
 	return applied{}, fmt.Errorf("settings: no apply for group %q", g)
 }
@@ -653,7 +662,10 @@ func (s *Service) applyGroup(ctx context.Context, org string, g settings.Group, 
 // with every organisation's apps on it and the box's platform. A dry run
 // composes under cur (org's settings) and rolls back. (A telemetry node that follows
 // the ingress node is the ingress node, so an Ingress save covers it.)
-func (s *Service) applyRecompose(ctx context.Context, org string, old, cur *settings.Snapshot, nodes []string, dryRun bool) (applied, error) {
+// When it recreates or removes containers of other organisations' apps,
+// its effects say so, and a save tells each of those organisations in its
+// own log (tellOtherOrgs); key names the saved group's node setting.
+func (s *Service) applyRecompose(ctx context.Context, org, key string, old, cur *settings.Snapshot, nodes []string, dryRun bool) (applied, error) {
 	var names []string
 	for _, n := range nodes {
 		if n != "" && !slices.Contains(names, n) {
@@ -691,6 +703,12 @@ func (s *Service) applyRecompose(ctx context.Context, org string, old, cur *sett
 	if len(nes) == 0 {
 		effects = append(effects, effectNoNode)
 	}
+	if line := othersEffect(org, nes); line != "" {
+		effects = append(effects, line)
+		if !dryRun {
+			s.tellOtherOrgs(ctx, org, key, nes)
+		}
+	}
 	if n := cur.Telemetry.Node; n != "" && n != old.Telemetry.Node {
 		effects = append(effects, fmt.Sprintf("Apps on %s get the telemetry env at their next deploy.", n))
 	}
@@ -698,6 +716,54 @@ func (s *Service) applyRecompose(ctx context.Context, org string, old, cur *sett
 		effects = append(effects, effectTunnel)
 	}
 	return applied{effects: effects}, nil
+}
+
+// othersEffect is the effect line of a recompose, saved by org, that
+// recreates or removes containers of other organisations' apps (nes's
+// others), or "" when it touches none: how many, of how many
+// organisations, and that each is told in its log.
+func othersEffect(org string, nes []NodeEffect) string {
+	containers, orgs := 0, map[string]bool{}
+	for _, e := range nes {
+		for o, cs := range e.others {
+			if o != org {
+				containers += len(cs)
+				orgs[o] = true
+			}
+		}
+	}
+	if containers == 0 {
+		return ""
+	}
+	whose := "1 other organisation's apps"
+	if len(orgs) > 1 {
+		whose = fmt.Sprintf("%d other organisations' apps", len(orgs))
+	}
+	return fmt.Sprintf("This restarts %s of %s, once: each organisation is told in its audit log (node.platform_recompose).",
+		plural(containers, "container"), whose)
+}
+
+// tellOtherOrgs writes node.platform_recompose to the log of each
+// organisation other than org whose containers nes recreates or removes,
+// one entry per node, as the box (no person of another organisation is
+// named): the setting key that caused it, and that organisation's own
+// containers alone. The change is made: a failed append is logged.
+func (s *Service) tellOtherOrgs(ctx context.Context, org, key string, nes []NodeEffect) {
+	for _, e := range nes {
+		others := slices.Sorted(maps.Keys(e.others))
+		for _, o := range others {
+			if o == org {
+				continue
+			}
+			cs := slices.Clone(e.others[o])
+			slices.Sort(cs)
+			if _, err := s.log.Append(ctx, audit.Entry{OrgID: o, Actor: actorBox, Action: "node.platform_recompose", Target: e.Node,
+				Data: map[string]any{"setting": key, "containers": cs,
+					"why": "the box's settings (" + key + ") changed, and a node's containers are set as one, so these restart once"}}); err != nil {
+				log.Printf("sheerglassd: api: audit node.platform_recompose on %s: %v", e.Node, err)
+			}
+		}
+	}
 }
 
 // applyBackups restarts the control plane's backup on cur's schedule (the

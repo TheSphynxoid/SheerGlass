@@ -2970,10 +2970,16 @@ the default organisation's: another organisation's `cloudflare.zones` save
 is refused unless it is empty (an empty save clears zones it listed
 before), and the default organisation is refused a zone another
 organisation still lists. `ingress.node` and `telemetry.node` must name a
-node the default organisation is granted; a name no node has yet saves, and
-takes effect only once a node of that name is granted to the default
-organisation (a node of that name registered under another organisation's
-join token never runs the box's platform).
+node the default organisation is granted, and whose grant doesn't await an
+owner's approval of the node's key (`sheerglass nodes approve-key`); a name no
+node has yet saves, and takes effect only once a node of that name is granted
+to the default organisation (a node of that name registered under another
+organisation's join token never runs the box's platform). A node's containers
+are set as one, so moving the ingress or telemetry can restart other
+organisations' containers on the nodes it leaves or reaches: the plan
+(`--dry-run`) says how many, and each of those organisations finds
+`node.platform_recompose` in its audit log, naming the node, the setting and
+its own containers.
 
 **Upgrading to v0.16.0 (Cloudflare is the default organisation's).** Until
 organisations have tunnels of their own, only the default organisation

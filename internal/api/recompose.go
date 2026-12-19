@@ -33,6 +33,10 @@ type NodeEffect struct {
 	// raised: the recompose stored a new assignment (its generation
 	// raised).
 	raised bool
+	// others is the recreated and removed containers of apps (never the
+	// box's platform), by the organisation their sheerglass.org label
+	// names: a settings save tells each organisation but its own.
+	others map[string][]string
 }
 
 // Text describes e in one line: "Recreates sg-caddy on box.", "Starts
@@ -58,6 +62,19 @@ func (e NodeEffect) Text() string {
 		return fmt.Sprintf("No containers change on %s.", e.Node)
 	}
 	return strings.Join(parts, " ")
+}
+
+// noteOther adds c to e.others under its organisation, unless it is one of
+// the box's platform containers or names none.
+func (e *NodeEffect) noteOther(c model.Container) {
+	o := c.Labels[resolve.LabelOrg]
+	if o == "" || c.Labels[resolve.LabelApp] == resolve.PlatformApp {
+		return
+	}
+	if e.others == nil {
+		e.others = map[string][]string{}
+	}
+	e.others[o] = append(e.others[o], c.Name)
 }
 
 // joinAnd joins words as "a, b and c".
@@ -273,11 +290,13 @@ func diffAssignments(node string, old, a *model.Assignment) (NodeEffect, error) 
 			e.Started = append(e.Started, c.Name)
 		case h != c.ConfigHash:
 			e.Recreated = append(e.Recreated, c.Name)
+			e.noteOther(c)
 		}
 	}
 	for _, c := range old.Containers {
 		if !seen[c.Name] {
 			e.Removed = append(e.Removed, c.Name)
+			e.noteOther(c)
 		}
 	}
 	for _, p := range []struct {

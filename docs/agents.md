@@ -2189,6 +2189,12 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
   work finish (or stop the run), then revoke. The default organisation's
   grant of the box's ingress node (`ingress.node`) or telemetry node
   (`telemetry.node`) is never revoked: they carry the box's platform.
+  Neither setting may name a node whose grant awaits an owner's approval of
+  its key (409). Moving either can restart other organisations' containers
+  on the nodes it leaves or reaches: the plan says how many, and each such
+  organisation finds `node.platform_recompose` in its own log, with the
+  node, the setting and its own containers; when you see one, nothing of
+  yours changed but a restart.
   `orgs delete` of an organisation that still shares a node names the
   revoke that takes it away. A deploy that loses its
   grant while it runs is refused ("deploy again") and stores nothing.
