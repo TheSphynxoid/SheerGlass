@@ -34,7 +34,7 @@ func TestStaleSkipsRunContainers(t *testing.T) {
 		summary("sg-shop-web", managedLabels, container.StateRunning),
 		summary("sg-shop-old", managedLabels, container.StateExited),
 		summary("sg-shop_run_0a1b", runLabels, container.StateRunning),
-		summary("sg-shop_run_0a1c", runLabels, container.StateExited),
+		summary("sg-shop_run_0a1c", map[string]string{resolve.LabelManaged: "true", resolve.LabelRun: "rn-0a1c", resolve.LabelApp: "shop"}, container.StateExited),
 	}
 	got := stale(cs, []model.Container{{Name: "sg-shop-web"}}, nil, nil)
 	if len(got) != 1 || containerName(got[0]) != "sg-shop-old" {
@@ -42,7 +42,7 @@ func TestStaleSkipsRunContainers(t *testing.T) {
 	}
 	// An assignment with no containers at all still leaves runs alone.
 	for _, s := range stale(cs, nil, nil, nil) {
-		if isRun(s.Labels) {
+		if isRunContainer(s) {
 			t.Fatalf("stale lists run container %s", containerName(s))
 		}
 	}
@@ -57,12 +57,11 @@ func TestNameConflictsIgnoresRunContainers(t *testing.T) {
 	if err := nameConflicts(a, cs, nil, nil); err != nil {
 		t.Fatalf("a run container beside the service is not a conflict: %v", err)
 	}
-	// A run container is never taken over as the service container of the
-	// same name: it is reported, not replaced.
+	// A container under the service's name is never a run, whatever labels
+	// its image gave it: it is the service's own container, no conflict.
 	cs = []container.Summary{summary("sg-shop-web", runLabels, container.StateRunning)}
-	err := nameConflicts(a, cs, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "sg-shop-web") {
-		t.Fatalf("err = %v, want a conflict naming sg-shop-web", err)
+	if err := nameConflicts(a, cs, nil, nil); err != nil {
+		t.Fatalf("the service's container with an image's run label: %v", err)
 	}
 }
 
@@ -390,7 +389,7 @@ func TestRunContainerConfig(t *testing.T) {
 			t.Errorf("label %s = %q, want %q", k, cfg.Labels[k], v)
 		}
 	}
-	if _, ok := cfg.Labels[resolve.LabelConfigHash]; ok {
+	if cfg.Labels[resolve.LabelConfigHash] != "" {
 		t.Error("run container carries the service's config hash")
 	}
 	if hc.Memory != 128<<20 || hc.NanoCPUs != 5e8 {

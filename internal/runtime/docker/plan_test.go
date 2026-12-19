@@ -283,9 +283,9 @@ func TestLeftovers(t *testing.T) {
 		{"d: unmanaged with the label", []container.Summary{
 			summary("sg-a-web-next-deadbeef", map[string]string{resolve.LabelNextOf: "sg-a-web", resolve.LabelConfigHash: "h1"}, container.StateRunning),
 		}, nil, nil},
-		{"e: a run container", []container.Summary{
-			summary("sg-a-web-next-deadbeef", lab(resolve.LabelNextOf, "sg-a-web", resolve.LabelConfigHash, "h1", resolve.LabelRun, "r1"), container.StateRunning),
-		}, nil, nil},
+		{"e: a next whose image carries a run label is no run", []container.Summary{
+			summary("sg-a-web-next-deadbeef", lab(resolve.LabelNextOf, "sg-a-web", resolve.LabelConfigHash, "h1", resolve.LabelRun, "rn-1"), container.StateRunning),
+		}, map[string]string{"sg-a-web": "sg-a-web-next-deadbeef"}, nil},
 		{"f: next name without the label", []container.Summary{
 			summary("sg-a-web-next-deadbeef", lab(resolve.LabelConfigHash, "h1"), container.StateRunning),
 		}, nil, nil},

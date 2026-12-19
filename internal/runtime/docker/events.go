@@ -58,7 +58,7 @@ func (d *Driver) Watch(ctx context.Context, changed func()) error {
 
 // watched says whether m is an event Watch passes on.
 func watched(m events.Message, selector map[string]string) bool {
-	if m.Type != events.ContainerEventType || !isManaged(m.Actor.Attributes, selector) || isRun(m.Actor.Attributes) {
+	if m.Type != events.ContainerEventType || !isManaged(m.Actor.Attributes, selector) || isRun(m.Actor.Attributes["name"], m.Actor.Attributes) {
 		return false
 	}
 	switch m.Action {

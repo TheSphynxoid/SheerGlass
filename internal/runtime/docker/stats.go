@@ -23,13 +23,13 @@ func (d *Driver) Stats(ctx context.Context) ([]runtime.ContainerStats, error) {
 	for k, v := range d.Selector {
 		f.Add("label", k+"="+v)
 	}
-	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{Filters: f})
+	list, err := d.listContainers(ctx, client.ContainerListOptions{Filters: f})
 	if err != nil {
 		return nil, fmt.Errorf("list containers: %w", err)
 	}
 	var out []runtime.ContainerStats
 	for _, c := range list.Items {
-		if !isManaged(c.Labels, d.Selector) || isRun(c.Labels) {
+		if !isManaged(c.Labels, d.Selector) || isRunContainer(c) {
 			continue
 		}
 		s, err := d.statsOf(ctx, c)

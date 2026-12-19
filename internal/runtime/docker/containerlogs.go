@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -28,7 +29,7 @@ func (d *Driver) checkLogsReadable(name string, labels map[string]string) error 
 	if !isManaged(labels, d.Selector) {
 		return fmt.Errorf("logs of %s: not a managed container (label %s)", name, resolve.LabelManaged)
 	}
-	if isRun(labels) {
+	if isRun(name, labels) {
 		return fmt.Errorf("logs of %s: a run container", name)
 	}
 	return nil
@@ -76,7 +77,7 @@ func (d *Driver) copyLogs(ctx context.Context, name string, opts client.Containe
 	if cfg == nil {
 		return fmt.Errorf("logs of %s: no container config", name)
 	}
-	if err := d.checkLogsReadable(name, cfg.Labels); err != nil {
+	if err := d.checkLogsReadable(strings.TrimPrefix(ins.Container.Name, "/"), cfg.Labels); err != nil {
 		return err
 	}
 	rc, err := d.cli.ContainerLogs(ctx, ins.Container.ID, opts)
