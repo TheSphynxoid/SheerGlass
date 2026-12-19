@@ -91,6 +91,46 @@ func hashID(cookie string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ErrPasswordChanged is what SamePassword answers when the account's
+// password changed since its stamp was read.
+var ErrPasswordChanged = errors.New("session: the password changed meanwhile")
+
+// PasswordStamp is the password hash of the account of the session cookie
+// names, read in one transaction with the session: ErrPasswordChanged when
+// the session ended (a password change ends the account's other
+// sessions). A session made from it later checks it with SamePassword.
+func (s *Store) PasswordStamp(ctx context.Context, cookie string) (string, error) {
+	var stamp string
+	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		row, err := tx.SessionByHash(ctx, hashID(cookie))
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrPasswordChanged
+		}
+		if err != nil {
+			return err
+		}
+		acc, err := tx.Account(ctx, row.AccountID)
+		if err != nil {
+			return err
+		}
+		stamp = acc.Password
+		return nil
+	})
+	return stamp, err
+}
+
+// SamePassword is a check for Create: it refuses (ErrPasswordChanged) when
+// account's password is no longer stamp.
+func SamePassword(account, stamp string) func(context.Context, *store.Store) error {
+	return func(ctx context.Context, tx *store.Store) error {
+		acc, err := tx.Account(ctx, account)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && (stamp == "" || acc.Password != stamp)) {
+			return ErrPasswordChanged
+		}
+		return err
+	}
+}
+
 // uiCtx is ctx with the audit source ui: every session change comes from
 // the UI.
 func uiCtx(ctx context.Context) context.Context { return audit.WithSource(ctx, audit.SourceUI) }

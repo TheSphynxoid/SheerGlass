@@ -306,6 +306,9 @@ func (u *UI) accountPageWith(w http.ResponseWriter, r *http.Request, q *request,
 func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
 	var err error
 	var next *api.OrgView
+	// The next organisation's session is made only while the password is
+	// what it was here (a change ends this session and every other).
+	stamp, serr := u.sessions.PasswordStamp(r.Context(), q.cookie)
 	if formValue(r, "confirm") != "yes" {
 		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Tick the confirmation to leave. Nothing was changed."}
 	} else {
@@ -323,8 +326,11 @@ func (u *UI) leaveOrg(w http.ResponseWriter, r *http.Request, q *request) {
 		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n, nil) })
 		return
 	}
-	if next != nil {
-		cookie, cerr := u.sessions.Create(r.Context(), next.ID, q.sess.AccountID, q.actor.Name)
+	if u.afterOrgLeft != nil {
+		u.afterOrgLeft()
+	}
+	if next != nil && serr == nil {
+		cookie, cerr := u.sessions.Create(r.Context(), next.ID, q.sess.AccountID, q.actor.Name, session.SamePassword(q.sess.AccountID, stamp))
 		if cerr == nil {
 			setCookie(w, r, cookie, int(session.MaxAge.Seconds()))
 			redirect(w, r, "/")

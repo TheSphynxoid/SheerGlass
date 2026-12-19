@@ -321,8 +321,9 @@ func (s *Service) endSignInTokens(ctx context.Context, tx *store.Store, account,
 	return err
 }
 
-// endGrants ends, in tx, the account's agents' grants, naming each, or
-// with keep counts them.
+// endGrants ends, in tx, the account's agents' grants, naming each, and
+// denies its approved codes not redeemed yet; with keep it counts the
+// grants and leaves both.
 func endGrants(ctx context.Context, tx *store.Store, account string, keep bool, out *PasswordChanged) error {
 	gs, err := tx.AccountGrants(ctx, account)
 	if err != nil {
@@ -331,6 +332,10 @@ func endGrants(ctx context.Context, tx *store.Store, account string, keep bool, 
 	if keep {
 		out.GrantsKept = len(gs)
 		return nil
+	}
+	// A consent no agent redeemed yet would become a grant after the change.
+	if _, err := tx.DenyApprovedCodes(ctx, account); err != nil {
+		return err
 	}
 	for _, g := range gs {
 		e := EndedGrant{Agent: g.ClientID}

@@ -1145,8 +1145,9 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   change ends your *other* sessions and sign-in tokens, in every
   organisation (not the token or web session used), and the access you
   granted agents: the answer names each (`Ended the access of Claude Code
-  in acme`), and an agent then asks your person for access again.
-  `--keep-grants` keeps that access. It clears the account's counts of
+  in acme`), and an agent then asks your person for access again; an
+  approval it had not redeemed yet is denied too. `--keep-grants` keeps
+  both. It clears the account's counts of
   failures, and keeps the API tokens you created (a token named
   `signin ...` that was made by hand before v0.19.0 is one of them): the
   answer says how many still work and names `sheerglass tokens`,

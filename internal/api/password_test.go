@@ -673,3 +673,74 @@ func TestSignInUnderwayWhenThePasswordChanges(t *testing.T) {
 		t.Errorf("%d sign-in tokens after the change (%v), want none", after, err)
 	}
 }
+
+// approvedCode puts a device code and an authorisation code approved for
+// dana's agent and not yet redeemed, and returns their hashes.
+func (w *passwordWorld) approvedCodes(t *testing.T, tag string) []string {
+	t.Helper()
+	ctx := context.Background()
+	if err := w.f.st.PutOAuthClient(ctx, store.OAuthClient{ID: "client-1", Name: "Claude Code"}); err != nil && !errors.Is(err, store.ErrExists) {
+		t.Fatal(err)
+	}
+	dev, code := "dev-"+tag, "code-"+tag
+	if err := w.f.st.PutCode(ctx, store.OAuthCode{Hash: dev, Kind: "device", UserCodeHash: "u-" + tag, ClientID: "client-1",
+		Scopes: []string{"read"}, State: "pending", ExpiresAt: time.Now().Add(deviceTTL)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.f.st.ApproveCode(ctx, dev, org, w.id, []string{"read"}, nil, 3600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.f.st.PutCode(ctx, store.OAuthCode{Hash: code, Kind: "code", ClientID: "client-1", OrgID: org, AccountID: w.id,
+		Scopes: []string{"read"}, State: "approved", LifetimeS: 3600, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	return []string{dev, code}
+}
+
+// A code the person approved and the agent has not redeemed yet is no
+// grant: a password change or an authenticator replacement denies it, so
+// that it can't become one after.
+func TestApprovedCodesDieWithTheChange(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	state := func(h string) string {
+		c, err := w.f.st.CodeByHash(ctx, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.State
+	}
+	codes := w.approvedCodes(t, "a")
+	if _, err := w.change(w.actorA, danaPassword, w.code(), newPassword); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range codes {
+		if s := state(h); s != "denied" {
+			t.Errorf("password change: code %s is %s, want denied", h, s)
+		}
+	}
+	// Kept, with the grants, when asked.
+	kept := w.approvedCodes(t, "k")
+	if _, err := w.svc.ChangePassword(ctx, w.actorA, ChangePasswordBody{Password: newPassword, TOTP: w.code(), NewPassword: danaPassword, KeepGrants: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range kept {
+		if s := state(h); s != "approved" {
+			t.Errorf("keep_grants: code %s is %s, want approved", h, s)
+		}
+	}
+	// An authenticator replacement denies them too.
+	rotated := w.approvedCodes(t, "r")
+	uri, err := w.svc.RotateTOTP(ctx, w.actorA, danaPassword, w.code())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(uriSecret(t, uri), w.clock.Now())); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range rotated {
+		if s := state(h); s != "denied" {
+			t.Errorf("rotation: code %s is %s, want denied", h, s)
+		}
+	}
+}

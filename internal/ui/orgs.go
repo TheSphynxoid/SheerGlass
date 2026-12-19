@@ -58,6 +58,9 @@ func (u *UI) deleteOrg(w http.ResponseWriter, r *http.Request, q *request) {
 			next = &orgs[i]
 		}
 	}
+	// The next organisation's session is made only while the password is
+	// what it was here (a change ends this session and every other).
+	stamp, serr := u.sessions.PasswordStamp(ctx, q.cookie)
 	if slug == "" || formValue(r, "confirm") != slug {
 		err = &api.ServiceError{Kind: api.KindInvalid, Message: "Type the organisation's slug to delete it. Nothing was changed."}
 	} else {
@@ -67,8 +70,11 @@ func (u *UI) deleteOrg(w http.ResponseWriter, r *http.Request, q *request) {
 		u.refused(w, r, q, secAccount, err, func(code int, n *pages.Notice) { u.accountPageWith(w, r, q, code, n, nil) })
 		return
 	}
-	if next != nil {
-		cookie, cerr := u.sessions.Create(ctx, next.ID, q.sess.AccountID, q.actor.Name)
+	if u.afterOrgLeft != nil {
+		u.afterOrgLeft()
+	}
+	if next != nil && serr == nil {
+		cookie, cerr := u.sessions.Create(ctx, next.ID, q.sess.AccountID, q.actor.Name, session.SamePassword(q.sess.AccountID, stamp))
 		if cerr == nil {
 			setCookie(w, r, cookie, int(session.MaxAge.Seconds()))
 			redirect(w, r, "/")

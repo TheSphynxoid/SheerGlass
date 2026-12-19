@@ -206,6 +206,10 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		if err != nil {
 			return err
 		}
+		// And a consent no agent redeemed yet would become a grant after.
+		if _, err := tx.DenyApprovedCodes(ctx, acc.ID); err != nil {
+			return err
+		}
 		if integrationKept, err = tx.IntegrationTokensBy(ctx, acc.ID); err != nil {
 			return err
 		}

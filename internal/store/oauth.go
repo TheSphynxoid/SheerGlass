@@ -485,6 +485,13 @@ func (s *Store) ApproveCode(ctx context.Context, h, org, account string, scopes,
 	return nil
 }
 
+// DenyApprovedCodes denies an account's codes that a person approved and
+// no agent redeemed yet (no grant made from them), in every organisation,
+// and returns how many there were: they would otherwise become grants.
+func (s *Store) DenyApprovedCodes(ctx context.Context, account string) (int, error) {
+	return s.execCount(ctx, `UPDATE oauth_codes SET state='denied' WHERE account_id=? AND account_id<>'' AND state='approved' AND grant_id=''`, account)
+}
+
 // CountPendingDeviceCodes counts the device codes waiting for a person at
 // now: pending, unused and unexpired (what device authorisation caps).
 func (s *Store) CountPendingDeviceCodes(ctx context.Context, now time.Time) (int, error) {

@@ -63,7 +63,10 @@ type UI struct {
 	// series fetches the Overview's sparkline series; nil is the
 	// service's MetricsSeries (a test records what is asked).
 	series seriesFunc
-	verify verifyCache
+	// afterOrgLeft runs (tests) once leaving or deleting an organisation
+	// succeeded, before the next organisation's session is made.
+	afterOrgLeft func()
+	verify       verifyCache
 	// zonesTimeout bounds the zone picker's Cloudflare calls.
 	zonesTimeout time.Duration
 	// actorOf is who a session acts as: its account, with its role's perms

@@ -110,3 +110,42 @@ func TestChangePasswordKeepsGrantsWhenAsked(t *testing.T) {
 		t.Errorf("the grant ended: %v", err)
 	}
 }
+
+// Leaving or deleting an organisation starts a session in the next one only
+// while the password is the one it was when the request began: a change
+// that commits meanwhile ended every other session, and this one too.
+func TestNextOrgSessionDuringAPasswordChange(t *testing.T) {
+	for _, c := range []struct{ name, path, confirm string }{
+		{"leave", "/org/leave", "yes"},
+		{"delete", "/org/delete", "acme"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newUIFixture(t)
+			f.signIn(t)
+			ctx := context.Background()
+			f.account(t, "vera", api.RoleOwner) // a second owner, so dana may leave
+			if c.name == "leave" {
+				f.otherOrg(t, f.dana, "acme", "Acme")
+			} else if res := f.post(t, "/orgs", url.Values{"slug": {"acme"}, "name": {"Acme"}}); res.StatusCode != http.StatusSeeOther {
+				t.Fatalf("create: %d", res.StatusCode)
+			}
+			f.ui.afterOrgLeft = func() {
+				acc, err := f.st.Account(ctx, f.dana.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := f.st.SetAccountPassword(ctx, f.dana.ID, acc.Password, "$argon2id$changed"); err != nil || !ok {
+					t.Fatalf("change: %v %v", ok, err)
+				}
+			}
+			res := f.post(t, c.path, url.Values{"confirm": {c.confirm}})
+			if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/sign-in" {
+				t.Errorf("%s: %d to %q, want the sign-in", c.path, res.StatusCode, res.Header.Get("Location"))
+			}
+			var n int
+			if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE account_id=?`, f.dana.ID).Scan(&n); err != nil || n != 0 {
+				t.Errorf("%d sessions of dana (%v), want none", n, err)
+			}
+		})
+	}
+}
