@@ -11,14 +11,15 @@ import (
 )
 
 // recordingDown is a Checker whose server is down while down is true:
-// nothing answers, and nothing is recorded.
+// nothing answers, and nothing is recorded. While noRecord is true it
+// answers and records nothing.
 type recordingDown struct {
 	*fakeCheck
-	down bool
+	down, noRecord bool
 }
 
 func (r *recordingDown) Record(ctx context.Context, ev Event) error {
-	if r.down {
+	if r.down || r.noRecord {
 		return errors.New("connection refused")
 	}
 	return r.fakeCheck.Record(ctx, ev)
@@ -101,5 +102,38 @@ func TestRolledBackServerThatDoesNotStartIsNoFailedRollback(t *testing.T) {
 		if ev.Event == EventFailed {
 			t.Errorf("recorded again: %+v", ev)
 		}
+	}
+}
+
+// A rollback asked for later records first what the upgrade it rolls back
+// could not, then its own record, each once.
+func TestRollbackRecordsWhatTheUpgradeCouldNot(t *testing.T) {
+	b := newBox(t)
+	b.upgradeTo("v0.3.0", "\x7fELF v0.3.0")
+	chk := &recordingDown{fakeCheck: b.chk}
+	write(t, filepath.Join(b.stage, ServerBin), "\x7fELF v0.3.1")
+	u := b.upgrader(true, false)
+	u.Opts.Version = "v0.3.1"
+	b.chk.version = "v0.3.1"
+	u.Check = chk
+	b.sd.onStart = func() { chk.noRecord = true } // the new server takes no record
+	must(t, u.Run(context.Background()))
+	chk.noRecord = false
+	b.sd.onStart = nil
+	before := len(b.chk.events)
+	rp, err := u.PlanRollback("", true, false)
+	must(t, err)
+	must(t, u.Rollback(context.Background(), rp))
+	var got []string
+	for _, ev := range b.chk.events[before:] {
+		got = append(got, ev.Event)
+	}
+	if strings.Join(got, " ") != EventCompleted+" "+EventRolledBack {
+		t.Fatalf("recorded %v, want the upgrade's completion, then the rollback", got)
+	}
+	m, err := readManifest(rp.Dir)
+	must(t, err)
+	if len(m.Unrecorded) != 0 {
+		t.Errorf("still pending: %+v", m.Unrecorded)
 	}
 }

@@ -1704,8 +1704,14 @@ func (u *Upgrader) Rollback(ctx context.Context, rp *RollbackPlan) error {
 	} else {
 		u.logf("rolled back to %s from %s", orUnknown(m.From), rp.Dir)
 	}
-	u.record(ctx, u.Check, ev, m, rp.Dir)
+	// What earlier upgrades could not record goes first, this one's
+	// included: the log keeps their order. m then holds what is still
+	// pending, so that record keeps no record twice.
 	u.recordPending(ctx, u.Check)
+	if fresh, err := readManifest(rp.Dir); err == nil {
+		m.Unrecorded = fresh.Unrecorded
+	}
+	u.record(ctx, u.Check, ev, m, rp.Dir)
 	return err
 }
 
