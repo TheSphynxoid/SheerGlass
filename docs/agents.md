@@ -196,9 +196,10 @@ These come before everything else in this guide.
   `--secret`, or its service's own: its `secrets:` and env from a secret or
   a database url) needs `secrets.read` too, to start by hand and to read
   its output. A job started from its spec needs it only for the job's own
-  `secrets:`. A token has the permissions of its scopes within its
-  creator's access (see Token scopes below), and the legacy owner token of
-  an older box holds them all. A token without one gets 403 naming the
+  `secrets:`. A deployer can still make a deployed image read the app's
+  secrets (see "Permissions and roles" below). A token has the permissions
+  of its scopes within its creator's access (see Token scopes below), and
+  the legacy owner token of an older box holds them all. A token without one gets 403 naming the
   permission, and a refused change (anything beyond reading) is audited as
   `auth.refuse` with the route and the actor.
 - **An app is described by `sheerglass.yaml`** at the root of its repo:
@@ -1565,6 +1566,13 @@ Backups page sets a target's repository password, write-only.
   or deploying a spec with the same references is allowed. An owner or an
   admin deploys the spec that adds the reference; later deploys by a
   deployer may keep it.
+
+  A deployer can make the app's code read the secrets the app already has:
+  deploying runs the deployer's image with them, and its output reaches the
+  logs a deployer reads. The `secrets.read` that `run` needs is no boundary
+  against that. This is SheerGlass's current choice: deploying an app means
+  being trusted with its secrets, so give the deployer role (and a `deploy`
+  token) only to whoever may have them.
 - Token scopes. `read` carries a viewer's permissions and `logs.read`, which
   a token holds only when its creator's role has it (never a viewer's);
   `deploy` adds

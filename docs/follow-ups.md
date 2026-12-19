@@ -2241,3 +2241,23 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   can't change without recreating it, so turning it on would restart every
   app. Fix: set it for new containers, so it spreads as apps are redeployed.
 
+
+## Sign-in limits and upgrade records (v0.20.0)
+
+- **An account's wait slows each answer, not many at once.** Failures of an
+  account from anywhere make each of its answers wait up to 5 seconds, but
+  requests sent together each wait on their own; only the address limit (20
+  in 15 minutes, per /64 on the public listener) and the four hashing slots
+  bound how many guesses arrive from many addresses. Someone who has the
+  password and many addresses can try codes faster than one at a time. Fix:
+  limit the attempts on an account that are evaluated at once, without a
+  queue a stranger can fill.
+- **The account list doesn't show an account whose answers wait.** `platform
+  accounts` and the Accounts page show only a lock an older release set
+  (`locked_until`). Fix: show the end of the account's wait, from its count.
+- **`login_attempts` is never pruned.** Every address, pair and unknown name
+  keeps a row after its window ended. Fix: delete rows whose window ended a
+  day ago, now and then.
+- **An upgrade's outcome that no server took waits for the next upgrade or
+  rollback.** The release check every 6 hours runs as root too, and could
+  record it sooner. Fix: let `upgrade --check` record what is pending.

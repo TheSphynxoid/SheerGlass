@@ -799,6 +799,13 @@ the logs of at least one app, and a link to a log stream answers 403 as any
 missing permission does. Give a person who needs logs the deployer role. A
 viewer's token made before v0.19.0 is kept, and its log reads are refused.
 
+A **deployer** can make the app's code read the secrets the app already has:
+deploying runs the deployer's image with them, and its output reaches the logs
+a deployer reads. The `secrets.read` that `sheerglass run` needs for a service
+with secrets is no boundary against that. This is SheerGlass's current choice:
+deploying an app means being trusted with its secrets, so give the deployer
+role only to people who may have them.
+
 An **operator** account also sees a **Platform** group at the foot of the
 sidebar, under its own label: **Overview** (what needs attention, and every
 node's disks, memory and state: see "Looking after the nodes" below),
@@ -3677,7 +3684,13 @@ node. What can still be read, on purpose or for now:
   start, and tried again by later ones; "The first start of v0.20.0 takes
   longer"). Status warns until then (`scrub-pending`);
 - the node itself: once opened, the values are in Docker's container config
-  and the running processes' environment, as with any Docker host.
+  and the running processes' environment, as with any Docker host. Docker
+  writes that config file anew often, so the node's disk also keeps old
+  copies in freed blocks, of earlier values too: a changed or deleted secret
+  can still be read there by whoever reads the raw disk, until the blocks are
+  used again. Treat a node's disk as holding its apps' secrets, also after a
+  change; full-disk encryption on the node keeps them from a disk that is
+  taken.
 
 See [follow-ups.md](follow-ups.md#sealed-secrets-a-nodes-key).
 Keep `state.db` private as step 5 says.

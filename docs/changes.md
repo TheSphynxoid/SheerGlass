@@ -96,6 +96,19 @@ release you know. The whole story of a release is in
   release set). Rotating the authenticator, setting the email address and
   re-entering a code to approve refuse that one sign-in for 15 minutes
   after five wrong tries; sign in again.
+- `ingress.node` and `telemetry.node` are refused (409) for a node whose grant
+  to the default organisation awaits an owner's approval of its key. A save
+  of either that restarts other organisations' containers says how many in
+  its plan, and each of those organisations finds `node.platform_recompose`
+  in its audit log: a restart of its containers, nothing it changed.
+- A node whose key awaits an approval gets 409 with the reason on every
+  poll, never 500.
+- A failed upgrade's outcome (`upgrade.failed`, with `rolled_back` or
+  `rollback_failed`) reaches the audit log also when no server answered at the
+  time: the next upgrade or rollback records it first. "The rollback failed
+  too" means a release's files could not be put back; when they were and only
+  the previous server didn't start (a full disk, say), the upgrade says it
+  rolled back and that the server has not started yet.
 
 ## v0.19.1
 
