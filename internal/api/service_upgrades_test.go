@@ -52,3 +52,18 @@ func TestRecordUpgradeRefusesBadRecords(t *testing.T) {
 		t.Fatalf("%d bad records written", n)
 	}
 }
+
+// A record sent later than it happened says so, with when it happened.
+func TestLateUpgradeRecordSaysWhen(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 19, 0, 21, 0, 0, time.UTC)
+	if err := f.owner.RecordUpgrade(ctx, UpgradeRecord{Event: "failed", Node: "box1", Server: "rolled_back", Agent: "unchanged",
+		RecordedLate: true, HappenedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	es := auditActions(t, f, "upgrade.failed")
+	if len(es) != 1 || es[0].Data["recorded_late"] != true || es[0].Data["happened_at"] != "2026-12-19T00:21:00Z" {
+		t.Fatalf("entries %+v, want the late record with its time", es)
+	}
+}

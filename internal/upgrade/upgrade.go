@@ -101,6 +101,18 @@ type Event struct {
 	Server, Agent string // Part* outcomes; "" while unknown
 	Backup        string // the backup directory
 	Error         string
+	// At is when it happened, set when no server took it and it is kept
+	// for later (manifest.Unrecorded); the late record carries it.
+	At time.Time `json:",omitzero"`
+}
+
+// LateRecorder is a Checker that writes the server's audit log, and can
+// record there what an earlier run could not, with when it happened. Only
+// such a checker takes records off the manifests (recordPending): the
+// agent's self-upgrade, whose checker writes no audit log, leaves them for
+// the next server upgrade or rollback.
+type LateRecorder interface {
+	RecordLate(ctx context.Context, ev Event) error
 }
 
 // Systemd runs systemctl.
@@ -492,7 +504,14 @@ func (u *Upgrader) record(ctx context.Context, c Checker, ev Event, m *manifest,
 			u.logf("warning: could not record upgrade.%s in the audit log (%v); %s keeps it", ev.Event, err, LogName)
 			return
 		}
+		ev.At = u.Now().UTC()
 		m.Unrecorded = append(m.Unrecorded, ev)
+		if _, serr := os.Stat(dir); errors.Is(serr, os.ErrNotExist) {
+			// The copy aside is still being made: the manifest it writes
+			// at its end keeps the record.
+			u.logf("warning: could not record upgrade.%s in the audit log (%v); this upgrade's manifest keeps it for the next upgrade or rollback", ev.Event, err)
+			return
+		}
 		if werr := writeManifest(dir, m); werr != nil {
 			u.logf("warning: could not record upgrade.%s in the audit log (%v), nor keep it for later (%v); %s keeps it", ev.Event, err, werr, LogName)
 			return
@@ -505,9 +524,17 @@ func (u *Upgrader) record(ctx context.Context, c Checker, ev Event, m *manifest,
 
 // recordPending records, through c, the audit records that earlier upgrades
 // and rollbacks could not (their manifests' Unrecorded), oldest backup first,
-// and takes each off its manifest once recorded. It stops at the first that
-// c does not take: the rest wait for the next time. A failure is a warning.
+// each with when it happened and marked late (LateRecorder), and takes each
+// off its manifest once recorded. It stops at the first that c does not
+// take: the rest wait for the next time. A c that writes no audit log (no
+// LateRecorder: the agent's self-upgrade) records and takes off nothing. A
+// failure is a warning. A crash between a record and its manifest's write
+// sends that record again next time: twice, never lost.
 func (u *Upgrader) recordPending(ctx context.Context, c Checker) {
+	lr, ok := c.(LateRecorder)
+	if !ok {
+		return
+	}
 	ents, err := os.ReadDir(u.Paths.Backups)
 	if err != nil {
 		return
@@ -524,7 +551,7 @@ func (u *Upgrader) recordPending(ctx context.Context, c Checker) {
 		for len(m.Unrecorded) > 0 {
 			ev := m.Unrecorded[0]
 			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			err := c.Record(rctx, ev)
+			err := lr.RecordLate(rctx, ev)
 			cancel()
 			if err != nil {
 				u.logf("warning: the upgrade in %s still could not record upgrade.%s in the audit log (%v); the next upgrade or rollback tries again", dir, ev.Event, err)
@@ -1053,7 +1080,7 @@ func (u *Upgrader) upgradeServer(ctx context.Context, p *plan, dir string, m *ma
 		// Every file of the previous release is back: that is a rollback,
 		// whose server has not started yet (systemd goes on trying).
 		m.Server = PartRolledBack
-		return fmt.Errorf("server upgrade failed: %v; rolled back to the previous release from %s, but it has not started yet: %v; "+
+		return fmt.Errorf("server upgrade failed: %v; rolled back to the previous release from %s, but it hasn't started or answered its health check yet: %v; "+
 			"systemd tries again: on the box, systemctl status %s and journalctl -u %s say why (a full disk, say: free space)",
 			err, dir, down.err, units.Server, units.Server)
 	}
@@ -1360,7 +1387,7 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 type notStartedError struct{ err error }
 
 func (e *notStartedError) Error() string {
-	return "the previous server has not started: " + e.err.Error()
+	return "the previous server hasn't started or answered its health check: " + e.err.Error()
 }
 func (e *notStartedError) Unwrap() error { return e.err }
 
@@ -1642,6 +1669,7 @@ func needsRollback(part string) bool {
 // audit log.
 func (u *Upgrader) Rollback(ctx context.Context, rp *RollbackPlan) error {
 	u.defaults()
+	u.outcome = Outcome{}
 	if rp.Server {
 		if err := u.refuseRollbackDuringRotation(); err != nil {
 			return err
@@ -1678,7 +1706,7 @@ func (u *Upgrader) Rollback(ctx context.Context, rp *RollbackPlan) error {
 		var down *notStartedError
 		if err := u.rollbackServer(ctx, rp.Dir, m); errors.As(err, &down) {
 			m.Server = PartRolledBack
-			errs = append(errs, fmt.Errorf("server: the previous release is back, but it has not started yet: %v; "+
+			errs = append(errs, fmt.Errorf("server: the previous release is back, but it hasn't started or answered its health check yet: %v; "+
 				"systemd tries again: on the box, systemctl status %s and journalctl -u %s say why", down.err, units.Server, units.Server))
 		} else if err != nil {
 			m.Server = PartRollbackFailed
@@ -1712,6 +1740,10 @@ func (u *Upgrader) Rollback(ctx context.Context, rp *RollbackPlan) error {
 		m.Unrecorded = fresh.Unrecorded
 	}
 	u.record(ctx, u.Check, ev, m, rp.Dir)
+	// What the rollback did to each part, also when it returns an error: a
+	// server whose files are back but that hasn't started is rolled_back,
+	// and its caller still records the rollback (skip list, status).
+	u.outcome = Outcome{Backup: rp.Dir, Server: m.Server, Agent: m.Agent}
 	return err
 }
 

@@ -163,6 +163,9 @@ func TestKeyProblemNeverStopsAnUpgrade(t *testing.T) {
 			for _, e := range ents {
 				if e.Type().IsRegular() {
 					raw, err := os.ReadFile(filepath.Join(state, e.Name()))
+					if errors.Is(err, os.ErrNotExist) {
+						continue // SQLite's -shm, gone since the listing: it is made again
+					}
 					if err != nil {
 						t.Fatal(err)
 					}

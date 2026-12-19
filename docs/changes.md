@@ -109,7 +109,9 @@ release you know. The whole story of a release is in
   poll, never 500.
 - A failed upgrade's outcome (`upgrade.failed`, with `rolled_back` or
   `rollback_failed`) reaches the audit log also when no server answered at the
-  time: the next upgrade or rollback records it first. "The rollback failed
+  time: the next upgrade or rollback of the server records it first, marked
+  `recorded_late` with `happened_at` (to a server before v0.20.0, as a note at
+  the start of its error). "The rollback failed
   too" means a release's files could not be put back; when they were and only
   the previous server didn't start (a full disk, say), the upgrade says it
   rolled back and that the server has not started yet.

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -22,6 +23,12 @@ type UpgradeRecord struct {
 	Agent  string `json:"agent,omitempty"`
 	Backup string `json:"backup,omitempty"` // the backup directory on the box
 	Error  string `json:"error,omitempty"`
+	// RecordedLate: no server took the record when it happened (a full
+	// disk, say), and a later upgrade or rollback sends it; HappenedAt is
+	// when it happened. A server before v0.20.0 refuses both, and is sent
+	// the note in Error instead.
+	RecordedLate bool      `json:"recorded_late,omitempty"`
+	HappenedAt   time.Time `json:"happened_at,omitzero"`
 }
 
 var (
@@ -81,6 +88,12 @@ func upgradeData(rec *UpgradeRecord) (map[string]any, error) {
 		if v != "" {
 			data[k] = v
 		}
+	}
+	if rec.RecordedLate {
+		data["recorded_late"] = true
+	}
+	if !rec.HappenedAt.IsZero() {
+		data["happened_at"] = rec.HappenedAt.UTC().Format(time.RFC3339)
 	}
 	return data, nil
 }

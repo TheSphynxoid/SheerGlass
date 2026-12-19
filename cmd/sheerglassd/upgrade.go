@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -251,11 +252,20 @@ func runRollback(args []string, out io.Writer) error {
 		fmt.Fprintln(out, "Nothing was changed; run again with --yes to roll back.")
 		return nil
 	}
-	if err := u.Rollback(context.Background(), rp); err != nil {
-		return err
+	err = u.Rollback(context.Background(), rp)
+	if rollbackRecorded(rp, u.Outcome(), err) {
+		recordRollback(out, updateStateDir, rp.To, rp.From)
 	}
-	recordRollback(out, updateStateDir, rp.To, rp.From)
-	return nil
+	return err
+}
+
+// rollbackRecorded reports whether a rollback of rp that returned err with
+// outcome o is written to the skip list and the update status: when it
+// succeeded, and when it put the server's release back but that server
+// hasn't started yet (systemd goes on starting it; the automatic update
+// must not install the release rolled back from meanwhile).
+func rollbackRecorded(rp *upgrade.RollbackPlan, o upgrade.Outcome, err error) bool {
+	return err == nil || rp.Server && o.Server == upgrade.PartRolledBack
 }
 
 func orUnknown(v string) string {
@@ -430,8 +440,35 @@ func (a apiCheck) Server(ctx context.Context) (string, error) {
 }
 
 func (a apiCheck) Record(ctx context.Context, ev upgrade.Event) error {
-	return a.c.RecordUpgrade(ctx, api.UpgradeRecord{Event: ev.Event, Node: ev.Node, From: ev.From, To: ev.To,
-		Server: ev.Server, Agent: ev.Agent, Backup: ev.Backup, Error: ev.Error})
+	return a.c.RecordUpgrade(ctx, upgradeRecord(ev))
+}
+
+func upgradeRecord(ev upgrade.Event) api.UpgradeRecord {
+	return api.UpgradeRecord{Event: ev.Event, Node: ev.Node, From: ev.From, To: ev.To,
+		Server: ev.Server, Agent: ev.Agent, Backup: ev.Backup, Error: ev.Error}
+}
+
+// RecordLate records ev, which no server took when it happened, marked
+// late with when it happened. A server before v0.20.0 refuses those keys
+// (400): it is then sent the note at the start of the error text.
+func (a apiCheck) RecordLate(ctx context.Context, ev upgrade.Event) error {
+	rec := upgradeRecord(ev)
+	rec.RecordedLate, rec.HappenedAt = true, ev.At.UTC()
+	err := a.c.RecordUpgrade(ctx, rec)
+	var ae *api.Error
+	if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest {
+		return err
+	}
+	rec = upgradeRecord(ev)
+	note := "recorded late, by a later upgrade or rollback"
+	if !ev.At.IsZero() {
+		note += "; it happened at " + ev.At.UTC().Format(time.RFC3339)
+	}
+	if rec.Error != "" {
+		note += ": " + rec.Error
+	}
+	rec.Error = note
+	return a.c.RecordUpgrade(ctx, rec)
 }
 
 func (a apiCheck) NodeSeenSince(ctx context.Context, node string, t time.Time) error {

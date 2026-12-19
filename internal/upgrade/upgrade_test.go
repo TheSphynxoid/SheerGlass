@@ -63,7 +63,16 @@ type fakeCheck struct {
 	node    func(time.Time) error
 	nodes   []string
 	events  []Event
-	noAudit bool // the release predates upgrade records
+	late    []Event // those of events recorded late (RecordLate)
+	noAudit bool    // the release predates upgrade records
+}
+
+func (f *fakeCheck) RecordLate(ctx context.Context, ev Event) error {
+	if err := f.Record(ctx, ev); err != nil {
+		return err
+	}
+	f.late = append(f.late, ev)
+	return nil
 }
 
 func (f *fakeCheck) Record(_ context.Context, ev Event) error {
@@ -836,7 +845,7 @@ func TestRollbackAfterADoubleFailure(t *testing.T) {
 			if strings.HasPrefix(tc.name, "after") {
 				// Every file of v0.3.0 is back; only its start failed: a
 				// rollback, said as one, and nothing left to roll back.
-				if err == nil || strings.Contains(err.Error(), "the rollback failed too") || !strings.Contains(err.Error(), "has not started yet") {
+				if err == nil || strings.Contains(err.Error(), "the rollback failed too") || !strings.Contains(err.Error(), "hasn't started or answered its health check yet") {
 					t.Fatalf("err = %v", err)
 				}
 				if got := linkTarget(t, filepath.Join(b.paths.Bin, ServerBin)); got != filepath.Join(b.paths.Releases, "v0.3.0", ServerBin) {

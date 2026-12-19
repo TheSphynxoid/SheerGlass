@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/units"
 )
 
 // recordingDown is a Checker whose server is down while down is true:
@@ -23,6 +25,13 @@ func (r *recordingDown) Record(ctx context.Context, ev Event) error {
 		return errors.New("connection refused")
 	}
 	return r.fakeCheck.Record(ctx, ev)
+}
+
+func (r *recordingDown) RecordLate(ctx context.Context, ev Event) error {
+	if r.down || r.noRecord {
+		return errors.New("connection refused")
+	}
+	return r.fakeCheck.RecordLate(ctx, ev)
 }
 
 func (r *recordingDown) Server(ctx context.Context) (string, error) {
@@ -57,7 +66,7 @@ func TestRolledBackServerThatDoesNotStartIsNoFailedRollback(t *testing.T) {
 	u.Check = chk
 	err := u.Run(context.Background())
 	if err == nil || strings.Contains(err.Error(), "the rollback failed too") || !strings.Contains(err.Error(), "rolled back to the previous release") ||
-		!strings.Contains(err.Error(), "has not started") {
+		!strings.Contains(err.Error(), "hasn't started or answered its health check yet") {
 		t.Fatalf("err = %v, want a rollback whose server has not started", err)
 	}
 	if o := u.Outcome(); o.Server != PartRolledBack {
@@ -73,6 +82,7 @@ func TestRolledBackServerThatDoesNotStartIsNoFailedRollback(t *testing.T) {
 	}
 	// The disk is freed; systemd starts the previous server. The next
 	// upgrade records the outcome before anything else.
+	failedAt := time.Now()
 	chk.down = false
 	b.sd.onStart = nil
 	b.chk.server = func() error { return nil }
@@ -90,8 +100,12 @@ func TestRolledBackServerThatDoesNotStartIsNoFailedRollback(t *testing.T) {
 			break
 		}
 	}
-	if late == nil || late.Server != PartRolledBack || !strings.Contains(late.Error, "has not started") || late.Backup == "" {
+	if late == nil || late.Server != PartRolledBack || !strings.Contains(late.Error, "hasn't started") || late.Backup == "" {
 		t.Fatalf("events after the disk was freed: %+v, want the failed upgrade's outcome first", b.chk.events[before:])
+	}
+	// It was recorded as late, with when it happened.
+	if len(b.chk.late) != 1 || b.chk.late[0].Event != EventFailed || b.chk.late[0].At.IsZero() || b.chk.late[0].At.After(failedAt) {
+		t.Errorf("late records %+v, want the failure, with its time (before %v)", b.chk.late, failedAt)
 	}
 	// Recorded once: a third upgrade records it no more.
 	time.Sleep(1100 * time.Millisecond)
@@ -135,5 +149,85 @@ func TestRollbackRecordsWhatTheUpgradeCouldNot(t *testing.T) {
 	must(t, err)
 	if len(m.Unrecorded) != 0 {
 		t.Errorf("still pending: %+v", m.Unrecorded)
+	}
+}
+
+// auditless is a Checker that writes no audit log, as the agent's
+// self-upgrade's does: it has no RecordLate.
+type auditless struct{ c *fakeCheck }
+
+func (a auditless) Server(ctx context.Context) (string, error) { return a.c.Server(ctx) }
+func (a auditless) NodeSeenSince(ctx context.Context, n string, t time.Time) error {
+	return a.c.NodeSeenSince(ctx, n, t)
+}
+func (a auditless) Record(context.Context, Event) error { return nil }
+
+// An agent-only upgrade, through a checker that writes no audit log, never
+// takes a server upgrade's pending records off its manifest: the next
+// server upgrade records them.
+func TestAgentOnlyRunLeavesPendingRecords(t *testing.T) {
+	b := newBox(t)
+	chk := &recordingDown{fakeCheck: b.chk}
+	u := b.upgrader(true, false)
+	u.Check = chk
+	b.sd.onStart = func() { chk.noRecord = true } // the new server takes no record
+	must(t, u.Run(context.Background()))
+	chk.noRecord = false
+	b.sd.onStart = nil
+	dir := filepath.Join(b.paths.Backups, b.backups()[0])
+	m, err := readManifest(dir)
+	must(t, err)
+	if len(m.Unrecorded) != 1 || m.Unrecorded[0].Event != EventCompleted {
+		t.Fatalf("pending after the server upgrade: %+v", m.Unrecorded)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	write(t, filepath.Join(b.stage, AgentBin), "\x7fELF newer agent")
+	a := b.upgrader(false, true)
+	a.Check, a.Current = auditless{b.chk}, auditless{b.chk}
+	must(t, a.Run(context.Background()))
+	if m, err = readManifest(dir); err != nil || len(m.Unrecorded) != 1 {
+		t.Fatalf("after the agent's upgrade the pending records are %+v (%v), want the completion kept", m.Unrecorded, err)
+	}
+	if len(b.chk.late) != 0 {
+		t.Errorf("recorded late through a server checker: %+v", b.chk.late)
+	}
+}
+
+// A manual rollback whose server files are back but whose server hasn't
+// started says so in its outcome: rolled_back, so its caller still records
+// the rollback.
+func TestRollbackOutcomeWhenTheServerDoesNotStart(t *testing.T) {
+	b := newBox(t)
+	b.upgradeTo("v0.3.0", "\x7fELF v0.3.0")
+	b.upgradeTo("v0.3.1", "\x7fELF v0.3.1")
+	u := b.upgrader(true, false)
+	rp, err := u.PlanRollback("", true, false)
+	must(t, err)
+	b.sd.fail["start "+units.Server] = errors.New("job failed")
+	err = u.Rollback(context.Background(), rp)
+	if err == nil || !strings.Contains(err.Error(), "the previous release is back") {
+		t.Fatalf("err = %v", err)
+	}
+	if o := u.Outcome(); o.Server != PartRolledBack || o.Backup != rp.Dir {
+		t.Errorf("outcome %+v, want the server rolled back from %s", o, rp.Dir)
+	}
+}
+
+// The started record no server took is kept by the manifest the copy aside
+// writes at its end, and the log says so, not that it is lost.
+func TestStartedRecordKeptByTheCopyAside(t *testing.T) {
+	b := newBox(t)
+	chk := &recordingDown{fakeCheck: b.chk, noRecord: true}
+	var log bytes.Buffer
+	u := b.upgrader(true, false)
+	u.Check, u.Current, u.Log = chk, chk, &log
+	must(t, u.Run(context.Background()))
+	m, err := readManifest(filepath.Join(b.paths.Backups, b.backups()[0]))
+	must(t, err)
+	if len(m.Unrecorded) == 0 || m.Unrecorded[0].Event != EventStarted {
+		t.Fatalf("pending %+v, want the started record first", m.Unrecorded)
+	}
+	if strings.Contains(log.String(), "nor keep it for later") {
+		t.Errorf("the log says a kept record is lost:\n%s", log.String())
 	}
 }

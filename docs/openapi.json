@@ -3980,8 +3980,16 @@
             "description": "versions",
             "type": "string"
           },
+          "happened_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "node": {
             "type": "string"
+          },
+          "recorded_late": {
+            "description": "RecordedLate: no server took the record when it happened (a full disk, say), and a later upgrade or rollback sends it; HappenedAt is when it happened. A server before v0.20.0 refuses both, and is sent the note in Error instead.",
+            "type": "boolean"
           },
           "server": {
             "description": "upgrading, upgraded, unchanged, rolled_back, rollback_failed, not_attempted",
