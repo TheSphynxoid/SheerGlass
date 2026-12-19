@@ -95,7 +95,11 @@ release you know. The whole story of a release is in
   clears the failures counted for an account (and lifts a lock an older
   release set). Rotating the authenticator, setting the email address and
   re-entering a code to approve refuse that one sign-in for 15 minutes
-  after five wrong tries; sign in again.
+  after five wrong tries; sign in again. Ten wrong authenticator codes after
+  an account's right password, from any addresses, refuse that account's
+  code checks for 15 minutes and raise `account.codes_guessed` (a box event,
+  also mailed to the account): its password is known to someone. Tell your
+  person at once.
 - `ingress.node` and `telemetry.node` are refused (409) for a node whose grant
   to the default organisation awaits an owner's approval of its key. A save
   of either that restarts other organisations' containers says how many in

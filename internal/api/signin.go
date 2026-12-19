@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
+	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -37,7 +39,13 @@ import (
 //   - credentialLimitAfter failures of one signed-in credential (a session
 //     or a token re-proving its account) refuse that credential's checks
 //     for loginWindow; the account's other credentials and sign-ins are
-//     untouched.
+//     untouched;
+//   - codeLimitAfter wrong authenticator codes of one account after its
+//     right password, from anywhere, refuse its code checks for loginWindow
+//     from the last of them, and tell the operators and the account
+//     (account.codes_guessed): whoever sent them knows the password. Only
+//     the password's holder can move this count, so it keeps no stranger
+//     out. The code checks of one account run one at a time (checkCode).
 //
 // A success clears its pair's count and the account's.
 const (
@@ -48,6 +56,7 @@ const (
 	accountSlowAfter     = 5
 	accountDelayMax      = 5 * time.Second
 	credentialLimitAfter = 5
+	codeLimitAfter       = 10
 )
 
 // SignInTokenTTL is how long the token a sign-in returns works.
@@ -710,9 +719,12 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 		}
 		return refuse("totp not set up")
 	}
-	if ok, err := s.useCode(ctx, acc, req.TOTP, now); err != nil || !ok {
+	if ok, limited, err := s.checkCode(ctx, acc, req.TOTP, req.Addr, now); err != nil || !ok {
 		if err != nil {
 			return store.Account{}, "", err
+		}
+		if limited {
+			return refuse("codes limited")
 		}
 		return refuse("credentials")
 	}
@@ -759,6 +771,110 @@ func (s *Service) enrolTOTP(ctx context.Context, acc store.Account) (string, err
 		return "", fmt.Errorf("api: enrol TOTP: %w", err)
 	}
 	return identity.TOTPURI(acc.Name, secret), nil
+}
+
+// codeTurns gives each account's authenticator code checks one at a time
+// (checkCode), so that requests sent together are checked in turn.
+type codeTurns struct {
+	mu sync.Mutex
+	m  map[string]*codeTurn
+}
+
+type codeTurn struct {
+	ch    chan struct{} // holds one token while a check runs
+	users int           // waiting or checking; the turn goes when none is left
+}
+
+// take waits for account's turn, or until ctx ends; release gives it back.
+func (c *codeTurns) take(ctx context.Context, account string) (release func(), err error) {
+	c.mu.Lock()
+	if c.m == nil {
+		c.m = map[string]*codeTurn{}
+	}
+	t := c.m[account]
+	if t == nil {
+		t = &codeTurn{ch: make(chan struct{}, 1)}
+		c.m[account] = t
+	}
+	t.users++
+	c.mu.Unlock()
+	done := func() {
+		c.mu.Lock()
+		if t.users--; t.users == 0 {
+			delete(c.m, account)
+		}
+		c.mu.Unlock()
+	}
+	select {
+	case t.ch <- struct{}{}:
+	case <-ctx.Done():
+		done()
+		return nil, ctx.Err()
+	}
+	return func() { <-t.ch; done() }, nil
+}
+
+// codeKey is the key the wrong codes of an account whose password was
+// right are counted under, whatever the listener or address.
+func codeKey(accountID string) string { return "code:" + accountID }
+
+// checkCode checks code for acc at now, once acc's password was found
+// right, in acc's turn (codeTurns): counted under codeKey before it is
+// evaluated, refused unevaluated (limited) once codeLimitAfter are
+// counted in the window, and cleared by a right code. The wrong code that
+// reaches the limit is audited and raises account.codes_guessed
+// (codesGuessed); addr is where it came from ("" for a signed-in check).
+func (s *Service) checkCode(ctx context.Context, acc store.Account, code, addr string, now time.Time) (ok, limited bool, err error) {
+	release, err := s.codes.take(ctx, acc.ID)
+	if err != nil {
+		return false, false, err
+	}
+	defer release()
+	n, err := s.st.ReserveLoginAttempt(ctx, codeKey(acc.ID), now, loginWindow, codeLimitAfter)
+	if err != nil {
+		return false, false, fmt.Errorf("api: sign in: %w", err)
+	}
+	if n > codeLimitAfter {
+		return false, true, nil
+	}
+	if ok, err = s.useCode(ctx, acc, code, now); err != nil {
+		return false, false, err
+	}
+	if ok {
+		if err := s.st.ClearLoginFailures(ctx, codeKey(acc.ID)); err != nil {
+			return false, false, fmt.Errorf("api: sign in: %w", err)
+		}
+		return true, false, nil
+	}
+	if n == codeLimitAfter {
+		s.codesGuessed(ctx, acc, addr)
+	}
+	return false, false, nil
+}
+
+// codesGuessed records that acc's code checks are refused for loginWindow
+// after codeLimitAfter wrong codes that followed its right password:
+// account.codes_limited in the platform log, and account.codes_guessed to
+// the operators and, by email, to the account. Neither fails the sign-in.
+func (s *Service) codesGuessed(ctx context.Context, acc store.Account, addr string) {
+	data := map[string]any{"wrong_codes": codeLimitAfter, "refused_for": loginWindow.String()}
+	if addr != "" {
+		data["addr"] = addr
+	}
+	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actorAnonymous, Action: "account.codes_limited",
+		Target: acc.Name, Data: data}); err != nil {
+		log.Printf("sheerglassd: api: audit account.codes_limited for %s: %v", acc.Name, err)
+	}
+	from := ""
+	if addr != "" {
+		from = ", the last from " + addr
+	}
+	s.raise(ctx, nil, notify.Event{Kind: notify.CodesGuessed, Box: true, Subject: acc.Name, Link: "/platform/accounts",
+		Body: fmt.Sprintf("%d wrong authenticator codes followed the right password of account %s within %s%s. "+
+			"Its code checks are refused for %s; the right password and code work again after that. "+
+			"Whoever sent them knows the password: treat it as known. SheerGlass can't change a password yet, so an operator "+
+			"invites the person again under a new account and removes this one, and the person changes that password "+
+			"wherever else they used it.", codeLimitAfter, acc.Name, loginWindow, from, loginWindow)})
 }
 
 // useCode checks code against acc's seed at now and records its step, so

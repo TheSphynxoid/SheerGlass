@@ -2244,14 +2244,10 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## Sign-in limits and upgrade records (v0.20.0)
 
-- **An account's wait slows each answer, not many at once.** Failures of an
-  account from anywhere make each of its answers wait up to 5 seconds, but
-  requests sent together each wait on their own; only the address limit (20
-  in 15 minutes, per /64 on the public listener) and the four hashing slots
-  bound how many guesses arrive from many addresses. Someone who has the
-  password and many addresses can try codes faster than one at a time. Fix:
-  limit the attempts on an account that are evaluated at once, without a
-  queue a stranger can fill.
+- **A password can't be changed.** When `account.codes_guessed` says a
+  password is known, the only way to a new one is a new account (an invite)
+  and removing the old one. Fix: `sheerglass account password`, with the
+  current password and a code, ending the account's other sessions.
 - **The account list doesn't show an account whose answers wait.** `platform
   accounts` and the Accounts page show only a lock an older release set
   (`locked_until`). Fix: show the end of the account's wait, from its count.

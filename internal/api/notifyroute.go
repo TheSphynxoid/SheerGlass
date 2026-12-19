@@ -26,7 +26,8 @@ import (
 // organisation scope) who still read it (app.read on its app, or
 // org.read), and to the rule's channels. A box event goes to every
 // operator with a confirmed authenticator and to every box channel, and to
-// nothing of any organisation's.
+// nothing of any organisation's; account.codes_guessed also goes by email to
+// the account it is about.
 
 // routeBatch is the most events routed per pass, across organisations.
 const routeBatch = 200
@@ -386,6 +387,11 @@ func (s *Service) boxPlan(ctx context.Context, sc *store.Scoped, e notify.Event,
 		return plan, err
 	}
 	for _, a := range accs {
+		if e.Kind == notify.CodesGuessed && a.Name == e.Subject {
+			// The account the codes were guessed for is told too, by
+			// email (the box's inbox is the operators').
+			plan.email[a.ID] = true
+		}
 		if !a.Operator || a.TOTP != totpConfirmed {
 			continue
 		}

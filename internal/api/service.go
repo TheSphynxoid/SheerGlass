@@ -180,6 +180,7 @@ type Service struct {
 	clock        func() time.Time // Options.Now; nil means time.Now (now)
 	hashSem      chan struct{}    // argon2id slots (signin.go)
 	nameKey      [32]byte         // keys the counts of names no account has (unknownSubject); memory only
+	codes        codeTurns        // one authenticator code check at a time per account (checkCode)
 	// Counts, for tests: password checks (dummy ones included), checks of
 	// an account's own password, and password hashes.
 	pwChecks, pwEvaluated, pwHashes atomic.Int64

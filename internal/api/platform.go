@@ -315,7 +315,8 @@ func (s *Service) SetOperator(ctx context.Context, a Actor, account string, on b
 
 // UnlockAccount clears account's failed sign-ins, for reason: the
 // attempts counted under the account and under its pairs with an address
-// or a credential, so its answers stop waiting, and accounts.locked_until,
+// or a credential, so its answers stop waiting, its wrong codes (so its
+// code checks are no longer refused), and accounts.locked_until,
 // which only a release before v0.20.0 set. It needs PermOperator. Audited as account.unlock in the platform log.
 func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason string) error {
 	return s.accountWrite(ctx, a, account, reason, "account.unlock", func(tx *store.Store, acc store.Account, _ map[string]any) error {
@@ -323,6 +324,9 @@ func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason st
 			return err
 		}
 		if err := tx.ClearLoginFailuresUnder(ctx, "account:"+acc.ID); err != nil {
+			return err
+		}
+		if err := tx.ClearLoginFailures(ctx, codeKey(acc.ID)); err != nil {
 			return err
 		}
 		return tx.ClearLoginFailuresUnder(ctx, "account:public:"+acc.ID)

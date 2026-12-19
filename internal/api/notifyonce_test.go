@@ -262,6 +262,18 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 			watchAt(t, r.svc, now)
 		}}
 	}
+	// Ten wrong codes after the right password, twice (from two addresses):
+	// one message per account and window.
+	producers[notify.CodesGuessed] = func(t *testing.T) world {
+		r, _ := route(t)
+		acc, err := r.st.CreateAccount(ctx, "dana", "hash", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return world{r.fixture, func(n int, now time.Time) {
+			r.svc.codesGuessed(ctx, acc, "192.0.2."+strconv.Itoa(n))
+		}}
+	}
 	producers[notify.SecurityAffected] = security(false)
 	producers[notify.SecurityFixed] = security(true)
 	for _, k := range notify.Kinds() {

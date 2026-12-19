@@ -183,3 +183,132 @@ func TestSignedInChecksLimitTheCredentialOnly(t *testing.T) {
 		t.Fatalf("the other sign-in: %v", err)
 	}
 }
+
+// wrongCode is a six-digit code that is not secret's at now, nor at the
+// steps beside it.
+func wrongCode(secret []byte, now time.Time) string {
+	for _, c := range []string{"000000", "111111", "222222", "333333"} {
+		if c != totpAt(secret, now) && c != totpAt(secret, now.Add(-30*time.Second)) && c != totpAt(secret, now.Add(30*time.Second)) {
+			return c
+		}
+	}
+	panic("no wrong code")
+}
+
+// Someone who knows the password and sends wrong codes from many addresses
+// at once gets ten of them checked: then the account's code checks are
+// refused for 15 minutes from anywhere, the owner's right code included,
+// the operators and the account are told once, and after the window the
+// right password and code get in again.
+func TestCodeGuessesFromManyAddressesAreLimited(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleOwner)
+	bad := wrongCode(secret, clock.Now())
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: fmt.Sprintf("192.0.2.%d", i+1)})
+		}()
+	}
+	wg.Wait()
+	reasons := map[string]int{}
+	for _, e := range auditEntries(t, f, platformOrg, "signin.refuse") {
+		reasons[fmt.Sprint(e.Data["reason"])]++
+	}
+	if reasons["credentials"] != codeLimitAfter || reasons["codes limited"] != 40-codeLimitAfter {
+		t.Errorf("refusals by reason %v, want %d codes checked and the rest refused unchecked", reasons, codeLimitAfter)
+	}
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); !errors.Is(err, errNoToken) {
+		t.Fatalf("the right code within the window: %v, want refused", err)
+	}
+	if es := auditEntries(t, f, platformOrg, "account.codes_limited"); len(es) != 1 || es[0].Target != "dana" {
+		t.Errorf("account.codes_limited entries: %+v, want one for dana", es)
+	}
+	var n int
+	if err := store.Unscoped(f.st, "test: the event raised").QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM notify_events WHERE kind='account.codes_guessed' AND box=1 AND subject='dana'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d account.codes_guessed events (%v), want 1", n, err)
+	}
+	clock.Add(loginWindow)
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+		t.Fatalf("the right password and code after the window: %v", err)
+	}
+}
+
+// Without the password nobody moves the count of wrong codes: a stranger's
+// failures with any code leave the right password and code working at once.
+func TestStrangerCannotLimitTheCodes(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleOwner)
+	bad := wrongCode(secret, clock.Now())
+	for i := range 3 * codeLimitAfter {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: "not dana's password", TOTP: bad, Addr: fmt.Sprintf("192.0.2.%d", i%15+1)})
+	}
+	if n, err := f.st.ReserveLoginAttempt(ctx, codeKey(f.mustAccountID(t, "dana")), clock.Now(), loginWindow, 0); err != nil || n != 1 {
+		t.Errorf("the code count after a stranger's failures = %d (%v), want 1 (this probe)", n, err)
+	}
+	if err := f.st.ClearLoginFailures(ctx, codeKey(f.mustAccountID(t, "dana"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+		t.Fatalf("the owner after a stranger's failures: %v", err)
+	}
+	if es := auditEntries(t, f, platformOrg, "account.codes_limited"); len(es) != 0 {
+		t.Errorf("a stranger limited the codes: %+v", es)
+	}
+}
+
+func (f *fixture) mustAccountID(t *testing.T, name string) string {
+	t.Helper()
+	acc, err := f.st.AccountByName(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return acc.ID
+}
+
+// account.codes_guessed goes to the operators (box inbox and email) and, by
+// email, to the account it is about; to no other account.
+func TestCodesGuessedReachesTheAccountAndOperators(t *testing.T) {
+	r := newRouteFixture(t, nil)
+	ctx := context.Background()
+	op, err := r.st.CreateAccount(ctx, "olga", "hash", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.SetAccountTOTP(ctx, op.ID, totpConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	r.verify(t, op, "olga@example.net")
+	dana, err := r.st.CreateAccount(ctx, "dana", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.verify(t, dana, "dana@example.net")
+	erin, err := r.st.CreateAccount(ctx, "erin", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.verify(t, erin, "erin@example.net")
+	r.svc.codesGuessed(ctx, dana, "192.0.2.7")
+	routeAt(t, r.svc, r.t0)
+	got := r.pending(t, org)
+	slices.Sort(got)
+	want := []string{"email:" + dana.ID, "email:" + op.ID}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("deliveries %v, want %v", got, want)
+	}
+	if got := r.inbox(t, org, op.ID, true); !slices.Equal(got, []string{"account.codes_guessed:dana"}) {
+		t.Errorf("the operator's box inbox = %v", got)
+	}
+	if got := r.inbox(t, org, dana.ID, true); len(got) != 0 {
+		t.Errorf("dana's box inbox = %v (the box's inbox is the operators')", got)
+	}
+}

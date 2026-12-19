@@ -1187,7 +1187,13 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   password or code (rotating the authenticator, setting the email address,
   re-entering a code to approve) count the same way per sign-in: five
   failures refuse that sign-in's checks for 15 minutes, and a new sign-in
-  isn't refused. Invite codes tried with
+  isn't refused. Wrong authenticator codes after the account's right
+  password count on their own, from every address together, and are checked
+  one at a time: ten within 15 minutes refuse the account's code checks for
+  15 minutes from the last (the right code too), and tell the operators and
+  the account's verified email (`account.codes_guessed`, and
+  `account.codes_limited` in the `_platform` log). Only someone with the
+  password can cause it; treat the password as known. Invite codes tried with
   `accept-invite` count under the address the same way, and a code that is
   unknown, used or expired gets one answer (`invalid invite`). The server
   checks at most four passwords at a time. Sign-ins are audited in the
@@ -1885,6 +1891,7 @@ the platform").
 | `audit.box_accepted` | info | box | The same, once it is over. |
 | `node.key_changed` | warning | organisation | A node the organisation uses has a new key; each organisation granted it hears. Critical when it re-registered with a token of another organisation's, or an operator granted the organisation a node that another organisation's token registered, and this organisation's owners must approve the key (`sheerglass nodes approve-key`) before the node is sent anything of theirs. |
 | `encryption.scrub_pending` | warning | box | The state database still holds plain text from before v0.20.0: once a day until a start has scrubbed it. It says when a start tries again, the command that does it now, and how long the control plane then pauses (apps don't). Running it is your person's. |
+| `account.codes_guessed` | critical | box | Ten wrong authenticator codes followed an account's right password within 15 minutes: its code checks are refused for 15 minutes, and whoever sent them knows the password. Also mailed to the account itself. Tell your person at once; SheerGlass can't change a password yet. |
 | `upgrade.plain_backups` | warning | box | Older upgrade backups on the box still hold the state database as plain text with a copy of the master key: once, while they are there. `sudo sheerglassd check-recovery-key`, with the recovery key at hand, encrypts them; that is your person's to run. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 | `security.affected` | critical | box | The running version has a known security problem; one alert for each, whatever its severity, which the text names. |
@@ -2268,8 +2275,8 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
   for an account whose TOTP is not confirmed. Turning it off ends the
   account's platform tokens.
 - `unlock` clears an account's failed sign-ins, so its answers stop
-  waiting (failures never lock an account since v0.20.0; it also lifts a
-  lock an older release set).
+  waiting and its code checks are no longer refused (failures never lock an
+  account since v0.20.0; it also lifts a lock an older release set).
 - `reset-totp` deletes the account's authenticator seed and ends its
   tokens and web sessions in every organisation; the person then runs
   `login --confirm` (see Signing in).

@@ -27,7 +27,8 @@ const (
 
 // errSignInRefused is the CLI's word for the server's uniform 401.
 var errSignInRefused = errors.New("sign-in refused: wrong account name, password or code, or too many attempts " +
-	"from this address (20 failures refuse it for 15 minutes; failures never lock an account, they make its answers wait)")
+	"from this address (20 failures refuse it for 15 minutes; failures never lock an account, they make its answers wait), " +
+	"or 10 wrong codes after this account's right password (its codes are refused for 15 minutes, and its operators are told)")
 
 // prompter reads answers from stdin: a terminal without echo for secrets,
 // otherwise one line per answer. Prompts go to stderr.

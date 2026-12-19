@@ -62,6 +62,9 @@ const (
 	NodeKeyChanged    Kind = "node.key_changed"
 	PlainBackups      Kind = "upgrade.plain_backups"
 	ScrubPending      Kind = "encryption.scrub_pending"
+	// CodesGuessed: someone with an account's password got its
+	// authenticator code wrong too often (Subject: the account's name).
+	CodesGuessed Kind = "account.codes_guessed"
 )
 
 type kindInfo struct {
@@ -104,6 +107,7 @@ var kinds = []Kind{
 	SecurityAffected, SecurityFixed,
 	AuditBroken, AuditAccepted, AuditBoxBroken, AuditBoxAccepted,
 	NodeKeyChanged, PlainBackups, ScrubPending,
+	CodesGuessed,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -138,6 +142,9 @@ var kindTable = map[Kind]kindInfo{
 	PlainBackups: {severity: Warning, scope: ScopeBox, incident: true},
 	// Once a day while the old plain text is still in the database.
 	ScrubPending: {severity: Warning, scope: ScopeBox, incident: true, window: daily},
+	// Once per account and window: the operators, and the account itself
+	// by email (boxPlan).
+	CodesGuessed: {severity: Critical, scope: ScopeBox, window: window15},
 }
 
 // Kinds lists every kind, in the spec's order.
