@@ -710,7 +710,7 @@ func TestEveryEntryTextReaderFilters(t *testing.T) {
 		"renameGate":        "reads whether an upgrade completed; shows no entry",
 		"auditNamesState":   "reads its own app.names entries before writing one",
 		"keyRotations":      "reads node key changes for a warning naming the node; shows no entry",
-		"ownSignIn":         "reads the token.create entry of the caller's own sign-in; shows none",
+		"signInTokenIDs":    "reads the token.create entries of sign-ins, for their ids; shows none",
 		"madeOnPurpose":     "reads a refused deploy's deploy.failed marker; shows no entry",
 		"nameChanges":       "reads the former names in app.move and app.rename entries; shows no digest",
 		"movedAway":         "reads where moved apps went, from app.move and app.rename entries, for a reader of the whole log; shows no digest",

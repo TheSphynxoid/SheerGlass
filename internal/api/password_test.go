@@ -417,3 +417,77 @@ func TestCodesGuessedNamesThePasswordChange(t *testing.T) {
 		t.Errorf("the event's text still says a password can't be changed: %q", body)
 	}
 }
+
+// handMade are dana's tokens from tokens create: read-only, and limited to
+// one app. Neither is a sign-in.
+func (w *passwordWorld) handMade(t *testing.T) map[string]string {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := allApps(w.f.st, org).EnsureApp(ctx, "web"); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{"read-only": w.made}
+	tok, err := w.svc.CreateToken(ctx, w.actorA, TokenRequest{Name: "one-app", Scopes: []Scope{ScopeRead, ScopeDeploy}, Apps: []string{"web"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out["app-limited"] = tok
+	return out
+}
+
+// A token made with tokens create, whatever its scopes, is no sign-in: it
+// can change neither the password nor the authenticator, and its tries
+// count nothing.
+func TestHandMadeTokensChangeNoCredential(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	for name, tok := range w.handMade(t) {
+		a, err := w.svc.Authenticate(ctx, tok)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := w.change(a, danaPassword, w.code(), newPassword); kindOf(err) != KindForbidden || err == errPasswordRefused {
+			t.Errorf("%s: change password: %v", name, err)
+		}
+		if _, err := w.svc.RotateTOTP(ctx, a, danaPassword, w.code()); kindOf(err) != KindForbidden || err == errRotateRefused {
+			t.Errorf("%s: rotate: %v", name, err)
+		}
+		if _, err := w.svc.ConfirmRotateTOTP(ctx, a, w.code()); kindOf(err) != KindForbidden || err == errRotateRefused {
+			t.Errorf("%s: confirm rotation: %v", name, err)
+		}
+		cl := NewClient(w.f.http.URL, tok)
+		var ae *Error
+		if _, err := cl.ChangePassword(ctx, ChangePasswordBody{Password: danaPassword, TOTP: w.code(), NewPassword: newPassword}); !errors.As(err, &ae) || ae.Status != http.StatusForbidden {
+			t.Errorf("%s: POST /v1/account/password: %v", name, err)
+		}
+		if _, err := cl.RotateTOTP(ctx, danaPassword, w.code()); !errors.As(err, &ae) || ae.Status != http.StatusForbidden {
+			t.Errorf("%s: POST /v1/account/totp/rotate: %v", name, err)
+		}
+	}
+	for _, action := range []string{"account.password_change.refuse", "account.totp.rotate.refuse", "account.password_changed", "account.totp.rotate.start"} {
+		if es := auditEntries(t, w.f, platformOrg, action); len(es) != 0 {
+			t.Errorf("%d %s entries: a hand-made token's try was evaluated", len(es), action)
+		}
+	}
+	if !w.signsIn(t, danaPassword) {
+		t.Error("the password changed")
+	}
+}
+
+// An operator of no organisation changes their password with their
+// platform sign-in token.
+func TestPlatformSignInChangesItsPassword(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	_, secret := operatorAccount(t, w.f, w.clock, "olga")
+	status, raw := signInHTTP(t, w.f, "/v1/signin", SignInBody{Account: "olga", Password: danaPassword, TOTP: totpAt(secret, w.clock.Now())})
+	var resp SignInResponse
+	if status != http.StatusOK || json.Unmarshal(raw, &resp) != nil {
+		t.Fatalf("sign-in: %d %s", status, raw)
+	}
+	w.clock.Add(30 * time.Second)
+	cl := NewClient(w.f.http.URL, resp.Token)
+	if _, err := cl.ChangePassword(ctx, ChangePasswordBody{Password: danaPassword, TOTP: totpAt(secret, w.clock.Now()), NewPassword: newPassword}); err != nil {
+		t.Fatalf("an operator's platform sign-in: %v", err)
+	}
+}

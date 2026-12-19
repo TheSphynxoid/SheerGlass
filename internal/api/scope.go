@@ -84,7 +84,7 @@ var systemScopeCallers = map[string]string{
 	"Service.JoinOrg":              "an existing account joins the invite's organisation: no access of theirs exists there yet",
 	"Service.signInToken":          "sign-in reads the account's membership to build its access",
 	"Service.SwitchOrg":            "a switch writes the new sign-in in an organisation of the account's and revokes the old one in its own",
-	"Service.ownSignIn":            "a switch reads the token's own organisation's log for the sign-in that made it",
+	"Service.signInTokenIDs":       "a switch, a password change or an authenticator rotation reads a token's own organisation's log (or the platform log) for the sign-ins that made tokens",
 	"Service.requireMember":        "reads whether the caller is a member, the check that admits them",
 	"Service.PlatformOrgs":         "the operator's list of every organisation and its members (an operator route)",
 	"Service.platformNode":         "the operator's reads of the nodes count the apps of each organisation a node is granted to (operator routes)",

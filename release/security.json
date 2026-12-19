@@ -42,6 +42,16 @@
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-005",
+      "severity": "low",
+      "title": "A personal token made by hand could replace its account's authenticator",
+      "allows": "A personal API token made with tokens create, whatever its scopes or apps, could replace its account's authenticator, as only a sign-in should: whoever held such a token and also knew the account's password and a current code could do it, and each such token's tries at the password were counted apart from the sign-in's.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, keep personal tokens to what needs them and revoke the others (sheerglass tokens revoke <id>).",
+      "affected": [{"from": "v0.8.2", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
     }
   ]
 }

@@ -223,10 +223,13 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 }
 
 // rotatingAccount is the account a rotation step acts on: the actor's own,
-// reached by its own sign-in (not an integration, box or old owner token).
+// reached by its own sign-in (ownCredential: a sign-in token or a UI
+// session; not a token made with tokens create, nor an integration, box or
+// old owner token).
 func (s *Service) rotatingAccount(ctx context.Context, a Actor) (store.Account, error) {
-	if a.Account == "" || a.credential() == "" {
-		return store.Account{}, serviceErr(KindForbidden, "only your own sign-in (sheerglass login, or the web UI) can replace your authenticator")
+	if err := s.ownCredential(ctx, a, serviceErr(KindForbidden,
+		"only your own sign-in (sheerglass login, or the web UI) can replace your authenticator, not a token made with tokens create")); err != nil {
+		return store.Account{}, err
 	}
 	acc, err := s.st.Account(ctx, a.Account)
 	if errors.Is(err, store.ErrNotFound) {

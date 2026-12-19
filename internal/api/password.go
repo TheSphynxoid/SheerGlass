@@ -73,8 +73,9 @@ func (s *Service) ChangePassword(ctx context.Context, a Actor, req ChangePasswor
 		return PasswordChanged{}, err
 	}
 	ctx = a.with(ctx)
-	if a.Account == "" || a.credential() == "" {
-		return PasswordChanged{}, serviceErr(KindForbidden, "only your own sign-in (sheerglass login, or the web UI) can change your password")
+	if err := s.ownCredential(ctx, a, serviceErr(KindForbidden,
+		"only your own sign-in (sheerglass login, or the web UI) can change your password, not a token made with tokens create")); err != nil {
+		return PasswordChanged{}, err
 	}
 	if err := checkPassword(req.NewPassword); err != nil {
 		return PasswordChanged{}, err

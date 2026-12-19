@@ -38,7 +38,7 @@ func (s *Service) SwitchOrg(ctx context.Context, a Actor, slug string) (SignInRe
 		return SignInResponse{}, err
 	}
 	ctx = a.with(ctx)
-	old, err := s.ownSignIn(ctx, a)
+	old, err := s.ownSignIn(ctx, a, false)
 	if err != nil {
 		return SignInResponse{}, err
 	}
@@ -113,8 +113,10 @@ func (s *Service) SwitchOrg(ctx context.Context, a Actor, slug string) (SignInRe
 
 // ownSignIn is the token a acts with, if it is the person's own sign-in: a
 // personal token of a's account, for every app, whose making the audit log
-// of its organisation records as a sign-in's. Anything else is refused.
-func (s *Service) ownSignIn(ctx context.Context, a Actor) (store.APIToken, error) {
+// of its organisation records as a sign-in's. With platform, an operator's
+// platform sign-in token (of no organisation, recorded in the platform
+// log) is one too. Anything else is refused.
+func (s *Service) ownSignIn(ctx context.Context, a Actor, platform bool) (store.APIToken, error) {
 	if a.Account == "" || a.TokenHash == "" {
 		return store.APIToken{}, errNotOwnSignIn
 	}
@@ -126,21 +128,57 @@ func (s *Service) ownSignIn(ctx context.Context, a Actor) (store.APIToken, error
 		return store.APIToken{}, fmt.Errorf("api: switch organisation: %w", err)
 	}
 	if t.Kind != kindPersonal || t.AccountID != a.Account || t.CreatedBy != a.Account || t.Apps != nil ||
-		t.OrgID == "" || !strings.HasPrefix(t.Name, signInPrefix) || t.ExpiresAt.IsZero() {
+		(t.OrgID == "" && !platform) || !strings.HasPrefix(t.Name, signInPrefix) || t.ExpiresAt.IsZero() {
 		return store.APIToken{}, errNotOwnSignIn
 	}
-	es, err := s.log.List(ctx, s.systemScope(t.OrgID), audit.Filter{Action: "token.create"})
+	ids, err := s.signInTokenIDs(ctx, t.OrgID)
 	if err != nil {
-		return store.APIToken{}, fmt.Errorf("api: switch organisation: %w", err)
+		return store.APIToken{}, err
 	}
-	if !slices.ContainsFunc(es, func(e audit.Entry) bool {
-		id, _ := e.Data["id"].(string)
-		signin, _ := e.Data["signin"].(bool)
-		return id == t.ID && signin
-	}) {
+	if !ids[t.ID] {
 		return store.APIToken{}, errNotOwnSignIn
 	}
 	return t, nil
+}
+
+// signInTokenIDs are the ids of the tokens that the audit log of org (""
+// for the platform log) records as made by a sign-in: a token whose name
+// begins with signInPrefix and is not among them was made by hand, before
+// CreateToken refused that prefix.
+func (s *Service) signInTokenIDs(ctx context.Context, org string) (map[string]bool, error) {
+	if org == "" {
+		org = platformOrg
+	}
+	es, err := s.log.List(ctx, s.systemScope(org), audit.Filter{Action: "token.create"})
+	if err != nil {
+		return nil, fmt.Errorf("api: the sign-in tokens' records: %w", err)
+	}
+	ids := map[string]bool{}
+	for _, e := range es {
+		id, _ := e.Data["id"].(string)
+		if signin, _ := e.Data["signin"].(bool); signin && id != "" {
+			ids[id] = true
+		}
+	}
+	return ids, nil
+}
+
+// ownCredential refuses, with refusal, anything a acts with but the
+// person's own sign-in: a UI session, or a sign-in token (ownSignIn, an
+// operator's platform one included). A token made with tokens create is
+// none, whatever its scopes.
+func (s *Service) ownCredential(ctx context.Context, a Actor, refusal error) error {
+	if a.Account == "" {
+		return refusal
+	}
+	if a.TokenHash == "" && a.SessionHash != "" {
+		return nil
+	}
+	_, err := s.ownSignIn(ctx, a, true)
+	if errors.Is(err, errNotOwnSignIn) {
+		return refusal
+	}
+	return err
 }
 
 // signInScopes are the scopes of a sign-in token of acc in own's

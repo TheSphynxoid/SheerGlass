@@ -1113,8 +1113,9 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   sessions and sign-in tokens (not this token) and says how many
   integration tokens you created still work (they are not ended; review
   them with `sheerglass tokens`). Only your own sign-in can do it (a
-  sign-in token or the web UI's Account page, "Replace authenticator"),
-  not an integration, box or old owner token; the web UI needs an
+  token from `sheerglass login` or the web UI's Account page, "Replace
+  authenticator"), not a token from `tokens create` whatever its scopes
+  (403, since v0.20.0), nor an integration, box or old owner token; the web UI needs an
   organisation, the API does not. Wrong password or code, or too many
   attempts, is one refusal (403) and counts toward the account's
   five-failure lock. API: `POST /v1/account/totp/rotate` (body
@@ -1144,9 +1145,10 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   many tokens still work and names `sheerglass tokens`, `sheerglass grants`,
   `sheerglass tokens revoke <id>` and `sheerglass grants revoke <id>`.
   Review them after a password was known. Only your own sign-in can do it
-  (a sign-in token, a token from `tokens create`, or the web UI's Account
-  page, "Change password"), not an integration, box or old owner token, and
-  no operator changes another person's password. A verified address gets a
+  (a token from `sheerglass login`, an operator's platform one included, or
+  the web UI's Account page, "Change password"), not a token from `tokens
+  create` whatever its scopes (403), nor an integration, box or old owner
+  token, and no operator changes another person's password. A verified address gets a
   mail saying the password was changed. API: `POST /v1/account/password`
   (body `{"password":"...","totp":"123456","new_password":"..."}`, answers
   `{"sessions_ended":N,"sign_in_tokens_ended":N,"tokens_kept":N,"note":"..."}`).
