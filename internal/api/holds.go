@@ -624,7 +624,8 @@ func decider(a Actor, method, sessionHash string) error {
 // Reauthenticate proves the person at the session sessionHash holds their
 // authenticator: a current code, counted toward the sign-in limits as a
 // sign-in's are (five failures refuse this session's codes for 15
-// minutes), and never accepted twice. It records the time on the session,
+// minutes) and toward the account's wrong codes and their alert
+// (checkCode), and never accepted twice. It records the time on the session,
 // which covers approving for reauthFor. The code reaches no log,
 // error or audit entry.
 func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code string) error {
@@ -651,11 +652,16 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 	if !ok {
 		return refuse("limited", errReauthLocked)
 	}
-	good := false
+	good, codesLimited := false, false
 	if acc.TOTP == totpConfirmed {
-		if good, err = s.useCode(ctx, acc, code, now); err != nil {
+		// The code counts as a sign-in's does toward the account's wrong
+		// codes and their alert (checkCode).
+		if good, codesLimited, err = s.checkCode(ctx, acc, code, a.credential(), "", now); err != nil {
 			return err
 		}
+	}
+	if codesLimited {
+		return refuse("codes limited", errReauthLocked)
 	}
 	if !good {
 		return refuse("code", errReauthRefuse)

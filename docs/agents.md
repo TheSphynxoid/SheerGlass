@@ -1240,7 +1240,10 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   one address (or one sign-in) refuse that address's code checks for 15
   minutes from the last, and no one else's; the account's answers only
   wait, so the person's right password and code still get in from
-  elsewhere. The tenth of the account within 15 minutes, from anywhere,
+  elsewhere. A signed-in person's codes (setting the email address,
+  re-entering a code to approve, and with the password the rotation and the
+  password change) count among them too, per sign-in. The tenth of the
+  account within 15 minutes, from anywhere,
   tells the operators and the account's verified email
   (`account.codes_guessed`, and `account.codes_limited` in the `_platform`
   log). Only someone with the password can cause it; treat the password as

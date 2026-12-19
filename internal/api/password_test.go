@@ -878,3 +878,50 @@ func TestSignInUnderwayWhenEverySessionEnds(t *testing.T) {
 		})
 	}
 }
+
+// Wrong codes given to re-enter a code before approving count toward the
+// account's wrong codes as a sign-in's do: spread over several sessions,
+// each under its own limit, they add up to the account's alert. Each
+// session is still refused on its own after its five failures.
+func TestReauthWrongCodesAddUpToTheAccountsAlert(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	bad := wrongCode(w.secret, w.clock.Now())
+	var actors []Actor
+	for i := range 3 {
+		h := fmt.Sprintf("session-hash-%d", i)
+		if _, err := store.Unscoped(w.f.st, "test").ExecContext(ctx,
+			`INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`, org, h, 1, 1, w.id); err != nil {
+			t.Fatal(err)
+		}
+		a := w.actorUI
+		a.SessionHash = h
+		actors = append(actors, a)
+	}
+	for _, a := range actors {
+		for range credentialLimitAfter - 1 {
+			if err := w.svc.Reauthenticate(ctx, a, a.SessionHash, bad); err == nil {
+				t.Fatal("a wrong code was taken")
+			}
+		}
+	}
+	if n := codeCount(t, w.f, w.id, w.clock.Now()); n != 3*(credentialLimitAfter-1) {
+		t.Errorf("the account's wrong codes = %d, want %d", n, 3*(credentialLimitAfter-1))
+	}
+	if es := auditEntries(t, w.f, platformOrg, "account.codes_limited"); len(es) != 1 {
+		t.Errorf("account.codes_limited entries: %+v, want one", es)
+	}
+	var n int
+	if err := store.Unscoped(w.f.st, "test: the event raised").QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM notify_events WHERE kind='account.codes_guessed' AND box=1 AND subject='dana'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d account.codes_guessed events (%v), want 1", n, err)
+	}
+	// One session's fifth failure still refuses that session's codes.
+	_ = w.svc.Reauthenticate(ctx, actors[0], actors[0].SessionHash, bad)
+	if err := w.svc.Reauthenticate(ctx, actors[0], actors[0].SessionHash, w.code()); !errors.Is(err, errReauthLocked) {
+		t.Errorf("the limited session's right code: %v, want %v", err, errReauthLocked)
+	}
+	if err := w.svc.Reauthenticate(ctx, actors[1], actors[1].SessionHash, w.code()); err != nil {
+		t.Errorf("another session's right code: %v", err)
+	}
+}
