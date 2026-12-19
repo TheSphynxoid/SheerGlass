@@ -833,6 +833,17 @@ func TestRollbackAfterADoubleFailure(t *testing.T) {
 			u.Opts.Version = "v0.3.1"
 			b.chk.version = "v0.3.1"
 			err := u.Run(context.Background())
+			if strings.HasPrefix(tc.name, "after") {
+				// Every file of v0.3.0 is back; only its start failed: a
+				// rollback, said as one, and nothing left to roll back.
+				if err == nil || strings.Contains(err.Error(), "the rollback failed too") || !strings.Contains(err.Error(), "has not started yet") {
+					t.Fatalf("err = %v", err)
+				}
+				if got := linkTarget(t, filepath.Join(b.paths.Bin, ServerBin)); got != filepath.Join(b.paths.Releases, "v0.3.0", ServerBin) {
+					t.Fatalf("sheerglassd -> %s", got)
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), "the rollback failed too") {
 				t.Fatalf("err = %v", err)
 			}

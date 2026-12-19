@@ -254,6 +254,10 @@ type manifest struct {
 	// Warnings are problems that did not fail the upgrade (the update units
 	// could not be enabled, say).
 	Warnings []string `json:"warnings,omitempty"`
+	// Unrecorded are the audit records of this upgrade that no server took
+	// (none answered: a full disk, say), oldest first. The next upgrade or
+	// rollback records them before its own (recordPending).
+	Unrecorded []Event `json:"unrecorded,omitempty"`
 }
 
 func (m *manifest) has(list []string, name string) bool {
@@ -379,6 +383,13 @@ func (u *Upgrader) Run(ctx context.Context) error {
 	if err := u.checkCurrent(ctx, p); err != nil {
 		return err
 	}
+	// The running release answers: what earlier upgrades could not record
+	// goes into its log first.
+	current := u.Current
+	if current == nil {
+		current = u.Check
+	}
+	u.recordPending(ctx, current)
 	if p.server {
 		defer u.leaveWork(nil)
 		if err := u.prepareDB(ctx); err != nil {
@@ -469,16 +480,64 @@ func (u *Upgrader) finish(ctx context.Context, dir string, m *manifest, err erro
 }
 
 // record writes ev to the audit log through c. A failure is a warning: the
-// upgrade's own log keeps the record.
+// upgrade's own log keeps the record, and so does m (Unrecorded) when it has
+// a backup directory, for the next upgrade or rollback to record
+// (recordPending).
 func (u *Upgrader) record(ctx context.Context, c Checker, ev Event, m *manifest, dir string) {
 	ev.Node, ev.From, ev.To, ev.Backup = u.Opts.Node, m.From, m.To, dir
 	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := c.Record(rctx, ev); err != nil {
-		u.logf("warning: could not record upgrade.%s in the audit log (%v); %s keeps it", ev.Event, err, LogName)
+		if dir == "" {
+			u.logf("warning: could not record upgrade.%s in the audit log (%v); %s keeps it", ev.Event, err, LogName)
+			return
+		}
+		m.Unrecorded = append(m.Unrecorded, ev)
+		if werr := writeManifest(dir, m); werr != nil {
+			u.logf("warning: could not record upgrade.%s in the audit log (%v), nor keep it for later (%v); %s keeps it", ev.Event, err, werr, LogName)
+			return
+		}
+		u.logf("warning: could not record upgrade.%s in the audit log (%v); the next upgrade or rollback records it", ev.Event, err)
 		return
 	}
 	u.logf("recorded upgrade.%s in the audit log", ev.Event)
+}
+
+// recordPending records, through c, the audit records that earlier upgrades
+// and rollbacks could not (their manifests' Unrecorded), oldest backup first,
+// and takes each off its manifest once recorded. It stops at the first that
+// c does not take: the rest wait for the next time. A failure is a warning.
+func (u *Upgrader) recordPending(ctx context.Context, c Checker) {
+	ents, err := os.ReadDir(u.Paths.Backups)
+	if err != nil {
+		return
+	}
+	for _, e := range ents { // by name: by time
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(u.Paths.Backups, e.Name())
+		m, err := readManifest(dir)
+		if err != nil || len(m.Unrecorded) == 0 {
+			continue
+		}
+		for len(m.Unrecorded) > 0 {
+			ev := m.Unrecorded[0]
+			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			err := c.Record(rctx, ev)
+			cancel()
+			if err != nil {
+				u.logf("warning: the upgrade in %s still could not record upgrade.%s in the audit log (%v); the next upgrade or rollback tries again", dir, ev.Event, err)
+				return
+			}
+			m.Unrecorded = m.Unrecorded[1:]
+			if err := writeManifest(dir, m); err != nil {
+				u.logf("warning: recorded upgrade.%s of the upgrade in %s, but could not say so in its manifest: %v", ev.Event, dir, err)
+				return
+			}
+			u.logf("recorded upgrade.%s of the upgrade in %s in the audit log, which no server could take then", ev.Event, dir)
+		}
+	}
 }
 
 // releaseConfig writes release.yaml with the defaults when the box has
@@ -988,7 +1047,17 @@ func (u *Upgrader) upgradeServer(ctx context.Context, p *plan, dir string, m *ma
 		return nil
 	}
 	u.say("server: %v; rolling back", err)
-	if rerr := u.rollbackServer(ctx, dir, m); rerr != nil {
+	rerr := u.rollbackServer(ctx, dir, m)
+	var down *notStartedError
+	if errors.As(rerr, &down) {
+		// Every file of the previous release is back: that is a rollback,
+		// whose server has not started yet (systemd goes on trying).
+		m.Server = PartRolledBack
+		return fmt.Errorf("server upgrade failed: %v; rolled back to the previous release from %s, but it has not started yet: %v; "+
+			"systemd tries again: on the box, systemctl status %s and journalctl -u %s say why (a full disk, say: free space)",
+			err, dir, down.err, units.Server, units.Server)
+	}
+	if rerr != nil {
 		m.Server = PartRollbackFailed
 		return fmt.Errorf("server upgrade failed: %v; the rollback failed too: %v; "+
 			"run `sheerglass rollback --server-only` (on the box: sudo sheerglassd rollback --server-only), or restore by hand from %s (docs/install.md, Upgrading)", err, rerr, dir)
@@ -1272,14 +1341,28 @@ func (u *Upgrader) rollbackServer(ctx context.Context, dir string, m *manifest) 
 	}
 	u.lastStart = u.readProgress() // what the release that failed left there
 	if err := u.Systemd.Systemctl(ctx, "start", units.Server); err != nil {
-		return err
+		return &notStartedError{err}
 	}
 	c := u.Check
 	if r, ok := c.(RollbackChecker); ok {
 		c = r.AfterRollback()
 	}
-	return u.waitForServer(ctx, func() error { _, err := c.Server(ctx); return err })
+	if err := u.waitForServer(ctx, func() error { _, err := c.Server(ctx); return err }); err != nil {
+		return &notStartedError{err}
+	}
+	return nil
 }
+
+// notStartedError is a rollback of the server that put every file of the
+// previous release back, whose server then did not start or answer: no
+// failed rollback (the release is back, and systemd goes on starting it),
+// but no running server either.
+type notStartedError struct{ err error }
+
+func (e *notStartedError) Error() string {
+	return "the previous server has not started: " + e.err.Error()
+}
+func (e *notStartedError) Unwrap() error { return e.err }
 
 // RollbackChecker is a Checker that checks the server a rollback started apart:
 // the database of before the upgrade is back, so entries written since are gone
@@ -1592,7 +1675,12 @@ func (u *Upgrader) Rollback(ctx context.Context, rp *RollbackPlan) error {
 		} else {
 			u.logf("server: rolling back to %s (the upgrade never touched the database)", orUnknown(m.From))
 		}
-		if err := u.rollbackServer(ctx, rp.Dir, m); err != nil {
+		var down *notStartedError
+		if err := u.rollbackServer(ctx, rp.Dir, m); errors.As(err, &down) {
+			m.Server = PartRolledBack
+			errs = append(errs, fmt.Errorf("server: the previous release is back, but it has not started yet: %v; "+
+				"systemd tries again: on the box, systemctl status %s and journalctl -u %s say why", down.err, units.Server, units.Server))
+		} else if err != nil {
 			m.Server = PartRollbackFailed
 			errs = append(errs, fmt.Errorf("server: %w", err))
 		} else {
@@ -1617,6 +1705,7 @@ func (u *Upgrader) Rollback(ctx context.Context, rp *RollbackPlan) error {
 		u.logf("rolled back to %s from %s", orUnknown(m.From), rp.Dir)
 	}
 	u.record(ctx, u.Check, ev, m, rp.Dir)
+	u.recordPending(ctx, u.Check)
 	return err
 }
 
