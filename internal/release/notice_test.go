@@ -680,7 +680,7 @@ func TestFirstEntryWording(t *testing.T) {
 	wantAnswers(t, "the built-in list", mustParse(t, string(sheerglass.SecurityNotice)), "v0.5.0 not_affected",
 		"v0.7.0 affected SG-2026-002", "v0.12.0 affected SG-2026-002 SG-2026-004 SG-2026-005",
 		"v0.13.0 affected SG-2026-001 SG-2026-002 SG-2026-004 SG-2026-005", "v0.17.3 affected SG-2026-001 SG-2026-002 SG-2026-003 SG-2026-004 SG-2026-005",
-		"v0.17.4 affected SG-2026-002 SG-2026-003 SG-2026-004 SG-2026-005", "v0.18.0 affected SG-2026-002 SG-2026-003 SG-2026-004 SG-2026-005", "v0.20.0 not_affected")
+		"v0.17.4 affected SG-2026-002 SG-2026-003 SG-2026-004 SG-2026-005", "v0.18.0 affected SG-2026-002 SG-2026-003 SG-2026-004 SG-2026-005 SG-2026-006", "v0.20.0 not_affected")
 	doc, err := sheerglass.Docs.ReadFile("docs/releasing.md")
 	if err != nil {
 		t.Fatal(err)

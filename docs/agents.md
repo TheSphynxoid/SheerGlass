@@ -1181,8 +1181,10 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   ```
 
   `account email set` asks (never as an argument) for a code from your
-  authenticator, which counts toward the account's five-failure lock as a
-  sign-in does, then stores the address unverified and mails it a 6-digit
+  authenticator, checked as `account rotate-totp` checks one: a wrong one,
+  or too many attempts, is one refusal (403), five refuse this sign-in's
+  checks for 15 minutes, and the code counts toward the account's wrong
+  codes and their alert as a sign-in's does. It then stores the address unverified and mails it a 6-digit
   code: `Your SheerGlass verification code is <code>. It expires in 24
   hours.` When the public entry is on (`public.mode` not `off`) the mail
   also carries a link, `https://<public.hostname>/account/email/verify?token=...`,
@@ -1196,8 +1198,9 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   SMTP server (the default organisation's `smtp.*` settings); without one
   the change is refused (409, `the box has no SMTP server yet; an operator
   sets smtp.host in the default organisation's settings`) before the code
-  is used. Only your own sign-in can do this (a sign-in token or the web
-  UI), never an agent. API: `GET /v1/account/email` (answers
+  is used. Only your own sign-in can change it (a token from `sheerglass
+  login`, or the web UI), not a token from `tokens create` whatever its
+  scopes (403, since v0.20.0), and never an agent. API: `GET /v1/account/email` (answers
   `{"email":"...","verified":false,"pending":true,"prompt_dismissed":false}`),
   `PUT /v1/account/email` (body `{"email":"...","code":"123456"}`, 204) and
   `POST /v1/account/email/verify` (body `{"code":"123456"}` or

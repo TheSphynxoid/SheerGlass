@@ -111,6 +111,20 @@ func (w *emailWorld) set(t *testing.T, addr string) (code, token string) {
 	return cm[1], token
 }
 
+// codeCount is how many wrong codes of account id are counted in the
+// window at now (codeKey), without counting one more.
+func codeCount(t *testing.T, f *fixture, id string, now time.Time) int {
+	t.Helper()
+	n, err := f.st.ReserveLoginAttempt(context.Background(), codeKey(id), now, loginWindow, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.ReleaseLoginAttempt(context.Background(), codeKey(id)); err != nil {
+		t.Fatal(err)
+	}
+	return n - 1
+}
+
 func (w *emailWorld) view(t *testing.T) EmailView {
 	t.Helper()
 	v, err := w.svc.AccountEmail(context.Background(), w.dana)
@@ -131,6 +145,11 @@ func TestSetEmailNeedsCode(t *testing.T) {
 	}
 	if v := w.view(t); v.Email != "" || len(w.mails) != 0 {
 		t.Fatalf("after a refusal: %+v, %d mails", v, len(w.mails))
+	}
+	// The wrong code counts among the account's wrong codes, as a
+	// sign-in's after the right password does.
+	if n := codeCount(t, w.f, w.id, w.clock.Now()); n != 1 {
+		t.Errorf("the account's wrong codes after one through the email = %d, want 1", n)
 	}
 	// A code is good once.
 	good := w.code()

@@ -471,14 +471,24 @@ func TestHandMadeTokensChangeNoCredential(t *testing.T) {
 		if _, err := cl.RotateTOTP(ctx, danaPassword, w.code()); !errors.As(err, &ae) || ae.Status != http.StatusForbidden {
 			t.Errorf("%s: POST /v1/account/totp/rotate: %v", name, err)
 		}
+		if err := w.svc.SetAccountEmail(ctx, a, EmailRequest{Email: "", Code: w.code()}); kindOf(err) != KindForbidden || errors.Is(err, errEmailRefused) {
+			t.Errorf("%s: set email: %v", name, err)
+		}
+		if err := cl.SetAccountEmail(ctx, EmailRequest{Email: "", Code: w.code()}); !errors.As(err, &ae) || ae.Status != http.StatusForbidden {
+			t.Errorf("%s: PUT /v1/account/email: %v", name, err)
+		}
 	}
-	for _, action := range []string{"account.password_change.refuse", "account.totp.rotate.refuse", "account.password_changed", "account.totp.rotate.start"} {
+	for _, action := range []string{"account.password_change.refuse", "account.totp.rotate.refuse", "account.password_changed", "account.totp.rotate.start",
+		"account.email_set.refuse", "account.email_set"} {
 		if es := auditEntries(t, w.f, platformOrg, action); len(es) != 0 {
 			t.Errorf("%d %s entries: a hand-made token's try was evaluated", len(es), action)
 		}
 	}
 	if !w.signsIn(t, danaPassword) {
 		t.Error("the password changed")
+	}
+	if acc, err := w.f.st.Account(ctx, w.id); err != nil || acc.Email != "dana@example.net" {
+		t.Errorf("the address = %q (%v)", acc.Email, err)
 	}
 }
 

@@ -52,6 +52,16 @@
       "affected": [{"from": "v0.8.2", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-006",
+      "severity": "medium",
+      "title": "A personal token made by hand could change its account's email address",
+      "allows": "A personal API token made with tokens create, whatever its scopes or apps, could change or remove its account's email address, as only a sign-in should: whoever held such a token needed no password, only a current authenticator code, and could try codes through it. The account's notifications then went to their address, or to none.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, keep personal tokens to what needs them and revoke the others (sheerglass tokens revoke <id>), and check that each account's email is still its own (sheerglass platform accounts).",
+      "affected": [{"from": "v0.18.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
     }
   ]
 }

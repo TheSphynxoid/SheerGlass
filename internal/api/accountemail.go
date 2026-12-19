@@ -45,7 +45,7 @@ const (
 
 var (
 	// errEmailRefused is every refusal of the authenticator code that
-	// proves a change: wrong, used, or the account locked.
+	// proves a change: wrong, used, or too many tried.
 	errEmailRefused = serviceErr(KindForbidden, "refused: wrong authenticator code, or too many attempts (after 5 failures this sign-in is refused for 15 minutes; sign in again or wait)")
 	errEmailNoSMTP  = serviceErr(KindConflict, "the box has no SMTP server yet; an operator sets smtp.host in the default organisation's settings")
 	errEmailNoCheck = serviceErr(KindConflict, "no address is waiting for a code; set the email first")
@@ -79,7 +79,8 @@ type EmailVerifyRequest struct {
 }
 
 // emailAccount is the account an email call acts on: the actor's own,
-// reached by its own sign-in (a personal token or a UI session).
+// reached by a credential of its own (a personal token or a UI session;
+// a change needs its own sign-in, SetAccountEmail).
 func (s *Service) emailAccount(ctx context.Context, a Actor) (store.Account, error) {
 	if a.IsAgent() {
 		return store.Account{}, serviceErr(KindForbidden, "forbidden: agents never read or change a person's email; ask the person")
@@ -120,9 +121,12 @@ func (s *Service) AccountEmail(ctx context.Context, a Actor) (EmailView, error) 
 }
 
 // SetAccountEmail sets the caller's own address, unverified, after a
-// current authenticator code (checked as RotateTOTP checks one: the
-// attempt counts toward the sign-in limits, and a code is good
-// once). It stores a check (a 6-digit code, and with the public entry on a
+// current authenticator code. Only the person's own sign-in may
+// (ownCredential: a sign-in token or a UI session, not a token made with
+// tokens create). The code is checked as RotateTOTP checks one: the
+// attempt counts per sign-in (credentialLimitAfter), the code toward the
+// account's wrong codes and their alert (checkCode), and a code is good
+// once. It stores a check (a 6-digit code, and with the public entry on a
 // link's token, both hashed, for 24 hours, replacing any earlier check),
 // mails them through the box's SMTP server, and only once the server took
 // the mail stores the address, unverified: a refused send leaves the old
@@ -137,6 +141,10 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 	ctx = a.with(ctx)
 	acc, err := s.emailAccount(ctx, a)
 	if err != nil {
+		return err
+	}
+	if err := s.ownCredential(ctx, a, serviceErr(KindForbidden,
+		"only your own sign-in (sheerglass login, or the web UI) can change your email, not a token made with tokens create")); err != nil {
 		return err
 	}
 	addr := strings.TrimSpace(req.Email)
@@ -171,11 +179,16 @@ func (s *Service) SetAccountEmail(ctx context.Context, a Actor, req EmailRequest
 	if !ok {
 		return s.emailRefused(ctx, acc, "limited")
 	}
-	good := false
+	good, codesLimited := false, false
 	if acc.TOTP == totpConfirmed {
-		if good, err = s.useCode(ctx, acc, req.Code, now); err != nil {
+		// The code counts as a sign-in's does toward the account's limit
+		// of wrong codes, and its alert.
+		if good, codesLimited, err = s.checkCode(ctx, acc, req.Code, "", now); err != nil {
 			return err
 		}
+	}
+	if codesLimited {
+		return s.emailRefused(ctx, acc, "codes limited")
 	}
 	if !good {
 		return s.emailRefused(ctx, acc, "code")
