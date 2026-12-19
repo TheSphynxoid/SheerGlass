@@ -91,41 +91,43 @@ func hashID(cookie string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ErrPasswordChanged is what SamePassword answers when the account's
-// password changed since its stamp was read.
-var ErrPasswordChanged = errors.New("session: the password changed meanwhile")
+// ErrSessionsEnded is the refusal of a check made by Unended: every session
+// of the account was ended since its stamp was read.
+var ErrSessionsEnded = errors.New("session: every session of the account was ended meanwhile")
 
-// PasswordStamp is the password hash of the account of the session cookie
-// names, read in one transaction with the session: ErrPasswordChanged when
-// the session ended (a password change ends the account's other
-// sessions). A session made from it later checks it with SamePassword.
-func (s *Store) PasswordStamp(ctx context.Context, cookie string) (string, error) {
-	var stamp string
+// Stamp is a stamp of the session cookie names, read in one transaction with
+// it: how many times every session of its account was ended at once
+// (store.AccountSessionsEnded). It is ErrSessionsEnded when the session is
+// gone. A session made from it later checks it with Unended, so that
+// nothing that ends every session of the account (a password change, an
+// authenticator replaced or reset, "sign out everywhere") meanwhile leaves
+// a new one behind.
+func (s *Store) Stamp(ctx context.Context, cookie string) (int64, error) {
+	var stamp int64
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
 		row, err := tx.SessionByHash(ctx, hashID(cookie))
 		if errors.Is(err, store.ErrNotFound) {
-			return ErrPasswordChanged
+			return ErrSessionsEnded
 		}
 		if err != nil {
 			return err
 		}
-		acc, err := tx.Account(ctx, row.AccountID)
-		if err != nil {
-			return err
+		stamp, err = tx.AccountSessionsEnded(ctx, row.AccountID)
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrSessionsEnded
 		}
-		stamp = acc.Password
-		return nil
+		return err
 	})
 	return stamp, err
 }
 
-// SamePassword is a check for Create: it refuses (ErrPasswordChanged) when
-// account's password is no longer stamp.
-func SamePassword(account, stamp string) func(context.Context, *store.Store) error {
+// Unended is a check for Create: it refuses (ErrSessionsEnded) when every
+// session of account was ended since stamp (from Stamp) was read.
+func Unended(account string, stamp int64) func(context.Context, *store.Store) error {
 	return func(ctx context.Context, tx *store.Store) error {
-		acc, err := tx.Account(ctx, account)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && (stamp == "" || acc.Password != stamp)) {
-			return ErrPasswordChanged
+		n, err := tx.AccountSessionsEnded(ctx, account)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && n != stamp) {
+			return ErrSessionsEnded
 		}
 		return err
 	}

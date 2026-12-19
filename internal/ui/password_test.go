@@ -111,41 +111,69 @@ func TestChangePasswordKeepsGrantsWhenAsked(t *testing.T) {
 	}
 }
 
-// Leaving or deleting an organisation starts a session in the next one only
-// while the password is the one it was when the request began: a change
-// that commits meanwhile ended every other session, and this one too.
-func TestNextOrgSessionDuringAPasswordChange(t *testing.T) {
+// Leaving or deleting an organisation leaves no session in the next one
+// behind when anything that ends every session of the account races it: a
+// password change, an authenticator replacement, an operator's reset of the
+// authenticator, or "sign out everywhere".
+func TestNextOrgSessionWhenSessionsEnd(t *testing.T) {
+	type world struct {
+		f   *uiFixture
+		ctx context.Context
+	}
+	enders := map[string]func(t *testing.T, w world){
+		"password change": func(t *testing.T, w world) {
+			acc, err := w.f.st.Account(w.ctx, w.f.dana.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := w.f.st.SetAccountPassword(w.ctx, w.f.dana.ID, acc.Password, "$argon2id$changed"); err != nil || !ok {
+				t.Fatalf("change: %v %v", ok, err)
+			}
+			if _, err := w.f.st.RevokeAccountSessionsExcept(w.ctx, w.f.dana.ID, ""); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"authenticator replacement": func(t *testing.T, w world) {
+			if _, err := w.f.st.RevokeAccountSessionsExcept(w.ctx, w.f.dana.ID, "another session"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"operator's reset": func(t *testing.T, w world) {
+			if err := w.f.svc.ResetTOTP(w.ctx, api.OwnerActor(fixtureOrg, api.SourceCLI), "dana", "lost phone"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"sign out everywhere": func(t *testing.T, w world) {
+			if err := w.f.sessions.DeleteAll(w.ctx, fixtureOrg, w.f.dana.ID, "dana"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
 	for _, c := range []struct{ name, path, confirm string }{
 		{"leave", "/org/leave", "yes"},
 		{"delete", "/org/delete", "acme"},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := newUIFixture(t)
-			f.signIn(t)
-			ctx := context.Background()
-			f.account(t, "vera", api.RoleOwner) // a second owner, so dana may leave
-			if c.name == "leave" {
-				f.otherOrg(t, f.dana, "acme", "Acme")
-			} else if res := f.post(t, "/orgs", url.Values{"slug": {"acme"}, "name": {"Acme"}}); res.StatusCode != http.StatusSeeOther {
-				t.Fatalf("create: %d", res.StatusCode)
-			}
-			f.ui.afterOrgLeft = func() {
-				acc, err := f.st.Account(ctx, f.dana.ID)
-				if err != nil {
-					t.Fatal(err)
+		for ender, end := range enders {
+			t.Run(c.name+" during "+ender, func(t *testing.T) {
+				f := newUIFixture(t)
+				f.signIn(t)
+				ctx := context.Background()
+				f.account(t, "vera", api.RoleOwner) // a second owner, so dana may leave
+				if c.name == "leave" {
+					f.otherOrg(t, f.dana, "acme", "Acme")
+				} else if res := f.post(t, "/orgs", url.Values{"slug": {"acme"}, "name": {"Acme"}}); res.StatusCode != http.StatusSeeOther {
+					t.Fatalf("create: %d", res.StatusCode)
 				}
-				if ok, err := f.st.SetAccountPassword(ctx, f.dana.ID, acc.Password, "$argon2id$changed"); err != nil || !ok {
-					t.Fatalf("change: %v %v", ok, err)
+				f.ui.afterOrgLeft = func() { end(t, world{f, ctx}) }
+				f.post(t, c.path, url.Values{"confirm": {c.confirm}})
+				var n int
+				if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE account_id=?`, f.dana.ID).Scan(&n); err != nil || n != 0 {
+					t.Errorf("%d sessions of dana (%v), want none", n, err)
 				}
-			}
-			res := f.post(t, c.path, url.Values{"confirm": {c.confirm}})
-			if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/sign-in" {
-				t.Errorf("%s: %d to %q, want the sign-in", c.path, res.StatusCode, res.Header.Get("Location"))
-			}
-			var n int
-			if err := store.Unscoped(f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE account_id=?`, f.dana.ID).Scan(&n); err != nil || n != 0 {
-				t.Errorf("%d sessions of dana (%v), want none", n, err)
-			}
-		})
+				if f.signedIn(t, f.client) {
+					t.Error("the browser is still signed in")
+				}
+			})
+		}
 	}
 }

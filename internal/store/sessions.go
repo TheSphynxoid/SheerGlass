@@ -117,8 +117,31 @@ func (s *Store) SessionCounts(ctx context.Context, account string) (map[string]i
 // DeleteAccountSessions deletes every session of account, in every
 // organisation (account-wide: the person signs out everywhere).
 func (s *Store) DeleteAccountSessions(ctx context.Context, account string) error {
+	if err := s.sessionsEnded(ctx, account); err != nil {
+		return err
+	}
 	_, err := s.q.ExecContext(ctx, `DELETE FROM sessions WHERE account_id=?`, account)
 	return err
+}
+
+// sessionsEnded counts one more ending of every session of account
+// (accounts.sessions_ended). It comes before the sessions are deleted, so
+// that a session made after the deletion, or between the two outside a
+// transaction, finds the count changed.
+func (s *Store) sessionsEnded(ctx context.Context, account string) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE accounts SET sessions_ended=sessions_ended+1 WHERE id=? AND id<>''`, account)
+	return err
+}
+
+// AccountSessionsEnded is accounts.sessions_ended of account: how many times
+// every session of it was ended at once. An unknown account is ErrNotFound.
+func (s *Store) AccountSessionsEnded(ctx context.Context, account string) (int64, error) {
+	var n int64
+	err := s.q.QueryRowContext(ctx, `SELECT sessions_ended FROM accounts WHERE id=?`, account).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return n, err
 }
 
 // SetSessionOrg moves the session whose cookie hashes to h to org. It

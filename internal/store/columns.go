@@ -128,7 +128,7 @@ var columnGroups = []columnGroup{
 		roles.created_at runs.created_at runs.fetched_at runs.started_at runs.finished_at schema_migrations.applied_at secrets.set_at
 		sessions.created_at sessions.last_seen sessions.reauth_at settings.updated_at specs.created_at volume_usage.at`},
 	{KindPublic, "a count, a size, a number of a version or a step, or a time span", `
-		accounts.totp_last_step accounts.failures app_fragments.generation approval_holds.target_gen apps.rename_gen
+		accounts.totp_last_step accounts.failures accounts.sessions_ended app_fragments.generation approval_holds.target_gen apps.rename_gen
 		assignments.generation at_rest.scrub_attempts audit.digest_version backup_runs.size_bytes cleanup_runs.freed_bytes
 		deployments.spec_version email_verifications.attempts login_attempts.failures nodes.cpus nodes.memory_mb
 		notify_channels.config_failures notify_deliveries.attempts oauth_codes.lifetime_s runs.timeout_ns runs.exit_code

@@ -871,6 +871,9 @@ func (s *Store) RevokePlatformTokens(ctx context.Context, account string) (int, 
 // RevokeAccountSessions deletes every UI session of an account, in every
 // organisation, and returns how many there were.
 func (s *Store) RevokeAccountSessions(ctx context.Context, account string) (int, error) {
+	if err := s.sessionsEnded(ctx, account); err != nil {
+		return 0, err
+	}
 	return s.execCount(ctx, `DELETE FROM sessions WHERE account_id=? AND account_id<>''`, account)
 }
 
@@ -1011,6 +1014,9 @@ func (s *Store) IntegrationTokensBy(ctx context.Context, account string) (int, e
 // the one whose id hash is keep ("" keeps none), and returns how many there
 // were.
 func (s *Store) RevokeAccountSessionsExcept(ctx context.Context, account, keep string) (int, error) {
+	if err := s.sessionsEnded(ctx, account); err != nil {
+		return 0, err
+	}
 	return s.execCount(ctx, `DELETE FROM sessions WHERE account_id=? AND account_id<>'' AND id_hash<>?`, account, keep)
 }
 
