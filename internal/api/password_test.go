@@ -839,3 +839,43 @@ func TestConsentFromAnEndedSessionApprovesNothing(t *testing.T) {
 		t.Errorf("%d codes (%v), want none", n, err)
 	}
 }
+
+// A sign-in that passed its checks issues nothing once something ended
+// every session of the account meanwhile: an operator's reset of the
+// authenticator, or "sign out everywhere".
+func TestSignInUnderwayWhenEverySessionEnds(t *testing.T) {
+	for _, end := range []string{"reset", "sign out everywhere"} {
+		t.Run(end, func(t *testing.T) {
+			w := newPasswordWorld(t)
+			ctx := context.Background()
+			opID, _ := operatorAccount(t, w.f, w.clock, "olga")
+			done := false
+			hook := func() {
+				if done {
+					return
+				}
+				done = true
+				var err error
+				if end == "reset" {
+					err = w.svc.ResetTOTP(ctx, opActor("olga", opID), "dana", reason)
+				} else {
+					err = w.f.st.DeleteAccountSessions(ctx, w.id)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			w.svc.beforeSignInIssue.Store(&hook)
+			status, raw := signInHTTP(t, w.f, "/v1/signin", SignInBody{Account: "dana", Password: danaPassword, TOTP: w.code()})
+			if status != http.StatusUnauthorized {
+				t.Fatalf("a sign-in under way: %d %s, want 401", status, raw)
+			}
+			var n int
+			if err := store.Unscoped(w.f.st, "test").QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM api_tokens WHERE name LIKE 'signin %' AND account_id=?`, w.id).Scan(&n); err != nil || n != 2-map[string]int{"reset": 2, "sign out everywhere": 0}[end] {
+				t.Errorf("%d sign-in tokens of dana after the %s (%v)", n, end, err)
+			}
+		})
+	}
+}
+

@@ -117,22 +117,25 @@ type SignInResult struct {
 	// Operator is whether the account is an operator: one of no
 	// organisation may use the platform views.
 	Operator bool
-	// pwHash is the password hash the sign-in checked: what it issues is
-	// issued only while the account's password is still that one
-	// (StillValid).
+	// pwHash is the password hash the sign-in checked, and ended the
+	// account's sessions_ended when it read the account: what it issues
+	// is issued only while both are still so (StillValid).
 	pwHash string
+	ended  int64
 }
 
 // StillValid refuses (errNoToken, as a wrong password is), in tx, a
-// sign-in whose account's password changed since it was checked: a token
-// or session it issues in tx would outlive the change. A result no
-// sign-in made is refused too.
+// sign-in whose account's password changed since it was checked, or
+// whose every session something ended since (a password change, an
+// authenticator replaced or reset, "sign out everywhere"): a token or
+// session it issues in tx would outlive that. A result no sign-in made is
+// refused too.
 func (r SignInResult) StillValid(ctx context.Context, tx *store.Store) error {
 	if r.pwHash == "" {
 		return errNoToken
 	}
 	acc, err := tx.Account(ctx, r.AccountID)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && acc.Password != r.pwHash) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (acc.Password != r.pwHash || acc.SessionsEnded != r.ended)) {
 		return errNoToken
 	}
 	return err
@@ -668,7 +671,7 @@ func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (
 	if err != nil {
 		return SignInResult{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
-	return SignInResult{AccountID: acc.ID, Orgs: orgs, Operator: acc.Operator, pwHash: acc.Password}, acc.Name, nil
+	return SignInResult{AccountID: acc.ID, Orgs: orgs, Operator: acc.Operator, pwHash: acc.Password, ended: acc.SessionsEnded}, acc.Name, nil
 }
 
 // checkSignIn checks req at now and returns the account and why it is

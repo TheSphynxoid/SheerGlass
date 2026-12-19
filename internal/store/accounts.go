@@ -49,6 +49,9 @@ type Account struct {
 	Email                string
 	EmailVerifiedAt      time.Time
 	EmailPromptDismissed bool
+	// SessionsEnded is accounts.sessions_ended: how many times every
+	// session of the account was ended at once.
+	SessionsEnded int64
 }
 
 // Member is an account's membership of an organisation. Its access is its
@@ -283,14 +286,14 @@ func (s *Store) CreateAccount(ctx context.Context, name, password string, operat
 }
 
 const accountCols = `id,name,password,totp,totp_last_step,operator,failures,locked_until,created_at,
-	email,email_verified_at,email_prompt_dismissed`
+	email,email_verified_at,email_prompt_dismissed,sessions_ended`
 
 func scanAccount(r rowScanner) (Account, error) {
 	var a Account
 	var op, dismissed int
 	var locked, at, verified int64
 	err := r.Scan(&a.ID, &a.Name, &a.Password, &a.TOTP, &a.TOTPLastStep, &op, &a.Failures, &locked, &at,
-		&a.Email, &verified, &dismissed)
+		&a.Email, &verified, &dismissed, &a.SessionsEnded)
 	a.Operator, a.EmailPromptDismissed = op != 0, dismissed != 0
 	a.LockedUntil, a.CreatedAt, a.EmailVerifiedAt = fromTS(locked), fromTS(at), fromTS(verified)
 	return a, err
