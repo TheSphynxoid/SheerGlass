@@ -138,6 +138,11 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	}
 	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleOwner)}
 
+	// The person's session, which the consent and the reveal need.
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+		org, "sh", 1, 1, h.person.ID); err != nil {
+		t.Fatal(err)
+	}
 	// Register, then the device flow with the person's consent.
 	client := e.register(t, "Claude Code", redirect)
 	dc, uc := e.startDevice(t, client, "deploy secrets write")
@@ -171,10 +176,6 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	agent := r.str("access_token")
 
 	// Holds, approval and tickets: a reveal, a pipe and a typed value.
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
-		org, "sh", 1, 1, h.person.ID); err != nil {
-		t.Fatal(err)
-	}
 	if err := f.st.SetReauth(ctx, "sh", time.Now()); err != nil {
 		t.Fatal(err)
 	}

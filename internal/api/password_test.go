@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -698,8 +699,8 @@ func (w *passwordWorld) approvedCodes(t *testing.T, tag string) []string {
 }
 
 // A code the person approved and the agent has not redeemed yet is no
-// grant: a password change or an authenticator replacement denies it, so
-// that it can't become one after.
+// grant: a password change, an authenticator replacement or an operator's
+// reset denies it, so that it can't become one after.
 func TestApprovedCodesDieWithTheChange(t *testing.T) {
 	w := newPasswordWorld(t)
 	ctx := context.Background()
@@ -742,5 +743,96 @@ func TestApprovedCodesDieWithTheChange(t *testing.T) {
 		if s := state(h); s != "denied" {
 			t.Errorf("rotation: code %s is %s, want denied", h, s)
 		}
+	}
+	// So does an operator's reset of the authenticator; a code still pending
+	// and another account's approved code stay as they are.
+	reset := w.approvedCodes(t, "o")
+	opID, _ := operatorAccount(t, w.f, w.clock, "olga")
+	if err := w.f.st.PutCode(ctx, store.OAuthCode{Hash: "pending", Kind: "device", UserCodeHash: "u-pending", ClientID: "client-1",
+		Scopes: []string{"read"}, State: "pending", ExpiresAt: time.Now().Add(deviceTTL)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.f.st.PutCode(ctx, store.OAuthCode{Hash: "olgas", Kind: "code", ClientID: "client-1", OrgID: org, AccountID: opID,
+		Scopes: []string{"read"}, State: "approved", LifetimeS: 3600, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.svc.ResetTOTP(ctx, opActor("olga", opID), "dana", "lost phone"); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range reset {
+		if s := state(h); s != "denied" {
+			t.Errorf("operator's reset: code %s is %s, want denied", h, s)
+		}
+	}
+	if s := state("pending"); s != "pending" {
+		t.Errorf("a pending code is %s after the reset, want pending", s)
+	}
+	if s := state("olgas"); s != "approved" {
+		t.Errorf("another account's approved code is %s after the reset, want approved", s)
+	}
+}
+
+// A code turns into a grant only while it is still approved: one denied
+// after the agent's redemption read it (a password change, an authenticator
+// replaced or reset) makes none.
+func TestDeniedCodeMakesNoGrant(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	for _, h := range w.approvedCodes(t, "d") {
+		c, err := w.f.st.CodeByHash(ctx, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.f.st.DenyApprovedCodes(ctx, w.id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.svc.grantFromCode(ctx, c, w.clock.Now()); err == nil {
+			t.Errorf("code %s: a grant from a denied code", h)
+		}
+		if got, err := w.f.st.CodeByHash(ctx, h); err != nil || got.State != "denied" || got.GrantID != "" {
+			t.Errorf("code %s is %q with grant %q (%v), want denied with none", h, got.State, got.GrantID, err)
+		}
+	}
+	if grants, err := w.f.st.AccountGrants(ctx, w.id); err != nil || len(grants) != 0 {
+		t.Errorf("grants of dana: %v (%v), want none", grants, err)
+	}
+}
+
+// A consent whose session ended while it was checked (a password change, an
+// authenticator replaced or reset, "sign out everywhere") approves nothing:
+// no code of the authorisation flow is made, and the device code stays
+// pending.
+func TestConsentFromAnEndedSessionApprovesNothing(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	if err := w.f.st.PutOAuthClient(ctx, store.OAuthClient{ID: "mcp-client", Name: "An MCP client",
+		RedirectURIs: []string{"http://127.0.0.1/cb"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.f.st.PutCode(ctx, store.OAuthCode{Hash: "dev-e", Kind: "device", UserCodeHash: userCodeHash("BCDFGHJK"),
+		ClientID: "mcp-client", Scopes: []string{"read"}, State: "pending", ExpiresAt: time.Now().Add(deviceTTL)}); err != nil {
+		t.Fatal(err)
+	}
+	pub := WithClientAddr(WithPublic(ctx), netip.MustParseAddr("203.0.113.9"))
+	a := w.actorUI
+	a.Access = testAccess(org, w.id, RoleOwner)
+	if _, err := w.f.st.RevokeAccountSessions(ctx, w.id); err != nil {
+		t.Fatal(err)
+	}
+	consent := Consent{Org: org, Scopes: []Scope{ScopeRead}, Lifetime: 8 * time.Hour, Approve: true}
+	if err := w.svc.ConsentDevice(pub, a, "BCDFGHJK", consent); err == nil {
+		t.Error("a device consent from an ended session was accepted")
+	}
+	if c, err := w.f.st.CodeByHash(ctx, "dev-e"); err != nil || c.State != "pending" {
+		t.Errorf("the device code is %q (%v), want pending", c.State, err)
+	}
+	req := AuthorizeRequest{Issuer: testIssuer, ResponseType: "code", ClientID: "mcp-client", RedirectURI: "http://127.0.0.1/cb",
+		Scope: "read", State: "st", CodeChallenge: s256(testVerifier), CodeChallengeMethod: "S256"}
+	if to, err := w.svc.ConsentCode(ctx, a, req, consent); err == nil {
+		t.Errorf("an authorisation consent from an ended session = %q, want refused", to)
+	}
+	var n int
+	if err := store.Unscoped(w.f.st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM oauth_codes WHERE kind='code'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d codes (%v), want none", n, err)
 	}
 }

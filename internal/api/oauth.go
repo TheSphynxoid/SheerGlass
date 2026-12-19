@@ -576,7 +576,11 @@ func (s *Service) grantFromCode(ctx context.Context, c store.OAuthCode, now time
 		if err := own.PutGrant(ctx, g); err != nil {
 			return err
 		}
-		if err := tx.SetCodeState(ctx, c.Hash, "approved", g.ID); err != nil {
+		// Only a code still approved becomes a grant: a password change or
+		// an authenticator replaced or reset denies it meanwhile.
+		if err := tx.GrantCode(ctx, c.Hash, g.ID); errors.Is(err, store.ErrNotFound) {
+			return invalidGrant("the code was not approved")
+		} else if err != nil {
 			return err
 		}
 		if res, err = s.issueTokens(ctx, tx, g, "", now); err != nil {

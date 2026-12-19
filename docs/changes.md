@@ -113,6 +113,12 @@ release you know. The whole story of a release is in
   takes only a sign-in: a token from `sheerglass login` or the web UI. A
   token made with `tokens create` is refused (403), whatever its scopes, as
   it is for `account password`.
+- A password change, an authenticator replacement and an operator's
+  `reset-totp` also deny the consents your person gave that you have not
+  redeemed yet: the token request then answers `invalid_grant` or
+  `access_denied`, and you ask for access again. A consent saved after the
+  person's web session ended is refused (409); they sign in and consent
+  again.
 - `ingress.node` and `telemetry.node` are refused (409) for a node whose grant
   to the default organisation awaits an owner's approval of its key. A save
   of either that restarts other organisations' containers says how many in

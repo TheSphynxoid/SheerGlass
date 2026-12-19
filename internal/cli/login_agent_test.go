@@ -527,6 +527,10 @@ func TestLoginAgentApp(t *testing.T) {
 	// The consent page, as pat in a web session on the public entry: it
 	// shows x, and pat approves it.
 	person := api.Actor{Org: api.DefaultOrg, Name: "pat", Account: pat.ID, SessionHash: "sh-pat", Source: "ui"}
+	if _, err := store.Unscoped(e.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
+		api.DefaultOrg, "sh-pat", 1, 1, pat.ID); err != nil {
+		t.Fatal(err)
+	}
 	pub := api.WithClientAddr(api.WithPublic(ctx), netip.MustParseAddr("203.0.113.9"))
 	sleeps := 0
 	var consentErr error

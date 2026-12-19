@@ -469,6 +469,20 @@ func (s *Store) SetCodeState(ctx context.Context, h, state, grantID string) erro
 	return nil
 }
 
+// GrantCode records on an approved code the grant made from it. A code no
+// longer approved (denied meanwhile), already holding a grant, or unknown
+// is ErrNotFound: it makes no grant.
+func (s *Store) GrantCode(ctx context.Context, h, grantID string) error {
+	n, err := s.execCount(ctx, `UPDATE oauth_codes SET grant_id=? WHERE hash=? AND state='approved' AND grant_id=''`, grantID, h)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // ApproveCode approves a pending code for a person: the organisation, the
 // account, the scopes they allowed, the apps (ids; nil: every app, when
 // none were asked for) and the grant's lifetime in seconds. A code that is

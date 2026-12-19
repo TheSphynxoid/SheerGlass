@@ -363,6 +363,11 @@ func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string
 		if err != nil {
 			return err
 		}
+		// An approval the agent has not redeemed yet is no grant; it ends
+		// with the credentials that could have given it.
+		if _, err := tx.DenyApprovedCodes(ctx, acc.ID); err != nil {
+			return err
+		}
 		data["tokens_revoked"], data["sessions_revoked"] = toks, sess
 		return nil
 	})
