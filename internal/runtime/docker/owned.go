@@ -143,8 +143,10 @@ func (d *Driver) noteCreated(id string) {
 }
 
 // pruneRecord forgets what the record holds of containers that are no
-// longer there: all, a listing of every container (All: true).
-func (d *Driver) pruneRecord(all []container.Summary) {
+// longer there: all, a listing of every container (All: true), keeping the
+// names cs, the assignment being applied, gives (their containers may not
+// exist yet).
+func (d *Driver) pruneRecord(all []container.Summary, cs []model.Container) {
 	d.own.mu.Lock()
 	defer d.own.mu.Unlock()
 	r := d.record()
@@ -152,6 +154,12 @@ func (d *Driver) pruneRecord(all []container.Summary) {
 	for _, c := range all {
 		ids[c.ID] = true
 		names[containerName(c)] = true
+	}
+	for _, c := range cs {
+		names[c.Name] = true
+		if c.PriorName != "" {
+			names[c.PriorName] = true
+		}
 	}
 	before := len(r.Created) + len(r.Names)
 	maps.DeleteFunc(r.Created, func(id string, _ bool) bool { return !ids[id] })

@@ -57,6 +57,8 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.imageLabels = nil // the engine's images, not the unit tests' fake
+	d.RecordFile = filepath.Join(root, "containers.json")
 	d.Selector = map[string]string{testLabel: id}
 	d.HealthWait = 90 * time.Second
 	d.AuthFile = filepath.Join(root, "no-such-config.json") // missing: anonymous pulls

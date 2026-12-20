@@ -186,7 +186,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		return fmt.Errorf("list containers: %w", err)
 	}
 	all := list.Items
-	d.pruneRecord(all)
+	d.pruneRecord(all, cs)
 	nets, err := d.cli.NetworkList(ctx, client.NetworkListOptions{})
 	if err != nil {
 		return fmt.Errorf("list networks: %w", err)

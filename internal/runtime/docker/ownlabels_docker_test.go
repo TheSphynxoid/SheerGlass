@@ -30,6 +30,8 @@ func (e *env) labelledImage(ref string, labels map[string]string) {
 		e.t.Fatal(err)
 	}
 	e.t.Cleanup(func() {
+		// The test's containers first: they use the image.
+		removeTestObjects(e.d, testLabel+"="+e.id, nil)
 		if _, err := e.d.cli.ImageRemove(e.ctx, ref, client.ImageRemoveOptions{}); err != nil && !cerrdefs.IsNotFound(err) {
 			e.t.Errorf("remove the test's image %s: %v", ref, err)
 		}

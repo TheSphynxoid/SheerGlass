@@ -89,7 +89,7 @@ func (e *env) nextLeft() []string {
 	}
 	var out []string
 	for _, c := range cs.Items {
-		if _, ok := c.Labels[resolve.LabelNextOf]; ok {
+		if c.Labels[resolve.LabelNextOf] != "" { // every container has the key (withOwnLabels)
 			out = append(out, containerName(c))
 		}
 	}

@@ -281,7 +281,7 @@ func TestOwnRecordIsKept(t *testing.T) {
 	if id, ok := again.recordedApp("sg-a-web"); !ok || id != (appIdentity{"o", "a"}) {
 		t.Errorf("sg-a-web is %+v, %v", id, ok)
 	}
-	again.pruneRecord([]container.Summary{{ID: "c-9", Names: []string{"/sg-b"}}})
+	again.pruneRecord([]container.Summary{{ID: "c-9", Names: []string{"/sg-b"}}}, nil)
 	if again.created("c-1") {
 		t.Error("a container no longer there is still recorded")
 	}

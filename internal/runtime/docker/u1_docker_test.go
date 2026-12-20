@@ -91,6 +91,7 @@ func TestUpgradeRestartAndNewAppKeepContainers(t *testing.T) {
 	}
 	t.Cleanup(func() { d2.cli.Close() })
 	d2.Selector, d2.HealthWait, d2.AuthFile = e.d.Selector, e.d.HealthWait, e.d.AuthFile
+	d2.imageLabels, d2.RecordFile = nil, e.d.RecordFile
 	rep, err = d2.Apply(e.ctx, a2)
 	if err != nil {
 		t.Fatalf("apply A2 after a restart: %v (events %q)", err, rep.Events)

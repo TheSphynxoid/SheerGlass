@@ -90,3 +90,20 @@ func TestFailedApplyKeepsAnAppThatStays(t *testing.T) {
 		t.Errorf("removed %v, want only the apps with nothing left: sg-x-wiki-app, sg-o2-crm-app", got)
 	}
 }
+
+// The names an apply is given stay in the record though their containers
+// don't exist yet when it lists: after the apply creates them, a later
+// failed apply still knows whose they are.
+func TestRecordKeepsTheNamesBeingApplied(t *testing.T) {
+	d := &Driver{}
+	wiki, web := appContainer("sg-a-wiki", "o", "wiki"), appContainer("sg-a-web", "o", "a")
+	d.noteAssignment([]model.Container{wiki, web})
+	d.pruneRecord(nil, []model.Container{wiki, web}) // the first apply's listing: nothing there yet
+	all := []container.Summary{summary("sg-a-wiki", wiki.Labels, container.StateRunning), summary("sg-a-web", web.Labels, container.StateRunning)}
+	cs := []model.Container{web}
+	d.noteAssignment(cs)
+	d.pruneRecord(all, cs)
+	if got := staleNames(d, all, cs); !slices.Equal(got, []string{"sg-a-wiki"}) {
+		t.Errorf("removed %v, want sg-a-wiki, of an app no longer on the node", got)
+	}
+}
