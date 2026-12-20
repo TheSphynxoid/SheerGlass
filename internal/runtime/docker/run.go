@@ -241,6 +241,7 @@ func (d *Driver) StartRun(ctx context.Context, spec runtime.RunSpec) error {
 	if err != nil {
 		return fmt.Errorf("run %s: create: %w", spec.ID, err)
 	}
+	d.noteCreated(r.ID)
 	if _, err := d.cli.ContainerStart(ctx, r.ID, client.ContainerStartOptions{}); err != nil {
 		// Not left behind as a run that never ran.
 		_, _ = d.cli.ContainerRemove(context.WithoutCancel(ctx), r.ID, client.ContainerRemoveOptions{Force: true})

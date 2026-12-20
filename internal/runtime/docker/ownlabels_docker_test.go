@@ -83,11 +83,11 @@ func TestImageRunLabelsDocker(t *testing.T) {
 	}
 }
 
-// An apply that fails on another container's image (as another app's image
-// can, of another organisation on a shared node) removes the containers of
-// an app the assignment no longer has anything of (one moved off the node),
-// and nothing of an app that stays: a service renamed in the same apply
-// keeps its old container serving, as its replacement was never made.
+// An apply that does not get through (an image that can't be pulled)
+// removes the containers of an app the assignment no longer has anything
+// of (one moved off the node), and nothing of an app that stays: a service
+// renamed in the same apply keeps its old container serving, as its
+// replacement was never made.
 func TestFailedApplyRetiresOldCopiesDocker(t *testing.T) {
 	e := newEnv(t)
 	other := func(app, svc string) map[string]string {
@@ -151,5 +151,30 @@ func TestHandMadeFromALabelledImageIsKeptDocker(t *testing.T) {
 	}
 	if !e.exists(byHand) {
 		t.Errorf("%s, made by hand from an image labelled as SheerGlass's, was removed", byHand)
+	}
+}
+
+// A container made before the driver kept its record, of an image that
+// carries sheerglass.managed (one committed from a SheerGlass container),
+// is SheerGlass's when the assignment names it: the apply goes through.
+func TestLegacyContainerOfALabelledImageIsAppliedDocker(t *testing.T) {
+	e := newEnv(t)
+	ref := "sgtest-legacy-" + e.id + ":1"
+	e.labelledImage(ref, map[string]string{resolve.LabelManaged: "true", testLabel: e.id})
+	labels := e.labels(resolve.LabelService, "legacy")
+	name := e.name("legacy")
+	r, err := e.d.cli.ContainerCreate(e.ctx, client.ContainerCreateOptions{Name: name, Config: &container.Config{Image: ref, Labels: labels}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.d.cli.ContainerStart(e.ctx, r.ID, client.ContainerStartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	c := model.Container{Name: name, Image: ref, Labels: labels, CPUs: 0.5, MemoryMB: 64, ConfigHash: "l1"}
+	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}}); err != nil {
+		t.Fatalf("the apply of a node with an older container of a labelled image: %v", err)
+	}
+	if !e.exists(name) {
+		t.Errorf("%s is gone", name)
 	}
 }

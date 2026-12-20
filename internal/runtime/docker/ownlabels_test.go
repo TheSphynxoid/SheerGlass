@@ -8,11 +8,13 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/client"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -211,14 +213,18 @@ func TestImageUseTellsOfLabels(t *testing.T) {
 	}
 }
 
-// A container that says sheerglass.managed=true is SheerGlass's only when
-// SheerGlass set that: it has every key SheerGlass sets, or its image has
-// no such label it could have come from. One made by hand from an image
-// labelled so is not, nor is one whose image can't be read.
+// A container that says sheerglass.managed=true is SheerGlass's when the
+// driver's record knows it: it created it, or an assignment named it (one
+// from before the record, whatever its image says). One the record does not
+// know is SheerGlass's only when its image has no sheerglass.managed label
+// its own could have come from: one made by hand from an image labelled so,
+// even with every key SheerGlass sets, is not, nor is one whose image can't
+// be read. Neither stops an apply: no assignment names it.
 func TestManagedOnlyWhenSheerGlassSaidSo(t *testing.T) {
+	evil := withOwnLabels(map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "shop"})
 	images := map[string]map[string]string{
 		"sha256:own":  {"org.opencontainers.image.title": "x"},
-		"sha256:evil": {resolve.LabelManaged: "true", resolve.LabelApp: "shop"},
+		"sha256:evil": evil,
 	}
 	asked := 0
 	d := &Driver{imageLabels: func(_ context.Context, id string) (map[string]string, error) {
@@ -229,19 +235,24 @@ func TestManagedOnlyWhenSheerGlassSaidSo(t *testing.T) {
 		}
 		return l, nil
 	}}
+	d.noteCreated("c-made")
+	d.noteAssignment([]model.Container{{Name: "sg-a-shop-old", Labels: map[string]string{resolve.LabelOrg: "o", resolve.LabelApp: "shop"}}})
 	old := map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "shop", resolve.LabelService: "web"}
 	for _, c := range []struct {
-		name, image string
-		labels      map[string]string
-		managed     bool
+		name, id, cname, image string
+		labels                 map[string]string
+		managed                bool
 	}{
-		{"made by this release", "sha256:evil", withOwnLabels(maps.Clone(old)), true},
-		{"made by an older release", "sha256:own", old, true},
-		{"made by hand from a labelled image", "sha256:evil", old, false},
-		{"its image can't be read", "sha256:gone", old, false},
-		{"not labelled", "sha256:evil", map[string]string{"x": "y"}, false},
+		{"made by the driver, of a labelled image", "c-made", "sg-a-shop-web", "sha256:evil", maps.Clone(evil), true},
+		{"named by an assignment, made before the record, of a labelled image", "c-1", "sg-a-shop-old", "sha256:evil", old, true},
+		{"a roll's copy of a name an assignment gave", "c-2", "sg-a-shop-old-next-0011aabb", "sha256:evil", old, true},
+		{"made by an older release, of an app since gone", "c-3", "sg-a-shop-web", "sha256:own", old, true},
+		{"made by hand from a labelled image", "c-4", "sg-a-shop-web", "sha256:evil", old, false},
+		{"made by hand from an image with every key", "c-5", "sg-a-shop-web", "sha256:evil", maps.Clone(evil), false},
+		{"its image can't be read", "c-6", "sg-a-shop-web", "sha256:gone", old, false},
+		{"not labelled", "c-made", "sg-a-shop-web", "sha256:evil", map[string]string{"x": "y"}, false},
 	} {
-		got := d.ownContainer(context.Background(), container.Summary{Names: []string{"/sg-a-shop-web"}, ImageID: c.image, Labels: c.labels})
+		got := d.ownContainer(context.Background(), container.Summary{ID: c.id, Names: []string{"/" + c.cname}, ImageID: c.image, Labels: c.labels})
 		if m := isManaged(got.Labels, nil); m != c.managed {
 			t.Errorf("%s: managed %v, want %v (labels %v)", c.name, m, c.managed, got.Labels)
 		}
@@ -250,8 +261,51 @@ func TestManagedOnlyWhenSheerGlassSaidSo(t *testing.T) {
 		}
 	}
 	before := asked
-	d.ownContainer(context.Background(), container.Summary{Names: []string{"/sg-x"}, ImageID: "sha256:own", Labels: old})
+	d.ownContainer(context.Background(), container.Summary{ID: "c-7", Names: []string{"/sg-x"}, ImageID: "sha256:own", Labels: old})
 	if asked != before {
 		t.Error("an image id's labels were asked for again")
+	}
+}
+
+// The record outlives the agent: a driver that reads it again knows what
+// the first made and was told, and forgets what is no longer there.
+func TestOwnRecordIsKept(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "containers.json")
+	d := &Driver{RecordFile: file}
+	d.noteCreated("c-1")
+	d.noteAssignment([]model.Container{{Name: "sg-a-web", Labels: map[string]string{resolve.LabelOrg: "o", resolve.LabelApp: "a"}}})
+	again := &Driver{RecordFile: file}
+	if !again.created("c-1") {
+		t.Error("the created container is forgotten")
+	}
+	if id, ok := again.recordedApp("sg-a-web"); !ok || id != (appIdentity{"o", "a"}) {
+		t.Errorf("sg-a-web is %+v, %v", id, ok)
+	}
+	again.pruneRecord([]container.Summary{{ID: "c-9", Names: []string{"/sg-b"}}})
+	if again.created("c-1") {
+		t.Error("a container no longer there is still recorded")
+	}
+	if _, ok := again.recordedApp("sg-a-web"); ok {
+		t.Error("a name no longer there is still recorded")
+	}
+}
+
+// The event watch judges a container as the listings do: one made by hand
+// from an image labelled as SheerGlass's is no event of SheerGlass's, one
+// the driver made is.
+func TestEventsOnlyOfOwnContainers(t *testing.T) {
+	d := &Driver{imageLabels: func(_ context.Context, ref string) (map[string]string, error) {
+		return map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "shop"}, nil
+	}}
+	d.noteCreated("c-made")
+	attrs := map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "shop", "name": "sg-a-shop-web", "image": "evil:1"}
+	ev := func(id string) events.Message {
+		return events.Message{Type: events.ContainerEventType, Action: events.ActionDie, Actor: events.Actor{ID: id, Attributes: attrs}}
+	}
+	if !d.watched(context.Background(), ev("c-made")) {
+		t.Error("the die of a container the driver made is not watched")
+	}
+	if d.watched(context.Background(), ev("c-hand")) {
+		t.Error("the die of a container made by hand from a labelled image is watched")
 	}
 }

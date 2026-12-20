@@ -92,6 +92,13 @@ type Driver struct {
 	mu      sync.Mutex
 	checks  map[string]httpCheck // container -> HTTP health check, from the last Apply
 	volumes map[string]string    // volume -> directory, from the last Apply
+	// RecordFile is where the driver keeps what it made and was told
+	// (ownRecord); empty keeps it in memory only. Logf, when set, reports a
+	// failure to read or write it.
+	RecordFile string
+	Logf       func(format string, args ...any)
+	own        recordState
+
 	// imageLabels is the labels of an image id (inspectImageLabels; tests
 	// set their own), remembered in imageLabelCache under labelMu.
 	imageLabels     func(ctx context.Context, id string) (map[string]string, error)
@@ -171,11 +178,15 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err != nil {
 		return err
 	}
+	// What the assignment names is SheerGlass's, under the app it gives:
+	// recorded before anything is listed.
+	d.noteAssignment(cs)
 	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return fmt.Errorf("list containers: %w", err)
 	}
 	all := list.Items
+	d.pruneRecord(all)
 	nets, err := d.cli.NetworkList(ctx, client.NetworkListOptions{})
 	if err != nil {
 		return fmt.Errorf("list networks: %w", err)
@@ -531,7 +542,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 // nothing of any more (staleAfterFailure). One already gone is passed over;
 // one that can't be removed now is tried again by the next apply.
 func (d *Driver) retireAfterFailure(ctx context.Context, all []container.Summary, cs []model.Container, event func(string, ...any)) {
-	for _, s := range staleAfterFailure(all, cs, d.Selector) {
+	for _, s := range d.staleAfterFailure(all, cs) {
 		if err := d.remove(ctx, s.ID, staleGrace(s, cs)); err != nil {
 			continue
 		}
@@ -540,33 +551,22 @@ func (d *Driver) retireAfterFailure(ctx context.Context, all []container.Summary
 }
 
 // staleAfterFailure is what retireAfterFailure removes of all: of what
-// stale lists, the containers of an app (its organisation's and its name's
-// labels) that has no container in cs: one removed, or moved elsewhere. A
-// container of an app that cs still has stays whatever its name (the failed
-// apply may have been about to replace it, under a new name, and the
-// replacement does not exist), and so does one that names no app, and
-// what a roll of a wanted container may have left under it
-// (<name>-next-..., <name>-old-...), which crash recovery decides on in the
-// next apply.
-func staleAfterFailure(all []container.Summary, cs []model.Container, selector map[string]string) []container.Summary {
-	type appKey struct{ org, app string }
-	kept := map[appKey]bool{}
+// stale lists, the containers of an app that has no container in cs (one
+// removed, or moved elsewhere), the app being the one the driver's record
+// gives the container's name (recordedApp: the control plane's, from the
+// newest assignment that named it, followed through renames and moves),
+// never its running labels. A container of an app that cs still has stays
+// whatever its name (the failed apply may have been about to replace it,
+// under a new name, and the replacement does not exist), and so does one
+// the record does not know.
+func (d *Driver) staleAfterFailure(all []container.Summary, cs []model.Container) []container.Summary {
+	kept := map[appIdentity]bool{}
 	for _, c := range cs {
-		kept[appKey{c.Labels[resolve.LabelOrg], c.Labels[resolve.LabelApp]}] = true
+		kept[identityOf(c)] = true
 	}
-	return slices.DeleteFunc(stale(all, cs, selector, nil), func(s container.Summary) bool {
-		name := containerName(s)
-		if app := s.Labels[resolve.LabelApp]; app == "" || kept[appKey{s.Labels[resolve.LabelOrg], app}] {
-			return true
-		}
-		return slices.ContainsFunc(cs, func(c model.Container) bool {
-			for _, n := range []string{c.Name, c.PriorName} {
-				if n != "" && (strings.HasPrefix(name, n+"-next-") || strings.HasPrefix(name, n+"-old-")) {
-					return true
-				}
-			}
-			return false
-		})
+	return slices.DeleteFunc(stale(all, cs, d.Selector, nil), func(s container.Summary) bool {
+		id, ok := d.recordedApp(containerName(s))
+		return !ok || kept[id]
 	})
 }
 
@@ -1255,6 +1255,7 @@ func (d *Driver) create(ctx context.Context, c model.Container, dirs map[string]
 		}
 		return "", fmt.Errorf("create: %w", err)
 	}
+	d.noteCreated(r.ID)
 	if _, err := d.cli.ContainerStart(ctx, r.ID, client.ContainerStartOptions{}); err != nil {
 		return r.ID, fmt.Errorf("start: %w", err)
 	}
@@ -1441,7 +1442,7 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 			if err != nil {
 				return err
 			}
-			if r.Container.Config == nil || !isManaged(r.Container.Config.Labels, d.Selector) ||
+			if r.Container.Config == nil || !isManaged(d.ownLabels(uctx, r.Container.ID, n.Name, r.Container.Image, r.Container.Config.Labels), d.Selector) ||
 				r.Container.Config.Labels[resolve.LabelNextOf] != c.Name {
 				return fmt.Errorf("container %s is not this update's", n.Name)
 			}
@@ -2007,7 +2008,8 @@ func (d *Driver) exec(ctx context.Context, name string, cmd []string, stdin io.R
 	if err != nil {
 		return fmt.Errorf("exec in %s: %w", name, err)
 	}
-	if r.Container.Config == nil || !isManaged(r.Container.Config.Labels, d.Selector) {
+	if r.Container.Config == nil || !isManaged(d.ownLabels(ctx, r.Container.ID, strings.TrimPrefix(r.Container.Name, "/"), r.Container.Image,
+		r.Container.Config.Labels), d.Selector) {
 		return fmt.Errorf("exec in %s: container is not managed by SheerGlass", name)
 	}
 	return d.run(ctx, r.Container.ID, name, cmd, nil, stdin, stdout)

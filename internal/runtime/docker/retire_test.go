@@ -10,9 +10,24 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
 
-// After a failed apply, what the assignment no longer names goes, and
-// nothing else: not a wanted container, its old name, a run, what a roll of
-// a wanted container left, nor what SheerGlass does not manage.
+// appContainer is a container of an assignment, of org's app.
+func appContainer(name, org, app string) model.Container {
+	return model.Container{Name: name, Labels: map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: org, resolve.LabelApp: app}}
+}
+
+// staleNames is the names d.staleAfterFailure gives of all for cs.
+func staleNames(d *Driver, all []container.Summary, cs []model.Container) []string {
+	var got []string
+	for _, s := range d.staleAfterFailure(all, cs) {
+		got = append(got, containerName(s))
+	}
+	return got
+}
+
+// After a failed apply, what the assignment no longer names goes when its
+// app has nothing left, and nothing else: not a wanted container, its old
+// name, a run, what a roll of a wanted container left, nor what SheerGlass
+// does not manage.
 func TestStaleAfterFailure(t *testing.T) {
 	managed := map[string]string{resolve.LabelManaged: "true"}
 	all := []container.Summary{
@@ -20,17 +35,15 @@ func TestStaleAfterFailure(t *testing.T) {
 		summary("sg-a-api-old", managed, container.StateRunning), // a pending rename's old name
 		summary("sg-a-web-next-0011aabb", managed, container.StateRunning),
 		summary("sg-a-web-old-0011aabb", managed, container.StateExited),
-		summary("sg-a-wiki", map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: "o", resolve.LabelApp: "wiki"},
-			container.StateRunning), // moved to another node
+		summary("sg-a-wiki", managed, container.StateRunning), // moved to another node
 		summary("sg-a_run_0a1b", map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "a", resolve.LabelRun: "rn-0a1b"}, container.StateRunning),
 		summary("sg-a-db", map[string]string{"x": "y"}, container.StateRunning),
 	}
-	cs := []model.Container{{Name: "sg-a-web"}, {Name: "sg-a-api", PriorName: "sg-a-api-old"}}
-	var got []string
-	for _, s := range staleAfterFailure(all, cs, nil) {
-		got = append(got, containerName(s))
-	}
-	if !slices.Equal(got, []string{"sg-a-wiki"}) {
+	d := &Driver{}
+	d.noteAssignment([]model.Container{appContainer("sg-a-web", "o", "a"), appContainer("sg-a-wiki", "o", "wiki")})
+	cs := []model.Container{appContainer("sg-a-web", "o", "a"), {Name: "sg-a-api", PriorName: "sg-a-api-old", Labels: appContainer("", "o", "a").Labels}}
+	d.noteAssignment(cs)
+	if got := staleNames(d, all, cs); !slices.Equal(got, []string{"sg-a-wiki"}) {
 		t.Errorf("removed %v, want only sg-a-wiki", got)
 	}
 }
@@ -38,30 +51,42 @@ func TestStaleAfterFailure(t *testing.T) {
 // After a failed apply, a container of an app that still has a container
 // in the assignment stays, under whatever name: the apply may have been
 // about to replace it (a renamed service), and its replacement does not
-// exist yet. Only an app with nothing left on the node goes, and only
-// with its own organisation's labels: the same app name in another
-// organisation keeps nothing.
+// exist yet. Whose app a container is comes from the assignments that named
+// it, never from its running labels: an app renamed and then moved
+// (galerie, of default, now perline, of kh: its containers still run with
+// the old labels and names), and one from before organisation labels, keep
+// their old containers. Only an app with nothing left on the node goes.
 func TestFailedApplyKeepsAnAppThatStays(t *testing.T) {
-	labels := func(org, app string) map[string]string {
+	old := func(org, app string) map[string]string {
 		return map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: org, resolve.LabelApp: app}
 	}
 	all := []container.Summary{
-		summary("sg-o1-shop-web", labels("o1", "shop"), container.StateRunning),                           // renamed to frontend
-		summary("sg-o1-wiki-app", labels("o1", "wiki"), container.StateRunning),                           // moved away
-		summary("sg-o2-crm-app", labels("o2", "crm"), container.StateRunning),                             // removed
-		summary("sg-o1-crm-app", labels("o1", "crm"), container.StateRunning),                             // o1's crm stays
-		summary("sg-o1-nolabel", map[string]string{resolve.LabelManaged: "true"}, container.StateRunning), // whose, unknown
+		summary("sg-x-galerie-web", old("default", "galerie"), container.StateRunning), // renamed to frontend
+		summary("sg-x-galerie-api", old("default", "galerie"), container.StateRunning),
+		summary("sg-x-blog-web", old("", "blog"), container.StateRunning), // before organisation labels; renamed
+		summary("sg-x-blog-db", old("", "blog"), container.StateRunning),
+		summary("sg-x-wiki-app", old("default", "wiki"), container.StateRunning), // moved away
+		summary("sg-o2-crm-app", old("o2", "crm"), container.StateRunning),       // removed
+		summary("sg-o1-crm-app", old("o1", "crm"), container.StateRunning),       // o1's crm stays
+		summary("sg-unknown", old("o1", "crm"), container.StateRunning),          // no assignment named it
 	}
+	d := &Driver{}
+	// What the node applied before: as the control plane gave it then.
+	d.noteAssignment([]model.Container{
+		appContainer("sg-x-galerie-web", "default", "galerie"), appContainer("sg-x-galerie-api", "default", "galerie"),
+		appContainer("sg-x-blog-web", "", "blog"), appContainer("sg-x-blog-db", "", "blog"),
+		appContainer("sg-x-wiki-app", "default", "wiki"), appContainer("sg-o2-crm-app", "o2", "crm"), appContainer("sg-o1-crm-app", "o1", "crm"),
+	})
+	// The failed apply: galerie renamed perline and moved to kh, its api
+	// under its recorded name, web replaced by frontend; blog labelled now,
+	// web replaced by www; o1's crm replaced.
 	cs := []model.Container{
-		{Name: "sg-o1-shop-frontend", Labels: labels("o1", "shop")},
-		{Name: "sg-o1-crm-new", Labels: labels("o1", "crm")},
-		{Name: "sg-o3-bad-app", Labels: labels("o3", "bad")},
+		appContainer("sg-x-galerie-api", "kh", "perline"), appContainer("sg-kh-perline-frontend", "kh", "perline"),
+		appContainer("sg-x-blog-db", "default", "blog"), appContainer("sg-x-blog-www", "default", "blog"),
+		appContainer("sg-o1-crm-new", "o1", "crm"), appContainer("sg-o3-bad-app", "o3", "bad"),
 	}
-	var got []string
-	for _, s := range staleAfterFailure(all, cs, nil) {
-		got = append(got, containerName(s))
-	}
-	if !slices.Equal(got, []string{"sg-o1-wiki-app", "sg-o2-crm-app"}) {
-		t.Errorf("removed %v, want only the apps with nothing left: sg-o1-wiki-app, sg-o2-crm-app", got)
+	d.noteAssignment(cs)
+	if got := staleNames(d, all, cs); !slices.Equal(got, []string{"sg-x-wiki-app", "sg-o2-crm-app"}) {
+		t.Errorf("removed %v, want only the apps with nothing left: sg-x-wiki-app, sg-o2-crm-app", got)
 	}
 }
