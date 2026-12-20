@@ -111,7 +111,7 @@ release you know. The whole story of a release is in
   (more are refused, `codes limited`), and once twenty wrong codes came from
   new places within a day, a network's next code waits a minute after its
   last and the account's are checked one a minute at most. A sign-in from
-  a known place is slowed by nothing. On the
+  a known place is not slowed by the strangers' codes. On the
   public hostname, what refuses counts an IPv6 address per /64, as before,
   and what only slows counts it per /48.
 - `account email set` (`PUT /v1/account/email`) takes only a sign-in: a

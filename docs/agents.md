@@ -1269,7 +1269,9 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   place, while strangers who know the password keep that queue full, a
   sign-in can be refused (`sign-in refused`, counted as `codes limited`);
   from a place they signed in from before, the person's right password and
-  code always get in at once, slowed by nothing. If your person is refused
+  code get in at once, not slowed by the strangers' codes (a place shared
+  with others, as a VPN exit or carrier-grade NAT, can still be refused
+  when someone there sends wrong ones). If your person is refused
   or slowed while signing in from somewhere new, have them sign in from
   where they usually do, and treat the password as known; on a box
   reachable only through the tunnel, the person can sign in on the private

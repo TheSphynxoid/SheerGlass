@@ -1202,8 +1202,10 @@ Meanwhile:
 
 - From a place the account signed in from before (the same address, IPv6
   per /64, on the same listener, within 180 days), the right password and
-  code get in at once, every time: nothing the strangers send slows or
-  refuses them.
+  code get in at once: the strangers' codes don't slow them. A known place
+  shared with others (a VPN exit, carrier-grade NAT, an office's address)
+  is known to everyone behind it, and can be refused when someone there
+  sends wrong passwords or codes; sign in from another known place then.
 - From a new place, a code can be refused (`sign-in refused`) while the
   strangers keep the account's places for new codes taken, and once they
   are slowed it waits a minute for each code queued ahead of it, which can
@@ -1211,13 +1213,15 @@ Meanwhile:
   listener's is not taken by what comes through the public hostname.
 - An operator clears the account's counts with
   `sheerglass platform accounts unlock <account> --reason <why>` (or the
-  Accounts page's unlock); this frees the queue only until the strangers
-  send again, so change the password too.
+  Accounts page's unlock); this lifts the slowing until the strangers have
+  sent 20 wrong codes again, and doesn't empty the queue, so change the
+  password too.
 - On a box reachable only through the tunnel, where no operator can sign
   in from a known place, reach the private listener over SSH from your
-  own machine (`ssh -L 8080:<listen address> <box>`, then
-  `sheerglass login --server http://127.0.0.1:8080`), sign in there, and
-  change the password.
+  own machine (`ssh -L 7700:<listen address> <box>`, read the pin on the
+  box with `sudo -u sheerglass sheerglassd tls fingerprint`, then
+  `sheerglass login --server https://127.0.0.1:7700 --pin <pin>`), sign in
+  there, and change the password.
 
 The public listener is not retried after a failed start: if it cannot open
 (a missing socket, an address not yet on the edge network), the log says so,
