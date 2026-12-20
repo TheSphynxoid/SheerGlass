@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -123,5 +124,32 @@ func TestFailedApplyRetiresOldCopiesDocker(t *testing.T) {
 	}
 	if e.exists(frontend.Name) {
 		t.Errorf("%s was made though the apply failed before it", frontend.Name)
+	}
+}
+
+// A container somebody runs by hand from an image labelled
+// sheerglass.managed=true is not SheerGlass's: an apply that does not name
+// it leaves it running.
+func TestHandMadeFromALabelledImageIsKeptDocker(t *testing.T) {
+	e := newEnv(t)
+	ref := "sgtest-managed-" + e.id + ":1"
+	e.labelledImage(ref, map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: "default",
+		resolve.LabelApp: "t" + e.id, resolve.LabelService: "byhand", testLabel: e.id})
+	byHand := e.name("byhand")
+	r, err := e.d.cli.ContainerCreate(e.ctx, client.ContainerCreateOptions{Name: byHand, Config: &container.Config{Image: ref}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = e.d.cli.ContainerRemove(e.ctx, r.ID, client.ContainerRemoveOptions{Force: true}) })
+	if _, err := e.d.cli.ContainerStart(e.ctx, r.ID, client.ContainerStartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := model.Container{Name: e.name("svc"), Image: plainImage, Cmd: []string{"sleep", "3600"},
+		Labels: e.labels(resolve.LabelService, "svc"), CPUs: 0.5, MemoryMB: 64, ConfigHash: "h1"}
+	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{svc}}); err != nil {
+		t.Fatal(err)
+	}
+	if !e.exists(byHand) {
+		t.Errorf("%s, made by hand from an image labelled as SheerGlass's, was removed", byHand)
 	}
 }

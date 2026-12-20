@@ -92,6 +92,11 @@ type Driver struct {
 	mu      sync.Mutex
 	checks  map[string]httpCheck // container -> HTTP health check, from the last Apply
 	volumes map[string]string    // volume -> directory, from the last Apply
+	// imageLabels is the labels of an image id (inspectImageLabels; tests
+	// set their own), remembered in imageLabelCache under labelMu.
+	imageLabels     func(ctx context.Context, id string) (map[string]string, error)
+	labelMu         sync.Mutex
+	imageLabelCache map[string]map[string]string
 }
 
 // httpCheck is an HTTP health check the agent probes itself.
@@ -117,10 +122,15 @@ func New(dataRoot string) (*Driver, error) {
 }
 
 func newDriver(cli *client.Client, dataRoot string) *Driver {
-	return &Driver{
+	d := &Driver{
 		cli: cli, DataRoot: dataRoot, HealthWait: DefaultHealthWait, PollEvery: 500 * time.Millisecond,
 		probe: probeClient(), checks: map[string]httpCheck{}, volumes: map[string]string{},
 	}
+	d.imageLabels = d.inspectImageLabels
+	if fakeImageLabels != nil {
+		d.imageLabels = fakeImageLabels
+	}
+	return d
 }
 
 // Close releases the client's connections.

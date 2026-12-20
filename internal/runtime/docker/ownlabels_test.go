@@ -3,8 +3,10 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -206,5 +208,50 @@ func TestImageUseTellsOfLabels(t *testing.T) {
 		ok: map[imageOrg]bool{{"x:1", "o1"}: true}})
 	if len(uses) != 1 || uses[0].Container != c.Name || !uses[0].Labelled {
 		t.Errorf("uses = %+v", uses)
+	}
+}
+
+// A container that says sheerglass.managed=true is SheerGlass's only when
+// SheerGlass set that: it has every key SheerGlass sets, or its image has
+// no such label it could have come from. One made by hand from an image
+// labelled so is not, nor is one whose image can't be read.
+func TestManagedOnlyWhenSheerGlassSaidSo(t *testing.T) {
+	images := map[string]map[string]string{
+		"sha256:own":  {"org.opencontainers.image.title": "x"},
+		"sha256:evil": {resolve.LabelManaged: "true", resolve.LabelApp: "shop"},
+	}
+	asked := 0
+	d := &Driver{imageLabels: func(_ context.Context, id string) (map[string]string, error) {
+		asked++
+		l, ok := images[id]
+		if !ok {
+			return nil, errors.New("no such image")
+		}
+		return l, nil
+	}}
+	old := map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "shop", resolve.LabelService: "web"}
+	for _, c := range []struct {
+		name, image string
+		labels      map[string]string
+		managed     bool
+	}{
+		{"made by this release", "sha256:evil", withOwnLabels(maps.Clone(old)), true},
+		{"made by an older release", "sha256:own", old, true},
+		{"made by hand from a labelled image", "sha256:evil", old, false},
+		{"its image can't be read", "sha256:gone", old, false},
+		{"not labelled", "sha256:evil", map[string]string{"x": "y"}, false},
+	} {
+		got := d.ownContainer(context.Background(), container.Summary{Names: []string{"/sg-a-shop-web"}, ImageID: c.image, Labels: c.labels})
+		if m := isManaged(got.Labels, nil); m != c.managed {
+			t.Errorf("%s: managed %v, want %v (labels %v)", c.name, m, c.managed, got.Labels)
+		}
+		if !c.managed && got.Labels[resolve.LabelApp] != "" {
+			t.Errorf("%s: still reads as app %q", c.name, got.Labels[resolve.LabelApp])
+		}
+	}
+	before := asked
+	d.ownContainer(context.Background(), container.Summary{Names: []string{"/sg-x"}, ImageID: "sha256:own", Labels: old})
+	if asked != before {
+		t.Error("an image id's labels were asked for again")
 	}
 }
