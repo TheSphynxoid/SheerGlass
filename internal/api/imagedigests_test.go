@@ -68,3 +68,31 @@ func TestImageDigestsRecordedAndCompared(t *testing.T) {
 		t.Errorf("a warning has the whole digest: %q", second.Warnings[n])
 	}
 }
+
+// A node's notes on a deployment's images that come before the deploy keeps
+// its own warnings (Cloudflare was slow) are kept beside them.
+func TestDeployKeepsTheNodesImageNotes(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	note := "The image of site carries sheerglass.* labels of its own."
+	deployWarningsHook = func(dep string) {
+		if err := allApps(f.st, org).AddDeploymentWarnings(ctx, dep, []string{note}); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { deployWarningsHook = nil })
+	res, err := f.owner.DeployResult(ctx, "galerie", galerieSpec(t), galerieImages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatal("expected a deploy warning (cloudflare unconfigured)")
+	}
+	d, err := f.owner.Deployment(ctx, res.DeploymentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(d.Warnings, note) || !slices.Contains(d.Warnings, res.Warnings[0]) {
+		t.Errorf("warnings %q, want the node's note and the deploy's", d.Warnings)
+	}
+}

@@ -987,6 +987,28 @@ func (sc *Scoped) SetDeploymentWarnings(ctx context.Context, id string, warnings
 	})
 }
 
+// AddDeploymentWarnings appends more to deployment id's warnings, in one
+// transaction with the read of those already there: two writers (the deploy
+// itself, and a node's report of its images) each keep the other's. A
+// deployment whose warnings can't be opened is left as it is (nothing is
+// written over a value the right key may still open); one that is not there
+// is ErrNotFound.
+func (sc *Scoped) AddDeploymentWarnings(ctx context.Context, id string, more []string) error {
+	if len(more) == 0 {
+		return nil
+	}
+	return sc.Tx(ctx, func(tx *Scoped) error {
+		d, err := tx.Deployment(ctx, id)
+		if err != nil {
+			return err
+		}
+		if slices.Equal(d.Warnings, []string{Unreadable}) {
+			return nil
+		}
+		return tx.SetDeploymentWarnings(ctx, id, append(slices.Clone(d.Warnings), more...))
+	})
+}
+
 // NoteDeploymentDigest records that, for deployment id of app, the image of
 // name (a service or a resource) was image, "<reference>@<digest>", unless
 // one is recorded for name already. It reports whether it recorded it; a

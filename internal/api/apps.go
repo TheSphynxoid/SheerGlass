@@ -855,8 +855,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	// The deploy is done: failing to keep its warnings must not answer
 	// it as failed.
+	if deployWarningsHook != nil {
+		deployWarningsHook(depID)
+	}
 	if len(warnings) > 0 {
-		if err := sc.SetDeploymentWarnings(ctx, depID, warnings); err != nil {
+		// Added to: a node may have reported its images meanwhile.
+		if err := sc.AddDeploymentWarnings(ctx, depID, warnings); err != nil {
 			log.Printf("sheerglassd: api: keep warnings of %s: %v", depID, err)
 		}
 	}
@@ -865,6 +869,11 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	}
 	return DeployResponse{DeploymentID: depID, Warnings: warnings, NewApp: fresh}, nil
 }
+
+// deployWarningsHook, when set (tests), runs right before a deploy keeps its
+// warnings: after it committed and woke the nodes, whose reports may come
+// first.
+var deployWarningsHook func(depID string)
 
 // deploys are the deploys under way, by organisation and app. endDeploy
 // opens a store transaction while it has mu, so mu is never taken inside

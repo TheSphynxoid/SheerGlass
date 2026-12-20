@@ -100,10 +100,8 @@ func (s *Server) noteImages(ctx context.Context, tx *store.Store, sc *store.Scop
 				return err
 			}
 		}
-		if len(warnings) > 0 && !slices.Equal(d.Warnings, []string{store.Unreadable}) {
-			if err := sc.SetDeploymentWarnings(ctx, dep, append(slices.Clone(d.Warnings), warnings...)); err != nil && !errors.Is(err, store.ErrNotFound) {
-				return err
-			}
+		if err := sc.AddDeploymentWarnings(ctx, dep, warnings); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
 		}
 	}
 	return nil

@@ -670,6 +670,9 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			ok2, err2 := sc.NoteDeploymentDigest(ctx, "a2", "dep-a2", "web", "x:1@sha256:00")
 			return []result{res(err1, ok1), res(err2, ok2)}
 		},
+		"AddDeploymentWarnings": func(sc *Scoped) []result {
+			return []result{res(sc.AddDeploymentWarnings(ctx, "dep-a2", []string{"new"}))}
+		},
 		"SetDeploymentWarnings": func(sc *Scoped) []result {
 			return []result{res(sc.SetDeploymentWarnings(ctx, "dep-a2", []string{"new"}))}
 		},
