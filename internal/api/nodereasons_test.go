@@ -317,6 +317,10 @@ func TestWhoseErrorItIs(t *testing.T) {
 		// elsewhere: not applied yet, and why, worded as for any other.
 		NotAppliedPrefix + "container sg-b: start: no space left on device": notAppliedYet + reasonOther,
 		NotAppliedPrefix + "list networks: context deadline exceeded":       notAppliedYet + assignmentFailed + "Docker did not finish in time.",
+		// The agent's words for an assignment it can't open (agent.go's
+		// unopenedAssignment).
+		"cannot open the sealed values of the assignment":                    assignmentFailed + "the node cannot open the secret values in it, which are sealed to another key.",
+		NotAppliedPrefix + "cannot open the sealed values of the assignment": notAppliedYet + assignmentFailed + "the node cannot open the secret values in it, which are sealed to another key.",
 	} {
 		if got := takeContainerError(fromOutside(text), s, []string{"sg-a", "sg-b", "sg-n", "sg-v"}); got != want {
 			t.Errorf("%q:\n got %q\nwant %q", text, got, want)

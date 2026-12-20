@@ -610,6 +610,10 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		release()
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, oerr)
 		a.event(EventApplyFailed, fmt.Sprintf("generation %d not applied: %v", as.Generation, oerr))
+		// Its containers are not applied, and say so (markFailure), in
+		// words of the agent's own that the server knows: never the error,
+		// which names the values.
+		a.failure = applyFailure{as: as, err: unopenedAssignment}
 		a.report(ctx, nil)
 		return
 	}
@@ -1015,6 +1019,10 @@ func imageReports(uses []runtime.ImageUse) []api.ImageReport {
 }
 
 // applyFailure is an apply of as that failed with err (scrubbed).
+// unopenedAssignment is the error of the containers of an assignment the
+// node can't open.
+const unopenedAssignment = "cannot open the sealed values of the assignment"
+
 type applyFailure struct {
 	as  *model.Assignment
 	err string

@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/seal"
 )
 
 // An apply that failed on another container leaves a running container
@@ -103,5 +105,38 @@ func TestReportTellsTheImagesPulled(t *testing.T) {
 	a.report(ctx, nil)
 	if got := last().Images; got != nil {
 		t.Errorf("sent again: %+v", got)
+	}
+}
+
+// An assignment the node can't open (sealed to another key) is not applied:
+// its running containers are said to be not applied yet, and one it would
+// make is failed with the reason, never taken for removed.
+func TestUnopenedAssignmentIsNotApplied(t *testing.T) {
+	fs := newFakeServer(t)
+	dir := t.TempDir()
+	k := nodeKey(t, dir)
+	as := sealedAsg(t, 1, newKeyPair(t), "sg-a-web")
+	as.Containers[0].ConfigHash = "h1"
+	as.Containers = append(as.Containers, model.Container{Name: "sg-a-new", ConfigHash: "n1"})
+	rt := &fakeRuntime{running: []runtime.Observed{{Name: "sg-a-web", State: runtime.StateRunning, ConfigHash: "h0"}}}
+	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	a.keys = &seal.KeyRing{Current: k}
+	ctx := context.Background()
+	a.current, a.applied = as, as.Generation
+	a.apply(ctx, as)
+	fs.mu.Lock()
+	got := map[string]string{}
+	for _, c := range fs.reports[len(fs.reports)-1].Containers {
+		got[c.Name] = c.Error
+	}
+	fs.mu.Unlock()
+	if e := got["sg-a-web"]; !strings.HasPrefix(e, api.NotAppliedPrefix) {
+		t.Errorf("sg-a-web's error = %q, want it not applied", e)
+	}
+	if e := got["sg-a-new"]; e == "" || strings.HasPrefix(e, api.NotAppliedPrefix) {
+		t.Errorf("sg-a-new's error = %q, want the reason it was not made", e)
+	}
+	if strings.Contains(got["sg-a-web"]+got["sg-a-new"], secretValue) {
+		t.Error("a report carries the secret")
 	}
 }
