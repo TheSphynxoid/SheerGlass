@@ -199,7 +199,7 @@ func wrongCode(secret []byte, now time.Time) string {
 // Someone who knows the password and sends wrong codes keeps nobody out.
 // Each address is refused once ten of its codes were wrong, unevaluated,
 // for 15 minutes from the tenth; other addresses' codes are still checked,
-// one at a time, each after the account's wait. The operators and the
+// each after the account's wait. The operators and the
 // account are told once, when the account's wrong codes reach ten, and the
 // owner's right password and code get in at once, without a wait, from a
 // place the account signed in from before.
@@ -213,15 +213,11 @@ func TestCodeGuessesRefuseOnlyTheirAddress(t *testing.T) {
 	}
 	clock.Add(30 * time.Second)
 	bad := wrongCode(secret, clock.Now())
-	var wg sync.WaitGroup
+	// One after the other: sent at once, more than strangerSourcesMax
+	// networks would find the account's queue full (TestStrangerQueueIsBounded).
 	for i := range 40 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: fmt.Sprintf("192.0.2.%d", i+1)})
-		}()
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: fmt.Sprintf("192.0.2.%d", i+1)})
 	}
-	wg.Wait()
 	for range codeLimitAfter + 2 {
 		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: addrA})
 	}
