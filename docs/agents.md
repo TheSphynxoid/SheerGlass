@@ -537,10 +537,8 @@ pushes the images to the `registry` setting, then rolls the app out and waits.
 
 **When a deploy is done.** A deploy is `done` once each node it reaches has
 applied it, and `failed` with a reason when one of its containers can't run.
-A node applies its whole assignment in order and stops at the first
-container it can't apply, which may be another app's: a deploy whose
-container the node did not reach stays `deploying`, with an error that
-begins `Not applied yet.` and says why. Fix or remove what it names, and the
+A deploy that a node has not applied yet stays `deploying`, with an error
+that begins `Not applied yet.` and says why. Fix what it names, and the
 deploy goes on; `deploy` prints the reason when it gives up waiting, and
 `platform status` shows the node. A deploy whose container disappeared from
 the node ends `failed` (`The container is no longer on the node`).

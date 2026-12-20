@@ -746,8 +746,7 @@ func (s *Service) platformAttention(o PlatformOverview, now time.Time) []Platfor
 			add(AttentionNode, notify.Warning, n.Name, dockerSilentMessage(n))
 		}
 		if n.blocked {
-			add(AttentionNode, notify.Warning, n.Name, "node "+n.Name+": its assignment is not all applied; "+
-				"a container in it could not be applied, and the deploys to the node wait until it can be or it is removed")
+			add(AttentionNode, notify.Warning, n.Name, "node "+n.Name+": its assignment is not all applied yet; the deploys to it say why")
 		}
 	}
 	switch o.SelfBackup.State {

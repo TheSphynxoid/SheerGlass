@@ -159,21 +159,21 @@ release you know. The whole story of a release is in
   before it recorded how it ended is recorded by the next one as
   `upgrade.failed`, its error beginning `interrupted:`. A late record's error
   is shown also where the server's older entries hide theirs.
-- A deploy is no longer `done` while a node has not applied it: when another
-  container of the node's assignment can't be applied, the node stops there,
-  and a deploy whose container it did not reach stays `deploying` with an
-  error that begins `Not applied yet.` and says why. `deploy` waits as
-  before; when it gives up waiting it prints that reason. Fix or remove what
-  the reason names (it may be another app's), and the deploy goes on.
+- A deploy is no longer `done` while a node has not applied it: it stays
+  `deploying` with an error that begins `Not applied yet.` and says why.
+  `deploy` waits as before; when it gives up waiting it prints that reason.
+  Fix what the reason names, and the deploy goes on.
   `status` and `platform status` show such a node (`AttentionNode`: its
   assignment is not all applied). A deploy whose container disappeared from
   the node ends `failed` ("The container is no longer on the node").
-- A node removes its own containers that its assignment no longer names
-  (an app moved off it, say) also when its apply failed on another container.
-  A node whose assignment would leave it no container at all still keeps
-  them, as before. `ps` lists no container without a service.
+- A node removes the containers of an app moved off it, or removed, also when
+  its apply did not get through; the containers of an app still on the node
+  stay until an apply does. A node whose assignment would leave it no
+  container at all still keeps them, as before. `ps` lists no container
+  without a service.
 - A container's `sheerglass.*` labels come from SheerGlass alone: an image's
-  own are not taken, and a deploy whose image carries any says so in its
+  own are not taken, a container made by hand from an image labelled
+  `sheerglass.managed=true` is not SheerGlass's, and a deploy whose image carries any says so in its
   warnings.
 - Each deployment records the image digest its node pulled for each service
   (`digests` in a deployment, the IMAGES table of `app`, the DIGEST column

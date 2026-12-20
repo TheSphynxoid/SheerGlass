@@ -1334,8 +1334,7 @@ func TestPlatformBlockedNode(t *testing.T) {
 	storeReport(t, f, overNode(t, f, "fine", now), Report{Disks: disksAt(10, 10), Containers: []ContainerState{
 		{Name: "sg-abcdef-blog-site", State: StateRunning}}}, now)
 	o := overviewOf(t, f)
-	want := []string{"warning blocked: node blocked: its assignment is not all applied; " +
-		"a container in it could not be applied, and the deploys to the node wait until it can be or it is removed"}
+	want := []string{"warning blocked: node blocked: its assignment is not all applied yet; the deploys to it say why"}
 	if got := itemsOf(o, AttentionNode); !slices.Equal(got, want) {
 		t.Errorf("node items =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
