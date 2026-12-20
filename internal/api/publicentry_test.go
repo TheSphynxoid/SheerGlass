@@ -224,28 +224,32 @@ func TestPublicSignInLimitsAreByClient(t *testing.T) {
 	}
 }
 
-// A client easily holds a whole IPv6 /48: the public listener counts its
-// addresses per /48, so its many /64s share one count.
-func TestIPv6ClientsCountPerSlash48(t *testing.T) {
+// The public listener refuses an IPv6 client per /64 (its own network),
+// and only slows per /48: each /64 of a /48 has its own address count, and
+// the failures of one account from them share one pair count.
+func TestIPv6ClientsCountPerSlash64AndSlowPerSlash48(t *testing.T) {
 	f, _ := signInFixture(t)
 	hs := publicAPI(t, f)
 	for _, c := range []string{"2001:db8:0:1::1", "2001:db8:0:1:ffff::2", "2001:db8:0:2::3"} {
 		signInVia(t, hs.URL, c, SignInBody{Account: "nobody", Password: "wrong password!", TOTP: "000000"})
 	}
-	signInVia(t, hs.URL, "2001:db8:1::1", SignInBody{Account: "nobody", Password: "wrong password!", TOTP: "000000"})
 	ctx := context.Background()
-	count := func(prefix string) int {
-		n, err := f.st.ReserveLoginAttempt(ctx, "addr:"+prefix, time.Now(), loginWindow, addressLimitAfter+100)
+	count := func(key string) int {
+		n, err := f.st.ReserveLoginAttempt(ctx, key, time.Now(), loginWindow, addressLimitAfter+100)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
-	if n := count("2001:db8::/48"); n != 4 { // three attempts from two /64s, and this probe
-		t.Errorf("the first /48 counted %d with its probe, want 4", n)
+	if n := count("addr:2001:db8:0:1::/64"); n != 3 { // two attempts and this probe
+		t.Errorf("the first /64 counted %d with its probe, want 3", n)
 	}
-	if n := count("2001:db8:1::/48"); n != 2 {
-		t.Errorf("the second /48 counted %d with its probe, want 2", n)
+	if n := count("addr:2001:db8:0:2::/64"); n != 2 {
+		t.Errorf("the second /64 counted %d with its probe, want 2", n)
+	}
+	pair := accountKey(WithPublic(ctx), f.srv.Service().unknownSubject("nobody")) + "|2001:db8::/48"
+	if n := count(pair); n != 4 { // three attempts from the /48 and this probe
+		t.Errorf("the /48's pair counted %d with its probe, want 4", n)
 	}
 	// The audit entry keeps the full address.
 	var full bool

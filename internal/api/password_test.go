@@ -409,7 +409,7 @@ func TestChangePasswordOverHTTP(t *testing.T) {
 // account.codes_guessed tells the person how to change the known password.
 func TestCodesGuessedNamesThePasswordChange(t *testing.T) {
 	body := codesGuessedBody("dana", ", the last from 192.0.2.7")
-	for _, s := range []string{"sheerglass account password", "Account page", "treat it as known", "still gets in"} {
+	for _, s := range []string{"sheerglass account password", "Account page", "treat it as known", "still get in from where they signed in before"} {
 		if !strings.Contains(body, s) {
 			t.Errorf("the event's text %q does not say %q", body, s)
 		}

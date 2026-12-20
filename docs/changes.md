@@ -90,7 +90,7 @@ release you know. The whole story of a release is in
 - Failed sign-ins no longer lock an account. Twenty from one address still
   refuse that address for 15 minutes; failures of one account make its next
   answers wait (from one address up to 30 seconds, from anywhere up to 5),
-  and the right password and code always get in. A sign-in that waits is not
+  and the right password and code get in. A sign-in that waits is not
   refused: don't retry it while it runs. `platform accounts unlock` now
   clears the failures counted for an account, its wrong codes too.
   Rotating the authenticator, setting the email address and
@@ -105,11 +105,13 @@ release you know. The whole story of a release is in
   right away. `platform accounts` shows each account's wrong codes (`WRONG
   CODES`, `wrong_codes`) in place of the lock column. A code from a place the
   account signed in from before (its password and code right there, within
-  180 days) is checked at once, and that sign-in waits for none of the
-  account's count; a code from a new place waits its turn, one at a time for
-  the account, each after the account's wait, a minute once twenty wrong
-  codes came from new places within a day. Per-address limits on the public
-  hostname count an IPv6 address per /48 (it was per /64).
+  180 days, on the same listener) is checked at once, and that sign-in waits
+  for none of the account's count. Codes from new places are checked one at
+  a time, at most one waiting from each network and four networks at once
+  (more are refused, `codes limited`), and a network's next code waits a
+  minute once twenty wrong codes came from new places within a day. On the
+  public hostname, what refuses counts an IPv6 address per /64, as before,
+  and what only slows counts it per /48.
 - `account email set` (`PUT /v1/account/email`) takes only a sign-in: a
   token from `sheerglass login` or the web UI. A token made with `tokens
   create` is refused (403), whatever its scopes, as it is for `account

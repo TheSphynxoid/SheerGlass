@@ -180,7 +180,7 @@ type Service struct {
 	clock        func() time.Time // Options.Now; nil means time.Now (now)
 	hashSem      chan struct{}    // argon2id slots (signin.go)
 	nameKey      [32]byte         // keys the counts of names no account has (unknownSubject); memory only
-	codes        codeTurns        // one authenticator code check at a time per account (checkCode)
+	strangers    strangerQueues   // the codes from new places, by account and listener (strangers.go)
 	plainSeen    sync.Map         // node id -> whether its last poll was plain HTTP from elsewhere (notePlainHTTP)
 	// Counts, for tests: password checks (dummy ones included), checks of
 	// an account's own password, and password hashes.

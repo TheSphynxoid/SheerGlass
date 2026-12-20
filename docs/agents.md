@@ -1249,9 +1249,9 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   failures of an account from anywhere, its answers wait a second more each
   time, up to 5 seconds, unless the attempt comes from a place the account
   signed in from before (its password and code right there, within 180
-  days), which waits for none of that. A right password and code always get
-  in, whatever other addresses did, and a success clears the account's
-  counts. A name
+  days), which waits for none of that. From such a place a right password
+  and code always get in, whatever other addresses did, and a success
+  clears the account's counts. A name
   that has no account waits the same. Checks of a signed-in person's
   password or code (rotating the authenticator, setting the email address,
   re-entering a code to approve) count the same way per sign-in: five
@@ -1260,13 +1260,17 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   password count as failures do, and are checked one at a time: ten from
   one address (or one sign-in) refuse that address's code checks for 15
   minutes from the last, and no one else's. A code from a place the account
-  signed in from before is checked at once; a code from a new place waits
-  its turn, one at a time for the account, each after the account's wait,
-  which is a minute once twenty wrong codes came from new places within a
-  day. Nothing refuses the person's right password and code, and from a
-  place they signed in from before they don't even wait: if your person is
-  slowed while signing in from somewhere new, have them sign in from where
-  they usually do. A signed-in person's codes (setting the email address,
+  signed in from before, on the same listener, is checked at once. Codes
+  from new places are checked one at a time and shared out between the
+  networks they come from: at most one waits from each network and four
+  networks at once, and once twenty wrong codes came from new places within
+  a day, a network's next code waits a minute after its last. From a new
+  place, while strangers who know the password keep that queue full, a
+  sign-in can be refused (`sign-in refused`, counted as `codes limited`);
+  from a place they signed in from before, the person's right password and
+  code always get in at once. If your person is refused or slowed while
+  signing in from somewhere new, have them sign in from where they usually
+  do, and treat the password as known. A signed-in person's codes (setting the email address,
   re-entering a code to approve, and with the password the rotation and the
   password change) count among them too, per sign-in. The tenth of the
   account within 15 minutes, from anywhere,
@@ -1973,7 +1977,7 @@ the platform").
 | `node.insecure` | warning | box | A node polls the control plane over plain HTTP from another machine, without a pinned key (it joined with a token from before the server's pin): its token and what it is sent cross the network in the clear. Once per node. The fix, which is your person's or an operator's: re-join it with a join token from v0.20.0 or later (`sheerglass join-token --replace <node>`, then `sheerglass-agent join --token <token>` on the node). |
 | `node.key_changed` | warning | organisation | A node the organisation uses has a new key; each organisation granted it hears. Critical when it re-registered with a token of another organisation's, or an operator granted the organisation a node that another organisation's token registered, and this organisation's owners must approve the key (`sheerglass nodes approve-key`) before the node is sent anything of theirs. |
 | `encryption.scrub_pending` | warning | box | The state database still holds plain text from before v0.20.0: once a day until a start has scrubbed it. It says when a start tries again, the command that does it now, and how long the control plane then pauses (apps don't). Running it is your person's. |
-| `account.codes_guessed` | critical | box | Ten wrong authenticator codes followed an account's right password within 15 minutes, from any addresses: whoever sent them knows the password. An address that sent ten is refused its codes for 15 minutes; the person still gets in from elsewhere. Also mailed to the account itself. Tell your person at once: they change it with `sheerglass account password` (or the Account page), and wherever else they used it. |
+| `account.codes_guessed` | critical | box | Ten wrong authenticator codes followed an account's right password within 15 minutes, from any addresses: whoever sent them knows the password. An address that sent ten is refused its codes for 15 minutes; the person still gets in from a place they signed in from before. Also mailed to the account itself. Tell your person at once: they change it with `sheerglass account password` (or the Account page), and wherever else they used it. |
 | `upgrade.plain_backups` | warning | box | Older upgrade backups on the box still hold the state database as plain text with a copy of the master key: once, while they are there. `sudo sheerglassd check-recovery-key`, with the recovery key at hand, encrypts them; that is your person's to run. |
 | `upgrade.available` | info | box | A newer release is out, or a newer patch of the running minor beside it. |
 | `security.affected` | critical | box | The running version has a known security problem; one alert for each, whatever its severity, which the text names. |

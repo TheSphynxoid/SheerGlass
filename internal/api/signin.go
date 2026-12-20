@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -52,11 +51,11 @@ import (
 //     and code right, within the store's placeTTL: store.NotePlace), or from
 //     one of its own signed-in credentials, is checked at once, and its
 //     sign-in is not slowed by the account's count. A code from anywhere
-//     else waits its turn: such codes of one account are checked one at a
-//     time, each after the account's wait (strangerCodeDelay), which grows
-//     to strangerDelayMax once codeSlowAfter wrong codes came from new
-//     places within codeSlowWindow. The owner is never refused for them:
-//     from a known place they are not even slowed.
+//     else goes through the account's queue of such codes on its listener
+//     (strangers.go): bounded, shared out between source networks, checked
+//     one at a time, and a minute apart for each source once codeSlowAfter
+//     wrong codes came from new places within codeSlowWindow. The owner,
+//     from a known place, does not queue at all.
 //
 // A success clears its pair's count and the account's (not the count of
 // codes from new places: only an unlock, or time, clears that).
@@ -564,17 +563,6 @@ func (s *Service) waitAttempt(ctx context.Context, d time.Duration) error {
 	return c.Sleep(ctx, d)
 }
 
-// strangerCodeDelay is how long a code from a new place waits, in the
-// account's turn, after earlier wrong codes of the account in loginWindow
-// and day of them from new places in codeSlowWindow: accountDelay's, up to
-// accountDelayMax, and strangerDelayMax once day reaches codeSlowAfter.
-func strangerCodeDelay(earlier, day int) time.Duration {
-	if day >= codeSlowAfter {
-		return strangerDelayMax
-	}
-	return accountDelay(earlier)
-}
-
 // pairDelay is how long an attempt waits after earlier attempts of its
 // account from its address or credential in the window: nothing before
 // pairDelayAfter, then a second, doubled with each one, up to pairDelayMax.
@@ -734,7 +722,7 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 	}
 	acc, err := s.st.AccountByName(ctx, req.Account)
 	if errors.Is(err, store.ErrNotFound) {
-		if _, _, err := s.beginAttempt(ctx, s.unknownSubject(req.Account), from, now, 0, false); err != nil {
+		if _, _, err := s.beginAttempt(ctx, s.unknownSubject(req.Account), slowAddr(ctx, req.Addr), now, 0, false); err != nil {
 			return store.Account{}, "", err
 		}
 		if _, err := s.checkPasswordOf(ctx, dummyHash, req.Password); err != nil {
@@ -745,11 +733,12 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 	if err != nil {
 		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
-	known, err := s.st.KnownPlace(ctx, acc.ID, from, now)
+	known, err := s.st.KnownPlace(ctx, acc.ID, placeOf(ctx, from), now)
 	if err != nil {
 		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
-	at, _, err := s.beginAttempt(ctx, acc.ID, from, now, 0, known)
+	// What only slows counts the wider network (slowAddr).
+	at, _, err := s.beginAttempt(ctx, acc.ID, slowAddr(ctx, req.Addr), now, 0, known)
 	if err != nil {
 		return store.Account{}, "", err
 	}
@@ -800,7 +789,7 @@ func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bo
 		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
 	// Its password and code were right here: a known place from now on.
-	if err := s.st.NotePlace(ctx, acc.ID, from, now); err != nil {
+	if err := s.st.NotePlace(ctx, acc.ID, placeOf(ctx, from), now); err != nil {
 		return store.Account{}, "", fmt.Errorf("api: sign in: %w", err)
 	}
 	return acc, "", nil
@@ -842,56 +831,18 @@ func (s *Service) enrolTOTP(ctx context.Context, acc store.Account) (string, err
 	return identity.TOTPURI(acc.Name, secret), nil
 }
 
-// codeTurns gives each account's authenticator code checks one at a time
-// (checkCode), so that requests sent together are checked in turn.
-type codeTurns struct {
-	mu sync.Mutex
-	m  map[string]*codeTurn
-}
-
-type codeTurn struct {
-	ch    chan struct{} // holds one token while a check runs
-	users int           // waiting or checking; the turn goes when none is left
-}
-
-// take waits for account's turn, or until ctx ends; release gives it back.
-func (c *codeTurns) take(ctx context.Context, account string) (release func(), err error) {
-	c.mu.Lock()
-	if c.m == nil {
-		c.m = map[string]*codeTurn{}
-	}
-	t := c.m[account]
-	if t == nil {
-		t = &codeTurn{ch: make(chan struct{}, 1)}
-		c.m[account] = t
-	}
-	t.users++
-	c.mu.Unlock()
-	done := func() {
-		c.mu.Lock()
-		if t.users--; t.users == 0 {
-			delete(c.m, account)
-		}
-		c.mu.Unlock()
-	}
-	select {
-	case t.ch <- struct{}{}:
-	case <-ctx.Done():
-		done()
-		return nil, ctx.Err()
-	}
-	return func() { <-t.ch; done() }, nil
-}
-
 // codeKey is the key the wrong codes of an account whose password was
 // right are counted under, whatever the listener or address; its pairs
 // with an address or a credential are codeKey(id)+"|"+from.
 func codeKey(accountID string) string { return "code:" + accountID }
 
-// codeSlowKey is the key an account's codes from new places are counted
-// under, in codeSlowWindow (a right one is taken back): an unlock clears it
-// with the account's pairs (ClearLoginFailuresUnder).
-func codeSlowKey(accountID string) string { return codeKey(accountID) + "|new places" }
+// codeSlowKey is the key an account's codes from new places on ctx's
+// listener are counted under, in codeSlowWindow (a right one is taken
+// back): an unlock clears it with the account's pairs
+// (ClearLoginFailuresUnder).
+func codeSlowKey(ctx context.Context, accountID string) string {
+	return codeKey(accountID) + "|new places " + listenerOf(ctx)
+}
 
 // checkCode checks code for acc at now, once acc's password was found
 // right. It is counted first under acc's pair with from (an address as
@@ -900,13 +851,13 @@ func codeSlowKey(accountID string) string { return codeKey(accountID) + "|new pl
 // unevaluated (limited), for that pair only. A code from a known place
 // (known: the account signed in from from before, or from is one of its
 // signed-in credentials) is then counted under codeKey and checked at
-// once. One from a new place waits for acc's turn (codeTurns), and in it
-// for strangerCodeDelay, holding the turn: such codes are checked one at a
-// time, each after the account's wait; it counts under codeSlowKey too. A
-// right code clears its pair's count and the account's. The wrong code
-// that brings the account's count to codeLimitAfter is audited and raises
-// account.codes_guessed (codesGuessed); addr is where it came from (""
-// for a signed-in check). Nothing here refuses the account's codes.
+// once. One from a new place goes through the account's queue of such
+// codes on its listener (strangers.go), which may refuse it unevaluated
+// (limited too) and checks them one at a time; it counts under codeSlowKey
+// too. A right code clears its pair's count and the account's. The wrong
+// code that brings the account's count to codeLimitAfter is audited and
+// raises account.codes_guessed (codesGuessed); addr is where it came from
+// ("" for a signed-in check).
 func (s *Service) checkCode(ctx context.Context, acc store.Account, code, from, addr string, now time.Time, known bool) (ok, limited bool, err error) {
 	pair := codeKey(acc.ID) + "|" + from
 	np, err := s.st.ReserveLoginAttempt(ctx, pair, now, loginWindow, codeLimitAfter)
@@ -917,7 +868,25 @@ func (s *Service) checkCode(ctx context.Context, acc store.Account, code, from, 
 		return false, true, nil
 	}
 	if !known {
-		release, err := s.codes.take(ctx, acc.ID)
+		// From a new place: the account's queue of such codes.
+		key := acc.ID + "|" + listenerOf(ctx)
+		last, leave, err := s.strangers.admit(key, slowAddr(ctx, addr), now)
+		if errors.Is(err, errCodesBusy) {
+			return false, true, nil
+		}
+		checked := time.Time{}
+		defer func() { leave(checked) }()
+		day, err := s.st.ReserveLoginAttempt(ctx, codeSlowKey(ctx, acc.ID), now, codeSlowWindow, 0)
+		if err != nil {
+			return false, false, fmt.Errorf("api: sign in: %w", err)
+		}
+		if day-1 >= codeSlowAfter && !last.IsZero() {
+			// Slowed: this source's next code a minute after its last.
+			if err := s.waitAttempt(ctx, last.Add(strangerDelayMax).Sub(now)); err != nil {
+				return false, false, err
+			}
+		}
+		release, err := s.strangers.turn(ctx, key)
 		if err != nil {
 			return false, false, err
 		}
@@ -926,13 +895,10 @@ func (s *Service) checkCode(ctx context.Context, acc store.Account, code, from, 
 		if err != nil {
 			return false, false, fmt.Errorf("api: sign in: %w", err)
 		}
-		day, err := s.st.ReserveLoginAttempt(ctx, codeSlowKey(acc.ID), now, codeSlowWindow, 0)
-		if err != nil {
-			return false, false, fmt.Errorf("api: sign in: %w", err)
-		}
-		if err := s.waitAttempt(ctx, strangerCodeDelay(earlier, day-1)); err != nil {
+		if err := s.waitAttempt(ctx, accountDelay(earlier)); err != nil {
 			return false, false, err
 		}
+		checked = s.now()
 	}
 	n, err := s.st.ReserveLoginAttempt(ctx, codeKey(acc.ID), now, loginWindow, 0)
 	if err != nil {
@@ -950,7 +916,7 @@ func (s *Service) checkCode(ctx context.Context, acc store.Account, code, from, 
 		}
 		if !known {
 			// A right code is no stranger's wrong one.
-			if err := s.st.ReleaseLoginAttempt(ctx, codeSlowKey(acc.ID)); err != nil {
+			if err := s.st.ReleaseLoginAttempt(ctx, codeSlowKey(ctx, acc.ID)); err != nil {
 				return false, false, fmt.Errorf("api: sign in: %w", err)
 			}
 		}
@@ -989,7 +955,7 @@ func codesGuessedBody(name, from string) string {
 	return fmt.Sprintf("%d wrong authenticator codes followed the right password of account %s within %s%s. "+
 		"Whoever sent them knows the password: treat it as known. "+
 		"An address that sent %d is refused for %s, and the account's answers are slowed; "+
-		"the person's right password and code still gets in. The person changes the password now with "+
+		"the person's right password and code still get in from where they signed in before. The person changes the password now with "+
 		"`sheerglass account password` or on the Account page (that ends the account's other sign-ins), "+
 		"and wherever else they used it.", codeLimitAfter, name, loginWindow, from, codeLimitAfter, loginWindow)
 }
