@@ -529,6 +529,17 @@ v0.20.0). To keep one, copy it elsewhere before the agent runs again. On an
 SSD or a copy-on-write file system (btrfs, ZFS) the old blocks may stay all
 the same, as with every file that is overwritten.
 
+The agent keeps what it made in `/var/lib/sheerglass/containers.json`: the
+ids of the containers it created and the names its assignments gave, with
+the id of each one's app. That, not a container's labels, which an image can
+carry, is how it knows its own. When the file is lost, the agent judges a
+container it does not know by its labels: one whose labels are all its
+image's, as one somebody made from that image would be, is not
+SheerGlass's, and stays as it is. A file that can't be parsed is set aside
+as `containers.json.bad-<time>` and reported in the agent's log; one that
+can't be read is reported and left in place, and nothing is written over it
+until the agent restarts.
+
 The agent's backup state (`backups.json`) names each repository by a keyed
 hash, with a random key in `/var/lib/sheerglass/names.key`, never by its URL
 or a plain hash of it, which would let anyone who reads the file test a

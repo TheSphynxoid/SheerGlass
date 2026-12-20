@@ -542,6 +542,16 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 			return nil, nil, err
 		}
 		p := orgPart{all: all, frags: map[string]*model.Assignment{}}
+		ids := map[string]string{}
+		if len(rows) > 0 {
+			apps, err := all.Apps(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, a := range apps {
+				ids[a.Name] = a.ID
+			}
+		}
 		for _, r := range rows {
 			if r.damaged != nil {
 				return nil, nil, fmt.Errorf("fragment %s on %s: %w", r.app, nodeID, r.damaged)
@@ -558,6 +568,11 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 					}
 					kept.keepContainer(len(out.Containers) + i)
 				}
+			}
+			for i := range f.Containers {
+				// The node knows the app by its id, which a rename or a
+				// move keeps.
+				f.Containers[i].AppID = ids[r.app]
 			}
 			out.Containers = append(out.Containers, f.Containers...)
 			out.Networks = append(out.Networks, f.Networks...)

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 
@@ -21,19 +22,26 @@ import (
 // they never say on their own that a container is SheerGlass's. The driver
 // keeps its own record (ownRecord, in RecordFile): the id of every container
 // it created, and the name of every container an assignment named, with the
-// organisation and app the control plane gave it there. A container that
-// says sheerglass.managed=true is SheerGlass's when that record knows its id
-// or its name (or it is a roll's -next-/-old- copy of a name it knows). One
-// it knows neither, made before the record was kept, is SheerGlass's only
-// when its image has no sheerglass.managed label of its own, which its
-// labels could have come from. When that can't be told (the image can't be
-// read), it is left alone: not SheerGlass's to remove, rename or adopt, and
-// nothing it holds stops an apply, since an assignment never names it.
+// app the control plane gave it there (its id, which a rename or a move
+// keeps). A container that says sheerglass.managed=true is SheerGlass's when
+// that record knows its id or its name (or it is a roll's copy of a name it
+// knows: <name>-next-<suffix> or <name>-old-<suffix>). One it knows neither
+// (made before the record was kept, or while it could not be written) is
+// SheerGlass's when its labels are not all its image's: its image has no
+// sheerglass.managed label of its own, or one of the labels SheerGlass sets
+// at create has a value its image does not give. One made from an image
+// with every label it carries is not. When that can't be told (the image
+// can't be read), it is left alone: not SheerGlass's to remove, rename or
+// adopt, and nothing it holds stops an apply, since an assignment never
+// names it.
 
-// appIdentity is an app as the control plane gave it in an assignment.
+// appIdentity is an app as the control plane gave it in an assignment: its
+// id (ID) or, from a control plane that sent none, its organisation and
+// name.
 type appIdentity struct {
-	Org string `json:"org"`
-	App string `json:"app"`
+	ID  string `json:"id,omitempty"`
+	Org string `json:"org,omitempty"`
+	App string `json:"app,omitempty"`
 }
 
 // ownRecord is what the driver made and was told: Created, the ids of the
@@ -45,35 +53,54 @@ type ownRecord struct {
 }
 
 // recordState is the driver's ownRecord, loaded from RecordFile on first
-// use, under its own lock.
+// use, under its own lock. kept is set when the file could not be read and
+// is still in place: it is never written over.
 type recordState struct {
 	mu     sync.Mutex
 	loaded bool
+	kept   bool
 	rec    ownRecord
 }
 
 // record returns the driver's record, loading it once; the caller holds
-// d.own.mu. A file that can't be read starts an empty record: what it knew
-// is then judged by the assignments it is given and the images.
+// d.own.mu. A file that can't be read or parsed is reported and never
+// written over: one that does not parse is set aside
+// (<file>.bad-<time>) and the record starts empty; one that can't be read
+// stays, and nothing is saved over it while the agent runs. What the
+// record misses is then judged by the assignments and the labels (owns).
 func (d *Driver) record() *ownRecord {
-	if !d.own.loaded {
-		d.own.loaded = true
-		d.own.rec = ownRecord{Created: map[string]bool{}, Names: map[string]appIdentity{}}
-		if d.RecordFile != "" {
-			if b, err := os.ReadFile(d.RecordFile); err == nil {
-				var r ownRecord
-				if json.Unmarshal(b, &r) == nil {
-					if r.Created != nil {
-						d.own.rec.Created = r.Created
-					}
-					if r.Names != nil {
-						d.own.rec.Names = r.Names
-					}
-				}
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				d.logRecord("read", err)
-			}
+	if d.own.loaded {
+		return &d.own.rec
+	}
+	d.own.loaded = true
+	d.own.rec = ownRecord{Created: map[string]bool{}, Names: map[string]appIdentity{}}
+	if d.RecordFile == "" {
+		return &d.own.rec
+	}
+	b, err := os.ReadFile(d.RecordFile)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return &d.own.rec
+	case err != nil:
+		d.logRecord("read", err)
+		d.own.kept = true
+		return &d.own.rec
+	}
+	var r ownRecord
+	if err := json.Unmarshal(b, &r); err != nil {
+		d.logRecord("parse", errors.New("not a record of containers"))
+		aside := d.RecordFile + ".bad-" + time.Now().UTC().Format("20060102T150405Z")
+		if err := os.Rename(d.RecordFile, aside); err != nil {
+			d.logRecord("set aside", err)
+			d.own.kept = true
 		}
+		return &d.own.rec
+	}
+	if r.Created != nil {
+		d.own.rec.Created = r.Created
+	}
+	if r.Names != nil {
+		d.own.rec.Names = r.Names
 	}
 	return &d.own.rec
 }
@@ -81,7 +108,7 @@ func (d *Driver) record() *ownRecord {
 // saveRecord writes the record to RecordFile (none: memory only), whole or
 // not at all; the caller holds d.own.mu.
 func (d *Driver) saveRecord() {
-	if d.RecordFile == "" {
+	if d.RecordFile == "" || d.own.kept {
 		return
 	}
 	b, err := json.Marshal(d.own.rec)
@@ -102,15 +129,17 @@ func (d *Driver) logRecord(what string, err error) {
 	}
 }
 
-// identityOf is c's app as the control plane gave it.
+// identityOf is c's app as the control plane gave it: its id, or, from a
+// control plane that sends none, its organisation and name.
 func identityOf(c model.Container) appIdentity {
+	if c.AppID != "" {
+		return appIdentity{ID: c.AppID}
+	}
 	return appIdentity{Org: c.Labels[resolve.LabelOrg], App: c.Labels[resolve.LabelApp]}
 }
 
 // noteAssignment records the names cs, an assignment's containers, give,
-// with their apps (their PriorNames too). A name the record knew under
-// another identity is of an app renamed or moved since: every name of
-// that identity takes the new one, as the control plane's records did.
+// with their apps (their PriorNames too).
 func (d *Driver) noteAssignment(cs []model.Container) {
 	d.own.mu.Lock()
 	defer d.own.mu.Unlock()
@@ -118,17 +147,9 @@ func (d *Driver) noteAssignment(cs []model.Container) {
 	for _, c := range cs {
 		id := identityOf(c)
 		for _, n := range []string{c.Name, c.PriorName} {
-			if n == "" {
-				continue
+			if n != "" {
+				r.Names[n] = id
 			}
-			if was, ok := r.Names[n]; ok && was != id {
-				for k, v := range r.Names {
-					if v == was {
-						r.Names[k] = id
-					}
-				}
-			}
-			r.Names[n] = id
 		}
 	}
 	d.saveRecord()
@@ -170,9 +191,9 @@ func (d *Driver) pruneRecord(all []container.Summary, cs []model.Container) {
 }
 
 // recordedApp is the app the record gives the container name: the one
-// the newest assignment that named it gave, or, for a roll's copy
-// (<name>-next-..., <name>-old-...), its name's. ok is false when the
-// record knows neither.
+// the newest assignment that named it gave, or, for a roll's copy of a name
+// it knows (rollCopyOf), that name's. ok is false when the record knows
+// neither.
 func (d *Driver) recordedApp(name string) (appIdentity, bool) {
 	d.own.mu.Lock()
 	defer d.own.mu.Unlock()
@@ -180,12 +201,33 @@ func (d *Driver) recordedApp(name string) (appIdentity, bool) {
 	if id, ok := r.Names[name]; ok {
 		return id, true
 	}
-	for n, id := range r.Names {
-		if strings.HasPrefix(name, n+"-next-") || strings.HasPrefix(name, n+"-old-") {
-			return id, true
-		}
+	if base, ok := rollCopyOf(name); ok {
+		id, ok := r.Names[base]
+		return id, ok
 	}
 	return appIdentity{}, false
+}
+
+// rollCopyOf is the name a roll's copy name is of: <name>-next-<suffix> or
+// <name>-old-<suffix>, the suffix rollSuffix's 8 lower-case hex digits.
+func rollCopyOf(name string) (string, bool) {
+	const n = 8
+	if len(name) <= n+1 || name[len(name)-n-1] != '-' {
+		return "", false
+	}
+	suffix := name[len(name)-n:]
+	for _, r := range suffix {
+		if !('0' <= r && r <= '9' || 'a' <= r && r <= 'f') {
+			return "", false
+		}
+	}
+	rest := name[:len(name)-n-1]
+	for _, kind := range []string{"-next", "-old"} {
+		if base, ok := strings.CutSuffix(rest, kind); ok && base != "" {
+			return base, true
+		}
+	}
+	return "", false
 }
 
 // created reports whether the driver created container id.
@@ -198,8 +240,8 @@ func (d *Driver) created(id string) bool {
 // owns reports whether the container id, named name, of image (an id or a
 // reference), whose engine labels are raw, is SheerGlass's: it says
 // sheerglass.managed=true, and the record knows its id or its name, or it
-// is known to neither and its image carries no sheerglass.managed label.
-// When the image can't be read, it is not.
+// is known to neither and its labels are not all its image's
+// (setAtCreate). When the image can't be read, it is not.
 func (d *Driver) owns(ctx context.Context, id, name, image string, raw map[string]string) bool {
 	if raw[resolve.LabelManaged] != "true" {
 		return false
@@ -214,8 +256,25 @@ func (d *Driver) owns(ctx context.Context, id, name, image string, raw map[strin
 	if err != nil {
 		return false // can't be told: left alone
 	}
-	_, fromImage := img[resolve.LabelManaged]
-	return !fromImage
+	return setAtCreate(raw, img)
+}
+
+// setAtCreate reports whether raw, a container's sheerglass.managed=true
+// labels, are not all img's, its image's: the image has no
+// sheerglass.managed, or one of the labels SheerGlass sets at create
+// (resolve.ContainerLabels) has a value the image does not give it.
+func setAtCreate(raw, img map[string]string) bool {
+	if _, ok := img[resolve.LabelManaged]; !ok {
+		return true
+	}
+	for _, k := range resolve.ContainerLabels {
+		if v, ok := raw[k]; ok {
+			if iv, ok := img[k]; !ok || iv != v {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ownLabels is raw, a container's engine labels, as SheerGlass reads them:

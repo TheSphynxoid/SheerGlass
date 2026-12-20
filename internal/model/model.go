@@ -144,6 +144,11 @@ type Container struct {
 	// renames it, live, to Name; "" when no rename is pending. It is part
 	// of neither config hash: a rename changes no container.
 	PriorName string `json:"prior_name,omitempty"`
+	// AppID is the id of the app the container is of ("" for the box's
+	// own), which a rename or a move keeps: the node knows its containers'
+	// apps by it. It is set when the node's assignment is composed, never
+	// stored in a fragment, and is part of neither config hash.
+	AppID string `json:"app_id,omitempty"`
 }
 
 // LogConfig is a Docker log driver and its options. It is part of the

@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -219,12 +220,14 @@ func TestImageUseTellsOfLabels(t *testing.T) {
 // know is SheerGlass's only when its image has no sheerglass.managed label
 // its own could have come from: one made by hand from an image labelled so,
 // even with every key SheerGlass sets, is not, nor is one whose image can't
-// be read. Neither stops an apply: no assignment names it.
+// be read. Neither stops an apply: no assignment names it. One the record
+// lost, made with labels its image does not give, is SheerGlass's.
 func TestManagedOnlyWhenSheerGlassSaidSo(t *testing.T) {
 	evil := withOwnLabels(map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "shop"})
 	images := map[string]map[string]string{
 		"sha256:own":  {"org.opencontainers.image.title": "x"},
 		"sha256:evil": evil,
+		"sha256:old":  {resolve.LabelManaged: "true", resolve.LabelApp: "shop", resolve.LabelService: "web"},
 	}
 	asked := 0
 	d := &Driver{imageLabels: func(_ context.Context, id string) (map[string]string, error) {
@@ -247,7 +250,11 @@ func TestManagedOnlyWhenSheerGlassSaidSo(t *testing.T) {
 		{"named by an assignment, made before the record, of a labelled image", "c-1", "sg-a-shop-old", "sha256:evil", old, true},
 		{"a roll's copy of a name an assignment gave", "c-2", "sg-a-shop-old-next-0011aabb", "sha256:evil", old, true},
 		{"made by an older release, of an app since gone", "c-3", "sg-a-shop-web", "sha256:own", old, true},
-		{"made by hand from a labelled image", "c-4", "sg-a-shop-web", "sha256:evil", old, false},
+		{"made by hand from a labelled image", "c-4", "sg-a-shop-web", "sha256:old", old, false},
+		{"made by the driver, unrecorded, of a labelled image", "c-8", "sg-a-shop-web", "sha256:evil",
+			withOwnLabels(map[string]string{resolve.LabelManaged: "true", resolve.LabelApp: "shop", resolve.LabelRun: "rn-0a1b"}), true},
+		{"a roll's copy of no recorded name", "c-9", "sg-a-shop-web-old-0011aabb", "sha256:old", old, false},
+		{"not a roll's copy's form", "c-10", "sg-a-shop-old-next-0011aabbx", "sha256:old", old, false},
 		{"made by hand from an image with every key", "c-5", "sg-a-shop-web", "sha256:evil", maps.Clone(evil), false},
 		{"its image can't be read", "c-6", "sg-a-shop-web", "sha256:gone", old, false},
 		{"not labelled", "c-made", "sg-a-shop-web", "sha256:evil", map[string]string{"x": "y"}, false},
@@ -278,7 +285,7 @@ func TestOwnRecordIsKept(t *testing.T) {
 	if !again.created("c-1") {
 		t.Error("the created container is forgotten")
 	}
-	if id, ok := again.recordedApp("sg-a-web"); !ok || id != (appIdentity{"o", "a"}) {
+	if id, ok := again.recordedApp("sg-a-web"); !ok || id != (appIdentity{Org: "o", App: "a"}) {
 		t.Errorf("sg-a-web is %+v, %v", id, ok)
 	}
 	again.pruneRecord([]container.Summary{{ID: "c-9", Names: []string{"/sg-b"}}}, nil)
@@ -307,5 +314,66 @@ func TestEventsOnlyOfOwnContainers(t *testing.T) {
 	}
 	if d.watched(context.Background(), ev("c-hand")) {
 		t.Error("the die of a container made by hand from a labelled image is watched")
+	}
+}
+
+// A record that can't be parsed is set aside under a name of its own and
+// reported; one that can't be read is reported and never written over.
+// Meanwhile what the driver made is judged by its labels (owns).
+func TestDamagedRecordIsKept(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "containers.json")
+	if err := os.WriteFile(file, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	d := &Driver{RecordFile: file, Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}
+	d.noteCreated("c-1")
+	aside, _ := filepath.Glob(file + ".bad-*")
+	if len(aside) != 1 {
+		t.Fatalf("set aside: %v", aside)
+	}
+	if b, _ := os.ReadFile(aside[0]); string(b) != "{not json" {
+		t.Errorf("the damaged record set aside holds %q", b)
+	}
+	if len(logged) == 0 {
+		t.Error("the damaged record was not reported")
+	}
+	if !(&Driver{RecordFile: file}).created("c-1") {
+		t.Error("the new record was not kept")
+	}
+
+	unreadable := filepath.Join(dir, "unreadable")
+	if err := os.Mkdir(unreadable, 0o700); err != nil { // reading it fails
+		t.Fatal(err)
+	}
+	logged = nil
+	d = &Driver{RecordFile: unreadable, Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }}
+	d.noteCreated("c-2")
+	if fi, err := os.Stat(unreadable); err != nil || !fi.IsDir() {
+		t.Errorf("the unreadable record was written over: %v", err)
+	}
+	if len(logged) == 0 {
+		t.Error("the unreadable record was not reported")
+	}
+}
+
+// A roll's copy is of exactly the name before -next-<suffix> or
+// -old-<suffix>, the suffix 8 hex digits.
+func TestRollCopyOf(t *testing.T) {
+	for name, want := range map[string]string{
+		"sg-a-web-next-0011aabb":              "sg-a-web",
+		"sg-a-web-old-0011aabb":               "sg-a-web",
+		"sg-a-web-next-0011aabb-old-22334455": "sg-a-web-next-0011aabb",
+		"sg-a-web-next-0011aabbx":             "",
+		"sg-a-web-next-0011AABB":              "",
+		"sg-a-web-older-0011aabb":             "",
+		"-next-0011aabb":                      "",
+		"sg-a-web":                            "",
+	} {
+		got, ok := rollCopyOf(name)
+		if got != want || ok != (want != "") {
+			t.Errorf("rollCopyOf(%q) = %q, %v; want %q", name, got, ok, want)
+		}
 	}
 }

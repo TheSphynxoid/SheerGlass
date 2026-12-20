@@ -198,6 +198,14 @@ func TestAppRenameRecreatesNothing(t *testing.T) {
 			if relabelled != 4 {
 				t.Errorf("%d containers labelled perline, want galerie's 4", relabelled)
 			}
+			// The node knows the app by its id, the same before and after.
+			for _, as := range []*model.Assignment{before, after} {
+				for _, c := range as.Containers {
+					if l := c.Labels[resolve.LabelApp]; (l == "galerie" || l == "perline") && c.AppID != id {
+						t.Errorf("%s sent with app id %q, want %q", c.Name, c.AppID, id)
+					}
+				}
+			}
 			if !rolling {
 				// The legacy hash covers the labels: the node is sent the
 				// hash stored at the deploy, not one taken anew.

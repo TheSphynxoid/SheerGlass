@@ -15,6 +15,12 @@ func appContainer(name, org, app string) model.Container {
 	return model.Container{Name: name, Labels: map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: org, resolve.LabelApp: app}}
 }
 
+// withID is c of the app whose id is id.
+func withID(c model.Container, id string) model.Container {
+	c.AppID = id
+	return c
+}
+
 // staleNames is the names d.staleAfterFailure gives of all for cs.
 func staleNames(d *Driver, all []container.Summary, cs []model.Container) []string {
 	var got []string
@@ -70,20 +76,28 @@ func TestFailedApplyKeepsAnAppThatStays(t *testing.T) {
 		summary("sg-o1-crm-app", old("o1", "crm"), container.StateRunning),       // o1's crm stays
 		summary("sg-unknown", old("o1", "crm"), container.StateRunning),          // no assignment named it
 	}
+	all = append(all,
+		summary("sg-x-solo-web", old("default", "solo"), container.StateRunning),      // renamed and moved, its one service renamed
+		summary("sg-x-galerie-db", old("default", "galerie"), container.StateRunning)) // a new app on the freed name galerie
 	d := &Driver{}
 	// What the node applied before: as the control plane gave it then.
 	d.noteAssignment([]model.Container{
-		appContainer("sg-x-galerie-web", "default", "galerie"), appContainer("sg-x-galerie-api", "default", "galerie"),
-		appContainer("sg-x-blog-web", "", "blog"), appContainer("sg-x-blog-db", "", "blog"),
-		appContainer("sg-x-wiki-app", "default", "wiki"), appContainer("sg-o2-crm-app", "o2", "crm"), appContainer("sg-o1-crm-app", "o1", "crm"),
+		withID(appContainer("sg-x-galerie-web", "default", "galerie"), "id-perline"), withID(appContainer("sg-x-galerie-api", "default", "galerie"), "id-perline"),
+		withID(appContainer("sg-x-blog-web", "", "blog"), "id-blog"), withID(appContainer("sg-x-blog-db", "", "blog"), "id-blog"),
+		withID(appContainer("sg-x-wiki-app", "default", "wiki"), "id-wiki"), withID(appContainer("sg-o2-crm-app", "o2", "crm"), "id-o2-crm"),
+		withID(appContainer("sg-o1-crm-app", "o1", "crm"), "id-o1-crm"), withID(appContainer("sg-x-solo-web", "default", "solo"), "id-solo"),
 	})
 	// The failed apply: galerie renamed perline and moved to kh, its api
-	// under its recorded name, web replaced by frontend; blog labelled now,
-	// web replaced by www; o1's crm replaced.
+	// under its recorded name, web replaced by frontend, and a new app on
+	// the freed name galerie, listed first; blog labelled now, web replaced
+	// by www; o1's crm replaced; solo renamed lone, moved, and its one
+	// service renamed.
 	cs := []model.Container{
-		appContainer("sg-x-galerie-api", "kh", "perline"), appContainer("sg-kh-perline-frontend", "kh", "perline"),
-		appContainer("sg-x-blog-db", "default", "blog"), appContainer("sg-x-blog-www", "default", "blog"),
-		appContainer("sg-o1-crm-new", "o1", "crm"), appContainer("sg-o3-bad-app", "o3", "bad"),
+		withID(appContainer("sg-x-galerie-db", "default", "galerie"), "id-new-galerie"),
+		withID(appContainer("sg-x-galerie-api", "kh", "perline"), "id-perline"), withID(appContainer("sg-kh-perline-frontend", "kh", "perline"), "id-perline"),
+		withID(appContainer("sg-x-blog-db", "default", "blog"), "id-blog"), withID(appContainer("sg-x-blog-www", "default", "blog"), "id-blog"),
+		withID(appContainer("sg-o1-crm-new", "o1", "crm"), "id-o1-crm"), withID(appContainer("sg-o3-bad-app", "o3", "bad"), "id-bad"),
+		withID(appContainer("sg-kh-lone-app", "kh", "lone"), "id-solo"),
 	}
 	d.noteAssignment(cs)
 	if got := staleNames(d, all, cs); !slices.Equal(got, []string{"sg-x-wiki-app", "sg-o2-crm-app"}) {

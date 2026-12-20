@@ -563,6 +563,8 @@ func (d *Driver) staleAfterFailure(all []container.Summary, cs []model.Container
 	kept := map[appIdentity]bool{}
 	for _, c := range cs {
 		kept[identityOf(c)] = true
+		// And as a control plane that sends no app id gave it.
+		kept[appIdentity{Org: c.Labels[resolve.LabelOrg], App: c.Labels[resolve.LabelApp]}] = true
 	}
 	return slices.DeleteFunc(stale(all, cs, d.Selector, nil), func(s container.Summary) bool {
 		id, ok := d.recordedApp(containerName(s))
