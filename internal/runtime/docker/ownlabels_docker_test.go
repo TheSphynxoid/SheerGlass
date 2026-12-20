@@ -82,33 +82,46 @@ func TestImageRunLabelsDocker(t *testing.T) {
 	}
 }
 
-// An apply that fails on another container's image (as one organisation's
-// image can on a shared node) still removes what the assignment no longer
-// names: a moved app's old container does not stay, its secrets in its env,
-// while the node's applies fail. The wanted containers are left as they are.
+// An apply that fails on another container's image (as another app's image
+// can, of another organisation on a shared node) removes the containers of
+// an app the assignment no longer has anything of (one moved off the node),
+// and nothing of an app that stays: a service renamed in the same apply
+// keeps its old container serving, as its replacement was never made.
 func TestFailedApplyRetiresOldCopiesDocker(t *testing.T) {
 	e := newEnv(t)
-	old := model.Container{Name: e.name("wiki"), Image: plainImage, Cmd: []string{"sleep", "3600"},
-		Labels: e.labels(resolve.LabelService, "wiki"), CPUs: 0.5, MemoryMB: 64, ConfigHash: "w1"}
-	kept := model.Container{Name: e.name("svc"), Image: plainImage, Cmd: []string{"sleep", "3600"},
-		Labels: e.labels(resolve.LabelService, "svc"), CPUs: 0.5, MemoryMB: 64, ConfigHash: "s1"}
-	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{old, kept}}); err != nil {
+	other := func(app, svc string) map[string]string {
+		l := e.labels(resolve.LabelService, svc)
+		l[resolve.LabelApp] = app
+		return l
+	}
+	wiki := model.Container{Name: e.name("wiki"), Image: plainImage, Cmd: []string{"sleep", "3600"},
+		Labels: other("w"+e.id, "wiki"), CPUs: 0.5, MemoryMB: 64, ConfigHash: "w1"}
+	web := model.Container{Name: e.name("web"), Image: plainImage, Cmd: []string{"sleep", "3600"},
+		Labels: e.labels(resolve.LabelService, "web"), CPUs: 0.5, MemoryMB: 64, ConfigHash: "s1"}
+	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{wiki, web}}); err != nil {
 		t.Fatal(err)
 	}
-	keptID := e.inspect(kept.Name).ID
+	webID := e.inspect(web.Name).ID
+	// web is renamed frontend; wiki moved away; another app's image can't
+	// be pulled.
+	frontend := web
+	frontend.Name, frontend.Labels = e.name("frontend"), e.labels(resolve.LabelService, "frontend")
 	broken := model.Container{Name: e.name("crm"), Image: "127.0.0.1:1/sgtest-none:" + e.id, Cmd: []string{"true"},
-		Labels: e.labels(resolve.LabelService, "crm"), CPUs: 0.5, MemoryMB: 64, ConfigHash: "c1"}
-	rep, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{broken, kept}})
+		Labels: other("c"+e.id, "crm"), CPUs: 0.5, MemoryMB: 64, ConfigHash: "c1"}
+	rep, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{broken, frontend}})
 	if err == nil {
 		t.Fatal("the apply of an image that can't be pulled succeeded")
 	}
-	if e.exists(old.Name) {
-		t.Errorf("%s, no longer assigned, still runs after the failed apply", old.Name)
+	if e.exists(wiki.Name) {
+		t.Errorf("%s, of an app no longer on the node, still runs after the failed apply", wiki.Name)
 	}
-	if !slices.Contains(rep.Events, "removed container "+old.Name+" (not in the assignment)") {
+	if !slices.Contains(rep.Events, "removed container "+wiki.Name+" (not in the assignment)") {
 		t.Errorf("events %q", rep.Events)
 	}
-	if e.inspect(kept.Name).ID != keptID {
-		t.Error("the wanted container was replaced")
+	if !e.exists(web.Name) || e.inspect(web.Name).ID != webID {
+		t.Errorf("%s, whose replacement %s was never made, did not stay as it was", web.Name, frontend.Name)
+	}
+	if e.exists(frontend.Name) {
+		t.Errorf("%s was made though the apply failed before it", frontend.Name)
 	}
 }

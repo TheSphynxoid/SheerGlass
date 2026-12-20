@@ -237,10 +237,12 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		return err
 	}
 	// The assignment is sound. Should the apply fail from here on (another
-	// container's image or port, a create), what it no longer names goes
-	// all the same, as stale would have it at the end: one container that
-	// can't be applied never keeps a removed or moved app's old container,
-	// and the secrets in its env, on the node.
+	// container's image or port, a create), the containers of an app it no
+	// longer has anything of go all the same, as stale would have it at the
+	// end: one container that can't be applied never keeps a removed or
+	// moved app's old container, and the secrets in its env, on the node.
+	// An app that stays keeps every container until an apply gets through:
+	// its replacements may not exist yet.
 	defer func() {
 		if err != nil {
 			d.retireAfterFailure(ctx, all, cs, event)
@@ -515,11 +517,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 }
 
 // retireAfterFailure removes, after an apply that failed, the managed
-// containers of all (as listed before it) that the assignment cs no longer
-// names: those stale lists, except what a roll of a wanted container may
-// have left under it (<name>-next-..., <name>-old-...), which crash recovery
-// decides on in the next apply. One already gone is passed over; one that
-// can't be removed now is tried again by the next apply.
+// containers of all (as listed before it) of the apps the assignment cs has
+// nothing of any more (staleAfterFailure). One already gone is passed over;
+// one that can't be removed now is tried again by the next apply.
 func (d *Driver) retireAfterFailure(ctx context.Context, all []container.Summary, cs []model.Container, event func(string, ...any)) {
 	for _, s := range staleAfterFailure(all, cs, d.Selector) {
 		if err := d.remove(ctx, s.ID, staleGrace(s, cs)); err != nil {
@@ -529,10 +529,26 @@ func (d *Driver) retireAfterFailure(ctx context.Context, all []container.Summary
 	}
 }
 
-// staleAfterFailure is what retireAfterFailure removes of all.
+// staleAfterFailure is what retireAfterFailure removes of all: of what
+// stale lists, the containers of an app (its organisation's and its name's
+// labels) that has no container in cs: one removed, or moved elsewhere. A
+// container of an app that cs still has stays whatever its name (the failed
+// apply may have been about to replace it, under a new name, and the
+// replacement does not exist), and so does one that names no app, and
+// what a roll of a wanted container may have left under it
+// (<name>-next-..., <name>-old-...), which crash recovery decides on in the
+// next apply.
 func staleAfterFailure(all []container.Summary, cs []model.Container, selector map[string]string) []container.Summary {
+	type appKey struct{ org, app string }
+	kept := map[appKey]bool{}
+	for _, c := range cs {
+		kept[appKey{c.Labels[resolve.LabelOrg], c.Labels[resolve.LabelApp]}] = true
+	}
 	return slices.DeleteFunc(stale(all, cs, selector, nil), func(s container.Summary) bool {
 		name := containerName(s)
+		if app := s.Labels[resolve.LabelApp]; app == "" || kept[appKey{s.Labels[resolve.LabelOrg], app}] {
+			return true
+		}
 		return slices.ContainsFunc(cs, func(c model.Container) bool {
 			for _, n := range []string{c.Name, c.PriorName} {
 				if n != "" && (strings.HasPrefix(name, n+"-next-") || strings.HasPrefix(name, n+"-old-")) {
