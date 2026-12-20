@@ -525,8 +525,9 @@ func (s *Service) unknownSubject(name string) string {
 // it counts nothing under the account, waits for nothing and reports
 // false: the attempt is not evaluated.
 //
-// From a known place (the account signed in from it before) the account's
-// count slows nothing: only the pair's does.
+// From a known place (the account signed in from it before) nothing
+// slows it: neither the account's count nor its network's, which another
+// subscriber of its carrier can fill.
 func (s *Service) beginAttempt(ctx context.Context, subject, from string, now time.Time, limit int, known bool) (attempt, bool, error) {
 	acc := accountKey(ctx, subject)
 	at := attempt{pair: acc + "|" + from, account: acc}
@@ -541,9 +542,9 @@ func (s *Service) beginAttempt(ctx context.Context, subject, from string, now ti
 	if err != nil {
 		return at, false, fmt.Errorf("api: sign in: %w", err)
 	}
-	d := pairDelay(np - 1)
+	var d time.Duration
 	if !known {
-		d = max(d, accountDelay(na-1))
+		d = max(pairDelay(np-1), accountDelay(na-1))
 	}
 	if err := s.waitAttempt(ctx, d); err != nil {
 		return at, false, err
@@ -880,7 +881,8 @@ func (s *Service) checkCode(ctx context.Context, acc store.Account, code, from, 
 		if err != nil {
 			return false, false, fmt.Errorf("api: sign in: %w", err)
 		}
-		if day-1 >= codeSlowAfter && !last.IsZero() {
+		slowed := day-1 >= codeSlowAfter
+		if slowed && !last.IsZero() {
 			// Slowed: this source's next code a minute after its last.
 			if err := s.waitAttempt(ctx, last.Add(strangerDelayMax).Sub(now)); err != nil {
 				return false, false, err
@@ -897,6 +899,15 @@ func (s *Service) checkCode(ctx context.Context, acc store.Account, code, from, 
 		}
 		if err := s.waitAttempt(ctx, accountDelay(earlier)); err != nil {
 			return false, false, err
+		}
+		if slowed {
+			// Slowed: the account's codes strangerSpacing apart, from
+			// whichever sources they come.
+			if prev := s.strangers.lastChecked(key); !prev.IsZero() {
+				if err := s.waitAttempt(ctx, prev.Add(strangerSpacing).Sub(s.now())); err != nil {
+					return false, false, err
+				}
+			}
 		}
 		checked = s.now()
 	}

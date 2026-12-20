@@ -835,11 +835,13 @@ operator invite) lands on `/platform` after signing in and has only those
 pages. The account list counts each account's wrong authenticator codes
 after its right password in the last 15 minutes (someone who sent them knows
 the password; ten from one address refuse that address's codes for 15
-minutes, never the person's from elsewhere; a code from a place the account
-signed in from before, on the same listener, is checked at once; codes from
-new places are checked one at a time, at most one waiting from each network
-and four networks at once, and a network's next code waits a minute once
-twenty wrong codes came from new places within a day) and has the row
+minutes; a code from a place the account signed in from before, on the same
+listener, is checked at once; codes from new places are checked one at a
+time, at most one waiting from each network and four networks at once, so
+that a new place can be refused while strangers keep those taken, and once
+twenty wrong codes came from new places within a day, a network's next code
+waits a minute after its last and the account's are checked four a minute
+at most; see "Signing in while someone has the password") and has the row
 actions: unlock
 (clears the failed sign-ins and wrong codes), reset the
 authenticator, make or remove an operator; the page also makes an operator
@@ -1178,8 +1180,32 @@ mode, the `X-Forwarded-For` our own Caddy sets in direct mode, and only when
 the connection really comes from the ingress container. A header sent by a
 client is never believed. Sign-in, invite and every per-address limit count
 that address, IPv6 per /64; what only slows an account's answers, and the
-sharing out of its codes from new places, counts an IPv6 address per /48. Session cookies on the public hostname are
-`Secure`, and HSTS is sent.
+sharing out of its codes from new places, counts an IPv6 address per /48.
+Session cookies on the public hostname are `Secure`, and HSTS is sent.
+
+**Signing in while someone has the password.** Wrong authenticator codes
+after the right password (`account.codes_guessed`, mailed to the account and
+to the operators) mean that someone knows the password: change it
+(`sheerglass account password`, or the Account page) as soon as you are in.
+Meanwhile:
+
+- From a place the account signed in from before (the same address, IPv6
+  per /64, on the same listener, within 180 days), the right password and
+  code get in at once, every time: nothing the strangers send slows or
+  refuses them.
+- From a new place, a code can be refused (`sign-in refused`) while the
+  strangers keep the account's places for new codes taken, and waits up to
+  a minute once they are slowed. Each listener has its own: the private
+  listener's is not taken by what comes through the public hostname.
+- An operator clears the account's counts with
+  `sheerglass platform accounts unlock <account> --reason <why>` (or the
+  Accounts page's unlock); this frees the queue only until the strangers
+  send again, so change the password too.
+- On a box reachable only through the tunnel, where no operator can sign
+  in from a known place, reach the private listener over SSH from your
+  own machine (`ssh -L 8080:<listen address> <box>`, then
+  `sheerglass login --server http://127.0.0.1:8080`), sign in there, and
+  change the password.
 
 The public listener is not retried after a failed start: if it cannot open
 (a missing socket, an address not yet on the edge network), the log says so,

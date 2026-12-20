@@ -1264,13 +1264,17 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   from new places are checked one at a time and shared out between the
   networks they come from: at most one waits from each network and four
   networks at once, and once twenty wrong codes came from new places within
-  a day, a network's next code waits a minute after its last. From a new
+  a day, a network's next code waits a minute after its last, and the
+  account's are checked four a minute at most. From a new
   place, while strangers who know the password keep that queue full, a
   sign-in can be refused (`sign-in refused`, counted as `codes limited`);
   from a place they signed in from before, the person's right password and
-  code always get in at once. If your person is refused or slowed while
-  signing in from somewhere new, have them sign in from where they usually
-  do, and treat the password as known. A signed-in person's codes (setting the email address,
+  code always get in at once, slowed by nothing. If your person is refused
+  or slowed while signing in from somewhere new, have them sign in from
+  where they usually do, and treat the password as known; on a box
+  reachable only through the tunnel, the person can sign in on the private
+  listener over SSH ("Signing in while someone has the password" in
+  install.md), and an operator can run `platform accounts unlock`. A signed-in person's codes (setting the email address,
   re-entering a code to approve, and with the password the rotation and the
   password change) count among them too, per sign-in. The tenth of the
   account within 15 minutes, from anywhere,

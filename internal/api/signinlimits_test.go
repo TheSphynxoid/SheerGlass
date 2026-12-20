@@ -515,12 +515,70 @@ func TestStrangerCodesAreSharedOut(t *testing.T) {
 	if len(refusals) != before+1 || refusals[len(refusals)-1].Data["reason"] != "codes limited" {
 		t.Errorf("a second code from a source with one waiting: %v", refusals[len(refusals)-1].Data)
 	}
-	// The owner, from a new place, is the fourth source: checked at once.
+	// The owner, from a new place, is the fourth source: checked once the
+	// account's spacing passed, without waiting for theirs.
+	clock.Add(strangerSpacing)
 	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA}); err != nil {
 		t.Fatalf("the owner from a new place while three sources wait: %v", err)
 	}
 	if n := w.holding(); n != 3 {
 		t.Errorf("%d sources still wait, want 3", n)
+	}
+}
+
+// passingClock is an attempt clock whose waits pass on the service's clock
+// at once.
+type passingClock struct {
+	clock.Clock
+	c *testClock
+}
+
+func (p passingClock) Sleep(ctx context.Context, d time.Duration) error {
+	if d > 0 {
+		p.c.Add(d)
+	}
+	return ctx.Err()
+}
+
+// Once strangers are slowed, the account's codes from new places are
+// checked strangerSourcesMax a minute at most, however many networks they
+// come from: thirty fresh ones, one code each, take seven minutes and more.
+func TestRotatingSourcesAreSlowedTogether(t *testing.T) {
+	_, clock, svc, bad, _ := slowDana(t)
+	ctx := context.Background()
+	svc.attemptClk = passingClock{c: clock}
+	start := clock.Now()
+	const n = 30
+	for i := range n {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: fmt.Sprintf("198.19.%d.1", i)})
+	}
+	if took, least := clock.Now().Sub(start), (n-1)*strangerSpacing; took < least {
+		t.Errorf("%d codes from fresh networks took %v, want at least %v (%d a minute)", n, took, least, strangerSourcesMax)
+	}
+}
+
+// From a known place nothing slows the owner: neither the account's count
+// nor its network's, which a neighbour in its carrier's /48 can fill with
+// wrong passwords for the account's name.
+func TestKnownPlaceIsNotSlowedByItsNetwork(t *testing.T) {
+	f, clock := signInFixture(t)
+	svc := f.srv.Service()
+	ctx := WithPublic(context.Background())
+	owner, neighbour := "2001:db8:0:1::1", "2001:db8:0:2::1"
+	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleOwner)
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: owner}); err != nil {
+		t.Fatal(err)
+	}
+	for range pairDelayAfter + 3 {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: "not the password", Addr: neighbour})
+	}
+	clock.Add(30 * time.Second)
+	f.waits.take()
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: owner}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.waits.take(); len(got) != 0 {
+		t.Errorf("the owner, from a known place, waited %v", got)
 	}
 }
 
