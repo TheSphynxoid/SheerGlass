@@ -131,7 +131,7 @@ func (s *Service) ChangePassword(ctx context.Context, a Actor, req ChangePasswor
 		return PasswordChanged{}, errPasswordNoAuthenticator
 	}
 	now := s.now()
-	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter, false)
 	if err != nil {
 		return PasswordChanged{}, err
 	}
@@ -153,7 +153,7 @@ func (s *Service) ChangePassword(ctx context.Context, a Actor, req ChangePasswor
 	if good {
 		// The password is right: the code counts as a sign-in's does
 		// toward the account's limit of wrong codes.
-		if good, codesLimited, err = s.checkCode(ctx, acc, req.TOTP, a.credential(), "", now); err != nil {
+		if good, codesLimited, err = s.checkCode(ctx, acc, req.TOTP, a.credential(), "", now, true); err != nil {
 			return PasswordChanged{}, err
 		}
 	}

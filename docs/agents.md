@@ -1247,8 +1247,11 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   one account from one address, that address's next answers for it wait 1
   second, then twice as long each time, up to 30 seconds; after five
   failures of an account from anywhere, its answers wait a second more each
-  time, up to 5 seconds. A right password and code always get in, whatever
-  other addresses did, and a success clears the account's counts. A name
+  time, up to 5 seconds, unless the attempt comes from a place the account
+  signed in from before (its password and code right there, within 180
+  days), which waits for none of that. A right password and code always get
+  in, whatever other addresses did, and a success clears the account's
+  counts. A name
   that has no account waits the same. Checks of a signed-in person's
   password or code (rotating the authenticator, setting the email address,
   re-entering a code to approve) count the same way per sign-in: five
@@ -1256,9 +1259,14 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   isn't refused. Wrong authenticator codes after the account's right
   password count as failures do, and are checked one at a time: ten from
   one address (or one sign-in) refuse that address's code checks for 15
-  minutes from the last, and no one else's; the account's answers only
-  wait, so the person's right password and code still get in from
-  elsewhere. A signed-in person's codes (setting the email address,
+  minutes from the last, and no one else's. A code from a place the account
+  signed in from before is checked at once; a code from a new place waits
+  its turn, one at a time for the account, each after the account's wait,
+  which is a minute once twenty wrong codes came from new places within a
+  day. Nothing refuses the person's right password and code, and from a
+  place they signed in from before they don't even wait: if your person is
+  slowed while signing in from somewhere new, have them sign in from where
+  they usually do. A signed-in person's codes (setting the email address,
   re-entering a code to approve, and with the password the rotation and the
   password change) count among them too, per sign-in. The tenth of the
   account within 15 minutes, from anywhere,

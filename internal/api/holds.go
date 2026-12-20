@@ -638,7 +638,7 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 		return fmt.Errorf("api: reauthenticate: %w", err)
 	}
 	now := s.now()
-	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter, false)
 	if err != nil {
 		return err
 	}
@@ -656,7 +656,7 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 	if acc.TOTP == totpConfirmed {
 		// The code counts as a sign-in's does toward the account's wrong
 		// codes and their alert (checkCode).
-		if good, codesLimited, err = s.checkCode(ctx, acc, code, a.credential(), "", now); err != nil {
+		if good, codesLimited, err = s.checkCode(ctx, acc, code, a.credential(), "", now, true); err != nil {
 			return err
 		}
 	}

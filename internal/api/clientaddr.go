@@ -43,8 +43,9 @@ func ClientAddr(r *http.Request) string {
 }
 
 // limitAddr is addr as a key for per-address limits. On the public
-// listener an IPv6 address counts per /64, since a client controls its
-// whole /64 and a limit per /128 would be none. Audit entries keep the
+// listener an IPv6 address counts per /48, since a client easily controls
+// a whole /48 (a tunnel broker gives one away) and a limit per /64 or /128
+// would count each of its 65,536 networks apart. Audit entries keep the
 // full address; the private listener keeps every address as it is (a
 // tailnet's IPv6 addresses share a /64 but belong to different machines).
 func limitAddr(ctx context.Context, addr string) string {
@@ -59,7 +60,7 @@ func limitAddr(ctx context.Context, addr string) string {
 	if !a.Is6() {
 		return a.String()
 	}
-	p, err := a.Prefix(64)
+	p, err := a.Prefix(48)
 	if err != nil {
 		return addr
 	}

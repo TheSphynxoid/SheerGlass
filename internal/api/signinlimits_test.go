@@ -11,6 +11,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // attemptWaits is a sign-in attempt's clock for tests: Sleep records how
@@ -198,14 +199,19 @@ func wrongCode(secret []byte, now time.Time) string {
 // Someone who knows the password and sends wrong codes keeps nobody out.
 // Each address is refused once ten of its codes were wrong, unevaluated,
 // for 15 minutes from the tenth; other addresses' codes are still checked,
-// and the account's answers only wait, up to their bound. The operators and
-// the account are told once, when the account's wrong codes reach ten, and
-// the owner's right password and code get in at once from anywhere else.
+// one at a time, each after the account's wait. The operators and the
+// account are told once, when the account's wrong codes reach ten, and the
+// owner's right password and code get in at once, without a wait, from a
+// place the account signed in from before.
 func TestCodeGuessesRefuseOnlyTheirAddress(t *testing.T) {
 	f, clock := signInFixture(t)
 	ctx := context.Background()
 	svc := f.srv.Service()
 	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleOwner)
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(30 * time.Second)
 	bad := wrongCode(secret, clock.Now())
 	var wg sync.WaitGroup
 	for i := range 40 {
@@ -228,12 +234,10 @@ func TestCodeGuessesRefuseOnlyTheirAddress(t *testing.T) {
 	}
 	f.waits.take()
 	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
-		t.Fatalf("the owner's right password and code from another address: %v", err)
+		t.Fatalf("the owner's right password and code from a known place: %v", err)
 	}
-	for _, d := range f.waits.take() {
-		if d > accountDelayMax {
-			t.Errorf("the owner waited %v, want at most %v", d, accountDelayMax)
-		}
+	if got := f.waits.take(); len(got) != 0 {
+		t.Errorf("the owner, from a known place, waited %v", got)
 	}
 	clock.Add(30 * time.Second) // a new code
 	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA}); !errors.Is(err, errNoToken) {
@@ -384,5 +388,179 @@ func TestCodesGuessedReachesTheAccountAndOperators(t *testing.T) {
 	}
 	if got := r.inbox(t, org, dana.ID, true); len(got) != 0 {
 		t.Errorf("dana's box inbox = %v (the box's inbox is the operators')", got)
+	}
+}
+
+// A code from a place the account signed in from before is checked at once,
+// and its sign-in waits for nothing, whatever strangers who know the
+// password send from elsewhere; a new place's code waits.
+func TestKnownPlaceIsCheckedAtOnce(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleOwner)
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(30 * time.Second)
+	bad := wrongCode(secret, clock.Now())
+	for i := range 8 {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: fmt.Sprintf("192.0.2.%d", i+1)})
+	}
+	f.waits.take()
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+		t.Fatalf("the owner from a known place: %v", err)
+	}
+	if got := f.waits.take(); len(got) != 0 {
+		t.Errorf("the owner, from a known place, waited %v", got)
+	}
+	clock.Add(30 * time.Second)
+	for i := range 8 {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: fmt.Sprintf("192.0.2.%d", i+1)})
+	}
+	f.waits.take()
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrA}); err != nil {
+		t.Fatalf("the owner from a new place: %v", err)
+	}
+	if got := f.waits.take(); len(got) == 0 {
+		t.Error("a new place's sign-in, after strangers' wrong codes, waited for nothing")
+	}
+}
+
+// heldWaits is an attempt clock whose waits of strangerDelayMax block until
+// released; the others return at once. It records every wait.
+type heldWaits struct {
+	clock.Clock
+	mu      sync.Mutex
+	slept   []time.Duration
+	held    chan struct{} // gets one value when a long wait begins
+	release chan struct{}
+}
+
+func (w *heldWaits) Sleep(ctx context.Context, d time.Duration) error {
+	w.mu.Lock()
+	w.slept = append(w.slept, d)
+	w.mu.Unlock()
+	if d == strangerDelayMax {
+		w.held <- struct{}{}
+		select {
+		case <-w.release:
+		case <-ctx.Done():
+		}
+	}
+	return ctx.Err()
+}
+
+func (w *heldWaits) count(d time.Duration) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, s := range w.slept {
+		if s == d {
+			n++
+		}
+	}
+	return n
+}
+
+// Once codeSlowAfter wrong codes came from new places, each code from a new
+// place waits strangerDelayMax, in the account's turn: while one waits, no
+// other is checked. The owner's code from a known place goes past them.
+func TestStrangerCodesWaitInTurn(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleOwner)
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(30 * time.Second)
+	bad := wrongCode(secret, clock.Now())
+	for i := range codeSlowAfter {
+		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad,
+			Addr: fmt.Sprintf("192.0.2.%d", i/codeLimitAfter+1)}) // within each address's limit
+		if i%codeLimitAfter == codeLimitAfter-1 {
+			clock.Add(loginWindow) // the window's count starts again; the day's does not
+		}
+	}
+	w := &heldWaits{held: make(chan struct{}, 4), release: make(chan struct{})}
+	svc.attemptClk = w
+	held := func() {
+		t.Helper()
+		testwait.For(t, "a code from a new place waiting its minute", func() bool {
+			select {
+			case <-w.held:
+				return true
+			default:
+				return false
+			}
+		})
+	}
+	var wg sync.WaitGroup
+	for i := range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: fmt.Sprintf("198.18.0.%d", i+1)})
+		}()
+	}
+	held() // one waits its minute, in the turn
+	// The owner, from a known place, is not held behind it.
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+		t.Fatalf("the owner from a known place while strangers wait: %v", err)
+	}
+	if n := w.count(strangerDelayMax); n != 1 {
+		t.Errorf("%d codes from new places waited their minute at once, want one at a time", n)
+	}
+	for range 2 {
+		w.release <- struct{}{}
+		held()
+	}
+	w.release <- struct{}{}
+	wg.Wait()
+	if n := w.count(strangerDelayMax); n != 3 {
+		t.Errorf("%d codes from new places waited a minute, want 3", n)
+	}
+}
+
+// The owner is never locked out: whatever strangers who know the password
+// send, from however many addresses and IPv6 networks, on both listeners'
+// counts, the owner's right password and code from a known place get in
+// at once, every time; and the operators hear of it.
+func TestOwnerCannotBeLockedOut(t *testing.T) {
+	f, clock := signInFixture(t)
+	ctx := context.Background()
+	svc := f.srv.Service()
+	_, secret := newAccount(t, f, clock, "dana", danaPassword, RoleOwner)
+	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+		t.Fatal(err)
+	}
+	for round := range 3 {
+		clock.Add(30 * time.Second)
+		bad := wrongCode(secret, clock.Now())
+		var wg sync.WaitGroup
+		for i := range 60 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				addr := fmt.Sprintf("2001:db8:%x::1", round*100+i)
+				if i%3 == 0 {
+					addr = fmt.Sprintf("192.0.2.%d", i+1)
+				}
+				_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: addr})
+				_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: "not the password", TOTP: bad, Addr: addr})
+			}()
+		}
+		wg.Wait()
+		f.waits.take()
+		if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {
+			t.Fatalf("round %d: the owner from a known place: %v", round, err)
+		}
+		if got := f.waits.take(); len(got) != 0 {
+			t.Errorf("round %d: the owner waited %v", round, got)
+		}
+	}
+	if es := auditEntries(t, f, platformOrg, "account.codes_limited"); len(es) == 0 {
+		t.Error("the operators were not told")
 	}
 }

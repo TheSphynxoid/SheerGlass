@@ -103,7 +103,13 @@ release you know. The whole story of a release is in
   `account.codes_guessed` (a box event, also mailed to the account): its
   password is known to someone. Tell your person at once; they can change it
   right away. `platform accounts` shows each account's wrong codes (`WRONG
-  CODES`, `wrong_codes`) in place of the lock column.
+  CODES`, `wrong_codes`) in place of the lock column. A code from a place the
+  account signed in from before (its password and code right there, within
+  180 days) is checked at once, and that sign-in waits for none of the
+  account's count; a code from a new place waits its turn, one at a time for
+  the account, each after the account's wait, a minute once twenty wrong
+  codes came from new places within a day. Per-address limits on the public
+  hostname count an IPv6 address per /48 (it was per /64).
 - `account email set` (`PUT /v1/account/email`) takes only a sign-in: a
   token from `sheerglass login` or the web UI. A token made with `tokens
   create` is refused (403), whatever its scopes, as it is for `account

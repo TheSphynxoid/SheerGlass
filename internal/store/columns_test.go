@@ -107,7 +107,7 @@ func TestColumnKindsHold(t *testing.T) {
 		t.Errorf("encrypted columns:\n%v\nwant SealedColumns and data_keys.wrapped:\n%v", encrypted, want)
 	}
 	var wantKeyed []string
-	for _, k := range keyedHashes {
+	for _, k := range append(slices.Clone(keyedHashes), keyedFromTheStart...) {
 		wantKeyed = append(wantKeyed, k.table+"."+k.column)
 	}
 	slices.Sort(wantKeyed)

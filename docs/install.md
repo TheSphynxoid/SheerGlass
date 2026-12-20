@@ -835,7 +835,10 @@ operator invite) lands on `/platform` after signing in and has only those
 pages. The account list counts each account's wrong authenticator codes
 after its right password in the last 15 minutes (someone who sent them knows
 the password; ten from one address refuse that address's codes for 15
-minutes, never the person's from elsewhere) and has the row actions: unlock
+minutes, never the person's from elsewhere; a code from a place the account
+signed in from before is checked at once, and one from a new place waits its
+turn, up to a minute once twenty wrong codes came from new places within a
+day) and has the row actions: unlock
 (clears the failed sign-ins and wrong codes), reset the
 authenticator, make or remove an operator; the page also makes an operator
 invite link (shown once). Each asks for a reason, then shows what it will do
@@ -1172,7 +1175,7 @@ The client address comes from the ingress only: `CF-Connecting-IP` in tunnel
 mode, the `X-Forwarded-For` our own Caddy sets in direct mode, and only when
 the connection really comes from the ingress container. A header sent by a
 client is never believed. Sign-in, invite and every per-address limit count
-that address, IPv6 per /64. Session cookies on the public hostname are
+that address, IPv6 per /48. Session cookies on the public hostname are
 `Secure`, and HSTS is sent.
 
 The public listener is not retried after a failed start: if it cannot open

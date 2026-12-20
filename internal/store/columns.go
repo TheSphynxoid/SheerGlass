@@ -69,11 +69,11 @@ var columnGroups = []columnGroup{
 	{KindEncrypted, "a data key, wrapped by the master key", `data_keys.wrapped`},
 	{KindKeyedHash, "a hash of a short code or of a request, keyed so that nobody with the file can test a guess", `
 		approval_holds.request_hash approved_commands.argv_hash email_verifications.token_hash email_verifications.code_hash
-		oauth_codes.user_code_hash`},
+		oauth_codes.user_code_hash account_places.place`},
 	{KindRandomHash, "a token SheerGlass made at random, of 32 bytes or more: it is looked up by this hash", strings.Join(TokenHashColumns, " ")},
 
 	{KindPublic, "an id SheerGlass made at random or by counting, which says nothing of what it names", `
-		accounts.id agent_grants.id agent_grants.org_id agent_grants.account_id agent_grants.client_id api_tokens.id api_tokens.org_id
+		accounts.id account_places.account_id agent_grants.id agent_grants.org_id agent_grants.account_id agent_grants.client_id api_tokens.id api_tokens.org_id
 		api_tokens.account_id api_tokens.grant_id app_fragments.org_id app_fragments.node_id app_fragments.deployment approval_holds.id
 		approval_holds.org_id approval_holds.grant_id approval_holds.account_id approval_holds.app_id approved_commands.org_id
 		approved_commands.account_id apps.id apps.org_id apps.data_org assignments.node_id audit.org_id audit.app_id audit.seq
@@ -120,7 +120,7 @@ var columnGroups = []columnGroup{
 		backup_runs.at cleanup_requests.at cleanup_requests.finished_at cleanup_runs.started_at cleanup_runs.finished_at
 		data_keys.created_at deployments.started_at deployments.finished_at email_verifications.expires_at host_assignments.created_at
 		imports.created_at imports.done_at invites.expires_at invites.used_at job_state.last_fire join_tokens.created_at
-		join_tokens.used_at login_attempts.window_start node_grants.created_at node_reports.at node_tokens.created_at nodes.last_seen
+		join_tokens.used_at account_places.seen_at login_attempts.window_start node_grants.created_at node_reports.at node_tokens.created_at nodes.last_seen
 		nodes.key_at nodes.plain_http_at notify_channels.created_at notify_deliveries.next_at notify_deliveries.created_at notify_deliveries.sent_at
 		notify_events.at notify_inbox.read_at notify_inbox.at notify_mutes.until notify_mutes.created_at notify_rules.updated_at
 		notify_state.pending_since notify_state.last_sent_at oauth_clients.created_at oauth_codes.expires_at oauth_codes.last_poll

@@ -29,6 +29,7 @@ const (
 	hashCommand   = "command"
 	hashEmailCode = "email-code" // the link's token too
 	hashUserCode  = "user-code"
+	hashPlace     = "place"
 )
 
 // keyedHash is a column of keyed hashes; "" stays "". place is the columns that
@@ -46,6 +47,12 @@ var keyedHashes = []keyedHash{
 	{"email_verifications", "token_hash", hashEmailCode, nil},
 	{"email_verifications", "code_hash", hashEmailCode, nil},
 	{"oauth_codes", "user_code_hash", hashUserCode, nil},
+}
+
+// keyedFromTheStart is every column of keyed hashes made after migration
+// 0024, keyed by its first row: none to convert.
+var keyedFromTheStart = []keyedHash{
+	{"account_places", "place", hashPlace, []string{"account_id"}},
 }
 
 // placed is the text to key for hash at place.

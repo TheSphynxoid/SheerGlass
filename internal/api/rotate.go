@@ -69,7 +69,7 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 		return "", err
 	}
 	now := s.now()
-	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter, false)
 	if err != nil {
 		return "", err
 	}
@@ -91,7 +91,7 @@ func (s *Service) RotateTOTP(ctx context.Context, a Actor, password, code string
 	if pwOK && acc.TOTP == totpConfirmed {
 		// The password is right: the code counts as a sign-in's does
 		// toward the account's limit of wrong codes.
-		if pwOK, codesLimited, err = s.checkCode(ctx, acc, code, a.credential(), "", now); err != nil {
+		if pwOK, codesLimited, err = s.checkCode(ctx, acc, code, a.credential(), "", now, true); err != nil {
 			return "", err
 		}
 	} else {
@@ -159,7 +159,7 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		return 0, err
 	}
 	now := s.now()
-	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter)
+	at, ok, err := s.beginAttempt(ctx, acc.ID, a.credential(), now, credentialLimitAfter, false)
 	if err != nil {
 		return 0, err
 	}

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -1116,4 +1117,66 @@ func (s *Store) SetAccountPassword(ctx context.Context, id, old, hash string) (b
 // there were. Its integration and other kinds of token stay.
 func (s *Store) RevokePersonalTokensExcept(ctx context.Context, account, keep string) (int, error) {
 	return s.execCount(ctx, `DELETE FROM api_tokens WHERE account_id=? AND account_id<>'' AND kind='personal' AND hash<>?`, account, keep)
+}
+
+// maxAccountPlaces is the most places an account keeps (NotePlace): the
+// ones used longest ago go first.
+const maxAccountPlaces = 32
+
+// placeTTL is how long a place an account no longer signs in from stays
+// known.
+const placeTTL = 180 * 24 * time.Hour
+
+// placeHash is the unkeyed hash of a place's text, which keyed binds to its
+// account.
+func placeHash(place string) string {
+	sum := sha256.Sum256([]byte(place))
+	return hex.EncodeToString(sum[:])
+}
+
+// NotePlace records that account signed in from place (a client's address
+// as the sign-in limits count it) at now: a keyed hash, bound to the
+// account. It keeps maxAccountPlaces of the account's places, the newest.
+func (s *Store) NotePlace(ctx context.Context, account, place string, now time.Time) error {
+	if account == "" || place == "" {
+		return nil
+	}
+	h, err := s.keyed(ctx, hashPlace, placeHash(place), account)
+	if err != nil {
+		return err
+	}
+	hs, err := s.keyedAll(ctx, hashPlace, placeHash(place), account)
+	if err != nil {
+		return err
+	}
+	return s.Tx(ctx, func(tx *Store) error {
+		// Under an older hash key too: one row per place.
+		if _, err := tx.q.ExecContext(ctx, `DELETE FROM account_places WHERE account_id=? AND place IN (SELECT value FROM json_each(?))`,
+			account, hs); err != nil {
+			return err
+		}
+		if _, err := tx.q.ExecContext(ctx, `INSERT INTO account_places(account_id, place, seen_at) VALUES(?,?,?)`,
+			account, h, now.UnixNano()); err != nil {
+			return err
+		}
+		_, err := tx.q.ExecContext(ctx, `DELETE FROM account_places WHERE account_id=? AND rowid NOT IN
+			(SELECT rowid FROM account_places WHERE account_id=? ORDER BY seen_at DESC LIMIT ?)`, account, account, maxAccountPlaces)
+		return err
+	})
+}
+
+// KnownPlace reports whether account signed in from place within placeTTL
+// before now (NotePlace).
+func (s *Store) KnownPlace(ctx context.Context, account, place string, now time.Time) (bool, error) {
+	if account == "" || place == "" {
+		return false, nil
+	}
+	hs, err := s.keyedAll(ctx, hashPlace, placeHash(place), account)
+	if err != nil {
+		return false, err
+	}
+	var n int
+	err = s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_places WHERE account_id=? AND seen_at>?
+		AND place IN (SELECT value FROM json_each(?))`, account, now.Add(-placeTTL).UnixNano(), hs).Scan(&n)
+	return n > 0, err
 }
