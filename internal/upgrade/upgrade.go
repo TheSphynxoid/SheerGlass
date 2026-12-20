@@ -889,15 +889,17 @@ func (u *Upgrader) backup(ctx context.Context, p *plan, rel string) (_ string, _
 	// Recorded by the running release before the database is copied, so that a
 	// rollback keeps it.
 	rctx := context.WithoutCancel(ctx)
-	u.record(rctx, u.Current, Event{Event: EventStarted, Server: plannedPart(p.server), Agent: plannedPart(p.agent)}, m, final)
 	// Its end is recorded by finish; until then the run is open, and a run
 	// killed before that is told as interrupted by the next one: by the
-	// open-run file while the backup is made, then by its manifest.
+	// open-run file while the backup is made, then by its manifest. The file
+	// comes first: a run killed while its start is being recorded is told
+	// too (an interruption without a start, at worst).
 	if _, m.Open = u.Current.(LateRecorder); m.Open {
 		u.noteOpenRun(Event{Event: EventFailed, Node: u.Opts.Node, From: m.From, To: m.To, Server: PartUnchanged, Agent: PartUnchanged,
 			Error: interruptedError + " (while it made its backup, before it changed anything)", At: now})
 		defer u.closeOpenRun()
 	}
+	u.record(rctx, u.Current, Event{Event: EventStarted, Server: plannedPart(p.server), Agent: plannedPart(p.agent)}, m, final)
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, os.RemoveAll(dir))

@@ -427,3 +427,36 @@ func (o *openAtRecord) Record(ctx context.Context, ev Event) error {
 	}
 	return o.fakeCheck.Record(ctx, ev)
 }
+
+// A run killed while its start is being recorded has already noted that it
+// began: the next run records it.
+func TestKilledWhileRecordingItsStart(t *testing.T) {
+	b := newBox(t)
+	chk := &openAtStart{fakeCheck: b.chk, file: filepath.Join(b.paths.Backups, openRunFile)}
+	u := b.upgrader(true, false)
+	u.Check = chk
+	must(t, u.Run(context.Background()))
+	if !chk.seen {
+		t.Fatal("the start was never sent")
+	}
+	if !chk.noted {
+		t.Error("while its start was sent, the run had not noted that it began")
+	}
+}
+
+// openAtStart is a Checker that looks, when the start is sent, whether the
+// open-run file is there.
+type openAtStart struct {
+	*fakeCheck
+	file        string
+	seen, noted bool
+}
+
+func (o *openAtStart) Record(ctx context.Context, ev Event) error {
+	if ev.Event == EventStarted {
+		o.seen = true
+		_, err := os.Stat(o.file)
+		o.noted = err == nil
+	}
+	return o.fakeCheck.Record(ctx, ev)
+}
