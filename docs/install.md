@@ -851,7 +851,7 @@ listener, is checked at once; codes from new places are checked one at a
 time, at most one waiting from each network and four networks at once, so
 that a new place can be refused while strangers keep those taken, and once
 twenty wrong codes came from new places within a day, a network's next code
-waits a minute after its last and the account's are checked four a minute
+waits a minute after its last and the account's are checked one a minute
 at most; see "Signing in while someone has the password") and has the row
 actions: unlock
 (clears the failed sign-ins and wrong codes), reset the
@@ -1205,8 +1205,9 @@ Meanwhile:
   code get in at once, every time: nothing the strangers send slows or
   refuses them.
 - From a new place, a code can be refused (`sign-in refused`) while the
-  strangers keep the account's places for new codes taken, and waits up to
-  a minute once they are slowed. Each listener has its own: the private
+  strangers keep the account's places for new codes taken, and once they
+  are slowed it waits a minute for each code queued ahead of it, which can
+  be longer than a tunnel's 100-second timeout. Each listener has its own: the private
   listener's is not taken by what comes through the public hostname.
 - An operator clears the account's counts with
   `sheerglass platform accounts unlock <account> --reason <why>` (or the

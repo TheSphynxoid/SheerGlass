@@ -22,21 +22,20 @@ import (
 //     last one before it queues, and each code, from whichever source,
 //     is checked strangerSpacing after the account's last one.
 //
-// So strangers who hold the password get, together, at most
-// strangerSourcesMax codes a minute once they are slowed, however many
-// networks they rotate through, while a code from a new network waits at
-// most for the few queued ahead of it, strangerSpacing each: the owner,
-// from a new place, gets an answer well before a tunnel's timeout, unless
-// strangers keep every place in the queue taken, when it is refused. From
-// a known place the owner does not queue.
+// So strangers who hold the password get, together, at most one code a
+// minute once they are slowed (about 1,440 a day), however many networks
+// they rotate through. A code from a new network then waits for the few
+// queued ahead of it, strangerSpacing each, or is refused while strangers
+// keep every place in the queue taken. From a known place the owner does
+// not queue, and waits for none of it.
 
 // strangerSourcesMax is the most source networks with a code waiting, for
 // one account on one listener.
 const strangerSourcesMax = 4
 
 // strangerSpacing is how long apart an account's codes from new places on
-// one listener are checked once it is slowed: strangerSourcesMax a minute.
-const strangerSpacing = strangerDelayMax / strangerSourcesMax
+// one listener are checked once it is slowed: one a minute.
+const strangerSpacing = strangerDelayMax
 
 // errCodesBusy refuses a code from a new place, unevaluated: its source
 // has one waiting already, or strangerSourcesMax sources have.

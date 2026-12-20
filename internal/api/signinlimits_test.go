@@ -537,8 +537,8 @@ func (p passingClock) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 // Once strangers are slowed, the account's codes from new places are
-// checked strangerSourcesMax a minute at most, however many networks they
-// come from: thirty fresh ones, one code each, take seven minutes and more.
+// checked one a minute at most, however many networks they come from:
+// thirty fresh ones, one code each, take 29 minutes and more.
 func TestRotatingSourcesAreSlowedTogether(t *testing.T) {
 	_, clock, svc, bad, _ := slowDana(t)
 	ctx := context.Background()
@@ -548,8 +548,8 @@ func TestRotatingSourcesAreSlowedTogether(t *testing.T) {
 	for i := range n {
 		_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: bad, Addr: fmt.Sprintf("198.19.%d.1", i)})
 	}
-	if took, least := clock.Now().Sub(start), (n-1)*strangerSpacing; took < least {
-		t.Errorf("%d codes from fresh networks took %v, want at least %v (%d a minute)", n, took, least, strangerSourcesMax)
+	if took, least := clock.Now().Sub(start), time.Duration(n-1)*time.Minute; took < least {
+		t.Errorf("%d codes from fresh networks took %v, want at least %v (one a minute)", n, took, least)
 	}
 }
 
