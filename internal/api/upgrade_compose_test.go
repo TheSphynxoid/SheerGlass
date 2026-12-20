@@ -379,6 +379,9 @@ func TestUpgradeRecreatesNothing(t *testing.T) {
 		if n.ConfigHash == o.ConfigHash {
 			t.Error("galerie's api kept its hash: its DATABASE_URL did not change")
 		}
+		if n.AppID == "" {
+			t.Error("galerie's api was sent without its app's id")
+		}
 		if b, a := withoutEnvAndHashes(o), withoutEnvAndHashes(n); b != a {
 			t.Errorf("galerie's api changed beyond its env:\nwas %s\nnow %s", b, a)
 		}
@@ -439,7 +442,8 @@ func withoutEnvAndHashes(c model.Container) string {
 		env[k] = ""
 	}
 	c.Env = env
-	c.Sealed, c.ConfigHash, c.PriorHash = nil, "", ""
+	// The app's id: sent from v0.20.0 on, part of no hash.
+	c.Sealed, c.ConfigHash, c.PriorHash, c.AppID = nil, "", "", ""
 	c.Labels = maps.Clone(c.Labels)
 	delete(c.Labels, resolve.LabelConfigHash)
 	delete(c.Labels, resolve.LabelDeployment)

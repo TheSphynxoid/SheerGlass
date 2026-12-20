@@ -954,8 +954,9 @@ func SetConfigHash(c *model.Container) error {
 	delete(h.Labels, LabelBuildVersion)
 	// The U1 fields describe how a container is replaced, not what runs.
 	h.Update, h.StopGrace, h.BuildVersion, h.PriorHash, h.IPv4Alt, h.Unaddressed = "", 0, 0, "", nil, false
-	// A pending rename changes no container.
-	h.PriorName = ""
+	// A pending rename changes no container, nor does the app's id the node
+	// is told.
+	h.PriorName, h.AppID = "", ""
 	h.Files = slices.Clone(c.Files)
 	for i := range h.Files {
 		if h.Files[i].Reload {

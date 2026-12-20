@@ -335,10 +335,18 @@ func sameJSON(a, b any) (bool, error) {
 }
 
 // sameAssignment reports whether a has old's body: the same JSON once
-// both are encoded the same way (generation aside).
+// both are encoded the same way (generation aside, and the containers' app
+// ids: an assignment stored before they were sent is not made again for
+// them; the node knows those containers' apps by their labels until the
+// next change).
 func sameAssignment(old, a *model.Assignment) (bool, error) {
 	o, n := plainView(old), plainView(a)
 	o.Generation, n.Generation = 0, 0
+	for _, cs := range [][]model.Container{o.Containers, n.Containers} {
+		for i := range cs {
+			cs[i].AppID = ""
+		}
+	}
 	ob, err := json.Marshal(o)
 	if err != nil {
 		return false, err
