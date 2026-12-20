@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -347,4 +348,82 @@ func TestPruneKeepsPendingRecords(t *testing.T) {
 	if len(ds) != 2 {
 		t.Errorf("backups %v, want the newest and the one holding a record", ds)
 	}
+}
+
+// A run killed while it made its backup (the copy of the database, say)
+// leaves no backup; the next run records it as interrupted all the same.
+func TestKilledDuringTheBackupIsRecorded(t *testing.T) {
+	b := newBox(t)
+	b.upgradeTo("v0.3.0", "\x7fELF v0.3.0")
+	open := filepath.Join(b.paths.Backups, openRunFile)
+	var left []byte
+	write(t, filepath.Join(b.stage, ServerBin), "\x7fELF v0.3.1")
+	u := b.upgrader(true, false)
+	u.Opts.Version, b.chk.version = "v0.3.1", "v0.3.1"
+	u.at = func(step string) {
+		if step == "binaries copied" {
+			// What a kill now would leave.
+			left, _ = os.ReadFile(open)
+		}
+	}
+	must(t, u.Run(context.Background()))
+	if left == nil {
+		t.Fatal("nothing told that the run had begun while it made its backup")
+	}
+	if _, err := os.Stat(open); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a whole run left %s: %v", openRunFile, err)
+	}
+	// As the kill left it: the next run records it.
+	must(t, os.WriteFile(open, left, 0o600))
+	time.Sleep(1100 * time.Millisecond)
+	before := len(b.chk.late)
+	b.upgradeTo("v0.3.2", "\x7fELF v0.3.2")
+	late := b.chk.late[before:]
+	if len(late) != 1 || late[0].Event != EventFailed || !strings.HasPrefix(late[0].Error, "interrupted:") || late[0].To != "v0.3.1" ||
+		late[0].Server != PartUnchanged || late[0].At.IsZero() {
+		t.Fatalf("late records %+v, want the run killed during its backup", late)
+	}
+	if _, err := os.Stat(open); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s is left once recorded: %v", openRunFile, err)
+	}
+}
+
+// Until a run's outcome is recorded, or kept for later, its manifest says
+// the run is open: a kill while the outcome is being sent leaves it to the
+// next run, never lost.
+func TestKilledWhileSendingItsOutcome(t *testing.T) {
+	b := newBox(t)
+	chk := &openAtRecord{fakeCheck: b.chk, b: b}
+	u := b.upgrader(true, false)
+	u.Check = chk
+	must(t, u.Run(context.Background()))
+	if !chk.seen {
+		t.Fatal("the outcome was never sent")
+	}
+	if !chk.open {
+		t.Error("while its outcome was sent, the manifest no longer said the run was open")
+	}
+	m, err := readManifest(b.dirs()[0])
+	must(t, err)
+	if m.Open {
+		t.Error("the run is still open once its outcome was recorded")
+	}
+}
+
+// openAtRecord is a Checker that reads, when the outcome is sent, whether
+// the manifest on disk still says the run is open.
+type openAtRecord struct {
+	*fakeCheck
+	b          *box
+	seen, open bool
+}
+
+func (o *openAtRecord) Record(ctx context.Context, ev Event) error {
+	if ev.Event == EventCompleted {
+		o.seen = true
+		if m, err := readManifest(ev.Backup); err == nil {
+			o.open = m.Open
+		}
+	}
+	return o.fakeCheck.Record(ctx, ev)
 }

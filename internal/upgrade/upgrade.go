@@ -41,6 +41,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -402,7 +403,7 @@ func (u *Upgrader) Run(ctx context.Context) error {
 		u.logf("already up to date: the installed binaries and units match the staged release")
 		if u.Opts.Server {
 			// What an interrupted run could not record is recorded now.
-			u.closeInterrupted()
+			u.closeInterrupted(ctx, u.Check)
 			u.recordPending(ctx, u.Check)
 			u.protectOldBackups(ctx, &manifest{})
 			u.sayPlainCopies()
@@ -418,9 +419,7 @@ func (u *Upgrader) Run(ctx context.Context) error {
 	if current == nil {
 		current = u.Check
 	}
-	if _, ok := current.(LateRecorder); ok {
-		u.closeInterrupted()
-	}
+	u.closeInterrupted(ctx, current)
 	u.recordPending(ctx, current)
 	if p.server {
 		defer u.leaveWork(nil)
@@ -483,7 +482,10 @@ func orUnknown(v string) string {
 // (through the release now running) and returns err.
 func (u *Upgrader) finish(ctx context.Context, dir string, m *manifest, err error) error {
 	u.outcome = Outcome{Backup: dir, Server: m.Server, Agent: m.Agent}
-	m.Open = false // its outcome is recorded below, or kept in Unrecorded
+	// m stays Open until its outcome is recorded below, or kept in
+	// Unrecorded (record): a run killed before either is told as interrupted
+	// by the next one, and one killed after its record but before the
+	// manifest says so is told twice, never lost.
 	// Only now: until the switch, the server writes, and a rollback must find
 	// what it needs.
 	if perr := u.prune(dir, m.AgentOnly); perr != nil {
@@ -500,6 +502,12 @@ func (u *Upgrader) finish(ctx context.Context, dir string, m *manifest, err erro
 		u.logf("upgrade done; the previous release stays in %s", dir)
 	}
 	u.record(ctx, u.Check, ev, m, dir)
+	if m.Open {
+		m.Open = false
+		if werr := writeManifest(dir, m); werr != nil {
+			u.logf("warning: saving the outcome in %s: %v", dir, werr)
+		}
+	}
 	if n := len(m.Warnings); m.Server == PartUpgraded {
 		u.protectOldBackups(ctx, m)
 		if len(m.Warnings) > n {
@@ -527,6 +535,7 @@ func (u *Upgrader) record(ctx context.Context, c Checker, ev Event, m *manifest,
 		}
 		ev.At = u.Now().UTC()
 		m.Unrecorded = append(m.Unrecorded, ev)
+		m.Open = false // its end is kept now
 		if _, serr := os.Stat(dir); errors.Is(serr, os.ErrNotExist) {
 			// The copy aside is still being made: the manifest it writes
 			// at its end keeps the record.
@@ -595,14 +604,66 @@ func (u *Upgrader) recordPending(ctx context.Context, c Checker) {
 	}
 }
 
-// closeInterrupted gives each backup whose run recorded its start and never
-// how it ended (its manifest still Open: the run was killed, or the box
-// restarted) the record of that end, upgrade.failed as interrupted, for
-// recordPending to record. A run of the agent alone, which records nothing
-// in the audit log, never calls it; the box's upgrade lock keeps another run
-// from being under way meanwhile. A manifest that can't be read or written
-// is left as it is.
-func (u *Upgrader) closeInterrupted() {
+// openRunFile, in Paths.Backups, is there while a run that recorded its start
+// makes its backup: a run killed then (during the copy of the database, say)
+// leaves no backup, and the file says what to record of it.
+const openRunFile = ".open-run.json"
+
+// noteOpenRun writes openRunFile with ev, the record of the run's end should
+// it be killed before its backup is whole.
+func (u *Upgrader) noteOpenRun(ev Event) {
+	b, err := json.Marshal(ev)
+	if err == nil {
+		err = writeAtomic(filepath.Join(u.Paths.Backups, openRunFile), b, 0o600)
+	}
+	if err != nil {
+		u.logf("warning: could not note that this upgrade has begun (%v); if it is killed before its backup is whole, only %s says so", err, LogName)
+	}
+}
+
+// closeOpenRun removes openRunFile: the run's end is now kept elsewhere.
+func (u *Upgrader) closeOpenRun() {
+	if err := os.Remove(filepath.Join(u.Paths.Backups, openRunFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		u.logf("warning: removing %s: %v", openRunFile, err)
+	}
+}
+
+// closeInterrupted records, through c, the end of each run that recorded its
+// start and never how it ended (the run was killed, or the box restarted):
+// upgrade.failed as interrupted. One killed while it made its backup left
+// openRunFile, recorded here and now (kept for the next time when c does
+// not take it); one killed later left its backup's manifest Open, which gets
+// the record in Unrecorded for recordPending. A c that writes no audit log
+// (no LateRecorder: an agent's run) changes nothing; the box's upgrade lock
+// keeps another run from being under way meanwhile. A manifest that can't be
+// read or written is left as it is.
+func (u *Upgrader) closeInterrupted(ctx context.Context, c Checker) {
+	lr, ok := c.(LateRecorder)
+	if !ok {
+		return
+	}
+	if b, err := os.ReadFile(filepath.Join(u.Paths.Backups, openRunFile)); err == nil {
+		var ev Event
+		if json.Unmarshal(b, &ev) != nil {
+			u.logf("warning: %s can't be read; an upgrade was interrupted while it made its backup, and that is not recorded in the audit log", openRunFile)
+			u.closeOpenRun()
+		} else {
+			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			err := lr.RecordLate(rctx, ev)
+			cancel()
+			switch {
+			case err == nil:
+				u.logf("an upgrade was interrupted while it made its backup; that is recorded in the audit log now")
+				u.closeOpenRun()
+			case errors.Is(err, ErrRecordRefused):
+				u.logf("warning: the server refuses the record of an upgrade interrupted while it made its backup (%v): from %s to %s",
+					err, orUnknown(ev.From), orUnknown(ev.To))
+				u.closeOpenRun()
+			default:
+				u.logf("warning: an upgrade was interrupted while it made its backup, and that could not be recorded in the audit log (%v); the next upgrade or rollback tries again", err)
+			}
+		}
+	}
 	ents, err := os.ReadDir(u.Paths.Backups)
 	if err != nil {
 		return
@@ -830,8 +891,13 @@ func (u *Upgrader) backup(ctx context.Context, p *plan, rel string) (_ string, _
 	rctx := context.WithoutCancel(ctx)
 	u.record(rctx, u.Current, Event{Event: EventStarted, Server: plannedPart(p.server), Agent: plannedPart(p.agent)}, m, final)
 	// Its end is recorded by finish; until then the run is open, and a run
-	// killed before that is told as interrupted by the next one.
-	_, m.Open = u.Current.(LateRecorder)
+	// killed before that is told as interrupted by the next one: by the
+	// open-run file while the backup is made, then by its manifest.
+	if _, m.Open = u.Current.(LateRecorder); m.Open {
+		u.noteOpenRun(Event{Event: EventFailed, Node: u.Opts.Node, From: m.From, To: m.To, Server: PartUnchanged, Agent: PartUnchanged,
+			Error: interruptedError + " (while it made its backup, before it changed anything)", At: now})
+		defer u.closeOpenRun()
+	}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, os.RemoveAll(dir))
