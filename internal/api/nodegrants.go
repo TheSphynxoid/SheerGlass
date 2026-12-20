@@ -75,7 +75,7 @@ type PlatformNode struct {
 	Unreadable []string `json:"unreadable,omitempty"`
 
 	bestEffort bool             // the node may sleep (bestEffort)
-	blocked    bool             // its fresh report has an apply error: what it holds back waits
+	blocked    bool             // its fresh report has an apply error
 	cleanup    *PlatformCleanup // its last image cleanup (lastCleanup)
 }
 

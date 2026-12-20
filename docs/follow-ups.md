@@ -2272,10 +2272,9 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   deploy option, that resolves each tag once at the server and sends the
   node `ref@digest`, so that every node of a deploy, and a rollback, runs the
   same image.
-- **Image `VOLUME`s get a home under `data_root`, with a size and cleanup.**
-  A path an image declares as a `VOLUME` and the spec does not mount gets a
-  labelled volume of the app, counted, backed up and removed with it, and
-  the deploy says what the image declares.
+- **Image `VOLUME`s as app volumes.** A path an image declares as a
+  `VOLUME` becomes a volume of the app under `data_root`, like the ones the
+  spec declares, and the deploy names what the image declares.
 - **Fewer privileges by default.** Containers drop the capabilities a spec
   does not ask for (`cap_add`), run with `no-new-privileges`, and run as a
   non-root user by default where the image allows.
@@ -2284,6 +2283,5 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   moved, removed or placed elsewhere on purpose, as it does for platform
   containers, so that the agent's guard against emptying a node lets it
   through.
-- **One organisation's apply is isolated from another's on a shared node.**
-  Each app's containers are applied apart, so that one app's change that
-  can't be applied holds back only that app's deploys.
+- **Apply per app.** A node applies each app's containers as a unit of its
+  own, with its own report.

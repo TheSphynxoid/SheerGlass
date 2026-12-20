@@ -103,7 +103,7 @@ func TestFailedApplyRetiresOldCopiesDocker(t *testing.T) {
 		t.Fatal(err)
 	}
 	webID := e.inspect(web.Name).ID
-	// web is renamed frontend; wiki moved away; another app's image can't
+	// web is renamed frontend; wiki moved away; an image of the assignment can't
 	// be pulled.
 	frontend := web
 	frontend.Name, frontend.Labels = e.name("frontend"), e.labels(resolve.LabelService, "frontend")
