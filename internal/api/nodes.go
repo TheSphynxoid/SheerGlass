@@ -756,6 +756,11 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	}
 	s.repairAssignment(ctx, p.nodeID)
 	keyChanged := false
+	// The report is put in SheerGlass's words before the transaction, which
+	// holds every organisation's writes: reading a node's text, bounded as it
+	// is, keeps no one waiting. The words name what the node's assignment
+	// names; when it changed meanwhile, they are put again inside.
+	early, earlyGen := s.takeReportOf(ctx, s.st, p.nodeID, rep)
 	var told Report // the report in SheerGlass's words: all that is kept of it
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
 		// A node may raise its counter (a control plane restored from an
@@ -770,7 +775,14 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 		ceiling := stored + maxGenerationRaise
 		rep.Generation = min(rep.Generation, ceiling)
 		rep.Seen = min(rep.Seen, ceiling)
-		told = s.takeReport(ctx, tx, p.nodeID, rep)
+		if earlyGen == stored {
+			// The clamp changes no word: a container's image and ports are
+			// named only for the stored generation, never above it.
+			told = early
+			told.Generation, told.Seen = rep.Generation, rep.Seen
+		} else {
+			told = s.takeReport(ctx, tx, p.nodeID, rep)
+		}
 		kept := told
 		kept.Images = nil // recorded by track, never kept with the report
 		body, err := json.Marshal(kept)

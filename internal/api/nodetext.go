@@ -396,6 +396,13 @@ func (k nodeKnows) container(name string, gen int64) (subject, bool) {
 // takeReport is in with every text from outside replaced by SheerGlass's
 // own words. The upgrade outcome is not in it (takeUpgrade).
 func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string, in reportIn) Report {
+	rep, _ := s.takeReportOf(ctx, tx, nodeID, in)
+	return rep
+}
+
+// takeReportOf is takeReport, and the generation of the assignment whose
+// names its words use.
+func (s *Service) takeReportOf(ctx context.Context, tx *store.Store, nodeID string, in reportIn) (Report, int64) {
 	k, err := readNodeKnows(ctx, tx, nodeID)
 	if err != nil {
 		// The sentences then name nothing.
@@ -414,7 +421,7 @@ func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string
 		rep.Events[i].Message = k.takeEvent(e)
 		rep.Events[i].Kind = listed(e.Kind, eventKinds, unknownState)
 	}
-	return rep
+	return rep, k.generation
 }
 
 // applyFailed reports whether in tells that generation gen was not applied, or

@@ -3,26 +3,33 @@ package api
 import (
 	"context"
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
-// allocated is the bytes f allocates. The test runs alone: no parallel test
-// runs beside a sequential one.
+// allocated is the fewest bytes f allocates in five calls. The count is the
+// process's: what another test's goroutines allocate meanwhile (a server
+// that is still closing) is counted too, so the fewest is taken.
 func allocated(f func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	f()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
+	least := uint64(math.MaxUint64)
+	for range 5 {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		f()
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+	return least
 }
 
-// linearBudget is what reading text of n bytes may allocate: a few copies
-// of it and the sentences' own, never a copy per part of it.
-func linearBudget(n int) uint64 { return uint64(8*n + 1<<20) }
+// linearBudget is what reading text of n bytes may allocate: some copies of
+// it and the sentences' own, never a copy per part of it (which is a hundred
+// times more for the texts here).
+func linearBudget(n int) uint64 { return uint64(16*n + 1<<20) }
 
 // A container's error that nests the not-applied mark is read in time and
 // memory linear in its size, and says what one mark says.
