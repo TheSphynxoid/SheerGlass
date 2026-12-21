@@ -197,9 +197,9 @@ release you know. The whole story of a release is in
   same section; they check each before removing it.
 - A deploy's or a node event's reason may read "The node's report was too
   large to read whole, so this reason was not read": the node sent more text
-  in one report than SheerGlass reads (256 KiB). The reason is in the agent's
-  journal on the node, as the sentence says; tell your person. A report keeps
-  at most 100 events, as many as an agent keeps.
+  in one report than SheerGlass reads (256 KiB). Tell your person: the node
+  sent far more than an agent writes, so they look at what runs on it. A
+  report keeps at most 100 events, as many as an agent keeps.
 - Each deployment records the image digest its node pulled for each service
   (`digests` in a deployment, the IMAGES table of `app`, the DIGEST column
   and `digest` in `ps`). When a tag comes back as another image than at the

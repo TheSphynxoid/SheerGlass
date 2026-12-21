@@ -27,7 +27,7 @@ const (
 	reasonUnknown = "Docker gave a reason that SheerGlass does not recognise. An operator can read it on the node: " + agentJournal + "."
 	// reasonUnread is the reason of a text past its report's budget
 	// (textBudget): it was not read, so nothing is known of it.
-	reasonUnread = "The node's report was too large to read whole, so this reason was not read. An operator can read it on the node: " + agentJournal + "."
+	reasonUnread = "The node's report was too large to read whole, so this reason was not read."
 	// reasonUnlogged is reasonUnknown for a message the agent does not log.
 	reasonUnlogged = "Docker gave a reason that SheerGlass does not recognise, and the agent's journal does not hold it."
 	// journalSays ends a reason that names only where a failure happened.
