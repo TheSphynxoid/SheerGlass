@@ -79,10 +79,13 @@ func TestRepeatedFormsAreLinear(t *testing.T) {
 	same := func(unit string) func(int) string {
 		return func(n int) string { return repeat(n, func(int) string { return unit }) }
 	}
+	numbered := func(form string) func(int) string {
+		return func(n int) string { return repeat(n, func(i int) string { return fmt.Sprintf(form, i) }) }
+	}
 	for name, text := range map[string]func(int) string{
 		"one word":       same("pull image a "),
-		"distinct words": func(n int) string { return repeat(n, func(i int) string { return fmt.Sprintf("pull image w%d ", i) }) },
-		"distinct refs":  func(n int) string { return repeat(n, func(i int) string { return fmt.Sprintf("pull image r%d.io/x ", i) }) },
+		"distinct words": numbered("pull image w%d "),
+		"distinct refs":  numbered("pull image r%d.io/x "),
 		"ports":          func(n int) string { return "port " + same("0.0.0.0:80 in use; port ")(n-5) },
 		"bound ports":    same("bind for 0.0.0.0:80 "),
 		"quotes":         same(`"a" `),
