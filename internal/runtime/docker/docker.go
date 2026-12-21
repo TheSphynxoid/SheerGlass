@@ -1457,7 +1457,7 @@ func (d *Driver) roll(ctx context.Context, c model.Container, ex container.Summa
 			dropped = true
 			return nil
 		}
-		if _, err := d.cli.ContainerRemove(uctx, id, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		if _, err := d.removeContainer(uctx, id); err != nil && !cerrdefs.IsNotFound(err) {
 			return err
 		}
 		dropped = true
@@ -1769,13 +1769,24 @@ func (d *Driver) remove(ctx context.Context, id string, grace time.Duration) err
 	if _, err := d.cli.ContainerStop(ctx, id, opts); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("stop: %w", err)
 	}
-	if _, err := d.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true}); err != nil {
+	if _, err := d.removeContainer(ctx, id); err != nil {
 		if cerrdefs.IsNotFound(err) {
 			return nil
 		}
 		return fmt.Errorf("remove: %w", err)
 	}
 	return nil
+}
+
+// removeContainer removes container id, killing it if it runs, with its
+// anonymous volumes: those Docker made for the VOLUMEs of its image that
+// nothing mounts by name (Docker's RemoveVolumes, docker rm -v). Otherwise
+// each is left behind at every recreate, unlabelled, outside the data root
+// and never cleaned. A named volume is never removed with a container, so
+// SheerGlass's data and whatever is mounted by name stay. Every removal of
+// a container goes through here (TestEveryRemovalTakesAnonymousVolumes).
+func (d *Driver) removeContainer(ctx context.Context, id string) (client.ContainerRemoveResult, error) {
+	return d.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 }
 
 // waitReady waits, up to HealthWait, until each dependency is running and,

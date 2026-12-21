@@ -244,7 +244,7 @@ func (d *Driver) StartRun(ctx context.Context, spec runtime.RunSpec) error {
 	d.noteCreated(r.ID)
 	if _, err := d.cli.ContainerStart(ctx, r.ID, client.ContainerStartOptions{}); err != nil {
 		// Not left behind as a run that never ran.
-		_, _ = d.cli.ContainerRemove(context.WithoutCancel(ctx), r.ID, client.ContainerRemoveOptions{Force: true})
+		_, _ = d.removeContainer(context.WithoutCancel(ctx), r.ID)
 		return fmt.Errorf("run %s: start: %w", spec.ID, err)
 	}
 	return nil
@@ -366,7 +366,7 @@ func (d *Driver) RemoveRun(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if _, err := d.removeContainer(ctx, c.ID); err != nil && !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("run %s: remove: %w", id, err)
 	}
 	return nil

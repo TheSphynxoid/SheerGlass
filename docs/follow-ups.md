@@ -2272,9 +2272,12 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   deploy option, that resolves each tag once at the server and sends the
   node `ref@digest`, so that every node of a deploy, and a rollback, runs the
   same image.
-- **Image `VOLUME`s as app volumes.** A path an image declares as a
-  `VOLUME` becomes a volume of the app under `data_root`, like the ones the
-  spec declares, and the deploy names what the image declares.
+- **Image `VOLUME`s as app volumes.** Since v0.20.0 the unnamed volume
+  Docker makes for an image's `VOLUME` goes with its container, but it grows
+  without a limit while the container runs, outside `data_root`. Plan: a path
+  an image declares as a `VOLUME` becomes a volume of the app under
+  `data_root`, sized and counted like the ones the spec declares, and the
+  deploy names what the image declares.
 - **Fewer privileges by default.** Containers drop the capabilities a spec
   does not ask for (`cap_add`), run with `no-new-privileges`, and run as a
   non-root user by default where the image allows.

@@ -3284,6 +3284,32 @@ is a minor release with a migration. What to do and expect, in order:
   bind-key`; install the tpm2-tss libraries first, see "Binding the master key
   to the TPM"), and rotate the keys (`rotate-keys`, `rotate-keys --master`).
 - **Docker 25 or newer** on every node, as since v0.18.1.
+- **Volumes an image asked for:** an agent of v0.20.0 removes, with each
+  container it removes, the volumes without a name that Docker made for its
+  image's `VOLUME`s ("Volumes without a name"). Those of containers removed
+  before stay on the node until you remove them.
+
+**Volumes without a name.** An image may declare a `VOLUME` that the app's
+spec doesn't mount. Docker then gives each container of it a volume of its
+own, without a name or a label, outside the data root; the container's
+writes there are kept only while it lives. From v0.20.0 a node removes those
+volumes with the container, whenever it replaces or removes one (Docker's
+`docker rm -v`). Docker never removes a named volume with a container, and
+SheerGlass's own volumes are directories of the data root: neither is
+touched. A container's volume of this kind is not limited while it runs; give
+the spec a volume for that path to keep it in the data root.
+
+Volumes left by containers removed before v0.20.0 can no longer be told apart
+from anyone else's, so nothing removes them. To find them, on each node:
+
+```sh
+docker volume ls --filter dangling=true          # volumes no container uses
+docker volume inspect <name>                     # where its files are, when made
+sudo du -sh "$(docker volume inspect -f '{{ .Mountpoint }}' <name>)"
+```
+
+Look at each before you remove it (`docker volume rm <name>`): one of yours, or
+of another tool on the node, is listed there too.
 
 **Stopping sheerglassd by hand.** While `sheerglassd.socket` runs, the next
 request (the agent polls every few seconds) starts `sheerglassd` again. To
@@ -4085,16 +4111,17 @@ what an app wrote outside its volumes and its Docker logs, and leaves the volume
 directories alone:
 
 ```sh
-docker ps -aq --filter label=sheerglass.managed=true | xargs -r docker rm
+docker ps -aq --filter label=sheerglass.managed=true | xargs -r docker rm -v
 docker network ls -q --filter label=sheerglass.managed=true | xargs -r docker network rm
 ```
 
 Docker keeps a network that a container of yours is still connected to, and says
 so. Some images ask for a volume of their own that the app's spec doesn't name.
-Docker then made one without a name or a label, and keeps it: `docker volume ls
---filter dangling=true` lists those that no container uses, yours included.
+Docker then made one without a name or a label: `-v` removes it with its
+container, but one of a container removed before v0.20.0 stays. `docker volume
+ls --filter dangling=true` lists those that no container uses, yours included.
 `docker volume inspect` shows where its files are. Look before you remove one by
-its name.
+its name ("Volumes without a name").
 
 With Cloudflare on, remove in its dashboard, by hand: the DNS records with the
 comment `managed-by: sheerglass`, the tunnel `sheerglass-<node name>`, and the

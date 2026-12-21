@@ -185,6 +185,12 @@ release you know. The whole story of a release is in
   own are not taken, a container made by hand from an image labelled
   `sheerglass.managed=true` is not SheerGlass's, and a deploy whose image carries any says so in its
   warnings.
+- A node removes the volumes without a name that Docker made for an image's
+  `VOLUME`s together with their container, whenever it replaces or removes
+  one, a run's included. Named volumes and the app's volumes (directories of
+  the data root) are untouched. Volumes left from before stay: when your
+  person asks about a node's disk, point them to "Volumes without a name" in
+  install.md; they check each before removing it.
 - Each deployment records the image digest its node pulled for each service
   (`digests` in a deployment, the IMAGES table of `app`, the DIGEST column
   and `digest` in `ps`). When a tag comes back as another image than at the
