@@ -4111,15 +4111,15 @@ what an app wrote outside its volumes and its Docker logs, and leaves the volume
 directories alone:
 
 ```sh
-docker ps -aq --filter label=sheerglass.managed=true | xargs -r docker rm -v
+docker ps -aq --filter label=sheerglass.managed=true | xargs -r docker rm
 docker network ls -q --filter label=sheerglass.managed=true | xargs -r docker network rm
 ```
 
 Docker keeps a network that a container of yours is still connected to, and says
 so. Some images ask for a volume of their own that the app's spec doesn't name.
-Docker then made one without a name or a label: `-v` removes it with its
-container, but one of a container removed before v0.20.0 stays. `docker volume
-ls --filter dangling=true` lists those that no container uses, yours included.
+Docker then made one without a name or a label, and keeps it when the container
+is removed here (a node removes it with the container since v0.20.0): `docker
+volume ls --filter dangling=true` lists those that no container uses, yours included.
 `docker volume inspect` shows where its files are. Look before you remove one by
 its name ("Volumes without a name").
 
