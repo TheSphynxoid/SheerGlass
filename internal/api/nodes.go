@@ -693,6 +693,14 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 // report cannot bring the counter near overflow (2^63 / 2^20 reports).
 const maxGenerationRaise = 1 << 20
 
+// maxReportWordings is how many times a report is worded before it is
+// refused, when its node's assignment changes each time meanwhile.
+const maxReportWordings = 3
+
+// errWordsStale ends a report's transaction whose words were made from
+// another generation of its node's assignment than the stored one.
+var errWordsStale = errors.New("api: the node's assignment changed while its report was read")
+
 // maxReportEvents is the most events a report's intake takes: the most an
 // agent keeps to send (internal/agent's maxPending).
 const maxReportEvents = 100
@@ -757,121 +765,134 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	s.repairAssignment(ctx, p.nodeID)
 	keyChanged := false
 	// The report is put in SheerGlass's words before the transaction, which
-	// holds every organisation's writes: reading a node's text, bounded as it
-	// is, keeps no one waiting. The words name what the node's assignment
-	// names; when it changed meanwhile, they are put again inside.
-	early, earlyGen := s.takeReportOf(ctx, s.st, p.nodeID, rep)
+	// holds every organisation's writes: no text of a node is read inside it
+	// (TestNoWordingInTheReportTransaction). The words name what the node's
+	// assignment names; when its generation changed meanwhile, the
+	// transaction ends and the report is worded again, a few times at most.
+	failed := failedAt(rep)
+	gen, seen := rep.Generation, rep.Seen
 	var told Report // the report in SheerGlass's words: all that is kept of it
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
-		// A node may raise its counter (a control plane restored from an
-		// old backup meets an agent that is ahead), but only by a bounded
-		// step per report: a node token cannot push the counter to the
-		// int64 limit, where the next assignment would overflow. The
-		// clamped values are what is stored, audited and tracked.
-		stored, err := tx.AssignmentGeneration(ctx, p.nodeID)
-		if err != nil {
-			return err
-		}
-		ceiling := stored + maxGenerationRaise
-		rep.Generation = min(rep.Generation, ceiling)
-		rep.Seen = min(rep.Seen, ceiling)
-		if earlyGen == stored {
+	var err error
+	for try := 1; ; try++ {
+		rep.Generation, rep.Seen = gen, seen
+		early, earlyGen := s.takeReportOf(ctx, s.st, p.nodeID, rep)
+		err = s.st.Tx(ctx, func(tx *store.Store) error {
+			// A node may raise its counter (a control plane restored from an
+			// old backup meets an agent that is ahead), but only by a bounded
+			// step per report: a node token cannot push the counter to the
+			// int64 limit, where the next assignment would overflow. The
+			// clamped values are what is stored, audited and tracked.
+			stored, err := tx.AssignmentGeneration(ctx, p.nodeID)
+			if err != nil {
+				return err
+			}
+			if earlyGen >= 0 && earlyGen != stored {
+				return errWordsStale
+			}
+			ceiling := stored + maxGenerationRaise
+			rep.Generation = min(rep.Generation, ceiling)
+			rep.Seen = min(rep.Seen, ceiling)
 			// The clamp changes no word: a container's image and ports are
 			// named only for the stored generation, never above it.
 			told = early
 			told.Generation, told.Seen = rep.Generation, rep.Seen
-		} else {
-			told = s.takeReport(ctx, tx, p.nodeID, rep)
-		}
-		kept := told
-		kept.Images = nil // recorded by track, never kept with the report
-		body, err := json.Marshal(kept)
-		if err != nil {
-			return err
-		}
-		now := time.Now()
-		if err := tx.TouchNode(ctx, p.nodeID, now); err != nil {
-			return err
-		}
-		if err := tx.PutNodeReport(ctx, p.nodeID, string(body), now); err != nil {
-			return err
-		}
-		if err := putVolumeUsage(ctx, s.nodeScope(p).In(tx), rep.Volumes, now); err != nil {
-			return err
-		}
-		log := s.log.In(tx)
-		top := max(rep.Generation, rep.Seen)
-		if haveKey {
-			_, oldID, err := tx.NodeKey(ctx, p.nodeID)
+			kept := told
+			kept.Images = nil // recorded by track, never kept with the report
+			body, err := json.Marshal(kept)
 			if err != nil {
 				return err
 			}
-			// The key the proof was checked against is still the node's.
-			if oldID != approvedOld {
-				return errKeyMoved
-			}
-			changed, rotated, err := tx.SetNodeKey(ctx, p.nodeID, seal.EncodePublic(newKey), seal.KeyID(newKey), now)
-			if err != nil {
+			now := time.Now()
+			if err := tx.TouchNode(ctx, p.nodeID, now); err != nil {
 				return err
 			}
-			if changed {
-				keyChanged = true
-				s.challenges.forget(nodeKey(p.nodeID))
-				action := "node.key_set"
-				if rotated {
-					action = "node.key_rotate"
-				}
-				// A key proved by the one before carries its approvals,
-				// and the approvals still awaited are of this key now.
-				if _, err := tx.MoveNodeKeyHolds(ctx, p.nodeID, seal.KeyID(newKey)); err != nil {
-					return err
-				}
-				holds, err := tx.NodeKeyHolds(ctx, p.nodeID)
+			if err := tx.PutNodeReport(ctx, p.nodeID, string(body), now); err != nil {
+				return err
+			}
+			if err := putVolumeUsage(ctx, s.nodeScope(p).In(tx), rep.Volumes, now); err != nil {
+				return err
+			}
+			log := s.log.In(tx)
+			top := max(rep.Generation, rep.Seen)
+			if haveKey {
+				_, oldID, err := tx.NodeKey(ctx, p.nodeID)
 				if err != nil {
 					return err
 				}
-				held := make([]string, 0, len(holds))
-				for o := range holds {
-					held = append(held, o)
+				// The key the proof was checked against is still the node's.
+				if oldID != approvedOld {
+					return errKeyMoved
 				}
-				slices.Sort(held)
-				if err := s.noteKeyChange(ctx, tx, keyChange{nodeID: p.nodeID, nodeName: p.nodeName, actor: p.actor(), action: action,
-					oldKeyID: oldID, newKeyID: seal.KeyID(newKey), held: held}); err != nil {
+				changed, rotated, err := tx.SetNodeKey(ctx, p.nodeID, seal.EncodePublic(newKey), seal.KeyID(newKey), now)
+				if err != nil {
+					return err
+				}
+				if changed {
+					keyChanged = true
+					s.challenges.forget(nodeKey(p.nodeID))
+					action := "node.key_set"
+					if rotated {
+						action = "node.key_rotate"
+					}
+					// A key proved by the one before carries its approvals,
+					// and the approvals still awaited are of this key now.
+					if _, err := tx.MoveNodeKeyHolds(ctx, p.nodeID, seal.KeyID(newKey)); err != nil {
+						return err
+					}
+					holds, err := tx.NodeKeyHolds(ctx, p.nodeID)
+					if err != nil {
+						return err
+					}
+					held := make([]string, 0, len(holds))
+					for o := range holds {
+						held = append(held, o)
+					}
+					slices.Sort(held)
+					if err := s.noteKeyChange(ctx, tx, keyChange{nodeID: p.nodeID, nodeName: p.nodeName, actor: p.actor(), action: action,
+						oldKeyID: oldID, newKeyID: seal.KeyID(newKey), held: held}); err != nil {
+						return err
+					}
+				}
+			}
+			prev, raised, err := tx.RaiseGeneration(ctx, p.nodeID, top)
+			if err != nil {
+				return err
+			}
+			to := int64(0)
+			if raised {
+				to = top
+			}
+			if err := noteApplied(ctx, tx, p.nodeID, stored, to, told, failed(told.Generation)); err != nil {
+				return err
+			}
+			if raised {
+				if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.generation_raised",
+					Target: p.nodeID, Data: map[string]any{"old": prev, "new": top}}); err != nil {
 					return err
 				}
 			}
-		}
-		prev, raised, err := tx.RaiseGeneration(ctx, p.nodeID, top)
-		if err != nil {
-			return err
-		}
-		to := int64(0)
-		if raised {
-			to = top
-		}
-		if err := noteApplied(ctx, tx, p.nodeID, stored, to, told, applyFailed(rep, told.Generation)); err != nil {
-			return err
-		}
-		if raised {
-			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.generation_raised",
-				Target: p.nodeID, Data: map[string]any{"old": prev, "new": top}}); err != nil {
-				return err
+			if upgradeAudit != nil {
+				if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "upgrade." + up.Event,
+					Target: p.nodeID, Data: upgradeAudit}); err != nil {
+					return err
+				}
 			}
-		}
-		if upgradeAudit != nil {
-			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "upgrade." + up.Event,
-				Target: p.nodeID, Data: upgradeAudit}); err != nil {
-				return err
+			for _, ev := range told.Events {
+				if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.event",
+					Target: p.nodeID, Data: map[string]any{"kind": ev.Kind, "message": ev.Message, "generation": rep.Generation}}); err != nil {
+					return err
+				}
 			}
+			return s.track(ctx, tx, p.nodeID, p.actor(), told)
+		})
+		if !errors.Is(err, errWordsStale) || try == maxReportWordings {
+			break
 		}
-		for _, ev := range told.Events {
-			if _, err := log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: p.actor(), Action: "node.event",
-				Target: p.nodeID, Data: map[string]any{"kind": ev.Kind, "message": ev.Message, "generation": rep.Generation}}); err != nil {
-				return err
-			}
-		}
-		return s.track(ctx, tx, p.nodeID, p.actor(), told)
-	})
+	}
+	if errors.Is(err, errWordsStale) {
+		writeErrorCode(w, http.StatusConflict, CodeRetry, "the node's assignment changed while its report was read; send it again")
+		return
+	}
 	if errors.Is(err, errKeyMoved) {
 		writeErrorCode(w, http.StatusConflict, CodeRetry, "the node's key changed while this report was handled; send it again")
 		return

@@ -25,6 +25,9 @@ const (
 	// reasonUnknown stands for a message that has no reason and that the
 	// agent logs.
 	reasonUnknown = "Docker gave a reason that SheerGlass does not recognise. An operator can read it on the node: " + agentJournal + "."
+	// reasonUnread is the reason of a text past its report's budget
+	// (textBudget): it was not read, so nothing is known of it.
+	reasonUnread = "The node's report was too large to read whole, so this reason was not read. An operator can read it on the node: " + agentJournal + "."
 	// reasonUnlogged is reasonUnknown for a message the agent does not log.
 	reasonUnlogged = "Docker gave a reason that SheerGlass does not recognise, and the agent's journal does not hold it."
 	// journalSays ends a reason that names only where a failure happened.
@@ -505,18 +508,21 @@ type about struct {
 	budget   *textBudget // nil: no bound
 }
 
-// reportTextBudget is how many bytes of text, each distinct text once, the
-// reasons of one report are looked for in. Reading one costs about a
-// microsecond a byte, inside the report's transaction, which holds every
-// organisation's writes. An agent's report holds a few distinct errors,
-// each well under a kilobyte, however many containers share them; a text
-// past the budget has no reason SheerGlass can tell.
-const reportTextBudget = 64 << 10
+// reportTextBudget is how many bytes of a report's text are read at all,
+// each reading charged before any pass over it: the prefixes, the steps, the
+// kept tail, the ports, the event forms and the reasons. Reading costs about
+// a microsecond a byte; this bounds what one report costs, wherever it is
+// read. An agent's report holds a few errors of well under a kilobyte, which
+// hundreds of containers may share. Past the budget a text is not read, and
+// its reason says so (reasonUnread).
+const reportTextBudget = 256 << 10
 
-// textBudget is what is left of reportTextBudget, and the reasons found.
+// textBudget is what is left of reportTextBudget, the texts left unread,
+// and the reasons found, each text's once.
 type textBudget struct {
-	left  int
-	found map[string]budgetReason
+	left   int
+	unread int
+	found  map[string]budgetReason
 }
 
 type budgetReason struct {
@@ -528,9 +534,24 @@ func newTextBudget() *textBudget {
 	return &textBudget{left: reportTextBudget, found: map[string]budgetReason{}}
 }
 
-// reason is findReason(plainText(text, names)), each text looked into once
-// and while the budget lasts; names are the same on every call. A nil
-// budget has no bound.
+// charge takes text's length from the budget, and reports whether it may
+// be read. Once one text is refused, so is every later one: the report is
+// read up to a point, not in parts. A nil budget has no bound.
+func (b *textBudget) charge(text string) bool {
+	if b == nil {
+		return true
+	}
+	if len(text) > b.left {
+		b.left = 0
+		b.unread++
+		return false
+	}
+	b.left -= len(text)
+	return true
+}
+
+// reason is findReason(plainText(text, names)), each text looked into once;
+// names are the same on every call. Its reading was charged already.
 func (b *textBudget) reason(text string, names []string) (dockerReason, bool) {
 	if b == nil {
 		return findReason(plainText(text, names))
@@ -538,10 +559,6 @@ func (b *textBudget) reason(text string, names []string) (dockerReason, bool) {
 	if f, ok := b.found[text]; ok {
 		return f.r, f.ok
 	}
-	if len(text) > b.left {
-		return dockerReason{}, false
-	}
-	b.left -= len(text)
 	r, ok := findReason(plainText(text, names))
 	b.found[text] = budgetReason{r, ok}
 	return r, ok

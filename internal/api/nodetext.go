@@ -254,8 +254,7 @@ var containerPrefix = re(`^container (\S+): (.*)$`)
 //
 // The agent marks the error once (NotAppliedPrefix); a mark repeated is
 // read as one, in a loop, and only after the text is known to be short
-// enough to be read at all: a report is taken inside its transaction, which
-// holds every organisation's writes.
+// enough to be read at all, and charged to its report's budget.
 func takeContainerError(raw outsideText, s subject, names []string) string {
 	return readContainerError(raw, s, about{names: names})
 }
@@ -268,10 +267,19 @@ func readContainerError(raw outsideText, s subject, a about) string {
 	}
 	rest, notApplied := strings.CutPrefix(text, NotAppliedPrefix)
 	if !notApplied {
+		if len(text) > maxNodeText {
+			return reasonUnknown
+		}
+		if !a.budget.charge(text) {
+			return reasonUnread
+		}
 		return containerReason(text, s, a)
 	}
 	if len(rest) > maxNodeText {
 		return notAppliedYet + reasonUnknown
+	}
+	if !a.budget.charge(rest) {
+		return notAppliedYet + reasonUnread
 	}
 	for strings.HasPrefix(rest, NotAppliedPrefix) {
 		rest = rest[len(NotAppliedPrefix):]
@@ -401,12 +409,17 @@ func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string
 }
 
 // takeReportOf is takeReport, and the generation of the assignment whose
-// names its words use.
+// names its words use (-1 when it could not be read: the words name none).
 func (s *Service) takeReportOf(ctx context.Context, tx *store.Store, nodeID string, in reportIn) (Report, int64) {
 	k, err := readNodeKnows(ctx, tx, nodeID)
+	if reportWordingHook != nil {
+		reportWordingHook(in.Generation)
+	}
+	gen := k.generation
 	if err != nil {
-		// The sentences then name nothing.
+		// The sentences then name nothing, whatever the generation.
 		log.Printf("sheerglassd: node %s: its assignment could not be read for its report's reasons: %v", nodeID, err)
+		gen = -1
 	}
 	k.budget = newTextBudget()
 	rep := plainReport(in, func(c containerStateIn) string {
@@ -421,23 +434,42 @@ func (s *Service) takeReportOf(ctx context.Context, tx *store.Store, nodeID stri
 		rep.Events[i].Message = k.takeEvent(e)
 		rep.Events[i].Kind = listed(e.Kind, eventKinds, unknownState)
 	}
-	return rep, k.generation
+	if k.budget.unread > 0 {
+		// Counts and the node's id only: none of its text.
+		logOnce("sheerglassd: api: node " + nodeID + ": a report of it was too large to read whole; the reasons past its first " +
+			strconv.Itoa(reportTextBudget>>10) + " KiB were not read")
+	}
+	return rep, gen
 }
 
-// applyFailed reports whether in tells that generation gen was not applied, or
-// not all of it. A failure that names no generation counts as gen's.
-func applyFailed(in reportIn, gen int64) bool {
-	return slices.ContainsFunc(in.Events, func(e eventIn) bool {
+// reportWordingHook, when set (tests), runs as a report's words are made,
+// once its node's assignment is read, with the generation the report says
+// it applied.
+var reportWordingHook func(gen int64)
+
+// failedAt reports, for a generation, whether in tells that it was not
+// applied, or not all of it; a failure that names no generation counts as
+// any's. in's events are read once, here, outside the report's transaction.
+func failedAt(in reportIn) func(gen int64) bool {
+	anyGen := false
+	var gens []int64
+	for _, e := range in.Events {
 		if e.Kind != eventApplyFailed && e.Kind != eventRejected {
-			return false
+			continue
 		}
 		m := generationPrefix.FindStringSubmatch(e.Message.raw())
 		if m == nil {
-			return e.Kind == eventApplyFailed
+			anyGen = anyGen || e.Kind == eventApplyFailed
+			continue
 		}
 		n, err := strconv.ParseInt(m[1], 10, 64)
-		return err != nil || n == gen
-	})
+		if err != nil {
+			anyGen = true
+			continue
+		}
+		gens = append(gens, n)
+	}
+	return func(gen int64) bool { return anyGen || slices.Contains(gens, gen) }
 }
 
 // plainReport is in without its events and its upgrade's outcome: what has the
@@ -489,6 +521,9 @@ func (k nodeKnows) takeEvent(e eventIn) string {
 			return eventUnknown
 		}
 		return reasonUnknown
+	}
+	if !k.budget.charge(text) {
+		return reasonUnread
 	}
 	if e.Kind == eventKindRuntime {
 		for _, f := range eventForms {
