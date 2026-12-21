@@ -10,10 +10,11 @@ import (
 	"time"
 )
 
-// allocated is the fewest bytes f allocates in five calls. The count is the
-// process's: what another test's goroutines allocate meanwhile (a server
-// that is still closing) is counted too, so the fewest is taken.
-func allocated(f func()) uint64 {
+// allocated is the fewest bytes f allocates in five calls, or the first
+// count when it is over limit. The count is the process's: what another
+// test's goroutines allocate meanwhile (a server that is still closing) is
+// counted too, so the fewest is taken.
+func allocated(limit uint64, f func()) uint64 {
 	least := uint64(math.MaxUint64)
 	for range 5 {
 		var before, after runtime.MemStats
@@ -22,30 +23,52 @@ func allocated(f func()) uint64 {
 		f()
 		runtime.ReadMemStats(&after)
 		least = min(least, after.TotalAlloc-before.TotalAlloc)
+		if least > limit {
+			break
+		}
 	}
 	return least
 }
 
-// linearBudget is what reading text of n bytes may allocate: some copies of
-// it and the sentences' own, never a copy per part of it (which is a hundred
-// times more for the texts here).
-func linearBudget(n int) uint64 { return uint64(16*n + 1<<20) }
+// linear fails t unless reading text of size n (text(n)) costs at most six
+// times what one of size n/4 does: four for a linear reading, eight and more
+// for one that copies the text once per part of it. What is measured is
+// memory, which the race detector makes larger (its pools keep nothing) but
+// no less linear.
+func linear(t *testing.T, what string, n int, text func(n int) string, read func(string)) {
+	t.Helper()
+	small, large := text(n/4), text(n)
+	a := allocated(math.MaxUint64, func() { read(small) })
+	limit := 6*a + 1<<20
+	if b := allocated(limit, func() { read(large) }); b > limit {
+		t.Errorf("%s: %d bytes allocated for %d bytes of text, %d for %d: want at most %d", what, a, len(small), b, len(large), limit)
+	}
+}
+
+// repeat is unit as often as fits in n bytes; unit may use its index.
+func repeat(n int, unit func(i int) string) string {
+	var b strings.Builder
+	for i := 0; ; i++ {
+		u := unit(i)
+		if b.Len()+len(u) > n {
+			return b.String()
+		}
+		b.WriteString(u)
+	}
+}
 
 // A container's error that nests the not-applied mark is read in time and
 // memory linear in its size, and says what one mark says.
 func TestNestedNotAppliedIsLinear(t *testing.T) {
 	s := subject{name: "sg-a"}
 	once := takeContainerError(fromOutside(NotAppliedPrefix+"x"), s, nil)
-	for _, n := range []int{20_000, 250_000} {
-		text := strings.Repeat(NotAppliedPrefix, n) + "x"
-		var got string
-		if b := allocated(func() { got = takeContainerError(fromOutside(text), s, nil) }); b > linearBudget(len(text)) {
-			t.Fatalf("%d marks (%d bytes): %d bytes allocated, want at most %d", n, len(text), b, linearBudget(len(text)))
+	nested := func(n int) string { return strings.Repeat(NotAppliedPrefix, n/len(NotAppliedPrefix)) + "x" }
+	const marks = 250_000
+	linear(t, "nested marks", marks*len(NotAppliedPrefix), nested, func(text string) {
+		if got := takeContainerError(fromOutside(text), s, nil); got != once {
+			t.Fatalf("%d bytes of marks: %q, want %q as for one", len(text), got, once)
 		}
-		if got != once {
-			t.Errorf("%d marks: %q, want %q as for one", n, got, once)
-		}
-	}
+	})
 }
 
 // No text a node sends costs more than linear time where it is read: a
@@ -53,32 +76,25 @@ func TestNestedNotAppliedIsLinear(t *testing.T) {
 // reason reads, is classified with a bounded number of passes over it.
 func TestRepeatedFormsAreLinear(t *testing.T) {
 	k := nodeKnows{containers: map[string]subject{"sg-a": {name: "sg-a"}}, names: []string{"sg-a", "sg-b"}}
-	var distinct strings.Builder
-	for i := 0; distinct.Len() < maxReasonText-32; i++ {
-		fmt.Fprintf(&distinct, "pull image w%d ", i)
+	same := func(unit string) func(int) string {
+		return func(n int) string { return repeat(n, func(int) string { return unit }) }
 	}
-	var dotted strings.Builder
-	for i := 0; dotted.Len() < maxReasonText-32; i++ {
-		fmt.Fprintf(&dotted, "pull image r%d.io/x ", i)
-	}
-	for name, text := range map[string]string{
-		"one word":       strings.Repeat("pull image a ", maxReasonText/13),
-		"distinct words": distinct.String(),
-		"distinct refs":  dotted.String(),
-		"ports":          "port " + strings.Repeat("0.0.0.0:80 in use; port ", maxReasonText/24),
-		"bound ports":    strings.Repeat("bind for 0.0.0.0:80 ", maxReasonText/20),
-		"quotes":         strings.Repeat(`"a" `, maxReasonText/4),
-		"names":          strings.Repeat("sg-a sg-b ", maxReasonText/10),
-		"kept tail":      strings.Repeat("; removed it, ", maxReasonText/14) + "the running one is kept",
+	for name, text := range map[string]func(int) string{
+		"one word":       same("pull image a "),
+		"distinct words": func(n int) string { return repeat(n, func(i int) string { return fmt.Sprintf("pull image w%d ", i) }) },
+		"distinct refs":  func(n int) string { return repeat(n, func(i int) string { return fmt.Sprintf("pull image r%d.io/x ", i) }) },
+		"ports":          func(n int) string { return "port " + same("0.0.0.0:80 in use; port ")(n-5) },
+		"bound ports":    same("bind for 0.0.0.0:80 "),
+		"quotes":         same(`"a" `),
+		"names":          same("sg-a sg-b "),
+		"kept tail":      func(n int) string { return same("; removed it, ")(n-23) + "the running one is kept" },
 	} {
-		for what, take := range map[string]func(){
-			"container": func() { takeContainerError(fromOutside(text), subject{name: "sg-a"}, k.names) },
-			"event":     func() { k.takeEvent(eventIn{Event: Event{Kind: eventApplyFailed}, Message: fromOutside(text)}) },
-			"run":       func() { takeRunError(fromOutside(text), "registry") },
+		for what, read := range map[string]func(string){
+			"container": func(s string) { takeContainerError(fromOutside(s), subject{name: "sg-a"}, k.names) },
+			"event":     func(s string) { k.takeEvent(eventIn{Event: Event{Kind: eventApplyFailed}, Message: fromOutside(s)}) },
+			"run":       func(s string) { takeRunError(fromOutside(s), "registry") },
 		} {
-			if b := allocated(take); b > linearBudget(len(text)) {
-				t.Errorf("%s as a %s's error (%d bytes): %d bytes allocated, want at most %d", name, what, len(text), b, linearBudget(len(text)))
-			}
+			linear(t, name+" as a "+what+"'s error", maxReasonText, text, read)
 		}
 	}
 }
