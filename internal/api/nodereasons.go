@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"net"
 	"regexp"
 	"regexp/syntax"
@@ -343,17 +344,41 @@ var (
 // message is about, run ids, URLs, paths and whatever is quoted. An image
 // may be called by one plain word ("registry", "running"), which is also a
 // word of the message: that one is taken out only where an image is named.
+//
+// Its cost is linear in text: the images it names are taken once each, at
+// most maxNamedImages of them (a message of Docker's names one or two), and
+// their plain words are taken out in one pass.
 func plainText(text string, names []string) string {
 	text = strings.ReplaceAll(text, `\"`, `"`)
+	var refs, words []string
 	for _, m := range imageStep.FindAllStringSubmatch(text, -1) {
 		ref := m[1] + m[2]
+		if slices.Contains(refs, ref) {
+			continue
+		}
+		if len(refs) == maxNamedImages {
+			break
+		}
+		refs = append(refs, ref)
 		names = append(slices.Clip(names), imageForms(ref)...)
 		for _, w := range imageWords(ref) {
-			text = re(`(`+imageSpot+`)`+regexp.QuoteMeta(w)+`([\s:,;)]|$)`).ReplaceAllString(text, "${1}~${2}")
+			if !slices.Contains(words, w) {
+				words = append(words, w)
+			}
 		}
 	}
+	if len(words) > 0 {
+		// The longest first, so that a word that begins another does not
+		// stand for it.
+		slices.SortFunc(words, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+		alt := make([]string, len(words))
+		for i, w := range words {
+			alt[i] = regexp.QuoteMeta(w)
+		}
+		text = re(`(`+imageSpot+`)(?:`+strings.Join(alt, "|")+`)([\s:,;)]|$)`).ReplaceAllString(text, "${1}~${2}")
+	}
 	names = slices.Clone(names)
-	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
+	slices.SortFunc(names, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
 	for _, n := range slices.Compact(names) {
 		text = withoutName(text, n)
 	}
@@ -363,6 +388,10 @@ func plainText(text string, names []string) string {
 	text = quotedText.ReplaceAllString(text, `"~"`)
 	return pathText.ReplaceAllString(text, "${1}/~")
 }
+
+// maxNamedImages is the most images whose names plainText takes out of
+// one message.
+const maxNamedImages = 8
 
 // imageSpot is where a message about an image names it.
 const imageSpot = `\b(?:(?:pull|inspect|referenced) image|untag|no such image:|delete|for|reference|repository) `
@@ -407,6 +436,9 @@ func withoutName(text, name string) string {
 	}
 	part := func(c byte) bool {
 		return c == '_' || c == '-' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+	}
+	if !strings.Contains(text, name) {
+		return text
 	}
 	var b strings.Builder
 	for at := 0; ; {
@@ -467,9 +499,52 @@ func ownPorts(text string, s subject) (string, subject) {
 
 // about says how classify reads a message.
 type about struct {
-	names    []string // the names it may hold: they are no words of it
-	assigned bool     // it is about the node's assignment, not one container
-	unlogged bool     // the agent does not write it to its journal
+	names    []string    // the names it may hold: they are no words of it
+	assigned bool        // it is about the node's assignment, not one container
+	unlogged bool        // the agent does not write it to its journal
+	budget   *textBudget // nil: no bound
+}
+
+// reportTextBudget is how many bytes of text, each distinct text once, the
+// reasons of one report are looked for in. Reading one costs about a
+// microsecond a byte, inside the report's transaction, which holds every
+// organisation's writes. An agent's report holds a few distinct errors,
+// each well under a kilobyte, however many containers share them; a text
+// past the budget has no reason SheerGlass can tell.
+const reportTextBudget = 64 << 10
+
+// textBudget is what is left of reportTextBudget, and the reasons found.
+type textBudget struct {
+	left  int
+	found map[string]budgetReason
+}
+
+type budgetReason struct {
+	r  dockerReason
+	ok bool
+}
+
+func newTextBudget() *textBudget {
+	return &textBudget{left: reportTextBudget, found: map[string]budgetReason{}}
+}
+
+// reason is findReason(plainText(text, names)), each text looked into once
+// and while the budget lasts; names are the same on every call. A nil
+// budget has no bound.
+func (b *textBudget) reason(text string, names []string) (dockerReason, bool) {
+	if b == nil {
+		return findReason(plainText(text, names))
+	}
+	if f, ok := b.found[text]; ok {
+		return f.r, f.ok
+	}
+	if len(text) > b.left {
+		return dockerReason{}, false
+	}
+	b.left -= len(text)
+	r, ok := findReason(plainText(text, names))
+	b.found[text] = budgetReason{r, ok}
+	return r, ok
 }
 
 // reasonNeeds is reasonWords of each of dockerReasons. Looking for them first
@@ -573,7 +648,7 @@ func classify(text string, s subject, a about) string {
 		text, kept = text[:m[0]], runningKept
 	}
 	text, s = ownPorts(text, s)
-	r, ok := findReason(plainText(text, a.names))
+	r, ok := a.budget.reason(text, a.names)
 	out := unknown
 	switch {
 	case ok && !a.assigned:

@@ -251,25 +251,60 @@ var containerPrefix = re(`^container (\S+): (.*)$`)
 // The agent names the container an error is about, but for that container's
 // own; an error of the whole assignment, which every container gets, is
 // worded as such. names are the node's.
+//
+// The agent marks the error once (NotAppliedPrefix); a mark repeated is
+// read as one, in a loop, and only after the text is known to be short
+// enough to be read at all: a report is taken inside its transaction, which
+// holds every organisation's writes.
 func takeContainerError(raw outsideText, s subject, names []string) string {
+	return readContainerError(raw, s, about{names: names})
+}
+
+// readContainerError is takeContainerError with a's budget.
+func readContainerError(raw outsideText, s subject, a about) string {
 	text := raw.raw()
 	if text == "" {
 		return ""
 	}
-	if rest, ok := strings.CutPrefix(text, NotAppliedPrefix); ok {
-		why := takeContainerError(fromOutside(rest), s, names)
-		if why == "" {
-			why = reasonOther
-		}
-		return notAppliedYet + why
+	rest, notApplied := strings.CutPrefix(text, NotAppliedPrefix)
+	if !notApplied {
+		return containerReason(text, s, a)
+	}
+	if len(rest) > maxNodeText {
+		return notAppliedYet + reasonUnknown
+	}
+	for strings.HasPrefix(rest, NotAppliedPrefix) {
+		rest = rest[len(NotAppliedPrefix):]
+	}
+	why := containerReason(rest, s, a)
+	if why == "" {
+		why = reasonOther
+	}
+	return notAppliedYet + why
+}
+
+// maxNodeText is the longest text from a node that is read at all: a
+// reason's (maxReasonText) and the agent's prefixes before it. A longer one
+// has no reason SheerGlass can tell.
+const maxNodeText = maxReasonText + 1<<10
+
+// containerReason is takeContainerError of text without the not-applied
+// mark.
+func containerReason(text string, s subject, a about) string {
+	if text == "" {
+		return ""
+	}
+	if len(text) > maxNodeText {
+		return reasonUnknown
 	}
 	if m := containerPrefix.FindStringSubmatch(text); m != nil {
 		if m[1] != s.name && m[1] != s.prior {
 			return reasonOther
 		}
-		return classify(m[2], s, about{names: names})
+		return classify(m[2], s, a)
 	}
-	return classify(text, s, about{names: names, assigned: isAssignments(text)})
+	a.assigned = isAssignments(text)
+	return classify(text, s, a)
 }
 
 // startPrefix is how the agent begins the error of a run that did not start.
@@ -304,6 +339,7 @@ type nodeKnows struct {
 	containers        map[string]subject // by name, and by a pending rename's old name
 	networks, volumes map[string]bool
 	names             []string // all of them, and the images' forms
+	budget            *textBudget
 }
 
 // readNodeKnows reads it through tx; a node with no assignment knows none.
@@ -365,9 +401,10 @@ func (s *Service) takeReport(ctx context.Context, tx *store.Store, nodeID string
 		// The sentences then name nothing.
 		log.Printf("sheerglassd: node %s: its assignment could not be read for its report's reasons: %v", nodeID, err)
 	}
+	k.budget = newTextBudget()
 	rep := plainReport(in, func(c containerStateIn) string {
 		subj, _ := k.container(c.Name, in.Generation)
-		return takeContainerError(c.Error, subj, k.names)
+		return readContainerError(c.Error, subj, about{budget: k.budget, names: k.names})
 	})
 	if in.Events != nil {
 		rep.Events = make([]Event, len(in.Events))
@@ -440,6 +477,12 @@ func (k nodeKnows) takeEvent(e eventIn) string {
 	if text == "" {
 		return ""
 	}
+	if len(text) > maxNodeText {
+		if e.Kind == eventKindRuntime {
+			return eventUnknown
+		}
+		return reasonUnknown
+	}
 	if e.Kind == eventKindRuntime {
 		for _, f := range eventForms {
 			if m := f.match.FindStringSubmatch(text); m != nil {
@@ -448,7 +491,7 @@ func (k nodeKnows) takeEvent(e eventIn) string {
 		}
 		// The agent's own listing failure has this kind too. It is logged.
 		if rest, ok := strings.CutPrefix(text, "cannot "); ok {
-			if why := classify(rest, subject{}, about{names: k.names}); why != reasonUnknown {
+			if why := classify(rest, subject{}, about{budget: k.budget, names: k.names}); why != reasonUnknown {
 				return why
 			}
 		}
@@ -463,14 +506,14 @@ func (k nodeKnows) takeEvent(e eventIn) string {
 	}
 	m := containerPrefix.FindStringSubmatch(text)
 	if m == nil {
-		return classify(text, subject{}, about{names: k.names, assigned: true})
+		return classify(text, subject{}, about{budget: k.budget, names: k.names, assigned: true})
 	}
 	subj, ok := k.container(m[1], gen)
 	who := "A container"
 	if ok {
 		who = subj.name
 	}
-	return who + ": " + classify(m[2], subj, about{names: k.names})
+	return who + ": " + classify(m[2], subj, about{budget: k.budget, names: k.names})
 }
 
 // eventForm is one thing the driver says it did. In say, {c}, {d}, {n} and
@@ -539,7 +582,7 @@ func (k nodeKnows) fill(f eventForm, m []string) string {
 	}
 	var why string
 	if w := group("why"); w != "" {
-		why = classify(w, subject{}, about{names: k.names, unlogged: true})
+		why = classify(w, subject{}, about{budget: k.budget, names: k.names, unlogged: true})
 	}
 	return capital(strings.NewReplacer("{c}", container(group("c")), "{d}", container(group("d")),
 		"{n}", named("network", group("n"), k.networks), "{v}", named("volume", group("v"), k.volumes),

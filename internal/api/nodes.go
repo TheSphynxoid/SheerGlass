@@ -693,6 +693,10 @@ func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request, p prin
 // report cannot bring the counter near overflow (2^63 / 2^20 reports).
 const maxGenerationRaise = 1 << 20
 
+// maxReportEvents is the most events a report's intake takes: the most an
+// agent keeps to send (internal/agent's maxPending).
+const maxReportEvents = 100
+
 // handleReport stores the node's actual state and volume usage, audits its
 // events and advances the deployments it completes or fails. What its
 // engine says is replaced first (takeReport).
@@ -701,6 +705,12 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request, p principa
 	var rep reportIn
 	if !readJSON(w, r, &rep) {
 		return
+	}
+	// Each event is audited inside the report's transaction, which holds
+	// every organisation's writes: no more are taken than an agent keeps.
+	if n := len(rep.Events) - maxReportEvents; n > 0 {
+		log.Printf("sheerglassd: node %s: its report carried %d events; the last %d are kept", p.nodeID, len(rep.Events), maxReportEvents)
+		rep.Events = rep.Events[n:]
 	}
 	// A self-upgrade's outcome is audited, not stored with the report. One
 	// that does not check out is dropped: refusing the report for it would

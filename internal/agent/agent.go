@@ -580,6 +580,7 @@ func (a *Agent) reject(ctx context.Context, msg string) {
 }
 
 // maxPending bounds undelivered events during a long outage; the oldest go.
+// The server takes no more than this from one report (api's maxReportEvents).
 const maxPending = 100
 
 func (a *Agent) event(kind, msg string) {
