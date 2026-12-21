@@ -188,9 +188,18 @@ release you know. The whole story of a release is in
 - A node removes the volumes without a name that Docker made for an image's
   `VOLUME`s together with their container, whenever it replaces or removes
   one, a run's included. Named volumes and the app's volumes (directories of
-  the data root) are untouched. Volumes left from before stay: when your
-  person asks about a node's disk, point them to "Volumes without a name" in
-  install.md; they check each before removing it.
+  the data root) are untouched. What an app wrote at such a path never
+  reached its next container and is now gone with the old one: when a spec
+  leaves a path of an image's `VOLUME` unmounted and its data matters, tell
+  your person to copy it out before the next deploy and mount a volume of the
+  spec there ("Volumes without a name" in install.md). Volumes left from
+  before stay: when your person asks about a node's disk, point them to the
+  same section; they check each before removing it.
+- A deploy's or a node event's reason may read "The node's report was too
+  large to read whole, so this reason was not read": the node sent more text
+  in one report than SheerGlass reads (256 KiB). The reason is in the agent's
+  journal on the node, as the sentence says; tell your person. A report keeps
+  at most 100 events, as many as an agent keeps.
 - Each deployment records the image digest its node pulled for each service
   (`digests` in a deployment, the IMAGES table of `app`, the DIGEST column
   and `digest` in `ps`). When a tag comes back as another image than at the

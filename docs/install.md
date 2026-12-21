@@ -3286,18 +3286,27 @@ is a minor release with a migration. What to do and expect, in order:
 - **Docker 25 or newer** on every node, as since v0.18.1.
 - **Volumes an image asked for:** an agent of v0.20.0 removes, with each
   container it removes, the volumes without a name that Docker made for its
-  image's `VOLUME`s ("Volumes without a name"). Those of containers removed
-  before stay on the node until you remove them.
+  image's `VOLUME`s ("Volumes without a name"). What an app wrote at such a
+  path, where no volume of its spec is mounted, never reached its next
+  container, and now goes with the old one: if it matters, copy it out before
+  the next deploy and mount a volume of the spec there. Those of containers
+  removed before stay on the node until you remove them.
 
 **Volumes without a name.** An image may declare a `VOLUME` that the app's
 spec doesn't mount. Docker then gives each container of it a volume of its
 own, without a name or a label, outside the data root; the container's
-writes there are kept only while it lives. From v0.20.0 a node removes those
+writes there are kept only while it lives: a new container of the service,
+at a deploy or an update, never got them. From v0.20.0 a node removes those
 volumes with the container, whenever it replaces or removes one (Docker's
-`docker rm -v`). Docker never removes a named volume with a container, and
-SheerGlass's own volumes are directories of the data root: neither is
-touched. A container's volume of this kind is not limited while it runs; give
-the spec a volume for that path to keep it in the data root.
+`docker rm -v`), so what was written there is gone for good. Docker never
+removes a named volume with a container, and SheerGlass's own volumes are
+directories of the data root: neither is touched. To keep what an app
+writes at such a path, mount a volume of the spec there, by name. Before the
+deploy that does so (it replaces the container, and with it the old volume),
+copy what is there out, with `docker cp <container>:<path> <dir>` or from
+the volume's mountpoint (`docker inspect <container>` names it), and back
+into the new volume's directory afterwards. A container's volume of this
+kind is not limited while it runs.
 
 Volumes left by containers removed before v0.20.0 can no longer be told apart
 from anyone else's, so nothing removes them. To find them, on each node:
