@@ -225,8 +225,10 @@ func TestCodeGuessesRefuseOnlyTheirAddress(t *testing.T) {
 	for _, e := range auditEntries(t, f, platformOrg, "signin.refuse") {
 		reasons[fmt.Sprint(e.Data["reason"])]++
 	}
-	if reasons["credentials"] != 40+codeLimitAfter || reasons["codes limited"] != 2 {
-		t.Errorf("refusals by reason %v, want %d codes checked and 2 refused unchecked", reasons, 40+codeLimitAfter)
+	// One entry per address, name and reason in a window: addrA's codes,
+	// checked, are one entry, and its refusals unchecked one more.
+	if reasons["credentials"] != 40+1 || reasons["codes limited"] != 1 {
+		t.Errorf("refusals by reason %v, want %d for the codes checked and 1 for those refused unchecked", reasons, 40+1)
 	}
 	f.waits.take()
 	if _, err := svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: totpAt(secret, clock.Now()), Addr: addrB}); err != nil {

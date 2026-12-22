@@ -259,7 +259,9 @@ func TestSignInNeverLogsSecrets(t *testing.T) {
 		badCode = "987655"
 	}
 	_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: wrongPassword, TOTP: goodCode, Addr: addrA})
-	_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: badCode, Addr: addrA})
+	// From another address: refusals of one address, name and reason are
+	// written once a window.
+	_, _ = svc.SignIn(ctx, SignInRequest{Account: "dana", Password: danaPassword, TOTP: badCode, Addr: addrB})
 	status, raw := signInHTTP(t, f, "/v1/signin", SignInBody{Account: "dana", Password: danaPassword, TOTP: goodCode})
 	if status != http.StatusOK {
 		t.Fatalf("sign-in: %d %s", status, raw)

@@ -658,9 +658,6 @@ listed.
   matters: renumber the entries in the answer for a reader below
   organisation scope, and leave out `PrevHash` (it cannot verify a partial
   chain anyway).
-- **Refused sign-ins are audited without a bound.** Each refusal appends
-  `signin.refuse` to the `_platform` log, including from an address that is
-  already limited. Fix: coalesce refusals per address and window.
 - **Password checks queue behind four slots.** At most four argon2id
   hashes (64 MiB each) run at once; a flood of attempts from many
   addresses makes honest sign-ins wait (until their request is cancelled)

@@ -10,6 +10,9 @@ release you know. The whole story of a release is in
 
 ## v0.20.0
 
+- A refused sign-in is written to the `_platform` log once per address, name
+  and reason in 15 minutes (a limited address once, whatever names it sends);
+  the next entry of the same carries `counted`, how many more there were.
 - A token made with a token that expires can't outlive it: `tokens create`
   without `--expires`, or with a later one, is refused (403) when you call it
   with such a token. Sign in (`sheerglass login`) to make a longer one.
