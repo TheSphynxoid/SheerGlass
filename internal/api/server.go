@@ -682,6 +682,10 @@ func unknownRoute(w http.ResponseWriter) {
 // otherwise than a map does.
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBody+1))
+	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("bad request body: larger than %d bytes", tooLarge.Limit))
+		return false
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad request body: it could not be read")
 		return false

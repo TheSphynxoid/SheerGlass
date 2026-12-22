@@ -467,6 +467,21 @@ func (s *Server) handleResetTOTP(w http.ResponseWriter, r *http.Request, p princ
 }
 
 // handlePlatformAudit answers GET /v1/platform/audit?action=&target=&actor=&order=&limit=.
+// seqParam reads v, the query parameter name, as a seq into at; it writes a
+// 400 and returns false if it is not one.
+func seqParam(w http.ResponseWriter, name, v string, at *int64) bool {
+	if v == "" {
+		return true
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		writeError(w, http.StatusBadRequest, name+" must be a non-negative number")
+		return false
+	}
+	*at = n
+	return true
+}
+
 func (s *Server) handlePlatformAudit(w http.ResponseWriter, r *http.Request, p principal) {
 	q := r.URL.Query()
 	aq := AuditQuery{Action: q.Get("action"), Target: q.Get("target"), Actor: q.Get("actor"), Source: q.Get("source")}
@@ -486,15 +501,8 @@ func (s *Server) handlePlatformAudit(w http.ResponseWriter, r *http.Request, p p
 		}
 		aq.Limit = n
 	}
-	for name, at := range map[string]*int64{"before": &aq.Before, "after": &aq.After} {
-		if v := q.Get(name); v != "" {
-			n, err := strconv.ParseInt(v, 10, 64)
-			if err != nil || n < 0 {
-				writeError(w, http.StatusBadRequest, name+" must be a non-negative number")
-				return
-			}
-			*at = n
-		}
+	if !seqParam(w, "before", q.Get("before"), &aq.Before) || !seqParam(w, "after", q.Get("after"), &aq.After) {
+		return
 	}
 	aq.Limit = auditPage(aq.Limit)
 	es, err := s.PlatformAudit(r.Context(), p.as(r.Context()), aq)
