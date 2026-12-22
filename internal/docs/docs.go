@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -57,7 +58,9 @@ const SignInForChanges = "Sign in to read what changed between releases"
 //
 // tell says who may know the version; nil is everybody (the private
 // address). Anybody else gets the same text under a fingerprint of it, which
-// tells no more than the text does, and not the list of changes.
+// tells no more than the text does, and not the list of changes; and in that
+// text every release's name is ReleaseElided (Unreleased): the newest one
+// named would be the server's.
 func Handler(version string, tell func(*http.Request) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -96,6 +99,9 @@ func Handler(version string, tell func(*http.Request) bool) http.Handler {
 			http.Error(w, SignInForChanges+": in the browser, with sheerglass docs changes, or with your token.", http.StatusUnauthorized)
 			return
 		}
+		if !told {
+			body = Unreleased(body)
+		}
 		if Stamped(name) {
 			release := ""
 			if told {
@@ -114,6 +120,18 @@ func Handler(version string, tell func(*http.Request) bool) http.Handler {
 		}
 		w.Write(body)
 	})
+}
+
+// ReleaseElided stands for a release's name in what a stranger reads.
+const ReleaseElided = "vX.Y.Z"
+
+// releaseName is a release's name as the documents write one: v0.19.1,
+// v0.20.0-rc.6, or a line of releases (v0.19, v1.0).
+var releaseName = regexp.MustCompile(`\bv[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?\b`)
+
+// Unreleased is b with every release's name in it ReleaseElided.
+func Unreleased(b []byte) []byte {
+	return releaseName.ReplaceAllLiteral(b, []byte(ReleaseElided))
 }
 
 // index lists the shipped files directly in dir, as markdown links. Only a

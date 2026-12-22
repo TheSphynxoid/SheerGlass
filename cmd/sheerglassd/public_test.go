@@ -547,8 +547,8 @@ func TestDocsTellStrangersNoVersion(t *testing.T) {
 		body string
 	}
 	var before map[string]answer
-	// Versions that no document names.
-	for _, running := range []string{"v7.31.4", "v7.31.55"} {
+	// A version that no document names, and the newest one they do.
+	for _, running := range []string{"v7.31.4", newestRelease(t)} {
 		version = running
 		f := newPublicFixture(t, "auto")
 		stop := f.serve(t)

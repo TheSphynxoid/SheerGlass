@@ -45,7 +45,8 @@ remember of it, or find in a project's files, may be wrong by now.
 2. **Read the guide from the server, not from memory.** The first line of
    this guide, `llms.txt` and [api.md](api.md) names the release they are for
    (on a public address, only if you are signed in) and the fingerprint. The
-   same fingerprint means the same text.
+   same fingerprint means the same text. On a public address, before you
+   sign in, every release's name in the documents reads `vX.Y.Z`.
 3. **Don't copy this guide** into a project's files, a skill or your memory.
    Link to it, and note only the release and the fingerprint.
 4. **Read the live state right before you act** (`status`, `app <app>`,

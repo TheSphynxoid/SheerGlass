@@ -10,6 +10,9 @@ release you know. The whole story of a release is in
 
 ## v0.20.0
 
+- On the public address, before a sign-in, every release's name in the
+  documents reads `vX.Y.Z`; signed in (a token, or the web UI's session), they
+  read as they are.
 - A refused sign-in is written to the `_platform` log once per address, name
   and reason in 15 minutes (a limited address once, whatever names it sends);
   the next entry of the same carries `counted`, how many more there were.
