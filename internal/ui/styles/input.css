@@ -1285,6 +1285,12 @@
     resize: vertical;
     min-height: 4.5em;
   }
+  /* What is shown to be read whole (a request to approve, an answer) wraps
+     its long lines: none ends at the edge unseen. */
+  pre.json {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
   .check {
     display: inline-flex;
     align-items: center;

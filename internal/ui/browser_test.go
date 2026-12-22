@@ -645,6 +645,20 @@ func browserFixture(t *testing.T) *secretsFixture {
 	f := newSecretsFixtureUI(t, func(o *Options) { o.StreamEvery, o.Heartbeat = time.Hour, time.Hour })
 	overviewNode(t, f)
 	saveSettings(t, f, fakeTelemetry(t, []string{"started"}))
+	dana := f.defaultAccount(t)
+	putUIGrant(t, f.uiFixture, "g-browser", dana.ID, []string{"read", "operate"})
+	now := time.Now().UTC()
+	line := "echo " + strings.Repeat("checking the cache ", 30) + "&& " + browserHoldEnd
+	body, err := json.Marshal(map[string]any{"method": "POST", "pattern": "POST /v1/apps/{app}/runs", "path": map[string]string{"app": "galerie"},
+		"query": map[string]any{}, "body": map[string]any{"service": "web", "command": []string{"sh", "-c", line}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := allApps(f.st, fixtureOrg).PutHold(context.Background(), store.ApprovalHold{ID: browserHold, OrgID: fixtureOrg, GrantID: "g-browser",
+		AccountID: dana.ID, Method: "StartRun", Pattern: "POST /v1/apps/{app}/runs", Summary: "run a command in `galerie/web`",
+		RequestHash: "hash-" + browserHold, MaskedRequest: body, State: "pending", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
 	return f
 }
 
@@ -968,8 +982,15 @@ func TestBrowserNoCSPErrors(t *testing.T) {
 var browserPages = []string{"/", "/apps", "/apps/galerie", "/apps/galerie/deployments", "/apps/galerie/domains", "/apps/galerie/env",
 	"/apps/galerie/resources", "/apps/galerie/backups", "/apps/galerie/logs", "/apps/galerie/settings", "/apps/galerie/audit", "/apps/galerie/runs",
 	"/backups", "/logs", "/secrets", "/nodes", "/settings/general", "/settings/backups", "/settings/updates", "/notify", "/notifications",
-	"/audit", "/members", "/tokens", "/approvals", "/account", "/platform", "/platform/nodes", "/platform/nodes/box",
-	"/platform/accounts", "/platform/encryption"}
+	"/audit", "/members", "/members/invites", "/tokens", "/approvals", "/approvals/" + browserHold, "/account", "/platform",
+	"/platform/nodes", "/platform/nodes/box", "/platform/accounts", "/platform/encryption"}
+
+// browserHold is the id of the request browserFixture holds for approval: a
+// command whose line is longer than any screen is wide.
+const browserHold = "h-long"
+
+// browserHoldEnd is the end of that command's line.
+const browserHoldEnd = "rm -rf /srv/data/everything-at-the-end"
 
 // eachPage runs look, the body of a function that returns what is wrong on
 // the page, on each of pages in one browser, and fails for each that has
@@ -1009,6 +1030,21 @@ func TestBrowserFitsAt1280(t *testing.T) {
 				const title = document.querySelector("main h1"), content = document.querySelector(".content");
 				if (!title || !title.textContent.trim() || !title.getClientRects().length) bad.push("has no title: is it empty?");
 				if (content && content.scrollWidth > content.clientWidth) bad.push("has content " + content.scrollWidth + " px wide, cut off at " + content.clientWidth);
+				for (const pre of document.querySelectorAll("main pre")) {
+					if (pre.getClientRects().length && pre.scrollWidth > pre.clientWidth + 1) bad.push("has a " + pre.className + " whose lines end " + (pre.scrollWidth - pre.clientWidth) + " px past its edge");
+				}
+				if (location.pathname === "/approvals/` + browserHold + `") {
+					const end = ` + "`" + browserHoldEnd + "`" + `;
+					const pre = document.querySelector("main pre"), text = pre && pre.textContent;
+					if (!text || !text.includes(end)) bad.push("does not show the command's end");
+					else {
+						const r = document.createRange(), at = text.indexOf(end);
+						r.setStart(pre.firstChild, at);
+						r.setEnd(pre.firstChild, at + end.length);
+						const box = pre.getBoundingClientRect();
+						if ([...r.getClientRects()].some((q) => q.right > box.right + 0.5 || q.left < box.left - 0.5)) bad.push("shows the command's end past its box's edge");
+					}
+				}
 				if (root.scrollWidth > innerWidth) {
 					const wide = [...document.querySelectorAll("main *, header *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5);
 					bad.push("is " + root.scrollWidth + " px wide, with " + wide.slice(0, 4).map((e) => e.tagName + "." + e.className).join(", "));
