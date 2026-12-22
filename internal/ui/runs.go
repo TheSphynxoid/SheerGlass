@@ -331,7 +331,7 @@ func (u *UI) runOutput(w http.ResponseWriter, r *http.Request, q *request) {
 			return
 		}
 		for {
-			if _, err := u.sessions.Valid(ctx, q.cookie); err != nil {
+			if !u.stillAllowed(ctx, q) {
 				return
 			}
 			out, err = u.svc.RunOutput(ctx, a, id, from, wait)

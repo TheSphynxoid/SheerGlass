@@ -58,7 +58,8 @@ func TestRedeployRiskWithJobs(t *testing.T) {
 	}
 }
 
-// The known-command key covers the service and the env.
+// The known-command key covers the service; a run with an env the agent sets
+// is held whatever was run before (TestAgentRunShowsItsEnv).
 func TestRunRiskServiceAndEnv(t *testing.T) {
 	f := runnableGalerie(t)
 	acc := putMember(t, f.st, org, "vera", RoleAdmin, false)
@@ -67,12 +68,20 @@ func TestRunRiskServiceAndEnv(t *testing.T) {
 	run := func(req RunRequest) Risk {
 		return assess(t, f, a, "StartRun", held(t, "POST", "POST /v1/apps/{app}/runs", path, nil, req))
 	}
-	req := RunRequest{Service: "api", Command: []string{"env"}, Env: map[string]string{"PGHOST": "db"}}
+	req := RunRequest{Service: "api", Command: []string{"env"}}
 	if err := allApps(f.st, org).RecordCommand(context.Background(), acc.ID, "galerie", reqKey(req)); err != nil {
 		t.Fatal(err)
 	}
 	if r := run(req); r.Risky {
 		t.Errorf("identical: risky (%s)", r.Summary)
+	}
+	withEnv := req
+	withEnv.Env = map[string]string{"PGHOST": "db"}
+	if err := allApps(f.st, org).RecordCommand(context.Background(), acc.ID, "galerie", reqKey(withEnv)); err != nil {
+		t.Fatal(err)
+	}
+	if !run(withEnv).Risky {
+		t.Error("identical with an env: not risky")
 	}
 	other := req
 	other.Service = "web"
@@ -83,10 +92,6 @@ func TestRunRiskServiceAndEnv(t *testing.T) {
 	other.Env = map[string]string{"PGHOST": "evil.example"}
 	if !run(other).Risky {
 		t.Error("the same argv with another env value: not risky")
-	}
-	other.Env = nil
-	if !run(other).Risky {
-		t.Error("the same argv without the env: not risky")
 	}
 }
 
@@ -149,5 +154,49 @@ func TestAgentDeployComparesTheEffectiveUpdateMode(t *testing.T) {
 	}
 	if r := deploy(with("stop-first")); !r.Risky || !strings.Contains(holdSummary(r), "the update mode of `api` changes") {
 		t.Errorf("start-first to stop-first: %+v", r)
+	}
+}
+
+// An agent's deploy that moves a domain to another port of its service, that
+// starts keeping request paths in the access log, or that changes when a job
+// runs, is held, saying so.
+func TestAgentDeployChangingExposureOrScheduleIsHeld(t *testing.T) {
+	f := newFixture(t, time.Second)
+	const job = "\njobs:\n  wipe:\n    service: api\n    command: [rake, wipe]\n    schedule: \"0 4 1 1 *\"\n"
+	base := galerieSpec(t) + job
+	const expose = "    expose:\n      port: 80\n      domain: galerie.example.net\n"
+	if !strings.Contains(base, expose) {
+		t.Fatal("galerie spec exposes no port 80")
+	}
+	if _, err := f.owner.Deploy(context.Background(), "galerie", base, galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "galerie")
+	path := map[string]string{"app": "galerie"}
+	deploy := func(spec string) Risk {
+		return assess(t, f, agentOf("acct"), "Deploy", held(t, "POST", "POST /v1/apps/{app}/deploy", path, nil, DeployRequest{Spec: spec, Images: galerieImages}))
+	}
+	if r := deploy(base); r.Risky {
+		t.Fatalf("unchanged: risky (%s)", r.Summary)
+	}
+	for what, c := range map[string]struct{ spec, says string }{
+		"another port": {strings.Replace(base, "      port: 80\n", "      port: 9229\n", 1), "the exposed port of `caddy` changes to `9229`"},
+		"paths logged": {strings.Replace(base, expose, expose+"      log_paths: true\n", 1), "the access log of `caddy` starts keeping request paths"},
+		"a schedule":   {strings.Replace(base, `"0 4 1 1 *"`, `"* * * * *"`, 1), "job `wipe` changes (schedule to `* * * * *`)"},
+		"a timezone":   {strings.Replace(base, `"0 4 1 1 *"`, "\"0 4 1 1 *\"\n    timezone: Pacific/Kiritimati", 1), "job `wipe` changes (timezone)"},
+		"a timeout":    {strings.Replace(base, `"0 4 1 1 *"`, "\"0 4 1 1 *\"\n    timeout: 23h", 1), "job `wipe` changes (timeout)"},
+	} {
+		r := deploy(c.spec)
+		if !r.Risky || !strings.Contains(holdSummary(r), c.says) {
+			t.Errorf("%s: %v %q, want %q", what, r.Risky, holdSummary(r), c.says)
+		}
+	}
+	// Keeping fewer paths is no risk.
+	if _, err := f.owner.Deploy(context.Background(), "galerie", strings.Replace(base, expose, expose+"      log_paths: true\n", 1), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, f, "galerie")
+	if r := deploy(base); r.Risky {
+		t.Errorf("paths no longer logged: risky (%s)", r.Summary)
 	}
 }

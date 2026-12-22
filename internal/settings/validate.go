@@ -15,9 +15,9 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/robfig/cron/v3"
-
 	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
+	"github.com/TheSphynxoid/sheerglass/internal/spec"
 )
 
 // The per-key rules, the only copy: internal/config no longer validates
@@ -71,18 +71,19 @@ func decodeAs[T any](v any, desc string) (T, error) {
 	if isNull(b) {
 		return zero, errors.New("needs a value (null resets a setting to its default)")
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
+	// One reading of the value, the one the store keeps too: a key given
+	// twice, or a field's name in another case, is refused (jsonin).
 	var t T
-	if err := dec.Decode(&t); err != nil {
+	if err := jsonin.Decode(b, &t); err != nil {
 		var ute *json.UnmarshalTypeError
-		if errors.As(err, &ute) || errors.Is(err, io.EOF) {
+		var refused *jsonin.Error
+		switch {
+		case errors.As(err, &refused):
+			return zero, fmt.Errorf("must be %s (%s)", desc, refused.Error())
+		case errors.As(err, &ute) || errors.Is(err, io.EOF):
 			return zero, fmt.Errorf("must be %s", desc)
 		}
 		return zero, fmt.Errorf("must be %s (%s)", desc, strings.TrimPrefix(err.Error(), "json: "))
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return zero, fmt.Errorf("must be %s (extra data after the value)", desc)
 	}
 	return t, nil
 }
@@ -231,7 +232,7 @@ func validSchedule(s string) error {
 	if s == "" {
 		return errors.New("must be a cron schedule, like 0 3 * * *")
 	}
-	if _, err := cron.ParseStandard(s); err != nil {
+	if _, err := spec.ParseBackupSchedule(s); err != nil {
 		return fmt.Errorf("%q: %w", s, err)
 	}
 	return nil

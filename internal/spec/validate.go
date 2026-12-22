@@ -8,8 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/robfig/cron/v3"
+	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 )
@@ -41,7 +40,25 @@ var postgresFields = []string{"url", "host", "port", "user", "database"}
 // problem found, not just the first.
 func (a *App) Validate(sizes []string) error {
 	var errs []string
-	add := func(format string, args ...any) { errs = append(errs, fmt.Sprintf(format, args...)) }
+	more := 0
+	add := func(format string, args ...any) {
+		// Bounded whatever the spec holds: a name or value as long as the
+		// request, repeated in every problem, would make an error of the
+		// square of its size.
+		if len(errs) == maxProblems {
+			more++
+			return
+		}
+		for i, v := range args {
+			switch v := v.(type) {
+			case string:
+				args[i] = cutText(v, maxQuoted)
+			case error:
+				args[i] = cutText(v.Error(), maxQuoted)
+			}
+		}
+		errs = append(errs, fmt.Sprintf(format, args...))
+	}
 
 	if a.Name == "" {
 		add("name is required")
@@ -86,7 +103,7 @@ func (a *App) Validate(sizes []string) error {
 	for _, rn := range sortedKeys(a.Resources) {
 		r := a.Resources[rn]
 		if r.Backup != nil && r.Backup.Schedule != "" {
-			if _, err := cron.ParseStandard(r.Backup.Schedule); err != nil {
+			if _, err := ParseBackupSchedule(r.Backup.Schedule); err != nil {
 				add("resource %q: backup schedule %q is not a cron expression like %q: %v", rn, r.Backup.Schedule, DefaultBackupCron, err)
 			}
 		}
@@ -232,7 +249,28 @@ func (a *App) Validate(sizes []string) error {
 	if len(errs) == 0 {
 		return nil
 	}
+	if more > 0 {
+		errs = append(errs, fmt.Sprintf("and %d more", more))
+	}
 	return errors.New("spec: " + strings.Join(errs, "; "))
+}
+
+// maxProblems is how many problems Validate names, maxQuoted how much of a
+// name or value one quotes.
+const (
+	maxProblems = 25
+	maxQuoted   = 128
+)
+
+// cutText is s cut to at most n bytes on a rune boundary, "…" marking a cut.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
 }
 
 func sortedKeys[V any](m map[string]V) []string {

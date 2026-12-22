@@ -122,6 +122,56 @@
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-013",
+      "severity": "high",
+      "title": "An admin could change a backup target's repository without an operator",
+      "allows": "An owner or admin who is not an operator could change a backup target's repository, or the secret that opens it, by giving its key twice in one save in two cases (repo and REPO): the check read one, the server kept the other. Released versions kept it when the save also sent back a target whose URL holds a password. The nodes' backup agent then wrote backups where the admin chose; in the default organisation so did the control plane's state backup (accounts, password hashes, audit logs).",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Then check each organisation's backup targets (sheerglass settings show backups, as an operator) and the settings.update entries of its audit log for backup.targets: a repository you didn't set means its backups, and in the default organisation the state, may have been copied; change the secrets that the state backup holds the hashes of (members' passwords) and move the targets back.",
+      "affected": [{"from": "v0.12.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-014",
+      "severity": "high",
+      "title": "A small deploy could exhaust the control plane's memory",
+      "allows": "A spec that repeats one key made an error that grew with the square of its size, which the server answered and wrote to the audit log whole. Anyone who could deploy one app, or an agent allowed to deploy, could so fill the audit log for good with one small request (18 KB made 70 MB), and with one of some tens of KB use up the memory of the box until the control plane was killed, stopping it for every organisation.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, let only people you trust deploy, and give the server's unit a memory limit (MemoryMax=) below the box's memory.",
+      "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-015",
+      "severity": "high",
+      "title": "An agent's run could hide the code it ran from the person approving it",
+      "allows": "When an agent asked to run a command in an app, the approval masked every env value the agent set, as if they were secrets: a value such as NODE_OPTIONS can carry code, or send the app's secrets elsewhere, and the person approving could not see it. Once approved, the agent could run the same command again without asking, with the same values.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, deny an agent's run that sets env, and check the runs agents made (sheerglass runs <app>) for env names you didn't expect.",
+      "affected": [{"from": "v0.13.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-016",
+      "severity": "medium",
+      "title": "An agent could change an exposed port, an access log or a job's schedule without approval",
+      "allows": "An agent allowed to deploy could, without anyone's approval, point an app's public domain at another port of its service (a debugger or an admin page the image listens on), make the access log keep the paths of requests (and the tokens some carry), or change when a job runs (every minute, with its secrets), and the job went on so after the agent's access ended.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Then check the specs that agents deployed (the deploy entries of the audit log) for those changes.",
+      "affected": [{"from": "v0.13.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-017",
+      "severity": "medium",
+      "title": "A removed member could keep reading an organisation's logs in the web UI",
+      "allows": "A member who opened an app's live logs, an app's or the overview's updates or a run's output in the web UI, and switched the same session to another organisation, went on getting them after being removed from the first organisation or losing the role to read them, for as long as the session lasted (up to 7 days).",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, after removing a member or lowering their role, have an operator end that account's sessions (or restart the control plane).",
+      "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
     }
   ]
 }

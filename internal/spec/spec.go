@@ -116,6 +116,9 @@ type BackupPolicy struct {
 // Parse decodes a sheerglass.yaml strictly (unknown fields are errors) and
 // applies defaults. It does not validate; call Validate.
 func Parse(b []byte) (*App, error) {
+	if err := checkRepeatedKeys(b); err != nil {
+		return nil, err
+	}
 	if err := checkVersion(b); err != nil {
 		return nil, err
 	}
@@ -160,6 +163,45 @@ func Parse(b []byte) (*App, error) {
 		a.Resources[n] = r
 	}
 	return &a, nil
+}
+
+// checkRepeatedKeys refuses a spec with a key given twice in one mapping,
+// naming the first such key; it reads the file once, before any decode into
+// a struct. yaml.v3's own decode compares every pair of a mapping's keys and
+// makes one error for each pair that repeats: an error, and a time, that grow
+// with the square of the file.
+func checkRepeatedKeys(b []byte) error {
+	var root yaml.Node
+	if yaml.Unmarshal(b, &root) != nil {
+		return nil // the strict decode reports a malformed file
+	}
+	var walk func(n *yaml.Node) error
+	walk = func(n *yaml.Node) error {
+		if n == nil || n.Kind == yaml.AliasNode {
+			return nil
+		}
+		if n.Kind == yaml.MappingNode {
+			lines := make(map[string]int, len(n.Content)/2)
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				k := n.Content[i]
+				if k.Kind != yaml.ScalarNode {
+					continue
+				}
+				if first, ok := lines[k.Value]; ok {
+					return fmt.Errorf("spec: line %d: %q is given twice in one mapping (first on line %d): give each key once",
+						k.Line, cutText(k.Value, maxQuoted), first)
+				}
+				lines[k.Value] = k.Line
+			}
+		}
+		for _, c := range n.Content {
+			if err := walk(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return walk(&root)
 }
 
 // checkVersion refuses a spec whose version: this SheerGlass does not

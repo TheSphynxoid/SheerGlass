@@ -161,8 +161,10 @@ func (a *App) validateJob(name string, j Job, add func(string, ...any)) {
 	}
 	if err := checkSchedule(j.Schedule); err != nil {
 		add("job %q: %v", name, err)
-	} else if _, err := cronParser.Parse(j.Schedule); err != nil {
+	} else if sched, err := cronParser.Parse(j.Schedule); err != nil {
 		add("job %q: schedule %q is not a five-field cron expression like %q: %v", name, j.Schedule, "0 4 * * *", err)
+	} else if err := FiresYearly(sched); err != nil {
+		add("job %q: schedule %q %v", name, j.Schedule, err)
 	}
 	if j.Timezone == "" || j.Timezone == "Local" {
 		add("job %q: timezone %q must name a zone like UTC or Europe/Paris, not the server's own", name, j.Timezone)

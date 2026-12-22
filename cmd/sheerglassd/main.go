@@ -1317,6 +1317,16 @@ func (l *selfBackupLoop) Run(ctx context.Context) {
 		l.mu.Lock()
 		next := l.sched.Next(clk.Now())
 		l.mu.Unlock()
+		if next.IsZero() {
+			// A schedule that never fires (the 30th of February) waits for
+			// another, never backing up at every turn.
+			select {
+			case <-ctx.Done():
+				return
+			case <-l.changed:
+				continue
+			}
+		}
 		t := clk.NewTimer(next.Sub(clk.Now()))
 		select {
 		case <-ctx.Done():

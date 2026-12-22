@@ -22,6 +22,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -418,7 +419,7 @@ func (s *Service) checkCloudflareOn(org string, values map[string]json.RawMessag
 		return nil
 	}
 	var on bool
-	if json.Unmarshal(raw, &on) == nil && on {
+	if jsonin.Decode(raw, &on) == nil && on {
 		return serviceErr(KindInvalid, "%s", cloudflareOnOutsideDefault)
 	}
 	return nil
@@ -457,10 +458,13 @@ func (s *Service) checkSystemSave(ctx context.Context, a Actor, values map[strin
 	if !ok {
 		return nil
 	}
+	// Read once, as the store will read it: a value the checks would read
+	// otherwise than the store (a key given twice, "repo" and "REPO") is
+	// refused here, not left to the store.
 	var saved []config.TargetConf
 	if string(rawTargets) != "null" {
-		if err := json.Unmarshal(rawTargets, &saved); err != nil {
-			return nil
+		if err := jsonin.Decode(rawTargets, &saved); err != nil {
+			return serviceErr(KindInvalid, "backup.targets: %s", strings.TrimPrefix(err.Error(), "json: "))
 		}
 	}
 	if a.Org == def {
@@ -494,7 +498,7 @@ func (s *Service) checkSelfTargetSave(saved []config.TargetConf, values map[stri
 	}
 	if raw, ok := values["backup.self_target"]; ok {
 		var n string
-		if string(raw) != "null" && json.Unmarshal(raw, &n) == nil && n != "" && !slices.Contains(names, n) {
+		if string(raw) != "null" && jsonin.Decode(raw, &n) == nil && n != "" && !slices.Contains(names, n) {
 			names = append(names, n)
 		}
 	}

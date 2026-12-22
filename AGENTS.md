@@ -473,6 +473,32 @@ code:
   under way out of store transactions, as `endDeploy` opens one while it has
   it; `TestRefusedFirstDeploysEndTogether` keeps one of two refused deploys
   the last.
+- `internal/api` reads what is sent once. Every JSON body is decoded by
+  `readJSON` (an agent's held one by `decodeBody` and `readHeld`) with
+  `jsonin.Decode`, which refuses, for a person as for an agent, a key given
+  twice in one object (in any case), a field's name in another case and data
+  after the value: a check and the store then read one value.
+  `TestBodiesDecodedOnlyByReadJSON` fails on a function that reads a request's
+  body otherwise, until it is in `bodyReaders` with what it does;
+  `TestTargetRepositoryReadOnce` keeps a setting's value read once by the
+  operator check and the store. Error text built from what was sent is
+  bounded: an answer's error goes through `textcap.Cut`
+  (`TestAnswerErrorsAreCut`), the audit log cuts an entry's `error` and
+  `reason`, a spec's parse stops at its first repeated key and `Validate`
+  names at most 25 problems (`TestErrorTextIsBounded`, and in
+  `internal/spec` `TestParseStopsAtTheFirstRepeatedKey` and
+  `TestValidateErrorIsBounded`). A schedule that never fires, or that the cron
+  parser can't read, is refused with its reason
+  (`TestSchedulesRefusedWithAReason`), and the backup scheduler takes one
+  stored before for never due (`TestScheduleThatNeverFiresIsNeverDue`).
+  An agent's run with an env it sets is held each time, every variable named
+  with its value (`TestAgentRunShowsItsEnv`), and a deploy that changes an
+  exposed port, starts logging request paths or changes when a job runs is
+  held (`TestAgentDeployChangingExposureOrScheduleIsHeld`).
+- `internal/ui` ends a stream once its access ends: each tick makes the
+  route's checks again through `stillAllowed`, in the organisation the stream
+  was opened in (`TestStreamsRecheckTheirAccess`), and no handler checks a
+  session's validity alone (`TestStreamsCheckOnlyThroughStillAllowed`).
 - `internal/api` guards what SheerGlass may touch in Cloudflare.
   `TestDeployRefusesAHostInNoManagedZone` and
   `TestOverrideHostOutsideManagedZonesIsRefused` keep zones opt-in: a host in

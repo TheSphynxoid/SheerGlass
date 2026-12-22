@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/config"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
 	"github.com/TheSphynxoid/sheerglass/internal/secrets"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
@@ -563,6 +566,13 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 		p.group = e.Group
 		r := values[k]
 		if k == "backup.targets" && !isNull(r) {
+			// Read as the checks read it before anything reads it as a
+			// map: "repo" and "REPO" would be two keys there and one to a
+			// check (jsonin).
+			if err := jsonin.Check(r, reflect.TypeFor[[]config.TargetConf]()); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", k, err))
+				continue
+			}
 			// The views show repository passwords masked; a value sent
 			// back that way keeps the stored passwords.
 			u, err := unmaskTargets(r, rows[k].Value)

@@ -17,6 +17,8 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
+	"github.com/TheSphynxoid/sheerglass/internal/textcap"
 )
 
 // DefaultPollTimeout is how long an assignment long-poll waits for a change.
@@ -433,7 +435,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 			return
 		}
 		if p.org == "" && !platform {
-			refuse(first, http.StatusForbidden, ErrorBody{Error: errNoOrg.Message, Code: CodeForbidden})
+			refuse(first, http.StatusForbidden, ErrorBody{Error: textcap.Cut(errNoOrg.Message), Code: CodeForbidden})
 			return
 		}
 		check := func() (string, error) { return s.admits(ctx, p.as(ctx), a, app) }
@@ -449,7 +451,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 				return
 			}
 			code, msg := refusal(err, permission)
-			body := ErrorBody{Error: msg, Code: statusCode(code)}
+			body := ErrorBody{Error: textcap.Cut(msg), Code: statusCode(code)}
 			if IsOldName(err) {
 				_, body = errorAnswer(err)
 			}
@@ -595,7 +597,7 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 // writeErrorCode is writeError with a specific code (Code*).
 func writeErrorCode(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, ErrorBody{Error: msg, Code: code})
+	writeJSON(w, status, ErrorBody{Error: textcap.Cut(msg), Code: code})
 }
 
 // serviceError answers a service method's error (ErrorStatus).
@@ -614,11 +616,24 @@ func unknownRoute(w http.ResponseWriter) {
 	writeErrorCode(w, http.StatusNotFound, CodeUnknownRoute, "not found")
 }
 
+// readJSON decodes r's body into v, the one value the handler and the
+// service then read: the handlers decode a body no other way
+// (TestBodiesDecodedOnlyByReadJSON). Like an agent's, a person's body that
+// gives a key twice in one object, in any case, or a field's name in
+// another case, is refused (jsonin.Decode): encoding/json would read it
+// otherwise than a map does.
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(io.LimitReader(r.Body, MaxBody))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		writeError(w, http.StatusBadRequest, "bad request body: "+err.Error())
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBody+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad request body: it could not be read")
+		return false
+	}
+	if len(body) > MaxBody {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("bad request body: larger than %d bytes", MaxBody))
+		return false
+	}
+	if err := jsonin.Decode(body, v); err != nil {
+		writeError(w, http.StatusBadRequest, "bad request body: "+strings.TrimPrefix(err.Error(), "json: "))
 		return false
 	}
 	return true

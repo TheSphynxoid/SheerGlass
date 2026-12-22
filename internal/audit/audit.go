@@ -21,6 +21,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
+	"github.com/TheSphynxoid/sheerglass/internal/textcap"
 )
 
 // GenesisHash is the PrevHash of the first entry of every organisation.
@@ -277,6 +278,7 @@ func (l *Log) Append(ctx context.Context, e Entry) (Entry, error) {
 	if e.Data == nil {
 		e.Data = map[string]any{}
 	}
+	e.Data = boundErrors(e.Data)
 	raw, err := json.Marshal(e.Data)
 	if err != nil {
 		return Entry{}, err
@@ -753,4 +755,32 @@ func listRows(ctx context.Context, sc *store.Scoped, old oldTexts, q string, arg
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// errorKeys are the keys of an entry's data that carry an error's text, which
+// can quote what was sent.
+var errorKeys = []string{"error", "reason"}
+
+// boundErrors is data with each error text bounded (textcap.Cut): an entry is
+// kept for good, and one request must not make one of any size. The caller's
+// map is not changed.
+func boundErrors(data map[string]any) map[string]any {
+	var out map[string]any
+	for _, k := range errorKeys {
+		s, ok := data[k].(string)
+		if !ok || len(s) <= textcap.Error {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]any, len(data))
+			for k, v := range data {
+				out[k] = v
+			}
+		}
+		out[k] = textcap.Cut(s)
+	}
+	if out == nil {
+		return data
+	}
+	return out
 }

@@ -1,7 +1,7 @@
+#   <id> <copy> harmless <correction> <reason>
+# (docs/releasing.md, "The security notice"). A copy that did no harm:
 # The commit that brought each flaw of security.json in. Servers never see
 # this file: it lets the release tool check the first affected version
-# (docs/releasing.md, "The security notice"). A copy that did no harm:
-#   <id> <copy> harmless <correction> <reason>
 SG-2026-001 d82f4d450195c4892b3931458abe19c34250d0ff
 SG-2026-002 a3dca465700ad292d0d85efea4219b565ce018c1
 SG-2026-003 158add4638b71cd7e0f48e789bbb559cca36baa4
@@ -14,3 +14,8 @@ SG-2026-009 a3dca465700ad292d0d85efea4219b565ce018c1
 SG-2026-010 a3dca465700ad292d0d85efea4219b565ce018c1
 SG-2026-011 a3dca465700ad292d0d85efea4219b565ce018c1
 SG-2026-012 fbc05525590df9ff8b463ec9e9ee0c991b46b475
+SG-2026-013 8c02f7c0ec0f4da1ab5ad20718f44abedada8e01
+SG-2026-014 a3dca465700ad292d0d85efea4219b565ce018c1
+SG-2026-015 b1b3744d218163394a4fd7e970f55edadfa5f2d9
+SG-2026-016 b1b3744d218163394a4fd7e970f55edadfa5f2d9
+SG-2026-017 abb216455d0df04d6e49c7e36a9038b9f6cbaa81

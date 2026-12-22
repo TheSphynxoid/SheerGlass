@@ -53,10 +53,11 @@ func TestServerTextIsEscaped(t *testing.T) {
 		"GET /v1/ps":             poisoned[[]api.PSRow](),
 		"GET /v1/audit":          poisoned[api.AuditResponse](),
 		"GET /v1/platform/nodes": poisoned[[]api.PlatformNode](),
+		"GET /v1/runs/r1":        poisoned[api.RunInfo](),
 	} {
 		h.mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { writeJSON(w, v) })
 	}
-	for _, args := range [][]string{{"status"}, {"apps"}, {"ps"}, {"audit"}, {"platform", "nodes"}} {
+	for _, args := range [][]string{{"status"}, {"apps"}, {"ps"}, {"audit"}, {"platform", "nodes"}, {"runs", "show", "r1"}} {
 		h.reset()
 		h.run(args...)
 		out := h.stdout.String() + h.stderr.String()
