@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"slices"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
@@ -66,6 +67,9 @@ type Member struct {
 // "" for an operator (platform) invite.
 type Invite struct {
 	Hash, OrgID, Role, CreatedBy string
+	// Ref is how a listing names it (inviteRef of its hash): reads fill it
+	// in, and the hash never leaves the store.
+	Ref string
 	Operator                     bool
 	// Apps limits the invite's role to these app ids; nil is every app.
 	Apps              []string
@@ -405,6 +409,94 @@ func (sc *Scoped) PutInvite(ctx context.Context, inv Invite) error {
 	return err
 }
 
+// inviteCols are the columns scanInvites reads (apps qualified: a bare
+// apps names the apps table to the handle's check).
+const inviteCols = `hash,org_id,role,operator,created_by,expires_at,used_at,invites.apps`
+
+func scanInvites(rows *sql.Rows, err error) ([]Invite, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Invite
+	for rows.Next() {
+		var inv Invite
+		var op int
+		var exp, used int64
+		var apps string
+		if err := rows.Scan(&inv.Hash, &inv.OrgID, &inv.Role, &op, &inv.CreatedBy, &exp, &used, &apps); err != nil {
+			return nil, err
+		}
+		if inv.Apps, err = splitApps(apps); err != nil {
+			return nil, err
+		}
+		inv.Ref, inv.Operator, inv.ExpiresAt = inviteRef(inv.Hash), op != 0, fromTS(exp)
+		out = append(out, inv)
+	}
+	return out, rows.Err()
+}
+
+// Invites lists the handle's organisation's invites that are unused and
+// not expired at now, oldest first.
+func (sc *Scoped) Invites(ctx context.Context, now time.Time) ([]Invite, error) {
+	return scanInvites(sc.Q().QueryContext(ctx, `SELECT `+inviteCols+` FROM invites
+		WHERE org_id=@sg_org AND used_at=0 AND expires_at>@now ORDER BY expires_at, hash`, sql.Named("now", now.UnixNano())))
+}
+
+// DeleteInvites deletes the handle's organisation's unused invites whose
+// refs are listed, and returns how many it deleted.
+func (sc *Scoped) DeleteInvites(ctx context.Context, refs ...string) (int, error) {
+	n := 0
+	err := sc.Tx(ctx, func(tx *Scoped) error {
+		invs, err := scanInvites(tx.Q().QueryContext(ctx, `SELECT `+inviteCols+` FROM invites WHERE org_id=@sg_org AND used_at=0`))
+		if err != nil {
+			return err
+		}
+		for _, inv := range invs {
+			if !slices.Contains(refs, inv.Ref) {
+				continue
+			}
+			if _, err := tx.Q().ExecContext(ctx, `DELETE FROM invites WHERE org_id=@sg_org AND hash=@hash AND used_at=0`,
+				sql.Named("hash", inv.Hash)); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// PlatformInvites lists the operator invites of no organisation that are
+// unused and not expired at now, oldest first.
+func (s *Store) PlatformInvites(ctx context.Context, now time.Time) ([]Invite, error) {
+	return scanInvites(s.q.QueryContext(ctx, `SELECT `+inviteCols+` FROM invites
+		WHERE org_id='' AND operator<>0 AND used_at=0 AND expires_at>? ORDER BY expires_at, hash`, now.UnixNano()))
+}
+
+// DeletePlatformInvites deletes the unused operator invites of no
+// organisation whose refs are listed, and returns how many it deleted.
+func (s *Store) DeletePlatformInvites(ctx context.Context, refs ...string) (int, error) {
+	n := 0
+	err := s.Tx(ctx, func(tx *Store) error {
+		invs, err := scanInvites(tx.q.QueryContext(ctx, `SELECT `+inviteCols+` FROM invites WHERE org_id='' AND used_at=0`))
+		if err != nil {
+			return err
+		}
+		for _, inv := range invs {
+			if !slices.Contains(refs, inv.Ref) {
+				continue
+			}
+			if _, err := tx.q.ExecContext(ctx, `DELETE FROM invites WHERE org_id='' AND hash=? AND used_at=0`, inv.Hash); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
 // PutPlatformInvite stores an operator invite of no organisation (an empty
 // org_id), which makes an operator account; its OrgID must be "". It
 // belongs to no organisation's handle. An invite must expire.
@@ -457,6 +549,7 @@ func (s *Store) TakeInvite(ctx context.Context, hash string, now time.Time) (Inv
 			return ErrInviteUsed
 		}
 		inv.Operator, inv.ExpiresAt, inv.UsedAt = op != 0, fromTS(exp), now.UTC()
+		inv.Ref = inviteRef(inv.Hash)
 		return nil
 	})
 	if err != nil {

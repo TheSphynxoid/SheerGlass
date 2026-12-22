@@ -36,6 +36,8 @@ env set -
 grants -
 grants revoke -
 invite -
+invites v0.20.0
+invites revoke v0.20.0
 join-token -
 login -
 logs -

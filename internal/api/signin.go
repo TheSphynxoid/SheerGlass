@@ -341,6 +341,9 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 		if err != nil {
 			return err
 		}
+		if err := inviteMakerHolds(ctx, tx, inv); err != nil {
+			return err
+		}
 		acc, err := tx.CreateAccount(ctx, name, hash, inv.Operator)
 		if err != nil {
 			return err
@@ -436,6 +439,9 @@ func (s *Service) JoinOrg(ctx context.Context, a Actor, code string) (OrgView, e
 		}
 		if inv.Operator || inv.OrgID == "" {
 			return errPlatformInviteJoin
+		}
+		if err := inviteMakerHolds(ctx, tx, inv); err != nil {
+			return err
 		}
 		if o, err = tx.Org(ctx, inv.OrgID); err != nil {
 			return err

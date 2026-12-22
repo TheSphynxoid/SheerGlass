@@ -10,6 +10,13 @@ release you know. The whole story of a release is in
 
 ## v0.20.0
 
+- New: `sheerglass invites` lists the open invites (never their codes) and
+  `sheerglass invites revoke <id>` revokes one; `--platform` does the same for
+  operator invites (operators). An invite is void once its maker is no longer
+  a member, no longer holds the role or permission it needed to make it, or
+  (an operator invite) is no longer an operator: accepting it answers as an
+  unknown code does. Removing a member or changing their access says how many
+  invites it ended (`invites_revoked`).
 - The audit log can't be rewritten unseen: each organisation's log is signed by
   a key of the box that moves on, the server checks it, and an operator is
   alerted when it doesn't check out. New: `sheerglass audit verify` (checks the

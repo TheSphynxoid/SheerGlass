@@ -1677,6 +1677,34 @@
         },
         "type": "object"
       },
+      "InviteView": {
+        "description": "InviteView is an open invite as a listing shows it: never its code or the code's hash.",
+        "properties": {
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "by": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "operator": {
+            "type": "boolean"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "JobInfo": {
         "description": "JobInfo is one scheduled job of the app's latest spec. Next is the next time the schedule fires (shown as UTC); nil when the schedule cannot be read.",
         "properties": {
@@ -1753,6 +1781,10 @@
       "MemberChange": {
         "description": "MemberChange is what changing or removing a member revoked in the org.",
         "properties": {
+          "invites_revoked": {
+            "description": "InvitesRevoked are the open invites the member made that its access no longer lets it make.",
+            "type": "integer"
+          },
           "sessions_revoked": {
             "type": "integer"
           },
@@ -9808,6 +9840,43 @@
       }
     },
     "/v1/org/invites": {
+      "get": {
+        "operationId": "Invites",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/InviteView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The organisation's open invites (never their codes).",
+        "tags": [
+          "org"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "members.invite"
+        ]
+      },
       "post": {
         "operationId": "CreateInvite",
         "requestBody": {
@@ -9843,6 +9912,45 @@
           }
         },
         "summary": "Invite someone to the organisation.",
+        "tags": [
+          "org"
+        ],
+        "x-sheerglass-check": "org",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "members.invite"
+        ]
+      }
+    },
+    "/v1/org/invites/{id}": {
+      "delete": {
+        "operationId": "RevokeInvite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Revoke an open invite, so that nobody can accept it.",
         "tags": [
           "org"
         ],
@@ -10793,6 +10901,40 @@
       }
     },
     "/v1/platform/invites": {
+      "get": {
+        "operationId": "PlatformInvites",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/InviteView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "The open operator invites (never their codes).",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      },
       "post": {
         "operationId": "PlatformInvite",
         "requestBody": {
@@ -10828,6 +10970,42 @@
           }
         },
         "summary": "Invite someone to the box (no organisation).",
+        "tags": [
+          "platform"
+        ],
+        "x-sheerglass-check": "operator",
+        "x-sheerglass-class": "private"
+      }
+    },
+    "/v1/platform/invites/{id}": {
+      "delete": {
+        "operationId": "RevokePlatformInvite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Revoke an open operator invite.",
         "tags": [
           "platform"
         ],

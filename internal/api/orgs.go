@@ -639,6 +639,9 @@ func revokeMember(ctx context.Context, tx *store.Store, sc *store.Scoped, accoun
 type MemberChange struct {
 	TokensRevoked   int `json:"tokens_revoked"`
 	SessionsRevoked int `json:"sessions_revoked"`
+	// InvitesRevoked are the open invites the member made that its access
+	// no longer lets it make.
+	InvitesRevoked int `json:"invites_revoked"`
 }
 
 // actorBy is who a binding or an invite is made by: the acting account,
@@ -799,7 +802,11 @@ func changeAccess(ctx context.Context, tx *store.Store, sc *store.Scoped, acc st
 	}
 	var ch MemberChange
 	var err error
-	ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, sc, acc.ID, !managesTokens(bs))
+	if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, sc, acc.ID, !managesTokens(bs)); err != nil {
+		return MemberChange{}, false, err
+	}
+	p := principalOf(sc.Org(), acc.ID, bs)
+	ch.InvitesRevoked, err = voidInvites(ctx, sc, acc.ID, &p, time.Now())
 	return ch, true, err
 }
 
@@ -962,6 +969,9 @@ func (s *Service) removeMember(ctx context.Context, tx *store.Store, sc *store.S
 	}
 	var ch MemberChange
 	if ch.TokensRevoked, ch.SessionsRevoked, err = revokeMember(ctx, tx, sc, acc.ID, true); err != nil {
+		return MemberChange{}, err
+	}
+	if ch.InvitesRevoked, err = voidInvites(ctx, sc, acc.ID, nil, time.Now()); err != nil {
 		return MemberChange{}, err
 	}
 	_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: account,
@@ -1135,7 +1145,8 @@ func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason stri
 		return "", err
 	}
 	data := map[string]any{"inviter": a.Name, "org": a.Org, "reason": reason}
-	return s.putInvite(ctx, a, nil, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data, nil)
+	return s.putInvite(ctx, a, nil, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data,
+		func(tx *store.Store) error { return freshOperator(ctx, tx, a) })
 }
 
 // CreateToken issues an API token in a's org. A personal token acts as the

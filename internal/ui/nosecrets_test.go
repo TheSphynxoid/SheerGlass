@@ -75,6 +75,7 @@ var readRoutes = map[string]string{
 	"GET /settings/updates/check":           "/settings/updates/check",
 	"GET /settings/{group}":                 "/settings/cloudflare",
 	"GET /members":                          "/members",
+	"GET /members/invites":                  "/members/invites",
 	"GET /tokens":                           "/tokens",
 	"GET /notify":                           "/notify",
 	"GET /notifications":                    "/notifications",
@@ -598,6 +599,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /members/{account}/access/remove": {form: url.Values{"confirm": {"yes"}, "app": {"nosuch"}}},
 		"POST /members/{account}/remove":        {form: url.Values{"confirm": {"yes"}}},
 		"POST /members/invite":                  {form: url.Values{"role": {"emperor"}}},
+		"POST /members/invites/{id}/revoke":     {path: "/members/invites/no-such-id/revoke", form: url.Values{}},
 		"POST /org/leave":                       {form: url.Values{}},
 		"POST /tokens":                          {form: url.Values{"name": {""}, "scope": {"read"}, "expires": {"2592000"}}},
 		"POST /tokens/{id}/revoke":              {path: "/tokens/no-such-id/revoke", form: url.Values{"confirm": {"yes"}}},
@@ -618,6 +620,7 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		// No reason: refused before anything acts. The reason is not a secret,
 		// so a typed-in secret goes where a slip could put one.
 		"POST /platform/invites":                       {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
+		"POST /platform/invites/{id}/revoke":           {path: "/platform/invites/no-such-id/revoke", form: url.Values{}},
 		"POST /platform/accounts/{account}/operator":   {form: url.Values{"reason": {app}, "on": {"true"}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/unlock":     {form: url.Values{"reason": {""}, "confirm": {"yes"}}},
 		"POST /platform/accounts/{account}/reset-totp": {form: url.Values{"reason": {""}, "confirm": {"yes"}}},

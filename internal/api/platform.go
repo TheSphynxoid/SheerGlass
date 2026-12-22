@@ -263,6 +263,9 @@ func (s *Service) accountWrite(ctx context.Context, a Actor, account, reason, ac
 		return err
 	}
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := freshOperator(ctx, tx, a); err != nil {
+			return err
+		}
 		acc, err := tx.AccountByName(ctx, account)
 		if errors.Is(err, store.ErrNotFound) {
 			return serviceErr(KindNotFound, "no account %q", typedName(account))
@@ -314,6 +317,10 @@ func (s *Service) SetOperator(ctx context.Context, a Actor, account string, on b
 				return err
 			}
 			data["tokens_revoked"] = n
+			if n, err = voidPlatformInvites(ctx, tx, acc.ID, s.now()); err != nil {
+				return err
+			}
+			data["invites_revoked"] = n
 		}
 		return nil
 	})

@@ -14,7 +14,7 @@ import (
 var reviewedPrivate = []string{
 	"POST /v1/upgrades", "GET /v1/update", "POST /v1/update", "POST /v1/update/check", "POST /v1/join-tokens", "POST /v1/nodes/register",
 	"GET /v1/zones", "GET /v1/dns", "DELETE /v1/dns/{zone}/{id}", "POST /v1/recovery-key/confirm",
-	"POST /v1/platform/invites", "GET /v1/platform/orgs", "GET /v1/platform/accounts",
+	"POST /v1/platform/invites", "GET /v1/platform/invites", "DELETE /v1/platform/invites/{id}", "GET /v1/platform/orgs", "GET /v1/platform/accounts",
 	"PUT /v1/platform/accounts/{account}/operator", "POST /v1/platform/accounts/{account}/unlock",
 	"POST /v1/platform/accounts/{account}/reset-totp", "GET /v1/platform/audit",
 	"GET /v1/platform/audit/verify", "GET /v1/platform/audit/proof", "POST /v1/platform/audit/accept",

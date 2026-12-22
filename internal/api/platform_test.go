@@ -267,13 +267,18 @@ func TestLastOperatorCannotBeRemoved(t *testing.T) {
 	if err := svc.SetOperator(ctx, op, "opal", false, reason); kindOf(err) != KindConflict {
 		t.Fatalf("removing the last operator: %v, want KindConflict", err)
 	}
-	newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
+	danaID, _ := newAccount(t, f, clock, "dana", danaPassword, RoleDeployer)
 	if err := svc.SetOperator(ctx, op, "dana", true, reason); err != nil {
 		t.Fatalf("making dana an operator: %v", err)
 	}
 	if err := svc.SetOperator(ctx, op, "opal", false, reason); err != nil {
 		t.Fatalf("removing one of two operators: %v", err)
 	}
+	// opal is no operator now: what it still sends is refused.
+	if err := svc.SetOperator(ctx, op, "dana", false, reason); kindOf(err) != KindForbidden {
+		t.Errorf("an ex-operator's change: %v, want KindForbidden", err)
+	}
+	op = opActor("dana", danaID)
 	if err := svc.SetOperator(ctx, op, "dana", false, reason); kindOf(err) != KindConflict {
 		t.Errorf("removing the last operator again: %v, want KindConflict", err)
 	}

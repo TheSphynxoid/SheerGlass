@@ -209,6 +209,11 @@ func (u *UI) platformAccountsWith(w http.ResponseWriter, r *http.Request, q *req
 	}
 	p := pages.PlatformAccountsProps{Layout: u.platformShell(r, q, "Accounts", "platform-accounts"), CSRF: q.csrf(),
 		Notice: n, Confirm: c, Invite: inv, NotRead: unread}
+	if vs, err := u.svc.PlatformInvites(r.Context(), q.actor); err != nil {
+		p.InvitesNotRead = true
+	} else {
+		p.Invites = openInviteRows(vs)
+	}
 	for _, a := range as {
 		p.Rows = append(p.Rows, pages.PlatformAccountRow{Name: a.Name, Operator: a.Operator, TOTP: a.TOTP,
 			Email: a.Email, EmailVerified: a.EmailVerified, WrongCodes: a.WrongCodes, Orgs: a.Orgs})

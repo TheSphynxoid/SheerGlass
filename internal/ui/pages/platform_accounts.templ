@@ -48,6 +48,10 @@ type PlatformAccountsProps struct {
 	Invite  *InviteLink
 	// NotRead is set when only what is shown once could be shown.
 	NotRead bool
+	// Invites are the open operator invites; InvitesNotRead is set when
+	// they could not be read.
+	Invites        []OpenInvite
+	InvitesNotRead bool
 }
 
 func accountPath(name, action string) string {
@@ -186,6 +190,14 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 					<p class="panel-note">Or give the code to <code>sheerglass accept-invite</code>:</p>
 					@components.CopyBox(p.Invite.Code)
 				</div>
+			}
+		</section>
+		<section id="open-invites" class="panel" aria-labelledby="platform-open-invites-h">
+			<h2 id="platform-open-invites-h" class="section-title">Open operator invites</h2>
+			if p.InvitesNotRead {
+				@notReadNote("The open invites", "/platform/accounts")
+			} else {
+				@openInvites(p.CSRF, "/platform/invites", p.Invites)
 			}
 		</section>
 	}

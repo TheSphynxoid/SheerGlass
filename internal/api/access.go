@@ -383,6 +383,23 @@ func needOperator(a Actor) error {
 	return nil
 }
 
+// freshOperator refuses a unless it is an operator now, as read in tx (the
+// transaction of the write it guards): an account whose flag was taken
+// away, or that is gone, since its request was let in is refused.
+func freshOperator(ctx context.Context, tx *store.Store, a Actor) error {
+	if err := needOperator(a); err != nil {
+		return err
+	}
+	if a.Account == "" {
+		return nil // the box: it has no flag to lose
+	}
+	acc, err := tx.Account(ctx, a.Account)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !acc.Operator {
+		return serviceErr(KindForbidden, "forbidden: this needs an operator")
+	}
+	return err
+}
+
 // Admit refuses a unless it passes the check c on the app called app (""
 // for none): what a UI route needs of its session's actor. CheckOrg asks
 // at organisation scope, CheckApp on app, CheckFilter and CheckRecord

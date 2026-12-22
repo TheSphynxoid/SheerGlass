@@ -1546,6 +1546,9 @@ sheerglass roles                                # the built-in roles and their p
 sheerglass invite --role deployer               # a single-use invite code (default role viewer), shown once
 sheerglass invite --role viewer --app shop      # an invite whose role is on shop alone (repeat --app for more)
 sheerglass invite --platform --reason "second operator"   # an invite for an operator account (operators only; the reason is recorded)
+sheerglass invites                              # the open invites: ID ROLE APPS BY EXPIRES, never a code (who may invite)
+sheerglass invites revoke <id>                  # nobody can accept it afterwards
+sheerglass invites --platform                   # the open operator invites (operators); invites revoke <id> --platform
 sheerglass tokens                               # your tokens (owners and admins: all of the organisation's), by id
 sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
 sheerglass tokens create --name ci-shop --scope deploy --app shop   # limited to shop (repeat --app for more)
@@ -1557,8 +1560,13 @@ The web UI does the same: it signs in with an account, password and code
 Members, Tokens and Account pages, and `/invite/<code>` to accept an invite
 in the browser. An invite link or a new token is in the response to the
 request that made it, once, and on no later page. Each UI action is one of
-the commands above (`members set|unset|remove|leave`, `invite`, `tokens
-create|revoke`, `accept-invite`; `login --confirm` for the authenticator).
+the commands above (`members set|unset|remove|leave`, `invite`, `invites
+revoke`, `tokens create|revoke`, `accept-invite`; `login --confirm` for the
+authenticator). An invite gives what its maker could give, for as long as
+they can: once the maker is removed, loses the role or permission it
+needed, or (an operator invite) the operator flag, it is void, and accepting
+it is refused as an unknown code would be. Members **Open invites** and the
+Platform **Accounts** page list the open ones and revoke them.
 The Members page has one row per person, listing each of their roles
 ("deployer · shop"), and each row's actions are in its **Actions** menu,
 each in its own dialog: **Change a role** picks one of the person's roles

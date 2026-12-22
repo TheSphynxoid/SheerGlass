@@ -248,6 +248,9 @@ var methodTable = map[string]methodDecl{
 	"MoveApp":  {check: orgCheck(authz.AppMove), risk: always("move an app to another organisation"), notForAgents: "move apps between organisations"},
 	// An invite is at most the inviter's own access.
 	"CreateInvite": {check: orgCheck(authz.MembersInvite), risk: always("invite someone to the organisation"), notForAgents: "create invitations"},
+	// Who may invite lists and revokes the open invites.
+	"Invites":      {check: orgCheck(authz.MembersInvite), risk: notRisky, reads: true, notForAgents: "list invitations"},
+	"RevokeInvite": {check: orgCheck(authz.MembersInvite), risk: always("revoke an invitation"), notForAgents: "revoke invitations"},
 	// Settings can repoint backup targets, which would send the org's data
 	// elsewhere: settings.write comes only with write and secrets together.
 	"SaveSettings": {check: orgCheck(authz.SettingsWrite), risk: saveSettingsRule},
@@ -341,6 +344,8 @@ var methodTable = map[string]methodDecl{
 	"DeletePlatformSecret":     {check: operatorCheck(), risk: always("delete a platform secret")},
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": {check: operatorCheck(), risk: always("invite someone to the box"), notForAgents: "create platform invitations"},
+	"PlatformInvites":      {check: operatorCheck(), risk: notRisky, reads: true, notForAgents: "list platform invitations"},
+	"RevokePlatformInvite": {check: operatorCheck(), risk: always("revoke a platform invitation"), notForAgents: "revoke platform invitations"},
 	"JobTick":              {check: operatorCheck(), risk: notRisky},
 	// The box's one-time prefix rename pass (sheerglassd's loop).
 	"RenamePrefixes": {check: operatorCheck(), risk: notRisky},

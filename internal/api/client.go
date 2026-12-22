@@ -1335,6 +1335,32 @@ func (c *Client) CreatePlatformInvite(ctx context.Context, reason string) (Invit
 	return out, err
 }
 
+// Invites lists the organisation's open invites (never their codes).
+func (c *Client) Invites(ctx context.Context) ([]InviteView, error) {
+	var out []InviteView
+	_, err := c.do(ctx, http.MethodGet, "/v1/org/invites", c.Token, nil, &out)
+	return out, err
+}
+
+// RevokeInvite revokes the organisation's open invite id.
+func (c *Client) RevokeInvite(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/org/invites/"+seg(id), c.Token, nil, nil)
+	return err
+}
+
+// PlatformInvites lists the open operator invites (operators only).
+func (c *Client) PlatformInvites(ctx context.Context) ([]InviteView, error) {
+	var out []InviteView
+	_, err := c.do(ctx, http.MethodGet, "/v1/platform/invites", c.Token, nil, &out)
+	return out, err
+}
+
+// RevokePlatformInvite revokes the open operator invite id.
+func (c *Client) RevokePlatformInvite(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/v1/platform/invites/"+seg(id), c.Token, nil, nil)
+	return err
+}
+
 // Tokens lists the caller's tokens (and, for owners and admins, the
 // organisation's integration tokens), by id.
 func (c *Client) Tokens(ctx context.Context) ([]TokenView, error) {

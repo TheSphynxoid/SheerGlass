@@ -1,0 +1,84 @@
+package pages
+
+import (
+	"net/url"
+	"strings"
+
+	"github.com/TheSphynxoid/sheerglass/internal/ui/components"
+)
+
+// OpenInvite is an invite nobody has accepted yet, as its listing shows it:
+// never its code.
+type OpenInvite struct {
+	ID, Role, By, Expires string
+	Apps                  []string // none: the organisation
+}
+
+// openInviteRole is what the invite gives, in words.
+func openInviteRole(i OpenInvite) string {
+	if i.Role == "" {
+		return "operator"
+	}
+	if len(i.Apps) == 0 {
+		return i.Role + " on the organisation"
+	}
+	return i.Role + " on " + strings.Join(i.Apps, ", ")
+}
+
+// openInvites lists invites with a button that revokes each: it posts to
+// prefix/<id>/revoke.
+templ openInvites(csrf, prefix string, invs []OpenInvite) {
+	if len(invs) == 0 {
+		<p class="panel-note">No invite is open.</p>
+	} else {
+		<table class="tbl">
+			<thead>
+				<tr>
+					<th scope="col">Invite</th>
+					<th scope="col">Gives</th>
+					<th scope="col">Made by</th>
+					<th scope="col">Expires</th>
+					<th scope="col"><span class="sr-only">Actions</span></th>
+				</tr>
+			</thead>
+			<tbody>
+				for _, i := range invs {
+					<tr data-invite={ i.ID }>
+						<td><code>{ i.ID }</code></td>
+						<td>{ openInviteRole(i) }</td>
+						<td>{ i.By }</td>
+						<td class="cell-muted whitespace-nowrap">{ i.Expires }</td>
+						<td class="cell-end">
+							<form method="post" action={ templ.SafeURL(prefix + "/" + url.PathEscape(i.ID) + "/revoke") }>
+								<input type="hidden" name="csrf" value={ csrf }/>
+								<button type="submit" class="btn">Revoke</button>
+							</form>
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	}
+}
+
+// MemberInvitesProps is the page of the organisation's open invites.
+type MemberInvitesProps struct {
+	Layout  components.LayoutProps
+	CSRF    string
+	Invites []OpenInvite
+	Notice  *Notice
+}
+
+// MemberInvites lists the organisation's open invites, and revokes them.
+templ MemberInvites(p MemberInvitesProps) {
+	@components.Layout(p.Layout) {
+		@components.PageHeader("Open invites", p.Layout.Org)
+		@SectionNotice(p.Notice, "members")
+		<section class="panel" aria-labelledby="invites-h">
+			<h2 id="invites-h" class="section-title">Open invites</h2>
+			<p class="panel-note">An invite works until it is accepted, expires, or is revoked here. One whose maker has since lost the right to give it is void, and not listed.</p>
+			@openInvites(p.CSRF, "/members/invites", p.Invites)
+			<p><a class="link" href="/members">Back to members</a></p>
+		</section>
+	}
+}
