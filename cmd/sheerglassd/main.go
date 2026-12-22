@@ -1208,8 +1208,9 @@ const LooseSettingAction = "settings.save_again"
 
 // noteLooseSettings names, at each start, every setting of every
 // organisation that is stored in a form a save now refuses (a key in
-// another case, or given twice, saved before v0.20.0): it is used as that
-// release read it, and should be saved again. Each is logged, and audited in
+// another case, or given twice, or a schedule that never fires, saved
+// before v0.20.0): it is used as that release read it, and should be saved
+// again. Each is logged, and audited in
 // its organisation's log the first time a start finds that stored value.
 // Nothing here stops the start.
 func noteLooseSettings(ctx context.Context, st *store.Store, ss *settings.Store, log *audit.Log, logw io.Writer) {
@@ -1225,13 +1226,13 @@ func noteLooseSettings(ctx context.Context, st *store.Store, ss *settings.Store,
 			continue // its own error comes at its first use
 		}
 		for _, k := range snap.Loose {
-			fmt.Fprintf(logw, "sheerglassd: organisation %s: setting %s is stored in a form a save now refuses (a key in another case, or given twice); it is used as it was read before: save it again\n", o.Slug, k)
+			fmt.Fprintf(logw, "sheerglassd: organisation %s: setting %s is stored in a form a save now refuses (%s); it is used as it was read before: save it again\n", o.Slug, k, settings.LooseWhy(k))
 			seen, err := log.List(ctx, sc, audit.Filter{Action: LooseSettingAction, Target: k, Since: rows[k].UpdatedAt})
 			if err != nil || len(seen) > 0 {
 				continue
 			}
 			if _, err := log.Append(ctx, audit.Entry{OrgID: o.ID, Actor: "sheerglassd", Action: LooseSettingAction, Target: k,
-				Data: map[string]any{"key": k, "why": "stored in a form a save now refuses (a key in another case, or given twice); used as it was read before: save it again"}}); err != nil {
+				Data: map[string]any{"key": k, "why": "stored in a form a save now refuses (" + settings.LooseWhy(k) + "); used as it was read before: save it again"}}); err != nil {
 				fmt.Fprintf(logw, "sheerglassd: audit setting %s of organisation %s: %v\n", k, o.Slug, err)
 			}
 		}

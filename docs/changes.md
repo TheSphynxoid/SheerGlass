@@ -229,7 +229,9 @@ release you know. The whole story of a release is in
   JSON body or value that nests arrays and objects more than 64 deep is
   refused too. A setting stored before in such a form is still read, as it was
   then, and named on the operator's overview and in the audit log
-  (`settings.save_again`): save it again.
+  (`settings.save_again`): save it again. So is a stored `backup.schedule`
+  that never fires or fires less than once a year, which a save now refuses:
+  the server starts, and that backup runs as the schedule says.
 - A node checks each network it keeps that pins an address range again at
   every apply. One whose range overlaps what the node uses now is kept as it
   is (nothing stops), and operators get `node.network_conflict` naming the

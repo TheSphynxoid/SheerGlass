@@ -143,7 +143,7 @@ func (s *Store) Repairing(ctx context.Context, sc *store.Scoped) (*Snapshot, map
 		return nil, nil, err
 	}
 	values, unread := readable(rows)
-	snap, err := Build(values, set)
+	snap, err := build(values, set, looseKeys(rows, nil))
 	if snap != nil {
 		snap.Loose = looseKeys(rows, nil)
 	}
@@ -330,7 +330,7 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor string, sc *store.Scoped
 			old = r.Value
 		}
 		values[key] = compact.Bytes()
-		if snap, err = Build(values, set); err != nil {
+		if snap, err = build(values, set, looseKeys(rows, map[string]json.RawMessage{key: nil})); err != nil {
 			return invalid(err)
 		}
 		snap.Loose = looseKeys(rows, map[string]json.RawMessage{key: nil})
@@ -619,7 +619,7 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 	if err := errors.Join(errs...); err != nil {
 		return nil, invalid(err)
 	}
-	if p.snap, err = Build(merged, set); err != nil {
+	if p.snap, err = build(merged, set, looseKeys(rows, values)); err != nil {
 		if len(unread) > 0 {
 			err = fmt.Errorf("%w (%s can't be read: save it again too, in the same save if it is of this group)", err, joinAnd(unread))
 		}

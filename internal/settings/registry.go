@@ -112,6 +112,50 @@ type Entry struct {
 	// it is, or, when a save would refuse its form, decoded as the
 	// release that stored it did and written anew; loose says which.
 	stored func(b json.RawMessage) (v json.RawMessage, loose bool)
+	// lax, when not nil, parses a stored value that a release before
+	// v0.20.0 saved and parse now refuses for what it means (not for its
+	// form); stored marks such a value loose, and why says why.
+	lax func(v any) (any, error)
+	why string
+}
+
+// looseForm is why a value is loose whose form a save now refuses.
+const looseForm = "a key in another case, or given twice"
+
+// LooseWhy is why a stored value of key is loose (Snapshot.Loose): what a
+// save now refuses in it.
+func LooseWhy(key string) string {
+	if e, ok := Lookup(key); ok && e.why != "" {
+		return e.why
+	}
+	return looseForm
+}
+
+// keptIfStored makes e read a stored value that check refuses, but that
+// stored (the release before) took, as loose with why: used as it is, and
+// named. A save still refuses it.
+func keptIfStored[T any](e Entry, desc string, check func(T) error, why string) Entry {
+	e.lax = func(v any) (any, error) {
+		t, err := decodeAs[T](v, desc)
+		if err != nil {
+			return nil, err
+		}
+		return t, check(t)
+	}
+	e.why = why
+	strict := e.stored
+	e.stored = func(b json.RawMessage) (json.RawMessage, bool) {
+		v, loose := strict(b)
+		if loose {
+			return v, true
+		}
+		if _, err := e.parse(v); err == nil {
+			return v, false
+		}
+		_, err := e.lax(v)
+		return v, err == nil
+	}
+	return e
 }
 
 // typeDesc names each Type's expected shape for decode errors.
@@ -349,12 +393,13 @@ var registry = []Entry{
 	}, "", validSecret, func(s *Snapshot, v string) { s.Public.DNS01TokenSet = true }),
 
 	// Backups.
-	def(Entry{
+	keptIfStored(def(Entry{
 		Key: "backup.schedule", Title: "Control plane backup schedule", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,
 		Type: "string", Default: config.DefaultBackupSchedule, Example: "30 2 * * *",
 		Explain: "When the control plane backs up its own state, as a cron schedule in the box's local time. " +
 			"It schedules only that backup: apps' volumes and databases follow the schedule in each app's spec.",
 	}, "", validSchedule, func(s *Snapshot, v string) { s.Backup.Schedule = v }),
+		typeDesc["string"], cronSyntax, "a schedule that never fires, or less than once a year"),
 	def(Entry{
 		Key: "backup.targets", Title: "Backup targets", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
 		Type: "list", Default: []config.TargetConf{},

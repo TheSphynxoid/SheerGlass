@@ -140,6 +140,12 @@ type Cleanup struct {
 // set, and its value is not kept. Each value is validated on its own, and
 // then the cross-key rules run (Check). Errors name the key.
 func Build(values map[string]json.RawMessage, secretsSet map[string]bool) (*Snapshot, error) {
+	return build(values, secretsSet, nil)
+}
+
+// build is Build, with the keys in stored read as stored values are
+// (Entry.lax): a value saved before, not one a save brings.
+func build(values map[string]json.RawMessage, secretsSet map[string]bool, stored []string) (*Snapshot, error) {
 	var errs []error
 	for _, k := range sortedKeys(values) {
 		if _, ok := index[k]; !ok {
@@ -170,7 +176,11 @@ func Build(values map[string]json.RawMessage, secretsSet map[string]bool) (*Snap
 			}
 			r = e.defaultJSON()
 		}
-		v, err := e.parse(r)
+		parse := e.parse
+		if e.lax != nil && slices.Contains(stored, e.Key) {
+			parse = e.lax
+		}
+		v, err := parse(r)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", e.Key, err))
 			continue
