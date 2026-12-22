@@ -172,6 +172,76 @@
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-018",
+      "severity": "high",
+      "title": "An invite outlived its maker's right to make it",
+      "allows": "An invite stayed valid after its maker was removed from the organisation, lost the role or permission needed to give it, or (for an operator invite) lost the operator flag. Whoever held the link could still join with what it gave, and pending invites could be neither listed nor revoked.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, after removing a member or lowering a role, remove any account that joined since by an invite of theirs, and ask the person who made each open invite whether it should stand.",
+      "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-019",
+      "severity": "high",
+      "title": "A request kept the rights its token had when it began",
+      "allows": "A request was judged once, when its headers arrived, and its body could take as long as the caller liked. A token holder who started a write and held its body could finish it after the token was revoked, the member removed or the role lowered, with the rights held before.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, after revoking a token or removing a member, restart the control plane to end requests under way, and check the audit log for writes after the change.",
+      "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-020",
+      "severity": "high",
+      "title": "A stranger could exhaust the server's memory with sign-ins never finished",
+      "allows": "The sign-in routes read a body of up to 4 MB without a time limit or a cap on how many at once. A stranger who sent many sign-ins, each short of its last byte, could make the control plane run out of memory and be killed, on the public address too.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, keep the public address off where you can (public.enabled), or limit connections to it in front of the server.",
+      "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-021",
+      "severity": "medium",
+      "title": "A refused request could write about 1 MB into the audit log",
+      "allows": "A member with any role, a viewer too, could send requests naming a very long app, each refused and each kept whole in the audit log, which can't be cut; and each read of the log answered all of it at once, so a few reads together could take gigabytes of the server's memory.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, watch the audit log's size (sheerglass audit), and revoke the token of a member whose refusals grow it.",
+      "affected": [{"from": "v0.15.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-022",
+      "severity": "low",
+      "title": "A short-lived token could make one that never expires",
+      "allows": "A token with an expiry, even a read-only one, could create a token of the same scopes with a later expiry or none, which kept working after the first one expired.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, list the tokens (sheerglass tokens) and revoke those made by a token rather than a sign-in that outlive it.",
+      "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-023",
+      "severity": "low",
+      "title": "Each refused sign-in was written to the audit log for good",
+      "allows": "Every refused sign-in, also from an address already limited, added an entry to the platform's audit log, which can't be cut. A stranger could grow the database without a bound and bury other entries.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, watch the size of the state database, and keep the public address off where you can (public.enabled).",
+      "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-024",
+      "severity": "low",
+      "title": "A stranger could read which release the server runs",
+      "allows": "On the public address, the documents served to anyone without a sign-in named releases, the newest of them the server's own, so a stranger could tell which published fixes the server lacked.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Nothing else to do.",
+      "affected": [{"from": "v0.19.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
     }
   ]
 }
