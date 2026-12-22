@@ -413,6 +413,73 @@ func TestPinnedSubnet(t *testing.T) {
 	if err != nil || n2.Network.ID != n.Network.ID {
 		t.Fatalf("network recreated on a label change (err %v)", err)
 	}
+	if got, want := n2.Network.Labels[labelPinned], v4+","+v6; got != want {
+		t.Errorf("network's %s = %q, want %q", labelPinned, got, want)
+	}
+
+	// The pin taken away: the network is made again, on a range Docker
+	// chooses, and says it pins nothing.
+	a.Networks[0].IPv4Subnet, a.Networks[0].IPv6Subnet = "", ""
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("apply without the pin: %v (events %q)", err, rep.Events)
+	}
+	n3, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{})
+	if err != nil || n3.Network.ID == n.Network.ID {
+		t.Fatalf("the pin taken away: network kept (err %v)", err)
+	}
+	for _, c := range n3.Network.IPAM.Config {
+		if c.Subnet.String() == v4 || c.Subnet.String() == v6 {
+			t.Errorf("the network still holds the pinned %s", c.Subnet)
+		}
+	}
+	if got := n3.Network.Labels[labelPinned]; got != "," {
+		t.Errorf("network's %s = %q, want \",\"", labelPinned, got)
+	}
+	if !e.inspect(web.Name).State.Running {
+		t.Error("web is not running on the network made again")
+	}
+	// Applied again: kept.
+	if _, err := e.d.Apply(e.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if n4, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{}); err != nil || n4.Network.ID != n3.Network.ID {
+		t.Fatalf("network made again on an unchanged apply (err %v)", err)
+	}
+}
+
+// TestPinOverTheNodesLinkRefused: a pinned subnet over an address of the
+// node's own link is refused before anything is made, read live.
+func TestPinOverTheNodesLinkRefused(t *testing.T) {
+	e := newEnv(t)
+	host, err := ReadHostNets(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nets, err := e.d.cli.NetworkList(e.ctx, client.NetworkListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridges := dockerBridges(nets.Items)
+	var link netip.Addr
+	for _, h := range host {
+		if h.Addr && !bridges[h.Iface] && h.Prefix.Addr().Is4() && h.Prefix.Addr().IsPrivate() && h.Prefix.Bits() == 32 {
+			link = h.Prefix.Addr()
+			break
+		}
+	}
+	if !link.IsValid() {
+		t.Skip("the node has no private IPv4 address of its own")
+	}
+	pin := netip.PrefixFrom(link, 30).Masked().String()
+	net := e.name("default")
+	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: net, IPv4Subnet: pin, Labels: e.labels(resolve.LabelNetwork, "default")}}}
+	if _, err := e.d.Apply(e.ctx, a); err == nil || !strings.Contains(err.Error(), "overlaps what the node uses") {
+		t.Fatalf("pin %s over the node's %s: err = %v", pin, link, err)
+	}
+	if _, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{}); err == nil {
+		t.Errorf("network %s made over the node's link", net)
+	}
 }
 
 func TestPortConflictNamesHolder(t *testing.T) {

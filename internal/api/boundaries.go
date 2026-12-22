@@ -49,14 +49,16 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org stri
 	for _, n := range nodes {
 		names[n.ID] = n.Name
 	}
-	box, ingID, err := s.boxIngress(ctx, tx)
+	box, _, err := s.boxIngress(ctx, tx)
 	if err != nil {
 		return "", err
 	}
+	// The edge subnet is refused on every node, not only the ingress node
+	// of now: the ingress may move to another node, and sg-edge with it.
 	edge, edgeErr := netip.ParsePrefix(box.Ingress.EdgeSubnet)
 	for _, nodeID := range slices.Sorted(maps.Keys(pins)) {
 		own := pins[nodeID]
-		if nodeID == ingID && edgeErr == nil {
+		if edgeErr == nil {
 			for _, p := range own {
 				if p.prefix.Overlaps(edge) {
 					return fmt.Sprintf("network %s pins %s, which overlaps the box's edge network (ingress.edge_subnet)", p.network, p.prefix), nil

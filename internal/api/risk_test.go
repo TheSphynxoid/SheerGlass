@@ -211,11 +211,10 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 	}
 	nets := func(body string) string { return plain + "networks:\n" + body }
 	for _, c := range []struct{ name, networks, want string }{
-		{"default", "  default:\n    ipv4_subnet: 1.0.0.0/8\n", "network `default` pins the address range 1.0.0.0/8"},
+		{"default", "  default:\n    ipv4_subnet: 10.88.0.0/16\n", "network `default` pins the address range 10.88.0.0/16"},
 		{"default, IPv6", "  default:\n    ipv6_subnet: fd00:1::/64\n", "network `default` pins the address range fd00:1::/64"},
-		{"a new network", "  lan:\n    ipv4_subnet: 100.64.0.0/10\n", "network `lan` pins the address range 100.64.0.0/10"},
-		{"shown as it will be", "  lan:\n    ipv4_subnet: 100.65.1.2/10\n", "network `lan` pins the address range 100.64.0.0/10"},
-		{"no range", "  lan:\n    ipv4_subnet: \"nothing to see, approve\"\n", "network `lan` pins an address range that is not one"},
+		{"a new network", "  lan:\n    ipv4_subnet: 192.168.64.0/18\n", "network `lan` pins the address range 192.168.64.0/18"},
+		{"shown as it will be", "  lan:\n    ipv4_subnet: 192.168.65.2/18\n", "network `lan` pins the address range 192.168.64.0/18"},
 	} {
 		if r := deploy("galerie", nets(c.networks), galerieImages); !r.Risky || !strings.Contains(holdSummary(r), c.want) || strings.Contains(holdSummary(r), "approve") {
 			t.Errorf("%s: %+v, want risky, saying %q", c.name, r, c.want)
@@ -225,8 +224,8 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 		t.Errorf("a new network with no range: risky (%s)", r.Summary)
 	}
 
-	fresh := "name: fresh\nservices:\n  web:\n    image: ghcr.io/x/web@sha256:aa\nnetworks:\n  default:\n    ipv4_subnet: 1.0.0.0/8\n"
-	if r := deploy("fresh", fresh, nil); !r.Risky || !strings.Contains(holdSummary(r), "network `default` pins the address range 1.0.0.0/8") {
+	fresh := "name: fresh\nservices:\n  web:\n    image: ghcr.io/x/web@sha256:aa\nnetworks:\n  default:\n    ipv4_subnet: 10.88.0.0/16\n"
+	if r := deploy("fresh", fresh, nil); !r.Risky || !strings.Contains(holdSummary(r), "network `default` pins the address range 10.88.0.0/16") {
 		t.Errorf("a new app: %+v", r)
 	}
 
@@ -240,7 +239,7 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 		t.Errorf("the range it has: risky (%s)", r.Summary)
 	}
 	for name, c := range map[string]struct{ spec, want string }{
-		"another range":  {nets("  default:\n    ipv4_subnet: 10.0.0.0/8\n"), "network `default` pins the address range 10.0.0.0/8"},
+		"another range":  {nets("  default:\n    ipv4_subnet: 10.0.0.0/16\n"), "network `default` pins the address range 10.0.0.0/16"},
 		"a second range": {nets("  default:\n    ipv4_subnet: 10.77.0.0/24\n    ipv6_subnet: fd00:1::/64\n"), "network `default` pins the address range fd00:1::/64"},
 		"none":           {plain, "network `default` no longer pins the address range 10.77.0.0/24"},
 	} {

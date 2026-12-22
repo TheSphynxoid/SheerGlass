@@ -354,7 +354,13 @@ code:
   organisation still uses the node; `TestDeployRechecksGrantInTx` refuses
   a deploy whose grant went away mid-way;
   `TestOverlappingSubnetAcrossOrgsRefused` refuses a pinned subnet over
-  another organisation's network or `sg-edge`, naming neither;
+  another organisation's network or `sg-edge` (on any node), naming neither;
+  `TestPinnedSubnetStaysPrivate` (`internal/spec`) keeps a pin to a private
+  range of a bridge's size; `TestPinNeverTakesWhatTheNodeUses` (the Docker
+  driver) refuses one over what the node uses, read live before the network
+  is made (its addresses, links and routes of every table, its other
+  networks, the control plane's address), and `TestDroppedPinMakesTheNetworkAgain`
+  makes a network again once its pin is taken away;
   `TestPSJSONHasOnlyTableFields` keeps `ps --json` to the table's fields.
 - `internal/api` guards the config hashes, which decide whether a container is
   made again. They are keyed, but a container keeps the text it was made with

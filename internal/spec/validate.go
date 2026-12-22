@@ -66,6 +66,18 @@ func (a *App) Validate(sizes []string) error {
 		if !nameRe.MatchString(n) {
 			add("network name %q must match %s", n, nameRe)
 		}
+		nw := a.Networks[n]
+		for _, sub := range []struct {
+			s  string
+			v6 bool
+		}{{nw.IPv4Subnet, false}, {nw.IPv6Subnet, true}} {
+			if sub.s == "" {
+				continue
+			}
+			if why := checkSubnet(sub.s, sub.v6); why != "" {
+				add("network %q: %s", n, why)
+			}
+		}
 	}
 	if a.Source != "" && a.Source != SourceFile && a.Source != SourceDashboardOnly {
 		add("source %q must be %q or %q", a.Source, SourceFile, SourceDashboardOnly)

@@ -206,6 +206,8 @@ func runRun(args []string) error {
 	// What the driver made and was told, kept with the node's state.
 	rt.RecordFile = filepath.Join(cfg.StateDir, "containers.json")
 	rt.Logf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
+	// No pinned subnet may hold the control plane's address.
+	rt.ControlPlane = docker.LookupControlPlane(cfg.Server)
 	c, err := newClient(cfg, tok, "", os.Stderr)
 	if err != nil {
 		return fmt.Errorf("run: %w", err)

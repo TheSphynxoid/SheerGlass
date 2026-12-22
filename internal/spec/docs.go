@@ -83,8 +83,8 @@ func FieldDocs() map[string]string {
 
 		"networks":               "Private networks that services use to talk to each other.",
 		"networks.*":             "One private network.",
-		"networks.*.ipv4_subnet": "The range of IPv4 addresses the network hands out, like 172.28.0.0/24.",
-		"networks.*.ipv6_subnet": "The range of IPv6 addresses the network hands out.",
+		"networks.*.ipv4_subnet": "The range of IPv4 addresses the network hands out, like 172.28.0.0/24: a private range (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), a /16 or narrower, that no address, route or other network of the node overlaps.",
+		"networks.*.ipv6_subnet": "The range of IPv6 addresses the network hands out: a private range (fc00::/7, not Tailscale's fd7a:115c:a1e0::/48), a /48 or narrower, that no address, route or other network of the node overlaps.",
 	}
 }
 

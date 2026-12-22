@@ -70,6 +70,13 @@ type Driver struct {
 	// login's access to an image the node already has before using it.
 	// Nil, or an error for a pull of the box's own, fall back to AuthFile.
 	PullLogin func(ctx context.Context, ref, org string) (l *model.RegistryAuth, own bool, err error)
+	// HostNets reads what the node uses (its addresses and routes), live,
+	// before a network with a pinned subnet is made (pinned.go). New sets
+	// ReadHostNets; nil (tests) checks none.
+	HostNets func(ctx context.Context) ([]HostNet, error)
+	// ControlPlane is the control plane's addresses, which no pinned subnet
+	// may hold. Nil: none is known.
+	ControlPlane func(ctx context.Context) ([]netip.Addr, error)
 
 	// accessMu guards ownOrgs (organisations the control plane said own
 	// the node's login) and checked (org and image pairs whose access was
@@ -125,6 +132,7 @@ func New(dataRoot string) (*Driver, error) {
 	}
 	d := newDriver(cli, dataRoot)
 	d.AuthFile = DefaultRegistryAuthFile
+	d.HostNets = ReadHostNets
 	return d, nil
 }
 
@@ -796,8 +804,22 @@ func (d *Driver) adoptable(ctx context.Context, id string, c model.Container) (b
 // planNetworks decides which wanted networks to create or recreate. A
 // managed network is recreated only when its pinned subnets or IPv6 setting
 // differ, and never while a container SheerGlass does not manage uses it.
+//
+// A network that pins a subnet is made only over a range the node does not
+// use (checkPin, against what the node uses read now). A network whose pin
+// was taken away is made again (pinsDropped, takesNodeLink).
 func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, nets []network.Summary) ([]netPlan, error) {
 	var out []netPlan
+	var uses *nodeUses
+	var usesErr error
+	read := false
+	readUses := func() (*nodeUses, error) {
+		if !read {
+			uses, usesErr = d.readNodeUses(ctx, nets)
+			read = true
+		}
+		return uses, usesErr
+	}
 	for _, spec := range specs {
 		for _, s := range []string{spec.IPv4Subnet, spec.IPv6Subnet} {
 			if s == "" {
@@ -820,8 +842,26 @@ func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, ne
 				p.existing = &nets[i]
 			}
 		}
-		if p.existing != nil && !networkMatches(spec, p.existing.Network) {
-			p.recreate = true
+		if p.existing != nil {
+			ex := p.existing.Network
+			p.recreate = !networkMatches(spec, ex) || pinsDropped(spec, ex)
+			if _, labelled := ex.Labels[labelPinned]; !p.recreate && !labelled && spec.IPv4Subnet == "" && spec.IPv6Subnet == "" {
+				// Made before the label: when unsure, it is kept.
+				if u, err := readUses(); err == nil && takesNodeLink(ex, u) {
+					p.recreate = true
+				}
+			}
+		}
+		if (p.existing == nil || p.recreate) && (spec.IPv4Subnet != "" || spec.IPv6Subnet != "") {
+			u, err := readUses()
+			if err != nil {
+				return nil, fmt.Errorf("network %s: pinned range %s: %w", spec.Name, strings.Trim(pinnedLabel(spec), ","), err)
+			}
+			if err := checkPin(spec, nets, u); err != nil {
+				return nil, err
+			}
+		}
+		if p.recreate {
 			users, err := d.networkUsers(ctx, p.existing)
 			if err != nil {
 				return nil, err
@@ -905,7 +945,9 @@ func (d *Driver) dropNetwork(ctx context.Context, n *network.Summary, managed ma
 }
 
 func (d *Driver) createNetwork(ctx context.Context, spec model.NetworkSpec) error {
-	opts := client.NetworkCreateOptions{Driver: "bridge", Labels: withLabels(spec.Labels, d.Selector)}
+	labels := withLabels(spec.Labels, d.Selector)
+	labels[labelPinned] = pinnedLabel(spec)
+	opts := client.NetworkCreateOptions{Driver: "bridge", Labels: labels}
 	ipam := &network.IPAM{}
 	for _, s := range []string{spec.IPv4Subnet, spec.IPv6Subnet} {
 		if s != "" {
