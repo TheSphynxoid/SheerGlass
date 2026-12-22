@@ -76,3 +76,25 @@ func TestRepeatedKey(t *testing.T) {
 		}
 	}
 }
+
+// MaxDepth arrays and objects one inside another are read; one more is
+// refused, by Check and by RepeatedKey alike.
+func TestDepthIsBounded(t *testing.T) {
+	nest := func(n int) string {
+		return strings.Repeat(`[{"a":`, n/2) + "1" + strings.Repeat("}]", n/2)
+	}
+	if err := Check([]byte(nest(MaxDepth)), nil); err != nil {
+		t.Errorf("%d deep: %v", MaxDepth, err)
+	}
+	if err := Check([]byte(nest(MaxDepth+2)), nil); err == nil || !strings.Contains(err.Error(), "nests") {
+		t.Errorf("%d deep: %v", MaxDepth+2, err)
+	}
+	deep := strings.Repeat("[", MaxDepth) + `{"k":1,"k":2}` + strings.Repeat("]", MaxDepth)
+	if k, ok := RepeatedKey([]byte(deep)); ok {
+		t.Errorf("RepeatedKey read past the depth: %q", k)
+	}
+	within := strings.Repeat("[", MaxDepth-1) + `{"k":1,"k":2}` + strings.Repeat("]", MaxDepth-1)
+	if _, ok := RepeatedKey([]byte(within)); !ok {
+		t.Error("RepeatedKey missed a key within the depth")
+	}
+}

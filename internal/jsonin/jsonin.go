@@ -28,6 +28,14 @@ import (
 // the body.
 const maxKeyShown = 64
 
+// MaxDepth is how many arrays and objects a value may hold one inside
+// another. No body SheerGlass takes comes near it; past it the value is
+// refused before anything else reads it, so what a body costs to check
+// stays a small multiple of its size.
+const MaxDepth = 64
+
+var errTooDeep = refuse("the JSON nests arrays and objects more than %d deep", MaxDepth)
+
 // Error is a refusal of what was sent, worded for whoever sent it.
 type Error struct{ msg string }
 
@@ -65,7 +73,7 @@ func Decode(data []byte, v any) error {
 func Check(data []byte, t reflect.Type) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if err := walk(dec, t); err != nil {
+	if err := walk(dec, t, 0); err != nil {
 		return err
 	}
 	if _, err := dec.Token(); err != io.EOF {
@@ -80,7 +88,8 @@ func Check(data []byte, t reflect.Type) error {
 // type. Only directly inside the top object's own "env", a map of
 // environment variables, do keys that differ in case stand apart:
 // http_proxy and HTTP_PROXY are two variables. It reads data's first JSON
-// value only, and reports nothing from where that is not JSON.
+// value only, and reports nothing from where that is not JSON or nests
+// deeper than MaxDepth (Decode refuses both).
 func RepeatedKey(data []byte) (string, bool) {
 	type level struct {
 		keys   map[string]bool // nil for an array
@@ -110,6 +119,12 @@ func RepeatedKey(data []byte) (string, bool) {
 				top.keys[same] = true
 				top.isName = false
 				continue
+			}
+		}
+		switch tok {
+		case json.Delim('{'), json.Delim('['):
+			if len(open) >= MaxDepth {
+				return "", false
 			}
 		}
 		switch tok {
@@ -172,8 +187,8 @@ func opaque(t reflect.Type) bool {
 }
 
 // walk reads one JSON value from dec, checking its keys as a value of type
-// t takes them.
-func walk(dec *json.Decoder, t reflect.Type) error {
+// t takes them; depth is how many arrays and objects hold it.
+func walk(dec *json.Decoder, t reflect.Type, depth int) error {
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -188,15 +203,21 @@ func walk(dec *json.Decoder, t reflect.Type) error {
 		return refuse("not valid JSON")
 	}
 	switch tok {
+	case json.Delim('{'), json.Delim('['):
+		if depth >= MaxDepth {
+			return errTooDeep
+		}
+	}
+	switch tok {
 	case json.Delim('{'):
-		return walkObject(dec, t)
+		return walkObject(dec, t, depth+1)
 	case json.Delim('['):
 		var elem reflect.Type
 		if t != nil && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) {
 			elem = t.Elem()
 		}
 		for dec.More() {
-			if err := walk(dec, elem); err != nil {
+			if err := walk(dec, elem, depth+1); err != nil {
 				return err
 			}
 		}
@@ -207,7 +228,7 @@ func walk(dec *json.Decoder, t reflect.Type) error {
 	return nil
 }
 
-func walkObject(dec *json.Decoder, t reflect.Type) error {
+func walkObject(dec *json.Decoder, t reflect.Type, depth int) error {
 	var fields map[string]reflect.Type // a struct's, by their exact names
 	var folded map[string]string       // a struct's names, by Fold
 	var elem reflect.Type
@@ -250,7 +271,7 @@ func walkObject(dec *json.Decoder, t reflect.Type) error {
 			}
 			valueType = ft
 		}
-		if err := walk(dec, valueType); err != nil {
+		if err := walk(dec, valueType, depth); err != nil {
 			return err
 		}
 	}

@@ -1,9 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"go/ast"
+	"io"
+	"net/http"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -94,5 +99,39 @@ func TestAnswerErrorsAreCut(t *testing.T) {
 			}
 			return true
 		})
+	}
+}
+
+// A body that nests arrays and objects deeper than any request does is
+// refused before anything reads it further, by a stranger's route too, and
+// its check costs a small multiple of its size: no stack grows with it
+// (a goroutine past 16 MiB of stack would end the test binary) and little
+// is allocated.
+func TestNestingIsBounded(t *testing.T) {
+	f := newFixture(t, time.Second)
+	old := debug.SetMaxStack(16 << 20)
+	defer debug.SetMaxStack(old)
+	for what, body := range map[string][]byte{
+		"arrays":  bytes.Repeat([]byte("["), MaxBody),
+		"objects": bytes.Repeat([]byte(`{"account":`), MaxBody/11),
+		"in a field": append([]byte(`{"account":"x","password":`),
+			bytes.Repeat([]byte("["), MaxBody-40)...),
+	} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		res, err := http.Post(f.http.URL+"/v1/signin", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		runtime.ReadMemStats(&after)
+		if res.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), "nests") {
+			t.Errorf("%s: %d %.200s", what, res.StatusCode, raw)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > 16*uint64(len(body)) {
+			t.Errorf("%s: %d MiB allocated for a body of %d MiB", what, n>>20, len(body)>>20)
+		}
 	}
 }
