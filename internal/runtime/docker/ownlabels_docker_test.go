@@ -3,8 +3,10 @@
 package docker
 
 import (
+	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
@@ -85,7 +87,7 @@ func TestImageRunLabelsDocker(t *testing.T) {
 	}
 }
 
-// An apply that does not get through (an image that can't be pulled)
+// An apply that does not get through (a host port another container holds)
 // removes the containers of an app the assignment no longer has anything
 // of (one moved off the node), and nothing of an app that stays: a service
 // renamed in the same apply keeps its old container serving, as its
@@ -105,15 +107,18 @@ func TestFailedApplyRetiresOldCopiesDocker(t *testing.T) {
 		t.Fatal(err)
 	}
 	webID := e.inspect(web.Name).ID
-	// web is renamed frontend; wiki moved away; an image of the assignment can't
-	// be pulled.
+	// web is renamed frontend; wiki moved away; a port of the assignment is
+	// held by a container SheerGlass does not manage.
 	frontend := web
 	frontend.Name, frontend.Labels = e.name("frontend"), e.labels(resolve.LabelService, "frontend")
-	broken := model.Container{Name: e.name("crm"), Image: "127.0.0.1:1/sgtest-none:" + e.id, Cmd: []string{"true"},
-		Labels: other("c"+e.id, "crm"), CPUs: 0.5, MemoryMB: 64, ConfigHash: "c1"}
+	port := 20000 + int(time.Now().UnixNano()%10000)
+	e.unlabeled(e.name("holder"), fmt.Sprintf("127.0.0.1:%d->80", port))
+	broken := model.Container{Name: e.name("crm"), Image: plainImage, Cmd: []string{"sleep", "3600"},
+		Labels: other("c"+e.id, "crm"), CPUs: 0.5, MemoryMB: 64, ConfigHash: "c1",
+		Ports: []model.PortBinding{{HostIP: "127.0.0.1", HostPort: port, ContainerPort: 80}}}
 	rep, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{broken, frontend}})
 	if err == nil {
-		t.Fatal("the apply of an image that can't be pulled succeeded")
+		t.Fatal("the apply of a port another container holds succeeded")
 	}
 	if e.exists(wiki.Name) {
 		t.Errorf("%s, of an app no longer on the node, still runs after the failed apply", wiki.Name)

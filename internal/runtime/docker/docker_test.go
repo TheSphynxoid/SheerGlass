@@ -500,7 +500,9 @@ func TestKeptPinOverWhatTheNodeTookIsReported(t *testing.T) {
 }
 
 // TestPinOverTheNodesLinkRefused: a pinned subnet over an address of the
-// node's own link is refused before anything is made, read live.
+// node's own link is refused before anything is made, read live: the
+// network is not made, its app is held back with why, and the range is
+// reported in conflict.
 func TestPinOverTheNodesLinkRefused(t *testing.T) {
 	e := newEnv(t)
 	host, err := ReadHostNets(e.ctx)
@@ -524,9 +526,19 @@ func TestPinOverTheNodesLinkRefused(t *testing.T) {
 	}
 	pin := netip.PrefixFrom(link, 30).Masked().String()
 	net := e.name("default")
-	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: net, IPv4Subnet: pin, Labels: e.labels(resolve.LabelNetwork, "default")}}}
-	if _, err := e.d.Apply(e.ctx, a); err == nil || !strings.Contains(err.Error(), "overlaps what the node uses") {
-		t.Fatalf("pin %s over the node's %s: err = %v", pin, link, err)
+	web := e.web("h1")
+	web.Networks = []string{net}
+	a := &model.Assignment{Containers: []model.Container{web},
+		Networks: []model.NetworkSpec{{Name: net, IPv4Subnet: pin, Labels: e.labels(resolve.LabelNetwork, "default")}}}
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil || !strings.Contains(rep.Held[web.Name], "overlaps what the node uses") {
+		t.Fatalf("pin %s over the node's %s: err = %v, held %q", pin, link, err, rep.Held)
+	}
+	if !slices.Contains(rep.NetworkConflicts, runtime.NetworkConflict{Network: net, Range: pin}) {
+		t.Errorf("conflicts %+v", rep.NetworkConflicts)
+	}
+	if e.exists(web.Name) {
+		t.Errorf("%s made on a refused network", web.Name)
 	}
 	if _, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{}); err == nil {
 		t.Errorf("network %s made over the node's link", net)
@@ -661,11 +673,11 @@ func TestErrorsNeverIncludeEnv(t *testing.T) {
 	c.Image = "busybox:sheerglass-no-such-tag-" + e.id
 	c.Env = map[string]string{"DATABASE_URL": "postgres://u:" + sentinel + "@db/x"}
 	rep, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}})
-	if err == nil {
-		t.Fatal("apply of a missing image succeeded")
+	if err != nil || rep.Held[c.Name] == "" {
+		t.Fatalf("apply of a missing image: err %v, held %q; want its app held back", err, rep.Held)
 	}
-	t.Logf("error: %v", err)
-	if strings.Contains(err.Error(), sentinel) || strings.Contains(fmt.Sprintf("%+v", rep), sentinel) {
+	t.Logf("held: %v", rep.Held[c.Name])
+	if strings.Contains(rep.Held[c.Name], sentinel) || strings.Contains(fmt.Sprintf("%+v", rep), sentinel) {
 		t.Fatalf("env value leaked: err %q report %+v", err, rep)
 	}
 }
