@@ -46,16 +46,11 @@ func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []
 			return nil, nil, nil, fmt.Errorf("telemetry: no image for %s (telemetry.images.%s)", k, k)
 		}
 	}
-	// sg-otel joins every app network on the node, and Docker's DNS answers
-	// a short name from the network whose name sorts first: the stores are
-	// named with their network (<name>.sg-telemetry), which only a container
-	// on sg-telemetry answers to. An app's alias has no dot.
-	vmURL := "http://" + VMName + "." + Network + ":" + strconv.Itoa(VMHTTPPort)
-	vlURL := "http://" + VLName + "." + Network + ":" + strconv.Itoa(VLHTTPPort)
 	appNets = slices.Clone(appNets)
 	slices.SortFunc(appNets, func(a, b AppNet) int { return strings.Compare(a.Name, b.Name) })
 	appNets = slices.CompactFunc(appNets, func(a, b AppNet) bool { return a == b })
 	socket := SocketForCollector(cfg, agentStats)
+	vmURL, vlURL := storeURLs(!socket)
 	otelConf, err := CollectorConfig(node, vmURL, vlURL, appNets, socket)
 	if err != nil {
 		return nil, nil, nil, err
@@ -115,6 +110,22 @@ func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []
 	}
 	tel := model.NetworkSpec{Name: Network, Labels: labels(resolve.LabelNetwork, "telemetry")}
 	return cs, []model.NetworkSpec{tel}, vols, nil
+}
+
+// storeURLs are the stores' addresses in sg-otel's config. sg-otel joins
+// every app network on the node, and Docker's DNS answers a short name from
+// the network whose name sorts first, so the stores are named with their
+// network (<name>.sg-telemetry), which only a container on sg-telemetry
+// answers to: an app's alias has no dot, nor a name beginning with sg-
+// (spec.IsPlatformName). Where sg-otel keeps what it had before v0.20.0
+// (the Docker socket: an older agent, or the operator's choice), qualified
+// is false and so are the names, so that nothing is recreated.
+func storeURLs(qualified bool) (vm, vl string) {
+	vmHost, vlHost := VMName, VLName
+	if qualified {
+		vmHost, vlHost = VMName+"."+Network, VLName+"."+Network
+	}
+	return "http://" + vmHost + ":" + strconv.Itoa(VMHTTPPort), "http://" + vlHost + ":" + strconv.Itoa(VLHTTPPort)
 }
 
 // SocketForCollector reports whether sg-otel gets the Docker socket: for an

@@ -98,7 +98,7 @@
       "severity": "high",
       "title": "An app could take the name of a platform container and receive other apps' logs",
       "allows": "Whoever could deploy an app to the node that runs telemetry, in any organisation it serves, could give a service or a resource the name of one of SheerGlass's own containers (sg-victorialogs, for one). The log collector, which joins every app's network, could then reach that app in place of the log store: from its next restart it sent the app the log lines of every app and organisation on the node, which no longer reached their own logs.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. The collector then reaches the stores by names no app can take, and a service or resource whose name begins with sg- is refused: check each app's sheerglass.yaml for one and rename it before its next deploy. Until then, grant the telemetry node only to organisations whose deployers you trust.",
+      "do": "Upgrade the server and every node's agent to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. A service or resource whose name begins with sg- is then refused, and the collector reaches the stores by names no app can take (unless telemetry.collector_docker_socket keeps its socket): rename any such service or resource before its next deploy. Until then, grant the telemetry node only to organisations whose deployers you trust.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"

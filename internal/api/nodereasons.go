@@ -174,7 +174,7 @@ var dockerReasons = []dockerReason{
 		say: said("A network's address range is not valid."), whole: said("the address range of a network in it is not valid.")},
 	{name: "pinned range used on the node", strength: isExact, match: re(`^network \S+: pinned range \S+ overlaps what the node uses`),
 		say:   said("A network pins an address range that the node already uses: an address or route of the node, another network, or the control plane's address. Pin another range, or none."),
-		whole: said("a network in it pins an address range that the node already uses: an address or route of the node, another network, or the control plane's address.")},
+		whole: said("a network in it pins an address range that the node already uses: one of its addresses or routes, a network it has, or the control plane's address.")},
 	{name: "node's ranges unread", strength: isExact, match: re(`^network \S+: pinned range \S+: the (node's addresses and routes|control plane's address) can't be`),
 		say:   said("The node could not read the addresses and routes it uses, so a network that pins an address range was not made." + journalSays),
 		whole: said("the node could not read the addresses and routes it uses, so a network in it that pins an address range was not made." + journalSays)},

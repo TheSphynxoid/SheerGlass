@@ -544,7 +544,14 @@ func TestScopedMethodsAnswerAnAppOutsideAsUnknown(t *testing.T) {
 			_, err := svc.CheckBackup(ctx, ada, BackupRunRequest{App: app, Resource: "db"})
 			return err
 		},
-		"Import": func(app string) error { _, err := svc.Import(ctx, ada, app, "db", pgImportReq); return err },
+		// An import from a container needs the operator flag
+		// (TestImportFromNodeSourcesOnlyForOperators), which widens no scope.
+		"Import": func(app string) error {
+			op := ada
+			op.Operator = true
+			_, err := svc.Import(ctx, op, app, "db", pgImportReq)
+			return err
+		},
 		"Logs": func(app string) error {
 			rc, err := svc.Logs(ctx, ada, app, "", time.Minute, false)
 			if err == nil {

@@ -35,7 +35,7 @@ func TestSocketGoesWithTheAgent(t *testing.T) {
 		!strings.Contains(string(b.Files[0].Content), "docker_stats") {
 		t.Errorf("an old agent's sg-otel: %+v", b.Mounts)
 	}
-	want, _ := CollectorConfig("box", "http://"+VMName+"."+Network+":8428", "http://"+VLName+"."+Network+":9428", nets, true)
+	want, _ := CollectorConfig("box", "http://"+VMName+":8428", "http://"+VLName+":9428", nets, true)
 	if string(before[OtelName].Files[0].Content) != string(want) {
 		t.Error("an old agent's collector config changed")
 	}

@@ -333,7 +333,9 @@ code:
   name of the code and the platform's builders and tries each as a service
   and as a resource. A platform container on an app's network reaches
   another by a name no app can take: sg-otel names the stores
-  `<name>.sg-telemetry` (`TestCollectorReachesStoresOnTheirNetwork`).
+  `<name>.sg-telemetry` (`TestCollectorReachesStoresOnTheirNetwork`), where
+  its config changes anyway (an agent that measures the containers, without
+  the socket); one that keeps the socket keeps its config as it was.
   `TestUpgradeRecreatesNothing` runs migration 0021 over a v0.15.3
   database and the first composition after it: every node gets the
   assignment it had, and an unchanged redeploy recreates nothing.

@@ -973,8 +973,11 @@ listed.
   carries the label.
 - **A service or resource named `sg-...` before v0.20.0 keeps that name on
   the node until its app is deployed again**, when the deploy is refused
-  until it is renamed. Fix: compose a stored fragment without such an
-  alias, or list such apps in `sheerglass platform status`.
+  until it is renamed; and sg-otel names the stores by their short names
+  where it keeps the Docker socket (an agent before v0.20.0, or
+  `telemetry.collector_docker_socket`), so that it is not recreated. Fix:
+  compose a stored fragment without such an alias, or list such apps in
+  `sheerglass platform status`.
 
 - **Still to come from the old A2 plan's Task 12.** Per-organisation
   quotas (apps, nodes, members, disk), an operator's emergency actions on

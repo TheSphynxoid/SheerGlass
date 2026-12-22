@@ -435,8 +435,7 @@ func TestPlatform(t *testing.T) {
 	if !slices.Equal(otel.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 24224, ContainerPort: 24224}}) {
 		t.Errorf("sg-otel ports = %+v", otel.Ports)
 	}
-	// Platform names the stores with their network (TestCollectorReachesStoresOnTheirNetwork).
-	want, _ := CollectorConfig("box", "http://sg-victoriametrics.sg-telemetry:8428", "http://sg-victorialogs.sg-telemetry:9428", []AppNet{galerie, shop}, true)
+	want, _ := CollectorConfig("box", vmURL, vlURL, []AppNet{galerie, shop}, true)
 	if len(otel.Files) != 1 || otel.Files[0].Path != ConfigPath || otel.Files[0].Reload || !bytes.Equal(otel.Files[0].Content, want) {
 		t.Errorf("sg-otel files = %+v", otel.Files)
 	}
@@ -781,11 +780,13 @@ func TestSeriesErrorHidesBody(t *testing.T) {
 // TestCollectorReachesStoresOnTheirNetwork: sg-otel joins every app network
 // on the node, and Docker's DNS answers a short name from whichever network
 // sorts first, so an app's alias could stand in for a store. The collector
+// of an agent that measures the containers (stats=1, v0.20.0 and later)
 // names each store with its network (name.network), which no app's alias
-// can take.
+// can take. One that keeps the Docker socket keeps its config as it was
+// (TestSocketGoesWithTheAgent), so that nothing is recreated.
 func TestCollectorReachesStoresOnTheirNetwork(t *testing.T) {
 	shop := AppNet{Name: "sg-aa-shop-default", Org: "acme", App: "shop"}
-	cs, _, _, err := Platform(telConf, "default", "d-1", "box", []AppNet{shop}, false)
+	cs, _, _, err := Platform(telConf, "default", "d-1", "box", []AppNet{shop}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
