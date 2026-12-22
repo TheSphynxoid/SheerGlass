@@ -644,15 +644,14 @@ func TestHoldShowsMaskedDestination(t *testing.T) {
 }
 
 // A summary says what will happen in words and never carries a value of a
-// secret field.
+// secret field. (A run's env is the agent's own, not a secret: its approval
+// shows it, TestAgentRunShowsItsEnv.)
 func TestSummariesCarryNoValues(t *testing.T) {
 	f := runnableGalerie(t)
 	acc := putMember(t, f.st, org, "vera", RoleAdmin, false)
 	a := agentOf(acc.ID)
 	const v = "zx-secret-value-9"
 	reqs := map[string]HeldRequest{
-		"StartRun": held(t, "POST", "POST /v1/apps/{app}/runs", map[string]string{"app": "galerie"}, nil,
-			RunRequest{Service: "api", Image: "x/y:1", Command: []string{"sh"}, Env: map[string]string{"K": v}}),
 		"SetSecret":         held(t, "PUT", "PUT /v1/apps/{app}/secrets/{name}", map[string]string{"app": "_platform", "name": "N"}, nil, ValueRequest{Value: v}),
 		"SetPlatformSecret": held(t, "PUT", "PUT /v1/platform/secrets/{name}", map[string]string{"name": "TUNNEL_TOKEN"}, nil, ValueRequest{Value: v}),
 		"SaveSettings": held(t, "PUT", "PUT /v1/settings", nil, nil,
