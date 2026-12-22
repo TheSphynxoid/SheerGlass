@@ -12,9 +12,11 @@ import (
 
 // The redaction of other tools' error text (restic, the Postgres tools,
 // rsync) at its intake (nodetext.go), before it is stored, audited or put in
-// a notification. It is redacted once and before any cut: a cut first could
-// leave a secret's prefix that no longer matches. Docker's messages are not
-// redacted but replaced (classify).
+// a notification, and outside any transaction. It is redacted once and
+// before the cut to maxRunError: a cut first could leave a secret's prefix
+// that no longer matches. What is read of it is bounded (maxToolTextRead),
+// and the start of a secret that that bound cuts is taken out too
+// (redact.Set). Docker's messages are not redacted but replaced (classify).
 //
 // What is removed is the values the vault holds then, as they are: a value
 // replaced or deleted since, and one in another form (base64, URL- or

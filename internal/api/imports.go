@@ -429,12 +429,57 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 	if !readJSON(w, r, &in) {
 		return
 	}
-	res := in.ImportResult
-	var refused string
 	node := s.nodeScope(p)
-	err := s.st.Tx(ctx, func(tx *store.Store) error {
+	// The node's error is worded before the transaction, for the import's
+	// organisation and app as read then (reading and redacting it takes
+	// time, and the transaction holds the store's writer for every
+	// organisation). Should they change before the transaction, it is
+	// worded again; after importWordings tries the node is told to send it
+	// again.
+	for range importWordings {
+		res := in.ImportResult
+		var org, app string
+		if ir, err := nodeImportRow(ctx, node, res.RequestID); err == nil {
+			org, app = ir.org, ir.app
+			res.Error = s.takeToolText(ctx, s.eventScope(ir.org, nil), ir.app, in.Error)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			internalError(w, err)
+			return
+		}
+		refused, again, err := s.recordImportResult(ctx, p, node, res, org, app)
+		switch {
+		case err != nil:
+			internalError(w, err)
+		case again:
+			continue
+		case refused != "":
+			writeError(w, http.StatusBadRequest, refused)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
+	writeError(w, http.StatusConflict, "the import changed while its result was taken: send it again")
+}
+
+// importWordings is how often an import result is worded before the node is
+// told to send it again.
+const importWordings = 3
+
+// recordImportResult records res, whose error was worded for the import of
+// organisation org and app app ("" when no import was found then), in one
+// transaction. It answers why the result is refused ("" when it is not),
+// and again when the import is no longer org's app's: res must be worded
+// again.
+func (s *Server) recordImportResult(ctx context.Context, p principal, node *store.NodeScoped, res ImportResult,
+	org, app string) (refused string, again bool, err error) {
+	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		nc := node.In(tx)
 		ir, err := nodeImportRow(ctx, nc, res.RequestID)
+		if err == nil && (ir.org != org || ir.app != app) {
+			again = true
+			return nil
+		}
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			refused = fmt.Sprintf("no import %q", res.RequestID)
@@ -467,7 +512,6 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			res.Snapshot = ""
 		}
 		res.App = ir.app // stored, and shown, under the app's name
-		res.Error = s.takeToolText(ctx, s.eventScope(ir.org, tx), ir.app, in.Error)
 		raw, err := json.Marshal(res)
 		if err != nil {
 			return err
@@ -500,15 +544,7 @@ func (s *Server) handleImportResult(w http.ResponseWriter, r *http.Request, p pr
 			Target: ir.app + "/" + ir.resource, App: ir.app, Data: data})
 		return err
 	})
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	if refused != "" {
-		writeError(w, http.StatusBadRequest, refused)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return refused, again, err
 }
 
 // pendingImports lists the imports of nc's node not yet reported (at

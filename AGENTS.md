@@ -685,7 +685,12 @@ code:
   converted, printed, encoded or stored (`TestOutsideTextIsOpaque`,
   `TestOutsideTextNeverPrints`, `TestOutsideTextNotStored`).
   `TestOutsideTextReadOnlyAtIntake` keeps the intake the only file that
-  reads one, or the header a refusal comes in.
+  reads one, or the header a refusal comes in. A node's text is read and
+  worded before any transaction, within a budget, on every node route:
+  `TestNoNodeTextInATransaction` follows every node handler to its
+  transactions and fails on one that reaches `outsideText`'s `raw` or the
+  redaction, and `TestToolTextReadIsBounded` keeps what is read of a tool's
+  error to its first `maxToolTextRead` bytes.
   `TestNodeBodiesHoldNoFreeText` follows the node handlers to what they
   decode and fails on any other text a node sends until it is listed with
   the check that keeps free text out (`plainNodeStrings`), on any header or

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
@@ -643,11 +644,27 @@ var (
 	driverSays = re(`^(\S+ exited with code \d+|container is not (managed by sheerglass|running)|container \S+ is managed by sheerglass|container (is managed by sheerglass|has no config)|container name "|container "[^"]*" is managed|empty command|"[^"]*" is not allowed)`)
 )
 
+// maxToolTextRead is how much of a tool's error text is read: its first
+// 16 KiB, of which the first maxRunError bytes are kept once redacted. The
+// redaction's cost grows with the text times the secrets' forms, so what is
+// read is bounded whatever the node sends.
+const maxToolTextRead = 16 << 10
+
 // takeToolText is the error of a backup, a check or an import about app
 // (see redactError), redacted and then cut to maxRunError. One that quotes
-// Docker is replaced as a whole by the reason.
+// Docker is replaced as a whole by the reason. Only its first
+// maxToolTextRead bytes are read: the redaction takes out the start of a
+// secret that a cut leaves at the end (redact.Set). It is called outside
+// any transaction (TestNoNodeTextInATransaction).
 func (s *Service) takeToolText(ctx context.Context, sc *store.Scoped, app string, raw outsideText) string {
 	text := raw.raw()
+	if len(text) > maxToolTextRead {
+		cut := maxToolTextRead
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut]
+	}
 	for rest := text; ; {
 		at := inContainer.FindStringIndex(rest)
 		if at == nil {

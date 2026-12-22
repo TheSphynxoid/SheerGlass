@@ -42,19 +42,21 @@ const auditSelfActor = "sheerglass"
 // it: backup.failed for any failed run, else backup.ok for backups and
 // backup.check for checks. It raises the run's event in the same
 // transaction (raiseBackup). The run's error, why, goes through
-// takeToolText before any of that. self marks the control plane's own run, whose
-// event is the box's.
+// takeToolText before any of that, outside the transaction: reading and
+// redacting it takes time, and the transaction holds the store's writer for
+// every organisation. self marks the control plane's own run, whose event
+// is the box's.
 func (s *Service) recordRun(ctx context.Context, org, actor string, r BackupResult, why outsideText, self bool,
 	put func(tx *store.Store, run store.BackupRun, requestID string) error) error {
 	if r.At.IsZero() {
 		r.At = time.Now()
 	}
+	about := r.App
+	if self {
+		about = "" // the box's own: no app's secrets
+	}
+	r.Error = s.takeToolText(ctx, s.eventScope(org, nil), about, why)
 	return s.st.Tx(ctx, func(tx *store.Store) error {
-		about := r.App
-		if self {
-			about = "" // the box's own: no app's secrets
-		}
-		r.Error = s.takeToolText(ctx, s.eventScope(org, tx), about, why)
 		run := store.BackupRun{App: r.App, Resource: r.Resource, Target: r.Target, Kind: r.Kind,
 			OK: r.OK, Error: r.Error, SizeBytes: r.SizeBytes, At: r.At}
 		if err := put(tx, run, r.RequestID); err != nil {
