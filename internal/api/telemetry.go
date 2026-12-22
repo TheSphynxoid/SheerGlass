@@ -227,7 +227,11 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request, p principal)
 				case <-ctx.Done():
 					return
 				case <-tick.C:
-					if !s.stillAllowed(ctx, r, p, authz.LogsRead, app, "Logs") {
+					ok := s.stillAllowed(ctx, r, p, authz.LogsRead, app, "Logs")
+					if h := s.afterLogsRecheck.Load(); h != nil {
+						(*h)(ok)
+					}
+					if !ok {
 						cancel()
 						body.Close()
 						return

@@ -243,6 +243,7 @@ type Service struct {
 	beforeSettingsSave  atomic.Pointer[func()]
 	afterSettingsCommit atomic.Pointer[func()]
 	beforePipeRead      atomic.Pointer[func(app string)] // resolveRef, just before it reads the source secret from the vault
+	afterLogsRecheck    atomic.Pointer[func(ok bool)]    // a followed log stream, after each check of its principal
 
 	// moveFault is Options.MoveFault (tests): MoveApp calls it after each
 	// step.
