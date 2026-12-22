@@ -82,3 +82,55 @@ func TestStreamsCheckOnlyThroughStillAllowed(t *testing.T) {
 		}
 	}
 }
+
+// A stream reads as the actor stillAllowed found last, never one it kept
+// from when it opened: a function that rechecks its access keeps no actor
+// of its own (q.actor or u.actor(q) in a variable).
+func TestStreamsReadAsTheActorOfNow(t *testing.T) {
+	files, err := astcheck.ParseDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	isActor := func(e ast.Expr) bool {
+		if c, ok := e.(*ast.CallExpr); ok {
+			e = c.Fun
+		}
+		sel, ok := e.(*ast.SelectorExpr)
+		return ok && sel.Sel.Name == "actor"
+	}
+	for _, file := range files {
+		for _, d := range file.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil || fd.Name.Name == "stillAllowed" {
+				continue
+			}
+			rechecks := false
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "stillAllowed" {
+					rechecks = true
+				}
+				return true
+			})
+			if !rechecks {
+				continue
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				switch s := n.(type) {
+				case *ast.AssignStmt:
+					for _, r := range s.Rhs {
+						if isActor(r) {
+							t.Errorf("%s keeps an actor in a variable: it rechecks its access, so it reads as u.actor(q) of now", fd.Name.Name)
+						}
+					}
+				case *ast.ValueSpec:
+					for _, r := range s.Values {
+						if isActor(r) {
+							t.Errorf("%s keeps an actor in a variable: it rechecks its access, so it reads as u.actor(q) of now", fd.Name.Name)
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+}

@@ -295,8 +295,8 @@ func (u *UI) runOutput(w http.ResponseWriter, r *http.Request, q *request) {
 			}
 		}()
 	}
-	a := u.actor(q)
-	out, err := u.svc.RunOutput(ctx, a, id, from, 0)
+	// Read as the actor of now: stillAllowed below refreshes it.
+	out, err := u.svc.RunOutput(ctx, u.actor(q), id, from, 0)
 	if err != nil {
 		serviceRefusal(w, err)
 		return
@@ -334,7 +334,7 @@ func (u *UI) runOutput(w http.ResponseWriter, r *http.Request, q *request) {
 			if !u.stillAllowed(ctx, q) {
 				return
 			}
-			out, err = u.svc.RunOutput(ctx, a, id, from, wait)
+			out, err = u.svc.RunOutput(ctx, u.actor(q), id, from, wait)
 			if err != nil {
 				if ctx.Err() == nil {
 					log.Printf("sheerglassd: ui: run output of %s: %v", id, err)
