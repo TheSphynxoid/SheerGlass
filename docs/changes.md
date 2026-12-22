@@ -220,7 +220,7 @@ release you know. The whole story of a release is in
   app stays as it was, its containers `Not applied yet.` with the reason. A
   pull that makes no progress for 5 minutes, or takes an hour, is given up
   ("The node gave up pulling the image ..."). New alert: `node.apply_stuck`,
-  a node at work for over 30 minutes. See "One app the node can't apply" in
+  a node at work for over 90 minutes. See "One app the node can't apply" in
   agents.md.
 - `sheerglass cp` shows control characters in the names it prints escaped.
 - Only an operator imports from a container or a host path

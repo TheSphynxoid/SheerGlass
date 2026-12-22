@@ -353,7 +353,7 @@ func (s *Service) nodeWorks(ctx context.Context, n store.Node, now time.Time) (b
 }
 
 // applyStuckBody is node.apply_stuck's text.
-const applyStuckBody = "The node has been applying its assignment for over 30 minutes, and polls meanwhile: deploys, runs and backups " +
+const applyStuckBody = "The node has been applying its assignment for over 90 minutes, and polls meanwhile: deploys, runs and backups " +
 	"of every organisation on it wait until it is done. A pull that makes no progress is given up on its own. If this goes on, " +
 	"an operator reads the agent's journal on the node (journalctl -u sheerglass-agent) and restarts the agent " +
 	"(sudo systemctl restart sheerglass-agent), which keeps every container that is as it should be."

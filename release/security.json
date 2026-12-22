@@ -178,7 +178,7 @@
       "severity": "high",
       "title": "A registry that never finished a pull could stop every deploy on a node",
       "allows": "Whoever could deploy an app to a node, in any organisation it serves, could name an image on a registry that starts sending it and never finishes. The node then applied nothing else: the deploys, runs and backups of every organisation on it waited, with no alert, while the node still showed as online, until its agent was restarted.",
-      "do": "Upgrade the server and every node's agent to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. A pull that makes no progress for 5 minutes, or takes an hour, is then given up and fails only its own app's deploy, and a node at work for over 30 minutes raises node.apply_stuck. Until then, when a node's deploys hang, restart its agent (sudo systemctl restart sheerglass-agent) and take away the image that hangs.",
+      "do": "Upgrade the server and every node's agent to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. A pull that makes no progress for 5 minutes, or takes an hour, is then given up and fails only its own app's deploy, and a node at work for over 90 minutes raises node.apply_stuck. Until then, when a node's deploys hang, restart its agent (sudo systemctl restart sheerglass-agent) and take away the image that hangs.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"

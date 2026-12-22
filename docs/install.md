@@ -1378,7 +1378,7 @@ down is told of once the apply is done. The 2 minutes of a container that was
 down before pause meanwhile and then go on, so frequent deploys delay its
 alert but do not prevent it. SheerGlass counts a node as applying for 2 hours
 at most without a break, whatever its agent says. A node that polls but has
-been applying for over 30 minutes raises `node.apply_stuck` (a warning) to
+been applying for over 90 minutes raises `node.apply_stuck` (a warning) to
 every organisation granted it, once until it is done, and the Platform page
 says so; `node.recovered` closes it.
 

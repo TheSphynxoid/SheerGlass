@@ -560,7 +560,7 @@ pin over its addresses, routes or gateways, its other networks, the control
 plane's address, or what it reaches through a gateway: its DNS resolvers,
 its backup targets' hosts and its registries', resolved when it checks (one
 it can't resolve, or a backup target whose host it can't tell, such as
-`rclone:`, refuses every pin there). A node at work for over 30 minutes
+`rclone:`, refuses every pin there). A node at work for over 90 minutes
 raises `node.apply_stuck`.
 
 **Which image ran.** Each deployment records, per service, the digest its
@@ -2001,7 +2001,7 @@ the platform").
 | `job.failed` | warning | app | A scheduled job's run failed or timed out. A run a person started raises nothing. |
 | `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. The time SheerGlass itself was stopped does not count, and an agent older than v0.18.0 that is applying a deployment gets 30 minutes. A warning for an `availability: best-effort` node. |
 | `node.recovered` | info | organisation | It polls again, or it is done with an apply that raised `node.apply_stuck`. |
-| `node.apply_stuck` | warning | organisation | A node that polls has been applying its assignment for over 30 minutes: every organisation it is granted to hears, as their deploys, runs and backups there wait. A pull that makes no progress is given up after 5 minutes by itself; if it goes on, the agent's journal on the node says what it is doing, and restarting the agent is your person's or an operator's (`sudo systemctl restart sheerglass-agent`, which touches no container that is as it should be). Once per node until it is done. |
+| `node.apply_stuck` | warning | organisation | A node that polls has been applying its assignment for over 90 minutes: every organisation it is granted to hears, as their deploys, runs and backups there wait. A pull that makes no progress is given up after 5 minutes by itself; if it goes on, the agent's journal on the node says what it is doing, and restarting the agent is your person's or an operator's (`sudo systemctl restart sheerglass-agent`, which touches no container that is as it should be). Once per node until it is done. |
 | `token.expiring` | info | organisation | An API token expires within 7 days. Agents' tokens, and tokens made for 7 days or less (a sign-in's), are left out. |
 | `notify.channel_disabled` | warning | organisation | SheerGlass turned a channel off. It also goes to every other channel of the organisation, with no rule. For a box channel it is the box's. |
 | `disk.low` | warning | box | A node's Docker or data disk is 85% full; critical at 95%. |

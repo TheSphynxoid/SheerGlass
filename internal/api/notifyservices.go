@@ -101,12 +101,13 @@ const (
 	// applies after as long; this bound does not rely on it.
 	applyHoldMax = 2 * time.Hour
 	// applyStuckAfter is how long a node may be at work without a break
-	// before node.apply_stuck is raised: well past what an apply takes, a
-	// large pull included, while a pull the registry stops sending is
-	// given up after 5 minutes (runtime/docker's DefaultPullStall). The
+	// before node.apply_stuck is raised: past what an apply takes, a pull
+	// of up to an hour included (runtime/docker's DefaultPullMax), while a
+	// pull the registry stops sending is given up after 5 minutes
+	// (DefaultPullStall). The
 	// node polls meanwhile, so it is not down; its organisations' deploys,
 	// runs and backups there wait.
-	applyStuckAfter = 30 * time.Minute
+	applyStuckAfter = 90 * time.Minute
 	// failedHoldMax is how long after it failed a deployment holds back its
 	// down containers' service.down. It is deploy.failed's window: a second
 	// failure within it is not sent, so what it took down must be.
