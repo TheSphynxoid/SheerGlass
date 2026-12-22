@@ -1033,8 +1033,8 @@ func TestBrowserFitsAt1280(t *testing.T) {
 				for (const pre of document.querySelectorAll("main pre")) {
 					if (pre.getClientRects().length && pre.scrollWidth > pre.clientWidth + 1) bad.push("has a " + pre.className + " whose lines end " + (pre.scrollWidth - pre.clientWidth) + " px past its edge");
 				}
-				if (location.pathname === "/approvals/` + browserHold + `") {
-					const end = ` + "`" + browserHoldEnd + "`" + `;
+				if (location.pathname === "/approvals/`+browserHold+`") {
+					const end = `+"`"+browserHoldEnd+"`"+`;
 					const pre = document.querySelector("main pre"), text = pre && pre.textContent;
 					if (!text || !text.includes(end)) bad.push("does not show the command's end");
 					else {
