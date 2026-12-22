@@ -3075,7 +3075,10 @@ What the operator does:
    the app's owner pin another range that is free on the node, or none, and
    deploy: the network is made again, which restarts its containers once.
 3. If the app's range is the right one, change the node's side instead; its
-   next apply, at the next deploy to the node, finds the conflict gone.
+   next apply, at the next deploy to the node or when the agent restarts
+   (`sudo systemctl restart sheerglass-agent`, which applies the assignment it
+   has and touches no container that is as it should be), finds the
+   conflict gone.
 
 **Upgrading to v0.16.0 (Cloudflare is the default organisation's).** Until
 organisations have tunnels of their own, only the default organisation

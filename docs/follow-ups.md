@@ -968,7 +968,9 @@ listed.
   against them, the agent's check staying as the last one.
 - **A kept pin over what the node uses is reported, not undone.** The node
   checks a pinned network it keeps at each apply, so a conflict is found at
-  the node's next apply, not before; it keeps the network, and the range,
+  the node's next apply (a deploy to the node, or the agent's restart, which
+  applies the assignment it has without touching a container that is as it
+  should be), not before; it keeps the network, and the range,
   until the app's owner changes the pin (`node.network_conflict`, its next
   deploy with the pin refused). Nothing stops meanwhile, but what the node
   sends into that range still reaches the app's network. Fix: an operator's
