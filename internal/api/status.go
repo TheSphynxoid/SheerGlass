@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -353,6 +354,14 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 		}
 		aq.Before = n
 	}
+	if v := q.Get("after"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "after must be a non-negative number")
+			return
+		}
+		aq.After = n
+	}
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
@@ -361,12 +370,13 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 		}
 		aq.Limit = n
 	}
+	aq.Limit = auditPage(aq.Limit)
 	es, err := s.Audit(ctx, p.as(ctx), aq)
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
-	out := AuditResponse{Entries: es}
+	out := AuditResponse{Entries: es, More: len(es) == aq.Limit}
 	if v := q.Get("verify"); v == "1" || v == "true" {
 		res, err := s.VerifyAudit(ctx, p.as(ctx))
 		if err != nil {
@@ -437,11 +447,11 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 	if q.Before < 0 {
 		return nil, serviceErr(KindInvalid, "before must be a non-negative number")
 	}
-	if q.Limit < 0 {
-		return nil, serviceErr(KindInvalid, "limit must be a non-negative number")
+	if q.Limit < 0 || q.After < 0 {
+		return nil, serviceErr(KindInvalid, "limit and after must be non-negative numbers")
 	}
 	f := audit.Filter{Action: q.Action, Target: q.Target, Actor: q.Actor,
-		Source: q.Source, Newest: q.Newest, Before: q.Before, Limit: q.Limit}
+		Source: q.Source, Newest: q.Newest, Before: q.Before, After: q.After, Limit: auditPage(q.Limit)}
 	out := []AuditEntry{}
 	if q.App != "" {
 		// The app's history is found by its id, whatever it was called
@@ -464,8 +474,8 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 		return nil, err
 	}
 	for _, e := range es {
-		ae := AuditEntry{Seq: e.Seq, Actor: e.Actor, Action: e.Action, Target: e.Target, Source: e.Source,
-			Data: shown.data(e), At: e.At, Unreadable: e.Unreadable}
+		ae := AuditEntry{Seq: e.Seq, Actor: cutShown(e.Actor), Action: cutShown(e.Action), Target: cutShown(e.Target), Source: e.Source,
+			Data: cutData(shown.data(e)), At: e.At, Unreadable: e.Unreadable}
 		// The list leaves out every hash without a salt (audit.Entry): with one,
 		// a reader could test a guess of what it isn't shown, the reason of an
 		// entry from before v0.18.0. The chain is the organisation's, so a
@@ -476,6 +486,65 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 		out = append(out, ae)
 	}
 	return out, nil
+}
+
+// MaxAuditPage is the most entries one read of an audit log answers; a
+// read that asks for more, or names no limit, gets that many and More.
+const MaxAuditPage = 500
+
+// auditPage is the page a read of limit entries gets (0: no limit asked).
+func auditPage(limit int) int {
+	if limit <= 0 || limit > MaxAuditPage {
+		return MaxAuditPage
+	}
+	return limit
+}
+
+// maxShownText is the most of one text of an entry that a listing shows; the
+// entry itself is kept whole, and its hash is of it whole.
+const maxShownText = 4 << 10
+
+// cutShown is s cut to maxShownText.
+func cutShown(s string) string { return cutAt(s, maxShownText) }
+
+// cutAt is s, or its first n bytes or fewer (whole characters) and a mark
+// that it was cut.
+func cutAt(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + " … (cut)"
+}
+
+// cutData is d with each text in it cut to maxShownText, at any depth.
+func cutData(d map[string]any) map[string]any {
+	if d == nil {
+		return nil
+	}
+	out := make(map[string]any, len(d))
+	for k, v := range d {
+		out[cutShown(k)] = cutValue(v)
+	}
+	return out
+}
+
+func cutValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return cutShown(x)
+	case map[string]any:
+		return cutData(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = cutValue(e)
+		}
+		return out
+	}
+	return v
 }
 
 // specDigestsGone tells the spec.put entries of es whose digest is not shown:

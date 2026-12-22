@@ -486,10 +486,21 @@ func (s *Server) handlePlatformAudit(w http.ResponseWriter, r *http.Request, p p
 		}
 		aq.Limit = n
 	}
+	for name, at := range map[string]*int64{"before": &aq.Before, "after": &aq.After} {
+		if v := q.Get(name); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n < 0 {
+				writeError(w, http.StatusBadRequest, name+" must be a non-negative number")
+				return
+			}
+			*at = n
+		}
+	}
+	aq.Limit = auditPage(aq.Limit)
 	es, err := s.PlatformAudit(r.Context(), p.as(r.Context()), aq)
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AuditResponse{Entries: es})
+	writeJSON(w, http.StatusOK, AuditResponse{Entries: es, More: len(es) == aq.Limit})
 }

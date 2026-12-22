@@ -689,11 +689,32 @@ type AuditQuery struct {
 	Limit                              int
 	Newest                             bool
 	Before                             int64
-	Verify                             bool // also check the hash chain
+	After                              int64 // only entries after this seq (the next page, oldest first)
+	Verify                             bool  // also check the hash chain
 }
 
-// AuditList lists the audit log, filtered by q.
+// AuditList lists the audit log, filtered by q. With no limit it reads every
+// page the server answers (each at most MaxAuditPage entries).
 func (c *Client) AuditList(ctx context.Context, q AuditQuery) (*AuditResponse, error) {
+	res, err := c.auditPage(ctx, q)
+	for err == nil && q.Limit == 0 && res.More && len(res.Entries) > 0 {
+		next := q
+		next.Verify = false
+		if last := res.Entries[len(res.Entries)-1].Seq; q.Newest {
+			next.Before = last
+		} else {
+			next.After = last
+		}
+		var more *AuditResponse
+		if more, err = c.auditPage(ctx, next); err == nil {
+			res.Entries, res.More = append(res.Entries, more.Entries...), more.More
+			q = next
+		}
+	}
+	return res, err
+}
+
+func (c *Client) auditPage(ctx context.Context, q AuditQuery) (*AuditResponse, error) {
 	v := url.Values{}
 	for k, s := range map[string]string{"action": q.Action, "actor": q.Actor, "target": q.Target, "source": q.Source, "app": q.App} {
 		if s != "" {
@@ -708,6 +729,9 @@ func (c *Client) AuditList(ctx context.Context, q AuditQuery) (*AuditResponse, e
 	}
 	if q.Before > 0 {
 		v.Set("before", strconv.FormatInt(q.Before, 10))
+	}
+	if q.After > 0 {
+		v.Set("after", strconv.FormatInt(q.After, 10))
 	}
 	if q.Verify {
 		v.Set("verify", "1")
@@ -1613,6 +1637,25 @@ func (c *Client) ResetTOTP(ctx context.Context, account, reason string) error {
 
 // PlatformAudit lists the platform log, newest last (operators only).
 func (c *Client) PlatformAudit(ctx context.Context, q AuditQuery) ([]AuditEntry, error) {
+	var all []AuditEntry
+	for {
+		res, err := c.platformAuditPage(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, res.Entries...)
+		if q.Limit != 0 || !res.More || len(res.Entries) == 0 {
+			return all, nil
+		}
+		if last := res.Entries[len(res.Entries)-1].Seq; q.Newest {
+			q.Before = last
+		} else {
+			q.After = last
+		}
+	}
+}
+
+func (c *Client) platformAuditPage(ctx context.Context, q AuditQuery) (*AuditResponse, error) {
 	v := url.Values{}
 	for k, s := range map[string]string{"action": q.Action, "target": q.Target, "actor": q.Actor, "source": q.Source} {
 		if s != "" {
@@ -1625,13 +1668,19 @@ func (c *Client) PlatformAudit(ctx context.Context, q AuditQuery) ([]AuditEntry,
 	if q.Limit > 0 {
 		v.Set("limit", strconv.Itoa(q.Limit))
 	}
+	if q.Before > 0 {
+		v.Set("before", strconv.FormatInt(q.Before, 10))
+	}
+	if q.After > 0 {
+		v.Set("after", strconv.FormatInt(q.After, 10))
+	}
 	path := "/v1/platform/audit"
 	if len(v) > 0 {
 		path += "?" + v.Encode()
 	}
 	var out AuditResponse
 	_, err := c.do(ctx, http.MethodGet, path, c.Token, nil, &out)
-	return out.Entries, err
+	return &out, err
 }
 
 // PS lists the organisation's containers across its nodes (the apps the

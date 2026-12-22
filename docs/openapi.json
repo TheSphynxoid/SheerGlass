@@ -533,6 +533,10 @@
           "first_bad": {
             "type": "integer"
           },
+          "more": {
+            "description": "More: the page is full (MaxAuditPage, or the limit asked): ask again with before (newest first) or after (oldest first) its last seq.",
+            "type": "boolean"
+          },
           "state": {
             "description": "State is \"intact\", \"broken\" or \"unknown\" (AuditVerifyResponse.State).",
             "type": "string"
@@ -7377,7 +7381,7 @@
             }
           },
           {
-            "description": "Only entries before this sequence number (a page).",
+            "description": "Only entries before this sequence number (a page, newest first).",
             "in": "query",
             "name": "before",
             "schema": {
@@ -7385,7 +7389,15 @@
             }
           },
           {
-            "description": "At most this many entries.",
+            "description": "Only entries after this sequence number (a page, oldest first).",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "At most this many entries (and never more than 500 at once: more says there are more).",
             "in": "query",
             "name": "limit",
             "schema": {
@@ -10499,7 +10511,23 @@
             }
           },
           {
-            "description": "At most this many entries.",
+            "description": "Only entries before this sequence number (a page, newest first).",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only entries after this sequence number (a page, oldest first).",
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "At most this many entries (and never more than 500 at once: more says there are more).",
             "in": "query",
             "name": "limit",
             "schema": {

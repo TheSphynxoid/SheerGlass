@@ -1643,7 +1643,8 @@ Backups page sets a target's repository password, write-only.
   outside them answers 404 `app "<name>" not found`, as an unknown app
   does; lists (`apps`, `status`, `backup list`, `audit`, `tokens`,
   `grants`) show only theirs; `GET /v1/audit` lists the entries about
-  their apps (verifying the whole chain, `audit --verify`, needs
+  their apps, 500 at most at once (`"more": true`: ask again with `after`
+  the last `seq`, or `before` it with `order=desc`) (verifying the whole chain, `audit --verify`, needs
   `audit.read` at organisation scope); `backup run|check <app>/<resource>`
   works on their apps with `deploy` there. An organisation route
   (settings, DNS, zones, nodes, invites, member changes) answers 403

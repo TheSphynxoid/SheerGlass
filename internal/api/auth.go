@@ -518,9 +518,17 @@ func (s *Service) AuditRefusal(ctx context.Context, a Actor, route, permission, 
 	return s.auditRefusal(a.with(ctx), a.Org, a.Name, route, permission, app)
 }
 
+// maxRefusedApp is the most of an app's name, as a refused request names it,
+// that its auth.refuse entry keeps.
+const maxRefusedApp = 128
+
 func (s *Service) auditRefusal(ctx context.Context, org, actor, route, permission, app string) error {
 	if org == "" {
 		return errors.New("api: audit refusal: org required")
+	}
+	if len(app) > maxRefusedApp {
+		// It is what the caller sent: a refused request writes little.
+		app = cutAt(app, maxRefusedApp)
 	}
 	_, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "auth.refuse", Target: route,
 		Data: map[string]any{"permission": permission, "app": app}})

@@ -10,6 +10,12 @@ release you know. The whole story of a release is in
 
 ## v0.20.0
 
+- `GET /v1/audit` and `GET /v1/platform/audit` answer at most 500 entries at
+  once, with `"more": true` when there are more: ask again with `after` (or,
+  newest first, `before`) the last `seq`. `sheerglass audit` and
+  `platform audit` read every page. A listing cuts each text of an entry to
+  4 KiB (the entry itself stays whole), and a refused request's entry keeps at
+  most 128 bytes of the app it named.
 - A request's body must arrive within 60 seconds of its headers, and the
   request is judged again once it has: a token revoked or an access changed
   meanwhile is refused (401 or 403), in the API and the web UI. On the public
