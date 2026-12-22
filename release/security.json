@@ -128,7 +128,7 @@
       "severity": "high",
       "title": "An admin could change a backup target's repository without an operator",
       "allows": "An owner or admin who is not an operator could change a backup target's repository, or the secret that opens it, by giving its key twice in one save in two cases (repo and REPO): the check read one, the server kept the other. Released versions kept it when the save also sent back a target whose URL holds a password. The nodes' backup agent then wrote backups where the admin chose; in the default organisation so did the control plane's state backup (accounts, password hashes, audit logs).",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Then check each organisation's backup targets (sheerglass settings show backups, as an operator) and the settings.update entries of its audit log for backup.targets: a repository you didn't set means its backups, and in the default organisation the state, may have been copied; change the secrets that the state backup holds the hashes of (members' passwords) and move the targets back.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Then check each organisation's backup targets (settings show backups, as an operator) and its settings.update entries for backup.targets: a repository you didn't set means its backups, and default's state, may be copied; change members' passwords, move the targets back. Before v0.20.0 a save writing the key in another case (REPO) showed the repository's password to whoever reads settings or the audit log: if one did, change it.",
       "affected": [{"from": "v0.12.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
