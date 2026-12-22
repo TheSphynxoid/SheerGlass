@@ -247,7 +247,8 @@ release you know. The whole story of a release is in
   `0 0 29 2 *`), or a `TZ=`/`CRON_TZ=` with no schedule after it, is refused
   with that reason, for jobs, a resource's backups and `backup.schedule`.
 - An agent's run that sets `env` is held every time, also for a command it ran
-  before; the approval names each variable with its value. A deploy is held
+  before; the approval names each variable with its value, and the audit log
+  each variable with a keyed fingerprint of its value, never the value. A deploy is held
   also for a changed `expose.port`, `expose.log_paths` turned on, or a job's
   changed schedule, timezone, timeout, concurrency or starting deadline.
 - In the web UI, a live log, an app's or the overview's updates and a run's
