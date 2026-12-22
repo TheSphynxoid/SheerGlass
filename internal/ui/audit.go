@@ -238,11 +238,16 @@ func (u *UI) auditHead(w http.ResponseWriter, r *http.Request, q *request) {
 		return
 	}
 	line, err := o.auditHeadLine(r.Context())
-	if code, _ := api.ErrorStatus(err); err != nil && code != http.StatusInternalServerError {
-		http.Error(w, http.StatusText(code), code)
-		return
-	}
 	if err != nil {
+		// Only a service refusal is asked its status: ErrorStatus logs
+		// whatever else it is given, which internalError logs once.
+		var se *api.ServiceError
+		if errors.As(err, &se) {
+			if code, _ := api.ErrorStatus(err); code != http.StatusInternalServerError {
+				http.Error(w, http.StatusText(code), code)
+				return
+			}
+		}
 		internalError(w, err)
 		return
 	}

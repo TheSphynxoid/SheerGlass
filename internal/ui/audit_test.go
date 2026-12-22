@@ -1,11 +1,14 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"html"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -283,5 +286,18 @@ func TestAcceptedBreakNeverHidden(t *testing.T) {
 	c := auditCheckProps(&api.PlatformAuditVerify{State: "intact", CheckedAt: accepted, Breaks: []api.PlatformAuditBreak{{At: accepted, By: "dana", Reason: "restored a backup"}}})
 	if c.Word == components.StatusIntact.Word || len(c.Breaks) != 1 {
 		t.Errorf("the operators' page: %q with %d breaks", c.Word, len(c.Breaks))
+	}
+}
+
+// Downloading the head logs nothing: only a failure is logged, once.
+func TestAuditHeadDownloadLogsNothing(t *testing.T) {
+	f := newSecretsFixture(t)
+	addAudit(t, f, "ui", "owner", "zz.one", "galerie", nil)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	getPage(t, f, "/audit/head")
+	if s := logged.String(); s != "" {
+		t.Errorf("a download logged %q", s)
 	}
 }
