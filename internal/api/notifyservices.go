@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
@@ -191,6 +192,9 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 		}
 		if err := s.watchDisks(ctx, n, rep, now); err != nil {
 			errs = append(errs, fmt.Errorf("node %s: disks: %w", n.ID, err))
+		}
+		if err := s.watchNetworkConflicts(ctx, n, rep, now); err != nil {
+			errs = append(errs, fmt.Errorf("node %s: networks: %w", n.ID, err))
 		}
 		if rep.ContainersUnknown {
 			continue // no information about its containers
@@ -388,6 +392,74 @@ func (s *Service) watchDisks(ctx context.Context, n store.Node, rep Report, now 
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// watchNetworkConflicts raises node.network_conflict for each network n
+// reports in conflict (Report.NetworkConflicts), to the operators, naming
+// the app whose network it is and the range. The node keeps the network as
+// it is; the app's next deploy that pins the same range is refused
+// (checkPinConflicts).
+func (s *Service) watchNetworkConflicts(ctx context.Context, n store.Node, rep Report, now time.Time) error {
+	if len(rep.NetworkConflicts) == 0 {
+		return nil
+	}
+	whose, err := s.networkApps(ctx, n.ID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, c := range rep.NetworkConflicts {
+		subject := "network " + c.Network + " pins " + c.Range
+		if w, ok := whose[c.Network]; ok {
+			subject = "app " + w.app + " of organisation " + w.org + ": network " + w.network + " pins " + c.Range
+		}
+		e := notify.Event{Kind: notify.NodeNetworkConflict, Box: true, Node: n.ID, NodeName: n.Name, Subject: subject, Link: "/platform",
+			Body: "The node keeps the network as it is, and the app's next deploy that pins the same range is refused. " +
+				"Its owner pins another range, or none, and deploys again (see \"A pinned range the node uses\" in docs/install.md)."}
+		if err := s.raiseIfDue(ctx, s.watchScope(s.settings.DefaultOrg()), e, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// networkOwner is whose a network on a node is: the organisation's slug,
+// the app and the network's name in its spec.
+type networkOwner struct{ org, app, network string }
+
+// networkApps is, by name on node nodeID, whose each network of an app is,
+// read from every granted organisation's fragments there. A fragment that
+// can't be opened names none of its networks.
+func (s *Service) networkApps(ctx context.Context, nodeID string) (map[string]networkOwner, error) {
+	orgs, err := s.st.NodeGrants(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]networkOwner{}
+	for _, org := range orgs {
+		o, err := s.st.Org(ctx, org)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := nodeFragmentRows(ctx, s.watchScope(org), nodeID)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			var f model.Assignment
+			if r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil {
+				continue
+			}
+			for _, nw := range f.Networks {
+				short := nw.Labels[resolve.LabelNetwork]
+				if short == "" {
+					short = nw.Name
+				}
+				out[nw.Name] = networkOwner{org: o.Slug, app: r.app, network: short}
+			}
+		}
+	}
+	return out, nil
 }
 
 // fragmentContainers is what the service watch reads of a stored

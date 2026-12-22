@@ -1901,6 +1901,18 @@
         },
         "type": "object"
       },
+      "NetworkConflict": {
+        "description": "NetworkConflict is a network of a node's assignment, by its name on the node, whose pinned range overlaps what the node uses: one of its addresses or routes, another network, or the control plane's address.",
+        "properties": {
+          "network": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "NodeCleanupView": {
         "description": "NodeCleanupView is one node's cleanup state for operators: its name, the \"clean up now\" requests still pending, and its latest runs, newest first.",
         "properties": {
@@ -3060,6 +3072,13 @@
           "key_proof": {
             "description": "KeyProof answers the challenge of a poll (KeyChallengeHeader): the opened nonce, sent with a PublicKey that replaces the stored one. The control plane takes it from here and does not keep it.",
             "type": "string"
+          },
+          "network_conflicts": {
+            "description": "NetworkConflicts are the networks of the node's assignment whose pinned range overlaps what the node uses, as its last apply read it (sent with every report; absent: none, or an older agent). The node keeps such a network as it is; the app's next deploy that pins the same range there is refused, and operators get node.network_conflict. A server older than the field refuses it; the agent then stops sending it.",
+            "items": {
+              "$ref": "#/components/schemas/NetworkConflict"
+            },
+            "type": "array"
           },
           "public_key": {
             "description": "PublicKey is the node's sealing key (base64 of 32 bytes). The control plane takes it from here and does not keep it in the stored report.",

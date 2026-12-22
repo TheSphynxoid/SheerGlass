@@ -215,6 +215,28 @@ func takeImages(in []ImageReport) []ImageReport {
 	return out
 }
 
+// maxNetworkConflicts is the most network conflicts a report's intake takes.
+const maxNetworkConflicts = 256
+
+// takeConflicts is what a node says of its networks in conflict: an entry
+// naming a network of its assignment (known), with a range that is an
+// address range written as netip writes it, once each; nothing else is
+// kept.
+func takeConflicts(in []NetworkConflict, known map[string]bool) []NetworkConflict {
+	var out []NetworkConflict
+	for _, c := range in {
+		if len(out) == maxNetworkConflicts {
+			break
+		}
+		p, err := netip.ParsePrefix(c.Range)
+		if err != nil || p.Masked().String() != c.Range || !dockerName.MatchString(c.Network) || !known[c.Network] || slices.Contains(out, c) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // takeDisks is the first figures of each disk an agent measures.
 func takeDisks(in []DiskUsage) []DiskUsage {
 	var out []DiskUsage
@@ -435,6 +457,9 @@ func (s *Service) takeReportOf(ctx context.Context, tx *store.Store, nodeID stri
 		rep.Events[i].Message = k.takeEvent(e)
 		rep.Events[i].Kind = listed(e.Kind, eventKinds, unknownState)
 	}
+	// Only of the networks its assignment names: the names are the
+	// server's.
+	rep.NetworkConflicts = takeConflicts(in.NetworkConflicts, k.networks)
 	if k.budget.unread > 0 {
 		// Counts and the node's id only: none of its text.
 		logOnce("sheerglassd: api: node " + nodeID + ": a report of it was too large to read whole; the reasons past its first " +
@@ -493,6 +518,7 @@ func plainReport(in reportIn, why func(containerStateIn) string) Report {
 	rep.Disks = takeDisks(in.Disks)
 	rep.BackupKeysMissing = takeSchemes(in.BackupKeysMissing)
 	rep.Images = takeImages(in.Images)
+	rep.NetworkConflicts = nil // takeReportOf, which knows the node's networks
 	if gw, err := netip.ParseAddr(in.EdgeGateway); err != nil || !gw.Is4() {
 		rep.EdgeGateway = ""
 	}

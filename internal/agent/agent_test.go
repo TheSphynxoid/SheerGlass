@@ -48,6 +48,8 @@ type fakeRuntime struct {
 	// disks is what Disks returns.
 	watch func(ctx context.Context, changed func()) error
 	disks []runtime.Disk
+	// conflicts is what Apply reports of the networks (nil: not read).
+	conflicts []runtime.NetworkConflict
 	// wedged makes Running wait for its ctx, as a hung engine does.
 	wedged bool
 	// images is what Images returns; untag, when set, is UntagImage.
@@ -102,7 +104,7 @@ func (f *fakeRuntime) Apply(_ context.Context, a *model.Assignment) (runtime.Rep
 	for _, c := range a.Containers {
 		f.running = append(f.running, runtime.Observed{Name: c.Name, State: runtime.StateRunning, ConfigHash: c.ConfigHash})
 	}
-	return runtime.Report{Containers: f.running, Images: f.uses}, nil
+	return runtime.Report{Containers: f.running, Images: f.uses, NetworkConflicts: f.conflicts}, nil
 }
 
 func (f *fakeRuntime) Exec(context.Context, string, []string, io.Writer) error { return nil }

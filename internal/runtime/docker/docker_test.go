@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -445,6 +447,55 @@ func TestPinnedSubnet(t *testing.T) {
 	}
 	if n4, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{}); err != nil || n4.Network.ID != n3.Network.ID {
 		t.Fatalf("network made again on an unchanged apply (err %v)", err)
+	}
+}
+
+// TestKeptPinOverWhatTheNodeTookIsReported: once the node uses a range a
+// network of the assignment pins (a route added after it was made), the
+// next apply reports the conflict and keeps the network and its container
+// as they are, running; with the route gone, it reports none.
+func TestKeptPinOverWhatTheNodeTookIsReported(t *testing.T) {
+	e := newEnv(t)
+	v4, _ := subnet()
+	net := e.name("default")
+	web := e.web("h1")
+	web.Networks = []string{net}
+	a := &model.Assignment{Containers: []model.Container{web},
+		Networks: []model.NetworkSpec{{Name: net, IPv4Subnet: v4, Labels: e.labels(resolve.LabelNetwork, "default")}}}
+	rep, err := e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.NetworkConflicts == nil || len(rep.NetworkConflicts) != 0 {
+		t.Fatalf("a free pin: conflicts %+v", rep.NetworkConflicts)
+	}
+	n, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := e.inspect(web.Name).State.StartedAt
+	route := netip.MustParsePrefix(v4)
+	e.d.HostNets = func(ctx context.Context) ([]HostNet, error) {
+		host, err := ReadHostNets(ctx)
+		return append(host, HostNet{Prefix: netip.PrefixFrom(route.Addr(), 25), Iface: "tun-test"}), err
+	}
+	rep, err = e.d.Apply(e.ctx, a)
+	if err != nil {
+		t.Fatalf("an apply with the conflict: %v", err)
+	}
+	if want := []runtime.NetworkConflict{{Network: net, Range: v4}}; !slices.Equal(rep.NetworkConflicts, want) {
+		t.Errorf("conflicts = %+v, want %+v", rep.NetworkConflicts, want)
+	}
+	n2, err := e.d.cli.NetworkInspect(e.ctx, net, client.NetworkInspectOptions{})
+	if err != nil || n2.Network.ID != n.Network.ID {
+		t.Fatalf("the network was made again or removed (err %v)", err)
+	}
+	if st := e.inspect(web.Name).State; !st.Running || st.StartedAt != started {
+		t.Errorf("web was stopped or restarted: %+v", st)
+	}
+	e.d.HostNets = ReadHostNets
+	if rep, err = e.d.Apply(e.ctx, a); err != nil || len(rep.NetworkConflicts) != 0 {
+		t.Errorf("the route gone: conflicts %+v, %v", rep.NetworkConflicts, err)
 	}
 }
 

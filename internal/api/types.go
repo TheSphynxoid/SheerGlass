@@ -670,6 +670,22 @@ type Report struct {
 	// delivered); absent otherwise, and from an older agent. A server older
 	// than the field refuses it; the agent then stops sending it.
 	Images []ImageReport `json:"images,omitempty"`
+	// NetworkConflicts are the networks of the node's assignment whose
+	// pinned range overlaps what the node uses, as its last apply read it
+	// (sent with every report; absent: none, or an older agent). The node
+	// keeps such a network as it is; the app's next deploy that pins the
+	// same range there is refused, and operators get node.network_conflict.
+	// A server older than the field refuses it; the agent then stops
+	// sending it.
+	NetworkConflicts []NetworkConflict `json:"network_conflicts,omitempty"`
+}
+
+// NetworkConflict is a network of a node's assignment, by its name on the
+// node, whose pinned range overlaps what the node uses: one of its
+// addresses or routes, another network, or the control plane's address.
+type NetworkConflict struct {
+	Network string `json:"network"`
+	Range   string `json:"range"`
 }
 
 // ImageReport is one container's image as the node had it at an apply.

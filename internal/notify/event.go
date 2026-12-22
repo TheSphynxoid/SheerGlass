@@ -68,6 +68,9 @@ const (
 	// NodeInsecure: a node polls the control plane over plain HTTP from
 	// another machine, without a pinned key (NodeName).
 	NodeInsecure Kind = "node.insecure"
+	// NodeNetworkConflict: a network a node keeps pins a range the node
+	// uses now (Subject: which app's network, and the range).
+	NodeNetworkConflict Kind = "node.network_conflict"
 )
 
 type kindInfo struct {
@@ -110,7 +113,7 @@ var kinds = []Kind{
 	SecurityAffected, SecurityFixed,
 	AuditBroken, AuditAccepted, AuditBoxBroken, AuditBoxAccepted,
 	NodeKeyChanged, PlainBackups, ScrubPending,
-	CodesGuessed, NodeInsecure,
+	CodesGuessed, NodeInsecure, NodeNetworkConflict,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -151,6 +154,9 @@ var kindTable = map[Kind]kindInfo{
 	// Once per node, while it holds: it never closes (a poll over TLS
 	// clears the node's mark, not the message).
 	NodeInsecure: {severity: Warning, scope: ScopeBox, incident: true},
+	// As disk.low: sent again once a day per node, network and range while
+	// the node reports it.
+	NodeNetworkConflict: {severity: Warning, scope: ScopeBox, incident: true, window: daily},
 }
 
 // Kinds lists every kind, in the spec's order.

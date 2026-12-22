@@ -3057,6 +3057,26 @@ organisations' containers on the nodes it leaves or reaches: the plan
 `node.platform_recompose` in its audit log, naming the node, the setting and
 its own containers.
 
+**A pinned range the node uses.** A node makes a network that pins an
+address range (`ipv4_subnet`, `ipv6_subnet`) only over a range it does not
+use, and checks every such network it keeps again at each apply, against
+its addresses and routes, its other networks and the control plane's
+address, read then. A network made before v0.20.0, or before the node took
+the range (a VPN's route added later), may overlap. The node keeps such a
+network as it is, so nothing stops, and says so: the operators get
+`node.network_conflict`, naming the node, the app, its organisation, the
+network and the range, once a day while it holds, and the agent's journal
+names it. The app's next deploy that pins the same range there is refused.
+What the operator does:
+
+1. Find what the range overlaps on the node: `ip addr`, `ip route show table
+   all`, and `docker network inspect` of its other networks.
+2. If the node's own use is right (its LAN, a VPN, the control plane), have
+   the app's owner pin another range that is free on the node, or none, and
+   deploy: the network is made again, which restarts its containers once.
+3. If the app's range is the right one, change the node's side instead; its
+   next apply, at the next deploy to the node, finds the conflict gone.
+
 **Upgrading to v0.16.0 (Cloudflare is the default organisation's).** Until
 organisations have tunnels of their own, only the default organisation
 turns `cloudflare.enabled` on. Another organisation's save of it as `true`

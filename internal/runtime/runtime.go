@@ -179,6 +179,19 @@ type Report struct {
 	Containers []Observed
 	Events     []string
 	Images     []ImageUse
+	// NetworkConflicts are the networks of the assignment that pin a range
+	// the node now uses, as the apply read it, live (none: an empty list).
+	// Such a network is kept as it is: nothing is removed or stopped. nil
+	// when the apply stopped before it read them.
+	NetworkConflicts []NetworkConflict
+}
+
+// NetworkConflict is a network of the assignment, by its name on the node,
+// whose pinned range (Range, as netip writes it) overlaps what the node uses:
+// one of its addresses or routes, another network, or the control plane's
+// address.
+type NetworkConflict struct {
+	Network, Range string
 }
 
 // ImageUse is one image a container of SheerGlass's uses, as the engine

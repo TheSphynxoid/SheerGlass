@@ -485,6 +485,12 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 	} else if msg != "" {
 		return failKind(KindConflict, msg)
 	}
+	// A pin its node reported in conflict stays refused until it changes.
+	if msg, err := s.checkPinConflicts(ctx, frags); err != nil {
+		return DeployResponse{}, err
+	} else if msg != "" {
+		return failKind(KindConflict, msg)
+	}
 	// Composition, and the routes a new domain must not clash with, span
 	// every app of the organisation.
 	all := s.systemScope(a.Org)

@@ -230,6 +230,11 @@ release you know. The whole story of a release is in
   refused too. A setting stored before in such a form is still read, as it was
   then, and named on the operator's overview and in the audit log
   (`settings.save_again`): save it again.
+- A node checks each network it keeps that pins an address range again at
+  every apply. One whose range overlaps what the node uses now is kept as it
+  is (nothing stops), and operators get `node.network_conflict` naming the
+  app and the range. Its app's next deploy that pins the same range is refused
+  (409) until the pin changes: pin another range, or none.
 - A spec that gives a key twice in one mapping is refused at its first
   repeat ("given twice"), and so is one whose key is a list, a mapping or an
   alias rather than a plain name, or that holds more keys than a spec of its

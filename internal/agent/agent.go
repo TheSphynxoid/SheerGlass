@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -105,6 +106,13 @@ type Agent struct {
 	// delivers it. Under a.mu.
 	imagesRefused bool
 	toReport      []api.ImageReport
+	// conflictsRefused is set once a server older than the field refused
+	// network_conflicts: they are not sent again until the agent restarts.
+	// conflicts are the networks the last apply that read them found in
+	// conflict (runtime.Report.NetworkConflicts), sent with every report.
+	// Under a.mu.
+	conflictsRefused bool
+	conflicts        []api.NetworkConflict
 	// orgRefused is set once a server older than the field refused a backup
 	// result's org: it is not sent again until the agent restarts.
 	orgRefused atomic.Bool
@@ -625,6 +633,15 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	// Recorded whatever the outcome: a failed apply may have pulled some.
 	a.noteImages(rep.Images)
 	a.toReport = imageReports(rep.Images)
+	if rep.NetworkConflicts != nil {
+		next := networkConflicts(rep.NetworkConflicts)
+		if !slices.Equal(next, a.conflicts) {
+			for _, c := range next {
+				a.logf("sheerglass-agent: network %s pins %s, which overlaps what the node uses now; it is kept as it is, and the server is told", c.Network, c.Range)
+			}
+		}
+		a.conflicts = next
+	}
 	release()
 	quiet()
 	// Counted again once it returns: a listing the watcher took while it
@@ -680,6 +697,9 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 	}
 	if !a.imagesRefused {
 		r.Images = a.toReport
+	}
+	if !a.conflictsRefused {
+		r.NetworkConflicts = a.conflicts
 	}
 	r.RegistryHosts = a.registryHosts()
 	r.EdgeGateway = a.edgeGatewayWithin(ctx)
@@ -815,7 +835,17 @@ func (a *Agent) report(ctx context.Context, states []api.ContainerState) bool {
 			err = a.Client.Report(ctx, a.NodeID, r)
 		}
 	}
+	dropUnknownConflicts := func() {
+		if err != nil && !a.conflictsRefused && errors.As(err, &ae) && ae.Status == http.StatusBadRequest &&
+			strings.Contains(ae.Message, `unknown field "network_conflicts"`) {
+			a.conflictsRefused = true
+			a.logf("sheerglass-agent: the server is older than network_conflicts and refused them; they are not sent again until the agent restarts")
+			r.NetworkConflicts = nil
+			err = a.Client.Report(ctx, a.NodeID, r)
+		}
+	}
 	dropUnknown := func() {
+		dropUnknownConflicts()
 		dropUnknownImages()
 		dropUnknownKeys()
 		dropUnknownKey()
@@ -1008,6 +1038,15 @@ func (a *Agent) markFailure(states []api.ContainerState, obs []runtime.Observed)
 // imageReports is what the server is told of uses, an apply's images: each
 // container's image's registry digest, and whether the image carries
 // sheerglass.* labels.
+// networkConflicts is cs as a report carries them (none: nil).
+func networkConflicts(cs []runtime.NetworkConflict) []api.NetworkConflict {
+	var out []api.NetworkConflict
+	for _, c := range cs {
+		out = append(out, api.NetworkConflict{Network: c.Network, Range: c.Range})
+	}
+	return out
+}
+
 func imageReports(uses []runtime.ImageUse) []api.ImageReport {
 	var out []api.ImageReport
 	for _, u := range uses {

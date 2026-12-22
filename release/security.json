@@ -108,7 +108,7 @@
       "severity": "high",
       "title": "A pinned network range could take over addresses the node uses",
       "allows": "Whoever could deploy an app to a node, in any organisation it serves, could pin its network to any address range (ipv4_subnet, ipv6_subnet): the node then sent that whole range to the app's containers, the addresses of its own network, other nodes and the control plane included. What the node sent there, its calls to the control plane among them, reached the app or nowhere, and taking the pin away did not give the range back.",
-      "do": "Upgrade the server and every node's agent to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. A pin must then be a private range, no wider than a /16 (IPv6: a /48), that nothing on the node uses; a network whose pin is taken away is made again, which restarts its containers once. Until then, check every app's pinned ranges against each node's addresses and routes (ip route), and take away any pin that overlaps them.",
+      "do": "Upgrade the server and every node's agent to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. A pin must then be a private range, at most a /16 (IPv6: a /48), unused on the node; a network whose pin is taken away is made again, restarting its containers once. An older pin that overlaps is kept and reported (node.network_conflict): have its app pin another range, or none. Until then, check every app's pins against each node's addresses and routes (ip route), and take away any that overlaps.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"

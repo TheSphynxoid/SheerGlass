@@ -144,23 +144,30 @@ func (d *Driver) readNodeUses(ctx context.Context, nets []network.Summary) (*nod
 // nil when they may: a pin that overlaps what the node uses, or another of
 // its Docker networks (other than spec's own, which is made again).
 func checkPin(spec model.NetworkSpec, nets []network.Summary, u *nodeUses) error {
+	_, err := pinOverlap(spec, nets, u)
+	return err
+}
+
+// pinOverlap is checkPin, and the pinned range that overlaps (invalid when
+// none does, or a subnet doesn't parse).
+func pinOverlap(spec model.NetworkSpec, nets []network.Summary, u *nodeUses) (netip.Prefix, error) {
 	for _, s := range []string{spec.IPv4Subnet, spec.IPv6Subnet} {
 		if s == "" {
 			continue
 		}
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
-			return fmt.Errorf("network %s: subnet %q: %w", spec.Name, s, err)
+			return netip.Prefix{}, fmt.Errorf("network %s: subnet %q: %w", spec.Name, s, err)
 		}
 		p = p.Masked()
 		for _, a := range u.plane {
 			if p.Contains(a.Unmap()) {
-				return fmt.Errorf("network %s: pinned range %s overlaps what the node uses: the control plane's address %s", spec.Name, p, a.Unmap())
+				return p, fmt.Errorf("network %s: pinned range %s overlaps what the node uses: the control plane's address %s", spec.Name, p, a.Unmap())
 			}
 		}
 		for _, h := range u.host {
 			if p.Overlaps(h.Prefix) {
-				return fmt.Errorf("network %s: pinned range %s overlaps what the node uses: %s on %s", spec.Name, p, h.Prefix, ifaceName(h.Iface))
+				return p, fmt.Errorf("network %s: pinned range %s overlaps what the node uses: %s on %s", spec.Name, p, h.Prefix, ifaceName(h.Iface))
 			}
 		}
 		for _, n := range nets {
@@ -169,12 +176,12 @@ func checkPin(spec model.NetworkSpec, nets []network.Summary, u *nodeUses) error
 			}
 			for _, sub := range subnets(n.Network) {
 				if p.Overlaps(sub) {
-					return fmt.Errorf("network %s: pinned range %s overlaps what the node uses: another network's range %s", spec.Name, p, sub)
+					return p, fmt.Errorf("network %s: pinned range %s overlaps what the node uses: another network's range %s", spec.Name, p, sub)
 				}
 			}
 		}
 	}
-	return nil
+	return netip.Prefix{}, nil
 }
 
 func ifaceName(s string) string {

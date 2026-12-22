@@ -141,6 +141,59 @@ func TestDroppedPinMakesTheNetworkAgain(t *testing.T) {
 	}
 }
 
+// TestKeptPinIsCheckedAtEveryApply: a network that pins a range and is
+// kept as it is (made before the check, or before the node took the range)
+// is checked against what the node uses at every apply. An overlap is a
+// conflict of the plan, and the network is kept: nothing is made again or
+// removed. Unreadable, the node says nothing.
+func TestKeptPinIsCheckedAtEveryApply(t *testing.T) {
+	ctx := context.Background()
+	plane := func(context.Context) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.44.0.9")}, nil
+	}
+	other := network.Summary{Network: network.Network{Name: "another_project", ID: "fedcba9876543210", Driver: "bridge",
+		IPAM: network.IPAM{Config: []network.IPAMConfig{{Subnet: netip.MustParsePrefix("172.28.0.0/24")}}}}}
+	for _, c := range []struct {
+		pin, label string
+		hosts      func(context.Context) ([]HostNet, error)
+		want       string
+	}{
+		{"192.168.77.0/30", "192.168.77.0/30,", node1, "192.168.77.0/30"},
+		{"192.168.77.0/30", "", node1, "192.168.77.0/30"}, // made before the label
+		{"10.8.4.0/24", "10.8.4.0/24,", node1, "10.8.4.0/24"},
+		{"10.44.0.0/24", "10.44.0.0/24,", node1, "10.44.0.0/24"},
+		{"172.28.0.0/25", "172.28.0.0/25,", node1, "172.28.0.0/25"},
+		{"172.29.0.0/24", "172.29.0.0/24,", node1, ""},
+		{"192.168.77.0/30", "192.168.77.0/30,", func(context.Context) ([]HostNet, error) { return nil, errors.New("no netlink") }, ""},
+	} {
+		labels := map[string]string{}
+		if c.label != "" {
+			labels[labelPinned] = c.label
+		}
+		n := pinNet("sg-bb-shop-default", "aaaaaaaaaaaa1111", c.pin, labels)
+		f := &fakeEngine{networks: []network.Inspect{{Network: n.Network}}}
+		d := newDriver(f.client(t), t.TempDir())
+		d.HostNets, d.ControlPlane = c.hosts, plane
+		ps, err := d.planNetworks(ctx, []model.NetworkSpec{{Name: n.Name, IPv4Subnet: c.pin}}, []network.Summary{n, other})
+		if err != nil || len(ps) != 1 {
+			t.Fatalf("%s: %+v, %v", c.pin, ps, err)
+		}
+		if ps[0].recreate {
+			t.Errorf("%s: the network is made again", c.pin)
+		}
+		got := ""
+		if ps[0].conflict.IsValid() {
+			got = ps[0].conflict.String()
+		}
+		if got != c.want {
+			t.Errorf("%s (label %q): conflict %q, want %q", c.pin, c.label, got, c.want)
+		}
+		if len(f.changes) != 0 {
+			t.Errorf("%s: planning changed %v", c.pin, f.changes)
+		}
+	}
+}
+
 func TestCreatedNetworkSaysItsPin(t *testing.T) {
 	for _, c := range []struct {
 		spec model.NetworkSpec

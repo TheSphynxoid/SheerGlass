@@ -165,6 +165,9 @@ type netPlan struct {
 	spec     model.NetworkSpec
 	existing *network.Summary // managed network of that name, if any
 	recreate bool
+	// conflict is the pinned range of an existing network, kept as it is,
+	// that overlaps what the node uses now (pinOverlap); invalid when none.
+	conflict netip.Prefix
 }
 
 // Apply makes the managed objects match a. Every check that can refuse the
@@ -225,6 +228,12 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	plans, err := d.planNetworks(ctx, a.Networks, nets.Items)
 	if err != nil {
 		return err
+	}
+	rep.NetworkConflicts = []runtime.NetworkConflict{}
+	for _, p := range plans {
+		if p.conflict.IsValid() {
+			rep.NetworkConflicts = append(rep.NetworkConflicts, runtime.NetworkConflict{Network: p.spec.Name, Range: p.conflict.String()})
+		}
 	}
 	dirs, err := d.planVolumes(a.Volumes)
 	if err != nil {
@@ -807,7 +816,12 @@ func (d *Driver) adoptable(ctx context.Context, id string, c model.Container) (b
 //
 // A network that pins a subnet is made only over a range the node does not
 // use (checkPin, against what the node uses read now). A network whose pin
-// was taken away is made again (pinsDropped, takesNodeLink).
+// was taken away is made again (pinsDropped, takesNodeLink). One that pins a
+// range and is kept is checked the same way at every apply: a pin made
+// before the check existed, or a range the node took since, is a conflict
+// (netPlan.conflict), reported and kept as it is. Removing it would stop
+// its containers by surprise; the app's next deploy is refused until its
+// pin changes. When what the node uses can't be read, nothing is said.
 func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, nets []network.Summary) ([]netPlan, error) {
 	var out []netPlan
 	var uses *nodeUses
@@ -852,13 +866,20 @@ func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, ne
 				}
 			}
 		}
-		if (p.existing == nil || p.recreate) && (spec.IPv4Subnet != "" || spec.IPv6Subnet != "") {
+		pins := spec.IPv4Subnet != "" || spec.IPv6Subnet != ""
+		if (p.existing == nil || p.recreate) && pins {
 			u, err := readUses()
 			if err != nil {
 				return nil, fmt.Errorf("network %s: pinned range %s: %w", spec.Name, strings.Trim(pinnedLabel(spec), ","), err)
 			}
 			if err := checkPin(spec, nets, u); err != nil {
 				return nil, err
+			}
+		} else if pins {
+			if u, err := readUses(); err == nil {
+				if r, err := pinOverlap(spec, nets, u); err != nil {
+					p.conflict = r
+				}
 			}
 		}
 		if p.recreate {

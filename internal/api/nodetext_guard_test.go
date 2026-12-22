@@ -535,6 +535,8 @@ var plainNodeStrings = map[string]string{
 	"reportIn.backup_keys_missing[]":       "takeSchemes: a backend that reads keys from the environment, once each",
 	"reportIn.images[].container":          "takeImages: dockerName, else the entry is left out",
 	"reportIn.images[].digest":             "takeImages: digestForm, else none",
+	"reportIn.network_conflicts[].network": "takeConflicts: a network of the node's assignment, else the entry is left out",
+	"reportIn.network_conflicts[].range":   "takeConflicts: an address range as netip writes it, else the entry is left out",
 	"backupResultIn.request_id":            "requestForm: else none",
 	"backupResultIn.org":                   "resultJob: one of the node's jobs, else refused",
 	"backupResultIn.app":                   "resultJob: one of the node's jobs, else refused",

@@ -147,6 +147,15 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 				watchAt(t, f.svc, now)
 			}}
 		},
+		notify.NodeNetworkConflict: func(t *testing.T) world {
+			f := newSvcFixture(t, true)
+			return world{f.fixture, func(n int, now time.Time) {
+				rep := f.healthy()
+				rep.NetworkConflicts = []NetworkConflict{{Network: f.prefix + "default", Range: "10.20.0.0/24"}}
+				f.report(t, rep, now)
+				watchAt(t, f.svc, now)
+			}}
+		},
 		notify.CleanupFailed: func(t *testing.T) world {
 			r, _ := route(t)
 			return world{r.fixture, func(n int, _ time.Time) {

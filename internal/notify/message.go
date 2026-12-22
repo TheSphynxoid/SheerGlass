@@ -102,6 +102,8 @@ func Title(e Event) string {
 		t = "someone who knows the password of account " + s + " is guessing its authenticator codes"
 	case NodeInsecure:
 		t = "node " + node + " polls the control plane over plain HTTP"
+	case NodeNetworkConflict:
+		t = "node " + node + ": " + s + ", which overlaps what the node uses"
 	case PlainBackups:
 		t = "older upgrade backups hold the state database as plain text"
 	case NodeKeyChanged:

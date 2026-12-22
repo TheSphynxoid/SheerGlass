@@ -108,6 +108,46 @@ func TestReportTellsTheImagesPulled(t *testing.T) {
 	}
 }
 
+// The networks an apply found in conflict go with every report after it,
+// until an apply that read them finds none; one that did not read them
+// changes nothing.
+func TestReportTellsTheNetworkConflicts(t *testing.T) {
+	fs := newFakeServer(t)
+	rt := &fakeRuntime{conflicts: []runtime.NetworkConflict{{Network: "sg-a-default", Range: "192.168.1.0/24"}}}
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+	ctx := context.Background()
+	last := func() []api.NetworkConflict {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return fs.reports[len(fs.reports)-1].NetworkConflicts
+	}
+	as := asg(1, "sg-a-web")
+	a.current, a.applied = as, as.Generation
+	a.apply(ctx, as)
+	want := []api.NetworkConflict{{Network: "sg-a-default", Range: "192.168.1.0/24"}}
+	if got := last(); !slices.Equal(got, want) {
+		t.Errorf("after the apply: %+v, want %+v", got, want)
+	}
+	a.report(ctx, nil)
+	if got := last(); !slices.Equal(got, want) {
+		t.Errorf("the next report: %+v, want %+v", got, want)
+	}
+	rt.mu.Lock()
+	rt.conflicts = nil // the next apply stops before it reads them
+	rt.mu.Unlock()
+	a.apply(ctx, as)
+	if got := last(); !slices.Equal(got, want) {
+		t.Errorf("after an apply that did not read them: %+v", got)
+	}
+	rt.mu.Lock()
+	rt.conflicts = []runtime.NetworkConflict{}
+	rt.mu.Unlock()
+	a.apply(ctx, as)
+	if got := last(); got != nil {
+		t.Errorf("after an apply that found none: %+v", got)
+	}
+}
+
 // An assignment the node can't open (sealed to another key) is not applied:
 // its running containers are said to be not applied yet, and one it would
 // make is failed with the reason, never taken for removed.

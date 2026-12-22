@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -93,6 +94,49 @@ func (s *Service) checkBoundaries(ctx context.Context, tx *store.Store, org stri
 						}
 					}
 				}
+			}
+		}
+	}
+	return "", nil
+}
+
+// checkPinConflicts returns why the app's networks, placed as frags, may not
+// be deployed, "" when they may: a network whose pinned range its node
+// reported in conflict at its last apply (Report.NetworkConflicts: the
+// range overlaps what the node uses), pinned to that same range still. The
+// node keeps such a network as it is; a deploy that changes the pin, or
+// takes it away, makes it again. A node whose report can't be read refuses
+// nothing here: the node itself checks every pin it makes.
+func (s *Service) checkPinConflicts(ctx context.Context, frags map[string]*model.Assignment) (string, error) {
+	for _, nodeID := range slices.Sorted(maps.Keys(frags)) {
+		f := frags[nodeID]
+		if f == nil || len(f.Networks) == 0 {
+			continue
+		}
+		body, _, err := s.st.NodeReportOf(ctx, nodeID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		var rep struct {
+			NetworkConflicts []NetworkConflict `json:"network_conflicts"`
+		}
+		if json.Unmarshal([]byte(body), &rep) != nil {
+			continue
+		}
+		for _, c := range rep.NetworkConflicts {
+			for _, p := range networkSubnets(slices.DeleteFunc(slices.Clone(f.Networks), func(n model.NetworkSpec) bool { return n.Name != c.Network })) {
+				if p.prefix.String() != c.Range {
+					continue
+				}
+				name, err := s.st.NodeName(ctx, nodeID)
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("network %s pins %s, which overlaps what node %s uses (one of its addresses or routes, another network, or the control plane's address): "+
+					"the node keeps the network as it is; pin another range, or none, and deploy again", p.network, p.prefix, name), nil
 			}
 		}
 	}

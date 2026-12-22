@@ -78,7 +78,8 @@ func TestPlainNodeStringsAreChecked(t *testing.T) {
 				"events":[{"at":"2026-12-01T00:00:00Z","kind":"runtime","message":""}],"volumes":[{"name":"sg-v"}],"registry_hosts":["ghcr.io"],
 				"upgrade":{"event":"completed","from":"v0.17.3","to":"v0.17.4","agent":"upgraded","backup":"/var/lib/sheerglass/backup"},
 				"edge_gateway":"10.0.0.1","disks":[{"name":"data","used_bytes":1,"total_bytes":2}],
-				"images":[{"container":"sg-x","digest":"sha256:` + strings.Repeat("ab", 32) + `"}]}`
+				"images":[{"container":"sg-x","digest":"sha256:` + strings.Repeat("ab", 32) + `"}],
+				"network_conflicts":[{"network":"sg-x","range":"10.20.0.0/24"}]}`
 		},
 		"backupResultIn": func(*testing.T) (string, string, string) {
 			return node + "/backups", "", fmt.Sprintf(`{"request_id":"br-0123456789abcdef","org":%q,"app":%q,"resource":"db","target":"local","kind":"backup","ok":true}`, org, dataName)

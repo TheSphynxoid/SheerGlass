@@ -165,7 +165,7 @@ func TestDiskLowEscalates(t *testing.T) {
 
 func TestKindTable(t *testing.T) {
 	ks := Kinds()
-	if len(ks) != 29 {
+	if len(ks) != 30 {
 		t.Fatalf("%d kinds", len(ks))
 	}
 	for _, k := range ks {
@@ -177,7 +177,8 @@ func TestKindTable(t *testing.T) {
 		default:
 			t.Errorf("%s: scope %q", k, k.Scope())
 		}
-		repeats := k == DiskLow || k == BackupMissed || k == BackupFailed || k == CertExpiring || k == CleanupFailed || k == ScrubPending
+		repeats := k == DiskLow || k == BackupMissed || k == BackupFailed || k == CertExpiring || k == CleanupFailed || k == ScrubPending ||
+			k == NodeNetworkConflict
 		switch {
 		case k == SecurityAffected:
 			if k.Window() != 7*24*time.Hour || !k.Incident() {
