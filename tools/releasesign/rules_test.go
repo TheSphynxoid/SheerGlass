@@ -894,3 +894,27 @@ func quoted(v string) string {
 	}
 	return strconv.Quote(v)
 }
+
+// The origins file begins with what it is, and the form of a harmless copy
+// right after the sentence that introduces it.
+func TestOriginsHeaderReadsInOrder(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "release", "security-origins.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(l, "#") {
+			break
+		}
+		head = append(head, l)
+	}
+	if len(head) == 0 || !strings.HasPrefix(head[0], "# The commit that brought each flaw") {
+		t.Fatalf("the file begins %q", head)
+	}
+	for i, l := range head {
+		if strings.HasPrefix(l, "#   <id> <copy> harmless") && (i == 0 || !strings.HasSuffix(head[i-1], "A copy that did no harm:")) {
+			t.Errorf("the form of a harmless copy is line %d, not right after the sentence that introduces it: %q", i+1, head)
+		}
+	}
+}
