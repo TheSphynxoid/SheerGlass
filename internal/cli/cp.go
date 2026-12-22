@@ -70,7 +70,9 @@ func (c *CLI) cp(ctx context.Context, args []string) error {
 	}
 	files, err := c.extractTar(dest, r)
 	if err != nil {
-		return err
+		// Its text may hold a name from the volume (and the system's errors
+		// quote one): kept on one line.
+		return oneLineErr{err}
 	}
 	fmt.Fprintf(c.Stdout, "copied %s into %s (%d files, %s)\n", src, dest, files, humanBytes(max-r.left))
 	return nil
@@ -101,6 +103,13 @@ func parseCopySource(s string) (app, volume, p string, err error) {
 	}
 	return app, volume, p, nil
 }
+
+// oneLineErr is err shown on one line, every control character in it
+// escaped (termLine).
+type oneLineErr struct{ err error }
+
+func (e oneLineErr) Error() string { return termLine(e.err.Error()) }
+func (e oneLineErr) Unwrap() error { return e.err }
 
 // errOverMax is the error of a copy that sends more than --max.
 var errOverMax = errors.New("the copy is over --max")
@@ -196,6 +205,9 @@ func (c *CLI) extractTar(dest string, r io.Reader) (int, error) {
 			continue
 		}
 		local := filepath.FromSlash(name)
+		// The name is the volume's: shown with its control characters
+		// escaped, on the line of the CLI's own that names it.
+		shown, shownAt := termLine(name), termLine(filepath.Join(dest, local))
 		if err := ensureParents(root, name); err != nil {
 			return files, err
 		}
@@ -205,31 +217,31 @@ func (c *CLI) extractTar(dest string, r io.Reader) (int, error) {
 			switch {
 			case errors.Is(err, fs.ErrNotExist):
 				if err := root.Mkdir(local, 0o755); err != nil {
-					return files, fmt.Errorf("%s: %w", name, err)
+					return files, fmt.Errorf("%s: %w", shown, err)
 				}
 			case err != nil:
-				return files, fmt.Errorf("%s: %w", name, err)
+				return files, fmt.Errorf("%s: %w", shown, err)
 			case !fi.IsDir() || fi.Mode()&fs.ModeSymlink != 0:
-				return files, fmt.Errorf("%s exists and is not a directory; not overwriting it", filepath.Join(dest, local))
+				return files, fmt.Errorf("%s exists and is not a directory; not overwriting it", shownAt)
 			}
 		case tar.TypeReg:
 			if err := writeEntry(root, local, h, tr); err != nil {
-				return files, fmt.Errorf("%s: %w", filepath.Join(dest, local), err)
+				return files, fmt.Errorf("%s: %w", shownAt, err)
 			}
 			files++
 		case tar.TypeSymlink:
 			if !symlinkInside(root, name, h.Linkname) {
-				fmt.Fprintf(c.Stderr, "sheerglass: skipped symlink %s -> %q: its target is outside %s\n", name, h.Linkname, dest)
+				fmt.Fprintf(c.Stderr, "sheerglass: skipped symlink %s -> %q: its target is outside %s\n", shown, h.Linkname, termLine(dest))
 				continue
 			}
 			if err := root.Symlink(filepath.FromSlash(h.Linkname), local); err != nil {
 				if errors.Is(err, fs.ErrExist) {
-					return files, fmt.Errorf("%s exists; not overwriting it", filepath.Join(dest, local))
+					return files, fmt.Errorf("%s exists; not overwriting it", shownAt)
 				}
-				fmt.Fprintf(c.Stderr, "sheerglass: skipped symlink %s: %v\n", name, err)
+				fmt.Fprintf(c.Stderr, "sheerglass: skipped symlink %s: %s\n", shown, termLine(err.Error()))
 			}
 		default:
-			fmt.Fprintf(c.Stderr, "sheerglass: skipped %s: not a file, directory or symlink\n", name)
+			fmt.Fprintf(c.Stderr, "sheerglass: skipped %s: not a file, directory or symlink\n", shown)
 		}
 	}
 	if _, err := io.Copy(io.Discard, r); err != nil {
