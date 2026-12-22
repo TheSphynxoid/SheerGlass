@@ -107,6 +107,8 @@ var storeExceptions = []allowed{
 	{"internal/store/accounts.go", "Store.IntegrationTokensBy", "account-wide: counts the integration tokens an account made, in every organisation, for the account's own authenticator rotation"},
 	{"internal/store/accounts.go", "Store.PendingInvites", "box: the operator's overview counts the open invites of every organisation and of none"},
 	{"internal/store/accounts.go", "Store.PutPlatformInvite", "box: an operator invite belongs to no organisation (org_id '')"},
+	{"internal/store/accounts.go", "Store.PlatformInvites", "box: an operator invite belongs to no organisation (org_id '')"},
+	{"internal/store/accounts.go", "Store.DeletePlatformInvites", "box: an operator invite belongs to no organisation (org_id '')"},
 	{"internal/store/accounts.go", "Store.PutPlatformToken", "box: an operator's platform token belongs to no organisation (org_id '')"},
 	{"internal/store/accounts.go", "Store.RevokePersonalTokensExcept", "account-wide: an account's sign-in tokens in every organisation, for its authenticator rotation"},
 	{"internal/store/accounts.go", "Store.AccountTokens", "account-wide: the tokens that act as an account, and the integration tokens it made, in every organisation, for its own password change"},

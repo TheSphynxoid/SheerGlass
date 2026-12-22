@@ -105,6 +105,9 @@ commands:
   members leave                  (leave the token's organisation; not its last owner)
   invite [--role R] [--app A]... | invite --platform --reason "..."
                                  (a single-use invite code, shown once; expires in 72 hours)
+  invites [--platform] [--json]  (the open invites, never their codes; --platform: the operator invites)
+  invites revoke <id> [--platform]
+                                 (nobody can accept it afterwards)
   roles [--json]                 (the built-in roles and their permissions)
   tokens [--json]
   tokens create --name N --scope S... [--app A]... [--integration] [--expires D]
@@ -404,6 +407,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.notifications(ctx, args)
 	case "grants":
 		return c.grants(ctx, args)
+	case "invites":
+		return c.invites(ctx, args)
 	case "platform":
 		return c.platform(ctx, args)
 	case "login":

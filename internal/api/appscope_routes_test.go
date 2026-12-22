@@ -273,7 +273,11 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"DELETE /v1/org/members/{account}/access":         org403,
 		"POST /v1/org/leave":                              {kind: scopeMember}, // run last: dee leaves
 		"POST /v1/org/invites":                            org403,
+		"GET /v1/org/invites":                             org403,
+		"DELETE /v1/org/invites/{id}":                     {kind: scopeOrg, vars: map[string]string{"id": "0123456789ab"}},
 		"POST /v1/platform/invites":                       skipOperator,
+		"GET /v1/platform/invites":                        skipOperator,
+		"DELETE /v1/platform/invites/{id}":                skipOperator,
 		"GET /v1/platform/orgs":                           skipOperator,
 		"GET /v1/platform/accounts":                       skipOperator,
 		"PUT /v1/platform/accounts/{account}/operator":    skipOperator,

@@ -263,6 +263,9 @@ func (s *Service) accountWrite(ctx context.Context, a Actor, account, reason, ac
 		return err
 	}
 	err := s.st.Tx(ctx, func(tx *store.Store) error {
+		if err := freshOperator(ctx, tx, a); err != nil {
+			return err
+		}
 		acc, err := tx.AccountByName(ctx, account)
 		if errors.Is(err, store.ErrNotFound) {
 			return serviceErr(KindNotFound, "no account %q", typedName(account))
@@ -314,6 +317,10 @@ func (s *Service) SetOperator(ctx context.Context, a Actor, account string, on b
 				return err
 			}
 			data["tokens_revoked"] = n
+			if n, err = voidPlatformInvites(ctx, tx, acc.ID, s.now()); err != nil {
+				return err
+			}
+			data["invites_revoked"] = n
 		}
 		return nil
 	})
@@ -460,6 +467,21 @@ func (s *Server) handleResetTOTP(w http.ResponseWriter, r *http.Request, p princ
 }
 
 // handlePlatformAudit answers GET /v1/platform/audit?action=&target=&actor=&order=&limit=.
+// seqParam reads v, the query parameter name, as a seq into at; it writes a
+// 400 and returns false if it is not one.
+func seqParam(w http.ResponseWriter, name, v string, at *int64) bool {
+	if v == "" {
+		return true
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		writeError(w, http.StatusBadRequest, name+" must be a non-negative number")
+		return false
+	}
+	*at = n
+	return true
+}
+
 func (s *Server) handlePlatformAudit(w http.ResponseWriter, r *http.Request, p principal) {
 	q := r.URL.Query()
 	aq := AuditQuery{Action: q.Get("action"), Target: q.Get("target"), Actor: q.Get("actor"), Source: q.Get("source")}
@@ -479,10 +501,14 @@ func (s *Server) handlePlatformAudit(w http.ResponseWriter, r *http.Request, p p
 		}
 		aq.Limit = n
 	}
+	if !seqParam(w, "before", q.Get("before"), &aq.Before) || !seqParam(w, "after", q.Get("after"), &aq.After) {
+		return
+	}
+	aq.Limit = auditPage(aq.Limit)
 	es, err := s.PlatformAudit(r.Context(), p.as(r.Context()), aq)
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AuditResponse{Entries: es})
+	writeJSON(w, http.StatusOK, AuditResponse{Entries: es, More: len(es) == aq.Limit})
 }

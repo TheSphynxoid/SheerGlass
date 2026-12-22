@@ -341,6 +341,9 @@ func (s *Service) AcceptInvite(ctx context.Context, code, name, password, addr s
 		if err != nil {
 			return err
 		}
+		if err := inviteMakerHolds(ctx, tx, inv); err != nil {
+			return err
+		}
 		acc, err := tx.CreateAccount(ctx, name, hash, inv.Operator)
 		if err != nil {
 			return err
@@ -436,6 +439,9 @@ func (s *Service) JoinOrg(ctx context.Context, a Actor, code string) (OrgView, e
 		}
 		if inv.Operator || inv.OrgID == "" {
 			return errPlatformInviteJoin
+		}
+		if err := inviteMakerHolds(ctx, tx, inv); err != nil {
+			return err
 		}
 		if o, err = tx.Org(ctx, inv.OrgID); err != nil {
 			return err
@@ -621,13 +627,30 @@ func (s *Service) checkPasswordOf(ctx context.Context, hash, pw string) (bool, e
 // auditSignInRefusal records a refused sign-in in the platform log: the name as
 // typed when it is a valid account name (else "(invalid name)"), the
 // address and why; never the password or the code.
+//
+// It is written once per address, name, reason and 15-minute window
+// (refusalTally); the next window's first entry of the same counts the
+// others in "counted". A limited address's refusals (IPv6 per /64) are one
+// key, whatever names they give: the others are bounded by its limit.
 func (s *Service) auditSignInRefusal(ctx context.Context, name, addr, action, reason string) error {
 	target := "(invalid name)"
 	if identity.ValidSlug(name) {
 		target = name
 	}
-	_, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actorAnonymous, Action: action, Target: target,
-		Data: map[string]any{"addr": addr, "reason": reason}})
+	key := refusalKey{addr: action + " " + addr, name: target, reason: reason}
+	if reason == "address limited" {
+		// Its limit's key: the address, IPv6 its /64.
+		key.addr, key.name = action+" "+limitAddr(ctx, addr), ""
+	}
+	write, counted := s.refused.take(s.now(), key)
+	if !write {
+		return nil
+	}
+	data := map[string]any{"addr": addr, "reason": reason}
+	if counted > 0 {
+		data["counted"] = counted
+	}
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actorAnonymous, Action: action, Target: target, Data: data})
 	return err
 }
 

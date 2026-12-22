@@ -213,6 +213,11 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 		Summary: holdSummary(risk), RequestHash: hash, MaskedRequest: masked, TargetGen: gen, AppID: appID, State: "pending",
 		CreatedAt: now, ExpiresAt: now.Add(holdTTL)}
 	errCap := errors.New("too many pending holds")
+	audited, err := s.auditedSummary(ctx, hold)
+	if err != nil {
+		internalError(w, err)
+		return nil, false
+	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
 		ok, err := s.systemScope(p.org).In(tx).PutHoldCapped(ctx, hold, maxPendingHolds)
 		if err != nil {
@@ -222,7 +227,7 @@ func (s *Server) holdGate(w http.ResponseWriter, r *http.Request, rt route, p pr
 			return errCap
 		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: a.Name, Action: "approval.held", Target: id,
-			Data: map[string]any{"method": method, "summary": hold.Summary}})
+			Data: map[string]any{"method": method, "summary": audited}})
 		return err
 	})
 	if errors.Is(err, errCap) {
@@ -392,8 +397,12 @@ func (s *Server) useTicket(w http.ResponseWriter, ctx context.Context, p princip
 		if _, err := tx.UseTicket(ctx, id, hash, now); err != nil {
 			return err
 		}
+		audited, err := s.auditedSummary(ctx, h)
+		if err != nil {
+			return err
+		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: p.org, Actor: a.Name, Action: "approval.used", Target: id,
-			Data: map[string]any{"method": method, "summary": h.Summary}})
+			Data: map[string]any{"method": method, "summary": audited}})
 		return err
 	})
 	if errors.Is(err, store.ErrTicketRefused) {
@@ -747,8 +756,12 @@ func (s *Service) decide(ctx context.Context, a Actor, id, state, action string,
 		if err := sc.In(tx).DecideHold(ctx, id, state, until); err != nil {
 			return err
 		}
+		audited, err := s.auditedSummary(ctx, h)
+		if err != nil {
+			return err
+		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: action, Target: id,
-			Data: map[string]any{"method": h.Method, "summary": h.Summary, "grant": h.GrantID}})
+			Data: map[string]any{"method": h.Method, "summary": audited, "grant": h.GrantID}})
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {

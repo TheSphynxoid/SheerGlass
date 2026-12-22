@@ -69,6 +69,11 @@ func (e PublicEntry) Wrap(next http.Handler) http.Handler {
 			r.Header.Del(h)
 		}
 		ctx := WithPublic(WithClientAddr(r.Context(), client))
+		r, release, ok := gateBody(w, r, slowAddr(ctx, client.String()))
+		if !ok {
+			return
+		}
+		defer release()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

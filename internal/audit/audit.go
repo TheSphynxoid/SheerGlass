@@ -198,6 +198,7 @@ type Filter struct {
 	Limit                 int
 	Newest                bool
 	Before                int64
+	After                 int64 // only entries after this seq (a page)
 }
 
 // Log reads and writes the audit chain.
@@ -675,6 +676,10 @@ func (f Filter) where() (string, []any) {
 	if f.Before > 0 {
 		q += ` AND seq<@f_before`
 		args = append(args, sql.Named("f_before", f.Before))
+	}
+	if f.After > 0 {
+		q += ` AND seq>@f_after`
+		args = append(args, sql.Named("f_after", f.After))
 	}
 	if !f.Since.IsZero() {
 		q += ` AND at>=@f_since`

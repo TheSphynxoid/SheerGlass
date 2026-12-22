@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -173,6 +174,15 @@ func (s *Server) guard(rt route, h handler) http.HandlerFunc {
 		return s.node(h)
 	case a.kind == byAccount:
 		return s.account(h)
+	case a.kind == byNobody && rt.class == ClassPublic:
+		// Anyone may call it: what it reads of a body is bounded before
+		// anything is known of the caller.
+		return func(w http.ResponseWriter, r *http.Request) {
+			if hasBody(r) {
+				r.Body = http.MaxBytesReader(w, r.Body, maxStrangerBody)
+			}
+			h(w, r, principal{})
+		}
 	case a.kind == byNobody:
 		return func(w http.ResponseWriter, r *http.Request) { h(w, r, principal{}) }
 	default:
@@ -315,7 +325,7 @@ func ServeNamed(ctx context.Context, name, addr string, h http.Handler, wrap ...
 	for _, w := range wrap {
 		l = w(l)
 	}
-	hs := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	hs := &http.Server{Addr: addr, Handler: BoundBodies(h), ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(l) }()
 	select {
@@ -399,10 +409,12 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 	if names := a.permNames(); len(names) > 0 {
 		first = names[0]
 	}
-	return func(w http.ResponseWriter, r *http.Request) {
+	// admit authenticates r and checks it, answering a refusal itself; ok is
+	// false when it did.
+	admit := func(w http.ResponseWriter, r *http.Request) (_ *http.Request, _ principal, ok bool) {
 		p, ok := s.auth(w, r)
 		if !ok {
-			return
+			return nil, principal{}, false
 		}
 		ctx := audit.WithSource(r.Context(), audit.SourceCLI)
 		if p.kind == kindAgent {
@@ -429,14 +441,14 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 			// The box token reaches the upgrade path's routes only.
 			if err := s.auditRefusal(ctx, p.org, p.actor(), pattern, first, app); err != nil {
 				internalError(w, err)
-				return
+				return nil, principal{}, false
 			}
 			writeError(w, http.StatusForbidden, "forbidden: the box token reaches only the upgrade path's routes")
-			return
+			return nil, principal{}, false
 		}
 		if p.org == "" && !platform {
 			refuse(first, http.StatusForbidden, ErrorBody{Error: textcap.Cut(errNoOrg.Message), Code: CodeForbidden})
-			return
+			return nil, principal{}, false
 		}
 		check := func() (string, error) { return s.admits(ctx, p.as(ctx), a, app) }
 		if platform {
@@ -448,7 +460,7 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 			err = s.orOldName(ctx, p.as(ctx), app, err)
 			if code, _ := ErrorStatus(err); code == http.StatusInternalServerError {
 				internalError(w, err)
-				return
+				return nil, principal{}, false
 			}
 			code, msg := refusal(err, permission)
 			body := ErrorBody{Error: textcap.Cut(msg), Code: statusCode(code)}
@@ -456,18 +468,35 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 				_, body = errorAnswer(err)
 			}
 			refuse(permission, code, body)
-			return
+			return nil, principal{}, false
 		}
 		if name := r.PathValue("app"); name != "" && !checksOldName[rt.method] {
 			if err := s.oldName(ctx, s.st, p.as(ctx), name); err != nil {
 				serviceError(w, err)
+				return nil, principal{}, false
+			}
+		}
+		return r.WithContext(ctx), p, true
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		r0 := r
+		r, p, ok := admit(w, r)
+		if !ok {
+			return
+		}
+		if hasBody(r0) {
+			// The body is read whole, then the token and its access are
+			// checked again: what was true at the headers may not be by the
+			// time the body is in (a token revoked, a member removed).
+			if !bufferBody(w, r0) {
+				return
+			}
+			if r, p, ok = admit(w, r0); !ok {
 				return
 			}
 		}
-		r = r.WithContext(ctx)
 		if p.kind == kindAgent {
 			// An agent's risky request waits for a person (holds.go).
-			var ok bool
 			if r, ok = s.holdGate(w, r, rt, p); !ok {
 				return
 			}
@@ -475,6 +504,19 @@ func (s *Server) perm(rt route, platform bool, h handler) http.HandlerFunc {
 		s.tellVersion(w)
 		h(w, r, p)
 	}
+}
+
+// bufferBody reads r's body whole (at most MaxBody and one byte: a handler
+// refuses more) and puts it back, so that it can be read again. A body that
+// can't be read is a 400.
+func bufferBody(w http.ResponseWriter, r *http.Request) bool {
+	b, err := io.ReadAll(io.LimitReader(r.Body, MaxBody+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad request body: it could not be read")
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	return true
 }
 
 // tellVersion puts the server's version on the answer to a caller whose
@@ -533,14 +575,30 @@ func (s *Service) admits(ctx context.Context, actor Actor, a access, app string)
 // account admits a token that is an account's own sign-in (a personal
 // token): not an integration, box, node or old owner token.
 func (s *Server) account(h handler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	admit := func(w http.ResponseWriter, r *http.Request) (principal, bool) {
 		p, ok := s.auth(w, r)
 		if !ok {
-			return
+			return principal{}, false
 		}
 		if p.accountID == "" || p.tokenHash == "" {
 			writeError(w, http.StatusForbidden, "forbidden: this needs your own sign-in token (sheerglass login)")
+			return principal{}, false
+		}
+		return p, true
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, ok := admit(w, r)
+		if !ok {
 			return
+		}
+		if hasBody(r) {
+			// As perm: the token is checked again once the body is in.
+			if !bufferBody(w, r) {
+				return
+			}
+			if p, ok = admit(w, r); !ok {
+				return
+			}
 		}
 		s.tellVersion(w)
 		h(w, r.WithContext(audit.WithSource(r.Context(), audit.SourceCLI)), p)
@@ -624,6 +682,10 @@ func unknownRoute(w http.ResponseWriter) {
 // otherwise than a map does.
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBody+1))
+	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("bad request body: larger than %d bytes", tooLarge.Limit))
+		return false
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad request body: it could not be read")
 		return false

@@ -28,6 +28,10 @@ var bodyReaders = map[string]string{
 	"oauthForm":            "an OAuth form (url-encoded), bounded",
 	"register":             "an OAuth client's metadata (RFC 7591: fields this server doesn't know are allowed), a repeated key refused (jsonin.Check)",
 	"RoundTrip":            "a request this server sends",
+	"guard":                "reads a person's body whole, bounded, and puts it back for readJSON, to judge the request again once it is in",
+	"hasBody":              "says only whether a body comes",
+	"bufferBody":           "reads a person's body whole, bounded by MaxBody, and puts it back for readJSON",
+	"boundBody":            "sets the body's read deadline and wraps it, reading nothing itself",
 }
 
 // Every request body this package reads as JSON is decoded by readJSON (or,

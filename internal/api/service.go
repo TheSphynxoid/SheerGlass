@@ -110,6 +110,7 @@ type Options struct {
 
 // Service is the control plane's operations over its dependencies.
 type Service struct {
+	refused refusalTally // refused sign-ins written once a window (auditSignInRefusal)
 	// getenv reads the server's environment (os.Getenv); tests replace it.
 	getenv func(string) string
 

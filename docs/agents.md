@@ -45,7 +45,8 @@ remember of it, or find in a project's files, may be wrong by now.
 2. **Read the guide from the server, not from memory.** The first line of
    this guide, `llms.txt` and [api.md](api.md) names the release they are for
    (on a public address, only if you are signed in) and the fingerprint. The
-   same fingerprint means the same text.
+   same fingerprint means the same text. On a public address, before you
+   sign in, every release's name in the documents reads `vX.Y.Z`.
 3. **Don't copy this guide** into a project's files, a skill or your memory.
    Link to it, and note only the release and the fingerprint.
 4. **Read the live state right before you act** (`status`, `app <app>`,
@@ -1313,7 +1314,10 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   checks at most four passwords at a time. Sign-ins are audited in the
   `_platform` log as `signin` once the token is issued, refusals as
   `signin.refuse` with the name as typed (or `(invalid name)`) and the
-  address, never the password or the code.
+  address, never the password or the code: once per address, name and
+  reason in 15 minutes (a limited address once, whatever names it sends),
+  and the next one of the same carries `counted`, how many more there
+  were.
 - API (no token): `POST /v1/signin` (body
   `{"account":"dana","password":"...","totp":"123456","org":"acme"}`),
   `POST /v1/invites/accept` (body `{"code":"...","name":"dana","password":"..."}`,
@@ -1564,19 +1568,32 @@ sheerglass roles                                # the built-in roles and their p
 sheerglass invite --role deployer               # a single-use invite code (default role viewer), shown once
 sheerglass invite --role viewer --app shop      # an invite whose role is on shop alone (repeat --app for more)
 sheerglass invite --platform --reason "second operator"   # an invite for an operator account (operators only; the reason is recorded)
+sheerglass invites                              # the open invites: ID ROLE APPS BY EXPIRES, never a code (who may invite)
+sheerglass invites revoke <id>                  # nobody can accept it afterwards
+sheerglass invites --platform                   # the open operator invites (operators); invites revoke <id> --platform
 sheerglass tokens                               # your tokens (owners and admins: all of the organisation's), by id
 sheerglass tokens create --name ci --scope deploy [--integration] [--expires 720h]   # shown once
 sheerglass tokens create --name ci-shop --scope deploy --app shop   # limited to shop (repeat --app for more)
 sheerglass tokens revoke <id>
 ```
 
+A token made with a token that expires must expire no later than it: with
+no `--expires`, or a later one, it is refused (403, naming when the token in
+use expires). A token from `sheerglass login` (or the web UI's session)
+makes one of any expiry.
+
 The web UI does the same: it signs in with an account, password and code
 (never an API token), has an organisation switcher (only your memberships),
 Members, Tokens and Account pages, and `/invite/<code>` to accept an invite
 in the browser. An invite link or a new token is in the response to the
 request that made it, once, and on no later page. Each UI action is one of
-the commands above (`members set|unset|remove|leave`, `invite`, `tokens
-create|revoke`, `accept-invite`; `login --confirm` for the authenticator).
+the commands above (`members set|unset|remove|leave`, `invite`, `invites
+revoke`, `tokens create|revoke`, `accept-invite`; `login --confirm` for the
+authenticator). An invite gives what its maker could give, for as long as
+they can: once the maker is removed, loses the role or permission it
+needed, or (an operator invite) the operator flag, it is void, and accepting
+it is refused as an unknown code would be. Members **Open invites** and the
+Platform **Accounts** page list the open ones and revoke them.
 The Members page has one row per person, listing each of their roles
 ("deployer · shop"), and each row's actions are in its **Actions** menu,
 each in its own dialog: **Change a role** picks one of the person's roles
@@ -1653,7 +1670,8 @@ Backups page sets a target's repository password, write-only.
   outside them answers 404 `app "<name>" not found`, as an unknown app
   does; lists (`apps`, `status`, `backup list`, `audit`, `tokens`,
   `grants`) show only theirs; `GET /v1/audit` lists the entries about
-  their apps (verifying the whole chain, `audit --verify`, needs
+  their apps, 500 at most at once (`"more": true`: ask again with `after`
+  the last `seq`, or `before` it with `order=desc`) (verifying the whole chain, `audit --verify`, needs
   `audit.read` at organisation scope); `backup run|check <app>/<resource>`
   works on their apps with `deploy` there. An organisation route
   (settings, DNS, zones, nodes, invites, member changes) answers 403

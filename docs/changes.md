@@ -10,6 +10,34 @@ release you know. The whole story of a release is in
 
 ## v0.20.0
 
+- On the public address, before a sign-in, every release's name in the
+  documents reads `vX.Y.Z`; signed in (a token, or the web UI's session), they
+  read as they are.
+- A refused sign-in is written to the `_platform` log once per address, name
+  and reason in 15 minutes (a limited address once, whatever names it sends);
+  the next entry of the same carries `counted`, how many more there were.
+- A token made with a token that expires can't outlive it: `tokens create`
+  without `--expires`, or with a later one, is refused (403) when you call it
+  with such a token. Sign in (`sheerglass login`) to make a longer one.
+- `GET /v1/audit` and `GET /v1/platform/audit` answer at most 500 entries at
+  once, with `"more": true` when there are more: ask again with `after` (or,
+  newest first, `before`) the last `seq`. `sheerglass audit` and
+  `platform audit` read every page. A listing cuts each text of an entry to
+  4 KiB (the entry itself stays whole), and a refused request's entry keeps at
+  most 128 bytes of the app it named.
+- A request's body must arrive within 60 seconds of its headers, and the
+  request is judged again once it has: a token revoked or an access changed
+  meanwhile is refused (401 or 403), in the API and the web UI. On the public
+  hostname a request with no token or cookie has 10 seconds and 64 KiB for its
+  body, and one address keeps at most 16 bodies coming at once (503 past it,
+  with `Retry-After`).
+- New: `sheerglass invites` lists the open invites (never their codes) and
+  `sheerglass invites revoke <id>` revokes one; `--platform` does the same for
+  operator invites (operators). An invite is void once its maker is no longer
+  a member, no longer holds the role or permission it needed to make it, or
+  (an operator invite) is no longer an operator: accepting it answers as an
+  unknown code does. Removing a member or changing their access says how many
+  invites it ended (`invites_revoked`).
 - The audit log can't be rewritten unseen: each organisation's log is signed by
   a key of the box that moves on, the server checks it, and an operator is
   alerted when it doesn't check out. New: `sheerglass audit verify` (checks the
@@ -240,7 +268,9 @@ release you know. The whole story of a release is in
   JSON body or value that nests arrays and objects more than 64 deep is
   refused too. A setting stored before in such a form is still read, as it was
   then, and named on the operator's overview and in the audit log
-  (`settings.save_again`): save it again.
+  (`settings.save_again`): save it again. So is a stored `backup.schedule`
+  that never fires or fires less than once a year, which a save now refuses:
+  the server starts, and that backup runs as the schedule says.
 - A node checks each network it keeps that pins an address range again at
   every apply. One whose range overlaps what the node uses now is kept as it
   is (nothing stops), and operators get `node.network_conflict` naming the
@@ -256,7 +286,8 @@ release you know. The whole story of a release is in
   `0 0 29 2 *`), or a `TZ=`/`CRON_TZ=` with no schedule after it, is refused
   with that reason, for jobs, a resource's backups and `backup.schedule`.
 - An agent's run that sets `env` is held every time, also for a command it ran
-  before; the approval names each variable with its value. A deploy is held
+  before; the approval names each variable with its value, and the audit log
+  each variable with a keyed fingerprint of its value, never the value. A deploy is held
   also for a changed `expose.port`, `expose.log_paths` turned on, or a job's
   changed schedule, timezone, timeout, concurrency or starting deadline.
 - In the web UI, a live log, an app's or the overview's updates and a run's

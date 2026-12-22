@@ -259,8 +259,12 @@ func TestNeverForAgents(t *testing.T) {
 			_, err := svc.CreatePlatformInvite(ctx, a, "reason")
 			return err
 		},
-		"RotateTOTP":        func() error { _, err := svc.RotateTOTP(ctx, a, "pw", "123456"); return err },
-		"ConfirmRotateTOTP": func() error { _, err := svc.ConfirmRotateTOTP(ctx, a, "123456"); return err },
+		"Invites":              func() error { _, err := svc.Invites(ctx, a); return err },
+		"RevokeInvite":         func() error { return svc.RevokeInvite(ctx, a, "abc") },
+		"PlatformInvites":      func() error { _, err := svc.PlatformInvites(ctx, a); return err },
+		"RevokePlatformInvite": func() error { return svc.RevokePlatformInvite(ctx, a, "abc") },
+		"RotateTOTP":           func() error { _, err := svc.RotateTOTP(ctx, a, "pw", "123456"); return err },
+		"ConfirmRotateTOTP":    func() error { _, err := svc.ConfirmRotateTOTP(ctx, a, "123456"); return err },
 		"ChangePassword": func() error {
 			_, err := svc.ChangePassword(ctx, a, ChangePasswordBody{Password: "pw", TOTP: "123456", NewPassword: "a new password here"})
 			return err

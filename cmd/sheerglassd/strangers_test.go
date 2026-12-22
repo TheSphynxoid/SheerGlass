@@ -83,7 +83,9 @@ func TestStrangersLearnNoVersion(t *testing.T) {
 
 	old := version
 	defer func() { version = old }()
-	first, second := strangersAsk(t, "v7.31.4"), strangersAsk(t, "v9.8.55")
+	// An invented version, and the newest the documents name: that one is
+	// in their text, as no invented one is.
+	first, second := strangersAsk(t, "v7.31.4"), strangersAsk(t, newestRelease(t))
 	for _, k := range slices.Sorted(maps.Keys(first)) {
 		if a, b := first[k], second[k]; a != b {
 			i := 0
@@ -97,6 +99,21 @@ func TestStrangersLearnNoVersion(t *testing.T) {
 	if len(first) != len(second) {
 		t.Errorf("%d answers from one version, %d from the other", len(first), len(second))
 	}
+}
+
+// newestRelease is the newest release docs/changes.md has an entry for: the
+// release this tree becomes, which the documents name.
+func newestRelease(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("../../docs/changes.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^## (v[0-9]+\.[0-9]+\.[0-9]+)$`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("docs/changes.md has no release's entry")
+	}
+	return string(m[1])
 }
 
 // strangersAsk runs a server of version v and returns what strangers get

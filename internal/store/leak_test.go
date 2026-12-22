@@ -338,6 +338,11 @@ func scopedFixtures() map[string]func(*Scoped) []result {
 			return []result{res(err1, s), res(err2, o)}
 		},
 		"Members": func(sc *Scoped) []result { v, err := sc.Members(ctx); return []result{res(err, v)} },
+		"Invites": func(sc *Scoped) []result { v, err := sc.Invites(ctx, time.Unix(0, 1)); return []result{res(err, v)} },
+		"DeleteInvites": func(sc *Scoped) []result {
+			n, err := sc.DeleteInvites(ctx, inviteRef("inv-o2"))
+			return []result{res(err, n)}
+		},
 		"PutInvite": func(sc *Scoped) []result {
 			return []result{res(sc.PutInvite(ctx, Invite{Hash: "new-inv", OrgID: "o2", Role: "viewer", ExpiresAt: time.Unix(0, leakFar)}))}
 		},

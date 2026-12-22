@@ -1492,17 +1492,13 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 	}
 	var r Risk
 	target := codeIn(app, body.Service)
-	with := runEnvText(body)
-	if body.Image != "" {
-		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s with the image %s%s", target, codeImage(body.Image), with)
+	if body.Image != "" || len(body.Env) > 0 {
+		// An approval covers this run, with these values: one with env is
+		// never a known command.
+		r.Risky, r.Summary = true, runSetSummary(app, body, shownEnvValue, envShownNote)
 		return r, nil
 	}
-	if len(body.Env) > 0 {
-		// An approval covers this run, with these values: it is never a
-		// known command.
-		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s%s", target, with)
-		return r, nil
-	}
+	with := runEnvText(body, shownEnvValue, envShownNote)
 	known := false
 	if a.Account != "" {
 		if known, err = sc.KnownCommand(ctx, a.Account, app, reqKey(body)); err != nil {
@@ -1521,14 +1517,14 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 // variable the agent set with its value, and the secrets it asks for by name,
 // all as code ("" for none). A value too long for the line is cut there; the
 // request shown with the summary holds it whole.
-func runEnvText(body RunRequest) string {
+func runEnvText(body RunRequest, value func(name, v string) string, note string) string {
 	var parts []string
 	if len(body.Env) > 0 {
 		var vars []string
 		for _, k := range slices.Sorted(maps.Keys(body.Env)) {
-			vars = append(vars, code(k)+" = "+codeUpTo(body.Env[k], maxCodeImage))
+			vars = append(vars, code(k)+" = "+value(k, body.Env[k]))
 		}
-		parts = append(parts, "the env the agent set: "+strings.Join(vars, ", ")+" (each value whole in the request)")
+		parts = append(parts, "the env the agent set: "+strings.Join(vars, ", ")+" ("+note+")")
 	}
 	if names := slices.Compact(slices.Sorted(slices.Values(body.Secrets))); len(names) > 0 {
 		var cs []string
@@ -1541,6 +1537,57 @@ func runEnvText(body RunRequest) string {
 		return ""
 	}
 	return ", with " + strings.Join(parts, "; and ")
+}
+
+// runSetSummary is the summary of a run whose image or env the agent set,
+// which is always held: value words each env value, and note says how.
+func runSetSummary(app string, body RunRequest, value func(name, v string) string, note string) string {
+	target, with := codeIn(app, body.Service), runEnvText(body, value, note)
+	if body.Image != "" {
+		return fmt.Sprintf("run a command in %s with the image %s%s", target, codeImage(body.Image), with)
+	}
+	return fmt.Sprintf("run a command in %s%s", target, with)
+}
+
+// An env value as the person who decides reads it: as code, cut to the
+// line; the request shown beside it holds it whole.
+func shownEnvValue(_, v string) string { return codeUpTo(v, maxCodeImage) }
+
+const envShownNote = "each value whole in the request"
+
+// hashRunEnv is what the audit log's fingerprint of a run's env value is of.
+const hashRunEnv = "audit-run-env"
+
+// auditedSummary is h's summary as the audit log keeps it. The env values of
+// a run that the person deciding reads in it are, there, each a keyed
+// fingerprint, bound to the organisation, the app and the variable's name:
+// whoever reads the log (a viewer too) reads no value, and can tell only
+// whether two runs set the same one.
+func (s *Service) auditedSummary(ctx context.Context, h store.ApprovalHold) (string, error) {
+	if h.Method != "StartRun" {
+		return h.Summary, nil
+	}
+	var doc struct {
+		Path map[string]string `json:"path"`
+		Body json.RawMessage   `json:"body"`
+	}
+	var body RunRequest
+	if json.Unmarshal(h.MaskedRequest, &doc) != nil || json.Unmarshal(doc.Body, &body) != nil {
+		return "run a command (what it sets is not kept here)", nil
+	}
+	if len(body.Env) == 0 {
+		return h.Summary, nil
+	}
+	k, err := s.st.HashKey(ctx)
+	if err != nil {
+		return "", err
+	}
+	fp := func(name, v string) string {
+		b, _ := json.Marshal([]string{h.OrgID, h.AppID, doc.Path["app"], name, v})
+		sum := k.Hash(hashRunEnv, string(b))
+		return "fingerprint " + code(sum[strings.LastIndexByte(sum, '.')+1:][:16])
+	}
+	return holdSummary(Risk{Summary: runSetSummary(doc.Path["app"], body, fp, "each value as a keyed fingerprint; the value is not kept")}), nil
 }
 
 // ---- imports, secrets, tokens, settings ----

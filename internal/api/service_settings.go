@@ -795,7 +795,9 @@ func (s *Service) applyBackups(ctx context.Context, org string, cur *settings.Sn
 			if err != nil {
 				return applied{}, fmt.Errorf("backup schedule: %w", err)
 			}
-			out.effects = append(out.effects, effectNextBackup(sched.Next(time.Now())))
+			if next := sched.Next(time.Now()); !next.IsZero() {
+				out.effects = append(out.effects, effectNextBackup(next))
+			}
 		}
 	}
 	ids, err := s.fragmentNodes(ctx, org)

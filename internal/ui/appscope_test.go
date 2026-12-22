@@ -96,7 +96,7 @@ func TestAppScopedMemberSeesOnlyItsAppUI(t *testing.T) {
 		// the app is read.
 		"GET /apps/{app}/remove": org,
 		"GET /apps/{app}/move":   org,
-		"GET /members":           org, "GET /nodes": org, "GET /dns": org, "GET /settings": org,
+		"GET /members":           org, "GET /members/invites": org, "GET /nodes": org, "GET /dns": org, "GET /settings": org,
 		"GET /settings/updates": org, "GET /settings/updates/status": org, "GET /settings/updates/check": org, "GET /settings/{group}": org,
 	}
 	for _, rt := range routes {

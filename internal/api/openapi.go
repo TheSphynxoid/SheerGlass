@@ -48,7 +48,7 @@ var (
 	qOrder     = q("order", "string", "asc (oldest first, the default) or desc (newest first).")
 	qAfter     = q("after", "integer", "The number of the last entry the caller knows (0: none).")
 	qEntries   = q("entries", "string", "1 adds each entry's text and salt.")
-	qLimit     = q("limit", "integer", "At most this many entries.")
+	qLimit     = q("limit", "integer", "At most this many entries (and never more than 500 at once: more says there are more).")
 	qCapRoll   = q(rollingCapability, "string", "1: the agent can roll a service (start the new container before stopping the old).")
 	qCapRename = q(renameCapability, "string", "1: the agent can rename a running container.")
 	qCapStats  = q(statsCapability, "string", "1: the agent measures its containers and sends the figures to VictoriaMetrics itself.")

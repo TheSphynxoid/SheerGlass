@@ -1194,6 +1194,13 @@ that address, IPv6 per /64; what only slows an account's answers, and the
 sharing out of its codes from new places, counts an IPv6 address per /48.
 Session cookies on the public hostname are `Secure`, and HSTS is sent.
 
+A request's body must arrive within 60 seconds of its headers, on either
+listener, and a request is checked again once its body is in: a token
+revoked, or an access changed, meanwhile is refused. On the public hostname a
+request that carries no token or cookie (a sign-in) has 10 seconds and 64 KiB
+for its body, and one client address (IPv6 per /48) keeps at most 16 bodies
+coming at once, all clients 256: past that a request is answered 503 at once.
+
 **Signing in while someone has the password.** Wrong authenticator codes
 after the right password (`account.codes_guessed`, mailed to the account and
 to the operators) mean that someone knows the password: change it
@@ -3340,7 +3347,9 @@ is a minor release with a migration. What to do and expect, in order:
 - **Docker 25 or newer** on every node, as since v0.18.1.
 - **Settings saved in a form a save now refuses:** a release before v0.20.0
   took a JSON key in another case than its field's (`CPUs` for `cpus`), or
-  given twice, and kept the last. Such a stored value is still used, read as
+  given twice, and kept the last, and a `backup.schedule` that never fires
+  (the 30th of February) or fires less than once a year. Such a stored value
+  is still used, read as
   that release read it, and the server starts; each start logs it, the first
   start that finds it writes `settings.save_again` to the organisation's audit
   log, and the operator's overview names the organisation and the setting.

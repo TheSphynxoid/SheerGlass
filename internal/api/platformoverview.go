@@ -870,7 +870,7 @@ func (s *Service) looseSettingsAttention(ctx context.Context, orgs []store.Org) 
 		}
 		for _, k := range snap.Loose {
 			out = append(out, PlatformAttention{Kind: AttentionSettings, Severity: string(notify.Warning),
-				Message: "organisation " + o.Slug + ": setting " + k + " is stored in a form a save now refuses (a key in another case, or given twice); it is used as it was read before: save it again"})
+				Message: "organisation " + o.Slug + ": setting " + k + " is stored in a form a save now refuses (" + settings.LooseWhy(k) + "); it is used as it was read before: save it again"})
 		}
 	}
 	return out

@@ -22,6 +22,12 @@ var notSwept = []struct{ why, entries string }{
 		method ConfirmEnv
 		route POST /v1/apps/{app}/env/confirm
 	`},
+	{"names an open invite by its id, a hex reference to a row, and deletes it (RevokeInvite, RevokePlatformInvite in internal/api/invites.go): no text a secret could be in, and the entry invite.revoke names only the role and the scope", `
+		method RevokeInvite
+		method RevokePlatformInvite
+		route DELETE /v1/org/invites/{id}
+		route DELETE /v1/platform/invites/{id}
+	`},
 	{"names a node and the key id an owner approves; a key id that isn't the node's held one is refused, and what is stored is the empty hold (ApproveNodeKey in internal/api/nodekeyhold.go): no text a secret could be in", `
 		method ApproveNodeKey
 		route POST /v1/org/nodes/{node}/approve-key

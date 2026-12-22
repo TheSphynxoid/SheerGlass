@@ -736,9 +736,12 @@ type AuditEntry struct {
 // only with ?verify=1, as GET /v1/audit/verify sets them; FirstBad is the seq
 // of the first broken entry (0 = intact).
 type AuditResponse struct {
-	Entries  []AuditEntry `json:"entries"`
-	Verified *bool        `json:"verified,omitempty"`
-	FirstBad int64        `json:"first_bad,omitempty"`
+	Entries []AuditEntry `json:"entries"`
+	// More: the page is full (MaxAuditPage, or the limit asked): ask again
+	// with before (newest first) or after (oldest first) its last seq.
+	More     bool  `json:"more,omitempty"`
+	Verified *bool `json:"verified,omitempty"`
+	FirstBad int64 `json:"first_bad,omitempty"`
 	// State is "intact", "broken" or "unknown" (AuditVerifyResponse.State).
 	State string `json:"state,omitempty"`
 	// Breaks are the breaks that an operator accepted, beside the verdict:

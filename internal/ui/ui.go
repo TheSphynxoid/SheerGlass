@@ -253,6 +253,8 @@ var routes = []struct {
 	// on apps; one role, or the whole membership, is removed.
 	{Route{http.MethodGet, "/members", api.ClassPublic}, page, needsOrg(authz.OrgRead, authz.AppRead), (*UI).membersPage},
 	{Route{http.MethodPost, "/members/invite", api.ClassPublic}, action, needsOrg(authz.MembersInvite, authz.OrgRead, authz.AppRead), (*UI).makeInvite},
+	{Route{http.MethodGet, "/members/invites", api.ClassPublic}, page, needsOrg(authz.MembersInvite, authz.OrgRead, authz.AppRead), (*UI).memberInvitesPage},
+	{Route{http.MethodPost, "/members/invites/{id}/revoke", api.ClassPublic}, action, needsOrg(authz.MembersInvite, authz.OrgRead, authz.AppRead), (*UI).revokeMemberInvite},
 	{Route{http.MethodPost, "/members/{account}/access", api.ClassPublic}, action, needsOrg(authz.MembersManage, authz.OrgRead, authz.AppRead), (*UI).setMemberAccess},
 	{Route{http.MethodPost, "/members/{account}/access/remove", api.ClassPublic}, action, needsOrg(authz.MembersManage, authz.OrgRead, authz.AppRead), (*UI).removeMemberAccess},
 	{Route{http.MethodPost, "/members/{account}/remove", api.ClassPublic}, action, needsOrg(authz.MembersManage, authz.OrgRead, authz.AppRead), (*UI).removeMember},
@@ -312,6 +314,7 @@ var routes = []struct {
 	{Route{http.MethodGet, "/platform/encryption", api.ClassPrivate}, platform, needPlatform, (*UI).platformEncryptionPage},
 	{Route{http.MethodPost, "/platform/secrets", api.ClassPrivate}, platform, needPlatform, (*UI).platformSetSecret},
 	{Route{http.MethodPost, "/platform/invites", api.ClassPrivate}, platform, needPlatform, (*UI).platformInvite},
+	{Route{http.MethodPost, "/platform/invites/{id}/revoke", api.ClassPrivate}, platform, needPlatform, (*UI).platformRevokeInvite},
 	{Route{http.MethodPost, "/platform/accounts/{account}/operator", api.ClassPrivate}, platform, needPlatform, (*UI).platformOperator},
 	{Route{http.MethodPost, "/platform/accounts/{account}/unlock", api.ClassPrivate}, platform, needPlatform, (*UI).platformUnlock},
 	{Route{http.MethodPost, "/platform/accounts/{account}/reset-totp", api.ClassPrivate}, platform, needPlatform, (*UI).platformResetTOTP},

@@ -120,3 +120,47 @@ func TestStoredFormRoundTrips(t *testing.T) {
 		}
 	}
 }
+
+// A backup schedule that a release before v0.20.0 saved and that never fires
+// (the 30th of February) is read as stored, used and named in Loose with its
+// reason; the other settings are read beside it, and a save of another key
+// keeps it. A save of such a schedule is refused.
+func TestStoredScheduleThatNeverFiresIsRead(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	sc := allApps(f.st, "default")
+	if err := sc.Tx(ctx, func(in *store.Scoped) error {
+		return putRow(ctx, in, "backup.schedule", `"0 3 30 2 *"`, 1, "old")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, _, err := f.s.Load(ctx, sc)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if snap.Backup.Schedule != "0 3 30 2 *" || !slices.Equal(snap.Loose, []string{"backup.schedule"}) {
+		t.Errorf("schedule %q, Loose %v", snap.Backup.Schedule, snap.Loose)
+	}
+	if why := LooseWhy("backup.schedule"); !strings.Contains(why, "never fires") {
+		t.Errorf("LooseWhy = %q", why)
+	}
+	if _, _, err := f.s.Commit(ctx, "owner", sc, map[string]json.RawMessage{"backup.self_target": json.RawMessage(`""`)}); err != nil {
+		t.Fatalf("a save of another key of the group: %v", err)
+	}
+	if snap, _, err := f.s.Load(ctx, sc); err != nil || snap.Backup.Schedule != "0 3 30 2 *" {
+		t.Errorf("after that save: %+v, %v", snap, err)
+	}
+	for _, s := range []string{`"0 3 30 2 *"`, `"0 3 29 2 *"`} {
+		if _, _, err := f.s.Commit(ctx, "owner", sc, map[string]json.RawMessage{"backup.schedule": json.RawMessage(s)}); err == nil {
+			t.Errorf("a save of %s was taken", s)
+		}
+	}
+	for _, s := range []string{`"not cron"`, `""`} {
+		if err := sc.Tx(ctx, func(in *store.Scoped) error { return putRow(ctx, in, "backup.schedule", s, 2, "old") }); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := f.s.Load(ctx, sc); err == nil {
+			t.Errorf("a stored %s is read", s)
+		}
+	}
+}

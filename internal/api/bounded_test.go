@@ -112,11 +112,12 @@ func TestNestingIsBounded(t *testing.T) {
 	f := newFixture(t, time.Second)
 	old := debug.SetMaxStack(16 << 20)
 	defer debug.SetMaxStack(old)
+	// A stranger's route reads no more than maxStrangerBody.
 	for what, body := range map[string][]byte{
-		"arrays":  bytes.Repeat([]byte("["), MaxBody),
-		"objects": bytes.Repeat([]byte(`{"account":`), MaxBody/11),
+		"arrays":  bytes.Repeat([]byte("["), maxStrangerBody),
+		"objects": bytes.Repeat([]byte(`{"account":`), maxStrangerBody/11),
 		"in a field": append([]byte(`{"account":"x","password":`),
-			bytes.Repeat([]byte("["), MaxBody-40)...),
+			bytes.Repeat([]byte("["), maxStrangerBody-40)...),
 	} {
 		var before, after runtime.MemStats
 		runtime.GC()

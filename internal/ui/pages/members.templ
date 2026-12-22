@@ -164,6 +164,7 @@ templ Members(p MembersProps) {
 				<h2 id="members-h" class="section-title">Members</h2>
 				if len(p.InviteRoles) > 0 {
 					<div class="panel-head-actions">
+						<a class="btn" href="/members/invites">Open invites</a>
 						<button type="button" class="btn btn-primary" data-open-dialog="invite-dialog">
 							@components.Icon("users")
 							<span>Invite someone</span>

@@ -19,6 +19,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
 	"github.com/TheSphynxoid/sheerglass/internal/spec"
+	"github.com/robfig/cron/v3"
 )
 
 // The per-key rules, the only copy: internal/config no longer validates
@@ -261,6 +262,23 @@ func validSchedule(s string) error {
 		return errors.New("must be a cron schedule, like 0 3 * * *")
 	}
 	if _, err := spec.ParseBackupSchedule(s); err != nil {
+		return fmt.Errorf("%q: %w", s, err)
+	}
+	return nil
+}
+
+// cronSyntax is what a release before v0.20.0 took as a backup schedule: a
+// cron expression, whether or not it ever fires.
+func cronSyntax(s string) (err error) {
+	if s == "" {
+		return errors.New("must be a cron schedule, like 0 3 * * *")
+	}
+	defer func() {
+		if recover() != nil {
+			err = fmt.Errorf("%q is not a cron schedule", s)
+		}
+	}()
+	if _, err := cron.ParseStandard(s); err != nil {
 		return fmt.Errorf("%q: %w", s, err)
 	}
 	return nil
