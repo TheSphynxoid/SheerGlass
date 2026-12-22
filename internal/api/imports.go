@@ -104,13 +104,15 @@ func (s *Service) Import(ctx context.Context, a Actor, app, resource string, req
 	if err := s.can(ctx, a, authz.DataImport, app); err != nil {
 		return ImportResponse{}, err
 	}
-	// A container or a host path is a source of the whole node, not of the
-	// organisation: on a node shared by several, it can be another's data.
-	// Only the box's owner (the default organisation) or an operator
-	// imports from one; a restore from the app's own backup is anyone's.
-	if (req.FromContainer != "" || req.FromPath != "") && a.Org != s.settings.DefaultOrg() && !a.Operator {
+	// A container or a host path is a source of the whole node, outside
+	// SheerGlass, not of the organisation: on a node shared by several it
+	// can be another's data, and on any node a project SheerGlass does not
+	// run. Only an operator imports from one, in any organisation, as from
+	// anything else outside SheerGlass; a restore from the app's own backup
+	// is its admin's.
+	if (req.FromContainer != "" || req.FromPath != "") && !a.Operator {
 		return ImportResponse{}, serviceErr(KindForbidden,
-			"an import from a container or a host path reads the node itself: only the box's owner or an operator can start one; restore from a backup instead, or ask an operator")
+			"an import from a container or a host path reads the node itself: only an operator can start one; restore from a backup instead, or ask an operator")
 	}
 	sc, err := s.scope(ctx, a, authz.DataImport)
 	if err != nil {
