@@ -115,6 +115,12 @@ type Snapshot struct {
 	// Unread are the keys whose stored value can't be opened, at their
 	// default here (Store.Repairing). A snapshot in use has none.
 	Unread []string
+	// Loose are the keys whose stored value is written in a form a save
+	// now refuses (a key in another case, or given twice: saved before
+	// v0.20.0). Each is read as that release read it, once, and every
+	// reader of it reads that one value (Row.Loose); saving it again
+	// stores it as a save writes it.
+	Loose []string
 }
 
 // Cleanup is when and how much each node's agent cleans up: Time is HH:MM

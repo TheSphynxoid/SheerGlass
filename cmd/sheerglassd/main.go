@@ -1146,6 +1146,7 @@ func newServer(ctx context.Context, cfg *config.Server, st *store.Store, log *au
 		return nil, err
 	}
 	logIgnoredCloudflare(ctx, st, holder, cfg.OrgDefault, logw)
+	noteLooseSettings(ctx, st, ss, log, logw)
 	opts := api.Options{
 		Store: st, Audit: log, Vault: vault, Data: newDataDriver(system, holder),
 		Settings: holder, SettingsStore: ss, IgnoredKeys: ignored, Version: version,
@@ -1197,6 +1198,43 @@ func logIgnoredCloudflare(ctx context.Context, st *store.Store, holder *settings
 			continue
 		}
 		fmt.Fprintf(logw, "sheerglassd: organisation %s has cloudflare.enabled on; it is ignored until per-organisation tunnels exist\n", o.Slug)
+	}
+}
+
+// LooseSettingAction is the audit entry that names a setting stored in a
+// form a save now refuses (settings.Snapshot.Loose), once for each stored
+// value.
+const LooseSettingAction = "settings.save_again"
+
+// noteLooseSettings names, at each start, every setting of every
+// organisation that is stored in a form a save now refuses (a key in
+// another case, or given twice, saved before v0.20.0): it is used as that
+// release read it, and should be saved again. Each is logged, and audited in
+// its organisation's log the first time a start finds that stored value.
+// Nothing here stops the start.
+func noteLooseSettings(ctx context.Context, st *store.Store, ss *settings.Store, log *audit.Log, logw io.Writer) {
+	orgs, err := st.Orgs(ctx)
+	if err != nil {
+		fmt.Fprintf(logw, "sheerglassd: list the organisations to check how their settings are stored: %v\n", err)
+		return
+	}
+	for _, o := range orgs {
+		sc := systemSettings(st, o.ID)
+		snap, rows, err := ss.Load(ctx, sc)
+		if err != nil {
+			continue // its own error comes at its first use
+		}
+		for _, k := range snap.Loose {
+			fmt.Fprintf(logw, "sheerglassd: organisation %s: setting %s is stored in a form a save now refuses (a key in another case, or given twice); it is used as it was read before: save it again\n", o.Slug, k)
+			seen, err := log.List(ctx, sc, audit.Filter{Action: LooseSettingAction, Target: k, Since: rows[k].UpdatedAt})
+			if err != nil || len(seen) > 0 {
+				continue
+			}
+			if _, err := log.Append(ctx, audit.Entry{OrgID: o.ID, Actor: "sheerglassd", Action: LooseSettingAction, Target: k,
+				Data: map[string]any{"key": k, "why": "stored in a form a save now refuses (a key in another case, or given twice); used as it was read before: save it again"}}); err != nil {
+				fmt.Fprintf(logw, "sheerglassd: audit setting %s of organisation %s: %v\n", k, o.Slug, err)
+			}
+		}
 	}
 }
 

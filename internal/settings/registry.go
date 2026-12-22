@@ -108,6 +108,10 @@ type Entry struct {
 	// parse decodes and validates a value; set stores it in a snapshot.
 	parse func(v any) (any, error)
 	set   func(s *Snapshot, v any)
+	// stored is a stored value as every reader reads it (readRows): as
+	// it is, or, when a save would refuse its form, decoded as the
+	// release that stored it did and written anew; loose says which.
+	stored func(b json.RawMessage) (v json.RawMessage, loose bool)
 }
 
 // typeDesc names each Type's expected shape for decode errors.
@@ -140,6 +144,7 @@ func def[T any](e Entry, desc string, check func(T) error, set func(*Snapshot, T
 		return err
 	}
 	e.set = func(s *Snapshot, v any) { set(s, v.(T)) }
+	e.stored = storedAs[T]
 	return e
 }
 

@@ -56,6 +56,9 @@ type Row struct {
 	// stored is the value as the row holds it: for backup.targets, without
 	// the repositories' passwords, which Value has back in place.
 	stored json.RawMessage
+	// Loose: the row holds the value in a form a save now refuses, and
+	// Value and stored are it as it is read (Snapshot.Loose).
+	Loose bool
 }
 
 // Change is one key a save changes. Old and New are nil when the key is
@@ -141,6 +144,9 @@ func (s *Store) Repairing(ctx context.Context, sc *store.Scoped) (*Snapshot, map
 	}
 	values, unread := readable(rows)
 	snap, err := Build(values, set)
+	if snap != nil {
+		snap.Loose = looseKeys(rows, nil)
+	}
 	if err != nil && len(unread) > 0 {
 		// What is left does not fit together without them.
 		unread = sortedKeys(rows)
@@ -153,6 +159,18 @@ func (s *Store) Repairing(ctx context.Context, sc *store.Scoped) (*Snapshot, map
 		return nil, nil, fmt.Errorf("settings: stored settings of org %q: %w", sc.Org(), err)
 	}
 	return snap, rows, nil
+}
+
+// looseKeys are the keys of rows read loosely (Row.Loose), but those of
+// saved, which a save replaces.
+func looseKeys(rows map[string]Row, saved map[string]json.RawMessage) []string {
+	var out []string
+	for _, k := range sortedKeys(rows) {
+		if _, ok := saved[k]; rows[k].Loose && !ok {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // readable splits rows into the values that can be read and the keys of those
@@ -315,7 +333,8 @@ func (s *Store) SaveReadOnly(ctx context.Context, actor string, sc *store.Scoped
 		if snap, err = Build(values, set); err != nil {
 			return invalid(err)
 		}
-		if sameJSON(old, compact.Bytes()) {
+		snap.Loose = looseKeys(rows, map[string]json.RawMessage{key: nil})
+		if sameJSON(old, compact.Bytes()) && !rows[key].Loose {
 			return nil
 		}
 		changed = true
@@ -607,6 +626,7 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 		return nil, invalid(err)
 	}
 	p.snap.Unread = unread
+	p.snap.Loose = looseKeys(rows, values)
 	for _, k := range keys {
 		e, _ := Lookup(k)
 		if e.Secret {
@@ -619,7 +639,8 @@ func plan(ctx context.Context, sc *store.Scoped, v *secrets.Vault, values map[st
 			continue
 		}
 		old, damaged := rows[k].Value, rows[k].Err != nil
-		if !damaged && sameJSON(old, newVals[k]) {
+		// A value stored loosely is written anew, also when it reads the same.
+		if !damaged && !rows[k].Loose && sameJSON(old, newVals[k]) {
 			continue
 		}
 		p.changes = append(p.changes, Change{Key: k, Old: old, New: newVals[k], Unread: damaged})
@@ -646,7 +667,8 @@ func readRows(ctx context.Context, sc *store.Scoped, vault *secrets.Vault) (map[
 		if err := rs.Scan(&k, &sealed, &at, &r.UpdatedBy); err != nil {
 			return nil, fmt.Errorf("settings: read org %q: %w", org, err)
 		}
-		if e, ok := Lookup(k); !ok || e.Secret {
+		e, ok := Lookup(k)
+		if !ok || e.Secret {
 			continue
 		}
 		row, err := store.RowKey(k)
@@ -658,6 +680,10 @@ func readRows(ctx context.Context, sc *store.Scoped, vault *secrets.Vault) (map[
 			v, r.Err = nil, err
 		} else if err != nil {
 			return nil, fmt.Errorf("settings: read %s of org %q: %w", k, org, err)
+		}
+		if r.Err == nil && e.stored != nil {
+			// One reading of it, for every reader below and after.
+			v, r.Loose = e.stored(v)
 		}
 		r.Value, r.stored = json.RawMessage(v), json.RawMessage(v)
 		if k == "backup.targets" && r.Err == nil {

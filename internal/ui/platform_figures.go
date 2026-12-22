@@ -405,6 +405,11 @@ func attentionItems(o api.PlatformOverview, links boxLinks, now time.Time) []pag
 			n := seen[key]
 			seen[key]++
 			key += "-" + strconv.Itoa(n)
+		case api.AttentionSettings:
+			// One for each setting stored loosely: the message names it.
+			n := seen[key]
+			seen[key]++
+			key += "-" + strconv.Itoa(n)
 		case api.AttentionAuthenticator:
 			k := len(o.NoAuthenticator)
 			it.Title = count(k, "account has", "accounts have") + " no authenticator"

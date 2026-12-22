@@ -63,6 +63,7 @@ const (
 	AttentionAuthenticator = "authenticator"
 	AttentionEncryption    = "encryption"
 	AttentionInsecure      = "insecure"
+	AttentionSettings      = "settings"
 )
 
 // PlatformAttention is one thing an operator should look at: its kind (an
@@ -256,6 +257,7 @@ func (s *Service) PlatformOverview(ctx context.Context, a Actor) (PlatformOvervi
 	out.Orgs, out.Accounts = len(orgs), len(accounts)
 	out.Attention = s.platformAttention(out, now)
 	out.Attention = append(out.Attention, s.encryptionAttention(ctx, a, now)...)
+	out.Attention = append(out.Attention, s.looseSettingsAttention(ctx, orgs)...)
 	if err := s.auditRead(ctx, a, audit.Entry{Action: "platform.overview", Target: platformOrg,
 		Data: map[string]any{"method": "PlatformOverview", "nodes": len(nodes)}}); err != nil {
 		return fail(err)
@@ -850,6 +852,25 @@ func (s *Server) handlePlatformNode(w http.ResponseWriter, r *http.Request, p pr
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// looseSettingsAttention is an item for each setting of an organisation
+// that is stored in a form a save now refuses (settings.Snapshot.Loose):
+// it is used as it was read before, and saving it again writes it as a
+// save does. It names the organisation and the setting, never the value.
+func (s *Service) looseSettingsAttention(ctx context.Context, orgs []store.Org) []PlatformAttention {
+	var out []PlatformAttention
+	for _, o := range orgs {
+		snap, err := s.settings.For(ctx, o.ID)
+		if err != nil {
+			continue // an organisation whose settings can't be read says so where they are used
+		}
+		for _, k := range snap.Loose {
+			out = append(out, PlatformAttention{Kind: AttentionSettings, Severity: string(notify.Warning),
+				Message: "organisation " + o.Slug + ": setting " + k + " is stored in a form a save now refuses (a key in another case, or given twice); it is used as it was read before: save it again"})
+		}
+	}
+	return out
 }
 
 // encryptionAttention is an item for each thing left to do for the

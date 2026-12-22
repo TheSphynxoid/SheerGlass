@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -1337,5 +1338,62 @@ func TestPlatformBlockedNode(t *testing.T) {
 	want := []string{"warning blocked: node blocked: its assignment is not all applied yet; the deploys to it say why"}
 	if got := itemsOf(o, AttentionNode); !slices.Equal(got, want) {
 		t.Errorf("node items =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A setting stored in a form a save now refuses (before v0.20.0, a key in
+// another case or given twice) is one item for operators, naming the
+// organisation and the setting, never the value; saved again, it is gone.
+func TestPlatformOverviewNamesLooseSettings(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	sc := allApps(f.st, org)
+	const loose = `{"small":{"CPUs":1,"memory_mb":512,"memory_mb":768}}`
+	row, err := store.RowKey("sizes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.Tx(ctx, func(in *store.Scoped) error {
+		sealed, err := in.Seal(ctx, "settings", "value_enc", row, []byte(loose))
+		if err != nil {
+			return err
+		}
+		if _, err := in.Q().ExecContext(ctx, `DELETE FROM settings WHERE org_id=@sg_org AND key='sizes'`); err != nil {
+			return err
+		}
+		_, err = in.Q().ExecContext(ctx, `INSERT INTO settings(org_id, key, value_enc, updated_at, updated_by)
+			VALUES(@sg_org, 'sizes', @v, 1, 'old')`, sql.Named("v", sealed))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := f.settings.Snapshot(ctx, sc)
+	if err != nil {
+		t.Fatalf("a loose setting can't be read: %v", err)
+	}
+	f.holder.Set(org, snap)
+	items := func() []PlatformAttention {
+		o, err := f.srv.Service().PlatformOverview(ctx, operatorOf(org))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []PlatformAttention
+		for _, a := range o.Attention {
+			if a.Kind == AttentionSettings {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	got := items()
+	if len(got) != 1 || !strings.Contains(got[0].Message, "setting sizes") || !strings.Contains(got[0].Message, "save it again") ||
+		strings.Contains(got[0].Message, "768") || got[0].Severity != "warning" {
+		t.Fatalf("items = %+v", got)
+	}
+	if _, err := f.srv.Service().SaveSettings(ctx, operatorOf(org), settingsRequest(t, map[string]any{"sizes": snap.Sizes}), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := items(); len(got) != 0 {
+		t.Errorf("after saving it again: %+v", got)
 	}
 }

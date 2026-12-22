@@ -227,7 +227,9 @@ release you know. The whole story of a release is in
   with 400 for people too, as for agents before; so is such a setting's value
   (`backup.targets`). Send each key once, as the API reference writes it. A
   JSON body or value that nests arrays and objects more than 64 deep is
-  refused too.
+  refused too. A setting stored before in such a form is still read, as it was
+  then, and named on the operator's overview and in the audit log
+  (`settings.save_again`): save it again.
 - A spec that gives a key twice in one mapping is refused at its first
   repeat ("given twice"), and so is one whose key is a list, a mapping or an
   alias rather than a plain name, or that holds more keys than a spec of its

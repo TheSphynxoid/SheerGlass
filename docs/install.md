@@ -3284,6 +3284,14 @@ is a minor release with a migration. What to do and expect, in order:
   bind-key`; install the tpm2-tss libraries first, see "Binding the master key
   to the TPM"), and rotate the keys (`rotate-keys`, `rotate-keys --master`).
 - **Docker 25 or newer** on every node, as since v0.18.1.
+- **Settings saved in a form a save now refuses:** a release before v0.20.0
+  took a JSON key in another case than its field's (`CPUs` for `cpus`), or
+  given twice, and kept the last. Such a stored value is still used, read as
+  that release read it, and the server starts; each start logs it, the first
+  start that finds it writes `settings.save_again` to the organisation's audit
+  log, and the operator's overview names the organisation and the setting.
+  Save that setting again (`sheerglass settings set <key>=<value>`, or its
+  page): it is then stored as a save writes it.
 - **Volumes an image asked for:** an agent of v0.20.0 removes, with each
   container it removes, the volumes without a name that Docker made for its
   image's `VOLUME`s ("Volumes without a name"). What an app wrote at such a

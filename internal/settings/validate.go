@@ -9,6 +9,7 @@ import (
 	"net/mail"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -86,6 +87,33 @@ func decodeAs[T any](v any, desc string) (T, error) {
 		return zero, fmt.Errorf("must be %s (%s)", desc, strings.TrimPrefix(err.Error(), "json: "))
 	}
 	return t, nil
+}
+
+// storedAs is a stored value b of a T as every reader reads it. A value a
+// save takes (jsonin) is b itself. One that a save refuses, a key in
+// another case than its field's or given twice, was stored before v0.20.0
+// read such keys: it is decoded as that release did (encoding/json: a
+// field's name in any case, the last of a repeated key) and written anew
+// from the T, so that no reader can take another of its keys. loose says
+// so. A value even that decode refuses is b, for Build to name.
+func storedAs[T any](b json.RawMessage) (json.RawMessage, bool) {
+	if isNull(b) || jsonin.Check(b, reflect.TypeFor[T]()) == nil {
+		return b, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var t T
+	if err := dec.Decode(&t); err != nil {
+		return b, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return b, false
+	}
+	out, err := json.Marshal(t)
+	if err != nil {
+		return b, false
+	}
+	return out, true
 }
 
 func isNull(b []byte) bool {
