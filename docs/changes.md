@@ -225,10 +225,15 @@ release you know. The whole story of a release is in
 - A JSON body that gives a key twice in one object, in any case, names a field
   in another case (`Repo` for `repo`), or has data after its value is refused
   with 400 for people too, as for agents before; so is such a setting's value
-  (`backup.targets`). Send each key once, as the API reference writes it.
+  (`backup.targets`). Send each key once, as the API reference writes it. A
+  JSON body or value that nests arrays and objects more than 64 deep is
+  refused too.
 - A spec that gives a key twice in one mapping is refused at its first
-  repeat ("given twice"), and a spec's error names at most 25 problems, then
-  how many more. An error text in an answer or an audit entry is cut at 4 KiB.
+  repeat ("given twice"), and so is one whose key is a list, a mapping or an
+  alias rather than a plain name, or that holds more keys than a spec of its
+  size may (a mapping of n keys counts n×n, and each alias counts what it
+  repeats again; 2000 env variables in one service are fine). A spec's error
+  names at most 25 problems, then how many more. An error text in an answer or an audit entry is cut at 4 KiB.
 - A schedule that never fires or fires less than once a year (`0 0 30 2 *`,
   `0 0 29 2 *`), or a `TZ=`/`CRON_TZ=` with no schedule after it, is refused
   with that reason, for jobs, a resource's backups and `backup.schedule`.

@@ -116,7 +116,7 @@ type BackupPolicy struct {
 // Parse decodes a sheerglass.yaml strictly (unknown fields are errors) and
 // applies defaults. It does not validate; call Validate.
 func Parse(b []byte) (*App, error) {
-	if err := checkRepeatedKeys(b); err != nil {
+	if err := checkKeys(b); err != nil {
 		return nil, err
 	}
 	if err := checkVersion(b); err != nil {
@@ -165,43 +165,95 @@ func Parse(b []byte) (*App, error) {
 	return &a, nil
 }
 
-// checkRepeatedKeys refuses a spec with a key given twice in one mapping,
-// naming the first such key; it reads the file once, before any decode into
-// a struct. yaml.v3's own decode compares every pair of a mapping's keys and
-// makes one error for each pair that repeats: an error, and a time, that grow
-// with the square of the file.
-func checkRepeatedKeys(b []byte) error {
+// checkKeys reads the file once, before any decode into a struct, and
+// refuses a spec that yaml.v3's decode would read at a cost that grows
+// faster than the file:
+//
+//   - a key given twice in one mapping, naming the first such key: yaml.v3
+//     makes one error for each pair of a mapping's keys that repeats;
+//   - a key that is not a plain scalar (a list, a mapping or an alias): the
+//     spec's types have none, and yaml.v3 compares such keys by an empty
+//     value, so every pair of them repeats;
+//   - more keys than a spec of its size reads: yaml.v3 compares every pair of
+//     a mapping's keys, each time an alias repeats it. The work, a
+//     mapping of n keys counting n×n and every alias its target's again, is
+//     bounded by keyBudget.
+//
+// Each node is weighed once (an alias reuses its target's weight), so the
+// check itself costs as much as the file.
+func checkKeys(b []byte) error {
 	var root yaml.Node
 	if yaml.Unmarshal(b, &root) != nil {
 		return nil // the strict decode reports a malformed file
 	}
-	var walk func(n *yaml.Node) error
-	walk = func(n *yaml.Node) error {
-		if n == nil || n.Kind == yaml.AliasNode {
-			return nil
+	budget := keyBudget(len(b))
+	weights := map[*yaml.Node]int64{}
+	var weigh func(n *yaml.Node) (int64, error)
+	weigh = func(n *yaml.Node) (int64, error) {
+		if n == nil {
+			return 0, nil
 		}
+		if w, ok := weights[n]; ok {
+			return w, nil
+		}
+		weights[n] = 0 // an alias inside its own anchor: the decode refuses it
+		if n.Kind == yaml.AliasNode {
+			w, err := weigh(n.Alias)
+			weights[n] = w
+			return w, err
+		}
+		w := 1 + int64(len(n.Value))
 		if n.Kind == yaml.MappingNode {
-			lines := make(map[string]int, len(n.Content)/2)
+			k := int64(len(n.Content) / 2)
+			w += k * k
+			lines := make(map[string]int, k)
 			for i := 0; i+1 < len(n.Content); i += 2 {
-				k := n.Content[i]
-				if k.Kind != yaml.ScalarNode {
-					continue
+				key := n.Content[i]
+				if key.Kind != yaml.ScalarNode {
+					return 0, fmt.Errorf("spec: line %d: a key must be a plain name or value, not %s", key.Line, nodeKind(key))
 				}
-				if first, ok := lines[k.Value]; ok {
-					return fmt.Errorf("spec: line %d: %q is given twice in one mapping (first on line %d): give each key once",
-						k.Line, cutText(k.Value, maxQuoted), first)
+				if first, ok := lines[key.Value]; ok {
+					return 0, fmt.Errorf("spec: line %d: %q is given twice in one mapping (first on line %d): give each key once",
+						key.Line, cutText(key.Value, maxQuoted), first)
 				}
-				lines[k.Value] = k.Line
+				lines[key.Value] = key.Line
 			}
 		}
 		for _, c := range n.Content {
-			if err := walk(c); err != nil {
-				return err
+			cw, err := weigh(c)
+			if err != nil {
+				return 0, err
+			}
+			w += cw
+			if w > budget {
+				break
 			}
 		}
-		return nil
+		if w > budget {
+			return 0, fmt.Errorf("spec: line %d: the spec holds more keys than one of its size may: a mapping of n keys counts n×n, and each alias counts what it repeats again; split the large mappings, or repeat less through aliases", n.Line)
+		}
+		weights[n] = w
+		return w, nil
 	}
-	return walk(&root)
+	_, err := weigh(&root)
+	return err
+}
+
+// keyBudget is the work checkKeys allows a spec of size bytes: linear in
+// its size, and room for a mapping of 2048 keys in any spec.
+func keyBudget(size int) int64 { return 8*int64(size) + 1<<22 }
+
+// nodeKind words the kind of a key that is not a scalar.
+func nodeKind(n *yaml.Node) string {
+	switch n.Kind {
+	case yaml.SequenceNode:
+		return "a list"
+	case yaml.MappingNode:
+		return "a mapping"
+	case yaml.AliasNode:
+		return "an alias"
+	}
+	return "this"
 }
 
 // checkVersion refuses a spec whose version: this SheerGlass does not

@@ -2,7 +2,6 @@ package spec
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -140,8 +139,9 @@ func checkSchedule(s string) error {
 	return nil
 }
 
-// validateJob appends the problems of one job to add.
-func (a *App) validateJob(name string, j Job, add func(string, ...any)) {
+// validateJob appends the problems of one job to add; serviceSecrets are
+// each service's secrets as a set.
+func (a *App) validateJob(name string, j Job, serviceSecrets map[string]map[string]bool, add func(string, ...any)) {
 	if !nameRe.MatchString(name) {
 		add("job name %q must match %s", name, nameRe)
 	}
@@ -187,7 +187,10 @@ func (a *App) validateJob(name string, j Job, add func(string, ...any)) {
 			add("job %q: secret name %q must match %s", name, sec, secretNameRe)
 		}
 	}
-	svc := a.Services[j.Service]
+	own := make(map[string]bool, len(j.Secrets))
+	for _, sec := range j.Secrets {
+		own[sec] = true
+	}
 	for _, k := range sortedKeys(j.Env) {
 		if !EnvNameRe.MatchString(k) {
 			add("job %q: env name %q must match %s", name, k, EnvNameRe)
@@ -197,9 +200,9 @@ func (a *App) validateJob(name string, j Job, add func(string, ...any)) {
 			add("job %q: env %q: job env does not interpolate; use secrets: or the service's env", name, k)
 		}
 		switch {
-		case slices.Contains(j.Secrets, k):
+		case own[k]:
 			add("job %q: env %q is also one of the job's secrets", name, k)
-		case slices.Contains(svc.Secrets, k):
+		case serviceSecrets[j.Service][k]:
 			add("job %q: env %q is one of service %q's secrets", name, k, j.Service)
 		}
 	}

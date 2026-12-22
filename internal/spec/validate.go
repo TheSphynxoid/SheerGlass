@@ -112,6 +112,16 @@ func (a *App) Validate(sizes []string) error {
 		}
 	}
 
+	// Each list of secrets as a set: looked up for every env name, a list
+	// would cost the product of the two.
+	secretSets := make(map[string]map[string]bool, len(a.Services))
+	for sn, s := range a.Services {
+		set := make(map[string]bool, len(s.Secrets))
+		for _, sec := range s.Secrets {
+			set[sec] = true
+		}
+		secretSets[sn] = set
+	}
 	domains := map[string]string{}
 	for _, sn := range sortedKeys(a.Services) {
 		s := a.Services[sn]
@@ -192,7 +202,7 @@ func (a *App) Validate(sizes []string) error {
 			}
 		}
 		for _, k := range sortedKeys(s.Env) {
-			if slices.Contains(s.Secrets, k) {
+			if secretSets[sn][k] {
 				add("service %q: %s is listed in secrets and in env; secrets are set with `sheerglass secret set`, not in the file", sn, k)
 			}
 			for _, m := range refRe.FindAllStringSubmatch(s.Env[k], -1) {
@@ -208,7 +218,7 @@ func (a *App) Validate(sizes []string) error {
 						add("service %q: env %s: postgres resource %q has no field %q", sn, k, m[2], m[3])
 					}
 				case "secrets":
-					if !slices.Contains(s.Secrets, m[2]) {
+					if !secretSets[sn][m[2]] {
 						add("service %q: env %s references secret %q, which is not listed in secrets", sn, k, m[2])
 					}
 				case "expose":
@@ -239,7 +249,7 @@ func (a *App) Validate(sizes []string) error {
 	}
 
 	for _, jn := range sortedKeys(a.Jobs) {
-		a.validateJob(jn, a.Jobs[jn], add)
+		a.validateJob(jn, a.Jobs[jn], secretSets, add)
 	}
 
 	if c := a.dependencyCycle(); c != nil {

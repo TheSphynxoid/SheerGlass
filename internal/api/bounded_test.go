@@ -31,6 +31,7 @@ func TestErrorTextIsBounded(t *testing.T) {
 	}
 	for what, sp := range map[string]string{
 		"a repeated key":            strings.Repeat("name: shop\n", 50000),
+		"keys that are lists":       "name: shop\nservices:\n" + strings.Repeat("  ? []\n  : {}\n", 1500),
 		"problems with a long name": many.String(),
 	} {
 		_, err := f.owner.Deploy(ctx, "shop", sp, nil)
