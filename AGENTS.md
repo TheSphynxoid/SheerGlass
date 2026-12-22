@@ -327,6 +327,13 @@ code:
   (`TestPostgresOutputsUseTheAlias`: a postgres resource's `host` and
   `url` carry the resource's name). `TestExistingNamesKept` keeps every
   recorded name of an app deployed before v0.16.0 through a redeploy.
+  A name an app chooses never shares the platform's: a service's or
+  resource's name (its alias) may not begin with `sg-`, and
+  `TestPlatformNamesNotTakenByApps` (`internal/spec`) lists every platform
+  name of the code and the platform's builders and tries each as a service
+  and as a resource. A platform container on an app's network reaches
+  another by a name no app can take: sg-otel names the stores
+  `<name>.sg-telemetry` (`TestCollectorReachesStoresOnTheirNetwork`).
   `TestUpgradeRecreatesNothing` runs migration 0021 over a v0.15.3
   database and the first composition after it: every node gets the
   assignment it had, and an unchanged redeploy recreates nothing.

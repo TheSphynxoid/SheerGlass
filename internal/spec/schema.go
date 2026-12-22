@@ -31,13 +31,13 @@ var schemaExtras = map[string]map[string]any{
 	"version":                     {"minimum": 1, "maximum": Version},
 	"name":                        {"pattern": nameRe.String()},
 	"source":                      {"enum": []string{SourceFile, SourceDashboardOnly}},
-	"services":                    {"propertyNames": map[string]any{"pattern": nameRe.String()}},
+	"services":                    {"propertyNames": map[string]any{"pattern": nameRe.String(), "not": platformNameSchema}},
 	"services.*.kind":             {"enum": []string{KindService}},
 	"services.*.env":              {"propertyNames": map[string]any{"pattern": EnvNameRe.String()}},
 	"services.*.secrets.*":        {"pattern": secretNameRe.String()},
 	"services.*.update":           {"enum": []string{"", "start-first", "stop-first"}},
 	"services.*.placement.arch":   {"enum": []string{"", "amd64", "arm64"}},
-	"resources":                   {"propertyNames": map[string]any{"pattern": nameRe.String()}},
+	"resources":                   {"propertyNames": map[string]any{"pattern": nameRe.String(), "not": platformNameSchema}},
 	"networks":                    {"propertyNames": map[string]any{"pattern": nameRe.String()}},
 	"jobs":                        {"propertyNames": map[string]any{"pattern": nameRe.String()}},
 	"jobs.*.concurrency":          {"enum": []string{ConcurrencyForbid, ConcurrencyReplace, ConcurrencyAllow}},
@@ -46,6 +46,10 @@ var schemaExtras = map[string]map[string]any{
 	"services.*.limits.cpus":      {"exclusiveMinimum": 0},
 	"services.*.limits.memory_mb": {"exclusiveMinimum": 0},
 }
+
+// platformNameSchema matches a name in SheerGlass's own namespace
+// (IsPlatformName), which a service or resource may not take.
+var platformNameSchema = map[string]any{"pattern": "^" + PlatformPrefix}
 
 var durationType = reflect.TypeOf(Duration(0))
 

@@ -23,6 +23,18 @@ var (
 	EnvNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 )
 
+// PlatformPrefix begins the name of every Docker object SheerGlass makes:
+// its own containers and networks (sg-otel, sg-victorialogs, sg-caddy,
+// sg-edge, ...) and every app's (sg-<prefix>-<app>-<rest>).
+const PlatformPrefix = "sg-"
+
+// IsPlatformName reports whether n is in SheerGlass's own namespace. A
+// service's or resource's name is its alias on the app's networks, and a
+// platform container on that network (sg-otel, sg-caddy) is answered by
+// whichever network's name sorts first: an app that took a platform name,
+// or another app's container's name, would draw what is sent to it.
+func IsPlatformName(n string) bool { return strings.HasPrefix(n, PlatformPrefix) }
+
 var postgresFields = []string{"url", "host", "port", "user", "database"}
 
 // Validate checks the spec against the known size names. It reports every
@@ -39,11 +51,15 @@ func (a *App) Validate(sizes []string) error {
 	for _, n := range sortedKeys(a.Services) {
 		if !nameRe.MatchString(n) {
 			add("service name %q must match %s", n, nameRe)
+		} else if IsPlatformName(n) {
+			add("service name %q: a name beginning with %q is SheerGlass's own", n, PlatformPrefix)
 		}
 	}
 	for _, n := range sortedKeys(a.Resources) {
 		if !nameRe.MatchString(n) {
 			add("resource name %q must match %s", n, nameRe)
+		} else if IsPlatformName(n) {
+			add("resource name %q: a name beginning with %q is SheerGlass's own", n, PlatformPrefix)
 		}
 	}
 	for _, n := range sortedKeys(a.Networks) {

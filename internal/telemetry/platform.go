@@ -46,8 +46,12 @@ func Platform(cfg config.TelemetryConf, org, deployment, node string, appNets []
 			return nil, nil, nil, fmt.Errorf("telemetry: no image for %s (telemetry.images.%s)", k, k)
 		}
 	}
-	vmURL := "http://" + VMName + ":" + strconv.Itoa(VMHTTPPort)
-	vlURL := "http://" + VLName + ":" + strconv.Itoa(VLHTTPPort)
+	// sg-otel joins every app network on the node, and Docker's DNS answers
+	// a short name from the network whose name sorts first: the stores are
+	// named with their network (<name>.sg-telemetry), which only a container
+	// on sg-telemetry answers to. An app's alias has no dot.
+	vmURL := "http://" + VMName + "." + Network + ":" + strconv.Itoa(VMHTTPPort)
+	vlURL := "http://" + VLName + "." + Network + ":" + strconv.Itoa(VLHTTPPort)
 	appNets = slices.Clone(appNets)
 	slices.SortFunc(appNets, func(a, b AppNet) int { return strings.Compare(a.Name, b.Name) })
 	appNets = slices.CompactFunc(appNets, func(a, b AppNet) bool { return a == b })

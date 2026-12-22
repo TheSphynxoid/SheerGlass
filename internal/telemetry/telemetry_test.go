@@ -435,7 +435,8 @@ func TestPlatform(t *testing.T) {
 	if !slices.Equal(otel.Ports, []model.PortBinding{{HostIP: "127.0.0.1", HostPort: 24224, ContainerPort: 24224}}) {
 		t.Errorf("sg-otel ports = %+v", otel.Ports)
 	}
-	want, _ := CollectorConfig("box", vmURL, vlURL, []AppNet{galerie, shop}, true)
+	// Platform names the stores with their network (TestCollectorReachesStoresOnTheirNetwork).
+	want, _ := CollectorConfig("box", "http://sg-victoriametrics.sg-telemetry:8428", "http://sg-victorialogs.sg-telemetry:9428", []AppNet{galerie, shop}, true)
 	if len(otel.Files) != 1 || otel.Files[0].Path != ConfigPath || otel.Files[0].Reload || !bytes.Equal(otel.Files[0].Content, want) {
 		t.Errorf("sg-otel files = %+v", otel.Files)
 	}
@@ -774,5 +775,36 @@ func TestSeriesErrorHidesBody(t *testing.T) {
 	_, err := q.Series(context.Background(), "shop", shopRef, time.Hour, time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "400") || strings.Contains(err.Error(), "internal detail") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestCollectorReachesStoresOnTheirNetwork: sg-otel joins every app network
+// on the node, and Docker's DNS answers a short name from whichever network
+// sorts first, so an app's alias could stand in for a store. The collector
+// names each store with its network (name.network), which no app's alias
+// can take.
+func TestCollectorReachesStoresOnTheirNetwork(t *testing.T) {
+	shop := AppNet{Name: "sg-aa-shop-default", Org: "acme", App: "shop"}
+	cs, _, _, err := Platform(telConf, "default", "d-1", "box", []AppNet{shop}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otel := byName(cs, OtelName)
+	if len(otel.Files) != 1 {
+		t.Fatalf("sg-otel files = %+v", otel.Files)
+	}
+	conf := string(otel.Files[0].Content)
+	for _, want := range []string{
+		"http://" + VMName + "." + Network + ":" + strconv.Itoa(VMHTTPPort),
+		"http://" + VLName + "." + Network + ":" + strconv.Itoa(VLHTTPPort),
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("the collector's config does not reach %s", want)
+		}
+	}
+	for _, bare := range []string{"//" + VMName + ":", "//" + VLName + ":"} {
+		if strings.Contains(conf, bare) {
+			t.Errorf("the collector's config names a store by its short name (%s)", bare)
+		}
 	}
 }
