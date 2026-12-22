@@ -680,8 +680,11 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		states = markFailed(states, rep.Containers, as, a.failure)
 	} else if as == a.current {
 		a.failure = applyFailure{}
-		// Applied without an error: the assignments a join set aside, which
-		// hold secret values, are needed no more.
+	}
+	if err == nil && as == a.current {
+		// Applied without an error, an app held back or not: the
+		// assignments a join set aside, which hold secret values, are
+		// needed no more.
 		removed, rerr := removeOldAssignments(a.StateDir)
 		for _, n := range removed {
 			a.logf("sheerglass-agent: removed %s, an assignment a join had set aside", n)

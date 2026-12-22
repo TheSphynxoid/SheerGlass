@@ -2,7 +2,10 @@ package docker
 
 import (
 	"errors"
+	"fmt"
 	"slices"
+
+	"github.com/moby/moby/api/types/container"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
@@ -13,10 +16,18 @@ import (
 // join pins a range the node refuses (planNetworksFor), or when the image
 // of one of its containers can't be had (a pull that fails, or makes no
 // progress: pull.go). A held app is left as it is, all of it: no container
-// of it is created, changed, started, renamed away or removed, no network
-// of it made or made again. Each of its containers is reported with why
+// of it is created, changed, started or stopped, no network of it, or that
+// its running containers are on, made or made again, and its health checks
+// stay those it ran with. What the apply does to every container before it
+// decides (a live rename to the name the assignment gives, a crash's
+// leftovers recovered) is done to a held app's too: neither changes what
+// runs. Caddy keeps its routes to it (heldroutes.go). Each of its containers is reported with why
 // (runtime.Report.Held): the one that failed with its own reason, the others
 // with heldSibling. An app that depends on a held one is held too.
+
+// heldNetwork is the reason of a container held because a network it
+// joins, to be made again, is kept for a held app that runs on it.
+const heldNetwork = "not applied: its network %s is kept as it is, as an app held back runs on it"
 
 // heldSibling is the reason of a held app's container that did not fail
 // itself.
@@ -93,4 +104,44 @@ func (h *heldApps) reasons(cs []model.Container) map[string]string {
 		}
 	}
 	return out
+}
+
+// heldRunOn reports whether a running container of a held app (by its
+// recorded app) is on the network name.
+func (d *Driver) heldRunOn(managed map[string]container.Summary, h heldApps, name string) bool {
+	for n, c := range managed {
+		if c.NetworkSettings == nil {
+			continue
+		}
+		if _, on := c.NetworkSettings.Networks[name]; !on {
+			continue
+		}
+		if id, ok := d.recordedApp(n); ok && h.has(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// holdNetworksOfHeld holds, too, the containers of cs that join a network
+// to be made again that a held app's running container is on: the network
+// is kept as it is for that app, and what joins it waits with it.
+func (d *Driver) holdNetworksOfHeld(plans []netPlan, cs []model.Container, managed map[string]container.Summary, h *heldApps) {
+	for changed := true; changed; {
+		changed = false
+		for _, p := range plans {
+			if p.refused != nil || !p.recreate || !d.heldRunOn(managed, *h, p.spec.Name) {
+				continue
+			}
+			for _, c := range cs {
+				if _, held := h.why(c); !held && slices.Contains(c.Networks, p.spec.Name) {
+					h.add(c, fmt.Sprintf(heldNetwork, p.spec.Name))
+					changed = true
+				}
+			}
+		}
+		if changed {
+			h.close(cs)
+		}
+	}
 }

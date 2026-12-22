@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/moby/moby/client/pkg/versions"
@@ -106,6 +107,8 @@ type fakeEngine struct {
 	// imagesExcept are the images that are not on the node though images
 	// says they all are.
 	imagesExcept map[string]bool
+	// mounts are the mounts each container (by id) was created with.
+	mounts map[string][]mount.Mount
 }
 
 var versioned = regexp.MustCompile(`^/v[0-9.]+`)
@@ -183,7 +186,7 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				st.Health = &container.Health{Status: c.Health.Status}
 			}
 			ir := container.InspectResponse{ID: c.ID, Name: "/" + containerName(c), State: st,
-				Config: &container.Config{Labels: c.Labels}, HostConfig: &container.HostConfig{}}
+				Config: &container.Config{Labels: c.Labels}, HostConfig: &container.HostConfig{Mounts: f.mounts[c.ID]}}
 			if c.NetworkSettings != nil {
 				ir.NetworkSettings = &container.NetworkSettings{Networks: c.NetworkSettings.Networks}
 			}

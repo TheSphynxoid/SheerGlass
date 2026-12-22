@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -233,5 +235,25 @@ func TestHeldAppIsNotReportedApplied(t *testing.T) {
 	a.report(ctx, nil)
 	if e := byName()["sg-a-web"].Error; e != "" {
 		t.Errorf("after an apply that held nothing: %q", e)
+	}
+}
+
+// An apply that held an app back and applied the rest removes the
+// assignments a join set aside, as one that held none does.
+func TestHeldAppLeavesNoSetAsideAssignment(t *testing.T) {
+	fs := newFakeServer(t)
+	as := asg(1, "sg-a-web", "sg-b-crm")
+	rt := &fakeRuntime{held: map[string]string{"sg-a-web": "container sg-a-web: pull image shop:typo: the pull made no progress for 5m0s"}}
+	dir := t.TempDir()
+	old := filepath.Join(dir, AssignmentFile+".bak-1700000000")
+	if err := os.WriteFile(old, []byte(`{"generation":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestAgent(t, fs.srv.URL, dir, rt)
+	a.current = as
+	a.applied = as.Generation
+	a.apply(context.Background(), as)
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the set-aside assignment stays: %v", err)
 	}
 }

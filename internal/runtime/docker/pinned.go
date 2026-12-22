@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math/bits"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	goruntime "runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
 
 // A pinned subnet becomes a bridge on the node, and the node routes the
@@ -118,6 +121,23 @@ type nodeUses struct {
 	host    []HostNet
 	plane   []netip.Addr
 	reached []reachedAddr
+	// unknown is, by organisation, why what it reaches can't be told: the
+	// pins of that organisation's networks are not known clear.
+	unknown map[string]error
+}
+
+// unknownFor is why what the node reaches can't be told for spec's pins, nil
+// when it can: its organisation's unknowns, or, for a network that names
+// none, any.
+func (u *nodeUses) unknownFor(spec model.NetworkSpec) error {
+	org, ok := spec.Labels[resolve.LabelOrg]
+	if ok {
+		return u.unknown[org]
+	}
+	for _, o := range slices.Sorted(maps.Keys(u.unknown)) {
+		return u.unknown[o]
+	}
+	return nil
 }
 
 // readNodeUses reads what the node uses, live, for a, the assignment being
@@ -144,11 +164,11 @@ func (d *Driver) readNodeUses(ctx context.Context, nets []network.Summary, a *mo
 		}
 		u.plane = plane
 	}
-	reached, err := d.readReached(ctx, a)
+	reached, unknown, err := d.readReached(ctx, a)
 	if err != nil {
 		return nil, err
 	}
-	u.reached = reached
+	u.reached, u.unknown = reached, unknown
 	return u, nil
 }
 

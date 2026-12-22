@@ -67,6 +67,16 @@ func (d *Driver) pull(ctx context.Context, ref, auth string) error {
 	defer cancel(nil)
 	w := &pullWatch{clk: clk, last: clk.Now(), seen: map[string]int64{}, step: map[string]string{}}
 	start := w.last
+	// The pulls of one apply share one bound (pullsWithin), and a pull
+	// tried again after it was given up has a shorter one.
+	end := start.Add(total)
+	if b, ok := ctx.Value(pullEndKey{}).(time.Time); ok && b.Before(end) {
+		end = b
+	}
+	total = max(end.Sub(start), 0).Round(time.Second)
+	if total <= 0 {
+		return fmt.Errorf("%w in %s", errPullTooLong, total)
+	}
 	watched := make(chan struct{})
 	stop := make(chan struct{})
 	go func() {
@@ -84,7 +94,7 @@ func (d *Driver) pull(ctx context.Context, ref, auth string) error {
 			}
 			now := clk.Now()
 			switch {
-			case now.Sub(start) >= total:
+			case !now.Before(end):
 				cancel(fmt.Errorf("%w in %s", errPullTooLong, total))
 				return
 			case now.Sub(w.lastProgress()) >= stall:
@@ -115,6 +125,19 @@ func (d *Driver) pull(ctx context.Context, ref, auth string) error {
 	}
 	// The stream ended: the pull is done, whatever the watch did since.
 	return nil
+}
+
+// pullEndKey is the context key of the time by which a pull must be done:
+// the end of the bound of an apply's pulls, or of a pull tried again.
+type pullEndKey struct{}
+
+// pullsBy bounds the pulls made with the returned context: none goes on
+// past end, whatever its own deadlines.
+func pullsBy(ctx context.Context, end time.Time) context.Context {
+	if b, ok := ctx.Value(pullEndKey{}).(time.Time); ok && b.Before(end) {
+		end = b
+	}
+	return context.WithValue(ctx, pullEndKey{}, end)
 }
 
 // givenUp reports whether err is a pull given up for its deadlines.

@@ -20,6 +20,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
 
 // What the node reaches beyond its own links. A pin over an address the
@@ -46,42 +47,75 @@ const reachTimeout = 10 * time.Second
 // errReachUnknown marks a failure to tell what the node reaches.
 var errReachUnknown = errors.New("the addresses the node reaches can't be told")
 
-// readReached is what the node reaches for a, the assignment being applied.
-func (d *Driver) readReached(ctx context.Context, a *model.Assignment) ([]reachedAddr, error) {
+// readReached is what the node reaches for a, the assignment being applied,
+// and what of it can't be told, by the organisation it is of: a backup
+// target's host or a registry that doesn't resolve is unknown for the pins
+// of its own organisation alone, so one organisation's name that does not
+// resolve never stops another's pins. When it resolves later, nothing is
+// sent there into a pinned range (sendguard.go). What is the node's (its
+// resolvers, Docker's mirrors, what the control plane on its box reaches)
+// is unknown for every pin: the error.
+func (d *Driver) readReached(ctx context.Context, a *model.Assignment) ([]reachedAddr, map[string]error, error) {
 	var out []reachedAddr
 	if d.Resolvers != nil {
 		rs, err := d.Resolvers(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("%w: its DNS resolvers: %w", errReachUnknown, err)
+			return nil, nil, fmt.Errorf("%w: its DNS resolvers: %w", errReachUnknown, err)
 		}
 		for _, r := range rs {
 			out = append(out, reachedAddr{r.Unmap(), "its DNS resolver"})
 		}
 	}
 	if d.LookupHost == nil || a == nil {
-		return out, nil
+		return out, nil, nil
 	}
-	hosts := map[string]string{} // host -> what it is
+	type reach struct {
+		what string
+		orgs map[string]bool // "" for the node's own
+	}
+	hosts := map[string]*reach{}
+	note := func(h, what, org string) {
+		r := hosts[h]
+		if r == nil {
+			r = &reach{what: what, orgs: map[string]bool{}}
+			hosts[h] = r
+		}
+		r.orgs[org] = true
+	}
+	unknown := map[string]error{}
 	getenv := d.Getenv
 	if getenv == nil {
 		getenv = os.Getenv
+	}
+	for _, r := range a.Reaches {
+		if r.Host == "" {
+			return nil, nil, fmt.Errorf("%w: %s", errReachUnknown, r.What)
+		}
+		note(r.Host, r.What, "")
 	}
 	for _, j := range a.Backups {
 		for _, t := range j.Targets {
 			h, known := backup.RepoHost(t.Repo, getenv)
 			if !known {
-				return nil, fmt.Errorf("%w: the host of backup target %s", errReachUnknown, t.Name)
+				if _, ok := unknown[j.Org]; !ok {
+					unknown[j.Org] = fmt.Errorf("%w: the host of backup target %s", errReachUnknown, t.Name)
+				}
+				continue
 			}
 			if h != "" {
-				hosts[h] = "the host of backup target " + t.Name
+				note(h, "the host of backup target "+t.Name, j.Org)
 			}
 		}
 	}
 	var mirrors bool
 	for _, c := range a.Containers {
+		org := c.Labels[resolve.LabelOrg]
 		h, err := registryHost(c.Image)
 		if err != nil {
-			return nil, fmt.Errorf("%w: the registry of container %s's image", errReachUnknown, c.Name)
+			if _, ok := unknown[org]; !ok {
+				unknown[org] = fmt.Errorf("%w: the registry of container %s's image", errReachUnknown, c.Name)
+			}
+			continue
 		}
 		if h == "docker.io" {
 			h, mirrors = "registry-1.docker.io", true
@@ -89,21 +123,21 @@ func (d *Driver) readReached(ctx context.Context, a *model.Assignment) ([]reache
 		if hh, _, err := net.SplitHostPort(h); err == nil {
 			h = hh
 		}
-		hosts[h] = "the registry " + h
+		note(h, "the registry "+h, org)
 	}
 	if mirrors {
 		ms, err := d.mirrors(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("%w: Docker's registry mirrors: %w", errReachUnknown, err)
+			return nil, nil, fmt.Errorf("%w: Docker's registry mirrors: %w", errReachUnknown, err)
 		}
 		for _, m := range ms {
-			hosts[m] = "the registry mirror " + m
+			note(m, "the registry mirror "+m, "")
 		}
 	}
 	lctx, cancel := context.WithTimeout(ctx, reachTimeout)
 	defer cancel()
 	var mu sync.Mutex
-	var errs []error
+	var nodeErr error
 	names := slices.Sorted(maps.Keys(hosts))
 	each(len(names), 8, func(i int) {
 		h := names[i]
@@ -119,18 +153,28 @@ func (d *Driver) readReached(ctx context.Context, a *model.Assignment) ([]reache
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		r := hosts[h]
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%w: %s can't be resolved: %w", errReachUnknown, hosts[h], err))
+			err = fmt.Errorf("%w: %s can't be resolved: %w", errReachUnknown, r.what, err)
+			for _, org := range slices.Sorted(maps.Keys(r.orgs)) {
+				if org == "" {
+					if nodeErr == nil {
+						nodeErr = err
+					}
+				} else if _, ok := unknown[org]; !ok {
+					unknown[org] = err
+				}
+			}
 			return
 		}
 		for _, a := range as {
-			out = append(out, reachedAddr{a.Unmap(), hosts[h]})
+			out = append(out, reachedAddr{a.Unmap(), r.what})
 		}
 	})
-	if len(errs) > 0 {
-		return nil, errs[0]
+	if nodeErr != nil {
+		return nil, nil, nodeErr
 	}
-	return out, nil
+	return out, unknown, nil
 }
 
 // mirrors is the hosts of the registry mirrors Docker pulls Docker Hub's

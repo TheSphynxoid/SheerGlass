@@ -167,6 +167,11 @@ type Restic struct {
 	// Getenv reads restic's environment (os.Getenv when nil); tests replace
 	// it.
 	Getenv func(string) string
+	// Allow, when set, is asked before every restic command whether it may
+	// reach the repository repo: an error refuses the command, and nothing,
+	// the password least of all, is sent (the agent's: no repository inside
+	// a range an app's network pins).
+	Allow func(ctx context.Context, repo string) error
 
 	namesOnce sync.Once
 	mu        sync.Mutex
@@ -347,6 +352,11 @@ func (r *Restic) run(ctx context.Context, t model.BackupTarget, args []string, s
 	repo, err := r.Repo(t)
 	if err != nil {
 		return err
+	}
+	if r.Allow != nil {
+		if err := r.Allow(ctx, repo); err != nil {
+			return fmt.Errorf("target %s: %w", t.Name, err)
+		}
 	}
 	if extra := r.lockArgs(ctx); len(extra) > 0 {
 		args = append(append([]string(nil), args...), extra...)

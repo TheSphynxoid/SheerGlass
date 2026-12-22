@@ -10,6 +10,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
 
 // TestPinNeverTakesWhatTheNodeReaches: a pin may not hold an address the
@@ -131,5 +132,67 @@ func TestParseResolvConf(t *testing.T) {
 	}
 	if _, err := parseResolvConf([]byte("nameserver nonsense\n")); err == nil {
 		t.Error("a nameserver that is no address: no error")
+	}
+}
+
+// reachDriver is a driver whose node reaches what names resolves to, with
+// the managed networks nets on it.
+func reachDriver(t *testing.T, names map[string]string, nets ...network.Inspect) (*Driver, *fakeEngine) {
+	t.Helper()
+	f := &fakeEngine{networks: nets}
+	d := newDriver(f.client(t), t.TempDir())
+	d.HostNets = func(context.Context) ([]HostNet, error) { return nil, nil }
+	d.LookupHost = func(_ context.Context, h string) ([]netip.Addr, error) {
+		if a, ok := names[h]; ok {
+			return []netip.Addr{netip.MustParseAddr(a)}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	return d, f
+}
+
+// What one organisation reaches that can't be told refuses its own pins
+// alone: another's registry that doesn't resolve never stops a pin.
+func TestUnknownReachRefusesOnlyItsOrgsPins(t *testing.T) {
+	d, _ := reachDriver(t, map[string]string{"registry.lan": "172.30.5.7"})
+	a := &model.Assignment{
+		Networks: []model.NetworkSpec{
+			{Name: "sg-aa-shop-default", IPv4Subnet: "10.77.0.0/24", Labels: map[string]string{resolve.LabelOrg: "aa"}},
+			{Name: "sg-bb-evil-default", IPv4Subnet: "10.78.0.0/24", Labels: map[string]string{resolve.LabelOrg: "bb"}},
+		},
+		Containers: []model.Container{
+			{Name: "sg-aa-shop-web", Image: "registry.lan/shop:1", Labels: map[string]string{resolve.LabelOrg: "aa"}, Networks: []string{"sg-aa-shop-default"}},
+			{Name: "sg-bb-evil-web", Image: "nonexistent.invalid/x:1", Labels: map[string]string{resolve.LabelOrg: "bb"}, Networks: []string{"sg-bb-evil-default"}},
+		},
+	}
+	plans, err := d.planNetworksFor(context.Background(), a, nil)
+	if err != nil || len(plans) != 2 {
+		t.Fatalf("%+v, %v", plans, err)
+	}
+	if plans[0].refused != nil {
+		t.Errorf("aa's pin refused for bb's registry: %v", plans[0].refused)
+	}
+	if plans[1].refused == nil || !plans[1].unread {
+		t.Errorf("bb's pin, its own registry unknown: %+v", plans[1])
+	}
+}
+
+// What the control plane on the box reaches (its own backup target's host)
+// is taken by no pin, and one that can't be told refuses every pin.
+func TestPinNeverTakesWhatTheControlPlaneReaches(t *testing.T) {
+	d, _ := reachDriver(t, map[string]string{"backup.lan": "10.99.0.4"})
+	a := &model.Assignment{
+		Networks: []model.NetworkSpec{{Name: "sg-bb-evil-default", IPv4Subnet: "10.99.0.0/28", Labels: map[string]string{resolve.LabelOrg: "bb"}}},
+		Reaches:  []model.Reach{{Host: "backup.lan", What: "the control plane's backup target"}},
+	}
+	plans, err := d.planNetworksFor(context.Background(), a, nil)
+	if err != nil || plans[0].refused == nil || !strings.Contains(plans[0].refused.Error(), "the control plane's backup target, 10.99.0.4") {
+		t.Errorf("%+v, %v", plans, err)
+	}
+	a.Networks[0].IPv4Subnet = "10.77.0.0/24"
+	a.Reaches = []model.Reach{{What: "the control plane's backup target"}}
+	plans, err = d.planNetworksFor(context.Background(), a, nil)
+	if err != nil || plans[0].refused == nil || !plans[0].unread {
+		t.Errorf("unknown: %+v, %v", plans, err)
 	}
 }

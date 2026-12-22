@@ -24,6 +24,17 @@ type Assignment struct {
 	// where the agent sends its containers' figures: VictoriaMetrics on
 	// 127.0.0.1. nil elsewhere, and for an older agent.
 	Stats *StatsTarget `json:"stats,omitempty"`
+	// Reaches is what the control plane on the box reaches beyond it, on
+	// a node of the box's: no pin there may take it (the host of its own
+	// backup target). A Reach with no Host is one that can't be told, and
+	// no pin there is made.
+	Reaches []Reach `json:"reaches,omitempty"`
+}
+
+// Reach is a host the control plane reaches, and what it is.
+type Reach struct {
+	Host string `json:"host,omitempty"`
+	What string `json:"what"`
 }
 
 // StatsTarget is VictoriaMetrics' port on the node's loopback address.

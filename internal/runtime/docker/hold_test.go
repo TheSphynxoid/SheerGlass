@@ -130,3 +130,40 @@ func createdNames(f *fakeEngine) []string {
 	}
 	return out
 }
+
+// A network to be made again (its pin changed) that a held app's running
+// container is on is kept as it is for it, though the app's new spec no
+// longer joins it; what else joins it waits with it, as it runs.
+func TestHeldAppKeepsTheNetworkItRunsOn(t *testing.T) {
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.Image = "shop:typo"
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	shopRunning.NetworkSettings = &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{
+		"sg-edge": {}, "sg-erin-shop-default": {}}}
+	edgeUser, edgeRunning := holdApp("default", "_platform", "caddy", "caddy:2")
+	edgeUser.Networks = []string{"sg-edge"}
+	edgeRunning.NetworkSettings = &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{"sg-edge": {}}}
+	edge := pinNet("sg-edge", "net-edge-0123456789", "10.0.10.0/24", map[string]string{labelPinned: "10.0.10.0/24,"})
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning, edgeRunning},
+		networks: []network.Inspect{holdNet("erin", "shop", ","), {Network: edge.Network}}}
+	unpullable(f, "shop:typo")
+	d := newDriver(f.client(t), t.TempDir())
+	d.HostNets = node1
+	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
+	a := &model.Assignment{
+		Networks:   []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-edge", IPv4Subnet: "10.0.20.0/24"}},
+		Containers: []model.Container{shop, edgeUser},
+	}
+	rep, err := d.Apply(context.Background(), a)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	for _, c := range f.changed() {
+		if strings.Contains(c, "/networks/") || strings.Contains(c, shopRunning.ID) || strings.Contains(c, edgeRunning.ID) {
+			t.Errorf("changed %q: the network and what runs on it are kept", c)
+		}
+	}
+	if !strings.Contains(rep.Held[edgeUser.Name], "its network sg-edge is kept as it is, as an app held back runs on it") {
+		t.Errorf("held %q", rep.Held)
+	}
+}

@@ -96,8 +96,10 @@ type Driver struct {
 	// the node's login) and checked (org and image pairs whose access was
 	// shown, by a pull or a registry check with that organisation's login).
 	accessMu sync.Mutex
-	ownOrgs  map[string]bool
-	checked  map[string]bool
+	// pulls is the pulls given up, tried again only later (pullmemo.go).
+	pulls   pullMemo
+	ownOrgs map[string]bool
+	checked map[string]bool
 
 	probe *http.Client
 
@@ -333,9 +335,18 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 	hold.close(cs)
+	// A network a held app's running container is on is not made again:
+	// the others that join it are held with it (holdNetworksOfHeld).
+	d.holdNetworksOfHeld(plans, cs, managed, &hold)
+	// Caddy keeps the routes it has to a held app (heldroutes.go).
+	d.keepHeldRoutes(ctx, cs, managed, files, hold, event)
 
 	// Changes start here.
 	forced := map[string]bool{} // networks recreated: their containers are too
+	exists := map[string]bool{} // the networks there are once they are made
+	for _, n := range nets.Items {
+		exists[n.Name] = true
+	}
 	for _, p := range plans {
 		if p.refused != nil || hold.joins(cs, p.spec.Name) {
 			// Not made, nor made again: what a held app has stays as it is.
@@ -351,6 +362,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			if err := d.createNetwork(ctx, p.spec); err != nil {
 				return err
 			}
+			exists[p.spec.Name] = true
 			if p.recreate {
 				event("recreated network %s (subnet changed)", p.spec.Name)
 			} else {
@@ -368,12 +380,19 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 	checks := map[string]httpCheck{}
+	d.mu.Lock()
 	for _, c := range cs {
+		// A held app's containers run as they were: so are their checks.
+		if _, ok := hold.why(c); ok {
+			if chk, ok := d.checks[c.Name]; ok {
+				checks[c.Name] = chk
+			}
+			continue
+		}
 		if h := c.Health; h != nil && h.HTTPPath != "" && len(h.Cmd) == 0 && len(c.Networks) > 0 {
 			checks[c.Name] = httpCheck{network: c.Networks[0], path: h.HTTPPath, port: h.Port}
 		}
 	}
-	d.mu.Lock()
 	d.checks = checks
 	d.mu.Unlock()
 
@@ -466,6 +485,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	for i, c := range cs {
 		if _, ok := held[c.Name]; ok {
 			steps[i] = step{act: actKeep, held: true}
+			if s, ok := managed[c.Name]; ok {
+				steps[i].ex = &s
+			}
 			continue
 		}
 		var ex *container.Summary
@@ -508,8 +530,11 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	for i, c := range cs {
 		fset, ok := files[c.Name]
 		st := steps[i]
-		if !ok || st.roll || st.held {
+		if !ok || st.roll || st.held && !keepsServing(c, st) {
 			continue
+		}
+		if st.held {
+			c = reloadOnly(c) // what it reads where it runs, nothing else
 		}
 		if st.act == actKeep || st.act == actStart {
 			ms, err := d.createdMounts(ctx, st.ex.ID)
@@ -529,6 +554,13 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	for i, c := range cs {
 		act, why, ex := steps[i].act, steps[i].why, steps[i].ex
 		if steps[i].held {
+			if keepsServing(c, steps[i]) {
+				// The networks of the apps it serves that there are.
+				c.Networks = slices.DeleteFunc(slices.Clone(c.Networks), func(n string) bool { return !exists[n] })
+				if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if act == actKeep || act == actStart {
@@ -954,6 +986,9 @@ func (d *Driver) planNetworksFor(ctx context.Context, a *model.Assignment, nets 
 		pins := spec.IPv4Subnet != "" || spec.IPv6Subnet != ""
 		if (p.existing == nil || p.recreate) && pins {
 			u, err := readUses()
+			if err == nil {
+				err = u.unknownFor(spec)
+			}
 			if err != nil {
 				p.refused = fmt.Errorf("network %s: pinned range %s: %w", spec.Name, strings.Trim(pinnedLabel(spec), ","), err)
 				p.unread = true
@@ -966,7 +1001,7 @@ func (d *Driver) planNetworksFor(ctx context.Context, a *model.Assignment, nets 
 				continue
 			}
 		} else if pins {
-			if u, err := readUses(); err != nil {
+			if u, err := readUses(); err != nil || u.unknownFor(spec) != nil {
 				p.unread = true
 			} else if r, err := pinOverlap(spec, nets, u); err != nil {
 				p.conflict = r
@@ -1199,12 +1234,32 @@ func (d *Driver) ensureImagesEach(ctx context.Context, cs []model.Container) (en
 	okOrgs := make([][]string, len(refs)) // the organisations each ref passed for
 	var mu sync.Mutex
 	failed := map[use]error{}
+	// One bound for all of this apply's pulls, and none for a pull given up
+	// a moment ago (pullmemo.go).
+	_, total, clk := d.pullDeadlines()
+	now := clk.Now()
+	ctx = pullsBy(ctx, now.Add(total))
 	each(len(refs), PullParallel, func(i int) {
-		for _, org := range orgs[refs[i]] {
-			f, err := d.ensureImage(ctx, refs[i], org)
+		ref, deploys := refs[i], deploysOf(cs, refs[i])
+		try := d.pulls.decide(ref, deploys, now)
+		if try.err != nil {
+			mu.Lock()
+			for _, org := range orgs[ref] {
+				failed[use{ref, org}] = fmt.Errorf("pull image %s: %w", ref, try.err)
+			}
+			mu.Unlock()
+			return
+		}
+		ctx := ctx
+		if try.retry {
+			ctx = pullsBy(ctx, now.Add(pullRetryMax))
+		}
+		for _, org := range orgs[ref] {
+			f, err := d.ensureImage(ctx, ref, org)
 			if err != nil {
+				d.pulls.done(ref, deploys, err, clk.Now())
 				mu.Lock()
-				failed[use{refs[i], org}] = err
+				failed[use{ref, org}] = err
 				mu.Unlock()
 				return
 			}
@@ -1213,6 +1268,7 @@ func (d *Driver) ensureImagesEach(ctx context.Context, cs []model.Container) (en
 			found[i] = f
 			okOrgs[i] = append(okOrgs[i], org)
 		}
+		d.pulls.done(ref, deploys, nil, clk.Now())
 	})
 	images := ensuredImages{byRef: map[string]imageFound{}, ok: map[imageOrg]bool{}}
 	for i, ref := range refs {
@@ -1287,6 +1343,9 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (imageFound, 
 		if lerr != nil {
 			return imageFound{}, fmt.Errorf("image %s: cannot check this organisation's access to it: %w", ref, lerr)
 		}
+		if err := d.registryOK(ctx, ref); err != nil {
+			return imageFound{}, fmt.Errorf("image %s: %w", ref, err)
+		}
 		stall, _, _ := d.pullDeadlines()
 		if err := d.within(ctx, stall, func(ctx context.Context) error {
 			_, err := d.cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: served})
@@ -1296,6 +1355,11 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (imageFound, 
 		}
 		d.markChecked(org, ref)
 		return foundFrom(r, false), nil
+	}
+	// Nothing goes to a registry inside a range an app's network pins
+	// (sendguard.go), the logins least of all.
+	if err := d.registryOK(ctx, ref); err != nil {
+		return imageFound{}, fmt.Errorf("pull image %s: %w", ref, err)
 	}
 	switch {
 	case served != "":
