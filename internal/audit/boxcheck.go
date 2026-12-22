@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/atrest"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -742,6 +743,13 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 			c.locked = append(c.locked, org)
 		}
 	}()
+	if hasSeal && c.full {
+		ks, err := c.l.st.HashKeys(ctx)
+		if err != nil {
+			return walked{}, err
+		}
+		w.compareWith(ks)
+	}
 	var base int64 // the walk begins after it
 	if !c.full {
 		for len(heads) > 0 && heads[0].Period < c.from {
@@ -770,7 +778,7 @@ func (c *check) walkLog(ctx context.Context, sc *store.Scoped) (walked, error) {
 				w.known = w.known && !c.again
 				// A change that the hashes show is named by its entry.
 				shown := len(p.ps) > before && mark.FirstBad == 0 && !c.again
-				if !mark.shut && w.snap.String() != mark.Snapshot && !shown {
+				if !mark.shut && !w.matches(mark.Snapshot) && !shown {
 					p.add(1, e.seq-1, ReasonChanged)
 				}
 				if e.hashes.hash != mark.hash {
@@ -842,9 +850,55 @@ type walker struct {
 	prev  string // the hash of the entry before, if known
 	known bool
 	top   int64 // the highest digest version so far
-	snap  snapshot
+	// snap is what a seal written now holds. It takes an entry that no hash
+	// key's salt fits (one from before v4, or an altered one) with no salt at
+	// all, so that no rotation of the master key changes it.
+	snap snapshot
+	// keyed is, for each of keys, the snapshot that a seal written while that
+	// key was the active one holds: such an entry was taken with the active
+	// key's salt then. A rotation keeps every hash key, so whichever key a
+	// seal was written under is among them. Only a walk that compares with a
+	// seal has them.
+	keys  atrest.HashKeys
+	keyed []snapshot
 	// locked: an entry's key is missing, which is no damage: it may be back.
 	locked bool
+}
+
+// compareWith makes w keep the snapshots that a seal may hold (matches).
+func (w *walker) compareWith(ks atrest.HashKeys) {
+	w.keys, w.keyed = ks, make([]snapshot, len(ks))
+	for i := range w.keyed {
+		w.keyed[i] = w.snap
+	}
+}
+
+// matches reports whether a seal's snapshot is one of w's.
+func (w *walker) matches(sealed string) bool {
+	if w.snap.String() == sealed {
+		return true
+	}
+	return slices.ContainsFunc(w.keyed, func(s snapshot) bool { return s.String() == sealed })
+}
+
+// addSalted adds an entry that is the same in every snapshot.
+func (w *walker) addSalted(seq int64, what ...string) {
+	w.snap.add(seq, what...)
+	for i := range w.keyed {
+		w.keyed[i].add(seq, what...)
+	}
+}
+
+// addUnsalted adds an entry whose text no salt fits: what holds at i its
+// content hash, with no salt in snap and with each key's in keyed.
+func (w *walker) addUnsalted(org string, seq int64, what []string, i int, text []byte) {
+	what = slices.Clone(what)
+	what[i] = hexSum(parts(tagSnapshot, "unsalted", string(text)))
+	w.snap.add(seq, what...)
+	for k, key := range w.keys {
+		what[i] = contentHash(key.Hash("audit-salt", org+"/"+decimal(seq)), text)
+		w.keyed[k].add(seq, what...)
+	}
 }
 
 func (w *walker) wrong(from, to int64, reason string) {
@@ -879,26 +933,27 @@ func (w *walker) entry(ctx context.Context, sc *store.Scoped, e stored) (hash st
 	columns := []string{e.actor, e.source, e.action, e.target, e.appID}
 	if !open {
 		w.wrong(e.seq, e.seq, ReasonUnreadable)
-		w.snap.add(e.seq, append(columns, "unreadable", e.raw, string(e.data), string(e.hashes.sealed), e.hashes.prev, e.hashes.hash)...)
+		w.addSalted(e.seq, append(columns, "unreadable", e.raw, string(e.data), string(e.hashes.sealed), e.hashes.prev, e.hashes.hash)...)
 		return hash, nil
 	}
 	text, err := entryText(int(e.version), e.seq, sc.Org(), e.actor, e.source, e.action, e.target, e.appID, string(data), time.Unix(0, e.at))
 	if err != nil { // the data is no JSON
-		salt, err := w.l.salt(ctx, sc.Org(), e.seq)
-		if err != nil {
-			return "", err
-		}
 		w.wrong(e.seq, e.seq, ReasonAltered)
-		w.snap.add(e.seq, append(columns, "malformed", contentHash(salt, data))...)
+		w.addUnsalted(sc.Org(), e.seq, append(columns, "malformed", ""), len(columns)+1, data)
 		return hash, nil
 	}
-	salt, _, err := w.l.saltOf(ctx, sc.Org(), e.seq, text, prev, hash)
+	salt, fits, err := w.l.saltOf(ctx, sc.Org(), e.seq, text, prev, hash)
 	if err != nil {
 		return "", err
 	}
 	content := contentHash(salt, text)
 	// The text of v1 names no version and no source, nor that of v2 the app.
-	w.snap.add(e.seq, decimal(e.version), e.source, e.appID, content, prev, hash, fmt.Sprint(e.texts))
+	what := []string{decimal(e.version), e.source, e.appID, content, prev, hash, fmt.Sprint(e.texts)}
+	if fits {
+		w.addSalted(e.seq, what...)
+	} else {
+		w.addUnsalted(sc.Org(), e.seq, what, 3, text)
+	}
 	calc := linkHash(prev, content)
 	if e.version < DigestV4 {
 		calc = hexSum(append([]byte(prev), text...))
