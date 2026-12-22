@@ -31,6 +31,10 @@ type PublicEntry struct {
 	// Activity, when set, is told of each request from a pinned peer
 	// (Status warns when none comes; publicquiet.go).
 	Activity *PublicActivity
+	// SignedIn reports whether a request carries a valid token or session:
+	// only a request it says no to waits for its body in the strangers'
+	// places (gateBody). Nil: every request is a stranger's.
+	SignedIn func(*http.Request) bool
 }
 
 // Wrap is next behind the gate. A request is served only when the public
@@ -69,7 +73,7 @@ func (e PublicEntry) Wrap(next http.Handler) http.Handler {
 			r.Header.Del(h)
 		}
 		ctx := WithPublic(WithClientAddr(r.Context(), client))
-		r, release, ok := gateBody(w, r, slowAddr(ctx, client.String()))
+		r, release, ok := gateBody(w, r.WithContext(ctx), client, e.SignedIn)
 		if !ok {
 			return
 		}

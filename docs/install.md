@@ -1197,9 +1197,12 @@ Session cookies on the public hostname are `Secure`, and HSTS is sent.
 A request's body must arrive within 60 seconds of its headers, on either
 listener, and a request is checked again once its body is in: a token
 revoked, or an access changed, meanwhile is refused. On the public hostname a
-request that carries no token or cookie (a sign-in) has 10 seconds and 64 KiB
-for its body, and one client address (IPv6 per /48) keeps at most 16 bodies
-coming at once, all clients 256: past that a request is answered 503 at once.
+request without a valid token or session (a sign-in) has 10 seconds and 64 KiB
+for its body, and such bodies coming at once are bounded: 8 from one address
+(IPv6 per /64), 16 from one network (an IPv4 /24, an IPv6 /48), 512 in all,
+and past that one more from each network that has none coming, up to 1024.
+Past a bound the request is answered 503 at once. A signed-in caller's
+requests are not counted.
 
 **Signing in while someone has the password.** Wrong authenticator codes
 after the right password (`account.codes_guessed`, mailed to the account and
