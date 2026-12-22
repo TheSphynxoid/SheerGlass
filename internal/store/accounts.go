@@ -8,8 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/identity"
@@ -69,8 +69,8 @@ type Invite struct {
 	Hash, OrgID, Role, CreatedBy string
 	// Ref is how a listing names it (inviteRef of its hash): reads fill it
 	// in, and the hash never leaves the store.
-	Ref string
-	Operator                     bool
+	Ref      string
+	Operator bool
 	// Apps limits the invite's role to these app ids; nil is every app.
 	Apps              []string
 	ExpiresAt, UsedAt time.Time

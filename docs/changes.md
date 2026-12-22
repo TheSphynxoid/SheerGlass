@@ -10,6 +10,12 @@ release you know. The whole story of a release is in
 
 ## v0.20.0
 
+- A request's body must arrive within 60 seconds of its headers, and the
+  request is judged again once it has: a token revoked or an access changed
+  meanwhile is refused (401 or 403), in the API and the web UI. On the public
+  hostname a request with no token or cookie has 10 seconds and 64 KiB for its
+  body, and one address keeps at most 16 bodies coming at once (503 past it,
+  with `Retry-After`).
 - New: `sheerglass invites` lists the open invites (never their codes) and
   `sheerglass invites revoke <id>` revokes one; `--platform` does the same for
   operator invites (operators). An invite is void once its maker is no longer

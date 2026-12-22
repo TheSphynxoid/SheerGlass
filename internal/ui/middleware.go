@@ -258,6 +258,14 @@ func (u *UI) wrap(rt Route, g guard, need need, h func(*UI, http.ResponseWriter,
 				return
 			}
 		case page, stream, action, platform:
+			if (g == action || g == platform) && r.Method != http.MethodGet && r.Body != nil && r.Body != http.NoBody {
+				// The form is read whole before the session is looked up:
+				// what the session may do is judged once the request is in,
+				// never at its headers alone (a session ended, or a member
+				// removed, while the form was coming is refused).
+				r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+				_ = r.ParseForm()
+			}
 			cookie := cookieValue(r)
 			lookup := u.sessions.Lookup
 			if g == stream || g == platform && rt.Method == http.MethodGet && isHTMX(r) {
