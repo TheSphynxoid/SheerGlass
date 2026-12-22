@@ -137,7 +137,7 @@
       "id": "SG-2026-014",
       "severity": "high",
       "title": "A small deploy could exhaust the control plane's memory",
-      "allows": "A spec that repeats one key made an error that grew with the square of its size, which the server answered and wrote to the audit log whole. Anyone who could deploy one app, or an agent allowed to deploy, could so fill the audit log for good with one small request (18 KB made 70 MB), and with one of some tens of KB use up the memory of the box until the control plane was killed, stopping it for every organisation.",
+      "allows": "A spec that repeats one key made an error that grew with the square of its size, which the server answered and wrote to the audit log whole, and many keys in one mapping cost time that grew with the square of their number. Anyone who could deploy one app, or an agent allowed to deploy, could fill the audit log for good with one small request (18 KB made 70 MB), and with one of some tens of KB exhaust the box's memory until the control plane was killed, for every organisation.",
       "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, let only people you trust deploy, and give the server's unit a memory limit (MemoryMax=) below the box's memory.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
