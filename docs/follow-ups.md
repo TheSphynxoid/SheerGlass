@@ -1040,6 +1040,10 @@ listed.
 
 ## Runs and jobs
 
+- **`runs logs` and `logs` print an app's output as it is,** as `docker logs`
+  does: a container can put what a terminal acts on into it. Fix: an option
+  that escapes control characters, and the escaped form by default when the
+  output is a terminal.
 - **A run is delivered once.** If the agent takes a run and dies before it
   starts it, the run is not offered again: it is marked failed ("lost")
   an hour later (the hour leaves room for a slow image pull). Its `--env` values are already gone (they are cleared
@@ -1607,6 +1611,10 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 ## Agent access
 
+- **A deploy's risk rule compares a list of keys.** A key left off the list
+  changes without approval: `health.path`, `health.port`, `limits`, `size` and
+  `stop_grace` still do. Fix: hold any change of a service or job that the
+  rule doesn't name as free, so that a new key is held until it is judged.
 - **"What will run" shows a request's characters as they are.** One that turns
   the text around (U+202E), takes room without being seen (U+2800) or looks
   like another (a Cyrillic letter in a host name) can mislead whoever reads

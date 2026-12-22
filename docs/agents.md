@@ -253,6 +253,10 @@ These come before everything else in this guide.
   The server checks the jobs of each app's latest spec every 30 seconds. A
   new job waits for its first scheduled time, and so does a job whose
   `schedule` or `timezone` changed, or that was removed and added again.
+  A schedule, of a job or of a backup (`backup.schedule` in a resource or
+  the setting), that never fires or fires less than once a year (`0 0 30 2 *`,
+  `0 0 29 2 *`) is refused with that reason, as is a `CRON_TZ=` or `TZ=` with
+  no schedule after it.
   After downtime a job runs at most once, for its latest missed time, and
   only within `starting_deadline`; a time missed by more is recorded as a
   `skipped` run ("missed its starting deadline"). Across a DST change a job
@@ -1403,7 +1407,10 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   An agent's request gives each query parameter, and each key of a JSON
   object in its body, once: one that repeats any answers `400`. Keys that
   differ only in case are the same key, except the variables in a run's
-  `env`.
+  `env`. A person's body is read the same way, settings' values included
+  (`backup.targets`): a key given twice, in any case, a field's name in
+  another case (`Repo` for `repo`), or data after the JSON value, answers
+  `400`.
 - **What is held.** An agent's request waits for approval when it:
   reveals a secret; sets a secret of the platform or a backup target, or
   copies one secret into another; sets a new value for a secret the app
@@ -1414,8 +1421,11 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   changes or resets an app's domain, or deletes a DNS record; changes a
   member's role, removes a member, creates, leaves or deletes an
   organisation; creates a token or an invite; deploys or redeploys with a new image, a
-  changed domain, a changed set of secret names for a service, a job added
-  or changed (its service, command, secrets or env), a changed health
+  changed domain, a changed exposed port (`expose.port`), an access log that
+  starts keeping request paths (`expose.log_paths`), a changed set of secret
+  names for a service, a job added or changed (its service, command, secrets,
+  env, schedule, timezone, timeout, concurrency or starting deadline), a
+  changed health
   command, update mode (`update`), mounts, network or placement
   (`placement`, any part of it) of a service, a node that would not be the
   one the app runs on (its node's labels or name changed, say, though the
@@ -1425,9 +1435,10 @@ sheerglass secret fill <app> <NAME>                      # ask the person to typ
   pinned address range (`ipv4_subnet`, `ipv6_subnet`) added, changed or
   dropped, on the `default` network too, or (in
   an app that holds secrets) a changed env of a service; runs a one-off
-  command with an image of its own, or one the person has not run in that
-  app before (the same words, in the same service, with the same secret
-  names and env values);
+  command with an image of its own, with any `env` the agent sets (each time:
+  the approval names every variable with its value, and shows the request
+  whole), or one the person has not run in that app before (the same words,
+  in the same service, with the same secret names);
   replaces an import; revokes a token that is not the person's own; adds or
   changes a notification channel (the approval shows the service and host it
   would send to); or saves a setting, whichever it is, except

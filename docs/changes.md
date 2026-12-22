@@ -206,6 +206,25 @@ release you know. The whole story of a release is in
   app's last deployment, the deploy goes on, says so in its warnings and in
   the audit log (`deploy.image_changed`). Name an image by digest
   (`image@sha256:...`) to deploy only the one you checked.
+- A JSON body that gives a key twice in one object, in any case, names a field
+  in another case (`Repo` for `repo`), or has data after its value is refused
+  with 400 for people too, as for agents before; so is such a setting's value
+  (`backup.targets`). Send each key once, as the API reference writes it.
+- A spec that gives a key twice in one mapping is refused at its first
+  repeat ("given twice"), and a spec's error names at most 25 problems, then
+  how many more. An error text in an answer or an audit entry is cut at 4 KiB.
+- A schedule that never fires or fires less than once a year (`0 0 30 2 *`,
+  `0 0 29 2 *`), or a `TZ=`/`CRON_TZ=` with no schedule after it, is refused
+  with that reason, for jobs, a resource's backups and `backup.schedule`.
+- An agent's run that sets `env` is held every time, also for a command it ran
+  before; the approval names each variable with its value. A deploy is held
+  also for a changed `expose.port`, `expose.log_paths` turned on, or a job's
+  changed schedule, timezone, timeout, concurrency or starting deadline.
+- In the web UI, a live log, an app's or the overview's updates and a run's
+  output end once the member's access to what they show ends, also when the
+  session was switched to another organisation since.
+- `runs show` prints a run's command, error and other text from the server
+  escaped, as the tables do.
 
 ## v0.19.1
 
