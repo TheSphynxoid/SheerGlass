@@ -99,6 +99,11 @@ func Handler(version string, tell func(*http.Request) bool) http.Handler {
 			http.Error(w, SignInForChanges+": in the browser, with sheerglass docs changes, or with your token.", http.StatusUnauthorized)
 			return
 		}
+		if name == ReleasesPath && !told {
+			// Its table of releases grows by a row a release.
+			http.Error(w, "Sign in to read the list of releases: in the browser, or with your token.", http.StatusUnauthorized)
+			return
+		}
 		if !told {
 			body = Unreleased(body)
 		}
@@ -121,6 +126,10 @@ func Handler(version string, tell func(*http.Request) bool) http.Handler {
 		w.Write(body)
 	})
 }
+
+// ReleasesPath is the document that lists every release so far: a stranger
+// on the public address doesn't get it.
+const ReleasesPath = "docs/releasing.md"
 
 // ReleaseElided stands for a release's name in what a stranger reads.
 const ReleaseElided = "vX.Y.Z"

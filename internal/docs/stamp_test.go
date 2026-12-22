@@ -145,8 +145,11 @@ func TestStrangersReadNoReleaseName(t *testing.T) {
 			if !told && named != "" {
 				t.Errorf("%s names %s to a stranger", p, named)
 			}
-			if told && w.Code == http.StatusOK && p == "docs/releasing.md" && named == "" {
+			if told && w.Code == http.StatusOK && p == ReleasesPath && named == "" {
 				t.Errorf("%s names no release to who may know it", p)
+			}
+			if !told && p == ReleasesPath && w.Code != http.StatusUnauthorized {
+				t.Errorf("%s, to a stranger: %d", p, w.Code)
 			}
 		}
 		return nil
