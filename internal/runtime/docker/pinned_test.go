@@ -145,7 +145,7 @@ func TestDroppedPinMakesTheNetworkAgain(t *testing.T) {
 // kept as it is (made before the check, or before the node took the range)
 // is checked against what the node uses at every apply. An overlap is a
 // conflict of the plan, and the network is kept: nothing is made again or
-// removed. Unreadable, the node says nothing.
+// removed. Unreadable, the plan names no conflict and says so (unread).
 func TestKeptPinIsCheckedAtEveryApply(t *testing.T) {
 	ctx := context.Background()
 	plane := func(context.Context) ([]netip.Addr, error) {
@@ -191,6 +191,46 @@ func TestKeptPinIsCheckedAtEveryApply(t *testing.T) {
 		if len(f.changes) != 0 {
 			t.Errorf("%s: planning changed %v", c.pin, f.changes)
 		}
+	}
+}
+
+// TestUnreadNodeLeavesConflictsUnknown: what an apply reports of its
+// networks is nil, unknown, when what the node uses could not be read for a
+// kept pinned network: a failed read never stands for "no conflict", which
+// would lift the server's alert and refusal. Read, and none found, it is an
+// empty list.
+func TestUnreadNodeLeavesConflictsUnknown(t *testing.T) {
+	ctx := context.Background()
+	n := pinNet("sg-bb-shop-default", "aaaaaaaaaaaa1111", "172.29.0.0/24", map[string]string{labelPinned: "172.29.0.0/24,"})
+	for _, c := range []struct {
+		name    string
+		hosts   func(context.Context) ([]HostNet, error)
+		plane   func(context.Context) ([]netip.Addr, error)
+		unknown bool
+	}{
+		{"read", node1, nil, false},
+		{"addresses unread", func(context.Context) ([]HostNet, error) { return nil, errors.New("no netlink") }, nil, true},
+		{"control plane unread", node1, func(context.Context) ([]netip.Addr, error) { return nil, errors.New("no DNS") }, true},
+	} {
+		f := &fakeEngine{networks: []network.Inspect{{Network: n.Network}}}
+		d := newDriver(f.client(t), t.TempDir())
+		d.HostNets, d.ControlPlane = c.hosts, c.plane
+		ps, err := d.planNetworks(ctx, []model.NetworkSpec{{Name: n.Name, IPv4Subnet: "172.29.0.0/24"}}, []network.Summary{n})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		got := planConflicts(ps)
+		if (got == nil) != c.unknown || len(got) != 0 {
+			t.Errorf("%s: conflicts %#v, want unknown %v", c.name, got, c.unknown)
+		}
+	}
+	// No kept pinned network: nothing to read, and none.
+	f := &fakeEngine{}
+	d := newDriver(f.client(t), t.TempDir())
+	d.HostNets = func(context.Context) ([]HostNet, error) { return nil, errors.New("no netlink") }
+	ps, err := d.planNetworks(ctx, []model.NetworkSpec{{Name: "sg-bb-shop-default"}}, nil)
+	if err != nil || planConflicts(ps) == nil {
+		t.Errorf("no pin: %#v, %v", planConflicts(ps), err)
 	}
 }
 

@@ -181,8 +181,9 @@ type Report struct {
 	Images     []ImageUse
 	// NetworkConflicts are the networks of the assignment that pin a range
 	// the node now uses, as the apply read it, live (none: an empty list).
-	// Such a network is kept as it is: nothing is removed or stopped. nil
-	// when the apply stopped before it read them.
+	// Such a network is kept as it is: nothing is removed or stopped. nil,
+	// unknown, when the apply stopped before it read them or could not read
+	// what the node uses: the agent then keeps what it last reported.
 	NetworkConflicts []NetworkConflict
 }
 

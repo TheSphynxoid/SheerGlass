@@ -168,6 +168,9 @@ type netPlan struct {
 	// conflict is the pinned range of an existing network, kept as it is,
 	// that overlaps what the node uses now (pinOverlap); invalid when none.
 	conflict netip.Prefix
+	// unread: the network pins a range and is kept, and what the node uses
+	// could not be read, so whether it conflicts is not known.
+	unread bool
 }
 
 // Apply makes the managed objects match a. Every check that can refuse the
@@ -229,12 +232,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err != nil {
 		return err
 	}
-	rep.NetworkConflicts = []runtime.NetworkConflict{}
-	for _, p := range plans {
-		if p.conflict.IsValid() {
-			rep.NetworkConflicts = append(rep.NetworkConflicts, runtime.NetworkConflict{Network: p.spec.Name, Range: p.conflict.String()})
-		}
-	}
+	rep.NetworkConflicts = planConflicts(plans)
 	dirs, err := d.planVolumes(a.Volumes)
 	if err != nil {
 		return err
@@ -821,7 +819,8 @@ func (d *Driver) adoptable(ctx context.Context, id string, c model.Container) (b
 // before the check existed, or a range the node took since, is a conflict
 // (netPlan.conflict), reported and kept as it is. Removing it would stop
 // its containers by surprise; the app's next deploy is refused until its
-// pin changes. When what the node uses can't be read, nothing is said.
+// pin changes. When what the node uses can't be read, the apply's
+// conflicts are unknown (planConflicts), never none.
 func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, nets []network.Summary) ([]netPlan, error) {
 	var out []netPlan
 	var uses *nodeUses
@@ -876,10 +875,10 @@ func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, ne
 				return nil, err
 			}
 		} else if pins {
-			if u, err := readUses(); err == nil {
-				if r, err := pinOverlap(spec, nets, u); err != nil {
-					p.conflict = r
-				}
+			if u, err := readUses(); err != nil {
+				p.unread = true
+			} else if r, err := pinOverlap(spec, nets, u); err != nil {
+				p.conflict = r
 			}
 		}
 		if p.recreate {
@@ -897,6 +896,24 @@ func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, ne
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// planConflicts is what an apply reports of plans' networks
+// (runtime.Report.NetworkConflicts): those in conflict, an empty list when
+// none is; nil, unknown, when what the node uses could not be read for a
+// kept pinned network. A failed read never says "no conflict": that would
+// lift the server's alert and its refusal of the app's deploy.
+func planConflicts(plans []netPlan) []runtime.NetworkConflict {
+	out := []runtime.NetworkConflict{}
+	for _, p := range plans {
+		if p.unread {
+			return nil
+		}
+		if p.conflict.IsValid() {
+			out = append(out, runtime.NetworkConflict{Network: p.spec.Name, Range: p.conflict.String()})
+		}
+	}
+	return out
 }
 
 // networkUsers lists, as of now, the containers attached to n (running) or
