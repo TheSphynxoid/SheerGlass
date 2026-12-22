@@ -71,6 +71,9 @@ const (
 	// NodeNetworkConflict: a network a node keeps pins a range the node
 	// uses now (Subject: which app's network, and the range).
 	NodeNetworkConflict Kind = "node.network_conflict"
+	// NodeApplyStuck: a node has been applying its assignment for longer
+	// than an apply should take; node.recovered closes it.
+	NodeApplyStuck Kind = "node.apply_stuck"
 )
 
 type kindInfo struct {
@@ -114,6 +117,7 @@ var kinds = []Kind{
 	AuditBroken, AuditAccepted, AuditBoxBroken, AuditBoxAccepted,
 	NodeKeyChanged, PlainBackups, ScrubPending,
 	CodesGuessed, NodeInsecure, NodeNetworkConflict,
+	NodeApplyStuck,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -128,7 +132,7 @@ var kindTable = map[Kind]kindInfo{
 	BackupRecovered:   {severity: Info, scope: ScopeApp, recovers: []Kind{BackupFailed, BackupMissed}},
 	JobFailed:         {severity: Warning, scope: ScopeApp, window: window15},
 	NodeDown:          {severity: Critical, scope: ScopeOrg, incident: true},
-	NodeRecovered:     {severity: Info, scope: ScopeOrg, recovers: []Kind{NodeDown}},
+	NodeRecovered:     {severity: Info, scope: ScopeOrg, recovers: []Kind{NodeDown, NodeApplyStuck}},
 	DiskLow:           {severity: Warning, scope: ScopeBox, incident: true, window: daily},
 	CleanupFailed:     {severity: Warning, scope: ScopeBox, window: daily},
 	CertExpiring:      {severity: Warning, scope: ScopeBox, incident: true, window: daily},
@@ -157,6 +161,9 @@ var kindTable = map[Kind]kindInfo{
 	// As disk.low: sent again once a day per node, network and range while
 	// the node reports it.
 	NodeNetworkConflict: {severity: Warning, scope: ScopeBox, incident: true, window: daily},
+	// Once per node while it holds, to every organisation the node serves:
+	// their deploys, runs and backups there wait.
+	NodeApplyStuck: {severity: Warning, scope: ScopeOrg, incident: true},
 }
 
 // Kinds lists every kind, in the spec's order.

@@ -58,6 +58,8 @@ func Title(e Event) string {
 		t = "node " + node + " is not responding"
 	case NodeRecovered:
 		t = "node " + node + " is back"
+	case NodeApplyStuck:
+		t = "node " + node + " has been applying its assignment for too long"
 	case DiskLow:
 		t = fmt.Sprintf("node %s: %s is %d%% full", node, s, e.Percent)
 	case CleanupFailed:

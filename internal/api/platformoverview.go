@@ -744,6 +744,9 @@ func (s *Service) platformAttention(o PlatformOverview, now time.Time) []Platfor
 		if nodeSilent(n.LastSeen, now) && !s.downHeld(n.ID, s.view.worksAt(n.ID), s.view.startedAt(), now) {
 			add(AttentionNode, downSeverity(n.bestEffort), n.Name, notify.Title(notify.Event{Kind: notify.NodeDown, NodeName: n.Name}))
 		}
+		if !nodeSilent(n.LastSeen, now) && s.view.stuckAt(n.ID) {
+			add(AttentionNode, notify.NodeApplyStuck.Severity(), n.Name, notify.Title(notify.Event{Kind: notify.NodeApplyStuck, NodeName: n.Name}))
+		}
 		if n.DockerSilent {
 			add(AttentionNode, notify.Warning, n.Name, dockerSilentMessage(n))
 		}

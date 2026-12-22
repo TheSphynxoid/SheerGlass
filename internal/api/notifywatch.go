@@ -116,9 +116,10 @@ type watchView struct {
 	mu sync.Mutex
 	// started is watchState.started.
 	started time.Time
-	// works are the nodes at work (nodeWorks) in the last pass.
-	works map[string]bool
-	cert  certReading
+	// works are the nodes at work (nodeWorks) in the last pass, and stuck
+	// those at work for applyStuckAfter (node.apply_stuck).
+	works, stuck map[string]bool
+	cert         certReading
 }
 
 // certReading is what is known of the certificate the public entry serves
@@ -164,6 +165,12 @@ func (v *watchView) worksAt(nodeID string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.works[nodeID]
+}
+
+func (v *watchView) stuckAt(nodeID string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.stuck[nodeID]
 }
 
 func (v *watchView) certificate() certReading {
@@ -345,6 +352,12 @@ func (s *Service) nodeWorks(ctx context.Context, n store.Node, now time.Time) (b
 	return now.Sub(since) < nodeWorkMax, nil
 }
 
+// applyStuckBody is node.apply_stuck's text.
+const applyStuckBody = "The node has been applying its assignment for over 30 minutes, and polls meanwhile: deploys, runs and backups " +
+	"of every organisation on it wait until it is done. A pull that makes no progress is given up on its own. If this goes on, " +
+	"an operator reads the agent's journal on the node (journalctl -u sheerglass-agent) and restarts the agent " +
+	"(sudo systemctl restart sheerglass-agent), which keeps every container that is as it should be."
+
 // nodeSilent reports whether a node last seen at seen has been silent for so
 // long at now that it is down. One that never polled is not watched.
 func nodeSilent(seen, now time.Time) bool {
@@ -377,15 +390,18 @@ func downSeverity(bestEffort bool) notify.Severity {
 // is not watched. The time SheerGlass was not running counts for nothing:
 // after a start, a node has nodeDownAfter to poll again. Nor does that of
 // a node at work (nodeWorks) whose agent does not poll meanwhile. Until either is over nothing is said of a
-// silent node, not that it is back either.
+// silent node, not that it is back either. A node that polls, but has been
+// applying its assignment for applyStuckAfter, is node.apply_stuck (a
+// warning) instead of back: what its organisations ask of it waits, and
+// node.recovered closes it once it is done.
 func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 	nodes, err := s.st.AllNodes(ctx)
 	if err != nil {
 		return err
 	}
 	var errs []error
-	atWork := map[string]bool{}
-	defer func() { s.view.set(func(v *watchView) { v.works = atWork }) }()
+	atWork, stuck := map[string]bool{}, map[string]bool{}
+	defer func() { s.view.set(func(v *watchView) { v.works, v.stuck = atWork, stuck }) }()
 	for _, n := range nodes {
 		if n.LastSeen.IsZero() {
 			continue
@@ -407,12 +423,17 @@ func (s *Service) watchNodes(ctx context.Context, now time.Time) error {
 				continue
 			}
 			kind = notify.NodeDown
+		} else if s.applyStuck(n.ID, now) {
+			kind = notify.NodeApplyStuck
+			stuck[n.ID] = true
 		}
 		sev := downSeverity(bestEffort(n))
 		for _, org := range orgs {
 			e := notify.Event{Kind: kind, Org: org, Node: n.ID, NodeName: n.Name, Link: "/nodes"}
 			if kind == notify.NodeDown {
 				e.Severity = sev
+			} else if kind == notify.NodeApplyStuck {
+				e.Body = applyStuckBody
 			} else {
 				// The router sets it to the open alert's severity.
 				e.Clears = sev

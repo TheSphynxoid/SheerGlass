@@ -294,6 +294,26 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 			pollFrom(t, r.fixture, "100.64.0.2:4000", "100.64.0.1:7700", false)
 		}}
 	}
+	// A node that polls while it applies, at work for over applyStuckAfter
+	// at both passes: one message per node while it holds.
+	producers[notify.NodeApplyStuck] = func(t *testing.T) world {
+		r, _ := route(t)
+		return world{r.fixture, func(n int, now time.Time) {
+			if n == 1 {
+				if err := r.node.PollApplying(ctx, r.nodeID, "v0.20.0"); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.st.TouchNode(ctx, r.nodeID, now.Add(-applyStuckAfter)); err != nil {
+					t.Fatal(err)
+				}
+				watchAt(t, r.svc, now.Add(-applyStuckAfter))
+			}
+			if err := r.st.TouchNode(ctx, r.nodeID, now); err != nil {
+				t.Fatal(err)
+			}
+			watchAt(t, r.svc, now)
+		}}
+	}
 	producers[notify.SecurityAffected] = security(false)
 	producers[notify.SecurityFixed] = security(true)
 	for _, k := range notify.Kinds() {

@@ -100,6 +100,13 @@ const (
 	// its reports are read as usual. The agent itself stops saying that it
 	// applies after as long; this bound does not rely on it.
 	applyHoldMax = 2 * time.Hour
+	// applyStuckAfter is how long a node may be at work without a break
+	// before node.apply_stuck is raised: well past what an apply takes, a
+	// large pull included, while a pull the registry stops sending is
+	// given up after 5 minutes (runtime/docker's DefaultPullStall). The
+	// node polls meanwhile, so it is not down; its organisations' deploys,
+	// runs and backups there wait.
+	applyStuckAfter = 30 * time.Minute
 	// failedHoldMax is how long after it failed a deployment holds back its
 	// down containers' service.down. It is deploy.failed's window: a second
 	// failure within it is not sent, so what it took down must be.
@@ -250,6 +257,14 @@ func (s *Service) nodeApplies(ctx context.Context, n store.Node, now time.Time) 
 		s.watch.applying[n.ID] = since
 	}
 	return now.Sub(since) < applyHoldMax, nil
+}
+
+// applyStuck reports whether node nodeID has been at work without a break
+// for applyStuckAfter at now, as the last service watch found it
+// (nodeApplies).
+func (s *Service) applyStuck(nodeID string, now time.Time) bool {
+	since, ok := s.watch.applying[nodeID]
+	return ok && now.Sub(since) >= applyStuckAfter
 }
 
 // serviceIncidents are the kinds closeGoneServices closes.

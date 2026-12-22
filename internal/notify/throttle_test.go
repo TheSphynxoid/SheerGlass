@@ -142,7 +142,7 @@ func TestRecoveryKeys(t *testing.T) {
 		t.Fatalf("backup.recovered ClearsKeys = %v", b)
 	}
 	n := Event{Kind: NodeRecovered, Node: "n1"}.ClearsKeys()
-	if len(n) != 1 || n[0] != "node.down//n1/" {
+	if len(n) != 2 || n[0] != "node.down//n1/" || n[1] != "node.apply_stuck//n1/" {
 		t.Fatalf("node.recovered ClearsKeys = %v", n)
 	}
 }
@@ -165,7 +165,7 @@ func TestDiskLowEscalates(t *testing.T) {
 
 func TestKindTable(t *testing.T) {
 	ks := Kinds()
-	if len(ks) != 30 {
+	if len(ks) != 31 {
 		t.Fatalf("%d kinds", len(ks))
 	}
 	for _, k := range ks {
