@@ -612,7 +612,7 @@ func (u *UI) appEvents(w http.ResponseWriter, r *http.Request, q *request) {
 				return
 			}
 		case <-tick.C:
-			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
+			if !u.stillAllowed(r.Context(), q) {
 				return
 			}
 			cur, running, err := u.timeline(r.Context(), q.actor, app)
@@ -760,7 +760,7 @@ func (u *UI) streamLogs(w http.ResponseWriter, r *http.Request, q *request, lr a
 				return
 			}
 		case <-tick.C:
-			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
+			if !u.stillAllowed(r.Context(), q) {
 				return
 			}
 		case l, ok := <-lines:

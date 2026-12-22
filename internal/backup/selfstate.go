@@ -259,6 +259,13 @@ func (s *Self) Run(ctx context.Context, schedule string) error {
 	}
 	for {
 		next := sched.Next(s.now())
+		if next.IsZero() {
+			// It never fires (the 30th of February): no backup, rather
+			// than one at every turn.
+			s.logf("sheerglassd: backup schedule %q never fires: the state is not backed up on a schedule", schedule)
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		t := time.NewTimer(time.Until(next))
 		select {
 		case <-ctx.Done():

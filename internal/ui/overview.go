@@ -94,7 +94,7 @@ func (u *UI) overviewEvents(w http.ResponseWriter, r *http.Request, q *request) 
 			}
 		case <-tick.C:
 			// A signed-out or expired session ends the stream.
-			if _, err := u.sessions.Valid(r.Context(), q.cookie); err != nil {
+			if !u.stillAllowed(r.Context(), q) {
 				return
 			}
 			cur, err := u.renderOverview(r.Context(), q.actor, q.csrf())

@@ -450,7 +450,8 @@ func (s *Scheduler) missed(jobs []model.BackupJob, startup bool) map[string]catc
 
 // isDue reports whether work k on schedule spec is due at now, and moves
 // it to its next time. Work first seen (or whose schedule changed) is only
-// scheduled.
+// scheduled. A schedule with no next time (the 30th of February) is never
+// due: its zero time is no time past.
 func (s *Scheduler) isDue(k, spec string, now time.Time) bool {
 	sched, err := cron.ParseStandard(spec)
 	if err != nil {
@@ -462,7 +463,7 @@ func (s *Scheduler) isDue(k, spec string, now time.Time) bool {
 		s.next[k] = due{at: sched.Next(now), spec: spec}
 		return false
 	}
-	if now.Before(d.at) {
+	if d.at.IsZero() || now.Before(d.at) {
 		return false
 	}
 	s.next[k] = due{at: sched.Next(now), spec: spec}

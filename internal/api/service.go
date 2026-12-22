@@ -23,6 +23,7 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 	"github.com/TheSphynxoid/sheerglass/internal/telemetry"
+	"github.com/TheSphynxoid/sheerglass/internal/textcap"
 	"github.com/TheSphynxoid/sheerglass/internal/upgrade"
 )
 
@@ -470,11 +471,13 @@ func (e *ServiceError) code() string {
 
 // serviceErrCode is serviceErr with a specific code.
 func serviceErrCode(k Kind, code, format string, args ...any) error {
-	return &ServiceError{Kind: k, Code: code, Message: fmt.Sprintf(format, args...)}
+	return &ServiceError{Kind: k, Code: code, Message: textcap.Cut(fmt.Sprintf(format, args...))}
 }
 
+// serviceErr makes the error a caller is answered, bounded (textcap): its
+// text can quote what was sent.
 func serviceErr(k Kind, format string, args ...any) error {
-	return &ServiceError{Kind: k, Message: fmt.Sprintf(format, args...)}
+	return &ServiceError{Kind: k, Message: textcap.Cut(fmt.Sprintf(format, args...))}
 }
 
 // ErrorStatus maps err to an HTTP status and a message for the client: a
@@ -493,7 +496,7 @@ func errorAnswer(err error) (int, ErrorBody) {
 	var se *ServiceError
 	if errors.As(err, &se) {
 		if code := se.Kind.status(); code != http.StatusInternalServerError {
-			body := ErrorBody{Error: se.Message, Code: se.code()}
+			body := ErrorBody{Error: textcap.Cut(se.Message), Code: se.code()}
 			if se.OldName {
 				body.RenamedTo = &se.RenamedTo
 			}

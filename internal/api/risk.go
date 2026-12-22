@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/backup"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
 	"github.com/TheSphynxoid/sheerglass/internal/notify"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/settings"
@@ -239,10 +239,8 @@ func always(summary string) RiskRule {
 func channelRule(summary string) RiskRule {
 	return func(_ context.Context, _ *Service, a Actor, req HeldRequest) (Risk, error) {
 		if a.IsAgent() && req.Method == http.MethodPost && req.Path["name"] == "" {
-			var body struct {
-				Service string `json:"service"`
-			}
-			if json.Unmarshal(req.Body, &body) == nil && body.Service == notify.KindWebhook {
+			var body ChannelRequest
+			if decodeBody(req, &body) && body.Service == notify.KindWebhook {
 				return Risk{SecretFields: []string{"url"}}, nil
 			}
 		}
@@ -364,18 +362,14 @@ func checkExtraRisky(values map[string]json.RawMessage) error {
 // decodeBody reads req's body into v as the handlers do (unknown fields
 // refused); false when a handler would refuse it, so the call does nothing.
 func decodeBody(req HeldRequest, v any) bool {
-	dec := json.NewDecoder(bytes.NewReader(req.Body))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v) == nil
+	return jsonin.Decode(req.Body, v) == nil
 }
 
 // readHeld is decodeBody for a rule that holds whatever it is asked: a body
 // that doesn't parse is refused, as readJSON refuses it.
 func readHeld(req HeldRequest, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(req.Body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return serviceErr(KindInvalid, "bad request body: %v", err)
+	if err := jsonin.Decode(req.Body, v); err != nil {
+		return serviceErr(KindInvalid, "bad request body: %s", strings.TrimPrefix(err.Error(), "json: "))
 	}
 	return nil
 }
@@ -551,7 +545,8 @@ func redeployRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 // deployRisk judges putting sp (the spec as sent, before the domain
 // overrides) with the images sent live in app: risky when a service is removed, its
 // image is not one running now, a volume or database is removed or changed
-// (resourceChanges), a service's domain changes, the set of secret names of a
+// (resourceChanges), a service's domain or exposed port changes, its access
+// log starts keeping request paths, the set of secret names of a
 // service changes, where one runs does (placementOf, nodeChange), a network's
 // pinned address range does (subnetChanges), or one of the changes below.
 // Its lines say what is lost first, each thing on one of its own, then what
@@ -653,7 +648,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	vals := envValues(next, pl.ovr)
 	listed := map[string]bool{}
 	var gaining []string
-	var images, addedImages, domains, names, envs, nets, places, modes, healths, mounts []string
+	var images, addedImages, domains, ports, paths, names, envs, nets, places, modes, healths, mounts []string
 	for _, sn := range services {
 		svc, old := next.Services[sn], was[sn]
 		img := sent[sn]
@@ -671,6 +666,15 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 			lost = append(lost, fmt.Sprintf("%s domain changes from %s to %s", code(sn), codeHost(from), hostOrNone(to)))
 		} else if from != to {
 			domains = append(domains, fmt.Sprintf("%s domain changes to %s", code(sn), codeHost(to)))
+		}
+		// The port a domain serves: another port of the same image can be a
+		// debugger or an admin page. And an access log that starts keeping
+		// request paths keeps what they carry (a token in a link).
+		if !isAdded(sn) && portOf(svc) != portOf(old) {
+			ports = append(ports, fmt.Sprintf("the exposed port of %s changes to %s", code(sn), portText(portOf(svc))))
+		}
+		if logsPaths(svc) && !logsPaths(old) {
+			paths = append(paths, sn)
 		}
 		if !slices.Equal(specSecretNames(svc), specSecretNames(old)) {
 			names = append(names, sn)
@@ -714,6 +718,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 	}
 	changed := slices.Concat(
 		fewLines(images, "changed image"), fewLines(addedImages, "added service"), fewLines(domains, "new domain"),
+		fewLines(ports, "changed port"), ofFew("the access log of %s starts keeping request paths", paths),
 		ofFew("the secret names of %s change", names), gaining, envs, unseenLine(unseen, vals, listed), unknownSeenLine(seen, unseen), ofFew("the mounts of %s change", mounts),
 		ofFew("the health command of %s changes", healths), fewLines(jobs, "changed job"), fewLines(addedJobs, "added job"),
 		fewLines(nets, "changed network"), fewLines(places, "changed placement"), ofFew("the update mode of %s changes", modes),
@@ -725,7 +730,7 @@ func (s *Service) deployRisk(ctx context.Context, a Actor, app, verb string, sp 
 		r.TargetGen = deps[0].ID
 	}
 	if !r.Risky {
-		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, secret, job, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, code(app))
+		r.Summary = fmt.Sprintf("%s %s: nothing removed, and no new image, domain, exposed port, access log of paths, secret, job, job schedule, health command, update mode, mount, network, placement, node, volume, database, backup policy, address range or (with secrets) env", verb, code(app))
 		return r, nil
 	}
 	summary := verb + " " + code(app)
@@ -879,7 +884,8 @@ func deployImages(pl deployPlan, images map[string]string) []HoldImage {
 }
 
 // jobChange says how job j (named jn) differs from the stored one in what
-// it runs or receives, by names only; "" when it does not.
+// it runs or receives, or when, by names only but for its new schedule; ""
+// when it does not.
 func jobChange(j, old spec.Job, jn string) string {
 	var what []string
 	if j.Service != old.Service {
@@ -894,10 +900,45 @@ func jobChange(j, old spec.Job, jn string) string {
 	if !maps.Equal(j.Env, old.Env) {
 		what = append(what, "env")
 	}
+	// When and how often it runs, with its secrets, after the agent's grant
+	// is gone too.
+	if j.Schedule != old.Schedule {
+		what = append(what, "schedule to "+code(j.Schedule))
+	}
+	if j.Timezone != old.Timezone {
+		what = append(what, "timezone")
+	}
+	if j.Timeout != old.Timeout {
+		what = append(what, "timeout")
+	}
+	if j.Concurrency != old.Concurrency {
+		what = append(what, "concurrency")
+	}
+	if j.StartingDeadline != old.StartingDeadline {
+		what = append(what, "starting deadline")
+	}
 	if len(what) == 0 {
 		return ""
 	}
 	return fmt.Sprintf("job %s changes (%s)", code(jn), strings.Join(what, ", "))
+}
+
+// portOf is the port s exposes, 0 for none; logsPaths whether its access log
+// keeps request paths.
+func portOf(s spec.Service) int {
+	if s.Expose == nil {
+		return 0
+	}
+	return s.Expose.Port
+}
+
+func logsPaths(s spec.Service) bool { return s.Expose != nil && s.Expose.LogPaths }
+
+func portText(p int) string {
+	if p == 0 {
+		return "none"
+	}
+	return code(strconv.Itoa(p))
 }
 
 // updateMode is how the spec has s replaced: its update, or with none,
@@ -1407,9 +1448,14 @@ func specSecretNames(s spec.Service) []string {
 
 // ---- runs ----
 
-// startRunRule holds a run with an image of its own, or of a command the
-// person has not run in the app before (RecordCommand, by StartRun). The
-// env values are secret fields.
+// startRunRule holds a run with an image of its own, of a command the person
+// has not run in the app before (RecordCommand, by StartRun), or with an env
+// the agent sets: a value can carry code (NODE_OPTIONS, BASH_ENV) or point
+// the service's secrets elsewhere, so each such run is held, whatever ran
+// before. The values are the agent's own, never a secret's: the summary
+// names each variable with its value, as code, and the request shown to the
+// approver holds them whole (no secret fields). Secrets are named, never
+// valued.
 func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Risk, error) {
 	var body RunRequest
 	if !decodeBody(req, &body) {
@@ -1444,10 +1490,17 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 	if _, err := checkRun(app, sp, body); err != nil {
 		return Risk{}, err
 	}
-	r := Risk{SecretFields: secretPaths("env", body.Env)}
+	var r Risk
 	target := codeIn(app, body.Service)
+	with := runEnvText(body)
 	if body.Image != "" {
-		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s with the image %s", target, codeImage(body.Image))
+		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s with the image %s%s", target, codeImage(body.Image), with)
+		return r, nil
+	}
+	if len(body.Env) > 0 {
+		// An approval covers this run, with these values: it is never a
+		// known command.
+		r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s%s", target, with)
 		return r, nil
 	}
 	known := false
@@ -1460,8 +1513,34 @@ func startRunRule(ctx context.Context, s *Service, a Actor, req HeldRequest) (Ri
 		r.Summary = fmt.Sprintf("run a command in %s that has run before", target)
 		return r, nil
 	}
-	r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s that has not run before", target)
+	r.Risky, r.Summary = true, fmt.Sprintf("run a command in %s that has not run before%s", target, with)
 	return r, nil
+}
+
+// runEnvText is what a run sets beside its command, for its summary: each env
+// variable the agent set with its value, and the secrets it asks for by name,
+// all as code ("" for none). A value too long for the line is cut there; the
+// request shown with the summary holds it whole.
+func runEnvText(body RunRequest) string {
+	var parts []string
+	if len(body.Env) > 0 {
+		var vars []string
+		for _, k := range slices.Sorted(maps.Keys(body.Env)) {
+			vars = append(vars, code(k)+" = "+codeUpTo(body.Env[k], maxCodeImage))
+		}
+		parts = append(parts, "the env the agent set: "+strings.Join(vars, ", ")+" (each value whole in the request)")
+	}
+	if names := slices.Compact(slices.Sorted(slices.Values(body.Secrets))); len(names) > 0 {
+		var cs []string
+		for _, n := range names {
+			cs = append(cs, code(n))
+		}
+		parts = append(parts, "the secrets "+strings.Join(cs, ", "))
+	}
+	if parts == nil {
+		return ""
+	}
+	return ", with " + strings.Join(parts, "; and ")
 }
 
 // ---- imports, secrets, tokens, settings ----

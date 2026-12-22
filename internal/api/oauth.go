@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/jsonin"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -1125,8 +1126,11 @@ func (h *oauthHandler) resourceMetadata(w http.ResponseWriter, _ *http.Request) 
 }
 
 func (h *oauthHandler) register(w http.ResponseWriter, r *http.Request) {
+	// Fields this server doesn't know are a client's to send (RFC 7591), but
+	// a key given twice, in any case, is refused as in every other body.
 	var req ClientRegistration
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxOAuthBody)).Decode(&req); err != nil {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxOAuthBody))
+	if err != nil || jsonin.Check(raw, nil) != nil || json.Unmarshal(raw, &req) != nil {
 		oauthError(w, oauthErr(http.StatusBadRequest, "invalid_client_metadata", "the body must be a JSON object"))
 		return
 	}
