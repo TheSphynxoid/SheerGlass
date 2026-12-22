@@ -547,6 +547,22 @@ deploy goes on; `deploy` prints the reason when it gives up waiting, and
 `platform status` shows the node. A deploy whose container disappeared from
 the node ends `failed` (`The container is no longer on the node`).
 
+**One app the node can't apply.** A node applies the apps it can and holds
+back one it can't: a network pin it refuses, or an image it can't pull (a
+pull that makes no progress for 5 minutes, or takes an hour, is given up).
+That app's deploy ends `failed` with the reason, `deploy` exits non-zero,
+and the node leaves the app as it was: its containers run on as before the
+deploy, and say `Not applied yet.` with the reason until a deploy of it goes
+through. Every other app on the node, of any organisation, is applied as
+usual. A pin the node refused is refused at once by the next deploy that
+pins the same range there: pin another range, or none. The node refuses a
+pin over its addresses, routes or gateways, its other networks, the control
+plane's address, or what it reaches through a gateway: its DNS resolvers,
+its backup targets' hosts and its registries', resolved when it checks (one
+it can't resolve, or a backup target whose host it can't tell, such as
+`rclone:`, refuses every pin there). A node at work for over 30 minutes
+raises `node.apply_stuck`.
+
 **Which image ran.** Each deployment records, per service, the digest its
 node pulled (`app <name>` shows them under IMAGES for the latest one, `ps`
 in its DIGEST column, a deployment's `digests` in the API). When a tag comes
@@ -1049,7 +1065,9 @@ sheerglass cp galerie:media ./media-copy --max 500MiB  # the whole volume, at mo
   read, never written.
 - Locally, an archive entry that is absolute, holds `..` or would go
   through a symlink stops the copy; a symlink whose target leaves the
-  destination is skipped with a warning; modes are 0755 or 0644.
+  destination is skipped with a warning; modes are 0755 or 0644. The names
+  come from the app's volume: `cp` shows every control character in them
+  escaped (`\u001b`), on the line of its own that names them.
 - `--max` (default and limit 2GiB) caps the bytes copied; a directory's
   tar counts its headers too. A copy cut short (over `--max`, the node
   failing, Ctrl-C, either side stalled for 2 minutes) is an error. A
@@ -1982,7 +2000,8 @@ the platform").
 | `backup.recovered` | info | app | The first backup that works after either (a check that passes does not count). |
 | `job.failed` | warning | app | A scheduled job's run failed or timed out. A run a person started raises nothing. |
 | `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. The time SheerGlass itself was stopped does not count, and an agent older than v0.18.0 that is applying a deployment gets 30 minutes. A warning for an `availability: best-effort` node. |
-| `node.recovered` | info | organisation | It polls again. |
+| `node.recovered` | info | organisation | It polls again, or it is done with an apply that raised `node.apply_stuck`. |
+| `node.apply_stuck` | warning | organisation | A node that polls has been applying its assignment for over 30 minutes: every organisation it is granted to hears, as their deploys, runs and backups there wait. A pull that makes no progress is given up after 5 minutes by itself; if it goes on, the agent's journal on the node says what it is doing, and restarting the agent is your person's or an operator's (`sudo systemctl restart sheerglass-agent`, which touches no container that is as it should be). Once per node until it is done. |
 | `token.expiring` | info | organisation | An API token expires within 7 days. Agents' tokens, and tokens made for 7 days or less (a sign-in's), are left out. |
 | `notify.channel_disabled` | warning | organisation | SheerGlass turned a channel off. It also goes to every other channel of the organisation, with no rule. For a box channel it is the box's. |
 | `disk.low` | warning | box | A node's Docker or data disk is 85% full; critical at 95%. |
@@ -1993,7 +2012,7 @@ the platform").
 | `audit.box_broken` | critical | box | The same for the platform's log, the signing keys, or what all logs share. Of the organisations it says only how many have a problem in their own log, and of what is foreign in the database only how many of which kind: the Platform audit page and `sheerglass platform audit verify` name them. |
 | `audit.box_accepted` | info | box | The same, once it is over. |
 | `node.insecure` | warning | box | A node polls the control plane over plain HTTP from another machine, without a pinned key (it joined with a token from before the server's pin): its token and what it is sent cross the network in the clear. Once per node. The fix, which is your person's or an operator's: re-join it with a join token from v0.20.0 or later (`sheerglass join-token --replace <node>`, then `sheerglass-agent join --token <token>` on the node). |
-| `node.network_conflict` | warning | box | A network a node keeps pins an address range the node now uses (an address or route of it, another network, or the control plane's address), read at its last apply. It names the app, its organisation, the network and the range; the node keeps the network as it is, and the app's next deploy that pins the same range is refused. Sent again once a day while it holds. See "A pinned range the node uses" in docs/install.md. |
+| `node.network_conflict` | warning | box | A network a node keeps, or refused to make, pins an address range the node now uses or reaches (an address, route or gateway of it, another network, the control plane's address, its DNS resolver, a backup server or a registry), read at its last apply. It names the app, its organisation, the network and the range; the node keeps the network as it is, and the app's next deploy that pins the same range is refused. Sent again once a day while it holds. See "A pinned range the node uses" in docs/install.md. |
 | `node.key_changed` | warning | organisation | A node the organisation uses has a new key; each organisation granted it hears. Critical when it re-registered with a token of another organisation's, or an operator granted the organisation a node that another organisation's token registered, and this organisation's owners must approve the key (`sheerglass nodes approve-key`) before the node is sent anything of theirs. |
 | `encryption.scrub_pending` | warning | box | The state database still holds plain text from before v0.20.0: once a day until a start has scrubbed it. It says when a start tries again, the command that does it now, and how long the control plane then pauses (apps don't). Running it is your person's. |
 | `account.codes_guessed` | critical | box | Ten wrong authenticator codes followed an account's right password within 15 minutes, from any addresses: whoever sent them knows the password. An address that sent ten is refused its codes for 15 minutes; the person still gets in from a place they signed in from before. Also mailed to the account itself. Tell your person at once: they change it with `sheerglass account password` (or the Account page), and wherever else they used it. |

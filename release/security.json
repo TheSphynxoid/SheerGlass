@@ -107,8 +107,8 @@
       "id": "SG-2026-011",
       "severity": "high",
       "title": "A pinned network range could take over addresses the node uses",
-      "allows": "Whoever could deploy an app to a node, in any organisation it serves, could pin its network to any address range (ipv4_subnet, ipv6_subnet): the node then sent that whole range to the app's containers, the addresses of its own network, other nodes and the control plane included. What the node sent there, its calls to the control plane among them, reached the app or nowhere, and taking the pin away did not give the range back.",
-      "do": "Upgrade the server and every node's agent to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. A pin must then be a private range, at most a /16 (IPv6: a /48), unused on the node; a network whose pin is taken away is made again, restarting its containers once. An older pin that overlaps is kept and reported (node.network_conflict): have its app pin another range, or none. Until then, check every app's pins against each node's addresses and routes (ip route), and take away any that overlaps.",
+      "allows": "Whoever could deploy an app to a node, in any organisation it serves, could pin its network to any address range (ipv4_subnet, ipv6_subnet): the node then sent that whole range to the app's containers: its own network, other nodes, the control plane and what it reaches through a gateway (DNS resolver, backup server, registry). What the node sent there, backup logins and calls to the control plane among them, reached the app or nowhere, and taking the pin away did not give the range back.",
+      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A pin must then be a private range, at most a /16 (IPv6: a /48), clear of what the node uses and reaches; a network whose pin is taken away is made again, restarting its containers once. An older pin that overlaps is kept and reported. Until then, check every app's pins against each node's routes and gateways (ip route), DNS resolvers, backup servers and registries, and take away any that overlaps.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -170,6 +170,26 @@
       "allows": "A member who opened an app's live logs, an app's or the overview's updates or a run's output in the web UI, and switched the same session to another organisation, went on getting them after being removed from the first organisation or losing the role to read them, for as long as the session lasted (up to 7 days).",
       "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, after removing a member or lowering their role, have an operator end that account's sessions (or restart the control plane).",
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-025",
+      "severity": "high",
+      "title": "A registry that never finished a pull could stop every deploy on a node",
+      "allows": "Whoever could deploy an app to a node, in any organisation it serves, could name an image on a registry that starts sending it and never finishes. The node then applied nothing else: the deploys, runs and backups of every organisation on it waited, with no alert, while the node still showed as online, until its agent was restarted.",
+      "do": "Upgrade the server and every node's agent to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. A pull that makes no progress for 5 minutes, or takes an hour, is then given up and fails only its own app's deploy, and a node at work for over 30 minutes raises node.apply_stuck. Until then, when a node's deploys hang, restart its agent (sudo systemctl restart sheerglass-agent) and take away the image that hangs.",
+      "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-026",
+      "severity": "medium",
+      "title": "sheerglass cp printed the names of an app's files as they were",
+      "allows": "An app's container could give a file in its volume a name holding terminal control codes. When someone copied that folder with sheerglass cp, the CLI printed such names as they were: depending on the terminal, they could set its clipboard, so that the next paste ran the app's command, erase earlier output, or add lines that looked like the CLI's own, which an AI agent reading the output could believe.",
+      "do": "Upgrade the CLI to v0.20.0 (sheerglass self-update); on v0.19 and v0.18, upgrade to v0.20.0. Until then, run sheerglass cp on a volume you don't trust with its messages sent to a file (2> cp.log), and read that file with cat -v, not as it is in the terminal.",
+      "affected": [{"from": "v0.7.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
     }

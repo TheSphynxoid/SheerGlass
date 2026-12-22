@@ -208,10 +208,21 @@ release you know. The whole story of a release is in
   (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16; IPv6 fc00::/7 but not
   Tailscale's fd7a:115c:a1e0::/48) no wider than a /16 (IPv6: a /48), on
   every node not over `ingress.edge_subnet`; anything else is refused (400).
-  The node refuses one that overlaps its addresses, routes, other networks or
-  the control plane's address: the deploy fails with that reason; pin another
-  range, or none. Taking a pin away makes the network again, which restarts
-  the app's containers on it once: say so to your person first.
+  The node refuses one that overlaps its addresses, routes or gateways, other
+  networks, the control plane's address, or what it reaches through a
+  gateway: its DNS resolvers, its backup targets' hosts and its registries'
+  (one it can't resolve, or an `rclone:` target, refuses every pin there).
+  The deploy then fails with that reason and `deploy` exits non-zero; pin
+  another range, or none. Taking a pin away makes the network again, which
+  restarts the app's containers on it once: say so to your person first.
+- A node holds back an app it can't apply, and applies the others: a pin it
+  refuses, or an image it can't pull, fails that app's deploy alone, and the
+  app stays as it was, its containers `Not applied yet.` with the reason. A
+  pull that makes no progress for 5 minutes, or takes an hour, is given up
+  ("The node gave up pulling the image ..."). New alert: `node.apply_stuck`,
+  a node at work for over 30 minutes. See "One app the node can't apply" in
+  agents.md.
+- `sheerglass cp` shows control characters in the names it prints escaped.
 - Only an operator imports from a container or a host path
   (`resource import ... --from-container`, `--from-path`), in the default
   organisation too; an agent never can. Ask your person to run it, or

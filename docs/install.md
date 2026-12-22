@@ -1377,7 +1377,26 @@ node applies, it reports nothing: a container of another app on it that goes
 down is told of once the apply is done. The 2 minutes of a container that was
 down before pause meanwhile and then go on, so frequent deploys delay its
 alert but do not prevent it. SheerGlass counts a node as applying for 2 hours
-at most without a break, whatever its agent says.
+at most without a break, whatever its agent says. A node that polls but has
+been applying for over 30 minutes raises `node.apply_stuck` (a warning) to
+every organisation granted it, once until it is done, and the Platform page
+says so; `node.recovered` closes it.
+
+**One app a node can't apply.** A node applies its assignment app by app as
+far as it can: an app it can't apply is held back, and every other app, of
+any organisation, is applied. An app is held back when a network of it pins
+a range the node refuses (see "A pinned range the node uses"), or when the
+image of one of its services can't be had: the registry refuses it, it does
+not exist, or the pull is given up. A pull is given up once it has made no
+progress for 5 minutes (a registry that starts sending and then sends next to
+nothing), or after an hour in all. A held app is left as it was, whole: none
+of its containers is created, changed, started or removed, so what ran
+before the deploy runs on. Its deploy fails with the reason, and until a
+deploy of it goes through its containers say "Not applied yet." with it. If
+a node still applies for long (`node.apply_stuck`), `journalctl -u
+sheerglass-agent` on it says what it does; `sudo systemctl restart
+sheerglass-agent` ends the apply, and the agent applies its assignment again
+without touching a container that is as it should be.
 
 After a failed deployment, `service.down` waits 15 minutes for the containers
 it left down, since `deploy.failed` said it, and follows if they still are.
@@ -3059,18 +3078,30 @@ its own containers.
 
 **A pinned range the node uses.** A node makes a network that pins an
 address range (`ipv4_subnet`, `ipv6_subnet`) only over a range it does not
-use, and checks every such network it keeps again at each apply, against
-its addresses and routes, its other networks and the control plane's
-address, read then. A network made before v0.20.0, or before the node took
-the range (a VPN's route added later), may overlap. The node keeps such a
-network as it is, so nothing stops, and says so: the operators get
-`node.network_conflict`, naming the node, the app, its organisation, the
-network and the range, once a day while it holds, and the agent's journal
-names it. The app's next deploy that pins the same range there is refused.
-What the operator does:
+use or reach, and checks every such network it keeps again at each apply,
+against what it reads then: its addresses and routes, the gateway of each
+route (the default one's too), its other networks, the control plane's
+address, and what it reaches through a gateway: the DNS resolvers in
+`/etc/resolv.conf` (behind systemd-resolved's stub, the servers in
+`/run/systemd/resolve/resolv.conf`), the host of each backup target of its
+assignment and of each registry its images come from (Docker's registry
+mirrors included), resolved then. What it can't read or resolve, or a backup
+target whose host it can't tell (`rclone:`, or `swift:` and `azure:` without
+their endpoint in the agent's environment), refuses every pin on that node.
+A pin it refuses is not made: the app it belongs to is held back as it was,
+its deploy fails with the reason, and the node applies every other app (see
+"One app a node can't apply"). A network made before v0.20.0, or
+before the node took the range (a VPN's route added later, a new backup
+server), may overlap. The node keeps such a network as it is, so nothing
+stops, and says so: the operators get `node.network_conflict`, naming the
+node, the app, its organisation, the network and the range, once a day while
+it holds, and the agent's journal names it. The app's next deploy that pins
+the same range there is refused. What the operator does:
 
 1. Find what the range overlaps on the node: `ip addr`, `ip route show table
-   all`, and `docker network inspect` of its other networks.
+   all`, `cat /etc/resolv.conf` (and `resolvectl status`), the hosts of the
+   backup targets and registries (`getent hosts <host>`), and `docker network
+   inspect` of its other networks.
 2. If the node's own use is right (its LAN, a VPN, the control plane), have
    the app's owner pin another range that is free on the node, or none, and
    deploy: the network is made again, which restarts its containers once.
