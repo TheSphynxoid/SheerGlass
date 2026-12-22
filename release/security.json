@@ -87,9 +87,39 @@
       "id": "SG-2026-009",
       "severity": "medium",
       "title": "A node could stall every organisation's writes and backups",
-      "allows": "Whoever held a node's token (root on any node granted to an organisation, an app that escaped to its node, or anyone on the path of a node that speaks plain HTTP) could send reports that the control plane took seconds to minutes to take in, inside the database transaction that every organisation's writes wait for: meanwhile their changes and scheduled backups failed, for as long as such reports kept coming.",
+      "allows": "Whoever held a node's token (root on any node granted to an organisation, an app that escaped to its node, or anyone on the path of a node that speaks plain HTTP) could send reports, or backup and import results, that the control plane took seconds to minutes to take in, inside the database transaction that every organisation's writes wait for: meanwhile their changes and scheduled backups failed, for as long as such reports kept coming.",
       "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, grant nodes only to organisations whose machines you trust, and have every node speak HTTPS to the control plane.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-010",
+      "severity": "high",
+      "title": "An app could take the name of a platform container and receive other apps' logs",
+      "allows": "Whoever could deploy an app to the node that runs telemetry, in any organisation it serves, could give a service or a resource the name of one of SheerGlass's own containers (sg-victorialogs, for one). The log collector, which joins every app's network, could then reach that app in place of the log store: from its next restart it sent the app the log lines of every app and organisation on the node, which no longer reached their own logs.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. The collector then reaches the stores by names no app can take, and a service or resource whose name begins with sg- is refused: check each app's sheerglass.yaml for one and rename it before its next deploy. Until then, grant the telemetry node only to organisations whose deployers you trust.",
+      "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-011",
+      "severity": "high",
+      "title": "A pinned network range could take over addresses the node uses",
+      "allows": "Whoever could deploy an app to a node, in any organisation it serves, could pin its network to any address range (ipv4_subnet, ipv6_subnet): the node then sent that whole range to the app's containers, the addresses of its own network, other nodes and the control plane included. What the node sent there, its calls to the control plane among them, reached the app or nowhere, and taking the pin away did not give the range back.",
+      "do": "Upgrade the server and every node's agent to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. A pin must then be a private range, no wider than a /16 (IPv6: a /48), that nothing on the node uses; a network whose pin is taken away is made again, which restarts its containers once. Until then, check every app's pinned ranges against each node's addresses and routes (ip route), and take away any pin that overlaps them.",
+      "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
+      "fixed": ["v0.20.0"],
+      "fixed_from": "v0.20.0"
+    },
+    {
+      "id": "SG-2026-012",
+      "severity": "medium",
+      "title": "An admin of one app could import another project's data from a node",
+      "allows": "A member who could import into an app (an admin, of the organisation or of a single app) but was not an operator could import a database or files from any container or host path of a node that SheerGlass does not run, another project's database on the same machine for one, and read them in the app. From v0.17.0 only the default organisation's members could.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0: from then on only an operator imports from a container or a host path. Until then, give the admin role in the default organisation, on it or on any of its apps, only to people who may read whatever runs on its nodes, and look in the audit log for import entries from a container or a path.",
+      "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
     }

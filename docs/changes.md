@@ -200,6 +200,22 @@ release you know. The whole story of a release is in
   in one report than SheerGlass reads (256 KiB). Tell your person: the node
   sent far more than an agent writes, so they look at what runs on it. A
   report keeps at most 100 events, as many as an agent keeps.
+- A service's or resource's name may not begin with `sg-`: those names are
+  SheerGlass's own. A deploy of a spec with one is refused (400); rename the
+  service or resource in `sheerglass.yaml` (a resource's data does not
+  follow a new name: ask your person first).
+- A pinned network range (`ipv4_subnet`, `ipv6_subnet`) is a private range
+  (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16; IPv6 fc00::/7 but not
+  Tailscale's fd7a:115c:a1e0::/48) no wider than a /16 (IPv6: a /48), on
+  every node not over `ingress.edge_subnet`; anything else is refused (400).
+  The node refuses one that overlaps its addresses, routes, other networks or
+  the control plane's address: the deploy fails with that reason; pin another
+  range, or none. Taking a pin away makes the network again, which restarts
+  the app's containers on it once: say so to your person first.
+- Only an operator imports from a container or a host path
+  (`resource import ... --from-container`, `--from-path`), in the default
+  organisation too; an agent never can. Ask your person to run it, or
+  restore from the app's backups.
 - Each deployment records the image digest its node pulled for each service
   (`digests` in a deployment, the IMAGES table of `app`, the DIGEST column
   and `digest` in `ps`). When a tag comes back as another image than at the

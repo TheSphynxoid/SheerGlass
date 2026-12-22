@@ -960,6 +960,22 @@ listed.
 
 ## Shared nodes and assigned hosts (v0.16.0)
 
+- **A pin over what the node uses is refused when the node applies it, not
+  when it is deployed.** The server does not know a node's addresses and
+  routes, so the deploy is stored and the node's whole apply fails with the
+  reason until the pin is changed (the freeze of one app's fault, A10).
+  Fix: the node reports the ranges it uses, and the deploy is refused
+  against them, the agent's check staying as the last one.
+- **A network made before v0.20.0 says nothing of its pin.** Taking its pin
+  away makes it again only when its range holds an address of the node's
+  own links or the control plane's; otherwise it keeps its range until it
+  is made again for another reason. Fix: none planned; a later network
+  carries the label.
+- **A service or resource named `sg-...` before v0.20.0 keeps that name on
+  the node until its app is deployed again**, when the deploy is refused
+  until it is renamed. Fix: compose a stored fragment without such an
+  alias, or list such apps in `sheerglass platform status`.
+
 - **Still to come from the old A2 plan's Task 12.** Per-organisation
   quotas (apps, nodes, members, disk), an operator's emergency actions on
   an organisation (stop its apps, suspend it), the Platform pages for
