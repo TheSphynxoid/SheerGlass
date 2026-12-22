@@ -966,6 +966,14 @@ listed.
   reason until the pin is changed (the freeze of one app's fault, A10).
   Fix: the node reports the ranges it uses, and the deploy is refused
   against them, the agent's check staying as the last one.
+- **A kept pin over what the node uses is reported, not undone.** The node
+  checks a pinned network it keeps at each apply, so a conflict is found at
+  the node's next apply, not before; it keeps the network, and the range,
+  until the app's owner changes the pin (`node.network_conflict`, its next
+  deploy with the pin refused). Nothing stops meanwhile, but what the node
+  sends into that range still reaches the app's network. Fix: an operator's
+  action that makes the network again without its pin, restarting its
+  containers once.
 - **A network made before v0.20.0 says nothing of its pin.** Taking its pin
   away makes it again only when its range holds an address of the node's
   own links or the control plane's; otherwise it keeps its range until it

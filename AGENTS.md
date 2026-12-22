@@ -241,6 +241,13 @@ code:
   or directory on a box is named there, with the step that removes it.
   `TestCheckDoesNotReadItsRequest` keeps a release check on request from
   taking anything from who asked.
+- `internal/settings` reads a value stored before v0.20.0 in a form a save
+  now refuses (a key in another case, or given twice) as that release did,
+  once, for every reader (`TestStoredLooseValueIsRead`), and the server
+  starts with it (`TestStartsWithSettingsStoredLoosely`). A body or value
+  nests at most 64 deep (`TestNestingIsBounded`), and a spec's keys are
+  plain scalars whose yaml.v3 work its size bounds
+  (`TestParseWorkIsBoundedBySize`).
 - `internal/store` guards the migrations: `TestMigrationNumbering` (names
   `NNNN_name.sql`, contiguous from 0001), `TestMigrationsAreNotEdited`
   (every file's hash is in `internal/store/migrations.sum`) and
@@ -357,6 +364,10 @@ code:
   a deploy whose grant went away mid-way;
   `TestOverlappingSubnetAcrossOrgsRefused` refuses a pinned subnet over
   another organisation's network or `sg-edge` (on any node), naming neither;
+  `TestKeptPinIsCheckedAtEveryApply` (the Docker driver) checks a pinned
+  network the node keeps at each apply and keeps it as it is, and
+  `TestPinInConflictIsReportedAndHeld` refuses the app's deploy that keeps
+  a pin its node reported in conflict;
   `TestPinnedSubnetStaysPrivate` (`internal/spec`) keeps a pin to a private
   range of a bridge's size; `TestPinNeverTakesWhatTheNodeUses` (the Docker
   driver) refuses one over what the node uses, read live before the network
