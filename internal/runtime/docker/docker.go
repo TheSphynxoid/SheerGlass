@@ -32,6 +32,7 @@ import (
 	"github.com/moby/moby/client"
 	"github.com/moby/moby/client/pkg/versions"
 
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/data/volume"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
@@ -77,6 +78,19 @@ type Driver struct {
 	// ControlPlane is the control plane's addresses, which no pinned subnet
 	// may hold. Nil: none is known.
 	ControlPlane func(ctx context.Context) ([]netip.Addr, error)
+	// Resolvers reads the node's DNS resolvers, and LookupHost resolves a
+	// host the node reaches (a backup target's, a registry's), each at
+	// every pin check (reached.go); Getenv is the environment a backup
+	// target's endpoint may come from (os.Getenv when nil). New sets
+	// ReadResolvers and LookupHost; nil (tests) reads none.
+	Resolvers  func(ctx context.Context) ([]netip.Addr, error)
+	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
+	Getenv     func(string) string
+	// PullStall and PullMax are a pull's deadlines, of progress and in all
+	// (pull.go; DefaultPullStall and DefaultPullMax when 0), kept by Clock
+	// (clock.Real when nil).
+	PullStall, PullMax time.Duration
+	Clock              clock.Clock
 
 	// accessMu guards ownOrgs (organisations the control plane said own
 	// the node's login) and checked (org and image pairs whose access was
@@ -133,6 +147,8 @@ func New(dataRoot string) (*Driver, error) {
 	d := newDriver(cli, dataRoot)
 	d.AuthFile = DefaultRegistryAuthFile
 	d.HostNets = ReadHostNets
+	d.Resolvers = ReadResolvers
+	d.LookupHost = LookupHost
 	return d, nil
 }
 
@@ -168,9 +184,13 @@ type netPlan struct {
 	// conflict is the pinned range of an existing network, kept as it is,
 	// that overlaps what the node uses now (pinOverlap); invalid when none.
 	conflict netip.Prefix
-	// unread: the network pins a range and is kept, and what the node uses
-	// could not be read, so whether it conflicts is not known.
+	// unread: the network pins a range, and what the node uses could not be
+	// read, so whether it conflicts is not known.
 	unread bool
+	// refused is why the network, new or to be made again with a pin, is
+	// not made (its pin overlaps what the node uses, or that can't be
+	// read): it and the apps whose containers join it are left as they are.
+	refused error
 }
 
 // Apply makes the managed objects match a. Every check that can refuse the
@@ -228,11 +248,23 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 
-	plans, err := d.planNetworks(ctx, a.Networks, nets.Items)
+	plans, err := d.planNetworksFor(ctx, a, nets.Items)
 	if err != nil {
 		return err
 	}
 	rep.NetworkConflicts = planConflicts(plans)
+	// The apps held back by a network the node refused (heldApps).
+	hold := heldApps{}
+	for _, p := range plans {
+		if p.refused == nil {
+			continue
+		}
+		for _, c := range a.Containers {
+			if slices.Contains(c.Networks, p.spec.Name) {
+				hold.add(c, p.refused.Error())
+			}
+		}
+	}
 	dirs, err := d.planVolumes(a.Volumes)
 	if err != nil {
 		return err
@@ -289,17 +321,26 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	// Each organisation's use of an image is checked on its own: one
 	// organisation's access never stands for another's.
-	images, err := d.ensureImages(ctx, cs)
+	// One that can't be had (a pull that fails, or never ends: pull.go)
+	// holds back its app alone.
+	images, failed := d.ensureImagesEach(ctx, cs)
 	// What the node has is reported even when another image failed: the
 	// agent records it (imagerecord.go).
 	rep.Images = imageUses(cs, images)
-	if err != nil {
-		return err
+	for _, c := range cs {
+		if err := failed[c.Name]; err != nil {
+			hold.add(c, err.Error())
+		}
 	}
+	hold.close(cs)
 
 	// Changes start here.
 	forced := map[string]bool{} // networks recreated: their containers are too
 	for _, p := range plans {
+		if p.refused != nil || hold.joins(cs, p.spec.Name) {
+			// Not made, nor made again: what a held app has stays as it is.
+			continue
+		}
 		if p.recreate {
 			if err := d.dropNetwork(ctx, p.existing, managed, event); err != nil {
 				return err
@@ -385,6 +426,28 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 		d.mu.Unlock()
 	}
+
+	// A held app's containers are left as they are: none is created,
+	// changed, started or removed, its old ones included, and each is
+	// reported with why (Report.Held).
+	for _, c := range cs {
+		if _, ok := hold.why(c); !ok {
+			continue
+		}
+		if _, ok := held[c.Name]; ok {
+			continue
+		}
+		held[c.Name] = ""
+		if _, ok := managed[c.Name]; ok {
+			held[c.Name] = c.Name
+		}
+	}
+	for _, s := range all {
+		if id, ok := d.recordedApp(containerName(s)); ok && hold.has(id) {
+			skip[s.ID] = true
+		}
+	}
+	rep.Held = hold.reasons(cs)
 
 	// The networks a kept container may leave: the managed ones, every
 	// one of which still exists (stale ones go only after the containers).
@@ -821,14 +884,37 @@ func (d *Driver) adoptable(ctx context.Context, id string, c model.Container) (b
 // its containers by surprise; the app's next deploy is refused until its
 // pin changes. When what the node uses can't be read, the apply's
 // conflicts are unknown (planConflicts), never none.
+//
+// planNetworks returns the first network refused (netPlan.refused) as an
+// error; Apply plans with planNetworksFor, which holds back only the apps
+// whose network was refused.
 func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, nets []network.Summary) ([]netPlan, error) {
+	plans, err := d.planNetworksFor(ctx, &model.Assignment{Networks: specs}, nets)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range plans {
+		if p.refused != nil {
+			return nil, p.refused
+		}
+	}
+	return plans, nil
+}
+
+// planNetworksFor is planNetworks for the networks of a, the assignment
+// being applied: what the node reaches is read for it. A network whose pin
+// the node refuses, or whose pin is checked against what can't be read, is
+// not made: netPlan.refused says why, and Apply holds back the apps whose
+// containers join it (heldApps). Every other error is the apply's.
+func (d *Driver) planNetworksFor(ctx context.Context, a *model.Assignment, nets []network.Summary) ([]netPlan, error) {
+	specs := a.Networks
 	var out []netPlan
 	var uses *nodeUses
 	var usesErr error
 	read := false
 	readUses := func() (*nodeUses, error) {
 		if !read {
-			uses, usesErr = d.readNodeUses(ctx, nets)
+			uses, usesErr = d.readNodeUses(ctx, nets, a)
 			read = true
 		}
 		return uses, usesErr
@@ -869,10 +955,15 @@ func (d *Driver) planNetworks(ctx context.Context, specs []model.NetworkSpec, ne
 		if (p.existing == nil || p.recreate) && pins {
 			u, err := readUses()
 			if err != nil {
-				return nil, fmt.Errorf("network %s: pinned range %s: %w", spec.Name, strings.Trim(pinnedLabel(spec), ","), err)
+				p.refused = fmt.Errorf("network %s: pinned range %s: %w", spec.Name, strings.Trim(pinnedLabel(spec), ","), err)
+				p.unread = true
+			} else if r, err := pinOverlap(spec, nets, u); err != nil {
+				p.refused, p.conflict = err, r
 			}
-			if err := checkPin(spec, nets, u); err != nil {
-				return nil, err
+			if p.refused != nil {
+				// Not made: what it holds stays as it is.
+				out = append(out, p)
+				continue
 			}
 		} else if pins {
 			if u, err := readUses(); err != nil {
@@ -1076,6 +1167,19 @@ const PullParallel = 3
 // names the first container (in cs's order) whose organisation could not
 // have its image.
 func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (ensuredImages, error) {
+	images, failed := d.ensureImagesEach(ctx, cs)
+	for _, c := range cs {
+		if err := failed[c.Name]; err != nil {
+			return images, &containerErr{c.Name, err}
+		}
+	}
+	return images, nil
+}
+
+// ensureImagesEach is ensureImages, with every container whose
+// organisation could not have its image, by name, and why: Apply holds
+// back their apps (heldApps) and applies the others.
+func (d *Driver) ensureImagesEach(ctx context.Context, cs []model.Container) (ensuredImages, map[string]error) {
 	type use = imageOrg
 	var refs []string
 	orgs := map[string][]string{}
@@ -1119,12 +1223,13 @@ func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (ensure
 			images.ok[imageOrg{ref, org}] = true
 		}
 	}
+	byName := map[string]error{}
 	for _, c := range cs {
 		if err := failed[use{c.Image, c.Labels[resolve.LabelOrg]}]; err != nil {
-			return images, &containerErr{c.Name, err}
+			byName[c.Name] = err
 		}
 	}
-	return images, nil
+	return images, byName
 }
 
 // each calls fn(0..n-1), at most limit at a time, and returns when all
@@ -1182,7 +1287,11 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (imageFound, 
 		if lerr != nil {
 			return imageFound{}, fmt.Errorf("image %s: cannot check this organisation's access to it: %w", ref, lerr)
 		}
-		if _, err := d.cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: served}); err != nil {
+		stall, _, _ := d.pullDeadlines()
+		if err := d.within(ctx, stall, func(ctx context.Context) error {
+			_, err := d.cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: served})
+			return err
+		}); err != nil {
 			return imageFound{}, fmt.Errorf("image %s is on this node, but this organisation's registry login gives no access to it", ref)
 		}
 		d.markChecked(org, ref)
@@ -1193,7 +1302,9 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (imageFound, 
 		// The node's own login is read only if the control plane's fails,
 		// so a broken auth file does not stop a pull that needs none; and
 		// only for the box's own pulls.
-		if err = d.pull(ctx, ref, served); err != nil && ctx.Err() == nil && own {
+		// A pull given up (pull.go) is not tried again: the registry is the
+		// same, and so would be the wait.
+		if err = d.pull(ctx, ref, served); err != nil && ctx.Err() == nil && own && !givenUp(err) {
 			if fileAuth, ferr := registryAuth(d.AuthFile, ref); ferr == nil && fileAuth != served && d.pull(ctx, ref, fileAuth) == nil {
 				err = nil
 			}
@@ -1253,17 +1364,6 @@ func (d *Driver) wasChecked(org, ref string) bool {
 	d.accessMu.Lock()
 	defer d.accessMu.Unlock()
 	return d.checked[org+"\x00"+ref]
-}
-
-// pull pulls ref with the X-Registry-Auth value auth ("" is anonymous).
-func (d *Driver) pull(ctx context.Context, ref, auth string) error {
-	resp, err := d.cli.ImagePull(ctx, ref, client.ImagePullOptions{RegistryAuth: auth})
-	if err != nil {
-		return err
-	}
-	err = resp.Wait(ctx)
-	resp.Close()
-	return err
 }
 
 // create creates and starts c, mounting its files directory (if it has
@@ -2063,6 +2163,15 @@ func (d *Driver) observe(ctx context.Context, rep *runtime.Report, err error) {
 	obs, lerr := d.Running(ctx)
 	if lerr == nil {
 		rep.Containers = obs
+	}
+	// A held app's containers say why, the one that runs on too.
+	for _, name := range slices.Sorted(maps.Keys(rep.Held)) {
+		i := slices.IndexFunc(rep.Containers, func(o runtime.Observed) bool { return o.Name == name })
+		if i < 0 {
+			rep.Containers = append(rep.Containers, runtime.Observed{Name: name, Error: rep.Held[name]})
+		} else if rep.Containers[i].Error == "" {
+			rep.Containers[i].Error = rep.Held[name]
+		}
 	}
 	var ce *containerErr
 	if !errors.As(err, &ce) {

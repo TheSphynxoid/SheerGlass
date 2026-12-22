@@ -99,6 +99,13 @@ type fakeEngine struct {
 	// are inspected.
 	api  string
 	gone map[string]bool
+	// info is the body of GET /info ("" answers none); pull, if set,
+	// answers an image pull.
+	info string
+	pull func(w http.ResponseWriter, r *http.Request)
+	// imagesExcept are the images that are not on the node though images
+	// says they all are.
+	imagesExcept map[string]bool
 }
 
 var versioned = regexp.MustCompile(`^/v[0-9.]+`)
@@ -135,6 +142,13 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 		switch {
 		case p == "/_ping":
 			w.Write([]byte("OK"))
+		case r.Method == http.MethodGet && p == "/info" && f.info != "":
+			w.Write([]byte(f.info))
+		case r.Method == http.MethodPost && p == "/images/create" && f.pull != nil:
+			pull := f.pull
+			f.mu.Unlock()
+			defer f.mu.Lock()
+			pull(w, r)
 		case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/rename"):
 			f.changes = append(f.changes, r.Method+" "+p)
 			to := r.URL.Query().Get("name")
@@ -228,7 +242,7 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			}
 			notFound()
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/json"):
-			if !f.images {
+			if !f.images || f.imagesExcept[strings.TrimSuffix(strings.TrimPrefix(p, "/images/"), "/json")] {
 				notFound()
 				return
 			}

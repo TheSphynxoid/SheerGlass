@@ -1,0 +1,132 @@
+package docker
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+)
+
+// holdApp is one app's container on its own network: running (and how it
+// is listed) when there is one.
+func holdApp(org, app, svc, image string) (model.Container, container.Summary) {
+	name := "sg-" + org + "-" + app + "-" + svc
+	l := map[string]string{resolve.LabelManaged: "true", resolve.LabelOrg: org, resolve.LabelApp: app,
+		resolve.LabelService: svc, resolve.LabelConfigHash: "h-" + name, resolve.LabelBuildVersion: "1"}
+	c := model.Container{Name: name, Image: image, Labels: l, ConfigHash: "h-" + name, BuildVersion: 1,
+		Networks: []string{"sg-" + org + "-" + app + "-default"}}
+	s := summary(name, l, container.StateRunning)
+	s.ImageID = "sha256:abc"
+	return c, s
+}
+
+func holdNet(org, app, pinned string) network.Inspect {
+	n := pinNet("sg-"+org+"-"+app+"-default", "net-"+org+"-"+app+"-0123456789", "", map[string]string{labelPinned: pinned})
+	return network.Inspect{Network: n.Network}
+}
+
+// One app whose network pins a range the node uses is left as it was, its
+// running container included, and says why; the node applies every other
+// app all the same: acme's new service on the same node is made.
+func TestRefusedPinHoldsOnlyItsApp(t *testing.T) {
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	crm, crmRunning := holdApp("acme", "crm", "web", "crm:1")
+	worker, _ := holdApp("acme", "crm", "worker", "crm:1")
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning, crmRunning},
+		networks: []network.Inspect{holdNet("erin", "shop", ","), holdNet("acme", "crm", ",")}}
+	d := newDriver(f.client(t), t.TempDir())
+	d.HostNets = node1
+	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
+	a := &model.Assignment{
+		Networks: []model.NetworkSpec{
+			{Name: "sg-erin-shop-default", IPv4Subnet: "192.168.77.0/30"},
+			{Name: "sg-acme-crm-default"},
+		},
+		Containers: []model.Container{shop, crm, worker},
+	}
+	rep, err := d.Apply(context.Background(), a)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	for _, c := range f.changed() {
+		if strings.Contains(c, "erin") || strings.Contains(c, "/networks/create") {
+			t.Errorf("changed %q: the held app is left as it was", c)
+		}
+	}
+	if !slices.Contains(createdNames(f), worker.Name) {
+		t.Errorf("acme's new service was not made: created %v", createdNames(f))
+	}
+	why := rep.Held[shop.Name]
+	if !strings.HasPrefix(why, "container sg-erin-shop-web: network sg-erin-shop-default: pinned range 192.168.77.0/30 overlaps what the node uses") || len(rep.Held) != 1 {
+		t.Errorf("held %q", rep.Held)
+	}
+	i := slices.IndexFunc(rep.Containers, func(o runtime.Observed) bool { return o.Name == shop.Name })
+	if i < 0 || rep.Containers[i].Error != why || rep.Containers[i].State != string(container.StateRunning) {
+		t.Errorf("the held container is reported %+v, want running with why", rep.Containers)
+	}
+	if !slices.Equal(rep.NetworkConflicts, []runtime.NetworkConflict{{Network: "sg-erin-shop-default", Range: "192.168.77.0/30"}}) {
+		t.Errorf("conflicts %+v", rep.NetworkConflicts)
+	}
+}
+
+// An image that can't be had holds back its own app alone, and the others'
+// changes are made.
+func TestUnpullableImageHoldsOnlyItsApp(t *testing.T) {
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.Image = "registry.invalid/x:1"
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	cache, _ := holdApp("erin", "shop", "cache", "valkey:8")
+	crm, _ := holdApp("acme", "crm", "web", "crm:1")
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
+		networks: []network.Inspect{holdNet("erin", "shop", ","), holdNet("acme", "crm", ",")}}
+	f.imagesExcept = map[string]bool{"registry.invalid/x:1": true}
+	f.pull = func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.RawQuery, "registry.invalid") {
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"message":"manifest unknown"}`))
+			return
+		}
+		w.Write([]byte(`{"status":"Downloaded"}` + "\n"))
+	}
+	d := newDriver(f.client(t), t.TempDir())
+	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
+	a := &model.Assignment{
+		Networks:   []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-acme-crm-default"}},
+		Containers: []model.Container{shop, cache, crm},
+	}
+	rep, err := d.Apply(context.Background(), a)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got := createdNames(f); !slices.Equal(got, []string{crm.Name}) {
+		t.Errorf("created %v, want acme's crm alone", got)
+	}
+	for _, c := range f.changed() {
+		if strings.Contains(c, "erin") {
+			t.Errorf("changed %q: the held app is left as it was", c)
+		}
+	}
+	if !strings.HasPrefix(rep.Held[shop.Name], "container sg-erin-shop-web: pull image registry.invalid/x:1") ||
+		rep.Held[cache.Name] != "container sg-erin-shop-cache: "+heldSibling {
+		t.Errorf("held %q", rep.Held)
+	}
+}
+
+func createdNames(f *fakeEngine) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, c := range f.created {
+		out = append(out, c.Name)
+	}
+	return out
+}

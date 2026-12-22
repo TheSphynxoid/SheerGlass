@@ -261,6 +261,7 @@ func TestParseRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []HostNet{
+		{Prefix: netip.MustParsePrefix("10.0.0.1/32"), Iface: "eth0", Gateway: true},
 		{Prefix: netip.MustParsePrefix("10.0.0.0/24"), Iface: "eth0"},
 		{Prefix: netip.MustParsePrefix("100.101.102.103/32"), Iface: "tailscale0"},
 		{Prefix: netip.MustParsePrefix("10.0.0.5/32"), Iface: "eth0"},
@@ -282,14 +283,21 @@ func TestParseRoutes(t *testing.T) {
 		"eth0\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n" +
 		"eth1\t004DA8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n")
 	rs, err = parseProcRoute(v4)
-	if err != nil || len(rs) != 1 || rs[0] != (HostNet{Prefix: netip.MustParsePrefix("192.168.77.0/24"), Iface: "eth1"}) {
+	if err != nil || len(rs) != 2 || rs[0] != (HostNet{Prefix: netip.MustParsePrefix("10.0.0.1/32"), Iface: "eth0", Gateway: true}) ||
+		rs[1] != (HostNet{Prefix: netip.MustParsePrefix("192.168.77.0/24"), Iface: "eth1"}) {
 		t.Errorf("/proc/net/route: %+v, %v", rs, err)
 	}
 	v6 := []byte("fd7a115ca1e000000000000000000000 30 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000001 00000000 00000001 tailscale0\n" +
 		"00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000001 00000000 00000003 eth0\n")
 	rs, err = parseProcIPv6Route(v6)
-	if err != nil || len(rs) != 1 || rs[0] != (HostNet{Prefix: netip.MustParsePrefix("fd7a:115c:a1e0::/48"), Iface: "tailscale0"}) {
+	if err != nil || len(rs) != 2 || rs[0] != (HostNet{Prefix: netip.MustParsePrefix("fd7a:115c:a1e0::/48"), Iface: "tailscale0"}) ||
+		rs[1] != (HostNet{Prefix: netip.MustParsePrefix("fe80::1/128"), Iface: "eth0", Gateway: true}) {
 		t.Errorf("/proc/net/ipv6_route: %+v, %v", rs, err)
+	}
+	// A multipath route's next hops are gateways too.
+	rs, err = parseIPRoutes([]byte(`[{"dst":"default","nexthops":[{"gateway":"10.0.0.1","dev":"eth0"},{"gateway":"10.1.0.1","dev":"eth1"}]}]`))
+	if err != nil || len(rs) != 2 || rs[1] != (HostNet{Prefix: netip.MustParsePrefix("10.1.0.1/32"), Iface: "eth1", Gateway: true}) {
+		t.Errorf("multipath: %+v, %v", rs, err)
 	}
 }
 

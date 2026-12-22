@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -657,11 +658,26 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	// Kept for the reports after it only while a container has an error.
 	a.keepScrubber(as, scrub, states)
 	a.heldByRun = err != nil && as == a.current && errors.Is(err, runtime.ErrRunHoldsNetwork)
+	// The apps the apply held back: it went on with the others. Each held
+	// container says why, in this report and the next ones, until an apply
+	// of the same assignment holds it no more.
+	var held map[string]string
+	for _, name := range slices.Sorted(maps.Keys(rep.Held)) {
+		if held == nil {
+			held = map[string]string{}
+		}
+		held[name] = scrub.text(rep.Held[name])
+		a.logf("sheerglass-agent: apply generation %d: %s", as.Generation, held[name])
+		a.event(EventApplyFailed, fmt.Sprintf("generation %d: %s", as.Generation, held[name]))
+	}
 	if err != nil {
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)
 		a.event(EventApplyFailed, fmt.Sprintf("generation %d: %v", as.Generation, err))
-		a.failure = applyFailure{as: as, err: err.Error()}
-		states = markFailed(states, rep.Containers, as, a.failure.err)
+		a.failure = applyFailure{as: as, err: err.Error(), held: held}
+		states = markFailed(states, rep.Containers, as, a.failure)
+	} else if held != nil {
+		a.failure = applyFailure{as: as, held: held}
+		states = markFailed(states, rep.Containers, as, a.failure)
 	} else if as == a.current {
 		a.failure = applyFailure{}
 		// Applied without an error: the assignments a join set aside, which
@@ -1030,7 +1046,7 @@ func clearBuild(states []api.ContainerState) {
 // hold a.mu.
 func (a *Agent) markFailure(states []api.ContainerState, obs []runtime.Observed) []api.ContainerState {
 	if f := a.failure; f.as != nil && f.as == a.current {
-		return markFailed(states, obs, f.as, f.err)
+		return markFailed(states, obs, f.as, f)
 	}
 	return states
 }
@@ -1058,23 +1074,29 @@ func imageReports(uses []runtime.ImageUse) []api.ImageReport {
 	return out
 }
 
-// applyFailure is an apply of as that failed with err (scrubbed).
+// applyFailure is an apply of as that failed with err (scrubbed; "" when
+// it went through but held apps back), and the containers of the apps it
+// held back, by name, with why (scrubbed; runtime.Report.Held).
 // unopenedAssignment is the error of the containers of an assignment the
 // node can't open.
 const unopenedAssignment = "cannot open the sealed values of the assignment"
 
 type applyFailure struct {
-	as  *model.Assignment
-	err string
+	as   *model.Assignment
+	err  string
+	held map[string]string
 }
 
 // markFailed gives every container of as that has no reported error the
-// apply error msg: one not running, or not there, so the server can fail
-// the deployment instead of waiting; and one that runs without as's config
-// (applied), marked api.NotAppliedPrefix, so the server never reports a
-// deployment done that the node did not apply. obs is what the runtime
-// observed (their config hashes).
-func markFailed(states []api.ContainerState, obs []runtime.Observed, as *model.Assignment, msg string) []api.ContainerState {
+// apply error f.err (a held container its own reason, f.held): one not
+// running, or not there, so the server can fail the deployment instead of
+// waiting; and one that runs without as's config (applied), marked
+// api.NotAppliedPrefix, so the server never reports a deployment done that
+// the node did not apply. A held container that runs is marked so even when
+// it carries as's config: what was held may be its network, which the
+// config does not hold. With no f.err, only the held are marked. obs is what
+// the runtime observed (their config hashes).
+func markFailed(states []api.ContainerState, obs []runtime.Observed, as *model.Assignment, f applyFailure) []api.ContainerState {
 	idx := map[string]int{}
 	for i, s := range states {
 		idx[s.Name] = i
@@ -1084,6 +1106,13 @@ func markFailed(states []api.ContainerState, obs []runtime.Observed, as *model.A
 		seen[o.Name] = o
 	}
 	for _, c := range as.Containers {
+		msg, held := f.held[c.Name]
+		if !held {
+			msg = f.err
+		}
+		if msg == "" {
+			continue
+		}
 		i, ok := idx[c.Name]
 		if !ok {
 			states = append(states, api.ContainerState{Name: c.Name, Error: msg})
@@ -1093,7 +1122,7 @@ func markFailed(states []api.ContainerState, obs []runtime.Observed, as *model.A
 		case states[i].Error != "":
 		case states[i].State != api.StateRunning:
 			states[i].Error = msg
-		case !applied(c, seen[c.Name]):
+		case held || !applied(c, seen[c.Name]):
 			states[i].Error = api.NotAppliedPrefix + msg
 		}
 	}

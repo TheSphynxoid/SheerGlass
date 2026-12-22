@@ -30,8 +30,11 @@ import (
 // network with a pinned subnet, the driver reads what the node uses, live,
 // and refuses a pin that overlaps any of it: an address of the node or the
 // range of its link, a route other than the default one (of every routing
-// table: a VPN's routes may stand in a table of their own), another Docker
-// network of the node, SheerGlass's or not, or the control plane's address.
+// table: a VPN's routes may stand in a table of their own), the gateway of
+// any route (the default one's too), another Docker network of the node,
+// SheerGlass's or not, the control plane's address, and what the node
+// reaches through a gateway (reached.go): its DNS resolvers, its backup
+// targets' hosts and its registries'.
 //
 // Every network the driver makes carries labelPinned, the subnets it pins
 // (none, for most). A network whose pin is taken away from it is made again
@@ -47,12 +50,14 @@ import (
 const labelPinned = "sheerglass.pinned-subnets"
 
 // HostNet is a range the node uses: one of its addresses (the range of its
-// link and the address alone) or a route's destination, and the interface
-// it is on ("" when not known). Addr says it is an address's.
+// link and the address alone), a route's destination or a route's gateway
+// (the address alone), and the interface it is on ("" when not known). Addr
+// says it is an address's, Gateway a gateway's.
 type HostNet struct {
-	Prefix netip.Prefix
-	Iface  string
-	Addr   bool
+	Prefix  netip.Prefix
+	Iface   string
+	Addr    bool
+	Gateway bool
 }
 
 // pinnedLabel is the labelPinned value of spec.
@@ -107,16 +112,18 @@ func dockerBridges(nets []network.Summary) map[string]bool {
 }
 
 // nodeUses is what the node uses that a pin may not overlap: its own
-// ranges (bridges of Docker left out: their networks are listed), and the
-// control plane's addresses.
+// ranges (bridges of Docker left out: their networks are listed), the
+// control plane's addresses, and what it reaches (reached.go).
 type nodeUses struct {
-	host  []HostNet
-	plane []netip.Addr
+	host    []HostNet
+	plane   []netip.Addr
+	reached []reachedAddr
 }
 
-// readNodeUses reads what the node uses, live. A part that can't be read is
-// an error: a pin is never made on what is not known.
-func (d *Driver) readNodeUses(ctx context.Context, nets []network.Summary) (*nodeUses, error) {
+// readNodeUses reads what the node uses, live, for a, the assignment being
+// applied (nil: what it reaches for the assignment is not read). A part that
+// can't be read is an error: a pin is never made on what is not known.
+func (d *Driver) readNodeUses(ctx context.Context, nets []network.Summary, a *model.Assignment) (*nodeUses, error) {
 	u := &nodeUses{}
 	if d.HostNets != nil {
 		host, err := d.HostNets(ctx)
@@ -126,7 +133,7 @@ func (d *Driver) readNodeUses(ctx context.Context, nets []network.Summary) (*nod
 		bridges := dockerBridges(nets)
 		for _, h := range host {
 			if h.Prefix.IsValid() && !bridges[h.Iface] {
-				u.host = append(u.host, HostNet{Prefix: h.Prefix.Masked(), Iface: h.Iface, Addr: h.Addr})
+				u.host = append(u.host, HostNet{Prefix: h.Prefix.Masked(), Iface: h.Iface, Addr: h.Addr, Gateway: h.Gateway})
 			}
 		}
 	}
@@ -137,6 +144,11 @@ func (d *Driver) readNodeUses(ctx context.Context, nets []network.Summary) (*nod
 		}
 		u.plane = plane
 	}
+	reached, err := d.readReached(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	u.reached = reached
 	return u, nil
 }
 
@@ -166,8 +178,16 @@ func pinOverlap(spec model.NetworkSpec, nets []network.Summary, u *nodeUses) (ne
 			}
 		}
 		for _, h := range u.host {
+			if h.Gateway && p.Overlaps(h.Prefix) {
+				return p, fmt.Errorf("network %s: pinned range %s overlaps what the node uses: the gateway %s on %s", spec.Name, p, h.Prefix.Addr(), ifaceName(h.Iface))
+			}
 			if p.Overlaps(h.Prefix) {
 				return p, fmt.Errorf("network %s: pinned range %s overlaps what the node uses: %s on %s", spec.Name, p, h.Prefix, ifaceName(h.Iface))
+			}
+		}
+		for _, r := range u.reached {
+			if p.Contains(r.addr) {
+				return p, fmt.Errorf("network %s: pinned range %s overlaps what the node uses: %s, %s", spec.Name, p, r.what, r.addr)
 			}
 		}
 		for _, n := range nets {
@@ -254,10 +274,16 @@ func ReadHostNets(ctx context.Context) ([]HostNet, error) {
 	return append(out, routes...), nil
 }
 
-// ipRoute is one route of `ip -json route show table all`.
+// ipRoute is one route of `ip -json route show table all`: its gateway is
+// "gateway", or each of its next hops' (a multipath route).
 type ipRoute struct {
-	Dst string `json:"dst"`
-	Dev string `json:"dev"`
+	Dst      string `json:"dst"`
+	Dev      string `json:"dev"`
+	Gateway  string `json:"gateway"`
+	Nexthops []struct {
+		Gateway string `json:"gateway"`
+		Dev     string `json:"dev"`
+	} `json:"nexthops"`
 }
 
 // ipRoutes reads every table's routes with iproute2, both families.
@@ -279,15 +305,36 @@ func ipRoutes(ctx context.Context) ([]HostNet, error) {
 	return out, nil
 }
 
-// parseIPRoutes reads `ip -json route` output. A default route is left out;
-// a destination without a length is one address.
+// parseIPRoutes reads `ip -json route` output. A default route's
+// destination is left out, its gateway not; a destination without a length
+// is one address.
 func parseIPRoutes(b []byte) ([]HostNet, error) {
 	var rs []ipRoute
 	if err := json.Unmarshal(b, &rs); err != nil {
 		return nil, err
 	}
 	var out []HostNet
+	gateway := func(g, dev string) error {
+		if g == "" {
+			return nil
+		}
+		a, err := netip.ParseAddr(g)
+		if err != nil {
+			return fmt.Errorf("route gateway %q: %w", g, err)
+		}
+		a = a.Unmap()
+		out = append(out, HostNet{Prefix: netip.PrefixFrom(a, a.BitLen()), Iface: dev, Gateway: true})
+		return nil
+	}
 	for _, r := range rs {
+		if err := gateway(r.Gateway, r.Dev); err != nil {
+			return nil, err
+		}
+		for _, h := range r.Nexthops {
+			if err := gateway(h.Gateway, cmpOr(h.Dev, r.Dev)); err != nil {
+				return nil, err
+			}
+		}
 		if r.Dst == "" || r.Dst == "default" {
 			continue
 		}
@@ -332,8 +379,17 @@ func procRoutes() ([]HostNet, error) {
 	return append(out, more...), nil
 }
 
-// parseProcRoute reads /proc/net/route: destination and mask in hex, in the
-// host's byte order (little-endian on every platform SheerGlass runs on).
+// cmpOr is the first of a and b that is not "".
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// parseProcRoute reads /proc/net/route: destination, gateway and mask in
+// hex, in the host's byte order (little-endian on every platform SheerGlass
+// runs on). A gateway is kept, the default route's too.
 func parseProcRoute(b []byte) ([]HostNet, error) {
 	var out []HostNet
 	sc := bufio.NewScanner(bytes.NewReader(b))
@@ -349,22 +405,28 @@ func parseProcRoute(b []byte) ([]HostNet, error) {
 		}
 		dst, err1 := strconv.ParseUint(f[1], 16, 32)
 		mask, err2 := strconv.ParseUint(f[7], 16, 32)
-		if err1 != nil || err2 != nil {
+		gw, err3 := strconv.ParseUint(f[2], 16, 32)
+		if err1 != nil || err2 != nil || err3 != nil {
 			return nil, fmt.Errorf("route line %q", sc.Text())
+		}
+		v4 := func(d uint32) netip.Addr {
+			return netip.AddrFrom4([4]byte{byte(d), byte(d >> 8), byte(d >> 16), byte(d >> 24)})
+		}
+		if gw != 0 {
+			out = append(out, HostNet{Prefix: netip.PrefixFrom(v4(uint32(gw)), 32), Iface: f[0], Gateway: true})
 		}
 		ones := bits.OnesCount32(uint32(mask))
 		if ones == 0 {
 			continue
 		}
-		d := uint32(dst)
-		a := netip.AddrFrom4([4]byte{byte(d), byte(d >> 8), byte(d >> 16), byte(d >> 24)})
-		out = append(out, HostNet{Prefix: netip.PrefixFrom(a, ones).Masked(), Iface: f[0]})
+		out = append(out, HostNet{Prefix: netip.PrefixFrom(v4(uint32(dst)), ones).Masked(), Iface: f[0]})
 	}
 	return out, sc.Err()
 }
 
 // parseProcIPv6Route reads /proc/net/ipv6_route: destination (32 hex
-// digits), its length (hex), ..., the interface last.
+// digits), its length (hex), source and its length, next hop (32 hex
+// digits, kept when it is not ::), ..., the interface last.
 func parseProcIPv6Route(b []byte) ([]HostNet, error) {
 	var out []HostNet
 	sc := bufio.NewScanner(bytes.NewReader(b))
@@ -377,6 +439,13 @@ func parseProcIPv6Route(b []byte) ([]HostNet, error) {
 		ones, err2 := strconv.ParseUint(f[1], 16, 8)
 		if err != nil || err2 != nil || len(raw) != 16 || ones > 128 {
 			return nil, fmt.Errorf("IPv6 route line %q", sc.Text())
+		}
+		hop, err := hex.DecodeString(f[4])
+		if err != nil || len(hop) != 16 {
+			return nil, fmt.Errorf("IPv6 route line %q", sc.Text())
+		}
+		if h := netip.AddrFrom16([16]byte(hop)); !h.IsUnspecified() {
+			out = append(out, HostNet{Prefix: netip.PrefixFrom(h, 128), Iface: f[len(f)-1], Gateway: true})
 		}
 		if ones == 0 {
 			continue

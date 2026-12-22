@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,6 +58,9 @@ type fakeRuntime struct {
 	untag  func(ctx context.Context, id, ref string) (bool, error)
 	// uses is the image uses Apply reports.
 	uses []runtime.ImageUse
+	// held is the containers Apply holds back, with why (Report.Held): it
+	// observes them with that error, as the driver does.
+	held map[string]string
 }
 
 func (f *fakeRuntime) Images(context.Context) ([]runtime.Image, error) {
@@ -104,7 +108,13 @@ func (f *fakeRuntime) Apply(_ context.Context, a *model.Assignment) (runtime.Rep
 	for _, c := range a.Containers {
 		f.running = append(f.running, runtime.Observed{Name: c.Name, State: runtime.StateRunning, ConfigHash: c.ConfigHash})
 	}
-	return runtime.Report{Containers: f.running, Images: f.uses, NetworkConflicts: f.conflicts}, nil
+	obs := slices.Clone(f.running)
+	for i := range obs {
+		if why, ok := f.held[obs[i].Name]; ok {
+			obs[i].Error = why
+		}
+	}
+	return runtime.Report{Containers: obs, Images: f.uses, NetworkConflicts: f.conflicts, Held: f.held}, nil
 }
 
 func (f *fakeRuntime) Exec(context.Context, string, []string, io.Writer) error { return nil }

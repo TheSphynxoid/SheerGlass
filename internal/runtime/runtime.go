@@ -185,6 +185,10 @@ type Report struct {
 	// unknown, when the apply stopped before it read them or could not read
 	// what the node uses: the agent then keeps what it last reported.
 	NetworkConflicts []NetworkConflict
+	// Held is, by name, each container of an app the apply held back, and
+	// why: the apply went on with every other app, and left the held one
+	// as it was (none: nil). The reason is the runtime's, as an error's.
+	Held map[string]string
 }
 
 // NetworkConflict is a network of the assignment, by its name on the node,

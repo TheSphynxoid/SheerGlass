@@ -180,3 +180,58 @@ func TestUnopenedAssignmentIsNotApplied(t *testing.T) {
 		t.Error("a report carries the secret")
 	}
 }
+
+// An apply that holds an app back, and applies the others, fails that app's
+// deployment with the reason, though its container runs the config asked
+// for (what was held was its network); a later report says it is not
+// applied; the other apps are as applied.
+func TestHeldAppIsNotReportedApplied(t *testing.T) {
+	fs := newFakeServer(t)
+	as := asg(1, "sg-a-web", "sg-b-crm")
+	why := "container sg-a-web: network sg-a-default: pinned range 192.168.77.0/30 overlaps what the node uses: 192.168.77.0/24 on eth1"
+	rt := &fakeRuntime{held: map[string]string{"sg-a-web": why}}
+	a := newTestAgent(t, fs.srv.URL, t.TempDir(), rt)
+	ctx := context.Background()
+	a.current = as
+	a.applied = as.Generation
+	a.apply(ctx, as)
+	byName := func() map[string]api.ContainerState {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		out := map[string]api.ContainerState{}
+		for _, c := range fs.reports[len(fs.reports)-1].Containers {
+			out[c.Name] = c
+		}
+		return out
+	}
+	got := byName()
+	if e := got["sg-a-web"].Error; e != why {
+		t.Errorf("the apply's report: sg-a-web's error = %q, want %q", e, why)
+	}
+	if e := got["sg-b-crm"].Error; e != "" {
+		t.Errorf("sg-b-crm, applied, has error %q", e)
+	}
+	fs.mu.Lock()
+	events := slices.Clone(fs.reports[len(fs.reports)-1].Events)
+	fs.mu.Unlock()
+	if !slices.ContainsFunc(events, func(e api.Event) bool { return e.Kind == EventApplyFailed && strings.HasSuffix(e.Message, why) }) {
+		t.Errorf("events %+v name no held app", events)
+	}
+	a.report(ctx, nil)
+	got = byName()
+	if e := got["sg-a-web"].Error; e != api.NotAppliedPrefix+why {
+		t.Errorf("a later report: sg-a-web's error = %q", e)
+	}
+	if e := got["sg-b-crm"].Error; e != "" {
+		t.Errorf("a later report: sg-b-crm has error %q", e)
+	}
+	// An apply that holds nothing back ends it.
+	rt.mu.Lock()
+	rt.held = nil
+	rt.mu.Unlock()
+	a.apply(ctx, as)
+	a.report(ctx, nil)
+	if e := byName()["sg-a-web"].Error; e != "" {
+		t.Errorf("after an apply that held nothing: %q", e)
+	}
+}
