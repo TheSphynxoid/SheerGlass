@@ -1149,6 +1149,28 @@ func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason stri
 		func(tx *store.Store) error { return freshOperator(ctx, tx, a) })
 }
 
+// outlivesNoParent refuses a token that would expire after (or never, when
+// expires is zero) the token a calls with: a token never makes one that
+// outlives it. A sign-in's own token (sheerglass login) and a web session
+// are the person, signed in: what they make may last as long as they ask.
+func outlivesNoParent(ctx context.Context, tx *store.Store, a Actor, expires time.Time) error {
+	if a.TokenHash == "" {
+		return nil
+	}
+	parent, err := tx.APIToken(ctx, a.TokenHash)
+	if err != nil {
+		return err
+	}
+	if parent.ExpiresAt.IsZero() || strings.HasPrefix(parent.Name, signInPrefix) && parent.Kind == kindPersonal {
+		return nil
+	}
+	if expires.IsZero() || expires.After(parent.ExpiresAt) {
+		return serviceErr(KindForbidden, "forbidden: this token expires %s, and a token it makes can't outlive it: ask for an expiry before then, or make it signed in (sheerglass login, or the Tokens page)",
+			parent.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
 // CreateToken issues an API token in a's org. A personal token acts as the
 // calling account; an integration token belongs to no account and needs
 // tokens.manage (an owner's or admin's token with write or admin, or their
@@ -1228,6 +1250,9 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 		}
 		if req.Integration && !allows(p, a.Org, authz.TokensManage) {
 			return serviceErr(KindForbidden, "forbidden: creating an integration token needs the %s permission", authz.TokensManage)
+		}
+		if err := outlivesNoParent(ctx, tx, a, t.ExpiresAt); err != nil {
+			return err
 		}
 		// The apps, by the caller's access now: one it does not reach
 		// answers as an unknown one.

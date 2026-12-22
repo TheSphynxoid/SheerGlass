@@ -10,6 +10,9 @@ release you know. The whole story of a release is in
 
 ## v0.20.0
 
+- A token made with a token that expires can't outlive it: `tokens create`
+  without `--expires`, or with a later one, is refused (403) when you call it
+  with such a token. Sign in (`sheerglass login`) to make a longer one.
 - `GET /v1/audit` and `GET /v1/platform/audit` answer at most 500 entries at
   once, with `"more": true` when there are more: ask again with `after` (or,
   newest first, `before`) the last `seq`. `sheerglass audit` and

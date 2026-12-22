@@ -1555,6 +1555,11 @@ sheerglass tokens create --name ci-shop --scope deploy --app shop   # limited to
 sheerglass tokens revoke <id>
 ```
 
+A token made with a token that expires must expire no later than it: with
+no `--expires`, or a later one, it is refused (403, naming when the token in
+use expires). A token from `sheerglass login` (or the web UI's session)
+makes one of any expiry.
+
 The web UI does the same: it signs in with an account, password and code
 (never an API token), has an organisation switcher (only your memberships),
 Members, Tokens and Account pages, and `/invite/<code>` to accept an invite
