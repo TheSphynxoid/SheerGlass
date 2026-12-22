@@ -238,8 +238,8 @@ release you know. The whole story of a release is in
 - A spec that gives a key twice in one mapping is refused at its first
   repeat ("given twice"), and so is one whose key is a list, a mapping or an
   alias rather than a plain name, or that holds more keys than a spec of its
-  size may (a mapping of n keys counts n×n, and each alias counts what it
-  repeats again; 2000 env variables in one service are fine). A spec's error
+  size may (a mapping of n keys counts its n(n-1)/2 pairs, and each alias
+  counts what it repeats again; 8000 env variables in one service are fine). A spec's error
   names at most 25 problems, then how many more. An error text in an answer or an audit entry is cut at 4 KiB.
 - A schedule that never fires or fires less than once a year (`0 0 30 2 *`,
   `0 0 29 2 *`), or a `TZ=`/`CRON_TZ=` with no schedule after it, is refused

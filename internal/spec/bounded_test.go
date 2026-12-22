@@ -90,8 +90,8 @@ func TestParseWorkIsBoundedBySize(t *testing.T) {
 			t.Errorf("%s: %.200v", what, err)
 		}
 	}
-	if _, err := Parse([]byte(env(2000))); err != nil {
-		t.Errorf("2000 env variables: %.200v", err)
+	if _, err := Parse([]byte(env(8000))); err != nil {
+		t.Errorf("8000 env variables: %.200v", err)
 	}
 	merged := "name: shop\nservices:\n  web: &b {image: nginx, env: {A: b}}\n  api: {<<: *b}\n  job: {<<: *b}\n"
 	if a, err := Parse([]byte(merged)); err != nil || a.Services["api"].Image != "nginx" {

@@ -176,8 +176,8 @@ func Parse(b []byte) (*App, error) {
 //     value, so every pair of them repeats;
 //   - more keys than a spec of its size reads: yaml.v3 compares every pair of
 //     a mapping's keys, each time an alias repeats it. The work, a
-//     mapping of n keys counting n×n and every alias its target's again, is
-//     bounded by keyBudget.
+//     mapping of n keys counting its n(n-1)/2 pairs and every alias its
+//     target's again, is bounded by keyBudget.
 //
 // Each node is weighed once (an alias reuses its target's weight), so the
 // check itself costs as much as the file.
@@ -205,7 +205,7 @@ func checkKeys(b []byte) error {
 		w := 1 + int64(len(n.Value))
 		if n.Kind == yaml.MappingNode {
 			k := int64(len(n.Content) / 2)
-			w += k * k
+			w += k * (k - 1) / 2
 			lines := make(map[string]int, k)
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				key := n.Content[i]
@@ -230,7 +230,7 @@ func checkKeys(b []byte) error {
 			}
 		}
 		if w > budget {
-			return 0, fmt.Errorf("spec: line %d: the spec holds more keys than one of its size may: a mapping of n keys counts n×n, and each alias counts what it repeats again; split the large mappings, or repeat less through aliases", n.Line)
+			return 0, fmt.Errorf("spec: line %d: the spec holds more keys than one of its size may: a mapping of n keys counts its n(n-1)/2 pairs, and each alias counts what it repeats again; split the large mappings, or repeat less through aliases", n.Line)
 		}
 		weights[n] = w
 		return w, nil
@@ -240,8 +240,8 @@ func checkKeys(b []byte) error {
 }
 
 // keyBudget is the work checkKeys allows a spec of size bytes: linear in
-// its size, and room for a mapping of 2048 keys in any spec.
-func keyBudget(size int) int64 { return 8*int64(size) + 1<<22 }
+// its size, and room for a mapping of 8192 keys in any spec.
+func keyBudget(size int) int64 { return 16*int64(size) + 1<<25 }
 
 // nodeKind words the kind of a key that is not a scalar.
 func nodeKind(n *yaml.Node) string {
