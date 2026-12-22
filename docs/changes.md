@@ -11,16 +11,22 @@ release you know. The whole story of a release is in
 ## v0.20.0
 
 - On the public address, before a sign-in, every release's name in the
-  documents reads `vX.Y.Z`; signed in (a token, or the web UI's session), they
-  read as they are.
+  documents reads `vX.Y.Z`, and `docs/releasing.md` answers 401 as the list of
+  changes does; signed in (a token, or the web UI's session), they read as they
+  are.
 - A refused sign-in is written to the `_platform` log once per address, name
   and reason in 15 minutes (a limited address once, whatever names it sends);
-  the next entry of the same carries `counted`, how many more there were.
+  the next entry of the same carries `counted`, how many more there were, and
+  `signin.refuse.counted` the window's whole count. A refused write
+  (`auth.refuse`) likewise, once per actor, route, permission and app (past 64
+  apps, once per route), with `auth.refuse.counted`. Counts of sign-in attempts
+  are deleted two days after their window began.
 - A token made with a token that expires can't outlive it: `tokens create`
   without `--expires`, or with a later one, is refused (403) when you call it
   with such a token. Sign in (`sheerglass login`) to make a longer one.
 - `GET /v1/audit` and `GET /v1/platform/audit` answer at most 500 entries at
-  once, with `"more": true` when there are more: ask again with `after` (or,
+  once, fewer when they are large (4 MiB as stored), with `"more": true` when
+  there are more: ask again with `after` (or,
   newest first, `before`) the last `seq`. `sheerglass audit` and
   `platform audit` read every page. A listing cuts each text of an entry to
   4 KiB (the entry itself stays whole), and a refused request's entry keeps at

@@ -110,7 +110,9 @@ type Options struct {
 
 // Service is the control plane's operations over its dependencies.
 type Service struct {
-	refused refusalTally // refused sign-ins written once a window (auditSignInRefusal)
+	refused        refusalTally // refused sign-ins written once a window (auditSignInRefusal)
+	refusedWrites  refusalTally // refused writes written once a window (auditRefusal)
+	attemptsPruned atomic.Int64 // when pruneAttempts last ran (unix ns)
 	// getenv reads the server's environment (os.Getenv); tests replace it.
 	getenv func(string) string
 
@@ -258,7 +260,8 @@ type Service struct {
 // NewService returns a Service over opts.
 func NewService(opts Options) *Service {
 	s := &Service{
-		st: opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
+		refusedWrites: refusalTally{groupKeys: maxRefusedKeysPerCaller},
+		st:            opts.Store, log: opts.Audit, vault: opts.Vault, data: opts.Data,
 		settings: opts.Settings, ss: opts.SettingsStore, newCF: opts.NewCloudflare, cfOverride: opts.Cloudflare,
 		publicListen: opts.PublicListen, reschedule: opts.Reschedule, serverPin: opts.ServerPin, ignored: opts.IgnoredKeys, version: opts.Version, updatePaths: opts.UpdatePaths, atRest: opts.AtRest, builtinNotice: sheerglass.SecurityNotice, releaseHTTP: opts.ReleaseHTTP,
 		poll: opts.PollTimeout, clock: opts.Now, attemptClk: opts.AttemptClock, renameWake: opts.RenameWake, moveFault: opts.MoveFault, notify: notifyDeps{resolver: opts.NotifyResolver}, hashSem: make(chan struct{}, maxConcurrentHashes), wake: newNotifier(), copies: newCopyTable(), logReads: newLogsTable(), followsOpen: map[string]int{}, clients: map[string]*orgClients{},

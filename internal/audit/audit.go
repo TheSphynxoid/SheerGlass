@@ -199,6 +199,10 @@ type Filter struct {
 	Newest                bool
 	Before                int64
 	After                 int64 // only entries after this seq (a page)
+	// MaxBytes, when above zero, ends a list (ListPage) once the entries
+	// read hold this many bytes as stored: a page of large entries is
+	// shorter, never larger.
+	MaxBytes int
 }
 
 // Log reads and writes the audit chain.
@@ -518,31 +522,54 @@ const RenameAction = "app.rename"
 // listed too, with Unreadable set. One from before v0.18.0 has OldReasonHidden
 // for its reason.
 func (l *Log) List(ctx context.Context, sc *store.Scoped, f Filter) ([]Entry, error) {
+	out, _, err := l.ListPage(ctx, sc, f)
+	return out, err
+}
+
+// ListPage is List, and whether it ended at f.MaxBytes with entries left:
+// then the next page begins after the last entry it returns.
+func (l *Log) ListPage(ctx context.Context, sc *store.Scoped, f Filter) (_ []Entry, cut bool, _ error) {
 	old, err := l.oldTexts(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	q, args := f.where()
-	out, err := listRows(ctx, sc, old, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
+	out, cut, err := listRows(ctx, sc, old, `SELECT `+entryCols+` FROM audit WHERE org_id=@sg_org
 		AND (@sg_all OR app_id IN (SELECT value FROM json_each(@sg_app_ids)))`+q, args, f)
 	if err != nil || sc.AppSet().All {
-		return out, err
+		return out, cut, err
 	}
-	nameless, err := legacy(ctx, sc, old, f)
+	nameless, cut2, err := legacy(ctx, sc, old, f)
 	if err != nil || len(nameless) == 0 {
-		return out, err
+		return out, cut, err
 	}
-	out = append(out, nameless...)
-	slices.SortFunc(out, func(a, b Entry) int {
+	before := func(a, b Entry) int {
 		if f.Newest {
 			return cmp.Compare(b.Seq, a.Seq)
 		}
 		return cmp.Compare(a.Seq, b.Seq)
-	})
-	if f.Limit > 0 && len(out) > f.Limit {
-		out = out[:f.Limit]
 	}
-	return out, nil
+	// A list cut short ends where it was cut: past that the other list's
+	// entries would skip the first's.
+	var end *Entry
+	for _, c := range []struct {
+		cut  bool
+		list []Entry
+	}{{cut, out}, {cut2, nameless}} {
+		if c.cut && len(c.list) > 0 && (end == nil || before(c.list[len(c.list)-1], *end) < 0) {
+			end = &c.list[len(c.list)-1]
+		}
+	}
+	all := append(out, nameless...)
+	slices.SortFunc(all, before)
+	if end != nil {
+		last := *end
+		all = slices.DeleteFunc(all, func(e Entry) bool { return before(e, last) > 0 })
+	}
+	if f.Limit > 0 && len(all) > f.Limit {
+		all = all[:f.Limit]
+	}
+	return all, cut || cut2, nil
 }
 
 // Has reports whether the log of the handle's organisation has an entry with
@@ -590,18 +617,18 @@ func legacyMatch(ids, families string) string {
 // handle's own predicate cannot select them; they are read through a
 // handle on every app of its organisation, restricted to them and to the
 // apps the caller's handle gives.
-func legacy(ctx context.Context, sc *store.Scoped, old oldTexts, f Filter) ([]Entry, error) {
+func legacy(ctx context.Context, sc *store.Scoped, old oldTexts, f Filter) (_ []Entry, cut bool, _ error) {
 	ids, err := appIDs(ctx, sc)
 	if err != nil || len(ids) == 0 {
-		return nil, err
+		return nil, false, err
 	}
 	ib, err := json.Marshal(ids)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	fb, err := json.Marshal(OrgActionFamilies)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	q, args := f.where()
 	every := sc.Rescope(store.NewScope(sc.Org(), store.AppSet{All: true}))
@@ -699,22 +726,27 @@ func (f Filter) where() (string, []any) {
 
 // listRows runs q, a SELECT of entryCols, through sc. A reason that is one of
 // old is hidden, and so is every command.
-func listRows(ctx context.Context, sc *store.Scoped, old oldTexts, q string, args []any, f Filter) ([]Entry, error) {
+func listRows(ctx context.Context, sc *store.Scoped, old oldTexts, q string, args []any, f Filter) (_ []Entry, cut bool, _ error) {
 	rows, err := sc.Q().QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	var out []Entry
+	size := 0
 	for rows.Next() {
+		if f.MaxBytes > 0 && size >= f.MaxBytes {
+			return out, true, nil
+		}
 		var e Entry
 		var sealed []byte
 		var hashes storedHashes
 		var numbers [3]any // a damaged one may be text
 		if err := rows.Scan(&numbers[0], &e.OrgID, &e.Actor, &e.Source, &numbers[1], &e.Action, &e.Target, &e.AppID,
 			&sealed, &numbers[2], &hashes.prev, &hashes.hash, &hashes.sealed); err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		size += len(sealed) + len(e.Actor) + len(e.Target) + len(e.Action) + len(hashes.sealed)
 		seq, ok1 := numbers[0].(int64)
 		version, ok2 := numbers[1].(int64)
 		at, ok3 := numbers[2].(int64)
@@ -736,18 +768,18 @@ func listRows(ctx context.Context, sc *store.Scoped, old oldTexts, q string, arg
 				}
 			}
 			if err := json.Unmarshal(data, &e.Data); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		case unreadable(err):
 			e.Unreadable = true
 		default:
-			return nil, err
+			return nil, false, err
 		}
 		e.At = time.Unix(0, at).UTC()
 		fits := false
 		if old.unsure && e.DigestVersion >= DigestV4 && !e.Unreadable {
 			if fits, err = old.fits(ctx, e, string(data), prev, hash); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		if old.has(e, fits) {
@@ -759,7 +791,7 @@ func listRows(ctx context.Context, sc *store.Scoped, old oldTexts, q string, arg
 		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	return out, false, rows.Err()
 }
 
 // errorKeys are the keys of an entry's data that carry an error's text, which

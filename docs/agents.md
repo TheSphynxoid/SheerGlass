@@ -46,7 +46,8 @@ remember of it, or find in a project's files, may be wrong by now.
    this guide, `llms.txt` and [api.md](api.md) names the release they are for
    (on a public address, only if you are signed in) and the fingerprint. The
    same fingerprint means the same text. On a public address, before you
-   sign in, every release's name in the documents reads `vX.Y.Z`.
+   sign in, every release's name in the documents reads `vX.Y.Z`, and
+   [releasing.md](releasing.md) needs a sign-in, as the list of changes does.
 3. **Don't copy this guide** into a project's files, a skill or your memory.
    Link to it, and note only the release and the fingerprint.
 4. **Read the live state right before you act** (`status`, `app <app>`,
@@ -202,7 +203,10 @@ These come before everything else in this guide.
   of its scopes within its creator's access (see Token scopes below), and
   the legacy owner token of an older box holds them all. A token without one gets 403 naming the
   permission, and a refused change (anything beyond reading) is audited as
-  `auth.refuse` with the route and the actor.
+  `auth.refuse` with the route and the actor: once per actor, route,
+  permission and app in 15 minutes (past 64 apps, once per route), the next
+  one of the same carrying `counted`, and `auth.refuse.counted` the window's
+  whole count.
 - **An app is described by `sheerglass.yaml`** at the root of its repo:
   - its services (image or build), sizes and env;
   - secrets, by name only;
@@ -1299,7 +1303,7 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   address, never the password or the code: once per address, name and
   reason in 15 minutes (a limited address once, whatever names it sends),
   and the next one of the same carries `counted`, how many more there
-  were.
+  were; `signin.refuse.counted` gives the window's whole count.
 - API (no token): `POST /v1/signin` (body
   `{"account":"dana","password":"...","totp":"123456","org":"acme"}`),
   `POST /v1/invites/accept` (body `{"code":"...","name":"dana","password":"..."}`,
@@ -1652,7 +1656,7 @@ Backups page sets a target's repository password, write-only.
   outside them answers 404 `app "<name>" not found`, as an unknown app
   does; lists (`apps`, `status`, `backup list`, `audit`, `tokens`,
   `grants`) show only theirs; `GET /v1/audit` lists the entries about
-  their apps, 500 at most at once (`"more": true`: ask again with `after`
+  their apps, 500 at most at once, fewer when they are large (`"more": true`: ask again with `after`
   the last `seq`, or `before` it with `order=desc`) (verifying the whole chain, `audit --verify`, needs
   `audit.read` at organisation scope); `backup run|check <app>/<resource>`
   works on their apps with `deploy` there. An organisation route

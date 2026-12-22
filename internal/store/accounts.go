@@ -1042,6 +1042,17 @@ func (s *Store) ReserveLoginAttempt(ctx context.Context, key string, now time.Ti
 	return n, err
 }
 
+// PruneLoginAttempts deletes the counts whose window began before before:
+// no window of a count is longer than a day, so one that began earlier
+// counts nothing any more.
+func (s *Store) PruneLoginAttempts(ctx context.Context, before time.Time) (int64, error) {
+	res, err := s.q.ExecContext(ctx, `DELETE FROM login_attempts WHERE window_start < ?`, before.UnixNano())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // ReleaseLoginAttempt takes back one attempt counted under key (a success
 // that should not count against the key).
 func (s *Store) ReleaseLoginAttempt(ctx context.Context, key string) error {

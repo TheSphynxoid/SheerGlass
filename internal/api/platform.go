@@ -510,5 +510,10 @@ func (s *Server) handlePlatformAudit(w http.ResponseWriter, r *http.Request, p p
 		serviceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AuditResponse{Entries: es, More: len(es) == aq.Limit})
+	more, err := auditMore(es, aq, func(q AuditQuery) ([]AuditEntry, error) { return s.PlatformAudit(r.Context(), p.as(r.Context()), q) })
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, AuditResponse{Entries: es, More: more})
 }

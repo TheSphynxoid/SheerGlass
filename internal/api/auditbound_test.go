@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -61,5 +62,62 @@ func TestAuditGrowsAndAnswersInBounds(t *testing.T) {
 		if all.Entries[i].Seq != all.Entries[i-1].Seq+1 {
 			t.Fatalf("pages skip or repeat at %d", all.Entries[i].Seq)
 		}
+	}
+}
+
+// A caller refused again and again writes once per route, permission and
+// app in a window, and its apps past a bound share one entry a route; the
+// next refusal after the window writes what it counted.
+func TestRefusedWritesAreCounted(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, time.Second)
+	acc := putMember(t, f.st, org, "vic", RoleViewer, false)
+	tok := putToken(t, f.st, org, acc.ID, kindPersonal, "laptop", []string{"read"}, time.Time{})
+	refusals := func() int {
+		es, err := f.log.List(ctx, allApps(f.st, org), audit.Filter{Action: "auth.refuse"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(es)
+	}
+	before := refusals()
+	for range 50 {
+		f.call(t, tok, "PUT", "/v1/apps/galerie/env/X", `{"value":"1"}`, nil)
+	}
+	if n := refusals() - before; n != 1 {
+		t.Errorf("50 refusals of one write wrote %d entries", n)
+	}
+	before = refusals()
+	for i := range 500 {
+		f.call(t, tok, "PUT", fmt.Sprintf("/v1/apps/app%d/env/X", i), `{"value":"1"}`, nil)
+	}
+	if n := refusals() - before; n > maxRefusedKeysPerCaller+1 {
+		t.Errorf("500 refusals naming apps wrote %d entries", n)
+	}
+}
+
+// A page of large old entries loads only so much: it ends sooner, says there
+// is more, and the client reads them all.
+func TestAuditPageOfLargeEntries(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, time.Second)
+	big := strings.Repeat("a", 1<<20)
+	for range 12 {
+		if _, err := f.log.Append(ctx, audit.Entry{OrgID: org, Actor: "x", Action: "old.big", Target: "x", Data: map[string]any{"app": big}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := putToken(t, f.st, org, putMember(t, f.st, org, "olive", RoleOwner, false).ID, kindPersonal, "laptop", []string{"read"}, time.Time{})
+	code, _, body := f.call(t, owner, "GET", "/v1/audit?action=old.big", "", nil)
+	var res AuditResponse
+	if code != 200 || json.Unmarshal([]byte(body), &res) != nil {
+		t.Fatalf("GET /v1/audit = %d", code)
+	}
+	if len(res.Entries) > maxAuditPageBytes>>20+1 || !res.More {
+		t.Errorf("a page of 1 MB entries: %d entries, more %v", len(res.Entries), res.More)
+	}
+	all, err := NewClient(f.http.URL, owner).AuditList(ctx, AuditQuery{Action: "old.big"})
+	if err != nil || len(all.Entries) != 12 {
+		t.Fatalf("every page: %d entries, %v", len(all.Entries), err)
 	}
 }

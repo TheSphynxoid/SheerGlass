@@ -630,19 +630,29 @@ func (s *Service) checkPasswordOf(ctx context.Context, hash, pw string) (bool, e
 //
 // It is written once per address, name, reason and 15-minute window
 // (refusalTally); the next window's first entry of the same counts the
-// others in "counted". A limited address's refusals (IPv6 per /64) are one
-// key, whatever names they give: the others are bounded by its limit.
+// others in "counted", and the first refusal after a window writes
+// signin.refuse.counted with all the window counted and did not write. A
+// limited address's refusals (IPv6 per /64) are one key, whatever names they
+// give: the others are bounded by its limit.
 func (s *Service) auditSignInRefusal(ctx context.Context, name, addr, action, reason string) error {
 	target := "(invalid name)"
 	if identity.ValidSlug(name) {
 		target = name
 	}
-	key := refusalKey{addr: action + " " + addr, name: target, reason: reason}
+	key := refusalKey{log: platformOrg, addr: action + " " + addr, name: target, reason: reason}
 	if reason == "address limited" {
 		// Its limit's key: the address, IPv6 its /64.
 		key.addr, key.name = action+" "+limitAddr(ctx, addr), ""
 	}
-	write, counted := s.refused.take(s.now(), key)
+	// Past the tally's keys, one per network (IPv6 its /48) and reason.
+	coarse := refusalKey{log: platformOrg, addr: action + " " + slowAddr(ctx, addr), reason: reason}
+	write, counted, summary := s.refused.take(s.now(), key, coarse)
+	if summary > 0 {
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: actorAnonymous, Action: action + ".counted",
+			Target: "(window)", Data: map[string]any{"counted": summary}}); err != nil {
+			return err
+		}
+	}
 	if !write {
 		return nil
 	}
@@ -722,6 +732,22 @@ func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (
 	return SignInResult{AccountID: acc.ID, Orgs: orgs, Operator: acc.Operator, pwHash: acc.Password, ended: acc.SessionsEnded}, acc.Name, nil
 }
 
+// attemptsKept is how long a count of attempts is kept after its window
+// began: more than the longest window (codeSlowWindow).
+const attemptsKept = 2 * codeSlowWindow
+
+// pruneAttempts deletes, at most once an hour, the counts of attempts whose
+// windows ended long ago. A failure is logged; it refuses nothing.
+func (s *Service) pruneAttempts(ctx context.Context, now time.Time) {
+	last := s.attemptsPruned.Load()
+	if now.UnixNano()-last < int64(time.Hour) || !s.attemptsPruned.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	if _, err := s.st.PruneLoginAttempts(ctx, now.Add(-attemptsKept)); err != nil {
+		LogInternal("signin", fmt.Errorf("prune login attempts: %w", err))
+	}
+}
+
 // checkSignIn checks req at now and returns the account and why it is
 // refused ("" when it is not). The attempt is reserved first under the
 // address: a refused address reservation evaluates nothing (it applies to
@@ -735,6 +761,7 @@ func (s *Service) signIn(ctx context.Context, req SignInRequest, confirm bool) (
 // the pair's counts and takes the attempt back from the address. An error
 // is internal.
 func (s *Service) checkSignIn(ctx context.Context, req SignInRequest, confirm bool, now time.Time) (store.Account, string, error) {
+	s.pruneAttempts(ctx, now)
 	from := limitAddr(ctx, req.Addr)
 	addrKey := "addr:" + from
 	_, ok, err := s.reserve(ctx, addrKey, now, addressLimitAfter)

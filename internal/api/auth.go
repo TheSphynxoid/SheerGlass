@@ -522,6 +522,10 @@ func (s *Service) AuditRefusal(ctx context.Context, a Actor, route, permission, 
 // that its auth.refuse entry keeps.
 const maxRefusedApp = 128
 
+// maxRefusedKeysPerCaller bounds the auth.refuse entries one caller writes
+// in a window with an app of its own: past it, one per route and permission.
+const maxRefusedKeysPerCaller = 64
+
 func (s *Service) auditRefusal(ctx context.Context, org, actor, route, permission, app string) error {
 	if org == "" {
 		return errors.New("api: audit refusal: org required")
@@ -530,8 +534,26 @@ func (s *Service) auditRefusal(ctx context.Context, org, actor, route, permissio
 		// It is what the caller sent: a refused request writes little.
 		app = cutAt(app, maxRefusedApp)
 	}
-	_, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "auth.refuse", Target: route,
-		Data: map[string]any{"permission": permission, "app": app}})
+	// Once per caller, route, permission and app in a window; a caller's
+	// keys past maxRefusedKeysPerCaller are one per route and permission.
+	key := refusalKey{log: org, group: org + "\x00" + actor, addr: route, name: app, reason: permission}
+	coarse := key
+	coarse.name = "*"
+	write, counted, summary := s.refusedWrites.take(time.Now(), key, coarse)
+	if summary > 0 {
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: ActorSystem, Action: "auth.refuse.counted", Target: "(window)",
+			Data: map[string]any{"counted": summary}}); err != nil {
+			return fmt.Errorf("api: audit refusal: %w", err)
+		}
+	}
+	if !write {
+		return nil
+	}
+	data := map[string]any{"permission": permission, "app": app}
+	if counted > 0 {
+		data["counted"] = counted
+	}
+	_, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: actor, Action: "auth.refuse", Target: route, Data: data})
 	if err != nil {
 		return fmt.Errorf("api: audit refusal: %w", err)
 	}

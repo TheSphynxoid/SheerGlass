@@ -1097,9 +1097,6 @@ listed.
   writes through `s.st`, `s.vault` or `s.log` directly is not seen by the
   static permission check; only calls to exported `*Service` methods are.
   Fix: keep handlers thin, or extend the check to those fields.
-- **Refused writes are audited without a bound.** Every refused write
-  appends an `auth.refuse` entry, so a token hammering a route it lacks
-  grows the audit log without limit. Fix: rate-limit or coalesce them.
 - **No redactor for app logs.** Since v0.19.0 a viewer reads no app logs
   or run output, because an app that logs secrets would show them; deployers
   and above still read them as they are. Fix: redact known secret values in
@@ -2291,9 +2288,34 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 - **The account list doesn't show an account whose answers wait.** `platform
   accounts` and the Accounts page show only a lock an older release set
   (`locked_until`). Fix: show the end of the account's wait, from its count.
-- **`login_attempts` is never pruned.** Every address, pair and unknown name
-  keeps a row after its window ended. Fix: delete rows whose window ended a
-  day ago, now and then.
+- **Many networks can still make strangers' sign-ins wait.** The public
+  listener keeps 8 bodies of strangers from one address, 16 from one network,
+  512 in all and then one more for each network that has none, up to 1024.
+  Some 64 IPv4 /24s or IPv6 /48s at once fill it and refuse other strangers'
+  sign-ins (503) until their bodies time out (10 s); signed-in callers are not
+  counted. Fix, if it matters: a smaller per-network share once the pool is
+  half full, or Cloudflare's own buffering (tunnel mode) as the default.
+- **Refusal counts live in memory.** A refused sign-in, or a refused write, is
+  written once per key and 15 minutes, and the rest counted in memory. A
+  restart forgets the counts of the window it cuts and writes each key once
+  more (at most 22,000 entries a window); the window's total is written only
+  by the next refusal into the same log. Fix: keep the counts in a pruned
+  table, and write a window's total when it ends.
+- **One audit entry larger than a page's budget is still loaded whole.** A
+  read of the audit log stops once it loaded 4 MiB of stored entries, but
+  loads at least one, of any size; entries of up to about 1 MB were possible
+  before v0.20.0. Fix: read the size first, and load a large entry's data
+  only to cut it.
+- **The documents tell their release to whoever compares them.** On the
+  public address a stranger reads every document but the list of changes and
+  the list of releases, with release names left out, and their fingerprint;
+  compared with the published releases' documents, either names the release.
+  Fix, if it matters: serve strangers only `llms.txt` and the sign-in
+  guidance, the same in every release.
+- **A write's recheck comes before its transaction.** A request is judged
+  again once its body is in, before the handler runs; a token revoked while
+  the handler works (seconds at most, for a deploy's DNS checks) does not stop
+  it. Fix: check the credential again in the transaction that commits.
 - **An upgrade's outcome that no server took waits for the next upgrade or
   rollback.** The release check every 6 hours runs as root too, and could
   record it sooner. Fix: let `upgrade --check` record what is pending.
