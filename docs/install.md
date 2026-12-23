@@ -789,7 +789,8 @@ It doesn't cover:
   5 minutes, whatever the proof.
 
 A query's own session logs none of its SQL, and its statements end before the
-run's timeout, or when the run is stopped (postgres 14 and newer); what other
+run's timeout, or when the run is stopped (postgres 14 and newer), unless its
+SQL sets those options otherwise, which a superuser's may; what other
 sessions and the server log can still name a statement (a deadlock's report, a
 crashed process), and a commit that went through before stays (see "Query a
 database" in docs/agents.md).
