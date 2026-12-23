@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -239,6 +240,10 @@ func (d *Driver) settleAside(ctx context.Context, r asideRecord, c model.Contain
 			return err
 		}
 		d.noteFailed(r.Name, r.Key, asideUndone, true)
+		if c.Name != r.Name && strings.HasPrefix(r.Key, wantHash(c)+"\x00") {
+			// Renamed since: the same version is held under its new name.
+			d.noteFailed(c.Name, failKey(c), asideUndone, true)
+		}
 		event("container %s: the new container did not get ready; the old container was started again", r.Name)
 	}
 	return nil

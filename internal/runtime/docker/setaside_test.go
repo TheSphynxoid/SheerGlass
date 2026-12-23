@@ -353,6 +353,78 @@ func TestCrashedUpdateThenRenameKeepsTheReplacement(t *testing.T) {
 	}
 }
 
+// The same while the replacement is still getting ready: the app waits
+// under its old name, nothing is renamed, and once its time is up the
+// replacement goes and the old container is back. The two never run side
+// by side, and the replacement is not left behind.
+func TestCrashedUnreadyUpdateThenRenameWaits(t *testing.T) {
+	root := t.TempDir()
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.Labels = mapsClone(shop.Labels)
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	shop.Update = model.UpdateStopFirst
+	shop.Health = &model.Health{Cmd: []string{"check"}, Interval: time.Second, Timeout: time.Second, Retries: 1}
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
+		networks:     []network.Inspect{holdNet("erin", "shop", ",")},
+		neverHealthy: map[string]bool{shop.Name: true}}
+	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}}, Containers: []model.Container{shop}}
+	d := newDriver(f.client(t), root)
+	d.RecordFile = filepath.Join(root, "containers.json")
+	d.crashHook = func(s string) bool { return s == "started" }
+	d.Apply(context.Background(), a)
+	newID, _ := f.stateOf(shop.Name)
+
+	renamed := shop
+	renamed.Name, renamed.PriorName = "sg-erin-store-web", shop.Name
+	ra := &model.Assignment{Networks: a.Networks, Containers: []model.Container{renamed}}
+	d2 := newDriver(f.client(t), root)
+	d2.RecordFile = d.RecordFile
+	fake := clock.NewFake(time.Now())
+	d2.Clock = fake
+	running := func() []string {
+		var out []string
+		for n, st := range f.named("sg-erin-") {
+			if st == container.StateRunning {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	rep, err := d2.Apply(context.Background(), ra)
+	if err != nil || !runtime.Waits(rep.Held[renamed.Name]) {
+		t.Fatalf("apply with the rename: %v, held %q; want it waiting", err, rep.Held)
+	}
+	if id, _ := f.stateOf(shop.Name); id != newID {
+		t.Errorf("%s is %s, want the replacement %s still under its name", shop.Name, id, newID)
+	}
+	if r := running(); len(r) != 1 {
+		t.Errorf("running: %v, want one", r)
+	}
+	fake.Advance(d2.asideWait(shop) + time.Second)
+	for i := range 3 {
+		rep, err := d2.Apply(context.Background(), ra)
+		if err != nil || !strings.Contains(rep.Held[renamed.Name], asideUndone) {
+			t.Fatalf("apply %d past its time: %v, held %q; want it undone", i, err, rep.Held)
+		}
+		if r := running(); len(r) > 1 {
+			t.Errorf("apply %d: running side by side: %v", i, r)
+		}
+		for _, c := range f.containers {
+			if c.ID == newID {
+				t.Errorf("apply %d: the replacement %s is still there as %s", i, newID, containerName(c))
+			}
+		}
+	}
+	if r := running(); len(r) != 1 {
+		t.Errorf("running at the end: %v, want the old container", r)
+	}
+	for _, c := range f.containers {
+		if c.State == container.StateRunning && c.ID != shopRunning.ID {
+			t.Errorf("%s runs %s, want the old container %s", containerName(c), c.ID, shopRunning.ID)
+		}
+	}
+}
+
 // After a crash, an update is given as long as its turn would have given
 // it: on a Docker without a start interval, a long check's first run.
 func TestCrashedUpdateHasItsFullWait(t *testing.T) {

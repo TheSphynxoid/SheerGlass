@@ -291,7 +291,9 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 	}
 	for _, c := range cs {
-		if pendingAside[c.Name] {
+		// Under its prior name too: a rename waits for the update, so the
+		// replacement is never renamed before it is confirmed.
+		if pendingAside[c.Name] || (c.PriorName != "" && pendingAside[c.PriorName]) {
 			hold.wait(c, asidePending)
 		}
 	}
@@ -452,6 +454,10 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	maps.Copy(after, managed)
 	renames := map[string]container.Summary{} // wanted name -> its container now
 	for _, c := range cs {
+		if c.PriorName != "" && pendingAside[c.PriorName] {
+			// Its update under the old name settles first (held above).
+			continue
+		}
 		if s, ok := renameSource(c, after, d.Selector); ok {
 			renames[c.Name] = s
 		} else if c.PriorName != "" && c.PriorName != c.Name {
