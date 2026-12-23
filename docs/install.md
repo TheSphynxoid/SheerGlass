@@ -1422,12 +1422,16 @@ share of them while another's wait. Once one of an app's images is given
 up (another organisation's use of the same image is then checked on its
 own), the node pulls none of that app's for 15 minutes, then 30 after the
 next, doubling up to 4 hours, also after the agent restarts (it keeps this
-in its record) and also for a deploy of the app with another image; then it
-tries again by itself. The operators get `node.pull_given_up`, naming the
-node, the app and its organisation, once a day while it goes on. The node
-also applies a held app again by itself, a minute after the apply that held
-it, then after twice as long each time, up to every 6 hours, so a pin
-refused because what the node reaches could not be told then is applied
+in its record) and also for a deploy of the app with another image; when
+it ends, the node tries again by itself at once. A pull refused for another
+reason (the image does not exist, the login is refused) is tried again 15
+minutes later, at once too. The operators get `node.pull_given_up`, naming
+the node, the app and its organisation, once a day while it goes on. The
+node also applies a held app again by itself, a minute after the apply
+that held it; when that retry holds it again for the same reasons, the next
+comes twice as long after, up to every 6 hours, and a change of reasons
+starts again from a minute (other applies meanwhile change nothing). So a
+pin refused because what the node reaches could not be told then is applied
 once it can be; a new assignment starts again from a minute. A held
 container's reason is logged and audited once, when it changes, not at
 each retry. A

@@ -266,8 +266,9 @@ release you know. The whole story of a release is in
   none of that app's images for 15 minutes, doubling up to 4 hours, even
   after a restart and for a deploy with another image, and tries again by
   itself ("... does not pull ... yet"). A held app is applied again by the
-  node on its own, after 1 minute, doubling up to every 6 hours; its reason
-  is audited once per change. An app waiting for its image raises no alert
+  node on its own: when an image's wait ends, and after 1 minute, doubling
+  at each retry that holds it for the same reasons, up to every 6 hours;
+  its reason is audited once per change. An app waiting for its image raises no alert
   for 2 hours from the deploy's start. Caddy keeps the held app's routes. New alerts:
   `node.pull_given_up` to the operators, and
   `node.apply_stuck`, a node that spent 90 minutes applying with no break of
