@@ -39,15 +39,17 @@ func repoPassword(repo string) (start, end int, ok bool) {
 // RepoPasswordMask; a repo without one is returned as it is.
 //
 // A URL read leniently (validStoredTargets) whose password holds /, ? or #
-// as they are has its userinfo past the authority: the password there is
-// masked too, up to the first @. A password of digits and then a / reads
-// as a port and a path would (u:2024/x@host, host:8000/a@b): the text can't
-// tell them apart, so that part is masked whichever it is. A save refuses
-// both forms (validTargets), so only a value stored before is shown so.
+// as they are has its userinfo past the authority, and one with an @
+// before its /, ? or # (u:p@ss/x@host) splits it at that @: either way the
+// password is masked whole, up to the last @ before the host. A password
+// of digits and then a / reads as a port and a path would (u:2024/x@host,
+// host:8000/a@b): the text can't tell them apart, so that part is masked
+// whichever it is. A save refuses those forms (validTargets), so only a
+// value stored before is shown so.
 func MaskRepo(repo string) string {
-	s, e, ok := repoPassword(repo)
+	s, e, ok := loosePassword(repo)
 	if !ok {
-		s, e, ok = loosePassword(repo)
+		s, e, ok = repoPassword(repo)
 	}
 	if !ok {
 		return repo
@@ -56,16 +58,26 @@ func MaskRepo(repo string) string {
 }
 
 // loosePassword returns the start and end of the password in repo's URL
-// when it holds /, ? or # as they are (unencodedPassword), up to the first
-// @; ok false for none.
+// when it holds /, ? or # as they are (unencodedPassword) or an @ follows
+// the first of those: from the userinfo's first : (before its first @) up
+// to the last @. ok false for none, or for a URL without either.
 func loosePassword(repo string) (start, end int, ok bool) {
-	if !unencodedPassword(repo) {
+	i := strings.Index(repo, "://")
+	if i < 0 {
 		return 0, 0, false
 	}
-	i := strings.Index(repo, "://") + 3
-	at := i + strings.Index(repo[i:], "@")
-	colon := i + strings.Index(repo[i:at], ":")
-	return colon + 1, at, true
+	rest := repo[i+3:]
+	cut := strings.IndexAny(rest, "/?#")
+	if cut < 0 || (!unencodedPassword(repo) && !strings.Contains(rest[cut:], "@")) {
+		return 0, 0, false
+	}
+	first := strings.Index(rest, "@")
+	colon := strings.Index(rest[:cut], ":")
+	if colon < 0 || first < 0 || colon > first {
+		return 0, 0, false
+	}
+	last := strings.LastIndex(rest, "@")
+	return i + 3 + colon + 1, i + 3 + last, true
 }
 
 // Mask returns the value v of setting key as it may be shown: the backup
