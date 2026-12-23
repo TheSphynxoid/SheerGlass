@@ -105,6 +105,16 @@ type Driver struct {
 
 	probe *http.Client
 
+	// pinsMu guards oldPins: whether each network made before labelPinned
+	// pins a range, by its spec at the last plan (sendguard.go).
+	pinsMu  sync.Mutex
+	oldPins map[string]bool
+
+	// failMu guards failMemo: the containers that failed in their app's
+	// turn, by name (appturns.go).
+	failMu   sync.Mutex
+	failMemo map[string]failNote
+
 	// applyMu keeps StartRun and RemoveRun out of an Apply: between
 	// dropNetwork's check of a network's users and its removal, no run
 	// may join it, and a run never starts against half-applied state.
@@ -256,6 +266,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	if err != nil {
 		return err
 	}
+	d.notePins(plans)
 	rep.NetworkConflicts = planConflicts(plans)
 	// The apps held back by a network the node refused (heldApps).
 	hold := heldApps{}
@@ -400,6 +411,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			checks[c.Name] = httpCheck{network: c.Networks[0], path: h.HTTPPath, port: h.Port}
 		}
 	}
+	prevChecks := d.checks
 	d.checks = checks
 	d.mu.Unlock()
 
@@ -529,6 +541,8 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		}
 		steps[i] = st
 	}
+	// What Caddy runs now, for an app held in its turn (keepRoutesAfter).
+	liveBefore := d.liveRoutes(ctx, cs, managed, files)
 	// Files are written before containers start; a changed Reload file of a
 	// kept container is picked up by the program watching it, in the
 	// directory it mounts. A rolled container's are written by the roll, to
@@ -558,67 +572,75 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			event("wrote file %s of container %s", p, c.Name)
 		}
 	}
-	for i, c := range cs {
-		act, why, ex := steps[i].act, steps[i].why, steps[i].ex
-		if steps[i].held {
-			if keepsServing(c, steps[i]) {
-				// The networks of the apps it serves that there are.
-				c.Networks = slices.DeleteFunc(slices.Clone(c.Networks), func(n string) bool { return !exists[n] })
-				if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
-					return err
+	// Each app in its own turn, beside the others (appturns.go): one that
+	// fails is held back as it is, and the others go on.
+	var evMu sync.Mutex
+	turnEvent := func(format string, args ...any) {
+		evMu.Lock()
+		defer evMu.Unlock()
+		event(format, args...)
+	}
+	d.pruneFailures(cs)
+	var late lateHolds
+	turns := appTurns(cs)
+	errs := make([]error, len(turns))
+	var wg sync.WaitGroup
+	for t, turn := range turns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// A container skipped as what it depends on failed.
+			skipped := map[string]bool{}
+			for _, i := range turn {
+				c := cs[i]
+				if late.has(identityOf(c)) || slices.ContainsFunc(c.DependsOn, func(dep string) bool { return skipped[dep] }) {
+					skipped[c.Name] = true
+					continue
 				}
-			}
-			continue
-		}
-		if act == actKeep || act == actStart {
-			if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
-				return err
-			}
-		}
-		if act == actKeep {
-			continue
-		}
-		var deps []string
-		for _, dep := range c.DependsOn {
-			if prior, ok := held[dep]; ok {
-				if prior == "" {
-					continue // there is none to wait for: it was not created
+				err := d.applyStep(ctx, c, steps[i], held, inAssignment, dirs, files, managedNets, exists, turnEvent)
+				if err == nil {
+					continue
 				}
-				dep = prior // it runs under its old name
-			} else if !inAssignment[dep] {
+				if ctx.Err() != nil {
+					errs[t] = err
+					return
+				}
+				late.add(c, containerWhy(err))
+				skipped[c.Name] = true
+			}
+		}()
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	if len(late.cs) > 0 {
+		before := maps.Clone(hold.apps)
+		for _, c := range late.cs {
+			hold.add(c, late.own[c.Name])
+		}
+		hold.close(cs)
+		// What a held app ran with stays its: its checks, its stale
+		// containers, Caddy's routes to it.
+		d.mu.Lock()
+		for _, c := range cs {
+			if _, ok := hold.why(c); !ok || before[identityOf(c)] {
 				continue
 			}
-			deps = append(deps, dep)
+			if chk, ok := prevChecks[c.Name]; ok {
+				d.checks[c.Name] = chk
+			} else {
+				delete(d.checks, c.Name)
+			}
 		}
-		if err := d.waitReady(ctx, c.Name, deps); err != nil {
-			return &containerErr{c.Name, err}
+		d.mu.Unlock()
+		for _, s := range all {
+			if id, ok := d.recordedApp(containerName(s)); ok && hold.has(id) {
+				skip[s.ID] = true
+			}
 		}
-		switch act {
-		case actStart:
-			if _, err := d.cli.ContainerStart(ctx, ex.ID, client.ContainerStartOptions{}); err != nil {
-				return &containerErr{c.Name, fmt.Errorf("start: %w", err)}
-			}
-			event("started container %s (was %s)", c.Name, ex.State)
-		case actRecreate:
-			if steps[i].roll {
-				if err := d.roll(ctx, c, *ex, dirs, files[c.Name], event); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := d.remove(ctx, ex.ID, stopGrace(c)); err != nil {
-				return &containerErr{c.Name, err}
-			}
-			if _, err := d.create(ctx, c, dirs, files[c.Name], 0); err != nil {
-				return &containerErr{c.Name, err}
-			}
-			event("recreated container %s stop-first (%s; %s)", c.Name, why, steps[i].mode)
-		case actCreate:
-			if _, err := d.create(ctx, c, dirs, files[c.Name], 0); err != nil {
-				return &containerErr{c.Name, err}
-			}
-			event("created container %s", c.Name)
-		}
+		d.keepRoutesAfter(ctx, cs, liveBefore, files, heldHosts(cs, managed, hold, d.recordedApp), event)
+		rep.Held = hold.reasons(cs)
 	}
 
 	// The new containers are up: retire what the assignment no longer has.
@@ -651,6 +673,95 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	}
 	d.volumes = dirs
 	d.mu.Unlock()
+	return nil
+}
+
+// applyStep does step st with c, in its app's turn (apply). An error is
+// c's: its app is held back.
+func (d *Driver) applyStep(ctx context.Context, c model.Container, st step, held map[string]string, inAssignment map[string]bool,
+	dirs map[string]string, files map[string]fileSet, managedNets, exists map[string]bool, event func(string, ...any)) error {
+	act, why, ex := st.act, st.why, st.ex
+	if st.held {
+		if keepsServing(c, st) {
+			// The networks of the apps it serves that there are.
+			c.Networks = slices.DeleteFunc(slices.Clone(c.Networks), func(n string) bool { return !exists[n] })
+			return d.syncNetworks(ctx, c, *ex, managedNets, event)
+		}
+		return nil
+	}
+	if act != actKeep {
+		// A failure remembered for this config and deployment holds the
+		// app at once: nothing is tried, nor waited for.
+		if why, ok := d.failedBefore(c); ok {
+			return &containerErr{c.Name, errors.New(why)}
+		}
+	}
+	stopped := false
+	err := d.doStep(ctx, c, act, why, st, ex, held, inAssignment, dirs, files, managedNets, &stopped, event)
+	if err != nil && ctx.Err() == nil {
+		d.noteFailure(c, containerWhy(err), stopped)
+	} else if err == nil && act != actKeep {
+		d.forgetFailure(c.Name)
+	}
+	return err
+}
+
+func (d *Driver) doStep(ctx context.Context, c model.Container, act action, why string, st step, ex *container.Summary, held map[string]string, inAssignment map[string]bool,
+	dirs map[string]string, files map[string]fileSet, managedNets map[string]bool, stopped *bool, event func(string, ...any)) error {
+	if act == actKeep || act == actStart {
+		if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
+			return err
+		}
+	}
+	if act == actKeep {
+		return nil
+	}
+	var deps []string
+	for _, dep := range c.DependsOn {
+		if prior, ok := held[dep]; ok {
+			if prior == "" {
+				continue // there is none to wait for: it was not created
+			}
+			dep = prior // it runs under its old name
+		} else if !inAssignment[dep] {
+			continue
+		}
+		deps = append(deps, dep)
+	}
+	if err := d.waitReady(ctx, c.Name, deps); err != nil {
+		return &containerErr{c.Name, err}
+	}
+	switch act {
+	case actStart:
+		if _, err := d.cli.ContainerStart(ctx, ex.ID, client.ContainerStartOptions{}); err != nil {
+			return &containerErr{c.Name, fmt.Errorf("start: %w", err)}
+		}
+		event("started container %s (was %s)", c.Name, ex.State)
+	case actRecreate:
+		if st.roll {
+			return d.roll(ctx, c, *ex, dirs, files[c.Name], event)
+		}
+		// Tried again only by a new deploy, should it fail: each try
+		// stops what runs for a moment.
+		*stopped = ex.State == container.StateRunning
+		if err := d.replaceStopFirst(ctx, c, *ex, dirs, files[c.Name], event); err != nil {
+			return err
+		}
+		event("recreated container %s stop-first (%s; %s)", c.Name, why, st.mode)
+	case actCreate:
+		id, err := d.create(ctx, c, dirs, files[c.Name], 0)
+		if err != nil {
+			if id != "" {
+				// A new container that can't start is not kept: its app
+				// has nothing of it.
+				uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				d.removeContainer(uctx, id)
+				cancel()
+			}
+			return &containerErr{c.Name, err}
+		}
+		event("created container %s", c.Name)
+	}
 	return nil
 }
 
@@ -1957,7 +2068,8 @@ func (d *Driver) waitReady(ctx context.Context, name string, deps []string) erro
 	if poll <= 0 {
 		poll = 500 * time.Millisecond
 	}
-	deadline := time.Now().Add(wait)
+	clk := d.clk()
+	deadline := clk.Now().Add(wait)
 	for _, dep := range deps {
 		for {
 			ok, state, err := d.ready(ctx, dep)
@@ -1967,13 +2079,15 @@ func (d *Driver) waitReady(ctx context.Context, name string, deps []string) erro
 			if ok {
 				break
 			}
-			if time.Now().After(deadline) {
+			if clk.Now().After(deadline) {
 				return fmt.Errorf("dependency %s not ready after %v (%s)", dep, wait, state)
 			}
+			t := clk.NewTimer(poll)
 			select {
 			case <-ctx.Done():
+				t.Stop()
 				return ctx.Err()
-			case <-time.After(poll):
+			case <-t.C():
 			}
 		}
 	}

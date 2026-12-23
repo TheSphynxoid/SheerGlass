@@ -428,3 +428,101 @@ func TestEndOfAWaitWakes(t *testing.T) {
 		})
 	}
 }
+
+// appImage is a container of app (of org) with the image ref.
+func appImage(name, org, app, ref string) model.Container {
+	return model.Container{Name: name, Image: ref,
+		Labels: map[string]string{resolve.LabelOrg: org, resolve.LabelApp: app, resolve.LabelDeployment: "d1"}}
+}
+
+// drain gives up every pull d has, moving clk on, so that the test's
+// registry closes.
+func drain(t *testing.T, d *Driver, clk *clock.Fake) {
+	t.Helper()
+	busy := func() bool {
+		j := d.jobs()
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		return j.nrun > 0 || len(j.queue) > 0
+	}
+	for busy() {
+		testwait.For(t, "a pull's check", func() bool { return clk.Waiting() > 0 || !busy() })
+		clk.Advance(pullCheckEvery)
+	}
+}
+
+// startedFor reports whether ref's job runs, and on whose share.
+func startedFor(d *Driver, ref string) (bool, string) {
+	j := d.jobs()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	job := j.byRef[ref]
+	if job == nil || !job.started {
+		return false, ""
+	}
+	return true, job.owner
+}
+
+// stuckApp is app's containers (of org), each with an image of its own
+// that never comes, n of them, and the refs.
+func stuckApp(org, app string, n int) ([]model.Container, []string) {
+	var cs []model.Container
+	var refs []string
+	for i := range n {
+		ref := fmt.Sprintf("registry.lan/%s%d:1", app, i)
+		refs = append(refs, ref)
+		cs = append(cs, appImage(fmt.Sprintf("%s-%d", app, i), org, app, ref))
+	}
+	return cs, refs
+}
+
+// One app never takes every slot, and an image that an app's queue holds,
+// asked for by another organisation too, is pulled at once on that
+// organisation's share: never after the first asker's queue.
+func TestOneAppLeavesOthersASlot(t *testing.T) {
+	shop, stuck := stuckApp("erin", "shop", 5)
+	stuck = append(stuck, "registry.lan/common:1")
+	shop = append(shop, appImage("shop-common", "erin", "shop", "registry.lan/common:1"))
+	d, clk, pulls := silentRegistry(t, stuck...)
+	defer drain(t, d, clk)
+	d.imagesFor(context.Background(), shop)
+	testwait.For(t, "shop's pulls", func() bool { return pulls.Load() == PullParallel-1 })
+	if on, _ := startedFor(d, "registry.lan/common:1"); on {
+		t.Fatal("common:1 started before shop's queue")
+	}
+	d.imagesFor(context.Background(), []model.Container{appImage("crm-web", "acme", "crm", "registry.lan/common:1")})
+	testwait.For(t, "common:1's pull", func() bool { return pulls.Load() == PullParallel })
+	if on, owner := startedFor(d, "registry.lan/common:1"); !on || owner != "acme" {
+		t.Errorf("common:1 started %v on %q's share, want acme's", on, owner)
+	}
+}
+
+// While another app waits, an app that has a slot gets no second one: the
+// slot a pull of shop's leaves goes to crm, of another organisation, and
+// the next, of blog's, to blog.
+func TestAppWithASlotLetsOthersFirst(t *testing.T) {
+	shop, stuck := stuckApp("erin", "shop", 5)
+	blog, blogRefs := stuckApp("erin", "blog", 2)
+	crm, crmRefs := stuckApp("acme", "crm", 2)
+	d, clk, pulls := silentRegistry(t, slices.Concat(stuck, blogRefs, crmRefs)...)
+	defer drain(t, d, clk)
+	d.imagesFor(context.Background(), shop)
+	testwait.For(t, "shop's pulls", func() bool { return pulls.Load() == PullParallel-1 })
+	d.imagesFor(context.Background(), blog)
+	testwait.For(t, "blog's pull", func() bool { return pulls.Load() == PullParallel })
+	d.imagesFor(context.Background(), crm)
+	// shop's two pulls are given up; their slots go to crm and blog.
+	for pulls.Load() < PullParallel+2 {
+		testwait.For(t, "a pull's check", func() bool { return clk.Waiting() > 0 || pulls.Load() >= PullParallel+2 })
+		if pulls.Load() < PullParallel+2 {
+			clk.Advance(pullCheckEvery)
+		}
+	}
+	j := d.jobs()
+	j.mu.Lock()
+	apps := maps.Clone(j.runningApp)
+	j.mu.Unlock()
+	if apps[pullKey(crm[0])] != 1 || apps[pullKey(shop[0])] > 1 {
+		t.Errorf("running %v: crm waits while shop holds two slots", apps)
+	}
+}

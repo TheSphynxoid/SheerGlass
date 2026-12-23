@@ -58,7 +58,7 @@ var reasonSamples = map[string][]string{
 	"image being pulled":             {"the image registry.example.net/shop:2 is being pulled"},
 	"app waits for an image":         {"another container of its app waits for its image"},
 	"network kept for a waiting app": {"its network sg-erin-shop-default is kept as it is while an app on it waits for its image"},
-	"registry not reached": {"pull image registry.example.net/shop:2: the registry registry.example.net: nothing is sent there: its address 10.99.0.5 is in a range a network on the node pins",
+	"registry not reached": {"pull image registry.example.net/shop:2: the registry registry.example.net: nothing is sent there: its address 10.99.0.5 is in the range of a network on the node",
 		"image registry.example.net/shop:2: the registry registry.example.net: nothing is sent there: it can't be resolved, and a network on the node pins a range",
 		"pull image nginx:1: docker's registry mirrors: nothing is sent there: they can't be read"},
 	"network kept for a held app": {"not applied: its network sg-edge is kept as it is, as an app held back runs on it"},
