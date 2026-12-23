@@ -284,6 +284,7 @@ func (s *Store) end(ctx context.Context, cookie, action string) error {
 
 // DeleteAll ends every session of account, in every organisation, denies
 // the codes it approved that no agent redeemed yet (store.DenyApprovedCodes),
+// deletes the open invites it made (store.RevokeAccountInvites),
 // and audits ui.sign_out_all in the log of each organisation that had a
 // session (and in org, the one the caller acts in, whose own session counts)
 // with the number ended there, and in org's the approvals denied. name is
@@ -308,13 +309,19 @@ func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error 
 		if err != nil {
 			return err
 		}
+		// And the invites the account made: whoever held a session may
+		// have handed them out.
+		invs, err := tx.RevokeAccountInvites(ctx, account)
+		if err != nil {
+			return err
+		}
 		if !slices.Contains(orgs, org) {
 			orgs = append(orgs, org)
 		}
 		for _, o := range orgs {
 			data := map[string]any{"sessions": counts[o]}
 			if o == org {
-				data["approvals_denied"] = denied
+				data["approvals_denied"], data["invites_revoked"] = denied, invs
 			}
 			if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: o, Actor: name, Action: "ui.sign_out_all", Target: o,
 				Data: data}); err != nil {
@@ -330,7 +337,8 @@ func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error 
 }
 
 // SetOrg moves the session cookie names to org and audits ui.switch_org in
-// it. The caller has checked that the session's account is a member of org
+// it. The session has proved its person no more (its proof and its
+// re-authentication end): a code or a new sign-in proves it again. The caller has checked that the session's account is a member of org
 // (the request after it is refused otherwise: a session's actor is its
 // account's membership of its org). An unknown cookie is ErrNoSession.
 func (s *Store) SetOrg(ctx context.Context, cookie, org, name string) error {

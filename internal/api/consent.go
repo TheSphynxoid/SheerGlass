@@ -353,6 +353,17 @@ func (s *Service) checkConsent(ctx context.Context, a Actor, asked, askedApps []
 	return out, nil
 }
 
+// consentProof asks a's web session for a recent proof (needProof) when
+// the access consented to reaches a secret's value.
+func (s *Service) consentProof(ctx context.Context, a Actor, got consented) error {
+	for _, sc := range got.scopes {
+		if scopesReadSecrets([]Scope{Scope(sc)}) {
+			return s.needProof(ctx, a)
+		}
+	}
+	return nil
+}
+
 // auditConsent records a's consent (approved or denied) to client, in
 // org, inside tx: the client, the flow, and for an approval the scopes,
 // the apps (when limited to apps) and the lifetime. Never a code.
@@ -416,6 +427,9 @@ func (s *Service) ConsentDevice(ctx context.Context, a Actor, userCode string, c
 	}
 	got, err := s.checkConsent(ctx, a, code.Scopes, resourceApps(code.Resource), c)
 	if err != nil {
+		return err
+	}
+	if err := s.consentProof(ctx, a, got); err != nil {
 		return err
 	}
 	err = s.st.Tx(ctx, func(tx *store.Store) error {
@@ -630,6 +644,9 @@ func (s *Service) ConsentCode(ctx context.Context, a Actor, req AuthorizeRequest
 	}
 	got, err := s.checkConsent(ctx, a, chk.scopes, chk.apps, c)
 	if err != nil {
+		return "", err
+	}
+	if err := s.consentProof(ctx, a, got); err != nil {
 		return "", err
 	}
 	raw, err := newToken()

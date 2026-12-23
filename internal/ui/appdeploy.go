@@ -399,6 +399,9 @@ func (u *UI) startRun(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	var info api.RunInfo
 	if err == nil {
+		err = u.proveTyped(r, q)
+	}
+	if err == nil {
 		info, err = u.svc.StartRun(r.Context(), u.actor(q), app, req)
 	}
 	if err != nil {
@@ -490,7 +493,10 @@ func (u *UI) copyOut(w http.ResponseWriter, r *http.Request, q *request) {
 		_ = rc.Flush()
 		started = true
 	}
-	err := u.svc.CopyOut(r.Context(), u.actor(q), app, volume, p, 0, api.FlushWriter(w, copyIdle), setKind)
+	err := u.proveTyped(r, q)
+	if err == nil {
+		err = u.svc.CopyOut(r.Context(), u.actor(q), app, volume, p, 0, api.FlushWriter(w, copyIdle), setKind)
+	}
 	switch {
 	case err == nil:
 	case started:

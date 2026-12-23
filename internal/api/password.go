@@ -97,6 +97,7 @@ type (
 // ends (a sign-in token is one ownSignIn would take, or one named so and
 // made after its records were read: a token made by hand before that
 // prefix was refused stays); its agents' grants end unless KeepGrants;
+// the open invites it made, in every organisation and of none, end;
 // and account.password_changed goes to the platform log and to each
 // organisation the account is a member of. The tokens the account made
 // stay and are counted. Then, when the account has a verified address, a
@@ -211,6 +212,11 @@ func (s *Service) ChangePassword(ctx context.Context, a Actor, req ChangePasswor
 		if err := endGrants(ctx, tx, acc.ID, req.KeepGrants, &out); err != nil {
 			return err
 		}
+		// Whoever knew the old password may have handed out invites.
+		invs, err := tx.RevokeAccountInvites(ctx, acc.ID)
+		if err != nil {
+			return err
+		}
 		ms, err := tx.Memberships(ctx, acc.ID)
 		if err != nil {
 			return err
@@ -218,7 +224,7 @@ func (s *Service) ChangePassword(ctx context.Context, a Actor, req ChangePasswor
 		lg := s.log.In(tx)
 		if _, err := lg.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.password_changed", Target: acc.Name,
 			Data: map[string]any{"sessions_ended": out.SessionsEnded, "sign_in_tokens_ended": out.SignInTokensEnded,
-				"grants_ended": len(out.GrantsEnded), "grants_kept": out.GrantsKept, "tokens_kept": out.TokensKept}}); err != nil {
+				"grants_ended": len(out.GrantsEnded), "grants_kept": out.GrantsKept, "tokens_kept": out.TokensKept, "invites_revoked": invs}}); err != nil {
 			return err
 		}
 		for _, m := range ms {

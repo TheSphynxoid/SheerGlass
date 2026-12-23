@@ -80,7 +80,7 @@ func (u *UI) membersPageWith(w http.ResponseWriter, r *http.Request, q *request,
 	p := pages.MembersProps{
 		Layout: u.shell(r, q, "Members", "members"), CSRF: q.csrf(),
 		Roles: roleNames(allRoles), Manage: q.actor.Holds(authz.MembersManage),
-		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n, Apps: appNames(apps),
+		InviteRoles: inviteRoles(q.actor), Invite: inv, Notice: n, Apps: appNames(apps), Proved: u.proved(q),
 	}
 	// One row per binding; the page groups them by person.
 	for _, m := range ms {
@@ -168,6 +168,9 @@ func (u *UI) setMemberAccess(w http.ResponseWriter, r *http.Request, q *request)
 	apps, err := scopeForm(r)
 	var ch api.MemberChange
 	if err == nil {
+		err = u.proveTyped(r, q)
+	}
+	if err == nil {
 		ch, err = u.svc.SetMemberAccess(r.Context(), u.actor(q), account, api.AccessRequest{Role: role, Apps: apps})
 	}
 	if err != nil {
@@ -243,6 +246,9 @@ func (u *UI) makeInvite(w http.ResponseWriter, r *http.Request, q *request) {
 	role := api.Role(formValue(r, "role"))
 	apps, err := scopeForm(r)
 	var code string
+	if err == nil {
+		err = u.proveTyped(r, q)
+	}
 	if err == nil {
 		code, err = u.svc.CreateInvite(r.Context(), u.actor(q), api.InviteRequest{Role: role, Apps: apps})
 	}

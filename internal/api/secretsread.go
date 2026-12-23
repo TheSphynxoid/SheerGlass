@@ -15,15 +15,41 @@ import (
 )
 
 // SecretsProofFor is how long a web session's proof of its person (its
-// sign-in, or an authenticator code entered since) lets it read secrets'
-// values, and query a database: past it the web UI asks for a code again. An
-// API token is a credential of its own and is not asked.
+// sign-in, or an authenticator code entered since) lets it reach secrets'
+// values: past it the web UI asks for a code again. An API token is a
+// credential of its own and is not asked.
+//
+// What the proof covers is every way a web session reaches a value: showing
+// one (RevealSecret), downloading them (ExportSecrets), querying a database
+// (DBQuery), a run given secrets (StartRun) and reading the output of a run
+// that needs secrets.read (RunOutput), copying out of a volume (CopyOut),
+// and making what could read them on its own: a token, an integration token
+// or an agent's access with a scope that carries secrets.read (CreateToken,
+// ConsentDevice, ConsentCode), and an invite or a role that does
+// (CreateInvite, SetMemberAccess). docs/install.md lists them, and what the
+// proof does not cover.
 const SecretsProofFor = 15 * time.Minute
 
 // ErrProofNeeded is the refusal of a web session that proved its person
 // longer ago than SecretsProofFor: the web UI asks for an authenticator code.
 var ErrProofNeeded = &ServiceError{Kind: KindForbidden,
-	Message: "forbidden: enter a code from your authenticator first: reading a secret's value needs a sign-in or a code within the last 15 minutes"}
+	Message: "forbidden: enter a code from your authenticator first: reading a secret's value, or what leads to one, needs a sign-in or a code within the last 15 minutes"}
+
+// readsSecrets reports whether perms reach a secret's value: a token, an
+// agent's access, an invite or a role that holds them needs, from a web
+// session, a recent proof (needProof).
+func readsSecrets(perms authz.Set) bool { return perms.Has(authz.SecretsRead) }
+
+// scopesReadSecrets reports whether a token or a grant with scopes would
+// reach a secret's value.
+func scopesReadSecrets(scopes []Scope) bool {
+	for _, sc := range scopes {
+		if readsSecrets(scopeNeeds(sc)) {
+			return true
+		}
+	}
+	return false
+}
 
 // needProof refuses (ErrProofNeeded) a's web session unless it proved its
 // person within SecretsProofFor. A caller that is no web session (a token)

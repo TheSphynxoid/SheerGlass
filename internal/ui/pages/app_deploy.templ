@@ -222,6 +222,7 @@ templ RunDialog(p AppProps) {
 						</label>
 					}
 				</fieldset>
+				@ProofField(p.Actions.ProvedUntil != "", false)
 			}
 			<label class="field">
 				<span class="label">Timeout (empty: 1h, at most 24h)</span>
@@ -399,6 +400,7 @@ templ copyDialog(p AppProps, i int, res ResourceRow) {
 				<span class="label">Path in the volume (empty: all of it)</span>
 				<input class="input" type="text" name="path" autocomplete="off" spellcheck="false" placeholder="uploads/2026"/>
 			</label>
+			@ProofField(p.Actions.ProvedUntil != "", true)
 			@components.DialogButtons(resourceDialog(i, "copy")) {
 				<button type="submit" class="btn btn-primary">Download</button>
 			}

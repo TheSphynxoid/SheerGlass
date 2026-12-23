@@ -301,3 +301,35 @@ func TestAuditHeadDownloadLogsNothing(t *testing.T) {
 		t.Errorf("a download logged %q", s)
 	}
 }
+
+// A page cut by size, before it holds a page's worth of entries, still
+// links to the older ones, in the organisation's log and the platform's.
+func TestAuditPageCutBySizeLinksOlder(t *testing.T) {
+	f := newSecretsFixture(t)
+	big := strings.Repeat("b", 3<<20)
+	for _, o := range []string{fixtureOrg, api.PlatformSessionOrg} {
+		for _, e := range []audit.Entry{
+			{OrgID: o, Actor: "owner", Action: "pg.small", Target: "galerie"},
+			{OrgID: o, Actor: "owner", Action: "pg.big", Target: "galerie", Data: map[string]any{"names": big}},
+			{OrgID: o, Actor: "owner", Action: "pg.big", Target: "galerie", Data: map[string]any{"names": big}},
+		} {
+			if _, err := f.log.Append(audit.WithSource(context.Background(), "ui"), e); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, page := range []string{"/audit?source=ui", "/platform/audit?actor=owner"} {
+		b, seen := getPage(t, f, page), 0
+		for !strings.Contains(b, "pg.small") {
+			if seen++; seen > 3 {
+				t.Fatalf("%s: pg.small not reached", page)
+			}
+			i := strings.Index(b, "Older than #")
+			if i < 0 {
+				t.Fatalf("%s: a page cut by size has no older link", page)
+			}
+			rest := b[strings.LastIndex(b[:i], `href="`)+len(`href="`):]
+			b = getPage(t, f, html.UnescapeString(rest[:strings.Index(rest, `"`)]))
+		}
+	}
+}

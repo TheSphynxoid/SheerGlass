@@ -422,3 +422,62 @@ func TestSignedInIsProved(t *testing.T) {
 		t.Errorf("switched session = %+v, %v; want never proved", sess, err)
 	}
 }
+
+// Moving a session to another organisation ends its proof: the session has
+// proved nothing there yet.
+func TestSwitchEndsTheProof(t *testing.T) {
+	s, _, _, _ := newStore(t)
+	ctx := context.Background()
+	cookie, err := s.SignedIn(ctx, org, "acc-dana", "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess, err := s.Lookup(ctx, cookie); err != nil || sess.ProvedAt.IsZero() {
+		t.Fatalf("signed-in session = %+v, %v; want proved", sess, err)
+	}
+	if err := s.SetOrg(ctx, cookie, "other", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.Lookup(ctx, cookie)
+	if err != nil || sess.Org != "other" || !sess.ProvedAt.IsZero() || !sess.ReauthAt.IsZero() {
+		t.Errorf("switched session = %+v, %v; want in other and never proved", sess, err)
+	}
+}
+
+// Signing out everywhere ends the invites the account made, in every
+// organisation and of none, and nobody else's.
+func TestDeleteAllEndsTheAccountsInvites(t *testing.T) {
+	s, st, _, _ := newStore(t)
+	ctx := context.Background()
+	if _, err := s.Create(ctx, org, "acc-dana", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(time.Hour)
+	for _, inv := range []store.Invite{
+		{Hash: "h1", OrgID: org, Role: "owner", CreatedBy: "acc-dana", ExpiresAt: exp},
+		{Hash: "h2", OrgID: org, Role: "viewer", CreatedBy: "acc-eli", ExpiresAt: exp},
+	} {
+		if err := st.For(store.NewScope(org, store.AppSet{All: true})).PutInvite(ctx, inv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.PutPlatformInvite(ctx, store.Invite{Hash: "h3", Operator: true, CreatedBy: "acc-dana", ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAll(ctx, org, "acc-dana", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	count := func(by string) int {
+		var n int
+		if err := store.Unscoped(st, "test").QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE created_by=?`, by).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count("acc-dana"); n != 0 {
+		t.Errorf("%d invites of the account outlived signing out everywhere", n)
+	}
+	if n := count("acc-eli"); n != 1 {
+		t.Errorf("somebody else's invites: %d, want 1", n)
+	}
+}

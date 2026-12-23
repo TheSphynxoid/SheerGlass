@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -157,7 +159,7 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.PendingEnv["PGOPTIONS"] != readOnlyOptions || row.PendingEnv["PGHOST"] != "db" || row.PendingEnv["PGUSER"] != "galerie" ||
+	if !strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) || row.PendingEnv["PGHOST"] != "db" || row.PendingEnv["PGUSER"] != "galerie" ||
 		row.PendingEnv["PGDATABASE"] != "galerie" || row.PendingEnv[querySQLEnv] != sql {
 		t.Errorf("env %v", row.PendingEnv)
 	}
@@ -185,7 +187,7 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row, _ := allApps(f.st, org).Run(ctx, info.ID); row.PendingEnv["PGOPTIONS"] != "" {
+	if row, _ := allApps(f.st, org).Run(ctx, info.ID); strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) {
 		t.Errorf("a query that may write is read-only: %v", row.PendingEnv)
 	}
 	for _, c := range []struct {
@@ -258,5 +260,175 @@ func TestDBQueryOutputNeedsSecretsRead(t *testing.T) {
 		if strings.Contains(toJSON(t, v), "marker-sql") {
 			t.Errorf("the SQL is shown: %s", toJSON(t, v))
 		}
+	}
+}
+
+// Every way a web session reaches a secret's value asks for the proof: a run
+// given secrets, the output of a run that needs secrets.read, a copy out of
+// a volume, and making a token, an agent's access, an invite or a role that
+// would read the values on its own. What leads to none does not, and a token
+// is never asked.
+func TestEveryWayToASecretNeedsTheProof(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	if _, err := w.f.owner.Deploy(ctx, "galerie", galerieSpec(t), galerieImages); err != nil {
+		t.Fatal(err)
+	}
+	markDone(t, w.f, "galerie")
+	if err := w.f.vault.Set(ctx, allApps(w.f.st, org), "galerie", "EXTRA", runExtraSecret, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	memberActor(t, w.f.st, org, "milo", RoleViewer)
+	if err := w.f.st.PutOAuthClient(ctx, store.OAuthClient{ID: "mcp-client", Name: "An MCP client",
+		RedirectURIs: []string{"http://127.0.0.1/cb"}}); err != nil {
+		t.Fatal(err)
+	}
+	devices := 0
+	ui := w.actorUI
+	ui.Access = testAccess(org, w.id, RoleOwner)
+	run := RunRequest{Service: "api", Command: []string{"printenv", "EXTRA"}, Secrets: []string{"EXTRA"}}
+	paths := map[string]func(Actor) error{
+		"a run given secrets": func(a Actor) error { _, err := w.svc.StartRun(ctx, a, "galerie", run); return err },
+		"a token with the secrets scope": func(a Actor) error {
+			_, err := w.svc.CreateToken(ctx, a, TokenRequest{Name: "s", Scopes: []Scope{ScopeSecrets}})
+			return err
+		},
+		"a token with the admin scope": func(a Actor) error {
+			_, err := w.svc.CreateToken(ctx, a, TokenRequest{Name: "ad", Scopes: []Scope{ScopeRead, ScopeAdmin}})
+			return err
+		},
+		"an integration token with the secrets scope": func(a Actor) error {
+			_, err := w.svc.CreateToken(ctx, a, TokenRequest{Name: "ci-s", Scopes: []Scope{ScopeSecrets}, Integration: true})
+			return err
+		},
+		"an invite as owner": func(a Actor) error { _, err := w.svc.CreateInvite(ctx, a, InviteRequest{Role: RoleOwner}); return err },
+		"an invite as admin": func(a Actor) error { _, err := w.svc.CreateInvite(ctx, a, InviteRequest{Role: RoleAdmin}); return err },
+		"a role that reads secrets": func(a Actor) error {
+			_, err := w.svc.SetMemberAccess(ctx, a, "milo", AccessRequest{Role: RoleAdmin})
+			return err
+		},
+		"an agent's access with the secrets scope": func(a Actor) error {
+			devices++
+			user := fmt.Sprintf("BCDFGHJ%c", 'K'+rune(devices%10))
+			if err := w.f.st.PutCode(ctx, store.OAuthCode{Hash: fmt.Sprintf("dev-%d", devices), Kind: "device", UserCodeHash: userCodeHash(user),
+				ClientID: "mcp-client", Scopes: []string{"secrets"}, State: "pending", ExpiresAt: w.clock.Now().Add(deviceTTL)}); err != nil {
+				t.Fatal(err)
+			}
+			pub := WithClientAddr(WithPublic(ctx), netip.MustParseAddr("203.0.113.9"))
+			return w.svc.ConsentDevice(pub, a, user, Consent{Org: org, Scopes: []Scope{ScopeSecrets}, Lifetime: 8 * time.Hour, Approve: true})
+		},
+		"an agent's access by the authorisation flow": func(a Actor) error {
+			req := AuthorizeRequest{Issuer: testIssuer, ResponseType: "code", ClientID: "mcp-client", RedirectURI: "http://127.0.0.1/cb",
+				Scope: "secrets", State: "st", CodeChallenge: s256(testVerifier), CodeChallengeMethod: "S256"}
+			_, err := w.svc.ConsentCode(ctx, a, req, Consent{Org: org, Scopes: []Scope{ScopeSecrets}, Lifetime: 8 * time.Hour, Approve: true})
+			return err
+		},
+	}
+	free := map[string]func(Actor) error{
+		"a run given none": func(a Actor) error {
+			r := run
+			r.Secrets = nil
+			_, err := w.svc.StartRun(ctx, a, "galerie", r)
+			return err
+		},
+		"a read token": func(a Actor) error {
+			_, err := w.svc.CreateToken(ctx, a, TokenRequest{Name: "r", Scopes: []Scope{ScopeRead, ScopeDeploy}})
+			return err
+		},
+		"an invite as deployer": func(a Actor) error {
+			_, err := w.svc.CreateInvite(ctx, a, InviteRequest{Role: RoleDeployer})
+			return err
+		},
+		"a role that reads none": func(a Actor) error {
+			_, err := w.svc.SetMemberAccess(ctx, a, "milo", AccessRequest{Role: RoleDeployer})
+			return err
+		},
+	}
+	for what, do := range paths {
+		if err := do(ui); !errors.Is(err, ErrProofNeeded) {
+			t.Errorf("%s from an unproved session = %v, want the proof asked for", what, err)
+		}
+	}
+	for what, do := range free {
+		if err := do(ui); err != nil {
+			t.Errorf("%s from an unproved session = %v, want it done", what, err)
+		}
+	}
+	var buf bytes.Buffer
+	if err := w.svc.CopyOut(ctx, ui, "galerie", "uploads", ".", 0, &buf, func(string) {}); !errors.Is(err, ErrProofNeeded) {
+		t.Errorf("a copy out of a volume from an unproved session = %v, want the proof asked for", err)
+	}
+
+	// Proved, the same go through; a token is never asked.
+	if err := w.svc.Reauthenticate(ctx, ui, ui.SessionHash, w.code()); err != nil {
+		t.Fatal(err)
+	}
+	for what, do := range paths {
+		if err := do(ui); errors.Is(err, ErrProofNeeded) {
+			t.Errorf("%s from a proved session = %v", what, err)
+		}
+	}
+	info, err := w.svc.StartRun(ctx, ui, "galerie", run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.svc.RunOutput(ctx, ui, info.ID, 0, 0); err != nil {
+		t.Errorf("the run's output from a proved session = %v", err)
+	}
+	w.clock.Add(SecretsProofFor + time.Minute)
+	if _, err := w.svc.RunOutput(ctx, ui, info.ID, 0, 0); !errors.Is(err, ErrProofNeeded) {
+		t.Errorf("the output of a run given secrets, past the proof = %v, want the proof asked for", err)
+	}
+	if _, err := w.svc.RunOutput(ctx, w.actorA, info.ID, 0, 0); err != nil {
+		t.Errorf("the output by a token = %v", err)
+	}
+	if _, err := w.svc.StartRun(ctx, w.actorA, "galerie", run); err != nil {
+		t.Errorf("a run given secrets by a token = %v", err)
+	}
+	if _, err := w.svc.CreateToken(ctx, w.actorA, TokenRequest{Name: "s2", Scopes: []Scope{ScopeSecrets}}); err != nil {
+		t.Errorf("a secrets token made by a token = %v", err)
+	}
+}
+
+// A query's session logs no statement text, and its statements end with the
+// run's time: what the server logs of it, and what it runs after the run was
+// stopped or timed out, is none of the SQL.
+func TestDBQuerySessionOptions(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		req  DBQueryRequest
+		want []string
+		not  []string
+	}{
+		{DBQueryRequest{SQL: "select 1"}, []string{readOnlyOptions, "-c statement_timeout=3570000", "-c idle_in_transaction_session_timeout=3570000"}, nil},
+		{DBQueryRequest{SQL: "select 1", Write: true, Timeout: "20s"}, []string{"-c statement_timeout=18000", "-c idle_in_transaction_session_timeout=18000"}, []string{readOnlyOptions}},
+	} {
+		info, err := f.owner.DBQuery(ctx, "galerie", c.req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := allApps(f.st, org).Run(ctx, info.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := row.PendingEnv["PGOPTIONS"]
+		for _, w := range append(c.want, "-c log_statement=none", "-c log_min_error_statement=panic", "-c log_min_messages=panic",
+			"-c log_min_duration_statement=-1", "-c client_connection_check_interval=1000") {
+			if !strings.Contains(opts, w) {
+				t.Errorf("%+v: PGOPTIONS %q lack %q", c.req, opts, w)
+			}
+		}
+		for _, n := range c.not {
+			if strings.Contains(opts, n) {
+				t.Errorf("%+v: PGOPTIONS %q hold %q", c.req, opts, n)
+			}
+		}
+	}
+	if got := queryOptions(false, time.Minute, "13"); strings.Contains(got, "client_connection_check_interval") {
+		t.Errorf("postgres 13 knows no client_connection_check_interval, yet %q", got)
 	}
 }

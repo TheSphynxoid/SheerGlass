@@ -177,8 +177,8 @@
       "id": "SG-2026-018",
       "severity": "high",
       "title": "An invite outlived its maker's right to make it",
-      "allows": "An invite stayed valid after its maker was removed from the organisation, lost the role or permission needed to give it, or (for an operator invite) lost the operator flag. Whoever held the link could still join with what it gave, and pending invites could be neither listed nor revoked.",
-      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, after removing a member or lowering a role, remove any account that joined since by an invite of theirs, and ask the person who made each open invite whether it should stand.",
+      "allows": "An invite stayed valid after its maker was removed from the organisation, lost the role or permission needed to give it, lost the operator flag (for an operator invite), or had their account recovered (authenticator reset or replaced, password changed, every session ended). Whoever held the link could still join with what it gave, and pending invites could be neither listed nor revoked.",
+      "do": "Upgrade to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. Until then, after removing a member, lowering a role or recovering an account, remove any account that joined since by an invite of theirs, and ask the person who made each open invite whether it should stand.",
       "affected": [{"from": "v0.8.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"

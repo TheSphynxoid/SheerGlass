@@ -44,7 +44,11 @@ release you know. The whole story of a release is in
   approval. Audited as `secrets.export`, with the names. In the web UI, the
   app's secrets page shows a value on request and downloads the `.env` file,
   for a browser session signed in, or given an authenticator code, within the
-  last 15 minutes.
+  last 15 minutes. The same proof is asked in the web UI of all else that
+  leads to a value: a run given secrets and the output of such a run or of a
+  query, a copy out of a volume, and a token, an agent's access, an invite or
+  a role that reads secrets (see "The proof of who you are" in
+  docs/install.md). A switch of organisation ends it. A token is never asked.
 - New: `sheerglass db query <app> [resource] [--write] -- "SQL"` runs psql
   beside one of the app's postgres resources and prints its output, as a run.
   It runs as the database's owner (a superuser). Read-only by default unless
@@ -52,14 +56,20 @@ release you know. The whole story of a release is in
   that begins with a backslash (a psql command) is refused. It needs
   `secrets.read` and `deploy`; an agent's query is always held for approval,
   and the audit log keeps the SQL's fingerprint, never its text, also for a
-  held query. In the web UI: Query… on the app's resources page.
+  held query. The database logs none of the query's SQL, and its statements
+  end before `--timeout`, or when the run is stopped (postgres 14 and newer);
+  a commit that went through before stays. In the web UI: Query… on the app's
+  resources page.
 - New: `sheerglass invites` lists the open invites (never their codes) and
   `sheerglass invites revoke <id>` revokes one; `--platform` does the same for
   operator invites (operators). An invite is void once its maker is no longer
   a member, no longer holds the role or permission it needed to make it, or
   (an operator invite) is no longer an operator: accepting it answers as an
   unknown code does. Removing a member or changing their access says how many
-  invites it ended (`invites_revoked`).
+  invites it ended (`invites_revoked`). A reset or a replacement of a person's
+  authenticator, a change of their password and signing out everywhere end
+  every open invite they made, in every organisation: make again those that
+  should stand.
 - The audit log can't be rewritten unseen: each organisation's log is signed by
   a key of the box that moves on, the server checks it, and an operator is
   alerted when it doesn't check out. New: `sheerglass audit verify` (checks the
@@ -313,7 +323,9 @@ release you know. The whole story of a release is in
   then, and named on the operator's overview and in the audit log
   (`settings.save_again`): save it again. So is a stored `backup.schedule`
   that never fires or fires less than once a year, which a save now refuses:
-  the server starts, and that backup runs as the schedule says.
+  the server starts, and that backup runs as the schedule says; and a backup
+  target's repo URL with a port and an `@` in its path, which a save reads as
+  a password holding a `/`: write the `@` as `%40` when you save it again.
 - A node checks each network it keeps that pins an address range again at
   every apply. One whose range overlaps what the node uses now is kept as it
   is (nothing stops), and operators get `node.network_conflict` naming the

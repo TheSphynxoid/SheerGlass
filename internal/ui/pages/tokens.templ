@@ -59,6 +59,9 @@ type TokensProps struct {
 	Notice   *Notice
 	// NotRead is set when only what is shown once could be shown.
 	NotRead bool
+	// Proved is set while the session's proof of its person lasts: a
+	// token that reads secrets' values needs it (ProofField).
+	Proved bool
 }
 
 // rowDialog is the id of the i-th row's dialog of a list (kind) for action.
@@ -287,6 +290,7 @@ templ newTokenDialog(p TokensProps) {
 					}
 				</select>
 			</label>
+			@ProofField(p.Proved, false)
 			@components.DialogButtons("new-token") {
 				<button type="submit" class="btn btn-primary">
 					@components.Icon("key")

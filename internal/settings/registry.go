@@ -400,7 +400,7 @@ var registry = []Entry{
 			"It schedules only that backup: apps' volumes and databases follow the schedule in each app's spec.",
 	}, "", validSchedule, func(s *Snapshot, v string) { s.Backup.Schedule = v }),
 		typeDesc["string"], cronSyntax, "a schedule that never fires, or less than once a year"),
-	def(Entry{
+	keptIfStored(def(Entry{
 		Key: "backup.targets", Title: "Backup targets", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule,
 		Type: "list", Default: []config.TargetConf{},
 		Example: `[{"name": "offsite", "repo": "sftp:backup@example.com:/srv/restic", "password_secret": "RESTIC_OFFSITE_PASSWORD", "offbox": true}]`,
@@ -410,6 +410,7 @@ var registry = []Entry{
 			"Adding a target or changing its repo needs an operator, in every organisation: the nodes' backup agent runs against it. " +
 			"An s3:, b2:, azure:, gs: or swift: repository also needs its access keys in the environment of the server and the agents (see \"Keys for a cloud repository\" in docs/install.md).",
 	}, "a list of targets", validTargets, func(s *Snapshot, v []config.TargetConf) { s.Backup.Targets = v }),
+		"a list of targets", validStoredTargets, looseForm+", or a repo URL a save reads as a password holding /, ? or # (a port, then an @ in its path)"),
 	def(Entry{
 		Key: "backup.self_target", Title: "Control plane backup target", Group: GroupBackups, Scope: ScopeOrg, Apply: ApplyReschedule, System: true,
 		Type: "string", Default: "", Example: "offsite",

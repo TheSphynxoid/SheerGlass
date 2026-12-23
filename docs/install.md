@@ -742,20 +742,48 @@ Signing in starts a session in your first organisation (by name) in that
 browser; the password is not kept. A session ends after 12 hours without
 use, or 7 days after sign-in, whichever comes first. In the **Account**
 menu, **Sign out** ends this browser's session; **Sign out everywhere** ends every session of your
-account, in every organisation, and denies the access you approved for an
+account, in every organisation, denies the access you approved for an
 agent that has not taken it yet (and a sign-in under way at that moment gets
-no session). It leaves sign-in tokens and the access agents already hold:
+no session), and ends every open invite you made. It leaves sign-in tokens and the access agents already hold:
 changing the password ends those.
 
-Showing a secret's value, downloading an app's secrets as a `.env` file (its
-Env page) and querying a database (its Resources page) need a session that
-proved who you are within the last 15 minutes: the sign-in that started it, or
-a code from your authenticator entered there, which gives another 15. A
-session the organisation switch started has proved nothing yet, and a change
-of password ends the proof of the session it keeps. Wrong codes count toward
-your account's limits as a sign-in's do. Each value shown, download and query
-is in the audit log, by name (a query by a fingerprint of its SQL), never
-with a value.
+**The proof of who you are.** What leads to a secret's value from a web
+session needs a session that proved who you are within the last 15 minutes:
+the sign-in that started it, or a code from your authenticator entered there,
+which gives another 15. Switching organisation ends the proof (the session has
+proved nothing there yet), and a change of password ends the proof of the
+session it keeps. Past it, the form asks for a code, or the Env page takes
+one. Wrong codes count toward your account's limits as a sign-in's do. The
+proof covers, in the web UI:
+
+- showing a secret's value, and downloading an app's secrets as a `.env` file
+  (its Env page);
+- querying a database (its Resources page), and copying files out of a volume;
+- a run given secrets (Run a command, with a secret ticked), and reading the
+  output of a run whose env held secrets or of a database query;
+- making a token, an integration token or an agent's access whose scopes
+  include `secrets` or `admin`, which could read the values on their own;
+- an invite, or a role given to a member, that reads secrets (owner or admin).
+
+It doesn't cover:
+
+- a token's own use, and so the CLI and the API: a token is a credential of
+  its own, and is never asked;
+- what an app's own code does with its secrets: a deploy, a scheduled or
+  started job and a run given none still run with the service's env, so a
+  deployer's command or image can print or send it (its output then needs
+  `secrets.read` and, from the web UI, the proof);
+- approving an agent's request, which asks for a code of its own, within
+  5 minutes, whatever the proof.
+
+A query's own session logs none of its SQL, and its statements end before the
+run's timeout, or when the run is stopped (postgres 14 and newer); what other
+sessions and the server log can still name a statement (a deadlock's report, a
+crashed process), and a commit that went through before stays (see "Query a
+database" in docs/agents.md).
+
+Each value shown, download and query is in the audit log, by name (a query by
+a fingerprint of its SQL), never with a value.
 
 The **Account** page changes your password (**Change password**: the current
 one, a code from your authenticator and the new one, twice), as
@@ -763,7 +791,8 @@ one, a code from your authenticator and the new one, twice), as
 (at least 12 characters) and differs from the current one. A change ends your
 other sessions and sign-in tokens, in every organisation, and the access you
 granted agents (they ask you again), unless you tick **Keep the access I
-granted agents** (`--keep-grants`). It keeps this session and the API tokens
+granted agents** (`--keep-grants`). Every open invite you made ends too, in
+every organisation. It keeps this session and the API tokens
 you created: review those on the Tokens page (`sheerglass tokens`) when the
 password was known to someone. Your verified address gets a mail
 saying the password was changed, and each of your organisations finds
@@ -3447,8 +3476,11 @@ is a minor release with a migration. What to do and expect, in order:
 - **Docker 25 or newer** on every node, as since v0.18.1.
 - **Settings saved in a form a save now refuses:** a release before v0.20.0
   took a JSON key in another case than its field's (`CPUs` for `cpus`), or
-  given twice, and kept the last, and a `backup.schedule` that never fires
-  (the 30th of February) or fires less than once a year. Such a stored value
+  given twice, and kept the last, a `backup.schedule` that never fires
+  (the 30th of February) or fires less than once a year, and a backup
+  target's repo URL with a port and an `@` in its path
+  (`rest:http://host:8000/alice@example.com/sg`), which a save reads as a
+  password holding a `/` (save it with the `@` written `%40`). Such a stored value
   is still used, read as
   that release read it, and the server starts; each start logs it, the first
   start that finds it writes `settings.save_again` to the organisation's audit

@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/TheSphynxoid/sheerglass/internal/audit"
 	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
@@ -147,4 +150,78 @@ func TestInvitesEndWithTheirMakersRights(t *testing.T) {
 		t.Errorf("a non-operator lists operator invites: %v", err)
 	}
 	_ = store.Invite{}
+}
+
+// putInvitesOf gives account an open invite in org, one in a second
+// organisation and an operator invite, and somebody else one in org.
+func putInvitesOf(t *testing.T, st *store.Store, account string, now time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	other, err := st.CreateOrg(ctx, "inv-"+account[:min(8, len(account))], "Invites")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := now.Add(InviteTTL)
+	for i, o := range []string{org, other.ID} {
+		if err := allApps(st, o).PutInvite(ctx, store.Invite{Hash: fmt.Sprintf("h-%s-%d", account, i), OrgID: o, Role: string(RoleOwner), CreatedBy: account, ExpiresAt: exp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.PutPlatformInvite(ctx, store.Invite{Hash: "h-op-" + account, Operator: true, CreatedBy: account, ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+	if err := allApps(st, org).PutInvite(ctx, store.Invite{Hash: "h-else-" + account, OrgID: org, Role: string(RoleViewer), CreatedBy: "somebody-else", ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// openInvitesBy counts the unused invites by.
+func openInvitesBy(t *testing.T, st *store.Store, by string) int {
+	t.Helper()
+	var n int
+	if err := store.Unscoped(st, "test").QueryRowContext(context.Background(),
+		`SELECT COUNT(*) FROM invites WHERE created_by=? AND used_at=0`, by).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Recovering an account ends every invite it made, in every organisation
+// and of none: a reset of its authenticator, a rotation of it and a change of
+// its password. Nobody else's goes.
+func TestAccountRecoveryEndsItsInvites(t *testing.T) {
+	ctx := context.Background()
+	ended := func(what string, st *store.Store, account string) {
+		t.Helper()
+		if n := openInvitesBy(t, st, account); n != 0 {
+			t.Errorf("%s: %d invites of the account still open", what, n)
+		}
+		if n := openInvitesBy(t, st, "somebody-else"); n != 1 {
+			t.Errorf("%s: %d of somebody else's invites open, want 1", what, n)
+		}
+	}
+
+	w := newRotateWorld(t)
+	dana := w.f.mustAccountID(t, "dana")
+	putInvitesOf(t, w.f.st, dana, w.clock.Now())
+	if err := w.svc.ResetTOTP(ctx, OwnerActor(org, audit.SourceCLI), "dana", "lost phone"); err != nil {
+		t.Fatal(err)
+	}
+	ended("a reset of the authenticator", w.f.st, dana)
+
+	w = newRotateWorld(t)
+	dana = w.f.mustAccountID(t, "dana")
+	putInvitesOf(t, w.f.st, dana, w.clock.Now())
+	next := w.startRotation(t, w.actorA)
+	if _, err := w.svc.ConfirmRotateTOTP(ctx, w.actorA, totpAt(next, w.clock.Now())); err != nil {
+		t.Fatal(err)
+	}
+	ended("a rotation of the authenticator", w.f.st, dana)
+
+	p := newPasswordWorld(t)
+	putInvitesOf(t, p.f.st, p.id, p.clock.Now())
+	if _, err := p.change(p.actorUI, danaPassword, p.code(), "Tr0ub4dor&3-the-next-one"); err != nil {
+		t.Fatal(err)
+	}
+	ended("a change of the password", p.f.st, p.id)
 }

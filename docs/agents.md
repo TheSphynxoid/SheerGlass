@@ -696,7 +696,11 @@ as code with a Copy button, and is gone when they leave or reload it) and
 **Download .env**. Both need a sign-in, or an authenticator code entered there,
 within the last 15 minutes of that browser session; a switch of organisation,
 a change of password and a sign-out end it. Wrong codes count as a sign-in's
-do.
+do. The same proof is asked in the web UI of everything else that leads to a
+value (a run given secrets and the output of one, a database query and its
+output, a copy out of a volume, and a token, an agent's access, an invite or a
+role that reads secrets): see "The proof of who you are" in docs/install.md.
+A token, and so the CLI, is never asked.
 
 **Deleting a secret** can't be undone. `secret delete` first prints what still
 uses it, by name: each service and job of the spec with the variables that
@@ -1122,6 +1126,22 @@ show` prints `query: SQL fingerprint …`). The output is the database's
 content: `runs logs`, `runs show`'s fingerprint and command, and the web UI's
 run page show them only to whoever holds `secrets.read` on the app. Anyone else
 sees that the run exists and its state (`"query": true`).
+
+What the database logs of a query, and when it ends: the session logs no
+statement and no message of its own (`log_statement=none`,
+`log_min_error_statement=panic`, `log_min_messages=panic`,
+`log_min_duration_statement=-1` in its `PGOPTIONS`), so a failed query's SQL
+and the values its error quotes stay out of the resource's logs, which
+`logs.read` opens. Statement text can still reach them by what other sessions
+and the server log: a deadlock's report (by the session that finds it) names
+both statements, and a server process that crashes is logged with the
+statement it was running. Its statements end before the run's `--timeout` (a
+tenth of it before, at most 30 s; `statement_timeout` and
+`idle_in_transaction_session_timeout`), and on postgres 14 and newer the server
+checks every second that psql is still there, so that stopping the run
+(`runs stop`) cancels the statement it runs. A commit that went through
+before stays: a `--write` query stopped or timed out may have changed the
+database, if its last statement had ended.
 API: `POST /v1/apps/{app}/db/query` with `{"resource", "sql", "write",
 "timeout"}` answers the run; follow it as any run. In the web UI it is
 **Query…** in a database's Actions on `/apps/<app>/resources`, behind the same
@@ -1250,7 +1270,8 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   the sign-in that started it, within 15 minutes, and a reset of your
   authenticator by an operator cancels it. Confirming ends your *other*
   sessions and sign-in tokens (not this token), the access you granted
-  agents and the approvals no agent has redeemed yet, and says how many
+  agents, the approvals no agent has redeemed yet and every open invite
+  you made (in every organisation, an operator invite too), and says how many
   integration tokens you created still work (they are not ended; review
   them with `sheerglass tokens`). Only your own sign-in can do it (a
   token from `sheerglass login` or the web UI's Account page, "Replace
@@ -1288,7 +1309,8 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   granted agents: the answer names each (`Ended the access of Claude Code
   in acme`), and an agent then asks your person for access again; an
   approval it had not redeemed yet is denied too. `--keep-grants` keeps
-  both. It clears the account's counts of
+  both. Every open invite you made ends, in every organisation (an
+  operator invite too): make again those that should stand. It clears the account's counts of
   failures, and keeps the API tokens you created (a token named
   `signin ...` that was made by hand before v0.19.0 is one of them): the
   answer says how many still work and names `sheerglass tokens`,
@@ -2521,8 +2543,9 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
   CODES`; `wrong_codes` in `--json`): someone who sent them knows the
   password.
 - `reset-totp` deletes the account's authenticator seed and ends its
-  tokens, web sessions and agents' access in every organisation, and
-  denies the approvals no agent has redeemed yet; the person then runs
+  tokens, web sessions, agents' access and open invites in every
+  organisation (its operator invites too), and denies the approvals no
+  agent has redeemed yet; the person then runs
   `login --confirm` (see Signing in).
 - The web UI has the same views under `/platform` (a Platform group in the
   sidebar of an operator's session; an operator of no organisation lands

@@ -96,3 +96,59 @@ func TestStartsWithSettingsStoredLoosely(t *testing.T) {
 		}
 	}
 }
+
+// A v0.19.1 database whose backup target's repo URL has a port and an @ in
+// its path, which that release took and a save now reads as a password
+// holding a /: the upgraded server starts, uses the URL byte for byte, and
+// names the setting to operators.
+func TestStartsWithARepoPathHoldingAnAt(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("..", "..", "internal", "api", "testdata", "v0_19_1", "sheerglass.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cfg := writeConfig(t, dir)
+	state := filepath.Join(dir, "state")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(state, stateDB)
+	if err := os.WriteFile(db, fixture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	master := make([]byte, secrets.KeySize)
+	for i := range master {
+		master[i] = byte(i + 1)
+	}
+	if err := secrets.WriteMasterKey(filepath.Join(state, masterKeyFile), master); err != nil {
+		t.Fatal(err)
+	}
+	const repo = "rest:http://backup.lan:8000/alice@example.com/sg"
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = raw.Exec(`DELETE FROM settings WHERE org_id='default' AND key='backup.targets'`); err == nil {
+		_, err = raw.Exec(`INSERT INTO settings(org_id, key, value, updated_at, updated_by) VALUES('default', 'backup.targets', ?, 1, 'owner')`,
+			`[{"name":"offsite","repo":"`+repo+`","password_secret":"OFFSITE_PW","offbox":true}]`)
+	}
+	if cerr := raw.Close(); err != nil || cerr != nil {
+		t.Fatal(err, cerr)
+	}
+	var out bytes.Buffer
+	s, err := openServer(context.Background(), cfg, &out)
+	if err != nil {
+		t.Fatalf("start: %v\n%s", err, out.String())
+	}
+	defer s.st.Close()
+	snap, err := s.holder.For(context.Background(), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts := snap.Backup.Targets; len(ts) != 1 || ts[0].Repo != repo || !ts[0].Offbox {
+		t.Errorf("targets = %+v", ts)
+	}
+	if !strings.Contains(out.String(), "setting backup.targets is stored in a form a save now refuses") {
+		t.Errorf("backup.targets is not logged:\n%s", out.String())
+	}
+}

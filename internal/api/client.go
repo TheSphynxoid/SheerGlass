@@ -692,7 +692,15 @@ type AuditQuery struct {
 	After                              int64 // only entries after this seq (the next page, oldest first)
 	Verify                             bool  // also check the hash chain
 
-	more *bool // set, the server's PlatformAudit says there whether entries follow
+	more *bool // set, the server's Audit and PlatformAudit say there whether entries follow
+}
+
+// TellingMore is q with more set: Service.Audit and Service.PlatformAudit
+// then say there whether entries follow the page they answer, which may end
+// before its limit when its entries are large.
+func (q AuditQuery) TellingMore(more *bool) AuditQuery {
+	q.more = more
+	return q
 }
 
 // AuditList lists the audit log, filtered by q. With no limit it reads every

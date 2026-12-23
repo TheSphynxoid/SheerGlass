@@ -348,8 +348,8 @@ func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason st
 }
 
 // ResetTOTP is for a lost device: it sets account's TOTP to none, deletes
-// its seed, ends its sessions and API tokens in every organisation and
-// clears its wrong codes, for reason. The next POST /v1/account/totp with the password sets TOTP up
+// its seed, ends its sessions, API tokens and open invites in every
+// organisation and clears its wrong codes, for reason. The next POST /v1/account/totp with the password sets TOTP up
 // again. It needs PermOperator. Audited as account.totp.reset in the
 // platform log.
 func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string) error {
@@ -386,7 +386,12 @@ func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string
 		if err := tx.ClearLoginFailuresUnder(ctx, codeKey(acc.ID)); err != nil {
 			return err
 		}
-		data["tokens_revoked"], data["sessions_revoked"] = toks, sess
+		// What whoever held the account handed out ends with it.
+		invs, err := tx.RevokeAccountInvites(ctx, acc.ID)
+		if err != nil {
+			return err
+		}
+		data["tokens_revoked"], data["sessions_revoked"], data["invites_revoked"] = toks, sess, invs
 		return nil
 	})
 }

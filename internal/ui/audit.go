@@ -147,9 +147,11 @@ func (u *UI) auditPage(w http.ResponseWriter, r *http.Request, q *request) {
 		}
 		before = n
 	}
-	// One more than a page tells whether an older page exists.
+	// The service says whether an older page exists: a page of large
+	// entries ends before auditPageSize.
+	var more bool
 	es, err := u.svc.Audit(r.Context(), q.actor, api.AuditQuery{App: f.App, Actor: f.Actor, Source: f.Source,
-		Action: f.Action, Newest: true, Before: before, Limit: auditPageSize + 1})
+		Action: f.Action, Newest: true, Before: before, Limit: auditPageSize}.TellingMore(&more))
 	if err != nil {
 		var se *api.ServiceError
 		if errors.As(err, &se) && se.Kind == api.KindInvalid {
@@ -191,8 +193,7 @@ func (u *UI) auditPage(w http.ResponseWriter, r *http.Request, q *request) {
 			p.ChainNote += " Something that the check needs can't be read, or concerns all logs of this server. Nothing says that this log was changed. An operator of this server sees more."
 		}
 	}
-	if len(es) > auditPageSize {
-		es = es[:auditPageSize]
+	if more && len(es) > 0 {
 		p.OlderHref = auditHref(f, es[len(es)-1].Seq)
 		p.OlderSeq = es[len(es)-1].Seq
 	}

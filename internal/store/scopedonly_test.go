@@ -123,6 +123,7 @@ var storeExceptions = []allowed{
 	{"internal/store/accounts.go", "Store.Memberships", "account-wide: the organisations an account belongs to, across organisations"},
 	{"internal/store/accounts.go", "Store.PeekInvite", "authentication: an invite by its hash, before its account is a member"},
 	{"internal/store/accounts.go", "Store.RevokeAccountTokens", "account-wide: an account's tokens in every organisation"},
+	{"internal/store/accounts.go", "Store.RevokeAccountInvites", "account-wide: the open invites an account made in every organisation and of none, for its recovery"},
 	{"internal/store/accounts.go", "Store.RevokePlatformTokens", "account-wide: an account's platform tokens (no organisation)"},
 	{"internal/store/accounts.go", "Store.TakeInvite", "authentication: an invite by its hash, before its account is a member"},
 	{"internal/store/accounts.go", "Store.TouchAPIToken", "authentication: marks a token used by its hash, before a principal exists"},

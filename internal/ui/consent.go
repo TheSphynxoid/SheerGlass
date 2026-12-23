@@ -194,14 +194,18 @@ func (u *UI) deviceConsent(w http.ResponseWriter, r *http.Request, q *request) {
 			return
 		}
 		p.View, p.Code = consentProps(v, q.sess.Org), code
+		p.View.Proved = u.proved(q)
 		render(w, r, http.StatusOK, pages.DevicePage(p))
 		return
 	}
 	c, err := consentAnswer(r)
+	if err != nil {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: err.Error()}
+	} else if c.Approve {
+		err = u.proveTyped(r, q)
+	}
 	if err == nil {
 		err = u.svc.ConsentDevice(r.Context(), q.actor, code, c)
-	} else {
-		err = &api.ServiceError{Kind: api.KindInvalid, Message: err.Error()}
 	}
 	if err != nil {
 		status, msg, ok := consentRefused(w, err)
@@ -291,6 +295,7 @@ func (u *UI) authorizePage(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	p := u.authorizeProps(q)
 	p.View, p.Request = consentProps(v, q.sess.Org), kept
+	p.View.Proved = u.proved(q)
 	render(w, r, http.StatusOK, pages.AuthorizePage(p))
 }
 
@@ -310,15 +315,19 @@ func (u *UI) authorizeConsent(w http.ResponseWriter, r *http.Request, q *request
 	}
 	c, err := consentAnswer(r)
 	var to string
+	if err != nil {
+		err = &api.ServiceError{Kind: api.KindInvalid, Message: err.Error()}
+	} else if c.Approve {
+		err = u.proveTyped(r, q)
+	}
 	if err == nil {
 		to, err = u.svc.ConsentCode(r.Context(), q.actor, req, c)
-	} else {
-		err = &api.ServiceError{Kind: api.KindInvalid, Message: err.Error()}
 	}
 	if err != nil {
 		if code, msg, ok := consentRefused(w, err); ok {
 			p := u.authorizeProps(q)
 			p.View, p.Request, p.Message = consentProps(v, q.sess.Org), kept, msg
+			p.View.Proved = u.proved(q)
 			render(w, r, code, pages.AuthorizePage(p))
 		}
 		return

@@ -37,10 +37,13 @@ a nightly stress pass (`.github/workflows/stress.yml`): the race detector,
 each test several times, on one CPU and on two.
 
 Tests that drive a real Docker daemon (`internal/runtime/docker`,
-`internal/ingress`) carry the build tag `docker`: CI and the release run
-them with `go test -tags docker ./internal/runtime/docker/ ./internal/ingress/`.
-Run them too after changing the Docker driver or the ingress, on a machine
-with Docker (they touch only what they labelled).
+`internal/ingress`, and `TestDBQueryOptionsAgainstPostgres` in
+`internal/api`) carry the build tag `docker`: CI and the release run them
+with `go test -tags docker ./internal/runtime/docker/ ./internal/ingress/`
+and `go test -tags docker -run '^TestDBQueryOptionsAgainstPostgres$' ./internal/api/`
+(the `-run` keeps the package's other tests out). Run them too after
+changing the Docker driver, the ingress or a database query's session
+options, on a machine with Docker (they touch only what they labelled).
 
 Tests that run the UI in a real browser (`internal/ui/browser_test.go`)
 carry the build tag `browser`; CI runs them with
