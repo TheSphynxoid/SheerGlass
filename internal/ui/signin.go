@@ -126,7 +126,7 @@ func (u *UI) startSession(w http.ResponseWriter, r *http.Request, res api.SignIn
 	}
 	// Only while the password is still the one checked: a change that
 	// committed meanwhile ended every other sign-in.
-	cookie, err := u.sessions.Create(r.Context(), org, res.AccountID, name, res.StillValid)
+	cookie, err := u.sessions.SignedIn(r.Context(), org, res.AccountID, name, res.StillValid)
 	if err != nil {
 		return err
 	}

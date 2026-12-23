@@ -248,11 +248,14 @@ func resourcePath(app, kind, res, action string) string {
 }
 
 // resourceActions is a resource row's Actions: Import (from a backup, or
-// from the node for the box's owner and operators) and, for a volume, Copy
-// files out.
+// from the node for the box's owner and operators), for a volume Copy
+// files out, and for a database Query.
 templ resourceActions(p AppProps, i int, res ResourceRow) {
-	if p.Actions.CanImport || p.Actions.CanCopy && res.Type == "volume" {
+	if p.Actions.CanImport || p.Actions.CanCopy && res.Type == "volume" || p.Actions.CanQuery && res.Type == "postgres" {
 		@components.RowActions(resourceDialog(i, "menu"), "Actions for "+res.Name) {
+			if p.Actions.CanQuery && res.Type == "postgres" {
+				@components.ActionItem(resourceDialog(i, "query"), "Query…")
+			}
 			if p.Actions.CanImport {
 				@components.ActionItem(resourceDialog(i, "import"), "Import…")
 			}
@@ -260,12 +263,48 @@ templ resourceActions(p AppProps, i int, res ResourceRow) {
 				@components.ActionItem(resourceDialog(i, "copy"), "Copy files out…")
 			}
 		}
+		if p.Actions.CanQuery && res.Type == "postgres" {
+			@queryDialog(p, i, res)
+		}
 		if p.Actions.CanImport {
 			@importDialog(p, i, res)
 		}
 		if p.Actions.CanCopy && res.Type == "volume" {
 			@copyDialog(p, i, res)
 		}
+	}
+}
+
+// queryDialog runs SQL in database res, read-only unless asked, and opens
+// the run that shows its output. Without a recent proof it asks for an
+// authenticator code with it.
+templ queryDialog(p AppProps, i int, res ResourceRow) {
+	@components.Dialog(resourceDialog(i, "query"), "Query "+res.Name) {
+		<form class="dialog-form" method="post" action={ templ.SafeURL(resourcePath(p.Name, "resources", res.Name, "query")) } autocomplete="off">
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<p class="modal-note">
+				psql runs the SQL in a throwaway container beside { res.Name }, as the app's own database user, and the run shows its output.
+				Every transaction is read-only unless you let it write. The audit log records the query by a fingerprint, not its text.
+			</p>
+			<label class="field">
+				<span class="label">SQL</span>
+				<textarea class="input" name="sql" rows="6" spellcheck="false" required></textarea>
+			</label>
+			<label class="check">
+				<input type="checkbox" name="write" value="yes"/>
+				<span>Let it write</span>
+			</label>
+			if p.Actions.ProvedUntil == "" {
+				<label class="field">
+					<span class="label">Authenticator code</span>
+					<input class="input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required/>
+				</label>
+				<p class="modal-note">A query needs a sign-in or a code from your authenticator within the last 15 minutes.</p>
+			}
+			@components.DialogButtons(resourceDialog(i, "query")) {
+				<button type="submit" class="btn btn-primary">Run</button>
+			}
+		</form>
 	}
 }
 

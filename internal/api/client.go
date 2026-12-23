@@ -1019,6 +1019,21 @@ func (c *Client) StartRun(ctx context.Context, app string, req RunRequest) (RunI
 	return out, err
 }
 
+// ExportSecrets returns every secret of app as a .env file, and their names.
+func (c *Client) ExportSecrets(ctx context.Context, app string) (ExportResponse, error) {
+	var out ExportResponse
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/secrets/export", c.Token, nil, &out)
+	return out, err
+}
+
+// DBQuery starts a run of SQL in one of app's postgres resources; follow it
+// as a run.
+func (c *Client) DBQuery(ctx context.Context, app string, req DBQueryRequest) (RunInfo, error) {
+	var out RunInfo
+	_, err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/db/query", c.Token, req, &out)
+	return out, err
+}
+
 // RunJob runs app's job now, as its spec defines it; follow it with Run
 // and RunOutput.
 func (c *Client) RunJob(ctx context.Context, app, job string) (RunInfo, error) {

@@ -220,7 +220,15 @@ func (u *UI) runProps(r *http.Request, q *request, app, id string) (pages.AppPro
 	if err != nil {
 		return pages.AppProps{}, err
 	}
+	// Output the actor may not read (a database query's, or a run whose env
+	// held secrets, without secrets.read) leaves the record, said so.
+	hidden := ""
 	out, err := u.svc.RunOutput(r.Context(), u.actor(q), id, 0, 0)
+	if err != nil {
+		if code, msg := api.ErrorStatus(err); code == http.StatusForbidden {
+			out, err, hidden = api.RunOutput{Done: true}, nil, msg
+		}
+	}
 	if err != nil {
 		return pages.AppProps{}, err
 	}
@@ -233,7 +241,7 @@ func (u *UI) runProps(r *http.Request, q *request, app, id string) (pages.AppPro
 		data = data[:completeUTF8(data)]
 	}
 	v := &pages.RunView{RunRow: runRow(app, info), Command: strings.Join(info.Command, " "), Image: info.Image,
-		EnvNames: info.EnvNames, SecretNames: info.SecretNames,
+		EnvNames: info.EnvNames, SecretNames: info.SecretNames, Query: info.Query, QueryFingerprint: info.QueryFingerprint, Hidden: hidden,
 		Output: strings.ToValidUTF8(string(data), "\uFFFD"), Offset: out.Start + int64(len(data)), Live: !out.Done}
 	if out.Start > 0 {
 		v.Output = "[earlier output was not kept]\n" + v.Output

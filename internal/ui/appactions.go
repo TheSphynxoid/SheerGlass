@@ -311,7 +311,24 @@ const secApp = "app"
 func (u *UI) appActions(r *http.Request, q *request, app string) pages.AppActions {
 	return pages.AppActions{CanRename: q.actor.HoldsAll(authz.SetOf(authz.AppManage)), Targets: u.moveTargets(r.Context(), q),
 		CanDeploy: u.admits(r, q, authz.Deploy, app), CanImport: u.admits(r, q, authz.DataImport, app),
-		NodeSources: u.nodeSources(q), CanCopy: u.admits(r, q, authz.SecretsRead, app)}
+		NodeSources: u.nodeSources(q), CanCopy: u.admits(r, q, authz.SecretsRead, app),
+		CanReveal: u.admits(r, q, authz.SecretsRead, app), CanQuery: u.admits(r, q, authz.SecretsRead, app) && u.admits(r, q, authz.Deploy, app),
+		ProvedUntil: provedUntil(q.sess.ProvedAt, u.now())}
+}
+
+// provedUntil is when a session that proved its person at at may no longer
+// read secrets' values ("15:04"); "" when it may not now.
+func provedUntil(at, now time.Time) string {
+	until := at.Add(api.SecretsProofFor)
+	if at.IsZero() || !until.After(now) || at.After(now.Add(time.Minute)) {
+		return ""
+	}
+	return provedUntilOf(at)
+}
+
+// provedUntilOf is when a proof made at at lapses, as the page words it.
+func provedUntilOf(at time.Time) string {
+	return at.Add(api.SecretsProofFor).Local().Format("15:04")
 }
 
 // moveTargets are the organisations q's actor may move an app into: for an

@@ -17,8 +17,9 @@ const (
 	// The server, a node, an OAuth client or the upgrader calls it; a
 	// person never does.
 	exemptMachinery = "machinery the person never calls directly"
-	// It returns a credential: a method that does is not exported to the
-	// UI at all (AGENTS.md).
+	// It returns a credential other than a secret's value (a token): a
+	// method that does is not exported to the UI at all (AGENTS.md). A
+	// secret's value is shown to a person who proved themselves lately.
 	exemptCredential = "a credential the UI must never show"
 	// Only an agent calls it; the person's side of it is already in the UI.
 	exemptAgentOnly = "an agent-only flow"
@@ -27,25 +28,24 @@ const (
 // uiExempt are the service writes no UI route reaches, each with its
 // reason.
 var uiExempt = map[string]string{
-	"CheckAudit":        exemptMachinery, // the server's own check of the audit logs, on its schedule
-	"AutoUpdate":        exemptMachinery, // the server's own update check, on its schedule
-	"ExchangeCode":      exemptMachinery, // the OAuth token endpoint: a client trades its code
-	"JobTick":           exemptMachinery, // the server's job scheduler
-	"NotifyDeliver":     exemptMachinery, // the server's notification worker
-	"NotifyWatch":       exemptMachinery, // the server's notification watcher
-	"PollDevice":        exemptMachinery, // the OAuth device flow: the client polls (the person consents at /device)
-	"RecomposeStale":    exemptMachinery, // the server recomposes nodes whose assignment went stale
-	"RecordSelfBackup":  exemptMachinery, // the server records its own database backup
-	"RecordUpgrade":     exemptMachinery, // `sheerglassd upgrade` records the upgrade it ran
-	"RefreshGrant":      exemptMachinery, // the OAuth token endpoint: a client refreshes its token
-	"RegisterClient":    exemptMachinery, // OAuth dynamic client registration
-	"RenamePrefixes":    exemptMachinery, // the server's live rename of an app's container prefix
-	"ResealAll":         exemptMachinery, // the server reseals every node at start; no API route or CLI command calls it
-	"RevokeOAuthToken":  exemptMachinery, // the OAuth revocation endpoint, for a client (a person revokes a grant: POST /grants/{id}/revoke)
-	"SettleApps":        exemptMachinery, // the server settles apps' states
-	"StartDevice":       exemptMachinery, // the OAuth device flow: the client asks for a code
-	"SweepOAuth":        exemptMachinery, // the server sweeps expired OAuth codes and grants
-	"RevealSecret":      exemptCredential,
+	"CheckAudit":        exemptMachinery,  // the server's own check of the audit logs, on its schedule
+	"AutoUpdate":        exemptMachinery,  // the server's own update check, on its schedule
+	"ExchangeCode":      exemptMachinery,  // the OAuth token endpoint: a client trades its code
+	"JobTick":           exemptMachinery,  // the server's job scheduler
+	"NotifyDeliver":     exemptMachinery,  // the server's notification worker
+	"NotifyWatch":       exemptMachinery,  // the server's notification watcher
+	"PollDevice":        exemptMachinery,  // the OAuth device flow: the client polls (the person consents at /device)
+	"RecomposeStale":    exemptMachinery,  // the server recomposes nodes whose assignment went stale
+	"RecordSelfBackup":  exemptMachinery,  // the server records its own database backup
+	"RecordUpgrade":     exemptMachinery,  // `sheerglassd upgrade` records the upgrade it ran
+	"RefreshGrant":      exemptMachinery,  // the OAuth token endpoint: a client refreshes its token
+	"RegisterClient":    exemptMachinery,  // OAuth dynamic client registration
+	"RenamePrefixes":    exemptMachinery,  // the server's live rename of an app's container prefix
+	"ResealAll":         exemptMachinery,  // the server reseals every node at start; no API route or CLI command calls it
+	"RevokeOAuthToken":  exemptMachinery,  // the OAuth revocation endpoint, for a client (a person revokes a grant: POST /grants/{id}/revoke)
+	"SettleApps":        exemptMachinery,  // the server settles apps' states
+	"StartDevice":       exemptMachinery,  // the OAuth device flow: the client asks for a code
+	"SweepOAuth":        exemptMachinery,  // the server sweeps expired OAuth codes and grants
 	"SwitchOrg":         exemptCredential, // trades a sign-in token; the UI moves its session (POST /org/switch)
 	"RequestSecretFill": exemptAgentOnly,  // an agent asks; the person types the value at POST /approvals/{id}/fill
 }

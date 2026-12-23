@@ -747,6 +747,16 @@ agent that has not taken it yet (and a sign-in under way at that moment gets
 no session). It leaves sign-in tokens and the access agents already hold:
 changing the password ends those.
 
+Showing a secret's value, downloading an app's secrets as a `.env` file (its
+Env page) and querying a database (its Resources page) need a session that
+proved who you are within the last 15 minutes: the sign-in that started it, or
+a code from your authenticator entered there, which gives another 15. A
+session the organisation switch started has proved nothing yet, and a change
+of password ends the proof of the session it keeps. Wrong codes count toward
+your account's limits as a sign-in's do. Each value shown, download and query
+is in the audit log, by name (a query by a fingerprint of its SQL), never
+with a value.
+
 The **Account** page changes your password (**Change password**: the current
 one, a code from your authenticator and the new one, twice), as
 `sheerglass account password` does. The new one follows the invite's rules
@@ -4209,7 +4219,9 @@ passwords are harder to get, and the on-box backups need them.
   An app that writes meanwhile can leave such a volume copy half old, half new.
   If that matters, make it after the app has stopped (step 3).
 - **Secrets and settings** that exist nowhere else: `sheerglass env <app>`,
-  `sheerglass secret list <app>`, `sheerglass secret reveal <app> <NAME>`.
+  `sheerglass secret export <app> > <app>.env` (every value, as a `.env` file;
+  keep it as you would the vault), or one at a time with
+  `sheerglass secret reveal <app> <NAME>`.
 - **What to clean up elsewhere**: with Cloudflare on, the output of
   `sheerglass dns list`. And the list of images, for step 5:
 

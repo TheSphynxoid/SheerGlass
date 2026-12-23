@@ -79,6 +79,14 @@ func memberOnlyCalls(svc *Service, a Actor) map[string]func(context.Context) err
 			_, err := svc.PlanDeleteBackupSecret(ctx, a, "B2_RESTIC_PASSWORD")
 			return err
 		},
+		"ExportSecrets": func(ctx context.Context) error {
+			_, err := svc.ExportSecrets(ctx, a, "galerie")
+			return err
+		},
+		"DBQuery": func(ctx context.Context) error {
+			_, err := svc.DBQuery(ctx, a, "galerie", DBQueryRequest{SQL: "select 1"})
+			return err
+		},
 		"RevealSecret": func(ctx context.Context) error {
 			_, err := svc.RevealSecret(ctx, a, "galerie", "SESSION_SECRET")
 			return err

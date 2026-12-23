@@ -109,6 +109,15 @@ func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) er
 	if err := s.can(ctx, a, authz.LogsRead, r.App); err != nil {
 		return runRecordErr(err)
 	}
+	if r.QueryFP != "" {
+		if err := s.can(ctx, a, authz.SecretsRead, r.App); err != nil {
+			var se *ServiceError
+			if errors.As(err, &se) && se.Kind == KindForbidden {
+				return serviceErr(KindForbidden, "this run's output is a database's content: reading it needs the %s permission", authz.SecretsRead)
+			}
+			return runRecordErr(err)
+		}
+	}
 	if len(r.SecretNames) > 0 || s.serviceHoldsSecrets(ctx, a.Org, r.App, r.Service) {
 		if err := s.can(ctx, a, authz.SecretsRead, r.App); err != nil {
 			var se *ServiceError
@@ -158,6 +167,8 @@ type runOpts struct {
 	// inTx, if set, runs in the transaction that stores the run (the
 	// scheduler saves the job's last fire there).
 	inTx func(*store.Store) error
+	// queryFP marks a database query (DBQuery): its SQL's fingerprint.
+	queryFP string
 }
 
 // runInputs is what resolving a service of an app needs, read from the
@@ -494,7 +505,7 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 		Org: a.Org, ID: id, App: app, Service: req.Service, Job: o.job, Trigger: o.trigger, Actor: a.Name,
 		NodeID: setup.NodeID, Image: image, Command: slices.Clone(req.Command), EnvNames: envNames,
 		SecretNames: secretNames, PendingEnv: maps.Clone(req.Env), Timeout: timeout, State: store.RunQueued,
-		CreatedAt: o.at,
+		CreatedAt: o.at, QueryFP: o.queryFP,
 	}
 	if run.CreatedAt.IsZero() {
 		run.CreatedAt = time.Now()
@@ -578,8 +589,20 @@ func runInfo(r store.Run) RunInfo {
 		Command: nonNil(r.Command), EnvNames: nonNil(r.EnvNames), SecretNames: nonNil(r.SecretNames),
 		State: r.State, ExitCode: r.ExitCode, Error: r.Error,
 		CreatedAt: timePtr(r.CreatedAt), StartedAt: timePtr(r.StartedAt), FinishedAt: timePtr(r.FinishedAt),
-		OutputLen: r.OutputLen,
+		OutputLen: r.OutputLen, Query: r.QueryFP != "", QueryFingerprint: r.QueryFP,
 	}
+}
+
+// shownRunInfo is r as a reads it: a database query's command, fingerprint
+// and output length only for whoever holds secrets.read on its app; anyone
+// else sees that it exists and its state.
+func (s *Service) shownRunInfo(ctx context.Context, a Actor, r store.Run) RunInfo {
+	info := runInfo(r)
+	if r.QueryFP != "" && s.can(ctx, a, authz.SecretsRead, r.App) != nil {
+		info.Command, info.EnvNames, info.SecretNames = []string{}, []string{}, []string{}
+		info.QueryFingerprint, info.OutputLen, info.Error = "", 0, ""
+	}
+	return info
 }
 
 // runFinished reports whether state is an end state.
@@ -677,7 +700,7 @@ func (s *Service) Runs(ctx context.Context, a Actor, app, job string) ([]RunInfo
 	}
 	out := make([]RunInfo, 0, len(rs))
 	for _, r := range rs {
-		out = append(out, runInfo(r))
+		out = append(out, s.shownRunInfo(ctx, a, r))
 	}
 	return out, nil
 }
@@ -709,7 +732,7 @@ func (s *Service) RunInfo(ctx context.Context, a Actor, id string) (RunInfo, err
 	if err != nil {
 		return RunInfo{}, err
 	}
-	return runInfo(r), nil
+	return s.shownRunInfo(ctx, a, r), nil
 }
 
 // handleRunOutput answers GET /v1/runs/{id}/output?from=&wait=

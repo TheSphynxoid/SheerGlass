@@ -16,10 +16,11 @@ import (
 
 // SessionRow is one stored UI session. Times are as stored (Unix
 // nanoseconds, local zone); ReauthAt is zero when the session never proved
-// its authenticator.
+// its authenticator, ProvedAt when it proved its person neither at its
+// sign-in nor since (a session a switch of organisation made).
 type SessionRow struct {
-	Org, AccountID, IDHash        string
-	CreatedAt, LastSeen, ReauthAt time.Time
+	Org, AccountID, IDHash                  string
+	CreatedAt, LastSeen, ReauthAt, ProvedAt time.Time
 }
 
 // PutSession stores a new session of account in org, whose cookie hashes to
@@ -28,13 +29,17 @@ type SessionRow struct {
 // abandoned rows do not pile up. Run it in a
 // transaction (Tx) to make the sweep, the insert and the caller's audit
 // entry one change.
-func (s *Store) PutSession(ctx context.Context, org, account, idHash string, now, idle, max time.Time) error {
+func (s *Store) PutSession(ctx context.Context, org, account, idHash string, now, idle, max time.Time, proved bool) error {
 	if _, err := s.q.ExecContext(ctx, `DELETE FROM sessions WHERE last_seen < ? OR created_at < ?`,
 		idle.UnixNano(), max.UnixNano()); err != nil {
 		return err
 	}
-	_, err := s.q.ExecContext(ctx, `INSERT INTO sessions(org_id, account_id, id_hash, created_at, last_seen) VALUES(?,?,?,?,?)`,
-		org, account, idHash, now.UnixNano(), now.UnixNano())
+	var provedAt int64
+	if proved {
+		provedAt = now.UnixNano()
+	}
+	_, err := s.q.ExecContext(ctx, `INSERT INTO sessions(org_id, account_id, id_hash, created_at, last_seen, proved_at) VALUES(?,?,?,?,?,?)`,
+		org, account, idHash, now.UnixNano(), now.UnixNano(), provedAt)
 	return err
 }
 
@@ -42,9 +47,9 @@ func (s *Store) PutSession(ctx context.Context, org, account, idHash string, now
 // there is none.
 func (s *Store) SessionByHash(ctx context.Context, h string) (SessionRow, error) {
 	var r SessionRow
-	var created, seen, reauth int64
-	err := s.q.QueryRowContext(ctx, `SELECT org_id, account_id, created_at, last_seen, reauth_at FROM sessions WHERE id_hash=?`, h).
-		Scan(&r.Org, &r.AccountID, &created, &seen, &reauth)
+	var created, seen, reauth, proved int64
+	err := s.q.QueryRowContext(ctx, `SELECT org_id, account_id, created_at, last_seen, reauth_at, proved_at FROM sessions WHERE id_hash=?`, h).
+		Scan(&r.Org, &r.AccountID, &created, &seen, &reauth, &proved)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionRow{}, ErrNotFound
 	}
@@ -56,7 +61,17 @@ func (s *Store) SessionByHash(ctx context.Context, h string) (SessionRow, error)
 	if reauth != 0 {
 		r.ReauthAt = time.Unix(0, reauth)
 	}
+	if proved != 0 {
+		r.ProvedAt = time.Unix(0, proved)
+	}
 	return r, nil
+}
+
+// ClearSessionProof forgets that the session whose cookie hashes to h proved
+// its person. An unknown hash is not an error.
+func (s *Store) ClearSessionProof(ctx context.Context, h string) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE sessions SET proved_at=0, reauth_at=0 WHERE id_hash=?`, h)
+	return err
 }
 
 // DeleteSession deletes the session whose cookie hashes to h. An unknown

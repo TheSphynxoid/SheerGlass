@@ -90,6 +90,12 @@ var parity = []parityRow{
 		APIRoute: "POST /v1/apps/{app}/deploy", APIHandler: "handleDeploy", CLI: "deploy"},
 	{UIRoute: "POST /apps/{app}/runs", UIHandler: "startRun", ServiceMethod: "StartRun",
 		APIRoute: "POST /v1/apps/{app}/runs", APIHandler: "handleStartRun", CLI: "run"},
+	{UIRoute: "POST /apps/{app}/secrets/{name}/show", UIHandler: "showSecret", ServiceMethod: "RevealSecret",
+		APIRoute: "POST /v1/apps/{app}/secrets/{name}/reveal", APIHandler: "handleReveal", CLI: "secret reveal"},
+	{UIRoute: "POST /apps/{app}/secrets/export", UIHandler: "exportSecrets", ServiceMethod: "ExportSecrets",
+		APIRoute: "POST /v1/apps/{app}/secrets/export", APIHandler: "handleExportSecrets", CLI: "secret export"},
+	{UIRoute: "POST /apps/{app}/resources/{resource}/query", UIHandler: "queryDatabase", ServiceMethod: "DBQuery",
+		APIRoute: "POST /v1/apps/{app}/db/query", APIHandler: "handleDBQuery", CLI: "db query"},
 	{UIRoute: "POST /apps/{app}/resources/{resource}/import", UIHandler: "importResource", ServiceMethod: "Import",
 		APIRoute: "POST /v1/apps/{app}/resources/{resource}/import", APIHandler: "handleImport", CLI: "resource import"},
 	{UIRoute: "POST /apps/{app}/volumes/{volume}/copy", UIHandler: "copyOut", ServiceMethod: "CopyOut",
@@ -225,6 +231,7 @@ var parityExempt = map[string]string{
 	"POST /enrol":                        "the first sign-in of an account whose authenticator is not confirmed (or was reset); the API and CLI do it with `sheerglass login --confirm` (POST /v1/account/totp)",
 	"POST /org/switch":                   "moves this browser's session to another of the account's organisations; the API's and CLI's token is bound to one (`sheerglass org use`)",
 	"POST /device":                       "a person's consent to an agent's device code: given in the browser only, on purpose (a token, an agent's above all, never grants consent); `sheerglass login --agent` sends the person here",
+	"POST /apps/{app}/secrets/prove":     "a person re-proves their authenticator in this browser session (showing a secret's value needs a sign-in or a code from the last 15 minutes); a token is not asked, and an agent's reveal is held for the person",
 	"POST /approvals/reauth":             "a person re-proves their authenticator in this browser session (approving needs a code from the last 5 minutes); the API and CLI have no session, and an agent never approves (neverForAgents)",
 	"POST /approvals/{id}/approve":       "a person's approval of their agent's held request: given in the browser only, on purpose (a token, an agent's above all, never approves); the CLI waits for it (`sheerglass approvals wait`)",
 	"POST /approvals/{id}/fill":          "a person types the value an agent asked for (a fill-in request): in the browser only, on purpose, so the value never passes through the agent; the agent's own call is POST /v1/apps/{app}/secrets/{name}/fill and the CLI's `sheerglass secret fill`",
@@ -275,6 +282,7 @@ var parityForm = map[string]url.Values{
 	// before any node is asked.
 	"POST /apps/{app}/resources/{resource}/import": {"source": {"backup"}, "from_backup": {"local"}, "confirm": {"yes"}},
 	"POST /apps/{app}/volumes/{volume}/copy":       {"path": {"x"}},
+	"POST /apps/{app}/resources/{resource}/query":  {"sql": {"select 1"}},
 	"POST /apps/{app}/rename":                      {"name": {"perline"}},
 	// The fixture has no second organisation: the move is refused, and its
 	// answer still must not carry a secret.

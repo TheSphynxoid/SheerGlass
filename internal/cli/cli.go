@@ -1,6 +1,6 @@
 // Package cli is the sheerglass command line. It talks to sheerglassd with
 // the owner token and builds images with docker buildx. Its output and
-// errors never carry secret values; only `secret reveal` prints one.
+// errors never carry secret values; only `secret reveal` and `secret export` print them.
 package cli
 
 import (
@@ -75,6 +75,7 @@ commands:
   secret fill <app> <NAME>      (an agent asks the person to type the value in the web UI)
   secret list <app> [--json]
   secret reveal <app> <NAME>
+  secret export <app>           (every secret of the app as a .env file, on stdout)
   secret delete <app> <NAME> [--yes] [--force]
                                  (for good; shows what still uses it first, and needs --force or the typed name if something does)
   settings list [--json]
@@ -196,6 +197,8 @@ commands:
   runs show <id> [--json]
   runs logs <id> [-f]
   runs stop <id> [--yes]
+  db query <app> [resource] [--write] [--timeout 1h] [--detach] -- "SQL"
+                                 (psql in a run beside the app's postgres resource; read-only unless --write)
   cp <app>:<volume>/<path> <local path> [--max 2GiB]
                                  (copy a file, or a directory as a tar, out of an app's volume)
   version
@@ -429,6 +432,8 @@ func (c *CLI) dispatch(ctx context.Context, name string, args []string) error {
 		return c.rollback(ctx, args)
 	case "run":
 		return c.run(ctx, args)
+	case "db":
+		return c.db(ctx, args)
 	case "runs":
 		return c.runs(ctx, args)
 	case "cp":

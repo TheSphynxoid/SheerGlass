@@ -211,9 +211,11 @@ var methodTable = map[string]methodDecl{
 	// Secret values, and what may hold them. A person types the value an
 	// agent asked for (FillSecret), as setting one does; RequestSecretFill
 	// is the agent's route, which only ever holds.
-	"RevealSecret": {check: appCheck(authz.SecretsRead), risk: revealRule, member: true},
-	"CopyOut":      {check: appCheck(authz.SecretsRead), risk: asks(copyOutAsk), member: true}, // a volume may hold keys and credentials
-	"SetSecret":    {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
+	"RevealSecret":  {check: appCheck(authz.SecretsRead), risk: revealRule, member: true},
+	"ExportSecrets": {check: appCheck(authz.SecretsRead), risk: exportRule, member: true},
+	"DBQuery":       {check: appCheck(authz.SecretsRead), risk: dbQueryRule, member: true},
+	"CopyOut":       {check: appCheck(authz.SecretsRead), risk: asks(copyOutAsk), member: true}, // a volume may hold keys and credentials
+	"SetSecret":     {check: appCheck(authz.SecretsWrite), risk: setSecretRule},
 	// What a secret's deletion does, and the deletion, which names that plan.
 	"PlanDeleteSecret":       {check: appCheck(authz.SecretsWrite), risk: notRisky, reads: true, member: true},
 	"DeleteSecret":           {check: appCheck(authz.SecretsWrite), risk: deleteSecretRule},

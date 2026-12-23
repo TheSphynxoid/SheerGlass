@@ -271,6 +271,43 @@ func (v *Vault) Reveal(ctx context.Context, sc *store.Scoped, app, name, actor s
 	return val, nil
 }
 
+// Export returns every secret of app, by name, to a person, and audits
+// secrets.export with their names in one entry: never a value.
+func (v *Vault) Export(ctx context.Context, sc *store.Scoped, app, actor string) (map[string]string, error) {
+	org := sc.Org()
+	ms, err := v.List(ctx, sc, app)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	err = sc.Tx(ctx, func(tx *store.Scoped) error {
+		names := []string{}
+		for _, m := range ms {
+			val, err := v.get(ctx, tx, app, m.Name)
+			if errors.Is(err, store.ErrNotFound) {
+				continue // deleted since it was listed
+			}
+			if err != nil {
+				return err
+			}
+			out[m.Name] = val
+			names = append(names, m.Name)
+		}
+		err := v.audit(ctx, tx, app, audit.Entry{
+			Actor: actor, Action: "secrets.export", Target: app,
+			Data: map[string]any{"app": app, "names": names},
+		})
+		if err != nil {
+			return fmt.Errorf("secrets: audit export %s/%s: %w", org, app, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // List returns an app's secrets, sorted by name, with values masked.
 func (v *Vault) List(ctx context.Context, sc *store.Scoped, app string) ([]Masked, error) {
 	org := sc.Org()

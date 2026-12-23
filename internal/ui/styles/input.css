@@ -1366,6 +1366,23 @@
     white-space: nowrap;
     font-size: 13px;
   }
+  /* A secret's value shown on request is shown whole: it wraps, and no
+     end of it hides behind an ellipsis. */
+  .shown-secret .copy-box code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+  }
+  /* The proof and the download beside the secrets' table. */
+  .secrets-read {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px 16px;
+  }
+  .secrets-read > .inline-form {
+    margin: 0 16px 16px;
+  }
   /* The off-screen textarea app.js copies through without the Clipboard API. */
   .copy-scratch {
     position: fixed;

@@ -70,6 +70,9 @@ type Session struct {
 	// ReauthAt is when the person last proved their authenticator in this
 	// session (zero: never).
 	ReauthAt time.Time
+	// ProvedAt is when the session last proved its person: its sign-in or a
+	// code since (zero: never, as one a switch of organisation made).
+	ProvedAt time.Time
 }
 
 // Store keeps sessions in the state database and audits sign-in and
@@ -144,7 +147,21 @@ func uiCtx(ctx context.Context) context.Context { return audit.WithSource(ctx, a
 //
 // Each of checks runs first in the session's transaction; an error of one
 // creates nothing and is returned as it is.
+//
+// The session has proved nothing (a switch of organisation): one made by a
+// sign-in is made with SignedIn.
 func (s *Store) Create(ctx context.Context, org, accountID, name string, checks ...func(context.Context, *store.Store) error) (string, error) {
+	return s.create(ctx, org, accountID, name, false, checks)
+}
+
+// SignedIn is Create for a sign-in, whose password and authenticator code
+// prove its person now: a session proved so recently may read a secret's
+// value (api.SecretsProofFor).
+func (s *Store) SignedIn(ctx context.Context, org, accountID, name string, checks ...func(context.Context, *store.Store) error) (string, error) {
+	return s.create(ctx, org, accountID, name, true, checks)
+}
+
+func (s *Store) create(ctx context.Context, org, accountID, name string, proved bool, checks []func(context.Context, *store.Store) error) (string, error) {
 	if org == "" || accountID == "" || name == "" {
 		return "", errors.New("session: org, account and name required")
 	}
@@ -162,7 +179,7 @@ func (s *Store) Create(ctx context.Context, org, accountID, name string, checks 
 				return refused
 			}
 		}
-		if err := tx.PutSession(ctx, org, accountID, hashID(cookie), now, now.Add(-IdleTimeout), now.Add(-MaxAge)); err != nil {
+		if err := tx.PutSession(ctx, org, accountID, hashID(cookie), now, now.Add(-IdleTimeout), now.Add(-MaxAge), proved); err != nil {
 			return err
 		}
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: name, Action: "ui.sign_in", Target: org})
@@ -210,7 +227,7 @@ func (s *Store) lookup(ctx context.Context, cookie string, touch bool) (Session,
 		return Session{}, fmt.Errorf("session: lookup: %w", err)
 	}
 	now := s.Now()
-	sess := Session{Org: row.Org, AccountID: row.AccountID, IDHash: h, CreatedAt: row.CreatedAt, LastSeen: row.LastSeen, ReauthAt: row.ReauthAt}
+	sess := Session{Org: row.Org, AccountID: row.AccountID, IDHash: h, CreatedAt: row.CreatedAt, LastSeen: row.LastSeen, ReauthAt: row.ReauthAt, ProvedAt: row.ProvedAt}
 	if expired(now, sess.CreatedAt, sess.LastSeen) {
 		if err := s.st.DeleteSession(ctx, h); err != nil {
 			return Session{}, fmt.Errorf("session: delete expired: %w", err)

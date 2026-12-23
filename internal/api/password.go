@@ -199,6 +199,12 @@ func (s *Service) ChangePassword(ctx context.Context, a Actor, req ChangePasswor
 		if out.SessionsEnded, err = tx.RevokeAccountSessionsExcept(ctx, acc.ID, a.SessionHash); err != nil {
 			return err
 		}
+		if a.SessionHash != "" {
+			// The session kept proves its person no more (needProof).
+			if err := tx.ClearSessionProof(ctx, a.SessionHash); err != nil {
+				return err
+			}
+		}
 		if err := s.endSignInTokens(ctx, tx, acc.ID, a.TokenHash, handMade, &out); err != nil {
 			return err
 		}

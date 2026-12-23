@@ -928,6 +928,24 @@
         },
         "type": "object"
       },
+      "DBQueryRequest": {
+        "description": "DBQueryRequest is the body of POST /v1/apps/{app}/db/query: SQL to run in the postgres resource Resource of the app (\"\" for its only one), read-only unless Write.",
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "sql": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": "string"
+          },
+          "write": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "DNSRow": {
         "description": "DNSRow is one DNS record.",
         "properties": {
@@ -1442,6 +1460,24 @@
           },
           "message": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ExportResponse": {
+        "description": "ExportResponse answers POST /v1/apps/{app}/secrets/export: every secret of the app as a .env file (Env), and their names.",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "env": {
+            "type": "string"
+          },
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -3373,6 +3409,13 @@
           },
           "output_len": {
             "type": "integer"
+          },
+          "query": {
+            "description": "Query marks a run of `db query`: its output is the database's content. QueryFingerprint is the keyed fingerprint of its SQL (the audit's sql_fp), never the SQL; it, the command and the output's length are shown only to whoever holds secrets.read on the app.",
+            "type": "boolean"
+          },
+          "query_fingerprint": {
+            "type": "string"
           },
           "secret_names": {
             "items": {
@@ -5772,6 +5815,63 @@
         ]
       }
     },
+    "/v1/apps/{app}/db/query": {
+      "post": {
+        "operationId": "DBQuery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DBQueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunInfo"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Run SQL in one of the app's postgres resources, read-only unless write (a run of psql).",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "deploy",
+          "secrets.read"
+        ]
+      }
+    },
     "/v1/apps/{app}/deploy": {
       "post": {
         "operationId": "Deploy",
@@ -7005,6 +7105,52 @@
         "x-sheerglass-class": "public",
         "x-sheerglass-permissions": [
           "app.read"
+        ]
+      }
+    },
+    "/v1/apps/{app}/secrets/export": {
+      "post": {
+        "operationId": "ExportSecrets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportResponse"
+                }
+              }
+            },
+            "description": "Done."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "An error."
+          }
+        },
+        "summary": "Every secret of the app, as a .env file (audited with the names).",
+        "tags": [
+          "apps"
+        ],
+        "x-sheerglass-check": "app",
+        "x-sheerglass-class": "public",
+        "x-sheerglass-permissions": [
+          "secrets.read"
         ]
       }
     },
