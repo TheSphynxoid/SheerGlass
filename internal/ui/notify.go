@@ -48,11 +48,11 @@ func (u *UI) notifyPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 			internalError(w, err)
 			return
 		}
-		render(w, r, code, pages.Notify(pages.NotifyProps{Layout: u.shell(r, q, "Notifications", "notify"), CSRF: q.csrf(),
+		render(w, r, code, pages.Notify(pages.NotifyProps{Layout: u.shell(r, q, "Notifications", "notify"), CSRF: q.csrf(), Proved: u.proved(q),
 			Notice: ans.notice, NewSecret: ans.secret, NotRead: notRead(r, err)}))
 		return
 	}
-	p := pages.NotifyProps{Layout: u.shell(r, q, "Notifications", "notify"), CSRF: q.csrf(),
+	p := pages.NotifyProps{Layout: u.shell(r, q, "Notifications", "notify"), CSRF: q.csrf(), Proved: u.proved(q),
 		CanChannels: q.actor.Holds(authz.NotifyManage), Services: notify.ChannelServices,
 		Severities: []string{string(notify.Critical), string(notify.Warning), string(notify.Info)},
 		Roles:      []string{string(api.RoleOwner), string(api.RoleAdmin), string(api.RoleDeployer), string(api.RoleViewer)},
@@ -168,7 +168,11 @@ func confirmed(r *http.Request, what string) error {
 // createChannel adds a channel from the form (service, name, url). The URL
 // is never put back in the form; a webhook's secret is shown once.
 func (u *UI) createChannel(w http.ResponseWriter, r *http.Request, q *request) {
-	out, err := u.svc.CreateChannel(r.Context(), u.actor(q), channelRequestForm(r))
+	err := u.proveTyped(r, q)
+	var out api.ChannelCreated
+	if err == nil {
+		out, err = u.svc.CreateChannel(r.Context(), u.actor(q), channelRequestForm(r))
+	}
 	if err != nil {
 		u.notifyRefused(w, r, q, err)
 		return
@@ -216,6 +220,9 @@ func (u *UI) testChannel(w http.ResponseWriter, r *http.Request, q *request) {
 func (u *UI) rotateWebhookSecret(w http.ResponseWriter, r *http.Request, q *request) {
 	name := r.PathValue("name")
 	err := confirmed(r, "replace the signing secret")
+	if err == nil {
+		err = u.proveTyped(r, q)
+	}
 	var secret string
 	if err == nil {
 		secret, err = u.svc.RotateWebhookSecret(r.Context(), u.actor(q), name)

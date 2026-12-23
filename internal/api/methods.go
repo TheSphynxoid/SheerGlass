@@ -346,6 +346,9 @@ var methodTable = map[string]methodDecl{
 	"DeletePlatformSecret":     {check: operatorCheck(), risk: always("delete a platform secret")},
 	// An operator invite makes an operator account.
 	"CreatePlatformInvite": {check: operatorCheck(), risk: always("invite someone to the box"), notForAgents: "create platform invitations"},
+	// An operator's code on the platform pages, which need no membership:
+	// it proves the person (needProof), as Reauthenticate does a member's.
+	"ProveOperator": {check: operatorCheck(), risk: always("confirm a person with their authenticator"), notForAgents: "confirm a person with their authenticator"},
 	"PlatformInvites":      {check: operatorCheck(), risk: notRisky, reads: true, notForAgents: "list platform invitations"},
 	"RevokePlatformInvite": {check: operatorCheck(), risk: always("revoke a platform invitation"), notForAgents: "revoke platform invitations"},
 	"JobTick":              {check: operatorCheck(), risk: notRisky},

@@ -760,10 +760,19 @@ proof covers, in the web UI:
   (its Env page);
 - querying a database (its Resources page), and copying files out of a volume;
 - a run given secrets (Run a command, with a secret ticked), and reading the
-  output of a run whose env held secrets or of a database query;
+  output of a run whose env holds secrets or of a database query;
 - making a token, an integration token or an agent's access whose scopes
   include `secrets` or `admin`, which could read the values on their own;
-- an invite, or a role given to a member, that reads secrets (owner or admin).
+- an invite, or a role given to a member, that reads secrets (owner or admin);
+- an operator's: a join token (a plain one, and above all one that replaces a
+  node), an operator invite, making an account an operator, granting a node
+  to an organisation, and approving a node's new key, which let a node or an
+  account receive the secrets;
+- a webhook channel, and a new secret for one: its signing secret is shown
+  once;
+- a backup target that is new or has another repository, and another control
+  plane backup target (Settings): backups carry the apps' data, and the
+  control plane's the state and its recovery key.
 
 It doesn't cover:
 
@@ -771,8 +780,11 @@ It doesn't cover:
   its own, and is never asked;
 - what an app's own code does with its secrets: a deploy, a scheduled or
   started job and a run given none still run with the service's env, so a
-  deployer's command or image can print or send it (its output then needs
-  `secrets.read` and, from the web UI, the proof);
+  deployer's command or image can print or send it;
+- an app's logs, and the output of a run whose service holds no secret now:
+  `logs.read` is a deployer's, who holds no `secrets.read`, so the proof
+  could not keep from them what an app prints (keep secrets out of what an
+  app writes);
 - approving an agent's request, which asks for a code of its own, within
   5 minutes, whatever the proof.
 

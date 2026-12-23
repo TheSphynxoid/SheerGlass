@@ -275,6 +275,11 @@ func (s *Service) GrantNode(ctx context.Context, a Actor, node, org string) (Nod
 	if err := needOperator(a); err != nil {
 		return NodeGrantResult{}, err
 	}
+	// The node then receives the organisation's sealed assignment
+	// (needProof).
+	if err := s.needProof(ctx, a); err != nil {
+		return NodeGrantResult{}, err
+	}
 	nodeID, err := s.st.NodeIDByName(ctx, node)
 	if errors.Is(err, store.ErrNotFound) {
 		return NodeGrantResult{}, serviceErr(KindNotFound, "no node %q", typedName(node))

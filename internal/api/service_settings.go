@@ -123,6 +123,14 @@ func (s *Service) SaveSettings(ctx context.Context, a Actor, req SettingsRequest
 	if err := s.checkSystemSave(ctx, a, req.Values, cur); err != nil {
 		return SettingsResult{}, err
 	}
+	if !dryRun && backupDestinationChanged(req.Values, cur) {
+		// Backups carry the apps' data, and the control plane's the state
+		// and its recovery key, to where the new destination says
+		// (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return SettingsResult{}, err
+		}
+	}
 	sc, err := s.scope(ctx, a, authz.SettingsWrite)
 	if err != nil {
 		return SettingsResult{}, err
@@ -485,6 +493,34 @@ func (s *Service) checkSystemSave(ctx context.Context, a Actor, values map[strin
 		}
 	}
 	return nil
+}
+
+// backupDestinationChanged reports whether values send backups somewhere
+// they did not go: a backup target that is new or has another repository
+// (one sent back masked, or as stored, is the same), or another
+// backup.self_target. A value that can't be read counts as a change.
+func backupDestinationChanged(values map[string]json.RawMessage, cur *settings.Snapshot) bool {
+	if raw, ok := values["backup.self_target"]; ok {
+		var v string
+		if json.Unmarshal(raw, &v) != nil || v != cur.Backup.SelfTarget {
+			return true
+		}
+	}
+	raw, ok := values["backup.targets"]
+	if !ok || string(raw) == "null" {
+		return false
+	}
+	var saved []config.TargetConf
+	if jsonin.Decode(raw, &saved) != nil {
+		return true
+	}
+	for _, t := range saved {
+		i := slices.IndexFunc(cur.Backup.Targets, func(o config.TargetConf) bool { return o.Name == t.Name })
+		if i < 0 || (t.Repo != cur.Backup.Targets[i].Repo && t.Repo != settings.MaskRepo(cur.Backup.Targets[i].Repo)) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkSelfTargetSave refuses, in the default organisation, a save of

@@ -47,7 +47,9 @@ func (u *UI) platformNodesWith(w http.ResponseWriter, r *http.Request, q *reques
 	}
 	p := pages.PlatformNodesProps{Layout: u.platformShell(r, q, "Nodes", "platform-nodes"), CSRF: q.csrf(), Notice: n}
 	for _, nd := range ns {
-		p.Rows = append(p.Rows, platformNodeRow(nd, orgs))
+		row := platformNodeRow(nd, orgs)
+		row.Proved = u.proved(q)
+		p.Rows = append(p.Rows, row)
 	}
 	render(w, r, code, pages.PlatformNodes(p))
 }
@@ -71,7 +73,11 @@ func (u *UI) platformAnswer(w http.ResponseWriter, r *http.Request, q *request, 
 // node.
 func (u *UI) platformGrantNode(w http.ResponseWriter, r *http.Request, q *request) {
 	node, org := r.PathValue("node"), formValue(r, "org")
-	res, err := u.svc.GrantNode(r.Context(), q.actor, node, org)
+	err := u.proveTypedOperator(r, q)
+	var res api.NodeGrantResult
+	if err == nil {
+		res, err = u.svc.GrantNode(r.Context(), q.actor, node, org)
+	}
 	done := "Granted " + node + " to " + org + "."
 	if res.KeyApproval != "" {
 		done = "Granted " + node + " to " + org + ". It waits for an owner of " + org + " to approve its key " + res.KeyApproval +

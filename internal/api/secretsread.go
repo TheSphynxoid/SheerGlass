@@ -19,15 +19,21 @@ import (
 // values: past it the web UI asks for a code again. An API token is a
 // credential of its own and is not asked.
 //
-// What the proof covers is every way a web session reaches a value: showing
-// one (RevealSecret), downloading them (ExportSecrets), querying a database
-// (DBQuery), a run given secrets (StartRun) and reading the output of a run
-// that needs secrets.read (RunOutput), copying out of a volume (CopyOut),
-// and making what could read them on its own: a token, an integration token
-// or an agent's access with a scope that carries secrets.read (CreateToken,
-// ConsentDevice, ConsentCode), and an invite or a role that does
-// (CreateInvite, SetMemberAccess). docs/install.md lists them, and what the
-// proof does not cover.
+// The proof covers the ways a web session reaches a value or a credential
+// that reaches values: showing one (RevealSecret), downloading them
+// (ExportSecrets), querying a database (DBQuery), a run given secrets
+// (StartRun) and reading the output of a run that needs secrets.read
+// (RunOutput), copying out of a volume (CopyOut); making what could read them
+// on its own: a token, an integration token or an agent's access with a scope
+// that carries secrets.read (CreateToken, ConsentDevice, ConsentCode), an
+// invite or a role that does (CreateInvite, SetMemberAccess); an operator's
+// join token, operator invite, new operator, node grant and node key approval
+// (MintJoinToken, CreatePlatformInvite, SetOperator, GrantNode,
+// ApproveNodeKey); a webhook's signing secret (CreateChannel,
+// RotateWebhookSecret and the box's); and a new backup destination
+// (SaveSettings). It leaves an app's logs, and what an app's own code does,
+// to logs.read and deploy. docs/install.md lists both, and
+// TestProofDocMatchesCode keeps them to the code.
 const SecretsProofFor = 15 * time.Minute
 
 // ErrProofNeeded is the refusal of a web session that proved its person

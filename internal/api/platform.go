@@ -294,6 +294,15 @@ func (s *Service) accountWrite(ctx context.Context, a Actor, account, reason, ac
 // (KindConflict). Turning it off revokes the account's platform tokens.
 // Audited as account.operator in the platform log.
 func (s *Service) SetOperator(ctx context.Context, a Actor, account string, on bool, reason string) error {
+	if on {
+		// An operator reaches the platform secrets (needProof).
+		if err := needOperator(a); err != nil {
+			return err
+		}
+		if err := s.needProof(a.with(ctx), a); err != nil {
+			return err
+		}
+	}
 	return s.accountWrite(ctx, a, account, reason, "account.operator", func(tx *store.Store, acc store.Account, data map[string]any) error {
 		data["on"] = on
 		if on && acc.TOTP != totpConfirmed {

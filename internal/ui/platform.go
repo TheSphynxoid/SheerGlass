@@ -329,6 +329,9 @@ var (
 func (u *UI) platformOperator(w http.ResponseWriter, r *http.Request, q *request) {
 	name, on := r.PathValue("account"), formValue(r, "on") == "true"
 	u.accountAction(w, r, q, actionOperator, on, func(reason string) error {
+		if err := u.proveTypedOperator(r, q); err != nil {
+			return err
+		}
 		return u.svc.SetOperator(r.Context(), q.actor, name, on, reason)
 	})
 }
@@ -394,6 +397,7 @@ func (u *UI) accountAction(w http.ResponseWriter, r *http.Request, q *request, a
 	if act.title(name, true) != act.title(name, false) {
 		c.On = strconv.FormatBool(on)
 	}
+	c.Proof = act.demotes && on && !u.proved(q) // making an operator
 	u.platformAccountsWith(w, r, q, http.StatusOK, nil, &c, nil, as)
 }
 
@@ -413,11 +417,15 @@ func (u *UI) platformInvite(w http.ResponseWriter, r *http.Request, q *request) 
 			Effects: []string{
 				"Makes a single-use invite code that expires in 72 hours; its link is shown once, on the next page.",
 				"Whoever accepts it gets an operator account that belongs to no organisation: it sees every organisation's names, members and apps (never their content) and manages accounts.",
-			}, Button: "Make the invite"}
+			}, Button: "Make the invite", Proof: !u.proved(q)}
 		u.platformAccountsWith(w, r, q, http.StatusOK, nil, &c, nil, nil)
 		return
 	}
-	code, err := u.svc.CreatePlatformInvite(r.Context(), q.actor, reason)
+	err := u.proveTypedOperator(r, q)
+	var code string
+	if err == nil {
+		code, err = u.svc.CreatePlatformInvite(r.Context(), q.actor, reason)
+	}
 	if err != nil {
 		u.platformRefused(w, r, q, err)
 		return

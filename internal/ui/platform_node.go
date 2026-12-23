@@ -60,7 +60,9 @@ func (u *UI) nodeProps(q *request, d api.PlatformNodeDetail) pages.PlatformNodeP
 	for _, o := range d.OtherOrgs {
 		orgs = append(orgs, pages.OrgOption{Slug: o.Slug, Name: o.Name})
 	}
-	return pages.PlatformNodeProps{CSRF: q.csrf(), Row: platformNodeRow(d.Node, orgs), Node: nodeView(d, u.now())}
+	row := platformNodeRow(d.Node, orgs)
+	row.Proved = u.proved(q)
+	return pages.PlatformNodeProps{CSRF: q.csrf(), Row: row, Node: nodeView(d, u.now())}
 }
 
 // answerOn is the page an action on a node answers with: the node's own when

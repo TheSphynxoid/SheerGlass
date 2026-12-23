@@ -81,6 +81,9 @@ type SettingsPreview struct {
 	// SecretNote: a plain form post loses a secret between preview and
 	// confirmation, so say so.
 	SecretNote bool
+	// Proof: the change sends backups elsewhere, and the session's proof of
+	// its person lapsed: the confirmation asks for a code (ProofField).
+	Proof bool
 }
 
 // SettingsSaved is what a save did.
@@ -292,6 +295,9 @@ templ SettingsPreviewPanel(v SettingsPreview) {
 			}
 			if v.SecretNote {
 				<p class="cell-muted">Type the secret again before you confirm: a page without scripts does not keep it.</p>
+			}
+			if v.Proof {
+				@ProofField(false, true)
 			}
 			<div class="setting-actions">
 				<a class="btn" href={ templ.SafeURL("/settings/" + v.Group) }>Cancel</a>

@@ -40,6 +40,9 @@ type NodesProps struct {
 	Rows   []NodeRow
 	Token  *MintedToken
 	Notice *Notice
+	// Proved is set while the session's proof of its person lasts: a join
+	// token and a key approval need it (ProofField).
+	Proved bool
 }
 
 // loginStatus is whether a node is logged in to the image registry.
@@ -87,6 +90,7 @@ templ Nodes(p NodesProps) {
 										<form class="action-form" method="post" action={ templ.SafeURL("/nodes/" + n.Name + "/approve-key") }>
 											<input type="hidden" name="csrf" value={ p.CSRF }/>
 											<input type="hidden" name="key_id" value={ n.KeyApproval }/>
+											@ProofField(p.Proved, true)
 											<button type="submit" class="btn">Approve key</button>
 										</form>
 									}
@@ -139,6 +143,7 @@ templ JoinTokenPanel(p NodesProps) {
 					}
 				</select>
 			</label>
+			@ProofField(p.Proved, true)
 			<button type="submit" class="btn btn-primary">
 				@components.Icon("server")
 				<span>Mint join token</span>

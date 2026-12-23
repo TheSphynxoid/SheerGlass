@@ -1156,6 +1156,10 @@ func (s *Service) CreatePlatformInvite(ctx context.Context, a Actor, reason stri
 	if err := checkReason(reason); err != nil {
 		return "", err
 	}
+	// An operator reaches the platform secrets (needProof).
+	if err := s.needProof(ctx, a); err != nil {
+		return "", err
+	}
 	data := map[string]any{"inviter": a.Name, "org": a.Org, "reason": reason}
 	return s.putInvite(ctx, a, nil, store.Invite{OrgID: "", Operator: true}, platformOrg, "invite.platform.create", data,
 		func(tx *store.Store) error { return freshOperator(ctx, tx, a) })
