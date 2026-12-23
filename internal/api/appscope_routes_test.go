@@ -210,6 +210,8 @@ func TestAppScopedMemberSeesOnlyItsApp(t *testing.T) {
 		"GET /v1/apps/{app}/secrets/{name}/delete":  {kind: scopeApp},
 		"DELETE /v1/apps/{app}/secrets/{name}":      {kind: scopeApp, query: "plan=sha256:x"},
 		"POST /v1/apps/{app}/secrets/{name}/reveal": {kind: scopeApp},
+		"POST /v1/apps/{app}/secrets/export":        {kind: scopeApp},
+		"POST /v1/apps/{app}/db/query":              {kind: scopeApp, body: appBody(func(string) any { return DBQueryRequest{SQL: "select 1"} })},
 		"POST /v1/apps/{app}/secrets/{name}/fill":   {kind: scopeApp},
 		"GET /v1/apps/{app}/logs":                   {kind: scopeApp, held: true, query: "since=1m"},
 		"GET /v1/apps/{app}/metrics":                {kind: scopeApp, held: true},

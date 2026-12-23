@@ -2177,6 +2177,29 @@ func TestBrowserDeleteSecret(t *testing.T) {
 		"untold": "false", "done": "SESSION_SECRET was deleted. /apps/galerie/env"})
 }
 
+// Show puts a secret's value on the page, whole, as code with a Copy button;
+// leaving the page takes it away, so Back finds none.
+func TestBrowserShowSecret(t *testing.T) {
+	t.Parallel()
+	f := browserFixture(t)
+	want, err := json.Marshal(f.secretValues["app secret"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := browse(t, f.uiFixture, f.client, "/apps/galerie/env", browseOpts{Width: 390, Script: `
+		const shown = () => document.querySelector("[data-shown-secret]");
+		out.before = String(!!shown());
+		document.getElementById("apps-galerie-secrets-SESSION_SECRET-show").click();
+		await t.until(() => shown());
+		const code = shown().querySelector("code");
+		out.value = String(code.textContent === ` + string(want) + `);
+		out.whole = String(code.scrollWidth <= code.clientWidth);
+		out.copy = String(shown().querySelector("[data-copy]").getAttribute("data-copy") === ` + string(want) + `);
+		dispatchEvent(new PageTransitionEvent("pagehide", {persisted: true}));
+		out.left = String(!shown());`})
+	wantOut(t, got, map[string]string{"before": "false", "value": "true", "whole": "true", "copy": "true", "left": "true"})
+}
+
 // What an agent wrote is told from SheerGlass's words in an approval: it has
 // an edge, and the sentence keeps its case. The page fits a phone.
 func TestBrowserApprovalNames(t *testing.T) {

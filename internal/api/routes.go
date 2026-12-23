@@ -100,6 +100,8 @@ var routeTable = []route{
 	{pattern: "DELETE /v1/apps/{app}/secrets/{name}", access: needsApp(authz.SecretsWrite), class: ClassPublic, method: "DeleteSecret", h: (*Server).handleDeleteSecret,
 		doc: routeDoc{Summary: "Delete a secret for good.", Query: []queryParam{qDeletePlan},
 			Note: "Refused with nothing changed unless the plan still has the digest. A managed database's password is never deleted."}},
+	{pattern: "POST /v1/apps/{app}/secrets/export", access: needsApp(authz.SecretsRead), class: ClassPublic, method: "ExportSecrets", h: (*Server).handleExportSecrets,
+		doc: routeDoc{Summary: "Every secret of the app, as a .env file (audited with the names).", Out: []any{ExportResponse{}}}},
 	{pattern: "POST /v1/apps/{app}/secrets/{name}/reveal", access: needsApp(authz.SecretsRead), class: ClassPublic, method: "RevealSecret", h: (*Server).handleReveal,
 		doc: routeDoc{Summary: "Reveal a secret's value.", Out: []any{RevealResponse{}}}},
 	{pattern: "POST /v1/apps/{app}/secrets/{name}/fill", access: needsApp(authz.SecretsWrite), class: ClassPublic, method: "RequestSecretFill", h: (*Server).handleSecretFill,
@@ -173,6 +175,8 @@ var routeTable = []route{
 	// Runs.
 	{pattern: "POST /v1/apps/{app}/runs", access: needsApp(authz.Deploy), class: ClassPublic, method: "StartRun", h: (*Server).handleStartRun,
 		doc: routeDoc{Summary: "Run a one-off command in an app's service.", In: RunRequest{}, Out: []any{RunInfo{}}}},
+	{pattern: "POST /v1/apps/{app}/db/query", access: needsApp(authz.SecretsRead, authz.Deploy), class: ClassPublic, method: "DBQuery", h: (*Server).handleDBQuery,
+		doc: routeDoc{Summary: "Run SQL in one of the app's postgres resources, read-only unless write (a run of psql).", In: DBQueryRequest{}, Out: []any{RunInfo{}}}},
 	{pattern: "POST /v1/apps/{app}/jobs/{job}/run", access: needsApp(authz.Deploy), class: ClassPublic, method: "RunJob", h: (*Server).handleRunJob,
 		doc: routeDoc{Summary: "Run an app's job now.", Out: []any{RunInfo{}}}},
 	{pattern: "GET /v1/apps/{app}/runs", access: needsApp(authz.AppRead), class: ClassPublic, method: "Runs", h: (*Server).handleRuns,

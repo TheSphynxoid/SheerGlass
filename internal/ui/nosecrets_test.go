@@ -490,6 +490,9 @@ func TestNoSecretsInPages(t *testing.T) {
 				if what, ok := shownOnce[row.UIRoute]; ok && variant == "valid" {
 					s = f.learnShownOnce(t, row.UIRoute, what, s)
 				}
+				if row.UIRoute == exportRoute && variant == "valid" {
+					s = downloadAsked(t, s)
+				}
 				if variant == "refused" && s.status < 400 {
 					t.Errorf("%s (refused, htmx %v): status %d, want a refusal", row.UIRoute, hx, s.status)
 				}
@@ -590,6 +593,12 @@ func parityRefusals(f *secretsFixture) map[string]refusal {
 		"POST /apps/{app}/resources/{resource}/import": {path: "/apps/galerie/resources/nosuch/import",
 			form: url.Values{"source": {"backup"}, "from_backup": {"local"}, "confirm": {"yes"}}},
 		"POST /apps/{app}/volumes/{volume}/copy": {path: "/apps/galerie/volumes/media/copy", form: url.Values{"path": {"../etc"}}},
+		// A secret typed as SQL into a resource that is no database: the
+		// refusal does not echo it. An unknown secret, or a name that is no
+		// app's, shows nothing.
+		"POST /apps/{app}/resources/{resource}/query": {path: "/apps/galerie/resources/media/query", form: url.Values{"sql": {"select '" + app + "'"}}},
+		"POST /apps/{app}/secrets/{name}/show":        {path: "/apps/galerie/secrets/NO_SUCH_SECRET/show"},
+		"POST /apps/{app}/secrets/export":             {path: "/apps/no_such/secrets/export"},
 		// An app's name is not a secret (a refusal may quote it), so none is
 		// typed in: a name that is no app name, an unknown organisation.
 		"POST /apps/{app}/rename":               {form: url.Values{"name": {"Not A Name!"}}},
@@ -682,6 +691,24 @@ var parityDynamic = map[string]func(f *secretsFixture) url.Values{
 	"POST /account/totp/rotate": func(f *secretsFixture) url.Values {
 		return url.Values{"password": {uiPassword}, "code": {totpAt(f.dana.Secret, f.clock.next())}}
 	},
+}
+
+// exportRoute downloads the app's secrets: the values are what it was
+// asked for.
+const exportRoute = "POST /apps/{app}/secrets/export"
+
+// downloadAsked is the other narrow exemption of the sweep: the .env file
+// the person asked to download is its values, served as an attachment no
+// cache keeps; no header carries one. It returns the response without its
+// body for the usual check.
+func downloadAsked(t *testing.T, s served) served {
+	t.Helper()
+	if s.status != http.StatusOK || s.header.Get("Cache-Control") != "no-store" ||
+		!strings.HasPrefix(s.header.Get("Content-Disposition"), "attachment; ") || !strings.Contains(s.body, "SESSION_SECRET=") {
+		t.Errorf("%s: %d %v %.200q, want the .env file as an attachment, no-store", exportRoute, s.status, s.header, s.body)
+	}
+	s.body = ""
+	return s
 }
 
 // mintRoute is the join token's.

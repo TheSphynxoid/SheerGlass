@@ -258,6 +258,14 @@ type RevealResponse struct {
 	Value string `json:"value"`
 }
 
+// ExportResponse answers POST /v1/apps/{app}/secrets/export: every secret
+// of the app as a .env file (Env), and their names.
+type ExportResponse struct {
+	App   string   `json:"app"`
+	Names []string `json:"names"`
+	Env   string   `json:"env"`
+}
+
 // Deployment is one rollout of an app.
 type Deployment struct {
 	ID          string            `json:"id"`

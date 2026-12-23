@@ -1495,7 +1495,8 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request, p principa
 }
 
 // RevealSecret returns a secret's value; the vault audits secret.reveal.
-// Platform secrets are never revealed.
+// Platform secrets are never revealed. From a web session it needs a recent
+// proof of its person (needProof).
 func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (string, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "RevealSecret"); err != nil {
@@ -1515,6 +1516,9 @@ func (s *Service) RevealSecret(ctx context.Context, a Actor, app, name string) (
 	}
 	sc, err := s.scope(ctx, a, authz.SecretsRead)
 	if err != nil {
+		return "", err
+	}
+	if err := s.needProof(ctx, a); err != nil {
 		return "", err
 	}
 	v, err := s.vault.Reveal(ctx, sc, app, name, a.Name)

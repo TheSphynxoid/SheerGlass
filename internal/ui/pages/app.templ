@@ -55,6 +55,9 @@ type EnvService struct {
 // SecretRow is a secret by name, never its value.
 type SecretRow struct{ Name, Set string }
 
+// ShownSecret is a secret's value that its person asked to see.
+type ShownSecret struct{ Name, Value string }
+
 // BackupRow is one backed-up resource of the app; Name is the resource
 // without the app, what a backup request names.
 type BackupRow struct {
@@ -144,6 +147,9 @@ type AppProps struct {
 	// SecretDelete, when set, is the question before one of them is
 	// deleted, shown open.
 	SecretDelete *SecretDeleteView
+	// Shown, when set, is the one secret whose value the person asked to
+	// see: in this answer alone, never in a page read again.
+	Shown *ShownSecret
 	Backups   []BackupRow
 	// Telemetry is whether logs and metrics exist. MetricsURL and LogsURL
 	// are then the chart's data and the log stream.
@@ -638,6 +644,12 @@ templ SecretsPanel(p AppProps) {
 							<td><b>{ s.Name }</b></td>
 							<td class="cell-muted">{ s.Set }</td>
 							<td class="cell-end">
+								if p.Actions.CanReveal {
+									<form class="inline-form" method="post" action={ templ.SafeURL(SecretShowPath(p.Name, s.Name)) } { actionPost(SecretShowPath(p.Name, s.Name), "#secrets-panel")... }>
+										<input type="hidden" name="csrf" value={ p.CSRF }/>
+										<button type="submit" id={ actionID(SecretShowPath(p.Name, s.Name)) } class="btn" aria-label={ "Show the value of " + s.Name }>Show</button>
+									</form>
+								}
 								@components.RowActions("rotate-"+s.Name+"-menu", "Actions for "+s.Name) {
 									@components.ActionItem("rotate-"+s.Name, "Rotate…")
 									@secretDeleteItem(s.Name, SecretDeletePath(p.Name, s.Name))
@@ -651,10 +663,58 @@ templ SecretsPanel(p AppProps) {
 				</tbody>
 			</table>
 		}
+		if p.Shown != nil {
+			<div class="shown-secret" data-shown-secret>
+				<p class="panel-note">{ "Value of " + p.Shown.Name + ", shown on this page only:" }</p>
+				@components.CopyBox(p.Shown.Value)
+			</div>
+		}
+		if p.Actions.CanReveal && len(p.Secrets) > 0 {
+			@secretsRead(p)
+		}
 		@deleteSlot(p.SecretDelete)
 		@SecretSetForm(SecretForm{Action: appPath(p.Name, "/secrets"), Target: "#secrets-panel", CSRF: p.CSRF, Button: "Set secret"})
-		<p class="panel-note">Values are never shown. Applies at the next deploy.</p>
+		<p class="panel-note">A value is shown only on request, and the audit log records it. A change applies at the next deploy.</p>
 	</section>
+}
+
+// SecretShowPath is the path that shows one secret's value.
+func SecretShowPath(app, name string) string {
+	return appPath(app, "/secrets/"+url.PathEscape(name)+"/show")
+}
+
+// secretsRead is the proof that showing and downloading values need (an
+// authenticator code, unless this session proved its person in the last 15
+// minutes) and the download of every value as a .env file.
+templ secretsRead(p AppProps) {
+	<div class="secrets-read">
+		if p.Actions.ProvedUntil == "" {
+			@ProveForm(appPath(p.Name, "/secrets/prove"), "#secrets-panel", p.CSRF)
+		} else {
+			<p class="panel-note">{ "Values can be shown and downloaded until " + p.Actions.ProvedUntil + "." }</p>
+		}
+		<form class="inline-form" method="post" action={ templ.SafeURL(appPath(p.Name, "/secrets/export")) }>
+			<input type="hidden" name="csrf" value={ p.CSRF }/>
+			<button type="submit" id={ actionID(appPath(p.Name, "/secrets/export")) } class="btn">
+				@components.Icon("download")
+				<span>Download .env</span>
+			</button>
+		</form>
+	</div>
+}
+
+// ProveForm asks for an authenticator code, which lets this session show
+// secrets' values and query databases for 15 minutes.
+templ ProveForm(action, target, csrf string) {
+	<form class="action-form" method="post" action={ templ.SafeURL(action) } { actionPost(action, target)... }>
+		<input type="hidden" name="csrf" value={ csrf }/>
+		<label class="field">
+			<span class="label">Authenticator code</span>
+			<input class="input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required/>
+		</label>
+		<button type="submit" id={ actionID(action) } class="btn">Confirm it is you</button>
+		<p class="panel-note">Showing a value, downloading them or querying a database needs a sign-in or a code from your authenticator within the last 15 minutes. A code that signed you in cannot be used again: wait for the next one.</p>
+	</form>
 }
 
 // BackupsPanel is the app's backup state with the run and check actions.

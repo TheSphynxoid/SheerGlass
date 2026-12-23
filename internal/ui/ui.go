@@ -345,6 +345,11 @@ var routes = []struct {
 	{Route{http.MethodPost, "/apps/{app}/env/reset", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).resetEnv},
 	{Route{http.MethodPost, "/apps/{app}/env/confirm", api.ClassPublic}, action, needsApp(authz.EnvWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).confirmEnv},
 	{Route{http.MethodPost, "/apps/{app}/secrets", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).setSecret},
+	// A secret's value, all of them as a .env file, and the code that lets
+	// this session read them (secrets.read; the service wants a recent proof).
+	{Route{http.MethodPost, "/apps/{app}/secrets/{name}/show", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).showSecret},
+	{Route{http.MethodPost, "/apps/{app}/secrets/export", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).exportSecrets},
+	{Route{http.MethodPost, "/apps/{app}/secrets/prove", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).proveSecrets},
 	{Route{http.MethodGet, "/apps/{app}/secrets/{name}/delete", api.ClassPublic}, page, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deleteSecretPage},
 	{Route{http.MethodPost, "/apps/{app}/secrets/{name}/delete", api.ClassPublic}, action, needsApp(authz.SecretsWrite, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).deleteSecret},
 	{Route{http.MethodPost, "/apps/{app}/backups/run", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).backupRun},
@@ -359,6 +364,7 @@ var routes = []struct {
 	// A one-off command in a service; an import into a resource; files
 	// copied out of a volume (secrets.read: a volume may hold keys).
 	{Route{http.MethodPost, "/apps/{app}/runs", api.ClassPublic}, action, needsApp(authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).startRun},
+	{Route{http.MethodPost, "/apps/{app}/resources/{resource}/query", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.Deploy, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).queryDatabase},
 	{Route{http.MethodPost, "/apps/{app}/resources/{resource}/import", api.ClassPublic}, action, needsApp(authz.DataImport, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).importResource},
 	{Route{http.MethodPost, "/apps/{app}/volumes/{volume}/copy", api.ClassPublic}, action, needsApp(authz.SecretsRead, authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).copyOut},
 	{Route{http.MethodPost, "/apps/{app}/domains/preview", api.ClassPublic}, action, needsApp(authz.AppRead, authz.EnvRead, authz.AuditRead), (*UI).domainPreview},

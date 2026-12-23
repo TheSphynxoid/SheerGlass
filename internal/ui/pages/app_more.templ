@@ -184,6 +184,13 @@ type AppActions struct {
 	// owner's or an operator's). CanCopy offers each volume's Copy files
 	// out (secrets.read on the app).
 	CanImport, NodeSources, CanCopy bool
+	// CanReveal offers showing a secret's value and downloading them all
+	// (secrets.read on the app); CanQuery a query box on each postgres
+	// resource (secrets.read and deploy on the app). Both need a recent
+	// proof of the person: ProvedUntil is when this session's ends
+	// ("15:04"), "" when it has none now.
+	CanReveal, CanQuery bool
+	ProvedUntil         string
 }
 
 // MoveDialogView is the Move dialog: the targets, the form's last input
