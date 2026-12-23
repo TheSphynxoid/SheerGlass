@@ -257,11 +257,13 @@ release you know. The whole story of a release is in
 - A node holds back an app it can't apply, and applies the others: a pin it
   refuses, or an image it can't pull, fails that app's deploy alone, and the
   app stays as it was, its containers `Not applied yet.` with the reason. A
-  pull that makes no progress for 5 minutes, or that with the others of its
-  apply passes an hour, is given up ("The node gave up pulling the image
-  ..."); that image is not pulled again for 15 minutes, doubling up to 4
-  hours ("... a while ago, and tries again later"), unless the app is
-  deployed again. Caddy keeps the held app's routes. New alert:
+  pull that makes no progress for 5 minutes, or takes an hour, is given up
+  ("The node gave up pulling the image ..."), as is a registry's check that
+  doesn't answer in 5 minutes; that image is not pulled again for 15
+  minutes, doubling up to 4 hours, even after a restart ("... a while ago,
+  and tries again later"), but once in each wait when the app is deployed
+  again. Caddy keeps the held app's routes. New alerts: `node.pull_given_up`
+  to the operators, and
   `node.apply_stuck`, a node that spent 90 minutes applying with no break of
   15 minutes. See "One app the node can't apply" in agents.md.
 - `sheerglass cp` shows control characters in the names it prints escaped.

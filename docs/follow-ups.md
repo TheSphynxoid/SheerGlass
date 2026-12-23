@@ -2363,6 +2363,19 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
     range) waits, and so does a new app's domain on a network Caddy can't
     join yet. Likewise `ingress.edge_subnet` is not applied while an app
     held back runs on `sg-edge`: Caddy and cloudflared stay as they run.
+    An app's own refused network never holds Caddy (it stays off it).
+  - **One image can still hold an apply for an hour.** Each pull has its
+    own hour, and an organisation takes only its share of the slots, but
+    the apply waits for its last pull: an organisation's new image on a
+    registry that trickles holds every organisation's work on the node for
+    up to an hour, once per back-off (`node.pull_given_up` tells the
+    operators). Fix: pull outside the apply, and apply each app once its
+    images are there.
+  - **A registry's token server is not checked.** The pull's guard checks
+    the registry's host and Docker's mirrors; the host a registry sends
+    Docker to for a token (its `WWW-Authenticate` realm), which gets the
+    login, is not checked against the pinned ranges. Fix: read the realm
+    before the pull and check it too.
   - **`node.apply_stuck` counts busy as stuck.** It sums a node's work
     across breaks of less than 15 minutes, so that one stuck pull after
     another is seen; a node kept busy for 90 minutes by many short applies

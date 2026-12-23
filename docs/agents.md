@@ -554,9 +554,10 @@ the node ends `failed` (`The container is no longer on the node`).
 
 **One app the node can't apply.** A node applies the apps it can and holds
 back one it can't: a network pin it refuses, or an image it can't pull (a
-pull that makes no progress for 5 minutes, or with the others of its apply
-passes an hour, is given up; that image is then not pulled again for 15
-minutes, doubling up to 4 hours, unless you deploy the app again).
+pull that makes no progress for 5 minutes, or takes an hour, is given up;
+that image is then not pulled again for 15 minutes, doubling up to 4 hours,
+but once in each wait when you deploy the app again; operators get
+`node.pull_given_up`).
 That app's deploy ends `failed` with the reason, `deploy` exits non-zero,
 and the node leaves the app as it was: its containers run on as before the
 deploy, and say `Not applied yet.` with the reason until a deploy of it goes
@@ -2029,6 +2030,7 @@ the platform").
 | `job.failed` | warning | app | A scheduled job's run failed or timed out. A run a person started raises nothing. |
 | `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. The time SheerGlass itself was stopped does not count, and an agent older than v0.18.0 that is applying a deployment gets 30 minutes. A warning for an `availability: best-effort` node. |
 | `node.recovered` | info | organisation | It polls again, or it is done with an apply that raised `node.apply_stuck`. |
+| `node.pull_given_up` | warning | box (operators) | The node gave up pulling an image of an app, naming the node, the app and its organisation: the node's work waited meanwhile. Once a day per node and app while it goes on. Ask the app's owner to name an image its registry serves. |
 | `node.apply_stuck` | warning | organisation | A node that polls has spent 90 minutes applying its assignment, with no break of 15 minutes: every organisation it is granted to hears, as their deploys, runs and backups there wait. A pull that makes no progress is given up after 5 minutes by itself; if it goes on, the agent's journal on the node says what it is doing, and restarting the agent is your person's or an operator's (`sudo systemctl restart sheerglass-agent`, which touches no container that is as it should be). Once per node until it is done. |
 | `token.expiring` | info | organisation | An API token expires within 7 days. Agents' tokens, and tokens made for 7 days or less (a sign-in's), are left out. |
 | `notify.channel_disabled` | warning | organisation | SheerGlass turned a channel off. It also goes to every other channel of the organisation, with no rule. For a box channel it is the box's. |

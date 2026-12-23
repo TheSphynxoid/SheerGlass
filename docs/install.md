@@ -1401,16 +1401,26 @@ image of one of its services can't be had: the registry refuses it, it does
 not exist, the pull is given up, or the registry's address lies in a range
 a network on the node pins (see "A pinned range the node uses"). A pull is
 given up once it has made no progress for 5 minutes (a registry that starts
-sending and then sends next to nothing), or once the pulls of one apply have
-taken an hour in all. An image given up is not pulled again for 15 minutes,
-then 30, doubling up to 4 hours, unless its app is deployed again; the next
+sending and then sends next to nothing), or after an hour from when it
+started; a registry's check of an image the node already has (another
+organisation's access to it) is given up after 5 minutes without an answer.
+The pulls of one organisation take at most its share of the three a node
+makes at once, so another organisation's pulls go on meanwhile. An image
+given up is not pulled again for 15 minutes, then 30, doubling up to 4
+hours, also after the agent restarts (the driver keeps it in its record);
+a new deploy of its app tries it in full once in each wait, and the next
 apply after the wait tries it once more, for 5 minutes at most, so that it
-never holds the other apps for long. A held app is left as it was, whole:
+never holds the other apps for long. The operators get
+`node.pull_given_up`, naming the node, the app and its organisation, once a
+day while it goes on. A held app is left as it was, whole:
 none of its containers is created, changed, started or removed, a network
 one of them is on is not made again (what else joins it is held with it),
 and its health checks stay as they were, so what ran before the deploy runs
 on. Caddy keeps routing its domains where they went before, though the
-deploy changed a port or a service. When the platform itself is held
+deploy changed a port or a service, with their redirect to https and the
+logging of their paths as they were. A held app's network is never Caddy's
+to wait for: Caddy keeps the network the app has, or joins none until the
+app's is made. When the platform itself is held
 (Caddy's new image can't be had), the running Caddy is kept and still takes
 the other apps' route changes; a new app's domain is served once Caddy is
 applied. Its deploy fails with the reason, and until a deploy of it goes
