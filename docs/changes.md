@@ -311,7 +311,9 @@ release you know. The whole story of a release is in
   then, and named on the operator's overview and in the audit log
   (`settings.save_again`): save it again. So is a stored `backup.schedule`
   that never fires or fires less than once a year, which a save now refuses:
-  the server starts, and that backup runs as the schedule says.
+  the server starts, and that backup runs as the schedule says; and a backup
+  target's repo URL with a port and an `@` in its path, which a save reads as
+  a password holding a `/`: write the `@` as `%40` when you save it again.
 - A node checks each network it keeps that pins an address range again at
   every apply. One whose range overlaps what the node uses now is kept as it
   is (nothing stops), and operators get `node.network_conflict` naming the

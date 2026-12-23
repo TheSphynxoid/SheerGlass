@@ -284,7 +284,16 @@ func cronSyntax(s string) (err error) {
 	return nil
 }
 
-func validTargets(ts []config.TargetConf) error {
+// validTargets is what a save of backup.targets takes.
+func validTargets(ts []config.TargetConf) error { return checkTargets(ts, true) }
+
+// validStoredTargets is what a stored backup.targets is read as (keptIfStored):
+// as v0.19.1 took it, without the check of a repo URL's password, which reads
+// a port and an @ in the path (rest:http://host:8000/a@b/c) as a password
+// holding a /.
+func validStoredTargets(ts []config.TargetConf) error { return checkTargets(ts, false) }
+
+func checkTargets(ts []config.TargetConf, strict bool) error {
 	seen := map[string]bool{}
 	for _, t := range ts {
 		switch {
@@ -302,7 +311,7 @@ func validTargets(ts []config.TargetConf) error {
 			return fmt.Errorf("target %q: password_secret %q must be a secret name matching %s", t.Name, t.PasswordSecret, secretNameRe)
 		case t.PricePerGBMonth < 0:
 			return fmt.Errorf("target %q: price_per_gb_month must not be negative", t.Name)
-		case unencodedPassword(t.Repo):
+		case strict && unencodedPassword(t.Repo):
 			return fmt.Errorf("target %q: the password in its repo URL holds /, ? or # as they are; percent-encode them (%%2F, %%3F, %%23)", t.Name)
 		case t.RepoPasswordSecret != "":
 			return fmt.Errorf("target %q: repo_password_secret is SheerGlass's own: give the password in the repo URL", t.Name)
