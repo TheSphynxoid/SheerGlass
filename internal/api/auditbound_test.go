@@ -121,3 +121,23 @@ func TestAuditPageOfLargeEntries(t *testing.T) {
 		t.Fatalf("every page: %d entries, %v", len(all.Entries), err)
 	}
 }
+
+// An operator's client reads the whole platform log page by page, and ends:
+// what its own reads add is not one more page.
+func TestPlatformAuditPagesEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	f := newFixture(t, time.Second)
+	for range MaxAuditPage + 10 {
+		if _, err := f.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: "x", Action: "old.entry", Target: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	es, err := NewClient(f.http.URL, f.owner.Token).PlatformAudit(ctx, AuditQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(es) < MaxAuditPage+10 {
+		t.Errorf("%d entries", len(es))
+	}
+}

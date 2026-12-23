@@ -395,19 +395,32 @@ func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string
 // PermOperator. The read is itself recorded there, after the listing, as
 // platform.audit.read.
 func (s *Service) PlatformAudit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
+	es, _, err := s.platformAuditPage(ctx, a, q)
+	return es, err
+}
+
+// platformAuditPage is PlatformAudit, and whether entries follow the page.
+// That is told before the read is audited: a reader paging through the log
+// never chases the entries its own reads add.
+func (s *Service) platformAuditPage(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, bool, error) {
 	ctx = a.with(ctx)
 	if err := needOperator(a); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	es, err := s.auditList(ctx, s.systemScope(platformOrg), q)
+	sc := s.systemScope(platformOrg)
+	es, err := s.auditList(ctx, sc, q)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	more, err := auditMore(es, q, func(q AuditQuery) ([]AuditEntry, error) { return s.auditList(ctx, sc, q) })
+	if err != nil {
+		return nil, false, err
 	}
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.audit.read", Target: platformOrg,
 		Data: map[string]any{"method": "PlatformAudit", "action": q.Action}}); err != nil {
-		return nil, fmt.Errorf("api: platform audit: %w", err)
+		return nil, false, fmt.Errorf("api: platform audit: %w", err)
 	}
-	return es, nil
+	return es, more, nil
 }
 
 // The HTTP handlers of the platform routes.
@@ -505,12 +518,7 @@ func (s *Server) handlePlatformAudit(w http.ResponseWriter, r *http.Request, p p
 		return
 	}
 	aq.Limit = auditPage(aq.Limit)
-	es, err := s.PlatformAudit(r.Context(), p.as(r.Context()), aq)
-	if err != nil {
-		serviceError(w, err)
-		return
-	}
-	more, err := auditMore(es, aq, func(q AuditQuery) ([]AuditEntry, error) { return s.PlatformAudit(r.Context(), p.as(r.Context()), q) })
+	es, more, err := s.platformAuditPage(r.Context(), p.as(r.Context()), aq)
 	if err != nil {
 		serviceError(w, err)
 		return
