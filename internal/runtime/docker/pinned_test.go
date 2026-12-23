@@ -138,8 +138,8 @@ func TestDroppedPinMakesTheNetworkAgain(t *testing.T) {
 		t.Errorf("an old network over the control plane's address: %+v, want it kept as a conflict", p)
 	}
 	unsure := &Driver{HostNets: func(context.Context) ([]HostNet, error) { return nil, errors.New("no") }}
-	if plan(unsure, unpinned, pinNet(unpinned.Name, "aaaaaaaaaaaa7777", "192.168.77.0/30", nil)).recreate {
-		t.Error("an old network, the node unreadable: made again")
+	if p := plan(unsure, unpinned, pinNet(unpinned.Name, "aaaaaaaaaaaa7777", "192.168.77.0/30", nil)); p.recreate || !p.unread {
+		t.Errorf("an old network, the node unreadable: %+v, want it kept and its uses unread", p)
 	}
 }
 
