@@ -690,7 +690,11 @@ as code with a Copy button, and is gone when they leave or reload it) and
 **Download .env**. Both need a sign-in, or an authenticator code entered there,
 within the last 15 minutes of that browser session; a switch of organisation,
 a change of password and a sign-out end it. Wrong codes count as a sign-in's
-do.
+do. The same proof is asked in the web UI of everything else that leads to a
+value (a run given secrets and the output of one, a database query and its
+output, a copy out of a volume, and a token, an agent's access, an invite or a
+role that reads secrets): see "The proof of who you are" in docs/install.md.
+A token, and so the CLI, is never asked.
 
 **Deleting a secret** can't be undone. `secret delete` first prints what still
 uses it, by name: each service and job of the spec with the variables that

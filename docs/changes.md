@@ -44,7 +44,11 @@ release you know. The whole story of a release is in
   approval. Audited as `secrets.export`, with the names. In the web UI, the
   app's secrets page shows a value on request and downloads the `.env` file,
   for a browser session signed in, or given an authenticator code, within the
-  last 15 minutes.
+  last 15 minutes. The same proof is asked in the web UI of all else that
+  leads to a value: a run given secrets and the output of such a run or of a
+  query, a copy out of a volume, and a token, an agent's access, an invite or
+  a role that reads secrets (see "The proof of who you are" in
+  docs/install.md). A switch of organisation ends it. A token is never asked.
 - New: `sheerglass db query <app> [resource] [--write] -- "SQL"` runs psql
   beside one of the app's postgres resources and prints its output, as a run.
   It runs as the database's owner (a superuser). Read-only by default unless

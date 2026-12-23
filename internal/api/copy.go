@@ -197,6 +197,11 @@ func (s *Service) CopyOut(ctx context.Context, a Actor, app, volume, path string
 	if err != nil {
 		return err
 	}
+	// A volume may hold keys and credentials: from a web session, as
+	// showing a secret does (needProof).
+	if err := s.needProof(ctx, a); err != nil {
+		return err
+	}
 	s.heldHook(heldRead, app)
 	node, vs, err := s.copyVolume(ctx, sc, app, volume)
 	if err != nil {

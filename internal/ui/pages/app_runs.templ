@@ -38,10 +38,12 @@ type RunView struct {
 	Live                   bool
 	// Query marks a database query; QueryFingerprint is its SQL's keyed
 	// fingerprint, for whoever may read it. Hidden, when set, is why the
-	// output is not shown.
+	// output is not shown; ProofNeeded, that a code from the authenticator
+	// shows it (on the Env page).
 	Query            bool
 	QueryFingerprint string
 	Hidden           string
+	ProofNeeded      bool
 }
 
 func runPath(app, id, rest string) string {
@@ -213,6 +215,9 @@ templ RunPanel(p AppProps) {
 		<h3 id="run-output-h" class="section-title">Output</h3>
 		if p.Run.Hidden != "" {
 			<p id="run-output" class="panel-note">{ p.Run.Hidden }</p>
+			if p.Run.ProofNeeded {
+				<p class="panel-note"><a class="text-link" href={ templ.SafeURL(SectionPath(p.Name, SecEnv)) }>Enter a code on the Env page</a>, then come back to this run.</p>
+			}
 		} else if p.Run.Live {
 			<div id="run-output" class="sg-log sg-log-line" role="log" aria-labelledby="run-output-h" tabindex="0" hx-ext="sse" sse-connect={ p.Run.OutputURL } sse-swap="chunk" sse-close="ended" hx-swap="beforeend">{ p.Run.Output }</div>
 		} else {

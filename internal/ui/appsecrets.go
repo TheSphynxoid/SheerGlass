@@ -78,6 +78,28 @@ func (u *UI) prove(r *http.Request, q *request, w http.ResponseWriter, app, sec 
 	return true
 }
 
+// proved reports whether q's session proved its person within
+// api.SecretsProofFor: a form that may lead to secrets' values then asks for
+// no code (pages.ProofField).
+func (u *UI) proved(q *request) bool { return provedUntil(q.sess.ProvedAt, u.now()) != "" }
+
+// proveTyped checks the authenticator code typed with a form that may lead
+// to secrets' values (a run given secrets, a copy out of a volume, a token,
+// an agent's access, an invite or a role), when one was typed: with none,
+// the service asks for it if the form's choices need it. Wrong codes count
+// as a sign-in's do. The code is never echoed.
+func (u *UI) proveTyped(r *http.Request, q *request) error {
+	code := formValue(r, "code")
+	if code == "" {
+		return nil
+	}
+	if err := u.svc.Reauthenticate(r.Context(), u.actor(q), q.sess.IDHash, code); err != nil {
+		return err
+	}
+	q.sess.ProvedAt, q.sess.ReauthAt = u.now(), u.now()
+	return nil
+}
+
 // queryDatabase runs the form's SQL in one of the app's postgres resources
 // (path: resource), read-only unless asked, and opens the run. A code typed
 // with it is checked first.

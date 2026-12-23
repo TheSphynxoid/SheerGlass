@@ -103,8 +103,10 @@ func runRecordErr(err error) error {
 // run's env): logs.read on its app, and secrets.read too when r's env held
 // a secret: secrets the run was given, or its service's own (its
 // secrets, and env from a secret or a resource's secret output), which
-// every run of the service carries. Membership of the org is checked on
-// top of it (memberOnly).
+// every run of the service carries. Output that needs secrets.read needs,
+// from a web session, a recent proof of its person too (needProof), as a
+// secret's value does. Membership of the org is checked on top of it
+// (memberOnly).
 func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) error {
 	if err := s.can(ctx, a, authz.LogsRead, r.App); err != nil {
 		return runRecordErr(err)
@@ -117,6 +119,7 @@ func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) er
 			}
 			return runRecordErr(err)
 		}
+		return s.needProof(ctx, a)
 	}
 	if len(r.SecretNames) > 0 || s.serviceHoldsSecrets(ctx, a.Org, r.App, r.Service) {
 		if err := s.can(ctx, a, authz.SecretsRead, r.App); err != nil {
@@ -126,6 +129,7 @@ func (s *Service) canReadRunOutput(ctx context.Context, a Actor, r store.Run) er
 			}
 			return runRecordErr(err)
 		}
+		return s.needProof(ctx, a)
 	}
 	return nil
 }
@@ -428,6 +432,13 @@ func (s *Service) startRun(ctx context.Context, a Actor, app string, req RunRequ
 	appID, err := readAppID(ctx, sc, app)
 	if err != nil {
 		return RunInfo{}, err
+	}
+	if len(req.Secrets) > 0 && o.trigger == store.TriggerManual {
+		// A command given secrets can print them: from a web session, as
+		// showing one does (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return RunInfo{}, err
+		}
 	}
 	s.heldHook(heldRead, app)
 	// 1. The app and the service.

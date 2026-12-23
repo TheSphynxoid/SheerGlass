@@ -130,3 +130,53 @@ func toJSONString(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+// Past the proof, the forms that lead to a secret's value ask for a code
+// and take one typed with them: a run given secrets and a token with the
+// secrets scope. A run given none, and a read token, ask for none.
+func TestFormsToSecretsAskForTheProof(t *testing.T) {
+	f := newSecretsFixture(t)
+	ctx := context.Background()
+	if _, err := f.svc.SetSecret(ctx, api.OwnerActor(fixtureOrg, api.SourceUI), "galerie", "RUN_ME", "run-v4lue"); err != nil {
+		t.Fatal(err)
+	}
+	f.ui.now = f.clock.Now
+	f.clock.mu.Lock()
+	f.clock.t = f.clock.t.Add(api.SecretsProofFor + time.Minute)
+	f.clock.mu.Unlock()
+	if page := getPage(t, f, "/apps/galerie"); !strings.Contains(page, `name="code"`) {
+		t.Error("the run form past the proof has no field for a code")
+	}
+	run := url.Values{"service": {"web"}, "command": {"printenv\nRUN_ME"}, "image": {"ghcr.io/x/galerie-web@sha256:bbb"}}
+	if res := f.post(t, "/apps/galerie/runs", run); res.StatusCode != http.StatusSeeOther {
+		t.Errorf("a run given no secret: %d %s", res.StatusCode, body(t, res))
+	}
+	run.Set("secret", "RUN_ME")
+	res := f.post(t, "/apps/galerie/runs", run)
+	if b := body(t, res); res.StatusCode != http.StatusForbidden || !strings.Contains(b, "enter a code from your authenticator first") {
+		t.Errorf("a run given a secret past the proof: %d %s", res.StatusCode, b)
+	}
+	token := url.Values{"name": {"t"}, "scope": {"secrets"}, "expires": {"3600"}}
+	res = f.post(t, "/tokens", token)
+	if b := body(t, res); res.StatusCode != http.StatusForbidden || !strings.Contains(b, "enter a code from your authenticator first") {
+		t.Errorf("a secrets token past the proof: %d %s", res.StatusCode, b)
+	}
+	if res := f.post(t, "/tokens", url.Values{"name": {"r"}, "scope": {"read"}, "expires": {"3600"}}); res.StatusCode != http.StatusOK {
+		t.Errorf("a read token: %d", res.StatusCode)
+	}
+	if page := getPage(t, f, "/tokens"); !strings.Contains(page, `name="code"`) {
+		t.Error("the token form past the proof has no field for a code")
+	}
+
+	run.Set("code", totpAt(f.dana.Secret, f.clock.next()))
+	res = f.post(t, "/apps/galerie/runs", run)
+	if loc := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/apps/galerie/runs/rn-") {
+		t.Errorf("a run given a secret, with a code: %d %s", res.StatusCode, body(t, res))
+	}
+	if page := getPage(t, f, "/tokens"); strings.Contains(page, `name="code"`) {
+		t.Error("the token form asks for a code within the proof")
+	}
+	if res := f.post(t, "/tokens", token); res.StatusCode != http.StatusOK {
+		t.Errorf("a secrets token within the proof: %d", res.StatusCode)
+	}
+}

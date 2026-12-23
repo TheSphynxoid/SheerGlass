@@ -836,6 +836,12 @@ func (s *Service) SetMemberAccess(ctx context.Context, a Actor, account string, 
 	if err := needPerm(a, authz.MembersManage); err != nil {
 		return MemberChange{}, err
 	}
+	if readsSecrets(roleSet(req.Role)) {
+		// The member would read the values (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return MemberChange{}, err
+		}
+	}
 	scope, err := s.scope(ctx, a, authz.MembersManage)
 	if err != nil {
 		return MemberChange{}, err
@@ -1105,6 +1111,12 @@ func (s *Service) CreateInvite(ctx context.Context, a Actor, req InviteRequest) 
 	if err := validRole(r); err != nil {
 		return "", err
 	}
+	if readsSecrets(roleSet(r)) {
+		// Whoever accepts it reads the values (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return "", err
+		}
+	}
 	// The caller's access is read in the invite's own transaction, so a
 	// demotion cannot land between the check and the insert.
 	check := func(tx *store.Store) error {
@@ -1219,6 +1231,12 @@ func (s *Service) CreateToken(ctx context.Context, a Actor, req TokenRequest) (s
 	if !req.Integration && a.Account == "" {
 		return "", serviceErr(KindForbidden,
 			"forbidden: a personal token needs an account; run `sheerglassd claim-owner` on the server first, or create an integration token")
+	}
+	if scopesReadSecrets(req.Scopes) {
+		// The token would read the values on its own (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return "", err
+		}
 	}
 	tok, err := newToken()
 	if err != nil {

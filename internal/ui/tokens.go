@@ -65,7 +65,7 @@ func (u *UI) tokensPageWith(w http.ResponseWriter, r *http.Request, q *request, 
 		}
 		p = pages.TokensProps{NotRead: notRead(r, err)}
 	}
-	p.Layout, p.CSRF, p.New, p.Notice = u.shell(r, q, "Tokens", "tokens"), q.csrf(), nt, n
+	p.Layout, p.CSRF, p.New, p.Notice, p.Proved = u.shell(r, q, "Tokens", "tokens"), q.csrf(), nt, n, u.proved(q)
 	render(w, r, code, pages.Tokens(p))
 }
 
@@ -183,7 +183,9 @@ func (u *UI) createToken(w http.ResponseWriter, r *http.Request, q *request) {
 	} else {
 		req.Expires = time.Duration(secs) * time.Second
 		var tok string
-		if tok, err = u.svc.CreateToken(r.Context(), u.actor(q), req); err == nil {
+		if err = u.proveTyped(r, q); err != nil {
+			// Answered below.
+		} else if tok, err = u.svc.CreateToken(r.Context(), u.actor(q), req); err == nil {
 			u.tokensPageWith(w, r, q, http.StatusOK, nil, &pages.NewToken{Name: req.Name, Token: tok})
 			return
 		}

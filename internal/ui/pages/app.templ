@@ -713,8 +713,24 @@ templ ProveForm(action, target, csrf string) {
 			<input class="input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required/>
 		</label>
 		<button type="submit" id={ actionID(action) } class="btn">Confirm it is you</button>
-		<p class="panel-note">Showing a value, downloading them or querying a database needs a sign-in or a code from your authenticator within the last 15 minutes. A code that signed you in cannot be used again: wait for the next one.</p>
+		<p class="panel-note">Showing a value, downloading them, querying a database, or anything else that reads them or gives access to them, needs a sign-in or a code from your authenticator within the last 15 minutes. A code that signed you in cannot be used again: wait for the next one.</p>
 	</form>
+}
+
+// ProofField asks, in a form that may lead to secrets' values (a run given
+// secrets, a copy out of a volume, a token, an agent's access, an invite or a
+// role that reads them), for a code from the authenticator when this
+// session's proof has lapsed (proved is false). required is set where the
+// form always needs it; elsewhere it may stay empty, and the server asks for
+// it when the choices made need it.
+templ ProofField(proved, required bool) {
+	if !proved {
+		<label class="field">
+			<span class="label">Authenticator code</span>
+			<input class="input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required?={ required }/>
+		</label>
+		<p class="modal-note">Reading secrets' values, or giving access to them, needs a sign-in or a code from your authenticator within the last 15 minutes.</p>
+	}
 }
 
 // BackupsPanel is the app's backup state with the run and check actions.

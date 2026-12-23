@@ -138,9 +138,10 @@ func TestOAuthPathsNeverLogSecrets(t *testing.T) {
 	}
 	person := Actor{Org: org, Name: "dana", Account: h.person.ID, Source: "ui", SessionHash: "sh", Access: testAccess(org, h.person.ID, RoleOwner)}
 
-	// The person's session, which the consent and the reveal need.
-	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id) VALUES(?,?,?,?,?)`,
-		org, "sh", 1, 1, h.person.ID); err != nil {
+	// The person's session, which the consent and the reveal need, proved
+	// now (a consent to the secrets scope needs it).
+	if _, err := store.Unscoped(f.st, "test").ExecContext(ctx, `INSERT INTO sessions(org_id, id_hash, created_at, last_seen, account_id, proved_at) VALUES(?,?,?,?,?,?)`,
+		org, "sh", 1, 1, h.person.ID, clk.Now().UnixNano()); err != nil {
 		t.Fatal(err)
 	}
 	// Register, then the device flow with the person's consent.

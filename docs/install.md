@@ -747,15 +747,37 @@ agent that has not taken it yet (and a sign-in under way at that moment gets
 no session), and ends every open invite you made. It leaves sign-in tokens and the access agents already hold:
 changing the password ends those.
 
-Showing a secret's value, downloading an app's secrets as a `.env` file (its
-Env page) and querying a database (its Resources page) need a session that
-proved who you are within the last 15 minutes: the sign-in that started it, or
-a code from your authenticator entered there, which gives another 15. A
-session the organisation switch started has proved nothing yet, and a change
-of password ends the proof of the session it keeps. Wrong codes count toward
-your account's limits as a sign-in's do. Each value shown, download and query
-is in the audit log, by name (a query by a fingerprint of its SQL), never
-with a value.
+**The proof of who you are.** What leads to a secret's value from a web
+session needs a session that proved who you are within the last 15 minutes:
+the sign-in that started it, or a code from your authenticator entered there,
+which gives another 15. Switching organisation ends the proof (the session has
+proved nothing there yet), and a change of password ends the proof of the
+session it keeps. Past it, the form asks for a code, or the Env page takes
+one. Wrong codes count toward your account's limits as a sign-in's do. The
+proof covers, in the web UI:
+
+- showing a secret's value, and downloading an app's secrets as a `.env` file
+  (its Env page);
+- querying a database (its Resources page), and copying files out of a volume;
+- a run given secrets (Run a command, with a secret ticked), and reading the
+  output of a run whose env held secrets or of a database query;
+- making a token, an integration token or an agent's access whose scopes
+  include `secrets` or `admin`, which could read the values on their own;
+- an invite, or a role given to a member, that reads secrets (owner or admin).
+
+It doesn't cover:
+
+- a token's own use, and so the CLI and the API: a token is a credential of
+  its own, and is never asked;
+- what an app's own code does with its secrets: a deploy, a scheduled or
+  started job and a run given none still run with the service's env, so a
+  deployer's command or image can print or send it (its output then needs
+  `secrets.read` and, from the web UI, the proof);
+- approving an agent's request, which asks for a code of its own, within
+  5 minutes, whatever the proof.
+
+Each value shown, download and query is in the audit log, by name (a query by
+a fingerprint of its SQL), never with a value.
 
 The **Account** page changes your password (**Change password**: the current
 one, a code from your authenticator and the new one, twice), as
