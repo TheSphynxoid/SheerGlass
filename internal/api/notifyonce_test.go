@@ -147,6 +147,16 @@ func TestEveryKindOncePerWindow(t *testing.T) {
 				watchAt(t, f.svc, now)
 			}}
 		},
+		notify.NodePullGivenUp: func(t *testing.T) world {
+			f := newSvcFixture(t, true)
+			return world{f.fixture, func(n int, now time.Time) {
+				rep := f.with(func(c *ContainerState) {
+					c.Error = "container " + c.Name + ": pull image registry.example.net/galerie-api:9: the pull made no progress for 5m0s"
+				})
+				f.report(t, rep, now)
+				watchAt(t, f.svc, now)
+			}}
+		},
 		notify.NodeNetworkConflict: func(t *testing.T) world {
 			f := newSvcFixture(t, true)
 			return world{f.fixture, func(n int, now time.Time) {

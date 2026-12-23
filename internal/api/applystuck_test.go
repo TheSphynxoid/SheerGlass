@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,5 +134,33 @@ func TestNodeAtWorkWithShortBreaksIsTold(t *testing.T) {
 	run(true, 20*time.Minute)
 	if n := raised(); n == 0 {
 		t.Fatalf("node.apply_stuck after 90 minutes of work with short breaks: %d", n)
+	}
+}
+
+// A pull the node gave up tells the operators, naming the app and its
+// organisation, once a day per node and app while it goes on, however far
+// apart the deploys that try it again are; no organisation hears of
+// another's app.
+func TestGivenUpPullTellsTheOperators(t *testing.T) {
+	f := newSvcFixture(t, true)
+	givenUp := f.with(func(c *ContainerState) {
+		c.Error = "container " + c.Name + ": pull image registry.example.net/galerie-api:9: the pull made no progress for 5m0s"
+	})
+	for i, d := range []time.Duration{0, 40 * time.Minute, 3 * time.Hour, 25 * time.Hour} {
+		now := f.t0.Add(d)
+		f.report(t, givenUp, now)
+		watchAt(t, f.svc, now)
+		es := pendingOf(t, f.fixture, org, true, notify.NodePullGivenUp)
+		want := map[int]int{0: 1, 1: 0, 2: 0, 3: 1}[i]
+		if len(es) != want {
+			t.Fatalf("after %s: %d pending, want %d", d, len(es), want)
+		}
+		if want == 1 && (!strings.Contains(es[0].Title, "gave up pulling an image of app galerie of organisation") || es[0].Body != pullGivenUpBody) {
+			t.Errorf("%+v", es[0])
+		}
+		if es := pendingOf(t, f.fixture, org, false, notify.NodePullGivenUp); len(es) != 0 {
+			t.Errorf("the organisation's own channel: %+v", es)
+		}
+		routeAt(t, f.svc, now)
 	}
 }

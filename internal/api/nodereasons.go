@@ -156,7 +156,7 @@ var dockerReasons = []dockerReason{
 		say: said("It started, but its health check did not pass in time.")},
 	{name: "health check not run", strength: isExact, match: re(`health check in \S+ failed \(the check could not be started`),
 		say: said("It started, but its health check could not be run in it.")},
-	{name: "pull given up", strength: isExact, match: re(`^pull image \S+: the pull (made no progress for|took too long in) \d`),
+	{name: "pull given up", strength: isExact, match: re(`^pull image \S+: the (pull (made no progress for|took too long in)|registry did not answer in) \d`),
 		say: ofImage("The node gave up pulling %s: the registry sent too little of it for too long.")},
 	{name: "pull given up earlier", strength: isExact, match: re(`^pull image \S+: the pull was given up earlier; it is tried again after \S+, or at the app's next deploy`),
 		say: ofImage("The node gave up pulling %s a while ago, and tries again later, or at the app's next deploy.")},

@@ -74,6 +74,9 @@ const (
 	// NodeApplyStuck: a node has been applying its assignment for longer
 	// than an apply should take; node.recovered closes it.
 	NodeApplyStuck Kind = "node.apply_stuck"
+	// NodePullGivenUp: a node gave up the pull of an app's image, which held
+	// its apply, and every organisation's work there, meanwhile.
+	NodePullGivenUp Kind = "node.pull_given_up"
 )
 
 type kindInfo struct {
@@ -117,7 +120,7 @@ var kinds = []Kind{
 	AuditBroken, AuditAccepted, AuditBoxBroken, AuditBoxAccepted,
 	NodeKeyChanged, PlainBackups, ScrubPending,
 	CodesGuessed, NodeInsecure, NodeNetworkConflict,
-	NodeApplyStuck,
+	NodeApplyStuck, NodePullGivenUp,
 }
 
 var kindTable = map[Kind]kindInfo{
@@ -164,6 +167,9 @@ var kindTable = map[Kind]kindInfo{
 	// Once per node while it holds, to every organisation the node serves:
 	// their deploys, runs and backups there wait.
 	NodeApplyStuck: {severity: Warning, scope: ScopeOrg, incident: true},
+	// To the operators, naming the app and its organisation: once a day per
+	// node and app while its pulls are given up.
+	NodePullGivenUp: {severity: Warning, scope: ScopeBox, incident: true, window: daily},
 }
 
 // Kinds lists every kind, in the spec's order.

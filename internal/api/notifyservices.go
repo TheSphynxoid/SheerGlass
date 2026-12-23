@@ -209,6 +209,9 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 		if err := s.watchNetworkConflicts(ctx, n, rep, now); err != nil {
 			errs = append(errs, fmt.Errorf("node %s: networks: %w", n.ID, err))
 		}
+		if err := s.watchGivenUpPulls(ctx, n, rep, now); err != nil {
+			errs = append(errs, fmt.Errorf("node %s: pulls: %w", n.ID, err))
+		}
 		if rep.ContainersUnknown {
 			continue // no information about its containers
 		}
@@ -489,6 +492,83 @@ func (s *Service) watchNetworkConflicts(ctx context.Context, n store.Node, rep R
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// pullGivenUpEnd is how the sentence of a pull the node gave up ends
+// (dockerReasons' "pull given up").
+const pullGivenUpEnd = ": the registry sent too little of it for too long."
+
+// pullGivenUpBody is node.pull_given_up's text.
+const pullGivenUpBody = "The node gave up pulling an image of this app, after waiting for it: the deploys, runs and backups of " +
+	"every organisation on the node waited meanwhile. It tries the image again after a while, or at the app's next deploy. " +
+	"If it keeps doing so, ask the app's owner to name an image their registry serves."
+
+// watchGivenUpPulls raises node.pull_given_up to the operators, once a day
+// per node and app, for each app whose containers n reports with a pull
+// given up, naming the app and its organisation.
+func (s *Service) watchGivenUpPulls(ctx context.Context, n store.Node, rep Report, now time.Time) error {
+	var names []string
+	for _, c := range rep.Containers {
+		if strings.HasSuffix(c.Error, pullGivenUpEnd) {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	whose, err := s.containerApps(ctx, n.ID)
+	if err != nil {
+		return err
+	}
+	seen := map[networkOwner]bool{}
+	var errs []error
+	for _, name := range names {
+		w, ok := whose[name]
+		if !ok || seen[w] {
+			continue
+		}
+		seen[w] = true
+		e := notify.Event{Kind: notify.NodePullGivenUp, Box: true, Node: n.ID, NodeName: n.Name,
+			Subject: "app " + w.app + " of organisation " + w.org, Link: "/platform", Body: pullGivenUpBody}
+		if err := s.raiseIfDue(ctx, s.watchScope(s.settings.DefaultOrg()), e, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// containerApps is, by name on node nodeID, whose each container of an app
+// is (its organisation's slug and app), read as networkApps reads networks.
+func (s *Service) containerApps(ctx context.Context, nodeID string) (map[string]networkOwner, error) {
+	orgs, err := s.st.NodeGrants(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]networkOwner{}
+	for _, org := range orgs {
+		o, err := s.st.Org(ctx, org)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := nodeFragmentRows(ctx, s.watchScope(org), nodeID)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			var f fragmentContainers
+			if r.damaged != nil || json.Unmarshal([]byte(r.fragment), &f) != nil {
+				continue
+			}
+			for _, c := range f.Containers {
+				for _, name := range []string{c.Name, c.PriorName} {
+					if name != "" {
+						out[name] = networkOwner{org: o.Slug, app: r.app}
+					}
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 // networkOwner is whose a network on a node is: the organisation's slug,
