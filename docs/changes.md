@@ -59,7 +59,10 @@ release you know. The whole story of a release is in
   a member, no longer holds the role or permission it needed to make it, or
   (an operator invite) is no longer an operator: accepting it answers as an
   unknown code does. Removing a member or changing their access says how many
-  invites it ended (`invites_revoked`).
+  invites it ended (`invites_revoked`). A reset or a replacement of a person's
+  authenticator, a change of their password and signing out everywhere end
+  every open invite they made, in every organisation: make again those that
+  should stand.
 - The audit log can't be rewritten unseen: each organisation's log is signed by
   a key of the box that moves on, the server checks it, and an operator is
   alerted when it doesn't check out. New: `sheerglass audit verify` (checks the

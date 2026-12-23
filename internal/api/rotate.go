@@ -213,8 +213,14 @@ func (s *Service) ConfirmRotateTOTP(ctx context.Context, a Actor, code string) (
 		if integrationKept, err = tx.IntegrationTokensBy(ctx, acc.ID); err != nil {
 			return err
 		}
+		// An invite the old authenticator's holder made ends too.
+		invs, err := tx.RevokeAccountInvites(ctx, acc.ID)
+		if err != nil {
+			return err
+		}
 		_, err = s.log.In(tx).Append(ctx, audit.Entry{OrgID: platformOrg, Actor: acc.Name, Action: "account.totp.rotate.confirm",
-			Target: acc.Name, Data: map[string]any{"sessions_ended": sess, "tokens_revoked": toks, "grants_revoked": grants, "integration_tokens_kept": integrationKept}})
+			Target: acc.Name, Data: map[string]any{"sessions_ended": sess, "tokens_revoked": toks, "grants_revoked": grants, "integration_tokens_kept": integrationKept,
+				"invites_revoked": invs}})
 		return err
 	})
 	if errors.Is(err, errRotateRefused) {

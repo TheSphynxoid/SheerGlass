@@ -284,6 +284,7 @@ func (s *Store) end(ctx context.Context, cookie, action string) error {
 
 // DeleteAll ends every session of account, in every organisation, denies
 // the codes it approved that no agent redeemed yet (store.DenyApprovedCodes),
+// deletes the open invites it made (store.RevokeAccountInvites),
 // and audits ui.sign_out_all in the log of each organisation that had a
 // session (and in org, the one the caller acts in, whose own session counts)
 // with the number ended there, and in org's the approvals denied. name is
@@ -308,13 +309,19 @@ func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error 
 		if err != nil {
 			return err
 		}
+		// And the invites the account made: whoever held a session may
+		// have handed them out.
+		invs, err := tx.RevokeAccountInvites(ctx, account)
+		if err != nil {
+			return err
+		}
 		if !slices.Contains(orgs, org) {
 			orgs = append(orgs, org)
 		}
 		for _, o := range orgs {
 			data := map[string]any{"sessions": counts[o]}
 			if o == org {
-				data["approvals_denied"] = denied
+				data["approvals_denied"], data["invites_revoked"] = denied, invs
 			}
 			if _, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: o, Actor: name, Action: "ui.sign_out_all", Target: o,
 				Data: data}); err != nil {

@@ -1244,7 +1244,8 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   the sign-in that started it, within 15 minutes, and a reset of your
   authenticator by an operator cancels it. Confirming ends your *other*
   sessions and sign-in tokens (not this token), the access you granted
-  agents and the approvals no agent has redeemed yet, and says how many
+  agents, the approvals no agent has redeemed yet and every open invite
+  you made (in every organisation, an operator invite too), and says how many
   integration tokens you created still work (they are not ended; review
   them with `sheerglass tokens`). Only your own sign-in can do it (a
   token from `sheerglass login` or the web UI's Account page, "Replace
@@ -1282,7 +1283,8 @@ sheerglass login --confirm          # first sign-in when accept-invite did not c
   granted agents: the answer names each (`Ended the access of Claude Code
   in acme`), and an agent then asks your person for access again; an
   approval it had not redeemed yet is denied too. `--keep-grants` keeps
-  both. It clears the account's counts of
+  both. Every open invite you made ends, in every organisation (an
+  operator invite too): make again those that should stand. It clears the account's counts of
   failures, and keeps the API tokens you created (a token named
   `signin ...` that was made by hand before v0.19.0 is one of them): the
   answer says how many still work and names `sheerglass tokens`,
@@ -2515,8 +2517,9 @@ sheerglass platform encryption [--json]         # what is encrypted at rest on t
   CODES`; `wrong_codes` in `--json`): someone who sent them knows the
   password.
 - `reset-totp` deletes the account's authenticator seed and ends its
-  tokens, web sessions and agents' access in every organisation, and
-  denies the approvals no agent has redeemed yet; the person then runs
+  tokens, web sessions, agents' access and open invites in every
+  organisation (its operator invites too), and denies the approvals no
+  agent has redeemed yet; the person then runs
   `login --confirm` (see Signing in).
 - The web UI has the same views under `/platform` (a Platform group in the
   sidebar of an operator's session; an operator of no organisation lands

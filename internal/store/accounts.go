@@ -497,6 +497,18 @@ func (s *Store) DeletePlatformInvites(ctx context.Context, refs ...string) (int,
 	return n, err
 }
 
+// RevokeAccountInvites deletes every unused invite account made, in every
+// organisation and none (operator invites), and returns how many: the
+// recovery of an account (its authenticator reset or replaced, its password
+// changed, every session ended) ends what a thief who held it could have
+// handed out.
+func (s *Store) RevokeAccountInvites(ctx context.Context, account string) (int, error) {
+	if account == "" {
+		return 0, nil
+	}
+	return s.execCount(ctx, `DELETE FROM invites WHERE created_by=? AND used_at=0`, account)
+}
+
 // PutPlatformInvite stores an operator invite of no organisation (an empty
 // org_id), which makes an operator account; its OrgID must be "". It
 // belongs to no organisation's handle. An invite must expire.

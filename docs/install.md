@@ -742,9 +742,9 @@ Signing in starts a session in your first organisation (by name) in that
 browser; the password is not kept. A session ends after 12 hours without
 use, or 7 days after sign-in, whichever comes first. In the **Account**
 menu, **Sign out** ends this browser's session; **Sign out everywhere** ends every session of your
-account, in every organisation, and denies the access you approved for an
+account, in every organisation, denies the access you approved for an
 agent that has not taken it yet (and a sign-in under way at that moment gets
-no session). It leaves sign-in tokens and the access agents already hold:
+no session), and ends every open invite you made. It leaves sign-in tokens and the access agents already hold:
 changing the password ends those.
 
 Showing a secret's value, downloading an app's secrets as a `.env` file (its
@@ -763,7 +763,8 @@ one, a code from your authenticator and the new one, twice), as
 (at least 12 characters) and differs from the current one. A change ends your
 other sessions and sign-in tokens, in every organisation, and the access you
 granted agents (they ask you again), unless you tick **Keep the access I
-granted agents** (`--keep-grants`). It keeps this session and the API tokens
+granted agents** (`--keep-grants`). Every open invite you made ends too, in
+every organisation. It keeps this session and the API tokens
 you created: review those on the Tokens page (`sheerglass tokens`) when the
 password was known to someone. Your verified address gets a mail
 saying the password was changed, and each of your organisations finds
