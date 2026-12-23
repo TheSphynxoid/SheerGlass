@@ -499,6 +499,32 @@ const pullGivenUpBody = "The node gave up having an image of this app: its regis
 	"for too long. The node's other work went on meanwhile; the app's deploy failed, and the app runs as it was. " +
 	"The node " + pullRetryWhen + " If it keeps doing so, ask the app's owner to name an image their registry serves."
 
+// imageWaitMax bounds the quiet of an app that waits for its image: a
+// pull's own hour (runtime/docker's DefaultPullMax), and as long again for
+// its turn among the node's pulls. After it the usual alerts apply, what
+// the node says notwithstanding.
+const imageWaitMax = 2 * time.Hour
+
+// waitsQuietly reports whether a container of app whose reason is reason
+// waits for its image (waitsForImage) under a deployment of app that
+// started less than imageWaitMax before now: its being down is no
+// incident yet.
+func (s *Service) waitsQuietly(ctx context.Context, sc *store.Scoped, app, reason string, now time.Time) (bool, error) {
+	if !waitsForImage(reason) {
+		return false, nil
+	}
+	ds, err := sc.Deployments(ctx, app)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range ds {
+		if d.State == DeployRunning && now.Sub(d.StartedAt) < imageWaitMax {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // gaveUpImage reports whether reason, a container's in SheerGlass's words,
 // is an image the node gave up just now.
 func gaveUpImage(reason string) bool {
@@ -692,9 +718,14 @@ func (s *Service) watchNodeServices(ctx context.Context, org string, n store.Nod
 			if !present && c.PriorName != "" {
 				cs, present = states[c.PriorName]
 			}
+			waiting, err := s.waitsQuietly(ctx, sc, fr.app, cs.Error, now)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
 			w := containerWatch{org: org, appID: id, app: fr.app, node: n, name: c.Name, service: svc,
 				state: cs, present: present, current: current, countsKnown: len(rep.Disks) > 0,
-				onPurpose: onPurpose || waitsForImage(cs.Error), applying: applying, failedDeploy: failed}
+				onPurpose: onPurpose || waiting, applying: applying, failedDeploy: failed}
 			if err := s.watchContainer(ctx, sc, w, now); err != nil {
 				errs = append(errs, fmt.Errorf("%s/%s: %w", fr.app, svc, err))
 			}

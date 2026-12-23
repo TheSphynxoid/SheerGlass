@@ -207,3 +207,33 @@ func TestDeployWaitsForItsImage(t *testing.T) {
 		t.Errorf("given up: deployment %s: %q", dep.State, dep.Error)
 	}
 }
+
+// The quiet of an app that waits for its image is bounded: past
+// imageWaitMax since its deployment began, a container that is down is
+// told of, whatever the node says.
+func TestWaitForAnImageIsBounded(t *testing.T) {
+	f := newSvcFixture(t, false)
+	sc, ctx := allApps(f.st, org), context.Background()
+	deps, err := sc.Deployments(ctx, "galerie")
+	if err != nil || len(deps) == 0 {
+		t.Fatal(deps, err)
+	}
+	deps[0].StartedAt = f.t0
+	if err := sc.PutDeployment(ctx, deps[0]); err != nil {
+		t.Fatal(err)
+	}
+	waiting := f.with(func(c *ContainerState) {
+		c.State, c.Health = "", ""
+		c.Error = "not applied: container " + c.Name + ": the image registry.example.net/galerie-api:9 is being pulled"
+	})
+	var raised time.Duration
+	for d := 100 * time.Minute; d <= imageWaitMax+10*time.Minute; d += 2 * time.Minute {
+		f.report(t, waiting, f.t0.Add(d))
+		if es := f.tick(t, f.t0.Add(d), notify.ServiceDown); len(es) != 0 && raised == 0 {
+			raised = d
+		}
+	}
+	if raised < imageWaitMax || raised > imageWaitMax+5*time.Minute {
+		t.Errorf("service.down at %s, want soon after %s", raised, imageWaitMax)
+	}
+}
