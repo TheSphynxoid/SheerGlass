@@ -284,7 +284,8 @@ templ queryDialog(p AppProps, i int, res ResourceRow) {
 			<input type="hidden" name="csrf" value={ p.CSRF }/>
 			<p class="modal-note">
 				psql runs the SQL in a throwaway container beside { res.Name }, as the app's own database user, and the run shows its output.
-				Every transaction is read-only unless you let it write. The audit log records the query by a fingerprint, not its text.
+				Every transaction is read-only unless you let it write: a guard against a slip, which the SQL itself can turn off, as it runs as the database's owner.
+				A line that begins with a backslash (a psql command) is refused. The audit log records the query by a fingerprint, not its text.
 			</p>
 			<label class="field">
 				<span class="label">SQL</span>

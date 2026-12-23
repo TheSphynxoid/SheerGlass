@@ -20,7 +20,6 @@ backup list -
 backup restore v0.15.3
 backup run -
 backup secret delete v0.19.0
-secret export v0.20.0
 backup secret set -
 cp -
 db query v0.20.0
@@ -108,6 +107,7 @@ runs logs -
 runs show -
 runs stop -
 secret delete v0.19.0
+secret export v0.20.0
 secret fill -
 secret list -
 secret reveal -

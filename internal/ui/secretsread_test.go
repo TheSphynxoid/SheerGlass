@@ -23,7 +23,7 @@ func TestShowAndDownloadSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := getPage(t, f, "/apps/galerie/env")
-	for _, want := range []string{`action="/apps/galerie/secrets/ODD_ONE/show"`, `action="/apps/galerie/secrets/export"`, "Values can be shown and downloaded until"} {
+	for _, want := range []string{`action="/apps/galerie/secrets/ODD_ONE/show"`, `action="/apps/galerie/secrets/export"`, "Values can be shown and downloaded until", " UTC."} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the secrets page lacks %q", want)
 		}

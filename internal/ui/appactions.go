@@ -326,9 +326,11 @@ func provedUntil(at, now time.Time) string {
 	return provedUntilOf(at)
 }
 
-// provedUntilOf is when a proof made at at lapses, as the page words it.
+// provedUntilOf is when a proof made at at lapses, as the page words it: in
+// UTC, said so, as the UI's exact times are (the server's zone is not the
+// reader's).
 func provedUntilOf(at time.Time) string {
-	return at.Add(api.SecretsProofFor).Local().Format("15:04")
+	return at.Add(api.SecretsProofFor).UTC().Format("15:04 UTC")
 }
 
 // moveTargets are the organisations q's actor may move an app into: for an

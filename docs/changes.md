@@ -47,9 +47,12 @@ release you know. The whole story of a release is in
   last 15 minutes.
 - New: `sheerglass db query <app> [resource] [--write] -- "SQL"` runs psql
   beside one of the app's postgres resources and prints its output, as a run.
-  Read-only unless `--write`; it needs `secrets.read` and `deploy`; an agent's
-  query is always held for approval. Audited as `db.query` with the SQL's
-  fingerprint. In the web UI: Query… on the app's resources page.
+  It runs as the database's owner (a superuser). Read-only by default unless
+  `--write`, a guard against a slip that the SQL itself can turn off. A line
+  that begins with a backslash (a psql command) is refused. It needs
+  `secrets.read` and `deploy`; an agent's query is always held for approval,
+  and the audit log keeps the SQL's fingerprint, never its text, also for a
+  held query. In the web UI: Query… on the app's resources page.
 - New: `sheerglass invites` lists the open invites (never their codes) and
   `sheerglass invites revoke <id>` revokes one; `--platform` does the same for
   operator invites (operators). An invite is void once its maker is no longer

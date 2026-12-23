@@ -1097,12 +1097,17 @@ sheerglass db query galerie db --write -- "update photos set hidden = true where
 
 `db query` runs `psql` in a throwaway run container beside the app: the image
 is the resource's own postgres image, on the network of a service that uses the
-resource, as the app's database user on its database. The password is a secret
-of the run (never in its command, its env or the output); the SQL reaches psql
-in a variable, never part of a shell line. Every transaction is read-only
-(`PGOPTIONS=-c default_transaction_read_only=on`) unless `--write`. SQL can
-turn that off for itself, so read-only keeps a slip from writing, not a person
-who means to. It needs `secrets.read` and `deploy` on the app. An agent's query
+resource, as the app's database user on its database. That user is the
+database's owner, which the postgres image makes a superuser. The password is a
+secret of the run: it is in the run container's environment (as
+`<RESOURCE>_PASSWORD`, then `PGPASSWORD`), sealed on its way to the node, and
+never in the run's command, its recorded env names or the output. The SQL
+reaches psql in a variable, never part of a shell line, and psql takes it as SQL
+only: a line that begins with a backslash (one of psql's own commands, such as
+`\!` or `\o`), past spaces and comments, is refused. Read-only
+(`PGOPTIONS=-c default_transaction_read_only=on`, unless `--write`) is a safety
+default against a slip: SQL run as that role can turn it off, and can reach what
+a superuser reaches. It needs `secrets.read` and `deploy` on the app. An agent's query
 is always held for the person's approval, read-only or not: the approval shows
 the SQL as code and says whether it may write. The SQL waits sealed with the
 run's env until the node fetches it, and is then dropped: the run's record and
