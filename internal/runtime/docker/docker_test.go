@@ -69,6 +69,15 @@ func newEnv(t *testing.T) *env {
 	// and hold its app back (reached.go), as it should on a node.
 	d.LookupHost = testLookup
 	sweepOnce.Do(func() { sweep(d) })
+	// The tests' images are on the node before their applies, which never
+	// wait for a pull (imagejobs.go): an apply here applies at once.
+	pullOnce.Do(func() {
+		for _, img := range []string{nginxImage, plainImage} {
+			if _, err := d.ensureImage(context.Background(), img, ""); err != nil {
+				t.Logf("pull %s: %v", img, err)
+			}
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	e := &env{t: t, d: d, id: id, ctx: ctx, root: root}
 	t.Cleanup(func() {
@@ -85,7 +94,7 @@ func (e *env) cleanup() {
 	e.d.cli.Close()
 }
 
-var sweepOnce sync.Once
+var sweepOnce, pullOnce sync.Once
 
 // sweepAge is how old a test object must be for sweep to remove it: far
 // longer than any test run (testTimeout, go test's 10 minute default), so
@@ -676,8 +685,8 @@ func TestErrorsNeverIncludeEnv(t *testing.T) {
 	c := e.web("h1")
 	c.Image = "busybox:sheerglass-no-such-tag-" + e.id
 	c.Env = map[string]string{"DATABASE_URL": "postgres://u:" + sentinel + "@db/x"}
-	rep, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}})
-	if err != nil || rep.Held[c.Name] == "" {
+	rep, err := applySettled(t, e.d, &model.Assignment{Containers: []model.Container{c}})
+	if err != nil || rep.Held[c.Name] == "" || runtime.Waits(rep.Held[c.Name]) {
 		t.Fatalf("apply of a missing image: err %v, held %q; want its app held back", err, rep.Held)
 	}
 	t.Logf("held: %v", rep.Held[c.Name])

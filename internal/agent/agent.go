@@ -206,6 +206,13 @@ type Agent struct {
 	runClock  clock.Clock   // the run worker's clock (clock.Real when nil); a fake in tests
 	runFlush  time.Duration // how often run output is sent (defaultRunFlush when 0)
 	heldByRun bool          // the last apply of current was refused: a run holds a network
+	// heldAt is when the current assignment, whose last apply held an app
+	// back, is applied again (zero: none is due); heldDelay the wait it
+	// was given, doubled at each apply that holds one still (heldretry.go).
+	// heldClock keeps it (clock.Real when nil).
+	heldAt    time.Time
+	heldDelay time.Duration
+	heldClock clock.Clock
 
 	copyMu  sync.Mutex
 	copying map[string]bool // copy-outs in progress, by id
@@ -364,7 +371,12 @@ func (a *Agent) Run(ctx context.Context) error {
 				continue
 			}
 		}
-		next, target, err := a.poll(ctx)
+		next, target, retry, err := a.poll(ctx)
+		if err != nil && retry && ctx.Err() == nil {
+			// The poll was cut to apply again (heldretry.go): not a failure.
+			a.applyAgain(ctx)
+			continue
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -392,6 +404,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.report(ctx, nil)
 		}
 		handled := next == nil || a.handle(ctx, next)
+		if retry && next == nil {
+			a.applyAgain(ctx)
+		}
 		if a.Follower != nil && target != "" {
 			a.Follower.Follow(ctx, target)
 		}
@@ -413,8 +428,10 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 // poll long-polls for an assignment newer than seen; it also returns the
-// version the server asks the agent to follow ("" for none).
-func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
+// version the server asks the agent to follow ("" for none), and whether
+// the current assignment is to be applied again (retry: the poll is cut
+// short for it, heldretry.go).
+func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, bool, error) {
 	var (
 		ans api.PollAnswer
 		err error
@@ -423,15 +440,17 @@ func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, error) {
 	defer cancel()
 	a.refreshStaged()
 	seen, next := a.seen, a.keys != nil && a.keys.Next != nil
+	stop := a.watchRetry(cancel)
 	// The long poll waits without the lock, so the watcher may report.
 	a.unlocked(func() { ans, err = a.Client.PollKey(pctx, a.NodeID, seen, a.Version, next) })
+	retry := stop()
 	if err == nil {
 		rotate := a.keys != nil && a.keys.Next != nil
 		a.noChallenge = rotate && ans.KeyChallenge == ""
 		a.takeChallenge(ans.KeyChallenge)
 	}
 	a.reportAsked = err == nil && ans.ReportRequested
-	return ans.Assignment, ans.TargetVersion, err
+	return ans.Assignment, ans.TargetVersion, retry, err
 }
 
 // wait sleeps d, re-applying the current assignment on every reconcile tick.
@@ -442,6 +461,8 @@ func (a *Agent) wait(ctx context.Context, d time.Duration, tick <-chan time.Time
 	ended := a.runEnded()
 	for {
 		var fired int
+		due := make(chan struct{})
+		stop := a.watchRetry(func() { close(due) })
 		a.unlocked(func() {
 			select {
 			case <-ctx.Done():
@@ -451,8 +472,12 @@ func (a *Agent) wait(ctx context.Context, d time.Duration, tick <-chan time.Time
 				fired = 2
 			case <-ended:
 				fired = 3
+			case <-due:
 			}
 		})
+		if stop() && fired == 0 && ctx.Err() == nil {
+			fired = 4
+		}
 		switch fired {
 		case 0:
 			return ctx.Err()
@@ -464,6 +489,8 @@ func (a *Agent) wait(ctx context.Context, d time.Duration, tick <-chan time.Time
 			}
 		case 3:
 			a.reapplyHeld(ctx)
+		case 4:
+			a.applyAgain(ctx)
 		}
 	}
 }
@@ -668,7 +695,13 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		}
 		held[name] = scrub.text(rep.Held[name])
 		a.logf("sheerglass-agent: apply generation %d: %s", as.Generation, held[name])
-		a.event(EventApplyFailed, fmt.Sprintf("generation %d: %s", as.Generation, held[name]))
+		// One that waits (for its image) has not failed.
+		if !runtime.Waits(held[name]) {
+			a.event(EventApplyFailed, fmt.Sprintf("generation %d: %s", as.Generation, held[name]))
+		}
+	}
+	if as == a.current {
+		a.heldNext(len(held) > 0)
 	}
 	if err != nil {
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)

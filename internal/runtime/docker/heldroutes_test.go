@@ -1,7 +1,6 @@
 package docker
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -125,7 +124,7 @@ func TestHeldAppKeepsItsRoute(t *testing.T) {
 		Networks:   []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-acme-crm-default"}},
 		Containers: []model.Container{shop, crm, caddy},
 	}
-	rep, err := d.Apply(context.Background(), a)
+	rep, err := applySettled(t, d, a)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -157,7 +156,7 @@ func TestHeldCaddyStillTakesRoutes(t *testing.T) {
 		Networks:   []model.NetworkSpec{{Name: "sg-acme-crm-default"}},
 		Containers: []model.Container{crm, caddy},
 	}
-	rep, err := d.Apply(context.Background(), a)
+	rep, err := applySettled(t, d, a)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}

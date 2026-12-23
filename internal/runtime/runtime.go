@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
@@ -20,6 +21,21 @@ const (
 )
 
 // Runtime reconciles the machine to an assignment.
+// WaitingPrefix begins the reason of a held container (Report.Held) that
+// waits, for an image being had beside the apply: its deploy is not
+// applied yet, and goes on once it is (api's NotAppliedPrefix, the same
+// mark). Any other held container failed.
+const WaitingPrefix = api.NotAppliedPrefix
+
+// Waits reports whether reason, a held container's, is a wait.
+func Waits(reason string) bool { return strings.HasPrefix(reason, WaitingPrefix) }
+
+// Waker is a Runtime with work beside the apply (an image it pulls): Wake
+// fires when some of it ended, and the assignment is to be applied again.
+type Waker interface {
+	Wake() <-chan struct{}
+}
+
 type Runtime interface {
 	// Apply makes the managed containers, networks and volumes match a,
 	// restarting failed containers, and reports what it observed after.

@@ -13,12 +13,13 @@ import (
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 )
 
-// A pull has two deadlines: one of progress and one in all. A registry that
-// starts a pull and never ends it would otherwise hold the apply, and with
-// it every organisation's deploys, runs and backups on the node, until the
-// agent restarted. A pull that has made no progress for PullStall, or has
-// taken PullMax, is given up: it fails its own app's change alone
-// (heldApps), with SheerGlass's own reason, and the apply goes on.
+// A pull has two deadlines: one of progress and one in all, from when it
+// starts. A registry that starts a pull and never ends it would otherwise
+// hold the pull's slot, and the app that waits for it, until the agent
+// restarted. A pull that has made no progress for PullStall, or has taken
+// PullMax, is given up: it fails its own app's change alone (heldApps),
+// with SheerGlass's own reason. Pulls are made beside the apply, never in
+// it (imagejobs.go).
 //
 // Progress is what Docker says of the pull: a layer that moves on to
 // another step (downloaded, verified, extracted, complete), or
@@ -68,17 +69,7 @@ func (d *Driver) pull(ctx context.Context, ref, auth string) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	w := &pullWatch{clk: clk, last: clk.Now(), seen: map[string]int64{}, step: map[string]string{}}
-	start := w.last
-	// The pulls of one apply share one bound (pullsWithin), and a pull
-	// tried again after it was given up has a shorter one.
-	end := start.Add(total)
-	if b, ok := ctx.Value(pullEndKey{}).(time.Time); ok && b.Before(end) {
-		end = b
-	}
-	total = max(end.Sub(start), 0).Round(time.Second)
-	if total <= 0 {
-		return fmt.Errorf("%w in %s", errPullTooLong, total)
-	}
+	end := w.last.Add(total)
 	watched := make(chan struct{})
 	stop := make(chan struct{})
 	go func() {
@@ -127,19 +118,6 @@ func (d *Driver) pull(ctx context.Context, ref, auth string) error {
 	}
 	// The stream ended: the pull is done, whatever the watch did since.
 	return nil
-}
-
-// pullEndKey is the context key of the time by which a pull must be done:
-// the end of the bound of an apply's pulls, or of a pull tried again.
-type pullEndKey struct{}
-
-// pullsBy bounds the pulls made with the returned context: none goes on
-// past end, whatever its own deadlines.
-func pullsBy(ctx context.Context, end time.Time) context.Context {
-	if b, ok := ctx.Value(pullEndKey{}).(time.Time); ok && b.Before(end) {
-		end = b
-	}
-	return context.WithValue(ctx, pullEndKey{}, end)
 }
 
 // givenUp reports whether err is a pull given up for its deadlines.
@@ -226,13 +204,4 @@ func (d *Driver) within(ctx context.Context, limit time.Duration, f func(ctx con
 		return cut
 	}
 	return err
-}
-
-// untilEnd is limit, or less: what is left of ctx's bound of pulls
-// (pullsBy) at now.
-func untilEnd(ctx context.Context, limit time.Duration, now time.Time) time.Duration {
-	if end, ok := ctx.Value(pullEndKey{}).(time.Time); ok {
-		return min(limit, end.Sub(now))
-	}
-	return limit
 }

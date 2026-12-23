@@ -36,7 +36,7 @@ func foundFrom(r client.ImageInspectResult, pulled bool) imageFound {
 // imageOrg is one organisation's use of an image ref.
 type imageOrg struct{ ref, org string }
 
-// ensuredImages is what ensureImages had: each image by ref, and the
+// ensuredImages is what imagesFor had: each image by ref, and the
 // (ref, organisation) pairs that passed: pulled or found with that
 // organisation's access shown.
 type ensuredImages struct {
@@ -44,7 +44,7 @@ type ensuredImages struct {
 	ok    map[imageOrg]bool
 }
 
-// imageUses is the use of each container of cs whose image ensureImages
+// imageUses is the use of each container of cs whose image imagesFor
 // had for the container's own organisation, one entry per container, in
 // cs's order. A container whose organisation was refused the image, or
 // never checked (an earlier one failed), has none: one organisation's

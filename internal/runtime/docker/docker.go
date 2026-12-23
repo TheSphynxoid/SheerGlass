@@ -97,7 +97,11 @@ type Driver struct {
 	// shown, by a pull or a registry check with that organisation's login).
 	accessMu sync.Mutex
 	ownOrgs  map[string]bool
-	checked  map[string]bool
+	// imageJobs is the pulls and access checks made beside the apply
+	// (imagejobs.go), made once (jobsOnce).
+	imageJobs *imageJobs
+	jobsOnce  sync.Once
+	checked   map[string]bool
 
 	probe *http.Client
 
@@ -323,16 +327,18 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		return err
 	}
 	// Each organisation's use of an image is checked on its own: one
-	// organisation's access never stands for another's.
-	// One that can't be had (a pull that fails, or never ends: pull.go)
-	// holds back its app alone.
-	images, failed := d.ensureImagesEach(ctx, cs)
+	// organisation's access never stands for another's. One the node has
+	// not yet waits for a job beside the apply (imagejobs.go), its app held
+	// back as it was; one that can't be had holds back its app alone.
+	images, failed, waits := d.imagesFor(ctx, cs)
 	// What the node has is reported even when another image failed: the
 	// agent records it (imagerecord.go).
 	rep.Images = imageUses(cs, images)
 	for _, c := range cs {
 		if err := failed[c.Name]; err != nil {
 			hold.add(c, err.Error())
+		} else if why, ok := waits[c.Name]; ok {
+			hold.wait(c, why)
 		}
 	}
 	hold.close(cs)
@@ -1191,116 +1197,6 @@ func (d *Driver) ensureVolume(dir string, v model.VolumeSpec) (created bool, err
 	return created, nil
 }
 
-// PullParallel is how many images an apply pulls at once.
-const PullParallel = 3
-
-// ensureImages returns every image cs runs (its local id, digests and
-// whether it was pulled), by ref, with the organisations each was ensured
-// for, pulling the missing ones, PullParallel images at a time. On failure
-// it still returns the images it has. The organisations that run one image
-// are taken in turn, in cs's order, as one after another, so an image's
-// checks for each organisation see what the one before did. A failure
-// names the first container (in cs's order) whose organisation could not
-// have its image.
-func (d *Driver) ensureImages(ctx context.Context, cs []model.Container) (ensuredImages, error) {
-	images, failed := d.ensureImagesEach(ctx, cs)
-	for _, c := range cs {
-		if err := failed[c.Name]; err != nil {
-			return images, &containerErr{c.Name, err}
-		}
-	}
-	return images, nil
-}
-
-// ensureImagesEach is ensureImages, with every container whose
-// organisation could not have its image, by name, and why: Apply holds
-// back their apps (heldApps) and applies the others.
-func (d *Driver) ensureImagesEach(ctx context.Context, cs []model.Container) (ensuredImages, map[string]error) {
-	type use = imageOrg
-	var refs []string
-	orgs := map[string][]string{}
-	seen := map[use]bool{}
-	for _, c := range cs {
-		u := use{c.Image, c.Labels[resolve.LabelOrg]}
-		if seen[u] {
-			continue
-		}
-		seen[u] = true
-		if orgs[u.ref] == nil {
-			refs = append(refs, u.ref)
-		}
-		orgs[u.ref] = append(orgs[u.ref], u.org)
-	}
-	found := make([]imageFound, len(refs))
-	okOrgs := make([][]string, len(refs)) // the organisations each ref passed for
-	var mu sync.Mutex
-	failed := map[use]error{}
-	// Each pull has its own deadlines, from when it starts; one given up a
-	// while ago is not tried (pullmemo.go). The slots are shared fairly:
-	// the refs of one organisation (the first that runs each) hold at most
-	// its share of them at once, so another's pulls start meanwhile.
-	_, _, clk := d.pullDeadlines()
-	owner := map[string]string{}
-	for _, ref := range refs {
-		owner[ref] = orgs[ref][0]
-	}
-	slots := pullSlots(refs, owner)
-	var wg sync.WaitGroup
-	for i, ref := range refs {
-		wg.Go(func() {
-			release := slots.take(owner[ref])
-			defer release()
-			deploys := deploysOf(cs, ref)
-			now := clk.Now()
-			try := d.pullDecide(ref, deploys, now)
-			if try.err != nil {
-				mu.Lock()
-				for _, org := range orgs[ref] {
-					failed[use{ref, org}] = fmt.Errorf("pull image %s: %w", ref, try.err)
-				}
-				mu.Unlock()
-				return
-			}
-			ctx := ctx
-			if try.retry {
-				ctx = pullsBy(ctx, now.Add(pullRetryMax))
-			}
-			for _, org := range orgs[ref] {
-				f, err := d.ensureImage(ctx, ref, org)
-				if err != nil {
-					d.pullDone(ref, deploys, try, err, clk.Now())
-					mu.Lock()
-					failed[use{ref, org}] = err
-					mu.Unlock()
-					return
-				}
-				// Pulled by any organisation's turn is pulled.
-				f.Pulled = f.Pulled || found[i].Pulled
-				found[i] = f
-				okOrgs[i] = append(okOrgs[i], org)
-			}
-			d.pullDone(ref, deploys, try, nil, clk.Now())
-		})
-	}
-	wg.Wait()
-	images := ensuredImages{byRef: map[string]imageFound{}, ok: map[imageOrg]bool{}}
-	for i, ref := range refs {
-		if found[i].ID != "" {
-			images.byRef[ref] = found[i]
-		}
-		for _, org := range okOrgs[i] {
-			images.ok[imageOrg{ref, org}] = true
-		}
-	}
-	byName := map[string]error{}
-	for _, c := range cs {
-		if err := failed[use{c.Image, c.Labels[resolve.LabelOrg]}]; err != nil {
-			byName[c.Name] = err
-		}
-	}
-	return images, byName
-}
-
 // each calls fn(0..n-1), at most limit at a time, and returns when all
 // have returned.
 func each(n, limit int, fn func(i int)) {
@@ -1359,10 +1255,10 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (imageFound, 
 		if err := d.registryOK(ctx, ref); err != nil {
 			return imageFound{}, fmt.Errorf("image %s: %w", ref, err)
 		}
-		// Asked within a pull's deadline, and given up as a pull is
+		// Asked within a pull's stall, and given up as a pull is
 		// (pullmemo.go remembers it).
-		stall, _, clk := d.pullDeadlines()
-		if err := d.within(ctx, untilEnd(ctx, stall, clk.Now()), func(ctx context.Context) error {
+		stall, _, _ := d.pullDeadlines()
+		if err := d.within(ctx, stall, func(ctx context.Context) error {
 			_, err := d.cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: served})
 			return err
 		}); givenUp(err) {

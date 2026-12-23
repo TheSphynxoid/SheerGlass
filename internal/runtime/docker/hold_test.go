@@ -11,10 +11,12 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
 )
 
 // holdApp is one app's container on its own network: running (and how it
@@ -54,7 +56,7 @@ func TestRefusedPinHoldsOnlyItsApp(t *testing.T) {
 		},
 		Containers: []model.Container{shop, crm, worker},
 	}
-	rep, err := d.Apply(context.Background(), a)
+	rep, err := applySettled(t, d, a)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -104,7 +106,7 @@ func TestUnpullableImageHoldsOnlyItsApp(t *testing.T) {
 		Networks:   []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-acme-crm-default"}},
 		Containers: []model.Container{shop, cache, crm},
 	}
-	rep, err := d.Apply(context.Background(), a)
+	rep, err := applySettled(t, d, a)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -155,7 +157,7 @@ func TestHeldAppKeepsTheNetworkItRunsOn(t *testing.T) {
 		Networks:   []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-edge", IPv4Subnet: "10.0.20.0/24", Labels: map[string]string{resolve.LabelApp: ingress.PlatformApp}}},
 		Containers: []model.Container{shop, edgeUser},
 	}
-	rep, err := d.Apply(context.Background(), a)
+	rep, err := applySettled(t, d, a)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -193,7 +195,7 @@ func TestRefusedAppNetworkHoldsNoPlatform(t *testing.T) {
 		},
 		Containers: []model.Container{shop, crm, caddy},
 	}
-	rep, err := d.Apply(context.Background(), a)
+	rep, err := applySettled(t, d, a)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -204,5 +206,59 @@ func TestRefusedAppNetworkHoldsNoPlatform(t *testing.T) {
 		if strings.Contains(c, caddyRunning.ID) || strings.Contains(c, "sg-erin-shop-default") {
 			t.Errorf("changed %q: Caddy stays as it runs, off the refused network", c)
 		}
+	}
+}
+
+// An apply whose app's new image the node lacks returns at once: that app
+// waits for it, left as it was and reported as not applied yet, its
+// sibling with it; acme's new service is made meanwhile.
+func TestAppWaitsForItsImage(t *testing.T) {
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:2")
+	shopDB, _ := holdApp("erin", "shop", "db", "postgres:17")
+	crm, crmRunning := holdApp("acme", "crm", "web", "crm:1")
+	worker, _ := holdApp("acme", "crm", "worker", "crm:1")
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning, crmRunning},
+		networks: []network.Inspect{holdNet("erin", "shop", ","), holdNet("acme", "crm", ",")}}
+	f.imagesExcept = map[string]bool{"shop:2": true}
+	f.pull = func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	d := newDriver(f.client(t), t.TempDir())
+	clk := clock.NewFake(time.Unix(1_700_000_000, 0))
+	d.Clock = clk
+	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
+	a := &model.Assignment{
+		Networks:   []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-acme-crm-default"}},
+		Containers: []model.Container{shop, shopDB, crm, worker},
+	}
+	rep, err := d.Apply(context.Background(), a)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if want := runtime.WaitingPrefix + "container " + shop.Name + ": the image shop:2 is being pulled"; rep.Held[shop.Name] != want {
+		t.Errorf("held %q, want %q", rep.Held[shop.Name], want)
+	}
+	if want := runtime.WaitingPrefix + "container " + shopDB.Name + ": " + waitingSibling; rep.Held[shopDB.Name] != want {
+		t.Errorf("held %q, want %q", rep.Held[shopDB.Name], want)
+	}
+	for _, c := range f.changed() {
+		if strings.Contains(c, "erin") {
+			t.Errorf("changed %q: the waiting app is left as it was", c)
+		}
+	}
+	if !slices.Contains(createdNames(f), worker.Name) {
+		t.Errorf("acme's new service was not made: created %v", createdNames(f))
+	}
+	// The pull ends given up: the next apply holds the app with why, failed.
+	for {
+		testwait.For(t, "the pull waits or ends", func() bool { return clk.Waiting() > 0 || len(d.jobs().wake) > 0 })
+		if len(d.jobs().wake) > 0 {
+			<-d.Wake()
+			break
+		}
+		clk.Advance(pullCheckEvery)
+	}
+	if rep, err = d.Apply(context.Background(), a); err != nil || runtime.Waits(rep.Held[shop.Name]) ||
+		!strings.Contains(rep.Held[shop.Name], "the pull made no progress") || !strings.Contains(rep.Held[shopDB.Name], heldSibling) {
+		t.Errorf("after the pull: %v, held %q", err, rep.Held)
 	}
 }

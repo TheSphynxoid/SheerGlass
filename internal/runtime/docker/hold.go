@@ -8,6 +8,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 
 	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 )
 
 // An apply holds back an app it can't apply, and applies the others: one
@@ -33,34 +34,63 @@ const heldNetwork = "not applied: its network %s is kept as it is, as an app hel
 // itself.
 const heldSibling = "not applied: another container of its app could not be applied, so the app is left as it was"
 
+// waitingSibling and waitingNetwork are the reasons of a waiting app's
+// container that waits for another (waiting).
+const (
+	waitingSibling = "another container of its app waits for its image"
+	waitingNetwork = "its network %s is kept as it is while an app on it waits for its image"
+)
+
 // heldApps is the apps an apply holds back, by identity, with the reason
-// of each container that failed.
+// of each container that failed or waits. An app none of whose containers
+// failed waits (wait): for an image a job beside the apply is having
+// (imagejobs.go). Its containers are reported as not applied yet
+// (runtime.WaitingPrefix), so its deploy stays open; an app with one
+// container that failed fails, the waiting ones with heldSibling.
 type heldApps struct {
-	apps map[appIdentity]bool
-	own  map[string]string // container name -> its own reason
+	apps    map[appIdentity]bool
+	failing map[appIdentity]bool
+	own     map[string]string // container name -> its own reason
+	waits   map[string]bool   // container name -> its own reason is a wait
+}
+
+func (h *heldApps) hold(c model.Container, reason string, wait bool) {
+	if h.apps == nil {
+		h.apps, h.failing, h.own, h.waits = map[appIdentity]bool{}, map[appIdentity]bool{}, map[string]string{}, map[string]bool{}
+	}
+	id := identityOf(c)
+	h.apps[id] = true
+	if !wait {
+		h.failing[id] = true
+	}
+	if _, ok := h.own[c.Name]; !ok {
+		h.own[c.Name], h.waits[c.Name] = reason, wait
+	}
 }
 
 // add holds back c's app, c failing for reason.
-func (h *heldApps) add(c model.Container, reason string) {
-	if h.apps == nil {
-		h.apps, h.own = map[appIdentity]bool{}, map[string]string{}
-	}
-	h.apps[identityOf(c)] = true
-	if _, ok := h.own[c.Name]; !ok {
-		h.own[c.Name] = reason
-	}
-}
+func (h *heldApps) add(c model.Container, reason string) { h.hold(c, reason, false) }
+
+// wait holds back c's app, c waiting for reason.
+func (h *heldApps) wait(c model.Container, reason string) { h.hold(c, reason, true) }
 
 // has reports whether the app id is held back.
 func (h *heldApps) has(id appIdentity) bool { return h.apps[id] }
 
+// waiting reports whether the app id is held back only to wait.
+func (h *heldApps) waiting(id appIdentity) bool { return h.apps[id] && !h.failing[id] }
+
 // why is c's reason when its app is held back.
 func (h *heldApps) why(c model.Container) (string, bool) {
-	if !h.apps[identityOf(c)] {
+	id := identityOf(c)
+	if !h.apps[id] {
 		return "", false
 	}
-	if r, ok := h.own[c.Name]; ok {
+	if r, ok := h.own[c.Name]; ok && (!h.waits[c.Name] || h.waiting(id)) {
 		return r, true
+	}
+	if h.waiting(id) {
+		return waitingSibling, true
 	}
 	return heldSibling, true
 }
@@ -74,8 +104,19 @@ func (h *heldApps) close(cs []model.Container) {
 			held[c.Name] = true
 			continue
 		}
-		if slices.ContainsFunc(c.DependsOn, func(dep string) bool { return held[dep] }) {
-			h.add(c, heldSibling)
+		var on []model.Container
+		for _, d := range cs {
+			if held[d.Name] && slices.Contains(c.DependsOn, d.Name) {
+				on = append(on, d)
+			}
+		}
+		if len(on) > 0 {
+			// It waits with what it depends on, or fails with it.
+			h.hold(c, heldSibling, false)
+			if !slices.ContainsFunc(on, func(d model.Container) bool { return !h.waiting(identityOf(d)) }) {
+				h.failing[identityOf(c)] = false
+				h.own[c.Name], h.waits[c.Name] = waitingSibling, true
+			}
 			held[c.Name] = true
 		}
 	}
@@ -101,26 +142,31 @@ func (h *heldApps) reasons(cs []model.Container) map[string]string {
 				out = map[string]string{}
 			}
 			out[c.Name] = (&containerErr{c.Name, errors.New(r)}).Error()
+			if h.waiting(identityOf(c)) {
+				out[c.Name] = runtime.WaitingPrefix + out[c.Name]
+			}
 		}
 	}
 	return out
 }
 
 // heldRunOn reports whether a running container of a held app (by its
-// recorded app) is on the network name.
-func (d *Driver) heldRunOn(managed map[string]container.Summary, h heldApps, name string) bool {
+// recorded app) is on the network name, and whether one of those apps
+// failed (or all wait).
+func (d *Driver) heldRunOn(managed map[string]container.Summary, h heldApps, name string) (on, failing bool) {
 	for n, c := range managed {
 		if c.NetworkSettings == nil {
 			continue
 		}
-		if _, on := c.NetworkSettings.Networks[name]; !on {
+		if _, ok := c.NetworkSettings.Networks[name]; !ok {
 			continue
 		}
 		if id, ok := d.recordedApp(n); ok && h.has(id) {
-			return true
+			on = true
+			failing = failing || !h.waiting(id)
 		}
 	}
-	return false
+	return on, failing
 }
 
 // holdNetworksOfHeld holds, too, the containers of cs that join a network
@@ -132,7 +178,8 @@ func (d *Driver) holdNetworksOfHeld(plans []netPlan, cs []model.Container, manag
 	for changed := true; changed; {
 		changed = false
 		for _, p := range plans {
-			if p.refused != nil || !p.recreate || !d.heldRunOn(managed, *h, p.spec.Name) {
+			on, failing := d.heldRunOn(managed, *h, p.spec.Name)
+			if p.refused != nil || !p.recreate || !on {
 				continue
 			}
 			kept[p.spec.Name] = true
@@ -142,7 +189,11 @@ func (d *Driver) holdNetworksOfHeld(plans []netPlan, cs []model.Container, manag
 					continue
 				}
 				if _, held := h.why(c); !held && slices.Contains(c.Networks, p.spec.Name) {
-					h.add(c, fmt.Sprintf(heldNetwork, p.spec.Name))
+					if failing {
+						h.add(c, fmt.Sprintf(heldNetwork, p.spec.Name))
+					} else {
+						h.wait(c, fmt.Sprintf(waitingNetwork, p.spec.Name))
+					}
 					changed = true
 				}
 			}

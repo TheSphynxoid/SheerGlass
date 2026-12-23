@@ -61,7 +61,11 @@ type fakeRuntime struct {
 	// held is the containers Apply holds back, with why (Report.Held): it
 	// observes them with that error, as the driver does.
 	held map[string]string
+	// wake is what Wake returns (runtime.Waker): nil never fires.
+	wake chan struct{}
 }
+
+func (f *fakeRuntime) Wake() <-chan struct{} { return f.wake }
 
 func (f *fakeRuntime) Images(context.Context) ([]runtime.Image, error) {
 	f.mu.Lock()

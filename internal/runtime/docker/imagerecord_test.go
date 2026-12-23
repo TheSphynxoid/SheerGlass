@@ -127,7 +127,7 @@ func TestEnsureImagesReportsWhatItHas(t *testing.T) {
 		{Name: "c", Image: "fresh:1", Labels: org("o2")},
 		{Name: "d", Image: "broken:1", Labels: org("o1")},
 	}
-	images, err := d.ensureImages(context.Background(), cs)
+	images, err := ensureImages(t, d, cs)
 	if err == nil || !strings.Contains(err.Error(), "container d") {
 		t.Fatalf("err = %v, want container d's pull failure", err)
 	}
@@ -145,10 +145,9 @@ func TestEnsureImagesReportsWhatItHas(t *testing.T) {
 	}
 }
 
-// A container whose organisation was refused an image on the node, or
-// was never checked for it because an organisation before it was
-// refused, has no image use: another organisation's access never stands
-// for its own.
+// A container whose organisation was refused an image on the node has no
+// image use, whatever the order: another organisation's access, or
+// refusal, never stands for its own.
 func TestImageUsesOnlyForOrgsWithAccess(t *testing.T) {
 	org := func(o string) map[string]string { return map[string]string{resolve.LabelOrg: o} }
 	for _, c := range []struct {
@@ -157,7 +156,7 @@ func TestImageUsesOnlyForOrgsWithAccess(t *testing.T) {
 		want  []string
 	}{
 		{"refused after the owner", []string{"default", "o-acme"}, []string{"present:1/default"}},
-		{"refused first, the owner never checked", []string{"o-acme", "default"}, nil},
+		{"refused first, the owner still checked", []string{"o-acme", "default"}, []string{"present:1/default"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// The registry check (distribution inspect) is refused.
@@ -170,7 +169,7 @@ func TestImageUsesOnlyForOrgsWithAccess(t *testing.T) {
 			for i, o := range c.order {
 				cs = append(cs, model.Container{Name: fmt.Sprint("c", i), Image: "present:1", Labels: org(o)})
 			}
-			images, err := d.ensureImages(context.Background(), cs)
+			images, err := ensureImages(t, d, cs)
 			if err == nil {
 				t.Fatal("o-acme used the image without access")
 			}
