@@ -40,8 +40,10 @@ func repoPassword(repo string) (start, end int, ok bool) {
 //
 // A URL read leniently (validStoredTargets) whose password holds /, ? or #
 // as they are has its userinfo past the authority: the password there is
-// masked too, up to the first @. A port followed by a path (host:8000/a@b)
-// holds no password and stays as it is.
+// masked too, up to the first @. A password of digits and then a / reads
+// as a port and a path would (u:2024/x@host, host:8000/a@b): the text can't
+// tell them apart, so that part is masked whichever it is. A save refuses
+// both forms (validTargets), so only a value stored before is shown so.
 func MaskRepo(repo string) string {
 	s, e, ok := repoPassword(repo)
 	if !ok {
@@ -55,7 +57,7 @@ func MaskRepo(repo string) string {
 
 // loosePassword returns the start and end of the password in repo's URL
 // when it holds /, ? or # as they are (unencodedPassword), up to the first
-// @; ok false for none, and for a port followed by a path.
+// @; ok false for none.
 func loosePassword(repo string) (start, end int, ok bool) {
 	if !unencodedPassword(repo) {
 		return 0, 0, false
@@ -63,10 +65,6 @@ func loosePassword(repo string) (start, end int, ok bool) {
 	i := strings.Index(repo, "://") + 3
 	at := i + strings.Index(repo[i:], "@")
 	colon := i + strings.Index(repo[i:at], ":")
-	pw := repo[colon+1 : at]
-	if j := strings.IndexAny(pw, "/?#"); j > 0 && strings.Trim(pw[:j], "0123456789") == "" {
-		return 0, 0, false // host:port, then a path
-	}
 	return colon + 1, at, true
 }
 
