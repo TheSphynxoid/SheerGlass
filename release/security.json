@@ -268,7 +268,7 @@
       "severity": "high",
       "title": "One app whose container could not start stopped every deploy on its node",
       "allows": "Whoever could deploy an app to a node, in any organisation it serves, could give a service a command that can't start, or a dependency that never gets healthy. The node then stopped applying at that app: other apps' deploys on it, of every organisation, were not applied until the app was fixed or taken away, and a stop-first update left that app's service stopped.",
-      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A node then applies each app on its own: an app whose container can't be created or started, or whose dependency never gets ready, is held back as it ran, its old container started again, and every other app is applied. Until then, take a deploy that fails this way away at once.",
+      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A node then applies each app on its own: an app whose container can't be created or started, or whose dependency never gets ready, is held back where it stopped, its old container started again, and every other app is applied. Until then, take a deploy that fails this way away at once.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"

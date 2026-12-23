@@ -1465,8 +1465,25 @@ new service's container that can't start is removed. Its routes stay as
 they were before the apply. The node does not try that container again for
 the same deploy until 15 minutes have passed, when it tries by itself; a
 stop-first update that failed is tried again only by a new deploy (or an
-agent restart), as each try stops what runs for a moment. Meanwhile any
-apply holds the app at once with the same reason, touching nothing.
+agent restart), as each try stops what runs for a moment; a wait for a
+dependency that failed is tried again at the node's first apply after the
+dependency is ready (it applies a held app again a minute later, then
+after twice as long each time). Meanwhile any apply holds the app at once
+with the same reason, touching nothing.
+
+An app held in its turn may be partly changed. Its turn goes service by
+service, in dependency order, and stops at the one that fails: the
+services before it already run their new containers, the one that failed
+and those after it are as they were (or, new, absent), and a network of the
+app that had to be made again (a pin changed) was made again before the
+turns, its containers with it. Nothing is undone. What the operator sees:
+the deploy fails, with the reason of the service that failed; that service
+says the reason in `ps` and on the app's page, and each other one of the
+app, updated or not, says `Not changed: another service or resource of its
+app could not be applied, so the node left the app as it was.` until a
+deploy of the app goes through; `ps` shows which run the new image or
+digest. Fix the cause and deploy again: the services already updated are
+kept as they are.
 
 An apply never waits for a registry. An image the node lacks is pulled
 beside the apply, and so is a check, with an organisation's own registry

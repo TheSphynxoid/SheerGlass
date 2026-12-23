@@ -282,8 +282,10 @@ release you know. The whole story of a release is in
 - A node holds back an app it can't apply, and applies the others: a pin it
   refuses, an image it can't have, a container it can't create or start, a
   dependency not ready within 2 minutes or a rolled container that never
-  gets healthy fails that app's deploy alone, and the app stays as it ran,
-  its containers `Not applied yet.` with the reason (a stop-first update's
+  gets healthy fails that app's deploy alone, and the app is left as it is
+  (one that failed mid-way keeps the services updated before it; see "One
+  app a node can't apply" in install.md), its containers `Not applied yet.`
+  with the reason (a stop-first update's
   old container is started again; that update is tried again only by a new
   deploy). Each app is applied in its own turn: another app's wait never
   holds yours.

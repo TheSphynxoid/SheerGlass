@@ -573,9 +573,13 @@ stop-first update, the deploy ends only once the new container is ready
 by its check (or the old one was started again, and the deploy failed); the node tries that again only on a new deploy, anything else after
 15 minutes by itself.
 That app's deploy ends `failed` with the reason, `deploy` exits non-zero,
-and the node leaves the app as it was: its containers run on as before the
-deploy, and say `Not applied yet.` with the reason until a deploy of it goes
-through. Every other app on the node, of any organisation, is applied as
+and the node leaves the app as it is: its containers run on, and say `Not
+applied yet.` with the reason until a deploy of it goes through. A failure
+of a container (not a pin or an image) comes in the app's turn, service by
+service: the services before the one that failed may already run their new
+version (`ps` shows which), nothing is undone, and the others say
+`Not changed: another service or resource of its app could not be applied`.
+Fix the cause and deploy again. Every other app on the node, of any organisation, is applied as
 usual, and Caddy keeps routing the held app's domains where they went
 before. A pin the node refused is refused at once by the next deploy that
 pins the same range there: pin another range, or none. The node refuses a
