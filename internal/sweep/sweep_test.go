@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -146,6 +147,7 @@ var sweepCalls = []string{
 	"method MakeApp", "method DeleteSecret", "route DELETE /v1/apps/{app}/secrets/{name}", "method RemoveApp", "route POST /v1/apps/{app}/remove",
 	"method DeleteBackupSecret", "route DELETE /v1/backups/secrets/{name}",
 	"method CopyOut", "route GET /v1/apps/{app}/volumes/{volume}/files", "route POST /v1/nodes/{id}/copies/{copy}",
+	"method ProveOperator",
 }
 
 // rotateKeys rotates the data keys: every value is sealed again.
@@ -473,6 +475,22 @@ func TestSecretSweep(t *testing.T) {
 		var err error
 		olga, olgaTok, err = b.moveAway(t, "store")
 		return err
+	})
+	// The operator types a code on a platform page: the marker, refused.
+	b.step(t, []string{"method ProveOperator"}, func() error {
+		// A seed of olga's own, as an enrolment leaves it.
+		seeds := b.st.For(store.NewScope("_platform", store.AppSet{All: true}))
+		if err := b.vault.Set(ctx, seeds, "_accounts", "TOTP_"+strings.ToUpper(olga.id), base64.RawStdEncoding.EncodeToString([]byte("0123456789abcdefghij")), "olga"); err != nil {
+			return err
+		}
+		err := b.svc.ProveOperator(ctx, olga.actor, olga.actor.SessionHash, mk)
+		if err == nil {
+			return fmt.Errorf("the marker was taken as a code")
+		}
+		if !strings.Contains(err.Error(), "code") || strings.Contains(err.Error(), mk) {
+			return fmt.Errorf("the code was not checked: %v", err)
+		}
+		return nil
 	})
 	for _, mm := range []*Marker{m, p} {
 		found[mm] = append(found[mm], b.getRoutes(t, mm, "the owner there", olgaTok, "store", runID, false)...)

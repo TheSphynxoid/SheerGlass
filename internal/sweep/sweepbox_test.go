@@ -318,6 +318,7 @@ type sweepBox struct {
 	stateDir, agentDir, dataDir string
 	st                          *store.Store
 	svc                         *api.Service
+	vault                       *secrets.Vault
 	hs, uiSrv                   *httptest.Server
 	sessions                    *session.Store
 	rec                         *recorder
@@ -364,6 +365,7 @@ func newSweepBox(t *testing.T, m, p *Marker) *sweepBox {
 	b.st = st
 	alog := audit.New(st)
 	vault := secrets.New(alog)
+	b.vault = vault
 	ss := settings.NewStore(vault, alog)
 	holder := settings.NewHolder(api.DefaultOrg, func(ctx context.Context, org string) (*settings.Snapshot, error) {
 		snap, _, err := ss.Load(ctx, st.For(store.NewScope(org, store.AppSet{All: true})))
