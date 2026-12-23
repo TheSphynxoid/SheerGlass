@@ -378,6 +378,13 @@ func (s *Service) deploy(ctx context.Context, a Actor, app string, req DeployReq
 		}
 	}
 	overrideWarnings := domainOverrideWarnings(prev, sp, ovr)
+	if prev != nil {
+		// A pinned range that changes, or is taken away, makes the network
+		// again on the node: its containers stop and start once.
+		for _, ch := range subnetChanges(prev, sp) {
+			overrideWarnings = append(overrideWarnings, ch+": the node makes this network again, which stops and starts the app's containers on it once")
+		}
+	}
 	if unread {
 		overrideWarnings = append(overrideWarnings, fmt.Sprintf("the stored spec of app %s can't be read, so what this deploy changed or removed was not compared with it; it is replaced now", app))
 	}

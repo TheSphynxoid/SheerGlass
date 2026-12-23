@@ -3253,8 +3253,9 @@ connects: a pull, a registry's access check and every restic command
 resolve where they go first, and send nothing (no login, no repository
 password) to an address inside the range of any network SheerGlass made on
 the node, as Docker holds it (pinned or not, a pin made before v0.20.0
-included; a network's gateway that Docker names, the node's own address
-there, excepted), nor, while one of those networks pins a range or may (one made
+included; the gateway Docker names of a network that pins nothing, the
+node's own address there, excepted: a pinned network's gateway is the pin's
+choice, and one made before v0.20.0 may be a pin's), nor, while one of those networks pins a range or may (one made
 before v0.20.0, until the node has applied its spec), to a host that can't
 be resolved or told. That
 app is held back, or that backup fails, with the reason, until the pin or
@@ -3262,21 +3263,31 @@ the address changes. The control plane's own backups are not checked this
 way; a pin over its target, made before it, is reported as below.
 A pin it refuses is not made: the app it belongs to is held back as it was,
 its deploy fails with the reason, and the node applies every other app (see
-"One app a node can't apply"). A network made before v0.20.0, or
+"One app a node can't apply"). A network made before v0.20.0 (pinned
+then, or with a pin taken away under v0.19, or whose range Docker chose
+around a host the node reaches, such as a backup store on its gateway), or
 before the node took the range (a VPN's route added later, a new backup
-server or registry), may overlap. The node keeps such a network as it is, so nothing
-stops, and says so: the operators get `node.network_conflict`, naming the
-node, the app, its organisation, the network and the range, once a day while
-it holds, and the agent's journal names it. The app's next deploy that pins
-the same range there is refused. What the operator does:
+server or registry), may overlap. The node keeps such a network as it is, so
+nothing stops, never makes it again by itself, sends no login, password or
+backup into its range, and says so: the operators get
+`node.network_conflict`, naming the node, the app, its organisation, the
+network and the range, once a day while it holds, and the agent's journal
+names it. The app's next deploy that pins the same range there is refused.
+A network is made again only by a deploy that changes or takes away its
+pinned range, and that deploy's answer says so ("... the node makes this
+network again, which stops and starts the app's containers on it once").
+What the operator does:
 
 1. Find what the range overlaps on the node: `ip addr`, `ip route show table
    all`, `cat /etc/resolv.conf` (and `resolvectl status`), the hosts of the
    backup targets and registries (`getent hosts <host>`), and `docker network
    inspect` of its other networks.
-2. If the node's own use is right (its LAN, a VPN, the control plane), have
-   the app's owner pin another range that is free on the node, or none, and
-   deploy: the network is made again, which restarts its containers once.
+2. If the node's own use is right (its LAN, a VPN, the control plane, a
+   backup store), have the app's owner deploy with another range pinned that
+   is free on the node, or with none where the app pins one now (a network
+   made before v0.20.0 whose spec already pins nothing needs a free range
+   pinned; a later deploy may take it away): the network is made again,
+   which restarts its containers once.
 3. If the app's range is the right one, change the node's side instead; its
    next apply, at the next deploy to the node or when the agent restarts
    (`sudo systemctl restart sheerglass-agent`, which applies the assignment it

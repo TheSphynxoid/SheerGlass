@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,5 +56,29 @@ func TestPinInConflictIsReportedAndHeld(t *testing.T) {
 	}
 	if _, err := f.routeFixture.fixture.owner.Deploy(ctx, "shop", netSpec("shop", "", "10.21.0.0/24"), nil); err != nil {
 		t.Errorf("a deploy with another pin: %v", err)
+	}
+}
+
+// A deploy that changes or takes away a pinned range says, in its answer,
+// that the node makes the network again, stopping its containers once.
+func TestDeploySaysAPinChangeRestarts(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	pinned := blogSpec + "networks:\n  default:\n    ipv4_subnet: 10.61.0.0/24\n"
+	if _, err := f.owner.DeployResult(ctx, "blog", pinned, nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.owner.DeployResult(ctx, "blog", blogSpec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool {
+		return strings.Contains(w, "no longer pins the address range 10.61.0.0/24") && strings.Contains(w, "stops and starts the app's containers on it once")
+	}) {
+		t.Errorf("warnings %q: want the pin's taking away to say it restarts", res.Warnings)
+	}
+	// Unchanged: nothing said.
+	if res, err = f.owner.DeployResult(ctx, "blog", blogSpec, nil); err != nil || slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "makes this network again") }) {
+		t.Errorf("an unchanged deploy: %q, %v", res.Warnings, err)
 	}
 }

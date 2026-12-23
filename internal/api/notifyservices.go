@@ -485,8 +485,10 @@ func (s *Service) watchNetworkConflicts(ctx context.Context, n store.Node, rep R
 			subject = "app " + w.app + " of organisation " + w.org + ": network " + w.network + " pins " + c.Range
 		}
 		e := notify.Event{Kind: notify.NodeNetworkConflict, Box: true, Node: n.ID, NodeName: n.Name, Subject: subject, Link: "/platform",
-			Body: "The node keeps the network as it is, and the app's next deploy that pins the same range is refused. " +
-				"Its owner pins another range, or none, and deploys again (see \"A pinned range the node uses\" in docs/install.md)."}
+			Body: "The node keeps the network as it is, so nothing stops, and sends no login or backup into its range; " +
+				"the app's next deploy that pins the same range is refused. To free the range, the app's owner deploys it " +
+				"with another free range pinned, or with none where it pins one now: that deploy makes the network again, " +
+				"which restarts the app's containers on it once (see \"A pinned range the node uses\" in docs/install.md)."}
 		if err := s.raiseIfDue(ctx, s.watchScope(s.settings.DefaultOrg()), e, now); err != nil {
 			errs = append(errs, err)
 		}
