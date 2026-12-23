@@ -569,8 +569,8 @@ the node then pulls none of that app's images for 15 minutes, doubling up to
 operators get `node.pull_given_up`), a container it can't create or start
 (a command missing from the image, a port taken), a dependency not ready
 within 2 minutes, or a rolled container that never gets healthy. For a
-stop-first update that fails, the old container is started again as it
-was; the node tries that again only on a new deploy, anything else after
+stop-first update, the deploy ends only once the new container is ready
+by its check (or the old one was started again, and the deploy failed); the node tries that again only on a new deploy, anything else after
 15 minutes by itself.
 That app's deploy ends `failed` with the reason, `deploy` exits non-zero,
 and the node leaves the app as it was: its containers run on as before the

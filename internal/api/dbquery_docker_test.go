@@ -77,14 +77,14 @@ func TestDBQueryOptionsAgainstPostgres(t *testing.T) {
 	// The run's time: a write that would end after it is cancelled, and
 	// nothing of it stays.
 	short := queryOptions(true, 2*time.Second, "17")
-	if out, err := psql(short, "insert into w select 1 from pg_sleep(4)"); err == nil || !strings.Contains(out, "statement timeout") {
+	if out, err := psql(short, "insert into w select 1 from pg_sleep(600)"); err == nil || !strings.Contains(out, "statement timeout") {
 		t.Errorf("a statement past the run's time: %v %s", err, out)
 	}
 
 	// psql gone mid-statement: the server notices and the write is not
 	// committed.
 	slow := exec.Command("docker", "exec", "-e", "PGOPTIONS="+queryOptions(true, time.Hour, "17"), id,
-		"psql", "-U", "postgres", "-X", "-c", "insert into w select 2 from pg_sleep(6)")
+		"psql", "-U", "postgres", "-X", "-c", "insert into w select 2 from pg_sleep(600)")
 	if err := slow.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestDBQueryOptionsAgainstPostgres(t *testing.T) {
 		out, _ := psql("", "select count(*) from pg_stat_activity where query like 'insert into w select 2%'")
 		return strings.TrimSpace(out) == "1"
 	})
-	if out, err := exec.Command("docker", "exec", id, "pkill", "-KILL", "-f", "pg_sleep.6").CombinedOutput(); err != nil {
+	if out, err := exec.Command("docker", "exec", id, "pkill", "-KILL", "-f", "pg_sleep.600").CombinedOutput(); err != nil {
 		t.Fatalf("kill psql: %v %s", err, out)
 	}
 	_ = slow.Wait()

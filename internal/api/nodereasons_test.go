@@ -63,6 +63,8 @@ var reasonSamples = map[string][]string{
 		"pull image nginx:1: docker's registry mirrors: nothing is sent there: they can't be read"},
 	"network kept for a held app": {"not applied: its network sg-edge is kept as it is, as an app held back runs on it"},
 	"app held back":               {"not applied: another container of its app could not be applied, so the app is left as it was"},
+	"update not confirmed yet":    {"the new container of its update is not confirmed ready yet"},
+	"update undone":               {"the new container did not get ready after its update; the old container was started again"},
 	"volume settings refused":     {`volume sg-v: path "/etc" is not inside /srv/sheerglass/volumes`, `volume sg-v: owner "www" is not numeric uid:gid`},
 	"file settings refused": {`file "/etc/a" appears twice`, `files "/etc" and "/opt/b": all files must be in one directory`,
 		`data root "srv" is not an absolute path; set data_root in agent.yaml`},

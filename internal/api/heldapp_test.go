@@ -48,3 +48,35 @@ func TestHeldAppFailsItsDeployment(t *testing.T) {
 		}
 	}
 }
+
+// A stop-first update the node settles after its agent restarted: while
+// its new container is not confirmed, the deploy stays open; when the node
+// undoes it, the deployment fails with why, never done.
+func TestUndoneUpdateFailsItsDeployment(t *testing.T) {
+	f := newFixture(t, time.Second)
+	ctx := context.Background()
+	depID, err := f.owner.Deploy(ctx, "blog", blogSpec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.node.Assignment(ctx, f.nodeID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := objName(t, f.st, org, "blog", "site")
+	report := func(why string) Deployment {
+		t.Helper()
+		if err := f.node.Report(ctx, f.nodeID, Report{Generation: a.Generation,
+			Containers: []ContainerState{{Name: site, State: "running", Error: why}}}); err != nil {
+			t.Fatal(err)
+		}
+		return latest(t, f, "blog")
+	}
+	if d := report(NotAppliedPrefix + "container " + site + ": the new container of its update is not confirmed ready yet"); d.ID != depID || d.State != DeployRunning {
+		t.Errorf("deployment = %+v, want still running", d)
+	}
+	d := report("container " + site + ": the new container did not get ready after its update; the old container was started again")
+	if d.ID != depID || d.State != DeployFailed || !strings.Contains(d.Error, "started the old one again") {
+		t.Errorf("deployment = %+v, want failed: the old one started again", d)
+	}
+}

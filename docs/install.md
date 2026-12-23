@@ -1449,13 +1449,18 @@ and is reported, once every turn has, 2 minutes after its start at most for
 a dependency's wait. What an app held in its turn keeps: a roll's old
 container, which serves on; for a stop-first update, the old container,
 which is stopped and set aside, not removed, until its replacement runs
-(and is healthy, if it has a check), and started again under its name when
-the replacement can't be created or started or doesn't get ready (the app
-is down for that moment, as for any stop-first update). The node records
-such an update before it stops anything: an agent that dies in the middle
-settles it at its next apply, the first after a restart included, starting
-the old container again unless its replacement runs and is healthy, never
-both at once; a
+and is ready by its check (Docker's, or the agent's HTTP probe), waited for
+in the app's turn as long as a roll waits; it is started again under its
+name when the replacement can't be created or started or doesn't get ready
+in that time (the app is down for that moment, as for any stop-first
+update), and the deploy fails with why. The node records such an update
+before it stops anything: an agent that dies in the middle settles it at
+its next apply, the first after a restart included. Until then the app
+waits as it is and its deploy stays `deploying`; the node then removes the
+old container once the replacement is ready, or, when it isn't in time,
+removes the replacement and starts the old one again, and the deploy
+fails. The two never run at once, and an app removed meanwhile has both
+removed, the old one never started again; a
 new service's container that can't start is removed. Its routes stay as
 they were before the apply. The node does not try that container again for
 the same deploy until 15 minutes have passed, when it tries by itself; a
@@ -3218,7 +3223,8 @@ connects: a pull, a registry's access check and every restic command
 resolve where they go first, and send nothing (no login, no repository
 password) to an address inside the range of any network SheerGlass made on
 the node, as Docker holds it (pinned or not, a pin made before v0.20.0
-included), nor, while one of those networks pins a range or may (one made
+included; a network's gateway that Docker names, the node's own address
+there, excepted), nor, while one of those networks pins a range or may (one made
 before v0.20.0, until the node has applied its spec), to a host that can't
 be resolved or told. That
 app is held back, or that backup fails, with the reason, until the pin or
