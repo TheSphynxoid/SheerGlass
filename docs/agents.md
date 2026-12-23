@@ -1120,6 +1120,22 @@ show` prints `query: SQL fingerprint …`). The output is the database's
 content: `runs logs`, `runs show`'s fingerprint and command, and the web UI's
 run page show them only to whoever holds `secrets.read` on the app. Anyone else
 sees that the run exists and its state (`"query": true`).
+
+What the database logs of a query, and when it ends: the session logs no
+statement and no message of its own (`log_statement=none`,
+`log_min_error_statement=panic`, `log_min_messages=panic`,
+`log_min_duration_statement=-1` in its `PGOPTIONS`), so a failed query's SQL
+and the values its error quotes stay out of the resource's logs, which
+`logs.read` opens. Statement text can still reach them by what other sessions
+and the server log: a deadlock's report (by the session that finds it) names
+both statements, and a server process that crashes is logged with the
+statement it was running. Its statements end before the run's `--timeout` (a
+tenth of it before, at most 30 s; `statement_timeout` and
+`idle_in_transaction_session_timeout`), and on postgres 14 and newer the server
+checks every second that psql is still there, so that stopping the run
+(`runs stop`) cancels the statement it runs. A commit that went through
+before stays: a `--write` query stopped or timed out may have changed the
+database, if its last statement had ended.
 API: `POST /v1/apps/{app}/db/query` with `{"resource", "sql", "write",
 "timeout"}` answers the run; follow it as any run. In the web UI it is
 **Query…** in a database's Actions on `/apps/<app>/resources`, behind the same

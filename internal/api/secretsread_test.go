@@ -159,7 +159,7 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.PendingEnv["PGOPTIONS"] != readOnlyOptions || row.PendingEnv["PGHOST"] != "db" || row.PendingEnv["PGUSER"] != "galerie" ||
+	if !strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) || row.PendingEnv["PGHOST"] != "db" || row.PendingEnv["PGUSER"] != "galerie" ||
 		row.PendingEnv["PGDATABASE"] != "galerie" || row.PendingEnv[querySQLEnv] != sql {
 		t.Errorf("env %v", row.PendingEnv)
 	}
@@ -187,7 +187,7 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row, _ := allApps(f.st, org).Run(ctx, info.ID); row.PendingEnv["PGOPTIONS"] != "" {
+	if row, _ := allApps(f.st, org).Run(ctx, info.ID); strings.Contains(row.PendingEnv["PGOPTIONS"], readOnlyOptions) {
 		t.Errorf("a query that may write is read-only: %v", row.PendingEnv)
 	}
 	for _, c := range []struct {
@@ -387,5 +387,48 @@ func TestEveryWayToASecretNeedsTheProof(t *testing.T) {
 	}
 	if _, err := w.svc.CreateToken(ctx, w.actorA, TokenRequest{Name: "s2", Scopes: []Scope{ScopeSecrets}}); err != nil {
 		t.Errorf("a secrets token made by a token = %v", err)
+	}
+}
+
+// A query's session logs no statement text, and its statements end with the
+// run's time: what the server logs of it, and what it runs after the run was
+// stopped or timed out, is none of the SQL.
+func TestDBQuerySessionOptions(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		req  DBQueryRequest
+		want []string
+		not  []string
+	}{
+		{DBQueryRequest{SQL: "select 1"}, []string{readOnlyOptions, "-c statement_timeout=3570000", "-c idle_in_transaction_session_timeout=3570000"}, nil},
+		{DBQueryRequest{SQL: "select 1", Write: true, Timeout: "20s"}, []string{"-c statement_timeout=18000", "-c idle_in_transaction_session_timeout=18000"}, []string{readOnlyOptions}},
+	} {
+		info, err := f.owner.DBQuery(ctx, "galerie", c.req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := allApps(f.st, org).Run(ctx, info.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := row.PendingEnv["PGOPTIONS"]
+		for _, w := range append(c.want, "-c log_statement=none", "-c log_min_error_statement=panic", "-c log_min_messages=panic",
+			"-c log_min_duration_statement=-1", "-c client_connection_check_interval=1000") {
+			if !strings.Contains(opts, w) {
+				t.Errorf("%+v: PGOPTIONS %q lack %q", c.req, opts, w)
+			}
+		}
+		for _, n := range c.not {
+			if strings.Contains(opts, n) {
+				t.Errorf("%+v: PGOPTIONS %q hold %q", c.req, opts, n)
+			}
+		}
+	}
+	if got := queryOptions(false, time.Minute, "13"); strings.Contains(got, "client_connection_check_interval") {
+		t.Errorf("postgres 13 knows no client_connection_check_interval, yet %q", got)
 	}
 }

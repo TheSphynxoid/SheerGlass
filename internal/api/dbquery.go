@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api/authz"
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
@@ -35,6 +37,39 @@ const maxQuerySQL = 64 << 10
 // that sets it back can still write, so an agent's query is held whatever it
 // says (dbQueryRule).
 const readOnlyOptions = "-c default_transaction_read_only=on"
+
+// quietOptions keep a query's session out of the database's own log, which
+// logs.read opens: no statement is logged (log_statement), none beside its
+// error (log_min_error_statement) or its duration
+// (log_min_duration_statement), and no message of the session at all
+// (log_min_messages), as an error's text can quote the SQL's values. The
+// query runs as the database's owner, a superuser, who may set them. What
+// another session or the server itself logs (a deadlock's report, a crashed
+// process's statement) is not covered: docs/install.md says so.
+const quietOptions = "-c log_statement=none -c log_min_error_statement=panic -c log_min_messages=panic -c log_min_duration_statement=-1"
+
+// queryOptions is the PGOPTIONS of a query: quietOptions, read-only unless
+// write, and its statements bounded by the run's timeout, so that the server
+// cancels them before the run is stopped for its time: statement_timeout and
+// idle_in_transaction_session_timeout end a little before it (a tenth of it,
+// at most 30 s). On postgres 14 and newer the server also checks every
+// second that psql is still there (client_connection_check_interval), so
+// that a stopped run cancels its statement. A commit that went through
+// before stays.
+func queryOptions(write bool, timeout time.Duration, version string) string {
+	margin := min(timeout/10, 30*time.Second)
+	ms := max((timeout - margin).Milliseconds(), 1)
+	opts := quietOptions + fmt.Sprintf(" -c statement_timeout=%d -c idle_in_transaction_session_timeout=%d", ms, ms)
+	if major, _, _ := strings.Cut(version, "."); len(major) > 0 {
+		if n, err := strconv.Atoi(major); err == nil && n >= 14 {
+			opts += " -c client_connection_check_interval=1000"
+		}
+	}
+	if !write {
+		opts += " " + readOnlyOptions
+	}
+	return opts
+}
 
 // hashAuditSQL is what a db.query entry's sql_fp is of.
 const hashAuditSQL = "audit-sql"
@@ -151,7 +186,9 @@ func (s *Service) sqlFingerprint(ctx context.Context, org, appID, sql string) (s
 // service that uses it, with the resource's user and database and its
 // password as a secret of the run, never in its command or recorded env
 // names. Without Write every transaction is read-only by default
-// (readOnlyOptions), which SQL run as the app's role can turn off. It needs
+// (readOnlyOptions), which SQL run as the app's role can turn off. The
+// session logs nothing of its SQL, and its statements end before the run's
+// timeout (queryOptions). It needs
 // secrets.read and deploy on the app, and from a web session a recent proof
 // of its person (needProof). The SQL waits sealed in the run's pending env
 // (querySQLEnv) until the node fetches it; the run (query_fp) and the audit
@@ -206,11 +243,16 @@ func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryR
 	// The SQL waits with the run's env, sealed, until the node fetches it,
 	// and is then dropped (store.Run.PendingEnv): the record keeps its
 	// fingerprint, never its text.
-	env := map[string]string{"PGHOST": rn, "PGPORT": postgres.Port, "PGUSER": id.Name, "PGDATABASE": id.Name, "PGAPPNAME": "sheerglass db query",
-		querySQLEnv: req.SQL}
-	if !req.Write {
-		env["PGOPTIONS"] = readOnlyOptions
+	timeout := spec.DefaultJobTimeout
+	if req.Timeout != "" {
+		d, err := time.ParseDuration(req.Timeout)
+		if err != nil || d <= 0 {
+			return RunInfo{}, serviceErr(KindInvalid, "timeout %q must be a positive duration like 30m or 2h", req.Timeout)
+		}
+		timeout = d
 	}
+	env := map[string]string{"PGHOST": rn, "PGPORT": postgres.Port, "PGUSER": id.Name, "PGDATABASE": id.Name, "PGAPPNAME": "sheerglass db query",
+		querySQLEnv: req.SQL, "PGOPTIONS": queryOptions(req.Write, timeout, res.Postgres)}
 	run := RunRequest{Service: service, Image: postgres.Image(res.Postgres), Env: env, Secrets: []string{pw}, Timeout: req.Timeout,
 		// The password comes as the secret's own variable; psql reads
 		// PGPASSWORD. The SQL comes as a variable too, never part of the

@@ -776,6 +776,12 @@ It doesn't cover:
 - approving an agent's request, which asks for a code of its own, within
   5 minutes, whatever the proof.
 
+A query's own session logs none of its SQL, and its statements end before the
+run's timeout, or when the run is stopped (postgres 14 and newer); what other
+sessions and the server log can still name a statement (a deadlock's report, a
+crashed process), and a commit that went through before stays (see "Query a
+database" in docs/agents.md).
+
 Each value shown, download and query is in the audit log, by name (a query by
 a fingerprint of its SQL), never with a value.
 

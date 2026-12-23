@@ -56,7 +56,10 @@ release you know. The whole story of a release is in
   that begins with a backslash (a psql command) is refused. It needs
   `secrets.read` and `deploy`; an agent's query is always held for approval,
   and the audit log keeps the SQL's fingerprint, never its text, also for a
-  held query. In the web UI: Query… on the app's resources page.
+  held query. The database logs none of the query's SQL, and its statements
+  end before `--timeout`, or when the run is stopped (postgres 14 and newer);
+  a commit that went through before stays. In the web UI: Query… on the app's
+  resources page.
 - New: `sheerglass invites` lists the open invites (never their codes) and
   `sheerglass invites revoke <id>` revokes one; `--platform` does the same for
   operator invites (operators). An invite is void once its maker is no longer
