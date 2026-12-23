@@ -49,7 +49,7 @@ var namedCases = map[string][]namedCase{
 	"RevealSecret":  {{path: pathOf("app", "galerie", "name", "SESSION_SECRET"), want: "reveal the value of the secret `SESSION_SECRET` of `galerie`"}},
 	"ExportSecrets": {{path: pathOf("app", "galerie"), want: "reveal the value of every secret of `galerie`, as a .env file"}},
 	"DBQuery": {
-		{path: pathOf("app", "galerie"), body: DBQueryRequest{SQL: "select count(*) from photos"}, want: "run SQL read-only in the database of `galerie`: `select count(*) from photos`"},
+		{path: pathOf("app", "galerie"), body: DBQueryRequest{SQL: "select count(*) from photos"}, want: "run SQL read-only by default (SQL can lift this) in the database of `galerie`: `select count(*) from photos`"},
 		{path: pathOf("app", "galerie"), body: DBQueryRequest{Resource: "db", SQL: "delete from photos", Write: true}, want: "run SQL that may write in the database of `galerie/db`: `delete from photos`"},
 	},
 	"CopyOut": {

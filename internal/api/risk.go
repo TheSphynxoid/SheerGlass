@@ -1564,6 +1564,9 @@ const hashRunEnv = "audit-run-env"
 // whoever reads the log (a viewer too) reads no value, and can tell only
 // whether two runs set the same one.
 func (s *Service) auditedSummary(ctx context.Context, h store.ApprovalHold) (string, error) {
+	if h.Method == "DBQuery" {
+		return s.auditedQuery(ctx, h)
+	}
 	if h.Method != "StartRun" {
 		return h.Summary, nil
 	}
@@ -1588,6 +1591,24 @@ func (s *Service) auditedSummary(ctx context.Context, h store.ApprovalHold) (str
 		return "fingerprint " + code(sum[strings.LastIndexByte(sum, '.')+1:][:16])
 	}
 	return holdSummary(Risk{Summary: runSetSummary(doc.Path["app"], body, fp, "each value as a keyed fingerprint; the value is not kept")}), nil
+}
+
+// auditedQuery is an agent's held query as the audit log keeps it: the SQL's
+// keyed fingerprint, the one db.query will hold, in place of the SQL.
+func (s *Service) auditedQuery(ctx context.Context, h store.ApprovalHold) (string, error) {
+	var doc struct {
+		Path map[string]string `json:"path"`
+		Body json.RawMessage   `json:"body"`
+	}
+	var body DBQueryRequest
+	if json.Unmarshal(h.MaskedRequest, &doc) != nil || json.Unmarshal(doc.Body, &body) != nil {
+		return "run SQL (its text is not kept here)", nil
+	}
+	fp, err := s.sqlFingerprint(ctx, h.OrgID, h.AppID, body.SQL)
+	if err != nil {
+		return "", err
+	}
+	return holdSummary(Risk{Summary: querySummary(doc.Path["app"], body, "fingerprint "+code(fp[strings.LastIndexByte(fp, '.')+1:][:16])+" (the SQL is not kept)")}), nil
 }
 
 // ---- imports, secrets, tokens, settings ----

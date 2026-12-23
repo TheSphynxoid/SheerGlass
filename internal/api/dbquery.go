@@ -98,18 +98,64 @@ func checkQuery(req DBQueryRequest) error {
 		return serviceErr(KindInvalid, "the SQL is longer than %d bytes", maxQuerySQL)
 	case strings.IndexByte(req.SQL, 0) >= 0:
 		return serviceErr(KindInvalid, "the SQL holds a NUL byte")
+	case metaCommand(req.SQL):
+		return serviceErr(KindInvalid, "the SQL holds a psql command (a line that begins with a backslash): only SQL is run")
 	}
 	return nil
+}
+
+// metaCommand reports whether sql holds what could read as one of psql's
+// backslash commands: a line whose first character, past spaces and
+// comments, is a backslash. psql -c takes the whole text as one SQL
+// statement for the server unless its very first character is a backslash,
+// so no meta-command runs either way; this refuses one before anything is
+// held or run, wherever it stands.
+func metaCommand(sql string) bool {
+	for _, line := range strings.Split(sql, "\n") {
+		for {
+			line = strings.TrimLeft(line, " \t\r\f\v")
+			if rest, ok := strings.CutPrefix(line, "/*"); ok {
+				_, after, closed := strings.Cut(rest, "*/")
+				if !closed {
+					break
+				}
+				line = after
+				continue
+			}
+			break
+		}
+		if strings.HasPrefix(line, "\\") {
+			return true
+		}
+	}
+	return false
+}
+
+// sqlFingerprint is the keyed fingerprint of sql run in app (its id) of org:
+// db.query's sql_fp, the run's query_fp, and what an agent's held query is
+// audited by.
+func (s *Service) sqlFingerprint(ctx context.Context, org, appID, sql string) (string, error) {
+	k, err := s.st.HashKey(ctx)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal([]string{org, appID, sql})
+	if err != nil {
+		return "", err
+	}
+	return k.Hash(hashAuditSQL, string(b)), nil
 }
 
 // DBQuery runs SQL in one of the app's postgres resources: psql in a run
 // (StartRun's machinery) of the resource's own postgres image, beside a
 // service that uses it, with the resource's user and database and its
-// password as a secret of the run, never in its command or env. Without
-// Write every transaction is read-only (readOnlyOptions). It needs
+// password as a secret of the run, never in its command or recorded env
+// names. Without Write every transaction is read-only by default
+// (readOnlyOptions), which SQL run as the app's role can turn off. It needs
 // secrets.read and deploy on the app, and from a web session a recent proof
-// of its person (needProof). The run's command holds the SQL; the audit
-// entry db.query holds its keyed fingerprint (sql_fp), never its text.
+// of its person (needProof). The SQL waits sealed in the run's pending env
+// (querySQLEnv) until the node fetches it; the run (query_fp) and the audit
+// entry db.query (sql_fp) keep its keyed fingerprint, never its text.
 func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryRequest) (RunInfo, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "DBQuery"); err != nil {
@@ -170,15 +216,10 @@ func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryR
 		// PGPASSWORD. The SQL comes as a variable too, never part of the
 		// script.
 		Command: []string{"sh", "-c", `PGPASSWORD="$` + pw + `" exec psql -X -v ON_ERROR_STOP=1 -c "$` + querySQLEnv + `"`}}
-	k, err := s.st.HashKey(ctx)
+	fp, err := s.sqlFingerprint(ctx, a.Org, appID, req.SQL)
 	if err != nil {
 		return RunInfo{}, err
 	}
-	b, err := json.Marshal([]any{a.Org, appID, rn, req.SQL})
-	if err != nil {
-		return RunInfo{}, err
-	}
-	fp := k.Hash(hashAuditSQL, string(b))
 	return s.startRun(ctx, a, app, run, runOpts{trigger: store.TriggerManual, queryFP: fp, inTx: func(tx *store.Store) error {
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "db.query", Target: app + "/" + rn, App: app,
 			Data: map[string]any{"app": app, "resource": rn, "write": req.Write, "sql_fp": fp}})
@@ -202,7 +243,9 @@ func (s *Server) handleDBQuery(w http.ResponseWriter, r *http.Request, p princip
 }
 
 // dbQueryRule holds every query of an agent's, read-only or not: the
-// approval shows the SQL whole, as code, and whether it may write.
+// summary shows the SQL as code (cut, as summaries are; the approval page
+// shows the request whole) and whether it may write. The audit log gets
+// the SQL's fingerprint in its place (auditedSummary).
 func dbQueryRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk, error) {
 	var body DBQueryRequest
 	if !decodeBody(req, &body) {
@@ -215,7 +258,12 @@ func dbQueryRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk,
 	if err := checkQuery(body); err != nil {
 		return Risk{}, err
 	}
-	what := "read-only"
+	return Risk{Risky: true, Summary: querySummary(app, body, codeUpTo(body.SQL, maxCodeImage))}, nil
+}
+
+// querySummary is what an agent's query does, with sql as it is shown.
+func querySummary(app string, body DBQueryRequest, sql string) string {
+	what := "read-only by default (SQL can lift this)"
 	if body.Write {
 		what = "that may write"
 	}
@@ -223,5 +271,5 @@ func dbQueryRule(_ context.Context, _ *Service, _ Actor, req HeldRequest) (Risk,
 	if body.Resource != "" {
 		where = codeIn(app, body.Resource)
 	}
-	return Risk{Risky: true, Summary: fmt.Sprintf("run SQL %s in the database of %s: %s", what, where, codeUpTo(body.SQL, maxCodeImage))}, nil
+	return fmt.Sprintf("run SQL %s in the database of %s: %s", what, where, sql)
 }
