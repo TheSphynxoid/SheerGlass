@@ -78,7 +78,11 @@ code:
   reads, whether it needs membership, and whether agents are refused it.
   `internal/ui`'s `TestGetHandlersOnlyRead` keeps a GET handler to the
   methods declared as reads. A method that returns a credential should not
-  be exported to the UI at all.
+  be exported to the UI at all, with one exception: a secret's value
+  (`RevealSecret`, `ExportSecrets`) is shown to a person in their own web
+  session, which proved them within `api.SecretsProofFor` (a sign-in or an
+  authenticator code), never to a token's or an agent's caller through the
+  UI.
 - `internal/ui`'s `TestRoutePermCoversReachedMethods` checks the kind fit
   too: a route admitted at app scope (or on any app) reaches no
   organisation read. A page an app-scoped member may open reads the

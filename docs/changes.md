@@ -38,6 +38,18 @@ release you know. The whole story of a release is in
   for its body, and such bodies coming at once are bounded per address (8),
   per network (16) and in all (503 past them, with `Retry-After`); a signed-in
   caller's requests are not counted.
+- New: `sheerglass secret export <app>` writes every secret of an app as a
+  `.env` file on stdout (`POST /v1/apps/{app}/secrets/export`), gated like
+  `secret reveal`: a person's token, and an agent's export is held for
+  approval. Audited as `secrets.export`, with the names. In the web UI, the
+  app's secrets page shows a value on request and downloads the `.env` file,
+  for a browser session signed in, or given an authenticator code, within the
+  last 15 minutes.
+- New: `sheerglass db query <app> [resource] [--write] -- "SQL"` runs psql
+  beside one of the app's postgres resources and prints its output, as a run.
+  Read-only unless `--write`; it needs `secrets.read` and `deploy`; an agent's
+  query is always held for approval. Audited as `db.query` with the SQL's
+  fingerprint. In the web UI: Query… on the app's resources page.
 - New: `sheerglass invites` lists the open invites (never their codes) and
   `sheerglass invites revoke <id>` revokes one; `--platform` does the same for
   operator invites (operators). An invite is void once its maker is no longer

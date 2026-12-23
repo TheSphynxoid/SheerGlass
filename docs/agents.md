@@ -99,7 +99,9 @@ These come before everything else in this guide.
 2. **Never print a secret.** Secret values go in on stdin
    (`secret set`, `settings set <secret-key>`) and are never put on a command
    line, in a file you keep, or in your output. `secret reveal` prints one,
-   so don't run it unless the owner asks for that value to be shown.
+   and `secret export` all of an app's, so don't run them unless the owner
+   asks for those values to be shown. `db query` can print what a database
+   holds: read the same way.
    `login`, `org use` and `accept-invite` ask for a person's password and
    authenticator code: leave them to that person. An agent signs in with
    `login --agent` instead (see Agent access): a person approves it in a
@@ -636,8 +638,25 @@ sheerglass env reset galerie api.LOG_LEVEL         # back to the spec's value
 sheerglass env confirm galerie api.API_URL        # a person's: shows the value, asks, confirms they saw it
 printf '%s' "$VALUE" | sheerglass secret set galerie SESSION_SECRET
 sheerglass secret reveal galerie SESSION_SECRET    # prints it: only when the owner asks
+sheerglass secret export galerie > galerie.env     # every value, as a .env file: only when the owner asks
 sheerglass secret delete galerie SESSION_SECRET    # for good: says what still uses it, then asks
 ```
+
+**Reading values.** `secret reveal` and `secret export` need `secrets.read` on
+the app and a person's token; an agent's is held for the person's approval, as
+code naming the secret or the app. `secret export` writes `NAME=value` a line,
+in name order, on stdout: a value of only letters, digits and `_ . / : @ % + = , -`
+stands as it is, any other in double quotes with `\ " $` and backticks escaped
+and line breaks as `\n`. API: `POST /v1/apps/{app}/secrets/export` answers
+`{"app", "names", "env"}`, with `Cache-Control: no-store`. Each reveal is
+audited as `secret.reveal`, each export as `secrets.export` with the names:
+never a value. In the web UI, on `/apps/<app>/env`, a person with
+`secrets.read` has **Show** on each secret (its value appears on that page only,
+as code with a Copy button, and is gone when they leave or reload it) and
+**Download .env**. Both need a sign-in, or an authenticator code entered there,
+within the last 15 minutes of that browser session; a switch of organisation,
+a change of password and a sign-out end it. Wrong codes count as a sign-in's
+do.
 
 **Deleting a secret** can't be undone. `secret delete` first prints what still
 uses it, by name: each service and job of the spec with the variables that
@@ -1026,10 +1045,52 @@ sheerglass runs stop rn-1 --yes
   remain; `runs logs -f` exits 0 when the run ends (use `runs show` for its
   exit code). `runs stop` asks unless `--yes`; without a terminal it needs
   `--yes`.
+- `db query <app> [resource] -- "SQL"` runs SQL in one of the app's postgres
+  resources (name it when there are several) and prints psql's output, as a
+  run: it follows, exits with psql's exit code, and takes `--timeout` and
+  `--detach`. See [Query a database](#query-a-database).
 - `run <app> --job <name> [--detach]` runs a job of `jobs:` now and follows
   it like any run. The job's service, command, env, secrets and timeout
   come from the spec, so a service, `--`, `--env`, `--secret`, `--timeout`,
   `--image` or `--build` with `--job` is refused.
+
+### Query a database
+
+```sh
+sheerglass db query galerie -- "select count(*) from photos"
+sheerglass db query galerie db --write -- "update photos set hidden = true where id = 7"
+```
+
+`db query` runs `psql` in a throwaway run container beside the app: the image
+is the resource's own postgres image, on the network of a service that uses the
+resource, as the app's database user on its database. The password is a secret
+of the run (never in its command, its env or the output); the SQL is psql's
+argument, never part of a shell line. Every transaction is read-only
+(`PGOPTIONS=-c default_transaction_read_only=on`) unless `--write`. SQL can
+turn that off for itself, so read-only keeps a slip from writing, not a person
+who means to. It needs `secrets.read` and `deploy` on the app. An agent's query
+is always held for the person's approval, read-only or not: the approval shows
+the SQL as code and says whether it may write. The run's record holds the
+command and so the SQL, as any run's does, and its output is kept as a run's
+(the last 256 KiB, read with `logs.read`). The audit entry `db.query` holds the
+SQL's keyed fingerprint (`sql_fp`), the resource and `write`, never the text.
+API: `POST /v1/apps/{app}/db/query` with `{"resource", "sql", "write",
+"timeout"}` answers the run; follow it as any run. In the web UI it is
+**Query…** in a database's Actions on `/apps/<app>/resources`, behind the same
+15-minute proof as showing a secret's value, and it opens the run.
+
+**Before v0.20.0** there is no `db query`. Run psql beside a service whose env
+carries the database's URL (as `DATABASE_URL: ${resources.db.url}` in the
+spec), with the image's own psql:
+
+```sh
+sheerglass run galerie api --image postgres:16 -- sh -c 'psql "$DATABASE_URL" -c "select count(*) from photos"'
+```
+
+The run carries the service's env, its secrets included, so it needs
+`secrets.read` on the app besides `deploy`, and an agent's run with `--image` is
+held. Nothing makes it read-only: add `-c "set default_transaction_read_only = on"`
+before the SQL to keep it from writing.
 
 ### Copy files out of a volume
 
