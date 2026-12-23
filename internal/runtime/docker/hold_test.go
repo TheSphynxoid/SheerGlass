@@ -11,6 +11,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 
+	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 	"github.com/TheSphynxoid/sheerglass/internal/runtime"
@@ -151,7 +152,7 @@ func TestHeldAppKeepsTheNetworkItRunsOn(t *testing.T) {
 	d.HostNets = node1
 	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
 	a := &model.Assignment{
-		Networks:   []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-edge", IPv4Subnet: "10.0.20.0/24"}},
+		Networks:   []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-edge", IPv4Subnet: "10.0.20.0/24", Labels: map[string]string{resolve.LabelApp: ingress.PlatformApp}}},
 		Containers: []model.Container{shop, edgeUser},
 	}
 	rep, err := d.Apply(context.Background(), a)
@@ -165,5 +166,43 @@ func TestHeldAppKeepsTheNetworkItRunsOn(t *testing.T) {
 	}
 	if !strings.Contains(rep.Held[edgeUser.Name], "its network sg-edge is kept as it is, as an app held back runs on it") {
 		t.Errorf("held %q", rep.Held)
+	}
+}
+
+// Another organisation's app whose network the node refuses holds back that
+// app alone: Caddy, which joins it, is applied all the same, off the network
+// that is not made, and keeps the one the app has where it has one.
+func TestRefusedAppNetworkHoldsNoPlatform(t *testing.T) {
+	shop, _ := holdApp("erin", "shop", "web", "shop:1")
+	crm, crmRunning := holdApp("acme", "crm", "web", "crm:1")
+	caddy, caddyRunning := holdApp("default", ingress.PlatformApp, "caddy", "caddy:2")
+	caddy.Name = ingress.CaddyName
+	caddyRunning.Names = []string{"/" + ingress.CaddyName}
+	caddyRunning.ID = "id-" + ingress.CaddyName
+	caddy.Networks = []string{"sg-erin-shop-default", "sg-acme-crm-default"}
+	caddyRunning.NetworkSettings = &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{"sg-acme-crm-default": {}}}
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{crmRunning, caddyRunning},
+		networks: []network.Inspect{holdNet("acme", "crm", ",")}}
+	d := newDriver(f.client(t), t.TempDir())
+	d.HostNets = node1
+	d.HealthWait, d.PollEvery = 5*time.Second, 10*time.Millisecond
+	a := &model.Assignment{
+		Networks: []model.NetworkSpec{
+			{Name: "sg-erin-shop-default", IPv4Subnet: "192.168.77.0/30", Labels: map[string]string{resolve.LabelApp: "shop"}},
+			{Name: "sg-acme-crm-default", Labels: map[string]string{resolve.LabelApp: "crm"}},
+		},
+		Containers: []model.Container{shop, crm, caddy},
+	}
+	rep, err := d.Apply(context.Background(), a)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if _, held := rep.Held[caddy.Name]; held || rep.Held[shop.Name] == "" {
+		t.Errorf("held %q: want erin's shop alone", rep.Held)
+	}
+	for _, c := range f.changed() {
+		if strings.Contains(c, caddyRunning.ID) || strings.Contains(c, "sg-erin-shop-default") {
+			t.Errorf("changed %q: Caddy stays as it runs, off the refused network", c)
+		}
 	}
 }

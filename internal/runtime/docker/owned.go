@@ -50,6 +50,8 @@ type appIdentity struct {
 type ownRecord struct {
 	Created map[string]bool        `json:"created"`
 	Names   map[string]appIdentity `json:"names"`
+	// Pulls are the image refs whose pulls were given up (pullmemo.go).
+	Pulls map[string]*givenUpPull `json:"given_up_pulls,omitempty"`
 }
 
 // recordState is the driver's ownRecord, loaded from RecordFile on first
@@ -102,6 +104,7 @@ func (d *Driver) record() *ownRecord {
 	if r.Names != nil {
 		d.own.rec.Names = r.Names
 	}
+	d.own.rec.Pulls = r.Pulls
 	return &d.own.rec
 }
 

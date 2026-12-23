@@ -107,6 +107,8 @@ type fakeEngine struct {
 	// imagesExcept are the images that are not on the node though images
 	// says they all are.
 	imagesExcept map[string]bool
+	// distribution, if set, answers a registry's access check.
+	distribution func(w http.ResponseWriter, r *http.Request)
 	// mounts are the mounts each container (by id) was created with.
 	mounts map[string][]mount.Mount
 }
@@ -152,6 +154,11 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			f.mu.Unlock()
 			defer f.mu.Lock()
 			pull(w, r)
+		case strings.HasPrefix(p, "/distribution/") && f.distribution != nil:
+			check := f.distribution
+			f.mu.Unlock()
+			defer f.mu.Lock()
+			check(w, r)
 		case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/rename"):
 			f.changes = append(f.changes, r.Method+" "+p)
 			to := r.URL.Query().Get("name")

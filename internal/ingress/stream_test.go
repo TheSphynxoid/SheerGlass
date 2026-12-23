@@ -19,6 +19,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -154,6 +155,10 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	d.Selector = map[string]string{testLabel: id}
+	// What the node reaches resolves here, never through the network.
+	d.LookupHost = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
+	}
 	d.AuthFile = filepath.Join(root, "no-such-config.json")
 	cli, err := client.New(client.FromEnv)
 	if err != nil {

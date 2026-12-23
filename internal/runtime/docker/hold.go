@@ -125,15 +125,22 @@ func (d *Driver) heldRunOn(managed map[string]container.Summary, h heldApps, nam
 
 // holdNetworksOfHeld holds, too, the containers of cs that join a network
 // to be made again that a held app's running container is on: the network
-// is kept as it is for that app, and what joins it waits with it.
-func (d *Driver) holdNetworksOfHeld(plans []netPlan, cs []model.Container, managed map[string]container.Summary, h *heldApps) {
+// is kept as it is for that app (kept), and what joins it waits with it,
+// but the platform, which stays on it as it is.
+func (d *Driver) holdNetworksOfHeld(plans []netPlan, cs []model.Container, managed map[string]container.Summary, h *heldApps) (kept map[string]bool) {
+	kept = map[string]bool{}
 	for changed := true; changed; {
 		changed = false
 		for _, p := range plans {
 			if p.refused != nil || !p.recreate || !d.heldRunOn(managed, *h, p.spec.Name) {
 				continue
 			}
+			kept[p.spec.Name] = true
 			for _, c := range cs {
+				// The platform stays on the network as it is, unheld.
+				if isPlatform(c) && !isPlatformNet(p.spec) {
+					continue
+				}
 				if _, held := h.why(c); !held && slices.Contains(c.Networks, p.spec.Name) {
 					h.add(c, fmt.Sprintf(heldNetwork, p.spec.Name))
 					changed = true
@@ -144,4 +151,5 @@ func (d *Driver) holdNetworksOfHeld(plans []netPlan, cs []model.Container, manag
 			h.close(cs)
 		}
 	}
+	return kept
 }

@@ -96,10 +96,8 @@ type Driver struct {
 	// the node's login) and checked (org and image pairs whose access was
 	// shown, by a pull or a registry check with that organisation's login).
 	accessMu sync.Mutex
-	// pulls is the pulls given up, tried again only later (pullmemo.go).
-	pulls   pullMemo
-	ownOrgs map[string]bool
-	checked map[string]bool
+	ownOrgs  map[string]bool
+	checked  map[string]bool
 
 	probe *http.Client
 
@@ -262,11 +260,14 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			continue
 		}
 		for _, c := range a.Containers {
-			if slices.Contains(c.Networks, p.spec.Name) {
+			// The platform (Caddy) is not held for an app's network: it
+			// stays on the one there is, or joins none (heldroutes.go).
+			if slices.Contains(c.Networks, p.spec.Name) && !(isPlatform(c) && !isPlatformNet(p.spec)) {
 				hold.add(c, p.refused.Error())
 			}
 		}
 	}
+	cs = platformOffRefused(cs, plans, nets.Items)
 	dirs, err := d.planVolumes(a.Volumes)
 	if err != nil {
 		return err
@@ -337,7 +338,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	hold.close(cs)
 	// A network a held app's running container is on is not made again:
 	// the others that join it are held with it (holdNetworksOfHeld).
-	d.holdNetworksOfHeld(plans, cs, managed, &hold)
+	keptForHeld := d.holdNetworksOfHeld(plans, cs, managed, &hold)
 	// Caddy keeps the routes it has to a held app (heldroutes.go).
 	d.keepHeldRoutes(ctx, cs, managed, files, hold, event)
 
@@ -348,7 +349,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 		exists[n.Name] = true
 	}
 	for _, p := range plans {
-		if p.refused != nil || hold.joins(cs, p.spec.Name) {
+		if p.refused != nil || hold.joins(cs, p.spec.Name) || keptForHeld[p.spec.Name] {
 			// Not made, nor made again: what a held app has stays as it is.
 			continue
 		}
@@ -1234,42 +1235,54 @@ func (d *Driver) ensureImagesEach(ctx context.Context, cs []model.Container) (en
 	okOrgs := make([][]string, len(refs)) // the organisations each ref passed for
 	var mu sync.Mutex
 	failed := map[use]error{}
-	// One bound for all of this apply's pulls, and none for a pull given up
-	// a moment ago (pullmemo.go).
-	_, total, clk := d.pullDeadlines()
-	now := clk.Now()
-	ctx = pullsBy(ctx, now.Add(total))
-	each(len(refs), PullParallel, func(i int) {
-		ref, deploys := refs[i], deploysOf(cs, refs[i])
-		try := d.pulls.decide(ref, deploys, now)
-		if try.err != nil {
-			mu.Lock()
-			for _, org := range orgs[ref] {
-				failed[use{ref, org}] = fmt.Errorf("pull image %s: %w", ref, try.err)
-			}
-			mu.Unlock()
-			return
-		}
-		ctx := ctx
-		if try.retry {
-			ctx = pullsBy(ctx, now.Add(pullRetryMax))
-		}
-		for _, org := range orgs[ref] {
-			f, err := d.ensureImage(ctx, ref, org)
-			if err != nil {
-				d.pulls.done(ref, deploys, err, clk.Now())
+	// Each pull has its own deadlines, from when it starts; one given up a
+	// while ago is not tried (pullmemo.go). The slots are shared fairly:
+	// the refs of one organisation (the first that runs each) hold at most
+	// its share of them at once, so another's pulls start meanwhile.
+	_, _, clk := d.pullDeadlines()
+	owner := map[string]string{}
+	for _, ref := range refs {
+		owner[ref] = orgs[ref][0]
+	}
+	slots := pullSlots(refs, owner)
+	var wg sync.WaitGroup
+	for i, ref := range refs {
+		wg.Go(func() {
+			release := slots.take(owner[ref])
+			defer release()
+			deploys := deploysOf(cs, ref)
+			now := clk.Now()
+			try := d.pullDecide(ref, deploys, now)
+			if try.err != nil {
 				mu.Lock()
-				failed[use{ref, org}] = err
+				for _, org := range orgs[ref] {
+					failed[use{ref, org}] = fmt.Errorf("pull image %s: %w", ref, try.err)
+				}
 				mu.Unlock()
 				return
 			}
-			// Pulled by any organisation's turn is pulled.
-			f.Pulled = f.Pulled || found[i].Pulled
-			found[i] = f
-			okOrgs[i] = append(okOrgs[i], org)
-		}
-		d.pulls.done(ref, deploys, nil, clk.Now())
-	})
+			ctx := ctx
+			if try.retry {
+				ctx = pullsBy(ctx, now.Add(pullRetryMax))
+			}
+			for _, org := range orgs[ref] {
+				f, err := d.ensureImage(ctx, ref, org)
+				if err != nil {
+					d.pullDone(ref, deploys, try, err, clk.Now())
+					mu.Lock()
+					failed[use{ref, org}] = err
+					mu.Unlock()
+					return
+				}
+				// Pulled by any organisation's turn is pulled.
+				f.Pulled = f.Pulled || found[i].Pulled
+				found[i] = f
+				okOrgs[i] = append(okOrgs[i], org)
+			}
+			d.pullDone(ref, deploys, try, nil, clk.Now())
+		})
+	}
+	wg.Wait()
 	images := ensuredImages{byRef: map[string]imageFound{}, ok: map[imageOrg]bool{}}
 	for i, ref := range refs {
 		if found[i].ID != "" {
@@ -1346,11 +1359,15 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (imageFound, 
 		if err := d.registryOK(ctx, ref); err != nil {
 			return imageFound{}, fmt.Errorf("image %s: %w", ref, err)
 		}
-		stall, _, _ := d.pullDeadlines()
-		if err := d.within(ctx, stall, func(ctx context.Context) error {
+		// Asked within a pull's deadline, and given up as a pull is
+		// (pullmemo.go remembers it).
+		stall, _, clk := d.pullDeadlines()
+		if err := d.within(ctx, untilEnd(ctx, stall, clk.Now()), func(ctx context.Context) error {
 			_, err := d.cli.DistributionInspect(ctx, ref, client.DistributionInspectOptions{EncodedRegistryAuth: served})
 			return err
-		}); err != nil {
+		}); givenUp(err) {
+			return imageFound{}, fmt.Errorf("pull image %s: %w", ref, err)
+		} else if err != nil {
 			return imageFound{}, fmt.Errorf("image %s is on this node, but this organisation's registry login gives no access to it", ref)
 		}
 		d.markChecked(org, ref)

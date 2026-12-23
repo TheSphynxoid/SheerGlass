@@ -64,6 +64,10 @@ func newEnv(t *testing.T) *env {
 	d.Selector = map[string]string{testLabel: id}
 	d.HealthWait = 90 * time.Second
 	d.AuthFile = filepath.Join(root, "no-such-config.json") // missing: anonymous pulls
+	// What the node reaches resolves here, never through the network: a
+	// lookup that times out under load would refuse a test's pinned range,
+	// and hold its app back (reached.go), as it should on a node.
+	d.LookupHost = testLookup
 	sweepOnce.Do(func() { sweep(d) })
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	e := &env{t: t, d: d, id: id, ctx: ctx, root: root}
@@ -840,4 +844,10 @@ func TestSweepableNeedsATestNameAndItsLabel(t *testing.T) {
 			t.Errorf("sweepable(%q, %v) = %v, want %v", c.name, c.labels, got, c.want)
 		}
 	}
+}
+
+// testLookup resolves every host to a documentation address, clear of the
+// ranges the tests pin.
+func testLookup(context.Context, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
 }

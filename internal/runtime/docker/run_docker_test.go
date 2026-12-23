@@ -50,8 +50,8 @@ func (e *env) runEnv(id string, cmd ...string) runtime.RunSpec {
 		Networks:   []model.NetworkSpec{{Name: net, IPv4Subnet: v4, Labels: e.labels(resolve.LabelNetwork, "default")}},
 		Volumes:    []model.VolumeSpec{vol},
 	}
-	if _, err := e.d.Apply(e.ctx, a); err != nil {
-		e.t.Fatal(err)
+	if rep, err := e.d.Apply(e.ctx, a); err != nil || len(rep.Held) > 0 {
+		e.t.Fatalf("apply: %v, held %q", err, rep.Held)
 	}
 	c := svc
 	c.Cmd = cmd

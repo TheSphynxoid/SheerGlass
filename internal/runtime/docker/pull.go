@@ -40,6 +40,8 @@ const (
 var (
 	errPullStalled = errors.New("the pull made no progress")
 	errPullTooLong = errors.New("the pull took too long")
+	// errNoAnswer is a registry's access check given up.
+	errNoAnswer = errors.New("the registry did not answer")
 )
 
 // pullDeadlines is the driver's pull deadlines and the clock they are kept
@@ -142,7 +144,7 @@ func pullsBy(ctx context.Context, end time.Time) context.Context {
 
 // givenUp reports whether err is a pull given up for its deadlines.
 func givenUp(err error) bool {
-	return errors.Is(err, errPullStalled) || errors.Is(err, errPullTooLong)
+	return errors.Is(err, errPullStalled) || errors.Is(err, errPullTooLong) || errors.Is(err, errNoAnswer)
 }
 
 // pullWatch follows a pull's progress.
@@ -197,11 +199,17 @@ func (w *pullWatch) lastProgress() time.Time {
 }
 
 // within runs f with a context that ends after limit by the driver's
-// clock, or with ctx: for an engine call that asks a registry.
+// clock, or with ctx: for an engine call that asks a registry. Cut by
+// limit, it is errNoAnswer, for so long: given up, as a pull is.
 func (d *Driver) within(ctx context.Context, limit time.Duration, f func(ctx context.Context) error) error {
 	_, _, clk := d.pullDeadlines()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	limit = max(limit, 0).Round(time.Second)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	cut := fmt.Errorf("%w in %s", errNoAnswer, limit)
+	if limit <= 0 {
+		return cut
+	}
 	t := clk.NewTimer(limit)
 	defer t.Stop()
 	done := make(chan struct{})
@@ -209,9 +217,22 @@ func (d *Driver) within(ctx context.Context, limit time.Duration, f func(ctx con
 	go func() {
 		select {
 		case <-t.C():
-			cancel()
+			cancel(cut)
 		case <-done:
 		}
 	}()
-	return f(ctx)
+	err := f(ctx)
+	if err != nil && errors.Is(context.Cause(ctx), errNoAnswer) {
+		return cut
+	}
+	return err
+}
+
+// untilEnd is limit, or less: what is left of ctx's bound of pulls
+// (pullsBy) at now.
+func untilEnd(ctx context.Context, limit time.Duration, now time.Time) time.Duration {
+	if end, ok := ctx.Value(pullEndKey{}).(time.Time); ok {
+		return min(limit, end.Sub(now))
+	}
+	return limit
 }

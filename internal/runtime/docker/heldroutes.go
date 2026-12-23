@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
@@ -108,4 +109,32 @@ func reloadOnly(c model.Container) model.Container {
 // the networks it joins: a platform container that runs (st.ex).
 func keepsServing(c model.Container, st step) bool {
 	return st.held && isPlatform(c) && st.ex != nil && st.ex.State == container.StateRunning
+}
+
+// isPlatformNet reports whether n is the platform's own network (sg-edge).
+func isPlatformNet(n model.NetworkSpec) bool {
+	return n.Labels[resolve.LabelApp] == ingress.PlatformApp
+}
+
+// platformOffRefused is cs with the platform's containers off each app
+// network a plan refuses that is not there: one app's refused network
+// holds back that app alone, never Caddy, which keeps the network the app
+// has (and its routes there) or joins none.
+func platformOffRefused(cs []model.Container, plans []netPlan, nets []network.Summary) []model.Container {
+	gone := map[string]bool{}
+	for _, p := range plans {
+		if p.refused != nil && !isPlatformNet(p.spec) && !slices.ContainsFunc(nets, func(n network.Summary) bool { return n.Name == p.spec.Name }) {
+			gone[p.spec.Name] = true
+		}
+	}
+	if len(gone) == 0 {
+		return cs
+	}
+	for i, c := range cs {
+		if isPlatform(c) && slices.ContainsFunc(c.Networks, func(n string) bool { return gone[n] }) {
+			c.Networks = slices.DeleteFunc(slices.Clone(c.Networks), func(n string) bool { return gone[n] })
+			cs[i] = c
+		}
+	}
+	return cs
 }
