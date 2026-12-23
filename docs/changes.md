@@ -239,17 +239,24 @@ release you know. The whole story of a release is in
   The node refuses one that overlaps its addresses, routes or gateways, other
   networks, the control plane's address, or what it reaches through a
   gateway: its DNS resolvers, its backup targets' hosts and its registries'
-  (one it can't resolve, or an `rclone:` target, refuses every pin there).
+  (one of your organisation's it can't resolve, or an `rclone:` target,
+  refuses your pins there), and on a node of the box the control plane's
+  backup target. While a network on the node pins a range, the node sends
+  no pull, registry login or backup to an address inside it: such an app is
+  held back with that reason ("The node did not contact the registry ...").
   The deploy then fails with that reason and `deploy` exits non-zero; pin
   another range, or none. Taking a pin away makes the network again, which
   restarts the app's containers on it once: say so to your person first.
 - A node holds back an app it can't apply, and applies the others: a pin it
   refuses, or an image it can't pull, fails that app's deploy alone, and the
   app stays as it was, its containers `Not applied yet.` with the reason. A
-  pull that makes no progress for 5 minutes, or takes an hour, is given up
-  ("The node gave up pulling the image ..."). New alert: `node.apply_stuck`,
-  a node at work for over 90 minutes. See "One app the node can't apply" in
-  agents.md.
+  pull that makes no progress for 5 minutes, or that with the others of its
+  apply passes an hour, is given up ("The node gave up pulling the image
+  ..."); that image is not pulled again for 15 minutes, doubling up to 4
+  hours ("... a while ago, and tries again later"), unless the app is
+  deployed again. Caddy keeps the held app's routes. New alert:
+  `node.apply_stuck`, a node that spent 90 minutes applying with no break of
+  15 minutes. See "One app the node can't apply" in agents.md.
 - `sheerglass cp` shows control characters in the names it prints escaped.
 - Only an operator imports from a container or a host path
   (`resource import ... --from-container`, `--from-path`), in the default

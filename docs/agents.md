@@ -550,19 +550,25 @@ the node ends `failed` (`The container is no longer on the node`).
 
 **One app the node can't apply.** A node applies the apps it can and holds
 back one it can't: a network pin it refuses, or an image it can't pull (a
-pull that makes no progress for 5 minutes, or takes an hour, is given up).
+pull that makes no progress for 5 minutes, or with the others of its apply
+passes an hour, is given up; that image is then not pulled again for 15
+minutes, doubling up to 4 hours, unless you deploy the app again).
 That app's deploy ends `failed` with the reason, `deploy` exits non-zero,
 and the node leaves the app as it was: its containers run on as before the
 deploy, and say `Not applied yet.` with the reason until a deploy of it goes
 through. Every other app on the node, of any organisation, is applied as
-usual. A pin the node refused is refused at once by the next deploy that
+usual, and Caddy keeps routing the held app's domains where they went
+before. A pin the node refused is refused at once by the next deploy that
 pins the same range there: pin another range, or none. The node refuses a
 pin over its addresses, routes or gateways, its other networks, the control
-plane's address, or what it reaches through a gateway: its DNS resolvers,
-its backup targets' hosts and its registries', resolved when it checks (one
-it can't resolve, or a backup target whose host it can't tell, such as
-`rclone:`, refuses every pin there). A node at work for over 90 minutes
-raises `node.apply_stuck`.
+plane's address and backup target, or what it reaches through a gateway: its
+DNS resolvers, its backup targets' hosts and its registries', resolved when
+it checks (one of your organisation's it can't resolve, or a backup target
+whose host it can't tell, such as `rclone:`, refuses your pins there). The
+node sends no pull, login or backup to an address inside a pinned range: an
+app whose registry is there is held back with that reason. A node that has
+spent 90 minutes applying, with no break of 15 minutes, raises
+`node.apply_stuck`.
 
 **Which image ran.** Each deployment records, per service, the digest its
 node pulled (`app <name>` shows them under IMAGES for the latest one, `ps`
@@ -2019,7 +2025,7 @@ the platform").
 | `job.failed` | warning | app | A scheduled job's run failed or timed out. A run a person started raises nothing. |
 | `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. The time SheerGlass itself was stopped does not count, and an agent older than v0.18.0 that is applying a deployment gets 30 minutes. A warning for an `availability: best-effort` node. |
 | `node.recovered` | info | organisation | It polls again, or it is done with an apply that raised `node.apply_stuck`. |
-| `node.apply_stuck` | warning | organisation | A node that polls has been applying its assignment for over 90 minutes: every organisation it is granted to hears, as their deploys, runs and backups there wait. A pull that makes no progress is given up after 5 minutes by itself; if it goes on, the agent's journal on the node says what it is doing, and restarting the agent is your person's or an operator's (`sudo systemctl restart sheerglass-agent`, which touches no container that is as it should be). Once per node until it is done. |
+| `node.apply_stuck` | warning | organisation | A node that polls has spent 90 minutes applying its assignment, with no break of 15 minutes: every organisation it is granted to hears, as their deploys, runs and backups there wait. A pull that makes no progress is given up after 5 minutes by itself; if it goes on, the agent's journal on the node says what it is doing, and restarting the agent is your person's or an operator's (`sudo systemctl restart sheerglass-agent`, which touches no container that is as it should be). Once per node until it is done. |
 | `token.expiring` | info | organisation | An API token expires within 7 days. Agents' tokens, and tokens made for 7 days or less (a sign-in's), are left out. |
 | `notify.channel_disabled` | warning | organisation | SheerGlass turned a channel off. It also goes to every other channel of the organisation, with no rule. For a box channel it is the box's. |
 | `disk.low` | warning | box | A node's Docker or data disk is 85% full; critical at 95%. |

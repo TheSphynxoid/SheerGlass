@@ -2321,4 +2321,33 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
   containers, so that the agent's guard against emptying a node lets it
   through.
 - **Apply per app.** A node applies each app's containers as a unit of its
-  own, with its own report.
+  own, with its own report. Since v0.20.0 a node holds back an app it can't
+  apply and applies the others, within one apply; what is left:
+  - **The control plane's own backups are not checked as they go.** A node
+    sends no pull, login or restic command into a range a network on it
+    pins, checked right before it connects; the server's own restic (the
+    `backup.self_target` backups) is checked only when a pin is made on a
+    node of the box, and a pin over its target made before is reported
+    (`node.network_conflict`), not stopped. Fix: the server checks the
+    target's addresses against the pins of the box's nodes before each run.
+  - **A node behind a proxy.** The node resolves a registry's and a backup
+    server's host itself before it connects while a network on it pins a
+    range; where Docker or restic reach them through a proxy and the node
+    can't resolve them, those pulls and backups are refused. Fix: read
+    Docker's and restic's proxy settings and check the proxy's address.
+  - **A held platform waits for its own changes.** A running Caddy that is
+    held (its new image can't be had) still takes its config and the app
+    networks that exist, but a change of its own (a new image, `sg-edge`'s
+    range) waits, and so does a new app's domain on a network Caddy can't
+    join yet. Likewise `ingress.edge_subnet` is not applied while an app
+    held back runs on `sg-edge`: Caddy and cloudflared stay as they run.
+  - **`node.apply_stuck` counts busy as stuck.** It sums a node's work
+    across breaks of less than 15 minutes, so that one stuck pull after
+    another is seen; a node kept busy for 90 minutes by many short applies
+    raises it too. Fix: count the time a pending deployment waited, per
+    deployment, once every deploy reports its own progress.
+  - **A held app's next try.** An image given up is tried again after a
+    back-off (15 minutes, doubling to 4 hours) within 5 minutes, or at its
+    app's next deploy with the full deadlines: a registry that is merely
+    slow for a large image can need several deploys. Fix: pull in the
+    background, outside the apply.

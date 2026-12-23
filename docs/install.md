@@ -1385,7 +1385,8 @@ down is told of once the apply is done. The 2 minutes of a container that was
 down before pause meanwhile and then go on, so frequent deploys delay its
 alert but do not prevent it. SheerGlass counts a node as applying for 2 hours
 at most without a break, whatever its agent says. A node that polls but has
-been applying for over 90 minutes raises `node.apply_stuck` (a warning) to
+spent 90 minutes applying, its breaks of less than 15 minutes between
+applies not counting as an end, raises `node.apply_stuck` (a warning) to
 every organisation granted it, once until it is done, and the Platform page
 says so; `node.recovered` closes it.
 
@@ -1394,12 +1395,23 @@ far as it can: an app it can't apply is held back, and every other app, of
 any organisation, is applied. An app is held back when a network of it pins
 a range the node refuses (see "A pinned range the node uses"), or when the
 image of one of its services can't be had: the registry refuses it, it does
-not exist, or the pull is given up. A pull is given up once it has made no
-progress for 5 minutes (a registry that starts sending and then sends next to
-nothing), or after an hour in all. A held app is left as it was, whole: none
-of its containers is created, changed, started or removed, so what ran
-before the deploy runs on. Its deploy fails with the reason, and until a
-deploy of it goes through its containers say "Not applied yet." with it. If
+not exist, the pull is given up, or the registry's address lies in a range
+a network on the node pins (see "A pinned range the node uses"). A pull is
+given up once it has made no progress for 5 minutes (a registry that starts
+sending and then sends next to nothing), or once the pulls of one apply have
+taken an hour in all. An image given up is not pulled again for 15 minutes,
+then 30, doubling up to 4 hours, unless its app is deployed again; the next
+apply after the wait tries it once more, for 5 minutes at most, so that it
+never holds the other apps for long. A held app is left as it was, whole:
+none of its containers is created, changed, started or removed, a network
+one of them is on is not made again (what else joins it is held with it),
+and its health checks stay as they were, so what ran before the deploy runs
+on. Caddy keeps routing its domains where they went before, though the
+deploy changed a port or a service. When the platform itself is held
+(Caddy's new image can't be had), the running Caddy is kept and still takes
+the other apps' route changes; a new app's domain is served once Caddy is
+applied. Its deploy fails with the reason, and until a deploy of it goes
+through its containers say "Not applied yet." with it. If
 a node still applies for long (`node.apply_stuck`), `journalctl -u
 sheerglass-agent` on it says what it does; `sudo systemctl restart
 sheerglass-agent` ends the apply, and the agent applies its assignment again
@@ -3092,14 +3104,26 @@ address, and what it reaches through a gateway: the DNS resolvers in
 `/etc/resolv.conf` (behind systemd-resolved's stub, the servers in
 `/run/systemd/resolve/resolv.conf`), the host of each backup target of its
 assignment and of each registry its images come from (Docker's registry
-mirrors included), resolved then. What it can't read or resolve, or a backup
-target whose host it can't tell (`rclone:`, or `swift:` and `azure:` without
-their endpoint in the agent's environment), refuses every pin on that node.
+mirrors included), resolved then, and, on a node granted to the default
+organisation, the host of the control plane's own backup target
+(`backup.self_target`). What it can't read or resolve, or a backup target
+whose host it can't tell (`rclone:`, or `swift:` and `azure:` without their
+endpoint in the agent's environment), refuses pins: a backup target or a
+registry of one organisation's refuses that organisation's pins only, and
+what is the node's (its resolvers, Docker's mirrors, the control plane's
+target) every pin on that node. While a network SheerGlass made on the node
+pins a range, the node checks again right before it connects: a pull, a
+registry's access check and every restic command resolve where they go
+first, and send nothing (no login, no repository password) to an address
+inside a pinned range, nor to a host that can't be resolved or told. That
+app is held back, or that backup fails, with the reason, until the pin or
+the address changes. The control plane's own backups are not checked this
+way; a pin over its target, made before it, is reported as below.
 A pin it refuses is not made: the app it belongs to is held back as it was,
 its deploy fails with the reason, and the node applies every other app (see
 "One app a node can't apply"). A network made before v0.20.0, or
 before the node took the range (a VPN's route added later, a new backup
-server), may overlap. The node keeps such a network as it is, so nothing
+server or registry), may overlap. The node keeps such a network as it is, so nothing
 stops, and says so: the operators get `node.network_conflict`, naming the
 node, the app, its organisation, the network and the range, once a day while
 it holds, and the agent's journal names it. The app's next deploy that pins

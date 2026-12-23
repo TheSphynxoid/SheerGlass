@@ -108,7 +108,7 @@
       "severity": "high",
       "title": "A pinned network range could take over addresses the node uses",
       "allows": "Whoever could deploy an app to a node, in any organisation it serves, could pin its network to any address range (ipv4_subnet, ipv6_subnet): the node then sent that whole range to the app's containers: its own network, other nodes, the control plane and what it reaches through a gateway (DNS resolver, backup server, registry). What the node sent there, backup logins and calls to the control plane among them, reached the app or nowhere, and taking the pin away did not give the range back.",
-      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A pin must then be a private range, at most a /16 (IPv6: a /48), clear of what the node uses and reaches; a network whose pin is taken away is made again, restarting its containers once. An older pin that overlaps is kept and reported. Until then, check every app's pins against each node's routes and gateways (ip route), DNS resolvers, backup servers and registries, and take away any that overlaps.",
+      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A pin must then be a private range, at most a /16 (IPv6: a /48), clear of what the node uses and reaches when it is made; an older pin that overlaps is kept and reported, and the node sends nothing of its own into a pinned range: no pull, registry login or backup. Until then, check every app's pins against each node's routes, gateways, DNS resolvers, backup servers and registries, and take away any that overlaps.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -248,7 +248,7 @@
       "severity": "high",
       "title": "A registry that never finished a pull could stop every deploy on a node",
       "allows": "Whoever could deploy an app to a node, in any organisation it serves, could name an image on a registry that starts sending it and never finishes. The node then applied nothing else: the deploys, runs and backups of every organisation on it waited, with no alert, while the node still showed as online, until its agent was restarted.",
-      "do": "Upgrade the server and every node's agent to v0.20.0; on v0.19 and v0.18, upgrade to v0.20.0. A pull that makes no progress for 5 minutes, or takes an hour, is then given up and fails only its own app's deploy, and a node at work for over 90 minutes raises node.apply_stuck. Until then, when a node's deploys hang, restart its agent (sudo systemctl restart sheerglass-agent) and take away the image that hangs.",
+      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A pull with no progress for 5 minutes is then given up, an apply's pulls share an hour, and a given-up image is not pulled again for a while unless its app is deployed again: it holds back only its own app. A node applying for 90 minutes with no long break raises node.apply_stuck. Until then, when a node's deploys hang, restart its agent (sudo systemctl restart sheerglass-agent) and take away the image that hangs.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -258,7 +258,7 @@
       "severity": "medium",
       "title": "sheerglass cp printed the names of an app's files as they were",
       "allows": "An app's container could give a file in its volume a name holding terminal control codes. When someone copied that folder with sheerglass cp, the CLI printed such names as they were: depending on the terminal, they could set its clipboard, so that the next paste ran the app's command, erase earlier output, or add lines that looked like the CLI's own, which an AI agent reading the output could believe.",
-      "do": "Upgrade the CLI to v0.20.0 (sheerglass self-update); on v0.19 and v0.18, upgrade to v0.20.0. Until then, run sheerglass cp on a volume you don't trust with its messages sent to a file (2> cp.log), and read that file with cat -v, not as it is in the terminal.",
+      "do": "Upgrade the CLI to v0.20.0: on v0.19, sheerglass self-update; on v0.18, which has no self-update, put v0.20.0's sheerglass binary where the old one is, as when you installed it. Until then, run sheerglass cp on a volume you don't trust with its messages sent to a file (2> cp.log), and read that file with cat -v, not as it is in the terminal.",
       "affected": [{"from": "v0.7.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
