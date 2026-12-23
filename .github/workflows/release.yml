@@ -25,6 +25,9 @@ jobs:
       # The Docker-tagged tests, as the test workflow runs them. Its race run
       # is in the jobs race-api and race, and publish waits for them too.
       - run: go test -tags docker -timeout 15m ./internal/runtime/docker/ ./internal/ingress/
+      # internal/api's one docker-tagged test, a database query against a real
+      # postgres: -run keeps the package's other tests out of this step.
+      - run: go test -tags docker -timeout 10m -run '^TestDBQueryOptionsAgainstPostgres$' ./internal/api/
       # Builds everything but the signature; the signing key is not in this job.
       - run: sh scripts/release.sh build "$GITHUB_REF_NAME"
       # Servers on older releases must be able to install this one.
