@@ -123,19 +123,20 @@ func TestPinNeverTakesWhatTheNodeReaches(t *testing.T) {
 	if err != nil || plans[0].refused != nil || plans[0].conflict.String() != "10.99.0.0/28" {
 		t.Errorf("kept: %+v, %v", plans, err)
 	}
-	// A pin made before the label, over what the node reaches, that the
-	// spec drops is made again, without it.
+	// A network made before the label whose range holds what the node
+	// reaches (a dropped pin, or Docker's choice around a store on the
+	// gateway): kept as it runs, never made again by itself, and reported.
 	old := pinNet("sg-bb-evil-default", "aaaaaaaaaaaa3333", "10.99.0.0/28", nil)
 	f = &fakeEngine{networks: []network.Inspect{{Network: old.Network}}}
 	d = newDriverFor(t)
 	d.cli = f.client(t)
-	if plans, err = d.planNetworksFor(ctx, assignment(""), []network.Summary{old}); err != nil || !plans[0].recreate {
-		t.Errorf("an old pin over the backup host, dropped: %+v, %v; want it made again", plans, err)
+	if plans, err = d.planNetworksFor(ctx, assignment(""), []network.Summary{old}); err != nil || plans[0].recreate || plans[0].conflict.String() != "10.99.0.0/28" {
+		t.Errorf("an old network over the backup host: %+v, %v; want it kept, a conflict", plans, err)
 	}
-	// Not one clear of it.
+	// One clear of it: nothing.
 	clear := pinNet("sg-bb-evil-default", "aaaaaaaaaaaa4444", "10.98.0.0/28", nil)
-	if plans, err = d.planNetworksFor(ctx, assignment(""), []network.Summary{clear}); err != nil || plans[0].recreate {
-		t.Errorf("an old network clear of what the node reaches: %+v, %v; want it kept", plans, err)
+	if plans, err = d.planNetworksFor(ctx, assignment(""), []network.Summary{clear}); err != nil || plans[0].recreate || plans[0].conflict.IsValid() {
+		t.Errorf("an old network clear of what the node reaches: %+v, %v; want it kept, no conflict", plans, err)
 	}
 }
 

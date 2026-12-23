@@ -91,8 +91,8 @@ func TestPinNeverTakesWhatTheNodeUses(t *testing.T) {
 // TestDroppedPinMakesTheNetworkAgain: a network made with a pin carries it
 // in a label, and is made again once its spec pins nothing: Docker then
 // chooses its range, and the node gets back the route the pin took. One made
-// before the label is made again when its range takes an address of the
-// node's links or the control plane's; else, unsure, it is kept.
+// before the label is kept, never made again by itself; when its range takes
+// an address of the node's links or the control plane's, it is a conflict.
 func TestDroppedPinMakesTheNetworkAgain(t *testing.T) {
 	ctx := context.Background()
 	plan := func(d *Driver, spec model.NetworkSpec, n network.Summary) netPlan {
@@ -119,9 +119,11 @@ func TestDroppedPinMakesTheNetworkAgain(t *testing.T) {
 	if plan(d, unpinned, autoLabelled).recreate {
 		t.Error("a network Docker chose the range of: made again")
 	}
-	// Made before the label.
-	if !plan(d, unpinned, pinNet(unpinned.Name, "aaaaaaaaaaaa3333", "192.168.77.0/30", nil)).recreate {
-		t.Error("an old network over the node's link: kept")
+	// Made before the label: never made again by itself (that would stop
+	// its containers with no deploy that said so); one over what the node
+	// uses is a conflict, reported, and kept.
+	if p := plan(d, unpinned, pinNet(unpinned.Name, "aaaaaaaaaaaa3333", "192.168.77.0/30", nil)); p.recreate || p.conflict.String() != "192.168.77.0/30" {
+		t.Errorf("an old network over the node's link: %+v, want it kept as a conflict", p)
 	}
 	if plan(d, unpinned, pinNet(unpinned.Name, "aaaaaaaaaaaa4444", "10.8.1.0/24", nil)).recreate {
 		t.Error("an old network under a route only: made again")
@@ -132,8 +134,8 @@ func TestDroppedPinMakesTheNetworkAgain(t *testing.T) {
 	plane := &Driver{HostNets: node1, ControlPlane: func(context.Context) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("172.22.0.7")}, nil
 	}}
-	if !plan(plane, unpinned, pinNet(unpinned.Name, "aaaaaaaaaaaa6666", "172.22.0.0/24", nil)).recreate {
-		t.Error("an old network over the control plane's address: kept")
+	if p := plan(plane, unpinned, pinNet(unpinned.Name, "aaaaaaaaaaaa6666", "172.22.0.0/24", nil)); p.recreate || p.conflict.String() != "172.22.0.0/24" {
+		t.Errorf("an old network over the control plane's address: %+v, want it kept as a conflict", p)
 	}
 	unsure := &Driver{HostNets: func(context.Context) ([]HostNet, error) { return nil, errors.New("no") }}
 	if plan(unsure, unpinned, pinNet(unpinned.Name, "aaaaaaaaaaaa7777", "192.168.77.0/30", nil)).recreate {

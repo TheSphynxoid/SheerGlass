@@ -43,10 +43,12 @@ import (
 // (none, for most). A network whose pin is taken away from it is made again
 // (pinsDropped), so that Docker gives it a range of its own choosing, and
 // the node gets its route back. A network made before the label, which
-// never says whether it was pinned, is made again without its pin once its
-// range overlaps an address of the node's own links, the control plane's
-// address or what the node reaches (takesNodeLink); made again, it carries
-// the label, so this happens once.
+// never says whether it was pinned, is never made again by itself: that
+// would stop its containers with no deploy that said so. Once its range
+// overlaps an address of the node's own links, the control plane's address
+// or what the node reaches (takesNodeLink), it is a conflict, reported, and
+// the send guard keeps every secret out of its range; a deploy that pins
+// the app's network (a range that is free) makes it again, labelled.
 
 // labelPinned is the label a network made with a pinned subnet carries: its
 // pinned subnets, IPv4 then IPv6, "," between them, each "" when not pinned.
@@ -231,34 +233,32 @@ func ifaceName(s string) string {
 	return s
 }
 
-// takesNodeLink reports whether n, a network made before labelPinned, has a
-// range over an address of the node's own links, the control plane's, or
-// one the node reaches (reached.go).
-// Only a pin can do that: Docker never chooses a range a link of the node
-// holds. A route alone does not count: one added after Docker chose the
-// range (a VPN's) would make again a network nobody pinned.
-func takesNodeLink(n network.Network, u *nodeUses) bool {
+// takesNodeLink is the range of n, a network made before labelPinned,
+// over an address of the node's own links, the control plane's, or one the
+// node reaches (reached.go), invalid when none is. Only a pin can take the
+// first two (Docker never chooses a range a link of the node holds); a
+// range Docker chose may hold a host the node reaches (a store on its
+// gateway). A route alone does not count: one added after Docker chose the
+// range (a VPN's) would report a network nobody pinned.
+func takesNodeLink(n network.Network, u *nodeUses) netip.Prefix {
 	for _, sub := range subnets(n) {
 		for _, a := range u.plane {
 			if sub.Contains(a.Unmap()) {
-				return true
+				return sub
 			}
 		}
 		for _, h := range u.host {
 			if h.Addr && h.Prefix.Overlaps(sub) {
-				return true
+				return sub
 			}
 		}
-		// What the node reaches through a gateway (its resolvers, backup
-		// hosts, registries): a range over one of those takes it from the
-		// node, and the send guard refuses it while the network is there.
 		for _, r := range u.reached {
 			if sub.Contains(r.addr) {
-				return true
+				return sub
 			}
 		}
 	}
-	return false
+	return netip.Prefix{}
 }
 
 // ReadHostNets reads what the node uses: each interface's addresses (the

@@ -107,7 +107,7 @@ func TestCrashedUpdateWithAnUnreadyNewOnePutsTheOldBack(t *testing.T) {
 	if rep, err := d2.Apply(context.Background(), a); err != nil || !runtime.Waits(rep.Held[shop.Name]) {
 		t.Fatalf("apply within the new container's time: %v, held %q", err, rep.Held)
 	}
-	fake.Advance(d2.asideWait() + time.Second)
+	fake.Advance(d2.asideWait(shop) + time.Second)
 	n := len(f.changed())
 	rep, err := d2.Apply(context.Background(), a)
 	if err != nil {
@@ -317,5 +317,75 @@ func TestCrashedUpdateWaitsForTheHTTPCheck(t *testing.T) {
 	}
 	if got := f.named(shop.Name); len(got) != 1 || len(d2.asides()) != 0 {
 		t.Errorf("containers %v, record %+v: want the new one alone", got, d2.asides())
+	}
+}
+
+// A container renamed (its app's prefix) while an update an agent left
+// mid-way is recorded under its old name: the update is settled under that
+// name, its ready replacement kept, and then renamed.
+func TestCrashedUpdateThenRenameKeepsTheReplacement(t *testing.T) {
+	root := t.TempDir()
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.Labels = mapsClone(shop.Labels)
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	shop.Update = model.UpdateStopFirst
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
+		networks: []network.Inspect{holdNet("erin", "shop", ",")}}
+	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}}, Containers: []model.Container{shop}}
+	d := newDriver(f.client(t), root)
+	d.RecordFile = filepath.Join(root, "containers.json")
+	d.crashHook = func(s string) bool { return s == "started" }
+	d.Apply(context.Background(), a)
+	newID, _ := f.stateOf(shop.Name)
+
+	renamed := shop
+	renamed.Name, renamed.PriorName = "sg-erin-store-web", shop.Name
+	d2 := newDriver(f.client(t), root)
+	d2.RecordFile = d.RecordFile
+	if _, err := d2.Apply(context.Background(), &model.Assignment{Networks: a.Networks, Containers: []model.Container{renamed}}); err != nil {
+		t.Fatalf("apply with the rename: %v", err)
+	}
+	if id, st := f.stateOf(renamed.Name); id != newID || st != container.StateRunning {
+		t.Errorf("%s is %s %q, want the replacement %s, renamed and running", renamed.Name, id, st, newID)
+	}
+	if got := f.named("sg-erin-shop-web"); len(got) != 0 {
+		t.Errorf("left under the old name: %v", got)
+	}
+}
+
+// After a crash, an update is given as long as its turn would have given
+// it: on a Docker without a start interval, a long check's first run.
+func TestCrashedUpdateHasItsFullWait(t *testing.T) {
+	root := t.TempDir()
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.Labels = mapsClone(shop.Labels)
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	shop.Update = model.UpdateStopFirst
+	shop.Health = &model.Health{Cmd: []string{"check"}, Interval: 2 * time.Minute, Timeout: 30 * time.Second, Retries: 1}
+	f := &fakeEngine{images: true, live: true, api: "1.43", containers: []container.Summary{shopRunning},
+		networks:     []network.Inspect{holdNet("erin", "shop", ",")},
+		neverHealthy: map[string]bool{shop.Name: true}}
+	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}}, Containers: []model.Container{shop}}
+	d := newDriver(f.client(t), root)
+	d.RecordFile = filepath.Join(root, "containers.json")
+	d.crashHook = func(s string) bool { return s == "started" }
+	d.Apply(context.Background(), a)
+
+	d2 := newDriver(f.client(t), root)
+	d2.RecordFile = d.RecordFile
+	d2.HealthWait = 2 * time.Minute
+	fake := clock.NewFake(time.Now())
+	d2.Clock = fake
+	// Past HealthWait and its margin, within the check's first run.
+	fake.Advance(d2.healthWait() + 2*asideCheck + time.Second)
+	if rep, err := d2.Apply(context.Background(), a); err != nil || !runtime.Waits(rep.Held[shop.Name]) {
+		t.Fatalf("apply within the check's first run: %v, held %q; want it still waiting", err, rep.Held)
+	}
+	fake.Advance(d2.asideWait(shop))
+	if rep, err := d2.Apply(context.Background(), a); err != nil || !strings.Contains(rep.Held[shop.Name], asideUndone) {
+		t.Fatalf("apply past it: %v, held %q; want it undone", err, rep.Held)
+	}
+	if id, _ := f.stateOf(shop.Name); id != shopRunning.ID {
+		t.Errorf("%s is %s, want the old container", shop.Name, id)
 	}
 }

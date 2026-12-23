@@ -1112,9 +1112,10 @@ func (d *Driver) planNetworksFor(ctx context.Context, a *model.Assignment, nets 
 			ex := p.existing.Network
 			p.recreate = !networkMatches(spec, ex) || pinsDropped(spec, ex)
 			if _, labelled := ex.Labels[labelPinned]; !p.recreate && !labelled && spec.IPv4Subnet == "" && spec.IPv6Subnet == "" {
-				// Made before the label: when unsure, it is kept.
-				if u, err := readUses(); err == nil && takesNodeLink(ex, u) {
-					p.recreate = true
+				// Made before the label: kept as it runs, never made again
+				// by itself; over what the node uses, a conflict.
+				if u, err := readUses(); err == nil {
+					p.conflict = takesNodeLink(ex, u)
 				}
 			}
 		}

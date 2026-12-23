@@ -62,9 +62,13 @@ type asideRecord struct {
 // that was not ready when its update ended.
 const asideCheck = 30 * time.Second
 
-// asideWait is how long after its update began a new container may still
-// be starting before the old one is put back instead.
-func (d *Driver) asideWait() time.Duration { return d.healthWait() + 2*asideCheck }
+// asideWait is how long after its update began the new container of c may
+// still be getting ready before the old one is put back instead: the bound
+// its update waits in its turn (firstCheckWait), and a margin. Asked once
+// the engine has answered: firstCheckWait reads the API version it speaks.
+func (d *Driver) asideWait(c model.Container) time.Duration {
+	return d.firstCheckWait(c.Health) + 2*asideCheck
+}
 
 // errCrash is what replaceStopFirst returns where a test's crashHook stops
 // it: the agent died there.
@@ -151,6 +155,10 @@ func (d *Driver) recoverAside(ctx context.Context, cs []model.Container, event f
 	byName := map[string]model.Container{}
 	for _, c := range cs {
 		byName[c.Name] = c
+		if c.PriorName != "" {
+			// Renamed in this apply, after the update settles: still named.
+			byName[c.PriorName] = c
+		}
 	}
 	for _, r := range d.asides() {
 		c, wanted := byName[r.Name]
@@ -162,18 +170,18 @@ func (d *Driver) recoverAside(ctx context.Context, cs []model.Container, event f
 		}
 		if h := c.Health; h != nil && h.HTTPPath != "" && len(h.Cmd) == 0 && len(c.Networks) > 0 {
 			d.mu.Lock()
-			if _, ok := d.checks[c.Name]; !ok {
-				d.checks[c.Name] = httpCheck{network: c.Networks[0], path: h.HTTPPath, port: h.Port}
+			if _, ok := d.checks[r.Name]; !ok {
+				d.checks[r.Name] = httpCheck{network: c.Networks[0], path: h.HTTPPath, port: h.Port}
 			}
 			d.mu.Unlock()
 		}
-		if err := d.settleAside(ctx, r, event); err != nil {
+		if err := d.settleAside(ctx, r, c, event); err != nil {
 			event("the update of container %s, whose old container is set aside as %s, could not be settled yet: %v", r.Name, r.Aside, err)
 		}
 	}
 }
 
-func (d *Driver) settleAside(ctx context.Context, r asideRecord, event func(string, ...any)) error {
+func (d *Driver) settleAside(ctx context.Context, r asideRecord, c model.Container, event func(string, ...any)) error {
 	old, err := d.cli.ContainerInspect(ctx, r.OldID, client.ContainerInspectOptions{})
 	if cerrdefs.IsNotFound(err) {
 		d.clearAside(r.Name)
@@ -219,7 +227,7 @@ func (d *Driver) settleAside(ctx context.Context, r asideRecord, event func(stri
 		// Running and not ready yet, by its check, whichever it is: it has
 		// its time.
 		st := cur.Container.State
-		if st != nil && st.Running && d.clk().Now().Before(r.At.Add(d.asideWait())) {
+		if st != nil && st.Running && d.clk().Now().Before(r.At.Add(d.asideWait(c))) {
 			d.wakeAfter(asideCheck)
 			return nil
 		}

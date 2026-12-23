@@ -122,4 +122,17 @@ func TestGatewayOfANetworkIsTheNode(t *testing.T) {
 	if err := d.RepoOK(ctx, "rest:http://172.18.0.7:8000/r"); !errors.Is(err, errSendRefused) {
 		t.Errorf("an app's address: %v", err)
 	}
+	// A pinned network's gateway is the pin's choice, and one made before
+	// the label may be a pin's: neither is taken for the node.
+	for name, labels := range map[string]map[string]string{
+		"pinned":         {labelPinned: "10.99.0.0/29,"},
+		"made before it": nil,
+	} {
+		p := pinNet("sg-bb-evil-default", "net-bb-evil-0123456789", "10.99.0.0/29", labels)
+		p.IPAM.Config[0].Gateway = netip.MustParseAddr("10.99.0.1")
+		d, _ := reachDriver(t, map[string]string{"backup.victim.lan": "10.99.0.1"}, network.Inspect{Network: p.Network})
+		if err := d.RepoOK(ctx, "rest:http://u:pw@backup.victim.lan:8000/r"); !errors.Is(err, errSendRefused) {
+			t.Errorf("%s: the gateway of the range: %v", name, err)
+		}
+	}
 }

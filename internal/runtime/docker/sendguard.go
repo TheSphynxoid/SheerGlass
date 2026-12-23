@@ -38,9 +38,10 @@ var errSendRefused = errors.New("nothing is sent there")
 type guard struct {
 	ranges []netip.Prefix
 	pinned bool
-	// gateways are the networks' gateways Docker names: the node's own
-	// address on each, never an app's, so a target there (a store on the
-	// node itself) is sent to. One Docker does not name is not guessed.
+	// gateways are the gateways Docker names of the networks that pin
+	// nothing: the node's own address on each, never an app's, so a target
+	// there (a store on the node itself) is sent to. One Docker does not
+	// name is not guessed.
 	gateways map[netip.Addr]bool
 }
 
@@ -56,8 +57,14 @@ func (d *Driver) guardRanges(ctx context.Context) (guard, error) {
 			continue
 		}
 		g.ranges = append(g.ranges, subnets(n.Network)...)
+		// The gateway of a network that pins nothing (labelled so): Docker
+		// chose its range, and the gateway is the node's own address there.
+		// A pin chooses its gateway, and one made before the label may be
+		// a pin's: neither's is taken for the node.
+		v, labelled := n.Labels[labelPinned]
+		ownGateway := labelled && strings.Trim(v, ",") == ""
 		for _, c := range n.IPAM.Config {
-			if c.Gateway.IsValid() {
+			if ownGateway && c.Gateway.IsValid() {
 				if g.gateways == nil {
 					g.gateways = map[netip.Addr]bool{}
 				}
