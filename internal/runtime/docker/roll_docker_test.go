@@ -210,11 +210,12 @@ func TestRollUnhealthyKeepsOld(t *testing.T) {
 
 	a.Containers[0].ConfigHash = "h2"
 	a.Containers[0].Health.Cmd = []string{"false"}
+	// The app is held back with the reason; the apply goes on.
 	rep, err := e.d.Apply(e.ctx, a)
-	if err == nil || !strings.Contains(err.Error(), "not healthy after") {
-		t.Fatalf("apply h2: err %v, want not healthy after", err)
+	if err != nil || !strings.Contains(rep.Held[name], "not healthy after") {
+		t.Fatalf("apply h2: err %v, held %q, want held: not healthy after", err, rep.Held)
 	}
-	t.Logf("error: %v; events %q", err, rep.Events)
+	t.Logf("held: %v; events %q", rep.Held[name], rep.Events)
 	now := e.inspect(name)
 	if now.ID != before || !now.State.Running {
 		t.Errorf("old container: same id %v running %v", now.ID == before, now.State.Running)
@@ -606,8 +607,8 @@ func TestRollFilesDirectory(t *testing.T) {
 	a.Containers[0].ConfigHash = "h2"
 	a.Containers[0].Health.Cmd = []string{"false"}
 	setPage("v2")
-	if _, err := e.d.Apply(e.ctx, a); err == nil || !strings.Contains(err.Error(), "not healthy after") {
-		t.Fatalf("apply h2: err %v, want not healthy after", err)
+	if rep, err := e.d.Apply(e.ctx, a); err != nil || !strings.Contains(rep.Held[name], "not healthy after") {
+		t.Fatalf("apply h2: err %v, held %q, want held: not healthy after", err, rep.Held)
 	}
 	if now := e.inspect(name); now.ID != before || !now.State.Running {
 		t.Fatalf("old container not kept: same id %v, running %v", now.ID == before, now.State.Running)

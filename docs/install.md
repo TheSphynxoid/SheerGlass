@@ -1450,8 +1450,53 @@ far as it can: an app it can't apply is held back, and every other app, of
 any organisation, is applied. An app is held back when a network of it pins
 a range the node refuses (see "A pinned range the node uses"), or when the
 image of one of its services can't be had: the registry refuses it, it does
-not exist, the pull is given up, or the registry's address lies in a range
-a network on the node pins (see "A pinned range the node uses").
+not exist, the pull is given up, or the registry's address lies in the
+range of a network on the node (see "A pinned range the node uses"). It is
+held back too when one of its containers can't be created or started (a
+command that isn't in the image, a port taken), when a dependency does not
+get ready within 2 minutes, or when a roll's new container never gets
+healthy. Each app is applied in its own turn, beside the others (an app and
+those it depends on, or that depend on it, in one): one app's wait for a
+dependency never comes before another app's containers, and the apply ends,
+and is reported, once every turn has, 2 minutes after its start at most for
+a dependency's wait. What an app held in its turn keeps: a roll's old
+container, which serves on; for a stop-first update, the old container,
+which is stopped and set aside, not removed, until its replacement runs
+and is ready by its check (Docker's, or the agent's HTTP probe), waited for
+in the app's turn as long as a roll waits; it is started again under its
+name when the replacement can't be created or started or doesn't get ready
+in that time (the app is down for that moment, as for any stop-first
+update), and the deploy fails with why. The node records such an update
+before it stops anything: an agent that dies in the middle settles it at
+its next apply, the first after a restart included. Until then the app
+waits as it is and its deploy stays `deploying`; the node then removes the
+old container once the replacement is ready, or, when it isn't in time,
+removes the replacement and starts the old one again, and the deploy
+fails. The two never run at once, and an app removed meanwhile has both
+removed, the old one never started again; a
+new service's container that can't start is removed. Its routes stay as
+they were before the apply. The node does not try that container again for
+the same deploy until 15 minutes have passed, when it tries by itself; a
+stop-first update that failed is tried again only by a new deploy (or an
+agent restart), as each try stops what runs for a moment; a wait for a
+dependency that failed is tried again at the node's first apply after the
+dependency is ready (it applies a held app again a minute later, then
+after twice as long each time). Meanwhile any apply holds the app at once
+with the same reason, touching nothing.
+
+An app held in its turn may be partly changed. Its turn goes service by
+service, in dependency order, and stops at the one that fails: the
+services before it already run their new containers, the one that failed
+and those after it are as they were (or, new, absent), and a network of the
+app that had to be made again (a pin changed) was made again before the
+turns, its containers with it. Nothing is undone. What the operator sees:
+the deploy fails, with the reason of the service that failed; that service
+says the reason in `ps` and on the app's page, and each other one of the
+app, updated or not, says `Not changed: another service or resource of its
+app could not be applied, so the node left the app as it was.` until a
+deploy of the app goes through; `ps` shows which run the new image or
+digest. Fix the cause and deploy again: the services already updated are
+kept as they are.
 
 An apply never waits for a registry. An image the node lacks is pulled
 beside the apply, and so is a check, with an organisation's own registry
@@ -1469,8 +1514,11 @@ node applies again: the app is applied, or its deploy fails with the reason.
 A pull is given up once it has made no progress for 5 minutes (a registry
 that starts sending and then sends next to nothing), or after an hour from
 when it started; a registry's check is given up after 5 minutes without an
-answer. The node makes three at once; one organisation's take at most its
-share of them while another's wait. Once one of an app's images is given
+answer. The node makes three at once. One organisation's take at most its
+share of them while another's wait, and one app's at most two, and one
+while another app's wait; a pull asked for by several organisations counts
+for whichever of them may start it, so it never waits behind the first
+asker's queue. Once one of an app's images is given
 up (another organisation's use of the same image is then checked on its
 own), the node pulls none of that app's for 15 minutes, then 30 after the
 next, doubling up to 4 hours, also after the agent restarts (it keeps this
@@ -3200,11 +3248,15 @@ whose host it can't tell (`rclone:`, or `swift:` and `azure:` without their
 endpoint in the agent's environment), refuses pins: a backup target or a
 registry of one organisation's refuses that organisation's pins only, and
 what is the node's (its resolvers, Docker's mirrors, the control plane's
-target) every pin on that node. While a network SheerGlass made on the node
-pins a range, the node checks again right before it connects: a pull, a
-registry's access check and every restic command resolve where they go
-first, and send nothing (no login, no repository password) to an address
-inside a pinned range, nor to a host that can't be resolved or told. That
+target) every pin on that node. The node checks again right before it
+connects: a pull, a registry's access check and every restic command
+resolve where they go first, and send nothing (no login, no repository
+password) to an address inside the range of any network SheerGlass made on
+the node, as Docker holds it (pinned or not, a pin made before v0.20.0
+included; a network's gateway that Docker names, the node's own address
+there, excepted), nor, while one of those networks pins a range or may (one made
+before v0.20.0, until the node has applied its spec), to a host that can't
+be resolved or told. That
 app is held back, or that backup fails, with the reason, until the pin or
 the address changes. The control plane's own backups are not checked this
 way; a pin over its target, made before it, is reported as below.

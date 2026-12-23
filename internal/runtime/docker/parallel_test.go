@@ -200,9 +200,13 @@ func TestEnsureImagesPullsInParallel(t *testing.T) {
 	d := newDriver(cli, t.TempDir())
 	d.AuthFile = t.TempDir() + "/no-such-config.json"
 
+	// Each its own app: an app alone takes at most PullParallel-1 slots.
 	cs := []model.Container{
 		{Name: "a", Image: "present:1"}, {Name: "b", Image: "one:1"}, {Name: "c", Image: "two:1"},
 		{Name: "d", Image: "three:1"}, {Name: "e", Image: "one:1"}, {Name: "f", Image: "four:1"},
+	}
+	for i := range cs {
+		cs[i].Labels = map[string]string{resolve.LabelApp: cs[i].Name}
 	}
 	images, err := ensureImages(t, d, cs)
 	if err != nil {

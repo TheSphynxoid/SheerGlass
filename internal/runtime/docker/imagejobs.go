@@ -33,9 +33,11 @@ import (
 // passed. A job takes the organisations of one image in turn; one given up
 // (no answer in time) ends the job, and the others get a job of their own.
 //
-// Jobs share PullParallel slots, an organisation's (the first that asked
-// for an image) at most its share of them while others wait, so one
-// organisation's images that never come never hold another's. A job that
+// Jobs share PullParallel slots (dispatch): an organisation at most its
+// share of them while others wait, an app never all of them, and one alone
+// while another app's job waits; a job counts for whichever of those that
+// asked for its image may start it. So one app's images that never come
+// never hold another's for longer than one pull. A job that
 // failed is not made again for the same deployments until jobRetry has
 // passed, nor, given up, until its app's back-off ends (pullmemo.go).
 
@@ -55,7 +57,9 @@ type imageJobs struct {
 	byRef   map[string]*imageJob // queued or running, by ref
 	queue   []*imageJob
 	running map[string]int // running jobs, by the organisation they count for
-	nrun    int
+	// runningApp is the running jobs by the app they count for (pullKey).
+	runningApp map[string]int
+	nrun       int
 	// ended is how each use's last job failed, for a while (jobEnd).
 	ended map[imageOrg]jobEnd
 	// pulled is the image each ref's job pulled, until an apply reports
@@ -71,7 +75,8 @@ type imageJobs struct {
 // imageJob is one image's job, for its organisations in turn.
 type imageJob struct {
 	ref     string
-	owner   string // whose slots it takes
+	owner   string // whose slots it takes, once started (dispatch)
+	app     string // the app of owner's it counts for
 	orgs    []string
 	apps    map[string][]string        // by organisation: the apps it is for (pullKey)
 	deploys map[string]map[string]bool // by organisation: their deployments
@@ -96,7 +101,7 @@ type jobEnd struct {
 // jobs is d's jobs, made on first use.
 func (d *Driver) jobs() *imageJobs {
 	d.jobsOnce.Do(func() {
-		d.imageJobs = &imageJobs{byRef: map[string]*imageJob{}, running: map[string]int{},
+		d.imageJobs = &imageJobs{byRef: map[string]*imageJob{}, running: map[string]int{}, runningApp: map[string]int{},
 			ended: map[imageOrg]jobEnd{}, pulled: map[string]pulledImage{}, wake: make(chan struct{}, 1)}
 	})
 	return d.imageJobs
@@ -288,13 +293,21 @@ func subset(a, b map[string]bool) bool {
 	return true
 }
 
-// dispatch starts the queued jobs the slots allow: at most PullParallel,
-// and an organisation at most its share while another's job runs or
-// waits. The caller holds j.mu.
+// dispatch starts the queued jobs the slots allow: at most PullParallel.
+// A job is charged to one of those who asked for its image (an
+// organisation and its app): the first, in the order they asked, that is
+// within its share. An organisation takes at most its share of the slots
+// while another's job runs or waits; an app takes at most PullParallel-1
+// of them, so that another app's image always finds one, and one alone
+// while another app's job waits. So an image another organisation asked
+// for too never waits behind the first asker's queue: it is started on
+// the share of whoever may. The caller holds j.mu.
 func (d *Driver) dispatch(j *imageJobs) {
 	orgs := map[string]bool{}
 	for _, job := range j.queue {
-		orgs[job.owner] = true
+		for _, o := range job.orgs {
+			orgs[o] = true
+		}
 	}
 	for o, n := range j.running {
 		if n > 0 {
@@ -305,17 +318,58 @@ func (d *Driver) dispatch(j *imageJobs) {
 	if len(orgs) > 1 {
 		share = max(1, min(PullParallel-1, (PullParallel+len(orgs)-1)/len(orgs)))
 	}
+	// othersWait reports whether a queued job but job is asked for by an
+	// app other than app.
+	othersWait := func(job *imageJob, app string) bool {
+		for _, q := range j.queue {
+			if q == job {
+				continue
+			}
+			for _, o := range q.orgs {
+				if slices.ContainsFunc(q.apps[o], func(a string) bool { return a != app }) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	for i := 0; i < len(j.queue) && j.nrun < PullParallel; {
 		job := j.queue[i]
-		if j.running[job.owner] >= share {
+		org, app, ok := "", "", false
+		for _, o := range job.orgs {
+			if j.running[o] >= share {
+				continue
+			}
+			apps := job.apps[o]
+			if len(apps) == 0 {
+				apps = []string{"org:" + o}
+			}
+			for _, a := range apps {
+				appShare := PullParallel - 1
+				if othersWait(job, a) {
+					appShare = 1
+				}
+				if j.runningApp[a] < max(1, appShare) {
+					org, app, ok = o, a, true
+					break
+				}
+			}
+			if ok {
+				break
+			}
+		}
+		if !ok {
 			i++
 			continue
 		}
 		j.queue = slices.Delete(j.queue, i, i+1)
 		job.started = true
-		j.running[job.owner]++
+		job.owner, job.app = org, app
+		j.running[org]++
+		j.runningApp[app]++
 		j.nrun++
 		go d.runJob(job)
+		i = 0 // the shares changed: look again from the first
 	}
 }
 
@@ -378,6 +432,7 @@ func (d *Driver) runJob(job *imageJob) {
 		delete(j.byRef, job.ref)
 	}
 	j.running[job.owner]--
+	j.runningApp[job.app]--
 	j.nrun--
 	d.dispatch(j)
 	j.mu.Unlock()

@@ -52,6 +52,9 @@ type ownRecord struct {
 	Names   map[string]appIdentity `json:"names"`
 	// Pulls are the image refs whose pulls were given up (pullmemo.go).
 	Pulls map[string]*givenUpPull `json:"given_up_pulls,omitempty"`
+	// Aside is each stop-first update under way, by the container's name
+	// (setaside.go): written before the old container stops.
+	Aside map[string]*asideRecord `json:"set_aside,omitempty"`
 }
 
 // recordState is the driver's ownRecord, loaded from RecordFile on first
@@ -105,6 +108,7 @@ func (d *Driver) record() *ownRecord {
 		d.own.rec.Names = r.Names
 	}
 	d.own.rec.Pulls = r.Pulls
+	d.own.rec.Aside = r.Aside
 	return &d.own.rec
 }
 

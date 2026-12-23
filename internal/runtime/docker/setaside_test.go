@@ -1,0 +1,321 @@
+package docker
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
+	"github.com/TheSphynxoid/sheerglass/internal/model"
+	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
+	"github.com/TheSphynxoid/sheerglass/internal/testwait"
+)
+
+// running is the containers f lists whose name begins with prefix, by name,
+// with whether each runs.
+func (f *fakeEngine) named(prefix string) map[string]container.ContainerState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]container.ContainerState{}
+	for _, c := range f.containers {
+		if n := containerName(c); strings.HasPrefix(n, prefix) {
+			out[n] = c.State
+		}
+	}
+	return out
+}
+
+// An agent that dies at any step of a stop-first update finds its old
+// container again: the next apply (a new driver on the same record, as a
+// restarted agent) settles it before anything else, then applies. Never
+// are two of the service running, and the old one is removed only once the
+// new one runs.
+func TestStopFirstUpdateSurvivesACrashAtEveryStep(t *testing.T) {
+	for _, step := range []string{"recorded", "stopped", "renamed", "started", "removed"} {
+		t.Run(step, func(t *testing.T) {
+			root := t.TempDir()
+			shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+			shop.Labels = mapsClone(shop.Labels)
+			shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+			f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
+				networks: []network.Inspect{holdNet("erin", "shop", ",")}}
+			a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}}, Containers: []model.Container{shop}}
+			d := newDriver(f.client(t), root)
+			d.RecordFile = filepath.Join(root, "containers.json")
+			d.crashHook = func(s string) bool { return s == step }
+			d.Apply(context.Background(), a)
+
+			// The agent restarts.
+			d2 := newDriver(f.client(t), root)
+			d2.RecordFile = d.RecordFile
+			if len(d2.asides()) == 0 && step != "removed" {
+				t.Fatalf("the update under way is not in the record")
+			}
+			if _, err := d2.Apply(context.Background(), a); err != nil {
+				t.Fatalf("apply after the crash: %v", err)
+			}
+			got := f.named(shop.Name)
+			if len(got) != 1 || got[shop.Name] != container.StateRunning {
+				t.Fatalf("after the crash at %s: %v, want %s alone, running", step, got, shop.Name)
+			}
+			if id, _ := f.stateOf(shop.Name); id == shopRunning.ID {
+				t.Errorf("the update was not made after the crash at %s", step)
+			}
+			if r := d2.asides(); len(r) != 0 {
+				t.Errorf("record left: %+v", r)
+			}
+		})
+	}
+}
+
+// A new container that never got ready when the agent died: it is
+// removed first, then the old one takes the name back and runs, and the
+// update is not tried again for that deploy.
+func TestCrashedUpdateWithAnUnreadyNewOnePutsTheOldBack(t *testing.T) {
+	root := t.TempDir()
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.Labels = mapsClone(shop.Labels)
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	shop.Labels[resolve.LabelDeployment] = "d1"
+	shop.Health = &model.Health{Cmd: []string{"false"}, Interval: time.Second, Retries: 1}
+	shop.Update = model.UpdateStopFirst
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
+		networks:     []network.Inspect{holdNet("erin", "shop", ",")},
+		neverHealthy: map[string]bool{shop.Name: true}}
+	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}}, Containers: []model.Container{shop}}
+	d := newDriver(f.client(t), root)
+	d.RecordFile = filepath.Join(root, "containers.json")
+	d.crashHook = func(s string) bool { return s == "started" }
+	d.Apply(context.Background(), a)
+
+	d2 := newDriver(f.client(t), root)
+	d2.RecordFile = d.RecordFile
+	fake := clock.NewFake(time.Now())
+	d2.Clock = fake
+	// Still within its time: left as it is, the app waiting.
+	if rep, err := d2.Apply(context.Background(), a); err != nil || !runtime.Waits(rep.Held[shop.Name]) {
+		t.Fatalf("apply within the new container's time: %v, held %q", err, rep.Held)
+	}
+	fake.Advance(d2.asideWait() + time.Second)
+	n := len(f.changed())
+	rep, err := d2.Apply(context.Background(), a)
+	if err != nil {
+		t.Fatalf("apply after the crash: %v", err)
+	}
+	if id, st := f.stateOf(shop.Name); id != shopRunning.ID || st != container.StateRunning {
+		t.Fatalf("%s is %s %q, want the old container running", shop.Name, id, st)
+	}
+	if got := f.named(shop.Name); len(got) != 1 {
+		t.Errorf("containers %v, want the old one alone", got)
+	}
+	changes := f.changed()[n:]
+	del := slices.IndexFunc(changes, func(c string) bool { return strings.HasPrefix(c, "DELETE /containers/new-") })
+	start := slices.Index(changes, "POST /containers/"+shopRunning.ID+"/start")
+	if del < 0 || start < 0 || start < del {
+		t.Errorf("changes %v: the new container must go before the old one starts", changes)
+	}
+	if slices.ContainsFunc(changes, func(c string) bool { return c == "POST /containers/create" }) {
+		t.Errorf("the update was tried again for the same deploy: %v", changes)
+	}
+	if why := rep.Held[shop.Name]; why == "" || runtime.Waits(why) {
+		t.Errorf("the app is not held as failed: %q", rep.Held)
+	}
+}
+
+// probeAnswers is a probe client whose answers come from status, by call.
+func probeAnswers(status func(n int) int) *http.Client {
+	var calls atomic.Int32
+	return &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		code := status(int(calls.Add(1)))
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+	})}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// httpChecked is erin's shop updated stop-first, its check the agent's
+// HTTP probe (no Docker check), on an engine that gives containers an
+// address.
+func httpChecked(t *testing.T) (model.Container, container.Summary, *fakeEngine, *model.Assignment) {
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.Labels = mapsClone(shop.Labels)
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	shop.Labels[resolve.LabelDeployment] = "d1"
+	shop.Update = model.UpdateStopFirst
+	shop.Health = &model.Health{HTTPPath: "/up", Port: 80}
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
+		networks: []network.Inspect{holdNet("erin", "shop", ",")}, netIP: netip.MustParseAddr("10.0.0.5")}
+	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}}, Containers: []model.Container{shop}}
+	return shop, shopRunning, f, a
+}
+
+// A stop-first update whose check is the agent's own HTTP probe waits in
+// its app's turn until the probe passes: the update is done when the apply
+// is, and a later apply leaves it so.
+func TestStopFirstUpdateWaitsForItsHTTPCheck(t *testing.T) {
+	shop, shopRunning, f, a := httpChecked(t)
+	d := newDriver(f.client(t), t.TempDir())
+	d.HealthWait, d.PollEvery = 10*time.Minute, 10*time.Millisecond
+	d.probe = probeAnswers(func(n int) int {
+		if n < 4 {
+			return http.StatusServiceUnavailable
+		}
+		return http.StatusOK
+	})
+	for i := range 2 {
+		rep, err := d.Apply(context.Background(), a)
+		if err != nil || len(rep.Held) != 0 {
+			t.Fatalf("apply %d: %v, held %q", i, err, rep.Held)
+		}
+		if id, st := f.stateOf(shop.Name); id == shopRunning.ID || st != container.StateRunning {
+			t.Fatalf("apply %d: %s is %s %q, want the new container running", i, shop.Name, id, st)
+		}
+		if got := f.named(shop.Name); len(got) != 1 {
+			t.Errorf("apply %d: containers %v, want the new one alone", i, got)
+		}
+		if r := d.asides(); len(r) != 0 {
+			t.Errorf("apply %d: record left: %+v", i, r)
+		}
+	}
+}
+
+// One whose probe never passes is undone in the same turn, at the bound a
+// roll waits: the old container runs again, and the app is held with why.
+func TestStopFirstUpdateNeverReadyIsUndoneInItsTurn(t *testing.T) {
+	shop, shopRunning, f, a := httpChecked(t)
+	d := newDriver(f.client(t), t.TempDir())
+	fake := clock.NewFake(time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC))
+	d.Clock = fake
+	d.HealthWait, d.PollEvery = 2*time.Minute, time.Second
+	d.probe = probeAnswers(func(int) int { return http.StatusServiceUnavailable })
+	type result struct {
+		held map[string]string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		rep, err := d.Apply(context.Background(), a)
+		done <- result{rep.Held, err}
+	}()
+	var r result
+	testwait.For(t, "the end of the update's wait", func() bool {
+		fake.Advance(5 * time.Second)
+		select {
+		case r = <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	if r.err != nil || !strings.Contains(r.held[shop.Name], "not healthy after") || !strings.Contains(r.held[shop.Name], "the old container was started again") {
+		t.Fatalf("apply: %v, held %q", r.err, r.held)
+	}
+	if id, st := f.stateOf(shop.Name); id != shopRunning.ID || st != container.StateRunning {
+		t.Errorf("%s is %s %q, want the old container running", shop.Name, id, st)
+	}
+	if got := f.named(shop.Name); len(got) != 1 {
+		t.Errorf("containers %v, want the old one alone", got)
+	}
+	if rec := d.asides(); len(rec) != 0 {
+		t.Errorf("record left: %+v", rec)
+	}
+}
+
+// An agent died mid-update, and the app is then removed: the next apply
+// removes both the new container and the old one set aside, and never
+// starts the old one.
+func TestRemovedAppsUnfinishedUpdateLeavesNothing(t *testing.T) {
+	for _, step := range []string{"stopped", "renamed", "started"} {
+		t.Run(step, func(t *testing.T) {
+			root := t.TempDir()
+			shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+			shop.Labels = mapsClone(shop.Labels)
+			shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+			crm, crmRunning := holdApp("acme", "crm", "web", "crm:1")
+			f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning, crmRunning},
+				networks: []network.Inspect{holdNet("erin", "shop", ","), holdNet("acme", "crm", ",")}}
+			d := newDriver(f.client(t), root)
+			d.RecordFile = filepath.Join(root, "containers.json")
+			d.crashHook = func(s string) bool { return s == step }
+			d.Apply(context.Background(), &model.Assignment{
+				Networks:   []model.NetworkSpec{{Name: "sg-erin-shop-default"}, {Name: "sg-acme-crm-default"}},
+				Containers: []model.Container{shop, crm}})
+
+			d2 := newDriver(f.client(t), root)
+			d2.RecordFile = d.RecordFile
+			n := len(f.changed())
+			if _, err := d2.Apply(context.Background(), &model.Assignment{
+				Networks: []model.NetworkSpec{{Name: "sg-acme-crm-default"}}, Containers: []model.Container{crm}}); err != nil {
+				t.Fatalf("apply without erin's app: %v", err)
+			}
+			if got := f.named("sg-erin-shop-web"); len(got) != 0 {
+				t.Errorf("left %v", got)
+			}
+			for _, c := range f.changed()[n:] {
+				if c == "POST /containers/"+shopRunning.ID+"/start" {
+					t.Errorf("the old container of a removed app was started")
+				}
+			}
+			if r := d2.asides(); len(r) != 0 {
+				t.Errorf("record left: %+v", r)
+			}
+		})
+	}
+}
+
+// After a crash mid-update, a new container whose check is the agent's
+// HTTP probe is given its time, as in the update itself: not ready yet, it
+// is left running and the old one stays aside; once its probe passes, the
+// old one goes.
+func TestCrashedUpdateWaitsForTheHTTPCheck(t *testing.T) {
+	root := t.TempDir()
+	shop, shopRunning, f, a := httpChecked(t)
+	d := newDriver(f.client(t), root)
+	d.RecordFile = filepath.Join(root, "containers.json")
+	d.crashHook = func(s string) bool { return s == "started" }
+	d.Apply(context.Background(), a)
+
+	var up atomic.Bool
+	d2 := newDriver(f.client(t), root)
+	d2.RecordFile = d.RecordFile
+	d2.probe = probeAnswers(func(int) int {
+		if up.Load() {
+			return http.StatusOK
+		}
+		return http.StatusServiceUnavailable
+	})
+	rep, err := d2.Apply(context.Background(), a)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if id, st := f.stateOf(shop.Name); id == shopRunning.ID || st != container.StateRunning {
+		t.Fatalf("%s is %s %q, want the new container still running", shop.Name, id, st)
+	}
+	// Its deploy is not applied yet: the app waits.
+	if why := rep.Held[shop.Name]; !runtime.Waits(why) || !strings.Contains(why, asidePending) {
+		t.Errorf("held %q, want it waiting: %s", rep.Held, asidePending)
+	}
+	if len(d2.asides()) != 1 {
+		t.Fatalf("the record was settled before the new container was ready")
+	}
+	up.Store(true)
+	if rep, err := d2.Apply(context.Background(), a); err != nil || len(rep.Held) != 0 {
+		t.Fatalf("apply: %v, held %q", err, rep.Held)
+	}
+	if got := f.named(shop.Name); len(got) != 1 || len(d2.asides()) != 0 {
+		t.Errorf("containers %v, record %+v: want the new one alone", got, d2.asides())
+	}
+}

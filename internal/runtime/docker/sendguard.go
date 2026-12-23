@@ -30,28 +30,84 @@ import (
 // errSendRefused marks a connection the node did not make.
 var errSendRefused = errors.New("nothing is sent there")
 
-// pinnedRanges is the ranges the managed networks on the node pin.
-func (d *Driver) pinnedRanges(ctx context.Context) ([]netip.Prefix, error) {
+// guard is what a send is checked against: the ranges of every network
+// SheerGlass made on the node, read from Docker (what the network holds,
+// whatever its labels say: a pin made before labelPinned carries none), and
+// whether one of them pins its range or may (pinned): only then is a host
+// that can't be told refused too.
+type guard struct {
+	ranges []netip.Prefix
+	pinned bool
+	// gateways are the networks' gateways Docker names: the node's own
+	// address on each, never an app's, so a target there (a store on the
+	// node itself) is sent to. One Docker does not name is not guessed.
+	gateways map[netip.Addr]bool
+}
+
+// guardRanges reads the guard from the managed networks on the node.
+func (d *Driver) guardRanges(ctx context.Context) (guard, error) {
 	nets, err := d.cli.NetworkList(ctx, client.NetworkListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("list networks: %w", err)
+		return guard{}, fmt.Errorf("list networks: %w", err)
 	}
-	var out []netip.Prefix
+	var g guard
 	for _, n := range nets.Items {
-		if !isManaged(n.Labels, d.Selector) || strings.Trim(n.Labels[labelPinned], ",") == "" {
+		if !isManaged(n.Labels, d.Selector) {
 			continue
 		}
-		out = append(out, subnets(n.Network)...)
+		g.ranges = append(g.ranges, subnets(n.Network)...)
+		for _, c := range n.IPAM.Config {
+			if c.Gateway.IsValid() {
+				if g.gateways == nil {
+					g.gateways = map[netip.Addr]bool{}
+				}
+				g.gateways[c.Gateway.Unmap()] = true
+			}
+		}
+		if v, labelled := n.Labels[labelPinned]; labelled {
+			g.pinned = g.pinned || strings.Trim(v, ",") != ""
+		} else if !d.unpinnedOld(n.Name) {
+			g.pinned = true
+		}
 	}
-	return out, nil
+	return g, nil
+}
+
+// unpinnedOld reports whether the network name, made before labelPinned,
+// was found pinning nothing by the last plan of its network (notePins):
+// until a plan has seen it, it may pin.
+func (d *Driver) unpinnedOld(name string) bool {
+	d.pinsMu.Lock()
+	defer d.pinsMu.Unlock()
+	pins, seen := d.oldPins[name]
+	return seen && !pins
+}
+
+// notePins records, for each network of plans made before labelPinned,
+// whether its spec pins a range (unpinnedOld).
+func (d *Driver) notePins(plans []netPlan) {
+	d.pinsMu.Lock()
+	defer d.pinsMu.Unlock()
+	for _, p := range plans {
+		if p.existing == nil {
+			continue
+		}
+		if _, labelled := p.existing.Labels[labelPinned]; labelled {
+			continue
+		}
+		if d.oldPins == nil {
+			d.oldPins = map[string]bool{}
+		}
+		d.oldPins[p.spec.Name] = p.spec.IPv4Subnet != "" || p.spec.IPv6Subnet != ""
+	}
 }
 
 // sendsTo returns nil when the node may connect to host (what, for the
-// refusal: "the registry ghcr.io"), ranges being the pinned ranges on the
-// node, an error with errSendRefused when it may not: an address of host
-// is inside one of them, or host can't be resolved.
-func (d *Driver) sendsTo(ctx context.Context, what, host string, ranges []netip.Prefix) error {
-	if host == "" || len(ranges) == 0 || d.LookupHost == nil {
+// refusal: "the registry ghcr.io"), an error with errSendRefused when it
+// may not: an address of host is inside one of g's ranges, or host can't
+// be resolved while a network pins a range.
+func (d *Driver) sendsTo(ctx context.Context, what, host string, g guard) error {
+	if host == "" || len(g.ranges) == 0 || d.LookupHost == nil {
 		return nil
 	}
 	var addrs []netip.Addr
@@ -63,37 +119,43 @@ func (d *Driver) sendsTo(ctx context.Context, what, host string, ranges []netip.
 		addrs, err = d.LookupHost(lctx, host)
 		cancel()
 		if err != nil || len(addrs) == 0 {
+			if !g.pinned {
+				return nil
+			}
 			return fmt.Errorf("%s: %w: it can't be resolved, and a network on the node pins a range", what, errSendRefused)
 		}
 	}
 	for _, a := range addrs {
-		for _, r := range ranges {
+		if g.gateways[a.Unmap()] {
+			continue // the node's own address on that network
+		}
+		for _, r := range g.ranges {
 			if r.Contains(a.Unmap()) {
-				return fmt.Errorf("%s: %w: its address %s is in a range a network on the node pins", what, errSendRefused, a.Unmap())
+				return fmt.Errorf("%s: %w: its address %s is in the range of a network on the node", what, errSendRefused, a.Unmap())
 			}
 		}
 	}
 	return nil
 }
 
-// guarded is the pinned ranges on the node, nil when there is nothing to
-// check (none, or no resolver: a test's driver).
-func (d *Driver) guarded(ctx context.Context) ([]netip.Prefix, error) {
+// guarded is the guard, empty when there is nothing to check (no managed
+// network, or no resolver: a test's driver).
+func (d *Driver) guarded(ctx context.Context) (guard, error) {
 	if d.LookupHost == nil {
-		return nil, nil
+		return guard{}, nil
 	}
-	ranges, err := d.pinnedRanges(ctx)
+	g, err := d.guardRanges(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the node's pinned networks can't be listed", errSendRefused)
+		return guard{}, fmt.Errorf("%w: the node's networks can't be listed", errSendRefused)
 	}
-	return ranges, nil
+	return g, nil
 }
 
 // registryOK is sendsTo for the registries a pull of ref reaches: its own,
 // and Docker's mirrors for Docker Hub's.
 func (d *Driver) registryOK(ctx context.Context, ref string) error {
-	ranges, err := d.guarded(ctx)
-	if err != nil || len(ranges) == 0 {
+	g, err := d.guarded(ctx)
+	if err != nil || len(g.ranges) == 0 {
 		return err
 	}
 	h, err := registryHost(ref)
@@ -104,7 +166,7 @@ func (d *Driver) registryOK(ctx context.Context, ref string) error {
 	if h == "docker.io" {
 		hosts = []string{"registry-1.docker.io"}
 		ms, err := d.mirrors(ctx)
-		if err != nil {
+		if err != nil && g.pinned {
 			return fmt.Errorf("docker's registry mirrors: %w: they can't be read", errSendRefused)
 		}
 		hosts = append(hosts, ms...)
@@ -113,7 +175,7 @@ func (d *Driver) registryOK(ctx context.Context, ref string) error {
 		if hh, _, err := net.SplitHostPort(h); err == nil {
 			h = hh
 		}
-		if err := d.sendsTo(ctx, "the registry "+h, h, ranges); err != nil {
+		if err := d.sendsTo(ctx, "the registry "+h, h, g); err != nil {
 			return err
 		}
 	}
@@ -124,8 +186,8 @@ func (d *Driver) registryOK(ctx context.Context, ref string) error {
 // a repository whose host can't be told is refused while a network on the
 // node pins a range.
 func (d *Driver) RepoOK(ctx context.Context, repo string) error {
-	ranges, err := d.guarded(ctx)
-	if err != nil || len(ranges) == 0 {
+	g, err := d.guarded(ctx)
+	if err != nil || len(g.ranges) == 0 {
 		return err
 	}
 	getenv := d.Getenv
@@ -134,7 +196,10 @@ func (d *Driver) RepoOK(ctx context.Context, repo string) error {
 	}
 	h, known := backup.RepoHost(repo, getenv)
 	if !known {
+		if !g.pinned {
+			return nil
+		}
 		return fmt.Errorf("the backup repository: %w: its host can't be told, and a network on the node pins a range", errSendRefused)
 	}
-	return d.sendsTo(ctx, "the backup server "+h, h, ranges)
+	return d.sendsTo(ctx, "the backup server "+h, h, g)
 }

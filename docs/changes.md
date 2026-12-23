@@ -274,15 +274,22 @@ release you know. The whole story of a release is in
   gateway: its DNS resolvers, its backup targets' hosts and its registries'
   (one of your organisation's it can't resolve, or an `rclone:` target,
   refuses your pins there), and on a node of the box the control plane's
-  backup target. While a network on the node pins a range, the node sends
-  no pull, registry login or backup to an address inside it: such an app is
-  held back with that reason ("The node did not contact the registry ...").
+  backup target. The node sends no pull, registry login or backup to an
+  address inside the range of any app network on it, pinned or not: such an
+  app is held back with that reason ("The node did not contact the registry ...").
   The deploy then fails with that reason and `deploy` exits non-zero; pin
   another range, or none. Taking a pin away makes the network again, which
   restarts the app's containers on it once: say so to your person first.
 - A node holds back an app it can't apply, and applies the others: a pin it
-  refuses, or an image it can't have, fails that app's deploy alone, and the
-  app stays as it was, its containers `Not applied yet.` with the reason.
+  refuses, an image it can't have, a container it can't create or start, a
+  dependency not ready within 2 minutes or a rolled container that never
+  gets healthy fails that app's deploy alone, and the app is left as it is
+  (one that failed mid-way keeps the services updated before it; see "One
+  app a node can't apply" in install.md), its containers `Not applied yet.`
+  with the reason (a stop-first update's
+  old container is started again; that update is tried again only by a new
+  deploy). Each app is applied in its own turn: another app's wait never
+  holds yours.
   The node pulls images beside its apply: a deploy whose image is being
   pulled stays `deploying` with `Not applied yet. The node is pulling ...`
   (`deploy` prints it and keeps waiting), and is applied, or fails, once the

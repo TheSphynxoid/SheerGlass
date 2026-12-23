@@ -123,6 +123,20 @@ func TestPinNeverTakesWhatTheNodeReaches(t *testing.T) {
 	if err != nil || plans[0].refused != nil || plans[0].conflict.String() != "10.99.0.0/28" {
 		t.Errorf("kept: %+v, %v", plans, err)
 	}
+	// A pin made before the label, over what the node reaches, that the
+	// spec drops is made again, without it.
+	old := pinNet("sg-bb-evil-default", "aaaaaaaaaaaa3333", "10.99.0.0/28", nil)
+	f = &fakeEngine{networks: []network.Inspect{{Network: old.Network}}}
+	d = newDriverFor(t)
+	d.cli = f.client(t)
+	if plans, err = d.planNetworksFor(ctx, assignment(""), []network.Summary{old}); err != nil || !plans[0].recreate {
+		t.Errorf("an old pin over the backup host, dropped: %+v, %v; want it made again", plans, err)
+	}
+	// Not one clear of it.
+	clear := pinNet("sg-bb-evil-default", "aaaaaaaaaaaa4444", "10.98.0.0/28", nil)
+	if plans, err = d.planNetworksFor(ctx, assignment(""), []network.Summary{clear}); err != nil || plans[0].recreate {
+		t.Errorf("an old network clear of what the node reaches: %+v, %v; want it kept", plans, err)
+	}
 }
 
 func TestParseResolvConf(t *testing.T) {

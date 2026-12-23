@@ -44,9 +44,9 @@ import (
 // (pinsDropped), so that Docker gives it a range of its own choosing, and
 // the node gets its route back. A network made before the label, which
 // never says whether it was pinned, is made again without its pin once its
-// range overlaps an address of the node's own links or the control plane's
-// address (takesNodeLink); made again, it carries the label, so this
-// happens once.
+// range overlaps an address of the node's own links, the control plane's
+// address or what the node reaches (takesNodeLink); made again, it carries
+// the label, so this happens once.
 
 // labelPinned is the label a network made with a pinned subnet carries: its
 // pinned subnets, IPv4 then IPv6, "," between them, each "" when not pinned.
@@ -232,7 +232,8 @@ func ifaceName(s string) string {
 }
 
 // takesNodeLink reports whether n, a network made before labelPinned, has a
-// range over an address of the node's own links or the control plane's.
+// range over an address of the node's own links, the control plane's, or
+// one the node reaches (reached.go).
 // Only a pin can do that: Docker never chooses a range a link of the node
 // holds. A route alone does not count: one added after Docker chose the
 // range (a VPN's) would make again a network nobody pinned.
@@ -245,6 +246,14 @@ func takesNodeLink(n network.Network, u *nodeUses) bool {
 		}
 		for _, h := range u.host {
 			if h.Addr && h.Prefix.Overlaps(sub) {
+				return true
+			}
+		}
+		// What the node reaches through a gateway (its resolvers, backup
+		// hosts, registries): a range over one of those takes it from the
+		// node, and the send guard refuses it while the network is there.
+		for _, r := range u.reached {
+			if sub.Contains(r.addr) {
 				return true
 			}
 		}

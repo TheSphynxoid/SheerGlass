@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
@@ -78,6 +79,14 @@ type fakeEngine struct {
 	// startStatus, if set, answers container starts; netRemoveStatus
 	// network removals.
 	startStatus, netRemoveStatus int
+	// startFails, live, refuses the start of the containers it names that
+	// it created itself, as
+	// Docker refuses an entrypoint that isn't there; neverHealthy names
+	// containers whose health check never passes.
+	startFails, neverHealthy map[string]bool
+	// netIP, when valid, is the address a created container has on each
+	// network it is created on (for the agent's HTTP probe).
+	netIP netip.Addr
 	// listEntered, if set, is closed by the first container list, which
 	// then waits for release to be closed.
 	listEntered, release chan struct{}
@@ -205,6 +214,10 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 			w.WriteHeader(http.StatusOK)
 		case f.live && r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/"):
 			write(map[string]any{"ID": "exec-1", "Running": false, "ExitCode": 0})
+		case f.live && r.Method == http.MethodPost && strings.HasSuffix(p, "/start") && strings.HasPrefix(id, "new-") && find(id) >= 0 && f.startFails[containerName(f.containers[find(id)])]:
+			f.changes = append(f.changes, r.Method+" "+p)
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"message":"failed to create task for container: exec: \"/app/strat.sh\": stat /app/strat.sh: no such file or directory"}`))
 		case f.live && r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") &&
 			(strings.HasSuffix(p, "/start") || strings.HasSuffix(p, "/stop")) && f.startStatus == 0:
 			f.changes = append(f.changes, r.Method+" "+p)
@@ -279,8 +292,17 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				cid = "new-" + strconv.Itoa(f.nextID)
 				s := container.Summary{ID: cid, Names: []string{"/" + r.URL.Query().Get("name")}, Labels: cfg.Labels,
 					State: container.StateCreated, ImageID: "sha256:abc"}
+				if nc := body.NetworkingConfig; f.netIP.IsValid() && nc != nil {
+					s.NetworkSettings = &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{}}
+					for n := range nc.EndpointsConfig {
+						s.NetworkSettings.Networks[n] = &network.EndpointSettings{IPAddress: f.netIP}
+					}
+				}
 				if hc := cfg.Healthcheck; hc != nil && len(hc.Test) > 0 && hc.Test[0] != "NONE" {
 					s.Health = &container.HealthSummary{Status: container.Healthy}
+					if f.neverHealthy[r.URL.Query().Get("name")] {
+						s.Health.Status = container.Unhealthy
+					}
 				}
 				f.containers = append(f.containers, s)
 			}
