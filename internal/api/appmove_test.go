@@ -761,3 +761,36 @@ func TestMoveSettleOutlivesTheRequest(t *testing.T) {
 		t.Errorf("state %q after the client went: the settle ended with its context", res.State)
 	}
 }
+
+// From a web session, a move needs the proof of its person (needProof): the
+// app's secrets go with it into the other organisation, whose members then
+// read them. Its plan does not; a token is never asked.
+func TestMoveFromAWebSessionNeedsTheProof(t *testing.T) {
+	r := newMoveRig(t, nil)
+	ctx := context.Background()
+	now := r.svc.now()
+	for _, s := range []struct {
+		hash   string
+		proved bool
+	}{{"lapsed", false}, {"proved", true}} {
+		if err := r.st.PutSession(ctx, org, r.olga.ID, s.hash, now, now.Add(-time.Hour), now.Add(-time.Hour), s.proved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ui := r.op
+	ui.Source, ui.SessionHash = SourceUI, "lapsed"
+	p, err := r.svc.PlanMove(ctx, ui, "galerie", MoveRequest{To: "acme"})
+	if err != nil {
+		t.Fatalf("a plan from a lapsed session: %v", err)
+	}
+	if _, err := r.svc.MoveApp(ctx, ui, "galerie", MoveRequest{To: "acme", Plan: p.Digest}); !errors.Is(err, ErrProofNeeded) {
+		t.Fatalf("a move from a lapsed session = %v, want the proof asked for", err)
+	}
+	if !galerieSecretIn(t, r, org, "galerie") {
+		t.Fatal("the refused move moved the app")
+	}
+	ui.SessionHash = "proved"
+	if _, err := r.svc.MoveApp(ctx, ui, "galerie", MoveRequest{To: "acme", Plan: p.Digest}); err != nil {
+		t.Fatalf("a move from a proved session: %v", err)
+	}
+}

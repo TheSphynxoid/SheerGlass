@@ -30,10 +30,13 @@ import (
 // join token, operator invite, new operator, node grant and node key approval
 // (MintJoinToken, CreatePlatformInvite, SetOperator, GrantNode,
 // ApproveNodeKey); a webhook's signing secret (CreateChannel,
-// RotateWebhookSecret and the box's); and a new backup destination
-// (SaveSettings). It leaves an app's logs, and what an app's own code does,
-// to logs.read and deploy. docs/install.md lists both, and
-// TestProofDocMatchesCode keeps them to the code.
+// RotateWebhookSecret and the box's); a new backup destination
+// (SaveSettings); an operator's recovery of an account (UnlockAccount,
+// ResetTOTP); and a move into another organisation (MoveApp). It leaves an
+// app's logs, and what an app's own code does, to logs.read and deploy.
+// docs/install.md lists both: TestProofDocMatchesCode keeps them to the code
+// function by function, and internal/ui's TestProofDocMatchesRoutes route by
+// route.
 const SecretsProofFor = 15 * time.Minute
 
 // ErrProofNeeded is the refusal of a web session that proved its person

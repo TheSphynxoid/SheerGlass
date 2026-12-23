@@ -468,6 +468,7 @@ func (u *UI) movePage(w http.ResponseWriter, r *http.Request, q *request) {
 			break
 		}
 		m.Plan = movePlanView(plan, m.Targets, q.csrf())
+		m.Plan.Proved = u.proved(q)
 	case len(m.Targets) == 0:
 		m.Notice = &pages.Notice{Section: secApp, Message: "There is no organisation to move this app into: a move needs the operator flag and the owner role (app.move) here and in the other organisation."}
 	}
@@ -560,6 +561,10 @@ func (u *UI) moveApp(w http.ResponseWriter, r *http.Request, q *request) {
 			u.appRefused(w, r, q, app, "#app-move-notice", &api.ServiceError{Kind: api.KindInvalid, Message: moveUnderstand})
 			return
 		}
+	}
+	if err := u.proveTyped(r, q); err != nil {
+		u.appRefused(w, r, q, app, "#app-move-notice", err)
+		return
 	}
 	res, err := u.svc.MoveApp(ctx, u.actor(q), app, req)
 	if err != nil {

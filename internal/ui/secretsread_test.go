@@ -201,3 +201,33 @@ func TestJoinTokenAsksForTheProof(t *testing.T) {
 		t.Errorf("a join token with a code: %d %.300s", res.StatusCode, b)
 	}
 }
+
+// Past the proof, unlocking an account and resetting its authenticator ask
+// for a code on their confirmation, and take one typed with it.
+func TestAccountRecoveryAsksForTheProof(t *testing.T) {
+	f := newSecretsFixture(t)
+	f.ui.now = f.clock.Now
+	f.account(t, "vera", api.RoleViewer)
+	f.clock.mu.Lock()
+	f.clock.t = f.clock.t.Add(api.SecretsProofFor + time.Minute)
+	f.clock.mu.Unlock()
+	for _, action := range []string{"unlock", "reset-totp"} {
+		path := "/platform/accounts/vera/" + action
+		res := f.post(t, path, url.Values{"reason": {"ticket 4412"}})
+		if b := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(b, `name="code"`) {
+			t.Errorf("%s's confirmation past the proof has no field for a code: %d", action, res.StatusCode)
+		}
+		confirm := url.Values{"reason": {"ticket 4412"}, "confirm": {"yes"}}
+		res = f.post(t, path, confirm)
+		if b := body(t, res); res.StatusCode != http.StatusForbidden || !strings.Contains(b, "enter a code from your authenticator first") {
+			t.Errorf("%s past the proof: %d %.300s", action, res.StatusCode, b)
+		}
+		confirm.Set("code", totpAt(f.dana.Secret, f.clock.next()))
+		if res := f.post(t, path, confirm); res.StatusCode != http.StatusOK {
+			t.Errorf("%s with a code: %d %.300s", action, res.StatusCode, body(t, res))
+		}
+		f.clock.mu.Lock()
+		f.clock.t = f.clock.t.Add(api.SecretsProofFor + time.Minute)
+		f.clock.mu.Unlock()
+	}
+}
