@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
+
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
@@ -54,6 +56,46 @@ func TestCrashInAStopFirstUpdateOnTheEngine(t *testing.T) {
 		t.Errorf("held %q", rep.Held)
 	}
 	if left := d2.asides(); len(left) != 0 {
+		t.Errorf("record left: %+v", left)
+	}
+}
+
+// On a real engine: an agent dies with the new container started and the
+// old one set aside, and the service is then removed. The next apply
+// removes both, and never starts the old one.
+func TestRemovedServiceInAnUnfinishedUpdateOnTheEngine(t *testing.T) {
+	e := newEnv(t)
+	l := e.labels(resolve.LabelService, "web")
+	c := model.Container{Name: e.name("web"), Image: plainImage, Cmd: []string{"sleep", "3600"},
+		Labels: l, CPUs: 0.25, MemoryMB: 32, ConfigHash: "s1", StopGrace: time.Second, Update: model.UpdateStopFirst}
+	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}}); err != nil {
+		t.Fatal(err)
+	}
+	next := c
+	next.Labels = maps.Clone(l)
+	next.ConfigHash = "s2"
+	e.d.crashHook = func(s string) bool { return s == "started" }
+	e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{next}})
+	if len(e.d.asides()) != 1 {
+		t.Fatalf("no update under way after the crash: %+v", e.d.asides())
+	}
+	e.d.crashHook = nil
+	other := model.Container{Name: e.name("other"), Image: plainImage, Cmd: []string{"sleep", "3600"},
+		Labels: e.labels(resolve.LabelService, "other"), CPUs: 0.25, MemoryMB: 32, ConfigHash: "o1"}
+	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{other}}); err != nil {
+		t.Fatalf("apply without the service: %v", err)
+	}
+	list, err := e.d.cli.ContainerList(e.ctx, client.ContainerListOptions{All: true,
+		Filters: make(client.Filters).Add("label", testLabel+"="+e.id)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list.Items {
+		if n := containerName(s); n != other.Name {
+			t.Errorf("left %s (%s)", n, s.State)
+		}
+	}
+	if left := e.d.asides(); len(left) != 0 {
 		t.Errorf("record left: %+v", left)
 	}
 }

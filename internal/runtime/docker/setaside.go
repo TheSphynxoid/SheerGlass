@@ -10,6 +10,8 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
+
+	"github.com/TheSphynxoid/sheerglass/internal/model"
 )
 
 // A stop-first update of a running container sets the old one aside
@@ -26,11 +28,18 @@ import (
 //   - no container has the name: the old one takes it back and starts;
 //   - the new container has it, running and healthy (or running, with no
 //     check): the old one is removed;
-//   - the new one has it, its first check still under way: both are left
-//     as they are, until asideWait from the record; the agent is woken;
+//   - the new one has it, running and not ready yet by its check (Docker's,
+//     or the agent's HTTP probe): both are left as they are, until
+//     asideWait from the record; the agent is woken;
 //   - the new one has it otherwise (stopped, unhealthy, still starting
 //     past asideWait): it is removed, then the old one takes the name back
 //     and starts, and the update is not tried again for that deploy.
+//
+// A container the assignment no longer names (its app or service removed)
+// is settled by removing both, never starting the old one (dropAside). An
+// update settles in its own turn (replaceStopFirst waits for the new
+// container); a record is left only by an agent that died, or stopped,
+// mid-way.
 //
 // The old container never starts while the new one exists, and is never
 // removed before the new one is confirmed. A record whose old container is
@@ -86,6 +95,24 @@ func (d *Driver) clearAside(name string) {
 	d.saveRecord()
 }
 
+// asidePending is the reason of a container whose update is under way, its
+// new container not confirmed yet (after an agent restarted mid-way): its
+// app waits, held as it is, and its deploy stays open.
+const asidePending = "the new container of its update is not confirmed ready yet"
+
+// asideUndone is the reason of a container whose update was undone after
+// an agent restarted mid-way: the new container did not get ready.
+const asideUndone = "the new container did not get ready after its update; the old container was started again"
+
+// asideNames is the names of the updates under way.
+func (d *Driver) asideNames() map[string]bool {
+	out := map[string]bool{}
+	for _, r := range d.asides() {
+		out[r.Name] = true
+	}
+	return out
+}
+
 // asides is the updates under way, in name order.
 func (d *Driver) asides() []asideRecord {
 	d.own.mu.Lock()
@@ -116,9 +143,30 @@ func (d *Driver) wakeAfter(dt time.Duration) {
 	j.mu.Unlock()
 }
 
-// recoverAside settles each recorded update under way, as above.
-func (d *Driver) recoverAside(ctx context.Context, event func(string, ...any)) {
+// recoverAside settles each recorded update under way, as above, cs being
+// the assignment applied: a container it no longer names is removed, its
+// old one and its new one, never started. A new container is checked as
+// the update checks it (readyRef), its HTTP check taken from cs.
+func (d *Driver) recoverAside(ctx context.Context, cs []model.Container, event func(string, ...any)) {
+	byName := map[string]model.Container{}
+	for _, c := range cs {
+		byName[c.Name] = c
+	}
 	for _, r := range d.asides() {
+		c, wanted := byName[r.Name]
+		if !wanted {
+			if err := d.dropAside(ctx, r, event); err != nil {
+				event("the update of container %s, whose old container is set aside as %s, could not be settled yet: %v", r.Name, r.Aside, err)
+			}
+			continue
+		}
+		if h := c.Health; h != nil && h.HTTPPath != "" && len(h.Cmd) == 0 && len(c.Networks) > 0 {
+			d.mu.Lock()
+			if _, ok := d.checks[c.Name]; !ok {
+				d.checks[c.Name] = httpCheck{network: c.Networks[0], path: h.HTTPPath, port: h.Port}
+			}
+			d.mu.Unlock()
+		}
 		if err := d.settleAside(ctx, r, event); err != nil {
 			event("the update of container %s, whose old container is set aside as %s, could not be settled yet: %v", r.Name, r.Aside, err)
 		}
@@ -156,7 +204,11 @@ func (d *Driver) settleAside(ctx context.Context, r asideRecord, event func(stri
 		}
 	default:
 		ok, _, rerr := d.readyRef(ctx, cur.Container.ID, r.Name, false)
-		if rerr == nil && ok {
+		if rerr != nil {
+			// Not known: nothing changes until it is.
+			return fmt.Errorf("check the new container: %w", rerr)
+		}
+		if ok {
 			if err := d.remove(ctx, r.OldID, 0); err != nil {
 				return fmt.Errorf("remove the old container: %w", err)
 			}
@@ -164,9 +216,10 @@ func (d *Driver) settleAside(ctx context.Context, r asideRecord, event func(stri
 			event("removed container %s, set aside by the update of %s", r.Aside, r.Name)
 			return nil
 		}
+		// Running and not ready yet, by its check, whichever it is: it has
+		// its time.
 		st := cur.Container.State
-		starting := rerr == nil && st != nil && st.Running && st.Health != nil && st.Health.Status == "starting"
-		if starting && d.clk().Now().Before(r.At.Add(d.asideWait())) {
+		if st != nil && st.Running && d.clk().Now().Before(r.At.Add(d.asideWait())) {
 			d.wakeAfter(asideCheck)
 			return nil
 		}
@@ -177,9 +230,32 @@ func (d *Driver) settleAside(ctx context.Context, r asideRecord, event func(stri
 		if err := d.restartOld(ctx, r, true); err != nil {
 			return err
 		}
-		d.noteFailed(r.Name, r.Key, "the new container did not get ready after its update; the old container was started again", true)
+		d.noteFailed(r.Name, r.Key, asideUndone, true)
 		event("container %s: the new container did not get ready; the old container was started again", r.Name)
 	}
+	return nil
+}
+
+// dropAside removes what the update r left of a container the assignment
+// no longer names: the new container (one of the update's: not the old
+// one) and the old one, which is never started.
+func (d *Driver) dropAside(ctx context.Context, r asideRecord, event func(string, ...any)) error {
+	cur, err := d.cli.ContainerInspect(ctx, r.Name, client.ContainerInspectOptions{})
+	switch {
+	case cerrdefs.IsNotFound(err):
+	case err != nil:
+		return fmt.Errorf("inspect %s: %w", r.Name, err)
+	case cur.Container.ID != r.OldID && cur.Container.Config != nil && isManaged(cur.Container.Config.Labels, d.Selector):
+		if err := d.remove(ctx, cur.Container.ID, 0); err != nil {
+			return fmt.Errorf("remove the new container: %w", err)
+		}
+		event("removed container %s (not in the assignment)", r.Name)
+	}
+	if _, err := d.removeContainer(ctx, r.OldID); err != nil && !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("remove the old container: %w", err)
+	}
+	d.clearAside(r.Name)
+	event("removed container %s, set aside by an update of %s (not in the assignment)", r.Aside, r.Name)
 	return nil
 }
 

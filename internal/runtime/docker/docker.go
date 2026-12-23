@@ -233,7 +233,10 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// recorded before anything is listed.
 	d.noteAssignment(cs)
 	// A stop-first update an agent died in is settled first (setaside.go).
-	d.recoverAside(ctx, event)
+	d.recoverAside(ctx, cs, event)
+	// An update still under way (its new container not confirmed): its app
+	// waits as it is, and its deploy stays open.
+	pendingAside := d.asideNames()
 	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return fmt.Errorf("list containers: %w", err)
@@ -285,6 +288,11 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 			if slices.Contains(c.Networks, p.spec.Name) && !(isPlatform(c) && !isPlatformNet(p.spec)) {
 				hold.add(c, p.refused.Error())
 			}
+		}
+	}
+	for _, c := range cs {
+		if pendingAside[c.Name] {
+			hold.wait(c, asidePending)
 		}
 	}
 	cs = platformOffRefused(cs, plans, nets.Items)

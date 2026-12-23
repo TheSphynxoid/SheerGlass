@@ -312,12 +312,24 @@ func (d *Driver) replaceStopFirst(ctx context.Context, c model.Container, ex con
 	if d.crashAt("started") {
 		return errCrash
 	}
-	// The old container goes once the new one is confirmed: running, and
-	// healthy if it has a check. One not ready yet is decided on by a later
-	// apply (recoverAside), which the agent is woken for.
-	if ok, _, rerr := d.readyRef(ctx, id, c.Name, false); rerr != nil || !ok {
-		d.wakeAfter(asideCheck)
-		return nil
+	// The old container goes once the new one is confirmed, in this turn:
+	// running, and ready by its check (Docker's, or the agent's HTTP probe),
+	// within the bound a roll waits. One that isn't is removed, and the old
+	// one starts again.
+	if err := d.waitConfirmed(ctx, id, c.Name, d.firstCheckWait(c.Health)); err != nil {
+		if ctx.Err() != nil {
+			// The agent stops: the record settles it at the next apply.
+			return &containerErr{c.Name, err}
+		}
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second+stopGrace(c))
+		_, rerr := d.removeContainer(uctx, id)
+		cancel()
+		if rerr != nil && !cerrdefs.IsNotFound(rerr) {
+			return &containerErr{c.Name, fmt.Errorf("new container: %w; it could not be removed, the old one stays stopped as %s for now", err, aside)}
+		}
+		err = fmt.Errorf("new container: %w; %s", err, d.putBack(ctx, ex.ID, c.Name, true))
+		d.clearAside(c.Name)
+		return &containerErr{c.Name, err}
 	}
 	if err := d.remove(ctx, ex.ID, 0); err != nil {
 		event("the old container of %s, set aside as %s, was not removed: %v", c.Name, aside, err)
@@ -328,6 +340,37 @@ func (d *Driver) replaceStopFirst(ctx context.Context, c model.Container, ex con
 	}
 	d.clearAside(c.Name)
 	return nil
+}
+
+// waitConfirmed waits, up to wait by the driver's clock, until container id
+// runs and is ready by the check registered under checkName (readyRef:
+// Docker's health, or the agent's HTTP probe; running, without either).
+func (d *Driver) waitConfirmed(ctx context.Context, id, checkName string, wait time.Duration) error {
+	poll := d.PollEvery
+	if poll <= 0 {
+		poll = 500 * time.Millisecond
+	}
+	clk := d.clk()
+	deadline := clk.Now().Add(wait)
+	for {
+		ok, state, err := d.readyRef(ctx, id, checkName, false)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		if clk.Now().After(deadline) {
+			return fmt.Errorf("not healthy after %v (%s)", wait, state)
+		}
+		t := clk.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return fmt.Errorf("not healthy (%s): %w", state, ctx.Err())
+		case <-t.C():
+		}
+	}
 }
 
 // setsAside reports whether st replaces a running container stop-first,

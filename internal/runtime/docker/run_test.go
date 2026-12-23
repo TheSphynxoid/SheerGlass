@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
@@ -83,6 +84,9 @@ type fakeEngine struct {
 	// Docker refuses an entrypoint that isn't there; neverHealthy names
 	// containers whose health check never passes.
 	startFails, neverHealthy map[string]bool
+	// netIP, when valid, is the address a created container has on each
+	// network it is created on (for the agent's HTTP probe).
+	netIP netip.Addr
 	// listEntered, if set, is closed by the first container list, which
 	// then waits for release to be closed.
 	listEntered, release chan struct{}
@@ -288,6 +292,12 @@ func (f *fakeEngine) client(t *testing.T) *client.Client {
 				cid = "new-" + strconv.Itoa(f.nextID)
 				s := container.Summary{ID: cid, Names: []string{"/" + r.URL.Query().Get("name")}, Labels: cfg.Labels,
 					State: container.StateCreated, ImageID: "sha256:abc"}
+				if nc := body.NetworkingConfig; f.netIP.IsValid() && nc != nil {
+					s.NetworkSettings = &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{}}
+					for n := range nc.EndpointsConfig {
+						s.NetworkSettings.Networks[n] = &network.EndpointSettings{IPAddress: f.netIP}
+					}
+				}
 				if hc := cfg.Healthcheck; hc != nil && len(hc.Test) > 0 && hc.Test[0] != "NONE" {
 					s.Health = &container.HealthSummary{Status: container.Healthy}
 					if f.neverHealthy[r.URL.Query().Get("name")] {

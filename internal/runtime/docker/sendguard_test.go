@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -104,5 +105,21 @@ func TestUnlabelledNetworksAreGuarded(t *testing.T) {
 	d.notePins([]netPlan{{spec: model.NetworkSpec{Name: old.Name, IPv4Subnet: "10.99.0.0/28"}, existing: &old}})
 	if err := d.RepoOK(ctx, "rclone:remote:path"); !errors.Is(err, errSendRefused) {
 		t.Errorf("an old pin, can't be told: %v", err)
+	}
+}
+
+// A network's own gateway is the node's address on that network, not an
+// app's: a target there (a store on the node itself) is not refused, though
+// every other address of the range is.
+func TestGatewayOfANetworkIsTheNode(t *testing.T) {
+	ctx := context.Background()
+	n := pinNet("sg-aa-shop-default", "net-aa-shop-0123456789", "172.18.0.0/16", map[string]string{labelPinned: ","})
+	n.IPAM.Config[0].Gateway = netip.MustParseAddr("172.18.0.1")
+	d, _ := reachDriver(t, nil, network.Inspect{Network: n.Network})
+	if err := d.RepoOK(ctx, "rest:http://172.18.0.1:8000/r"); err != nil {
+		t.Errorf("the gateway: %v", err)
+	}
+	if err := d.RepoOK(ctx, "rest:http://172.18.0.7:8000/r"); !errors.Is(err, errSendRefused) {
+		t.Errorf("an app's address: %v", err)
 	}
 }
