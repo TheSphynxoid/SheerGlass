@@ -547,11 +547,12 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// kept container is picked up by the program watching it, in the
 	// directory it mounts. A rolled container's are written by the roll, to
 	// a directory of the new container's own, so the old one never sees
-	// them.
+	// them; so are those of a stop-first update of a running container,
+	// whose old one may be started again (replaceStopFirst).
 	for i, c := range cs {
 		fset, ok := files[c.Name]
 		st := steps[i]
-		if !ok || st.roll || st.held && !keepsServing(c, st) {
+		if !ok || st.roll || setsAside(st) || st.held && !keepsServing(c, st) {
 			continue
 		}
 		if st.held {

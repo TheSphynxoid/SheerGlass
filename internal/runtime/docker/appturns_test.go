@@ -2,6 +2,8 @@ package docker
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 
 	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -227,5 +230,49 @@ func TestAppHeldInItsTurnKeepsItsRoute(t *testing.T) {
 	got := routesOn(t, root)
 	if got["shop.example.net"] != shop.Name+":80" || got["crm.example.net"] != crm.Name+":9000" {
 		t.Errorf("routes %v: want the held shop on its old port, crm on its new one", got)
+	}
+}
+
+// A stop-first update's new files go to a directory of the new
+// container's own: the old container, started again when its replacement
+// can't start, reads the files it ran with.
+func TestPutBackContainerKeepsItsFiles(t *testing.T) {
+	root := t.TempDir()
+	shop, shopRunning := holdApp("erin", "shop", "web", "shop:1")
+	shop.Labels = mapsClone(shop.Labels)
+	shop.ConfigHash, shop.Labels[resolve.LabelConfigHash] = "h-new", "h-new"
+	shop.Files = []model.File{{Path: "/etc/shop/shop.conf", Content: []byte("port 8080\n"), Mode: 0o644}}
+	dir := filepath.Join(root, "platform", shop.Name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "shop.conf"), []byte("port 80\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeEngine{images: true, live: true, containers: []container.Summary{shopRunning},
+		networks:   []network.Inspect{holdNet("erin", "shop", ",")},
+		mounts:     map[string][]mount.Mount{shopRunning.ID: {{Type: mount.TypeBind, Source: dir, Target: "/etc/shop"}}},
+		startFails: map[string]bool{shop.Name: true}}
+	d := newDriver(f.client(t), root)
+	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}}, Containers: []model.Container{shop}}
+	rep, err := d.Apply(context.Background(), a)
+	if err != nil || rep.Held[shop.Name] == "" {
+		t.Fatalf("apply: %v, held %q", err, rep.Held)
+	}
+	if id, st := f.stateOf(shop.Name); id != shopRunning.ID || st != container.StateRunning {
+		t.Errorf("erin's shop is %s %q, want its old container running", id, st)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "shop.conf")); err != nil || string(b) != "port 80\n" {
+		t.Errorf("the old container's file is %q (%v), want what it ran with", b, err)
+	}
+	created := func() []client.ContainerCreateOptions {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return slices.Clone(f.created)
+	}()
+	if len(created) != 1 || created[0].HostConfig == nil || !slices.ContainsFunc(created[0].HostConfig.Mounts, func(m mount.Mount) bool {
+		return strings.HasPrefix(m.Source, dir+"@") && m.Target == "/etc/shop"
+	}) {
+		t.Errorf("the new container did not mount a directory of its own: %+v", created)
 	}
 }

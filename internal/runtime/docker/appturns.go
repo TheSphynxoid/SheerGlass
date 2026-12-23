@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -237,10 +238,16 @@ func (d *Driver) replaceStopFirst(ctx context.Context, c model.Container, ex con
 	if _, err := d.cli.ContainerStop(ctx, ex.ID, opts); err != nil && !cerrdefs.IsNotFound(err) {
 		return &containerErr{c.Name, fmt.Errorf("stop: %w", err)}
 	}
-	aside := c.Name + "-old-" + rollSuffix()
+	suffix := rollSuffix()
+	aside := c.Name + "-old-" + suffix
 	if _, err := d.cli.ContainerRename(ctx, ex.ID, client.ContainerRenameOptions{NewName: aside}); err != nil {
 		if cerrdefs.IsNotFound(err) {
 			// Gone meanwhile (with a network made again): nothing to put back.
+			if files.dir != "" {
+				if _, err := writeFiles(c, files); err != nil {
+					return &containerErr{c.Name, err}
+				}
+			}
 			if _, err := d.create(ctx, c, dirs, files, 0); err != nil {
 				return &containerErr{c.Name, err}
 			}
@@ -249,8 +256,21 @@ func (d *Driver) replaceStopFirst(ctx context.Context, c model.Container, ex con
 		why := fmt.Errorf("set the old container aside: %w", err)
 		return &containerErr{c.Name, fmt.Errorf("%w; %s", why, d.putBack(ctx, ex.ID, c.Name, false))}
 	}
+	// The new container's files go to a directory of its own: the old
+	// one, should it start again, reads its own (sweepFiles removes what
+	// nothing mounts).
+	files = files.rollDir(suffix)
+	if files.dir != "" {
+		if _, err := writeFiles(c, files); err != nil {
+			os.RemoveAll(files.dir)
+			return &containerErr{c.Name, fmt.Errorf("%w; %s", err, d.putBack(ctx, ex.ID, c.Name, true))}
+		}
+	}
 	id, err := d.create(ctx, c, dirs, files, 0)
 	if err != nil {
+		if files.dir != "" {
+			defer os.RemoveAll(files.dir)
+		}
 		if id != "" {
 			uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			if _, rerr := d.removeContainer(uctx, id); rerr != nil && !cerrdefs.IsNotFound(rerr) {
@@ -265,6 +285,13 @@ func (d *Driver) replaceStopFirst(ctx context.Context, c model.Container, ex con
 		event("the old container of %s, set aside as %s, was not removed: %v", c.Name, aside, err)
 	}
 	return nil
+}
+
+// setsAside reports whether st replaces a running container stop-first,
+// setting the old one aside (replaceStopFirst): its files are written by
+// the replace, to a directory of the new container's own.
+func setsAside(st step) bool {
+	return st.act == actRecreate && !st.roll && !st.held && st.ex != nil && st.ex.State == container.StateRunning
 }
 
 // putBack starts the container id, stopped for a replace that failed,
