@@ -401,3 +401,24 @@ func TestDeleteAllCountsPerOrganisation(t *testing.T) {
 		}
 	}
 }
+
+// A session a sign-in made has proved its person now; one Create made (a
+// switch of organisation) has not.
+func TestSignedInIsProved(t *testing.T) {
+	s, _, _, c := newStore(t)
+	ctx := context.Background()
+	signed, err := s.SignedIn(ctx, org, "acc-dana", "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	switched, err := s.Create(ctx, org, "acc-dana", "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess, err := s.Lookup(ctx, signed); err != nil || !sess.ProvedAt.Equal(c.now()) {
+		t.Errorf("signed-in session = %+v, %v; want proved at %s", sess, err, c.now())
+	}
+	if sess, err := s.Lookup(ctx, switched); err != nil || !sess.ProvedAt.IsZero() {
+		t.Errorf("switched session = %+v, %v; want never proved", sess, err)
+	}
+}

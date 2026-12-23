@@ -60,7 +60,7 @@ func newSessionWorld(t *testing.T) sessionWorld {
 	for _, r := range []struct{ org, account, h string }{
 		{"org-a", ann.ID, w.annA}, {"org-b", ann.ID, w.annB}, {"org-b", bob.ID, w.bobB},
 	} {
-		if err := s.PutSession(ctx, r.org, r.account, r.h, w.now, w.now.Add(-time.Hour), w.now.Add(-time.Hour)); err != nil {
+		if err := s.PutSession(ctx, r.org, r.account, r.h, w.now, w.now.Add(-time.Hour), w.now.Add(-time.Hour), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -106,7 +106,7 @@ func TestPutSessionSweeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	later := w.now.Add(time.Minute)
-	if err := w.s.PutSession(ctx, "org-a", w.bob.ID, "hash-new", later, w.now.Add(-time.Hour), w.now.Add(-2*time.Hour)); err != nil {
+	if err := w.s.PutSession(ctx, "org-a", w.bob.ID, "hash-new", later, w.now.Add(-time.Hour), w.now.Add(-2*time.Hour), false); err != nil {
 		t.Fatal(err)
 	}
 	if w.has(t, w.annA) || w.has(t, w.bobB) {

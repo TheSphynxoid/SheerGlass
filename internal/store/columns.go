@@ -126,7 +126,7 @@ var columnGroups = []columnGroup{
 		notify_state.pending_since notify_state.last_sent_at oauth_clients.created_at oauth_codes.expires_at oauth_codes.last_poll
 		objects.created_at orgs.created_at overrides.at refresh_tokens.created_at refresh_tokens.used_at role_bindings.created_at
 		roles.created_at runs.created_at runs.fetched_at runs.started_at runs.finished_at schema_migrations.applied_at secrets.set_at
-		sessions.created_at sessions.last_seen sessions.reauth_at settings.updated_at specs.created_at volume_usage.at`},
+		sessions.created_at sessions.last_seen sessions.proved_at sessions.reauth_at settings.updated_at specs.created_at volume_usage.at`},
 	{KindPublic, "a count, a size, a number of a version or a step, or a time span", `
 		accounts.totp_last_step accounts.failures accounts.sessions_ended app_fragments.generation approval_holds.target_gen apps.rename_gen
 		assignments.generation at_rest.scrub_attempts audit.digest_version backup_runs.size_bytes cleanup_runs.freed_bytes

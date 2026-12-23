@@ -891,10 +891,10 @@ func (s *Store) SessionReauth(ctx context.Context, sessionHash string) (time.Tim
 }
 
 // SetReauth records when the session whose stored (hashed) id is
-// sessionHash last proved its person's authenticator; ErrNotFound if there
-// is no such session.
+// sessionHash last proved its person's authenticator, which proves its person
+// too (proved_at); ErrNotFound if there is no such session.
 func (s *Store) SetReauth(ctx context.Context, sessionHash string, at time.Time) error {
-	n, err := s.execCount(ctx, `UPDATE sessions SET reauth_at=? WHERE id_hash=?`, ts(at), sessionHash)
+	n, err := s.execCount(ctx, `UPDATE sessions SET reauth_at=?, proved_at=? WHERE id_hash=?`, ts(at), ts(at), sessionHash)
 	if err != nil {
 		return err
 	}
