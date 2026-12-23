@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/TheSphynxoid/sheerglass/internal/audit"
+	"github.com/TheSphynxoid/sheerglass/internal/backup"
 	"github.com/TheSphynxoid/sheerglass/internal/config"
 	"github.com/TheSphynxoid/sheerglass/internal/hostname"
 	"github.com/TheSphynxoid/sheerglass/internal/ingress"
@@ -47,6 +48,32 @@ type platform struct {
 	// direct is the public entry in direct mode: sg-caddypublic and its
 	// volume join the ingress node's assignment; nil in every other mode.
 	direct *ingress.DirectEntry
+	// box is the nodes granted to the default organisation, where the
+	// control plane may share the machine; reaches is what the control
+	// plane reaches beyond it that no pin there may take
+	// (model.Assignment.Reaches).
+	box     map[string]bool
+	reaches []model.Reach
+}
+
+// selfReaches is what the control plane reaches beyond the box under
+// snap, the default organisation's settings: the host of its own backup
+// target (backup.self_target), as a Reach with no Host when it can't be
+// told. A local repository reaches nothing.
+func (s *Service) selfReaches(snap *settings.Snapshot) []model.Reach {
+	t, ok := backup.SelfTargetConf(snap.Backup)
+	if !ok {
+		return nil
+	}
+	const what = "the control plane's backup target"
+	h, known := backup.RepoHost(t.Repo, s.getenv)
+	switch {
+	case !known:
+		return []model.Reach{{What: what}}
+	case h == "":
+		return nil
+	}
+	return []model.Reach{{Host: h, What: what}}
 }
 
 // publicEntry is the tunnel-mode public entry of snap: its hostname and the

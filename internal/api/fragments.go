@@ -347,8 +347,13 @@ func (s *Service) boxPlatform(ctx context.Context, snap *settings.Snapshot) (*pl
 	if err != nil {
 		return nil, err
 	}
+	box := map[string]bool{}
+	for _, n := range nodes {
+		box[n.ID] = true
+	}
 	return &platform{org: def, conf: snap.Ingress, nodeID: ingNode, token: token,
-		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct}, nil
+		telemetry: telemetryNode(snap, nodes), public: pub, direct: direct,
+		box: box, reaches: s.selfReaches(snap)}, nil
 }
 
 // boxNodes is the nodes granted to the default organisation: the only ones
@@ -613,6 +618,11 @@ func (s *Service) compose(ctx context.Context, tx *store.Store, nodeID string, i
 		kept.specs = nil
 	}
 	plat := in.box
+	if plat != nil && plat.box[nodeID] {
+		// The control plane may share its machine: no pin there takes what
+		// it reaches.
+		out.Reaches = plat.reaches
+	}
 	if plat != nil && plat.nodeID == nodeID {
 		// An organisation with no fragment on the node has no route there.
 		var hosted []hostedRoute

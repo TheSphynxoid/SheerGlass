@@ -98,6 +98,9 @@ type watchState struct {
 	// applying is, per node, since when every pass found it at work
 	// (nodeApplies).
 	applying map[string]time.Time
+	// busy is, per node, its streak of work (nodeApplies): what applyStuck
+	// counts, across the short breaks between applies.
+	busy map[string]*workStreak
 	// certFailing is set after a failed certificate check was logged, so a
 	// box whose entry is down logs it once, until a check succeeds.
 	certFailing bool
@@ -353,7 +356,7 @@ func (s *Service) nodeWorks(ctx context.Context, n store.Node, now time.Time) (b
 }
 
 // applyStuckBody is node.apply_stuck's text.
-const applyStuckBody = "The node has been applying its assignment for over 90 minutes, and polls meanwhile: deploys, runs and backups " +
+const applyStuckBody = "The node has spent 90 minutes applying its assignment, with no break of 15 minutes, and polls meanwhile: deploys, runs and backups " +
 	"of every organisation on it wait until it is done. A pull that makes no progress is given up on its own. If this goes on, " +
 	"an operator reads the agent's journal on the node (journalctl -u sheerglass-agent) and restarts the agent " +
 	"(sudo systemctl restart sheerglass-agent), which keeps every container that is as it should be."

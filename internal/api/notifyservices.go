@@ -108,6 +108,10 @@ const (
 	// node polls meanwhile, so it is not down; its organisations' deploys,
 	// runs and backups there wait.
 	applyStuckAfter = 90 * time.Minute
+	// applyStuckBreak is the break between two applies that ends a streak
+	// of work: shorter ones do not, so a node whose every apply ends, but
+	// that applies again soon after for long, is found stuck too.
+	applyStuckBreak = 15 * time.Minute
 	// failedHoldMax is how long after it failed a deployment holds back its
 	// down containers' service.down. It is deploy.failed's window: a second
 	// failure within it is not sent, so what it took down must be.
@@ -174,6 +178,7 @@ func (s *Service) watchServices(ctx context.Context, now time.Time) error {
 	for _, n := range nodes {
 		if !nodeOnline(n, now) {
 			delete(s.watch.applying, n.ID)
+			delete(s.watch.busy, n.ID)
 			continue // offline: node.down speaks for it
 		}
 		// On every pass, whatever its report is good for: it counts how long
@@ -247,8 +252,10 @@ func (s *Service) nodeApplies(ctx context.Context, n store.Node, now time.Time) 
 	}
 	if _, applying := s.follow.alive(nodeKey(n.ID)); !works && !applying {
 		delete(s.watch.applying, n.ID)
+		s.noteWork(n.ID, false, now)
 		return false, nil
 	}
+	s.noteWork(n.ID, true, now)
 	since, ok := s.watch.applying[n.ID]
 	if !ok || since.After(now) {
 		if s.watch.applying == nil {
@@ -260,12 +267,57 @@ func (s *Service) nodeApplies(ctx context.Context, n store.Node, now time.Time) 
 	return now.Sub(since) < applyHoldMax, nil
 }
 
-// applyStuck reports whether node nodeID has been at work without a break
-// for applyStuckAfter at now, as the last service watch found it
-// (nodeApplies).
+// workStreak is a node's work with no break of applyStuckBreak: how long
+// the passes found it at work, the last pass that did, and whether the
+// last pass did.
+type workStreak struct {
+	work     time.Duration
+	lastWork time.Time
+	lastPass time.Time
+	working  bool
+}
+
+// noteWork notes a pass at now that found node nodeID at work or not.
+func (s *Service) noteWork(nodeID string, working bool, now time.Time) {
+	st := s.watch.busy[nodeID]
+	if !working {
+		if st == nil {
+			return
+		}
+		if now.Sub(st.lastWork) >= applyStuckBreak {
+			delete(s.watch.busy, nodeID)
+			return
+		}
+		st.working, st.lastPass = false, now
+		return
+	}
+	// Two passes that found it at work count the time between them, however
+	// long: no pass found a break there.
+	if st == nil || now.Before(st.lastPass) || !st.working && now.Sub(st.lastWork) >= applyStuckBreak {
+		st = &workStreak{}
+		if s.watch.busy == nil {
+			s.watch.busy = map[string]*workStreak{}
+		}
+		s.watch.busy[nodeID] = st
+	} else if st.working {
+		st.work += now.Sub(st.lastPass)
+	}
+	st.working, st.lastWork, st.lastPass = true, now, now
+}
+
+// applyStuck reports whether node nodeID, as the last service watch found
+// it, has been at work for applyStuckAfter at now, its applies' short
+// breaks aside (noteWork).
 func (s *Service) applyStuck(nodeID string, now time.Time) bool {
-	since, ok := s.watch.applying[nodeID]
-	return ok && now.Sub(since) >= applyStuckAfter
+	st := s.watch.busy[nodeID]
+	if st == nil {
+		return false
+	}
+	work := st.work
+	if st.working && now.After(st.lastPass) {
+		work += now.Sub(st.lastPass) // it is at work still, as last found
+	}
+	return work >= applyStuckAfter
 }
 
 // serviceIncidents are the kinds closeGoneServices closes.
