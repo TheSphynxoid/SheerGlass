@@ -394,33 +394,30 @@ func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string
 // PlatformAudit lists the platform log filtered by q. It needs
 // PermOperator. The read is itself recorded there, after the listing, as
 // platform.audit.read.
+//
+// With q.more set, it also says there whether entries follow the page,
+// before the read is audited: a reader paging through the log never chases
+// the entries its own reads add.
 func (s *Service) PlatformAudit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
-	es, _, err := s.platformAuditPage(ctx, a, q)
-	return es, err
-}
-
-// platformAuditPage is PlatformAudit, and whether entries follow the page.
-// That is told before the read is audited: a reader paging through the log
-// never chases the entries its own reads add.
-func (s *Service) platformAuditPage(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, bool, error) {
 	ctx = a.with(ctx)
 	if err := needOperator(a); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	sc := s.systemScope(platformOrg)
 	es, err := s.auditList(ctx, sc, q)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	more, err := auditMore(es, q, func(q AuditQuery) ([]AuditEntry, error) { return s.auditList(ctx, sc, q) })
-	if err != nil {
-		return nil, false, err
+	if q.more != nil {
+		if *q.more, err = auditMore(es, q, func(q AuditQuery) ([]AuditEntry, error) { return s.auditList(ctx, sc, q) }); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.audit.read", Target: platformOrg,
 		Data: map[string]any{"method": "PlatformAudit", "action": q.Action}}); err != nil {
-		return nil, false, fmt.Errorf("api: platform audit: %w", err)
+		return nil, fmt.Errorf("api: platform audit: %w", err)
 	}
-	return es, more, nil
+	return es, nil
 }
 
 // The HTTP handlers of the platform routes.
@@ -518,7 +515,9 @@ func (s *Server) handlePlatformAudit(w http.ResponseWriter, r *http.Request, p p
 		return
 	}
 	aq.Limit = auditPage(aq.Limit)
-	es, more, err := s.platformAuditPage(r.Context(), p.as(r.Context()), aq)
+	var more bool
+	aq.more = &more
+	es, err := s.PlatformAudit(r.Context(), p.as(r.Context()), aq)
 	if err != nil {
 		serviceError(w, err)
 		return

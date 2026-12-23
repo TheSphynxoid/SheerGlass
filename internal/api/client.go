@@ -691,6 +691,8 @@ type AuditQuery struct {
 	Before                             int64
 	After                              int64 // only entries after this seq (the next page, oldest first)
 	Verify                             bool  // also check the hash chain
+
+	more *bool // set, the server's PlatformAudit says there whether entries follow
 }
 
 // AuditList lists the audit log, filtered by q. With no limit it reads every

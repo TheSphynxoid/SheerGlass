@@ -178,9 +178,9 @@ var systemScopeCallers = map[string]string{
 	"Service.mailServer":   "the mail server's password is the organisation's _platform secret (SMTP_PASSWORD), read for the box's own notification mail",
 
 	// The organisation's own audit entries, which carry no app id.
-	"Service.lastWriter":        "the DNS listing names the app that last wrote a record, from the organisation's dns.change entries, which carry no app id",
-	"Service.recordUnchecked":   "the legacy backfill's own marker entries, read so each is written once",
-	"Service.platformAuditPage": "the operator reads the platform organisation's log (an operator route; the method checks the operator)",
+	"Service.lastWriter":      "the DNS listing names the app that last wrote a record, from the organisation's dns.change entries, which carry no app id",
+	"Service.recordUnchecked": "the legacy backfill's own marker entries, read so each is written once",
+	"Service.PlatformAudit":   "the operator reads the platform organisation's log (an operator route; the method checks the operator)",
 }
 
 // inScope reports whether app is one of sc's apps (every app, for an
