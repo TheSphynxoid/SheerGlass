@@ -279,8 +279,8 @@ release you know. The whole story of a release is in
   app is held back with that reason ("The node did not contact the registry ...").
   The deploy then fails with that reason and `deploy` exits non-zero; pin
   another range, or none. Taking a pin away (or changing it) makes the network again, which
-  restarts the app's containers on it once, and the deploy's warnings say
-  so: say so to your person first. A network from before v0.20.0 is never
+  restarts the app's containers on it once, and the deploy's warnings (and
+  the approval a held deploy waits for) say so: say so to your person first. A network from before v0.20.0 is never
   made again by itself.
 - A node holds back an app it can't apply, and applies the others: a pin it
   refuses, an image it can't have, a container it can't create or start, a

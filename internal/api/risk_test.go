@@ -191,7 +191,8 @@ func TestDeployRisk(t *testing.T) {
 // for the person: on a network of the spec, on the default one every app
 // has without naming it, and in an app that does not exist yet. The
 // summary names the network and the range as it will be. A range the
-// stored spec pins already is no change.
+// stored spec pins already is no change. A change on a network the app has
+// says it restarts the containers on it; a new network's pin does not.
 func TestPinnedSubnetIsHeld(t *testing.T) {
 	f := deployedGalerie(t)
 	markDone(t, f, "galerie")
@@ -210,14 +211,22 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	nets := func(body string) string { return plain + "networks:\n" + body }
-	for _, c := range []struct{ name, networks, want string }{
-		{"default", "  default:\n    ipv4_subnet: 10.88.0.0/16\n", "network `default` pins the address range 10.88.0.0/16"},
-		{"default, IPv6", "  default:\n    ipv6_subnet: fd00:1::/64\n", "network `default` pins the address range fd00:1::/64"},
-		{"a new network", "  lan:\n    ipv4_subnet: 192.168.64.0/18\n", "network `lan` pins the address range 192.168.64.0/18"},
-		{"shown as it will be", "  lan:\n    ipv4_subnet: 192.168.65.2/18\n", "network `lan` pins the address range 192.168.64.0/18"},
+	const restarts = "the node makes this network again, which stops and starts the app's containers on it once"
+	for _, c := range []struct {
+		name, networks, want string
+		restarts             bool
+	}{
+		{"default", "  default:\n    ipv4_subnet: 10.88.0.0/16\n", "network `default` pins the address range 10.88.0.0/16", true},
+		{"default, IPv6", "  default:\n    ipv6_subnet: fd00:1::/64\n", "network `default` pins the address range fd00:1::/64", true},
+		{"a new network", "  lan:\n    ipv4_subnet: 192.168.64.0/18\n", "network `lan` pins the address range 192.168.64.0/18", false},
+		{"shown as it will be", "  lan:\n    ipv4_subnet: 192.168.65.2/18\n", "network `lan` pins the address range 192.168.64.0/18", false},
 	} {
-		if r := deploy("galerie", nets(c.networks), galerieImages); !r.Risky || !strings.Contains(holdSummary(r), c.want) || strings.Contains(holdSummary(r), "approve") {
+		r := deploy("galerie", nets(c.networks), galerieImages)
+		if !r.Risky || !strings.Contains(holdSummary(r), c.want) || strings.Contains(holdSummary(r), "approve") {
 			t.Errorf("%s: %+v, want risky, saying %q", c.name, r, c.want)
+		}
+		if strings.Contains(holdSummary(r), restarts) != c.restarts {
+			t.Errorf("%s: %q, want it to say it restarts: %v", c.name, holdSummary(r), c.restarts)
 		}
 	}
 	if r := deploy("galerie", nets("  lan: {}\n"), galerieImages); r.Risky {
@@ -225,7 +234,7 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 	}
 
 	fresh := "name: fresh\nservices:\n  web:\n    image: ghcr.io/x/web@sha256:aa\nnetworks:\n  default:\n    ipv4_subnet: 10.88.0.0/16\n"
-	if r := deploy("fresh", fresh, nil); !r.Risky || !strings.Contains(holdSummary(r), "network `default` pins the address range 10.88.0.0/16") {
+	if r := deploy("fresh", fresh, nil); !r.Risky || !strings.Contains(holdSummary(r), "network `default` pins the address range 10.88.0.0/16") || strings.Contains(holdSummary(r), restarts) {
 		t.Errorf("a new app: %+v", r)
 	}
 
@@ -243,7 +252,7 @@ func TestPinnedSubnetIsHeld(t *testing.T) {
 		"a second range": {nets("  default:\n    ipv4_subnet: 10.77.0.0/24\n    ipv6_subnet: fd00:1::/64\n"), "network `default` pins the address range fd00:1::/64"},
 		"none":           {plain, "network `default` no longer pins the address range 10.77.0.0/24"},
 	} {
-		if r := deploy("galerie", c.spec, galerieImages); !r.Risky || !strings.Contains(holdSummary(r), c.want) {
+		if r := deploy("galerie", c.spec, galerieImages); !r.Risky || !strings.Contains(holdSummary(r), c.want+": "+restarts) {
 			t.Errorf("%s: %+v, want risky, saying %q", name, r, c.want)
 		}
 	}

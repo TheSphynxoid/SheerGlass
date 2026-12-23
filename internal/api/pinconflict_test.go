@@ -87,7 +87,8 @@ func TestConflictOfAChosenRangeSaysItHolds(t *testing.T) {
 }
 
 // A deploy that changes or takes away a pinned range says, in its answer,
-// that the node makes the network again, stopping its containers once.
+// that the node makes the network again, stopping its containers once; a
+// new network's pin says nothing of the kind.
 func TestDeploySaysAPinChangeRestarts(t *testing.T) {
 	f := newFixture(t, time.Second)
 	ctx := context.Background()
@@ -107,5 +108,10 @@ func TestDeploySaysAPinChangeRestarts(t *testing.T) {
 	// Unchanged: nothing said.
 	if res, err = f.owner.DeployResult(ctx, "blog", blogSpec, nil); err != nil || slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "makes this network again") }) {
 		t.Errorf("an unchanged deploy: %q, %v", res.Warnings, err)
+	}
+	// A new network's pin: nothing is made again.
+	side := blogSpec + "networks:\n  side:\n    ipv4_subnet: 10.62.0.0/24\n"
+	if res, err = f.owner.DeployResult(ctx, "blog", side, nil); err != nil || slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "makes this network again") }) {
+		t.Errorf("a new network's pin: %q, %v", res.Warnings, err)
 	}
 }

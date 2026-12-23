@@ -3280,7 +3280,9 @@ network and the range, once a day while it holds, and the agent's journal
 names it. The app's next deploy that pins the same range there is refused.
 A network is made again only by a deploy that changes or takes away its
 pinned range, and that deploy's answer says so ("... the node makes this
-network again, which stops and starts the app's containers on it once").
+network again, which stops and starts the app's containers on it once"), as
+does the approval of an agent's deploy that does it. A new network's pin
+restarts nothing and says nothing of it.
 What the operator does:
 
 1. Find what the range overlaps on the node: `ip addr`, `ip route show table

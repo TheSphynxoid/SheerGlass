@@ -1010,7 +1010,9 @@ func resourceChanges(prev, next *spec.App) resourceLoss {
 // range takes its route on the node's host, so any range could cut the box
 // off from it, and a changed one recreates the network. A network a spec
 // does not name is compared as an empty one: the default network exists
-// in every app without being named.
+// in every app without being named. A change on a network the app has
+// (prev's, or the default one of an app that exists) ends with
+// remakesNetwork: the node makes it again. A new network's pin does not.
 func subnetChanges(prev, next *spec.App) []string {
 	var was map[string]spec.Network
 	if prev != nil {
@@ -1026,18 +1028,27 @@ func subnetChanges(prev, next *spec.App) []string {
 	var out []string
 	for _, n := range slices.Sorted(maps.Keys(names)) {
 		old, now := was[n], next.Networks[n]
+		_, had := was[n]
+		remakes := ""
+		if prev != nil && (had || n == resolve.DefaultNetwork) {
+			remakes = ": " + remakesNetwork
+		}
 		for _, p := range [][2]string{{old.IPv4Subnet, now.IPv4Subnet}, {old.IPv6Subnet, now.IPv6Subnet}} {
 			switch {
 			case p[0] == p[1]:
 			case p[1] == "":
-				out = append(out, fmt.Sprintf("network %s no longer pins %s", code(n), rangeText(p[0])))
+				out = append(out, fmt.Sprintf("network %s no longer pins %s", code(n), rangeText(p[0]))+remakes)
 			default:
-				out = append(out, fmt.Sprintf("network %s pins %s", code(n), rangeText(p[1])))
+				out = append(out, fmt.Sprintf("network %s pins %s", code(n), rangeText(p[1]))+remakes)
 			}
 		}
 	}
 	return out
 }
+
+// remakesNetwork ends a pin's change on a network the app has: the node
+// makes the network again (runtime/docker's networkMatches).
+const remakesNetwork = "the node makes this network again, which stops and starts the app's containers on it once"
 
 // rangeText is a pinned range as Docker would make it, with its host bits
 // cleared. One that does not parse is said in our own words: nothing has
