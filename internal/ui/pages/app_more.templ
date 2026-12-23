@@ -218,6 +218,9 @@ type MovePlanView struct {
 	PreMoveSnapshots   int
 	Warnings           []string
 	Digest             string
+	// Proved is set while the session's proof of its person lasts: the
+	// move needs it (ProofField).
+	Proved bool
 }
 
 // MoveDoneView is a committed move: the app's name before, the target
@@ -547,6 +550,7 @@ templ MovePlan(v MovePlanView) {
 					<span>I understand the warnings above</span>
 				</label>
 			}
+			@ProofField(v.Proved, true)
 			<div id="app-move-notice" aria-live="polite"></div>
 			<div class="modal-actions">
 				<button type="button" class="btn" data-close-dialog>Cancel</button>

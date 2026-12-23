@@ -392,6 +392,15 @@ func (s *Server) handleMoveApp(w http.ResponseWriter, r *http.Request, p princip
 // nodes and the ingress node are composed again (settleApp); the result's
 // State is "" once they are, else moving: SettleApps finishes it.
 func (s *Service) MoveApp(ctx context.Context, a Actor, app string, req MoveRequest) (MoveResult, error) {
+	// The app's secrets go with it, and the other organisation's members
+	// then read them: from a web session, an operator's move needs the
+	// proof (needProof). An agent, or anyone else, is refused by moveTx as
+	// before.
+	if refuseAgent(a, "MoveApp") == nil && needOperator(a) == nil {
+		if err := s.needProof(ctx, a); err != nil {
+			return MoveResult{}, err
+		}
+	}
 	p, m, err := s.moveTx(ctx, a, app, req, false)
 	if err != nil {
 		return MoveResult{}, err

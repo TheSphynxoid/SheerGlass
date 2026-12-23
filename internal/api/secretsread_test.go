@@ -455,6 +455,8 @@ func TestCredentialMakersNeedTheProof(t *testing.T) {
 		"an operator invite":         func(a Actor) error { _, err := w.svc.CreatePlatformInvite(ctx, a, "a reason"); return err },
 		"making an operator":         func(a Actor) error { return w.svc.SetOperator(ctx, a, "milo", true, "a reason") },
 		"granting a node":            func(a Actor) error { _, err := w.svc.GrantNode(ctx, a, "no-such-node", org); return err },
+		"resetting an authenticator": func(a Actor) error { return w.svc.ResetTOTP(ctx, a, "milo", "a reason") },
+		"unlocking an account":       func(a Actor) error { return w.svc.UnlockAccount(ctx, a, "milo", "a reason") },
 		"approving a node's key":     func(a Actor) error { return w.svc.ApproveNodeKey(ctx, a, "no-such-node", "k1") },
 		"a webhook": func(a Actor) error {
 			_, err := w.svc.CreateChannel(ctx, a, ChannelRequest{Name: "hook", Service: "webhook", URL: "https://hooks.example.net/x"})

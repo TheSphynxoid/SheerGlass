@@ -340,8 +340,16 @@ func (s *Service) SetOperator(ctx context.Context, a Actor, account string, on b
 // or a credential, so its answers stop waiting, its wrong codes and their
 // pairs (so no address's code checks are refused), and
 // accounts.locked_until, which only a release before v0.20.0 set and
-// nothing reads. It needs PermOperator. Audited as account.unlock in the platform log.
+// nothing reads. It needs PermOperator, and from a web session the proof. Audited as account.unlock in the platform log.
 func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason string) error {
+	if err := needOperator(a); err != nil {
+		return err
+	}
+	// An unlocked account can be signed in to again: from a web session,
+	// the proof first (needProof).
+	if err := s.needProof(ctx, a); err != nil {
+		return err
+	}
 	return s.accountWrite(ctx, a, account, reason, "account.unlock", func(tx *store.Store, acc store.Account, _ map[string]any) error {
 		if err := tx.LockAccount(ctx, acc.ID, time.Time{}); err != nil {
 			return err
@@ -359,10 +367,15 @@ func (s *Service) UnlockAccount(ctx context.Context, a Actor, account, reason st
 // ResetTOTP is for a lost device: it sets account's TOTP to none, deletes
 // its seed, ends its sessions, API tokens and open invites in every
 // organisation and clears its wrong codes, for reason. The next POST /v1/account/totp with the password sets TOTP up
-// again. It needs PermOperator. Audited as account.totp.reset in the
+// again. It needs PermOperator, and from a web session the proof. Audited as account.totp.reset in the
 // platform log.
 func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string) error {
 	if err := needOperator(a); err != nil {
+		return err
+	}
+	// A reset lets the next sign-in with the password enrol a new
+	// authenticator: from a web session, the proof first (needProof).
+	if err := s.needProof(ctx, a); err != nil {
 		return err
 	}
 	if s.vault == nil {

@@ -768,6 +768,11 @@ proof covers, in the web UI:
   node), an operator invite, making an account an operator, granting a node
   to an organisation, and approving a node's new key, which let a node or an
   account receive the secrets;
+- an operator's recovery of an account: unlocking it, and resetting its
+  authenticator, which lets the next sign-in with the password alone set up
+  a new one;
+- moving an app into another organisation (its Move dialog): its secrets go
+  with it, and that organisation's members who read secrets then read them;
 - a webhook channel, and a new secret for one: its signing secret is shown
   once;
 - a backup target that is new or has another repository, and another control

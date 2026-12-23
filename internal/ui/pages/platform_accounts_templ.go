@@ -44,8 +44,8 @@ type PlatformConfirm struct {
 	On      string
 	Effects []string
 	Button  string
-	// Proof: the action makes an operator, and the session's proof of its
-	// person lapsed: it asks for a code (ProofField).
+	// Proof: the action recovers an account or makes an operator, and the
+	// session's proof of its person lapsed: it asks for a code (ProofField).
 	Proof bool
 }
 

@@ -33,6 +33,9 @@ var proofCovers = map[string]string{
 	"createChannel":        "a webhook channel",
 	"rotateWebhookSecret":  "a new secret for one",
 	"SaveSettings":         "backup target",
+	"UnlockAccount":        "unlocking it",
+	"ResetTOTP":            "resetting its\n  authenticator",
+	"MoveApp":              "moving an app into another organisation",
 }
 
 // proofLeaves are the words of each item of install.md's "It doesn't
@@ -47,6 +50,7 @@ var proofLeaves = []string{
 // install.md's lists of what the proof covers and what it doesn't are the
 // code's: every function that asks for it is named in the first, each item
 // of either names something here, and nothing here is missing from them.
+// internal/ui's TestProofDocMatchesRoutes holds the first route by route.
 func TestProofDocMatchesCode(t *testing.T) {
 	fset := token.NewFileSet()
 	files, err := filepath.Glob("*.go")

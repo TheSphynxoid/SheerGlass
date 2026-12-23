@@ -239,6 +239,9 @@ type accountAction struct {
 	// authenticator reset); demotes: turning the flag off removes the
 	// operator's own platform access.
 	endsSession, demotes bool
+	// proves: the action needs the proof of the person (needProof), as
+	// recovering an account does; making an operator needs it too.
+	proves bool
 	// done is the note after it acted.
 	done func(name string, on bool) string
 	// title and button word the confirmation.
@@ -291,6 +294,7 @@ var (
 		},
 	}
 	actionUnlock = accountAction{
+		proves: true,
 		done:   func(name string, _ bool) string { return "Unlocked " + name + "." },
 		title:  func(name string, _ bool) string { return "Unlock " + name },
 		button: func(string, bool) string { return "Unlock" },
@@ -305,6 +309,7 @@ var (
 	}
 	actionResetTOTP = accountAction{
 		endsSession: true,
+		proves:      true,
 		done:        func(name string, _ bool) string { return "Reset the authenticator of " + name + "." },
 		title:       func(name string, _ bool) string { return "Reset the authenticator of " + name },
 		button:      func(string, bool) string { return "Reset the authenticator" },
@@ -340,6 +345,9 @@ func (u *UI) platformOperator(w http.ResponseWriter, r *http.Request, q *request
 func (u *UI) platformUnlock(w http.ResponseWriter, r *http.Request, q *request) {
 	name := r.PathValue("account")
 	u.accountAction(w, r, q, actionUnlock, false, func(reason string) error {
+		if err := u.proveTypedOperator(r, q); err != nil {
+			return err
+		}
 		return u.svc.UnlockAccount(r.Context(), q.actor, name, reason)
 	})
 }
@@ -348,6 +356,9 @@ func (u *UI) platformUnlock(w http.ResponseWriter, r *http.Request, q *request) 
 func (u *UI) platformResetTOTP(w http.ResponseWriter, r *http.Request, q *request) {
 	name := r.PathValue("account")
 	u.accountAction(w, r, q, actionResetTOTP, false, func(reason string) error {
+		if err := u.proveTypedOperator(r, q); err != nil {
+			return err
+		}
 		return u.svc.ResetTOTP(r.Context(), q.actor, name, reason)
 	})
 }
@@ -397,7 +408,7 @@ func (u *UI) accountAction(w http.ResponseWriter, r *http.Request, q *request, a
 	if act.title(name, true) != act.title(name, false) {
 		c.On = strconv.FormatBool(on)
 	}
-	c.Proof = act.demotes && on && !u.proved(q) // making an operator
+	c.Proof = (act.proves || act.demotes && on) && !u.proved(q) // recovering an account, or making an operator
 	u.platformAccountsWith(w, r, q, http.StatusOK, nil, &c, nil, as)
 }
 

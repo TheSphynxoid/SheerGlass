@@ -48,8 +48,8 @@ release you know. The whole story of a release is in
   leads to a value: a run given secrets and the output of such a run or of a
   query, a copy out of a volume, a token, an agent's access, an invite or a
   role that reads secrets, an operator's join tokens, operator invites, node
-  grants and key approvals, a webhook's secret and a new backup destination
-  (see "The proof of who you are" in docs/install.md). A switch of organisation ends it. A token is never asked.
+  grants and key approvals, an account's unlock and authenticator reset, a
+  move of an app, a webhook's secret and a new backup destination (see "The proof of who you are" in docs/install.md). A switch of organisation ends it. A token is never asked.
 - New: `sheerglass db query <app> [resource] [--write] -- "SQL"` runs psql
   beside one of the app's postgres resources and prints its output, as a run.
   It runs as the database's owner (a superuser). Read-only by default unless
