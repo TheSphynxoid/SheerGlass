@@ -20,7 +20,6 @@ const (
 	HealthOK     = api.HealthOK
 )
 
-// Runtime reconciles the machine to an assignment.
 // WaitingPrefix begins the reason of a held container (Report.Held) that
 // waits, for an image being had beside the apply: its deploy is not
 // applied yet, and goes on once it is (api's NotAppliedPrefix, the same
@@ -36,6 +35,7 @@ type Waker interface {
 	Wake() <-chan struct{}
 }
 
+// Runtime reconciles the machine to an assignment.
 type Runtime interface {
 	// Apply makes the managed containers, networks and volumes match a,
 	// restarting failed containers, and reports what it observed after.

@@ -172,6 +172,8 @@ var dockerReasons = []dockerReason{
 		say: ofImage(reasonCheckGivenUp)},
 	{name: "pull given up earlier", strength: isExact, match: re(`^pull image \S+: the pull was given up earlier; it is tried again after \S+`),
 		say: ofImage(reasonPullBackoff)},
+	{name: "pull not recognised", strength: isExact, match: re(`^pull image \S+: the pull failed for a reason that the node does not keep`),
+		say: ofImage("The node could not pull %s, for a reason SheerGlass does not recognise; the node keeps none of it.")},
 	{name: "image being pulled", strength: isExact, match: re(`^the image .* is being pulled`),
 		say: ofImage(reasonPulling)},
 	{name: "app waits for an image", strength: isExact, match: re(`^another container of its app waits for its image`),

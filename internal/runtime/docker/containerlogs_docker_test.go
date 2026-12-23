@@ -45,28 +45,30 @@ func TestContainerLogsSince(t *testing.T) {
 	if _, err := e.d.Apply(e.ctx, &model.Assignment{Containers: []model.Container{c}}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(1500 * time.Millisecond)
-	since := time.Now().Add(time.Second) // Docker filters at whole seconds
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	// since is a second after the first line's time, as the container
+	// wrote it: Docker filters at whole seconds, and the later line comes
+	// 3 seconds after the first.
+	logs := func(since time.Time) string {
 		var out strings.Builder
 		if err := e.d.ContainerLogs(e.ctx, c.Name, since, &out); err != nil {
 			t.Fatal(err)
 		}
-		got := out.String()
-		if strings.Contains(got, "after") {
-			if strings.Contains(got, "before") {
-				t.Errorf("a line before since was returned: %q", got)
-			}
-			if _, err := time.Parse(time.RFC3339Nano, strings.SplitN(got, " ", 2)[0]); err != nil {
-				t.Errorf("no timestamp: %q", got)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the later line never appeared: %q", got)
-		}
-		time.Sleep(300 * time.Millisecond)
+		return out.String()
+	}
+	var first string
+	testwait.For(t, "the first line", func() bool { first = logs(time.Time{}); return strings.Contains(first, "before") })
+	at, err := time.Parse(time.RFC3339Nano, strings.SplitN(first, " ", 2)[0])
+	if err != nil {
+		t.Fatalf("no timestamp: %q", first)
+	}
+	since := at.Add(time.Second)
+	var got string
+	testwait.For(t, "the later line", func() bool { got = logs(since); return strings.Contains(got, "after") })
+	if strings.Contains(got, "before") {
+		t.Errorf("a line before since was returned: %q", got)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, strings.SplitN(got, " ", 2)[0]); err != nil {
+		t.Errorf("no timestamp: %q", got)
 	}
 }
 

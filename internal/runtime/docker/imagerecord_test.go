@@ -28,6 +28,9 @@ type imageDaemon struct {
 	have   map[string]bool
 	refuse map[string]bool
 	pulls  []string
+	// ids, when it names a ref, is the id of its image now (another
+	// image took the tag); imageID(ref) otherwise.
+	ids map[string]string
 }
 
 func imageID(ref string) string     { return "sha256:id-" + ref }
@@ -64,7 +67,11 @@ func (f *imageDaemon) client(t *testing.T) *client.Client {
 				w.Write([]byte(`{"message":"No such image"}`))
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"Id": imageID(ref), "RepoDigests": []string{imageDigest(ref)}})
+			id := imageID(ref)
+			if f.ids[ref] != "" {
+				id = f.ids[ref]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": id, "RepoDigests": []string{imageDigest(ref)}})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			w.Write([]byte(`{"message":"unexpected"}`))

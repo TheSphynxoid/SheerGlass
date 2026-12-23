@@ -213,6 +213,8 @@ type Agent struct {
 	heldAt    time.Time
 	heldDelay time.Duration
 	heldClock clock.Clock
+	// heldSaid is the reason last said of each held container (sayHeld).
+	heldSaid map[string]string
 
 	copyMu  sync.Mutex
 	copying map[string]bool // copy-outs in progress, by id
@@ -475,22 +477,29 @@ func (a *Agent) wait(ctx context.Context, d time.Duration, tick <-chan time.Time
 			case <-due:
 			}
 		})
-		if stop() && fired == 0 && ctx.Err() == nil {
-			fired = 4
-		}
+		// A retry that fired while another case won is not lost: it is
+		// applied with that case.
+		retry := stop() && ctx.Err() == nil
 		switch fired {
 		case 0:
-			return ctx.Err()
+			if !retry {
+				return ctx.Err()
+			}
+			a.applyAgain(ctx)
 		case 1:
+			if retry {
+				a.applyAgain(ctx)
+			}
 			return nil
 		case 2:
 			if a.current != nil {
-				a.apply(ctx, a.current)
+				a.applyAgain(ctx)
 			}
 		case 3:
 			a.reapplyHeld(ctx)
-		case 4:
-			a.applyAgain(ctx)
+			if retry {
+				a.applyAgain(ctx)
+			}
 		}
 	}
 }
@@ -585,6 +594,9 @@ func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 		return false
 	}
 	a.current, a.applied, a.seen = next, next.Generation, max(a.seen, next.Generation)
+	// A new assignment's holds are its own: said again, retried from the
+	// shortest wait.
+	a.heldAt, a.heldDelay, a.heldSaid = time.Time{}, 0, nil
 	a.hold(next)
 	// The persisted copy is sealed to the new key now: the old one is
 	// not needed to start again.
@@ -629,7 +641,10 @@ func (a *Agent) event(kind, msg string) {
 // apply runs the runtime on as and reports the outcome. The apply holds the
 // work lock shared (taken after a.mu, which Run's loop holds) until the
 // runtime returns and the images it had are in the image record, so image
-// cleanup never runs during it nor sees an image it pulled unrecorded; the
+// cleanup never runs during it. An image the runtime pulls beside the apply
+// is recorded by the apply after it; until then cleanup keeps every image
+// of its repository (the driver's UntagImage refuses), and one the
+// assignment names in any case (keepRefs); the
 // report after it is not work and holds nothing. The loop does not poll
 // meanwhile, so the node is shown alive until the runtime returns
 // (showAlive), the wait for the lock included.
@@ -651,6 +666,9 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		// words of the agent's own that the server knows: never the error,
 		// which names the values.
 		a.failure = applyFailure{as: as, err: unopenedAssignment}
+		if as == a.current {
+			a.heldNext(false) // nothing held: no retry is due
+		}
 		a.report(ctx, nil)
 		return
 	}
@@ -694,6 +712,9 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 			held = map[string]string{}
 		}
 		held[name] = scrub.text(rep.Held[name])
+		if as != a.current || !a.sayHeld(name, held[name]) {
+			continue // said already
+		}
 		a.logf("sheerglass-agent: apply generation %d: %s", as.Generation, held[name])
 		// One that waits (for its image) has not failed.
 		if !runtime.Waits(held[name]) {
@@ -702,6 +723,11 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 	}
 	if as == a.current {
 		a.heldNext(len(held) > 0)
+		for name := range a.heldSaid {
+			if _, ok := held[name]; !ok {
+				delete(a.heldSaid, name)
+			}
+		}
 	}
 	if err != nil {
 		a.logf("sheerglass-agent: apply generation %d: %v", as.Generation, err)

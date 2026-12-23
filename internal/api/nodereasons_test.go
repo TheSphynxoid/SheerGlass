@@ -54,6 +54,7 @@ var reasonSamples = map[string][]string{
 	"registry check given up": {"pull image registry.example.net/shop:2: the registry did not answer in 5m0s"},
 	"pull given up earlier": {"pull image registry.example.net/shop:2: the pull was given up earlier; it is tried again after 2026-12-23T10:15:00Z",
 		"pull image registry.example.net/shop:2: the pull was given up earlier; it is tried again after 2026-12-23T10:15:00Z, or at the app's next deploy"},
+	"pull not recognised":            {"pull image registry.example.net/shop:2: the pull failed for a reason that the node does not keep"},
 	"image being pulled":             {"the image registry.example.net/shop:2 is being pulled"},
 	"app waits for an image":         {"another container of its app waits for its image"},
 	"network kept for a waiting app": {"its network sg-erin-shop-default is kept as it is while an app on it waits for its image"},

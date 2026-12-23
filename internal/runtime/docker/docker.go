@@ -1250,7 +1250,7 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (imageFound, 
 			return foundFrom(r, false), nil
 		}
 		if lerr != nil {
-			return imageFound{}, fmt.Errorf("image %s: cannot check this organisation's access to it: %w", ref, lerr)
+			return imageFound{}, fmt.Errorf("image %s: %w: %w", ref, errCannotCheck, lerr)
 		}
 		if err := d.registryOK(ctx, ref); err != nil {
 			return imageFound{}, fmt.Errorf("image %s: %w", ref, err)
@@ -1264,7 +1264,7 @@ func (d *Driver) ensureImage(ctx context.Context, ref, org string) (imageFound, 
 		}); givenUp(err) {
 			return imageFound{}, fmt.Errorf("pull image %s: %w", ref, err)
 		} else if err != nil {
-			return imageFound{}, fmt.Errorf("image %s is on this node, but this organisation's registry login gives no access to it", ref)
+			return imageFound{}, fmt.Errorf("image %s is on this node, but %w", ref, errNoAccess)
 		}
 		d.markChecked(org, ref)
 		return foundFrom(r, false), nil

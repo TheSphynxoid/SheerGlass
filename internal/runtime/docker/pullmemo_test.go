@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -267,4 +268,104 @@ func TestPullMemoryIsPruned(t *testing.T) {
 	if g := ps["ahead"]; g != nil && !g.Until.Equal(now.Add(pullBackoffMin)) {
 		t.Errorf("ahead until %v, want %v", g.Until, now.Add(pullBackoffMin))
 	}
+}
+
+// A job's failure is kept and reported in SheerGlass's words alone: what
+// the registry said, a login it quoted included, is read once and dropped,
+// and the words are the same at every later apply that reports them.
+func TestJobFailureKeepsNoRegistryText(t *testing.T) {
+	const ref, secret = "registry.lan/shop:1", "hunter2-registry-password"
+	f := &fakeEngine{images: true, imagesExcept: map[string]bool{ref: true}}
+	f.pull = func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"errorDetail":{"message":"unauthorized: incorrect username or password for robot:` + secret + `"}}` + "\n"))
+	}
+	d := newDriver(f.client(t), t.TempDir())
+	cs := []model.Container{imageOf("web", "erin", ref, "d1")}
+	for range 2 {
+		_, failed, _ := settle(t, d, nil, cs)
+		if got := failed["web"].Error(); got != "pull image "+ref+": unauthorized" {
+			t.Errorf("failure %q: want SheerGlass's words alone", got)
+		}
+	}
+	j := d.jobs()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for u, e := range j.ended {
+		if strings.Contains(e.err.Error(), secret) || strings.Contains(e.err.Error(), "robot") {
+			t.Errorf("kept for %v: %q", u, e.err)
+		}
+	}
+}
+
+// An apply marks Pulled only the image the job pulled: one that took its
+// tag meanwhile is not.
+func TestPulledIsTheImageTheJobPulled(t *testing.T) {
+	f := &imageDaemon{have: map[string]bool{}, ids: map[string]string{}}
+	d := newDriver(f.client(t), t.TempDir())
+	d.AuthFile = t.TempDir() + "/no-such-config.json"
+	cs := []model.Container{{Name: "a", Image: "fresh:1"}}
+	if _, _, waits := d.imagesFor(context.Background(), cs); len(waits) != 1 {
+		t.Fatalf("waits %v", waits)
+	}
+	<-d.Wake()
+	f.mu.Lock()
+	f.ids["fresh:1"] = "sha256:another"
+	f.mu.Unlock()
+	images, _, _ := d.imagesFor(context.Background(), cs)
+	if images.byRef["fresh:1"].Pulled {
+		t.Errorf("an image that took the tag after the pull is marked pulled")
+	}
+}
+
+// Cleanup keeps every image of a repository being pulled beside the apply,
+// or pulled and not yet reported.
+func TestUntagKeepsARepositoryBeingPulled(t *testing.T) {
+	const ref = "registry.lan/shop:2"
+	d, clk, pulls := silentRegistry(t, ref)
+	cs := []model.Container{imageOf("web", "erin", ref, "d1")}
+	d.imagesFor(context.Background(), cs)
+	testwait.For(t, "the pull starts", func() bool { return pulls.Load() == 1 })
+	if _, err := d.UntagImage(context.Background(), "sha256:old", "registry.lan/shop:1"); !errors.Is(err, runtime.ErrImageKept) ||
+		!strings.Contains(err.Error(), "being pulled") {
+		t.Errorf("untag during a pull of its repository: %v", err)
+	}
+	settle(t, d, clk, cs)
+}
+
+// One organisation's check given up backs off its own apps alone: another
+// organisation's use of the image is checked in a job of its own.
+func TestOneOrgsGivenUpCheckBacksOffOnlyItsApps(t *testing.T) {
+	const ref = "registry.lan/shop:1"
+	f := &fakeEngine{images: true}
+	f.distribution = func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(decodeHeaderUser(r), "user-acme") {
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"Descriptor":{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"sha256:` + strings.Repeat("d", 64) + `","size":1},"Platforms":[]}`))
+	}
+	d := newDriver(f.client(t), t.TempDir())
+	clk := clock.NewFake(time.Unix(1_700_000_000, 0))
+	d.Clock = clk
+	d.PullLogin = func(_ context.Context, _, org string) (*model.RegistryAuth, bool, error) {
+		return &model.RegistryAuth{Host: "registry.lan", Username: "user-" + org, Password: "p"}, false, nil
+	}
+	cs := []model.Container{imageOf("a", "acme", ref, "d1"), imageOf("b", "erin", ref, "d1")}
+	images, failed, _ := settle(t, d, clk, cs)
+	if !errors.Is(failed["a"], errNoAnswer) || failed["b"] != nil || !images.ok[imageOrg{ref, "erin"}] {
+		t.Fatalf("failed %v, ok %v", failed, images.ok)
+	}
+	if err := d.pullHeld([]string{pullKey(cs[1])}, clk.Now()); err != nil {
+		t.Errorf("erin's app is in acme's back-off: %v", err)
+	}
+	if err := d.pullHeld([]string{pullKey(cs[0])}, clk.Now()); err == nil {
+		t.Errorf("acme's app is not in back-off")
+	}
+}
+
+// decodeHeaderUser is the user name of r's X-Registry-Auth.
+func decodeHeaderUser(r *http.Request) string {
+	b, _ := base64.URLEncoding.DecodeString(r.Header.Get("X-Registry-Auth"))
+	return string(b)
 }

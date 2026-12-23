@@ -2,14 +2,17 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 
+	"github.com/TheSphynxoid/sheerglass/internal/api"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
 )
@@ -27,7 +30,7 @@ import (
 // Every organisation's use is checked for that organisation, whatever
 // another's came to: a container is held unless its own organisation's use
 // passed. A job takes the organisations of one image in turn; one given up
-// (no answer in time) ends the job, and the others are given up with it.
+// (no answer in time) ends the job, and the others get a job of their own.
 //
 // Jobs share PullParallel slots, an organisation's (the first that asked
 // for an image) at most its share of them while others wait, so one
@@ -54,8 +57,9 @@ type imageJobs struct {
 	nrun    int
 	// ended is how each use's last job failed, for a while (jobEnd).
 	ended map[imageOrg]jobEnd
-	// pulled is the refs a job pulled, until an apply reports them.
-	pulled map[string]bool
+	// pulled is the image each ref's job pulled, until an apply reports
+	// it: an apply marks Pulled only the image of that id.
+	pulled map[string]pulledImage
 	wake   chan struct{}
 }
 
@@ -67,6 +71,12 @@ type imageJob struct {
 	apps    map[string][]string        // by organisation: the apps it is for (pullKey)
 	deploys map[string]map[string]bool // by organisation: their deployments
 	started bool
+}
+
+// pulledImage is an image a job pulled, and when.
+type pulledImage struct {
+	id string
+	at time.Time
 }
 
 // jobEnd is a use's job that failed: why, for which deployments, until
@@ -82,7 +92,7 @@ type jobEnd struct {
 func (d *Driver) jobs() *imageJobs {
 	d.jobsOnce.Do(func() {
 		d.imageJobs = &imageJobs{byRef: map[string]*imageJob{}, running: map[string]int{},
-			ended: map[imageOrg]jobEnd{}, pulled: map[string]bool{}, wake: make(chan struct{}, 1)}
+			ended: map[imageOrg]jobEnd{}, pulled: map[string]pulledImage{}, wake: make(chan struct{}, 1)}
 	})
 	return d.imageJobs
 }
@@ -143,13 +153,24 @@ func (d *Driver) imagesFor(ctx context.Context, cs []model.Container) (ensuredIm
 	var need []use
 	j := d.jobs()
 	for _, u := range uses {
+		// A use whose job is under way waits for its end, though the
+		// image may be there already: the job says what it had.
+		j.mu.Lock()
+		job := j.byRef[u.ref]
+		busy := job != nil && slices.Contains(job.orgs, u.org)
+		j.mu.Unlock()
+		if busy {
+			need = append(need, u)
+			continue
+		}
 		f, ready, err := d.imageReady(ctx, u.ref, u.org)
 		switch {
 		case err != nil:
 			failed[u] = err
 		case ready:
 			j.mu.Lock()
-			f.Pulled = j.pulled[u.ref] || images.byRef[u.ref].Pulled
+			p, ok := j.pulled[u.ref]
+			f.Pulled = (ok && p.id == f.ID) || images.byRef[u.ref].Pulled
 			delete(j.pulled, u.ref)
 			j.mu.Unlock()
 			images.byRef[u.ref] = f
@@ -261,41 +282,36 @@ func (d *Driver) dispatch(j *imageJobs) {
 
 // runJob has job's image for each of its organisations in turn, notes how
 // each ended, frees its slot and fires Wake. Its pulls are bounded by their
-// own deadlines (pull.go), never by an apply.
+// own deadlines (pull.go), never by an apply. A failure is kept in
+// SheerGlass's own words alone (jobWords). One organisation's use given up
+// (no answer in time) ends the job and puts that organisation's apps alone
+// in back-off: the organisations after it are not tried, and get a job of
+// their own at the next apply.
 func (d *Driver) runJob(job *imageJob) {
 	ctx := context.Background()
 	_, _, clk := d.pullDeadlines()
-	var gaveUp error
-	var pulled bool
+	var gaveUp string // the organisation whose use was given up
+	var pulledID string
 	type end struct {
 		org string
 		err error
 	}
 	var ends []end
 	for _, org := range job.orgs {
-		err := gaveUp
-		if err == nil {
-			var f imageFound
-			f, err = d.ensureImage(ctx, job.ref, org)
-			pulled = pulled || f.Pulled
-			if givenUp(err) {
-				gaveUp = err
-			}
+		f, err := d.ensureImage(ctx, job.ref, org)
+		if f.Pulled {
+			pulledID = f.ID
 		}
-		ends = append(ends, end{org, err})
+		ends = append(ends, end{org, jobWords(job.ref, err)})
+		if givenUp(err) {
+			gaveUp = org
+			break
+		}
 	}
 	now := clk.Now()
 	var backoffEnd time.Time
-	if gaveUp != nil {
-		var apps []string
-		for _, org := range job.orgs {
-			for _, k := range job.apps[org] {
-				if !slices.Contains(apps, k) {
-					apps = append(apps, k)
-				}
-			}
-		}
-		backoffEnd = d.pullGaveUp(apps, now)
+	if gaveUp != "" {
+		backoffEnd = d.pullGaveUp(job.apps[gaveUp], now)
 	}
 	j := d.jobs()
 	j.mu.Lock()
@@ -311,8 +327,13 @@ func (d *Driver) runJob(job *imageJob) {
 		}
 		j.ended[u] = jobEnd{err: e.err, deploys: maps.Clone(job.deploys[e.org]), until: until, span: until.Sub(now)}
 	}
-	if pulled {
-		j.pulled[job.ref] = true
+	for ref, p := range j.pulled {
+		if now.Sub(p.at) >= pullBackoffMax {
+			delete(j.pulled, ref) // never reported: no apply names it
+		}
+	}
+	if pulledID != "" {
+		j.pulled[job.ref] = pulledImage{pulledID, now}
 	}
 	if j.byRef[job.ref] == job {
 		delete(j.byRef, job.ref)
@@ -325,4 +346,54 @@ func (d *Driver) runJob(job *imageJob) {
 	case j.wake <- struct{}{}:
 	default:
 	}
+}
+
+// errNoAccess and errCannotCheck are an organisation's access to an image
+// on the node not shown: words of SheerGlass's own, which the control
+// plane knows.
+var (
+	errNoAccess    = errors.New("this organisation's registry login gives no access to it")
+	errCannotCheck = errors.New("cannot check this organisation's access to it")
+)
+
+// jobWords is err, a job's failure for ref, as it is kept and reported:
+// what is SheerGlass's own stays (a pull given up, a send refused, access
+// not shown); anything else, Docker's or a registry's text, which may quote
+// a login, is put in SheerGlass's words at once (api.PullWords) and
+// dropped. A job's failure is reported for as long as its app is held,
+// long after the login it used is forgotten: so nothing of it is kept.
+func jobWords(ref string, err error) error {
+	switch {
+	case err == nil, givenUp(err), errors.Is(err, errPullBackoff), errors.Is(err, errSendRefused), errors.Is(err, errNoAccess):
+		return err
+	case errors.Is(err, errCannotCheck):
+		return fmt.Errorf("image %s: %w", ref, errCannotCheck)
+	}
+	return errors.New(api.PullWords(err.Error(), ref))
+}
+
+// pullUnderWay reports, holding j.mu, whether an image of ref's repository
+// is being had, or was had and not yet reported: cleanup keeps it.
+func (j *imageJobs) pullUnderWay(ref string) bool {
+	repo := repoOf(ref)
+	for r := range j.byRef {
+		if repoOf(r) == repo {
+			return true
+		}
+	}
+	for r := range j.pulled {
+		if repoOf(r) == repo {
+			return true
+		}
+	}
+	return false
+}
+
+// repoOf is ref without its digest and tag.
+func repoOf(ref string) string {
+	ref, _, _ = strings.Cut(ref, "@")
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		ref = ref[:i]
+	}
+	return ref
 }

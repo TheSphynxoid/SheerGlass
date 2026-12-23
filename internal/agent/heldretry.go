@@ -17,11 +17,18 @@ import (
 // twice as long each time it holds one still, up to heldRetryMax. That
 // covers what may come right by itself: a pin refused because what the
 // node reaches could not be told then, an image whose back-off ended. An
-// apply that holds none ends it. The long poll is cut short for it.
+// apply that holds none ends it, and a new assignment starts it again from
+// heldRetryMin. The long poll is cut short for it.
+//
+// The timer is due once: applyAgain clears it before it applies, and only
+// an apply that held an app arms it again (heldNext), so an apply that
+// returns early (an assignment the node can't open) leaves none, and the
+// agent polls as usual. A held container's reason is said (logged, and an
+// apply_failed event) once, when it changes (heldSaid), not at each retry.
 
 const (
 	heldRetryMin = time.Minute
-	heldRetryMax = 15 * time.Minute
+	heldRetryMax = 6 * time.Hour
 )
 
 func (a *Agent) heldClk() clock.Clock {
@@ -83,10 +90,25 @@ func (a *Agent) watchRetry(onFire func()) (stop func() bool) {
 	}
 }
 
-// applyAgain applies the current assignment again, if there is one.
+// applyAgain applies the current assignment again, if there is one. The
+// retry that was due is used up: the apply arms the next, if it holds one.
 func (a *Agent) applyAgain(ctx context.Context) {
+	a.heldAt = time.Time{}
 	if a.current == nil {
 		return
 	}
 	a.apply(ctx, a.current)
+}
+
+// sayHeld reports whether a held container's reason is new: not the one
+// said for it last.
+func (a *Agent) sayHeld(name, why string) bool {
+	if a.heldSaid[name] == why {
+		return false
+	}
+	if a.heldSaid == nil {
+		a.heldSaid = map[string]string{}
+	}
+	a.heldSaid[name] = why
+	return true
 }

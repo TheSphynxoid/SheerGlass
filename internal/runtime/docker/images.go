@@ -107,6 +107,15 @@ func (d *Driver) UntagImage(ctx context.Context, id, ref string) (deleted bool, 
 	kept := func(why string) (bool, error) {
 		return false, fmt.Errorf("untag %s: %s: %w", ref, why, runtime.ErrImageKept)
 	}
+	// A pull beside the apply (imagejobs.go) may move a tag of the
+	// repository: kept while one is under way, or its image not yet
+	// reported. No job starts while this holds the jobs' lock.
+	j := d.jobs()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.pullUnderWay(ref) {
+		return kept("an image of its repository is being pulled")
+	}
 	r, err := d.cli.ImageInspect(ctx, ref)
 	if cerrdefs.IsNotFound(err) {
 		return kept("the engine no longer has it")
