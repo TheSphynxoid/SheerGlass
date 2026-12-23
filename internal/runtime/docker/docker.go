@@ -114,6 +114,9 @@ type Driver struct {
 	// turn, by name (appturns.go).
 	failMu   sync.Mutex
 	failMemo map[string]failNote
+	// crashHook, when set (tests), stops a stop-first update at the step
+	// it names (setaside.go), as an agent that died there.
+	crashHook func(step string) bool
 
 	// applyMu keeps StartRun and RemoveRun out of an Apply: between
 	// dropNetwork's check of a network's users and its removal, no run
@@ -229,6 +232,8 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// What the assignment names is SheerGlass's, under the app it gives:
 	// recorded before anything is listed.
 	d.noteAssignment(cs)
+	// A stop-first update an agent died in is settled first (setaside.go).
+	d.recoverAside(ctx, event)
 	list, err := d.listContainers(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return fmt.Errorf("list containers: %w", err)
@@ -647,6 +652,7 @@ func (d *Driver) apply(ctx context.Context, a *model.Assignment, rep *runtime.Re
 	// The new containers are up: retire what the assignment no longer has.
 	// A roll's old container left by a crash drains with its service's
 	// stop_grace (staleGrace).
+	maps.Copy(skip, d.asideIDs())
 	for _, s := range stale(all, cs, d.Selector, skip) {
 		if err := d.remove(ctx, s.ID, staleGrace(s, cs)); err != nil {
 			if cerrdefs.IsNotFound(err) {
@@ -795,7 +801,7 @@ func (d *Driver) staleAfterFailure(all []container.Summary, cs []model.Container
 		// And as a control plane that sends no app id gave it.
 		kept[appIdentity{Org: c.Labels[resolve.LabelOrg], App: c.Labels[resolve.LabelApp]}] = true
 	}
-	return slices.DeleteFunc(stale(all, cs, d.Selector, nil), func(s container.Summary) bool {
+	return slices.DeleteFunc(stale(all, cs, d.Selector, d.asideIDs()), func(s container.Summary) bool {
 		id, ok := d.recordedApp(containerName(s))
 		return !ok || kept[id]
 	})

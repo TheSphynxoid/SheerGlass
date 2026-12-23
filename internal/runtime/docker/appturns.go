@@ -90,7 +90,12 @@ func (d *Driver) failedBefore(c model.Container) (string, bool) {
 // only once its config or deployment changes. Otherwise the agent is woken
 // when it may be tried again.
 func (d *Driver) noteFailure(c model.Container, why string, stopFirst bool) {
-	n := failNote{key: failKey(c), why: why}
+	d.noteFailed(c.Name, failKey(c), why, stopFirst)
+}
+
+// noteFailed is noteFailure for the container name, for its failKey key.
+func (d *Driver) noteFailed(name, key, why string, stopFirst bool) {
+	n := failNote{key: key, why: why}
 	if !stopFirst {
 		n.until = d.clk().Now().Add(failRetry)
 	}
@@ -98,7 +103,7 @@ func (d *Driver) noteFailure(c model.Container, why string, stopFirst bool) {
 	if d.failMemo == nil {
 		d.failMemo = map[string]failNote{}
 	}
-	d.failMemo[c.Name] = n
+	d.failMemo[name] = n
 	d.failMu.Unlock()
 	if !n.until.IsZero() {
 		j := d.jobs()
@@ -231,18 +236,30 @@ func (d *Driver) replaceStopFirst(ctx context.Context, c model.Container, ex con
 		}
 		return nil
 	}
+	suffix := rollSuffix()
+	aside := c.Name + "-old-" + suffix
+	// Recorded before anything changes: an agent that dies at any step
+	// below finds the old container again (recoverAside).
+	d.noteAside(&asideRecord{Name: c.Name, Aside: aside, OldID: ex.ID, Key: failKey(c), At: d.clk().Now()})
+	if d.crashAt("recorded") {
+		return errCrash
+	}
 	var opts client.ContainerStopOptions
 	if s := graceSeconds(stopGrace(c)); s > 0 {
 		opts.Timeout = &s
 	}
 	if _, err := d.cli.ContainerStop(ctx, ex.ID, opts); err != nil && !cerrdefs.IsNotFound(err) {
-		return &containerErr{c.Name, fmt.Errorf("stop: %w", err)}
+		err = fmt.Errorf("stop: %w; %s", err, d.putBack(ctx, ex.ID, c.Name, false))
+		d.clearAside(c.Name)
+		return &containerErr{c.Name, err}
 	}
-	suffix := rollSuffix()
-	aside := c.Name + "-old-" + suffix
+	if d.crashAt("stopped") {
+		return errCrash
+	}
 	if _, err := d.cli.ContainerRename(ctx, ex.ID, client.ContainerRenameOptions{NewName: aside}); err != nil {
 		if cerrdefs.IsNotFound(err) {
 			// Gone meanwhile (with a network made again): nothing to put back.
+			d.clearAside(c.Name)
 			if files.dir != "" {
 				if _, err := writeFiles(c, files); err != nil {
 					return &containerErr{c.Name, err}
@@ -254,7 +271,12 @@ func (d *Driver) replaceStopFirst(ctx context.Context, c model.Container, ex con
 			return nil
 		}
 		why := fmt.Errorf("set the old container aside: %w", err)
-		return &containerErr{c.Name, fmt.Errorf("%w; %s", why, d.putBack(ctx, ex.ID, c.Name, false))}
+		err = fmt.Errorf("%w; %s", why, d.putBack(ctx, ex.ID, c.Name, false))
+		d.clearAside(c.Name)
+		return &containerErr{c.Name, err}
+	}
+	if d.crashAt("renamed") {
+		return errCrash
 	}
 	// The new container's files go to a directory of its own: the old
 	// one, should it start again, reads its own (sweepFiles removes what
@@ -263,7 +285,9 @@ func (d *Driver) replaceStopFirst(ctx context.Context, c model.Container, ex con
 	if files.dir != "" {
 		if _, err := writeFiles(c, files); err != nil {
 			os.RemoveAll(files.dir)
-			return &containerErr{c.Name, fmt.Errorf("%w; %s", err, d.putBack(ctx, ex.ID, c.Name, true))}
+			err = fmt.Errorf("%w; %s", err, d.putBack(ctx, ex.ID, c.Name, true))
+			d.clearAside(c.Name)
+			return &containerErr{c.Name, err}
 		}
 	}
 	id, err := d.create(ctx, c, dirs, files, 0)
@@ -275,15 +299,34 @@ func (d *Driver) replaceStopFirst(ctx context.Context, c model.Container, ex con
 			uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			if _, rerr := d.removeContainer(uctx, id); rerr != nil && !cerrdefs.IsNotFound(rerr) {
 				cancel()
-				return &containerErr{c.Name, fmt.Errorf("%w; the new container could not be removed, the old one stays stopped as %s", err, aside)}
+				// Kept in the record: the next apply puts the old one back
+				// once the new one is gone or stopped.
+				return &containerErr{c.Name, fmt.Errorf("%w; the new container could not be removed, the old one stays stopped as %s for now", err, aside)}
 			}
 			cancel()
 		}
-		return &containerErr{c.Name, fmt.Errorf("%w; %s", err, d.putBack(ctx, ex.ID, c.Name, true))}
+		err = fmt.Errorf("%w; %s", err, d.putBack(ctx, ex.ID, c.Name, true))
+		d.clearAside(c.Name)
+		return &containerErr{c.Name, err}
+	}
+	if d.crashAt("started") {
+		return errCrash
+	}
+	// The old container goes once the new one is confirmed: running, and
+	// healthy if it has a check. One not ready yet is decided on by a later
+	// apply (recoverAside), which the agent is woken for.
+	if ok, _, rerr := d.readyRef(ctx, id, c.Name, false); rerr != nil || !ok {
+		d.wakeAfter(asideCheck)
+		return nil
 	}
 	if err := d.remove(ctx, ex.ID, 0); err != nil {
 		event("the old container of %s, set aside as %s, was not removed: %v", c.Name, aside, err)
+		return nil
 	}
+	if d.crashAt("removed") {
+		return errCrash
+	}
+	d.clearAside(c.Name)
 	return nil
 }
 

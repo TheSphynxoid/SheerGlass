@@ -1419,9 +1419,14 @@ dependency never comes before another app's containers, and the apply ends,
 and is reported, once every turn has, 2 minutes after its start at most for
 a dependency's wait. What an app held in its turn keeps: a roll's old
 container, which serves on; for a stop-first update, the old container,
-which is stopped and set aside, not removed, until its replacement runs,
-and started again under its name when the replacement can't be created or
-started (the app is down for that moment, as for any stop-first update); a
+which is stopped and set aside, not removed, until its replacement runs
+(and is healthy, if it has a check), and started again under its name when
+the replacement can't be created or started or doesn't get ready (the app
+is down for that moment, as for any stop-first update). The node records
+such an update before it stops anything: an agent that dies in the middle
+settles it at its next apply, the first after a restart included, starting
+the old container again unless its replacement runs and is healthy, never
+both at once; a
 new service's container that can't start is removed. Its routes stay as
 they were before the apply. The node does not try that container again for
 the same deploy until 15 minutes have passed, when it tries by itself; a

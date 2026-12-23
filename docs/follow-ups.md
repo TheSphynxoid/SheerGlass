@@ -2381,12 +2381,6 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
     report of the others' deploys by up to 2 minutes (the wait's bound),
     once per deploy of that app (later applies hold it at once). Fix:
     report each app as its turn ends.
-  - **A crash in a stop-first update.** The old container is stopped and
-    set aside under `<name>-old-<suffix>` until its replacement runs. An
-    agent that dies right then leaves it stopped: the next apply makes the
-    replacement again and removes the old one, and does not start it again
-    if the replacement fails. Fix: recover a stopped old container as a
-    running one is.
   - **A pull no assignment names any more.** A pull beside the apply goes
     on until it ends (an hour at most) though a later assignment no longer
     names its image, and keeps its slot meanwhile; it is not tied to the
