@@ -394,14 +394,24 @@ func (s *Service) ResetTOTP(ctx context.Context, a Actor, account, reason string
 // PlatformAudit lists the platform log filtered by q. It needs
 // PermOperator. The read is itself recorded there, after the listing, as
 // platform.audit.read.
+//
+// With q.more set, it also says there whether entries follow the page,
+// before the read is audited: a reader paging through the log never chases
+// the entries its own reads add.
 func (s *Service) PlatformAudit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
 	ctx = a.with(ctx)
 	if err := needOperator(a); err != nil {
 		return nil, err
 	}
-	es, err := s.auditList(ctx, s.systemScope(platformOrg), q)
+	sc := s.systemScope(platformOrg)
+	es, err := s.auditList(ctx, sc, q)
 	if err != nil {
 		return nil, err
+	}
+	if q.more != nil {
+		if *q.more, err = auditMore(es, q, func(q AuditQuery) ([]AuditEntry, error) { return s.auditList(ctx, sc, q) }); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := s.log.Append(ctx, audit.Entry{OrgID: platformOrg, Actor: a.Name, Action: "platform.audit.read", Target: platformOrg,
 		Data: map[string]any{"method": "PlatformAudit", "action": q.Action}}); err != nil {
@@ -505,10 +515,12 @@ func (s *Server) handlePlatformAudit(w http.ResponseWriter, r *http.Request, p p
 		return
 	}
 	aq.Limit = auditPage(aq.Limit)
+	var more bool
+	aq.more = &more
 	es, err := s.PlatformAudit(r.Context(), p.as(r.Context()), aq)
 	if err != nil {
 		serviceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AuditResponse{Entries: es, More: len(es) == aq.Limit})
+	writeJSON(w, http.StatusOK, AuditResponse{Entries: es, More: more})
 }

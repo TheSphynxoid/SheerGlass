@@ -376,7 +376,12 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, p principal
 		serviceError(w, err)
 		return
 	}
-	out := AuditResponse{Entries: es, More: len(es) == aq.Limit}
+	more, err := auditMore(es, aq, func(q AuditQuery) ([]AuditEntry, error) { return s.Audit(ctx, p.as(ctx), q) })
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	out := AuditResponse{Entries: es, More: more}
 	if v := q.Get("verify"); v == "1" || v == "true" {
 		res, err := s.VerifyAudit(ctx, p.as(ctx))
 		if err != nil {
@@ -451,7 +456,7 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 		return nil, serviceErr(KindInvalid, "limit and after must be non-negative numbers")
 	}
 	f := audit.Filter{Action: q.Action, Target: q.Target, Actor: q.Actor,
-		Source: q.Source, Newest: q.Newest, Before: q.Before, After: q.After, Limit: auditPage(q.Limit)}
+		Source: q.Source, Newest: q.Newest, Before: q.Before, After: q.After, Limit: auditPage(q.Limit), MaxBytes: maxAuditPageBytes}
 	out := []AuditEntry{}
 	if q.App != "" {
 		// The app's history is found by its id, whatever it was called
@@ -491,6 +496,30 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 // MaxAuditPage is the most entries one read of an audit log answers; a
 // read that asks for more, or names no limit, gets that many and More.
 const MaxAuditPage = 500
+
+// maxAuditPageBytes is the most of the stored entries one read of an audit
+// log loads: a page of large entries ends sooner (audit.Filter.MaxBytes).
+const maxAuditPageBytes = 4 << 20
+
+// auditMore reports whether entries matching q follow es, a page read with
+// q: read, one at most, after its last.
+func auditMore(es []AuditEntry, q AuditQuery, read func(AuditQuery) ([]AuditEntry, error)) (bool, error) {
+	if len(es) == 0 {
+		return false, nil
+	}
+	if len(es) == q.Limit {
+		return true, nil
+	}
+	next := q
+	next.Limit, next.Verify = 1, false
+	if last := es[len(es)-1].Seq; q.Newest {
+		next.Before, next.After = last, 0
+	} else {
+		next.After = last
+	}
+	more, err := read(next)
+	return len(more) > 0, err
+}
 
 // auditPage is the page a read of limit entries gets (0: no limit asked).
 func auditPage(limit int) int {

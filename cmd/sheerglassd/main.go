@@ -793,7 +793,7 @@ func (s *server) publicHandler(srv *api.Server) (http.Handler, error) {
 		mux.Handle(m, docs.Handler(version, signedIn))
 	}
 	mux.Handle("/", u.Handler())
-	return api.PublicEntry{Peers: peers, Host: host, Mode: mode, Activity: s.opts.PublicActivity}.Wrap(mux), nil
+	return api.PublicEntry{Peers: peers, Host: host, Mode: mode, Activity: s.opts.PublicActivity, SignedIn: signedIn}.Wrap(mux), nil
 }
 
 // handler is everything serve answers on its one listener: the API under

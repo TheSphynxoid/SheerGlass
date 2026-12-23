@@ -3,6 +3,7 @@ package api
 import (
 	"io"
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -13,20 +14,25 @@ import (
 // how long it holds the server's memory. A request with no body is not
 // bounded here: a stream's answer may take as long as it lasts.
 var (
-	// bodyTimeout is for a caller who names a credential (a token or a
-	// session cookie), on either listener.
+	// bodyTimeout is for every request, on either listener.
 	bodyTimeout = 60 * time.Second
 	// strangerBodyTimeout is for a request on the public listener that
-	// names none: a sign-in, an invite's acceptance.
+	// carries no valid token or session: a sign-in, an invite's acceptance.
 	strangerBodyTimeout = 10 * time.Second
 )
 
-// What the public listener lets one client address, and every client
-// together, keep waiting for a body at once. A request past either waits
-// for nothing: it is answered 503 at once.
+// What the public listener lets strangers (requests that carry no valid
+// token or session) keep waiting for a body at once: one address (IPv6 its
+// /64), one network (an IPv4 /24, an IPv6 /48), and all of them. Past
+// maxBodies only a network that keeps none waiting gets a place, up to
+// maxBodiesHard: strangers who hold all they may leave room for a sign-in
+// from elsewhere. A request past a bound waits for nothing: it is answered
+// 503 at once. A signed-in caller's request takes no place.
 var (
-	maxBodiesPerClient = 16
-	maxBodies          = 256
+	maxBodiesPerAddr = 8
+	maxBodiesPerNet  = 16
+	maxBodies        = 512
+	maxBodiesHard    = 1024
 )
 
 // maxStrangerBody is the most a route that anyone may call on the public
@@ -35,12 +41,6 @@ const maxStrangerBody = 64 << 10
 
 // hasBody reports whether r comes with a body to read.
 func hasBody(r *http.Request) bool { return r.Body != nil && r.Body != http.NoBody }
-
-// namesCredential reports whether r carries a token or a cookie: a stranger's
-// request carries neither.
-func namesCredential(r *http.Request) bool {
-	return r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != ""
-}
 
 // BoundBodies is h behind a deadline on each request's body: it must arrive
 // whole within bodyTimeout of the headers. Once it has, the deadline is
@@ -88,8 +88,8 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// bodyGate counts the bodies the public listener waits for, by client
-// address and in all.
+// bodyGate counts the strangers' bodies the public listener waits for, by
+// address, by network and in all.
 type bodyGate struct {
 	mu    sync.Mutex
 	by    map[string]int
@@ -98,34 +98,56 @@ type bodyGate struct {
 
 var publicBodies = &bodyGate{by: map[string]int{}}
 
-// take counts one more body from client, unless that is past a limit; the
+// placeKeys are the keys client's bodies are counted under: its address
+// ("a:", IPv6 its /64) and its network ("n:", an IPv4 /24, an IPv6 /48).
+func placeKeys(client netip.Addr) (addr, network string) {
+	client = client.Unmap()
+	ab, nb := 32, 24
+	if client.Is6() {
+		ab, nb = 64, 48
+	}
+	a, err := client.Prefix(ab)
+	n, err2 := client.Prefix(nb)
+	if err != nil || err2 != nil {
+		return "a:" + client.String(), "n:" + client.String()
+	}
+	return "a:" + a.String(), "n:" + n.String()
+}
+
+// take counts one more body from client, unless that is past a bound; the
 // release it returns may be called more than once.
-func (g *bodyGate) take(client string) (release func(), ok bool) {
+func (g *bodyGate) take(client netip.Addr) (release func(), ok bool) {
+	ak, nk := placeKeys(client)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.total >= maxBodies || g.by[client] >= maxBodiesPerClient {
+	if g.by[ak] >= maxBodiesPerAddr || g.by[nk] >= maxBodiesPerNet || g.total >= maxBodiesHard ||
+		g.total >= maxBodies && g.by[nk] > 0 {
 		return nil, false
 	}
 	g.total++
-	g.by[client]++
+	g.by[ak]++
+	g.by[nk]++
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			g.total--
-			if g.by[client]--; g.by[client] <= 0 {
-				delete(g.by, client)
+			for _, k := range []string{ak, nk} {
+				if g.by[k]--; g.by[k] <= 0 {
+					delete(g.by, k)
+				}
 			}
 		})
 	}, true
 }
 
-// gateBody bounds a public request's body: one more for its client and in
-// all, or a 503 at once; then a deadline, shorter for a stranger. ok is
-// false when it answered.
-func gateBody(w http.ResponseWriter, r *http.Request, client string) (_ *http.Request, release func(), ok bool) {
-	if !hasBody(r) {
+// gateBody bounds a public request's body. A request signedIn says yes to
+// (its token or session checked, not only named) is left to BoundBodies'
+// deadline. A stranger's takes a place (bodyGate), or is answered 503 at
+// once, and has strangerBodyTimeout. ok is false when it answered.
+func gateBody(w http.ResponseWriter, r *http.Request, client netip.Addr, signedIn func(*http.Request) bool) (_ *http.Request, release func(), ok bool) {
+	if !hasBody(r) || signedIn != nil && signedIn(r) {
 		return r, func() {}, true
 	}
 	release, ok = publicBodies.take(client)
@@ -135,9 +157,5 @@ func gateBody(w http.ResponseWriter, r *http.Request, client string) (_ *http.Re
 		http.Error(w, "too many requests waiting for their body: try again shortly", http.StatusServiceUnavailable)
 		return nil, nil, false
 	}
-	d := bodyTimeout
-	if !namesCredential(r) {
-		d = strangerBodyTimeout
-	}
-	return boundBody(w, r, d, release), release, true
+	return boundBody(w, r, strangerBodyTimeout, release), release, true
 }

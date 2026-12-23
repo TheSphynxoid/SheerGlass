@@ -11,16 +11,22 @@ release you know. The whole story of a release is in
 ## v0.20.0
 
 - On the public address, before a sign-in, every release's name in the
-  documents reads `vX.Y.Z`; signed in (a token, or the web UI's session), they
-  read as they are.
+  documents reads `vX.Y.Z`, and `docs/releasing.md` answers 401 as the list of
+  changes does; signed in (a token, or the web UI's session), they read as they
+  are.
 - A refused sign-in is written to the `_platform` log once per address, name
   and reason in 15 minutes (a limited address once, whatever names it sends);
-  the next entry of the same carries `counted`, how many more there were.
+  the next entry of the same carries `counted`, how many more there were, and
+  `signin.refuse.counted` the window's whole count. A refused write
+  (`auth.refuse`) likewise, once per actor, route, permission and app (past 64
+  apps, once per route), with `auth.refuse.counted`. Counts of sign-in attempts
+  are deleted two days after their window began.
 - A token made with a token that expires can't outlive it: `tokens create`
   without `--expires`, or with a later one, is refused (403) when you call it
   with such a token. Sign in (`sheerglass login`) to make a longer one.
 - `GET /v1/audit` and `GET /v1/platform/audit` answer at most 500 entries at
-  once, with `"more": true` when there are more: ask again with `after` (or,
+  once, fewer when they are large (4 MiB as stored), with `"more": true` when
+  there are more: ask again with `after` (or,
   newest first, `before`) the last `seq`. `sheerglass audit` and
   `platform audit` read every page. A listing cuts each text of an entry to
   4 KiB (the entry itself stays whole), and a refused request's entry keeps at
@@ -28,9 +34,10 @@ release you know. The whole story of a release is in
 - A request's body must arrive within 60 seconds of its headers, and the
   request is judged again once it has: a token revoked or an access changed
   meanwhile is refused (401 or 403), in the API and the web UI. On the public
-  hostname a request with no token or cookie has 10 seconds and 64 KiB for its
-  body, and one address keeps at most 16 bodies coming at once (503 past it,
-  with `Retry-After`).
+  hostname a request without a valid token or session has 10 seconds and 64 KiB
+  for its body, and such bodies coming at once are bounded per address (8),
+  per network (16) and in all (503 past them, with `Retry-After`); a signed-in
+  caller's requests are not counted.
 - New: `sheerglass invites` lists the open invites (never their codes) and
   `sheerglass invites revoke <id>` revokes one; `--platform` does the same for
   operator invites (operators). An invite is void once its maker is no longer
