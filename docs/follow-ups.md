@@ -2370,6 +2370,11 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
     that trickles, the fourth's pull can wait up to an hour for a slot (its
     deploy waits; nothing else does). Fix: a slot per organisation beside
     the shared ones.
+  - **A pull no assignment names any more.** A pull beside the apply goes
+    on until it ends (an hour at most) though a later assignment no longer
+    names its image, and keeps its slot meanwhile; it is not tied to the
+    agent's stop either (the process ends). Fix: cancel a job whose image
+    no use waits for.
   - **A registry's token server is not checked.** The pull's guard checks
     the registry's host and Docker's mirrors; the host a registry sends
     Docker to for a token (its `WWW-Authenticate` realm), which gets the

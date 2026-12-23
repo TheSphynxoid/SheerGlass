@@ -579,8 +579,10 @@ it checks (one of your organisation's it can't resolve, or a backup target
 whose host it can't tell, such as `rclone:`, refuses your pins there). The
 node sends no pull, login or backup to an address inside a pinned range: an
 app whose registry is there is held back with that reason. A held app is
-applied again by the node on its own, after 1 minute, then 2, 4, 8, then
-every 15. A node that has spent 90 minutes applying, with no break of 15
+applied again by the node on its own, after 1 minute, then twice as long
+each time, up to every 6 hours; its reason is audited once, when it
+changes. An app that waits for its image raises no alert for 2 hours from
+the deploy's start; after that the usual alerts apply. A node that has spent 90 minutes applying, with no break of 15
 minutes, raises `node.apply_stuck`: no pull counts toward it.
 
 **Which image ran.** Each deployment records, per service, the digest its

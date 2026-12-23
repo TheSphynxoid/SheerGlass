@@ -1407,21 +1407,30 @@ login, that it may use an image the node already has (each organisation is
 checked for itself, whatever another's check came to). Meanwhile the app
 waits: it is held back as it was, its deploy stays `deploying` with
 `Not applied yet. The node is pulling ...`, and its containers raise no
-alert; the node applies everything else at once. When the pull ends, the
+alert for up to 2 hours from the deploy's start (a pull's hour, and as long
+again for its turn); the node applies everything else at once. What the
+registry or Docker said of a failed pull is put in SheerGlass's own words
+on the node at once, and the node keeps nothing more of it. While an image
+of a repository is being pulled, or pulled and not yet applied, image
+cleanup removes no image of that repository. When the pull ends, the
 node applies again: the app is applied, or its deploy fails with the reason.
 A pull is given up once it has made no progress for 5 minutes (a registry
 that starts sending and then sends next to nothing), or after an hour from
 when it started; a registry's check is given up after 5 minutes without an
 answer. The node makes three at once; one organisation's take at most its
 share of them while another's wait. Once one of an app's images is given
-up, the node pulls none of that app's for 15 minutes, then 30 after the
+up (another organisation's use of the same image is then checked on its
+own), the node pulls none of that app's for 15 minutes, then 30 after the
 next, doubling up to 4 hours, also after the agent restarts (it keeps this
 in its record) and also for a deploy of the app with another image; then it
 tries again by itself. The operators get `node.pull_given_up`, naming the
 node, the app and its organisation, once a day while it goes on. The node
 also applies a held app again by itself, a minute after the apply that held
-it, then after 2, 4 and 8 minutes, then every 15, so a pin refused because
-what the node reaches could not be told then is applied once it can be. A
+it, then after twice as long each time, up to every 6 hours, so a pin
+refused because what the node reaches could not be told then is applied
+once it can be; a new assignment starts again from a minute. A held
+container's reason is logged and audited once, when it changes, not at
+each retry. A
 held app is left as it was, whole:
 none of its containers is created, changed, started or removed, a network
 one of them is on is not made again (what else joins it is held with it),
