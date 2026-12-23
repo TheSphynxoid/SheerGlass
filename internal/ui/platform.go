@@ -539,8 +539,11 @@ func (u *UI) platformAuditWith(w http.ResponseWriter, r *http.Request, q *reques
 		}
 		before = n
 	}
+	// The service says whether an older page exists: a page of large
+	// entries ends before platformAuditPageSize.
+	var more bool
 	es, err := u.svc.PlatformAudit(r.Context(), q.actor, api.AuditQuery{Actor: actor, Action: action, Newest: true,
-		Before: before, Limit: platformAuditPageSize + 1})
+		Before: before, Limit: platformAuditPageSize}.TellingMore(&more))
 	if err != nil {
 		var se *api.ServiceError
 		if errors.As(err, &se) && se.Kind == api.KindInvalid {
@@ -561,8 +564,7 @@ func (u *UI) platformAuditWith(w http.ResponseWriter, r *http.Request, q *reques
 	} else {
 		p.Check = auditCheckProps(v)
 	}
-	if len(es) > platformAuditPageSize {
-		es = es[:platformAuditPageSize]
+	if more && len(es) > 0 {
 		p.OlderHref = platformAuditHref(actor, action, es[len(es)-1].Seq)
 		p.OlderSeq = es[len(es)-1].Seq
 	}

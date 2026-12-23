@@ -426,6 +426,8 @@ func auditBreaks(bs []audit.LogBreak) []AuditBreak {
 // holding audit.read on some apps only reads the entries about them
 // (audit.Log.List); an app filter outside them lists nothing, as an
 // unknown app's does, and a former name of an app is refused (oldName).
+// With q.more set (TellingMore), it also says there whether entries follow
+// the page.
 func (s *Service) Audit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntry, error) {
 	ctx = a.with(ctx)
 	if err := s.requireMember(ctx, a, "Audit"); err != nil {
@@ -438,7 +440,16 @@ func (s *Service) Audit(ctx context.Context, a Actor, q AuditQuery) ([]AuditEntr
 	if err := s.oldName(ctx, s.st, a, q.App); err != nil {
 		return nil, err
 	}
-	return s.auditList(ctx, sc, q)
+	es, err := s.auditList(ctx, sc, q)
+	if err != nil || q.more == nil {
+		return es, err
+	}
+	more := q.more
+	q.more = nil
+	if *more, err = auditMore(es, q, func(q AuditQuery) ([]AuditEntry, error) { return s.auditList(ctx, sc, q) }); err != nil {
+		return nil, err
+	}
+	return es, nil
 }
 
 // auditList lists the handle's audit chain filtered by q. An app filter
