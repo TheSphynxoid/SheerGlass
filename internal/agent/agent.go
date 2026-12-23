@@ -213,8 +213,13 @@ type Agent struct {
 	heldAt    time.Time
 	heldDelay time.Duration
 	heldClock clock.Clock
-	// heldSaid is the reason last said of each held container (sayHeld).
-	heldSaid map[string]string
+	// heldSaid is the reason last said of each held container (sayHeld);
+	// heldLast the containers the last apply held, with why, and
+	// timerRetry whether the apply under way is the timer's retry
+	// (heldNext).
+	heldSaid   map[string]string
+	heldLast   map[string]string
+	timerRetry bool
 
 	copyMu  sync.Mutex
 	copying map[string]bool // copy-outs in progress, by id
@@ -374,9 +379,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			}
 		}
 		next, target, retry, err := a.poll(ctx)
-		if err != nil && retry && ctx.Err() == nil {
+		if err != nil && retry.fired && ctx.Err() == nil {
 			// The poll was cut to apply again (heldretry.go): not a failure.
-			a.applyAgain(ctx)
+			a.applyAgain(ctx, retry.byTimer)
 			continue
 		}
 		if err != nil {
@@ -406,8 +411,8 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.report(ctx, nil)
 		}
 		handled := next == nil || a.handle(ctx, next)
-		if retry && next == nil {
-			a.applyAgain(ctx)
+		if retry.fired && next == nil {
+			a.applyAgain(ctx, retry.byTimer)
 		}
 		if a.Follower != nil && target != "" {
 			a.Follower.Follow(ctx, target)
@@ -433,7 +438,7 @@ func (a *Agent) Run(ctx context.Context) error {
 // version the server asks the agent to follow ("" for none), and whether
 // the current assignment is to be applied again (retry: the poll is cut
 // short for it, heldretry.go).
-func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, bool, error) {
+func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, retried, error) {
 	var (
 		ans api.PollAnswer
 		err error
@@ -445,7 +450,8 @@ func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, bool, erro
 	stop := a.watchRetry(cancel)
 	// The long poll waits without the lock, so the watcher may report.
 	a.unlocked(func() { ans, err = a.Client.PollKey(pctx, a.NodeID, seen, a.Version, next) })
-	retry := stop()
+	var retry retried
+	retry.fired, retry.byTimer = stop()
 	if err == nil {
 		rotate := a.keys != nil && a.keys.Next != nil
 		a.noChallenge = rotate && ans.KeyChallenge == ""
@@ -454,6 +460,10 @@ func (a *Agent) poll(ctx context.Context) (*model.Assignment, string, bool, erro
 	a.reportAsked = err == nil && ans.ReportRequested
 	return ans.Assignment, ans.TargetVersion, retry, err
 }
+
+// retried is whether a wait was cut short to apply the current assignment
+// again, and whether by the held timer (heldretry.go).
+type retried struct{ fired, byTimer bool }
 
 // wait sleeps d, re-applying the current assignment on every reconcile tick.
 // It waits without a.mu, and takes it back for each apply and to return.
@@ -479,26 +489,29 @@ func (a *Agent) wait(ctx context.Context, d time.Duration, tick <-chan time.Time
 		})
 		// A retry that fired while another case won is not lost: it is
 		// applied with that case.
-		retry := stop() && ctx.Err() == nil
+		retry, byTimer := stop()
+		retry = retry && ctx.Err() == nil
 		switch fired {
 		case 0:
 			if !retry {
 				return ctx.Err()
 			}
-			a.applyAgain(ctx)
+			a.applyAgain(ctx, byTimer)
 		case 1:
 			if retry {
-				a.applyAgain(ctx)
+				a.applyAgain(ctx, byTimer)
 			}
 			return nil
 		case 2:
+			// The reconcile tick: no retry of the hold, unless the timer
+			// fired too.
 			if a.current != nil {
-				a.applyAgain(ctx)
+				a.applyAgain(ctx, retry && byTimer)
 			}
 		case 3:
 			a.reapplyHeld(ctx)
 			if retry {
-				a.applyAgain(ctx)
+				a.applyAgain(ctx, byTimer)
 			}
 		}
 	}
@@ -596,7 +609,7 @@ func (a *Agent) handle(ctx context.Context, next *model.Assignment) bool {
 	a.current, a.applied, a.seen = next, next.Generation, max(a.seen, next.Generation)
 	// A new assignment's holds are its own: said again, retried from the
 	// shortest wait.
-	a.heldAt, a.heldDelay, a.heldSaid = time.Time{}, 0, nil
+	a.heldAt, a.heldDelay, a.heldSaid, a.heldLast = time.Time{}, 0, nil, nil
 	a.hold(next)
 	// The persisted copy is sealed to the new key now: the old one is
 	// not needed to start again.
@@ -667,7 +680,7 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		// which names the values.
 		a.failure = applyFailure{as: as, err: unopenedAssignment}
 		if as == a.current {
-			a.heldNext(false) // nothing held: no retry is due
+			a.heldNext(nil) // nothing held: no retry is due
 		}
 		a.report(ctx, nil)
 		return
@@ -722,7 +735,7 @@ func (a *Agent) apply(ctx context.Context, as *model.Assignment) {
 		}
 	}
 	if as == a.current {
-		a.heldNext(len(held) > 0)
+		a.heldNext(held)
 		for name := range a.heldSaid {
 			if _, ok := held[name]; !ok {
 				delete(a.heldSaid, name)

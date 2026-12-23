@@ -32,9 +32,9 @@ func silentRegistry(t *testing.T, refs ...string) (*Driver, *clock.Fake, *atomic
 	}
 	f.pull = func(w http.ResponseWriter, r *http.Request) {
 		pulls.Add(1)
-		q := r.URL.Query().Get("fromImage") + ":" + r.URL.Query().Get("tag")
+		q := runtime.ParseImageRef(r.URL.Query().Get("fromImage") + ":" + r.URL.Query().Get("tag")).Tag
 		for _, ref := range refs {
-			if q == ref {
+			if q == runtime.ParseImageRef(ref).Tag {
 				<-r.Context().Done()
 				return
 			}
@@ -318,18 +318,25 @@ func TestPulledIsTheImageTheJobPulled(t *testing.T) {
 }
 
 // Cleanup keeps every image of a repository being pulled beside the apply,
-// or pulled and not yet reported.
+// or pulled and not yet reported, however either names it.
 func TestUntagKeepsARepositoryBeingPulled(t *testing.T) {
-	const ref = "registry.lan/shop:2"
-	d, clk, pulls := silentRegistry(t, ref)
-	cs := []model.Container{imageOf("web", "erin", ref, "d1")}
-	d.imagesFor(context.Background(), cs)
-	testwait.For(t, "the pull starts", func() bool { return pulls.Load() == 1 })
-	if _, err := d.UntagImage(context.Background(), "sha256:old", "registry.lan/shop:1"); !errors.Is(err, runtime.ErrImageKept) ||
-		!strings.Contains(err.Error(), "being pulled") {
-		t.Errorf("untag during a pull of its repository: %v", err)
+	for _, c := range []struct{ pulling, untag string }{
+		{"registry.lan/shop:2", "registry.lan/shop:1"},
+		{"docker.io/library/nginx:1.27", "nginx:1.26"},
+		{"nginx:1.27", "docker.io/library/nginx@sha256:" + strings.Repeat("a", 64)},
+		{"library/nginx:1.27", "nginx:1.26"},
+	} {
+		ref := c.pulling
+		d, clk, pulls := silentRegistry(t, ref)
+		cs := []model.Container{imageOf("web", "erin", ref, "d1")}
+		d.imagesFor(context.Background(), cs)
+		testwait.For(t, "the pull starts", func() bool { return pulls.Load() == 1 })
+		if _, err := d.UntagImage(context.Background(), "sha256:old", c.untag); !errors.Is(err, runtime.ErrImageKept) ||
+			!strings.Contains(err.Error(), "being pulled") {
+			t.Errorf("untag %s during a pull of %s: %v", c.untag, c.pulling, err)
+		}
+		settle(t, d, clk, cs)
 	}
-	settle(t, d, clk, cs)
 }
 
 // One organisation's check given up backs off its own apps alone: another
@@ -368,4 +375,56 @@ func TestOneOrgsGivenUpCheckBacksOffOnlyItsApps(t *testing.T) {
 func decodeHeaderUser(r *http.Request) string {
 	b, _ := base64.URLEncoding.DecodeString(r.Header.Get("X-Registry-Auth"))
 	return string(b)
+}
+
+// When an image's back-off, or a failed job's wait, ends, the driver wakes
+// the agent by its clock, so the app is tried again then, whatever else
+// does or does not apply.
+func TestEndOfAWaitWakes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		wait time.Duration
+		pull func(w http.ResponseWriter, r *http.Request)
+		want error
+	}{
+		{"given up", pullBackoffMin, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, errPullStalled},
+		{"refused", jobRetry, func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(`{"errorDetail":{"message":"manifest unknown"}}` + "\n"))
+		}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const ref = "registry.lan/shop:1"
+			f := &fakeEngine{images: true, imagesExcept: map[string]bool{ref: true}, pull: c.pull}
+			d := newDriver(f.client(t), t.TempDir())
+			clk := clock.NewFake(time.Unix(1_700_000_000, 0))
+			d.Clock = clk
+			cs := []model.Container{imageOf("web", "erin", ref, "d1")}
+			_, failed, _ := settle(t, d, clk, cs)
+			if failed["web"] == nil || (c.want != nil && !errors.Is(failed["web"], c.want)) {
+				t.Fatalf("failed %v", failed["web"])
+			}
+			end := clk.Now().Add(c.wait)
+			// An apply that reports it again: then nothing wakes the agent
+			// but the end of the wait.
+			if _, failed, waits := d.imagesFor(context.Background(), cs); failed["web"] == nil || len(waits) != 0 {
+				t.Fatalf("again: failed %v, waits %v", failed, waits)
+			}
+			select {
+			case <-d.Wake():
+			default:
+			}
+			testwait.For(t, "the wake's timer", func() bool { return clk.Waiting() > 0 })
+			clk.Advance(end.Sub(clk.Now()) - time.Second)
+			if len(d.jobs().wake) != 0 {
+				t.Fatalf("woken before the wait ended")
+			}
+			clk.Advance(time.Second)
+			testwait.For(t, "the wake at the end of the wait", func() bool { return len(d.jobs().wake) > 0 })
+			<-d.Wake()
+			if _, _, waits := d.imagesFor(context.Background(), cs); len(waits) != 1 {
+				t.Errorf("after the wait: waits %v, want the image tried again", waits)
+			}
+			settle(t, d, clk, cs)
+		})
+	}
 }

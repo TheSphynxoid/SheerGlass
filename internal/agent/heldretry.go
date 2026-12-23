@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"maps"
 	"sync/atomic"
 	"time"
 
@@ -13,14 +14,17 @@ import (
 // waits for its image) is not left so until something else sends an
 // assignment: the agent applies the current assignment again on its own,
 // when the runtime's work beside the apply ends (runtime.Waker: an image
-// pulled or given up), and on a timer, heldRetryMin after the apply, then
-// twice as long each time it holds one still, up to heldRetryMax. That
+// pulled or given up, or an image's back-off, or a failed job's wait, that
+// ended: the driver wakes it then, by its clock), and on a timer,
+// heldRetryMin after the apply that held it. The timer's wait doubles, up
+// to heldRetryMax, only when its own retry ran and held the same apps for
+// the same reasons; another apply (a reconcile tick, a wake) leaves it as
+// it is, and a change of reasons starts it again from heldRetryMin. That
 // covers what may come right by itself: a pin refused because what the
-// node reaches could not be told then, an image whose back-off ended. An
-// apply that holds none ends it, and a new assignment starts it again from
-// heldRetryMin. The long poll is cut short for it.
+// node reaches could not be told then. An apply that holds none ends it,
+// and a new assignment starts it again. The long poll is cut short for it.
 //
-// The timer is due once: applyAgain clears it before it applies, and only
+// The timer is due once: its retry clears it before it applies, and only
 // an apply that held an app arms it again (heldNext), so an apply that
 // returns early (an assignment the node can't open) leaves none, and the
 // agent polls as usual. A held container's reason is said (logged, and an
@@ -39,20 +43,32 @@ func (a *Agent) heldClk() clock.Clock {
 }
 
 // heldNext sets when the current assignment is applied again, after an
-// apply of it that held an app back (held) or none.
-func (a *Agent) heldNext(held bool) {
-	if !held {
-		a.heldAt, a.heldDelay = time.Time{}, 0
+// apply of it that held the containers held back (by name, with why), or
+// none; a.timerRetry says the apply was the timer's retry.
+func (a *Agent) heldNext(held map[string]string) {
+	if len(held) == 0 {
+		a.heldAt, a.heldDelay, a.heldLast = time.Time{}, 0, nil
 		return
 	}
-	a.heldDelay = min(max(a.heldDelay*2, heldRetryMin), heldRetryMax)
-	a.heldAt = a.heldClk().Now().Add(a.heldDelay)
+	now := a.heldClk().Now()
+	same := maps.Equal(held, a.heldLast)
+	a.heldLast = maps.Clone(held)
+	switch {
+	case !same || a.heldDelay == 0:
+		a.heldDelay = heldRetryMin
+		a.heldAt = now.Add(a.heldDelay)
+	case a.timerRetry:
+		a.heldDelay = min(a.heldDelay*2, heldRetryMax)
+		a.heldAt = now.Add(a.heldDelay)
+	case !a.heldAt.After(now):
+		a.heldAt = now.Add(a.heldDelay)
+	}
 }
 
 // watchRetry calls onFire, once, when the current assignment is to be
 // applied again: the runtime's work ended, or heldAt came. stop ends the
-// watch and reports whether it fired.
-func (a *Agent) watchRetry(onFire func()) (stop func() bool) {
+// watch and reports whether it fired, and whether by the timer.
+func (a *Agent) watchRetry(onFire func()) (stop func() (fired, byTimer bool)) {
 	var wake <-chan struct{}
 	if w, ok := a.Runtime.(runtime.Waker); ok {
 		wake = w.Wake()
@@ -65,38 +81,44 @@ func (a *Agent) watchRetry(onFire func()) (stop func() bool) {
 		tc = t.C()
 	}
 	if wake == nil && tc == nil {
-		return func() bool { return false }
+		return func() (bool, bool) { return false, false }
 	}
 	done, exited := make(chan struct{}), make(chan struct{})
-	var fired atomic.Bool
+	var fired, timer atomic.Bool
 	go func() {
 		defer close(exited)
 		select {
 		case <-wake:
 		case <-tc:
+			timer.Store(true)
 		case <-done:
 			return
 		}
 		fired.Store(true)
 		onFire()
 	}()
-	return func() bool {
+	return func() (bool, bool) {
 		close(done)
 		<-exited
 		if t != nil {
 			t.Stop()
 		}
-		return fired.Load()
+		return fired.Load(), timer.Load()
 	}
 }
 
 // applyAgain applies the current assignment again, if there is one. The
-// retry that was due is used up: the apply arms the next, if it holds one.
-func (a *Agent) applyAgain(ctx context.Context) {
-	a.heldAt = time.Time{}
+// timer's retry (byTimer) is used up: the apply arms the next, if it holds
+// one.
+func (a *Agent) applyAgain(ctx context.Context, byTimer bool) {
+	if byTimer {
+		a.heldAt = time.Time{}
+	}
 	if a.current == nil {
 		return
 	}
+	a.timerRetry = byTimer
+	defer func() { a.timerRetry = false }()
 	a.apply(ctx, a.current)
 }
 

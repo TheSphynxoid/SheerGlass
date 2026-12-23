@@ -42,13 +42,26 @@ func TestHeldAppIsAppliedAgainOnItsOwn(t *testing.T) {
 		}
 	}
 	var waits []time.Duration
-	for range 11 {
-		a.apply(ctx, as)
+	a.apply(ctx, as)
+	for i := range 11 {
 		waits = append(waits, a.heldAt.Sub(clk.Now()))
+		if i == 3 {
+			// Applies that are no retry of the hold (a reconcile tick, a
+			// wake) neither double the wait nor put it off.
+			due := a.heldAt
+			for range 5 {
+				clk.Advance(time.Second)
+				a.applyAgain(ctx, false)
+			}
+			if a.heldAt != due || a.heldDelay != 8*time.Minute {
+				t.Fatalf("other applies moved the retry to %v (wait %s), want %v", a.heldAt, a.heldDelay, due)
+			}
+		}
 		fired := watch()
 		testwait.For(t, "the retry's timer", func() bool { return clk.Waiting() > 0 })
 		clk.Advance(a.heldAt.Sub(clk.Now()))
 		fired()
+		a.applyAgain(ctx, true)
 	}
 	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute,
 		32 * time.Minute, 64 * time.Minute, 128 * time.Minute, 256 * time.Minute, 6 * time.Hour, 6 * time.Hour}
@@ -68,7 +81,15 @@ func TestHeldAppIsAppliedAgainOnItsOwn(t *testing.T) {
 	}
 	fs.mu.Unlock()
 	if said != 1 {
-		t.Errorf("the held reason was said %d times in %d applies, want once", said, len(want))
+		t.Errorf("the held reason was said %d times in %d applies, want once", said, len(want)+5)
+	}
+	// Held for another reason: from the shortest wait again.
+	rt.mu.Lock()
+	rt.held = map[string]string{"sg-a-web": "container sg-a-web: pull image shop:2: unauthorized"}
+	rt.mu.Unlock()
+	a.applyAgain(ctx, true)
+	if a.heldDelay != heldRetryMin {
+		t.Errorf("a new reason waits %s, want %s", a.heldDelay, heldRetryMin)
 	}
 	// The runtime's work ended: at once.
 	a.apply(ctx, as)
@@ -126,7 +147,7 @@ func TestUnopenableAssignmentLeavesNoRetryDue(t *testing.T) {
 	// The node holds an assignment it can't open now (its key changed).
 	a.current = sealedAsg(t, 2, newKeyPair(t), "sg-a-web")
 	clk.Advance(a.heldAt.Sub(clk.Now()))
-	a.applyAgain(ctx)
+	a.applyAgain(ctx, true)
 	if !a.heldAt.IsZero() && !a.heldAt.After(clk.Now()) {
 		t.Fatalf("a retry is due at %v, now %v: the agent would apply again at once, for ever", a.heldAt, clk.Now())
 	}

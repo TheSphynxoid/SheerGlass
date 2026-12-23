@@ -72,6 +72,12 @@ func (g *givenUpPull) bounded(now time.Time) (until time.Time, changed bool) {
 // pullHeld is, when one of apps is in its back-off at now, the error its
 // containers fail with: it says when the back-off ends.
 func (d *Driver) pullHeld(apps []string, now time.Time) error {
+	_, err := d.pullHeldUntil(apps, now)
+	return err
+}
+
+// pullHeldUntil is pullHeld, with when the back-off ends.
+func (d *Driver) pullHeldUntil(apps []string, now time.Time) (time.Time, error) {
 	d.own.mu.Lock()
 	defer d.own.mu.Unlock()
 	r := d.record()
@@ -92,9 +98,9 @@ func (d *Driver) pullHeld(apps []string, now time.Time) error {
 		d.saveRecord()
 	}
 	if end.IsZero() {
-		return nil
+		return time.Time{}, nil
 	}
-	return fmt.Errorf("%w; it is tried again after %s", errPullBackoff, end.UTC().Format(time.RFC3339))
+	return end, fmt.Errorf("%w; it is tried again after %s", errPullBackoff, end.UTC().Format(time.RFC3339))
 }
 
 // pullGaveUp starts, or doubles, the back-off of apps at now, and returns

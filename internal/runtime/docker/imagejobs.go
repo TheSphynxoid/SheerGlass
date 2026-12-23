@@ -6,15 +6,16 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 
 	"github.com/TheSphynxoid/sheerglass/internal/api"
+	"github.com/TheSphynxoid/sheerglass/internal/clock"
 	"github.com/TheSphynxoid/sheerglass/internal/model"
 	"github.com/TheSphynxoid/sheerglass/internal/resolve"
+	"github.com/TheSphynxoid/sheerglass/internal/runtime"
 )
 
 // An apply never waits for a registry. It takes, for each organisation's
@@ -60,7 +61,11 @@ type imageJobs struct {
 	// pulled is the image each ref's job pulled, until an apply reports
 	// it: an apply marks Pulled only the image of that id.
 	pulled map[string]pulledImage
-	wake   chan struct{}
+	// wakeTime is when Wake fires next for a wait that ends (wakeAt), and
+	// wakeStop ends its timer.
+	wakeTime time.Time
+	wakeStop chan struct{}
+	wake     chan struct{}
 }
 
 // imageJob is one image's job, for its organisations in turn.
@@ -194,12 +199,14 @@ func (d *Driver) imagesFor(ctx context.Context, cs []model.Container) (ensuredIm
 			}
 			if now.Before(e.until) && subset(deploys[u], e.deploys) {
 				failed[u] = e.err
+				d.wakeAt(j, clk, e.until) // the job may be made again then
 				continue
 			}
 			delete(j.ended, u)
 		}
-		if err := d.pullHeld(apps[u], now); err != nil {
+		if until, err := d.pullHeldUntil(apps[u], now); err != nil {
 			failed[u] = fmt.Errorf("pull image %s: %w", u.ref, err)
+			d.wakeAt(j, clk, until) // its back-off ends then
 			continue
 		}
 		job := j.byRef[u.ref]
@@ -237,6 +244,38 @@ func (d *Driver) imagesFor(ctx context.Context, cs []model.Container) (ensuredIm
 		}
 	}
 	return images, byName, waits
+}
+
+// wakeAt fires Wake at t by clk, holding j.mu: once, at the earliest time
+// asked for since it last fired. The agent then applies again, and a use
+// whose back-off, or failed job's wait, ended gets its job.
+func (d *Driver) wakeAt(j *imageJobs, clk clock.Clock, t time.Time) {
+	if !j.wakeTime.IsZero() && !t.Before(j.wakeTime) {
+		return
+	}
+	if j.wakeStop != nil {
+		close(j.wakeStop)
+	}
+	stop := make(chan struct{})
+	j.wakeTime, j.wakeStop = t, stop
+	timer := clk.NewTimer(max(t.Sub(clk.Now()), 0))
+	go func() {
+		defer timer.Stop()
+		select {
+		case <-timer.C():
+		case <-stop:
+			return
+		}
+		j.mu.Lock()
+		if j.wakeStop == stop {
+			j.wakeTime, j.wakeStop = time.Time{}, nil
+		}
+		j.mu.Unlock()
+		select {
+		case j.wake <- struct{}{}:
+		default:
+		}
+	}()
 }
 
 // subset reports whether every key of a is in b.
@@ -373,27 +412,32 @@ func jobWords(ref string, err error) error {
 }
 
 // pullUnderWay reports, holding j.mu, whether an image of ref's repository
-// is being had, or was had and not yet reported: cleanup keeps it.
+// is being had, or was had and not yet reported: cleanup keeps it. The
+// repositories are compared normalised (runtime.ParseImageRef: nginx:1.26
+// is docker.io/library/nginx), and one that does not parse, on either
+// side, keeps.
 func (j *imageJobs) pullUnderWay(ref string) bool {
 	repo := repoOf(ref)
-	for r := range j.byRef {
-		if repoOf(r) == repo {
-			return true
-		}
+	if repo == "" {
+		return true
 	}
-	for r := range j.pulled {
-		if repoOf(r) == repo {
-			return true
+	for _, refs := range []map[string]bool{keysOf(j.byRef), keysOf(j.pulled)} {
+		for r := range refs {
+			if rr := repoOf(r); rr == "" || rr == repo {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// repoOf is ref without its digest and tag.
-func repoOf(ref string) string {
-	ref, _, _ = strings.Cut(ref, "@")
-	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
-		ref = ref[:i]
+func keysOf[V any](m map[string]V) map[string]bool {
+	out := make(map[string]bool, len(m))
+	for k := range m {
+		out[k] = true
 	}
-	return ref
+	return out
 }
+
+// repoOf is ref's repository, normalised; "" when ref does not parse.
+func repoOf(ref string) string { return runtime.ParseImageRef(ref).Repo }
