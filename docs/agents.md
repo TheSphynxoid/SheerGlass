@@ -552,12 +552,19 @@ deploy goes on; `deploy` prints the reason when it gives up waiting, and
 `platform status` shows the node. A deploy whose container disappeared from
 the node ends `failed` (`The container is no longer on the node`).
 
+**An app that waits for its image.** A node pulls an image it lacks beside
+its apply, and checks your organisation's access to one it has with your
+organisation's own login. Meanwhile the deploy stays `deploying` with `Not
+applied yet. The node is pulling ...`, `deploy` prints that once and keeps
+waiting, and the app runs as it was; nothing is wrong. When the pull ends,
+the node applies the app, or the deploy fails with why.
+
 **One app the node can't apply.** A node applies the apps it can and holds
-back one it can't: a network pin it refuses, or an image it can't pull (a
+back one it can't: a network pin it refuses, or an image it can't have (a
 pull that makes no progress for 5 minutes, or takes an hour, is given up;
-that image is then not pulled again for 15 minutes, doubling up to 4 hours,
-but once in each wait when you deploy the app again; operators get
-`node.pull_given_up`).
+the node then pulls none of that app's images for 15 minutes, doubling up to
+4 hours, a deploy with another image included, and tries again by itself;
+operators get `node.pull_given_up`).
 That app's deploy ends `failed` with the reason, `deploy` exits non-zero,
 and the node leaves the app as it was: its containers run on as before the
 deploy, and say `Not applied yet.` with the reason until a deploy of it goes
@@ -571,9 +578,10 @@ DNS resolvers, its backup targets' hosts and its registries', resolved when
 it checks (one of your organisation's it can't resolve, or a backup target
 whose host it can't tell, such as `rclone:`, refuses your pins there). The
 node sends no pull, login or backup to an address inside a pinned range: an
-app whose registry is there is held back with that reason. A node that has
-spent 90 minutes applying, with no break of 15 minutes, raises
-`node.apply_stuck`.
+app whose registry is there is held back with that reason. A held app is
+applied again by the node on its own, after 1 minute, then 2, 4, 8, then
+every 15. A node that has spent 90 minutes applying, with no break of 15
+minutes, raises `node.apply_stuck`: no pull counts toward it.
 
 **Which image ran.** Each deployment records, per service, the digest its
 node pulled (`app <name>` shows them under IMAGES for the latest one, `ps`
@@ -2030,8 +2038,8 @@ the platform").
 | `job.failed` | warning | app | A scheduled job's run failed or timed out. A run a person started raises nothing. |
 | `node.down` | critical | organisation | A node has not polled for 3 minutes; each organisation it is granted to hears. The time SheerGlass itself was stopped does not count, and an agent older than v0.18.0 that is applying a deployment gets 30 minutes. A warning for an `availability: best-effort` node. |
 | `node.recovered` | info | organisation | It polls again, or it is done with an apply that raised `node.apply_stuck`. |
-| `node.pull_given_up` | warning | box (operators) | The node gave up pulling an image of an app, naming the node, the app and its organisation: the node's work waited meanwhile. Once a day per node and app while it goes on. Ask the app's owner to name an image its registry serves. |
-| `node.apply_stuck` | warning | organisation | A node that polls has spent 90 minutes applying its assignment, with no break of 15 minutes: every organisation it is granted to hears, as their deploys, runs and backups there wait. A pull that makes no progress is given up after 5 minutes by itself; if it goes on, the agent's journal on the node says what it is doing, and restarting the agent is your person's or an operator's (`sudo systemctl restart sheerglass-agent`, which touches no container that is as it should be). Once per node until it is done. |
+| `node.pull_given_up` | warning | box (operators) | The node gave up having an image of an app (a pull, or a registry's check that did not answer), naming the node, the app and its organisation; the app's deploy failed, and the node's other work went on. It tries again by itself after 15 minutes, doubling up to 4 hours. Once a day per node and app while it goes on. Ask the app's owner to name an image its registry serves. |
+| `node.apply_stuck` | warning | organisation | A node that polls has spent 90 minutes applying its assignment, with no break of 15 minutes: every organisation it is granted to hears, as their deploys, runs and backups there wait. No pull counts toward it: pulls run beside the apply; if it goes on, the agent's journal on the node says what it is doing, and restarting the agent is your person's or an operator's (`sudo systemctl restart sheerglass-agent`, which touches no container that is as it should be). Once per node until it is done. |
 | `token.expiring` | info | organisation | An API token expires within 7 days. Agents' tokens, and tokens made for 7 days or less (a sign-in's), are left out. |
 | `notify.channel_disabled` | warning | organisation | SheerGlass turned a channel off. It also goes to every other channel of the organisation, with no rule. For a box channel it is the box's. |
 | `disk.low` | warning | box | A node's Docker or data disk is 85% full; critical at 95%. |

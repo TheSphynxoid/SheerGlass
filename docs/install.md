@@ -1399,20 +1399,30 @@ any organisation, is applied. An app is held back when a network of it pins
 a range the node refuses (see "A pinned range the node uses"), or when the
 image of one of its services can't be had: the registry refuses it, it does
 not exist, the pull is given up, or the registry's address lies in a range
-a network on the node pins (see "A pinned range the node uses"). A pull is
-given up once it has made no progress for 5 minutes (a registry that starts
-sending and then sends next to nothing), or after an hour from when it
-started; a registry's check of an image the node already has (another
-organisation's access to it) is given up after 5 minutes without an answer.
-The pulls of one organisation take at most its share of the three a node
-makes at once, so another organisation's pulls go on meanwhile. An image
-given up is not pulled again for 15 minutes, then 30, doubling up to 4
-hours, also after the agent restarts (the driver keeps it in its record);
-a new deploy of its app tries it in full once in each wait, and the next
-apply after the wait tries it once more, for 5 minutes at most, so that it
-never holds the other apps for long. The operators get
-`node.pull_given_up`, naming the node, the app and its organisation, once a
-day while it goes on. A held app is left as it was, whole:
+a network on the node pins (see "A pinned range the node uses").
+
+An apply never waits for a registry. An image the node lacks is pulled
+beside the apply, and so is a check, with an organisation's own registry
+login, that it may use an image the node already has (each organisation is
+checked for itself, whatever another's check came to). Meanwhile the app
+waits: it is held back as it was, its deploy stays `deploying` with
+`Not applied yet. The node is pulling ...`, and its containers raise no
+alert; the node applies everything else at once. When the pull ends, the
+node applies again: the app is applied, or its deploy fails with the reason.
+A pull is given up once it has made no progress for 5 minutes (a registry
+that starts sending and then sends next to nothing), or after an hour from
+when it started; a registry's check is given up after 5 minutes without an
+answer. The node makes three at once; one organisation's take at most its
+share of them while another's wait. Once one of an app's images is given
+up, the node pulls none of that app's for 15 minutes, then 30 after the
+next, doubling up to 4 hours, also after the agent restarts (it keeps this
+in its record) and also for a deploy of the app with another image; then it
+tries again by itself. The operators get `node.pull_given_up`, naming the
+node, the app and its organisation, once a day while it goes on. The node
+also applies a held app again by itself, a minute after the apply that held
+it, then after 2, 4 and 8 minutes, then every 15, so a pin refused because
+what the node reaches could not be told then is applied once it can be. A
+held app is left as it was, whole:
 none of its containers is created, changed, started or removed, a network
 one of them is on is not made again (what else joins it is held with it),
 and its health checks stay as they were, so what ran before the deploy runs
@@ -1424,8 +1434,9 @@ app's is made. When the platform itself is held
 (Caddy's new image can't be had), the running Caddy is kept and still takes
 the other apps' route changes; a new app's domain is served once Caddy is
 applied. Its deploy fails with the reason, and until a deploy of it goes
-through its containers say "Not applied yet." with it. If
-a node still applies for long (`node.apply_stuck`), `journalctl -u
+through its containers say "Not applied yet." with it. An apply's length
+depends on no registry; if a node still applies for long
+(`node.apply_stuck`: the engine, a health check, a volume), `journalctl -u
 sheerglass-agent` on it says what it does; `sudo systemctl restart
 sheerglass-agent` ends the apply, and the agent applies its assignment again
 without touching a container that is as it should be.

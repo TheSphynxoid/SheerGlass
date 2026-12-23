@@ -2364,25 +2364,18 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
     join yet. Likewise `ingress.edge_subnet` is not applied while an app
     held back runs on `sg-edge`: Caddy and cloudflared stay as they run.
     An app's own refused network never holds Caddy (it stays off it).
-  - **One image can still hold an apply for an hour.** Each pull has its
-    own hour, and an organisation takes only its share of the slots, but
-    the apply waits for its last pull: an organisation's new image on a
-    registry that trickles holds every organisation's work on the node for
-    up to an hour, once per back-off (`node.pull_given_up` tells the
-    operators). Fix: pull outside the apply, and apply each app once its
-    images are there.
+  - **Slots with many organisations.** An organisation's pulls take at
+    most its share of the three slots while another's wait, never fewer
+    than one: with four or more organisations each pulling from a registry
+    that trickles, the fourth's pull can wait up to an hour for a slot (its
+    deploy waits; nothing else does). Fix: a slot per organisation beside
+    the shared ones.
   - **A registry's token server is not checked.** The pull's guard checks
     the registry's host and Docker's mirrors; the host a registry sends
     Docker to for a token (its `WWW-Authenticate` realm), which gets the
     login, is not checked against the pinned ranges. Fix: read the realm
     before the pull and check it too.
   - **`node.apply_stuck` counts busy as stuck.** It sums a node's work
-    across breaks of less than 15 minutes, so that one stuck pull after
-    another is seen; a node kept busy for 90 minutes by many short applies
+    across breaks of less than 15 minutes; a node kept busy for 90 minutes by many short applies
     raises it too. Fix: count the time a pending deployment waited, per
     deployment, once every deploy reports its own progress.
-  - **A held app's next try.** An image given up is tried again after a
-    back-off (15 minutes, doubling to 4 hours) within 5 minutes, or at its
-    app's next deploy with the full deadlines: a registry that is merely
-    slow for a large image can need several deploys. Fix: pull in the
-    background, outside the apply.

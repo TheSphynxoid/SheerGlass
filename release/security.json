@@ -108,7 +108,7 @@
       "severity": "high",
       "title": "A pinned network range could take over addresses the node uses",
       "allows": "Whoever could deploy an app to a node, in any organisation it serves, could pin its network to any address range (ipv4_subnet, ipv6_subnet): the node then sent that whole range to the app's containers: its own network, other nodes, the control plane and what it reaches through a gateway (DNS resolver, backup server, registry). What the node sent there, backup logins and calls to the control plane among them, reached the app or nowhere, and taking the pin away did not give the range back.",
-      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A new pin must then be a private range, at most a /16 (IPv6: a /48), clear of the node's addresses, routes, gateways, networks and DNS resolvers, the control plane's address and the resolved hosts of its backup targets and registries. An older pin that overlaps is kept and reported, and the agent sends no pull, registry login or backup into a pinned range. Until then, check every app's pins against these.",
+      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A new pin must then be a private range, at most a /16 (IPv6: a /48), clear of the node's addresses, routes, gateways, networks and DNS resolvers, the control plane's address and the resolved hosts of its backup targets and registries. An older pin that overlaps is kept and reported, and the agent sends no pull or backup to a registry or backup host in a pinned range. Until then, check every app's pins against these.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
@@ -248,7 +248,7 @@
       "severity": "high",
       "title": "A registry that never finished a pull could stop every deploy on a node",
       "allows": "Whoever could deploy an app to a node, in any organisation it serves, could name an image on a registry that starts sending it and never finishes. The node then applied nothing else: the deploys, runs and backups of every organisation on it waited, with no alert, while the node still showed as online, until its agent was restarted.",
-      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A pull, or a registry's check of an image on the node, is then given up after 5 minutes without progress or an hour in all, and not tried again for a while, even after a restart; each organisation's pulls take only their share of the node's. One image can still hold a node's work for up to an hour, which raises node.pull_given_up. Until then, restart the agent of a node whose deploys hang and take the image away.",
+      "do": "Upgrade the server and every node's agent to v0.20.0, also on v0.19 and v0.18. A node then pulls images beside its apply, never in it: the app waits, the rest is applied. A pull is given up after 5 minutes without progress or an hour, and the app's pulls then wait 15 minutes, doubling to 4 hours, even after a restart; operators get node.pull_given_up. Until then, restart the agent of a node whose deploys hang, and take the image away.",
       "affected": [{"from": "v0.6.0", "to": "v0.19.1"}],
       "fixed": ["v0.20.0"],
       "fixed_from": "v0.20.0"
