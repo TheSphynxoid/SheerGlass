@@ -1144,6 +1144,12 @@ type RunInfo struct {
 	StartedAt   *time.Time `json:"started_at,omitempty"`
 	FinishedAt  *time.Time `json:"finished_at,omitempty"`
 	OutputLen   int64      `json:"output_len"`
+	// Query marks a run of `db query`: its output is the database's
+	// content. QueryFingerprint is the keyed fingerprint of its SQL (the
+	// audit's sql_fp), never the SQL; it, the command and the output's
+	// length are shown only to whoever holds secrets.read on the app.
+	Query            bool   `json:"query,omitempty"`
+	QueryFingerprint string `json:"query_fingerprint,omitempty"`
 }
 
 // RunsResponse answers GET /v1/apps/{app}/runs, newest first.

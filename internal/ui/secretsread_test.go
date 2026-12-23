@@ -98,8 +98,30 @@ func TestQueryDatabaseUI(t *testing.T) {
 	if loc := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/apps/galerie/runs/rn-") {
 		t.Fatalf("query: %d %q %s", res.StatusCode, loc, body(t, res))
 	}
-	if es := f.auditOf(t, "db.query"); len(es) != 1 || es[0].Data["sql_fp"] == nil || strings.Contains(toJSONString(es[0].Data), "select 1") {
-		t.Errorf("db.query entries %+v", es)
+	es := f.auditOf(t, "db.query")
+	if len(es) != 1 || es[0].Data["sql_fp"] == nil || strings.Contains(toJSONString(es[0].Data), "select 1") {
+		t.Fatalf("db.query entries %+v", es)
+	}
+	fp, _ := es[0].Data["sql_fp"].(string)
+	run := res.Header.Get("Location")
+	if page := getPage(t, f, run); !strings.Contains(page, "SQL fingerprint <code>"+fp+"</code>") || strings.Contains(page, "select 1") {
+		t.Errorf("the run page for whoever holds secrets.read lacks the fingerprint, or shows the SQL")
+	}
+
+	// A deployer, without secrets.read, sees the run and its state, and
+	// neither its output nor its SQL's fingerprint.
+	f.signInAs(t, f.account(t, "dep", api.RoleDeployer))
+	page = getPage(t, f, run)
+	for _, want := range []string{"Database query", "Its SQL and output need the secrets.read permission", "database&#39;s content"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("a deployer's run page lacks %q", want)
+		}
+	}
+	if strings.Contains(page, fp) || strings.Contains(page, "sse-connect") || strings.Contains(page, "psql") {
+		t.Error("a deployer's run page shows the fingerprint, the command or the output")
+	}
+	if res := f.get(t, f.client, run+"/output?from=0", nil); res.StatusCode != http.StatusForbidden {
+		t.Errorf("a deployer's output stream: %d", res.StatusCode)
 	}
 }
 

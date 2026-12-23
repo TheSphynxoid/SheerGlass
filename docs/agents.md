@@ -1064,16 +1064,19 @@ sheerglass db query galerie db --write -- "update photos set hidden = true where
 `db query` runs `psql` in a throwaway run container beside the app: the image
 is the resource's own postgres image, on the network of a service that uses the
 resource, as the app's database user on its database. The password is a secret
-of the run (never in its command, its env or the output); the SQL is psql's
-argument, never part of a shell line. Every transaction is read-only
+of the run (never in its command, its env or the output); the SQL reaches psql
+in a variable, never part of a shell line. Every transaction is read-only
 (`PGOPTIONS=-c default_transaction_read_only=on`) unless `--write`. SQL can
 turn that off for itself, so read-only keeps a slip from writing, not a person
 who means to. It needs `secrets.read` and `deploy` on the app. An agent's query
 is always held for the person's approval, read-only or not: the approval shows
-the SQL as code and says whether it may write. The run's record holds the
-command and so the SQL, as any run's does, and its output is kept as a run's
-(the last 256 KiB, read with `logs.read`). The audit entry `db.query` holds the
-SQL's keyed fingerprint (`sql_fp`), the resource and `write`, never the text.
+the SQL as code and says whether it may write. The SQL waits sealed with the
+run's env until the node fetches it, and is then dropped: the run's record and
+the audit entry `db.query` keep only its keyed fingerprint (`sql_fp`; `runs
+show` prints `query: SQL fingerprint …`). The output is the database's
+content: `runs logs`, `runs show`'s fingerprint and command, and the web UI's
+run page show them only to whoever holds `secrets.read` on the app. Anyone else
+sees that the run exists and its state (`"query": true`).
 API: `POST /v1/apps/{app}/db/query` with `{"resource", "sql", "write",
 "timeout"}` answers the run; follow it as any run. In the web UI it is
 **Query…** in a database's Actions on `/apps/<app>/resources`, behind the same

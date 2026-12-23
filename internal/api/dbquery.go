@@ -39,6 +39,9 @@ const readOnlyOptions = "-c default_transaction_read_only=on"
 // hashAuditSQL is what a db.query entry's sql_fp is of.
 const hashAuditSQL = "audit-sql"
 
+// querySQLEnv is the variable a query's run gets its SQL in.
+const querySQLEnv = "SG_QUERY_SQL"
+
 // refToResource finds a service's references to resources in its env.
 var refToResource = regexp.MustCompile(`\$\{resources\.([^.}]+)`)
 
@@ -154,14 +157,19 @@ func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryR
 		return RunInfo{}, err
 	}
 	pw := postgres.PasswordSecret(rn)
-	env := map[string]string{"PGHOST": rn, "PGPORT": postgres.Port, "PGUSER": id.Name, "PGDATABASE": id.Name, "PGAPPNAME": "sheerglass db query"}
+	// The SQL waits with the run's env, sealed, until the node fetches it,
+	// and is then dropped (store.Run.PendingEnv): the record keeps its
+	// fingerprint, never its text.
+	env := map[string]string{"PGHOST": rn, "PGPORT": postgres.Port, "PGUSER": id.Name, "PGDATABASE": id.Name, "PGAPPNAME": "sheerglass db query",
+		querySQLEnv: req.SQL}
 	if !req.Write {
 		env["PGOPTIONS"] = readOnlyOptions
 	}
 	run := RunRequest{Service: service, Image: postgres.Image(res.Postgres), Env: env, Secrets: []string{pw}, Timeout: req.Timeout,
 		// The password comes as the secret's own variable; psql reads
-		// PGPASSWORD. The SQL is an argument, never part of the script.
-		Command: []string{"sh", "-c", `PGPASSWORD="$` + pw + `" exec psql -X -v ON_ERROR_STOP=1 -c "$1"`, "psql", req.SQL}}
+		// PGPASSWORD. The SQL comes as a variable too, never part of the
+		// script.
+		Command: []string{"sh", "-c", `PGPASSWORD="$` + pw + `" exec psql -X -v ON_ERROR_STOP=1 -c "$` + querySQLEnv + `"`}}
 	k, err := s.st.HashKey(ctx)
 	if err != nil {
 		return RunInfo{}, err
@@ -171,7 +179,7 @@ func (s *Service) DBQuery(ctx context.Context, a Actor, app string, req DBQueryR
 		return RunInfo{}, err
 	}
 	fp := k.Hash(hashAuditSQL, string(b))
-	return s.startRun(ctx, a, app, run, runOpts{trigger: store.TriggerManual, inTx: func(tx *store.Store) error {
+	return s.startRun(ctx, a, app, run, runOpts{trigger: store.TriggerManual, queryFP: fp, inTx: func(tx *store.Store) error {
 		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "db.query", Target: app + "/" + rn, App: app,
 			Data: map[string]any{"app": app, "resource": rn, "write": req.Write, "sql_fp": fp}})
 		return err

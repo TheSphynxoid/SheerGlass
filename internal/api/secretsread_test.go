@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TheSphynxoid/sheerglass/internal/store"
 )
 
 // A web session reads a secret's value, all of them, or a database only
@@ -148,19 +150,29 @@ func TestDBQueryIsARunOfPsql(t *testing.T) {
 	if info.Service != "api" || info.Image != "postgres:17-alpine" || !slices.Equal(info.SecretNames, []string{"DB_PASSWORD"}) {
 		t.Errorf("run %+v", info)
 	}
-	if n := len(info.Command); n == 0 || info.Command[n-1] != sql || strings.Contains(strings.Join(info.Command[:n-1], " "), "marker-sql") {
-		t.Errorf("command %q: the SQL is not its own last argument", info.Command)
+	if strings.Contains(strings.Join(info.Command, " "), "marker-sql") || !strings.Contains(strings.Join(info.Command, " "), `"$`+querySQLEnv+`"`) {
+		t.Errorf("command %q: the SQL is in it, or not read from its variable", info.Command)
 	}
 	row, err := allApps(f.st, org).Run(ctx, info.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.PendingEnv["PGOPTIONS"] != readOnlyOptions || row.PendingEnv["PGHOST"] != "db" || row.PendingEnv["PGUSER"] != "galerie" || row.PendingEnv["PGDATABASE"] != "galerie" {
+	if row.PendingEnv["PGOPTIONS"] != readOnlyOptions || row.PendingEnv["PGHOST"] != "db" || row.PendingEnv["PGUSER"] != "galerie" ||
+		row.PendingEnv["PGDATABASE"] != "galerie" || row.PendingEnv[querySQLEnv] != sql {
 		t.Errorf("env %v", row.PendingEnv)
 	}
 	e, ok := findEntry(f.auditActions(t), "db.query")
-	if !ok || e.Target != "galerie/db" || e.Data["write"] != false || e.Data["sql_fp"] == "" {
-		t.Errorf("db.query entry %+v", e)
+	if !ok || e.Target != "galerie/db" || e.Data["write"] != false || e.Data["sql_fp"] == "" || row.QueryFP != e.Data["sql_fp"] || info.QueryFingerprint != row.QueryFP {
+		t.Errorf("db.query entry %+v, record's fingerprint %q, answer's %q", e, row.QueryFP, info.QueryFingerprint)
+	}
+	// The node gets the SQL with the run's env; the record then holds only
+	// the fingerprint.
+	nr, err := f.node.NodeRuns(ctx, f.nodeID, 8)
+	if err != nil || len(nr.Runs) != 1 || nr.Runs[0].Container.Env[querySQLEnv] != sql {
+		t.Fatalf("node runs %+v, %v", nr, err)
+	}
+	if row, _ = allApps(f.st, org).Run(ctx, info.ID); len(row.PendingEnv) != 0 || strings.Contains(toJSON(t, row), "marker-sql") {
+		t.Errorf("after the fetch the record still holds the SQL: %+v", row)
 	}
 	for _, e := range f.auditActions(t) {
 		if strings.Contains(toJSON(t, e), "marker-sql") {
@@ -203,5 +215,48 @@ func TestDBQueryNeedsSecretsRead(t *testing.T) {
 	}
 	if _, err := f.srv.Service().ExportSecrets(ctx, a, "galerie"); err == nil || !strings.Contains(err.Error(), "secrets.read") {
 		t.Errorf("a deployer's export = %v, want secrets.read asked for", err)
+	}
+}
+
+// A query's output is the database's content: a deployer without
+// secrets.read sees that the run exists and its state, not its output,
+// command or fingerprint; whoever holds secrets.read sees the fingerprint,
+// never the SQL.
+func TestDBQueryOutputNeedsSecretsRead(t *testing.T) {
+	f := runnableGalerie(t)
+	ctx := context.Background()
+	if err := f.vault.Set(ctx, allApps(f.st, org), "galerie", "DB_PASSWORD", dbPassword, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	const sql = "select secret_column from t -- marker-sql-72"
+	info, err := f.owner.DBQuery(ctx, "galerie", DBQueryRequest{SQL: sql})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := f.srv.Service()
+	dep := putMember(t, f.st, org, "dep", RoleDeployer, false)
+	a := Actor{Org: org, Name: "dep", Account: dep.ID, Access: testAccess(org, dep.ID, RoleDeployer)}
+	got, err := svc.RunInfo(ctx, a, info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Query || got.State != store.RunQueued || got.QueryFingerprint != "" || len(got.Command) != 0 || got.OutputLen != 0 {
+		t.Errorf("a deployer's view of the query %+v", got)
+	}
+	list, err := svc.Runs(ctx, a, "galerie", "")
+	if err != nil || len(list) != 1 || list[0].QueryFingerprint != "" || len(list[0].Command) != 0 {
+		t.Errorf("a deployer's list %+v, %v", list, err)
+	}
+	if _, err := svc.RunOutput(ctx, a, info.ID, 0, 0); kindOf(err) != KindForbidden || !strings.Contains(err.Error(), "secrets.read") {
+		t.Errorf("a deployer's read of the output = %v, want secrets.read asked for", err)
+	}
+	own, err := f.owner.Run(ctx, info.ID)
+	if err != nil || own.QueryFingerprint == "" || !own.Query {
+		t.Errorf("the owner's view %+v, %v", own, err)
+	}
+	for _, v := range []any{got, list, own, info} {
+		if strings.Contains(toJSON(t, v), "marker-sql") {
+			t.Errorf("the SQL is shown: %s", toJSON(t, v))
+		}
 	}
 }

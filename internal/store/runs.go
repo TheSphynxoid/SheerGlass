@@ -63,10 +63,13 @@ type Run struct {
 	StopRequested                                             bool
 	OutputLen                                                 int64
 	CreatedAt, FetchedAt, StartedAt, FinishedAt               time.Time
+	// QueryFP is a database query's keyed fingerprint of its SQL ("" for
+	// any other run): its output is the database's content.
+	QueryFP string
 }
 
 const runCols = `org_id,id,app,service,job,trigger,actor,node_id,image,command_enc,env_names,secret_names,
-	pending_env_enc,timeout_ns,state,exit_code,error_enc,stop_requested,output_len,created_at,fetched_at,started_at,finished_at`
+	pending_env_enc,timeout_ns,state,exit_code,error_enc,stop_requested,output_len,created_at,fetched_at,started_at,finished_at,query_fp`
 
 func jsonText(v any) (string, error) {
 	b, err := json.Marshal(v)
@@ -90,7 +93,7 @@ func (s *Store) scanRun(ctx context.Context, r rowScanner) (Run, error) {
 	var created int64
 	err := r.Scan(&x.Org, &x.ID, &x.App, &x.Service, &x.Job, &x.Trigger, &x.Actor, &x.NodeID, &x.Image,
 		&cmdEnc, &envN, &secN, &pendEnc, &timeout, &x.State, &exit, &errEnc, &stop, &x.OutputLen,
-		&created, &fetched, &started, &finished)
+		&created, &fetched, &started, &finished, &x.QueryFP)
 	if err != nil {
 		return Run{}, err
 	}
@@ -190,16 +193,16 @@ func (sc *Scoped) InsertRun(ctx context.Context, r Run) error {
 			return err
 		}
 		_, err = tx.Q().ExecContext(ctx, `INSERT INTO runs(org_id,id,app,service,job,trigger,actor,node_id,image,command_enc,env_names,secret_names,
-			pending_env_enc,timeout_ns,state,exit_code,error_enc,stop_requested,output_len,created_at,fetched_at,started_at,finished_at)
+			pending_env_enc,timeout_ns,state,exit_code,error_enc,stop_requested,output_len,created_at,fetched_at,started_at,finished_at,query_fp)
 			VALUES(@sg_org,@id,@app,@service,@job,@trigger,@actor,@node_id,@image,@command,@env_names,@secret_names,
-			@pending_env,@timeout_ns,@state,@exit_code,@error,@stop_requested,@output_len,@created_at,@fetched_at,@started_at,@finished_at)`,
+			@pending_env,@timeout_ns,@state,@exit_code,@error,@stop_requested,@output_len,@created_at,@fetched_at,@started_at,@finished_at,@query_fp)`,
 			sql.Named("id", r.ID), sql.Named("app", r.App), sql.Named("service", r.Service), sql.Named("job", r.Job),
 			sql.Named("trigger", r.Trigger), sql.Named("actor", r.Actor), sql.Named("node_id", r.NodeID), sql.Named("image", r.Image),
 			sql.Named("command", cmdEnc), sql.Named("env_names", envN), sql.Named("secret_names", secN),
 			sql.Named("pending_env", pendEnc), sql.Named("timeout_ns", int64(r.Timeout)), sql.Named("state", r.State),
 			sql.Named("exit_code", exit), sql.Named("error", errEnc), sql.Named("stop_requested", boolInt(r.StopRequested)),
 			sql.Named("output_len", r.OutputLen), sql.Named("created_at", ts(r.CreatedAt)), sql.Named("fetched_at", nullTS(r.FetchedAt)),
-			sql.Named("started_at", nullTS(r.StartedAt)), sql.Named("finished_at", nullTS(r.FinishedAt)))
+			sql.Named("started_at", nullTS(r.StartedAt)), sql.Named("finished_at", nullTS(r.FinishedAt)), sql.Named("query_fp", r.QueryFP))
 		if err != nil {
 			return err
 		}

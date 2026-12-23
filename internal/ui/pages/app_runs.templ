@@ -36,6 +36,12 @@ type RunView struct {
 	Offset                 int64
 	OutputURL              string
 	Live                   bool
+	// Query marks a database query; QueryFingerprint is its SQL's keyed
+	// fingerprint, for whoever may read it. Hidden, when set, is why the
+	// output is not shown.
+	Query            bool
+	QueryFingerprint string
+	Hidden           string
 }
 
 func runPath(app, id, rest string) string {
@@ -164,7 +170,21 @@ templ RunPanel(p AppProps) {
 		</p>
 		<table class="tbl">
 			<tbody>
-				<tr><th scope="row">Command</th><td><code>{ p.Run.Command }</code></td></tr>
+				if p.Run.Query {
+					<tr>
+						<th scope="row">Database query</th>
+						<td>
+							if p.Run.QueryFingerprint != "" {
+								SQL fingerprint <code>{ p.Run.QueryFingerprint }</code>
+							} else {
+								<span class="cell-muted">Its SQL and output need the secrets.read permission.</span>
+							}
+						</td>
+					</tr>
+				}
+				if p.Run.Command != "" {
+					<tr><th scope="row">Command</th><td><code>{ p.Run.Command }</code></td></tr>
+				}
 				<tr><th scope="row">Image</th><td><code>{ p.Run.Image }</code></td></tr>
 				<tr><th scope="row">Started</th><td>{ p.Run.Started }</td></tr>
 				<tr><th scope="row">Took</th><td>{ p.Run.Took }</td></tr>
@@ -191,7 +211,9 @@ templ RunPanel(p AppProps) {
 			</form>
 		}
 		<h3 id="run-output-h" class="section-title">Output</h3>
-		if p.Run.Live {
+		if p.Run.Hidden != "" {
+			<p id="run-output" class="panel-note">{ p.Run.Hidden }</p>
+		} else if p.Run.Live {
 			<div id="run-output" class="sg-log sg-log-line" role="log" aria-labelledby="run-output-h" tabindex="0" hx-ext="sse" sse-connect={ p.Run.OutputURL } sse-swap="chunk" sse-close="ended" hx-swap="beforeend">{ p.Run.Output }</div>
 		} else {
 			<div id="run-output" class="sg-log sg-log-line" role="log" aria-labelledby="run-output-h" tabindex="0">{ p.Run.Output }</div>

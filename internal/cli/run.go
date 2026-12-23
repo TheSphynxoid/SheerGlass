@@ -551,6 +551,13 @@ func (c *CLI) runsShow(ctx context.Context, args []string) error {
 	if r.Error != "" {
 		fmt.Fprintf(w, "error:    %s\n", termLine(r.Error))
 	}
+	if r.Query {
+		fp := "(needs secrets.read)"
+		if r.QueryFingerprint != "" {
+			fp = r.QueryFingerprint
+		}
+		fmt.Fprintf(w, "query:    SQL fingerprint %s\n", termLine(fp))
+	}
 	fmt.Fprintf(w, "image:    %s\ncommand:  %s\n", termLine(r.Image), termLine(strings.Join(r.Command, " ")))
 	fmt.Fprintf(w, "env:      %s\nsecrets:  %s\n", termLine(orDash(strings.Join(r.EnvNames, ", "))), termLine(orDash(strings.Join(r.SecretNames, ", "))))
 	for _, t := range []struct {

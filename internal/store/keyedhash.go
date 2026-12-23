@@ -53,6 +53,10 @@ var keyedHashes = []keyedHash{
 // 0024, keyed by its first row: none to convert.
 var keyedFromTheStart = []keyedHash{
 	{"account_places", "place", hashPlace, []string{"account_id"}},
+	// A database query's fingerprint, the audit's sql_fp: the api keys it
+	// ("audit-sql") over the organisation, the app's id, the resource and
+	// the SQL, which say where it is.
+	{"runs", "query_fp", "audit-sql", nil},
 }
 
 // placed is the text to key for hash at place.

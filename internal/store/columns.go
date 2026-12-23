@@ -69,7 +69,7 @@ var columnGroups = []columnGroup{
 	{KindEncrypted, "a data key, wrapped by the master key", `data_keys.wrapped`},
 	{KindKeyedHash, "a hash of a short code or of a request, keyed so that nobody with the file can test a guess", `
 		approval_holds.request_hash approved_commands.argv_hash email_verifications.token_hash email_verifications.code_hash
-		oauth_codes.user_code_hash account_places.place`},
+		oauth_codes.user_code_hash account_places.place runs.query_fp`},
 	{KindRandomHash, "a token SheerGlass made at random, of 32 bytes or more: it is looked up by this hash", strings.Join(TokenHashColumns, " ")},
 
 	{KindPublic, "an id SheerGlass made at random or by counting, which says nothing of what it names", `
