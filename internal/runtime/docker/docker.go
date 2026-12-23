@@ -707,14 +707,15 @@ func (d *Driver) applyStep(ctx context.Context, c model.Container, st step, held
 	if act != actKeep {
 		// A failure remembered for this config and deployment holds the
 		// app at once: nothing is tried, nor waited for.
-		if why, ok := d.failedBefore(c); ok {
+		if why, ok := d.failedBefore(ctx, c); ok {
 			return &containerErr{c.Name, errors.New(why)}
 		}
 	}
 	stopped := false
-	err := d.doStep(ctx, c, act, why, st, ex, held, inAssignment, dirs, files, managedNets, &stopped, event)
+	var waited []string
+	err := d.doStep(ctx, c, act, why, st, ex, held, inAssignment, dirs, files, managedNets, &stopped, &waited, event)
 	if err != nil && ctx.Err() == nil {
-		d.noteFailure(c, containerWhy(err), stopped)
+		d.noteFailure(c, containerWhy(err), stopped, waited)
 	} else if err == nil && act != actKeep {
 		d.forgetFailure(c.Name)
 	}
@@ -722,7 +723,7 @@ func (d *Driver) applyStep(ctx context.Context, c model.Container, st step, held
 }
 
 func (d *Driver) doStep(ctx context.Context, c model.Container, act action, why string, st step, ex *container.Summary, held map[string]string, inAssignment map[string]bool,
-	dirs map[string]string, files map[string]fileSet, managedNets map[string]bool, stopped *bool, event func(string, ...any)) error {
+	dirs map[string]string, files map[string]fileSet, managedNets map[string]bool, stopped *bool, waited *[]string, event func(string, ...any)) error {
 	if act == actKeep || act == actStart {
 		if err := d.syncNetworks(ctx, c, *ex, managedNets, event); err != nil {
 			return err
@@ -744,6 +745,7 @@ func (d *Driver) doStep(ctx context.Context, c model.Container, act action, why 
 		deps = append(deps, dep)
 	}
 	if err := d.waitReady(ctx, c.Name, deps); err != nil {
+		*waited = deps
 		return &containerErr{c.Name, err}
 	}
 	switch act {

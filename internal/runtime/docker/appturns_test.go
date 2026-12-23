@@ -276,3 +276,53 @@ func TestPutBackContainerKeepsItsFiles(t *testing.T) {
 		t.Errorf("the new container did not mount a directory of its own: %+v", created)
 	}
 }
+
+// A dependency that gets ready after its dependent's wait ended: the next
+// apply makes the dependent at once, without the 15 minutes a failure is
+// otherwise remembered for.
+func TestDependencyReadyLaterIsTriedAtOnce(t *testing.T) {
+	db, _ := holdApp("erin", "shop", "db", "db:1")
+	db.Health = &model.Health{Cmd: []string{"pg_isready"}, Interval: time.Second, Retries: 1}
+	web, _ := holdApp("erin", "shop", "web", "shop:1")
+	web.DependsOn = []string{db.Name}
+	f := &fakeEngine{images: true, live: true,
+		networks:     []network.Inspect{holdNet("erin", "shop", ",")},
+		neverHealthy: map[string]bool{db.Name: true}}
+	d := newDriver(f.client(t), t.TempDir())
+	fake := clock.NewFake(time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC))
+	d.Clock = fake
+	d.HealthWait, d.PollEvery = 2*time.Minute, time.Second
+	a := &model.Assignment{Networks: []model.NetworkSpec{{Name: "sg-erin-shop-default"}}, Containers: []model.Container{db, web}}
+	done := make(chan error, 1)
+	go func() { _, err := d.Apply(context.Background(), a); done <- err }()
+	testwait.For(t, "the end of web's wait", func() bool {
+		fake.Advance(5 * time.Second)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return true
+		default:
+			return false
+		}
+	})
+	if id, _ := f.stateOf(web.Name); id != "" {
+		t.Fatal("web was made though its dependency was not ready")
+	}
+	// The database gets ready (a long init).
+	f.mu.Lock()
+	for i := range f.containers {
+		if containerName(f.containers[i]) == db.Name {
+			f.containers[i].Health.Status = container.Healthy
+		}
+	}
+	f.mu.Unlock()
+	rep, err := d.Apply(context.Background(), a)
+	if err != nil || len(rep.Held) != 0 {
+		t.Fatalf("apply once the database is ready: %v, held %q", err, rep.Held)
+	}
+	if _, st := f.stateOf(web.Name); st != container.StateRunning {
+		t.Errorf("web is %q, want running", st)
+	}
+}

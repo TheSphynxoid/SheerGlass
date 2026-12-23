@@ -55,6 +55,9 @@ type failNote struct {
 	key   string
 	why   string
 	until time.Time
+	// deps, for a wait for dependencies that failed, are those it waited
+	// for: once every one is ready, the container is tried at once.
+	deps []string
 }
 
 // failKey is what a failure of c is remembered for.
@@ -72,16 +75,33 @@ func (d *Driver) clk() clock.Clock {
 
 // failedBefore is why c failed before, still to be held, and false when it
 // is to be tried.
-func (d *Driver) failedBefore(c model.Container) (string, bool) {
+func (d *Driver) failedBefore(ctx context.Context, c model.Container) (string, bool) {
 	d.failMu.Lock()
-	defer d.failMu.Unlock()
 	n, ok := d.failMemo[c.Name]
 	if !ok || n.key != failKey(c) {
+		d.failMu.Unlock()
 		return "", false
 	}
 	if !n.until.IsZero() && !d.clk().Now().Before(n.until) {
 		delete(d.failMemo, c.Name)
+		d.failMu.Unlock()
 		return "", false
+	}
+	d.failMu.Unlock()
+	if len(n.deps) > 0 {
+		// A dependency that got ready since: tried again now, not at the
+		// end of the wait.
+		all := true
+		for _, dep := range n.deps {
+			if ok, _, err := d.ready(ctx, dep); err != nil || !ok {
+				all = false
+				break
+			}
+		}
+		if all {
+			d.forgetFailure(c.Name)
+			return "", false
+		}
 	}
 	return n.why, true
 }
@@ -89,8 +109,16 @@ func (d *Driver) failedBefore(c model.Container) (string, bool) {
 // noteFailure remembers that c failed (why); stopFirst, it is tried again
 // only once its config or deployment changes. Otherwise the agent is woken
 // when it may be tried again.
-func (d *Driver) noteFailure(c model.Container, why string, stopFirst bool) {
+func (d *Driver) noteFailure(c model.Container, why string, stopFirst bool, deps []string) {
 	d.noteFailed(c.Name, failKey(c), why, stopFirst)
+	if len(deps) > 0 {
+		d.failMu.Lock()
+		if n, ok := d.failMemo[c.Name]; ok {
+			n.deps = slices.Clone(deps)
+			d.failMemo[c.Name] = n
+		}
+		d.failMu.Unlock()
+	}
 }
 
 // noteFailed is noteFailure for the container name, for its failKey key.
