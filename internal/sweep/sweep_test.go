@@ -69,6 +69,8 @@ var allowedSecret = map[string]allowance{
 		"the reveal's own answer, to whoever holds secrets.read on the app"},
 	"GET /v1/apps/{app}/volumes/{volume}/files": {[]string{"as it is"},
 		"a volume's own file, copied out to whoever holds secrets.read on the app"},
+	"answer to POST /v1/apps/{app}/secrets/export": {[]string{"as it is"},
+		"the export's own answer, the app's .env file, to whoever holds secrets.read on the app"},
 }
 
 // allowedPlain are the places where the plain marker may be.
@@ -134,6 +136,7 @@ var sweepCalls = []string{
 	"route POST /v1/nodes/{id}/runs/{run}/finish", "route POST /v1/nodes/{id}/report",
 	"route GET /v1/nodes/{id}/assignment", "route GET /v1/nodes/{id}/runs",
 	"method RevealSecret", "route POST /v1/apps/{app}/secrets/{name}/reveal",
+	"method ExportSecrets", "route POST /v1/apps/{app}/secrets/export", "method DBQuery", "route POST /v1/apps/{app}/db/query",
 	"method CreateChannel", "route POST /v1/notify/channels", "method RenameApp", "route POST /v1/apps/{app}/rename",
 	"method MoveApp", "route POST /v1/apps/{app}/move",
 	"route POST /v1/nodes/register",
@@ -235,10 +238,38 @@ func TestSecretSweep(t *testing.T) {
 		return err
 	})
 
+	// The export answers the values to its caller, and nowhere else.
+	b.step(t, []string{"method ExportSecrets", "route POST /v1/apps/{app}/secrets/export"}, func() error {
+		out, err := cl.ExportSecrets(ctx, "shop")
+		if err == nil && !strings.Contains(out.Env, "API_KEY="+mk+"\n") {
+			err = errors.New("the export does not hold the value")
+		}
+		return err
+	})
+
 	// An agent's request, held for its person and approved with a session
 	// that proved its authenticator just now; another, denied.
 	dana := b.signIn(t, "dana", api.DefaultOrg, "")
 	agentTok := b.agentToken(t, dana, api.DefaultOrg)
+
+	// A query whose SQL holds data, by the owner, and by an agent: held,
+	// approved and used, and denied. The SQL goes to the node with the run's
+	// sealed env; the record and the log keep its fingerprint.
+	b.step(t, []string{"method DBQuery", "route POST /v1/apps/{app}/db/query"}, func() error {
+		body := `{"sql":"select * from t where k = '` + mk + `'"}`
+		if code, out := b.call(t, b.ownerTok, "POST", "/v1/apps/shop/db/query", body, nil); code/100 != 2 {
+			return fmt.Errorf("the owner's query answered %d %s", code, out)
+		}
+		id := b.held(t, agentTok, "POST", "/v1/apps/shop/db/query", body)
+		if err := b.svc.ApproveHold(ctx, dana.actor, dana.actor.SessionHash, id); err != nil {
+			return err
+		}
+		if code, out := b.call(t, agentTok, "POST", "/v1/apps/shop/db/query", body, map[string]string{"Approval": id}); code/100 != 2 {
+			return fmt.Errorf("the approved query answered %d %s", code, out)
+		}
+		denied := b.held(t, agentTok, "POST", "/v1/apps/shop/db/query", body)
+		return b.svc.DenyHold(ctx, dana.actor, dana.actor.SessionHash, denied)
+	})
 	b.step(t, []string{"method ApproveHold", "method DenyHold"}, func() error {
 		body := `{"value":"` + mk + `"}`
 		// A new secret is the agent's to set; one the app uses is held.

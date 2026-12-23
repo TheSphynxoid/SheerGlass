@@ -248,6 +248,12 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 		{0, "env.set", "x/api.FOO", "x", nil, true},
 		{0, "deploy.start", "y", "y", nil, false},
 		{0, "secret.set", "y/x", "y", nil, false},
+		// An export of an app's secrets and a query of its database are
+		// that app's.
+		{0, "secrets.export", "x", "x", map[string]any{"names": []string{"KEY"}}, true},
+		{0, "db.query", "x/db", "x", map[string]any{"sql_fp": "h1.x"}, true},
+		{0, "secrets.export", "y", "y", map[string]any{"names": []string{"KEY"}}, false},
+		{0, "db.query", "y/db", "y", map[string]any{"sql_fp": "h1.y"}, false},
 		// The organisation's, after the upgrade: no app id, even when the
 		// target is an app's name.
 		{0, "member.role", "dee", "", nil, false},
@@ -366,7 +372,7 @@ func TestAppScopedAuditSeesOnlyItsApp(t *testing.T) {
 	nx := memberActor(t, f.st, shopOrg, "dee-new-x", RoleViewer)
 	nx.Access.Bindings = []authz.Binding{{Role: RoleViewer, Scope: authz.BindingScope{Kind: authz.ScopeApp, App: newX.ID}}}
 	owner := OwnerActor(shopOrg, SourceCLI)
-	wantZ := []string{"9", "10", "11", fmt.Sprint(renamed)}
+	wantZ := []string{"9", "10", "11", "14", "15", fmt.Sprint(renamed)} // 14, 15: x's export and query
 	wantNewX := []string{fmt.Sprint(renamed + 1)}
 	for _, c := range []struct {
 		name string
