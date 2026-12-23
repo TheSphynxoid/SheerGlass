@@ -96,3 +96,23 @@ func TestTargetsMaskedSaveKeepsPassword(t *testing.T) {
 		t.Errorf("stored repo = %q after the refusal", snap.Backup.Targets[0].Repo)
 	}
 }
+
+// A repo URL read leniently (keptIfStored) whose password holds a / as it is
+// shows it masked as any other's; a port and a path with an @ hold no
+// password and stay as they are.
+func TestLenientRepoPasswordMasked(t *testing.T) {
+	for in, want := range map[string]string{
+		"rest:https://u:pa/ss@host/r":                       "rest:https://u:" + RepoPasswordMask + "@host/r",
+		"rest:https://u:p?w#x@host:8000/r":                  "rest:https://u:" + RepoPasswordMask + "@host:8000/r",
+		"rest:http://backup.lan:8000/alice@example.com/sg": "rest:http://backup.lan:8000/alice@example.com/sg",
+		"s3:http://minio.lan:9000/bucket/box@home":          "s3:http://minio.lan:9000/bucket/box@home",
+	} {
+		if got := MaskRepo(in); got != want {
+			t.Errorf("MaskRepo(%q) = %q, want %q", in, got, want)
+		}
+	}
+	v := Mask("backup.targets", targetsJSON("rest:https://u:pa/ss@host/r", 0))
+	if strings.Contains(string(v), "pa/ss") {
+		t.Errorf("the settings view shows the password: %s", v)
+	}
+}
