@@ -3292,7 +3292,14 @@ What the operator does:
    is free on the node, or with none where the app pins one now (a network
    made before v0.20.0 whose spec already pins nothing needs a free range
    pinned; a later deploy may take it away): the network is made again,
-   which restarts its containers once.
+   which restarts its containers once. A backup store on that network's
+   own gateway (a `rest:` target at the address Docker gave the node there)
+   is the one case this does not fix by itself: the network made again on
+   another range takes that address away. Move the target to an address of
+   the node outside the range (its LAN address, or `docker0`'s gateway,
+   with the store listening there) and save the target, then deploy. Until
+   the target moves, every backup to it fails, with the reason: the node
+   sends no repository password into the range, its gateway included.
 3. If the app's range is the right one, change the node's side instead; its
    next apply, at the next deploy to the node or when the agent restarts
    (`sudo systemctl restart sheerglass-agent`, which applies the assignment it

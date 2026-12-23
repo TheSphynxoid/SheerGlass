@@ -480,14 +480,25 @@ func (s *Service) watchNetworkConflicts(ctx context.Context, n store.Node, rep R
 	}
 	var errs []error
 	for _, c := range rep.NetworkConflicts {
-		subject := "network " + c.Network + " pins " + c.Range
-		if w, ok := whose[c.Network]; ok {
-			subject = "app " + w.app + " of organisation " + w.org + ": network " + w.network + " pins " + c.Range
+		// A spec that pins nothing: Docker chose the range (a network made
+		// before v0.20.0); nobody pinned it.
+		w, ok := whose[c.Network]
+		verb := " holds "
+		if ok && w.pins {
+			verb = " pins "
+		}
+		subject := "network " + c.Network + verb + c.Range
+		if ok {
+			subject = "app " + w.app + " of organisation " + w.org + ": network " + w.network + verb + c.Range
+		}
+		way := "with another free range pinned, or with none where it pins one now"
+		if !ok || !w.pins {
+			way = "with a free range pinned"
 		}
 		e := notify.Event{Kind: notify.NodeNetworkConflict, Box: true, Node: n.ID, NodeName: n.Name, Subject: subject, Link: "/platform",
 			Body: "The node keeps the network as it is, so nothing stops, and sends no login or backup into its range; " +
 				"the app's next deploy that pins the same range is refused. To free the range, the app's owner deploys it " +
-				"with another free range pinned, or with none where it pins one now: that deploy makes the network again, " +
+				way + ": that deploy makes the network again, " +
 				"which restarts the app's containers on it once (see \"A pinned range the node uses\" in docs/install.md)."}
 		if err := s.raiseIfDue(ctx, s.watchScope(s.settings.DefaultOrg()), e, now); err != nil {
 			errs = append(errs, err)
@@ -620,8 +631,12 @@ func (s *Service) containerApps(ctx context.Context, nodeID string) (map[string]
 }
 
 // networkOwner is whose a network on a node is: the organisation's slug,
-// the app and the network's name in its spec.
-type networkOwner struct{ org, app, network string }
+// the app, the network's name in its spec and whether its spec pins a
+// range (networkApps only).
+type networkOwner struct {
+	org, app, network string
+	pins              bool
+}
 
 // networkApps is, by name on node nodeID, whose each network of an app is,
 // read from every granted organisation's fragments there. A fragment that
@@ -651,7 +666,8 @@ func (s *Service) networkApps(ctx context.Context, nodeID string) (map[string]ne
 				if short == "" {
 					short = nw.Name
 				}
-				out[nw.Name] = networkOwner{org: o.Slug, app: r.app, network: short}
+				out[nw.Name] = networkOwner{org: o.Slug, app: r.app, network: short,
+					pins: nw.IPv4Subnet != "" || nw.IPv6Subnet != ""}
 			}
 		}
 	}

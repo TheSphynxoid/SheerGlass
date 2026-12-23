@@ -59,6 +59,33 @@ func TestPinInConflictIsReportedAndHeld(t *testing.T) {
 	}
 }
 
+// A network whose range Docker chose (no spec pinned one: made before
+// v0.20.0) is reported as holding the range, never as pinning it, and its
+// way out is a deploy with a free range pinned.
+func TestConflictOfAChosenRangeSaysItHolds(t *testing.T) {
+	f := newSvcFixture(t, true)
+	ctx := context.Background()
+	if _, err := f.routeFixture.fixture.owner.Deploy(ctx, "shop", "name: shop\nservices:\n  web:\n    image: nginx:1.27\n", nil); err != nil {
+		t.Fatal(err)
+	}
+	net := objName(t, f.st, org, "shop", "default")
+	now := time.Now()
+	rep := f.healthy()
+	rep.NetworkConflicts = []NetworkConflict{{Network: net, Range: "172.18.0.0/16"}}
+	f.report(t, rep, now)
+	watchAt(t, f.svc, now)
+	es := ofKind(outbox(t, f.fixture, org, true), "node.network_conflict")
+	if len(es) != 1 {
+		t.Fatalf("node.network_conflict events: %+v", es)
+	}
+	if !strings.Contains(es[0].Title, "network default holds 172.18.0.0/16") || strings.Contains(es[0].Title, "pins") {
+		t.Errorf("title %q, want the network holding the range, not pinning it", es[0].Title)
+	}
+	if !strings.Contains(es[0].Body, "with a free range pinned") || strings.Contains(es[0].Body, "with none where it pins one now") {
+		t.Errorf("body %q, want a deploy with a free range pinned as the way out", es[0].Body)
+	}
+}
+
 // A deploy that changes or takes away a pinned range says, in its answer,
 // that the node makes the network again, stopping its containers once.
 func TestDeploySaysAPinChangeRestarts(t *testing.T) {
