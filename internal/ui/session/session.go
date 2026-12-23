@@ -330,7 +330,8 @@ func (s *Store) DeleteAll(ctx context.Context, org, account, name string) error 
 }
 
 // SetOrg moves the session cookie names to org and audits ui.switch_org in
-// it. The caller has checked that the session's account is a member of org
+// it. The session has proved its person no more (its proof and its
+// re-authentication end): a code or a new sign-in proves it again. The caller has checked that the session's account is a member of org
 // (the request after it is refused otherwise: a session's actor is its
 // account's membership of its org). An unknown cookie is ErrNoSession.
 func (s *Store) SetOrg(ctx context.Context, cookie, org, name string) error {

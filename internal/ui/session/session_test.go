@@ -422,3 +422,24 @@ func TestSignedInIsProved(t *testing.T) {
 		t.Errorf("switched session = %+v, %v; want never proved", sess, err)
 	}
 }
+
+// Moving a session to another organisation ends its proof: the session has
+// proved nothing there yet.
+func TestSwitchEndsTheProof(t *testing.T) {
+	s, _, _, _ := newStore(t)
+	ctx := context.Background()
+	cookie, err := s.SignedIn(ctx, org, "acc-dana", "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess, err := s.Lookup(ctx, cookie); err != nil || sess.ProvedAt.IsZero() {
+		t.Fatalf("signed-in session = %+v, %v; want proved", sess, err)
+	}
+	if err := s.SetOrg(ctx, cookie, "other", "dana"); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.Lookup(ctx, cookie)
+	if err != nil || sess.Org != "other" || !sess.ProvedAt.IsZero() || !sess.ReauthAt.IsZero() {
+		t.Errorf("switched session = %+v, %v; want in other and never proved", sess, err)
+	}
+}

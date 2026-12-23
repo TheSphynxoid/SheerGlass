@@ -159,9 +159,11 @@ func (s *Store) AccountSessionsEnded(ctx context.Context, account string) (int64
 	return n, err
 }
 
-// SetSessionOrg moves the session whose cookie hashes to h to org. It
-// reports whether there was such a session.
+// SetSessionOrg moves the session whose cookie hashes to h to org, and
+// forgets that it proved its person (proved_at, reauth_at): a switch of
+// organisation has proved nothing yet. It reports whether there was such a
+// session.
 func (s *Store) SetSessionOrg(ctx context.Context, h, org string) (bool, error) {
-	n, err := s.execCount(ctx, `UPDATE sessions SET org_id=? WHERE id_hash=?`, org, h)
+	n, err := s.execCount(ctx, `UPDATE sessions SET org_id=?, proved_at=0, reauth_at=0 WHERE id_hash=?`, org, h)
 	return n == 1, err
 }
