@@ -562,11 +562,16 @@ waiting, and the app runs as it was; nothing is wrong. When the pull ends,
 the node applies the app, or the deploy fails with why.
 
 **One app the node can't apply.** A node applies the apps it can and holds
-back one it can't: a network pin it refuses, or an image it can't have (a
+back one it can't: a network pin it refuses, an image it can't have (a
 pull that makes no progress for 5 minutes, or takes an hour, is given up;
 the node then pulls none of that app's images for 15 minutes, doubling up to
 4 hours, a deploy with another image included, and tries again by itself;
-operators get `node.pull_given_up`).
+operators get `node.pull_given_up`), a container it can't create or start
+(a command missing from the image, a port taken), a dependency not ready
+within 2 minutes, or a rolled container that never gets healthy. For a
+stop-first update that fails, the old container is started again as it
+was; the node tries that again only on a new deploy, anything else after
+15 minutes by itself.
 That app's deploy ends `failed` with the reason, `deploy` exits non-zero,
 and the node leaves the app as it was: its containers run on as before the
 deploy, and say `Not applied yet.` with the reason until a deploy of it goes
@@ -579,8 +584,9 @@ plane's address and backup target, or what it reaches through a gateway: its
 DNS resolvers, its backup targets' hosts and its registries', resolved when
 it checks (one of your organisation's it can't resolve, or a backup target
 whose host it can't tell, such as `rclone:`, refuses your pins there). The
-node sends no pull, login or backup to an address inside a pinned range: an
-app whose registry is there is held back with that reason. A held app is
+node sends no pull, login or backup to an address inside the range of any
+app network on it, pinned or not: an app whose registry is there is held
+back with that reason. A held app is
 applied again by the node on its own: when an image's wait ends, and a
 minute after the apply that held it, then twice as long after each retry
 that holds it for the same reasons, up to every 6 hours; its reason is

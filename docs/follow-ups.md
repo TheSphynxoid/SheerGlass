@@ -2364,12 +2364,29 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
     join yet. Likewise `ingress.edge_subnet` is not applied while an app
     held back runs on `sg-edge`: Caddy and cloudflared stay as they run.
     An app's own refused network never holds Caddy (it stays off it).
-  - **Slots with many organisations.** An organisation's pulls take at
-    most its share of the three slots while another's wait, never fewer
-    than one: with four or more organisations each pulling from a registry
-    that trickles, the fourth's pull can wait up to an hour for a slot (its
-    deploy waits; nothing else does). Fix: a slot per organisation beside
-    the shared ones.
+  - **A pull can wait for a slot.** A node pulls three images at once.
+    An organisation takes at most its share of them while another's wait,
+    one app at most two, and one while another app's wait; a pull asked
+    for by several organisations counts for whichever may start it, so it
+    never waits behind the first asker's queue. A slot is never taken back
+    from a pull under way: a new app's pull can still wait for one, up to
+    an hour (a pull's limit) when the pulls holding them come from
+    registries that trickle (three apps of any organisations, or one app
+    with two and another with one, suffice). Its deploy waits; nothing
+    else does. Fix: a slot per organisation beside the shared ones, or
+    pulls that yield.
+  - **An apply reports once its slowest app is done.** Each app is applied
+    in its own turn, beside the others, but the apply is reported once
+    every turn has ended: a dependency that never gets ready delays the
+    report of the others' deploys by up to 2 minutes (the wait's bound),
+    once per deploy of that app (later applies hold it at once). Fix:
+    report each app as its turn ends.
+  - **A crash in a stop-first update.** The old container is stopped and
+    set aside under `<name>-old-<suffix>` until its replacement runs. An
+    agent that dies right then leaves it stopped: the next apply makes the
+    replacement again and removes the old one, and does not start it again
+    if the replacement fails. Fix: recover a stopped old container as a
+    running one is.
   - **A pull no assignment names any more.** A pull beside the apply goes
     on until it ends (an hour at most) though a later assignment no longer
     names its image, and keeps its slot meanwhile; it is not tied to the
