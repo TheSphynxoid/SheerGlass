@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -430,5 +431,73 @@ func TestDBQuerySessionOptions(t *testing.T) {
 	}
 	if got := queryOptions(false, time.Minute, "13"); strings.Contains(got, "client_connection_check_interval") {
 		t.Errorf("postgres 13 knows no client_connection_check_interval, yet %q", got)
+	}
+}
+
+// The operator's and an owner's paths to a credential ask a web session for
+// the proof as well: a join token (a plain one and a replacement), an
+// operator invite, making an operator, granting a node, approving a node's
+// key, a webhook's signing secret (new or replaced) and a backup destination
+// of the settings. Taking the flag away, and a settings preview, do not.
+func TestCredentialMakersNeedTheProof(t *testing.T) {
+	w := newPasswordWorld(t)
+	ctx := context.Background()
+	if err := w.f.st.SetAccountOperator(ctx, w.id, true); err != nil {
+		t.Fatal(err)
+	}
+	memberActor(t, w.f.st, org, "milo", RoleViewer)
+	ui := w.actorUI
+	ui.Access, ui.Operator = testAccess(org, w.id, RoleOwner), true
+	target, _ := json.Marshal([]map[string]any{{"name": "elsewhere", "repo": "/srv/elsewhere", "password_secret": "ELSEWHERE_PW"}})
+	paths := map[string]func(Actor) error{
+		"a join token":               func(a Actor) error { _, err := w.svc.MintJoinToken(ctx, a, ""); return err },
+		"a join token that replaces": func(a Actor) error { _, err := w.svc.MintJoinToken(ctx, a, "no-such-node"); return err },
+		"an operator invite":         func(a Actor) error { _, err := w.svc.CreatePlatformInvite(ctx, a, "a reason"); return err },
+		"making an operator":         func(a Actor) error { return w.svc.SetOperator(ctx, a, "milo", true, "a reason") },
+		"granting a node":            func(a Actor) error { _, err := w.svc.GrantNode(ctx, a, "no-such-node", org); return err },
+		"approving a node's key":     func(a Actor) error { return w.svc.ApproveNodeKey(ctx, a, "no-such-node", "k1") },
+		"a webhook": func(a Actor) error {
+			_, err := w.svc.CreateChannel(ctx, a, ChannelRequest{Name: "hook", Service: "webhook", URL: "https://hooks.example.net/x"})
+			return err
+		},
+		"a webhook's new secret": func(a Actor) error { _, err := w.svc.RotateWebhookSecret(ctx, a, "no-such-channel"); return err },
+		"a new backup target": func(a Actor) error {
+			_, err := w.svc.SaveSettings(ctx, a, SettingsRequest{Values: map[string]json.RawMessage{"backup.targets": target}}, false)
+			return err
+		},
+		"another control plane target": func(a Actor) error {
+			_, err := w.svc.SaveSettings(ctx, a, SettingsRequest{Values: map[string]json.RawMessage{"backup.self_target": json.RawMessage(`"elsewhere"`)}}, false)
+			return err
+		},
+	}
+	for what, do := range paths {
+		if err := do(ui); !errors.Is(err, ErrProofNeeded) {
+			t.Errorf("%s from an unproved session = %v, want the proof asked for", what, err)
+		}
+	}
+	if err := w.svc.SetOperator(ctx, ui, "milo", false, "a reason"); errors.Is(err, ErrProofNeeded) {
+		t.Errorf("taking the flag away asked for the proof")
+	}
+	if _, err := w.svc.SaveSettings(ctx, ui, SettingsRequest{Values: map[string]json.RawMessage{"backup.targets": target}}, true); errors.Is(err, ErrProofNeeded) {
+		t.Errorf("a settings preview asked for the proof")
+	}
+	// The platform pages' code needs no membership, but an operator.
+	notOp := ui
+	notOp.Operator = false
+	if err := w.svc.ProveOperator(ctx, notOp, ui.SessionHash, "123456"); kindOf(err) != KindForbidden {
+		t.Errorf("a non-operator's ProveOperator = %v, want forbidden", err)
+	}
+	if err := w.svc.ProveOperator(ctx, ui, ui.SessionHash, w.code()); err != nil {
+		t.Fatal(err)
+	}
+	for what, do := range paths {
+		if err := do(ui); errors.Is(err, ErrProofNeeded) {
+			t.Errorf("%s from a proved session = %v", what, err)
+		}
+	}
+	tok := w.actorA
+	tok.Operator = true
+	if _, err := w.svc.MintJoinToken(ctx, tok, ""); err != nil {
+		t.Errorf("a join token by a token = %v", err)
 	}
 }

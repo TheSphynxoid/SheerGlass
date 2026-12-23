@@ -35,6 +35,9 @@ type PlatformConfirm struct {
 	On      string
 	Effects []string
 	Button  string
+	// Proof: the action makes an operator, and the session's proof of its
+	// person lapsed: it asks for a code (ProofField).
+	Proof bool
 }
 
 // PlatformAccountsProps is /platform/accounts and the answers of its
@@ -86,6 +89,9 @@ templ PlatformAccounts(p PlatformAccountsProps) {
 						<input type="hidden" name="on" value={ p.Confirm.On }/>
 					}
 					<input type="hidden" name="confirm" value="yes"/>
+					if p.Confirm.Proof {
+						@ProofField(false, true)
+					}
 					<button type="submit" class="btn btn-primary">{ p.Confirm.Button }</button>
 					<a class="btn" href="/platform/accounts">Cancel</a>
 				</form>

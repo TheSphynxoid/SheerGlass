@@ -100,6 +100,20 @@ func (u *UI) proveTyped(r *http.Request, q *request) error {
 	return nil
 }
 
+// proveTypedOperator is proveTyped on the platform pages: an operator's
+// session there needs no membership (api.Service.ProveOperator).
+func (u *UI) proveTypedOperator(r *http.Request, q *request) error {
+	code := formValue(r, "code")
+	if code == "" {
+		return nil
+	}
+	if err := u.svc.ProveOperator(r.Context(), q.actor, q.sess.IDHash, code); err != nil {
+		return err
+	}
+	q.sess.ProvedAt, q.sess.ReauthAt = u.now(), u.now()
+	return nil
+}
+
 // queryDatabase runs the form's SQL in one of the app's postgres resources
 // (path: resource), read-only unless asked, and opens the run. A code typed
 // with it is checked first.

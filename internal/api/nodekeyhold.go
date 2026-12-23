@@ -177,6 +177,11 @@ func (s *Service) ApproveNodeKey(ctx context.Context, a Actor, node, keyID strin
 	if err := s.requireMember(ctx, a, "ApproveNodeKey"); err != nil {
 		return err
 	}
+	// What is stored for the node is then sealed to the new key
+	// (needProof).
+	if err := s.needProof(ctx, a); err != nil {
+		return err
+	}
 	if keyID == "" || len(keyID) > 128 {
 		return serviceErr(KindInvalid, "key_id is required: the key id the approval is for")
 	}

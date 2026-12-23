@@ -1066,6 +1066,19 @@ listed.
 
 ## Runs and jobs
 
+- **An old run's output follows the service's spec as it is now.** A run
+  that held only its service's own secrets (no `--secret`) needs
+  `secrets.read`, and from the web UI the proof, while the current spec gives
+  the service secrets; once a deploy or an env override no longer does, the
+  old output opens to whoever holds `logs.read`. Fix: record the names of the
+  secrets a run's env held when it starts, and decide on them.
+- **`db query`'s session options are the session's.** Its SQL runs as a
+  superuser and can `SET` the log and timeout options back, or `ALTER
+  SYSTEM`; another session's deadlock report and a crashed backend's line
+  can still name the statement; and on postgres 13 and older a stopped run's
+  statement runs to its own end (bounded by the statement timeout). Fix, if
+  wanted: a role for queries that is not the owner.
+
 - **`runs logs` and `logs` print an app's output as it is,** as `docker logs`
   does: a container can put what a terminal acts on into it. Fix: an option
   that escapes control characters, and the escaped form by default when the
@@ -2275,6 +2288,13 @@ instance. Prior art: JupyterHub's spawners, Coder and Gitpod workspaces.
 
 
 ## Sign-in limits and upgrade records (v0.20.0)
+
+- **Recovering an account keeps what its integration tokens made.** A reset
+  or a rotation of the authenticator, a password change and "sign out
+  everywhere" end the account's sessions, sign-in tokens and invites, but the
+  integration tokens it made stay (as documented), and so do the invites
+  made with them. Fix: name them in the recovery's answer, and offer to
+  revoke them with it.
 
 - **No operator can reset another person's password.** A person who lost
   their password but has their authenticator has no way back in but a new

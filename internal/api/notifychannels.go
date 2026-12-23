@@ -248,6 +248,12 @@ func (s *Service) createChannel(ctx context.Context, a Actor, cs channelSet, req
 	if webhook && a.IsAgent() {
 		return ChannelCreated{}, errWebhookByAgent
 	}
+	if webhook {
+		// It mints a credential, shown here once (needProof).
+		if err := s.needProof(ctx, a); err != nil {
+			return ChannelCreated{}, err
+		}
+	}
 	display, err := s.validateChannelURL(ctx, cs.org, req.Service, req.URL)
 	if err != nil {
 		return ChannelCreated{}, err
@@ -432,6 +438,10 @@ func (s *Service) RotateWebhookSecret(ctx context.Context, a Actor, name string)
 // rotateWebhookSecret replaces the signing secret of cs's webhook called
 // name.
 func (s *Service) rotateWebhookSecret(ctx context.Context, a Actor, cs channelSet, name string) (string, error) {
+	// It mints a credential, shown here once (needProof).
+	if err := s.needProof(ctx, a); err != nil {
+		return "", err
+	}
 	secret, err := newWebhookSecret()
 	if err != nil {
 		return "", err

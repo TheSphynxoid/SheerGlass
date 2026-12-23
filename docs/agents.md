@@ -701,9 +701,11 @@ as code with a Copy button, and is gone when they leave or reload it) and
 within the last 15 minutes of that browser session; a switch of organisation,
 a change of password and a sign-out end it. Wrong codes count as a sign-in's
 do. The same proof is asked in the web UI of everything else that leads to a
-value (a run given secrets and the output of one, a database query and its
-output, a copy out of a volume, and a token, an agent's access, an invite or a
-role that reads secrets): see "The proof of who you are" in docs/install.md.
+value or a credential (a run given secrets and the output of one, a database
+query and its output, a copy out of a volume, a token, an agent's access, an
+invite or a role that reads secrets, an operator's join tokens, invites, node
+grants and key approvals, a webhook's secret, a new backup destination): see
+"The proof of who you are" in docs/install.md.
 A token, and so the CLI, is never asked.
 
 **Deleting a secret** can't be undone. `secret delete` first prints what still
@@ -1131,7 +1133,10 @@ content: `runs logs`, `runs show`'s fingerprint and command, and the web UI's
 run page show them only to whoever holds `secrets.read` on the app. Anyone else
 sees that the run exists and its state (`"query": true`).
 
-What the database logs of a query, and when it ends: the session logs no
+What the database logs of a query, and when it ends, unless its own SQL
+sets them otherwise (it runs as a superuser, so `SET log_statement = 'all'`,
+`SET statement_timeout = 0` or `ALTER SYSTEM` undo them, as `SET
+default_transaction_read_only = off` undoes read-only): the session logs no
 statement and no message of its own (`log_statement=none`,
 `log_min_error_statement=panic`, `log_min_messages=panic`,
 `log_min_duration_statement=-1` in its `PGOPTIONS`), so a failed query's SQL

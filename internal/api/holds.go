@@ -640,6 +640,28 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 	if err := decider(a, "Reauthenticate", sessionHash); err != nil {
 		return err
 	}
+	return s.reauthenticate(ctx, a, sessionHash, code, a.Org)
+}
+
+// ProveOperator is Reauthenticate for an operator's own web session on the
+// platform pages, which need no membership: the code proves the person
+// (needProof) and is audited in the platform log.
+func (s *Service) ProveOperator(ctx context.Context, a Actor, sessionHash, code string) error {
+	if err := refuseAgent(a, "ProveOperator"); err != nil {
+		return err
+	}
+	if err := needOperator(a); err != nil {
+		return err
+	}
+	if a.Account == "" || a.SessionHash == "" || a.SessionHash != sessionHash {
+		return serviceErr(KindForbidden, "forbidden: a code proves a person signed in to the web UI")
+	}
+	return s.reauthenticate(ctx, a, sessionHash, code, platformOrg)
+}
+
+// reauthenticate checks code for a's session sessionHash and records it,
+// auditing in org's log.
+func (s *Service) reauthenticate(ctx context.Context, a Actor, sessionHash, code, org string) error {
 	ctx = a.with(ctx)
 	acc, err := s.st.Account(ctx, a.Account)
 	if err != nil {
@@ -651,7 +673,7 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 		return err
 	}
 	refuse := func(reason string, e error) error {
-		if _, err := s.log.Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.reauth.refused", Target: a.Name,
+		if _, err := s.log.Append(ctx, audit.Entry{OrgID: org, Actor: a.Name, Action: "approval.reauth.refused", Target: a.Name,
 			Data: map[string]any{"reason": reason}}); err != nil {
 			return fmt.Errorf("api: reauthenticate: %w", err)
 		}
@@ -681,7 +703,7 @@ func (s *Service) Reauthenticate(ctx context.Context, a Actor, sessionHash, code
 		if err := tx.SetReauth(ctx, sessionHash, now); err != nil {
 			return err
 		}
-		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: a.Org, Actor: a.Name, Action: "approval.reauth", Target: a.Name})
+		_, err := s.log.In(tx).Append(ctx, audit.Entry{OrgID: org, Actor: a.Name, Action: "approval.reauth", Target: a.Name})
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {

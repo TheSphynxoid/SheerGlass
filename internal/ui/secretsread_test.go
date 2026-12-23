@@ -180,3 +180,24 @@ func TestFormsToSecretsAskForTheProof(t *testing.T) {
 		t.Errorf("a secrets token within the proof: %d", res.StatusCode)
 	}
 }
+
+// Past the proof, a join token asks for a code and takes one typed with it,
+// and the nodes page offers the field.
+func TestJoinTokenAsksForTheProof(t *testing.T) {
+	f := newSecretsFixture(t)
+	f.ui.now = f.clock.Now
+	f.clock.mu.Lock()
+	f.clock.t = f.clock.t.Add(api.SecretsProofFor + time.Minute)
+	f.clock.mu.Unlock()
+	if page := getPage(t, f, "/nodes"); !strings.Contains(page, `name="code"`) {
+		t.Error("the join token form past the proof has no field for a code")
+	}
+	res := f.post(t, "/nodes/join-token", url.Values{"replace": {""}})
+	if b := body(t, res); res.StatusCode != http.StatusForbidden || !strings.Contains(b, "enter a code from your authenticator first") {
+		t.Errorf("a join token past the proof: %d %s", res.StatusCode, b)
+	}
+	res = f.post(t, "/nodes/join-token", url.Values{"replace": {""}, "code": {totpAt(f.dana.Secret, f.clock.next())}})
+	if b := body(t, res); res.StatusCode != http.StatusOK || !strings.Contains(b, "sheerglass-agent join") {
+		t.Errorf("a join token with a code: %d %.300s", res.StatusCode, b)
+	}
+}

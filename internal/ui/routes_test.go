@@ -147,14 +147,15 @@ func TestGetHandlersOnlyRead(t *testing.T) {
 	}
 }
 
-// The checker is not blind: it sees a write reached through a helper.
+// The checker is not blind: it sees a write reached through a helper (a
+// code typed with the form, through proveTyped, comes first).
 func TestReachesCallSeesHelpers(t *testing.T) {
 	ix := uiIndex(t)
-	if hit, _ := ix.Reaches("UI.settingsSave", serviceWrites); hit != "SaveSettings" {
-		t.Errorf("settingsSave reaches %q, want SaveSettings", hit)
+	if hit, path := ix.Reaches("UI.settingsSave", serviceWrites); hit != "Reauthenticate" || !slices.Contains(path, "UI.proveTyped") {
+		t.Errorf("settingsSave reaches %q through %v, want Reauthenticate through proveTyped", hit, path)
 	}
-	if hit, _ := ix.Reaches("UI.mintJoinToken", serviceWrites); hit != "MintJoinToken" {
-		t.Errorf("mintJoinToken reaches %q, want MintJoinToken", hit)
+	if hit, _ := ix.Reaches("UI.dismissChecklist", serviceWrites); hit != "SaveSettings" {
+		t.Errorf("dismissChecklist reaches %q, want SaveSettings", hit)
 	}
 }
 

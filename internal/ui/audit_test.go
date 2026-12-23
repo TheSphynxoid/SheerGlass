@@ -333,3 +333,14 @@ func TestAuditPageCutBySizeLinksOlder(t *testing.T) {
 		}
 	}
 }
+
+// A page that holds exactly the last entries links to no older page.
+func TestAuditFullLastPageLinksNoOlder(t *testing.T) {
+	f := newSecretsFixture(t)
+	for i := 0; i < auditPageSize; i++ {
+		addAudit(t, f, "ui", "owner", "pg.exact", "galerie", nil)
+	}
+	if b := getPage(t, f, "/audit?action=pg.exact"); strings.Contains(b, "Older than #") {
+		t.Error("a page of exactly the last entries links to an older one")
+	}
+}

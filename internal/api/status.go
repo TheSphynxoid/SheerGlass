@@ -505,7 +505,8 @@ func (s *Service) auditList(ctx context.Context, sc *store.Scoped, q AuditQuery)
 }
 
 // MaxAuditPage is the most entries one read of an audit log answers; a
-// read that asks for more, or names no limit, gets that many and More.
+// read that asks for more, or names no limit, gets that many, and More when
+// more follow.
 const MaxAuditPage = 500
 
 // maxAuditPageBytes is the most of the stored entries one read of an audit
@@ -513,13 +514,11 @@ const MaxAuditPage = 500
 const maxAuditPageBytes = 4 << 20
 
 // auditMore reports whether entries matching q follow es, a page read with
-// q: read, one at most, after its last.
+// q: read, one at most, after its last (a full page too: the log may end
+// with it).
 func auditMore(es []AuditEntry, q AuditQuery, read func(AuditQuery) ([]AuditEntry, error)) (bool, error) {
 	if len(es) == 0 {
 		return false, nil
-	}
-	if len(es) == q.Limit {
-		return true, nil
 	}
 	next := q
 	next.Limit, next.Verify = 1, false

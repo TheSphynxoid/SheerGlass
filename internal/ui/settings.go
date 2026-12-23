@@ -114,6 +114,9 @@ func (u *UI) settingsPreview(w http.ResponseWriter, r *http.Request, q *request)
 	}
 	pv.Effects, pv.Warnings = res.Effects, res.Warnings
 	pv.SecretNote = !isHTMX(r) && hasSecret(d.groups[id], values)
+	_, targets := values["backup.targets"]
+	_, self := values["backup.self_target"]
+	pv.Proof = (targets || self) && !u.proved(q)
 	u.settingsPreviewAnswer(w, r, q, d, id, form, pv)
 }
 
@@ -131,6 +134,10 @@ func (u *UI) settingsSave(w http.ResponseWriter, r *http.Request, q *request) {
 	}
 	var saved *pages.SettingsSaved
 	if len(values) > 0 {
+		if err := u.proveTyped(r, q); err != nil {
+			u.settingsRefused(w, r, q, d, id, form, err)
+			return
+		}
 		res, err := u.svc.SaveSettings(r.Context(), u.actor(q), api.SettingsRequest{Values: values}, false)
 		if err != nil {
 			u.settingsRefused(w, r, q, d, id, form, err)
